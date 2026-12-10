@@ -41,6 +41,15 @@ const CSSBase = _base.CSSBase;
 /// `ResetCascade` ends it; the next walk, given the same marks, styles,
 /// and reads the answers from them.
 ///
+/// A page with shadow trees (1.25) is walked so in the flat tree's
+/// order, as the walk that styles goes: the host with its `shadow_tree`
+/// set, `EnterShadowTree` with null, at each slot its assigned elements
+/// with `flags.slotted`, `LeaveShadowTree`; the same calls in both walks.
+/// A host's marks answer the questions of the rules about it from
+/// outside and of its tree's `:host:has()`; what the page's `:has()`
+/// asks about a host's children is answered by the children walked, in
+/// the slots they are put in.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.

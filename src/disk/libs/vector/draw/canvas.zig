@@ -19,7 +19,11 @@
 //! the pens being 0xAARRGGBB and not premultiplied. A gradient's colour
 //! comes from a ramp of 256 made once a fill (`gradient.zig`), and an
 //! image's from its pixels round where the pixel falls in it (`image.zig`,
-//! since 1.4).
+//! since 1.4; placed with depth, perspective-correct, since 1.7). Since
+//! 1.8 a row of one strip is laid run by run (`layRow`): where a cell
+//! adds nothing the coverage is what it was, a pixel the shape does not
+//! cover passed with no arithmetic, and a solid colour laid whole with
+//! no clip filled over the run - the same pens as pixel by pixel.
 //!
 //! **Layers** (since 1.1). A layer is pens of its own, the canvas's size
 //! and clear, that everything drawn goes onto until it is popped; then
@@ -249,6 +253,38 @@ pub const Canvas = struct {
         return result;
     }
 
+    /// `pushBlendLayer`, the layer starting as a copy of what lies under
+    /// it (since 1.6): of the layer under it, as far as that was drawn
+    /// on, or of all of the caller's pens. CSS's `backdrop-filter` -
+    /// the copy filtered (`filterLayer`) and put down again.
+    pub fn pushBackdropLayer(canvas: *Canvas, opacity: f32, mode: u32) i32 {
+        const under = canvas.drawTarget();
+        const pushed = canvas.depth;
+        const result = canvas.pushBlendLayer(opacity, mode);
+        if (canvas.depth == pushed) return result;
+        const layer = &canvas.layers[pushed];
+        const own = layer.pens orelse return result;
+        if (under.pens == null) return result;
+        var top: u32 = 0;
+        var bottom = canvas.height;
+        var left: u32 = 0;
+        var right = canvas.width;
+        if (under.layer) |below| {
+            top = below.top;
+            bottom = @min(below.bottom, canvas.height);
+            left = below.left;
+            right = @min(below.right, canvas.width);
+        }
+        if (top >= bottom or left >= right) return result;
+        var y = top;
+        while (y < bottom) : (y += 1) {
+            const row = rowOf(under, y);
+            @memcpy(own[@as(usize, y) * canvas.width + left ..][0 .. right - left], row[left..right]);
+        }
+        layer.mark(top, bottom, left, right);
+        return result;
+    }
+
     /// The last layer pushed put down on what is under it, and given back.
     pub fn popLayer(canvas: *Canvas) void {
         if (canvas.beyond > 0) {
@@ -280,6 +316,8 @@ pub const Canvas = struct {
             var x = layer.left;
             while (x < layer.right) : (x += 1) {
                 const pen = from[x];
+                // Nothing of the layer here: nothing goes down.
+                if (pen >> 24 == 0) continue;
                 var a = @as(f32, @floatFromInt(pen >> 24)) / 255 * opacity;
                 for (through[0..clip_count]) |clip| a *= @as(f32, @floatFromInt(clip[at + x])) * (1.0 / 255.0);
                 if (a < 1.0 / 512.0) continue;
@@ -561,7 +599,9 @@ pub const Canvas = struct {
     }
 
     /// What the band holds put into a clip, a byte a pixel, and the band
-    /// cleared where it was.
+    /// cleared where it was. The clip is clear before (`newClip`); where
+    /// a cell adds nothing the byte is the one before it, worked out
+    /// again only where a cell holds something.
     fn layCover(canvas: *Canvas, coverage: *Coverage, even_odd: bool, aliased: bool, cover: []u8) void {
         if (!coverage.touched()) return coverage.forget();
         const stride_width = coverage.stride();
@@ -570,18 +610,16 @@ pub const Canvas = struct {
             const row = coverage.row(y);
             const at = @as(usize, y) * canvas.width;
             var sum: f32 = 0;
+            var value = coverByte(sum, even_odd, aliased);
             var x = coverage.left;
             while (x < stride_width) : (x += 1) {
-                sum += row[x];
-                row[x] = 0;
-                if (x >= canvas.width) continue;
-                var c = @abs(sum);
-                if (even_odd) {
-                    c -= 2 * @floor(c / 2);
-                    if (c > 1) c = 2 - c;
-                } else if (c > 1) c = 1;
-                if (aliased) c = if (c > 0.5) 1 else 0;
-                cover[at + x] = byte(c * 255);
+                if (@as(u32, @bitCast(row[x])) != 0) {
+                    sum += row[x];
+                    row[x] = 0;
+                    value = coverByte(sum, even_odd, aliased);
+                }
+                if (x >= canvas.width or value == 0) continue;
+                cover[at + x] = value;
             }
         }
         coverage.forget();
@@ -639,7 +677,7 @@ pub const Canvas = struct {
                     canvas.ramp = made;
                     break :made made;
                 };
-                gradient.fillRamp(ramp, paint.stops.?[0..paint.stop_count], paint.flags & vector.PAINTF_LINEARRGB != 0);
+                gradient.fillRamp(ramp, paint.stops.?[0..paint.stop_count], gradient.Mixing.of(paint));
             },
         }
         return .{ .kind = kind, .opacity = paint.opacity * fade, .aliased = paint.flags & vector.PAINTF_ALIASED != 0 };
@@ -681,6 +719,14 @@ pub const Canvas = struct {
         const ramp = canvas.ramp;
         var through: [vector.MAX_LAYERS + 1][]const u8 = undefined;
         const clip_count = canvas.clipsFor(target.level, canvas.depth, &through);
+        // A row a pixel: its runs where the coverage adds nothing passed
+        // over (`layRow`).
+        if (strips == 1) {
+            const paint = Paint{ .look = look, .colour = .{ red, green, blue }, .opacity = opacity, .sampler = sampler, .picture = picture, .ramp = ramp, .clips = through[0..clip_count] };
+            var y = first_row;
+            while (y < end_row) : (y += 1) canvas.layRow(coverage.row(y), coverage.left, stride_width, y, &paint, even_odd, target);
+            return coverage.forget();
+        }
         var y = first_row;
         while (y < end_row) : (y += 1) {
             var strip_rows: [overlap_strips][*]f32 = undefined;
@@ -691,18 +737,12 @@ pub const Canvas = struct {
             var x = coverage.left;
             while (x < stride_width) : (x += 1) {
                 var cover: f32 = 0;
-                if (strips == 1) {
-                    sums[0] += strip_rows[0][x];
-                    strip_rows[0][x] = 0;
-                    cover = covered(sums[0], even_odd);
-                } else {
-                    for (strip_rows[0..strips], sums[0..strips]) |strip_row, *sum| {
-                        sum.* += strip_row[x];
-                        strip_row[x] = 0;
-                        cover += covered(sum.*, even_odd);
-                    }
-                    cover *= strip_share;
+                for (strip_rows[0..strips], sums[0..strips]) |strip_row, *sum| {
+                    sum.* += strip_row[x];
+                    strip_row[x] = 0;
+                    cover += covered(sum.*, even_odd);
                 }
+                cover *= strip_share;
                 if (x >= canvas.width) continue;
                 if (look.aliased) cover = if (cover > 0.5) 1 else 0;
                 var a = cover * opacity;
@@ -723,6 +763,79 @@ pub const Canvas = struct {
             }
         }
         coverage.forget();
+    }
+
+    /// What a band's row `cells` holds, from column `left` up to
+    /// `stride_width`, laid onto row `y` of the pens and cleared, as
+    /// `lay` lays a row of one strip. Where a cell adds nothing the
+    /// coverage, and what goes down, is what it was at the cell before:
+    /// worked out again only where a cell holds something, a pixel that
+    /// shows too little passed over, and a solid paint laid over a pen
+    /// as it was laid over the same pen just before taken from there -
+    /// a long run of the same pen, the inside of a shape or the empty
+    /// middle of a ring, costs no arithmetic.
+    fn layRow(canvas: *Canvas, cells: [*]f32, left: u32, stride_width: u32, y: u32, paint: *const Paint, even_odd: bool, target: Target) void {
+        const pens = rowOf(target, y);
+        const at = @as(usize, y) * canvas.width;
+        var sum: f32 = 0;
+        var base = paint.coverAt(sum, even_odd);
+        var shows = !(base < 1.0 / 512.0);
+        // The last pen a solid paint was laid over, at what, and what it
+        // became.
+        var last_pen: Pen = 0;
+        var last_a: u32 = 0;
+        var last_out: Pen = 0;
+        var last = false;
+        var x = left;
+        while (x < stride_width) : (x += 1) {
+            const cell = cells[x];
+            if (@as(u32, @bitCast(cell)) != 0) {
+                sum += cell;
+                cells[x] = 0;
+                base = paint.coverAt(sum, even_odd);
+                shows = !(base < 1.0 / 512.0);
+            }
+            // Through clips a pixel shows no more than without them.
+            if (!shows or x >= canvas.width) continue;
+            var a = base;
+            if (paint.clips.len > 0) {
+                for (paint.clips) |clip| a *= @as(f32, @floatFromInt(clip[at + x])) * (1.0 / 255.0);
+                if (a < 1.0 / 512.0) continue;
+            }
+            if (paint.sampler) |s| {
+                const entry = paint.ramp.?[s.index(x, y) orelse continue];
+                const shown = a * entry.a;
+                if (shown < 1.0 / 512.0) continue;
+                pens[x] = over(pens[x], entry.r, entry.g, entry.b, shown);
+            } else if (paint.picture) |s| {
+                const read = s.sample(x, y) orelse continue;
+                const shown = a * read.a;
+                if (shown < 1.0 / 512.0) continue;
+                const k = 1 / read.a;
+                pens[x] = over(pens[x], read.r * k, read.g * k, read.b * k, shown);
+            } else {
+                const a_bits: u32 = @bitCast(a);
+                // Laid whole, the colour is what any pen becomes: on to
+                // the next cell that adds something, all of it.
+                if (a_bits == @as(u32, @bitCast(@as(f32, 1))) and paint.clips.len == 0) {
+                    const out = over(0, paint.colour[0], paint.colour[1], paint.colour[2], 1);
+                    const stop = @min(stride_width, canvas.width);
+                    var end = x + 1;
+                    while (end < stop and @as(u32, @bitCast(cells[end])) == 0) end += 1;
+                    @memset(pens[x..end], out);
+                    x = end - 1;
+                    continue;
+                }
+                const pen = pens[x];
+                if (!last or pen != last_pen or a_bits != last_a) {
+                    last_out = over(pen, paint.colour[0], paint.colour[1], paint.colour[2], a);
+                    last_pen = pen;
+                    last_a = a_bits;
+                    last = true;
+                }
+                pens[x] = last_out;
+            }
+        }
     }
 
     /// Where drawing goes now.
@@ -747,6 +860,26 @@ pub const Canvas = struct {
             fade *= layer.opacity;
         }
         return .{ .pens = canvas.pens, .bytes_per_row = canvas.bytes_per_row, .fade = fade, .layer = null, .level = 0 };
+    }
+};
+
+/// What `Canvas.layRow` lays: the look, its colour and opacity as `lay`
+/// has them, the gradient's or the picture's sampler and the ramp, and
+/// the clips it goes through.
+const Paint = struct {
+    look: *const Look,
+    colour: [3]f32,
+    opacity: f32,
+    sampler: ?*const gradient.Sampler,
+    picture: ?*const image.Sampler,
+    ramp: ?*gradient.Ramp,
+    clips: []const []const u8,
+
+    /// How much goes down, before the clips, where the winding is `sum`.
+    fn coverAt(p: *const Paint, sum: f32, even_odd: bool) f32 {
+        var cover = covered(sum, even_odd);
+        if (p.look.aliased) cover = if (cover > 0.5) 1 else 0;
+        return cover * p.opacity;
     }
 };
 
@@ -848,6 +981,17 @@ const Stroker = struct {
         stroke_.contour(&stroker.sink, points, smooth, closed, stroker.how, lone, ends);
     }
 };
+
+/// A clip's byte where the winding is `sum` (`Canvas.layCover`).
+fn coverByte(sum: f32, even_odd: bool, aliased: bool) u8 {
+    var c = @abs(sum);
+    if (even_odd) {
+        c -= 2 * @floor(c / 2);
+        if (c > 1) c = 2 - c;
+    } else if (c > 1) c = 1;
+    if (aliased) c = if (c > 0.5) 1 else 0;
+    return byte(c * 255);
+}
 
 /// How much of a pixel a winding of `sum` puts in the shape: its size
 /// held to 1 by the non-zero rule, its distance from the nearest even
@@ -1141,6 +1285,45 @@ test "shapes on a layer overlap at its opacity once; without the memory for it, 
         try testing.expectEqual(@as(Pen, 0), pens[1 * 10 + 8]);
     }
     refused_size = 0;
+}
+
+test "a backdrop layer starts as what is under it: the caller's pens, or as much of the layer under as was drawn on" {
+    const canvas = Canvas.create(test_memory, 10, 10).?;
+    defer canvas.destroy();
+    var pens: [100]Pen = @splat(0xFFFF_0000);
+    canvas.setPens(&pens, 0);
+    const square = Path.create(test_memory).?;
+    defer square.destroy();
+    addSquare(square, 2, 2, 4);
+
+    // A copy of the red, put down on it again: nothing changes.
+    try testing.expectEqual(vector.VECTOR_OK, canvas.pushBackdropLayer(1, vector.BLEND_NORMAL));
+    try testing.expectEqual(@as(Pen, 0xFFFF_0000), canvas.layers[0].pens.?[7 * 10 + 7]);
+    canvas.popLayer();
+    for (pens) |pen| try testing.expectEqual(@as(Pen, 0xFFFF_0000), pen);
+
+    // Blue drawn on the copy, the copy put down at a half: the red is red
+    // outside the square, and half blue inside it.
+    _ = canvas.pushBackdropLayer(0.5, vector.BLEND_NORMAL);
+    _ = canvas.fill(square, .{}, &solid(0, 0, 1), vector.RULE_NONZERO);
+    canvas.popLayer();
+    try testing.expectEqual(@as(Pen, 0xFFFF_0000), pens[0]);
+    try testing.expectEqual(@as(Pen, 0xFF80_0080), pens[3 * 10 + 3]);
+
+    // On a layer drawn on only in the square, the copy is that much.
+    @memset(&pens, 0);
+    _ = canvas.pushLayer(1);
+    _ = canvas.fill(square, .{}, &solid(0, 1, 0), vector.RULE_NONZERO);
+    _ = canvas.pushBackdropLayer(1, vector.BLEND_NORMAL);
+    const copy = canvas.layers[1];
+    try testing.expectEqual(@as(Pen, 0xFF00_FF00), copy.pens.?[3 * 10 + 3]);
+    try testing.expectEqual(@as(Pen, 0), copy.pens.?[8 * 10 + 8]);
+    try testing.expectEqual(@as(u32, 2), copy.top);
+    try testing.expectEqual(@as(u32, 6), copy.bottom);
+    canvas.popLayer();
+    canvas.popLayer();
+    try testing.expectEqual(@as(Pen, 0xFF00_FF00), pens[3 * 10 + 3]);
+    try testing.expectEqual(@as(Pen, 0), pens[8 * 10 + 8]);
 }
 
 test "Porter and Duff's operators: a layer in clears what it is not over, one out cuts a hole, a clip keeps the rest" {

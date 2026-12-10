@@ -11,17 +11,25 @@
 //!
 //! **Making** (`buildRsn`) is the element the station associates with,
 //! and repeats in message 2 of the 4-way handshake: version 1, the group
-//! cipher, one pairwise cipher, PSK, and the capabilities.
+//! cipher, one pairwise cipher, one key management (PSK or SAE), and the
+//! capabilities. SAE with hash to element adds the RSN extension element
+//! (244) after it, with its H2E bit (`buildExtension`).
 
 const sdk = @import("sdk");
 const wpa = sdk.wpa;
 
 pub const eid_rsn = 48;
 pub const eid_vendor = 221;
+pub const eid_rsnxe = 244;
+
+/// The RSN extension element's SAE hash-to-element bit, in its first
+/// byte (whose low four bits are the field's length less one).
+pub const extension_h2e: u8 = 1 << 5;
 
 /// RSN capabilities: protected management frames required, and the SPP
 /// A-MSDU bits a station can set.
 pub const capability_mfp_required: u16 = 1 << 6;
+pub const capability_mfp_capable: u16 = 1 << 7;
 pub const capability_spp_capable: u16 = 1 << 10;
 pub const capability_spp_required: u16 = 1 << 11;
 
@@ -219,13 +227,26 @@ fn rsnSuite(bits: u32) ?[4]u8 {
 /// The longest element `buildRsn` writes.
 pub const rsn_max: usize = 22;
 
+/// The RSN suite of a key management bit: PSK, SAE or OWE.
+fn akmSuite(bits: u32) ?[4]u8 {
+    const kind: u8 = switch (bits) {
+        wpa.WPA_AKM_PSK => 2,
+        wpa.WPA_AKM_SAE => 8,
+        wpa.WPA_AKM_OWE => 18,
+        else => return null,
+    };
+    return .{ 0x00, 0x0F, 0xAC, kind };
+}
+
 /// The station's RSN element into `out`: version 1, the group cipher, one
-/// pairwise cipher, PSK, the capabilities. Answers its length, or 0 for a
-/// cipher that has no suite, or for an `out` too short to hold it.
-pub fn buildRsn(out: []u8, pairwise: u32, group: u32, capabilities: u16) usize {
+/// pairwise cipher, one key management, the capabilities. Answers its
+/// length, or 0 for a cipher or key management that has no suite, or for
+/// an `out` too short to hold it.
+pub fn buildRsn(out: []u8, pairwise: u32, group: u32, management: u32, capabilities: u16) usize {
     if (out.len < rsn_max) return 0;
     const group_suite = rsnSuite(group) orelse return 0;
     const pairwise_suite = rsnSuite(pairwise) orelse return 0;
+    const management_suite = akmSuite(management) orelse return 0;
     out[0] = eid_rsn;
     out[1] = 20;
     out[2] = 1;
@@ -236,10 +257,26 @@ pub fn buildRsn(out: []u8, pairwise: u32, group: u32, capabilities: u16) usize {
     @memcpy(out[10..14], &pairwise_suite);
     out[14] = 1;
     out[15] = 0;
-    @memcpy(out[16..20], &[4]u8{ 0x00, 0x0F, 0xAC, 2 });
+    @memcpy(out[16..20], &management_suite);
     out[20] = @truncate(capabilities);
     out[21] = @truncate(capabilities >> 8);
     return rsn_max;
+}
+
+/// The station's RSN extension element into `out`, saying it does hash to
+/// element: its length, or 0 when `out` is too short.
+pub fn buildExtension(out: []u8) usize {
+    if (out.len < 3) return 0;
+    out[0] = eid_rsnxe;
+    out[1] = 1;
+    out[2] = extension_h2e;
+    return 3;
+}
+
+/// Whether an RSN extension element (from its id on) says hash to
+/// element.
+pub fn offersH2e(element: []const u8) bool {
+    return element.len >= 3 and element[0] == eid_rsnxe and element[2] & extension_h2e != 0;
 }
 
 /// The element at `bytes`, from its id on, as long as its length byte

@@ -152,7 +152,7 @@ pub fn show(d: *Desktop) void {
     const tags = [_]TagItem{
         .{ .tag = dos.NP_Entry, .data = @intFromPtr(&aboutMain) },
         .{ .tag = dos.NP_Name, .data = @intFromPtr(process_name) },
-        .{ .tag = dos.NP_StackSize, .data = 16384 },
+        .{ .tag = dos.NP_StackSize, .data = 4096 * @sizeOf(usize) },
         .{ .tag = dos.NP_UserData, .data = @intFromPtr(about) },
         .{ .tag = dos.NP_HoldLibrary, .data = @intFromPtr(&d.base.lib) },
         .{},

@@ -188,7 +188,8 @@ pub const Window = extern struct {
     rpt_pending: u32 = 0,
     rpt_limit: u32 = wn.DEFAULTRPTQUEUE,
     /// Its pointer while it is active: a pointerclass object or null for
-    /// the default one, the busy pointer in place of either, or none at
+    /// the default one, one of the system's by name (`WA_PointerType`)
+    /// in place of either, the busy pointer in place of that, or none at
     /// all (`WA_HidePointer`) in place of every one.
     pointer: ?*Object = null,
     pointer_busy: u8 = 0,
@@ -198,7 +199,9 @@ pub const Window = extern struct {
     deferred_busy: u8 = 0,
     deferred_hidden: u8 = 0,
     deferred_ticks: u8 = 0,
-    pad_pointer: [3]u8 = .{ 0, 0, 0 },
+    pointer_type: u8 = 0,
+    deferred_type: u8 = 0,
+    pad_pointer: [1]u8 = .{0},
     deferred_pointer: ?*Object = null,
     /// How its layer paints a part with nothing in it yet - when it opens,
     /// grows, or is uncovered without keeping what was there: the screen's
@@ -1336,9 +1339,9 @@ pub fn hideLayers(ib: *IntuitionBase, w: *Window, hide: bool) void {
 }
 
 /// A window that stops being the active one: its popup goes, a gadget of
-/// it that has the input loses it, its border is drawn the way an
-/// inactive window's is, and it is told. The caller has already taken the
-/// activation off it (`ib.active_window`).
+/// it that has the input loses it, its border and its gadgets are drawn
+/// the way an inactive window's are, and it is told. The caller has
+/// already taken the activation off it (`ib.active_window`).
 pub fn deactivate(ib: *IntuitionBase, o: *Window) void {
     const requests = @import("../requester/_requester.zig");
     // A popup goes when its window stops being the active one.
@@ -1346,6 +1349,7 @@ pub fn deactivate(ib: *IntuitionBase, o: *Window) void {
     @import("../input/_input.zig").windowInactive(ib, o);
     o.flags &= ~WF_ACTIVE;
     drawBorder(ib, o);
+    _gadget.renderForActivation(ib, o);
     send(ib, o, wn.IDCMP_INACTIVEWINDOW, 0);
     @import("../input/_input.zig").windowEvent(ib, o, ie.IECLASS_INACTIVEWINDOW, 0);
 }
@@ -1385,6 +1389,7 @@ pub fn activate(ib: *IntuitionBase, w: *Window) void {
     if (old) |o| deactivate(ib, o);
     w.flags |= WF_ACTIVE;
     drawBorder(ib, w);
+    _gadget.renderForActivation(ib, w);
     @import("../input/pointer.zig").update(ib);
     send(ib, w, wn.IDCMP_ACTIVEWINDOW, 0);
     @import("../input/_input.zig").windowEvent(ib, w, ie.IECLASS_ACTIVEWINDOW, 0);

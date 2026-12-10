@@ -16,20 +16,20 @@
 //! worth a page nobody can read. The table of waves is built once, at
 //! compile time.
 //!
-//! The numbers are fixed point: the table is scaled by 2^13, the pass
-//! across takes 2^11 of that back off, and the pass down takes the rest
-//! off at the end. Each shift rounds rather than cuts, because a whole
-//! picture built out of numbers that were always cut downwards comes out
-//! a shade too dark. The pass down adds up in sixty-four bits, because the
-//! largest block a file may hold would otherwise not fit in thirty-two.
+//! The numbers are fixed point: the table is scaled by 2^13, and both
+//! passes add up in sixty-four bits, nothing taken off between them, so
+//! that the scale is taken off once, at the end. That shift rounds rather
+//! than cuts, because a whole picture built out of numbers that were
+//! always cut downwards comes out a shade too dark. Rounded once, the
+//! sum is the same whichever pass comes first: a block turned or
+//! mirrored along its diagonal comes out as the block it was, turned -
+//! a photo stood up as its Exif says is the photo turned in the file.
+//! Sixty-four bits also hold the largest block a file may hold.
 
 const std = @import("std");
 
 /// How far the table is scaled up.
 const scale_bits = 13;
-/// What the pass across takes back off, so that the pass down starts
-/// from numbers that cannot run away.
-const row_bits = 11;
 
 /// How much of the `u`th wave is at place `x`, scaled by 2^13.
 const waves = makeWaves();
@@ -58,20 +58,20 @@ fn makeWaves() [8][8]i32 {
 /// pixels come out shifted up by half the range and held inside it, as
 /// the format has them.
 pub fn block(from: *const [64]i32, into: [*]u8, stride: usize) void {
-    var across: [64]i32 = undefined;
+    var across: [64]i64 = undefined;
     for (0..8) |y| {
         const row = from[y * 8 ..][0..8];
         for (0..8) |x| {
-            var sum: i32 = 0;
-            for (0..8) |u| sum += waves[u][x] * row[u];
-            across[y * 8 + x] = (sum + (1 << (row_bits - 1))) >> row_bits;
+            var sum: i64 = 0;
+            for (0..8) |u| sum += @as(i64, waves[u][x]) * row[u];
+            across[y * 8 + x] = sum;
         }
     }
     for (0..8) |x| {
         for (0..8) |y| {
             var sum: i64 = 0;
-            for (0..8) |v| sum += @as(i64, waves[v][y]) * across[v * 8 + x];
-            const down = 2 * scale_bits - row_bits;
+            for (0..8) |v| sum += waves[v][y] * across[v * 8 + x];
+            const down = 2 * scale_bits;
             const value = ((sum + (1 << (down - 1))) >> down) + 128;
             into[y * stride + x] = clamp(value);
         }

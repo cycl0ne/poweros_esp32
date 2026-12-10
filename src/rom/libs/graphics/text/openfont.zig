@@ -17,12 +17,12 @@ const TextFont = _text.TextFont;
 /// fn OpenFont(gb: *GraphicsBase, text_attr: *const graphics.TextAttr) ?*TextFont
 /// ```
 ///
-/// SINCE: 0.11. LVO -124.
+/// SINCE: 0.11, a font's tags weighed since 0.59. LVO -124.
 ///
 /// INPUTS:
 /// - `text_attr` - the name, the height - in rows, or in points with
-///   `FPF_POINTS` - the styles and the flags asked for. This ROM has
-///   `POSPAZNAME` at 8 and 16 rows.
+///   `FPF_POINTS` - the styles, the flags and the tags asked for. This
+///   ROM has `POSPAZNAME` at 8 and 16 rows.
 ///
 /// RESULT:
 /// The font, opened, or null if no font on the list has the name, the
@@ -30,12 +30,16 @@ const TextFont = _text.TextFont;
 /// request (`FPF_DESIGNED` asked for and all of them scaled).
 ///
 /// BEHAVIOR:
-/// Every font of the name is weighed with `WeighTAMatch`, and the
-/// heaviest is opened; a perfect match ends the search. So a height that
-/// is not there gets the nearest that is - a smaller one before a larger
+/// Every font of the name is weighed with `WeighTAMatch`, its own `tags`
+/// with it, and the heaviest is opened; a perfect match ends the search,
+/// and of two alike the first on the list is taken. So a height that is
+/// not there gets the nearest that is - a smaller one before a larger
 /// one the same distance off, since text short of its box reads better
-/// than text spilling out of it - and a style asked for is found drawn if
-/// a font of that style exists, or left for the soft styles to make.
+/// than text spilling out of it - a style asked for is found drawn if a
+/// font of that style exists, or left for the soft styles to make, and
+/// a font described by tags - a face of a family at an em - is found by
+/// the same tags, while a request without them takes a font without
+/// them first.
 ///
 /// A font is not made here: asking for 12 rows of pospaz answers pospaz
 /// 8. diskfont.library, asked the same, can load or scale one.
@@ -85,7 +89,7 @@ pub fn OpenFont(gb: *GraphicsBase, text_attr: *const graphics.TextAttr) ?*TextFo
         const name = node.name orelse continue;
         if (gb.utility_base.Strcmp(name, want.name) != 0) continue;
         const target = _text.attrOf(font);
-        const weight = graphics_lib.WeighTAMatch(&want, &target, null);
+        const weight = graphics_lib.WeighTAMatch(&want, &target, font.tags);
         if (weight <= best_weight) continue;
         best = font;
         best_weight = weight;

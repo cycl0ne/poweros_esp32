@@ -75,8 +75,10 @@ const TaskFn = sdk.exec.TaskFn;
 ///
 /// NOTES:
 /// The stack has to be big enough for the register windows the ABI spills
-/// into it, which is why `CreateTask` gives 8 KiB when it is asked for no
-/// size, and never less than 1 KiB, rather than something nominal.
+/// into it and for the interrupts served on it, which is why `CreateTask`
+/// gives 16 KiB on the 32-bit chips and 32 KiB on the 64-bit ones when it
+/// is asked for no size, and never less than 1 KiB, rather than something
+/// nominal.
 ///
 /// BUGS:
 /// None known.

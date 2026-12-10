@@ -24,7 +24,8 @@ const Deallocate = @import("deallocate.zig").Deallocate;
 ///
 /// INPUTS:
 /// - `mh` - the region to take from. The caller's own; one on the system
-///   list is AllocMem's.
+///   list is AllocMem's - since 1.51 it keeps its free space in an index,
+///   its chain (`mh_First`) empty, and Allocate finds nothing there.
 /// - `byte_size` - bytes wanted. Rounded up to `MEM_BLOCKSIZE`, so the
 ///   block that is actually spent may be larger than what was asked for.
 ///

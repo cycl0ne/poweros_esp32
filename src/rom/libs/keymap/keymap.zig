@@ -43,6 +43,7 @@ pub const keymap_library_tag = keymap_init.keymap_library_tag;
 
 const testing = std.testing;
 const kexec = @import("../exec/exec.zig");
+const kunicode = @import("../unicode/unicode.zig");
 
 test {
     _ = keymap_base;
@@ -67,6 +68,7 @@ const NextKeyMap = @import("nextkeymap.zig").NextKeyMap;
 
 fn setUp() !*KeymapBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     const made = kexec.InitResident(kexec.SysBase, &keymap_library_tag, null) orelse return error.NoKeymap;
     return @alignCast(@fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made)))));
 }
@@ -74,6 +76,7 @@ fn setUp() !*KeymapBase {
 fn tearDown(kb: *KeymapBase) !void {
     kexec.Remove(kexec.SysBase, &kb.lib.node);
     kexec.freeLibraryMemory(kexec.SysBase, &kb.lib);
+    kunicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

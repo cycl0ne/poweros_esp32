@@ -234,6 +234,11 @@ pub const Client = struct {
         @as(*align(1) u16, @ptrCast(@as([*]u8, @ptrCast(target.ai_addr.?)) + 2)).* = bsd.htons(client.port);
         const socket = sb.Socket(target.ai_family, bsd.SOCK_STREAM, 0);
         if (socket < 0) return client.socketFailed("Socket");
+        // The rings as long as the device keeps full, while they are
+        // still empty.
+        const ring: i32 = ssh.SSH_SOCKET_BUFFER;
+        _ = sb.SetSockOpt(socket, bsd.SOL_SOCKET, bsd.SO_RCVBUF, &ring, @sizeOf(i32));
+        _ = sb.SetSockOpt(socket, bsd.SOL_SOCKET, bsd.SO_SNDBUF, &ring, @sizeOf(i32));
         if (sb.Connect(socket, target.ai_addr.?, target.ai_addrlen) < 0) {
             _ = client.socketFailed("Connect");
             _ = sb.CloseSocket(socket);

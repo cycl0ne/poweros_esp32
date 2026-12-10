@@ -45,6 +45,7 @@ const dos = sdk.dos;
 const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const filehandler = dos.filehandler;
 const FileSysStartupMsg = filehandler.FileSysStartupMsg;
 const DosEnvec = filehandler.DosEnvec;
@@ -52,7 +53,7 @@ const rdargs = dos.rdargs;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Mount";
-const VERSION_STRING = "\x00$VER: Mount 1.2 (11.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Mount 1.3 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "DEVICE/M,FROM/K";
@@ -217,8 +218,9 @@ fn upper(c: u8) u8 {
 }
 
 /// A device's name in capitals, a character at a time by Unicode's upper
-/// case, as many whole characters as `into` holds.
-fn capitals(name: [*:0]const u8, into: *[max_token:0]u8) void {
+/// case (unicode.library's `UpperChar`), as many whole characters as
+/// `into` holds.
+fn capitals(unicode_base: *UnicodeBase, name: [*:0]const u8, into: *[max_token:0]u8) void {
     const utf8 = sdk.utility.utf8;
     var length: usize = 0;
     while (name[length] != 0) length += 1;
@@ -227,7 +229,7 @@ fn capitals(name: [*:0]const u8, into: *[max_token:0]u8) void {
     var at: usize = 0;
     while (at < text.len) {
         var bytes: [4]u8 = undefined;
-        const taken = utf8.encode(sdk.utility.unicode.upper(utf8.next(text, &at)), &bytes);
+        const taken = utf8.encode(unicode_base.UpperChar(utf8.next(text, &at)), &bytes);
         if (out + taken > max_token - 1) break;
         @memcpy(into[out..][0..taken], bytes[0..taken]);
         out += taken;
@@ -236,13 +238,14 @@ fn capitals(name: [*:0]const u8, into: *[max_token:0]u8) void {
 }
 
 /// The same name, whatever case either is written in: by Unicode's
-/// folding, as utility.library's Stricmp reads it.
-fn sameName(a: [*:0]const u8, b: [*:0]const u8) bool {
+/// folding (unicode.library's `CompareFolded`), as utility.library's
+/// Stricmp reads it.
+fn sameName(unicode_base: *UnicodeBase, a: [*:0]const u8, b: [*:0]const u8) bool {
     var a_length: usize = 0;
     while (a[a_length] != 0) a_length += 1;
     var b_length: usize = 0;
     while (b[b_length] != 0) b_length += 1;
-    return sdk.utility.unicode.equalFolded(a[0..a_length], b[0..b_length]);
+    return unicode_base.CompareFolded(a, a_length, b, b_length) == 0;
 }
 
 /// A copy of the token, for a node to keep.
@@ -329,11 +332,11 @@ fn keywordValue(sys: *ExecBase, dl: *DosBase, entry: *Entry, which: Keyword, s: 
 
 /// The entry as a device on the list. The startup and its environment are
 /// the node's from now on, as the node is the system's.
-fn addNode(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, entry: *const Entry) Problem {
+fn addNode(sys: *ExecBase, dl: *DosBase, unicode_base: *UnicodeBase, name: [*:0]const u8, entry: *const Entry) Problem {
     // A device's name is written in capitals on the list, whatever case it
     // was mounted in, so every entry on it reads the same way.
     var upper_name: [max_token:0]u8 = @splat(0);
-    capitals(name, &upper_name);
+    capitals(unicode_base, name, &upper_name);
     const node = dl.MakeDosEntry(&upper_name, dos.DLT_DEVICE) orelse return .memory;
     // As written: dos looks the name at the end of the path up among the
     // segments, and failing that loads the file from the path - a bare
@@ -379,9 +382,9 @@ fn addNode(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, entry: *const Entr
 /// once nothing runs its handler any more; a handler that has not ended
 /// after a second is left with its node rather than have that taken from
 /// under it.
-fn unmount(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, entry: *const Entry) void {
+fn unmount(sys: *ExecBase, dl: *DosBase, unicode_base: *UnicodeBase, name: [*:0]const u8, entry: *const Entry) void {
     var upper_name: [max_token:0]u8 = @splat(0);
-    capitals(name, &upper_name);
+    capitals(unicode_base, name, &upper_name);
     const flags = dos.LDF_DEVICES | dos.LDF_WRITE;
     var waited: u32 = 0;
     while (true) : (waited += 1) {
@@ -421,7 +424,7 @@ const Scan = enum { device, keyword, equal, argument, done };
 /// The entry for `name` out of `file`. `named` says the file holds a whole
 /// mountlist, where an entry begins with the device's name and a colon;
 /// without it the file is one entry's keywords and nothing else.
-fn mountOne(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, file: [*:0]const u8, named: bool, quiet: bool) i32 {
+fn mountOne(sys: *ExecBase, dl: *DosBase, unicode_base: *UnicodeBase, name: [*:0]const u8, file: [*:0]const u8, named: bool, quiet: bool) i32 {
     const fh = dl.Open(file, dos.MODE_OLDFILE) orelse {
         if (!quiet) _ = Printf(dl, MSG_OPEN, .{ COMMAND_NAME, file });
         return dos.RETURN_FAIL;
@@ -444,7 +447,7 @@ fn mountOne(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, file: [*:0]const 
     while (trouble == .none and state != .done and s.next()) {
         switch (state) {
             .device => {
-                if (sameName(&s.token, &wanted)) found = true;
+                if (sameName(unicode_base, &s.token, &wanted)) found = true;
                 state = .keyword;
             },
             .keyword => {
@@ -521,7 +524,7 @@ fn mountOne(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, file: [*:0]const 
         return dos.RETURN_FAIL;
     }
 
-    switch (addNode(sys, dl, name, &entry)) {
+    switch (addNode(sys, dl, unicode_base, name, &entry)) {
         .none => {},
         .memory => {
             _ = Printf(dl, MSG_NOMEM, .{COMMAND_NAME});
@@ -547,7 +550,7 @@ fn mountOne(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, file: [*:0]const 
             // list: the node goes again, and so does what it was given.
             // The entry can be mounted again once the handler can start.
             const reason = dl.IoErr();
-            unmount(sys, dl, name, &entry);
+            unmount(sys, dl, unicode_base, name, &entry);
             _ = Printf(dl, MSG_NOSTART, .{ COMMAND_NAME, name });
             _ = dl.SetIoErr(reason);
             return dos.RETURN_FAIL;
@@ -557,8 +560,8 @@ fn mountOne(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, file: [*:0]const 
 }
 
 /// A name, without its colon, mounted from wherever it is described.
-fn mount(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, from: ?[*:0]const u8) i32 {
-    if (from) |file| return mountOne(sys, dl, name, file, true, false);
+fn mount(sys: *ExecBase, dl: *DosBase, unicode_base: *UnicodeBase, name: [*:0]const u8, from: ?[*:0]const u8) i32 {
+    if (from) |file| return mountOne(sys, dl, unicode_base, name, file, true, false);
 
     // Its own file first, then the entry of that name in the mountlist.
     var path: [max_token + description_dir.len:0]u8 = @splat(0);
@@ -572,9 +575,9 @@ fn mount(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, from: ?[*:0]const u8
     path[n] = 0;
     if (dl.Lock(&path, dos.SHARED_LOCK)) |lock| {
         dl.UnLock(lock);
-        return mountOne(sys, dl, name, &path, false, false);
+        return mountOne(sys, dl, unicode_base, name, &path, false, false);
     }
-    return mountOne(sys, dl, name, mount_list, true, false);
+    return mountOne(sys, dl, unicode_base, name, mount_list, true, false);
 }
 
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
@@ -583,6 +586,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        _ = dl.PrintFault(dos.ERROR_INVALID_RESIDENT_LIBRARY, COMMAND_NAME);
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(unicode_lib);
+    const unicode_base: *UnicodeBase = @ptrCast(unicode_lib);
 
     var argv: [2]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
@@ -607,7 +616,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         while (name[n] != 0 and n < max_token - 1) : (n += 1) plain[n] = name[n];
         if (n > 0 and plain[n - 1] == ':') n -= 1;
         plain[n] = 0;
-        const rc = mount(sys, dl, &plain, from);
+        const rc = mount(sys, dl, unicode_base, &plain, from);
         if (rc > worst) worst = rc;
     }
     return worst;

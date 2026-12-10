@@ -1,5 +1,6 @@
 TABLE OF CONTENTS
 
+diskfont.library/AddFontData
 diskfont.library/AvailFonts
 diskfont.library/CloseOutlineFont
 diskfont.library/DisposeFontContents
@@ -11,6 +12,84 @@ diskfont.library/NewScaledDiskFont
 diskfont.library/OpenDiskFont
 diskfont.library/OpenOutlineFont
 diskfont.library/OpenOutlineFontTagList
+diskfont.library/RemFontData
+diskfont.library/AddFontData                      diskfont.library/AddFontData
+
+   NAME
+	AddFontData -- A font from memory, added for `DFA_FontData` to name in place of a family's files.
+
+   SYNOPSIS
+	    fn AddFontData(dfb: *DiskfontBase, data: [*]const u8, length: u32, tags: ?[*]const utility.TagItem) ?*diskfont.FontData
+
+   SINCE
+	1.19. LVO -64.
+
+   INPUTS
+	- `data` - the font's file as it came: TrueType, OpenType (`OTTO`),
+	  a collection (`ttcf`), WOFF or WOFF2.
+	- `length` - its length in bytes.
+	- `tags` - none are read yet; null.
+
+   RESULT
+	The font, for `DFA_FontData` in the tags of `OpenDiskFont` and
+	`OpenOutlineFontTagList`; null for bytes of none of the five kinds,
+	a file that is not sound or whose first font truetype.library does
+	not open, one that unpacks past 64 MiB, or without the memory or the
+	libraries it takes.
+
+   BEHAVIOR
+	The library keeps a copy of the file, in memory of the system's: a
+	TrueType or OpenType file and a collection as they are; a WOFF file
+	with each table unpacked by zlib where it was packed; a WOFF2 file's
+	stream unpacked by Brotli and its transformed tables written out
+	again - the glyphs of a transformed `glyf` as TrueType glyphs with
+	`loca` made for them, a transformed `hmtx` with the side bearings it
+	left out read from the glyphs' boxes -, a collection of WOFF2 as a
+	collection. compression.library unpacks them (1.2 for Brotli),
+	opened with the first such font and kept. A file's metadata and its
+	private block are not read. The first font of the file is opened
+	once, to know it is one; a collection is taken as its first font.
+
+	A font named by `DFA_FontData` is the one face there is: no family
+	is read, and the face is the font moved on its axes to the weight and
+	width asked, as a family's face is. The sizes and the outlines made
+	of it read the copy in place.
+
+   CONTEXT
+	- Waits: yes: for another task loading a font, and while
+	  truetype.library and compression.library are loaded the first
+	  time.
+	- Interrupts: no.
+	- Locks: no spinlock may be held.
+	- Process: a Process, the first time, for the libraries; a Task will
+	  do after.
+
+   OWNERSHIP
+	`data` is the caller's again when the call returns. The font is the
+	library's; the caller gives it back with `RemFontData`, once and only
+	once.
+
+   NOTES
+	Of what was removed, what nobody holds is freed at each call.
+
+   BUGS
+	A font of a collection other than the first cannot be named. On a
+	machine of 32 bits compression.library has no Brotli (it keeps the
+	dictionary on 64 bits only), and a WOFF2 font is not added.
+
+   SEE ALSO
+	`RemFontData`, `OpenDiskFont`, `OpenOutlineFontTagList`
+
+   EXAMPLES
+	    const font = dfb.AddFontData(bytes.ptr, @intCast(bytes.len), null) orelse return error.NotAFont;
+	    defer dfb.RemFontData(font);
+	    const tags = [_]utility.TagItem{
+	        .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(font) },
+	        .{ .tag = diskfont.DFA_Em, .data = 16 * 64 },
+	        .{ .tag = utility.TAG_DONE, .data = 0 },
+	    };
+	    const size = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 16, .tags = &tags }) orelse return;
+	    defer gb.CloseFont(size);
 diskfont.library/AvailFonts                        diskfont.library/AvailFonts
 
    NAME
@@ -273,7 +352,7 @@ diskfont.library/OpenOutlineFontTagList
 
    INPUTS
 	- `generic` - which: `GENERIC_SERIF`, `GENERIC_SANS`, `GENERIC_MONO`,
-	  `GENERIC_CURSIVE` or `GENERIC_FANTASY`.
+	  `GENERIC_CURSIVE`, `GENERIC_FANTASY` or, since 1.23, `GENERIC_MATH`.
 	- `into` - where the family's name goes: "serif.font", a NUL after it.
 	- `size` - how many bytes `into` holds.
 
@@ -284,12 +363,14 @@ diskfont.library/OpenOutlineFontTagList
 	it was.
 
    BEHAVIOR
-	font.prefs names them under SERIF, SANS, MONO, CURSIVE and FANTASY.
-	One it leaves out - or all, with no file or a line that cannot be
-	read - is `serif.font`, `sans.font` and `mono.font` for the first
-	three, and none for the other two. The file is read at each call, so
-	the answer is what the prefs say now. Whether the family is in FONTS:
-	is not looked at: the caller finds that out by opening it.
+	font.prefs names them under SERIF, SANS, MONO, CURSIVE, FANTASY and
+	MATH. One it leaves out - or all, with no file or a line that cannot
+	be read - is `serif.font`, `sans.font` and `mono.font` for the first
+	three, `math.font` for MATH, and none for CURSIVE and FANTASY. The
+	file is read at each call, so the answer is what the prefs say now.
+	Whether the family is in FONTS: is not looked at: the caller finds
+	that out by opening it - the 64-bit disks have `math.font`, STIX Two
+	Math, and an ESP32's has not.
 
    CONTEXT
 	- Waits: yes: for the disk.
@@ -456,13 +537,30 @@ diskfont.library/OpenOutlineFontTagList
 
    SINCE
 	1.0, fallback fonts since 1.8, an outline's glyphs made when
-	wanted since 1.9, a variable font's own bold and italic since 1.13.
-	LVO -20.
+	wanted since 1.9, a variable font's own bold and italic since 1.13,
+	a face by its tags and a size at an em since 1.17, a face's glyphs
+	all made when wanted since 1.18, its features, language and palette
+	since 1.19. LVO -20.
 
    INPUTS
 	- `text_attr` - the font's name ("spleen.font", or a path to its
 	  contents file), height - in rows, or in points with `FPF_POINTS` -
-	  style and flags. A height of 0 is 1.
+	  style and flags. A height of 0 is 1. Its `tags` may ask for a face
+	  (since 1.17):
+	  - `DFA_Weight`, `DFA_Stretch`, `DFA_Italic`, `DFA_Axes` and
+	    `DFA_AxisCount` - the face, as `OpenOutlineFontTagList` takes
+	    them; the weight is 700 where it is not given and `FSF_BOLD` is
+	    asked, italic where `FSF_ITALIC` is;
+	  - `DFA_Em` (u32) - the size as the em in 64ths of a pixel, in
+	    place of the height;
+	  - `DFA_Features` (`[*]const truetypeshaping.Feature`) and
+	    `DFA_FeatureCount` (u32) - features its texts are shaped with
+	    (since 1.19);
+	  - `DFA_Language` (`[*:0]const u8`) - the language they are shaped
+	    in, as BCP 47 writes it (since 1.19);
+	  - `DFA_Palette` (u32), `DFA_PaletteColours` and
+	    `DFA_PaletteColourCount` - the palette its outline is opened in,
+	    as `OpenOutlineFontTagList` takes them (since 1.19).
 
    RESULT
 	The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -470,7 +568,44 @@ diskfont.library/OpenOutlineFontTagList
 	and no size drawn.
 
    BEHAVIOR
-	**A font in memory that matches perfectly is answered at once.**
+	**A face asked by its tags** - any of the `DFA_` tags - is the face
+	`OpenOutlineFontTagList` takes for them: of the outline entries of
+	the family and of its faces' families, the nearest width, then the
+	slant, then the nearest weight, a variable font moved on its axes.
+	It is made at the height in rows, or with `DFA_Em` at that em: the
+	outline rendered so that its em is that many pixels, its ascender
+	and its descender each rounded to whole pixels and the line the two
+	together, as a browser lays out text, so the font's height is the
+	line and not the em. A face made already at that size is the one
+	answered. The font is called by the family's name and described by
+	the `DFA_` tags as it is drawn - its weight, width and slant, its
+	em, its place on its axes, its features, language and palette
+	(`TextFont.tags`), which `AskFont` answers and which open it again,
+	here and with graphics' `OpenFont`. What
+	was asked and is not drawn - a bold the family has no face for - a
+	program draws itself with the soft styles, if it will. A face's
+	image holds no glyph but its missing one (since 1.18): every glyph
+	is made the first time a text draws or measures it, and kept with
+	the face (`TextFont.render`) - a page asks for faces at many sizes
+	and draws a few dozen characters in each. A face's texts are shaped
+	with its features and in its language where its outline has layout
+	tables (since 1.19): its `shape` hook passes them to
+	truetypeshaping.library's `ShapeText`, the features as a face keeps
+	them - of two for one tag and the same characters the later, at most
+	32 - and the language as the four letters fonts list it under
+	(`languageOf`), so "de" and "de-AT" ask for the one face. A face
+	asked again with features, a language or a palette is the one made
+	with the same ones: the features in the same order with the same
+	values, the palette's colours too. graphics' text calls draw
+	a face like any font; a program that reads a font's image itself
+	asks without tags, and is given a size whose image is whole. A
+	family with no outline at all is opened as below, its bold and
+	italic asked as styles - a weight of 600 or more is bold - and at
+	the em's whole pixels in rows. Other tags are not read.
+
+	**A font in memory that matches perfectly is answered at once**,
+	unless it is a face made by its tags: a request without them is never
+	answered with one.
 
 	**Bold and italic are the family's own faces where it has them.**
 	Asked for `FSF_BOLD` or `FSF_ITALIC`, the faces installed beside the
@@ -521,7 +656,8 @@ diskfont.library/OpenOutlineFontTagList
 	`FPF_DESIGNED` - loaded, rendered or scaled - and chained in the
 	order written, so graphics' text calls take a character the font has
 	no glyph for from the first of them that has one. A family of the
-	list is itself given the families after it. A family that is not
+	list is itself given the families after it. A face's fallbacks are
+	faces at its size, with its features and language. A family that is not
 	installed, cannot be had at the height, or is in memory as a font a
 	program added, is passed over; a font of the ROM's at the height is
 	taken as it is, and ends the chain. The file is read at each call
@@ -541,7 +677,9 @@ diskfont.library/OpenOutlineFontTagList
 	loaded for as long as that one, opened by anybody or not. A size
 	rendered from an outline keeps the outline open - its font file
 	in memory, one for all the sizes made from it and for every style
-	of a variable font - for as long as the size is loaded.
+	of a variable font - for as long as the size is loaded. The tags are
+	read during the call only; the font's own are the library's, for as
+	long as the font is open.
 
    BUGS
 	None known.
@@ -634,7 +772,7 @@ diskfont.library/OpenOutlineFontTagList
 	    fn OpenOutlineFontTagList(dfb: *DiskfontBase, name: [*:0]const u8, tags: ?[*]const utility.TagItem) ?*diskfont.OutlineFont
 
    SINCE
-	1.16. LVO -60.
+	1.16, the palette since 1.19. LVO -60.
 
    INPUTS
 	- `name` - the family, "sans.font", as `OpenOutlineFont` takes it.
@@ -645,6 +783,16 @@ diskfont.library/OpenOutlineFontTagList
 	  - `DFA_Italic` (bool) - an italic face; default false.
 	  - `DFA_Axes` (`[*]const truetype.AxisValue`) and `DFA_AxisCount`
 	    (u32) - values on a variable font's axes; default none.
+	  - `DFA_Palette` (u32) - the palette of the font's `CPAL` table its
+	    glyphs in colour are painted in (truetype.library's
+	    `GlyphPaints`): a number, or `truetype.PALETTE_LIGHT` or
+	    `truetype.PALETTE_DARK`; default 0 (since 1.19).
+	  - `DFA_PaletteColours` (`[*]const truetype.PaletteColour`) and
+	    `DFA_PaletteColourCount` (u32) - colours of it replaced, at most
+	    256; default none (since 1.19).
+
+	  `DFA_Features` and `DFA_Language` are not read: an outline is
+	  shaped by its caller.
 
    RESULT
 	The outline, for truetype.library's calls, given back with
@@ -674,6 +822,12 @@ diskfont.library/OpenOutlineFontTagList
 	over the weight and the width, and the later of two for one axis
 	over the earlier. An axis the font has not is passed over.
 
+	The outline is opened in the palette asked, its colours replaced as
+	asked (truetype.library's `TTA_Palette` and `TTA_PaletteColours`):
+	an outline of the face in another palette, or with other colours, is
+	another outline of the one file in memory. One asked in the same -
+	the same colours in the same order - is the one answered.
+
 	The outline's `style` says it is bold when it is drawn at 600 or
 	heavier, and italic for an italic face or one leaned on its `slnt`
 	or `ital`; truetype.library's
@@ -693,14 +847,15 @@ diskfont.library/OpenOutlineFontTagList
 
    NOTES
 	diskfont.library opens truetype.library for the first outline it
-	opens.
+	opens. `OpenDiskFont` makes a size of the same face, asked by the same
+	tags in `TextAttr.tags` (since 1.17).
 
    BUGS
 	None known.
 
    SEE ALSO
-	OpenOutlineFont, CloseOutlineFont, FindFamily, GenericFamily,
-	truetype.library/FontMetrics
+	OpenOutlineFont, CloseOutlineFont, OpenDiskFont, FindFamily,
+	GenericFamily, truetype.library/FontMetrics
 
    EXAMPLES
 	    const tags = [_]utility.TagItem{
@@ -710,3 +865,46 @@ diskfont.library/OpenOutlineFontTagList
 	    };
 	    const font = dfb.OpenOutlineFontTagList("sans.font", &tags) orelse return;
 	    defer dfb.CloseOutlineFont(font);
+diskfont.library/RemFontData                      diskfont.library/RemFontData
+
+   NAME
+	RemFontData -- What `AddFontData` added, removed: freed with the last font made of it.
+
+   SYNOPSIS
+	    fn RemFontData(dfb: *DiskfontBase, font: ?*diskfont.FontData) void
+
+   SINCE
+	1.19. LVO -68.
+
+   INPUTS
+	- `font` - what `AddFontData` answered, or null.
+
+   RESULT
+	Nothing.
+
+   BEHAVIOR
+	The font is named by `DFA_FontData` no more: a call that names it
+	after this opens nothing. Every size made of it and every outline of
+	it that nobody holds is freed at once, and the copy of its file with
+	the last of them; a size or an outline still held keeps the copy
+	until it goes - closed, and then freed when memory runs short or at
+	the next `AddFontData` or `RemFontData`. Null, and a font the library
+	does not have or has removed, do nothing.
+
+   CONTEXT
+	- Waits: yes: for another task loading a font.
+	- Interrupts: no.
+	- Locks: no spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The font is no longer the caller's to name.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`AddFontData`
+
+   EXAMPLES
+	    dfb.RemFontData(font);

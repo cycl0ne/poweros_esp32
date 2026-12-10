@@ -300,7 +300,7 @@ fn intoDrawer(d: *Desktop, held: *const Held, into: []const u8, trash: bool) boo
         var from: [dos.path_max + 1:0]u8 = @splat(0);
         const length = run.pathOf(held.drawer, ic, &from) orelse continue;
         // Not into itself, nor where it already is.
-        if (isWithin(&target, &from)) continue;
+        if (isWithin(d, &target, &from)) continue;
         const from_lock = d.dl.Lock(&from, dos.SHARED_LOCK) orelse continue;
         const same_volume = from_lock.volume == target_lock.volume;
         d.dl.UnLock(from_lock);
@@ -317,18 +317,18 @@ fn intoDrawer(d: *Desktop, held: *const Held, into: []const u8, trash: bool) boo
     return any;
 }
 
-/// Whether `inner` is `outer` or inside it, case aside: a drawer is not
-/// moved into itself.
-fn isWithin(inner: [*:0]const u8, outer: [*:0]const u8) bool {
+/// Whether `inner` is `outer` or inside it, case aside (unicode.library's
+/// folding): a drawer is not moved into itself.
+fn isWithin(d: *Desktop, inner: [*:0]const u8, outer: [*:0]const u8) bool {
     const utf8 = utility.utf8;
-    const fold = utility.unicode.fold;
+    const unicode_base = d.unicode_base;
     const inner_text = textOf(inner);
     const outer_text = textOf(outer);
     var at_inner: usize = 0;
     var at_outer: usize = 0;
     while (at_outer < outer_text.len) {
         if (at_inner >= inner_text.len) return false;
-        if (fold(utf8.next(outer_text, &at_outer)) != fold(utf8.next(inner_text, &at_inner))) return false;
+        if (unicode_base.FoldChar(utf8.next(outer_text, &at_outer)) != unicode_base.FoldChar(utf8.next(inner_text, &at_inner))) return false;
     }
     return at_inner == inner_text.len or inner_text[at_inner] == '/';
 }

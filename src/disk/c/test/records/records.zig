@@ -25,7 +25,7 @@ const TagItem = sdk.utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Records";
-const VERSION_STRING = "\x00$VER: Records 1.0 (17.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Records 1.1 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A";
@@ -104,7 +104,7 @@ fn startHelper(dl: *DosBase, job: *Job, ended: *exec.Message, port: *exec.MsgPor
         .{ .tag = dos.NP_Entry, .data = @intFromPtr(&helperEntry) },
         .{ .tag = dos.NP_Name, .data = @intFromPtr("Records helper") },
         .{ .tag = dos.NP_UserData, .data = @intFromPtr(job) },
-        .{ .tag = dos.NP_StackSize, .data = 8192 },
+        .{ .tag = dos.NP_StackSize, .data = 4096 * @sizeOf(usize) },
         .{ .tag = dos.NP_EndMsg, .data = @intFromPtr(ended) },
         .{},
     };

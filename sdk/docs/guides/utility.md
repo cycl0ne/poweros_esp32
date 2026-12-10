@@ -433,80 +433,31 @@ surrogate and a value past U+10FFFF are no UTF-8. `encode`
 writes U+FFFD (`utf8.replacement`) for a surrogate or a value past
 `utf8.last`.
 
-`sdk.utility.unicode` holds the case tables the calls above use:
-`unicode.fold(char)`, `unicode.upper(char)`, `unicode.lower(char)`, and
-`unicode.compareFolded(a, b)` and `unicode.equalFolded(a, b)` over two
-slices, what `Strnicmp` answers. `unicode.base(char)` is the letter a
-letter with marks is written on (`A` for `Ā`), what a font that lacks
-one draws instead. `unicode.compose(first, second)` is the one character
-two are put together as (`é` for `e` and U+0301), null for two that make
-none. `unicode.width(char)` is the cells of a console a
-character takes: 0 for a mark written on the character before it or a
-format character, 2 for a wide one - CJK, kana, Hangul, emoji - and 1
-for the rest; the console and its line editor place text by it, and a
-program that lines text up in a console does too. `unicode.class(char)`
-is what a character is, by its general category: `.upper`, `.lower`,
-`.title` and `.letter` (no case) for the letters, `.digit` for a
-decimal digit of any script, `.number`, `.mark`, `.punctuation`,
-`.symbol`, `.space`, `.separator`, `.control`, `.format`, `.private`,
-and `.unassigned` for what is no character; locale.library's `IsAlpha`
-and the rest are made from it. `unicode.version` names the Unicode
-version the tables are made from.
-
-A text is made of clusters, each what a reader takes for one character:
-a letter with the marks written on it, a carriage return with its line
-feed, a Hangul syllable written as its parts, the consonants a virama
-joins with their vowel sign (`क्षि` is one), the two regional indicators
-of a flag, the pictographs a joiner makes one picture. They are
-Unicode's extended grapheme clusters. `unicode.clusterEnd(text, start)`
-is where the cluster that starts at `start` ends, and
-`unicode.clusterStart(text, at)` where the one starts that the byte at
-`at` is in:
+What a character is - its case, its class, the cells of a console it
+takes, the letter under its marks, how it stands to the emoji - and
+where a text's clusters end is unicode.library's
+([Unicode](unicode.md)), which utility.library opens at its start for
+the case calls above. A program that moves a cursor through a text,
+deletes before it, or cuts a text to a length does it by the library's
+clusters (`ClusterEnd`, `ClusterStart`), never by characters or bytes:
+graphics.library draws, measures and fits a text by the same clusters
+(`TextFit`, `TextXToOffset`).
 
 ```zig
 // The clusters of a text, counted: what a cursor steps over.
 var count: usize = 0;
 var at: usize = 0;
-while (at < text.len) : (at = utility.unicode.clusterEnd(text, at)) count += 1;
+while (at < text.len) : (at = ub.ClusterEnd(text.ptr, text.len, at)) count += 1;
 
 // The text without its last cluster: what Delete at the end leaves.
-const shorter = text[0..utility.unicode.clusterStart(text, text.len - 1)];
+const shorter = text[0..ub.ClusterStart(text.ptr, text.len, text.len - 1)];
 ```
-
-A program that moves a cursor through a text, deletes before it, or
-cuts a text to a length does it by these, never by characters or bytes:
-graphics.library draws, measures and fits a text by the same clusters
-(`TextFit`, `TextXToOffset`). `unicode.part(char)` is what a character
-is in one (`.consonant`, `.linker`, `.regional`, ...), which the two
-calls decide by.
-
-An emoji is a cluster too - a face, a flag of two regional indicators,
-a thumb with its skin tone, a family of three joined by U+200D, a
-keycap of a digit, U+FE0F and U+20E3 - and is drawn either as text or
-as a picture in its own colours. Each has one of the two by default: a
-face is a picture, a heart, a digit and `©` are text. U+FE0F behind a
-character asks for its picture (`❤️`), U+FE0E for its text, and a skin
-tone behind a character that takes one makes a picture of it.
-`unicode.pictured(cluster)` answers which it is for one cluster:
-
-```zig
-// Whether the cluster at `at` is drawn as a picture.
-const end = utility.unicode.clusterEnd(text, at);
-const picture = utility.unicode.pictured(text[at..end]);
-```
-
-`unicode.emoji(char)` is what one character is by itself - `.none`,
-`.text`, `.picture`, `.toned_text` and `.toned_picture` for the ones a
-skin tone may stand behind, `.tone` for the five skin tones - and
-`unicode.selectable(char)` whether a selector behind it is heeded: a
-watch has a text form and a picture, a grinning face only the picture,
-so U+FE0E behind it changes nothing.
 
 ## Text between UTF-8 and Latin-1
 
 The system's strings are UTF-8, and graphics.library draws them as such
 (`Text` and the calls that measure it); so does the console, each
-character in the cells `unicode.width` gives it. What comes from
+character in the cells unicode.library's `CharWidth` gives it. What comes from
 elsewhere - a server's words, a file another system wrote, a name in a
 repository - is mostly UTF-8 too; what is Latin-1 - an ID3v1 tag, an
 older file or server - is made UTF-8 as it comes in, and made Latin-1
@@ -518,7 +469,7 @@ A width or a `.limit` on a `%s` in `RawDoFmt` - and so in `Printf`,
 `kprintf` and the rest that format through it - counts the cells the
 text takes on a console, not its bytes or characters: two for a wide
 character (CJK, kana, an emoji), none for a mark written on the
-character before it (`unicode.width`). `%-20s` lines a column of names
+character before it (`CharWidth`). `%-20s` lines a column of names
 up whatever they are written in; a `.limit` never ends inside a
 character, keeps a character's marks with it, and leaves out a wide
 character that only half fits. `%c` takes a code point and writes it in UTF-8 -

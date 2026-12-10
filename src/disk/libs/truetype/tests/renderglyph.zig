@@ -90,6 +90,86 @@ fn expectSame(tb: *TrueTypeBase, outline: *truetype.Outline, glyph: u32, rows: u
     }
 }
 
+/// The font in `font_bytes` given an em of `units` units - `head`'s
+/// unitsPerEm, where the table directory says `head` is - its line of
+/// 1000 units left as it is.
+fn setUnitsPerEm(font_bytes: []u8, units: u16) !void {
+    const count = std.mem.readInt(u16, font_bytes[4..6], .big);
+    for (0..count) |i| {
+        const record = font_bytes[12 + i * 16 ..][0..16];
+        if (!std.mem.eql(u8, record[0..4], "head")) continue;
+        const at = std.mem.readInt(u32, record[8..12], .big);
+        std.mem.writeInt(u16, font_bytes[at + 18 ..][0..2], units, .big);
+        return;
+    }
+    return error.NoHead;
+}
+
+test "revision 18: a size asked as the em in 64ths of a pixel, the ascender and the descender each rounded (TTSIZE_EM)" {
+    var rig = try built.Rig.up();
+    const sys = rig.sys;
+    const tb = rig.tb;
+    const letters = [_]truetype.CodeRange{.{ .first = 'A', .last = 'C' }};
+
+    // Where an em is the line, an em of whole pixels is a line of as
+    // many rows, to the byte.
+    var out: built.Out = .{};
+    built.buildFont(&out);
+    const line = tb.OpenOutline(&out.bytes, out.len, null) orelse return error.NotRead;
+    for ([_]u32{ 1, 7, 16, 20, 33 }) |rows| {
+        const by_rows = tb.RenderFontImage(line, rows, &letters, letters.len) orelse return error.NoImage;
+        defer sys.FreeVec(by_rows);
+        const by_em = tb.RenderFontImage(line, truetype.TTSIZE_EM | rows * 64, &letters, letters.len) orelse return error.NoImage;
+        defer sys.FreeVec(by_em);
+        const a: [*]const u8 = @ptrCast(by_rows);
+        const b: [*]const u8 = @ptrCast(by_em);
+        try testing.expectEqualSlices(u8, a[0..by_rows.size], b[0..by_em.size]);
+    }
+    tb.CloseOutline(line);
+
+    // An em of 800 units: the line of 1000 is an em and a quarter, the
+    // ascender of 800 an em, the descender of 200 a quarter of one, an
+    // advance of 600 three quarters.
+    var wide: built.Out = .{};
+    built.buildFont(&wide);
+    try setUnitsPerEm(&wide.bytes, 800);
+    const outline = tb.OpenOutline(&wide.bytes, wide.len, null) orelse return error.NotRead;
+    const sizes = [_]struct { em: u32, rows: u32, baseline: u32, advance: i32 }{
+        // 16 pixels: 16 and 4 rows, an advance of 12.
+        .{ .em = 16 * 64, .rows = 20, .baseline = 16, .advance = 12 },
+        // 10.5: the ascender's 10.5 rounded up, the descender's 2.625 to
+        // 3, the advance's 7.875 to 8.
+        .{ .em = 672, .rows = 14, .baseline = 11, .advance = 8 },
+        // 13.296875: 13.3 to 13, 3.32 to 3, 9.97 to 10.
+        .{ .em = 851, .rows = 16, .baseline = 13, .advance = 10 },
+    };
+    for (sizes) |size| {
+        const asked = truetype.TTSIZE_EM | size.em;
+        const image = tb.RenderFontImage(outline, asked, &letters, letters.len) orelse return error.NoImage;
+        defer sys.FreeVec(image);
+        try testing.expectEqual(size.rows, @as(u32, image.height));
+        try testing.expectEqual(size.baseline, @as(u32, image.baseline));
+        for ([_]u32{ 'A', 'B', 'C' }) |code| {
+            const expected = fontimage.find(image, code) orelse return error.NoGlyph;
+            try testing.expectEqual(size.advance, @as(i32, expected.advance));
+            // RenderGlyph at the em is the image's glyph, byte for byte.
+            try expectSame(tb, outline, code - 'A' + 1, asked, image, expected);
+        }
+        // The square stands on the baseline.
+        const square = fontimage.find(image, 'A') orelse return error.NoGlyph;
+        try testing.expectEqual(@as(i32, image.baseline), @as(i32, square.top) + square.rows);
+    }
+    // An em of nothing, one too small for a row, one whose line passes
+    // 4096 rows.
+    for ([_]u32{ 0, 16, 3300 * 64 }) |em| {
+        try testing.expect(tb.RenderFontImage(outline, truetype.TTSIZE_EM | em, &letters, letters.len) == null);
+        var refused = imageOf(96);
+        try testing.expectEqual(truetype.TRUETYPEERR_ROWS, tb.RenderGlyph(outline, 1, truetype.TTSIZE_EM | em, &refused));
+    }
+    tb.CloseOutline(outline);
+    try rig.down();
+}
+
 test "RenderGlyph: a glyph by its number is the glyph of a font image, byte for byte, at every height" {
     var rig = try built.Rig.up();
     const sys = rig.sys;
@@ -111,7 +191,7 @@ test "RenderGlyph: a glyph by its number is the glyph of a font image, byte for 
             try expectSame(tb, outline, code - 'A' + 1, rows, image, expected);
         }
         // Glyph 0 has no ink: the image's default glyph.
-        const missing = fontimage.glyphFor(image, 'z');
+        const missing = fontimage.glyphFor(null, image, 'z');
         try testing.expectEqual(@as(u16, 0), missing.width);
         try expectSame(tb, outline, 0, rows, image, missing);
     }

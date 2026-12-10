@@ -10,6 +10,7 @@ const poweros_userland = @import("poweros_userland");
 const build_boards = @import("boards.zig");
 const build_fetched = @import("fetched.zig");
 const build_release = @import("release.zig");
+const build_kernel = @import("kernel.zig");
 
 const Board = build_boards.Board;
 const Chip = build_boards.Chip;
@@ -37,17 +38,23 @@ const mt7922_files = build_fetched.mt7922_files;
 const mt7922BluetoothDir = build_fetched.mt7922BluetoothDir;
 const cyw43455BluetoothDir = build_fetched.cyw43455BluetoothDir;
 const cyw43455_bluetooth_file = build_fetched.cyw43455_bluetooth_file;
+const unicode_tables_root = build_kernel.unicode_tables_root;
 const mt7922_bluetooth_file = build_fetched.mt7922_bluetooth_file;
 const devanagari_dir = build_fetched.devanagari_dir;
 const disk_fonts = build_fetched.disk_fonts;
 const emojiDir = build_fetched.emojiDir;
 const emoji_file = build_fetched.emoji_file;
 const emoji_languages = build_fetched.emoji_languages;
+const hyphenationDir = build_fetched.hyphenationDir;
+const hyphenation_sets = build_fetched.hyphenation_sets;
+const hyphenation_licences = build_fetched.hyphenation_licences;
 const fontsDir = build_fetched.fontsDir;
 const hasFontFile = build_fetched.hasFontFile;
 const hasFontSources = build_fetched.hasFontSources;
 const iconsDir = build_fetched.iconsDir;
 const liberation_dir = build_fetched.liberation_dir;
+const math_dir = build_fetched.math_dir;
+const math_file = build_fetched.math_file;
 const pciIdsFile = build_fetched.pciIdsFile;
 const vpuDir = build_fetched.vpuDir;
 const chipNames = build_release.chipNames;
@@ -193,6 +200,9 @@ const image_dirs = [_][]const u8{
     // SYS:Tests - files to try the system on, a directory per subject.
     "tests",
     "tests/datatypes",
+    // A page's sheet in a drawer of its own (Backgrounds.html's): on the
+    // 64-bit disks alone, with the page.
+    "tests/datatypes/styles",
     "tests/css",
     // FONTS: - a contents file and a directory of sizes per family;
     // empty without scripts/fetch-fonts.sh, and on a disk without the
@@ -434,6 +444,7 @@ pub const uefi_loader_path = "EFI/BOOT/BOOTX64.EFI";
 /// machines' disks only, with the fonts they are written in. Whether a
 /// board's sets have it is asked apart (`poweros_userland.onDisk`).
 fn dirFor(dir: []const u8, chip: Chip) bool {
+    if (std.mem.eql(u8, dir, "tests/datatypes/styles")) return chip != .esp32s3 and chip != .esp32p4;
     const catalogs = "locale/Catalogs/";
     if (std.mem.startsWith(u8, dir, catalogs)) {
         const language = std.mem.sliceTo(dir[catalogs.len..], '/');
@@ -989,7 +1000,8 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
     const x64_system_disk = make_x64_disk.addPrefixedOutputFileArg("--gpt=", "system-x64.bin");
     make_x64_disk.addArg(b.fmt("--gpt-bytes={d}", .{virt_system_bytes}));
     const disks: DiskImages = .{ .runs = flash_runs ++ .{ make_rv64_disk, make_a64_disk, make_a64v80_disk, make_x64_disk }, .sets = disk_sets };
-    const p4_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.esp32p4 });
+    const tables = b.path(unicode_tables_root);
+    const p4_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.esp32p4, .unicode_tables = tables });
     if (chipOf(board) == .esp32p4) {
         for (poweros_userland.programs) |program| {
             if (!poweros_userland.builtFor(program, .esp32p4)) continue;
@@ -997,10 +1009,10 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             b.getInstallStep().dependOn(&b.addInstallBinFile(p4_disk_dep.namedLazyPath(program.disk), load_file).step);
         }
     }
-    const rv64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.rv64sbi });
-    const a64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64psci });
-    const x64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.x64uefi });
-    const a64v80_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64v80 });
+    const rv64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.rv64sbi, .unicode_tables = tables });
+    const a64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64psci, .unicode_tables = tables });
+    const x64_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.x64uefi, .unicode_tables = tables });
+    const a64v80_disk_dep = b.dependency("poweros_userland", .{ .optimize = optimize, .chip = Chip.a64v80, .unicode_tables = tables });
     // The ESP32s' disk is the flash past the kernel, the 64-bit machines'
     // a RAM disk of its own size.
     for (disks.runs, DiskImages.chips) |run, chip| {
@@ -1159,6 +1171,8 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (!cjk) std.log.info("no Noto Sans CJK Regular and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:cjk-jp, -kr, -sc, -tc and -hk", .{});
         const emoji = hasFontFile(b, dir, devanagari_dir ++ "/" ++ emoji_file) and hasFontFile(b, dir, devanagari_dir ++ "/NotoColorEmoji.licence");
         if (!emoji) std.log.info("no Noto Color Emoji and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:emoji", .{});
+        const math = hasFontFile(b, dir, math_dir ++ "/" ++ math_file) and hasFontFile(b, dir, math_dir ++ "/OFL.txt");
+        if (!math) std.log.info("no STIX Two Math and its licence (scripts/fetch-fonts.sh): the 64-bit disks have no FONTS:math", .{});
         for (disk_fonts) |family| {
             switch (family.set) {
                 .base => {},
@@ -1167,6 +1181,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
                 .arabic => if (!arabic) continue,
                 .cjk => if (!cjk) continue,
                 .emoji => if (!emoji) continue,
+                .math => if (!math) continue,
             }
             // The disks that hold `fonts`: the 64-bit ones every family,
             // an ESP32's the ones that are not `wide`.
@@ -1196,6 +1211,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         if (arabic) wide.file("fonts/arabic.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansArabic.licence" }) });
         if (cjk) wide.file("fonts/cjk.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoSansCJK.licence" }) });
         if (emoji) wide.file("fonts/emoji.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, devanagari_dir ++ "/NotoColorEmoji.licence" }) });
+        if (math) wide.file("fonts/math.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, math_dir ++ "/OFL.txt" }) });
     }
     // SYS:Certificates/Roots - Mozilla's roots, which
     // scripts/fetch-certs.sh fetched, as the trust store tools/anchors
@@ -1252,6 +1268,35 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             onto.file(b.fmt("locale/Emoji/{s}", .{file}), out.path(b, file));
         }
         onto.file("locale/Emoji/unicode.licence", .{ .cwd_relative = b.pathJoin(&.{ dir, "LICENSE" }) });
+    }
+    // LOCALE:Hyphenation/ - the sets of patterns locale.library's
+    // Hyphenate breaks words by, which tools/hyphgen makes of what
+    // scripts/fetch-hyphenation.sh fetched, and the notices they come
+    // under beside them. On the 64-bit disks.
+    if (hyphenationDir(b)) |dir| {
+        const hyphgen = b.addExecutable(.{
+            .name = "hyphgen",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/hyphgen/hyphgen.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+            }),
+        });
+        hyphgen.root_module.addImport("sdk", sdk);
+        const onto: FontPlace = .{ .runs = disks.some(true).runs };
+        onto.drawer("locale/Hyphenation");
+        for (hyphenation_sets) |set| {
+            const run = b.addRunArtifact(hyphgen);
+            run.addArg(set.name);
+            const file = b.fmt("{s}.patterns", .{set.name});
+            const out = run.addOutputFileArg(file);
+            run.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ dir, b.fmt("hyph-{s}.pat.txt", .{set.name}) }) });
+            if (set.exceptions) run.addFileArg(.{ .cwd_relative = b.pathJoin(&.{ dir, b.fmt("hyph-{s}.hyp.txt", .{set.name}) }) });
+            onto.file(b.fmt("locale/Hyphenation/{s}", .{file}), out);
+        }
+        for (hyphenation_licences) |name| {
+            onto.file(b.fmt("locale/Hyphenation/{s}.licence", .{name}), b.path(b.fmt("tools/hyphgen/licences/{s}.licence", .{name})));
+        }
     }
     // DEVS:usb/firmware/aic8800/ - what an AIC8800 Wi-Fi stick's boot ROM
     // is given, as scripts/fetch-aic8800.sh fetched it. On the ESP32-P4's

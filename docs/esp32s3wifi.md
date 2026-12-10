@@ -24,7 +24,7 @@ without them builds everything but this device.
 | `osi/` | the adapter table (`wifi_osi_funcs_t`, 120 words): interrupts, critical sections, semaphores, queues, tasks, timers, memory, time, randomness, the log |
 | `phy/` | the radio front end: its power domain, its clocks, the calibration |
 | `scan.zig` | S2_GETNETWORKS: what a scan found, as a tag list in the caller's pool |
-| `join.zig` | S2_SETOPTIONS and S2_GETNETWORKINFO: joining, leaving, and what the station is joined to; and why it came off a network |
+| `join.zig` | S2_SETOPTIONS, S2_GETNETWORKINFO and S2_GETRADIOBANDS: joining, leaving, and what the station is joined to; and why it came off a network |
 | `link.zig` | frames in and out, and the unit's carrier |
 | `rejoin.zig` | joining again, after a pause, when the station comes off a network it was asked to be on |
 | `wpa/` | the supplicant's table for the libraries: the security elements answered from wpa.library, a protected join prepared, the key handshake's hook, the crypto table |
@@ -66,7 +66,9 @@ the device does may make that task wait.
 A scan is the libraries'; the device turns its records into a tag list.
 
 A join goes through `S2_SETOPTIONS` with the network's name, and a
-passphrase for a protected one. Two tasks share the work, because the
+passphrase for a protected one. The radio has 2.4 GHz alone
+(`S2_GETRADIOBANDS`): bands that leave it out are refused. Two tasks
+share the work, because the
 libraries ask for the security while they associate and their task cannot
 be held up:
 

@@ -34,6 +34,7 @@ const Geometry = layout.Geometry;
 const Chain = table_area.Chain;
 const Place = table_area.Place;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 const entry_bytes = fat.entry_bytes;
 
@@ -201,6 +202,8 @@ pub fn Directory(comptime Media: type) type {
         geo: *const Geometry,
         upcase: *const Upcase,
         ub: *UtilityBase,
+        /// unicode.library, by whose folding a stand-in name is found.
+        unicode_base: *UnicodeBase,
 
         /// Where entry `index` of `dir` lies, or null past its end. `place`
         /// is where the walk along its chain got to, kept between calls.
@@ -321,7 +324,7 @@ pub fn Directory(comptime Media: type) type {
         pub fn find(self: *Self, dir: Dir, wanted: *const names.Wanted, found: *Found) Error!bool {
             var index: u32 = 0;
             while (try self.next(dir, &index, found)) {
-                if (wanted.matches(self.ub, self.upcase, found.name(), found.hash)) return true;
+                if (wanted.matches(self.unicode_base, self.upcase, found.name(), found.hash)) return true;
             }
             return false;
         }

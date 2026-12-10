@@ -47,6 +47,7 @@ pub const LVO = struct {
     pub const PathLength = libraries.lvo(32);
     pub const PathPointAt = libraries.lvo(33);
     pub const PathVertices = libraries.lvo(34);
+    pub const PushBackdropLayer = libraries.lvo(35);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -83,6 +84,7 @@ pub const Fn = struct {
     pub const PathLength = *const fn (*VectorBase, *const vector.Path, ?*const vector.Matrix) callconv(.c) f32;
     pub const PathPointAt = *const fn (*VectorBase, *const vector.Path, ?*const vector.Matrix, f32, *vector.Point, *f32) callconv(.c) bool;
     pub const PathVertices = *const fn (*VectorBase, *const vector.Path, ?[*]vector.Vertex, u32) callconv(.c) u32;
+    pub const PushBackdropLayer = *const fn (*VectorBase, *vector.Canvas, f32, u32) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -256,5 +258,12 @@ pub const VectorBase = opaque {
     /// (vector.Vertex), as many as `room` holds: how many it has. Since 1.5.
     pub fn PathVertices(self: *VectorBase, path: *const vector.Path, vertices: ?[*]vector.Vertex, room: u32) u32 {
         return libraries.call(self, LVO.PathVertices, Fn.PathVertices, .{ path, vertices, room });
+    }
+
+    /// PushBlendLayer, the layer starting as a copy of what lies under it
+    /// rather than clear: CSS's backdrop-filter, the layer filtered and put
+    /// down again. Since 1.6.
+    pub fn PushBackdropLayer(self: *VectorBase, canvas: *vector.Canvas, opacity: f32, mode: u32) i32 {
+        return libraries.call(self, LVO.PushBackdropLayer, Fn.PushBackdropLayer, .{ canvas, opacity, mode });
     }
 };

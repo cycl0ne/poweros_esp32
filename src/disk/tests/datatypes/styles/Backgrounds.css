@@ -1,0 +1,5 @@
+/* Backgrounds.html's sheet, in a drawer of its own: a url() here is
+   read against this sheet's address, so ../Colours.png is the picture
+   beside the page. Two classes, so that its colour wins over the one
+   the page's <style> gives .box after this sheet. */
+.box.from-sheet { background: #cde url(../Colours.png) no-repeat center }

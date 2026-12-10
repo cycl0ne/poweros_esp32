@@ -17,8 +17,9 @@
 //! Both sides are characters: `?` takes one character of the string, a
 //! class's range is a range of code points, and without case
 //! (`ParsePatternNoCase`, `MatchPatternNoCase`) a character matches when
-//! it folds to what the pattern's does - Unicode's simple case folding,
-//! the same whatever language is set, as names are compared everywhere.
+//! it folds to what the pattern's does - Unicode's simple case folding
+//! (unicode.library's `FoldChar`), the same whatever language is set,
+//! as names are compared everywhere.
 //!
 //! The matcher runs the tokens forward and leaves a frame for every
 //! choice it makes - how far `#?` reaches, which alternative, how many
@@ -33,7 +34,7 @@
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 
 const UtilityBase = @import("../utility.zig").UtilityBase;
@@ -98,8 +99,9 @@ const Parser = struct {
     /// The open groups are dest[top..end]; top == end: none.
     top: usize,
     end: usize,
-    /// The characters go in folded.
-    nocase: bool,
+    /// unicode.library, by which the characters go in folded; null:
+    /// they go in as they are.
+    folding: ?*UnicodeBase,
 
     /// Adds a byte to the output.
     ///
@@ -152,18 +154,18 @@ const Parser = struct {
         }
     }
 
-    /// Adds a character to the output in UTF-8, folded for `nocase`.
+    /// Adds a character to the output in UTF-8, folded with `folding`.
     ///
     /// INPUTS:
     /// - `p` - the parse.
     /// - `c` - the character.
     fn put(p: *Parser, c: u32) Error!void {
         var bytes: [4]u8 = undefined;
-        const length = utf8.encode(if (p.nocase) unicode.fold(c) else c, &bytes);
+        const length = utf8.encode(if (p.folding) |unicode_base| unicode_base.FoldChar(c) else c, &bytes);
         for (bytes[0..length]) |byte| try p.store(byte);
     }
 
-    /// A character that stands for itself, folded for `nocase`, as a
+    /// A character that stands for itself, folded with `folding`, as a
     /// complete item.
     ///
     /// INPUTS:
@@ -301,15 +303,16 @@ fn take(src: *[*]const u8) Error!u32 {
 /// INPUTS:
 /// - `source` - the pattern.
 /// - `dest` - the output buffer.
-/// - `nocase` - writes the pattern's characters folded.
+/// - `folding` - unicode.library, which the pattern's characters are
+///   written folded by; null: as they are.
 /// - `wild_star` - whether `*` is a wildcard.
 ///
 /// RESULT:
 /// Whether the pattern has wildcards, or `error.BadTemplate` or
 /// `error.LineTooLong`.
-fn parse(source: [*:0]const u8, dest: []u8, nocase: bool, wild_star: bool) Error!bool {
+fn parse(source: [*:0]const u8, dest: []u8, folding: ?*UnicodeBase, wild_star: bool) Error!bool {
     if (dest.len == 0) return error.LineTooLong;
-    var p: Parser = .{ .dest = dest, .top = dest.len - 1, .end = dest.len - 1, .nocase = nocase };
+    var p: Parser = .{ .dest = dest, .top = dest.len - 1, .end = dest.len - 1, .folding = folding };
     return p.run(source, wild_star) catch |e| {
         dest[0] = 0;
         return e;
@@ -464,11 +467,11 @@ const Stack = struct {
 /// - `class` - the class, after its P_CLASS or P_NOTCLASS.
 /// - `c` - the character; 0 is never taken.
 /// - `negate` - true for P_NOTCLASS.
-/// - `nocase` - a character is also taken when it folds into the class
-///   folded.
-fn inClass(class: [*]const u8, c: u32, negate: bool, nocase: bool) bool {
+/// - `folding` - unicode.library, by which a character is also taken
+///   when it folds into the class folded; null: only as it is.
+fn inClass(class: [*]const u8, c: u32, negate: bool, folding: ?*UnicodeBase) bool {
     if (c == 0) return false;
-    const folded = if (nocase) unicode.fold(c) else c;
+    const folded = if (folding) |unicode_base| unicode_base.FoldChar(c) else c;
     var p = class;
     var found = false;
     while (p[0] != P_CLASS and p[0] != 0) {
@@ -478,10 +481,14 @@ fn inClass(class: [*]const u8, c: u32, negate: bool, nocase: bool) bool {
             const last = charAt(p + 1);
             p += 1 + last.length;
             if (c >= first.char and c <= last.char) found = true;
-            if (nocase and folded >= unicode.fold(first.char) and folded <= unicode.fold(last.char)) found = true;
+            if (folding) |unicode_base| {
+                if (folded >= unicode_base.FoldChar(first.char) and folded <= unicode_base.FoldChar(last.char)) found = true;
+            }
         } else {
             if (c == first.char) found = true;
-            if (nocase and folded == unicode.fold(first.char)) found = true;
+            if (folding) |unicode_base| {
+                if (folded == unicode_base.FoldChar(first.char)) found = true;
+            }
         }
     }
     return found != negate;
@@ -599,19 +606,23 @@ fn isSingle(body: [*]const u8, end: [*]const u8) bool {
 const Matcher = struct {
     stack: Stack,
     /// Characters match when they fold to the same.
-    nocase: bool,
+    /// unicode.library, by which two characters are the same once folded;
+    /// null: only when they are the same.
+    folding: ?*UnicodeBase,
     /// The repeat whose P_REPEND ends an instance now.
     rep: ?*Frame = null,
 
     /// Whether a character of the string is the pattern's: the same, or
-    /// for `nocase` the same once folded.
+    /// with `folding` the same once folded.
     ///
     /// INPUTS:
     /// - `m` - the match.
     /// - `wanted` - the pattern's character.
     /// - `c` - the string's.
     fn same(m: *const Matcher, wanted: u32, c: u32) bool {
-        return wanted == c or (m.nocase and unicode.fold(wanted) == unicode.fold(c));
+        if (wanted == c) return true;
+        const unicode_base = m.folding orelse return false;
+        return unicode_base.FoldChar(wanted) == unicode_base.FoldChar(c);
     }
 
     /// Whether a one-character item - a literal or a class - takes a
@@ -623,7 +634,7 @@ const Matcher = struct {
     /// - `c` - the character of the string.
     fn takes(m: *const Matcher, item: [*]const u8, c: u32) bool {
         const t = item[0];
-        if (t == P_CLASS or t == P_NOTCLASS) return inClass(item + 1, c, t == P_NOTCLASS, m.nocase);
+        if (t == P_CLASS or t == P_NOTCLASS) return inClass(item + 1, c, t == P_NOTCLASS, m.folding);
         return c != 0 and m.same(charAt(item).char, c);
     }
 
@@ -688,7 +699,7 @@ const Matcher = struct {
                 },
                 P_CLASS, P_NOTCLASS => {
                     const here = charAt(str);
-                    if (!inClass(pat, here.char, t == P_NOTCLASS, m.nocase)) return false;
+                    if (!inClass(pat, here.char, t == P_NOTCLASS, m.folding)) return false;
                     pat = classEnd(pat);
                     str += here.length;
                 },
@@ -835,7 +846,7 @@ const Matcher = struct {
 /// OWNERSHIP:
 /// The chunks taken are given back before it returns.
 fn match(ub: *UtilityBase, pattern: [*:0]const u8, string: [*:0]const u8, nocase: bool) Error!bool {
-    var m: Matcher = .{ .stack = .{ .sys = ub.sys_base }, .nocase = nocase };
+    var m: Matcher = .{ .stack = .{ .sys = ub.sys_base }, .folding = if (nocase) ub.unicode_base else null };
     defer m.stack.deinit();
     return m.run(pattern, string);
 }
@@ -853,7 +864,7 @@ fn match(ub: *UtilityBase, pattern: [*:0]const u8, string: [*:0]const u8, nocase
 /// RESULT:
 /// 1 with wildcards, 0 without, -1 on failure.
 pub fn parseWith(ub: *UtilityBase, source: [*:0]const u8, dest: [*]u8, size: usize, nocase: bool) isize {
-    const wild = parse(source, dest[0..size], nocase, ub.wild_star) catch |e| {
+    const wild = parse(source, dest[0..size], if (nocase) ub.unicode_base else null, ub.wild_star) catch |e| {
         setIoErr(ub, code(e));
         return -1;
     };

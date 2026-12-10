@@ -3302,7 +3302,7 @@ Compares at most a given number of bytes of two strings without regard to case.
 **SYNOPSIS**
 
 ```zig
-fn Strnicmp(_: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
+fn Strnicmp(ub: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
 ```
 
 **SINCE**
@@ -3482,7 +3482,7 @@ Turns a character into lower case.
 **SYNOPSIS**
 
 ```zig
-fn ToLower(_: *UtilityBase, character: u32) u32
+fn ToLower(ub: *UtilityBase, character: u32) u32
 ```
 
 **SINCE**
@@ -3540,7 +3540,7 @@ Turns a character into upper case.
 **SYNOPSIS**
 
 ```zig
-fn ToUpper(_: *UtilityBase, character: u32) u32
+fn ToUpper(ub: *UtilityBase, character: u32) u32
 ```
 
 **SINCE**

@@ -21,6 +21,9 @@ pub const KeymapBase = extern struct {
     default: *km.KeyMap,
     /// "deutsch" and "usa".
     rom: [2]km.KeyMapNode,
+    /// unicode.library, opened by the init and kept: a keymap's name is
+    /// found whatever the case of its letters.
+    unicode_base: *sdk.interface.unicode.UnicodeBase,
 };
 
 /// LibExpunge: a module in the ROM stays, and a default keymap may be in

@@ -16,47 +16,77 @@ const Memory = memory_module.Memory;
 
 pub const Error = error{OutOfMemory};
 
+/// A hash being worked out: each field's bits mixed in as a word, which
+/// takes a few instructions where a byte stream's hasher takes a call.
+pub const Hasher = struct {
+    state: u64 = 0,
+
+    fn word(h: *Hasher, x: u64) void {
+        h.state = (std.math.rotl(u64, h.state, 5) ^ x) *% 0x517cc1b727220a95;
+    }
+
+    /// The words mixed once more, so that the low bits, which a table's
+    /// slot is chosen by, depend on every bit of every word.
+    pub fn final(h: Hasher) u64 {
+        var x = h.state;
+        x ^= x >> 33;
+        x *%= 0xff51afd7ed558ccd;
+        x ^= x >> 33;
+        x *%= 0xc4ceb9fe1a85ec53;
+        x ^= x >> 33;
+        return x;
+    }
+};
+
 /// A value's fields hashed: what `equal` compares.
-pub fn hash(comptime T: type, value: *const T, hasher: *std.hash.Wyhash) void {
+pub fn hash(comptime T: type, value: *const T, hasher: *Hasher) void {
     switch (@typeInfo(T)) {
-        .int, .comptime_int => hasher.update(std.mem.asBytes(value)),
-        .bool => hasher.update(&.{@intFromBool(value.*)}),
-        .@"enum" => hasher.update(std.mem.asBytes(&@intFromEnum(value.*))),
+        .int => hashBits(T, value.*, hasher),
+        .bool => hasher.word(@intFromBool(value.*)),
+        .@"enum" => |e| hashBits(e.tag_type, @intFromEnum(value.*), hasher),
         .float => {
             const bits: std.meta.Int(.unsigned, @bitSizeOf(T)) = @bitCast(value.*);
-            hasher.update(std.mem.asBytes(&bits));
+            hashBits(@TypeOf(bits), bits, hasher);
         },
         .pointer => |p| {
             if (p.size == .slice) {
-                const address = @intFromPtr(value.ptr);
-                hasher.update(std.mem.asBytes(&address));
-                hasher.update(std.mem.asBytes(&value.len));
+                hasher.word(@intFromPtr(value.ptr));
+                hasher.word(value.len);
             } else {
-                const address = @intFromPtr(value.*);
-                hasher.update(std.mem.asBytes(&address));
+                hasher.word(@intFromPtr(value.*));
             }
         },
         .optional => |o| switch (@typeInfo(o.child)) {
-            .pointer => {
-                const address: usize = if (value.*) |v| @intFromPtr(v) else 0;
-                hasher.update(std.mem.asBytes(&address));
-            },
+            .pointer => hasher.word(if (value.*) |v| @intFromPtr(v) else 0),
             else => {
                 if (value.*) |v| {
-                    hasher.update(&.{1});
+                    hasher.word(1);
                     hash(o.child, &v, hasher);
-                } else hasher.update(&.{0});
+                } else hasher.word(0);
             },
         },
         .@"struct" => |s| {
             if (s.layout == .@"packed") {
                 const bits: s.backing_integer.? = @bitCast(value.*);
-                hasher.update(std.mem.asBytes(&bits));
+                hashBits(s.backing_integer.?, bits, hasher);
             } else inline for (s.fields) |f| hash(f.type, &@field(value.*, f.name), hasher);
         },
-        .array => |a| for (value) |*item| hash(a.child, item, hasher),
+        .array => |a| if (a.child == u8) {
+            hasher.word(std.hash.Wyhash.hash(0, value));
+        } else for (value) |*item| hash(a.child, item, hasher),
         else => @compileError("intern: no hash for " ++ @typeName(T)),
     }
+}
+
+/// An integer's value mixed in, a word at a time.
+fn hashBits(comptime T: type, value: T, hasher: *Hasher) void {
+    const bits = @bitSizeOf(T);
+    if (bits == 0) return;
+    const U = std.meta.Int(.unsigned, bits);
+    const u: U = @bitCast(value);
+    if (bits <= 64) return hasher.word(u);
+    var shift: usize = 0;
+    while (shift < bits) : (shift += 64) hasher.word(@truncate(u >> @intCast(shift)));
 }
 
 /// Whether two values' fields are the same.
@@ -97,14 +127,14 @@ pub fn equal(comptime T: type, a: *const T, b: *const T) bool {
 }
 
 fn hashOf(comptime T: type, value: *const T) u64 {
-    var hasher = std.hash.Wyhash.init(0);
+    var hasher: Hasher = .{};
     hash(T, value, &hasher);
     return hasher.final();
 }
 
 fn hashSlice(comptime T: type, items: []const T) u64 {
-    var hasher = std.hash.Wyhash.init(0);
-    hasher.update(std.mem.asBytes(&items.len));
+    var hasher: Hasher = .{};
+    hasher.word(items.len);
     for (items) |*item| hash(T, item, &hasher);
     return hasher.final();
 }
@@ -118,6 +148,9 @@ pub fn Set(comptime T: type) type {
 
         slots: []?Slot = &.{},
         count: usize = 0,
+        /// The value given back last: the next is often the same, as an
+        /// element's group often is its parent's or sibling's.
+        last: ?*const T = null,
 
         pub fn deinit(set: *Self, table: Memory) void {
             table.free(?Slot, set.slots);
@@ -128,15 +161,21 @@ pub fn Set(comptime T: type) type {
         pub fn clear(set: *Self) void {
             @memset(set.slots, null);
             set.count = 0;
+            set.last = null;
         }
 
         pub fn intern(set: *Self, table: Memory, values: Memory, value: *const T) Error!*const T {
+            if (set.last) |last| if (equal(T, last, value)) return last;
             const h = hashOf(T, value);
-            if (set.find(h, value)) |found| return found;
+            if (set.find(h, value)) |found| {
+                set.last = found;
+                return found;
+            }
             if ((set.count + 1) * 4 > set.slots.len * 3) try set.grow(table);
             const copy = values.create(T) orelse return error.OutOfMemory;
             copy.* = value.*;
             set.put(.{ .hash = h, .value = copy });
+            set.last = copy;
             return copy;
         }
 
@@ -319,7 +358,7 @@ pub const Arena = struct {
         var chunk = arena.last;
         while (chunk) |c| {
             chunk = c.previous;
-            const block: [*]align(8) u8 = @ptrCast(c);
+            const block: [*]align(8) u8 = @ptrCast(@alignCast(c));
             arena.backing.freeFn(arena.backing.context, block, c.size);
         }
         arena.last = null;
@@ -331,7 +370,7 @@ pub const Arena = struct {
         const size = std.mem.alignForward(usize, bytes, 8);
         if (arena.last) |chunk| {
             if (arena.used + size <= chunk.size) {
-                const base: [*]align(8) u8 = @ptrCast(chunk);
+                const base: [*]align(8) u8 = @ptrCast(@alignCast(chunk));
                 const at = base + arena.used;
                 arena.used += size;
                 return @alignCast(at);

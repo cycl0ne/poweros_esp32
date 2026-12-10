@@ -63,6 +63,13 @@ pub const Network = struct {
         return heard.ssid[0..heard.ssid_len];
     }
 
+    /// Whether it is on one of `bands` (S2BANDF_*; 0 for any): channels
+    /// 1 to 14 are 2.4 GHz, the rest 5 GHz.
+    pub fn onBands(heard: *const Network, bands: u32) bool {
+        const band = if (heard.channel <= 14) wireless.S2BANDF_2GHZ else wireless.S2BANDF_5GHZ;
+        return bands == 0 or bands & band != 0;
+    }
+
     /// How a station proves it may join (`wireless.S2AUTH_*`).
     pub fn authMode(heard: *const Network) u32 {
         const suites = rsnSuites(heard.rsn[0..heard.rsn_len]) orelse {
@@ -249,13 +256,28 @@ pub const Heard = struct {
         return heard.networks[0..heard.count];
     }
 
-    /// The strongest access point of the network `ssid`.
-    pub fn strongest(heard: *const Heard, ssid: []const u8) ?*const Network {
+    /// The access point of the network `ssid` to join, on one of `bands`
+    /// (S2BANDF_*; 0 for any): the strongest, one on 5 GHz counted
+    /// `five_bonus_db` stronger while it is heard at `five_well_dbm` or
+    /// better - the faster band, and the one a network on both steers its
+    /// stations to.
+    pub fn strongest(heard: *const Heard, ssid: []const u8, bands: u32) ?*const Network {
         var best: ?*const Network = null;
         for (heard.list()) |*known| {
-            if (!std.mem.eql(u8, known.name(), ssid)) continue;
-            if (best == null or known.rssi > best.?.rssi) best = known;
+            if (!std.mem.eql(u8, known.name(), ssid) or !known.onBands(bands)) continue;
+            if (best == null or rank(known) > rank(best.?)) best = known;
         }
         return best;
     }
+
+    fn rank(known: *const Network) i32 {
+        const on_five = known.channel > 14;
+        const bonus: i32 = if (on_five and known.rssi >= five_well_dbm) five_bonus_db else 0;
+        return @as(i32, known.rssi) + bonus;
+    }
 };
+
+/// How much stronger a 5 GHz access point counts, while it is heard at
+/// least this well.
+const five_bonus_db = 10;
+const five_well_dbm = -70;

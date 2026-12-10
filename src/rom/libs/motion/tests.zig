@@ -18,6 +18,7 @@ const motion_library_tag = motion_init.motion_library_tag;
 const testing = std.testing;
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const Clocked = _clock.Clocked;
 
 test {
@@ -33,6 +34,7 @@ test {
 
 fn setUp() !*MotionBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const made = kexec.InitResident(kexec.SysBase, &motion_library_tag, null) orelse return error.NoMotion;
     return @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));

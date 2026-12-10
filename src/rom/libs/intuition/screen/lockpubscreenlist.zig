@@ -8,7 +8,7 @@ const IntuitionBase = @import("../intuition.zig").IntuitionBase;
 const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
 const lock = _screen.lock;
-const unlock = _screen.unlock;
+const pubLock = _screen.pubLock;
 
 /// Holds the list of public screens, and answers it.
 ///
@@ -31,7 +31,7 @@ const unlock = _screen.unlock;
 /// and how many visitors it has.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the screen list's semaphore, then the public screens'.
 /// - Interrupts: no.
 /// - Locks: no spinlock may be held.
 /// - Process: a Task will do; while it holds the list it must not wait for
@@ -64,5 +64,6 @@ const unlock = _screen.unlock;
 /// ```
 pub fn LockPubScreenList(ib: *IntuitionBase) *exec.List {
     lock(ib);
+    pubLock(ib);
     return &ib.pub_screens;
 }

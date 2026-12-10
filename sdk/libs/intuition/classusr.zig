@@ -77,7 +77,8 @@ pub const GadgetInfo = extern struct {
     /// gi_Requester: the requester the gadget is in, or null for one of the
     /// window's own.
     requester: ?*@import("requesters.zig").Requester = null,
-    /// gi_DrInfo: the screen's pens.
+    /// gi_DrInfo: the screen's pens - for a window that is not the active
+    /// one, the screen's with `DRIF_INACTIVE`, its choices drawn in grey.
     draw_info: *@import("screens.zig").DrawInfo,
     /// gi_Pens: the window's own two pens, which is what a gadget draws
     /// itself in when it wants to look like the window it is on rather than

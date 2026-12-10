@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language slovenscina
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Slovenian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+ni pomnilnika
+MSG_BREAK
+ustavljeno
+MSG_END
+vzorec se konča znotraj ubežnega zaporedja, razreda ali skupine
+MSG_ESCAPE
+ubežno zaporedje, ki ne pomeni ničesar
+MSG_CLASS
+znak ali operacija, ki je razred tam ne more imeti
+MSG_RANGE
+obseg razreda, ki se konča pred začetkom ali ima na koncu razred
+MSG_STRINGS
+nizi v obrnjenem razredu
+MSG_PROPERTY
+take lastnosti Unicode ni ali ta ROM nima množic
+MSG_REPEAT
+kvantifikator brez česar koli za ponavljanje
+MSG_COUNT
+število, ki ni zapisano v celoti ali se konča pod svojim začetkom
+MSG_SYNTAX
+osamljen oglati ali zaviti oklepaj
+MSG_GROUP
+"(?", ki mu ne sledi nič, s čimer se začne skupina
+MSG_MODIFIER
+modifikatorji ponovljeni, manjkajoči ali hkrati dodani in odvzeti
+MSG_NAME
+ime skupine, ki ni ime, je uporabljeno dvakrat ali ne poimenuje nobene skupine
+MSG_BACKREF
+povratni sklic čez skupine
+MSG_GROUPS
+več kot 255 skupin
+MSG_NESTING
+skupine ali razredi pregloboko drug v drugem
+MSG_PAREN
+oklepaj brez svojega para
+MSG_QUANTIFIERS
+kvantifikatorji pregloboko drug v drugem
+MSG_BRACE
+"\\p" ali "\\q" brez zavitih oklepajev
+MSG_SIZE
+vzorec je prevelik
+MSG_UNKNOWN
+vzorec ni uspel (%d)

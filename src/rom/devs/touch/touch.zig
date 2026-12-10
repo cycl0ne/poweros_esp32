@@ -65,8 +65,8 @@ const BoardPin = expansion.BoardPin;
 
 pub const DEVICE_NAME = touch.TOUCHNAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 2;
-const BUILD_DATE = "22.10.2026";
+const DEVICE_REVISION = 3;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -76,7 +76,9 @@ const vec = exec.libraries.vec;
 
 /// Above ordinary tasks, so a finger is followed while a program computes.
 const task_pri = 10;
-const stack_size = 4096;
+/// The task's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on
+/// the 64-bit ones, with room for the interrupts served on it.
+const stack_size = 4096 * @sizeOf(usize);
 /// Which controller the board has: its touch part's chip. A GT911 of its
 /// own, or the ST7123 built into the panel.
 const Controller = enum(u8) { none, gt911, panel };

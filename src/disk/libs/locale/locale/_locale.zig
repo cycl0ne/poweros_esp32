@@ -354,7 +354,7 @@ fn readLanguage(lb: *LocaleBase, ext: *ExtLocale, file: File) bool {
             var letters: [256]u8 = undefined;
             if (file.foreign and utf8.cp1252Length(pair.value) > letters.len) return fail(dl, dos.ERROR_OBJECT_WRONG_TYPE);
             const groups = if (!file.foreign) pair.value else letters[0..utf8.fromCp1252(pair.value, &letters)];
-            if (!placeAfter(ext, letter - 'A', groups)) return fail(dl, dos.ERROR_OBJECT_WRONG_TYPE);
+            if (!placeAfter(lb.unicode_base, ext, letter - 'A', groups)) return fail(dl, dos.ERROR_OBJECT_WRONG_TYPE);
         }
     }
     rank(ext);
@@ -580,7 +580,7 @@ fn pathOf(into: []u8, dir: []const u8, name: []const u8, suffix: []const u8) ?[*
 /// the next after them, and so on; false for anything that is not a
 /// letter, more than seven groups, or more letters than a locale keeps.
 /// A letter placed again takes the later place.
-fn placeAfter(ext: *ExtLocale, letter: u8, groups: []const u8) bool {
+fn placeAfter(unicode_base: *sdk.interface.unicode.UnicodeBase, ext: *ExtLocale, letter: u8, groups: []const u8) bool {
     var slot: u32 = 1;
     var at: usize = 0;
     next_letter: while (at < groups.len) {
@@ -591,8 +591,8 @@ fn placeAfter(ext: *ExtLocale, letter: u8, groups: []const u8) bool {
             continue;
         }
         if (char == ' ') continue;
-        if (!_chars.is(char, _chars.alpha)) return false;
-        const placed = _base.Placed{ .char = utility.unicode.fold(char), .place = @as(u32, letter) * _base.letter_slots + slot };
+        if (!_chars.is(unicode_base, char, _chars.alpha)) return false;
+        const placed = _base.Placed{ .char = unicode_base.FoldChar(char), .place = @as(u32, letter) * _base.letter_slots + slot };
         for (ext.placed[0..ext.placed_count]) |*known| {
             if (known.char != placed.char) continue;
             known.* = placed;

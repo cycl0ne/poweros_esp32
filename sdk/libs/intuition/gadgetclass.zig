@@ -36,7 +36,7 @@
 const graphics = @import("../graphics/graphics.zig");
 const utility = @import("../utility/utility.zig");
 const utf8 = utility.utf8;
-const unicode = utility.unicode;
+const UnicodeBase = @import("../../interface/unicode.zig").UnicodeBase;
 const classusr = @import("classusr.zig");
 const ie = @import("../../devices/inputevent.zig");
 const MethodID = classusr.MethodID;
@@ -206,6 +206,15 @@ pub const GA_ClipRect = GA_Dummy + 0x33;
 /// release - canvas.gadget; one that waits for the select button's would
 /// hold the input until then. Since intuition 0.104.
 pub const GA_MenuButton = GA_Dummy + 0x34;
+/// (BOOL) Tell it of the pointer's moves over it while nothing is held
+/// (`GM_HOVER`), and show the pointer it answers while the pointer is
+/// over it: a page that lights what is under the pointer and shows the
+/// hand over a link. strgclass's gadgets are made with it. `OM_NEW`,
+/// `OM_SET`, `OM_GET`; since intuition 1.124. A gadget that has the input
+/// with no button held - a line of text being typed into - holds
+/// nothing: the moves are told while it has it, to it and to the others,
+/// since intuition 1.129.
+pub const GA_HoverMoves = GA_Dummy + 0x35;
 
 // --- the gadget -------------------------------------------------------------
 
@@ -312,6 +321,9 @@ pub const GFLG_TYPING: u32 = 1 << 15;
 /// one drawn as `imageclass.PART_TOOL`, flat until pointed at - as it
 /// makes the gadget.
 pub const GFLG_HOVERLOOK: u32 = 1 << 16;
+/// It is told of the pointer's moves over it while nothing is held
+/// (`GA_HoverMoves`, `GM_HOVER`). Since intuition 1.124.
+pub const GFLG_HOVERMOVES: u32 = 1 << 17;
 
 /// Whether a class should move a gadget rather than change it at once:
 /// neither the gadget (`GA_Animate`) nor its screen (`SA_Animate`) said
@@ -419,6 +431,32 @@ pub const GM_WHEEL: MethodID = 9;
 /// window closing. Its gadgets are the gadget's to take back. The answer
 /// is not read.
 pub const GM_POPDOWN: MethodID = 10;
+/// `GpHover`: the pointer moved over you with nothing held, or left you
+/// (`GMHF_LEAVE`). Sent only to a gadget made with `GA_HoverMoves`, the
+/// innermost under the pointer - a member of a group itself -, in the
+/// window under the pointer, active or not. Answer the pointer intuition
+/// shows while the pointer is over you, a `windows.POINTERTYPE_*`: 0 for
+/// the window's own. The answer to a leave is not read. Since intuition
+/// 1.124. A gadget that has the input with no button held holds nothing:
+/// since intuition 1.129 it and the others hear the moves while it has
+/// it - the gadget with the input between its `GM_HANDLEINPUT`s.
+pub const GM_HOVER: MethodID = 11;
+
+/// GM_HOVER.
+pub const GpHover = extern struct {
+    method_id: MethodID = GM_HOVER,
+    gadget_info: ?*GadgetInfo,
+    /// Where the pointer is, relative to the gadget's box; where it was
+    /// last over it, for a leave.
+    mouse: graphics.Point,
+    /// `GMHF_*`.
+    flags: u32 = 0,
+};
+
+/// GM_HOVER's `flags`: the pointer left you - for another gadget, a
+/// window's edge, another window -, or you were taken out of the
+/// window.
+pub const GMHF_LEAVE: u32 = 1 << 0;
 
 /// GM_DOMAIN's `which`: the smallest a gadget can be and still work, the
 /// size it looks right at, and the largest it is any use at.
@@ -588,6 +626,10 @@ pub const GpKey = extern struct {
     gadget_info: ?*GadgetInfo = null,
     /// The character, as IDCMP_VANILLAKEY gave it.
     key: u32 = 0,
+    /// The same case folded (unicode.library's `FoldChar`), which is what
+    /// a gadget's key is compared with: the window folds it, so that a
+    /// key matches whatever case it is typed in.
+    folded: u32 = 0,
     /// The qualifiers as they were. A gadget that steps through choices
     /// steps back with a Shift key held.
     qualifier: u32 = 0,
@@ -609,18 +651,12 @@ pub const GMKR_VERIFY: usize = 1 << 1;
 /// would.
 pub const GMKR_ACTIVATE: usize = 1 << 2;
 
-/// The character a `GM_KEY` names, case folded, so that a key matches
-/// whatever case it is typed in; 0 when it is none.
-pub fn keyOf(key: u32) u32 {
-    return unicode.fold(key);
-}
-
 /// Whether a `GM_KEY` is this gadget's: the character is the one the
 /// gadget answers to, and the gadget is not disabled. Every class that
 /// answers `GM_KEY` asks this first.
 pub fn keyIsFor(o: *classusr.Object, k: *const GpKey) bool {
     const g = gadget(o);
-    return g.key != 0 and g.key == keyOf(k.key) and g.flags & GFLG_DISABLED == 0;
+    return g.key != 0 and g.key == k.folded and g.flags & GFLG_DISABLED == 0;
 }
 
 /// Where the key a label marks is: the index in `text` of the character
@@ -669,11 +705,11 @@ pub fn plainLabel(piece: []const u8, underscore: u32, plain: *PlainLabel) bool {
     return true;
 }
 
-/// The key a label names: the character its `_` marks, case folded, or 0
-/// for none.
-pub fn labelKey(text: ?[*:0]const u8) u32 {
+/// The key a label names: the character its `_` marks, case folded by
+/// `unicode_base`'s `FoldChar`, or 0 for none.
+pub fn labelKey(unicode_base: *UnicodeBase, text: ?[*:0]const u8) u32 {
     const at = labelMark(text) orelse return 0;
-    return keyOf(utf8.readZ(text.? + at).char);
+    return unicode_base.FoldChar(utf8.readZ(text.? + at).char);
 }
 
 /// GM_LAYOUT: the room this gadget is measured against has changed.

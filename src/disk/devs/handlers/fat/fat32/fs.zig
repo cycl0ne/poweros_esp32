@@ -80,6 +80,7 @@ const FileInfoBlock = dos.FileInfoBlock;
 const DosPacket = dos.DosPacket;
 const MsgPort = exec.MsgPort;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The largest a file can be.
 const max_size: u64 = 0xFFFF_FFFF;
@@ -189,6 +190,8 @@ pub fn FileSystem(comptime Media: type) type {
 
         media: *Media,
         ub: *UtilityBase,
+        /// unicode.library, by whose folding names are compared.
+        unicode_base: *UnicodeBase,
         /// The handler's port (fl_Task of its locks).
         port: ?*MsgPort = null,
         /// The volume's DosList node (fl_Volume of its locks).
@@ -240,8 +243,8 @@ pub fn FileSystem(comptime Media: type) type {
         name_buf: [fat.ent_name_bytes * 3]u8 = @splat(0),
         name_len: usize = 0,
 
-        pub fn init(media: *Media, ub: *UtilityBase, port: ?*MsgPort) Fs {
-            return .{ .media = media, .ub = ub, .port = port };
+        pub fn init(media: *Media, ub: *UtilityBase, unicode_base: *UnicodeBase, port: ?*MsgPort) Fs {
+            return .{ .media = media, .ub = ub, .unicode_base = unicode_base, .port = port };
         }
 
         pub fn deinit(fs: *Fs) void {
@@ -310,7 +313,7 @@ pub fn FileSystem(comptime Media: type) type {
             };
             errdefer fs.cache.deinit();
             fs.table = Table.init(&fs.cache, &fs.geo);
-            fs.dirs = .{ .cache = &fs.cache, .table = &fs.table, .geo = &fs.geo, .ub = fs.ub };
+            fs.dirs = .{ .cache = &fs.cache, .table = &fs.table, .geo = &fs.geo, .ub = fs.ub, .unicode_base = fs.unicode_base };
             try fs.table.loadHints();
             fs.found_dirty = !try fs.table.clean();
             fs.dirty = false;
@@ -751,7 +754,7 @@ pub fn FileSystem(comptime Media: type) type {
 
             fn find(arrival: Arrival, request: *notify.NotifyRequest) ?*anyopaque {
                 const fs = arrival.fs;
-                if (!_fat.endsIn(fs.ub, notify.Watchers.pathOf(request), arrival.name)) return null;
+                if (!_fat.endsIn(fs.unicode_base, notify.Watchers.pathOf(request), arrival.name)) return null;
                 return fs.watchKey(request);
             }
         };
@@ -760,7 +763,7 @@ pub fn FileSystem(comptime Media: type) type {
         /// when it is not there, or the request names another volume.
         fn watchKey(fs: *Fs, request: *notify.NotifyRequest) ?*Key {
             if (!fs.mounted) return null;
-            if (!_fat.watchedHere(fs.ub, request, fs.volumeName(), fs.device_name)) return null;
+            if (!_fat.watchedHere(fs.unicode_base, request, fs.volumeName(), fs.device_name)) return null;
             const full = request.full_name orelse return null;
             var object: Object = .{};
             fs.locate(0, full, &object) catch return null;

@@ -105,7 +105,9 @@ pub fn BlendPixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pi
         // further in.
         const from_x = src_x + (r.rect.min_x - area.min_x);
         const from_y = src_y + (r.rect.min_y - area.min_y);
-        if (r.bitmap) |bitmap| {
+        // The engine mixes as if what is there covered: a surface that
+        // keeps its alpha is mixed here.
+        if (if (drawing.keepsAlpha(r.surface)) null else r.bitmap) |bitmap| {
             const described = rtg.RtgPixels{ .pixels = pixels, .pitch = pitch, .format = from, .x = from_x, .y = from_y };
             const target = _blit.asRtgRect(r.on(r.rect));
             if (gb.rtg_base.BlendPixels(bitmap, &target, &described, 255) == rtg.errors.RTGERR_OK) {

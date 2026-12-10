@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! AddMemList: hands a block of memory to the system - `CreateMemHeader`
-//! over it, then onto the memory list by priority.
+//! AddMemList: hands a block of memory to the system - a MemHeader over
+//! it with the index its free space is kept in (`_index.create`, since
+//! 1.51), then onto the memory list by priority.
 
 const sdk = @import("sdk");
+const _index = @import("_index.zig");
+const _spares = @import("_spares.zig");
 
 const ExecBase = @import("../exec.zig").ExecBase;
 const MemHeader = sdk.exec.MemHeader;
@@ -28,7 +31,10 @@ const MemHeader = sdk.exec.MemHeader;
 ///
 /// BEHAVIOR:
 /// The region is enqueued by priority, and from that moment any `AllocMem`
-/// whose requirements it satisfies may take memory from it.
+/// whose requirements it satisfies may take memory from it. Since 1.51 its
+/// free space is kept by size, in an index exec puts behind the MemHeader
+/// - some 1.5 KiB for 128 KiB, under 4 KiB for 8 GiB - and its mh_First
+/// is null: a region of a caller's own is `CreateMemHeader`'s.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -59,9 +65,10 @@ const MemHeader = sdk.exec.MemHeader;
 /// ```
 pub fn AddMemList(base: *ExecBase, size: usize, attributes: u32, pri: i8, region: *anyopaque, name: ?[*:0]const u8) ?*MemHeader {
     const sys = base.iface();
-    const mh = sys.CreateMemHeader(size, attributes, pri, region, name) orelse return null;
+    const mh = _index.create(size, attributes, pri, region, name) orelse return null;
     sys.AcquireLock(&base.lock_memory);
     defer sys.ReleaseLock(&base.lock_memory);
     sys.Enqueue(&base.mem_list, &mh.node);
+    _spares.noteRegion(base);
     return mh;
 }

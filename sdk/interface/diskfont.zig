@@ -29,6 +29,8 @@ pub const LVO = struct {
     pub const FindFamily = libraries.lvo(12);
     pub const GenericFamily = libraries.lvo(13);
     pub const OpenOutlineFontTagList = libraries.lvo(14);
+    pub const AddFontData = libraries.lvo(15);
+    pub const RemFontData = libraries.lvo(16);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -45,6 +47,8 @@ pub const Fn = struct {
     pub const FindFamily = *const fn (*DiskfontBase, [*:0]const u8, [*]u8, u32) callconv(.c) bool;
     pub const GenericFamily = *const fn (*DiskfontBase, u32, [*]u8, u32) callconv(.c) bool;
     pub const OpenOutlineFontTagList = *const fn (*DiskfontBase, [*:0]const u8, ?[*]const utility.TagItem) callconv(.c) ?*diskfont.OutlineFont;
+    pub const AddFontData = *const fn (*DiskfontBase, [*]const u8, u32, ?[*]const utility.TagItem) callconv(.c) ?*diskfont.FontData;
+    pub const RemFontData = *const fn (*DiskfontBase, ?*diskfont.FontData) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -56,8 +60,9 @@ pub const DiskfontBase = opaque {
     }
 
     /// The font nearest to `text_attr`: from memory, loaded from FONTS:, or
-    /// scaled from another size unless FPF_DESIGNED is asked. Null if the
-    /// font has no size that will do.
+    /// scaled from another size unless FPF_DESIGNED is asked; with DFA_ tags
+    /// the face CSS would take, at rows or at an em. Null if the font has no
+    /// size that will do.
     pub fn OpenDiskFont(self: *DiskfontBase, text_attr: *const graphics.TextAttr) ?*graphics.TextFont {
         return libraries.call(self, LVO.OpenDiskFont, Fn.OpenDiskFont, .{text_attr});
     }
@@ -124,5 +129,19 @@ pub const DiskfontBase = opaque {
     /// at the place asked. Null if it has no outline. Since 1.16.
     pub fn OpenOutlineFontTagList(self: *DiskfontBase, name: [*:0]const u8, tags: ?[*]const utility.TagItem) ?*diskfont.OutlineFont {
         return libraries.call(self, LVO.OpenOutlineFontTagList, Fn.OpenOutlineFontTagList, .{ name, tags });
+    }
+
+    /// A font from memory - TrueType, OpenType, a collection, WOFF or WOFF2 -
+    /// added for DFA_FontData to name in place of a family's files: the
+    /// library's copy, WOFF and WOFF2 unpacked. Null for bytes of no font
+    /// it opens. Since 1.19.
+    pub fn AddFontData(self: *DiskfontBase, data: [*]const u8, length: u32, tags: ?[*]const utility.TagItem) ?*diskfont.FontData {
+        return libraries.call(self, LVO.AddFontData, Fn.AddFontData, .{ data, length, tags });
+    }
+
+    /// What AddFontData added, removed: freed with the last font made of
+    /// it. Null does nothing. Since 1.19.
+    pub fn RemFontData(self: *DiskfontBase, font: ?*diskfont.FontData) void {
+        return libraries.call(self, LVO.RemFontData, Fn.RemFontData, .{font});
     }
 };

@@ -23,7 +23,10 @@ const surfaceFor = _rastport.surfaceFor;
 /// fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 /// ```
 ///
-/// SINCE: 0.2, `RPTAG_TextDirection` since 0.42. LVO -20.
+/// SINCE: 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+/// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+/// LVO -20.
 ///
 /// INPUTS:
 /// - `tag_list` - what to make it on and what state to give it, or null
@@ -38,7 +41,17 @@ const surfaceFor = _rastport.surfaceFor;
 ///     something a person can see.
 ///   - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
 ///   - `RPTAG_TextDirection` - how its text reads, default
-///     `TEXTDIR_LEFT_TO_RIGHT`.
+///     `TEXTDIR_LEFT_TO_RIGHT`; from right to left, drawn from the
+///     point leftwards since 0.61 (`Text`).
+///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+///     pixel) - what its text calls put after each cluster and after
+///     each word separator; default 0.
+///   - `RPTAG_TextOrientation` - along a line or down a column, default
+///     `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
+///   - `RPTAG_FractionalText` (`bool`) - its text set from advances in
+///     64ths of a pixel; default not.
+///   - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
+///     point stands past the cursor; default 0, as any other value.
 ///
 ///   The first of Surface, BitMap and Board that is present wins; with
 ///   none of them the View is used.
@@ -181,6 +194,11 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
         .font = @ptrFromInt(ub.GetTagData(graphics.RPTAG_Font, 0, tags)),
         .text_style = @truncate(ub.GetTagData(graphics.RPTAG_TextStyle, graphics.FS_NORMAL, tags)),
         .text_direction = if (ub.GetTagData(graphics.RPTAG_TextDirection, graphics.TEXTDIR_LEFT_TO_RIGHT, tags) == graphics.TEXTDIR_RIGHT_TO_LEFT) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT,
+        .text_orientation = orientationOf(ub.GetTagData(graphics.RPTAG_TextOrientation, graphics.TEXTORIENT_HORIZONTAL, tags)),
+        .letter_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_LetterSpacing, 0, tags)))),
+        .word_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_WordSpacing, 0, tags)))),
+        .fractional_text = ub.GetTagData(graphics.RPTAG_FractionalText, 0, tags) != 0,
+        .text_fraction = fractionOf(ub.GetTagData(graphics.RPTAG_TextFraction, 0, tags)),
         .area_points = null,
         .area_max = 0,
         .area_count = 0,
@@ -206,3 +224,15 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
 const default_fg: usize = 0xFFFF_FFFF;
 
 const default_bg: usize = 0xFF00_0000;
+
+/// The `TEXTORIENT_` value a tag gives, or `TEXTORIENT_HORIZONTAL` for
+/// one there is none of.
+fn orientationOf(value: usize) u32 {
+    return if (value <= graphics.TEXTORIENT_SIDEWAYS_LEFT) @intCast(value) else graphics.TEXTORIENT_HORIZONTAL;
+}
+
+/// `RPTAG_TextFraction`'s value as a RastPort is made with it: 0 to 63,
+/// any other 0.
+fn fractionOf(data: usize) i32 {
+    return if (data < 64) @intCast(data) else 0;
+}

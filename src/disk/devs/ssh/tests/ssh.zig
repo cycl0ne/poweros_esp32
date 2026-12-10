@@ -586,11 +586,16 @@ test "a login by password, a shell, data both ways, an interrupt, the exit" {
     try testing.expectEqualStrings("hello", output.string());
 
     // Reading a ring's half gives the window back.
-    var many: [channel_file.ring_bytes / 2]u8 = @splat('x');
+    // The window is long (1 MiB on a 64-bit machine): its bytes from the
+    // heap, not the test's stack.
+    const many = try testing.allocator.alloc(u8, channel_file.ring_bytes / 2);
+    defer testing.allocator.free(many);
+    @memset(many, 'x');
     var at: usize = 0;
     while (at < many.len) : (at += 200) client.data(many[at..@min(many.len, at + 200)]);
-    var drained: [channel_file.ring_bytes]u8 = undefined;
-    try testing.expectEqual(many.len, server.read(&drained));
+    const drained = try testing.allocator.alloc(u8, channel_file.ring_bytes);
+    defer testing.allocator.free(drained);
+    try testing.expectEqual(many.len, server.read(drained));
     client.pump();
     var adjust = wire.Reader{ .bytes = try client.expect(transport.msg_channel_window_adjust), .at = 1 };
     _ = adjust.uint32();
@@ -851,15 +856,17 @@ test "the client: the hybrid exchange, a key login, a shell, data both ways, the
     // More than a window's worth goes, as the reader gives it back.
     var sent: usize = 0;
     var got: usize = 0;
-    var many: [3 * channel_file.ring_bytes]u8 = undefined;
-    for (&many, 0..) |*byte, index| byte.* = @truncate(index * 7);
-    var back: [3 * channel_file.ring_bytes]u8 = undefined;
+    const many = try testing.allocator.alloc(u8, 3 * channel_file.ring_bytes);
+    defer testing.allocator.free(many);
+    for (many, 0..) |*byte, index| byte.* = @truncate(index * 7);
+    const back = try testing.allocator.alloc(u8, 3 * channel_file.ring_bytes);
+    defer testing.allocator.free(back);
     while (got < many.len) {
         if (sent < many.len) sent += server.write(many[sent..]);
         pair.pump();
         got += client.read(back[got..]);
     }
-    try testing.expectEqualSlices(u8, &many, &back);
+    try testing.expectEqualSlices(u8, many, back);
 
     client.windowChange(120, 40);
     pair.pump();

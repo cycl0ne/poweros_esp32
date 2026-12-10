@@ -77,9 +77,12 @@ graphics.library/Text
 graphics.library/TextExtent
 graphics.library/TextFit
 graphics.library/TextFitted
+graphics.library/TextGlyphs
 graphics.library/TextLength
+graphics.library/TextLength64
 graphics.library/TextOffsetToX
 graphics.library/TextXToOffset
+graphics.library/TilePixelArray
 graphics.library/UnlockFonts
 graphics.library/WeighTAMatch
 graphics.library/WriteLUTPixelArray
@@ -102,8 +105,9 @@ graphics.library/XorRegionRegion
    INPUTS
 	- `font` - a font somebody built: `node.name` its name, `image` its
 	  glyphs, `fallback` the font with the characters it lacks, `render`
-	  the hook that makes the glyphs the image does not hold. The name,
-	  height and style are what `OpenFont` weighs.
+	  the hook that makes the glyphs the image does not hold, `tags` more
+	  that describes it (since 0.59). The name, height, style, flags and
+	  tags are what `OpenFont` weighs.
 
    RESULT
 	False if it is already on the list, if its image does not hold
@@ -136,11 +140,11 @@ graphics.library/XorRegionRegion
 	- Process: a Task will do.
 
    OWNERSHIP
-	The font, its name, its image and its hook stay the caller's. The
-	library only holds it on a list, and `RemFont` takes it off again;
-	the caller frees it after that, never before. The glyphs the hook
-	made are the library's, in memory of the system's, and `RemFont`
-	frees them; `TextFont.cache` is the library's to write.
+	The font, its name, its image, its hooks and its tags stay the
+	caller's. The library only holds it on a list, and `RemFont` takes it
+	off again; the caller frees it after that, never before. The glyphs
+	the hook made are the library's, in memory of the system's, and
+	`RemFont` frees them; `TextFont.cache` is the library's to write.
 
    NOTES
 	The hook runs on the stack of whatever task draws the text, and
@@ -165,7 +169,7 @@ graphics.library/XorRegionRegion
 	    fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 
    SINCE
-	0.5. LVO -40.
+	0.5, `BMTAG_Alpha` since 0.63. LVO -40.
 
    INPUTS
 	- `tag_list` - what to make:
@@ -177,6 +181,10 @@ graphics.library/XorRegionRegion
 	    is.
 	  - `BMTAG_Clear` (bool) - zero it. Otherwise its contents are whatever
 	    the memory held.
+	  - `BMTAG_Alpha` (bool, since 0.63) - a layer that keeps its alpha
+	    (`PIXMAPF_ALPHA`), cleared to nothing: `bgra32`, or `rgba32` where
+	    `BMTAG_Format` asks for it. A Friend's format does not count for
+	    it.
 
 	  With neither Format nor Friend it is rgb565.
 
@@ -184,7 +192,8 @@ graphics.library/XorRegionRegion
 	A `Surface` to make a RastPort on with `RPTAG_Surface`, or null: no
 	memory, a zero width or height, or a format no pen can be packed for -
 	which is refused here rather than handed back to fail at the first
-	drawing call.
+	drawing call. `BMTAG_Alpha` with a format other than `bgra32` or
+	`rgba32` is refused too (`GERR_BAD_FORMAT`).
 
    BEHAVIOR
 	The memory is the machine's, not the board's. A board's display memory
@@ -196,6 +205,12 @@ graphics.library/XorRegionRegion
 	The header and the pixels are one allocation, the pixels on a cache-line
 	boundary behind the header - so there is no second pointer and no flag
 	saying who owns what.
+
+	A bitmap made with `BMTAG_Alpha` starts with every pixel 0: nothing
+	there. What is drawn on it lands as one layer over another (see
+	`PIXMAPF_ALPHA`), so where nothing was drawn it stays clear, and
+	`BlendPixelArray` lays it over a window afterwards as it is - the
+	layer a page draws a group with opacity or a shadow into.
 
    CONTEXT
 	- Waits: no.
@@ -605,13 +620,14 @@ graphics.library/XorRegionRegion
 	    fn AskFont(_: *GraphicsBase, rp: *RastPort, text_attr: *graphics.TextAttr) void
 
    SINCE
-	0.19. LVO -284.
+	0.19, the font's tags since 0.59. LVO -284.
 
    INPUTS
 	- `rp` - the RastPort.
 	- `text_attr` - where the answer goes: the font's name, its height,
-	  the styles it was drawn with, and its flags - how it was made and
-	  where it came from. No tags.
+	  the styles it was drawn with, its flags - how it was made and
+	  where it came from - and the tags it was built with
+	  (`TextFont.tags`).
 
    RESULT
 	Nothing; the answer is in `text_attr`. With no font set, the name is
@@ -621,8 +637,8 @@ graphics.library/XorRegionRegion
 	What comes back is what `OpenFont` needs to open the same font again,
 	so a font can be handed on as a description - to a window opened
 	later, or another RastPort - rather than as a pointer someone must
-	keep open. The name points into the font; copy it if the font may
-	close first.
+	keep open. The name and the tags point into the font; copy them if
+	the font may close first.
 
    CONTEXT
 	- Waits: no.
@@ -632,8 +648,8 @@ graphics.library/XorRegionRegion
 	- Process: a Task will do.
 
    OWNERSHIP
-	Nothing is allocated. The name is the font's, for as long as the font
-	is open.
+	Nothing is allocated. The name and the tags are the font's, for as
+	long as the font is open.
 
    BUGS
 	None known.
@@ -1815,7 +1831,10 @@ graphics.library/XorRegionRegion
 	    fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 
    SINCE
-	0.2, `RPTAG_TextDirection` since 0.42. LVO -20.
+	0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+	and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+	0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+	LVO -20.
 
    INPUTS
 	- `tag_list` - what to make it on and what state to give it, or null
@@ -1830,7 +1849,17 @@ graphics.library/XorRegionRegion
 	    something a person can see.
 	  - `RPTAG_DrMd` (`DrawMode`) - default `.copy`.
 	  - `RPTAG_TextDirection` - how its text reads, default
-	    `TEXTDIR_LEFT_TO_RIGHT`.
+	    `TEXTDIR_LEFT_TO_RIGHT`; from right to left, drawn from the
+	    point leftwards since 0.61 (`Text`).
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+	    pixel) - what its text calls put after each cluster and after
+	    each word separator; default 0.
+	  - `RPTAG_TextOrientation` - along a line or down a column, default
+	    `TEXTORIENT_HORIZONTAL`; a value it does not know is that.
+	  - `RPTAG_FractionalText` (`bool`) - its text set from advances in
+	    64ths of a pixel; default not.
+	  - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
+	    point stands past the cursor; default 0, as any other value.
 
 	  The first of Surface, BitMap and Board that is present wins; with
 	  none of them the View is used.
@@ -2897,14 +2926,21 @@ graphics.library/XorRegionRegion
 	    fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
    SINCE
-	0.4, `RPTAG_TextDirection` since 0.42. LVO -36.
+	0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
+	and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
+	0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
+	LVO -36.
 
    INPUTS
 	- `rp` - the RastPort to read.
 	- `tag_list` - what to read. **Each `ti_Data` is a pointer to where that
 	  value goes**, not the value:
 	  - `RPTAG_APen`, `RPTAG_BPen`, `RPTAG_DrMd`, `RPTAG_Format`,
-	    `RPTAG_TextDirection` - `*u32`
+	    `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
+	  - `RPTAG_FractionalText` - `*u32`, 1 where it is set, else 0
+	  - `RPTAG_TextFraction` - `*i32`, 0 to 63
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
+	    pixel
 	  - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
 	  - `RPTAG_Surface`, `RPTAG_BitMap` - `*usize`, and `BitMap` is 0 for a
 	    surface that is plain memory
@@ -3107,7 +3143,7 @@ graphics.library/XorRegionRegion
 	    fn Move(_: *GraphicsBase, rp: *RastPort, x: i32, y: i32) void
 
    SINCE
-	0.6. LVO -52.
+	0.6, the point's fraction set to 0 since 0.67. LVO -52.
 
    INPUTS
 	- `rp` - the RastPort.
@@ -3121,7 +3157,9 @@ graphics.library/XorRegionRegion
    BEHAVIOR
 	The current point is where the next `Draw` starts. Nothing is clipped
 	or handed on, and `last_error` is left alone: a call that cannot fail
-	saying so would clear what the call before it found.
+	saying so would clear what the call before it found. The 64ths of a
+	pixel a text's point stands past it (`RPTAG_TextFraction`, since
+	0.67) are set to 0: the point is the cursor, on its whole pixel.
 
    CONTEXT
 	- Waits: no.
@@ -3281,12 +3319,12 @@ graphics.library/XorRegionRegion
 	    fn OpenFont(gb: *GraphicsBase, text_attr: *const graphics.TextAttr) ?*TextFont
 
    SINCE
-	0.11. LVO -124.
+	0.11, a font's tags weighed since 0.59. LVO -124.
 
    INPUTS
 	- `text_attr` - the name, the height - in rows, or in points with
-	  `FPF_POINTS` - the styles and the flags asked for. This ROM has
-	  `POSPAZNAME` at 8 and 16 rows.
+	  `FPF_POINTS` - the styles, the flags and the tags asked for. This
+	  ROM has `POSPAZNAME` at 8 and 16 rows.
 
    RESULT
 	The font, opened, or null if no font on the list has the name, the
@@ -3294,12 +3332,16 @@ graphics.library/XorRegionRegion
 	request (`FPF_DESIGNED` asked for and all of them scaled).
 
    BEHAVIOR
-	Every font of the name is weighed with `WeighTAMatch`, and the
-	heaviest is opened; a perfect match ends the search. So a height that
-	is not there gets the nearest that is - a smaller one before a larger
+	Every font of the name is weighed with `WeighTAMatch`, its own `tags`
+	with it, and the heaviest is opened; a perfect match ends the search,
+	and of two alike the first on the list is taken. So a height that is
+	not there gets the nearest that is - a smaller one before a larger
 	one the same distance off, since text short of its box reads better
-	than text spilling out of it - and a style asked for is found drawn if
-	a font of that style exists, or left for the soft styles to make.
+	than text spilling out of it - a style asked for is found drawn if a
+	font of that style exists, or left for the soft styles to make, and
+	a font described by tags - a face of a family at an em - is found by
+	the same tags, while a request without them takes a font without
+	them first.
 
 	A font is not made here: asking for 12 rows of pospaz answers pospaz
 	8. diskfont.library, asked the same, can load or scale one.
@@ -3918,8 +3960,11 @@ graphics.library/XorRegionRegion
 	    fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
    SINCE
-	0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_BitMap` and
-	`RPTAG_Surface` since 0.58. LVO -32.
+	0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
+	0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
+	`RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
+	`RPTAG_TextOrientation` since 0.65, `RPTAG_FractionalText` and
+	`RPTAG_TextFraction` since 0.67. LVO -32.
 
    INPUTS
 	- `rp` - the RastPort to change.
@@ -3929,9 +3974,22 @@ graphics.library/XorRegionRegion
 	  - `RPTAG_ClipRect` (`*const Rect`), clamped to the surface
 	  - `RPTAG_TextDirection` (`TEXTDIR_LEFT_TO_RIGHT` or
 	    `TEXTDIR_RIGHT_TO_LEFT`; any other value is passed over) - how
-	    the text drawn through the RastPort reads, which a font that
-	    shapes its text is told. Text is drawn from the point to the
-	    right either way.
+	    the text drawn through the RastPort reads: since 0.61 a text
+	    read from right to left is shaped so and drawn from the point to
+	    the left (`Text`), and measured so.
+	  - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
+	    pixel) - what the text calls put after each cluster, and after
+	    each word separator as well.
+	  - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
+	    passed over) - whether the text drawn through the RastPort runs
+	    along a line or down a column, and how its glyphs stand there.
+	  - `RPTAG_FractionalText` (`bool`) - whether its text is set from
+	    advances in 64ths of a pixel, each glyph at the whole pixel its
+	    place rounds to.
+	  - `RPTAG_TextFraction` (`i32`, 0 to 63; any other is passed over) -
+	    the 64ths of a pixel the point stands past the cursor, for text
+	    set from advances in 64ths. `RPTAG_Cursor` sets it to 0, so a
+	    fraction for a new cursor comes after it in the list.
 	  - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
 	    buffer it draws into from then on: a board's, or plain memory.
 	    Null is passed over.
@@ -4093,11 +4151,17 @@ graphics.library/XorRegionRegion
    SINCE
 	0.11, UTF-8 since 0.38, fonts of 32-bit colour since 0.39,
 	fallback fonts since 0.40, glyphs made when wanted since 0.41, text
-	a font shapes since 0.42. LVO -132.
+	a font shapes since 0.42, letter and word spacing since 0.58, text
+	read from right to left since 0.61, text in a column since 0.65,
+	text set from advances in 64ths since 0.67. LVO -132.
 
    INPUTS
-	- `rp` - the RastPort. Its font, pens, draw mode, style and clip decide
-	  the result, and its current point is where the text starts.
+	- `rp` - the RastPort. Its font, pens, draw mode, style, clip, text
+	  direction and text orientation decide the result, and its current
+	  point is where the text starts: its left end, or its right end for
+	  a text read from right to left - in a column, its top on the
+	  column's middle line or its turned baseline, or its lower end for a
+	  text read up the column.
 	- `string` - the text, UTF-8; a byte that is no UTF-8 is drawn as the
 	  character it reads as (`utility.utf8.read`). A character the font
 	  has no glyph for - in its image or made by its hook - is drawn
@@ -4112,7 +4176,8 @@ graphics.library/XorRegionRegion
 	Nothing. With no font set nothing is drawn and the error is
 	`GERR_NO_FONT`: being asked to draw and drawing nothing is a failure,
 	not an answer, and `OpenFont` does not put a font on a RastPort -
-	`RPTAG_Font` does.
+	`RPTAG_Font` does. A text in a column that could not be laid out is
+	not drawn either, and the error is `GERR_NO_MEMORY`.
 
    BEHAVIOR
 	**The point is the left of the baseline**, so
@@ -4120,6 +4185,64 @@ graphics.library/XorRegionRegion
 	point by its own advance, and the point ends just past the last one,
 	so one `Text` follows another. A character's ink may reach back under
 	the one before it, where the font says so.
+
+	**A text read from right to left** (`RPTAG_TextDirection` set to
+	`TEXTDIR_RIGHT_TO_LEFT`, since 0.61) has the point at its right end:
+	its first character is drawn at the right, the next to the left of
+	it, and the point ends at the text's left end, so one `Text` follows
+	another leftwards. It is laid out as a font that shapes lays one out,
+	in any font: a font with a shape hook shapes it right to left
+	(`ShapeRequest.direction`) and mirrors what Unicode mirrors; in one
+	without, each character has its glyph, a bracket or another character
+	Unicode mirrors drawn as the one it mirrors to where the font has it
+	(unicode.library's `MirrorChar`) - `(` as `)`. The characters are not
+	put in order by their own directions: that is the caller's, which
+	hands each run of one direction over by itself (truetypeshaping's
+	`BidiLevels`). The underline runs under the whole text, and the
+	measuring calls count the same glyphs, from the right end.
+
+	**A text set from its advances in 64ths of a pixel**
+	(`RPTAG_FractionalText`, since 0.67) adds them up unrounded, with the
+	letter and word spacing, from where the point is: the cursor, and the
+	64ths past it `RPTAG_TextFraction` says. Each glyph is drawn on the
+	whole pixel its place rounds to, the half up, and the point ends
+	exactly at the text's end - the cursor on the whole pixel at or
+	before it, the fraction the rest -, so one `Text` goes on where the
+	other ended, as one text would. A font's advances are finer than a
+	pixel where its `shape` hook answers in 64ths (`SHAPEREQ_IN_64THS`);
+	any other glyph has its whole pixels.
+
+	**A text in a column** (`RPTAG_TextOrientation`, since 0.65) is the
+	line it would be turned a quarter - clockwise, read down, or for
+	`TEXTORIENT_SIDEWAYS_LEFT` counter-clockwise, read up -, and the
+	point moves along the column by what the line's would move across.
+	It is cut first into the stretches that stand upright and those
+	turned with the line, by the orientation: `TEXTORIENT_MIXED` by each
+	cluster's first character's vertical orientation (UAX #50:
+	ideographs, kana, Hangul and the like upright, Latin and the like
+	turned, and a character marked Tr - a bracket, the long vowel mark -
+	upright where the font that draws it has a form of it for a column,
+	else turned), `TEXTORIENT_UPRIGHT` all upright, the sideways ones all
+	turned. A turned stretch is shaped and drawn as across, each glyph
+	turned with the line; in a `TEXTORIENT_MIXED` or `TEXTORIENT_UPRIGHT`
+	column it stands with the middle of the line's ascent and descent on
+	the column's middle line - half a pixel right of it where the
+	difference is odd -, in a sideways one with its baseline on the
+	point, its ascent to the right (to the left read up). An upright
+	stretch is shaped by its font's hook down the column
+	(`TEXTDIR_TOP_TO_BOTTOM`), each glyph where the font sets it from the
+	middle line; in a font without a hook, or one whose hook does not
+	shape columns, each cluster stands in a cell as tall as its font,
+	the middle of its advance on the middle line. A fallback is chosen
+	for each cluster as across. Read from right to left
+	(`RPTAG_TextDirection`), a column is read up from the point, its
+	first cluster at the bottom. The styles are drawn in each glyph's own
+	frame - bold to its right, italic leaning its rows - so an upright
+	glyph is widened across the column, not along it; underlined is not
+	drawn in a column. What falls outside the line's rows turned - a
+	fallback's glyph taller than the line, or an upright one wider than
+	it - is cut, as across. Every kind of font is drawn so, one bit a
+	pixel included, a pixel at a time.
 
 	The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 	the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -4177,7 +4300,7 @@ graphics.library/XorRegionRegion
 	The text is taken a cluster at a time - what a reader takes for one
 	character: a letter with its marks, consonants a virama joins and
 	their vowel sign, the two characters of a flag, pictographs a joiner
-	makes one (`utility.unicode.clusterEnd`) - and each cluster is drawn
+	makes one (unicode.library's `ClusterEnd`) - and each cluster is drawn
 	whole by one font: the first of the RastPort's font and its
 	fallbacks that has every character of it, or else the first whose
 	hook has another form of it. Neighbouring clusters of one font are
@@ -4187,6 +4310,18 @@ graphics.library/XorRegionRegion
 	widen each glyph that moves the point, and no other. Without memory
 	for the glyphs, or when the hook cannot shape this time, this one
 	text is drawn a glyph a character.
+
+	**Letter and word spacing** (`RPTAG_LetterSpacing`,
+	`RPTAG_WordSpacing`): what the RastPort puts after each cluster, and
+	after each word separator as well, in 64ths of a pixel, is added up
+	along the text, and each cluster moves the point on by the whole
+	pixels its share comes to - so half a pixel is a pixel after every
+	second letter, and the measuring calls count the same pixels. The
+	underline runs under the spacing too. A text with spacing is laid
+	out as a font that shapes lays one out, in any font: a glyph for each
+	character where the font has no hook. Without the memory to lay it
+	out, and for a text of more than a megabyte, the text is drawn
+	without its spacing, a glyph a character.
 
 	**A text laid out is kept.** A font on the list keeps the texts last
 	laid out in it, the ones used again the longest: a text drawn or
@@ -4217,9 +4352,11 @@ graphics.library/XorRegionRegion
 	- A text of a font that shapes is drawn in one call where its
 	  letters are to stand as they do in the whole: a piece drawn by
 	  itself is shaped by itself.
-	- `RPTAG_TextDirection` is kept with the RastPort and changes
-	  nothing drawn: a text is laid out left to right.
-	- A text of more than a megabyte is not shaped.
+	- Without the memory to lay it out, and for a text of more than a
+	  megabyte, a text read from right to left is drawn as its
+	  characters come, from its left end.
+	- A text of more than a megabyte is not shaped - nor drawn at all in
+	  a column (`GERR_NO_MEMORY`).
 
    BUGS
 	A mark its font puts above or below the line's rows is cut there, as
@@ -4242,14 +4379,19 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -168.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (counted as `Text` puts it), text read from
+	right to left since 0.61, text in a column since 0.65, text set from
+	advances in 64ths since 0.67. LVO -168.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style, text direction and text
+	  orientation decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it.
 	- `count` - its length in bytes.
 	- `out` - where the answer goes. All zeroes with no font set, and the
-	  error is then `GERR_NO_FONT`.
+	  error is then `GERR_NO_FONT`; all zeroes too for a text in a column
+	  that could not be laid out, and `GERR_NO_MEMORY`.
 
    RESULT
 	Nothing; the answer is in `out`.
@@ -4273,6 +4415,30 @@ graphics.library/XorRegionRegion
 	A text its font shapes (`TextFont.shape`) is laid out as `Text` lays
 	it out and measured as those glyphs, each where the font put it: a
 	mark counts across where it stands on its letter.
+
+	A text read from right to left (`RPTAG_TextDirection`) is laid out
+	as `Text` draws it, and its point is its right end: the extent lies
+	left of the point, from `-width` on, and `width` is how far the
+	point moves to the left.
+
+	A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+	as `Text` sets it there. `width` is how far the point moves along
+	the column - what `TextLength` answers -, `height` the font's height,
+	which is how broad the column is, and `extent` the box `Text` draws
+	in, from the point in the RastPort's own directions: across, the
+	line's rows turned - from half the line left of the middle line to
+	half right for `TEXTORIENT_MIXED` and `TEXTORIENT_UPRIGHT`, the
+	ascent right of the point for `TEXTORIENT_SIDEWAYS` and left of it
+	for `TEXTORIENT_SIDEWAYS_LEFT` -; along, the advances and the ink,
+	below the point or, for a text read up the column, above it. A glyph
+	of a fallback taller than the line, or upright and wider than it, is
+	cut to that box as `Text` cuts it.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is measured as `Text` draws it from where its point stands:
+	`width` the whole pixels from the column its start rounds to to the
+	one its end rounds to, and `extent` from the cursor, past which the
+	point stands by its fraction (`RPTAG_TextFraction`).
 
 	Half-open like every rectangle here, so the height is `max_y - min_y`
 	and there is no `+ 1` anywhere.
@@ -4319,10 +4485,15 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.14, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -172.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (a piece's own, from its start, as `Text`
+	would put it), text read from right to left since 0.61, text in a
+	column since 0.65, text set from advances in 64ths since 0.67.
+	LVO -172.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style, text direction and text
+	  orientation decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it; with
 	  `TEXT_BACKWARD`, its **last** byte.
 	- `count` - its length in bytes.
@@ -4331,15 +4502,18 @@ graphics.library/XorRegionRegion
 	- `constraining` - a box to fit inside, or null.
 	- `direction` - `TEXT_FORWARD`, or `TEXT_BACKWARD`, which is how a line
 	  is trimmed from its end.
-	- `width` - above 0, overrides the box's width.
-	- `height` - above 0, overrides the box's height.
+	- `width` - above 0, overrides the box's width: in a column, the
+	  room along it.
+	- `height` - above 0, overrides the box's height: in a column, the
+	  room across it.
 
    RESULT
 	How many bytes fit - whole characters, never part of one - and `out`
 	filled for those. 0 when the font is
 	taller than the room - a character cut off across the middle is not a
 	character that fits - and 0 with no font set, where the error is
-	`GERR_NO_FONT`.
+	`GERR_NO_FONT`; 0 too for a text in a column that could not be laid
+	out, and `GERR_NO_MEMORY`.
 
    BEHAVIOR
 	The text is walked a character at a time, from its start forward or
@@ -4360,6 +4534,23 @@ graphics.library/XorRegionRegion
 	the whole text counts at the width it has as the piece's last. The
 	text is laid out a part at a time, from the end the piece is taken
 	from, so a long text of which little fits costs little.
+
+	A text read from right to left (`RPTAG_TextDirection`) is fitted as
+	`Text` lays it out, in any font, from its start the way it reads -
+	its first character the rightmost -, and `out` is that piece's extent
+	as `TextExtent` gives it, from the piece's right end.
+
+	A text in a column (`RPTAG_TextOrientation`, since 0.65) is fitted
+	as `Text` sets it there, in any font: the room's width is along the
+	column and its height across, which the font's height - the
+	column's breadth - must fit in; what fits is whole clusters the way
+	the text reads, and `out` is the piece's extent as `TextExtent`
+	gives it for a column.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is fitted as `Text` draws it from where its point stands -
+	the cursor and its fraction (`RPTAG_TextFraction`) -, and `out` is
+	the piece's extent as `TextExtent` gives it, from the cursor.
 
 	This is what a label does when its box is too small for it: ask how
 	much fits, draw that, and put an ellipsis after it.
@@ -4454,6 +4645,104 @@ graphics.library/XorRegionRegion
 	    // A file's name in a column 120 pixels wide.
 	    gb.Move(rp, cell.min_x, baseline);
 	    _ = gb.TextFitted(rp, name, len, 120);
+graphics.library/TextGlyphs                        graphics.library/TextGlyphs
+
+   NAME
+	TextGlyphs -- The glyphs `Text` would draw a text with, each with its font and its place.
+
+   SYNOPSIS
+	    fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8,
+	        count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32
+
+   SINCE
+	0.64, a text in a column since 0.65, from the point's
+	fraction since 0.67. LVO -376.
+
+   INPUTS
+	- `rp` - the RastPort. Its font, text style, letter and word spacing,
+	  text direction and text orientation decide the answer, as they
+	  decide what `Text` draws.
+	- `string` - the text as `Text` is given it, UTF-8.
+	- `count` - its length in bytes.
+	- `glyphs` - where they go, in the order `Text` draws them, from
+	  left to right - in a column, the way the line it is turned from
+	  runs. Null with `room` 0 to ask how many there are.
+	- `room` - how many `glyphs` holds.
+
+   RESULT
+	How many glyphs the text is drawn with; of them, the first `room` are
+	in `glyphs`. More than `room` says how much to ask with again. 0 for
+	a text of no bytes, and with no font set, when the error is
+	`GERR_NO_FONT`; 0 for a text in a column that could not be laid out,
+	and `GERR_NO_MEMORY`.
+
+   BEHAVIOR
+	The text is laid out as `Text` lays it out - shaped by its font's
+	hook, a character the font has no glyph for taken from the first of
+	its fallbacks that has one, the spacing put after each cluster - and
+	each glyph is told as `TextGlyph`: the font of the chain it is of,
+	the character it is that font's glyph of (a letter with marks the
+	font lacks is its base letter, a character no font of the chain has
+	the font's default) or, with `GLYPHREQ_NUMBER`, its number in the
+	font, the byte its cluster starts at, and where its origin is: the
+	pixels right of the point and the rows above the line's baseline.
+	What a shaped text moves the point by without a glyph
+	(`GLYPHREQ_SPACE`) is not one.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is told as `Text` draws it: each glyph on the whole pixel its
+	place rounds to, counted from the cursor where the point stands past
+	it (`RPTAG_TextFraction`), so the places are the cursor's.
+
+	A text read from right to left (`RPTAG_TextDirection`) is drawn
+	leftwards from the point: its glyphs are told from its left end, at
+	the point less its width, so the first one's `x` is less than 0.
+
+	A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+	as `Text` sets it there, and each glyph's origin is told in the
+	RastPort's own directions: `x` the rows below the point - less than
+	0 above it, as the whole text is for a column read up -, `y` the
+	pixels right of the point - less than 0 left of it. A glyph that
+	stands upright is drawn upright with its origin there; one the
+	column turns has `GLYPHREQ_TURNED_RIGHT` - its baseline down the
+	column, its top to the right - or, for `TEXTORIENT_SIDEWAYS_LEFT`,
+	`GLYPHREQ_TURNED_LEFT`, and is drawn turned so about its origin.
+
+   CONTEXT
+	- Waits: only for a font that makes glyphs or shapes its text: while
+	  another task makes a glyph of the same font, and for a moment while
+	  one takes a laid-out text from the font or keeps one with it.
+	- Interrupts: no. It may allocate.
+	- Locks: none needed; no spinlock may be held with a font that makes
+	  glyphs or shapes its text.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The fonts named in `glyphs` are the RastPort's font and its
+	fallbacks: the caller's for as long as it has that font open. The
+	laid-out glyphs are allocated and freed within the call; a font on
+	the list keeps a copy of them for the next call with the same text.
+
+   NOTES
+	- For a program that draws a text's glyphs itself on the places
+	  `Text` puts them - their outlines from the fonts' outlines
+	  (diskfont.library's `OpenOutlineFontTagList` with a font's name
+	  and `tags`, truetype.library's `GlyphSegments`), stroked, filled
+	  in a gradient - over or under what `Text` draws.
+	- What a style draws - bold drawn again a pixel to the right, italic
+	  leaned - is not in a glyph's place: only the advance bold adds.
+	- Without the memory to lay a text out, its glyphs are told as `Text`
+	  then draws them: a glyph for each character, without the spacing -
+	  none for a text in a column, which `Text` then does not draw.
+
+   SEE ALSO
+	`Text`, `TextOffsetToX`, `TextLength`, `RPTAG_LetterSpacing`,
+	`RPTAG_TextDirection`
+
+   EXAMPLES
+	    var room: [64]graphics.TextGlyph = undefined;
+	    const n = @min(gb.TextGlyphs(rp, text.ptr, text.len, &room, room.len), room.len);
+	    for (room[0..n]) |g| outline(g.font, g.which, g.flags, x + g.x, baseline - g.y);
 graphics.library/TextLength                        graphics.library/TextLength
 
    NAME
@@ -4464,17 +4753,22 @@ graphics.library/XorRegionRegion
 
    SINCE
 	0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-	when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+	when wanted since 0.41, text a font shapes since 0.42, letter and
+	word spacing since 0.58 (counted as `Text` puts it), text read from
+	right to left since 0.61, text in a column since 0.65, text set from
+	advances in 64ths since 0.67. LVO -136.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style, text direction and text
+	  orientation decide the answer.
 	- `string` - the text, UTF-8, as `Text` takes it.
 	- `count` - its length in bytes.
 
    RESULT
 	The pixels `Text` would move the point along. The style counts: bold
 	and extended each widen a character. With no font set the answer is 0
-	and the error is `GERR_NO_FONT`.
+	and the error is `GERR_NO_FONT`; for a text in a column that could
+	not be laid out, 0 and `GERR_NO_MEMORY`.
 
    BEHAVIOR
 	The characters' advances added up, each as its glyph gives it, so a
@@ -4495,6 +4789,25 @@ graphics.library/XorRegionRegion
 	nothing. So the lengths of a text's pieces do not add up to the
 	length of the text; `TextOffsetToX` says where in it a piece starts.
 
+	A text read from right to left (`RPTAG_TextDirection`) is laid out
+	as `Text` draws it - shaped so, its mirrored characters as their
+	mirror images - and the answer is how far the point moves to the
+	left.
+
+	A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+	as `Text` sets it there, and the answer is how far the point moves
+	along the column: down it, or up it for a text read from right to
+	left or `TEXTORIENT_SIDEWAYS_LEFT`. An upright glyph counts its
+	advance down the column, and bold and extended widen it across, not
+	along.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is as wide as `Text` draws it from where its point stands: the
+	whole pixels from the column its start rounds to to the one its end
+	rounds to, which with the point's fraction (`RPTAG_TextFraction`) may
+	be one more or less than the same text from a whole pixel.
+	`TextLength64` answers how far the point moves, exactly.
+
    CONTEXT
 	- Waits: only for a font that makes glyphs or shapes its text: while
 	  another task makes a glyph of the same font, and for a moment while
@@ -4512,13 +4825,71 @@ graphics.library/XorRegionRegion
 	copy of them for the next call with the same text (since 0.55).
 
    BUGS
-	None known.
+	A text in a column of more than a megabyte, which is not laid out,
+	is measured as 0 (`GERR_NO_MEMORY`).
 
    SEE ALSO
 	`TextExtent`, `TextFit`, `TextOffsetToX`, `Text`
 
    EXAMPLES
 	    const w = gb.TextLength(rp, label.ptr, label.len);
+graphics.library/TextLength64                    graphics.library/TextLength64
+
+   NAME
+	TextLength64 -- How far some text moves the point, in 64ths of a pixel, without drawing it: what its advances come to before the end is rounded.
+
+   SYNOPSIS
+	    fn TextLength64(_: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) i32
+
+   SINCE
+	0.67. LVO -380.
+
+   INPUTS
+	- `rp` - the RastPort. Its font, text style, letter and word spacing,
+	  text direction, text orientation and `RPTAG_FractionalText` decide
+	  the answer.
+	- `string` - the text, UTF-8, as `Text` takes it.
+	- `count` - its length in bytes.
+
+   RESULT
+	The 64ths of a pixel the text's advances and spacing come to, laid
+	out as `TextLength` lays it out. With `RPTAG_FractionalText` that is
+	the advances as the font has them, added up unrounded - `TextLength`
+	is this rounded to whole pixels, the half up, from where the point's
+	fraction (`RPTAG_TextFraction`) puts it -; without it, it is
+	`TextLength` times 64. With no font set the answer is 0 and the error
+	is `GERR_NO_FONT`; for a text in a column that could not be laid
+	out, 0 and `GERR_NO_MEMORY`.
+
+   BEHAVIOR
+	As `TextLength`: the text is laid out as `Text` draws it, shaped by
+	its fonts' hooks, in a column along the column, read from right to
+	left as far as the point moves to the left. Only a font that shapes
+	its text and whose hook answers in 64ths (`SHAPEREQ_IN_64THS`) has
+	advances finer than a pixel; a glyph of any other font counts its
+	whole pixels. Bold and extended add whole pixels.
+
+	A program that lays text out itself measures its pieces with this
+	and adds them up as 64ths: a line of several pieces then comes out
+	as wide as one text of them would, where whole pixels rounded piece
+	by piece would not.
+
+   CONTEXT
+	- Waits: as `TextLength`.
+	- Interrupts: no.
+	- Locks: none needed; no spinlock may be held with a font that makes
+	  glyphs or shapes its text.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing the caller has to free.
+
+   SEE ALSO
+	`TextLength`, `SetRPAttrs` (`RPTAG_FractionalText`), `Text`
+
+   EXAMPLES
+	    gb.SetRPAttrs(rp, &tags(.{ .{ graphics.RPTAG_FractionalText, 1 } }));
+	    const sixty_fourths = gb.TextLength64(rp, word.ptr, word.len);
 graphics.library/TextOffsetToX                  graphics.library/TextOffsetToX
 
    NAME
@@ -4529,19 +4900,27 @@ graphics.library/XorRegionRegion
 	        count: u32, offset: u32) i32
 
    SINCE
-	0.42. LVO -352.
+	0.42, letter and word spacing since 0.58: a place lies past
+	the spacing of the clusters before it; a text read from right to left
+	since 0.61, a text in a column since 0.65, a text set from advances
+	in 64ths since 0.67. LVO -352.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style, text direction and text
+	  orientation decide the answer.
 	- `string` - the whole text as `Text` is given it, UTF-8.
 	- `count` - its length in bytes.
 	- `offset` - the byte the place is before: where a character starts.
 	  At `count` or past it, the place after the text.
 
    RESULT
-	How many pixels right of the text's starting point the place is: 0
-	before the first character, what `TextLength` answers after the last.
-	With no font set the answer is 0 and the error is `GERR_NO_FONT`.
+	How many pixels the place is from the text's starting point, the way
+	the text reads: right of its left end, or left of its right end for a
+	text read from right to left; in a column, along it from the point.
+	0 before the first character, what `TextLength` answers after the
+	last. With no font set the answer is 0 and the error is
+	`GERR_NO_FONT`; for a text in a column that could not be laid out, 0
+	and `GERR_NO_MEMORY`.
 
    BEHAVIOR
 	The text is laid out as `Text` draws it, the whole of it, and the
@@ -4559,6 +4938,13 @@ graphics.library/XorRegionRegion
 
 	In a font that does not shape its text every character is a cluster
 	of its own and the place is the advances before it added up.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is laid out as `Text` draws it from where its point stands,
+	and the place is told from the cursor - past which the point stands
+	by its fraction (`RPTAG_TextFraction`) - in the whole pixels it is
+	drawn at, the way the text reads: before the first character, the
+	pixel the point rounds to.
 
    CONTEXT
 	- Waits: only for a font that makes glyphs or shapes its text: while
@@ -4581,8 +4967,14 @@ graphics.library/XorRegionRegion
 	  are placed with this, and the text is drawn in one `Text` call. A
 	  piece drawn by itself at the place answered here is shaped by
 	  itself: its first letter is not kerned against the one before.
-	- The place is counted from the starting point, the direction
-	  `RPTAG_TextDirection` names notwithstanding.
+	- A text read from right to left (`RPTAG_TextDirection`, since 0.61)
+	  is laid out as `Text` draws it, from its right end, and the place
+	  counted leftwards from there: a cursor in it stands at the point
+	  less the answer.
+	- A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid
+	  out as `Text` sets it there and the place counted along the column
+	  the way the text reads: a cursor in a column read down stands the
+	  answer below the point, in one read up the answer above it.
 	- Without memory for the glyphs the answer is the one of a font that
 	  does not shape.
 
@@ -4607,19 +4999,27 @@ graphics.library/XorRegionRegion
 	        count: u32, x: i32) u32
 
    SINCE
-	0.42. LVO -356.
+	0.42, letter and word spacing since 0.58: a cluster's room
+	takes in the spacing after it; a text read from right to left since
+	0.61, a text in a column since 0.65, a text set from advances in
+	64ths since 0.67. LVO -356.
 
    INPUTS
-	- `rp` - the RastPort. Its font and text style decide the answer.
+	- `rp` - the RastPort. Its font, text style, text direction and text
+	  orientation decide the answer.
 	- `string` - the whole text as `Text` is given it, UTF-8.
 	- `count` - its length in bytes.
-	- `x` - the column, in pixels right of the text's starting point.
+	- `x` - the column, in pixels from the text's starting point the way
+	  it reads: right of its left end, or left of its right end for a
+	  text read from right to left (since 0.61); in a column, along it
+	  from the point the way the text reads (since 0.65).
 
    RESULT
 	The byte a character starts at, or `count` for the place after the
 	text: the one whose place, as `TextOffsetToX` gives it, is nearest
 	`x`. Left of the text the answer is 0, right of it `count`. With no
-	font set the answer is 0 and the error is `GERR_NO_FONT`.
+	font set the answer is 0 and the error is `GERR_NO_FONT`; for a text
+	in a column that could not be laid out, 0 and `GERR_NO_MEMORY`.
 
    BEHAVIOR
 	The text is laid out as `Text` draws it, and the places between its
@@ -4633,6 +5033,12 @@ graphics.library/XorRegionRegion
 
 	In a font that does not shape its text every character is a cluster
 	of its own, a mark too.
+
+	A text set from advances in 64ths (`RPTAG_FractionalText`, since
+	0.67) is laid out as `Text` draws it from where its point stands,
+	and `x` is counted from the cursor, as `TextOffsetToX` tells a
+	place: past it the point stands by its fraction
+	(`RPTAG_TextFraction`).
 
    CONTEXT
 	- Waits: only for a font that makes glyphs or shapes its text: while
@@ -4652,7 +5058,11 @@ graphics.library/XorRegionRegion
 
    NOTES
 	- A click in a line of text is turned into a cursor's place with
-	  this: the column is the click's, less where the text starts.
+	  this: the column is the click's, less where the text starts - or,
+	  for a text read from right to left, its right end less the click's.
+	  In a column (`RPTAG_TextOrientation`) it is the click's row less
+	  the point's for a column read down, the point's less the click's
+	  for one read up.
 	- Without memory for the glyphs the answer is the one of a font that
 	  does not shape.
 
@@ -4666,6 +5076,81 @@ graphics.library/XorRegionRegion
    EXAMPLES
 	    // The cursor goes where the line drawn at `left` was clicked.
 	    cursor = gb.TextXToOffset(rp, line.ptr, line.len, mouse_x - left);
+graphics.library/TilePixelArray                graphics.library/TilePixelArray
+
+   NAME
+	TilePixelArray -- Puts a picture down again and again across a rectangle.
+
+   SYNOPSIS
+	    fn TilePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u32, format: u32, src_area: *const Rect, tiling: *const Tiling, dest_area: *const Rect) void
+
+   SINCE
+	0.60. LVO -372.
+
+   INPUTS
+	- `rp` - the RastPort. Its clip and `RPTAG_Smooth` decide the result.
+	- `pixels` - the picture: rows of `pitch` bytes, each pixel in
+	  `format`.
+	- `pitch` - bytes from one row of it to the next.
+	- `format` - a `rtg.bitmaps.PixelFormat` with colours.
+	- `src_area` - the part of the picture each copy is made of,
+	  half-open, measured in the picture's own pixels.
+	- `tiling` - where the copies lie and how big each is, in 64ths of a
+	  pixel (`Tiling`).
+	- `dest_area` - what the copies cover, half-open: nothing outside it
+	  is written.
+
+   RESULT
+	Nothing. `RPTAG_LastError` says `GERR_BAD_FORMAT` for a format with
+	no colours in it on either side and `GERR_BAD_SIZE` for copies of no
+	size, and nothing was written; an empty `src_area` or `dest_area`
+	writes nothing and is not an error.
+
+   BEHAVIOR
+	**Every copy is drawn as `ScalePixelArray` draws a picture into the
+	copy's own rectangle** - the nearest pixel of the source, or under
+	`RPTAG_Smooth` the pixels round its place mixed, laid over what is
+	there by its coverage - and only what lies in `dest_area` is written.
+	A copy's edges are rounded to the nearest pixel, a half up, so copies
+	that meet leave no pixel between them and cover none twice; copies a
+	fraction of a pixel wide come to one pixel more or less than each
+	other, as their edges fall.
+
+	This is what a page asks of a background's picture - repeated,
+	spaced, rounded to fit - in one call rather than one a copy: a
+	picture of a few pixels across a whole window is thousands of copies.
+	Two copies or more of up to 16,384 pixels each are made once at each
+	size they come to - two widths and two heights at the most - and
+	laid row by row, the rows shared out to every core on the machines
+	whose displays read their picture out of RAM. Larger ones, or one
+	alone, are each drawn as `ScalePixelArray` draws one, by the board's
+	engine where it takes a copy whole.
+
+   CONTEXT
+	- Waits: yes, while another task holds the RastPort's lock
+	  (`RPTAG_Lock`), if it has one.
+	- Interrupts: no. The work is unbounded, and it hands the rows it
+	  wrote on to the display at the end.
+	- Locks: the RastPort's own, taken here; no spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The copies made at their sizes are memory of the call's own, given
+	back before it returns; without it each copy is drawn as a large
+	one is. The picture stays the caller's.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`ScalePixelArray`, `BltPattern`
+
+   EXAMPLES
+	    // A 16 by 16 picture across a box, one copy's corner at (10, 20).
+	    const tiling = graphics.Tiling{ .x = 10 * 64, .y = 20 * 64, .width = 16 * 64,
+	        .height = 16 * 64, .step_x = 16 * 64, .step_y = 16 * 64 };
+	    gb.TilePixelArray(rp, tile.ptr, 16 * 4, @intFromEnum(PixelFormat.bgra32),
+	        &.{ .max_x = 16, .max_y = 16 }, &tiling, &box);
 graphics.library/UnlockFonts                      graphics.library/UnlockFonts
 
    NAME
@@ -4715,13 +5200,15 @@ graphics.library/XorRegionRegion
 	    fn WeighTAMatch(gb: *GraphicsBase, req: *const graphics.TextAttr, target: *const graphics.TextAttr, target_tags: ?[*]const TagItem) i32
 
    SINCE
-	0.19. LVO -280.
+	0.19, tags weighed since 0.59. LVO -280.
 
    INPUTS
-	- `req` - what is asked for: height, style and flags.
+	- `req` - what is asked for: height, style, flags and tags.
 	- `target` - a font as it is: its height, the styles it was drawn
 	  with, and its flags (`FPF_ROMFONT`, `FPF_DISKFONT`, `FPF_DESIGNED`).
-	- `target_tags` - more about the font, or null. None is weighed yet.
+	  Its `tags` are not read.
+	- `target_tags` - the font's own tags (`TextFont.tags`), or null for
+	  a font of none.
 
    RESULT
 	`MAXFONTMATCHWEIGHT` for a perfect match, less the further off, and 0
@@ -4740,6 +5227,13 @@ graphics.library/XorRegionRegion
 	- for a style the font was drawn with and not asked for - which
 	  nothing can take away - italic 1024, bold 512, underlined 2048,
 	  extended 0;
+	- 1024 for each tag of the request's that the font has not, or has
+	  with other data, and for each tag of the font's the request has
+	  not: a font described by more than its height and style - a face
+	  of a family at an em, which diskfont.library describes with its
+	  `DFA_` tags - matches perfectly only a request that describes it
+	  the same, and a request without tags takes a font without them
+	  before one with them;
 	- everything when `FPF_DESIGNED` is asked for and the font was scaled
 	  from another size. A font in the ROM or loaded from a disk counts
 	  as designed.
@@ -4748,9 +5242,15 @@ graphics.library/XorRegionRegion
 	A height in points (`FPF_POINTS`) on either side is weighed in the
 	rows it comes to.
 
+	The tags are walked as utility.library's `NextTagItem` walks them,
+	and a tag is found as `FindTagItem` finds it. Their data is compared
+	as it is: two tags that point to the same values in two places are
+	not alike.
+
    CONTEXT
 	- Waits: no.
-	- Interrupts: safe. It reads its arguments and nothing else.
+	- Interrupts: safe. It reads its arguments and nothing else, the
+	  tags through utility.library's calls, which are safe too.
 	- Locks: none needed.
 	- Process: a Task will do.
 

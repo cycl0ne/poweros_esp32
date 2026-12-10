@@ -2,7 +2,8 @@
 //! diskfont.library's base: exec's Library header, the libraries it works
 //! through, the fonts and outlines it has loaded, the lock that loads them
 //! one at a time, the low-memory handler that frees the ones nobody
-//! holds, and the fallback families of the font being opened.
+//! holds, the fallback families of the font being opened, and the fonts
+//! added from memory.
 //! There is one base, shared by every opener.
 
 const sdk = @import("sdk");
@@ -47,6 +48,12 @@ pub const DiskfontBase = extern struct {
     /// How many fonts are being given their fallbacks, one inside the
     /// other: a family made as a fallback is given its own.
     fallback_depth: u8 = 0,
+    /// The fonts `AddFontData` added (since 1.19): their records
+    /// (`data/_data.zig`), linked by `link`.
+    datas: exec.List = .{},
+    /// compression.library (since 1.19), opened the first time a font
+    /// sent as WOFF or WOFF2 is added, and kept until expunge.
+    compression_base: ?*sdk.interface.compression.CompressionBase = null,
 };
 
 /// The base from exec's Library header.

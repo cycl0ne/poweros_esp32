@@ -719,6 +719,7 @@ export const rtg_dcs_tag: rtg.ResidentRtgDriver linksection(".resident") = .{
 const testing = std.testing;
 const kexec = @import("../../exec/exec.zig");
 const kutility = @import("../../utility/utility.zig");
+const kunicode = @import("../../unicode/unicode.zig");
 const krtg = @import("../../rtg/rtg.zig");
 
 /// The tests' panel: 8 by 8, or 8 wide and 4 high on a panel 4 wide and
@@ -872,6 +873,7 @@ const Bench = struct {
 /// by 8, or one 4 wide and 8 tall whose picture lies on its side.
 fn testBench(turn: sequence.Turn, alignment: u32) !Bench {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     const made = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const rb: *krtg.RtgBase = @fieldParentPtr("lib", @as(*exec.Library, @ptrCast(@alignCast(made))));

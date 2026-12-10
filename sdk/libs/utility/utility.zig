@@ -10,7 +10,6 @@ pub const pack = @import("pack.zig");
 pub const pattern = @import("pattern.zig");
 pub const setting = @import("setting.zig");
 pub const text = @import("text.zig");
-pub const unicode = @import("unicode.zig");
 pub const url = @import("url.zig");
 pub const utf8 = @import("utf8.zig");
 

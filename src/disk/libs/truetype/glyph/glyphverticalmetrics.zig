@@ -53,6 +53,11 @@ const wordIn = _outline.wordIn;
 /// side bearing its `VVAR` table moves them to, and the box its deltas
 /// make.
 ///
+/// The glyph's box is read only where its origin needs it (since 1.20):
+/// a font with `VORG` has every origin there, and a glyph of cubic
+/// curves - most fonts of Chinese, Japanese and Korean - is not run
+/// for its box, which takes as long as drawing it.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
@@ -88,14 +93,24 @@ pub fn GlyphVerticalMetrics(tb: *TrueTypeBase, outline: *truetype.Outline, glyph
     const table = _base.iface(tb);
     var measures: truetype.FontMetrics = undefined;
     table.FontMetrics(outline, &measures);
-    var box: truetype.GlyphMetrics = .{};
-    _ = table.GlyphMetrics(outline, glyph, &box);
+    // The advance alone, `GlyphAdvance`'s, where the box is not needed.
+    var box: truetype.GlyphMetrics = .{ .advance = _outline.advanceOf(font, glyph) };
+    if (needsBox(font)) _ = table.GlyphMetrics(outline, glyph, &box);
     metrics.* = measure(font, glyph, &box, &measures);
     return true;
 }
 
+/// Whether a glyph's measures in a column need its box (since 1.20):
+/// in a font without `VORG`, whose origins come from the boxes. Where
+/// not, `measure` reads nothing of the box but its advance.
+pub fn needsBox(font: *const Font) bool {
+    return origins(font) == null;
+}
+
 /// A glyph's measures in a column, from the font's tables, its box and
 /// advance (`GlyphMetrics`'), and its line's measures (`FontMetrics`').
+/// Of the box only the advance is read where the font does not need it
+/// (`needsBox`).
 pub fn measure(font: *const Font, glyph: u32, box: *const truetype.GlyphMetrics, measures: *const truetype.FontMetrics) truetype.VerticalMetrics {
     const height = measures.ascender - measures.descender;
     var metrics: truetype.VerticalMetrics = .{ .origin_x = @divFloor(box.advance, 2) };
@@ -147,8 +162,7 @@ fn topBearingOf(font: *const Font, columns: Columns, glyph: u32) i32 {
 /// record, kept in the order of the glyphs, or the table's default; null
 /// for a font without the table.
 fn originOf(font: *const Font, glyph: u32) ?i32 {
-    const vorg = _outline.findTable(font, "VORG") orelse return null;
-    if (vorg.len < 8 or wordIn(font, vorg, 0) != 1) return null;
+    const vorg = origins(font) orelse return null;
     const count: u32 = wordIn(font, vorg, 6);
     var low: u32 = 0;
     var high: u32 = @min(count, (vorg.len - 8) / 4);
@@ -159,4 +173,12 @@ fn originOf(font: *const Font, glyph: u32) ?i32 {
         if (number < glyph) low = middle + 1 else high = middle;
     }
     return _outline.signedIn(font, vorg, 4);
+}
+
+/// The font's `VORG` table, where it has one it reads: version 1, its
+/// head whole.
+fn origins(font: *const Font) ?Table {
+    const vorg = _outline.findTable(font, "VORG") orelse return null;
+    if (vorg.len < 8 or wordIn(font, vorg, 0) != 1) return null;
+    return vorg;
 }

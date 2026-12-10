@@ -155,22 +155,35 @@ fn readable(font: *const Font, strike: Strike) bool {
     return strike.depth == 1 or strike.depth == 2 or strike.depth == 4 or strike.depth == 8;
 }
 
-/// The picture of `glyph` for a line `rows` tall: of the strikes that
-/// have one, the smallest whose em is no fewer pixels than the line's,
-/// and the largest when none is; the first of two alike. With no height
-/// asked, the largest. Null for a glyph no strike has a picture of.
+/// An em in pixels as a fraction, `num` over `den`: exact, so that a
+/// line's em and a strike's are compared without rounding either.
+pub const Em = struct { num: u64, den: u64 };
+
+/// The em of a line `rows` tall: the rows times the units of an em, over
+/// the font's ascender to its descender.
+pub fn emOfRows(font: *const Font, rows: u32) Em {
+    return .{ .num = @as(u64, rows) * font.units_per_em, .den = @intCast(font.ascender - font.descender) };
+}
+
+/// The picture of `glyph` for a line `rows` tall, as `pictureAt` finds
+/// it for the line's em; with no height asked, the largest.
 pub fn pictureOf(font: *const Font, glyph: u32, rows: ?u32) ?Picture {
-    // An em of `ppem` pixels against the line's: both sides times the
-    // line's units and the strike's pixels, so nothing is divided.
-    const span: u64 = @intCast(font.ascender - font.descender);
-    const wanted: ?u64 = if (rows) |r| @as(u64, r) * font.units_per_em else null;
+    return pictureAt(font, glyph, if (rows) |r| emOfRows(font, r) else null);
+}
+
+/// The picture of `glyph` for an em of `em` pixels: of the strikes that
+/// have one, the smallest whose em is no fewer pixels, and the largest
+/// when none is; the first of two alike. With no em asked, the largest.
+/// Null for a glyph no strike has a picture of.
+pub fn pictureAt(font: *const Font, glyph: u32, em: ?Em) ?Picture {
     var best: ?Picture = null;
     var best_enough = false;
     var nth: u32 = 0;
     while (nth < font.strikes.count) : (nth += 1) {
         const strike = strikeAt(font, nth);
         if (!readable(font, strike) or glyph < strike.first or glyph > strike.last) continue;
-        const enough = if (wanted) |w| strike.ppem_y * span >= w else false;
+        // Both sides times the em's denominator, so nothing is divided.
+        const enough = if (em) |e| @as(u64, strike.ppem_y) * e.den >= e.num else false;
         if (best) |so_far| {
             if (best_enough and !enough) continue;
             if (best_enough == enough) {

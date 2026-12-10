@@ -33,11 +33,14 @@ pub fn uptimeUs(sys: *ExecBase) u64 {
 
 /// E-clock ticks, microseconds, in the counter's units, by the rate exec
 /// answers; the remainder is kept, for a rate that is no whole number of
-/// MHz.
+/// MHz. A time past what the counter's 64 bits hold - some 9 000 years
+/// ahead at 62.5 MHz, 584 at 1 GHz, a request that means "forever" - is
+/// never: the product and the sum saturate, and the counter's last value
+/// is `never`.
 fn toTime(sys: *ExecBase, ticks: u64) u64 {
     if (ticks == parked) return systimer.never;
     const hz = sys.GetTimeBase();
-    return ticks / 1_000_000 * hz + ticks % 1_000_000 * hz / 1_000_000;
+    return (ticks / 1_000_000) *| hz +| ticks % 1_000_000 * hz / 1_000_000;
 }
 
 /// The micro timer set to `ticks`; one already past comes due at once.

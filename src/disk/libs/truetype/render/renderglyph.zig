@@ -19,14 +19,16 @@ const _picture = @import("_picture.zig");
 /// ```
 ///
 /// SINCE: 1.5, fonts of cubic curves since 1.6, fonts of pictures since
-/// 1.7, heights fitted to the rows since 1.10. LVO -64.
+/// 1.7, heights fitted to the rows since 1.10, a size as the em
+/// (`TTSIZE_EM`) since 1.18. LVO -64.
 ///
 /// INPUTS:
 /// - `outline` - what `OpenOutline` answered.
 /// - `glyph` - the glyph's number: from `GlyphIndex`, `GlyphVariant`, or
 ///   a shaped run.
 /// - `rows` - how tall a line is, 1 to 4096: the font's ascender to its
-///   descender is scaled to this.
+///   descender is scaled to this. Or, with `TTSIZE_EM` or'd in, the em
+///   in 64ths of a pixel, as `RenderFontImage` takes it.
 /// - `image` - the caller's bytes for the pixels and how many there are;
 ///   the rest of it is set.
 ///
@@ -38,7 +40,7 @@ const _picture = @import("_picture.zig");
 ///   bytes they take and `glyph` is set, and nothing is written.
 /// - `TRUETYPEERR_GLYPH` - no glyph of that number, or a font with
 ///   neither outlines nor pictures.
-/// - `TRUETYPEERR_ROWS` - a height of 0 or more than 4096.
+/// - `TRUETYPEERR_ROWS` - a line of no rows or of more than 4096.
 /// - `TRUETYPEERR_NOMEM` - no memory to render it in.
 ///
 /// With every answer but the first two, `size` is 0 and `glyph` is a
@@ -130,10 +132,9 @@ pub fn RenderGlyph(tb: *TrueTypeBase, outline: *truetype.Outline, glyph: u32, ro
     image.size = 0;
     image.kind = kind;
     image.glyph = .{};
-    if (rows == 0 or rows > _render.most_rows) return truetype.TRUETYPEERR_ROWS;
+    const scale = _render.scaleOf(font, rows) orelse return truetype.TRUETYPEERR_ROWS;
     if (glyph >= font.glyph_count) return truetype.TRUETYPEERR_GLYPH;
     if (!_outline.hasOutlines(font) and !_outline.hasPictures(font)) return truetype.TRUETYPEERR_GLYPH;
-    const scale = _render.scaleOf(font, rows);
 
     // A picture's box is known before it is read: one that does not fit
     // is answered without reading it.

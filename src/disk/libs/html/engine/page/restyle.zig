@@ -1,0 +1,785 @@
+// SPDX-License-Identifier: MIT
+//! A page styled again where its program gives an element a state - the
+//! pointer over it, the focus, the target - for what that state
+//! reaches only (`Page.setState`; the html and css plan's E50).
+//!
+//! **What changes.** The elements whose states change are the one given
+//! a state and the one that had it, and for `:hover`, `:active` and the
+//! `-within`s the elements they are in up to the one both are in. For
+//! each, the cascade says what its sheets' rules reach (css.library
+//! 1.14's `StateEffects`): the element, what it holds, its later
+//! siblings and what they hold - or any element, for a state in
+//! `:has()` and the like, and the page is styled again whole.
+//!
+//! **Styled again.** The cascade's walk is begun again with its styles
+//! kept (`RestartCascade`), and walks down to each element reached: the
+//! elements above it, and the siblings before each of them, are entered
+//! as the first walk entered them - in their places, with their marks
+//! for `:has()` and their declarations -, what else they hold passed
+//! over. Each element entered is styled again, and an element answered
+//! as before is answered the same style: what did not change is the
+//! same pointer, and what is in it is passed over too, unless a state
+//! reaches it. An element whose style changed has what it holds styled
+//! again, for what it inherits. Those reached have their
+//! pseudo-elements' styles asked again as the builder asked them.
+//!
+//! **Painted again.** Where what changed is drawn and nothing of where
+//! anything is - colours, backgrounds, shadows, outlines, decorations,
+//! a transform or a filter for another, the caret, the pointer
+//! (`paintOnly`) - each box of an element that changed, and each item
+//! of its lines, is given the new style for the old one, an inline
+//! `<svg>` its picture made again, and the page is painted again, not
+//! laid out; those boxes kept (`Page.restyled`), what they drew is what
+//! is compared with what they draw (`damage.ofBoxes`). Anything else - a box's size or kind, a pseudo-element
+//! that comes or goes, a box in a style the builder made of the
+//! element's (a field's, a marker's picture's), a first line's style -
+//! and the page is styled and laid out again whole. The boxes and items
+//! are found by their elements, as the first restyle after a layout put
+//! them (`Owned`): what an element that changed has, not every box.
+//!
+//! **Moving.** Each element styled again keeps its animations up
+//! (`animate.zig`); where a state changed its style, its transitions
+//! start from its style before (`StartTransitions`). A frame of the
+//! page's animations (`moving`) styles again the elements that move as
+//! a state given each would, and comes to the same: painted again, or
+//! styled and laid out again whole.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const sdk_html = @import("sdk").html;
+const memory_mod = @import("../memory.zig");
+const Memory = memory_mod.Memory;
+const List = memory_mod.List;
+const PointerMap = memory_mod.PointerMap;
+const tree = @import("../tree.zig");
+const walk = @import("../walk.zig");
+const flat = @import("../flat.zig");
+const box_mod = @import("box.zig");
+const build_mod = @import("build.zig");
+const pictures_mod = @import("pictures.zig");
+const page_mod = @import("page.zig");
+const animate = @import("animate.zig");
+
+const Box = box_mod.Box;
+const Node = tree.Node;
+const Page = page_mod.Page;
+const Error = memory_mod.PageError;
+
+/// What an element was styled as when the page was last styled, and
+/// what the builder asked of it: what a restyle compares with.
+pub const Record = struct {
+    /// Its place among the document's elements, in the order a walk
+    /// enters them: where its marks for `:has()` are.
+    order: u32,
+    style: *const css.Style,
+    /// Its `::before`, `::after`, `::selection` and `::target-text` were
+    /// asked for, and answered these - null for none.
+    pseudos: bool = false,
+    before: ?*const css.Style = null,
+    after: ?*const css.Style = null,
+    selection: ?*const css.Style = null,
+    target_text: ?*const css.Style = null,
+    /// Its `::marker` was asked for, and answered this.
+    marked: bool = false,
+    marker: ?*const css.Style = null,
+    /// A block container: its `::first-line` and `::first-letter` were
+    /// asked for; it has one of them.
+    container: bool = false,
+    own_firsts: bool = false,
+    /// What it holds may be on a first formatted line, in a style made
+    /// of its.
+    line: bool = false,
+    /// An `<svg>` drawn as a picture of what it holds.
+    svg: bool = false,
+};
+
+pub const Records = PointerMap(Record);
+
+/// The boxes and the items of lines of each element - its own, its
+/// texts', and those of the anonymous boxes in them (`ownerOf`) -, as
+/// the page is laid out: where a restyle finds those of the elements
+/// whose styles changed, the boxes not walked again each time. Made by
+/// the first restyle after a layout (`ownedOf`), given back as the page
+/// is laid out again (`Page.owned`). Only an element with a record can
+/// be styled again: those of the others are left out.
+pub const Owned = struct {
+    made: bool = false,
+    /// Each element's last box in `boxes` and last run of items in
+    /// `runs`, by its place in the walk (`Record.order`); each of those
+    /// links to the one of the same element before it.
+    heads: List(Heads) = .{},
+    boxes: List(BoxLink) = .{},
+    runs: List(ItemRun) = .{},
+    /// The boxes of no element.
+    loose: List(*Box) = .{},
+
+    pub fn deinit(o: *Owned, m: Memory) void {
+        o.heads.deinit(m);
+        o.boxes.deinit(m);
+        o.runs.deinit(m);
+        o.loose.deinit(m);
+        o.* = .{};
+    }
+
+    /// The heads of the element with the record `rec`; none where it has
+    /// no box nor item.
+    fn headsOf(o: *const Owned, rec: *const Record) Heads {
+        return if (rec.order < o.heads.len) o.heads.items()[rec.order] else .{};
+    }
+};
+
+/// Where an element's chains of boxes and of runs of items begin; `none`
+/// for none.
+const Heads = struct { box: u32 = none, run: u32 = none };
+const none = std.math.maxInt(u32);
+
+/// A box, and where the box of the same element before it is.
+const BoxLink = struct { box: *Box, next: u32 };
+
+/// Items of an element's one after another in a block's lines, and
+/// where the run of the same element before them is.
+const ItemRun = struct { first: [*]box_mod.Item, count: u32, next: u32 };
+
+pub const Outcome = enum {
+    /// No style changed: nothing is drawn otherwise.
+    unseen,
+    /// The boxes have their new styles: the page is to be painted again.
+    painted,
+    /// The page is to be styled and laid out again whole.
+    whole,
+};
+
+/// What the walk is to do at an element: style it again, style again
+/// what it holds, and walk to the elements reached that it holds.
+const reached: u8 = 1;
+const reached_within: u8 = 2;
+const above: u8 = 4;
+
+/// An element whose states change, and which (`css.ElementState`'s
+/// bits).
+const Flip = struct { node: *const Node, states: u64 };
+
+/// `css.ElementState`'s defaults, which `StateEffects` reads a change
+/// against: `defined` is true.
+const default_states: u64 = @bitCast(css.ElementState{});
+
+/// An element the walk is in.
+const Level = struct {
+    style: *const css.Style,
+    /// What it holds is reached: each element in it styled again.
+    within: bool,
+    /// Each child is entered - what it holds is reached, or its style
+    /// changed -; else those up to `last`, the last an element reached
+    /// is or is in, and none after it (`passed`).
+    all: bool,
+    last: ?*const Node,
+    passed: bool,
+};
+
+/// An element whose styles changed: its own, its `::before`'s, its
+/// `::after`'s and its marker's, as they were and are; an `<svg>`'s
+/// picture made again.
+const Change = struct {
+    node: *const Node,
+    old: [4]?*const css.Style,
+    new: [4]?*const css.Style,
+    picture: ?*const pictures_mod.Picture = null,
+
+    /// The style a box or an item of the element's in the style `style`
+    /// is in now; null for one not of these.
+    fn newOf(c: *const Change, style: *const css.Style) ?*const css.Style {
+        for (c.old, c.new) |o, n| {
+            if (o == style) return n;
+        }
+        return null;
+    }
+};
+
+const Slot = struct { at: *(*const css.Style), to: *const css.Style };
+const PictureSlot = struct { box: *Box, to: *const pictures_mod.Picture };
+
+/// The page styled again for its states, as they were `was` and are
+/// now (`page.user`), where it was laid out and the styler can tell
+/// what a state reaches; what is to be done after.
+pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
+    const s = page.options.styler;
+    const effects = s.vtable.stateEffects orelse return .whole;
+    if (s.vtable.restart == null) return .whole;
+    const cascade = page.cascade orelse return .whole;
+    if (!page.laid or page.root == null or page.records.count == 0) return .whole;
+    const m = page.memory;
+
+    var flips: List(Flip) = .{};
+    defer flips.deinit(m);
+    const now = page.user;
+    try flipped(&flips, m, was.hover, now.hover, .{}, .{ .hover = true }, false);
+    try flipped(&flips, m, was.active, now.active, .{}, .{ .active = true }, false);
+    try flipped(&flips, m, was.focus, now.focus, .{ .focus = true }, .{ .focus_within = true }, true);
+    try flipped(&flips, m, if (was.focus_visible) was.focus else null, if (now.focus_visible) now.focus else null, .{ .focus_visible = true }, .{}, false);
+    try flipped(&flips, m, was.target, now.target, .{ .target = true }, .{ .target_within = true }, false);
+    if (flips.len == 0) return .unseen;
+
+    var b = builderFor(page, cascade);
+    defer b.deinit();
+
+    // What their rules reach.
+    var flags: PointerMap(u8) = .{};
+    defer flags.deinit(m);
+    var targets: List(*const Node) = .{};
+    defer targets.deinit(m);
+    for (flips.items()) |f| {
+        const element = try b.describer.describe(f.node, .{ .index = 1, .count = 1, .type_index = 1, .type_count = 1, .slotted = flat.isSlotted(f.node) }, null);
+        const reach = effects(s.context, cascade, &element, @bitCast(f.states ^ default_states));
+        if (reach & css.CSSSE_ANCESTORS != 0) return .whole;
+        if (reach & css.CSSSE_SELF != 0) try mark(&flags, &targets, m, f.node, reached);
+        if (reach & css.CSSSE_DESCENDANTS != 0) try mark(&flags, &targets, m, f.node, reached_within);
+        if (reach & css.CSSSE_SIBLINGS != 0) {
+            var at = f.node.next;
+            while (at) |n| : (at = n.next) {
+                if (n.kind == tree.ELEMENT) try mark(&flags, &targets, m, n, reached | reached_within);
+            }
+        }
+    }
+    if (targets.len == 0) return .unseen;
+    return walkTo(page, &b, &flags, &targets, true);
+}
+
+/// The elements whose animations or transitions ran styled again at the
+/// page's time (`animate.zig`), as a state given each would style it
+/// alone - and what it holds where its style changed.
+pub fn moving(page: *Page, nodes: []const *const Node) Error!Outcome {
+    const s = page.options.styler;
+    if (s.vtable.restart == null) return .whole;
+    const cascade = page.cascade orelse return .whole;
+    if (!page.laid or page.root == null or page.records.count == 0) return .whole;
+    const m = page.memory;
+    var b = builderFor(page, cascade);
+    defer b.deinit();
+    var flags: PointerMap(u8) = .{};
+    defer flags.deinit(m);
+    var targets: List(*const Node) = .{};
+    defer targets.deinit(m);
+    for (nodes) |n| try mark(&flags, &targets, m, n, reached);
+    if (targets.len == 0) return .unseen;
+    return walkTo(page, &b, &flags, &targets, false);
+}
+
+/// A builder for styling elements again as the page's last walk styled
+/// them.
+fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
+    var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, page.options.unicode_base, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
+    b.abort = &page.abort;
+    b.describer.user = page.user;
+    b.describer.trees = &page.trees;
+    b.describer.forms = &page.forms;
+    b.forms = &page.forms;
+    b.describer.top = &page.top;
+    b.top = &page.top;
+    b.describer.containers = &page.containers;
+    b.describer.motions = &page.motions;
+    b.describer.time = page.time;
+    b.pictures = &page.pictures;
+    b.mark_words = page.mark_words;
+    return b;
+}
+
+/// The walk to the elements `flags` marks, styling each again, and what
+/// came of it: the boxes given their new styles where only what is drawn
+/// changed. `states`: a state changed - the elements' transitions are
+/// started from their styles before.
+fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *List(*const Node), states: bool) Error!Outcome {
+    const s = page.options.styler;
+    const restart = s.vtable.restart.?;
+    const cascade = page.cascade.?;
+    const m = page.memory;
+    for (targets.items()) |t| {
+        var at = flat.parentOf(t);
+        while (at) |n| : (at = flat.parentOf(n)) {
+            if (n.kind != tree.ELEMENT) break;
+            if (flags.get(n)) |v| {
+                if (v.* & above != 0) break;
+                v.* |= above;
+            } else try flags.put(m, n, above);
+        }
+    }
+
+    // The walk to them.
+    restart(s.context, cascade);
+    var changes: List(Change) = .{};
+    defer changes.deinit(m);
+    var levels: List(Level) = .{};
+    defer levels.deinit(m);
+    // The flat tree, as the builder walked it: a shadow tree entered
+    // where its host's children are walked.
+    var w = try walk.Walk.initFlat(m, page.document.node);
+    defer w.deinit();
+    while (try w.next()) |event| switch (event) {
+        .text => {},
+        .leave => {
+            s.vtable.leave(s.context, cascade);
+            _ = levels.pop();
+        },
+        .enter_shadow => if (!s.vtable.enterShadowTree(s.context, cascade)) return error.OutOfMemory,
+        .leave_shadow => s.vtable.leaveShadowTree(s.context, cascade),
+        .enter => |e| {
+            const parent: ?*Level = if (levels.len > 0) &levels.items()[levels.len - 1] else null;
+            const f: u8 = if (flags.get(e.node)) |v| v.* else 0;
+            const wanted = if (parent) |p| !p.passed else f != 0;
+            if (parent) |p| {
+                if (!p.all and p.last == e.node) p.passed = true;
+            }
+            const record = page.records.get(e.node);
+            if (!wanted or record == null) {
+                // Not styled by the first walk either, or of no use.
+                w.skipChildren();
+                continue;
+            }
+            const rec = record.?;
+            const marks: ?[*]u32 = if (page.mark_words > 0) page.has_marks[rec.order * page.mark_words ..].ptr else null;
+            var element: css.Element = undefined;
+            const st = try b.styled(e.node, e.place, marks, &element, if (parent) |p| p.style else null);
+            defer b.drop(st);
+            const style = st.style;
+            // Its animations kept up; its transitions started where a
+            // state changed its style (`animate.zig`).
+            if (states and style != rec.style) if (s.vtable.startTransitions) |start| {
+                const had = if (page.motions.of(e.node)) |mo| mo.transitions != null else false;
+                if (had or animate.transitions(style)) {
+                    if (start(s.context, cascade, &element, rec.style, style)) page.motion_started = true;
+                }
+            };
+            try page.motions.styled(m, e.node, style, page.time, element.transitions);
+            const in_within = if (parent) |p| p.within else false;
+            const within = in_within or f & reached_within != 0;
+            const own_changed = style != rec.style;
+            // Not shown before, nor now: nothing of it or in it is drawn.
+            if (style.box.display.box == .none and rec.style.box.display.box == .none) {
+                s.vtable.leave(s.context, cascade);
+                w.skipChildren();
+                continue;
+            }
+            var change = Change{
+                .node = e.node,
+                .old = .{ rec.style, rec.before, rec.after, rec.marker },
+                .new = .{ style, rec.before, rec.after, rec.marker },
+            };
+            if (f & reached != 0 or in_within or own_changed) {
+                // Its pseudo-elements asked again, as the builder asked
+                // them: those that are drawn in styles made of other
+                // boxes' as they were.
+                if (rec.line and own_changed) return .whole;
+                if (rec.pseudos) {
+                    change.new[1] = s.vtable.stylePseudo(s.context, cascade, .before);
+                    change.new[2] = s.vtable.stylePseudo(s.context, cascade, .after);
+                    if (s.vtable.styleOver(s.context, cascade, .selection, 0, style) != rec.selection) return .whole;
+                    if (s.vtable.styleOver(s.context, cascade, .target_text, 0, style) != rec.target_text) return .whole;
+                }
+                if (rec.marked) change.new[3] = s.vtable.stylePseudo(s.context, cascade, .marker);
+                if (rec.container) {
+                    if (rec.own_firsts) return .whole;
+                    if (s.vtable.styleOver(s.context, cascade, .first_line, 0, style) != null) return .whole;
+                    if (s.vtable.styleOver(s.context, cascade, .first_letter, 0, style) != null) return .whole;
+                }
+            }
+            var changed = false;
+            for (change.old, change.new) |o, n| {
+                if (o == n) continue;
+                // A pseudo-element that comes or goes, or a style that
+                // lays out otherwise.
+                if (!paintOnly(o orelse return .whole, n orelse return .whole)) return .whole;
+                changed = true;
+            }
+            // Two of its boxes' styles the same before and not after:
+            // which box has which cannot be told.
+            for (0..4) |i| {
+                for (i + 1..4) |j| {
+                    if (change.old[i] != null and change.old[i] == change.old[j] and change.new[i] != change.new[j]) return .whole;
+                }
+            }
+            const descend = within or own_changed or f & above != 0;
+            if (rec.svg) {
+                // What it holds is drawn as a picture: made again.
+                if (descend) {
+                    change.picture = try b.inlineSvgOf(e.node, style, marks) orelse return .whole;
+                    changed = true;
+                }
+                s.vtable.leave(s.context, cascade);
+                w.skipChildren();
+            } else if (descend) {
+                if (e.node.space == tree.NS_SVG) return .whole;
+                const all = within or own_changed;
+                const last = if (all) null else lastAbove(e.node, flags);
+                try levels.append(m, .{ .style = style, .within = within, .all = all, .last = last, .passed = !all and last == null });
+            } else {
+                s.vtable.leave(s.context, cascade);
+                w.skipChildren();
+            }
+            if (changed) try changes.append(m, change);
+        },
+    };
+    if (changes.len == 0) return .unseen;
+
+    // The boxes and the items of lines in the old styles, each found in
+    // its element's: all of them, or the page is laid out again.
+    const owned = try ownedOf(page);
+    var slots: List(Slot) = .{};
+    defer slots.deinit(m);
+    var pictures: List(PictureSlot) = .{};
+    defer pictures.deinit(m);
+    var hides: List(*Box) = .{};
+    defer hides.deinit(m);
+    // Those given new styles or pictures kept for the page painted
+    // again: what alone may be drawn otherwise (`damage.ofBoxes`); and
+    // whether each changed in its opacity and its transform alone.
+    page.restyled.clear();
+    page.restyled_own.clear();
+    page.restyled_moves = true;
+    for (changes.items()) |*c| {
+        const heads = owned.headsOf(page.records.get(c.node) orelse continue);
+        var link = heads.box;
+        while (link != none) : (link = owned.boxes.items()[link].next) {
+            const box = owned.boxes.items()[link].box;
+            if (box.line != null) return .whole;
+            const to = c.newOf(box.style) orelse return .whole;
+            if (to != box.style) {
+                try slots.append(m, .{ .at = &box.style, .to = to });
+                try page.restyled.append(page.memory, box);
+                try page.restyled_own.append(page.memory, box);
+                if (!movesOnly(box.style, to)) page.restyled_moves = false;
+                if (hiddenByStyle(box)) try hides.append(m, box);
+            }
+            if (c.picture) |picture| {
+                if (box.picture) |had| {
+                    if (had != picture) {
+                        if (had.width != picture.width or had.height != picture.height or !std.meta.eql(had.ratio, picture.ratio)) return .whole;
+                        try pictures.append(m, .{ .box = box, .to = picture });
+                        try page.restyled.append(page.memory, box);
+                        page.restyled_moves = false;
+                    }
+                }
+            }
+        }
+        link = heads.run;
+        while (link != none) : (link = owned.runs.items()[link].next) {
+            const run = owned.runs.items()[link];
+            for (run.first[0..run.count]) |*item| {
+                const to = c.newOf(item.style) orelse return .whole;
+                if (to != item.style) {
+                    try slots.append(m, .{ .at = &item.style, .to = to });
+                    try page.restyled.append(page.memory, item.box);
+                    if (!movesOnly(item.style, to)) page.restyled_moves = false;
+                }
+            }
+        }
+    }
+    // A box of no element in the style of one that changed: which it
+    // is cannot be told.
+    for (owned.loose.items()) |box| {
+        for (changes.items()) |*c| {
+            if (c.newOf(box.style) != null) return .whole;
+        }
+    }
+    for (slots.items()) |slot| slot.at.* = slot.to;
+    for (hides.items()) |box| box.flags.hidden = box.style.text.visibility != .visible;
+    for (pictures.items()) |p| p.box.picture = p.to;
+    for (changes.items()) |c| {
+        const r = page.records.get(c.node) orelse continue;
+        r.style = c.new[0].?;
+        r.before = c.new[1];
+        r.after = c.new[2];
+        r.marker = c.new[3];
+    }
+    return .painted;
+}
+
+/// The elements whose states change as the element that has one goes
+/// from `old` to `new`, added to `flips`: `own` the states of that
+/// element alone - and of the hosts of the shadow trees it is in, where
+/// `hosts` (`:focus`) -, `chain` those of the elements it is in too, up
+/// the flat tree - those set otherwise than their defaults.
+fn flipped(flips: *List(Flip), m: Memory, old: ?*const Node, new: ?*const Node, own: css.ElementState, chain: css.ElementState, hosts: bool) Error!void {
+    if (old == new) return;
+    const own_bits = @as(u64, @bitCast(own)) ^ default_states;
+    const chain_bits = @as(u64, @bitCast(chain)) ^ default_states;
+    for ([2]?*const Node{ old, new }) |from| {
+        var at = from;
+        while (at) |n| : (at = flat.parentOf(n)) {
+            if (n.kind != tree.ELEMENT) break;
+            var bits: u64 = 0;
+            if (hasOwn(n, old, hosts) != hasOwn(n, new, hosts)) bits |= own_bits;
+            if (holds(n, old) != holds(n, new)) bits |= chain_bits;
+            if (bits == 0) continue;
+            for (flips.items()) |*f| {
+                if (f.node == n) {
+                    f.states |= bits;
+                    break;
+                }
+            } else try flips.append(m, .{ .node = n, .states = bits });
+        }
+    }
+}
+
+fn holds(n: *const Node, x: ?*const Node) bool {
+    return if (x) |y| flat.isInclusiveAncestor(n, y) else false;
+}
+
+/// Whether `n` has a state of its own where `x` has it: it is `x`, or
+/// - `hosts` - a host of a shadow tree `x` is in.
+fn hasOwn(n: *const Node, x: ?*const Node, hosts: bool) bool {
+    const y = x orelse return false;
+    return n == y or (hosts and n.shadow != null and flat.inShadowOf(n, y));
+}
+
+fn mark(flags: *PointerMap(u8), targets: *List(*const Node), m: Memory, node: *const Node, flag: u8) Error!void {
+    if (flags.get(node)) |v| {
+        v.* |= flag;
+        return;
+    }
+    try flags.put(m, node, flag);
+    try targets.append(m, node);
+}
+
+/// The last child of `node` in the flat tree that is an element reached
+/// or holds one: of its shadow root's children where it is a host, of
+/// the nodes assigned to it where it is a slot that has them.
+fn lastAbove(node: *const Node, flags: *const PointerMap(u8)) ?*const Node {
+    var last: ?*const Node = null;
+    var at = node.first;
+    var host: ?*const Node = null;
+    if (node.shadow) |shadow| {
+        at = shadow.first;
+    } else if (tree.isHtml(node, .slot)) {
+        if (flat.treeHost(node)) |h| if (flat.slotAssigns(h, node)) {
+            host = h;
+            at = h.first;
+        };
+    }
+    while (at) |c| : (at = c.next) {
+        if (host != null and flat.assignedSlot(host.?, c) != node) continue;
+        if (c.kind == tree.ELEMENT and flags.get(c) != null) last = c;
+    }
+    return last;
+}
+
+/// Whether the builder hides a box by its style's `visibility`: an
+/// element's own box but a text or a line break, and a `<details>`'s
+/// content; the rest are drawn by their styles alone.
+fn hiddenByStyle(box: *const Box) bool {
+    if (box.pseudo == .details_content) return true;
+    if (box.pseudo != .none or box.flags.anonymous or box.kind == .text or box.kind == .line_break) return false;
+    const n = box.node orelse return false;
+    return n.kind == tree.ELEMENT;
+}
+
+/// The page's boxes and items of lines by their elements (`Owned`),
+/// made where the page was laid out since: each box walked once.
+fn ownedOf(page: *Page) Error!*const Owned {
+    const o = &page.owned;
+    if (o.made) return o;
+    const m = page.memory;
+    errdefer o.deinit(m);
+    var stack: List(*Box) = .{};
+    defer stack.deinit(m);
+    // The element found last, and where its heads are: the boxes and
+    // items of one element that follow each other not looked up again.
+    var last: ?*const Node = null;
+    var place: ?u32 = null;
+    try stack.append(m, page.root.?);
+    while (stack.pop()) |box| {
+        if (box.next) |n| try stack.append(m, n);
+        if (box.first) |n| try stack.append(m, n);
+        if (box.marker) |n| try stack.append(m, n);
+        if (ownerOf(box)) |owner| {
+            if (owner != last) place = try placeOf(o, m, page, owner);
+            last = owner;
+            if (place) |p| {
+                const heads = &o.heads.items()[p];
+                try o.boxes.append(m, .{ .box = box, .next = heads.box });
+                heads.box = @intCast(o.boxes.len - 1);
+            }
+        } else try o.loose.append(m, box);
+        const lines = box.lines orelse continue;
+        // The item before was of the same element, in the run this one
+        // goes on.
+        var on = false;
+        for (lines.items) |*item| {
+            const owner = ownerOf(item.box) orelse {
+                on = false;
+                continue;
+            };
+            if (owner != last) {
+                place = try placeOf(o, m, page, owner);
+                on = false;
+            }
+            last = owner;
+            const p = place orelse continue;
+            const heads = &o.heads.items()[p];
+            if (on) {
+                o.runs.items()[heads.run].count += 1;
+            } else {
+                try o.runs.append(m, .{ .first = @ptrCast(item), .count = 1, .next = heads.run });
+                heads.run = @intCast(o.runs.len - 1);
+                on = true;
+            }
+        }
+    }
+    o.made = true;
+    return o;
+}
+
+/// Where the heads of `owner` are in `o`, made where they are not yet;
+/// null for an element without a record.
+fn placeOf(o: *Owned, m: Memory, page: *const Page, owner: *const Node) Error!?u32 {
+    const rec = page.records.get(owner) orelse return null;
+    while (o.heads.len <= rec.order) try o.heads.append(m, .{});
+    return rec.order;
+}
+
+/// The element a box is of: its own, a text's, or for an anonymous one
+/// the one of the box it is in.
+fn ownerOf(box: *const Box) ?*const Node {
+    var at: ?*const Box = box;
+    while (at) |b| : (at = b.parent) {
+        const n = b.node orelse continue;
+        if (n.kind == tree.ELEMENT) return n;
+        const p = n.parent orelse return null;
+        return if (p.kind == tree.ELEMENT) p else null;
+    }
+    return null;
+}
+
+/// Whether an element styled `old` and now `new` is drawn otherwise but
+/// laid out as it was: what differs is drawn alone - colours,
+/// backgrounds, shadows, outlines, decorations, the corners, a
+/// transform or a filter for another, SVG's painting, the caret and the
+/// pointer, custom properties, `visibility` but `collapse`, a column
+/// rule -, and nothing the builder makes boxes of: whether it is a
+/// stacking context (`opacity` below 1 or not, a transform or none, a
+/// filter or none) stays.
+pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
+    if (old.font != new.font or old.list != new.list or old.position != new.position or old.shape != new.shape or
+        old.generated != new.generated or old.layout != new.layout or old.grid != new.grid or old.containment != new.containment) return false;
+    // A column rule is drawn alone.
+    if (old.columns != new.columns and !sameBut(css.Columns, old.columns, new.columns, &.{ "rule_width", "rule_style", "rule_color" })) return false;
+    if (old.text != new.text) {
+        // `collapse` takes a table's row or column out.
+        if (old.text.visibility != new.text.visibility and (old.text.visibility == .collapse or new.text.visibility == .collapse)) return false;
+        // css.library 1.21's emphasis marks' colour is `currentcolor` at
+        // first: it changes with `color`, and is drawn alone.
+        if (!sameBut(css.Text, old.text, new.text, &.{ "color", "visibility", "text_underline_position", "text_underline_offset", "text_decoration_skip_ink", "text_emphasis_colour" })) return false;
+    }
+    if (old.box != new.box) {
+        const a = old.box;
+        const z = new.box;
+        if ((a.opacity < 1) != (z.opacity < 1) or (a.transform_count > 0) != (z.transform_count > 0) or (a.filter_count > 0) != (z.filter_count > 0)) return false;
+        if (!sameBut(css.Box, a, z, &.{ "opacity", "text_decoration_line", "text_decoration_style", "text_decoration_color", "text_decoration_thickness", "transform_origin", "filter_count", "filters", "transform_count", "transforms" })) return false;
+    }
+    if (old.edges != new.edges) {
+        // A collapsed table border's colour is weighed as the table is
+        // laid out; a shape a float makes may follow the corners.
+        const d = new.box.display;
+        if (d.internal != .none or d.inside == .table or new.layout.shape_outside.kind != .none) return false;
+        if (!sameBut(css.Edges, old.edges, new.edges, &.{ "border_color", "radius" })) return false;
+    }
+    if (old.effects != new.effects) {
+        const a = old.effects;
+        const z = new.effects;
+        if (a.translate.none != z.translate.none or a.rotate.none != z.rotate.none or a.scale.none != z.scale.none or
+            (a.backdrop_filter_count > 0) != (z.backdrop_filter_count > 0)) return false;
+        if (!sameBut(css.Effects, a, z, &.{
+            "background_image_count", "background_images",  "background_blend_mode_count", "background_blend_modes",
+            "background_clip_count",  "background_clips",   "box_shadow_count",            "box_shadows",
+            "text_shadow_count",      "text_shadows",       "outline_style",               "outline_width",
+            "outline_color",          "outline_color_auto", "outline_offset",              "outline_offset_inset",
+            "border_image",           "object_position",    "backdrop_filter_count",       "backdrop_filters",
+            "translate",              "rotate",             "scale",                       "text_stroke_width",
+            "text_stroke_color",      "text_fill_color",
+        })) return false;
+    }
+    if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{
+        "accent_color_auto", "accent_color",    "caret_color_auto", "caret_color",        "caret_text_auto", "caret_text",
+        "caret_shape",       "caret_animation", "cursor",           "cursor_image_count", "cursor_images",
+    })) return false;
+    // `background`, `painting` and `custom` are drawn alone.
+    return true;
+}
+
+/// Whether an element styled `old` and now `new` differs in its
+/// opacity and its transform alone - `transform`, `translate`, `rotate`,
+/// `scale` and their origin -, and in what is not drawn: its custom
+/// properties, its animations, the pointer. What its box's own group
+/// does then is all that changes (`fx.Group.own`). Within `paintOnly`:
+/// an opacity below 1 or not, a transform or none, as it was.
+pub fn movesOnly(old: *const css.Style, new: *const css.Style) bool {
+    if (!sameGroup(css.Font, old.font, new.font) or !sameGroup(css.Text, old.text, new.text) or
+        !sameGroup(css.List, old.list, new.list) or !sameGroup(css.Painting, old.painting, new.painting) or
+        !sameGroup(css.Edges, old.edges, new.edges) or !sameGroup(css.Position, old.position, new.position) or
+        !sameGroup(css.Background, old.background, new.background) or !sameGroup(css.Shape, old.shape, new.shape) or
+        !sameGroup(css.Generated, old.generated, new.generated) or !sameGroup(css.Layout, old.layout, new.layout) or
+        !sameGroup(css.Grid, old.grid, new.grid) or !sameGroup(css.Containment, old.containment, new.containment) or
+        !sameGroup(css.Columns, old.columns, new.columns)) return false;
+    if (old.box != new.box and !sameBut(css.Box, old.box, new.box, &.{ "opacity", "transform_origin", "transform_count", "transforms" })) return false;
+    if (old.effects != new.effects and !sameBut(css.Effects, old.effects, new.effects, &.{ "translate", "rotate", "scale" })) return false;
+    if (old.ui != new.ui and !sameBut(css.UI, old.ui, new.ui, &.{ "cursor", "cursor_image_count", "cursor_images" })) return false;
+    return true;
+}
+
+fn sameGroup(comptime T: type, a: *const T, z: *const T) bool {
+    return a == z or sameBut(T, a, z, &.{});
+}
+
+/// Whether two groups of a style are the same but in the fields
+/// `except`.
+fn sameBut(comptime T: type, a: *const T, z: *const T, comptime except: []const []const u8) bool {
+    comptime for (except) |name| {
+        if (!@hasField(T, name)) @compileError(@typeName(T) ++ " has no field " ++ name);
+    };
+    @setEvalBranchQuota(20000);
+    inline for (@typeInfo(T).@"struct".fields) |field| {
+        const skip = comptime for (except) |name| {
+            if (std.mem.eql(u8, name, field.name)) break true;
+        } else false;
+        if (!skip and !same(field.type, &@field(a, field.name), &@field(z, field.name))) return false;
+    }
+    return true;
+}
+
+/// Whether two values' fields are the same - a number by its bits, a
+/// pointer by its address -, as css.library compares the groups it
+/// keeps once. Not byte for byte: two groups that differ in one field
+/// may differ in the padding of the others.
+fn same(comptime T: type, a: *const T, z: *const T) bool {
+    switch (@typeInfo(T)) {
+        .int, .bool, .@"enum" => return a.* == z.*,
+        .float => {
+            const Bits = std.meta.Int(.unsigned, @bitSizeOf(T));
+            return @as(Bits, @bitCast(a.*)) == @as(Bits, @bitCast(z.*));
+        },
+        .pointer => |p| {
+            if (p.size == .slice) return a.ptr == z.ptr and a.len == z.len;
+            return a.* == z.*;
+        },
+        .optional => |o| switch (@typeInfo(o.child)) {
+            .pointer => return a.* == z.*,
+            else => {
+                if (a.* == null or z.* == null) return a.* == null and z.* == null;
+                return same(o.child, &a.*.?, &z.*.?);
+            },
+        },
+        .@"struct" => |s| {
+            if (s.layout == .@"packed") {
+                const Bits = s.backing_integer.?;
+                return @as(Bits, @bitCast(a.*)) == @as(Bits, @bitCast(z.*));
+            }
+            inline for (s.fields) |f| {
+                if (!same(f.type, &@field(a.*, f.name), &@field(z.*, f.name))) return false;
+            }
+            return true;
+        },
+        .array => |arr| {
+            for (a, z) |*x, *y| if (!same(arr.child, x, y)) return false;
+            return true;
+        },
+        else => @compileError("restyle: no comparison for " ++ @typeName(T)),
+    }
+}

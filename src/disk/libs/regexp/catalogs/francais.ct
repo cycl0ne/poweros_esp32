@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language francais
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in French: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+plus de mémoire libre
+MSG_BREAK
+interrompu
+MSG_END
+le motif se termine dans un échappement, une classe ou un groupe
+MSG_ESCAPE
+un échappement qui ne représente rien
+MSG_CLASS
+un caractère ou une opération qu'une classe ne peut pas avoir à cet endroit
+MSG_RANGE
+un intervalle de classe qui finit avant de commencer, ou qui a une classe à une borne
+MSG_STRINGS
+des chaînes dans une classe inversée
+MSG_PROPERTY
+pas de telle propriété Unicode, ou pas d'ensembles dans cette ROM
+MSG_REPEAT
+un quantificateur sans rien à répéter
+MSG_COUNT
+un nombre de répétitions incomplet, ou qui finit sous son début
+MSG_SYNTAX
+un crochet ou une accolade isolé
+MSG_GROUP
+"(?" suivi de rien qui commence un groupe
+MSG_MODIFIER
+modificateurs répétés, absents, ou à la fois ajoutés et retirés
+MSG_NAME
+un nom de groupe invalide, utilisé deux fois, ou qui ne nomme aucun groupe
+MSG_BACKREF
+une référence arrière au-delà des groupes
+MSG_GROUPS
+plus de 255 groupes
+MSG_NESTING
+groupes ou classes imbriqués trop profondément
+MSG_PAREN
+une parenthèse sans sa partenaire
+MSG_QUANTIFIERS
+quantificateurs imbriqués trop profondément
+MSG_BRACE
+"\\p" ou "\\q" sans ses accolades
+MSG_SIZE
+le motif est trop grand
+MSG_UNKNOWN
+le motif a échoué (%d)

@@ -20,11 +20,17 @@ const Transport = transport_file.Transport;
 const Reader = wire.Reader;
 const Writer = wire.Writer;
 
-/// The window the peer is given, and the largest packet we take.
-pub const ring_bytes = 16384;
-pub const our_max_packet: u32 = 8192;
-/// The most data one packet to the peer carries.
-pub const data_max: u32 = 4096;
+/// The window the peer is given: as long as the connection's TCP rings,
+/// so the two keep a fast link full together.
+pub const ring_bytes: u32 = @intCast(sdk.devices.ssh.SSH_SOCKET_BUFFER);
+/// The largest packet we take, and the most data one packet to the peer
+/// carries: OpenSSH's own size, which its packets come in.
+pub const our_max_packet: u32 = 32 * 1024;
+pub const data_max: u32 = 32 * 1024;
+comptime {
+    if (transport_file.out_bytes < data_max + 64 + transport_file.reply_room) @compileError("the output takes a whole data packet and a reply");
+    if (our_max_packet + 64 > transport_file.packet_max) @compileError("a packet of our_max_packet's data fits packet_max");
+}
 
 pub const Channel = struct {
     /// Open both ways: the peer's number, window and packet size known.
@@ -110,7 +116,16 @@ pub const Channel = struct {
     fn push(channel: *Channel, data: []const u8) void {
         // The window keeps the peer within the ring; an interrupt may have
         // taken a byte of it.
-        for (data) |byte| channel.pushByte(byte);
+        const count = @min(data.len, channel.ring.len - channel.ring_length);
+        var at = (channel.ring_start + channel.ring_length) % channel.ring.len;
+        var done: usize = 0;
+        while (done < count) {
+            const piece = @min(count - done, channel.ring.len - at);
+            @memcpy(channel.ring[at..][0..piece], data[done..][0..piece]);
+            done += piece;
+            at = 0;
+        }
+        channel.ring_length += count;
     }
 
     /// The window given back when half of it is read - or now, with
@@ -130,9 +145,12 @@ pub const Channel = struct {
     /// What the peer sent, into `into`: how many bytes.
     pub fn read(channel: *Channel, t: *Transport, into: []u8) usize {
         const count = @min(into.len, channel.ring_length);
-        for (into[0..count]) |*byte| {
-            byte.* = channel.ring[channel.ring_start];
-            channel.ring_start = (channel.ring_start + 1) % channel.ring.len;
+        var done: usize = 0;
+        while (done < count) {
+            const piece = @min(count - done, channel.ring.len - channel.ring_start);
+            @memcpy(into[done..][0..piece], channel.ring[channel.ring_start..][0..piece]);
+            channel.ring_start = (channel.ring_start + piece) % channel.ring.len;
+            done += piece;
         }
         channel.ring_length -= count;
         channel.unacknowledged += @intCast(count);
@@ -168,12 +186,13 @@ pub const Channel = struct {
         const most = @min(@min(channel.peer_window, channel.peer_max_packet), data_max);
         const count: u32 = @intCast(@min(data.len, most));
         if (count == 0) return 0;
-        var bytes: [9 + data_max]u8 = undefined;
-        var writer = Writer{ .bytes = &bytes };
-        writer.byte(transport_file.msg_channel_data);
-        writer.uint32(channel.peer_channel);
-        writer.string(data[0..count]);
-        t.send(writer.written());
+        // The message's head, then the data from where it is: no copy of
+        // a whole packet on the task's stack.
+        var head: [9]u8 = undefined;
+        head[0] = transport_file.msg_channel_data;
+        wire.put32(head[1..5], channel.peer_channel);
+        wire.put32(head[5..9], count);
+        t.sendParts(&head, data[0..count]);
         channel.peer_window -= count;
         return count;
     }

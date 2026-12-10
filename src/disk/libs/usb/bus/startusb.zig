@@ -11,9 +11,10 @@ const UsbBase = @import("../usb_base.zig").UsbBase;
 const _bus = @import("_bus.zig");
 const Bus = _bus.Bus;
 
-/// The process's stack, and its priority: above dos's processes, so a
+/// The process's stack, as every task's (16 KiB on the 32-bit chips, 32 KiB
+/// on the 64-bit ones), and its priority: above dos's processes, so a
 /// keyboard plugged in is set up while a program computes.
-const stack_bytes = 8192;
+const stack_bytes = 4096 * @sizeOf(usize);
 const process_pri = 5;
 
 /// Starts a bus: its controller opened, its root hub set up, and from

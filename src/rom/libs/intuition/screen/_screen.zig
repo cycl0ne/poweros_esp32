@@ -123,6 +123,12 @@ pub const Screen = extern struct {
     /// for it), not the system's.
     own_pens: bool = false,
     draw_info: sc.DrawInfo,
+    /// What the gadgets of its windows that are not the active one are
+    /// handed (`_gadget.drawInfoOf`): `draw_info` with `DRIF_INACTIVE`, its
+    /// pens `inactive_pens` - the screen's, the fill in its grey. Made again
+    /// by `syncInactive` whenever the two change.
+    inactive_pens: [sc.NUMDRIPENS]Pen = undefined,
+    inactive_draw_info: sc.DrawInfo = undefined,
     /// Nonzero for a public screen: its name is in `pub_name`, and
     /// `pub_node` is on the base's list of public screens.
     public: bool = false,
@@ -215,6 +221,19 @@ pub fn drawnPens(given: [sc.NUMDRIPENS]Pen) [sc.NUMDRIPENS]Pen {
     return pens;
 }
 
+/// The screen's DrawInfo for the windows that are not the active one
+/// (`inactive_draw_info`) made again from its pens and its DrawInfo: once
+/// they are complete, and after either changes. A style put in the
+/// DrawInfo goes into this one at the same time, under the look's lock
+/// (`SetStyle`), since a lookup through either reads it.
+pub fn syncInactive(s: *Screen) void {
+    s.inactive_pens = s.pens;
+    s.inactive_pens[sc.FILLPEN] = @import("../style/_style.zig").greyOf(s.pens[sc.FILLPEN]);
+    s.inactive_draw_info = s.draw_info;
+    s.inactive_draw_info.pens = &s.inactive_pens;
+    s.inactive_draw_info.flags |= sc.DRIF_INACTIVE;
+}
+
 /// Left of the title text, and above and below it inside the bar.
 pub const bar_left = 5;
 pub const bar_border = 1;
@@ -238,7 +257,18 @@ pub fn unlock(ib: *IntuitionBase) void {
     ib.sys_base.ReleaseSemaphore(&ib.screen_lock);
 }
 
-/// The public screen of that name, private or not, with the list held.
+/// The public screens held (`IntuitionBase.pub_lock`): after the screen
+/// list when both are, and nothing waited for meanwhile that takes it.
+pub fn pubLock(ib: *IntuitionBase) void {
+    ib.sys_base.ObtainSemaphore(&ib.pub_lock);
+}
+
+pub fn pubUnlock(ib: *IntuitionBase) void {
+    ib.sys_base.ReleaseSemaphore(&ib.pub_lock);
+}
+
+/// The public screen of that name, private or not, with the public
+/// screens or the screen list held.
 /// Names are told apart without regard to case.
 pub fn findPublic(ib: *IntuitionBase, name: [*:0]const u8) ?*Screen {
     var node = ib.pub_screens.head;
@@ -256,12 +286,12 @@ pub fn findVisitable(ib: *IntuitionBase, name: [*:0]const u8) ?*Screen {
     return if (s.pub_node.flags & sc.PSNF_PRIVATE != 0) null else s;
 }
 
-/// One visitor more, with the list held.
+/// One visitor more, with the public screens held.
 pub fn visit(s: *Screen) void {
     s.pub_node.visitor_count += 1;
 }
 
-/// One visitor fewer, with the list held. The last to go tells the owner,
+/// One visitor fewer, with the public screens held. The last to go tells the owner,
 /// if it asked to be told, so it can try to close the screen again.
 pub fn leave(ib: *IntuitionBase, s: *Screen) void {
     const psn = &s.pub_node;
@@ -435,6 +465,9 @@ pub fn showFront(ib: *IntuitionBase, display: *Display) void {
     if (ib.alert.active and (ib.alert.board == null or ib.alert.board == board)) return;
     var bands: [rtg.RTG_MAX_BANDS]rtg.RtgBand = undefined;
     const count = bandsOf(ib, display, &bands);
+    // A board in no mode has no lines to lay a screen on, and shows
+    // nothing until it is put in one - which shows the display again.
+    if (count == 0) return;
     if (count == 1) {
         if (board.showing == bands[0].bitmap and !display.banded) return;
         if (rb.ShowBitMap(board, bands[0].bitmap) == rtg.errors.RTGERR_OK) display.banded = false;

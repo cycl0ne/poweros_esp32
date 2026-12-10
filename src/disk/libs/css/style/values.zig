@@ -309,6 +309,7 @@ pub const Want = struct {
     pub const length: Want = .{ .base = .length };
     pub const length_percentage: Want = .{ .base = .length, .percent = true };
     pub const angle: Want = .{ .base = .angle };
+    pub const angle_percentage: Want = .{ .base = .angle, .percent = true };
     pub const time: Want = .{ .base = .time };
     pub const frequency: Want = .{ .base = .frequency };
     pub const resolution: Want = .{ .base = .resolution };

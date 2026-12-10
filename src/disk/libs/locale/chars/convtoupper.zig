@@ -54,7 +54,7 @@ const _chars = @import("_chars.zig");
 /// var length: usize = 0;
 /// while (at < word.len) length += utf8.encode(lb.ConvToUpper(loc, utf8.next(word, &at)), capitals[length..][0..4]);
 /// ```
-pub fn ConvToUpper(_: *LocaleBase, loc: *const locale.Locale, character: u32) u32 {
+pub fn ConvToUpper(lb: *LocaleBase, loc: *const locale.Locale, character: u32) u32 {
     _ = loc;
-    return _chars.toUpper(character);
+    return _chars.toUpper(lb.unicode_base, character);
 }

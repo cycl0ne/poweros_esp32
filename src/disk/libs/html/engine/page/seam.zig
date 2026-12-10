@@ -1,0 +1,662 @@
+// SPDX-License-Identifier: MIT
+//! What a page reaches the system through (the plan's §3.2).
+//!
+//! **The styling seam** (`Styler`): style sheets, declaration blocks and
+//! a cascade walked through the tree - css.library's calls in
+//! html.library, the `css` module itself in a host test or tool.
+//!
+//! **The text seam** (`Fonts`): a font opened for each computed font
+//! group, its measures, and how far a text in it moves the point, read
+//! from left to right or from right to left; and the levels of Unicode's
+//! bidirectional algorithm (UAX #9) of a text. In html.library a font is
+//! diskfont's and the width graphics' own, so the layout measures what
+//! graphics draws, and the levels are truetypeshaping.library's
+//! (`BidiLevels`); a host tool measures with truetype.library's code and
+//! takes the levels from truetypeshaping's; the module's own tests take
+//! `Fixed`, a font of fixed advances, and no levels: every text read
+//! from left to right but where a test brings its own. A MathML
+//! formula reads its font's tables and glyphs by number through the
+//! same seam (`table`, `glyph`, `glyphBox`, since 1.53): truetype's
+//! for an outline in html.library and in a host tool; `Fixed` has
+//! none, and a formula is laid out by MathML Core's fallbacks.
+//!
+//! **The picture seam** (`Pictures`): a picture a page names fetched
+//! and made, and its natural size. In html.library the bytes come
+//! through the program's fetch hook and datatypes.library makes the
+//! picture; the module's own tests answer with sizes of their own.
+//!
+//! All are tables of functions with a context, so the layout is built
+//! once whatever stands behind them.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const vector = @import("sdk").vector;
+const utf8 = @import("sdk").utility.utf8;
+
+/// The layout's unit: 64ths of a pixel, as browsers count.
+pub const unit: i32 = 64;
+
+/// A CSS length in pixels in the layout's unit, the fraction below a
+/// 64th dropped, as Blink's `LayoutUnit` takes a float.
+pub fn fromPx(px: f32) i32 {
+    const scaled = @as(f64, px) * unit;
+    if (!(scaled == scaled)) return 0;
+    const most: f64 = std.math.maxInt(i32) / 2;
+    return @intFromFloat(@max(-most, @min(most, @trunc(scaled))));
+}
+
+/// A count of 64ths made of a float its caller rounded as it wants it,
+/// held within what 32 bits hold - none for a NaN -: a float as Blink's
+/// `LayoutUnit` takes one, saturating.
+pub fn clampUnits(v: f64) i32 {
+    if (!(v == v)) return 0;
+    return @intFromFloat(@max(@as(f64, std.math.minInt(i32)), @min(@as(f64, std.math.maxInt(i32)), v)));
+}
+
+/// A font's measures at the size it was opened at, in 64ths of a pixel.
+pub const Metrics = struct {
+    /// Above the baseline and below it, each a whole number of pixels
+    /// as graphics draws the font, and the gap the font asks between
+    /// lines.
+    ascent: i32,
+    descent: i32,
+    line_gap: i32 = 0,
+    /// The heights of a lower-case x and of a capital.
+    x_height: i32 = 0,
+    cap_height: i32 = 0,
+    /// How far below the baseline an underline's top is, and how thick
+    /// it is.
+    underline_offset: i32 = 0,
+    underline_thickness: i32 = 0,
+    /// How far above the baseline a line through has its bottom, and how
+    /// thick it is.
+    strikeout_offset: i32 = 0,
+    strikeout_thickness: i32 = 0,
+    /// The advances of a space, of `0` and of `水`; 0 where the font has
+    /// none.
+    space: i32 = 0,
+    zero: i32 = 0,
+    ideograph: i32 = 0,
+    /// The font's own average advance (`OS/2`'s `xAvgCharWidth`) and how
+    /// wide its box is (`head`'s `xMax` less its `xMin`), in its units,
+    /// and the units of its em; 0 where it does not say. What a field's
+    /// `size` and `cols` count in (`fields.fieldLength`, since 1.35).
+    average: i32 = 0,
+    widest: i32 = 0,
+    units_per_em: i32 = 0,
+    /// Whether a text's measures are its advances kerned, in 64ths of a
+    /// pixel: so that a space's kerning with the character next to it is
+    /// what they read apart less what they read together, as a browser
+    /// sets a word and its space closer by it (since 1.51).
+    kerned: bool = false,
+
+    /// `line-height: normal`: the ascent, the descent and the gap, each
+    /// in whole pixels.
+    pub fn normalLineHeight(m: *const Metrics) i32 {
+        return m.ascent + m.descent + roundPixels(m.line_gap);
+    }
+};
+
+/// What a font's `OS/2` and `head` tables, as its file has them, say of
+/// its widths, in its units (`Metrics.average`, `Metrics.widest`): 0
+/// where a table is missing or too short.
+pub fn tableWidths(os2: []const u8, head: []const u8) [2]i32 {
+    const average: i32 = if (os2.len >= 4) std.mem.readInt(i16, os2[2..4], .big) else 0;
+    const widest: i32 = if (head.len >= 42) @as(i32, std.mem.readInt(i16, head[40..42], .big)) - std.mem.readInt(i16, head[36..38], .big) else 0;
+    return .{ @max(average, 0), @max(widest, 0) };
+}
+
+/// 64ths of a pixel rounded to whole pixels, the half away from zero.
+pub fn roundPixels(value: i32) i32 {
+    const whole = @divFloor(@as(i64, @abs(value)) + unit / 2, unit) * unit;
+    return @intCast(if (value < 0) -whole else whole);
+}
+
+/// What graphics puts after each cluster, and after each word separator
+/// as well, in 64ths of a pixel (`RPTAG_LetterSpacing`,
+/// `RPTAG_WordSpacing`).
+pub const Spacing = struct {
+    letter: i32 = 0,
+    word: i32 = 0,
+};
+
+/// How the paragraphs of a text the bidirectional algorithm reads get
+/// their levels: 0, 1, or each by its first letter of a direction (P2,
+/// P3), 0 where it has none.
+pub const Base = enum(u8) { left_to_right, right_to_left, first_strong };
+
+/// How the clusters of a column of vertical text stand (CSS's
+/// `text-orientation`, and `sideways-lr`'s text turned the other way):
+/// graphics.library 0.65's `TEXTORIENT_` values.
+pub const Orientation = enum(u8) {
+    /// Ideographs, kana and the like upright, Latin and the like turned
+    /// a quarter clockwise with the middle of their line on the column's
+    /// middle line (UAX #50's vertical orientation).
+    mixed = 1,
+    /// Every cluster upright.
+    upright = 2,
+    /// Every cluster turned a quarter clockwise, the baseline on the
+    /// point.
+    sideways = 3,
+    /// Every cluster turned a quarter counter-clockwise, read up.
+    sideways_left = 4,
+
+    /// Whether its line's measures are split about the column's middle
+    /// line - the central baseline -, as the upright clusters stand on
+    /// it, rather than about the turned alphabetic baseline.
+    pub fn central(o: Orientation) bool {
+        return o == .mixed or o == .upright;
+    }
+
+    /// How far a font's text set so reaches from the line it stands on
+    /// toward the line's over side and its under side, in 64ths, each
+    /// a whole number of pixels: its ascent and descent about the
+    /// alphabetic baseline turned with it; about the central one, the
+    /// two halves of the font's line - the larger toward the over side
+    /// -, as Blink splits them (`FontMetrics::Ascent(kCentralBaseline)`).
+    /// Since html.library 1.29.
+    pub fn sides(o: Orientation, m: *const Metrics) [2]i32 {
+        if (!o.central()) return .{ m.ascent, m.descent };
+        const whole = @divFloor(m.ascent + m.descent, unit);
+        const half = @divFloor(whole, 2) * unit;
+        return .{ whole * unit - half, half };
+    }
+};
+
+/// The text seam.
+pub const Fonts = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// The font `font` asks for - the first family of its list that
+        /// is had, at its size, weight, width and slant -, opened, and
+        /// its measures in `metrics`; null when no font can be.
+        open: *const fn (context: *anyopaque, font: *const css.Font, metrics: *Metrics) ?*anyopaque,
+        close: *const fn (context: *anyopaque, font: *anyopaque) void,
+        /// How far `text` moves the point in `font`, in 64ths of a
+        /// pixel: read from right to left where `rtl`, shaped and
+        /// mirrored so, as it is drawn.
+        width: *const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32,
+        /// How far `text` moves the point along a column of vertical
+        /// text, in 64ths of a pixel - down it, or up it for
+        /// `.sideways_left` -: its clusters standing as `orientation`
+        /// says, read from right to left where `rtl`, as it is drawn
+        /// (graphics.library 0.65's `RPTAG_TextOrientation`). Null where
+        /// the seam sets no columns.
+        column: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, orientation: Orientation, rtl: bool) i32 = null,
+        /// The level of each byte of `text` (UTF-8) by Unicode's
+        /// bidirectional algorithm, its paragraphs - each ended by a
+        /// separator, a line feed - at levels as `base` says, into
+        /// `levels`, as long as the text. False where they cannot be
+        /// had; null where the seam has none.
+        levels: ?*const fn (context: *anyopaque, text: []const u8, base: Base, levels: []u8) bool = null,
+        /// Told each time the page is painted, its display list made
+        /// anew, on the task that painted it: for the seam to make ready
+        /// what drawing the list takes, so that a drawing opens nothing
+        /// itself. Null where the seam has nothing to make.
+        painted: ?*const fn (context: *anyopaque) void = null,
+        /// The bytes of the OpenType table `tag` (four letters, the
+        /// first highest, as truetype's `tableTag` makes it) of the font
+        /// `font` draws its glyphs by number in (`glyph`): the file's own
+        /// bytes, valid while `font` is open; null where it has no such
+        /// table. A MathML formula's MATH table (since 1.53). Null where
+        /// the seam reads no tables.
+        table: ?*const fn (context: *anyopaque, font: *anyopaque, tag: u32) ?[]const u8 = null,
+        /// The glyph `char` is in that font, by its character map: 0,
+        /// its glyph of none, where it has none (since 1.53).
+        glyph: ?*const fn (context: *anyopaque, font: *anyopaque, char: u32) u32 = null,
+        /// A glyph's advance and the box of its ink, by its number, in
+        /// 64ths of a pixel at the font's size (`GlyphBox`); false where
+        /// the font has no glyph of that number (since 1.53).
+        glyphBox: ?*const fn (context: *anyopaque, font: *anyopaque, glyph: u32, box: *GlyphBox) bool = null,
+        /// How far the ink of `text` reaches as it is drawn in `font`
+        /// (`Ink`): each glyph in the font it is drawn in - `font`'s
+        /// own, or the fallback that has a character `font` lacks -,
+        /// where it is laid, read from right to left and mirrored so
+        /// where `rtl`; each glyph's box's sides on the nearest 64th, as
+        /// `glyphBox` has it. False for a text of no ink (since 1.53).
+        /// Null where the seam tells none: the text's characters are
+        /// then measured in `font` alone.
+        ink: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *Ink) bool = null,
+    };
+
+    /// How far the ink of a text reaches (`VTable.ink`), in 64ths of a
+    /// pixel: above its baseline, and below it - less than 0 for ink
+    /// that does not come down to it.
+    pub const Ink = struct {
+        ascent: i32 = 0,
+        descent: i32 = 0,
+    };
+
+    /// A glyph's measures in 64ths of a pixel (`VTable.glyphBox`): how
+    /// far it moves the point, and the box of its outline, y up from the
+    /// baseline - all 0 for a glyph of no outline. The box as the font
+    /// has it, scaled to the em - its advance truncated to a 64th, each
+    /// side of its box on the nearest 64th, the half away from 0, as
+    /// FreeType scales an outline's points for Chrome (whose ink boxes
+    /// are those rounded out to whole pixels).
+    pub const GlyphBox = struct {
+        advance: i32 = 0,
+        x_min: i32 = 0,
+        y_min: i32 = 0,
+        x_max: i32 = 0,
+        y_max: i32 = 0,
+    };
+
+    /// The bytes of the table `tag` of `font`; null where it has none
+    /// or the seam reads no tables.
+    pub fn table(f: Fonts, font: *anyopaque, tag: u32) ?[]const u8 {
+        const read = f.vtable.table orelse return null;
+        return read(f.context, font, tag);
+    }
+    /// The glyph `char` is in `font`; 0 for none, or where the seam
+    /// tells no glyphs.
+    pub fn glyph(f: Fonts, font: *anyopaque, char: u32) u32 {
+        const find = f.vtable.glyph orelse return 0;
+        return find(f.context, font, char);
+    }
+    /// A glyph's advance and ink box; null where `font` has no glyph of
+    /// that number, or the seam tells none.
+    pub fn glyphBox(f: Fonts, font: *anyopaque, which: u32) ?GlyphBox {
+        const find = f.vtable.glyphBox orelse return null;
+        var box: GlyphBox = .{};
+        if (!find(f.context, font, which, &box)) return null;
+        return box;
+    }
+    /// How far the ink of `text` drawn in `font` reaches; null for a
+    /// text of no ink, or where the seam tells none.
+    pub fn ink(f: Fonts, font: *anyopaque, text: []const u8, rtl: bool) ?Ink {
+        const find = f.vtable.ink orelse return null;
+        var reach: Ink = .{};
+        if (!find(f.context, font, text, rtl, &reach)) return null;
+        return reach;
+    }
+
+    pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
+        return f.vtable.open(f.context, font, metrics);
+    }
+    pub fn close(f: Fonts, font: *anyopaque) void {
+        f.vtable.close(f.context, font);
+    }
+    /// How far `text` moves the point read from left to right.
+    pub fn width(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing) i32 {
+        if (text.len == 0) return 0;
+        return f.vtable.width(f.context, font, text, spacing, false);
+    }
+    /// How far `text` moves the point read from right to left where
+    /// `rtl`, else from left to right.
+    pub fn widthRead(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32 {
+        if (text.len == 0) return 0;
+        return f.vtable.width(f.context, font, text, spacing, rtl);
+    }
+    /// How far `text` moves the point along a column set as
+    /// `orientation` says, read from right to left where `rtl`; where
+    /// the seam sets no columns, as far as across - the text turned
+    /// with the line.
+    pub fn columnLength(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, orientation: Orientation, rtl: bool) i32 {
+        if (text.len == 0) return 0;
+        const along = f.vtable.column orelse return f.vtable.width(f.context, font, text, spacing, rtl);
+        return along(f.context, font, text, spacing, orientation, rtl);
+    }
+    /// How far `text` moves the point: down a column set as
+    /// `orientation` says where there is one, else across.
+    pub fn lengthIn(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing, column: ?Orientation, rtl: bool) i32 {
+        const o = column orelse return f.widthRead(font, text, spacing, rtl);
+        return f.columnLength(font, text, spacing, o, rtl);
+    }
+    /// The bidirectional levels of `text` into `out`; false where the
+    /// seam has none or they cannot be had.
+    pub fn levels(f: Fonts, text: []const u8, base: Base, out: []u8) bool {
+        const find = f.vtable.levels orelse return false;
+        if (text.len == 0) return true;
+        return find(f.context, text, base, out);
+    }
+    /// The seam told the page was painted.
+    pub fn painted(f: Fonts) void {
+        if (f.vtable.painted) |ready| ready(f.context);
+    }
+};
+
+/// The picture seam.
+pub const Pictures = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// A picture's natural size, in 64ths of a pixel: 0 for a side it
+    /// has none of; its natural ratio, its width over its height as
+    /// 16.16 fixed point - 0 for its width over its height where it has
+    /// both, for none where it has not (`PDTA_NaturalRatio`); and how its
+    /// pixels were turned from the file's to stand up as its Exif says
+    /// (`PDTA_Orientation`, 1 to 8): 1 as the file has them. `drawn` for
+    /// a picture drawn from a description - an SVG file's -, which
+    /// `openIn` makes again at each size it is shown at.
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
+
+    pub const VTable = struct {
+        /// The picture at `address` - read against the page's own
+        /// address, and against `base`, the page's `<base href>`, where
+        /// it has one -, fetched and made, and its natural size in
+        /// `size`; null where it cannot be had.
+        open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, size: *Size) ?*anyopaque,
+        close: *const fn (context: *anyopaque, picture: *anyopaque) void,
+        /// A drawn picture `open` made, made again: drawn into a box
+        /// `width` by `height`, in 64ths of a pixel (`PDTA_ViewportWidth`,
+        /// `-Height`), to be shown at that size; closed with `close`.
+        /// Null where it cannot be: the picture `open` made is shown,
+        /// scaled.
+        openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
+    };
+};
+
+/// The paths boxes are moved along (CSS Motion 1's `offset-path`),
+/// measured by the host: by vector.library's `PathLength` and
+/// `PathPointAt` (`measureWith`).
+pub const Paths = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// A place along a path, in pixels; the way the path goes there, in
+    /// degrees clockwise from across; and how long it is.
+    pub const Place = struct { x: f32 = 0, y: f32 = 0, angle: f32 = 0, length: f32 = 0 };
+
+    pub const VTable = struct {
+        /// The path SVG's path data `data` draws, in pixels: how long it
+        /// is, and where `distance` along it comes to - a share of its
+        /// length where `share` -, going round again on a `closed` one,
+        /// held to its ends on another; its start, going across, where
+        /// it has no length. Null where it draws nothing.
+        measure: *const fn (context: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?Place,
+    };
+
+    pub fn measure(p: Paths, data: []const u8, distance: f32, share: bool, closed: bool) ?Place {
+        return p.vtable.measure(p.context, data, distance, share, closed);
+    }
+};
+
+/// What judges a field's value by its `pattern` (HTML's pattern
+/// attribute, §4.10.5.3.7), the host's: regexp.library, the pattern
+/// compiled with the `v` flag as `^(?:pattern)$`.
+pub const Patterns = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Whether the whole of `text` matches `pattern`; null where the
+        /// pattern does not compile - which makes it no constraint - or
+        /// cannot be matched.
+        matches: *const fn (context: *anyopaque, pattern: []const u8, text: []const u8) ?bool,
+    };
+
+    pub fn matches(p: Patterns, pattern: []const u8, text: []const u8) ?bool {
+        return p.vtable.matches(p.context, pattern, text);
+    }
+};
+
+/// Where a word may be broken with a hyphen in its language, for text in
+/// `hyphens: auto` (CSS Text 3's 5.4), the host's: locale.library's
+/// `Hyphenate`, by the patterns Chrome takes for the language. Since
+/// 1.51.
+pub const Hyphenation = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// The places `word` (UTF-8, its letters alone) may break with a
+        /// hyphen in `language` (a BCP 47 tag, as `lang` names it):
+        /// `points[i]` set to 1 where it may before byte `i`, the others
+        /// of the word's bytes to 0, at least `before` letters left
+        /// before a hyphen and `after` after it. The number of places;
+        /// 0 where the language has no patterns.
+        hyphenate: *const fn (context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32,
+    };
+
+    pub fn hyphenate(h: Hyphenation, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        return h.vtable.hyphenate(h.context, language, word, points, before, after);
+    }
+};
+
+/// `Paths.measure` with vector.library's calls on `vb` - its base, or
+/// what has its calls by their names (vectordirect) -: what a host
+/// answers with.
+pub fn measureWith(vb: anytype, data: []const u8, distance: f32, share: bool, closed: bool) ?Paths.Place {
+    const path = vb.CreatePath() orelse return null;
+    defer vb.DisposePath(path);
+    _ = vb.AddPathData(path, data.ptr, @intCast(data.len));
+    var first: [1]vector.Vertex = undefined;
+    if (vb.PathVertices(path, &first, 1) == 0) return null;
+    const length = vb.PathLength(path, null);
+    var along = if (share) distance * length else distance;
+    if (!std.math.isFinite(along)) along = 0;
+    if (closed and length > 0) {
+        along = @mod(along, length);
+    } else along = std.math.clamp(along, 0, length);
+    var point: vector.Point = undefined;
+    var angle: f32 = 0;
+    if (length > 0 and vb.PathPointAt(path, null, along, &point, &angle)) return .{ .x = point.x, .y = point.y, .angle = angle, .length = length };
+    return .{ .x = first[0].point.x, .y = first[0].point.y, .length = length };
+}
+
+/// Where in a picture `width` by `height` the pixel at (`x`, `y`) of it
+/// turned by Exif's `orientation` comes from, as picture.datatype turns
+/// one to stand up: 2 mirrored across, 3 turned half round, 4 mirrored
+/// down, 5 mirrored along its diagonal, 6 turned a quarter clockwise, 7
+/// along the other diagonal, 8 a quarter the other way - from 5 on
+/// `height` wide and `width` tall. What a host turns a picture's pixels
+/// by for `Item.turn`.
+pub fn turnedFrom(orientation: u8, width: u32, height: u32, x: u32, y: u32) [2]u32 {
+    return switch (orientation) {
+        2 => .{ width - 1 - x, y },
+        3 => .{ width - 1 - x, height - 1 - y },
+        4 => .{ x, height - 1 - y },
+        5 => .{ y, x },
+        6 => .{ y, height - 1 - x },
+        7 => .{ width - 1 - y, height - 1 - x },
+        8 => .{ width - 1 - y, x },
+        else => .{ x, y },
+    };
+}
+
+/// What a cascade is made with: the viewport in CSS pixels, the screen.
+pub const Settings = struct {
+    width: f32 = 1024,
+    height: f32 = 768,
+    dark: bool = false,
+    dpi: f32 = 96,
+    font_size: f32 = 16,
+    /// `medium` for a text in `monospace` alone, as browsers keep it.
+    monospace_size: f32 = 13,
+    quirks: bool = false,
+    palette: ?*const css.Palette = null,
+    font_hook: ?*const css.FontHook = null,
+    /// The user wants less motion (`prefers-reduced-motion: reduce`,
+    /// css.library 1.17's `CSSA_ReducedMotion`).
+    reduced_motion: bool = false,
+};
+
+/// What tells a page's time, in seconds, for its animations and
+/// transitions (`Options.seconds`).
+pub const Seconds = struct {
+    context: ?*anyopaque = null,
+    now: *const fn (context: ?*anyopaque) f64,
+};
+
+/// The styling seam: css.library's calls by what they do.
+pub const Styler = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// A sheet read; `tree` the shadow tree it is in, numbered from 1
+        /// (css.library 1.25's `CSSA_Tree`), 0 for the document's.
+        parseSheet: *const fn (context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, tree: u32) ?*css.Sheet,
+        disposeSheet: *const fn (context: *anyopaque, sheet: *css.Sheet) void,
+        parseDeclarations: *const fn (context: *anyopaque, text: []const u8) ?*css.Declarations,
+        parseHints: *const fn (context: *anyopaque, hints: []const css.Hint) ?*css.Declarations,
+        disposeDeclarations: *const fn (context: *anyopaque, declarations: *css.Declarations) void,
+        createCascade: *const fn (context: *anyopaque, settings: *const Settings) ?*css.Cascade,
+        disposeCascade: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
+        addSheet: *const fn (context: *anyopaque, cascade: *css.Cascade, sheet: *css.Sheet) bool,
+        /// Whether the sheets ask about what comes after an element, so
+        /// that the tree is walked twice, and the words of marks each
+        /// element keeps for it.
+        usesHas: *const fn (context: *anyopaque, cascade: *css.Cascade) bool,
+        markWords: *const fn (context: *anyopaque, cascade: *css.Cascade) u32,
+        /// The first walk's element: its marks filled, no style made.
+        mark: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element) bool,
+        /// The element entered and styled; null without memory.
+        style: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element) ?*const css.Style,
+        /// A pseudo-element of the element entered last; null when it
+        /// makes none.
+        stylePseudo: *const fn (context: *anyopaque, cascade: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style,
+        /// The element entered last styled again (`pseudo` null) or its
+        /// `::before` or `::after`, or the `::first-line` or
+        /// `::first-letter` of the element `up` levels above it, as if it
+        /// inherited from `parent` (css.library 1.7's `StyleOver`); null
+        /// where no rule names that pseudo-element.
+        styleOver: *const fn (context: *anyopaque, cascade: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style,
+        leave: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
+        /// The shadow tree of the element entered last entered, the one
+        /// its `css.Element.shadow_tree` names: what is entered until it
+        /// is left is styled by that tree's sheets (`EnterShadowTree`
+        /// with no host style); false without the memory. And the tree
+        /// entered last left (`LeaveShadowTree`).
+        enterShadowTree: *const fn (context: *anyopaque, cascade: *css.Cascade) bool,
+        leaveShadowTree: *const fn (context: *anyopaque, cascade: *css.Cascade) void,
+        /// The walk begun again, the styles given back, the sheets kept.
+        reset: *const fn (context: *anyopaque, cascade: *css.Cascade, settings: *const Settings) void,
+        /// A calculation a style holds worked out, its percentages of
+        /// `basis`, in pixels.
+        calc: *const fn (context: *anyopaque, calc: *const css.Calc, basis: f32) f32,
+        /// A system colour as the element styled `element` has it, in
+        /// its colour scheme, 0xAARRGGBB.
+        systemColour: *const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32,
+        /// Whether a media query list holds for the cascade's screen
+        /// (css.library 1.9's `MatchMediaA`): a `<source media>`; null
+        /// where the styler cannot tell, and the source is passed over.
+        matchMedia: ?*const fn (context: *anyopaque, cascade: *css.Cascade, query: []const u8) ?bool = null,
+        /// The width a `sizes` attribute gives a picture, in CSS pixels
+        /// (`SourceSizeA`); null where no entry does, or the styler
+        /// cannot tell: the viewport's width then.
+        sourceSize: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sizes: []const u8) ?f32 = null,
+        /// What a change of the states `states` of `element` reaches
+        /// (css.library 1.14's `StateEffects`): `css.CSSSE_*` or'd. With
+        /// `restart`, the walk begun again with the styles kept
+        /// (`RestartCascade`), a state given an element styles again only
+        /// what it reaches; without them, the whole page.
+        stateEffects: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 = null,
+        restart: ?*const fn (context: *anyopaque, cascade: *css.Cascade) void = null,
+        /// An element's transitions kept up as its style goes from
+        /// `before` to `after` at `element.time` (css.library 1.17's
+        /// `StartTransitions`): whether one runs; `element.transitions`
+        /// what the cascade left it. Without them, nothing transitions.
+        startTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool = null,
+        freeTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, transitions: *css.Transitions) void = null,
+    };
+};
+
+/// A font for the module's own tests: every character a fixed share of
+/// the em across, in whole pixels as graphics advances, the ascent four
+/// fifths of the em and the descent one fifth, the gap between lines
+/// `gap`. A soft hyphen takes nothing, as a font that shapes its text
+/// does not draw one; a space and a capital `A` next to it are set
+/// `kerning` closer, as Liberation Sans sets them.
+pub const Fixed = struct {
+    /// The advance of a character as a share of the size, in 64ths of
+    /// it.
+    share: i32 = 32,
+    /// The gap the font asks between lines, as a share of the size in
+    /// 64ths of it.
+    gap: i32 = 0,
+    /// How much closer a space and an `A` before or after it are set, in
+    /// 64ths of a pixel; with it the font's measures are kerned ones
+    /// (`Metrics.kerned`).
+    kerning: i32 = 0,
+    /// The fonts opened and not yet closed.
+    open_count: usize = 0,
+
+    const Font = struct { size: i32 };
+    var faces: [64]Font = undefined;
+    var used: usize = 0;
+
+    pub fn fonts(f: *Fixed) Fonts {
+        return .{ .context = f, .vtable = &.{ .open = open, .close = close, .width = width } };
+    }
+
+    /// The advance of one character at `size` (64ths), in whole pixels.
+    pub fn advance(f: *const Fixed, size: i32) i32 {
+        return roundPixels(@divTrunc(size * f.share, unit));
+    }
+
+    fn open(context: *anyopaque, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
+        const f: *Fixed = @ptrCast(@alignCast(context));
+        if (used == faces.len) used = 0;
+        const size = fromPx(font.size);
+        faces[used] = .{ .size = size };
+        const face = &faces[used];
+        used += 1;
+        f.open_count += 1;
+        const ascent = roundPixels(@divTrunc(size * 4, 5));
+        metrics.* = .{
+            .ascent = ascent,
+            .descent = roundPixels(size) - ascent,
+            .line_gap = @divTrunc(size * f.gap, unit),
+            .x_height = roundPixels(@divTrunc(size, 2)),
+            .cap_height = ascent,
+            .underline_offset = roundPixels(@divTrunc(size, 10)),
+            .underline_thickness = unit,
+            .strikeout_offset = roundPixels(@divTrunc(size * 3, 10)),
+            .strikeout_thickness = unit,
+            .space = f.advance(size),
+            .zero = f.advance(size),
+            .ideograph = roundPixels(size),
+            .kerned = f.kerning != 0,
+        };
+        return face;
+    }
+
+    fn close(context: *anyopaque, _: *anyopaque) void {
+        const f: *Fixed = @ptrCast(@alignCast(context));
+        f.open_count -= 1;
+    }
+
+    fn width(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: Spacing, rtl: bool) i32 {
+        _ = rtl;
+        const f: *Fixed = @ptrCast(@alignCast(context));
+        const face: *Font = @ptrCast(@alignCast(font));
+        var total: i32 = 0;
+        var spaced: i64 = 0;
+        var at: usize = 0;
+        var before: u32 = 0;
+        while (at < text.len) {
+            const read = utf8.read(text[at..]);
+            at += @max(1, read.length);
+            if (read.char == 0xAD) continue;
+            total += f.advance(face.size);
+            if ((before == ' ' and read.char == 'A') or (before == 'A' and read.char == ' ')) total -= f.kerning;
+            before = read.char;
+            spaced += spacing.letter;
+            if (read.char == ' ' or read.char == 0xA0) spaced += spacing.word;
+        }
+        return total + roundPixels(@intCast(spaced));
+    }
+};
+
+test "a length in 64ths, and whole pixels" {
+    try std.testing.expectEqual(@as(i32, 1024), fromPx(16));
+    try std.testing.expectEqual(@as(i32, 1372), fromPx(21.44));
+    try std.testing.expectEqual(@as(i32, -64), fromPx(-1));
+    try std.testing.expectEqual(@as(i32, 1344), roundPixels(1372));
+    try std.testing.expectEqual(@as(i32, 1408), roundPixels(1376));
+    try std.testing.expectEqual(@as(i32, -64), roundPixels(-40));
+    var fixed = Fixed{};
+    const f = fixed.fonts();
+    const families = [_]css.Family{.{ .name = "serif", .generic = .serif }};
+    var m: Metrics = undefined;
+    const font = f.open(&.{ .families = &families, .family_count = 1, .size = 16 }, &m).?;
+    defer f.close(font);
+    try std.testing.expectEqual(@as(i32, 13 * 64), m.ascent);
+    try std.testing.expectEqual(@as(i32, 3 * 64), m.descent);
+    try std.testing.expectEqual(@as(i32, 3 * 8 * 64), f.width(font, "abc", .{}));
+    try std.testing.expectEqual(@as(i32, (24 + 2) * 64), f.width(font, "a c", .{ .letter = 32, .word = 32 }));
+}

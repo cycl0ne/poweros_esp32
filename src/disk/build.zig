@@ -69,7 +69,8 @@ pub fn parseSets(text: []const u8) ?Sets {
 
 /// Something built for the disk: its place there, its root source file,
 /// the name its load file is known by, the inner modules it is built
-/// with (`inner_modules`), and the catalog descriptor its strings are made
+/// with (`inner_modules`, and `unicode_tables`, unicode.library's tables
+/// the system's build hands over), and the catalog descriptor its strings are made
 /// from - imported as `strings`, or as `strings_as` names it, its catalog
 /// named after its place unless `catalog` names it (`sys/` for the
 /// system's own modules). A module the disk's host tests take in beside
@@ -165,6 +166,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "commodities/emoji/emoji.cd", .translations = "commodities/emoji/catalogs", .name = "Commodities/Emoji.catalog", .except = &not_emoji },
     .{ .descriptor = "libs/anvil/anvil.cd", .translations = "libs/anvil/catalogs", .name = "sys/anvil.catalog" },
     .{ .descriptor = "libs/http/http.cd", .translations = "libs/http/catalogs", .name = "sys/http.catalog" },
+    .{ .descriptor = "libs/regexp/regexp.cd", .translations = "libs/regexp/catalogs", .name = "sys/regexp.catalog" },
     .{ .descriptor = "installer/installer.cd", .translations = "installer/catalogs", .name = "Installer.catalog", .wide = true },
 };
 
@@ -222,6 +224,8 @@ const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
     .{ .name = "raster", .source = "libs/facet/driver/cpu/raster/raster.zig" },
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
     .{ .name = "css", .source = "libs/css/style/style.zig" },
+    .{ .name = "html", .source = "libs/html/engine/engine.zig" },
+    .{ .name = "heap", .source = "libs/heap/heap.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
     .{ .name = "filmsound", .source = "libs/videocodec/filmsound.zig" },
@@ -261,7 +265,7 @@ const commands = [_][]const u8{
     "makelink",      "posfs",       "binddrivers", "pciinfo",       "record",
     "audio",         "temperature", "hash",        "break",         "status",
     "cpuclock",      "install",     "update",      "reboot",        "shutdown",
-    "bluetooth",     "acpi",        "pubscreen",
+    "bluetooth",     "acpi",        "pubscreen",   "search",
 };
 const tests = [_][]const u8{
     "hello",       "echoargs",    "gfx",         "anim",         "intuition",
@@ -280,7 +284,8 @@ const tests = [_][]const u8{
     "commodities", "filmdt",      "watchdog",    "dttime",       "names",
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
-    "alarm",       "inspector",   "except",
+    "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
+    "regexp",      "numeral",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -359,6 +364,7 @@ const inner_tests = [_]Program{
     .{ .disk = "c/test/v3dtest", .source = "c/test/v3d/v3dtest.zig", .name = "v3dtest", .set = .@"3d", .imports = &.{"v3d"} },
     .{ .disk = "c/test/locale", .source = "c/test/locale/locale.zig", .name = "locale", .set = .tests, .strings = "c/test/locale/locale.cd" },
     .{ .disk = "c/test/btaudio", .source = "c/test/btaudio/btaudio.zig", .name = "btaudio", .set = .tests, .imports = &.{"a2dp"} },
+    .{ .disk = "c/test/unibench", .source = "c/test/unibench/unibench.zig", .name = "unibench", .set = .tests, .imports = &.{"unicode_tables"} },
 };
 
 /// Modules on the disk: built exactly as a command is. What makes one a
@@ -372,6 +378,8 @@ const modules = [_]Program{
     .{ .disk = "libs/crypto.library", .source = "libs/crypto/crypto.zig", .name = "crypto.library", .set = .net },
     .{ .disk = "libs/compression.library", .source = "libs/compression/compression.zig", .name = "compression.library" },
     .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui },
+    .{ .disk = "libs/regexp.library", .source = "libs/regexp/regexp.zig", .name = "regexp.library", .set = .gui, .strings = "libs/regexp/regexp.cd", .strings_as = "regexp_strings", .catalog = "sys/regexp.catalog" },
+    .{ .disk = "libs/numeral.library", .source = "libs/numeral/numeral.zig", .name = "numeral.library", .set = .gui },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },
@@ -412,7 +420,9 @@ const modules = [_]Program{
     .{ .disk = "libs/truetype.library", .source = "libs/truetype/truetype.zig", .name = "truetype.library", .set = .gui },
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
-    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .gui, .imports = &.{"css"} },
+    // Beside svg.datatype, which styles through it (E26).
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{ "css", "heap" } },
+    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{ "html", "heap" } },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -485,8 +495,12 @@ const modules = [_]Program{
     .{ .disk = "classes/datatypes/webpanim.datatype", .source = "classes/datatypes/webp/webpanim.zig", .name = "webpanim.datatype", .set = .gui, .imports = &.{"vp8core"} },
     .{ .disk = "classes/datatypes/text.datatype", .source = "classes/datatypes/text/text.zig", .name = "text.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/ascii.datatype", .source = "classes/datatypes/ascii/ascii.zig", .name = "ascii.datatype", .set = .gui },
-    .{ .disk = "classes/datatypes/markdown.datatype", .source = "classes/datatypes/markdown/markdown.zig", .name = "markdown.datatype", .set = .gui },
+    .{ .disk = "classes/datatypes/markdown.datatype", .source = "classes/datatypes/markdown/markdown.zig", .name = "markdown.datatype", .set = .net, .imports = &.{"html"} },
+    .{ .disk = "classes/datatypes/markdown.datatype", .source = "classes/datatypes/markdown2/markdown.zig", .name = "markdown2.datatype", .set = .gui },
+    // A page as a browser shows it, on html.library, on the 64-bit disks;
+    // the ESP32s' keep 1.4, which draws one as text (decision D).
     .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html/html.zig", .name = "html.datatype", .set = .net },
+    .{ .disk = "classes/datatypes/html.datatype", .source = "classes/datatypes/html1/html.zig", .name = "html1.datatype", .set = .net },
     .{ .disk = "classes/datatypes/font.datatype", .source = "classes/datatypes/font/font.zig", .name = "font.datatype", .set = .gui },
     .{ .disk = "devs/sdcard.device", .source = "devs/sdcard/sdcard.zig", .name = "sdcard.device", .set = .storage },
     .{ .disk = "devs/rs485.device", .source = "devs/rs485/rs485.zig", .name = "rs485.device", .set = .modbus },
@@ -518,39 +532,39 @@ const modules = [_]Program{
     .{ .disk = "devs/handlers/posfs-handler", .source = "devs/handlers/posfs/posfs.zig", .name = "posfs-handler", .set = .storage },
     .{ .disk = "devs/handlers/smb-handler", .source = "devs/handlers/smb/smb.zig", .name = "smb-handler", .set = .net, .imports = &.{"smbclient"} },
     .{ .disk = "devs/keymaps/inscript", .source = "devs/keymaps/inscript/inscript.zig", .name = "inscript", .set = .gui },
-    .{ .disk = "devs/keymaps/gb", .source = "devs/keymaps/europe/gb.zig", .name = "keymap-gb", .set = .gui },
-    .{ .disk = "devs/keymaps/ie", .source = "devs/keymaps/europe/ie.zig", .name = "keymap-ie", .set = .gui },
-    .{ .disk = "devs/keymaps/fr", .source = "devs/keymaps/europe/fr.zig", .name = "keymap-fr", .set = .gui },
-    .{ .disk = "devs/keymaps/be", .source = "devs/keymaps/europe/be.zig", .name = "keymap-be", .set = .gui },
-    .{ .disk = "devs/keymaps/ch-de", .source = "devs/keymaps/europe/ch_de.zig", .name = "keymap-ch-de", .set = .gui },
-    .{ .disk = "devs/keymaps/ch-fr", .source = "devs/keymaps/europe/ch_fr.zig", .name = "keymap-ch-fr", .set = .gui },
-    .{ .disk = "devs/keymaps/es", .source = "devs/keymaps/europe/es.zig", .name = "keymap-es", .set = .gui },
-    .{ .disk = "devs/keymaps/pt", .source = "devs/keymaps/europe/pt.zig", .name = "keymap-pt", .set = .gui },
-    .{ .disk = "devs/keymaps/it", .source = "devs/keymaps/europe/it.zig", .name = "keymap-it", .set = .gui },
-    .{ .disk = "devs/keymaps/nl", .source = "devs/keymaps/europe/nl.zig", .name = "keymap-nl", .set = .gui },
-    .{ .disk = "devs/keymaps/dk", .source = "devs/keymaps/europe/dk.zig", .name = "keymap-dk", .set = .gui },
-    .{ .disk = "devs/keymaps/no", .source = "devs/keymaps/europe/no.zig", .name = "keymap-no", .set = .gui },
-    .{ .disk = "devs/keymaps/se", .source = "devs/keymaps/europe/se.zig", .name = "keymap-se", .set = .gui },
-    .{ .disk = "devs/keymaps/fi", .source = "devs/keymaps/europe/fi.zig", .name = "keymap-fi", .set = .gui },
-    .{ .disk = "devs/keymaps/is", .source = "devs/keymaps/europe/is.zig", .name = "keymap-is", .set = .gui },
-    .{ .disk = "devs/keymaps/pl", .source = "devs/keymaps/europe/pl.zig", .name = "keymap-pl", .set = .gui },
-    .{ .disk = "devs/keymaps/cz", .source = "devs/keymaps/europe/cz.zig", .name = "keymap-cz", .set = .gui },
-    .{ .disk = "devs/keymaps/sk", .source = "devs/keymaps/europe/sk.zig", .name = "keymap-sk", .set = .gui },
-    .{ .disk = "devs/keymaps/hu", .source = "devs/keymaps/europe/hu.zig", .name = "keymap-hu", .set = .gui },
-    .{ .disk = "devs/keymaps/si", .source = "devs/keymaps/europe/si.zig", .name = "keymap-si", .set = .gui },
-    .{ .disk = "devs/keymaps/hr", .source = "devs/keymaps/europe/hr.zig", .name = "keymap-hr", .set = .gui },
-    .{ .disk = "devs/keymaps/ro", .source = "devs/keymaps/europe/ro.zig", .name = "keymap-ro", .set = .gui },
-    .{ .disk = "devs/keymaps/ee", .source = "devs/keymaps/europe/ee.zig", .name = "keymap-ee", .set = .gui },
-    .{ .disk = "devs/keymaps/lv", .source = "devs/keymaps/europe/lv.zig", .name = "keymap-lv", .set = .gui },
-    .{ .disk = "devs/keymaps/lt", .source = "devs/keymaps/europe/lt.zig", .name = "keymap-lt", .set = .gui },
-    .{ .disk = "devs/keymaps/mt", .source = "devs/keymaps/europe/mt.zig", .name = "keymap-mt", .set = .gui },
-    .{ .disk = "devs/keymaps/tr", .source = "devs/keymaps/europe/tr.zig", .name = "keymap-tr", .set = .gui },
-    .{ .disk = "devs/keymaps/gr", .source = "devs/keymaps/europe/gr.zig", .name = "keymap-gr", .set = .gui },
-    .{ .disk = "devs/keymaps/bg", .source = "devs/keymaps/europe/bg.zig", .name = "keymap-bg", .set = .gui },
-    .{ .disk = "devs/keymaps/ru", .source = "devs/keymaps/europe/ru.zig", .name = "keymap-ru", .set = .gui },
-    .{ .disk = "devs/keymaps/ua", .source = "devs/keymaps/europe/ua.zig", .name = "keymap-ua", .set = .gui },
-    .{ .disk = "devs/keymaps/rs", .source = "devs/keymaps/europe/rs.zig", .name = "keymap-rs", .set = .gui },
-    .{ .disk = "devs/keymaps/mk", .source = "devs/keymaps/europe/mk.zig", .name = "keymap-mk", .set = .gui },
+    .{ .disk = "devs/keymaps/gb", .source = "devs/keymaps/europe/gb.zig", .name = "keymap-gb", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ie", .source = "devs/keymaps/europe/ie.zig", .name = "keymap-ie", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/fr", .source = "devs/keymaps/europe/fr.zig", .name = "keymap-fr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/be", .source = "devs/keymaps/europe/be.zig", .name = "keymap-be", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ch-de", .source = "devs/keymaps/europe/ch_de.zig", .name = "keymap-ch-de", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ch-fr", .source = "devs/keymaps/europe/ch_fr.zig", .name = "keymap-ch-fr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/es", .source = "devs/keymaps/europe/es.zig", .name = "keymap-es", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/pt", .source = "devs/keymaps/europe/pt.zig", .name = "keymap-pt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/it", .source = "devs/keymaps/europe/it.zig", .name = "keymap-it", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/nl", .source = "devs/keymaps/europe/nl.zig", .name = "keymap-nl", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/dk", .source = "devs/keymaps/europe/dk.zig", .name = "keymap-dk", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/no", .source = "devs/keymaps/europe/no.zig", .name = "keymap-no", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/se", .source = "devs/keymaps/europe/se.zig", .name = "keymap-se", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/fi", .source = "devs/keymaps/europe/fi.zig", .name = "keymap-fi", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/is", .source = "devs/keymaps/europe/is.zig", .name = "keymap-is", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/pl", .source = "devs/keymaps/europe/pl.zig", .name = "keymap-pl", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/cz", .source = "devs/keymaps/europe/cz.zig", .name = "keymap-cz", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/sk", .source = "devs/keymaps/europe/sk.zig", .name = "keymap-sk", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/hu", .source = "devs/keymaps/europe/hu.zig", .name = "keymap-hu", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/si", .source = "devs/keymaps/europe/si.zig", .name = "keymap-si", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/hr", .source = "devs/keymaps/europe/hr.zig", .name = "keymap-hr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ro", .source = "devs/keymaps/europe/ro.zig", .name = "keymap-ro", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ee", .source = "devs/keymaps/europe/ee.zig", .name = "keymap-ee", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/lv", .source = "devs/keymaps/europe/lv.zig", .name = "keymap-lv", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/lt", .source = "devs/keymaps/europe/lt.zig", .name = "keymap-lt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/mt", .source = "devs/keymaps/europe/mt.zig", .name = "keymap-mt", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/tr", .source = "devs/keymaps/europe/tr.zig", .name = "keymap-tr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/gr", .source = "devs/keymaps/europe/gr.zig", .name = "keymap-gr", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/bg", .source = "devs/keymaps/europe/bg.zig", .name = "keymap-bg", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ru", .source = "devs/keymaps/europe/ru.zig", .name = "keymap-ru", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/ua", .source = "devs/keymaps/europe/ua.zig", .name = "keymap-ua", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/rs", .source = "devs/keymaps/europe/rs.zig", .name = "keymap-rs", .set = .gui, .imports = &.{"unicode_tables"} },
+    .{ .disk = "devs/keymaps/mk", .source = "devs/keymaps/europe/mk.zig", .name = "keymap-mk", .set = .gui, .imports = &.{"unicode_tables"} },
 };
 
 /// Drivers of the ESP32-S3's own hardware, built for it alone: RS-485 on
@@ -564,8 +578,11 @@ const mac_only = [_][]const u8{"emac.device"};
 /// Drivers of hardware both ESP32s have and a RISC-V 64 machine under SBI
 /// does not: the DWC2 USB controller, the SD host. And the dock in
 /// SYS:Programs, started by hand: on their small screens it is not
-/// wanted from the start.
-const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock" };
+/// wanted from the start. And html.datatype 1.4, which draws a page as
+/// text, without html.library: the 64-bit disks have 2, on it; and
+/// markdown.datatype 2.2, which draws a document as text.datatype's
+/// text: the 64-bit disks have 3, a page on html.datatype.
+const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock", "html1.datatype", "markdown2.datatype" };
 /// What the 64-bit machines - RISC-V 64 under SBI, AArch64 under PSCI,
 /// x86-64 under UEFI - have and the ESP32s do not: PCI, the command that
 /// lists it, and the USB controllers and SSDs on it; the command that lists
@@ -582,10 +599,18 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives videodec.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
-/// colours with - 60 KB for a chip that is not there. So does
-/// css.library: the ESP32s keep html.datatype 1.4, which reads no style
-/// sheet.
-const rv64_only = [_][]const u8{ "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "css.library", "inspector" };
+/// colours with - 60 KB for a chip that is not there. css.library is
+/// built for every chip, as svg.datatype is, which styles through it
+/// since 1.9 (the html and css plan's E26), and in its set, `svg`;
+/// html.library goes in that set too, but on the 64-bit disks alone
+/// (decisions D and E26), and html.datatype 2 with it, which shows a
+/// page on it, and markdown.datatype 3, which shows a document as such
+/// a page (decision F). truetypeshaping.library splits a text by script,
+/// joins its letters and orders its directions by what unicode.library
+/// says of each character, which only the 64-bit ROMs have the tables
+/// for; diskfont.library and svg.datatype draw a text unshaped without
+/// it, and C:test/Axes, which shows what the shaping does, goes with it.
+const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -617,6 +642,13 @@ const rv64_only_files = [_][]const u8{
     "tests/css/Sample.css",
     "tests/css/Colours.css",
     "tests/css/Sample.outline",
+    "tests/css/Sample.html",
+    // html.library's backgrounds, with their sheet and tile.
+    "tests/datatypes/Backgrounds.html",
+    "tests/datatypes/styles/Backgrounds.css",
+    "tests/datatypes/Tile.png",
+    // html.library's lines, a part at a time.
+    "tests/datatypes/Lines.html",
 };
 
 /// What is written in Devanagari, kana, Hangul or Han characters, which
@@ -692,11 +724,12 @@ const path_sets = [_]struct { []const u8, Set }{
     .{ "tests/datatypes/Torus.mtl", .@"3d" },
     .{ "tests/datatypes/Icosahedron.obj", .@"3d" },
     .{ "devs/datatypes/OBJ", .@"3d" },
-    // svg.datatype's descriptors and test pictures, plain, packed and of
-    // text: with it.
+    // svg.datatype's descriptors and test pictures, plain, packed, of
+    // text and of styles: with it.
     .{ "devs/datatypes/SVG", .svg },
     .{ "tests/datatypes/Drawing.svg", .svg },
     .{ "tests/datatypes/Text.svg", .svg },
+    .{ "tests/datatypes/Styles.svg", .svg },
     .{ "libs/facet", .@"3d" },
     .{ "tests", .tests },
     .{ "c/test", .tests },
@@ -729,6 +762,7 @@ const path_sets = [_]struct { []const u8, Set }{
     // The system's own catalogs, by their module.
     .{ "sys/anvil", .gui },
     .{ "sys/http", .net },
+    .{ "sys/regexp", .gui },
 };
 
 /// Whether `program` is built for `chip`. The lists name a program by its
@@ -1073,6 +1107,8 @@ pub const files = [_]File{
     .{ .disk = "tests/css/Sample.css", .source = "tests/css/Sample.css" },
     .{ .disk = "tests/css/Colours.css", .source = "tests/css/Colours.css" },
     .{ .disk = "tests/css/Sample.outline", .source = "tests/css/Sample.outline" },
+    // And a page, which html.library reads.
+    .{ .disk = "tests/css/Sample.html", .source = "tests/css/Sample.html" },
     // Every nesting the library takes at its deepest: what the stacks of
     // its calls are sized for.
     .{ .disk = "tests/css/Deep.css", .source = "tests/css/Deep.css" },
@@ -1080,6 +1116,7 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Drawing.svg", .source = "tests/datatypes/Drawing.svg" },
     .{ .disk = "tests/datatypes/Drawing.svgz", .source = "tests/datatypes/Drawing.svgz" },
     .{ .disk = "tests/datatypes/Text.svg", .source = "tests/datatypes/Text.svg" },
+    .{ .disk = "tests/datatypes/Styles.svg", .source = "tests/datatypes/Styles.svg" },
     .{ .disk = "tests/datatypes/Crate.obj", .source = "tests/datatypes/Crate.obj" },
     .{ .disk = "tests/datatypes/Crate.mtl", .source = "tests/datatypes/Crate.mtl" },
     .{ .disk = "tests/datatypes/Crate.png", .source = "tests/datatypes/Crate.png" },
@@ -1100,6 +1137,12 @@ pub const files = [_]File{
     .{ .disk = "tests/datatypes/Ham.ilbm", .source = "tests/datatypes/Ham.ilbm" },
     .{ .disk = "tests/datatypes/Reading.md", .source = "tests/datatypes/Reading.md" },
     .{ .disk = "tests/datatypes/Page.html", .source = "tests/datatypes/Page.html" },
+    .{ .disk = "tests/datatypes/Reading.html", .source = "tests/datatypes/Reading.html" },
+    .{ .disk = "tests/datatypes/Pictures.html", .source = "tests/datatypes/Pictures.html" },
+    .{ .disk = "tests/datatypes/Backgrounds.html", .source = "tests/datatypes/Backgrounds.html" },
+    .{ .disk = "tests/datatypes/styles/Backgrounds.css", .source = "tests/datatypes/styles/Backgrounds.css" },
+    .{ .disk = "tests/datatypes/Tile.png", .source = "tests/datatypes/Tile.png" },
+    .{ .disk = "tests/datatypes/Lines.html", .source = "tests/datatypes/Lines.html" },
     // SYS:Programs/Docs - what each program is and how it is used.
     .{ .disk = "programs/Docs/Battery.md", .source = "programs/battery/README.md" },
     .{ .disk = "programs/Docs/Dock.md", .source = "programs/dock/README.md" },
@@ -1166,18 +1209,29 @@ pub fn build(b: *std.Build) void {
         b.addNamedLazyPath(wifi_device.disk, seg);
         b.getInstallStep().dependOn(&b.addInstallBinFile(seg, "esp32s3wifi.device.seg").step);
     }
-    var inner: [inner_modules.len]std.Build.Module.Import = undefined;
-    for (inner_modules, &inner) |module, *import| {
+    var inner: [inner_modules.len + 1]std.Build.Module.Import = undefined;
+    var inner_count: usize = 0;
+    for (inner_modules) |module| {
         const made = b.createModule(.{ .root_source_file = b.path(module.source) });
         made.addImport("sdk", sdk.module("sdk"));
-        import.* = .{ .name = module.name, .module = made };
+        inner[inner_count] = .{ .name = module.name, .module = made };
+        inner_count += 1;
+    }
+    // unicode.library's tables, which the system's build hands over: the
+    // keymaps read them as they are compiled, and C:test/UniBench builds
+    // them in to measure a call against.
+    if (b.option(std.Build.LazyPath, "unicode_tables", "unicode.library's tables (src/rom/libs/unicode/tables/tables.zig), which the keymaps and UniBench build in")) |root| {
+        const made = b.createModule(.{ .root_source_file = root });
+        made.addImport("sdk", sdk.module("sdk"));
+        inner[inner_count] = .{ .name = "unicode_tables", .module = made };
+        inner_count += 1;
     }
     for (programs) |program| {
         if (!builtFor(program, chip)) continue;
-        var imports: [inner_modules.len + 2]std.Build.Module.Import = undefined;
+        var imports: [inner.len + 2]std.Build.Module.Import = undefined;
         var count: usize = 0;
         for (program.imports) |name| {
-            for (inner) |import| {
+            for (inner[0..inner_count]) |import| {
                 if (!std.mem.eql(u8, import.name, name)) continue;
                 imports[count] = import;
                 count += 1;

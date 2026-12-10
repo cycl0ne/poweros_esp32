@@ -1,13 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: MPL-2.0
 # Fetch the parts of web-platform-tests - the tests the browser makers
-# share, under the 3-clause BSD licence - that the `css` module's host
-# tests read, at a pinned commit: the directories the rows of
-# docs/html-css-plan.md name, nothing else. Their `parsing` tests are
+# share, under the 3-clause BSD licence - that the `css` and `html`
+# modules' host tests read, at a pinned commit: the directories the rows
+# of docs/html-css-plan.md name, nothing else. Their `parsing` tests are
 # data in a script's clothes: each test_valid_value, test_invalid_value
 # and test_computed_value line names a property, a value written and the
 # value expected, and the host tests read them without running the
-# script (src/disk/libs/css/style/tests/wpt.zig).
+# script (src/disk/libs/css/style/tests/wpt.zig). The HTML parser's tree
+# construction tests are html5lib's, kept here since 2026:
+# html/syntax/parsing/resources/*.dat (src/disk/libs/html/engine/tests/).
 #
 # The one commit is fetched without its history and without the files
 # outside the directories, then checked out: git's hashes check what
@@ -20,7 +22,28 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # Row 1, css.library 1.0: values, colours, the cascade, custom and
 # registered properties, logical properties, @supports, media queries,
 # nesting, selectors, syntax; and the parsing tests of the properties it
-# knows - SVG's (row 2) and those of the normal flow (row 4).
+# knows - SVG's (row 2) and those of the normal flow (row 4). Row 3,
+# html.library 1.0: the parser's tree construction tests. Rows 4 to 7,
+# the layout: the reftests of the directories their checks name, which
+# tools/htmlcompare draws (`zig build wpt-reftests`), with the fonts -
+# Ahem -, the pictures and the references they share. Row 8, pictures
+# and paint: the parsing tests and reftests of backgrounds and borders,
+# pictures and gradients, masks and clips, filters, blending, 2D
+# transforms, outlines and motion paths. Row 9, grids: css-grid's
+# parsing tests and reftests. Row 10, state, forms and scrolling: the
+# parsing tests and reftests of snapping, overscroll and anchoring,
+# CSSOM View's, and HTML's semantics and rendering - its fields,
+# `<details>`, dialogs and popovers. Row 13, containment and containers:
+# css-contain's parsing tests and reftests (css-conditional's container
+# queries and css-sizing's contain-intrinsic-size are fetched already).
+# Row 14, columns: css-multicol's and css-break's parsing tests and
+# reftests. Row 15, animations and transitions: css-animations',
+# css-transitions', css-easing's and scroll-animations' parsing tests
+# and reftests. Row 17, vertical and East Asian text: css-writing-modes'
+# and css-ruby's parsing tests and reftests. Row 19, shadow trees from
+# markup: css-shadow's reftests (css-scoping's and css-shadow-parts'
+# before WPT joined them) and shadow-dom's. Row 20, MathML: mathml's
+# reftests (the fonts of their MATH tables are in /fonts/math/).
 paths="
 /LICENSE.md
 /css/support/
@@ -46,17 +69,75 @@ paths="
 /css/css-display/parsing/
 /css/css-inline/parsing/
 /css/css-writing-modes/parsing/
-/css/css-backgrounds/parsing/
 /css/css-position/parsing/
-/css/css-masking/parsing/
-/css/filter-effects/parsing/
-/css/compositing/parsing/
-/css/css-transforms/parsing/
-/css/css-ui/parsing/
 /svg/painting/parsing/
 /svg/pservers/parsing/
 /svg/styling/
 /svg/text/parsing/
+/html/syntax/parsing/
+/fonts/
+/images/
+/css/reference/
+/css/CSS2/support/
+/css/CSS2/reference/
+/css/CSS2/normal-flow/
+/css/CSS2/margin-padding-clear/
+/css/CSS2/linebox/
+/css/CSS2/text/
+/css/CSS2/fonts/
+/css/CSS2/lists/
+/css/CSS2/generated-content/
+/css/CSS2/bidi-text/
+/css/css-display/
+/css/css-sizing/
+/css/css-box/
+/css/css-inline/
+/css/css-text/
+/css/css-text-decor/
+/css/css-fonts/
+/css/css-lists/
+/css/css-counter-styles/
+/css/css-pseudo/
+/css/CSS2/tables/
+/css/css-tables/
+/css/CSS2/floats/
+/css/CSS2/floats-clear/
+/css/CSS2/positioning/
+/css/CSS2/abspos/
+/css/CSS2/zindex/
+/css/css-shapes/
+/css/css-position/
+/css/css-overflow/
+/css/css-scrollbars/
+/css/css-flexbox/
+/css/css-backgrounds/
+/css/css-borders/
+/css/css-images/
+/css/css-masking/
+/css/filter-effects/
+/css/compositing/
+/css/css-transforms/
+/css/css-ui/
+/css/motion/
+/css/css-grid/
+/css/css-scroll-snap/
+/css/css-overscroll-behavior/
+/css/css-scroll-anchoring/
+/css/cssom-view/parsing/
+/html/semantics/
+/html/rendering/
+/css/css-contain/
+/css/css-multicol/
+/css/css-break/
+/css/css-animations/
+/css/css-transitions/
+/css/css-easing/
+/scroll-animations/
+/css/css-writing-modes/
+/css/css-ruby/
+/css/css-shadow/
+/shadow-dom/
+/mathml/
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

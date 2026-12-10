@@ -106,34 +106,65 @@ pub fn ScalePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pi
         rp.last_error = graphics.GERR_BAD_FORMAT;
         return;
     }
+    if (src_area.isEmpty() or dest_area.isEmpty()) return;
+    var bound = Rect{};
+    var any = false;
+    scaleInto(gb, rp, pixels, pitch, from, src_area.*, dest_area.*, dest_area.*, &bound, &any);
+    if (any) drawing.handOn(gb, rp, drawing.written(dest_area.*, bound));
+}
+
+/// A picture put down scaled into `dest_area` as `ScalePixelArray` puts
+/// it down, of which only what lies in `within` is written: what
+/// `TilePixelArray` draws a large copy with, cut by the rectangle it
+/// covers. Nothing is handed on to the display; the rows written are
+/// added to `bound`.
+///
+/// INPUTS:
+/// - `gb` - the library, for the board's engine and exec's workers.
+/// - `rp` - the RastPort, held by the caller.
+/// - `pixels` - the picture.
+/// - `pitch` - bytes from one of its rows to the next.
+/// - `from` - its format, one with colours.
+/// - `src_area` - the part of it taken, not empty.
+/// - `dest_area` - where all of it lands, not empty.
+/// - `within` - what of `dest_area` may be written.
+/// - `bound` - the rows written so far, grown by these.
+/// - `any` - whether any were; set when these are.
+pub fn scaleInto(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pitch: u32, from: PixelFormat, src_area: Rect, dest_area: Rect, within: Rect, bound: *Rect, any: *bool) void {
     const src_w = src_area.width();
     const src_h = src_area.height();
     const dest_w = dest_area.width();
     const dest_h = dest_area.height();
-    if (src_w <= 0 or src_h <= 0 or dest_w <= 0 or dest_h <= 0) return;
+    const shown = Rect.intersect(dest_area, within);
+    if (shown.isEmpty()) return;
 
-    const described = rtg.RtgPixels{ .pixels = pixels, .pitch = pitch, .format = from, .x = src_area.min_x, .y = src_area.min_y };
-    if (_blit.scaleByEngine(gb, rp, &described, src_area.*, dest_area.*)) {
-        drawing.handOn(gb, rp, dest_area.*);
-        return;
+    // The engine takes the picture only whole.
+    if (shown.min_x == dest_area.min_x and shown.min_y == dest_area.min_y and
+        shown.max_x == dest_area.max_x and shown.max_y == dest_area.max_y)
+    {
+        const described = rtg.RtgPixels{ .pixels = pixels, .pitch = pitch, .format = from, .x = src_area.min_x, .y = src_area.min_y };
+        if (_blit.scaleByEngine(gb, rp, &described, src_area, dest_area)) {
+            drawing.grow(bound, dest_area.min_y, any);
+            drawing.grow(bound, dest_area.max_y - 1, any);
+            return;
+        }
     }
 
     const src_bytes = rastport.formatBits(from) / 8;
     const shrinks = src_w > dest_w or src_h > dest_h;
-    var it = drawing.visible(rp, dest_area.*);
-    var bound = Rect{};
-    var any = false;
+    var it = drawing.visible(rp, shown);
 
     while (it.next()) |r| {
         // Smooth between two surfaces of 32 bits a pixel: the columns
         // worked out once, the rows on every core.
-        if (rp.smooth and _scale.smooth(gb, r, pixels, pitch, from, src_area.*, dest_area.*, .lay)) {
-            drawing.grow(&bound, r.rect.min_y, &any);
-            drawing.grow(&bound, r.rect.max_y - 1, &any);
+        if (rp.smooth and _scale.smooth(gb, r, pixels, pitch, from, src_area, dest_area, .lay)) {
+            drawing.grow(bound, r.rect.min_y, any);
+            drawing.grow(bound, r.rect.max_y - 1, any);
             continue;
         }
         const to_format = r.surface.format;
         const to_bytes = _blit.pixelBytes(r.surface);
+        const keep = drawing.keepsAlpha(r.surface);
         var y: i32 = r.rect.min_y;
         while (y < r.rect.max_y) : (y += 1) {
             // Where this row of the destination sits in the picture. The
@@ -152,21 +183,20 @@ pub fn ScalePixelArray(gb: *GraphicsBase, rp: *RastPort, pixels: [*]const u8, pi
                 const down = _blit.spanOf(y, dest_area.min_y, dest_h, src_area.min_y, src_h);
                 while (x < r.rect.max_x) : (x += 1) {
                     const pen = if (shrinks)
-                        _blit.sampleOver(pixels, pitch, from, src_area.*, _blit.spanOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), down)
+                        _blit.sampleOver(pixels, pitch, from, src_area, _blit.spanOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), down)
                     else
-                        _blit.sampleBetween(pixels, pitch, from, src_area.*, _blit.sourceOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), fy);
-                    _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen);
+                        _blit.sampleBetween(pixels, pitch, from, src_area, _blit.sourceOf(x, dest_area.min_x, dest_w, src_area.min_x, src_w), fy);
+                    _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen, keep);
                 }
-                drawing.grow(&bound, y, &any);
+                drawing.grow(bound, y, any);
                 continue;
             }
             while (x < r.rect.max_x) : (x += 1) {
                 const sx = src_area.min_x + @as(i32, @intCast(@divTrunc(@as(i64, x - dest_area.min_x) * src_w, dest_w)));
                 const pen = rastport.unpackPen(from, drawing.getPixel(row + @as(usize, @intCast(sx)) * src_bytes, src_bytes));
-                _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen);
+                _blit.blendPixel(to + @as(usize, @intCast(x - r.rect.min_x)) * to_bytes, to_bytes, to_format, pen, keep);
             }
-            drawing.grow(&bound, y, &any);
+            drawing.grow(bound, y, any);
         }
     }
-    if (any) drawing.handOn(gb, rp, drawing.written(dest_area.*, bound));
 }

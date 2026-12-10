@@ -523,6 +523,18 @@ pub const Known = struct {
     channels: []const f64 = &.{},
 };
 
+/// Where the units of a font's measures - `ex`, `cap`, `ch` and `ic`,
+/// and the root's - are worked out when a value first needs one: the
+/// font hook asked then, not for every value.
+pub const Measures = struct {
+    context: *anyopaque,
+    /// Which of the context's fonts the units are of.
+    font: u8,
+    /// `ex`, `cap`, `ch` and `ic` of `font`, or with `root` of the
+    /// root's, in px.
+    measure: *const fn (context: *anyopaque, font: u8, root: bool) [4]f64,
+};
+
 /// What one of each unit that needs the element is, in px, and what the
 /// element's tree-counting functions and a relative colour's channels
 /// are.
@@ -537,6 +549,9 @@ pub const Environment = struct {
     rch: f64 = 8,
     ic: f64 = 16,
     ric: f64 = 16,
+    /// Where `ex` to `ric` are worked out, in place of the values above,
+    /// where they are not given.
+    measures: ?Measures = null,
     lh: f64 = 19.2,
     rlh: f64 = 19.2,
     /// The viewport's width and height: small, large and dynamic.
@@ -545,9 +560,31 @@ pub const Environment = struct {
     dynamic: [2]f64 = .{ 800, 600 },
     /// The element's lines run down the page: vi and vb swap.
     vertical: bool = false,
+    /// The `cq` units' containers, width and height (row 13): whether
+    /// there is a size container on the axis, and its size once laid
+    /// out; the small viewport's is taken without. A `cq` unit of an axis
+    /// with a container sets `queried`.
+    container_found: [2]bool = .{ false, false },
+    container: [2]?f64 = .{ null, null },
+    queried: ?*bool = null,
     sibling_index: f64 = 1,
     sibling_count: f64 = 1,
     channels: []const f64 = &.{},
+
+    /// A unit of a font's measures, the `which`th of `ex`, `cap`, `ch`
+    /// and `ic`, or of the root's: `given` where there is no `measures`.
+    fn fontUnit(env: *const Environment, root: bool, which: usize, given: f64) f64 {
+        const m = env.measures orelse return given;
+        return m.measure(m.context, m.font, root)[which];
+    }
+
+    /// One `cq` unit of an axis, 0 width and 1 height, in px.
+    fn containerPx(env: *const Environment, axis: usize) f64 {
+        if (env.container_found[axis]) {
+            if (env.queried) |q| q.* = true;
+        }
+        return (env.container[axis] orelse env.small[axis]) / 100;
+    }
 
     /// A unit that needs the element, in px; null for one that does
     /// not.
@@ -557,14 +594,14 @@ pub const Environment = struct {
         return switch (unit) {
             .em => env.em,
             .rem => env.rem,
-            .ex => env.ex,
-            .rex => env.rex,
-            .cap => env.cap,
-            .rcap => env.rcap,
-            .ch => env.ch,
-            .rch => env.rch,
-            .ic => env.ic,
-            .ric => env.ric,
+            .ex => env.fontUnit(false, 0, env.ex),
+            .rex => env.fontUnit(true, 0, env.rex),
+            .cap => env.fontUnit(false, 1, env.cap),
+            .rcap => env.fontUnit(true, 1, env.rcap),
+            .ch => env.fontUnit(false, 2, env.ch),
+            .rch => env.fontUnit(true, 2, env.rch),
+            .ic => env.fontUnit(false, 3, env.ic),
+            .ric => env.fontUnit(true, 3, env.ric),
             .lh => env.lh,
             .rlh => env.rlh,
             .vw, .lvw => env.large[0] / 100,
@@ -573,12 +610,18 @@ pub const Environment = struct {
             .vb, .lvb => env.large[block_axis] / 100,
             .vmin, .lvmin => @min(env.large[0], env.large[1]) / 100,
             .vmax, .lvmax => @max(env.large[0], env.large[1]) / 100,
-            .svw, .cqw => env.small[0] / 100,
-            .svh, .cqh => env.small[1] / 100,
-            .svi, .cqi => env.small[inline_axis] / 100,
-            .svb, .cqb => env.small[block_axis] / 100,
-            .svmin, .cqmin => @min(env.small[0], env.small[1]) / 100,
-            .svmax, .cqmax => @max(env.small[0], env.small[1]) / 100,
+            .svw => env.small[0] / 100,
+            .svh => env.small[1] / 100,
+            .svi => env.small[inline_axis] / 100,
+            .svb => env.small[block_axis] / 100,
+            .svmin => @min(env.small[0], env.small[1]) / 100,
+            .svmax => @max(env.small[0], env.small[1]) / 100,
+            .cqw => env.containerPx(0),
+            .cqh => env.containerPx(1),
+            .cqi => env.containerPx(inline_axis),
+            .cqb => env.containerPx(block_axis),
+            .cqmin => @min(env.containerPx(inline_axis), env.containerPx(block_axis)),
+            .cqmax => @max(env.containerPx(inline_axis), env.containerPx(block_axis)),
             .dvw => env.dynamic[0] / 100,
             .dvh => env.dynamic[1] / 100,
             .dvi => env.dynamic[inline_axis] / 100,
@@ -638,14 +681,15 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
     if (kid_count > kid_buffer.len) return error.Complex;
     @memcpy(kid_buffer[0..kid_count], from.children(root));
     for (kid_buffer[0..kid_count]) |*kid| kid.* = try simplify(from, kid.*, to, memory, known);
-    return combine(node, to, memory, kid_buffer[0..kid_count]);
+    return combine(node, to, memory, kid_buffer[0..kid_count], known.environment != null);
 }
 
 /// An operator whose children are simplified: what it comes to. A
 /// function of its own, which the recursion of `simplify` calls once its
 /// children are done: what this works with is not on the stack for each
-/// level of a tree, only their indices are.
-noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
+/// level of a tree, only their indices are. `computed`: the lengths are
+/// absolute, as a computed value's are.
+noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32, computed: bool) Fail!u32 {
     switch (node.op) {
         .negate => {
             const child = to.node(children[0]);
@@ -659,7 +703,7 @@ noinline fn combine(node: Node, to: *Tree, memory: Memory, children: []const u32
             if (child.op == .invert) return to.children(children[0])[0];
             return to.add(memory, .{ .op = .invert }, children);
         },
-        .sum => return simplifySum(to, memory, children),
+        .sum => return simplifySum(to, memory, children, computed),
         .product => return simplifyProduct(to, memory, children),
         .min, .max => {
             // Children of one unit are compared now; the rest wait.
@@ -726,7 +770,10 @@ fn sameUnit(tree: *const Tree, kids: []const u32) ?Unit {
     return unit orelse .none;
 }
 
-fn simplifySum(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
+/// A sum's children flattened, and those of one unit added up. In a
+/// computed value a length that comes to 0 is left out of a sum that
+/// has more, as browsers write it: `calc(200% - 0px)` is `200%`.
+fn simplifySum(to: *Tree, memory: Memory, children: []const u32, computed: bool) Fail!u32 {
     var flat: [Parser.max_terms * 4]u32 = undefined;
     var n: usize = 0;
     for (children) |kid| {
@@ -759,6 +806,17 @@ fn simplifySum(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
         }
         out[m] = kid;
         m += 1;
+    }
+    if (computed and m > 1) {
+        var kept: usize = 0;
+        for (out[0..m]) |kid| {
+            const k = to.node(kid);
+            if (k.isValue() and k.number == 0 and k.unit == .px) continue;
+            out[kept] = kid;
+            kept += 1;
+        }
+        // All of them 0: the first, which nothing was written over.
+        m = @max(kept, 1);
     }
     if (m == 1) return out[0];
     return foldDimensions(to, memory, try to.add(memory, .{ .op = .sum }, out[0..m]));
@@ -796,6 +854,24 @@ fn simplifyProduct(to: *Tree, memory: Memory, children: []const u32) Fail!u32 {
         }
         out[m] = kid;
         m += 1;
+    }
+    // A number and one value among what is not known (`sibling-index()`):
+    // the number multiplied into the value, as browsers do.
+    if (number_at) |at| {
+        var value_at: ?usize = null;
+        var values: usize = 0;
+        for (out[0..m], 0..) |kid, i| {
+            if (to.node(kid).isValue() and !to.node(kid).isNumber()) {
+                value_at = i;
+                values += 1;
+            }
+        }
+        if (values == 1 and m > 2) {
+            const v = to.node(out[value_at.?]);
+            out[value_at.?] = try to.value(memory, v.number * to.node(out[at]).number, v.unit);
+            std.mem.copyForwards(u32, out[at .. m - 1], out[at + 1 .. m]);
+            m -= 1;
+        }
     }
     const factors = out[0..m];
     if (factors.len == 1) return factors[0];

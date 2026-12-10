@@ -121,6 +121,10 @@ const got = sb.Recv(fd, &reply, reply.len, 0);
   between sockets that both set it - a TCP port only with connections,
   which have their listener's: a server listens again where its last
   connections wait out TIME_WAIT, but never beside another listener.
+  `SO_SNDBUF` and `SO_RCVBUF` are a TCP connection's ring sizes, which
+  change only while the ring is empty, so they are set before the
+  connection carries data: before `Connect`, or on the listener after
+  `Listen` - every connection it takes has its sizes.
 
 Every call runs on the caller's own task; a call that waits (a `Recv` with
 nothing there, an `Accept` with no connection) waits there too.
@@ -421,7 +425,9 @@ const request = hb.OpenRequest(client, "GET", url, null, &err) orelse {
 
 A client and its requests belong to the task whose socket base they use.
 A request takes some 14 KiB, and 8 KiB more while it unpacks; the head
-of an answer must fit in 8 KiB. `C:net/HTTPGet` is written on it.
+of an answer is read into 8 KiB of it, or into a buffer made larger for
+one that does not fit - 32, 128, at most 256 KiB, as browsers take (since
+1.6). `C:net/HTTPGet` is written on it.
 
 ## JSON: json.library
 
@@ -585,6 +591,7 @@ Configure  = DHCP
 | `ReadRequests`, `WriteRequests` | how many requests the stack keeps with the device |
 | `TCPSendSpace`, `TCPRecvSpace` | the ring sizes of every TCP connection |
 | `Network` | the Wi-Fi network to join as the interface comes up |
+| `Band` | the bands its access point may be on: `2.4`, `5`, `6`, a list of them such as `5,6`, or `ALL` (the default) |
 | `IPv6` | `AUTO` (the default), `FIXED` (link-local and `Address6` only) or `OFF` |
 | `InterfaceID` | `STABLE` (the default, from `ENVARC:Sys/net/ipv6-secret`) or `EUI64` |
 | `Address6`, `Prefix6`, `Gateway6` | a fixed IPv6 address, its prefix length, and an IPv6 router |
@@ -613,7 +620,13 @@ add and ends with `WARN`). With DHCP, `AddNetInterface` waits for the
 link, then for the address up to `TIMEOUT` seconds, but not for an
 interface whose link stays down for fifteen seconds - no cable; a
 gigabit link takes seconds to agree on its speed, five or six on the
-VisionFive 2. An interface joining a Wi-Fi `Network` whose link has not
+VisionFive 2. Every interface it is given - every file, with `ALL` - is
+added first and they are waited for together, so the wait is the
+slowest one's, not theirs added up; and once one of them has an address
+the network is reached by (DHCP's, not link-local, or a fixed one's on
+a link that is up), one without a link is not waited for at all: an
+empty second socket or a radio with no network chosen costs the boot
+nothing, and DHCP starts on it when its link comes. An interface joining a Wi-Fi `Network` whose link has not
 come by then ends with `WARN`, as one without an address does. With
 `IPv6 = AUTO` it then waits for a router's prefix - a preferred address
 that is not link-local - until twelve seconds after the link came, the
@@ -852,21 +865,25 @@ once by deleting the pool.
 
 | Request | Does |
 |---|---|
-| `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
-| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Disassociate` leaves |
-| `S2_GETNETWORKINFO` | the network joined, as a tag list |
+| `S2_GETNETWORKS` | scans; answers an array of tag lists, one per network: `S2INFO_SSID`, `S2INFO_BSSID`, `S2INFO_Channel`, `S2INFO_Bands` (the one band its access point is on - a channel's number alone does not tell 5 GHz from 6 GHz), `S2INFO_Signal` (dBm), `S2INFO_Encryption`, `S2INFO_AuthMode` |
+| `S2_SETOPTIONS` | `S2INFO_SSID` and `S2INFO_Passphrase` join a network (the device does the key handshake), `S2INFO_BSSID` picks one access point, `S2INFO_Bands` the bands it may be on (`S2BANDF_2GHZ`, `S2BANDF_5GHZ`, `S2BANDF_6GHZ`; every one when not given or 0), `S2INFO_Disassociate` leaves; `S2INFO_Bands` alone changes the bands of the network asked for, and a station on another band joins it again on one of them; bands that hold none of the radio's are refused |
+| `S2_GETNETWORKINFO` | the network joined, as a tag list, its band in `S2INFO_Bands` |
+| `S2_GETRADIOBANDS` | the bands the radio has: a tag list with `S2INFO_Bands` |
 | `S2_GETSIGNALQUALITY` | the signal and noise now |
 | `S2_GETCRYPTTYPES` | the ciphers the device can use |
 
 `S2_SETOPTIONS` answers at once; whether the join worked comes as
 `S2EVENT_ONLINE` on `S2_ONEVENT` - the unit is online only while it has
 a carrier, so a program (and the stack) waits for the event rather than
-for the request. `C:net/Wireless` scans, joins and leaves by hand; a
-network in an interface file's `Network` keyword is joined at every boot,
-its passphrase read from `ENVARC:Sys/net/networks/<network>`.
+for the request. `C:net/Wireless` scans, joins and leaves by hand, and
+its `BAND` picks the bands; a network in an interface file's `Network`
+keyword is joined at every boot, its passphrase read from
+`ENVARC:Sys/net/networks/<network>`, on the bands its `Band` names.
 `SYS:System/WiFi` does all of that in a window: the networks in range, a
 join with the passphrase asked for and kept once it worked, a leave, a
-network forgotten, and the `Network` the radio joins at start
+network forgotten, the `Network` the radio joins at start, and the band
+it joins on - all, 2.4 GHz or 5 GHz, and 6 GHz or 5 and 6 GHz on a
+radio with 6 GHz, for a radio that has more than one
 (`SYS:System/Docs/WiFi.md`). It finds a radio whose interface is not up
 too - a device that lists `DEVIF_WIRELESS` among what it speaks, which
 `ShowConfig SPEAKS=wireless` shows - and brings its interface up as it
@@ -878,69 +895,128 @@ unit; its build and inside are described in `docs/esp32s3wifi.md`.
 and 4 Model B, a CYW43455 on SDIO, as one: it loads the chip's firmware
 from `DEVS:networks/firmware/cyw43455/` (`scripts/fetch-cyw43455.sh`
 fetches it for a build), takes WPA2-Personal from wpa.library as below,
-and its interface is `DEVS:NetInterfaces/WLAN0`. `DEVS:networks/mt7922.device`
+picks a network's access point as `mt7922.device` does (below), and its
+interface is `DEVS:NetInterfaces/WLAN0`. `DEVS:networks/mt7922.device`
 is a MediaTek MT7922 card on PCI Express, the M.2 card of many x86-64
 PCs: it loads the card's firmware from `DEVS:networks/firmware/mt7922/`
 (`scripts/fetch-mt7922.sh` fetches it for a build), gives the unit the
 station address the firmware reads from the card, and scans: the 2.4 GHz
 channels 1 to 13 and the 5 GHz ones, sending probe requests only on 2.4
-GHz 1 to 11 and listening on the rest, since it does not know which
-country it is in. It joins a network by itself - the firmware keeps the
+GHz 1 to 11 and listening on the rest. It keeps the rules of a country:
+"00", the world's, from its start, then the one the locale settings
+name (Prefs' Region page, as locale.library's default locale has
+it) - or, where they name none, the one the strongest access
+point heard names in its Country element - taken after each scan pass
+while no network is joined and sent to the card from the country tables
+in its firmware file, with the power limits of every band. A country whose
+rules open 6 GHz opens its channels there to be listened on: after 2.4
+and 5 GHz a scan listens on the preferred scanning channels (5, 21, 37
+... 229) and on those the access points' neighbour reports name, in a
+pass of its own - a 6 GHz channel it probed would be left before an
+access point's beacon is sure to have come. A card with 6 GHz has the
+band (`S2_GETRADIOBANDS`), and a join asked for on it scans first, which
+learns the country that opens its channels. It joins a network by itself - the firmware keeps the
 channel, the device authenticates and associates with the access point
-(HT on 20 MHz and QoS when the network has them) and turns the chip's
+(HT, and HE with MCS 0 to 11 on both streams, on 20 MHz, and QoS,
+when the network has them - on 6 GHz HE alone, with its 6 GHz band
+capabilities, and the power type the access point says it sends at
+told to the card with the country's rules; awake, not saving power) and turns the chip's
 802.11 frames into Ethernet ones and back - and joins WPA2-Personal
-networks with wpa.library, as below, the card encrypting and decrypting
-with the keys the handshake hands over (CCMP, and TKIP for a network's
-group frames). An access point's offer of block acknowledgement is
-declined. Of a network's access points it joins the strongest, one on
-5 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
-the faster band, and the one a network on both steers its stations to -
+and WPA3-Personal networks with wpa.library, as below, the card
+encrypting and decrypting with the keys the handshake hands over (CCMP,
+and TKIP for a network's group frames). A network that offers SAE is
+joined with it, by hash to element where the access point has that,
+with protected management frames: the integrity group key goes into the
+card too, the station's leave and its answers to action frames go out
+protected, and from the access point only what the card decrypted
+counts - a leave to every station not at all, the beacons' loss ending
+such a join instead. A passphrase given as the key's 64 hex digits joins
+with the pre-shared key alone. A network that offers OWE - an open one
+on 6 GHz does - is joined without a passphrase: the two public keys go
+in the association, and the key handshake follows as with WPA2. An access point's offer of block acknowledgement is
+declined. Of a network's access points on the bands asked for it joins
+the strongest, one on 5 or 6 GHz counted 10 dB stronger while it is heard at -70 dBm or better -
+the faster bands, and the ones a network on several steers its stations to -
 and one that refused it or did not answer is passed over at the next
 try while the network has another. A scan stays a beacon interval on
 each channel, so that a channel only listened on hears every access
-point there; it takes about four seconds. While joined, the signal
+point there; it takes about four seconds, and 0.15 s more for each
+6 GHz channel listened on. While joined, the signal
 (`S2_GETSIGNALQUALITY`) follows the access point's frames, and the
-unit's speed is the link's: HT's streams on 20 MHz the two share, or
-the network's fastest rate without.
+unit's speed is the link's: HE's or HT's streams on 20 MHz the two
+share, or the network's fastest rate without. Leaving, it says how the
+access point's frames came - without HT, HT, VHT or HE, and HE's best
+MCS and streams.
 `DEVS:usb/aic8800.device` is
 an AIC8800 USB Wi-Fi stick as one, on the ESP32-P4's high-speed ports
 (`docs/aic8800.md`): its interface is `DEVS:NetInterfaces/WLAN1`, brought
 up by the device when the stick first comes (`Start = DEVICE`), and a
 network named there or joined by hand stays wanted - joined again after a
 pause when the station comes off it, and when the stick is plugged in
-again. It does not answer `S2_GETCRYPTTYPES`.
+again. It picks a network's access point as `mt7922.device` does. It
+does not answer `S2_GETCRYPTTYPES`.
 
-### WPA2-Personal for a radio that leaves it to the host: wpa.library
+### WPA2-, WPA3-Personal and OWE for a radio that leaves it to the host: wpa.library
 
 A radio that associates by itself but leaves the keys to the host - the
 ESP32-S3's and the AIC8800 do - takes WPA2-Personal from `LIBS:wpa.library`
-([autodocs](../autodocs/wpa.md), structures in `sdk.wpa`). A join, in
-order:
+([autodocs](../autodocs/wpa.md), structures in `sdk.wpa`), and a radio
+whose driver also sends and receives authentication frames takes
+WPA3-Personal (SAE) from it; one whose driver builds its association
+request takes OWE too - an open network that still makes keys, by a
+Diffie-Hellman exchange on P-256 inside the association (RFC 8110). A
+join, in order:
 
-1. `PassphraseKey`: the network's key from its passphrase and name -
-   PBKDF2's 8192 hashes, so a driver keeps it for the next join.
-2. `StationElement`: the RSN element to associate with, made from the
-   access point's; 0 for a network that asks for more than WPA2-Personal
-   with CCMP (SAE, 802.1X, TKIP alone, protected management frames
-   required), so a driver knows before it tries.
-3. The radio associates, with that element in its request.
-4. `CreateHandshake` with both elements, both addresses, the key and a
-   utility Hook; every EAPOL frame from the access point to
-   `HandshakeFrame`. The hook is called with a `HandshakeMessage`:
-   `WPAHM_SEND` a frame to send at once, `WPAHM_PAIRWISEKEY` and
-   `WPAHM_GROUPKEY` a key to install, `WPAHM_AUTHORIZED` the port may
-   open, `WPAHM_LEAVE` the handshake gives up.
-5. `HandshakeSent` with each frame's number (the `WPAHM_SEND` message's)
+1. `StationElement`: the elements to associate with, made from the
+   access point's RSN element and its RSN extension element (or null),
+   and the key managements the driver can carry (`WPA_AKM_PSK`,
+   `WPA_AKM_SAE`, `WPA_AKM_OWE`). SAE where the network offers it and the
+   driver can, with protected management frames (required where the
+   access point requires them, its management cipher BIP-CMAC-128), and
+   H2E's extension element after the RSN element where the access point
+   has H2E; then OWE, with protected management frames as the access
+   point offers or requires them; else the pre-shared key. 0 for a
+   network that asks for more than that (802.1X, TKIP alone, protected
+   management frames with the pre-shared key alone), so a driver knows
+   before it tries.
+2. With the pre-shared key, `PassphraseKey`: the network's key from its
+   passphrase and name - PBKDF2's 8192 hashes, so a driver keeps it for
+   the next join. SAE and OWE make their own key.
+3. `CreateHandshake` with both sides' elements, both addresses, a
+   utility Hook, and the key - or, for SAE, the passphrase, the network's
+   name and, for a passphrase that goes by one, its identifier; for OWE
+   nothing more.
+4. For SAE, `StartAuthentication`: the hook is asked to send the commit
+   (`WPAHM_AUTHENTICATE`, an authentication frame's body from the
+   algorithm number on), and every authentication frame from the access
+   point goes to `AuthenticationFrame`, which answers with the confirm;
+   once the access point's confirm checks, `WPAHM_AUTHENTICATED` says to
+   associate. With no answer for a while, `StartAuthentication` again
+   sends the frame the exchange is at once more. A refusal gives up
+   with `WPAHM_LEAVE`, its `reason` the access point's status. Without
+   SAE the radio authenticates with the open system.
+5. The radio associates, with the station's elements in its request and
+   `AssociationElements`' after them - OWE's public key, nothing for the
+   others - and hands the elements of the access point's response to
+   `AssociationResponse`, which makes OWE's key from the access point's
+   (false: no key, leave); every EAPOL frame from the access point goes
+   to `HandshakeFrame`. The
+   hook is called with a `HandshakeMessage`: `WPAHM_SEND` a frame to send
+   at once, `WPAHM_PAIRWISEKEY` and `WPAHM_GROUPKEY` a key to install
+   (with protected management frames, the integrity group key too, number
+   4 or 5 with the cipher `WPA_CIPHER_AES_128_CMAC`), `WPAHM_AUTHORIZED`
+   the port may open, `WPAHM_LEAVE` the handshake gives up.
+6. `HandshakeSent` with each frame's number (the `WPAHM_SEND` message's)
    once it has gone over the air: after message 4's the keys come, then
    the port - message 4 itself has to leave unencrypted, and a late
    confirmation of message 2 lets nothing in.
-6. `DeleteHandshake` when the station leaves; it wipes the keys.
+7. `DeleteHandshake` when the station leaves; it wipes the keys.
 
-The hook runs inside `HandshakeFrame` and `HandshakeSent`, on the
-caller's task: a driver that must not send a request to its radio from
-there notes the keys and installs them once the call has returned.
-`ParseSecurity` reads what any RSN or WPA element offers, for a scan's
-list.
+The hook runs inside `StartAuthentication`, `AuthenticationFrame`,
+`HandshakeFrame` and `HandshakeSent`, on the caller's task: a driver that
+must not send a request to its radio from there notes what it is asked
+and does it once the call has returned. `ParseSecurity` reads what any
+RSN or WPA element offers, for a scan's list.
 
 ## A serial line: slip.device
 
@@ -1126,8 +1202,14 @@ the connection is encrypted, and nobody gets in without logging in.
 - **What it speaks**: key exchange mlkem768x25519-sha256 - ML-KEM-768
   and X25519 together, which a quantum computer cannot undo, what OpenSSH
   10 asks for - or curve25519-sha256 for a client without it, each with
-  OpenSSH's strict exchange; the host key ssh-ed25519, aes256-gcm or
-  aes128-gcm, no compression.
+  OpenSSH's strict exchange; the host key ssh-ed25519,
+  chacha20-poly1305@openssh.com, aes256-gcm or aes128-gcm, no
+  compression.
+- **Its speed**: the channel's window is 1 MiB (64 KiB on the 32-bit
+  chips) in packets of 32 KiB, the connection's TCP rings are as long
+  (`SSH_SOCKET_BUFFER`), and its small packets go at once
+  (`TCP_NODELAY`), so a copy goes as fast as the link: 107 MiB/s each
+  way over gigabit Ethernet on the NucBox, with any of the ciphers.
 - **The terminal's size**: what the client's window is, it tells, and
   tells again when the window changes; the console lists Tab's names as
   wide as it is.

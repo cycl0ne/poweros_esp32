@@ -429,3 +429,75 @@ test "pictures of CBDT: a font of pictures alone, its top left corner where its 
     tb.CloseOutline(outline);
     try rig.down();
 }
+
+/// Three palettes of two colours in `CPAL`'s second version: the first
+/// for neither ground, the second marked for a dark one, the third for a
+/// light one.
+fn palettes(file: *File) void {
+    file.word(1);
+    file.word(2); // entries
+    file.word(3); // palettes
+    file.word(6); // records
+    const records_at: u32 = 12 + 3 * 2 + 12;
+    file.long(records_at);
+    for ([_]u16{ 0, 2, 4 }) |first| file.word(first);
+    file.long(records_at + 6 * 4); // types
+    file.long(0);
+    file.long(0);
+    // Orange and half blue; black and white; red and green.
+    for ([_][4]u8{
+        .{ 0x00, 0x80, 0xFF, 0xFF }, .{ 0xFF, 0x00, 0x00, 0x80 },
+        .{ 0x00, 0x00, 0x00, 0xFF }, .{ 0xFF, 0xFF, 0xFF, 0xFF },
+        .{ 0x00, 0x00, 0xFF, 0xFF }, .{ 0x00, 0xFF, 0x00, 0xFF },
+    }) |colour| file.text(&colour);
+    for ([_]u32{ 0, 2, 1 }) |kind| file.long(kind);
+}
+
+test "palettes: by number, for a dark or a light ground, and colours replaced" {
+    var rig = try Rig.up();
+    const tb = rig.tb;
+    // Glyph 1 of two layers: colours 0 and 1.
+    var colr: File = .{};
+    colr.word(0);
+    colr.word(1);
+    colr.long(14);
+    colr.long(20);
+    colr.word(2);
+    for ([_]u16{ 1, 0, 2 }) |value| colr.word(value);
+    for ([_][2]u16{ .{ 2, 0 }, .{ 3, 1 } }) |layer| for (layer) |value| colr.word(value);
+    var cpal: File = .{};
+    palettes(&cpal);
+    var file: File = .{};
+    fontWith(&file, &.{ .{ .tag = "COLR", .bytes = colr.written() }, .{ .tag = "CPAL", .bytes = cpal.written() } });
+
+    const Case = struct { palette: usize, colours: []const truetype.PaletteColour, first: [4]f32, second: [4]f32 };
+    const swapped = [_]truetype.PaletteColour{ .{ .index = 1, .rgba = 0x112233FF }, .{ .index = 7, .rgba = 0xFFFFFFFF }, .{ .index = 1, .rgba = 0x0000FF80 } };
+    const cases = [_]Case{
+        .{ .palette = 0, .colours = &.{}, .first = .{ 1, 128.0 / 255.0, 0, 1 }, .second = .{ 0, 0, 1, 128.0 / 255.0 } },
+        .{ .palette = 1, .colours = &.{}, .first = .{ 0, 0, 0, 1 }, .second = .{ 1, 1, 1, 1 } },
+        .{ .palette = 9, .colours = &.{}, .first = .{ 1, 128.0 / 255.0, 0, 1 }, .second = .{ 0, 0, 1, 128.0 / 255.0 } },
+        .{ .palette = truetype.PALETTE_DARK, .colours = &.{}, .first = .{ 0, 0, 0, 1 }, .second = .{ 1, 1, 1, 1 } },
+        .{ .palette = truetype.PALETTE_LIGHT, .colours = &.{}, .first = .{ 1, 0, 0, 1 }, .second = .{ 0, 1, 0, 1 } },
+        // The later of two for entry 1 counts; entry 7 is none of the palette's.
+        .{ .palette = 2, .colours = &swapped, .first = .{ 1, 0, 0, 1 }, .second = .{ 0, 0, 1, 128.0 / 255.0 } },
+    };
+    for (cases) |case| {
+        var copy: [4]truetype.PaletteColour = undefined;
+        @memcpy(copy[0..case.colours.len], case.colours);
+        const tags = [_]sdk.utility.TagItem{
+            .{ .tag = truetype.TTA_Palette, .data = case.palette },
+            .{ .tag = truetype.TTA_PaletteColours, .data = @intFromPtr(&copy) },
+            .{ .tag = truetype.TTA_PaletteColourCount, .data = case.colours.len },
+            .{ .tag = sdk.utility.TAG_DONE, .data = 0 },
+        };
+        const outline = tb.OpenOutline(&file.bytes, file.len, &tags) orelse return error.NotRead;
+        // The colours are the outline's own: the caller's go.
+        @memset(&copy, .{ .index = 0, .rgba = 0 });
+        var steps: [2]truetype.PaintStep = undefined;
+        try testing.expectEqual(@as(u32, 2), tb.GlyphPaints(outline, 1, &steps, steps.len));
+        try expectColour(steps[0], case.first[0], case.first[1], case.first[2], case.first[3]);
+        try expectColour(steps[1], case.second[0], case.second[1], case.second[2], case.second[3]);
+        tb.CloseOutline(outline);
+    }
+    try rig.down();
+}

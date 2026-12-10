@@ -15,19 +15,39 @@
 # "not every browser": what not every browser has (web-features'
 # Baseline, the plan's §7), which css.library leaves until they do. And
 # one the tests ask of no browser: the round trip of a value its own
-# function clamps.
+# function clamps; and where two of the tests disagree, the one
+# css.library follows named.
 
-# Row 8, pictures and paint: clip-path's shapes and boxes, the mask
-# properties and their shorthand, and gradients as pictures. Row 1
-# reads `clip-path` and `mask` as svg.datatype takes them, none or a url.
-css/css-masking/parsing/clip-path-valid.html	*	row 8: clip-path's shapes and boxes
-css/css-masking/parsing/clip-path-shape-parsing.html	*	row 8: clip-path's shape()
-css/css-masking/parsing/clip-path-half-border-box-valid.html	*	row 8: clip-path's boxes
-css/css-masking/parsing/mask-valid.sub.html	*	row 8: the mask shorthand in full
-css/css-lists/parsing/list-style-valid.html	gradient(	row 8: gradients as pictures
-css/css-lists/parsing/list-style-image-valid.html	gradient(	row 8: gradients as pictures
+# Row 8, pictures and paint (css.library 1.9): path()'s data is kept as
+# it is written, neither checked nor normalized as it is read - as for
+# shape-outside since row 6 -, and ellipse() takes two radii or none.
+css/css-masking/parsing/clip-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/shape-functions/path-function-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/shape-functions/path-function-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-path-parsing-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/motion/parsing/offset-path-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-masking/parsing/clip-path-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-shapes/shape-functions/path-function-invalid.html	path(	row 6: path()'s data checked as it is read
+css/motion/parsing/offset-path-parsing-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-masking/parsing/clip-path-valid.html	"ellipse(3%	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
+css/css-masking/parsing/clip-path-valid.html	"ellipse(closest-side)"	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
+css/css-masking/parsing/clip-path-valid.html	"ellipse(farthest-side at	the tests disagree: ellipse() of one radius, invalid in css-shapes/shape-functions/ellipse-function-invalid.html
 
 # Not every browser.
+css/css-fonts/parsing/palette-mix-computed.html	*	not every browser: palette-mix() of CSS Fonts 5 (Blink alone)
+css/css-fonts/parsing/palette-mix-valid.html	*	not every browser: palette-mix() of CSS Fonts 5 (Blink alone)
+css/css-grid/grid-lanes/grid-lanes-grid-template-columns-computed-withcontent.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/grid-lanes/tentative/parsing/grid-subgridded-to-grid-lanes/grid-lanes-row-subgrid-computed.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/grid-lanes/tentative/parsing/grid-subgridded-to-grid-lanes/grid-lanes-column-subgrid-computed.html	*	not every browser: grid-lanes (masonry)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-nogrid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-intrinsic-auto-repeat-computed-withcontent.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-nogrid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-intrinsic-auto-repeat-computed-withcontent.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-columns-repeat-intrinsic-valid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
+css/css-grid/parsing/grid-template-rows-repeat-intrinsic-valid.tentative.html	*	not every browser: repeat(auto-fill) of intrinsic sizes (tentative)
 css/css-values/random-serialize.tentative.html	*	not every browser: random()
 css/css-values/random-item-valid.html	*	not every browser: random-item()
 css/css-values/random-item-serialize.html	*	not every browser: random-item()
@@ -36,11 +56,21 @@ css/css-values/inherit-function-parsing.html	*	not every browser: inherit()
 css/css-lists/parsing/list-style-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-lists/parsing/list-style-type-valid.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
-css/css-inline/parsing/alignment-baseline-valid.html	hanging	not every browser: alignment-baseline: hanging
 css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-images/parsing/image-function-valid.html	cross-fade(	not every browser: cross-fade()
+css/css-images/parsing/image-function-valid.html	image(url(	not every browser: image() of a picture
+css/css-masking/parsing/clip-path-half-border-box-valid.html	*	not every browser: half-border-box
+css/css-borders/border-width-hairline.html	*	not every browser: hairline
+css/css-backgrounds/parsing/background-clip-valid.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-valid.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-valid.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-serialize.sub.html	*	not every browser: url()'s request modifiers
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()
@@ -48,13 +78,8 @@ css/selectors/parsing/parse-class-prefix.tentative.html	*	not every browser: cla
 css/selectors/parsing/parse-has-class-prefix.tentative.html	*	not every browser: class prefix selectors (.foo-*), a proposal
 css/selectors/parsing/parse-has-slotted.tentative.html	*	not every browser: :has-slotted()
 
-# Row 8, pictures and paint, in the computed values: gradients as pictures,
-# clip-path's shapes and boxes, the mask properties.
-css/css-content/parsing/content-computed.html	gradient(	row 8: gradients as pictures
-css/css-lists/parsing/list-style-image-computed.sub.html	gradient(	row 8: gradients as pictures
-css/css-masking/parsing/clip-path-computed.html	*	row 8: clip-path's shapes and boxes
-css/css-masking/parsing/mask-computed.html	*	row 8: the mask shorthand in full
-css/css-masking/parsing/mask-image-computed.html	*	row 8: mask-image's pictures and gradients
+# Not every browser, pictures in the computed values.
+css/css-images/cross-fade-computed-value.html	*	not every browser: cross-fade()
 
 # Row 11, fonts in full: from-font is the first available font's own
 # metric, and the test's font comes by @font-face.
@@ -62,12 +87,20 @@ css/css-fonts/parsing/font-size-adjust-computed.html	from-font	row 11: from-font
 
 # Row 13, container queries: cqw and the other container units are of a
 # size container's laid-out size.
+# Row 13: `scroll-state` containers are not in every browser (the plan's
+# §7); length_ref() of contain-intrinsic-size-computed.html is a script's
+# width of #scratch, which is not read.
+css/css-conditional/container-queries/scroll-state/container-type-scroll-state-computed.html	*	row 13: scroll-state queries are not in every browser (§7)
+css/css-conditional/container-queries/scroll-state/container-type-scroll-state-parsing.html	*	row 13: scroll-state queries are not in every browser (§7)
+css/css-sizing/contain-intrinsic-size/parsing/contain-intrinsic-size-computed.html	length_ref	row 13: length_ref() asks a script, which is not run
+css/css-grid/parsing/grid-area-computed.html	cqw	row 13: cqw is of a size container's laid-out size
 css/css-color/parsing/color-computed-color-function.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-hsl.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-hwb.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-lab.html	cqw	row 13: container units
 css/css-color/parsing/color-computed-rgb.html	cqw	row 13: container units
 css/css-fonts/parsing/font-size-adjust-computed.html	cqw	row 13: container units
+css/css-fonts/parsing/font-feature-settings-computed.html	cqw	row 13: container units
 css/css-fonts/parsing/font-style-computed.html	cqw	row 13: container units
 css/css-fonts/parsing/font-weight-computed.html	cqw	row 13: container units
 css/css-inline/parsing/line-height-computed.html	cqw	row 13: container units
@@ -76,6 +109,9 @@ css/css-lists/parsing/counter-reset-computed.html	cqw	row 13: container units
 css/css-lists/parsing/counter-set-computed.html	cqw	row 13: container units
 css/css-text/parsing/tab-size-computed.html	cqw	row 13: container units
 css/filter-effects/parsing/filter-computed.html	cqw	row 13: container units
+css/css-borders/parsing/border-image-outset-computed.html	cqw	row 13: container units
+css/css-borders/parsing/border-image-slice-computed.html	cqw	row 13: container units
+css/css-transforms/parsing/perspective-computed.html	cqw	row 13: container units
 
 # Row 6, overflow and scroll bars: the root's `overflow: scroll` gives the
 # viewport scroll bars, and the viewport units are of what they leave -
@@ -84,6 +120,11 @@ css/filter-effects/parsing/filter-computed.html	cqw	row 13: container units
 css/css-values/viewport-units-scrollbars-compute.html	written_differently	row 6: the root's scroll bars taken off the viewport units
 
 # Needs layout (row 4): resolved values that are used values.
+css/css-grid/parsing/grid-template-columns-computed.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-columns-computed-withcontent.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-rows-computed.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/parsing/grid-template-rows-computed-withcontent.html	needs_layout	needs layout (row 9): a grid container's tracks resolve to their used sizes
+css/css-grid/subgrid/grid-template-computed-invalid-subgrid.html	needs_layout	needs layout (row 9): a grid that is no subgrid resolves subgrid to its used tracks
 css/css-box/parsing/margin-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-box/parsing/padding-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-logical/parsing/block-size-computed.html	needs_layout	needs layout (row 4): a percentage, auto or a content size
@@ -91,6 +132,7 @@ css/css-logical/parsing/inline-size-computed.html	needs_layout	needs layout (row
 css/css-logical/parsing/margin-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-logical/parsing/padding-block-inline-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-transforms/parsing/transform-origin-computed.html	needs_layout	needs layout (row 4): a percentage of the box
+css/css-transforms/parsing/perspective-origin-computed.html	needs_layout	needs layout (row 4): a percentage of the box
 css/css-values/calc-infinity-nan-computed.html	needs_layout	needs layout (row 4): width's used value
 css/css-values/calc-percentage-in-number-functions.html	needs_layout	needs layout (row 4): a percentage of the containing block
 css/css-values/hypot-pow-sqrt-computed.html	needs_layout	needs layout (row 4): a percentage of the containing block
@@ -103,9 +145,15 @@ css/css-values/viewport-units-scrollbars-compute.html	needs_layout	needs layout 
 
 # Not every browser, in the computed values.
 css/css-color/parsing/opacity-auto-computed.tentative.html	auto	not every browser: opacity: auto
+css/css-backgrounds/parsing/background-clip-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-computed.html	border-area	not every browser: background-clip: border-area
+css/css-backgrounds/parsing/background-position-x-computed.html	x-start	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-x-computed.html	x-end	not every browser: background-position-x's x-start and x-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not every browser: background-position-y's y-start and y-end
+css/css-backgrounds/parsing/background-position-y-computed.html	y-end	not every browser: background-position-y's y-start and y-end
+css/css-values/urls/url-request-modifiers-computed.sub.html	*	not every browser: url()'s request modifiers
 css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
-css/css-inline/parsing/alignment-baseline-computed.html	hanging	not every browser: alignment-baseline: hanging
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-lists/parsing/list-style-type-computed.html	symbols(	not every browser: symbols() (Firefox's alone)
 css/css-values/random-item-computed.html	*	not every browser: random-item()
@@ -116,3 +164,57 @@ css/css-values/using-font-relative-units-in-font-properties.html	ident(	not ever
 # negative lightness at parse (CSS Color 4), so the one color-mix()
 # gives cannot read back as itself.
 css/css-color/parsing/color-computed-powerless.html	computed again	a round trip CSS Color 4 does not allow: lch()'s and oklch()'s L clamped at parse
+
+# Row 6, fetched with the layout's reftests (2026-12-03): the two
+# values of `overflow` computed together.
+css/css-overflow/parsing/overflow-computed.html	computed("overflow",	row 6: overflow's two values computed together
+
+# Not every browser: the scroll buttons of CSS Overflow 5.
+css/css-overflow/parsing/scroll-buttons-valid.html	*	not every browser: ::scroll-button()
+
+# The layout's properties (css.library 1.7), what they do not take yet.
+css/css-flexbox/parsing/flex-computed.html	cqw	row 13: container units
+css/css-flexbox/balance/flex-flow-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-computed.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/balance/flex-wrap-valid.html	*	not every browser: flex-wrap: balance
+css/css-flexbox/parsing/flex-basis-stretch-function.html	stretch(	not every browser: stretch()
+css/css-shapes/parsing/shape-outside-half-border-box-valid.html	*	not every browser: half-border-box
+css/css-shapes/parsing/shape-outside-computed.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-valid.html	path(	row 6: path() written as CSS Shapes normalizes its data
+css/css-shapes/parsing/shape-outside-path-invalid.html	path(	row 6: path()'s data checked as it is read
+css/css-scroll-snap/parsing/scroll-snap-stop-before.html	*	not every browser: scroll-snap-stop: before
+css/css-scroll-snap/parsing/scroll-snap-type-pair.html	*	not every browser: scroll-snap-type's pair
+css/css-ui/parsing/cursor-computed.html	gradient(	the gradients cursor-invalid.html refuses
+
+# Row 14, columns and breaks (css.library 1.16, E51): CSS Multi-column
+# Layout 2's column heights and wrapping, and `column-span: auto`, and
+# CSS Overflow 5's ::column, which not every browser has.
+css/css-multicol/parsing/columns-computed.html	/	not every browser: columns' column-height (Multi-column Layout 2)
+css/css-multicol/parsing/columns-valid.html	/	not every browser: columns' column-height (Multi-column Layout 2)
+css/css-multicol/parsing/column-span-valid.html	"auto"	not every browser: column-span: auto (Multi-column Layout 2)
+css/css-multicol/parsing/column-pseudo-valid.html	*	not every browser: ::column (CSS Overflow 5)
+
+# Row 15, animations and transitions (css.library 1.17, E52): container
+# units in times and counts, as row 13's; NaN in steps() and linear(),
+# which browsers work out as they read the value - refusing it in the
+# one, writing 0 in the other -, and css.library when it computes it;
+# and linear()'s worked-out inputs, which Blink writes to six decimals,
+# not six digits.
+css/css-animations/parsing/animation-delay-computed.html	cqw	row 13: container units
+css/css-animations/parsing/animation-duration-computed.html	cqw	row 13: container units
+css/css-animations/parsing/animation-iteration-count-computed.html	cqw	row 13: container units
+css/css-easing/linear-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
+css/css-easing/step-timing-functions-syntax.html	calc(0/0)	NaN read as browsers read it, worked out only when computed
+css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs written to six decimals, not six digits
+
+# Row 19, shadow trees from markup (css.library 1.25): where the tests
+# and Blink disagree, css.library reads selectors as Blink does - it
+# drops ::slotted() holding :has() -; and the pseudo-classes and
+# pseudo-elements Blink alone has.
+css/selectors/parsing/parse-slotted.html	::slotted(:has(	Blink: ::slotted() holds no :has()
+css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable select's pseudo-elements (Blink alone)
+css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
+css/css-shadow/part/pseudo-classes-after-part.html	:future	not every browser: :future and :past (no Gecko)
+css/css-shadow/part/pseudo-classes-after-part.html	:past	not every browser: :future and :past (no Gecko)
+css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
+css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)

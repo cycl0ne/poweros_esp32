@@ -35,6 +35,7 @@ const exec = sdk.exec;
 const fontimage = sdk.graphics.fontimage;
 const _picture = @import("_picture.zig");
 const _outline = @import("../outline/_outline.zig");
+const _strike = @import("../outline/_strike.zig");
 const _variation = @import("../outline/_variation.zig");
 const Font = _outline.Font;
 const Point = _outline.Point;
@@ -125,6 +126,11 @@ pub const Scale = struct {
     fitted_count: u32 = 0,
     /// The line's height in pixels.
     rows: u32,
+    /// The row the image names as its baseline: the nearest to where the
+    /// ascender's share of the line falls, within the line.
+    baseline_row: u32,
+    /// How many pixels an em is.
+    em: _strike.Em,
     /// How far a glyph's outline may lie from its origin and from the top
     /// of its line, in pixels, any way: `reachOf` the line's height.
     reach: f32,
@@ -163,24 +169,51 @@ pub fn reachOf(rows: u32) f32 {
     return @floatFromInt(reach);
 }
 
-/// The scale of a line `rows` tall: the font's ascender to its descender
-/// made that many pixels, and - unless the outline was opened plain -
-/// the baseline, the small letters' height and the capitals' each on a
-/// row's edge: the nearest one, a height at least a row above the one
-/// below it.
-pub fn scaleOf(font: *const Font, rows: u32) Scale {
-    const units: f32 = @floatFromInt(font.ascender - font.descender);
-    const factor = @as(f32, @floatFromInt(rows)) / units;
+/// The scale of a line of `size`: `size` rows tall, the font's ascender
+/// to its descender made that many pixels; or with `TTSIZE_EM` an em of
+/// `size` 64ths of a pixel, the ascender and the descender each made
+/// the nearest whole number of pixels, the half up, and the line the
+/// two. Unless the outline was opened plain, the baseline, the small
+/// letters' height and the capitals' are each on a row's edge: the
+/// nearest one, a height at least a row above the one below it. Null
+/// for a line of no rows, or of more than `most_rows`.
+pub fn scaleOf(font: *const Font, size: u32) ?Scale {
     const ascender: f32 = @floatFromInt(font.ascender);
-    var scale = Scale{
-        .factor = factor,
-        .ascender = ascender,
-        .baseline = ascender * factor,
-        .rows = rows,
-        .reach = reachOf(rows),
-    };
+    var scale: Scale = undefined;
+    if (size & sdk.truetype.TTSIZE_EM != 0) {
+        const em: i64 = size & ~sdk.truetype.TTSIZE_EM;
+        const per: i64 = 64 * @as(i64, font.units_per_em);
+        const above = @divFloor(@as(i64, font.ascender) * em + @divFloor(per, 2), per);
+        const below = @divFloor(-@as(i64, font.descender) * em + @divFloor(per, 2), per);
+        const rows = above + below;
+        if (rows < 1 or rows > most_rows) return null;
+        const factor = @as(f32, @floatFromInt(em)) / @as(f32, @floatFromInt(per));
+        scale = .{
+            .factor = factor,
+            .ascender = ascender,
+            .baseline = if (font.plain) ascender * factor else @floatFromInt(above),
+            .rows = @intCast(rows),
+            .baseline_row = @intCast(@max(0, @min(above, rows))),
+            .em = .{ .num = @intCast(em), .den = 64 },
+            .reach = reachOf(@intCast(rows)),
+        };
+    } else {
+        if (size == 0 or size > most_rows) return null;
+        const units: f32 = @floatFromInt(font.ascender - font.descender);
+        const factor = @as(f32, @floatFromInt(size)) / units;
+        const nearest = @floor(ascender * factor + 0.5);
+        scale = .{
+            .factor = factor,
+            .ascender = ascender,
+            .baseline = if (font.plain) ascender * factor else nearest,
+            .rows = size,
+            .baseline_row = @intFromFloat(@min(@max(nearest, 0), @as(f32, @floatFromInt(size)))),
+            .em = _strike.emOfRows(font, size),
+            .reach = reachOf(size),
+        };
+    }
     if (font.plain) return scale;
-    scale.baseline = @floor(scale.baseline + 0.5);
+    const factor = scale.factor;
     var below = Fitted{};
     for ([2]i32{ font.fit_x_height, font.fit_cap_height }) |height| {
         const height_units: f32 = @floatFromInt(height);

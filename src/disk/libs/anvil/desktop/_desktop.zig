@@ -111,7 +111,7 @@ const backdrop_idcmp = wn.IDCMP_MOUSEBUTTONS | wn.IDCMP_MOUSEMOVE | wn.IDCMP_MEN
     wn.IDCMP_DISKINSERTED | wn.IDCMP_DISKREMOVED | wn.IDCMP_NEWPREFS | wn.IDCMP_ACTIVEWINDOW | wn.IDCMP_NEWSIZE;
 
 /// Which library is which in `libraries`.
-const Lib = enum(u4) { intuition, graphics, utility, icon, layers, datatypes, diskfont, scroller, toolbutton, command, ribbon };
+const Lib = enum(u4) { intuition, graphics, utility, unicode, icon, layers, datatypes, diskfont, scroller, toolbutton, command, ribbon };
 
 /// What a message from a window said, copied before it is replied.
 pub const Said = struct {
@@ -155,6 +155,8 @@ pub const Desktop = struct {
     ib: *IntuitionBase = undefined,
     gb: *GraphicsBase = undefined,
     ub: *UtilityBase = undefined,
+    /// unicode.library, by whose folding two paths are one.
+    unicode_base: *sdk.interface.unicode.UnicodeBase = undefined,
     icon_base: *IconBase = undefined,
     lb: *sdk.interface.layers.LayersBase = undefined,
     dt: ?*DataTypesBase = null,
@@ -284,6 +286,7 @@ pub const Desktop = struct {
         d.ib = @ptrCast(d.open(.intuition, intuition.INTUITIONNAME, 0) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
         d.gb = @ptrCast(d.open(.graphics, graphics.GRAPHICSNAME, 0) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
         d.ub = @ptrCast(d.open(.utility, sdk.interface.utility.NAME, 0) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
+        d.unicode_base = @ptrCast(d.open(.unicode, sdk.unicode.UNICODENAME, 1) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
         d.icon_base = @ptrCast(d.open(.icon, icon.ICONNAME, 1) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
         d.lb = @ptrCast(d.open(.layers, sdk.layers.LAYERSNAME, 0) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY);
         d.measure_rp = d.gb.CreateRastPortTagList(null) orelse return dos.ERROR_NO_FREE_STORE;

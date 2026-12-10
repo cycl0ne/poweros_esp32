@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Host tests of svg.datatype's reading and drawing: files read into a
-//! document and drawn through vector.library - made from its ROM tag on
-//! the ROM's exec, as the datatype's init opens it - and their pens
-//! looked at.
+//! document, styled by css.library and drawn through vector.library -
+//! both made from their ROM tags on the ROM's exec, as the datatype opens
+//! them - and their pens looked at.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -13,6 +13,7 @@ const Pen = sdk.graphics.Pen;
 const host = @import("host_rom");
 const kexec = host.exec;
 const vector_init = @import("../../../../libs/vector/vector_init.zig");
+const css_init = @import("../../../../libs/css/css_init.zig");
 const truetype_init = @import("../../../../libs/truetype/truetype_init.zig");
 const truetype_tests = @import("../../../../libs/truetype/tests/truetype.zig");
 const shaping_init = @import("../../../../libs/truetypeshaping/truetypeshaping_init.zig");
@@ -21,19 +22,20 @@ const drawing = @import("../draw.zig");
 const data = @import("../data.zig");
 const entity = @import("../entity.zig");
 const truetype = sdk.truetype;
+const css = sdk.css;
 const tts = sdk.truetypeshaping;
 const diskfont = sdk.diskfont;
 
 const testing = std.testing;
 const VectorBase = sdk.interface.vector.VectorBase;
+const CSSBase = sdk.interface.css.CSSBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
 const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
 
 test {
     _ = @import("../xml.zig");
     _ = @import("../values.zig");
-    _ = @import("../icc.zig");
-    _ = @import("../css.zig");
+    _ = @import("../styles.zig");
     _ = @import("../filter.zig");
     _ = @import("../entity.zig");
     _ = @import("../text.zig");
@@ -44,15 +46,20 @@ test {
     _ = drawing;
 }
 
-/// Memory lent to exec, for the canvases and their layers.
-var lent: [1024 * 1024]u8 align(16) = undefined;
+/// Memory lent to exec, for the canvases and their layers, and the
+/// styles and the stacks of css.library.
+var lent: [4 * 1024 * 1024]u8 align(16) = undefined;
 
-/// vector.library made and opened, and a path from it.
+/// vector.library and css.library made and opened - css.library with
+/// utility.library, which it sorts with - and a path.
 const Rig = struct {
     region: *exec.MemHeader,
     library: *exec.Library,
     vb: *VectorBase,
     path: *vector.Path,
+    css_library: *exec.Library,
+    utility_library: *exec.Library,
+    cb: *CSSBase,
 
     fn open() !Rig {
         try kexec.setUp();
@@ -60,11 +67,18 @@ const Rig = struct {
         const region = sys.AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         const made = kexec.InitResident(kexec.SysBase, &vector_init.vector_library_tag, null) orelse return error.NoLibrary;
         const vb: *VectorBase = @ptrCast(sys.OpenLibrary(vector.VECTORNAME, vector.VECTOR_VERSION) orelse return error.NoBase);
+        _ = try host.unicode.makeForTests();
+        const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
+        const css_made = kexec.InitResident(kexec.SysBase, &css_init.css_library_tag, null) orelse return error.NoCss;
+        const cb: *CSSBase = @ptrCast(sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return error.NoCssBase);
         return .{
             .region = region,
             .library = @ptrCast(@alignCast(made)),
             .vb = vb,
             .path = vb.CreatePath() orelse return error.NoPath,
+            .css_library = @ptrCast(@alignCast(css_made)),
+            .utility_library = @ptrCast(@alignCast(utility_made)),
+            .cb = cb,
         };
     }
 
@@ -73,6 +87,9 @@ const Rig = struct {
         rig.vb.DisposePath(rig.path);
         sys.CloseLibrary(rig.vb.lib());
         _ = sys.RemLibrary(rig.library);
+        sys.CloseLibrary(rig.cb.lib());
+        _ = sys.RemLibrary(rig.css_library);
+        host.utility.freeForTests(@ptrCast(@alignCast(rig.utility_library)));
         try kexec.expectNoLeaks();
         try testing.expectEqual(@intFromPtr(rig.region.upper) - @intFromPtr(rig.region.lower), rig.region.free);
         sys.Remove(&rig.region.node);
@@ -87,6 +104,11 @@ const Rig = struct {
     }
 
     fn drawWith(rig: Rig, ext: anytype, text: []const u8, width: u32, height: u32, pens: []Pen) !void {
+        try rig.drawFor(ext, text, width, height, pens, false);
+    }
+
+    /// The same for a screen whose ground is dark, or light.
+    fn drawFor(rig: Rig, ext: anytype, text: []const u8, width: u32, height: u32, pens: []Pen, dark: bool) !void {
         @memset(pens, 0);
         var copy = try testing.allocator.dupe(u8, text);
         defer testing.allocator.free(copy);
@@ -114,7 +136,8 @@ const Rig = struct {
         const canvas = rig.vb.CreateCanvasTagList(&tags) orelse return error.NoCanvas;
         defer rig.vb.DisposeCanvas(canvas);
         const size = drawing.intrinsic(&doc);
-        drawing.draw(rig.vb, ext, &doc, canvas, .{ width, height }, rig.path, work, drawing.baseMatrix(size, width, height), size.viewport);
+        const media = drawing.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .dark = dark };
+        drawing.draw(rig.vb, ext, rig.cb, &doc, canvas, .{ width, height }, rig.path, work, drawing.baseMatrix(size, width, height), size.viewport, media);
     }
 };
 
@@ -122,8 +145,10 @@ fn intrinsicOf(text: []const u8) !drawing.Intrinsic {
     const copy = try testing.allocator.dupe(u8, text);
     defer testing.allocator.free(copy);
     const counts = document.count(copy) orelse return error.NotSvg;
-    var block: [4096]u8 align(8) = undefined;
-    const doc = document.build(copy, counts, block[0..document.bytesFor(counts)], document.host_sorter);
+    const bytes = document.bytesFor(counts);
+    const block = try testing.allocator.alignedAlloc(u8, .@"8", @max(bytes, 8));
+    defer testing.allocator.free(block);
+    const doc = document.build(copy, counts, block[0..bytes], document.host_sorter);
     return drawing.intrinsic(&doc);
 }
 
@@ -142,6 +167,79 @@ test "a picture's size: its width and height, from its viewBox, or CSS's" {
     // xMidYMid meet: a wide box in a square, in the middle.
     size = try intrinsicOf("<svg viewBox='0 0 20 10' width='20' height='20'/>");
     try testing.expectEqual(vector.Point{ .x = 0, .y = 5 }, size.view.apply(.{}));
+}
+
+/// A document read from `text` on the host, kept until `deinit`.
+const Built = struct {
+    copy: []u8,
+    block: []align(8) u8,
+    doc: document.Document,
+
+    fn of(text: []const u8) !*Built {
+        const b = try testing.allocator.create(Built);
+        errdefer testing.allocator.destroy(b);
+        b.copy = try testing.allocator.dupe(u8, text);
+        errdefer testing.allocator.free(b.copy);
+        const counts = document.count(b.copy) orelse return error.NotSvg;
+        const bytes = document.bytesFor(counts);
+        b.block = try testing.allocator.alignedAlloc(u8, .@"8", @max(bytes, 8));
+        b.doc = document.build(b.copy, counts, b.block[0..bytes], document.host_sorter);
+        return b;
+    }
+
+    fn deinit(b: *Built) void {
+        testing.allocator.free(b.block);
+        testing.allocator.free(b.copy);
+        testing.allocator.destroy(b);
+    }
+};
+
+test "a picture's natural size for CSS: its width and height, the ratio theirs or its viewBox's, none of either" {
+    const Case = struct { text: []const u8, natural: drawing.Natural };
+    const cases = [_]Case{
+        .{ .text = "<svg width='40' height='20'/>", .natural = .{ .width = 40, .height = 20, .ratio = 2 } },
+        .{ .text = "<svg width='40' height='20' viewBox='0 0 10 10'/>", .natural = .{ .width = 40, .height = 20, .ratio = 2 } },
+        .{ .text = "<svg width='40' viewBox='0 0 4 1'/>", .natural = .{ .width = 40, .ratio = 4 } },
+        .{ .text = "<svg height='50%' viewBox='0 0 1 2'/>", .natural = .{ .ratio = 0.5 } },
+        .{ .text = "<svg/>", .natural = .{} },
+        .{ .text = "<svg width='8' viewBox='0 0 8 0'/>", .natural = .{ .width = 8 } },
+    };
+    for (cases) |case| {
+        const b = try Built.of(case.text);
+        defer b.deinit();
+        try testing.expectEqual(case.natural, drawing.natural(&b.doc));
+    }
+}
+
+test "drawn into a box: its viewBox fitted, without one scaled from its width and height, else a unit a pixel" {
+    // The viewBox stretched under `none`; the root's own size given way.
+    var b = try Built.of("<svg width='16' height='8' viewBox='0 0 16 8' preserveAspectRatio='none'/>");
+    var size = drawing.intrinsicIn(&b.doc, 20, 20);
+    try testing.expectEqual(@as(f32, 20), size.width);
+    try testing.expectEqual(vector.Point{ .x = 20, .y = 20 }, size.view.apply(.{ .x = 16, .y = 8 }));
+    try testing.expectEqual([2]f32{ 16, 8 }, size.viewport);
+    b.deinit();
+    // No viewBox: its width and height taken for one, fitted (meet).
+    b = try Built.of("<svg width='10' height='10'/>");
+    size = drawing.intrinsicIn(&b.doc, 40, 20);
+    try testing.expectEqual(vector.Point{ .x = 10, .y = 0 }, size.view.apply(.{}));
+    try testing.expectEqual(vector.Point{ .x = 30, .y = 20 }, size.view.apply(.{ .x = 10, .y = 10 }));
+    b.deinit();
+    // Neither: percentages of the box, a unit a pixel.
+    b = try Built.of("<svg/>");
+    size = drawing.intrinsicIn(&b.doc, 100, 700);
+    try testing.expectEqual([2]f32{ 100, 700 }, size.viewport);
+    try testing.expectEqual(vector.Point{ .x = 5, .y = 5 }, size.view.apply(.{ .x = 5, .y = 5 }));
+    try testing.expect(!size.empty);
+    b.deinit();
+    // A viewBox of no height draws nothing; a negative one is no viewBox.
+    b = try Built.of("<svg viewBox='0 0 8 0'/>");
+    try testing.expect(drawing.intrinsicIn(&b.doc, 10, 10).empty);
+    try testing.expect(drawing.intrinsic(&b.doc).empty);
+    b.deinit();
+    b = try Built.of("<svg viewBox='0 0 8 -1'/>");
+    defer b.deinit();
+    try testing.expect(!drawing.intrinsic(&b.doc).empty);
 }
 
 test "the size a program wants: the shape fitted inside it, one side alone, the file's own without" {
@@ -407,6 +505,7 @@ const Sources = struct {
     shaping_library: *exec.Library = undefined,
     sb: *TrueTypeShapingBase = undefined,
     utility_library: *exec.Library = undefined,
+    unicode_base: *sdk.interface.unicode.UnicodeBase = undefined,
     font: truetype_tests.Out = .{},
     face: diskfont.OutlineFont = undefined,
     opened: u32 = 0,
@@ -437,6 +536,7 @@ const Sources = struct {
 
     fn open(s: *Sources) !void {
         const sys = kexec.SysBase.iface();
+        s.unicode_base = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
         s.utility_library = @ptrCast(@alignCast(utility_made));
         const made = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoLibrary;
@@ -531,6 +631,9 @@ const Sources = struct {
     pub fn GlyphVerticalMetrics(s: *Sources, outline: *truetype.Outline, glyph: u32, metrics: *truetype.VerticalMetrics) bool {
         return s.tb.GlyphVerticalMetrics(outline, glyph, metrics);
     }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        return s.unicode_base.CharOrientation(code);
+    }
     pub fn GlyphSegments(s: *Sources, outline: *truetype.Outline, glyph: u32, segments: *truetype.Segments) i32 {
         if (s.tight and segments.verb_room == drawing.glyph_verbs and segments.point_room == drawing.glyph_points) {
             // The work block, taken as too short for any outline: the
@@ -594,12 +697,6 @@ const Sources = struct {
         glyph_document.* = .{ .bytes = text.ptr, .size = @intCast(text.len), .first = 3, .last = 3 };
         return true;
     }
-    /// "grey.icc": a profile of grey, its curve straight, into XYZ.
-    pub fn OpenFile(_: *Sources, href: []const u8) ?drawing.Bytes {
-        if (!std.mem.eql(u8, href, "grey.icc")) return null;
-        return .{ .bytes = &grey_profile };
-    }
-    pub fn CloseFile(_: *Sources, _: drawing.Bytes) void {}
 
     /// An SVG document as it is; any other file the blue picture.
     pub fn OpenImageBytes(s: *Sources, bytes: []const u8) ?drawing.Image {
@@ -610,22 +707,6 @@ const Sources = struct {
         @memset(&s.picture_pens, 0xFF0000FF);
         return .{ .pens = &s.picture_pens, .width = 2, .height = 2, .bytes_per_row = 8 };
     }
-};
-
-/// An ICC profile of grey: its header, one tag - a curve that leaves a
-/// value as it is - and the curve.
-const grey_profile = profile: {
-    var bytes: [156]u8 = @splat(0);
-    bytes[3] = 156;
-    bytes[8] = 2;
-    @memcpy(bytes[16..20], "GRAY");
-    @memcpy(bytes[20..24], "XYZ ");
-    bytes[131] = 1;
-    @memcpy(bytes[132..136], "kTRC");
-    bytes[139] = 144;
-    bytes[143] = 12;
-    @memcpy(bytes[144..148], "curv");
-    break :profile bytes;
 };
 
 /// An SVG file whose `image` names a file beside it, in a red frame.
@@ -787,23 +868,54 @@ test "text: a glyph the font draws in colour - its layers, its picture, its SVG 
     try rig.close();
 }
 
-test "colours of an ICC profile: through the color-profile that names it, else the colour before it" {
+test "the disk's picture of styles: every square green, two a lighter green on a dark screen and drawn narrow (1.9)" {
     const rig = try Rig.open();
-    var sources: Sources = .{ .library = undefined, .tb = undefined };
+    const text = @embedFile("../../../../tests/datatypes/Styles.svg");
+    const size = try intrinsicOf(text);
+    try testing.expectEqual([2]u32{ 320, 200 }, drawing.fullSize(size));
+    const green: Pen = 0xFF008000;
+    const lighter: Pen = 0xFF00C000;
+    const Square = struct {
+        /// The pen in the middle of the square of `row` and `column`, on
+        /// a picture `scale` times its viewBox.
+        fn at(pens: []const Pen, scale: u32, row: u32, column: u32) Pen {
+            const width = 160 * scale;
+            return pens[(row * 20 + 10) * scale * width + (column * 20 + 10) * scale];
+        }
+    };
+    const pens = try testing.allocator.alloc(Pen, 320 * 200);
+    defer testing.allocator.free(pens);
+    // On a light screen, at its own size, on a dark one, and at half its
+    // size: the scheme's square and the width's lighter where they ask.
+    const ways = [_]struct { scale: u32, dark: bool, scheme: Pen, width: Pen }{
+        .{ .scale = 2, .dark = false, .scheme = green, .width = green },
+        .{ .scale = 2, .dark = true, .scheme = lighter, .width = green },
+        .{ .scale = 1, .dark = false, .scheme = green, .width = lighter },
+    };
+    var without = drawing.Without{};
+    for (ways) |way| {
+        const drawn = pens[0 .. 160 * way.scale * 100 * way.scale];
+        try rig.drawFor(&without, text, 160 * way.scale, 100 * way.scale, drawn, way.dark);
+        for (0..5) |row| for (0..8) |column| {
+            const expected = if (row == 4 and column == 0) way.scheme else if (row == 4 and column == 1) way.width else green;
+            const pen = Square.at(drawn, way.scale, @intCast(row), @intCast(column));
+            if (pen != expected) std.debug.print("square {d},{d} at {d}x, dark {}: {x:0>8}\n", .{ row + 1, column + 1, way.scale, way.dark, pen });
+            try testing.expectEqual(expected, pen);
+        };
+    }
+    try rig.close();
+}
+
+test "a colour with an ICC colour after it: the sRGB colour before it, whatever profile is named (1.9, E25)" {
+    const rig = try Rig.open();
     var pens: [4 * 4]Pen = undefined;
-    try rig.drawWith(&sources,
+    try rig.draw(
         \\<svg width="4" height="4"><color-profile name="grey" xlink:href="grey.icc"/>
         \\<rect width="2" height="4" fill="red icc-color(grey, 0.5)"/>
-        \\<rect x="2" width="2" height="4" fill="red icc-color(other, 0.5)"/></svg>
+        \\<rect x="2" width="2" height="4" style="fill: #00f icc-color(other, 0.5)"/></svg>
     , 4, 4, &pens);
-    // Half of D50's white, in sRGB: 0.735.
-    const grey = pens[0];
-    try testing.expectEqual(@as(Pen, 0xFF), grey >> 24);
-    for ([_]u5{ 16, 8, 0 }) |shift| {
-        const level = grey >> shift & 0xFF;
-        try testing.expect(level >= 0xBA and level <= 0xBD);
-    }
-    try testing.expectEqual(@as(Pen, 0xFFFF0000), pens[3]);
+    try testing.expectEqual(@as(Pen, 0xFFFF0000), pens[0]);
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), pens[3]);
     try rig.close();
 }
 

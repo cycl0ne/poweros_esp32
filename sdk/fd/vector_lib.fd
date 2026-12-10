@@ -81,4 +81,8 @@ bool PathPointAt(*const vector.Path path, ?*const vector.Matrix matrix, f32 dist
 /// The path's vertices, with the directions in and out of each
 /// (vector.Vertex), as many as `room` holds: how many it has. Since 1.5.
 u32 PathVertices(*const vector.Path path, ?[*]vector.Vertex vertices, u32 room)
+/// PushBlendLayer, the layer starting as a copy of what lies under it
+/// rather than clear: CSS's backdrop-filter, the layer filtered and put
+/// down again. Since 1.6.
+i32 PushBackdropLayer(*vector.Canvas canvas, f32 opacity, u32 mode)
 ##end

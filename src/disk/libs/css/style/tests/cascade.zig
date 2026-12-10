@@ -29,6 +29,8 @@ const Node = struct {
     hints: ?[]const u8 = null,
     state: css.ElementState = .{},
     rtl: bool = false,
+    /// Its content box as a size container, once laid out.
+    container: ?[2]f32 = null,
     /// What the test calls it, to find its style by.
     label: []const u8 = "",
     children: []const Node = &.{},
@@ -38,6 +40,8 @@ const Sheet = struct {
     text: []const u8,
     origin: sheet_module.Origin = .author,
     media: ?[]const u8 = null,
+    /// The address its `url()`s are read against.
+    address: ?[]const u8 = null,
     /// Sheets for its imports, in order.
     imports: []const Sheet = &.{},
 };
@@ -59,6 +63,12 @@ const Page = struct {
     marks: []u32 = &.{},
     words: u32 = 0,
     count: usize = 0,
+    /// Selector lists matched against each element styled, and the
+    /// matches: "<label> <the list's number>".
+    queries: []const *cascade_module.Standalone = &.{},
+    matched: std.ArrayList([]const u8) = .empty,
+    /// The element made `:scope` to the queries once entered.
+    scope_label: []const u8 = "",
 
     fn init(sheets: []const Sheet, settings: Settings) !Page {
         var page = Page{ .cascade = try Cascade.init(test_memory, settings) };
@@ -71,7 +81,7 @@ const Page = struct {
     }
 
     fn read(page: *Page, s: Sheet) !*sheet_module.Sheet {
-        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media });
+        const made = try sheet_module.parse(test_memory, s.text, .{ .origin = s.origin, .media = s.media, .address = s.address });
         try page.sheets.append(testing.allocator, made);
         for (s.imports, 0..) |imported, i| {
             const sub = try sheet_module.parse(test_memory, imported.text, .{ .origin = s.origin });
@@ -87,6 +97,8 @@ const Page = struct {
         for (page.blocks.items) |b| sheet_module.disposeDeclarations(b);
         page.blocks.deinit(testing.allocator);
         page.found.deinit(testing.allocator);
+        for (page.matched.items) |m| testing.allocator.free(m);
+        page.matched.deinit(testing.allocator);
         testing.allocator.free(page.marks);
     }
 
@@ -108,7 +120,7 @@ const Page = struct {
             page.cascade.reset(settings);
         }
         page.count = 0;
-        try page.walkList(roots, false);
+        try page.walkList(roots, true);
     }
 
     fn walkList(page: *Page, nodes: []const Node, root: bool) !void {
@@ -132,8 +144,12 @@ const Page = struct {
                 .count = @intCast(nodes.len),
                 .type_index = type_index,
                 .type_count = type_count,
-                .flags = .{ .root = root, .empty = node.children.len == 0, .rtl = node.rtl },
+                .flags = .{ .root = root, .empty = node.children.len == 0, .rtl = node.rtl, .container_laid = node.container != null },
             };
+            if (node.container) |size| {
+                e.container_width = size[0];
+                e.container_height = size[1];
+            }
             if (page.words > 0) e.marks = page.marks[page.count * page.words ..].ptr;
             page.count += 1;
             if (node.style) |text| {
@@ -155,6 +171,12 @@ const Page = struct {
                     .after = try page.cascade.stylePseudo(.after),
                     .marker = try page.cascade.stylePseudo(.marker),
                 });
+                if (page.scope_label.len > 0 and std.mem.eql(u8, node.label, page.scope_label)) page.cascade.scopeElement();
+                for (page.queries, 0..) |query, n| {
+                    if (try page.cascade.matchStandalone(query)) {
+                        try page.matched.append(testing.allocator, try std.fmt.allocPrint(testing.allocator, "{s} {d}", .{ node.label, n }));
+                    }
+                }
             }
             try page.walkList(node.children, false);
             page.cascade.leave();
@@ -280,6 +302,52 @@ test "the style attribute and the hints" {
     try expectColourIn(&.{.{ .text = "* { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, red);
     // ... and over the user's and the system's.
     try expectColourIn(&.{.{ .origin = .user_agent, .text = "p { color: red }" }}, .{ .name = "p", .hints = "color: blue" }, blue);
+}
+
+test "a background's layers, its pictures with the address of the sheet they are in" {
+    const sheets = [_]Sheet{.{
+        .text = "p { background: url(dots.png) repeat-x, url(\"../pics/ground.jpg\") right 10px top 20px / cover }",
+        .address = "styles/site.css",
+    }};
+    var page = try onePage(&sheets, p_node);
+    defer page.deinit();
+    const bg = page.style("p").background;
+    try testing.expectEqual(@as(u32, 2), bg.image_count);
+    try testing.expectEqualStrings("dots.png", std.mem.span(bg.images.?[0].url.?));
+    try testing.expectEqualStrings("styles/site.css", std.mem.span(bg.images.?[0].base.?));
+    try testing.expectEqualStrings("../pics/ground.jpg", std.mem.span(bg.images.?[1].url.?));
+    // An item a layer in each list: what the first layer does not give
+    // is initial.
+    try testing.expectEqual(@as(u32, 2), bg.repeat_count);
+    try testing.expectEqual(css.BackgroundRepeat{ .x = .repeat, .y = .no_repeat }, bg.repeats.?[0]);
+    try testing.expectEqual(css.BackgroundRepeat{}, bg.repeats.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.size_count);
+    try testing.expectEqual(css.BackgroundSizeKind.size, bg.sizes.?[0].kind);
+    try testing.expectEqual(css.SizeKind.auto, bg.sizes.?[0].width.kind);
+    try testing.expectEqual(css.BackgroundSizeKind.cover, bg.sizes.?[1].kind);
+    try testing.expectEqual(@as(u32, 2), bg.position_x_count);
+    try testing.expectEqual(css.LengthPercentage{ .kind = .percentage }, bg.positions_x.?[0]);
+    try testing.expectEqual(css.LengthPercentage{ .percent = 100, .px = -10, .kind = .both }, bg.positions_x.?[1]);
+    try testing.expectEqual(css.LengthPercentage{ .px = 20, .kind = .length }, bg.positions_y.?[1]);
+    try testing.expectEqual(@as(u32, 2), bg.origin_count);
+    try testing.expectEqual(css.VisualBox.padding_box, bg.origins.?[1]);
+    try testing.expectEqual(css.VisualBox.border_box, bg.clips.?[1]);
+    // One layer: what it does not give is the initial value alone.
+    var one = try onePage(&.{.{ .text = "p { background: url(a.png) content-box }" }}, p_node);
+    defer one.deinit();
+    const alone = one.style("p").background;
+    try testing.expectEqual(@as(u32, 1), alone.image_count);
+    try testing.expectEqual(@as(?[*:0]const u8, null), alone.images.?[0].base);
+    try testing.expectEqual(@as(u32, 0), alone.repeat_count);
+    try testing.expectEqual(css.VisualBox.content_box, alone.origins.?[0]);
+    try testing.expectEqual(css.VisualBox.content_box, alone.clips.?[0]);
+    // Written in a style attribute: read against the document's address.
+    var own = try onePage(&.{}, .{ .name = "p", .style = "background-image: url(a.png), none" });
+    defer own.deinit();
+    const images = own.style("p").background.images.?;
+    try testing.expectEqualStrings("a.png", std.mem.span(images[0].url.?));
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[0].base);
+    try testing.expectEqual(@as(?[*:0]const u8, null), images[1].url);
 }
 
 test "layers" {
@@ -834,6 +902,60 @@ test ":has() and the walk that looks ahead" {
     try expectColour(&page, "last", red);
 }
 
+test "a selector on its own asks its :has() in the walk that looks ahead" {
+    // No sheet looks ahead: the selectors added are what the first walk
+    // answers. `.x` asks nothing ahead and is matched as it is.
+    const tree = [_]Node{
+        .{ .label = "with", .children = &.{
+            .{ .name = "p", .label = "first" },
+            .{ .name = "span" },
+            .{ .name = "p", .classes = &.{"x"}, .label = "x" },
+            .{ .name = "p", .label = "last" },
+        } },
+        .{ .label = "without", .children = &.{.{ .label = "inner", .children = &.{.{ .classes = &.{"deep"} }} }} },
+    };
+    const texts = [_][]const u8{ "div:has(> p.x)", "div:has(.deep)", "p:has(+ span), p:nth-last-child(1 of .x)", ".x" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{.{ .text = "p { color: blue }" }}, .{});
+    defer page.deinit();
+    try testing.expect(!try page.cascade.usesLookAhead());
+    for (lists) |list| try page.cascade.addSelector(list);
+    try page.cascade.addSelector(lists[0]);
+    try testing.expectEqual(@as(usize, 3), page.cascade.added.len);
+    try testing.expect(try page.cascade.usesLookAhead());
+    page.queries = &lists;
+    try page.walk(&tree);
+    const expected = [_][]const u8{ "with 0", "first 2", "x 2", "x 3", "without 1", "inner 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
+}
+
+test "a selector on its own reads :scope as the element made it, until it is left" {
+    const tree = [_]Node{.{ .label = "outer", .children = &.{
+        .{ .name = "p", .label = "p1" },
+        .{ .label = "inner", .children = &.{
+            .{ .name = "p", .label = "p2" },
+            .{ .name = "section", .children = &.{.{ .name = "p", .label = "p3" }} },
+        } },
+        .{ .name = "p", .label = "p4" },
+    } }};
+    const texts = [_][]const u8{ ":scope > p", ":scope p", ":scope", "div :scope" };
+    var lists: [texts.len]*cascade_module.Standalone = undefined;
+    for (texts, &lists) |text, *list| list.* = (try cascade_module.parseSelector(test_memory, text)).?;
+    defer for (lists) |list| cascade_module.disposeSelector(list);
+    var page = try Page.init(&.{}, .{});
+    defer page.deinit();
+    page.queries = &lists;
+    page.scope_label = "inner";
+    try page.walk(&tree);
+    // Before the scope and after it, `:scope` is the root.
+    const expected = [_][]const u8{ "outer 2", "p1 0", "p1 1", "inner 2", "inner 3", "p2 0", "p2 1", "p3 1", "p4 0", "p4 1" };
+    try testing.expectEqual(expected.len, page.matched.items.len);
+    for (expected, page.matched.items) |want, got| try testing.expectEqualStrings(want, got);
+}
+
 test "styles shared by elements whose values are the same" {
     var nodes: [200]Node = undefined;
     for (&nodes, 0..) |*n, i| n.* = .{ .name = "p", .classes = if (i % 2 == 0) &.{"even"} else &.{} };
@@ -842,8 +964,708 @@ test "styles shared by elements whose values are the same" {
     defer page.deinit();
     try page.walk(&tree);
     const counts = page.cascade.counts();
-    // The div, an even p, an odd one, and the even ones' ::marker - red,
-    // the rest initial. The odd ones' ::marker is the div's style.
-    try testing.expectEqual(@as(usize, 4), counts.styles);
+    // The div - a block, as the root's box is (CSS Display 3 §2.7) -,
+    // an even p, an odd one, the even ones' ::marker - red - and the odd
+    // ones', the rest initial.
+    try testing.expectEqual(@as(usize, 5), counts.styles);
     try testing.expect(page.of("").marker != null);
+}
+
+fn expectFeatures(expected: []const css.FeatureSetting, font: *const css.Font) !void {
+    try expectFeatureList(expected, if (font.features) |list| list[0..font.feature_count] else &.{});
+}
+
+fn expectFeatureList(expected: []const css.FeatureSetting, got: []const css.FeatureSetting) !void {
+    if (got.len == expected.len) {
+        for (expected, got) |e, g| {
+            if (!std.mem.eql(u8, &e.tag, &g.tag) or e.value != g.value or e.alternate != g.alternate) break;
+        } else return;
+    }
+    std.debug.print("features:\n", .{});
+    for (got) |g| std.debug.print("  {s} {d}{s}\n", .{ g.tag, g.value, if (g.alternate) " (alternate)" else "" });
+    return error.TestExpectedEqual;
+}
+
+test "a page's own fonts (1.12): @font-face's faces in their order, each source the library answers for, their descriptors" {
+    const sheets = [_]Sheet{.{
+        .text =
+        \\@font-face { font-family: "Page Sans"; src: local("Page Sans Bold"), url(fonts/a.woff2) format("woff2"),
+        \\  url(a.eot) format(embedded-opentype), url(b.ttf) tech(color-COLRv1, palettes), url(c.otf) tech(features-aat),
+        \\  url(d.ttf) format(xyzzy), url(not a url), url(e.woff) format(woff) tech(variations);
+        \\  font-weight: 700 300; font-stretch: condensed expanded; font-style: oblique 20deg 10deg;
+        \\  unicode-range: U+0-7F, U+4??; font-display: swap; font-feature-settings: "liga" off, "ss01", "liga" on;
+        \\  font-variation-settings: "wght" 500, "opsz" 12; ascent-override: 90%; line-gap-override: normal; size-adjust: 110% }
+        \\@font-face { font-family: Page  Serif; src: url(serif.woff) }
+        \\@font-face { font-family: serif; src: url(x.ttf) }
+        \\@font-face { font-family: No Source; src: url(x.svg) format(svg), local() }
+        \\@media (max-width: 10px) { @font-face { font-family: Small; src: url(small.ttf) } }
+        \\@media (min-width: 10px) { @font-face { font-family: Wide; src: url(wide.ttf); font-weight: bold !important; font-style: italic } }
+        \\@supports (display: nonsense) { @font-face { font-family: Never; src: url(never.ttf) } }
+        \\@font-face { font-family: "Bad Range"; src: url(r.ttf); unicode-range: U+100-50; font-weight: 0; font-display: never }
+        ,
+        .address = "styles/site.css",
+    }};
+    var page = try onePage(&sheets, p_node);
+    defer page.deinit();
+    const c = page.cascade;
+
+    const sans = (try c.fontFace(0)).?;
+    try testing.expectEqualStrings("Page Sans", std.mem.span(sans.family));
+    try testing.expectEqualStrings("styles/site.css", std.mem.span(sans.base.?));
+    // The local font, the WOFF2 file, the font of COLR 1 and palettes,
+    // the WOFF file of variations: what the library does not answer for,
+    // or what is no source, left out.
+    const sources = sans.sources[0..sans.source_count];
+    try testing.expectEqual(@as(usize, 4), sources.len);
+    try testing.expectEqual(css.FontSourceKind.local, sources[0].kind);
+    try testing.expectEqualStrings("Page Sans Bold", std.mem.span(sources[0].text));
+    try testing.expectEqual(css.FontSourceKind.url, sources[1].kind);
+    try testing.expectEqualStrings("fonts/a.woff2", std.mem.span(sources[1].text));
+    try testing.expectEqual(css.FontFormat.woff2, sources[1].format);
+    try testing.expectEqualStrings("b.ttf", std.mem.span(sources[2].text));
+    try testing.expectEqual(css.FontFormat.none, sources[2].format);
+    try testing.expectEqual(css.FontTechs{ .color_colrv1 = true, .palettes = true }, sources[2].techs);
+    try testing.expectEqual(css.FontFormat.woff, sources[3].format);
+    try testing.expectEqual(css.FontTechs{ .variations = true }, sources[3].techs);
+    // The ranges in order.
+    try testing.expectEqual([2]f32{ 300, 700 }, sans.weight);
+    try testing.expectEqual([2]f32{ 75, 125 }, sans.width);
+    try testing.expectEqual(css.FontStyleKind.oblique, sans.style);
+    try testing.expectEqual([2]f32{ 10, 20 }, sans.angle);
+    try testing.expectEqual(css.FontFaceAuto{ .weight = false, .width = false, .style = false }, sans.auto);
+    try testing.expectEqual(css.FontDisplay.swap, sans.display);
+    try testing.expectEqual(@as(u32, 2), sans.range_count);
+    try testing.expectEqual(css.UnicodeRange{ .first = 0, .last = 0x7F }, sans.ranges.?[0]);
+    try testing.expectEqual(css.UnicodeRange{ .first = 0x400, .last = 0x4FF }, sans.ranges.?[1]);
+    try expectFeatureList(&.{ .{ .tag = "liga".* }, .{ .tag = "ss01".* } }, sans.features.?[0..sans.feature_count]);
+    try testing.expectEqual(@as(u32, 2), sans.variation_count);
+    try testing.expectEqual(css.AxisSetting{ .tag = "opsz".*, .value = 12 }, sans.variations.?[0]);
+    try testing.expectEqual(css.AxisSetting{ .tag = "wght".*, .value = 500 }, sans.variations.?[1]);
+    try testing.expectApproxEqAbs(@as(f32, 0.9), sans.ascent_override, 1e-6);
+    try testing.expectEqual(@as(f32, -1), sans.descent_override);
+    try testing.expectEqual(@as(f32, -1), sans.line_gap_override);
+    try testing.expectApproxEqAbs(@as(f32, 1.1), sans.size_adjust, 1e-6);
+
+    // Nothing but a family and a source: everything else as if `auto`.
+    const serif = (try c.fontFace(1)).?;
+    try testing.expectEqualStrings("Page Serif", std.mem.span(serif.family));
+    try testing.expectEqual(@as(u32, 1), serif.source_count);
+    try testing.expectEqualStrings("serif.woff", std.mem.span(serif.sources[0].text));
+    try testing.expectEqual(css.FontFaceAuto{}, serif.auto);
+    try testing.expectEqual([2]f32{ 400, 400 }, serif.weight);
+    try testing.expectEqual(@as(u32, 0), serif.range_count);
+
+    // A generic family is no family, a rule without a source no face; a
+    // rule whose media or condition do not hold is none; `!important`
+    // makes a descriptor none.
+    const wide = (try c.fontFace(2)).?;
+    try testing.expectEqualStrings("Wide", std.mem.span(wide.family));
+    try testing.expect(wide.auto.weight);
+    try testing.expect(!wide.auto.style);
+    try testing.expectEqual(css.FontStyleKind.italic, wide.style);
+
+    // A range backwards, a weight below 1 and a display there is not are
+    // as if not written.
+    const bad = (try c.fontFace(3)).?;
+    try testing.expectEqualStrings("Bad Range", std.mem.span(bad.family));
+    try testing.expectEqual(@as(u32, 0), bad.range_count);
+    try testing.expect(bad.auto.weight);
+    try testing.expectEqual(css.FontDisplay.auto, bad.display);
+    try testing.expect(try c.fontFace(4) == null);
+
+    // Read again for a screen the media of other rules hold for.
+    var settings = c.settings;
+    settings.width = 8;
+    c.reset(settings);
+    try testing.expectEqualStrings("Small", std.mem.span((try c.fontFace(2)).?.family));
+    try testing.expectEqualStrings("Bad Range", std.mem.span((try c.fontFace(3)).?.family));
+}
+
+test "a font's features (1.12): font-feature-settings, the alternates through @font-feature-values for the families, the language and the palette" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@font-feature-values Page Sans, "Other Face" {
+        \\  @styleset { fancy: 2 4; } @swash { flowing: 3; } @character-variant { alpha: 5 2; beta: 7; wrong: 1 2 3 }
+        \\  @styleset { fancy: 6 } @stylistic { many: 1 2 } }
+        \\@font-feature-values Other Face { @styleset { fancy: 9 } }
+        \\@font-palette-values --warm { font-family: "Page Sans", Other Face; base-palette: dark; override-colors: 1 red, 2 currentcolor }
+        \\@font-palette-values --cool { font-family: Page Sans; base-palette: 1; override-colors: 0 red, 3 rgb(0 0 255 / 50%) }
+        \\@font-palette-values --cool { font-family: Page Sans; base-palette: 2; override-colors: 0 blue }
+        \\div { font-family: "Page Sans", serif; font-feature-settings: "swsh" 0, "kern"; font-language-override: "TRK ";
+        \\  font-variant-alternates: styleset(fancy) swash(flowing) character-variant(alpha, beta, missing) stylistic(many) historical-forms;
+        \\  font-palette: --cool }
+        \\p { font-variant-alternates: normal; font-palette: --warm }
+        \\span { font-family: Other Face; font-palette: --none; font-language-override: normal }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{.{ .label = "div", .children = &.{ .{ .name = "p", .label = "p" }, .{ .name = "span", .label = "span" } } }};
+    try page.walk(&tree);
+
+    // The settings' own, theirs winning (`swsh`), and the alternates' for
+    // Page Sans: the last `fancy` of a block, both of `alpha`, `beta`'s
+    // one; a name no block has, or one given numbers its alternate does
+    // not take, is passed over.
+    const div = page.style("div").font;
+    try expectFeatures(&.{
+        .{ .tag = "cswh".*, .value = 3, .alternate = true },
+        .{ .tag = "cv05".*, .value = 2, .alternate = true },
+        .{ .tag = "cv07".*, .value = 1, .alternate = true },
+        .{ .tag = "hist".*, .value = 1, .alternate = true },
+        .{ .tag = "kern".*, .value = 1 },
+        .{ .tag = "ss06".*, .value = 1, .alternate = true },
+        .{ .tag = "swsh".*, .value = 0 },
+    }, div);
+    try testing.expectEqualStrings("TRK", std.mem.span(div.language_override.?));
+    // The last rule of a name.
+    try testing.expectEqual(css.FontPaletteKind.custom, div.palette.kind);
+    try testing.expectEqualStrings("--cool", std.mem.span(div.palette.name.?));
+    try testing.expectEqual(css.PaletteBase.index, div.palette.base_kind);
+    try testing.expectEqual(@as(u32, 2), div.palette.base);
+    try testing.expectEqual(@as(u32, 1), div.palette.family_count);
+    try testing.expectEqualStrings("Page Sans", std.mem.span(div.palette.families.?[0]));
+    try testing.expectEqual(@as(u32, 1), div.palette.colour_count);
+    try testing.expectEqual(@as(u32, 0), div.palette.colours.?[0].index);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), div.palette.colours.?[0].colour.argb);
+
+    // `normal` takes the alternates away, the settings inherited stay; a
+    // colour that needs an element is none, and so the colours with it.
+    const p = page.style("p").font;
+    try expectFeatures(&.{ .{ .tag = "kern".* }, .{ .tag = "swsh".*, .value = 0 } }, p);
+    try testing.expectEqual(css.PaletteBase.dark, p.palette.base_kind);
+    try testing.expectEqual(@as(u32, 2), p.palette.family_count);
+    try testing.expectEqualStrings("Other Face", std.mem.span(p.palette.families.?[1]));
+    try testing.expectEqual(@as(u32, 0), p.palette.colour_count);
+
+    // Another family, its own blocks' numbers: Other Face's last
+    // `fancy`, the first block's `flowing`.
+    const span = page.style("span").font;
+    try expectFeatures(&.{
+        .{ .tag = "cswh".*, .value = 3, .alternate = true },
+        .{ .tag = "cv05".*, .value = 2, .alternate = true },
+        .{ .tag = "cv07".*, .value = 1, .alternate = true },
+        .{ .tag = "hist".*, .value = 1, .alternate = true },
+        .{ .tag = "kern".*, .value = 1 },
+        .{ .tag = "ss09".*, .value = 1, .alternate = true },
+        .{ .tag = "swsh".*, .value = 0 },
+    }, span);
+    try testing.expect(span.language_override == null);
+    // A name no rule has: custom, of no family - the font's own palette.
+    try testing.expectEqual(css.FontPaletteKind.custom, span.palette.kind);
+    try testing.expectEqualStrings("--none", std.mem.span(span.palette.name.?));
+    try testing.expectEqual(@as(u32, 0), span.palette.family_count);
+}
+
+test "container queries (1.15): sizes and names, style(), the cq units, and what asked them" {
+    const sheets = [_]Sheet{.{ .text =
+        \\.c { container: card / inline-size; --theme: dark }
+        \\.s { container-type: size }
+        \\@container card (width > 300px) { .t { color: red } .t::before { color: blue } }
+        \\@container (height > 100px) { .h { color: blue } }
+        \\@container style(--theme: dark) { .y { color: green } }
+        \\@container nope (width > 0px), #bad { .n { color: red } }
+        \\@container nope (width > 0px) { .n { color: red } }
+        \\@container (min-inline-size: 500px) or card (orientation: portrait) { .o { color: red } }
+        \\.t::before { content: "x" }
+        \\.u { width: 50cqw; height: 10cqh }
+    }};
+    const leaves = [_]Node{
+        .{ .classes = &.{"t"}, .label = "t" },
+        .{ .classes = &.{"h"}, .label = "h" },
+        .{ .classes = &.{"y"}, .label = "y" },
+        .{ .classes = &.{"n"}, .label = "n" },
+        .{ .classes = &.{"o"}, .label = "o" },
+        .{ .classes = &.{"u"}, .label = "u" },
+    };
+    // Laid out: the size container 600 by 200, the inline-size one 400
+    // wide.
+    const laid = [_]Node{.{ .classes = &.{"s"}, .label = "s", .container = .{ 600, 200 }, .children = &.{.{ .classes = &.{"c"}, .label = "c", .container = .{ 400, 50 }, .children = &leaves }} }};
+    var page = try onePage(&sheets, laid[0]);
+    defer page.deinit();
+    try expectColour(&page, "t", red);
+    try testing.expectEqual(blue, page.of("t").before.?.text.color.argb);
+    // `height` asks past the inline-size container.
+    try expectColour(&page, "h", blue);
+    try expectColour(&page, "y", green);
+    try expectColour(&page, "n", black);
+    // Neither the inline size of 500 nor a portrait card.
+    try expectColour(&page, "o", black);
+    try testing.expectEqual(@as(f32, 200), page.style("u").box.width.value.px);
+    try testing.expectEqual(@as(f32, 20), page.style("u").box.height.value.px);
+    try testing.expect(page.style("t").containment.queried);
+    try testing.expect(page.style("h").containment.queried);
+    try testing.expect(page.style("u").containment.queried);
+    try testing.expect(!page.style("y").containment.queried);
+    try testing.expect(!page.style("n").containment.queried);
+    try testing.expectEqual(css.ContainerType.inline_size, page.style("c").containment.container_type);
+    try testing.expectEqualStrings("card", std.mem.span(page.style("c").containment.container_names.?[0]));
+
+    // Not yet laid out: what asks a size is unknown, a cq unit the small
+    // viewport's, and each says it asked.
+    const unlaid = [_]Node{.{ .classes = &.{"s"}, .label = "s", .children = &.{.{ .classes = &.{"c"}, .label = "c", .children = &leaves }} }};
+    var first = try onePage(&sheets, unlaid[0]);
+    defer first.deinit();
+    try expectColour(&first, "t", black);
+    try expectColour(&first, "h", black);
+    try expectColour(&first, "y", green);
+    try testing.expect(first.style("t").containment.queried);
+    try testing.expect(first.style("u").containment.queried);
+    try testing.expectEqual(@as(f32, @floatCast(first.cascade.settings.width / 2)), first.style("u").box.width.value.px);
+}
+
+/// An element on its own styled: entered and left.
+fn styleAlone(cascade: *Cascade, e: *const css.Element) !*const css.Style {
+    const got = (try cascade.enter(e)).?;
+    cascade.leave();
+    return got;
+}
+
+test "animations and transitions (1.17): keyframes at an animation's time, transitions between two styles, @starting-style" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes fade { from { opacity: 0 } 50% { opacity: 1; animation-timing-function: steps(2) } to { opacity: 0.5 } }
+        \\@keyframes grow { to { width: 100px; background-color: rgb(0 0 255) } }
+        \\@keyframes slide { from { margin-left: 10px } }
+        \\@keyframes slide { from { margin-left: 20px } }
+        \\@layer base { @keyframes slide { from { margin-left: 30px } } }
+        \\@media (width > 100000px) { @keyframes slide { from { margin-left: 40px } } }
+        \\.a { animation: fade 2s linear, grow 1s linear both, slide 1s linear; width: 0px; background-color: rgb(255 0 0); margin-left: 0px }
+        \\.t { transition: opacity 1s linear, visibility 1s; opacity: 1 }
+        \\.t.off { opacity: 0; visibility: hidden }
+        \\@starting-style { .t { opacity: 0 } }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+
+    // Animations at their times.
+    const a_classes = [_][*:0]const u8{"a"};
+    var times = [_]f64{ 0.5, 0.5, 0.25 };
+    var e = css.Element{ .name = "div", .classes = &a_classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    var s = try styleAlone(c, &e);
+    // fade: a quarter of the way, half way from 0 to 1.
+    try testing.expectApproxEqAbs(@as(f32, 0.5), s.box.opacity, 1e-5);
+    // grow: half way from the value beneath to its end.
+    try testing.expectApproxEqAbs(@as(f32, 50), s.box.width.value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 0xFF800080), s.background.color.argb);
+    // slide: the last rule of the name not in a layer, at a quarter.
+    try testing.expectApproxEqAbs(@as(f32, 15), s.edges.margin[3].value.px, 1e-3);
+    c.restart();
+    // fade past its 50% keyframe, eased by its steps(2); grow done and
+    // kept (`both`); slide done, not kept.
+    times = .{ 1.5, 5, 2 };
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 0.75), s.box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 100), s.box.width.value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), s.background.color.argb);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.edges.margin[3].value.px, 1e-3);
+    // Before it began (a negative time) and without a time: not applied.
+    c.restart();
+    times = .{ -1, std.math.nan(f64), 0.5 };
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 1), s.box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.box.width.value.px, 1e-3);
+
+    // A transition from the starting style.
+    c.restart();
+    const t_classes = [_][*:0]const u8{"t"};
+    var t = css.Element{ .name = "p", .classes = &t_classes, .class_count = 1, .flags = .{ .root = true, .starting_style = true } };
+    const starting = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), starting.box.opacity, 1e-5);
+    c.restart();
+    t.flags.starting_style = false;
+    const first = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 1), first.box.opacity, 1e-5);
+    try testing.expect(try c.startTransitions(&t, starting, first));
+    try testing.expect(t.transitions != null);
+    c.restart();
+    t.time = 0.25;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), s.box.opacity, 1e-5);
+    c.restart();
+    t.time = 0.5;
+    const half = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.5), half.box.opacity, 1e-5);
+    // Going on: nothing new starts.
+    try testing.expect(try c.startTransitions(&t, s, half));
+    // Turned back half way: back from where it was, in half the time;
+    // `visibility` goes over shown.
+    c.restart();
+    const off_classes = [_][*:0]const u8{ "t", "off" };
+    t.classes = &off_classes;
+    t.class_count = 2;
+    const off = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), off.box.opacity, 1e-5);
+    try testing.expect(try c.startTransitions(&t, half, off));
+    c.restart();
+    t.time = 0.75;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0.25), s.box.opacity, 1e-5);
+    try testing.expectEqual(css.Visibility.visible, s.text.visibility);
+    // Done: the values the style has, the transitions given back.
+    c.restart();
+    t.time = 1.6;
+    s = try styleAlone(c, &t);
+    try testing.expectApproxEqAbs(@as(f32, 0), s.box.opacity, 1e-5);
+    try testing.expectEqual(css.Visibility.hidden, s.text.visibility);
+    try testing.expect(!try c.startTransitions(&t, s, s));
+    try testing.expect(t.transitions == null);
+
+    // One still running when the page is dropped.
+    c.restart();
+    t.classes = &t_classes;
+    t.class_count = 1;
+    const on = try styleAlone(c, &t);
+    try testing.expect(try c.startTransitions(&t, s, on));
+    c.freeTransitions(t.transitions);
+}
+
+test "animation-composition (1.17): keyframes added to the value beneath, or accumulated with it" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes push { to { margin-left: 10px; transform: rotate(10deg) } }
+        \\.c { margin-left: 5px; transform: rotate(20deg); animation: push 1s linear both }
+        \\.add { animation-composition: add }
+        \\.acc { animation-composition: accumulate }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+    var times = [_]f64{2};
+    const replaced = [_][*:0]const u8{"c"};
+    var e = css.Element{ .name = "div", .classes = &replaced, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    var s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.edges.margin[3].value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 1), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.box.transforms.?[0].values[0], 1e-3);
+    // Added: the lengths summed, the transforms one after the other.
+    c.restart();
+    const added = [_][*:0]const u8{ "c", "add" };
+    e.classes = &added;
+    e.class_count = 2;
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 15), s.edges.margin[3].value.px, 1e-3);
+    try testing.expectEqual(@as(u32, 2), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 20), s.box.transforms.?[0].values[0], 1e-3);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.box.transforms.?[1].values[0], 1e-3);
+    // Half way, between the value beneath and the sum.
+    c.restart();
+    times[0] = 0.5;
+    s = try styleAlone(c, &e);
+    try testing.expectApproxEqAbs(@as(f32, 10), s.edges.margin[3].value.px, 1e-3);
+    // Accumulated: the rotations summed into one.
+    c.restart();
+    times[0] = 2;
+    const accumulated = [_][*:0]const u8{ "c", "acc" };
+    e.classes = &accumulated;
+    s = try styleAlone(c, &e);
+    try testing.expectEqual(@as(u32, 1), s.box.transform_count);
+    try testing.expectApproxEqAbs(@as(f32, 30), s.box.transforms.?[0].values[0], 1e-3);
+}
+
+test "three dimensions (1.20): transform written back as getComputedStyle answers it - matrix3d() where it is not flat -, and the four properties" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.y { transform: rotateY(90deg) }
+        \\.z { transform: rotateZ(90deg) translateZ(0) }
+        \\.p { transform: perspective(10px) translate3d(1px, 2px, 3px) }
+        \\.n { transform: perspective(none) scale3d(2, 3, 1) }
+        \\.q { transform: translate3d(50%, 0, 0) }
+        \\.s { perspective: 100px; perspective-origin: 10px 20px; transform-style: preserve-3d; backface-visibility: hidden }
+        \\.t { perspective-origin: left }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    // Null: the layout's to answer.
+    const Case = struct { class: [*:0]const u8, property: []const u8, text: ?[]const u8 };
+    const cases = [_]Case{
+        .{ .class = "y", .property = "transform", .text = "matrix3d(0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1)" },
+        .{ .class = "z", .property = "transform", .text = "matrix(0, 1, -1, 0, 0, 0)" },
+        .{ .class = "p", .property = "transform", .text = "matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, -0.1, 1, 2, 3, 0.7)" },
+        .{ .class = "n", .property = "transform", .text = "matrix(2, 0, 0, 3, 0, 0)" },
+        .{ .class = "q", .property = "transform", .text = null },
+        .{ .class = "s", .property = "perspective", .text = "100px" },
+        .{ .class = "s", .property = "perspective-origin", .text = "10px 20px" },
+        .{ .class = "s", .property = "transform-style", .text = "preserve-3d" },
+        .{ .class = "s", .property = "backface-visibility", .text = "hidden" },
+        .{ .class = "t", .property = "perspective", .text = "none" },
+        .{ .class = "t", .property = "perspective-origin", .text = null },
+        .{ .class = "t", .property = "transform-style", .text = "flat" },
+        .{ .class = "t", .property = "backface-visibility", .text = "visible" },
+    };
+    for (cases) |case| {
+        const classes = [_][*:0]const u8{case.class};
+        const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true } };
+        const s = try styleAlone(page.cascade, &e);
+        var buffer: [256]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        const written = try computed_text.write(&out, s, null, properties.lookup(case.property).?);
+        if (case.text) |text| {
+            try testing.expectEqual(computed_text.Written.written, written);
+            try testing.expectEqualStrings(text, out.buffered());
+        } else try testing.expectEqual(computed_text.Written.needs_layout, written);
+        page.cascade.restart();
+    }
+}
+
+test "East Asian text (1.21): the six properties as getComputedStyle answers them - inherited, `filled` and `open` alone by the element's own writing mode, `over right` as `over` -, and the -webkit- names" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.a { color: blue; text-combine-upright: all; ruby-position: under; ruby-align: center; text-emphasis: open; text-emphasis-position: left under }
+        \\.r { color: red }
+        \\.v { writing-mode: vertical-lr; text-emphasis-style: filled }
+        \\.s { writing-mode: sideways-rl; text-emphasis-style: filled }
+        \\.x { text-combine-upright: digits 2; ruby-position: alternate; text-emphasis-style: filled open }
+        \\.w { -webkit-text-combine: horizontal; -webkit-ruby-position: after; -webkit-text-orientation: vertical-right; -webkit-writing-mode: vertical-rl; -webkit-text-emphasis: '*' green; -webkit-text-emphasis-position: over left }
+        \\.o { text-orientation: sideways-right; -webkit-ruby-position: before; text-emphasis: dot red; text-emphasis-position: auto }
+        \\.p { text-emphasis-position: right over; text-emphasis: open sesame black }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "a", .classes = &.{"a"}, .children = &.{
+            .{ .label = "r", .classes = &.{"r"} },
+            .{ .label = "v", .classes = &.{"v"} },
+            .{ .label = "s", .classes = &.{"s"} },
+            .{ .label = "x", .classes = &.{"x"} },
+        } },
+        .{ .label = "w", .classes = &.{"w"} },
+        .{ .label = "o", .classes = &.{"o"} },
+        .{ .label = "p", .classes = &.{"p"} },
+        .{ .label = "plain" },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "a", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "a", .property = "ruby-position", .text = "under" },
+        .{ .label = "a", .property = "ruby-align", .text = "center" },
+        .{ .label = "a", .property = "text-emphasis-style", .text = "open circle" },
+        .{ .label = "a", .property = "text-emphasis-color", .text = "rgb(0, 0, 255)" },
+        .{ .label = "a", .property = "text-emphasis-position", .text = "under left" },
+        // Inherited; `currentcolor` the element's own colour.
+        .{ .label = "r", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "r", .property = "ruby-position", .text = "under" },
+        .{ .label = "r", .property = "ruby-align", .text = "center" },
+        .{ .label = "r", .property = "text-emphasis-style", .text = "open circle" },
+        .{ .label = "r", .property = "text-emphasis-color", .text = "rgb(255, 0, 0)" },
+        .{ .label = "r", .property = "text-emphasis-position", .text = "under left" },
+        // `filled` alone: sesame in vertical-lr, a circle in sideways-rl,
+        // which is set across.
+        .{ .label = "v", .property = "text-emphasis-style", .text = "sesame" },
+        .{ .label = "s", .property = "text-emphasis-style", .text = "circle" },
+        // What is left out is not read.
+        .{ .label = "x", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "x", .property = "ruby-position", .text = "under" },
+        .{ .label = "x", .property = "text-emphasis-style", .text = "open circle" },
+        // The -webkit- names.
+        .{ .label = "w", .property = "text-combine-upright", .text = "all" },
+        .{ .label = "w", .property = "ruby-position", .text = "under" },
+        .{ .label = "w", .property = "text-orientation", .text = "mixed" },
+        .{ .label = "w", .property = "writing-mode", .text = "vertical-rl" },
+        .{ .label = "w", .property = "text-emphasis-style", .text = "\"*\"" },
+        .{ .label = "w", .property = "text-emphasis-color", .text = "rgb(0, 128, 0)" },
+        .{ .label = "w", .property = "text-emphasis-position", .text = "over left" },
+        .{ .label = "o", .property = "text-orientation", .text = "sideways" },
+        .{ .label = "o", .property = "ruby-position", .text = "over" },
+        .{ .label = "o", .property = "text-emphasis-style", .text = "dot" },
+        .{ .label = "o", .property = "text-emphasis-color", .text = "rgb(255, 0, 0)" },
+        .{ .label = "o", .property = "text-emphasis-position", .text = "auto" },
+        .{ .label = "p", .property = "text-emphasis-style", .text = "open sesame" },
+        .{ .label = "p", .property = "text-emphasis-color", .text = "rgb(0, 0, 0)" },
+        .{ .label = "p", .property = "text-emphasis-position", .text = "over" },
+        // The initial values.
+        .{ .label = "plain", .property = "text-combine-upright", .text = "none" },
+        .{ .label = "plain", .property = "ruby-position", .text = "over" },
+        .{ .label = "plain", .property = "ruby-align", .text = "space-around" },
+        .{ .label = "plain", .property = "text-emphasis-style", .text = "none" },
+        .{ .label = "plain", .property = "text-emphasis-position", .text = "over" },
+    };
+    for (cases) |case| {
+        var buffer: [256]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s}'s {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
+}
+
+test "font-size: math (1.26) never not a number: a font's scales of 0 or past a float's range taken as ones it cannot say, a size of 0 scaled many levels up kept 0" {
+    const Hook = struct {
+        fn measures(_: *const css.FontHook, _: *const css.Font, _: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+            metrics.script_scale_down = std.math.inf(f32);
+            metrics.script_script_scale_down = 0;
+            return true;
+        }
+    };
+    const hook = css.FontHook{ .function = Hook.measures };
+    const sheets = [_]Sheet{.{ .text =
+        \\.z { font-size: 0 }
+        \\.m { font-size: math; math-depth: 1 }
+        \\.mm { font-size: math; math-depth: 2 }
+        \\.down { font-size: math; math-depth: 32767 }
+        \\.up { font-size: math; math-depth: -32768 }
+    }};
+    var page = try Page.init(&sheets, .{ .font_hook = &hook });
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "root", .children = &.{
+            .{ .label = "m", .classes = &.{"m"} },
+            .{ .label = "mm", .classes = &.{"mm"} },
+            .{ .label = "down", .classes = &.{"down"}, .children = &.{
+                .{ .label = "up", .classes = &.{"up"} },
+            } },
+            .{ .label = "z", .classes = &.{"z"}, .children = &.{
+                .{ .label = "z down", .classes = &.{"down"}, .children = &.{
+                    .{ .label = "z up", .classes = &.{"up"} },
+                } },
+            } },
+        } },
+    };
+    try page.walk(&tree);
+    // The font's scales not taken: 0.71 a level, and 0.71 squared for two.
+    try testing.expectApproxEqRel(@as(f32, 16 * 0.71), page.style("m").font.size, 1e-5);
+    try testing.expectApproxEqRel(@as(f32, 16 * 0.71 * 0.71), page.style("mm").font.size, 1e-5);
+    for ([_][]const u8{ "down", "up", "z", "z down", "z up" }) |label| {
+        const size = page.style(label).font.size;
+        try testing.expect(!std.math.isNan(size) and size >= 0 and size <= 10000);
+    }
+    try testing.expectEqual(@as(f32, 0), page.style("down").font.size);
+    try testing.expectEqual(@as(f32, 0), page.style("z up").font.size);
+}
+
+test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Chrome 158: kept and inherited as they are, match-parent and -webkit-match-parent of them, -webkit-auto as start, an HTML table's set back to start, flipped half way" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.c { text-align: -webkit-center }
+        \\.l { text-align: -WEBKIT-LEFT }
+        \\.r { text-align: -webkit-right }
+        \\.m { text-align: match-parent }
+        \\.wm { text-align: -webkit-match-parent }
+        \\.auto { text-align: -webkit-auto }
+        \\.flip { animation: flip 1s linear }
+        \\@keyframes flip { from { text-align: left } to { text-align: -webkit-center } }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "c", .classes = &.{"c"}, .children = &.{
+            .{ .label = "c child" },
+            .{ .label = "c match", .classes = &.{"m"}, .rtl = true },
+            .{ .label = "c table", .name = "table", .children = &.{
+                .{ .label = "c tbody", .name = "tbody" },
+            } },
+            .{ .label = "c table ruled", .name = "table", .classes = &.{"r"} },
+        } },
+        .{ .label = "l", .classes = &.{"l"}, .rtl = true, .children = &.{
+            .{ .label = "l match", .classes = &.{"wm"} },
+        } },
+        .{ .label = "r", .classes = &.{"r"} },
+        .{ .label = "auto", .classes = &.{"auto"} },
+        .{ .label = "td", .name = "td", .hints = "text-align: -webkit-center" },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "c", .text = "-webkit-center" },
+        .{ .label = "c child", .text = "-webkit-center" },
+        .{ .label = "c match", .text = "-webkit-center" },
+        // An HTML table's, its own or inherited, is start (Blink's style
+        // adjuster); what is in it inherits that.
+        .{ .label = "c table", .text = "start" },
+        .{ .label = "c tbody", .text = "start" },
+        .{ .label = "c table ruled", .text = "start" },
+        .{ .label = "l", .text = "-webkit-left" },
+        .{ .label = "l match", .text = "-webkit-left" },
+        .{ .label = "r", .text = "-webkit-right" },
+        .{ .label = "auto", .text = "start" },
+        .{ .label = "td", .text = "-webkit-center" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup("text-align").?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s}\n", .{case.label});
+            return err;
+        };
+    }
+    try testing.expectEqual(css.TextAlign.webkit_center, page.style("c child").text.text_align);
+
+    // Discrete: the first value until half way, the second from there.
+    const c = page.cascade;
+    c.restart();
+    const classes = [_][*:0]const u8{"flip"};
+    var times = [_]f64{0.49};
+    const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    try testing.expectEqual(css.TextAlign.left, (try styleAlone(c, &e)).text.text_align);
+    c.restart();
+    times = .{0.5};
+    try testing.expectEqual(css.TextAlign.webkit_center, (try styleAlone(c, &e)).text.text_align);
+}
+
+test "justify-self and justify-items (1.26) as getComputedStyle answers them in Chrome 158: flow-start and flow-end read as flex-start and flex-end, anchor-center a box's own alone and safe before it dropped, legacy with a position inherited, legacy alone the parent's legacy or normal" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.fs { justify-self: flow-start; justify-items: flow-end; align-self: flow-end; align-items: flow-start; justify-content: flow-end; align-content: flow-start }
+        \\.sfs { justify-self: safe flow-start }
+        \\.ac { justify-self: safe anchor-center; align-self: unsafe anchor-center; justify-items: anchor-center; align-items: anchor-center }
+        \\.lc { justify-items: center legacy }
+        \\.lg { justify-items: legacy }
+        \\.c { justify-items: center }
+        \\.bad { justify-self: left safe; justify-items: legacy start }
+        \\.bad2 { justify-self: legacy center; justify-items: baseline last }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "fs", .classes = &.{"fs"} },
+        .{ .label = "sfs", .classes = &.{"sfs"} },
+        .{ .label = "ac", .classes = &.{"ac"} },
+        .{ .label = "lc", .classes = &.{"lc"}, .children = &.{
+            .{ .label = "lc child", .children = &.{
+                .{ .label = "lc grandchild", .classes = &.{"lg"} },
+            } },
+            .{ .label = "lc c", .classes = &.{"c"}, .children = &.{
+                .{ .label = "lc c child" },
+            } },
+        } },
+        .{ .label = "lg", .classes = &.{"lg"} },
+        .{ .label = "bad", .classes = &.{ "bad", "bad2" } },
+    };
+    try page.walk(&tree);
+    const Case = struct { label: []const u8, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "fs", .property = "justify-self", .text = "flex-start" },
+        .{ .label = "fs", .property = "justify-items", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-self", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-items", .text = "flex-start" },
+        .{ .label = "fs", .property = "justify-content", .text = "flex-end" },
+        .{ .label = "fs", .property = "align-content", .text = "flex-start" },
+        .{ .label = "sfs", .property = "justify-self", .text = "safe flex-start" },
+        .{ .label = "ac", .property = "justify-self", .text = "anchor-center" },
+        .{ .label = "ac", .property = "align-self", .text = "anchor-center" },
+        .{ .label = "ac", .property = "justify-items", .text = "normal" },
+        .{ .label = "ac", .property = "align-items", .text = "normal" },
+        .{ .label = "lc", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc child", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc grandchild", .property = "justify-items", .text = "legacy center" },
+        .{ .label = "lc c", .property = "justify-items", .text = "center" },
+        .{ .label = "lc c child", .property = "justify-items", .text = "normal" },
+        .{ .label = "lg", .property = "justify-items", .text = "normal" },
+        .{ .label = "bad", .property = "justify-self", .text = "auto" },
+        .{ .label = "bad", .property = "justify-items", .text = "normal" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), null, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s} {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
 }

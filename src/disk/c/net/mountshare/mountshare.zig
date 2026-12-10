@@ -69,7 +69,7 @@ const SocketBase = sdk.interface.bsdsocket.SocketBase;
 const ShareFile = sharefile.ShareFile;
 
 pub const COMMAND_NAME = "MountShare";
-const VERSION_STRING = "\x00$VER: MountShare 1.4 (11.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: MountShare 1.5 (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "NAME/M,ALL/S,SHARE/K,USER/K,PASSWORD/K,DOMAIN/K,VOLUME/K,PORT/K/N,READONLY/S,ENCRYPT/S,SAVE/S,QUIET/S,DISMOUNT/S,LIST/S,SERVER/K";
@@ -796,6 +796,11 @@ fn listShares(sys: *ExecBase, dl: *DosBase, typed: []const u8, options: *const G
         return dos.RETURN_FAIL;
     }
     const cb: *CryptoBase = @ptrCast(crypto_lib);
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        _ = Printf(dl, MSG_NOSOCKET, .{ COMMAND_NAME, sdk.unicode.UNICODENAME });
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(unicode_lib);
 
     const memory = sys.AllocVec(list_send + list_receive + list_gather, exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
         _ = Printf(dl, MSG_NOMEM, .{COMMAND_NAME});
@@ -803,7 +808,7 @@ fn listShares(sys: *ExecBase, dl: *DosBase, typed: []const u8, options: *const G
     };
     defer sys.FreeVec(memory);
     const bytes: [*]u8 = @ptrCast(memory);
-    var session = browse.sessionOn(@ptrCast(socket_lib), cb, .{
+    var session = browse.sessionOn(@ptrCast(socket_lib), cb, @ptrCast(unicode_lib), .{
         .send = bytes[0..list_send],
         .receive = bytes[list_send..][0..list_receive],
     });

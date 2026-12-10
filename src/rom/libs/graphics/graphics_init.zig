@@ -3,7 +3,8 @@
 //!
 //! The tag is a cold-start, auto-init resident; exec builds the library
 //! from the InitTable - the jump table is graphics_lvo.zig's - and calls
-//! `init`, which opens utility.library and rtg.library, makes the region
+//! `init`, which opens utility.library, rtg.library and unicode.library,
+//! makes the region
 //! pool, puts the ROM fonts on the list and brings the display up.
 
 const std = @import("std");
@@ -19,6 +20,10 @@ const GraphicsBase = @import("graphics_base.zig").GraphicsBase;
 
 /// The version of utility.library the tag calls are taken from.
 const UTILITY_VERSION = 1;
+
+/// The version of unicode.library the calls on characters and clusters
+/// are taken from.
+const UNICODE_VERSION = 1;
 
 /// The name it is opened by, and the name in its ROM tag and on exec's
 /// library list. The SDK's, so that a caller and the library cannot
@@ -116,15 +121,57 @@ pub const LIBRARY_VERSION = 0;
 /// smooth scale of an `rgba32` picture, or on to an `rgba32` surface, is
 /// drawn by every core as one of `bgra32` is. 57: a smooth `BitMapScale`
 /// a board's engine takes is stored by it (`RTGPIXF_STORE`), each pixel
-/// replaced, as the library draws it. 58: a RastPort is put on another
-/// buffer (`SetRPAttrs`' `RPTAG_BitMap`, `RPTAG_Surface`), for a window's
-/// that follows its screen to another display. The version stays 0
-/// until there is something to demand of it.
-pub const LIBRARY_REVISION = 58;
+/// replaced, as the library draws it. 58: letter and word spacing
+/// (`RPTAG_LetterSpacing`, `RPTAG_WordSpacing`, in 64ths of a pixel), put
+/// after each cluster and each word separator by `Text` and the calls
+/// that measure, fit and find places in a text alike. 59: a font
+/// describes itself by tags too (`TextFont.tags`), which `OpenFont`
+/// weighs against a request's and `AskFont` answers, so the faces of a
+/// family at one height are told apart. 60: a picture again and again
+/// across a rectangle (`TilePixelArray`, LVO -372), its copies where a
+/// `Tiling` in 64ths of a pixel puts them: those of a few pixels made
+/// once at each size and laid by rows on every core, larger ones each
+/// as `ScalePixelArray` puts one down. 61: a text read from right to
+/// left (`RPTAG_TextDirection`) is shaped so and drawn from the point
+/// leftwards, a character Unicode mirrors drawn as its mirror image in
+/// a font that does not shape, and `TextLength`, `TextExtent`,
+/// `TextFit`, `TextOffsetToX` and `TextXToOffset` count it from its
+/// right end; a font keeps a text laid out each way apart. 62: a
+/// RastPort is put on another buffer (`SetRPAttrs`' `RPTAG_BitMap`,
+/// `RPTAG_Surface`), for a window's that follows its screen to another
+/// display - main's 0.58, made beside the css branch's 0.58 to 0.61 and
+/// joined with them. 63: a surface keeps its alpha (`PIXMAPF_ALPHA`,
+/// made by `AllocBitMapTagList`'s `BMTAG_Alpha` cleared to nothing):
+/// a pen, a glyph's edge or a picture laid on it lands as one layer over
+/// another, the alpha `a + under * (1 - a)`, so a page's group with
+/// opacity or a shadow is drawn on a layer of its own and laid over the
+/// window afterwards. 64: the glyphs a text is drawn with told
+/// (`TextGlyphs`, LVO -376) - each with the font of the chain it is of,
+/// what it is in that font and where its origin is from the point -, so
+/// a program draws them itself where `Text` puts them: their outlines
+/// stroked. 65: text set in a column of vertical text
+/// (`RPTAG_TextOrientation`, `TEXTORIENT_`): the line turned a quarter,
+/// its stretches upright or turned by Unicode's vertical orientation or
+/// all one way, an upright one shaped by its font's hook down the column
+/// (`TEXTDIR_TOP_TO_BOTTOM`) or set in cells, a turned one with the
+/// middle of its line on the column's; `Text` draws it and moves the
+/// point along it, the calls that measure, fit, find places and tell
+/// glyphs (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`) count along
+/// it. 66: what a character is, a text's clusters, a letter put
+/// together with its mark, the mirror of a bracket and how a character
+/// stands in a column asked of unicode.library. 67: text set from its
+/// advances in 64ths of a pixel (`RPTAG_FractionalText`): a font's hook
+/// asked for them so (`SHAPEREQ_64THS`), the advances and the spacing
+/// added up unrounded and each glyph drawn at the whole pixel its place
+/// rounds to; the 64ths the point stands past the cursor
+/// (`RPTAG_TextFraction`), drawn and measured from and left at the
+/// text's end; `TextLength64`, how far a text moves the point in 64ths.
+/// The version stays 0 until there is something to demand of it.
+pub const LIBRARY_REVISION = 67;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "02.12.2026";
+const BUILD_DATE = "09.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.
@@ -223,15 +270,23 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
+    const unicode_lib = sys_base.OpenLibrary(sdk.interface.unicode.NAME, UNICODE_VERSION) orelse {
+        sys_base.CloseLibrary(rtg_lib);
+        sys_base.CloseLibrary(utility_lib);
+        return null;
+    };
     gb.region_pool = sys_base.CreatePool(exec.MEMF_ANY, region_puddle, 0) orelse {
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(rtg_lib);
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
     gb.utility_base = @ptrCast(utility_lib);
     gb.rtg_base = @ptrCast(rtg_lib);
+    gb.unicode_base = @ptrCast(unicode_lib);
     if (!_text.initFonts(gb)) {
         sys_base.DeletePool(gb.region_pool);
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(rtg_lib);
         sys_base.CloseLibrary(utility_lib);
         return null;

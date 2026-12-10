@@ -172,6 +172,18 @@ So a screen style that gives a pressed button a colour and nothing else
 leaves the pressed border to the default's pressed border, and a button
 under the pointer with no hovered entry anywhere looks as it does at rest.
 
+**In a window that is not the active one** what shows a choice or a value
+goes grey, as the window's border does: an indicator, a knob, a selection,
+and any part pressed or checked are drawn in the greys of the colours found
+for them, each of the colour's own lightness, so text on them reads as
+well. A colour that is the screen's background stays. intuition hands the
+gadgets of such a window the screen's DrawInfo with `DRIF_INACTIVE`, whose
+`FILLPEN` is the fill's grey, and draws them again as the window gains or
+loses the activation; a class that draws through `DrawPart`,
+`GetStyleAttr`, `StylePens` or the DrawInfo's pens follows with nothing to
+do. A window that never takes the activation (`WA_NoActivate`) or has no
+border keeps its colours.
+
 ## Giving a screen or a gadget a style
 
 ```zig

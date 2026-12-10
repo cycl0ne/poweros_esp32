@@ -1,7 +1,7 @@
-//! crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES and
-//! modular exponentiation on the chip's own engines; ChaCha20 and
-//! Poly1305; key agreement and signatures on X25519, Ed25519, P-256 and
-//! P-384, and RSA signatures.
+//! crypto.library's functions: random bytes, hashes, HMAC, HKDF, AES,
+//! AES-CMAC and modular exponentiation on the chip's own engines; ChaCha20
+//! and Poly1305; key agreement and signatures on X25519, Ed25519, P-256
+//! and P-384, the P-curves' points and scalars, and RSA signatures.
 //! A hash, an HMAC or a cipher under way is a context the caller keeps
 //! (sdk.crypto); a call that can fail answers 0 or a CRYPTOERR_* code.
 ##include libs/crypto/crypto as crypto
@@ -86,4 +86,25 @@ i32 OpenChaChaPoly(*const crypto.AeadMessage message)
 i32 Poly1305Pieces(*const [32]u8 key, ?[*]const crypto.Bytes pieces, u32 count, *[16]u8 tag)
 /// Which work runs on hardware here: CRYPTOENG_* bits.
 u32 CryptoEngines()
+/// A point of `curve` (CURVE_P256, CURVE_P384) from `encoded` -
+/// uncompressed, compressed, or X and Y alone - checked to lie on the
+/// curve, into `point` uncompressed.
+i32 DecodePoint(u32 curve, *const crypto.Bytes encoded, *anyopaque point)
+/// `scalar` times `point` (null: the generator), into `result`.
+i32 MultiplyPoint(u32 curve, *const anyopaque scalar, ?*const anyopaque point, *anyopaque result)
+/// `first` plus `second`, into `result`.
+i32 AddPoints(u32 curve, *const anyopaque first, *const anyopaque second, *anyopaque result)
+/// The inverse of `point`, into `result`.
+i32 NegatePoint(u32 curve, *const anyopaque point, *anyopaque result)
+/// The point the simplified SWU map (RFC 9380) gives `value` modulo the
+/// field's prime, into `point`.
+i32 MapToCurve(u32 curve, *const crypto.Bytes value, *anyopaque point)
+/// `value` made a scalar of `curve` as `how` says (SCALAR_*), into
+/// `scalar`.
+i32 ReduceScalar(u32 curve, u32 how, *const crypto.Bytes value, *anyopaque scalar)
+/// `first` plus `second` modulo the curve's order, into `sum`.
+i32 AddScalars(u32 curve, *const anyopaque first, *const anyopaque second, *anyopaque sum)
+/// AES-CMAC (RFC 4493) with `key` over `count` pieces, taken one after
+/// another: the MAC (CMAC_TAG bytes) into `mac`.
+i32 CmacPieces(*const anyopaque key, u32 key_length, ?[*]const crypto.Bytes pieces, u32 count, *[16]u8 mac)
 ##end

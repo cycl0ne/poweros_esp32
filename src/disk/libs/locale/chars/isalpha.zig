@@ -52,7 +52,7 @@ const _chars = @import("_chars.zig");
 /// var at: usize = 0;
 /// if (lb.IsAlpha(loc, utf8.next(text, &at))) return .word;
 /// ```
-pub fn IsAlpha(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsAlpha(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.alpha);
+    return _chars.is(lb.unicode_base, character, _chars.alpha);
 }

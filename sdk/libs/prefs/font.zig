@@ -18,11 +18,12 @@
 //! it opens a font and gives the font those families at its own height.
 //!
 //! It may name the families CSS's generic families are - `SERIF=`,
-//! `SANS=`, `MONO=`, `CURSIVE=` and `FANTASY=`, each a family without a
-//! size: what a document that asks for a serif or a cursive font is
-//! drawn in (diskfont.library's `GenericFamily`). Left out, the first
-//! three are `serif.font`, `sans.font` and `mono.font`, and the other
-//! two none.
+//! `SANS=`, `MONO=`, `CURSIVE=`, `FANTASY=` and `MATH=`, each a family
+//! without a size: what a document that asks for a serif or a cursive
+//! font, or sets mathematics, is drawn in (diskfont.library's
+//! `GenericFamily`). Left out, SERIF, SANS and MONO are `serif.font`,
+//! `sans.font` and `mono.font`, MATH is `math.font`, and the other two
+//! none.
 //!
 //! `parse` reads the line into a `Line`, `attrOf` turns one of its fonts
 //! into the `TextAttr` that asks for it, `standIn` names the font that
@@ -44,12 +45,13 @@ pub const which_names = [6][]const u8{ "SCREEN", "DEFAULT", "FIXED", "ICON", "DO
 
 pub const value_len = 64;
 
-/// The generic families, in the line's order.
-pub const Generic = enum(u8) { serif, sans, mono, cursive, fantasy };
-pub const generic_names = [5][]const u8{ "SERIF", "SANS", "MONO", "CURSIVE", "FANTASY" };
+/// The generic families, in the line's order: diskfont.library's
+/// `GENERIC_` numbers. `math` since diskfont.library 1.23.
+pub const Generic = enum(u8) { serif, sans, mono, cursive, fantasy, math };
+pub const generic_names = [6][]const u8{ "SERIF", "SANS", "MONO", "CURSIVE", "FANTASY", "MATH" };
 
 /// What a generic family left out is.
-pub const generic_defaults = [5]?[]const u8{ "serif.font", "sans.font", "mono.font", null, null };
+pub const generic_defaults = [6]?[]const u8{ "serif.font", "sans.font", "mono.font", null, null, "math.font" };
 
 /// The key of the fallback families.
 pub const fallback_name = "FALLBACK";
@@ -153,12 +155,18 @@ pub const Line = struct {
 };
 
 const fallback_form = "FALLBACK is families with commas between and no sizes, as sans.font,mono.font";
-const generic_form = "SERIF, SANS, MONO, CURSIVE and FANTASY are a family each, without a size, as serif.font";
+const generic_form = "SERIF, SANS, MONO, CURSIVE, FANTASY and MATH are a family each, without a size, as serif.font";
 const fallback_many = "FALLBACK takes at most 8 families";
 
 comptime {
     // The message names the number.
     if (graphics.FONT_FALLBACKS != 8) @compileError("fallback_many names 8 families");
+    // The generic families are diskfont.library's numbers.
+    const diskfont = @import("../diskfont/diskfont.zig");
+    for (.{ diskfont.GENERIC_SERIF, diskfont.GENERIC_SANS, diskfont.GENERIC_MONO, diskfont.GENERIC_CURSIVE, diskfont.GENERIC_FANTASY, diskfont.GENERIC_MATH }, 0..) |number, k| {
+        if (number != k) @compileError("Generic is not in diskfont.library's order");
+    }
+    if (generic_names.len != @typeInfo(Generic).@"enum".fields.len) @compileError("a name for each generic family");
 }
 
 /// The families of a fallback list, one at a time, without the blanks
@@ -240,7 +248,7 @@ pub fn parse(ub: *UtilityBase, text: []const u8, line: *Line) ?[*:0]const u8 {
         }
         const which: Which = for (which_names, 0..) |name, k| {
             if (style.same(word, name)) break @enumFromInt(k);
-        } else return "not in the form SCREEN=family/size DEFAULT=... FIXED=... ICON=... DOCUMENT=... CODE=... SERIF=family SANS=... MONO=... CURSIVE=... FANTASY=... FALLBACK=family,family";
+        } else return "not in the form SCREEN=family/size DEFAULT=... FIXED=... ICON=... DOCUMENT=... CODE=... SERIF=family SANS=... MONO=... CURSIVE=... FANTASY=... MATH=... FALLBACK=family,family";
         var name: [value_len:0]u8 = undefined;
         if (attrOf(value, &name) == null) return "a font is written family/size, as spleen.font/16 or spleen.font/10P";
         if (!line.set(which, value)) return "a font's name too long";
@@ -309,10 +317,11 @@ pub const header =
     \\# with a P after it: spleen.font/16, spleen.font/10P. One of the first
     \\# three left out, or no line at all, is pospaz from the ROM; ICON left
     \\# out is DEFAULT's, DOCUMENT DEFAULT's and CODE FIXED's. SERIF, SANS,
-    \\# MONO, CURSIVE and FANTASY name a family each, without a size, for the
-    \\# generic families a document asks for - a picture's text: left out,
-    \\# the first three are serif.font, sans.font and mono.font, the other two
-    \\# none. FALLBACK names
+    \\# MONO, CURSIVE, FANTASY and MATH name a family each, without a size,
+    \\# for the generic families a document asks for - a picture's text, a
+    \\# web page's mathematics: left out, the first three are serif.font,
+    \\# sans.font and mono.font, MATH is math.font, CURSIVE and FANTASY none.
+    \\# FALLBACK names
     \\# the families a character is looked for in that the font of a text has
     \\# no glyph for, in the order written, with commas between and no sizes:
     \\# FALLBACK=sans.font,mono.font. diskfont.library reads it as it opens a

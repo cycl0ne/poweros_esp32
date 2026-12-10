@@ -40,6 +40,8 @@ pub const WriteError = serialize_zig.Error;
 
 pub const parse = reading.parse;
 pub const MatchContext = matching.MatchContext;
+pub const Target = matching.Target;
+pub const Part = matching.Part;
 pub const Pseudo = matching.Pseudo;
 pub const Registry = matching.Registry;
 pub const Bloom = matching.Bloom;
@@ -279,6 +281,8 @@ pub const PseudoClass = enum(u8) {
     volume_locked,
     // Shadow trees and custom elements.
     host,
+    /// `:host-context()`, as Blink has it (1.25).
+    host_context,
     state,
     // View transitions: read, never matched (row 1*).
     active_view_transition,
@@ -293,7 +297,7 @@ pub const PseudoClass = enum(u8) {
 
     pub fn form(class: PseudoClass) Form {
         return switch (class) {
-            .is, .where, .not, .has, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .lang, .dir, .state, .active_view_transition_type => .function,
+            .is, .where, .not, .has, .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .lang, .dir, .state, .host_context, .active_view_transition_type => .function,
             .host => .either,
             else => .name,
         };
@@ -389,18 +393,20 @@ fn dashed(comptime tag: []const u8) []const u8 {
 /// Whether a pseudo-class may follow a pseudo-element in a compound
 /// (Selectors 4 §3.6.3, CSS Shadow Parts, CSS View Transitions, and
 /// what browsers take): after `::part()` any that asks about the element
-/// alone and not its place in the tree; after `::slotted()` none; after
-/// a view transition's `:only-child`; after the others the user-action
+/// alone and not its place in the tree; after `::slotted()` only `:is()`
+/// and `:where()`, whose selectors are all invalid there, as Blink keeps
+/// `::slotted(*):is(:hover)` and drops `::slotted(*):hover`; after a
+/// view transition's `:only-child`; after the others the user-action
 /// ones, and `:is()`, `:where()` and `:not()` of those.
 pub fn mayFollow(element: PseudoElement, class: PseudoClass) bool {
     if (element.isViewTransition()) return class == .only_child;
     return switch (element) {
         .part => switch (class) {
             .root, .empty, .first_child, .last_child, .only_child, .first_of_type, .last_of_type, .only_of_type => false,
-            .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .has, .scope, .host => false,
+            .nth_child, .nth_last_child, .nth_of_type, .nth_last_of_type, .has, .scope, .host, .host_context => false,
             else => true,
         },
-        .slotted => false,
+        .slotted => class == .is or class == .where,
         else => switch (class) {
             .hover, .active, .focus, .focus_visible, .focus_within, .is, .where, .not => true,
             else => false,
@@ -409,11 +415,12 @@ pub fn mayFollow(element: PseudoElement, class: PseudoClass) bool {
 }
 
 /// Whether a pseudo-element may follow another: `::part()`'s element's
-/// own (`::part(x)::before`), the tree-abiding ones after `::slotted()`,
-/// and `::marker` after `::before` and `::after`.
+/// own (`::part(x)::before`, `::part(x)::cue`, as Blink keeps them), the
+/// tree-abiding ones after `::slotted()`, and `::marker` after
+/// `::before` and `::after`.
 pub fn mayFollowElement(first: PseudoElement, second: PseudoElement) bool {
     return switch (first) {
-        .part => !(second == .part or second == .slotted or second == .cue or second.isViewTransition()),
+        .part => !(second == .part or second == .slotted),
         .slotted => switch (second) {
             .before, .after, .marker, .placeholder, .file_selector_button, .details_content => true,
             else => false,
@@ -582,13 +589,16 @@ pub fn usesLookAhead(list: *const SelectorList) bool {
 // --- the rule index ----------------------------------------------------------------
 
 /// What a rule is filed under: its subject's id, else a class, else its
-/// name, else nothing. A tag is as written: the cascade lower-cases it,
-/// and the names of HTML elements, to look them up; classes and ids too
-/// in quirks mode.
+/// name, else `:root`, else an attribute's name, else nothing. A tag
+/// and an attribute's name are as written: the cascade lower-cases
+/// them, and the names of HTML elements and their attributes, to look
+/// them up; classes and ids too in quirks mode.
 pub const Key = union(enum) {
     id: []const u8,
     class: []const u8,
     tag: []const u8,
+    root,
+    attribute: []const u8,
     universal,
 };
 
@@ -597,16 +607,21 @@ pub fn key(list: *const SelectorList, complex: *const Complex) Key {
     if (found.id) |id| return .{ .id = id };
     if (found.class) |class| return .{ .class = class };
     if (found.tag) |tag| return .{ .tag = tag };
+    if (found.root) return .root;
+    if (found.attribute) |name| return .{ .attribute = name };
     return .universal;
 }
 
 /// All a rule may be filed under: its subject's first id, its first
-/// class and its name, each null when it has none - for an index that
-/// passes over some, as one in quirks mode may pass over ids and classes.
+/// class, its name, whether it is `:root` and its first attribute's
+/// name, each null when it has none - for an index that passes over
+/// some, as one in quirks mode may pass over ids and classes.
 pub const Keys = struct {
     id: ?[]const u8 = null,
     class: ?[]const u8 = null,
     tag: ?[]const u8 = null,
+    root: bool = false,
+    attribute: ?[]const u8 = null,
 };
 
 pub fn keys(list: *const SelectorList, complex: *const Complex) Keys {
@@ -621,10 +636,43 @@ pub fn keys(list: *const SelectorList, complex: *const Complex) Keys {
             if (found.class == null) found.class = list.string(piece);
         },
         .type => |t| found.tag = list.string(t.name),
+        .pseudo_class => |pc| {
+            if (pc.class == .root) found.root = true;
+        },
+        .attribute => |a| {
+            if (found.attribute == null) found.attribute = list.string(a.name);
+        },
         .pseudo_element => break,
         else => {},
     };
     return found;
+}
+
+/// What a subject that has nothing to be filed under of its own
+/// (`keys`) may be filed under: the keys of each selector of an `:is()`
+/// or `:where()` of it, in `room`, where each that can match has one - it
+/// matches one of them. Null where none is so, or `room` is too small.
+pub fn branchKeys(list: *const SelectorList, complex: *const Complex, room: []Keys) ?[]Keys {
+    if (complex.invalid or complex.compounds.count == 0) return null;
+    const compounds = list.compoundsOf(complex);
+    for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
+        .pseudo_class => |pc| if (pc.class == .is or pc.class == .where) {
+            var n: usize = 0;
+            const all = for (list.listOf(pc.list)) |*branch| {
+                // One that is invalid matches nothing.
+                if (branch.invalid or branch.compounds.count == 0) continue;
+                const found = keys(list, branch);
+                if (found.id == null and found.class == null and found.tag == null and !found.root and found.attribute == null) break false;
+                if (n == room.len) break false;
+                room[n] = found;
+                n += 1;
+            } else true;
+            if (all and n > 0) return room[0..n];
+        },
+        .pseudo_element => break,
+        else => {},
+    };
+    return null;
 }
 
 /// `@supports selector(...)`: whether `range` is one complex selector,
@@ -635,14 +683,80 @@ pub fn supported(memory: Memory, values: *const syntax.Values, range: syntax.Ran
     return list.items().len == 1;
 }
 
-/// The pseudo-element a selector styles; null for the element itself.
-pub fn subjectPseudo(list: *const SelectorList, complex: *const Complex) ?PseudoElement {
-    if (complex.invalid or complex.compounds.count == 0) return null;
+/// What a selector's subject compound styles (row 19): the element it
+/// matches, or the one `::slotted()` or `::part()` reaches from it - an
+/// element assigned to the slot it matches, a part of the shadow tree of
+/// the host it matches -; and the pseudo-element of that element, if it
+/// names one.
+pub const Subject = struct {
+    reach: Reach = .element,
+    pseudo: ?PseudoElement = null,
+
+    pub const Reach = enum { element, slotted, part };
+};
+
+pub fn subjectOf(list: *const SelectorList, complex: *const Complex) Subject {
+    var found = Subject{};
+    if (complex.invalid or complex.compounds.count == 0) return found;
     const compounds = list.compoundsOf(complex);
     for (list.simplesOf(&compounds[compounds.len - 1])) |simple| {
-        if (simple == .pseudo_element) return simple.pseudo_element.element;
+        if (simple != .pseudo_element) continue;
+        switch (simple.pseudo_element.element) {
+            .slotted => found.reach = .slotted,
+            .part => found.reach = .part,
+            else => |pe| if (found.pseudo == null) {
+                found.pseudo = pe;
+            },
+        }
     }
-    return null;
+    return found;
+}
+
+/// Whether a selector's subject may be a shadow host as its own shadow
+/// tree's rules see it - featureless, matched only by `:host`, `:host()`,
+/// `:host-context()` and `:scope` (row 19): its compound holds one of
+/// them, itself or in a selector of an `:is()` or a `:where()` of it, or
+/// of the rule `&` names (`:where(:scope)` where it names none).
+pub fn mayMatchHost(list: *const SelectorList, complex: *const Complex) bool {
+    return subjectHasHost(list, complex, 0);
+}
+
+fn subjectHasHost(list: *const SelectorList, complex: *const Complex, depth: u32) bool {
+    if (complex.invalid or complex.compounds.count == 0 or depth > max_list_depth) return false;
+    const compounds = list.compoundsOf(complex);
+    for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
+        .pseudo_class => |pc| switch (pc.class) {
+            .host, .host_context, .scope => return true,
+            .is, .where => for (list.listOf(pc.list)) |*inner| {
+                if (subjectHasHost(list, inner, depth + 1)) return true;
+            },
+            else => {},
+        },
+        .nesting => {
+            const parent = list.parent orelse return true;
+            for (parent.items()) |*inner| if (subjectHasHost(parent, inner, depth + 1)) return true;
+        },
+        else => {},
+    };
+    return false;
+}
+
+const max_list_depth = reading.max_depth + 1;
+
+/// Whether a list holds a `:host()` with its compound or a
+/// `:host-context()`: what is matched against the host in its own tree,
+/// or the elements above it (row 19).
+pub fn asksAboutHost(list: *const SelectorList) bool {
+    for (list.simples) |simple| switch (simple) {
+        .pseudo_class => |pc| switch (pc.class) {
+            .host => if (pc.list.count > 0) return true,
+            .host_context => return true,
+            else => {},
+        },
+        else => {},
+    };
+    if (list.parent) |parent| return asksAboutHost(parent);
+    return false;
 }
 
 /// A name's hash for the Bloom filter: FNV-1a of it in lower case, so
@@ -804,7 +918,7 @@ fn writePseudoClass(out: *Writer, list: *const SelectorList, pc: *const PseudoCl
             }
             try out.writeByte(')');
         },
-        .host => if (pc.list.count > 0) {
+        .host, .host_context => if (pc.list.count > 0) {
             try out.writeByte('(');
             try writeList(out, list, pc.list);
             try out.writeByte(')');
@@ -1060,6 +1174,15 @@ test "selectors: read and written back" {
         .{ "::view-transition", "::view-transition" },
         .{ ":host", ":host" },
         .{ ":host(.a)", ":host(.a)" },
+        .{ ":HOST-context( .a )", ":host-context(.a)" },
+        .{ ":host-context(.a)::before", ":host-context(.a)::before" },
+        .{ ":host-context(.a) .b", ":host-context(.a) .b" },
+        .{ ":host:has(.a)", ":host:has(.a)" },
+        .{ "::part(x)::cue", "::part(x)::cue" },
+        .{ "::part(x)::view-transition-new(*)", "::part(x)::view-transition-new(*)" },
+        .{ "::slotted(*):is(:hover)", "::slotted(*):is(:hover)" },
+        .{ "::slotted(*):where(#id)", "::slotted(*):where(#id)" },
+        .{ "::slotted(p)::marker", "::slotted(p)::marker" },
         .{ "::slotted(*)", "::slotted(*)" },
         .{ "::highlight(x)", "::highlight(x)" },
         .{ "video::cue", "video::cue" },
@@ -1129,6 +1252,20 @@ test "selectors: read and written back" {
         .{ ":host(.a .b)", null },
         .{ "::slotted(.a .b)", null },
         .{ "::slotted(a):hover", null },
+        // Shadow trees as Blink reads them (row 19).
+        .{ ":host-context", null },
+        .{ ":host-context(.a .b)", null },
+        .{ ":host-context(.a, .b)", null },
+        .{ ":host-context(:has(.a))", null },
+        .{ ":host(:has(.a))", null },
+        .{ "::slotted(:has(b))", null },
+        .{ "::slotted(p)::first-letter", null },
+        .{ "::slotted(p) b", null },
+        .{ "::part(a):host", null },
+        .{ "::part(a):host-context(.x)", null },
+        .{ "::part(a)::part(b)", null },
+        .{ "::part(a):first-child", null },
+        .{ "::part(a).c", null },
         .{ ":is(a)b", null },
         .{ "a)", null },
         .{ ":is([a)", null },
@@ -1144,6 +1281,7 @@ test "selectors: @supports selector() reads them unforgiving" {
         .{ ":is(::before)", null },
         .{ ":host(:where(div .foo))", null },
         .{ "::part(foo):where([attr='value'])", null },
+        .{ "::slotted(*):is(:hover)", null },
         .{ ":has(:is(:has(.a+.b)))", null },
         .{ ":is(div + bar, div ~ .baz)", ":is(div + bar, div ~ .baz)" },
     }, .{ .forgiving = false });
@@ -1286,7 +1424,12 @@ test "selectors: specificity" {
         .{ "::slotted(.a)", .{ 0, 1, 1 } },
         .{ ":host", .{ 0, 1, 0 } },
         .{ ":host(.a)", .{ 0, 2, 0 } },
+        .{ ":host-context(.a)", .{ 0, 2, 0 } },
+        .{ ":host-context(div#a)", .{ 1, 1, 1 } },
         .{ "::part(x)", .{ 0, 0, 1 } },
+        .{ "::part(x y)", .{ 0, 0, 1 } },
+        .{ ":host::part(x):hover", .{ 0, 2, 1 } },
+        .{ ".a > slot::slotted(p.b)", .{ 0, 2, 3 } },
         .{ "&", .{ 0, 0, 0 } },
         .{ ":where(&) .a", .{ 0, 1, 0 } },
     };
@@ -1321,8 +1464,45 @@ test "selectors: rule keys, pseudo-elements and ancestor hashes" {
     try testing.expectEqualStrings("b", all.class.?);
     try testing.expectEqualStrings("div", all.tag.?);
     try testing.expectEqual(Keys{}, keys(&list, &items[4]));
-    try testing.expectEqual(null, subjectPseudo(&list, &items[0]));
-    try testing.expectEqual(PseudoElement.before, subjectPseudo(&list, &items[5]).?);
+    var more = try syntax.read(test_memory, ":root, [data-mode=dark][lang], :root[data-mode], a[href]", .{});
+    defer more.deinit(test_memory);
+    var others = (try parse(test_memory, &more, more.all(), .{})).?;
+    defer others.deinit(test_memory);
+    const kinds = others.items();
+    try testing.expect(key(&others, &kinds[0]) == .root);
+    try testing.expectEqualStrings("data-mode", key(&others, &kinds[1]).attribute);
+    try testing.expect(key(&others, &kinds[2]) == .root);
+    try testing.expectEqualStrings("a", key(&others, &kinds[3]).tag);
+    var forms = try syntax.read(test_memory, ":is(ul, .x, [y]):hover, :where(.a) :is(ol, *)", .{});
+    defer forms.deinit(test_memory);
+    var branched = (try parse(test_memory, &forms, forms.all(), .{})).?;
+    defer branched.deinit(test_memory);
+    const two = branched.items();
+    var room: [4]Keys = undefined;
+    const found = branchKeys(&branched, &two[0], &room).?;
+    try testing.expectEqual(@as(usize, 3), found.len);
+    try testing.expectEqualStrings("ul", found[0].tag.?);
+    try testing.expectEqualStrings("x", found[1].class.?);
+    try testing.expectEqualStrings("y", found[2].attribute.?);
+    // `*` has nothing: the selector is filed under nothing.
+    try testing.expectEqual(null, branchKeys(&branched, &two[1], &room));
+    try testing.expectEqual(Subject{}, subjectOf(&list, &items[0]));
+    try testing.expectEqual(Subject{ .pseudo = .before }, subjectOf(&list, &items[5]));
+    // What `::slotted()` and `::part()` reach, and its pseudo-element;
+    // whether the subject may be a host its tree's rules see.
+    var shadow = try syntax.read(test_memory, "::slotted(p)::before, x::part(a):hover, :is(.a, :host(.b)), & .c, :scope, :host-context(.d) p", .{});
+    defer shadow.deinit(test_memory);
+    var reached = (try parse(test_memory, &shadow, shadow.all(), .{})).?;
+    defer reached.deinit(test_memory);
+    const ways = reached.items();
+    try testing.expectEqual(Subject{ .reach = .slotted, .pseudo = .before }, subjectOf(&reached, &ways[0]));
+    try testing.expectEqual(Subject{ .reach = .part }, subjectOf(&reached, &ways[1]));
+    try testing.expectEqualSlices(bool, &.{ false, false, true, false, true, false }, &.{
+        mayMatchHost(&reached, &ways[0]), mayMatchHost(&reached, &ways[1]), mayMatchHost(&reached, &ways[2]),
+        mayMatchHost(&reached, &ways[3]), mayMatchHost(&reached, &ways[4]), mayMatchHost(&reached, &ways[5]),
+    });
+    try testing.expect(asksAboutHost(&reached));
+    try testing.expect(!asksAboutHost(&list));
     try testing.expect(!usesLookAhead(&list));
     // `.b span`: the ancestor's class; `.p > .q ~ .r`: `.p` is the
     // subject's parent, `.q` only a sibling.

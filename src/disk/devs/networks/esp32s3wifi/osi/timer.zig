@@ -52,8 +52,9 @@ pub const Record = struct {
     period: u64 = 0,
 };
 
-/// The timer task's stack.
-const stack_size = 4096;
+/// The timer task's stack, in internal memory: 8 KiB, as the other stacks
+/// there, room for the callbacks and the interrupts served on it.
+const stack_size = 8 * 1024;
 const timer_task_priority = 22;
 
 fn recordOf(ets: *EtsTimer) ?*Record {

@@ -12,9 +12,9 @@
 //! base letter, when it is a letter with marks the font has the letter
 //! of, and otherwise as its default character. A letter and a mark
 //! written as two characters are drawn as the one character they make
-//! (`nextChar`, `unicode.compose`), where the font has that one or lacks
-//! the mark: `e` and U+0301 as `é`, and as `e` in a font without `é`. Text arrives as UTF-8,
-//! read with the SDK's `utf8`, so a byte that is no UTF-8 is drawn as
+//! (`nextChar`, unicode.library's `ComposeChars`), where the font has
+//! that one or lacks the mark: `e` and U+0301 as `é`, and as `e` in a
+//! font without `é`. Text arrives as UTF-8, read with the SDK's `utf8`, so a byte that is no UTF-8 is drawn as
 //! the character it reads as; counts are bytes.
 //!
 //! **A font may name a fallback** (`TextFont.fallback`), and that one the
@@ -87,7 +87,6 @@ pub const RastPort = rastport.RastPort;
 const drawing = @import("../draw/_draw.zig");
 const blits = @import("../blit/_blit.zig");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 
 const fontimage = graphics.fontimage;
 pub const FontImage = fontimage.FontImage;
@@ -185,6 +184,9 @@ pub const Found = struct {
     /// The font the text is in, or the fallback of it the glyph was
     /// found in.
     font: *const TextFont,
+    /// The character the glyph is the font's glyph of: the one asked
+    /// for, the letter under its marks, or the font's default.
+    which: u32,
 };
 
 /// The glyph a character is drawn with, and whose it is: the font's own,
@@ -205,16 +207,16 @@ pub const Found = struct {
 /// - `code` - the character, a code point.
 pub fn glyphOf(gb: *GraphicsBase, font: *const TextFont, code: u32) Found {
     if (ownGlyph(gb, font, code)) |found| return found;
-    var letter = code;
-    while (unicode.base(letter)) |under| : (letter = under) {
-        if (ownGlyph(gb, font, under)) |found| return found;
+    var letter = gb.unicode_base.BaseLetter(code);
+    while (letter != 0) : (letter = gb.unicode_base.BaseLetter(letter)) {
+        if (ownGlyph(gb, font, letter)) |found| return found;
     }
-    return .{ .glyph = fontimage.find(font.image, font.image.default_char).?, .font = font };
+    return .{ .glyph = fontimage.find(font.image, font.image.default_char).?, .font = font, .which = font.image.default_char };
 }
 
 /// The character at `at` in `bytes`, `at` moved past it - and past each
 /// character behind it that the two are put together with into one
-/// (`unicode.compose`): a letter and its mark as the letter with the
+/// (`ComposeChars`): a letter and its mark as the letter with the
 /// mark. They are put together where the font or a fallback has a glyph
 /// for the one they make, or has none for the second - it is then drawn
 /// by its base letter instead of with the default character; a font
@@ -230,7 +232,8 @@ pub fn nextChar(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8, at:
     while (at.* < bytes.len) {
         var after = at.*;
         const second = utf8.next(bytes, &after);
-        const whole = unicode.compose(char, second) orelse break;
+        const whole = gb.unicode_base.ComposeChars(char, second);
+        if (whole == 0) break;
         if (ownGlyph(gb, font, whole) == null and ownGlyph(gb, font, second) != null) break;
         char = whole;
         at.* = after;
@@ -250,7 +253,8 @@ pub fn nextIn(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8, at: *
     var char = utf8.next(bytes, at);
     while (at.* < bytes.len) {
         var after = at.*;
-        const whole = unicode.compose(char, utf8.next(bytes, &after)) orelse break;
+        const whole = gb.unicode_base.ComposeChars(char, utf8.next(bytes, &after));
+        if (whole == 0) break;
         if (glyphIn(gb, font, whole) == null) break;
         char = whole;
         at.* = after;
@@ -275,7 +279,7 @@ pub fn lastChar(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8) utf
     while (start > 0 and marks < 4) : (marks += 1) {
         const before = utf8.readLast(bytes[0..start]);
         start -= before.length;
-        if (unicode.width(before.char) != 0) break;
+        if (gb.unicode_base.CharWidth(before.char) != 0) break;
     }
     var at = start;
     const char = nextChar(gb, font, bytes, &at);
@@ -325,13 +329,13 @@ pub fn pixelsOf(font: *const TextFont, glyph: *const Glyph) [*]const u8 {
 /// chain that was closed into a ring by mistake ends the search rather
 /// than the task.
 fn ownGlyph(gb: *GraphicsBase, font: *const TextFont, code: u32) ?Found {
-    if (glyphIn(gb, font, code)) |own| return .{ .glyph = own, .font = font };
+    if (glyphIn(gb, font, code)) |own| return .{ .glyph = own, .font = font, .which = code };
     var at = font.fallback;
     var left: u32 = graphics.FONT_FALLBACKS;
     while (at) |fallback| : (at = fallback.fallback) {
         if (left == 0) break;
         left -= 1;
-        if (glyphIn(gb, fallback, code)) |theirs| return .{ .glyph = theirs, .font = fallback };
+        if (glyphIn(gb, fallback, code)) |theirs| return .{ .glyph = theirs, .font = fallback, .which = code };
     }
     return null;
 }
@@ -434,6 +438,10 @@ pub fn slantOf(font: *const TextFont, style: graphics.FontStyle, line: i32) i32 
 pub const Measure = struct {
     /// How far the point moves: the advances added up.
     width: i32 = 0,
+    /// The same in 64ths of a pixel before it is rounded: for a text
+    /// laid out from advances in 64ths (`RPTAG_FractionalText`) what
+    /// they come to, else `width` times 64 (`TextLength64`).
+    exact: i32 = 0,
     /// The leftmost and one past the rightmost column the text touches,
     /// ink or paper: the paper is the advances, the ink can reach back
     /// by a negative `left` and on past the end by bold and a lean.
@@ -453,6 +461,7 @@ pub fn grow(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i32) 
     var next = m;
     const at = m.width;
     next.width = at + glyph.advance + extra;
+    next.exact = m.exact + (glyph.advance + extra) * 64;
     next.max_x = @max(next.max_x, next.width + lean);
     if (glyph.width != 0 and glyph.rows != 0) {
         const ink_left = at + glyph.left;
@@ -471,6 +480,7 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
     const first = grow(.{}, glyph, extra, smear, lean);
     return .{
         .width = first.width + m.width,
+        .exact = first.exact + m.exact,
         .min_x = @min(first.min_x, m.min_x + first.width),
         .max_x = @max(first.max_x, m.max_x + first.width),
     };
@@ -478,7 +488,9 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 
 /// What the `count` bytes of `string` take in `font` with `style`: the
 /// glyphs the font's hook shapes the text into, or each character
-/// measured as the glyph it is drawn with, a fallback's included.
+/// measured as the glyph it is drawn with, a fallback's included. In a
+/// column, along it; null there when the text could not be laid out -
+/// no memory, or more than a megabyte of it.
 ///
 /// INPUTS:
 /// - `gb` - the library.
@@ -486,12 +498,18 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
 /// - `style` - the RastPort's style; what a font already is is left out.
 /// - `string` - the text, UTF-8.
 /// - `count` - its length in bytes.
-pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32) Measure {
-    if (shaped.wanted(font)) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+/// - `spacing` - the RastPort's letter and word spacing (`spacingOf`).
+/// - `way` - how the text reads and stands (`wayOf`): read from right
+///   to left, laid out so and measured from its left end as it is
+///   drawn; in a column, laid out as `Text` sets it there.
+pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, spacing: shaped.Spacing, way: shaped.Way) ?Measure {
+    if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
+            shaped.spaceOut(line.placed, string[0..count], spacing, way);
             return shaped.measure(font, style, line.placed);
         }
+        if (way.column()) return if (count == 0) .{} else null;
     }
     var look = lookOf(font, font, style);
     var m = Measure{};
@@ -503,6 +521,53 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
         m = grow(m, found.glyph, look.extra, look.smear, look.lean);
     }
     return m;
+}
+
+/// The letter and word spacing a RastPort puts into its text.
+pub fn spacingOf(rp: *const RastPort) shaped.Spacing {
+    return .{ .letter = rp.letter_spacing, .word = rp.word_spacing };
+}
+
+/// Whether a RastPort's text is read from right to left
+/// (`RPTAG_TextDirection`).
+pub fn rightToLeft(rp: *const RastPort) bool {
+    return rp.text_direction == graphics.TEXTDIR_RIGHT_TO_LEFT;
+}
+
+/// How a RastPort's text reads and stands: `RPTAG_TextDirection` and
+/// `RPTAG_TextOrientation` - and whether it is set from advances in
+/// 64ths, `RPTAG_FractionalText`.
+pub fn wayOf(rp: *const RastPort) shaped.Way {
+    return .{
+        .rtl = rightToLeft(rp),
+        .orientation = shaped.Orientation.of(rp.text_orientation) orelse .horizontal,
+        .fractional = rp.fractional_text,
+        .fraction = if (rp.fractional_text) rp.text_fraction else 0,
+    };
+}
+
+/// What `TextExtent` answers for a text in a column that takes `room`
+/// along it in `font`: `room.width` along, the line's height across,
+/// and the box the text is drawn in - the line's rows turned, along the
+/// text and its ink - from the cursor in the RastPort's own directions.
+pub fn columnExtent(font: *const TextFont, way: shaped.Way, room: Measure) graphics.TextExtent {
+    // Read from right to left, the text lies behind the point; set from
+    // 64ths, the point lies past the cursor by its fraction.
+    const from: i32 = (if (way.rtl) -room.width else 0) + way.lead();
+    const across = way.across(font);
+    const near = from + room.min_x;
+    const far = from + room.max_x;
+    const up = way.orientation.upward();
+    return .{
+        .width = room.width,
+        .height = font.image.height,
+        .extent = .{
+            .min_x = across.min,
+            .min_y = if (up) -far else near,
+            .max_x = across.max,
+            .max_y = if (up) -near else far,
+        },
+    };
 }
 
 /// Which styles can still be asked for: the ones the font was not already
@@ -519,8 +584,8 @@ pub fn softStyles(font: *const TextFont) graphics.FontStyle {
 }
 
 /// A font's own description, as `WeighTAMatch` compares it: its name,
-/// height and drawn styles, and its image's flags with where it came
-/// from.
+/// height and drawn styles, its image's flags with where it came from,
+/// and its tags.
 ///
 /// INPUTS:
 /// - `font` - the font.
@@ -530,6 +595,7 @@ pub fn attrOf(font: *const TextFont) graphics.TextAttr {
         .y_size = font.image.height,
         .style = font.image.style,
         .flags = font.image.flags | font.flags,
+        .tags = font.tags,
     };
 }
 

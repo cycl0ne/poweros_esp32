@@ -38,11 +38,13 @@ const Object = classes.Object;
 const Base = gadgets.Base;
 
 /// The library the class is in; its ROM tag is `Library.resident_tag`.
+/// 1.1: a photo stood up as its Exif (`EXIF`) says the camera was held
+/// (`PDTA_Orientation`, picture.datatype 1.2).
 pub const Library = gadgets.ClassLibrary(.{
     .name = "webp.datatype",
     .version = 1,
-    .revision = 0,
-    .date = "21.11.2026",
+    .revision = 1,
+    .date = "03.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{pic.PICTURE_LIBRARY},
     .Instance = Data,
@@ -205,6 +207,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 },
             };
             const failure = readFile(base, cl, obj, bytes);
+            // The photo stood up as the camera was held, once its
+            // pixels are in (picture.datatype 1.2).
+            if (failure == 0) {
+                if (decode.exifOf(bytes)) |tiff| subclass.setOrientation(ib, cl, obj, datatypes.exif.orientation(tiff));
+            }
             base.sys_base.FreeVec(bytes.ptr);
             if (failure != 0) {
                 _ = dl.SetIoErr(failure);

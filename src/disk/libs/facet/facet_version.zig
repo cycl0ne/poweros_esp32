@@ -9238,4 +9238,743 @@ pub const LIBRARY_VERSION = 1;
 /// the same. And Restrict telling two buffers' places apart for
 /// nir_opt_copy_prop_vars (nir_deref.c:679-684), facet forwarding no store
 /// to a buffer (both V3D-only).
-pub const LIBRARY_REVISION = 286;
+/// 287: **NoContraction**, the decoration of an operation computed as it
+/// is written, which the V3D's profile refused. glslang gives it to each
+/// operation of a `precise` value and of what that value is computed of.
+/// - vtn makes the builder nir_fp_exact for an ALU or a GLSL.std.450
+///   instruction whose result is decorated (vtn_handle_fp_fast_math,
+///   vtn_alu.c:474-487; :772; vtn_glsl450.c:632): each NIR instruction it
+///   builds of it is exact. It warns of a member's and ignores it
+///   (spirv_to_nir.c:1705-1710), and of a variable's or a type's
+///   (vtn_variables.c:1481-1485; spirv_to_nir.c:1920-1924).
+///   `compile.Step.exact`, and `exact_negation` of a sub, vtn's
+///   fadd(a, fneg(b)), two instructions.
+/// - nir_algebraic gives `~` and `(contract)` to every node of a pattern
+///   (nir_algebraic.py:396, :414-421, :489-495), and nir_search matches
+///   neither of an exact instruction (nir_search.c:332-335): the rules
+///   that factor (nir_opt_algebraic.py:246), cancel (:271-272) and
+///   contract (:275) leave an exact operation be, whichever of the
+///   pattern's it is. What a rule builds is exact where anything it
+///   matched was (nir_search.c:423). The `nsz` and `nnan` rules still
+///   apply: x + -x is 0 (:267), x * 0.0 is 0 (:277).
+/// - nir_opt_cse keeps the first of two equal instructions, exact where
+///   either was (nir_instr_set.c:859-864), and makes two fnegs of one float
+///   one under two subs of other first operands too
+///   (`compile.Order.negationsShared`). nir_lower_alu_to_scalar gives each
+///   float the vector's exactness (nir_lower_alu_width.c:113).
+/// - An exact fdot is summed from its first float (lower_fdot's
+///   reverse_order, :167); an exact flrp is x(1 - t) + yt
+///   (replace_with_strict, nir_lower_flrp.c:96-118, :383-390); an exact
+///   normalize keeps v times frcp(frcp(frsq(d))) (nir_builtin_builder.h:
+///   194-197; nir_opt_algebraic.py:1918, :1921), as :1919 is `contract`.
+/// - Fixed: :1919, frcp(frcp(a)) to a, had no port: the walk made an
+///   inexact normalize v times frsq(d) itself, and 1.0 / (1.0 / x) kept
+///   two frcps. The rule is `compile.Order.floatRule`'s now, and a
+///   normalize is built in Mesa's shape.
+/// Left out (each V3D-only):
+/// - A mix's flrp lowered at the walk, not after v3d_optimize_nir
+///   (vir.c:2077-2085), so before nir_opt_cse could give it another's
+///   exactness: 1.288.
+/// - A selection flattened at the walk, where Mesa's first round of
+///   nir_opt_cse sees its arms apart, before nir_opt_peephole_select
+///   (nir_to_vir.c:2264-2280): an fneg or an operation exact in one arm
+///   makes its twin in the other exact here in that round, which can keep
+///   a sum Mesa's first round cancels.
+/// - A vector kept whole until a rule makes one of its floats constant,
+///   where Mesa's is an instruction a float from the first round: an
+///   exact fneg of one of its floats makes no other fneg of that float
+///   exact here.
+/// - vtn leaves the builder exact after a decorated instruction until the
+///   next ALU one, so the bcsel of an OpSelect after it is exact
+///   (vtn_handle_select, spirv_to_nir.c:5884-5932). No rule reads a
+///   bcsel's; facet gives an OpSelect none.
+/// - Exactness of comparisons and conversions, which no rule here reads.
+/// Correction to 285: Mesa's tree does call nir_propagate_invariant, in
+/// vk_nir.c:347 on v3dv's path: 1.289 ports it.
+/// 288: **GLSL's mix kept a flrp through v3d's loop of passes.** vtn makes
+/// FMix a flrp (vtn_glsl450.c:177), and v3dv's lower_flrp32
+/// (v3dv_pipeline.c:196) has nir_lower_flrp lower it only after
+/// v3d_optimize_nir (vir.c:2077-2085), so the loop's rules of a flrp take
+/// it and the late ones what it is lowered to. Until 1.287 the walk
+/// lowered it, so none of them did and nir_lower_flrp's choices were not
+/// made. `compile.Tag.lerp`.
+/// - The loop's rules of a flrp, in nir_opt_algebraic's order: by 0.0,
+///   -0.0 or 1.0, of one value twice, from 0.0 or -0.0 (:317-322); of a
+///   sum of x (:325, :495), by a b2f (:493), of two sums or two products
+///   sharing an operand (:496, :519), of a product of x (:497), to 0.0
+///   (:521), and of a NaN (:3558-3561) (`compile.Order.lerpRule`). The
+///   bcsel of two flrps alike in two of their three, the flrp of the
+///   bcsel of the third (:3483-3488, `lerpsHoisted`), exact where either
+///   was (nir_search.c:423). Late, 1.0 + c(b - 1.0) is (1.0 - c) + bc
+///   (:4168, `lerpLate`).
+/// - nir_lower_flrp in full for a device without ffma (have_ffma false,
+///   nir_lower_flrp.c:335, nir.h:7774-7779; always_precise false, vir.c:
+///   2084-2085): convert_flrp_instruction's
+///   choices (:329-551), exact x(1 - t) + yt, x and y constants no more
+///   than 11 apart by frexpf's exponents x + t(y - x), x 1.0
+///   (1.0 - t) + yt and x -1.0 (-1.0 + t) + yt (replace_with_expanded_ffma_and_add,
+///   :146-178), y 1.0 or -1.0 x(1 - t) + yt, another flrp of the same
+///   t and x or y (get_similar_flrp_stats, :294-326) x(1 - t) + yt, t
+///   constant the same, else x + t(y - x); each built in its order with
+///   constants folded (constant_fold_alu, :560), and the dead flrps taken
+///   out only once all are lowered (:610-611), so the counts of the last
+///   see the first. A vector flrp is lowered whole where each float makes
+///   one choice, no operand is partly constant and no two floats would
+///   share an instruction, else a float at a time, as
+///   nir_lower_alu_to_scalar has Mesa's (v3dv_pipeline.c:404) and
+///   nir_opt_cse makes what two share one.
+/// - (('fmul(is_used_by_non_fsat)', ('fneg', a), b), ('fneg', ('fmul', a,
+///   b))) (:2409), which :521's x + (-x)t needs to be Mesa's x - xt. The
+///   cube gradient's fneg and two of the matrix test's are fsubs now.
+/// - Fixed: 1.287's left-out, a mix's flrp lowered at the walk before
+///   nir_opt_cse could give it another's exactness.
+/// Left out (each V3D-only):
+/// - The rules of two operations (:325, :495-497, :519) take a vector
+///   flrp whole, where Mesa's scalar flrps take each float that matches:
+///   a vector some of whose floats match and some not keeps them.
+/// - The hoists take flrps of a float; a vector flrp's float in a bcsel is
+///   not hoisted.
+/// - get_similar_flrp_stats compares SSA values; facet compares floats,
+///   so equal constants of two blocks, which nir_opt_cse leaves two, are
+///   one here.
+/// - :493's b2f is matched whatever its exactness; facet's b2f is never
+///   exact (1.287's left-out of an OpSelect).
+/// - The late bcsel of two fadds (:4170-4174) is still not ported.
+/// 289: **nir_propagate_invariant, ported.** vk_spirv_to_nir runs it
+/// (vk_nir.c:347) after inlining and the passes before it (:301-325),
+/// before nir_lower_vars_to_ssa, so variables are still variables and
+/// phis vtn's own (vtn_cfg.c:539-596). From each invariant output it
+/// finds the values it is computed of, back to where they start, and
+/// makes each ALU instruction among them exact (nir_propagate_invariant.c:
+/// 154-162), which no inexact rule takes. Until 1.288 an Invariant
+/// changed nothing. `driver/v3d/invariance.zig` (*facet-wide*) finds them
+/// of the words before the walk, which reads them as it reads
+/// NoContraction (`compile.Work.invariance`).
+/// - The seeds: each Input and Output variable decorated Invariant, and
+///   each member of a block so decorated, which
+///   nir_split_per_member_structs makes a variable of its own (vk_nir.c:
+///   325); through a decoration group too. Invariant is allowed only
+///   there (VUID-StandaloneSpirv-Invariant-04677), so no image or buffer
+///   is a seed.
+/// - add_var (:74-96): a variable an invariant value is loaded from is
+///   invariant, and each value stored to it, by a second round where the
+///   store comes first (:274-292). A float stored into a vector of a
+///   variable that is not a storage buffer is a load, an insert and a
+///   store (vtn_local_store, vtn_variables.c:733-748), whose index is
+///   invariant too. An image read invariant makes the image stores of
+///   its kind invariant by their modes (:127-148, :171-232).
+/// - Values a leaf at a time, as vtn's trees hold them: a struct's
+///   members, an array's elements and a matrix's columns apart, a vector
+///   whole. vtn computes a matrix a column at a time (vtn_alu.c:45-114),
+///   so a column that is not invariant is not exact. A product of
+///   transposes is the transpose of a product no id names (:69-77,
+///   :216-223), whose columns are kept beside it; a transpose of a
+///   transpose is the matrix (spirv_to_nir.c:4486-4489).
+/// - The walk: an ALU step of an invariant id is exact; a matrix's
+///   products, outer products and inverse a column at a time; ModfStruct's
+///   fraction's fsub (vtn_glsl450.c:546-562).
+/// Corrections:
+/// - To 285: a member's Invariant does reach its variable
+///   (var_decoration_cb, vtn_variables.c:1749-1752, walked from the
+///   block's type at :2352-2354); spirv_to_nir.c:1720-1722 ignores it on
+///   the type alone.
+/// - To 287: a bcsel is never exact. propagate_invariant_instr and the
+///   builder give an instruction only the controls its op takes
+///   (nir_op_valid_fp_math_ctrl, nir.h:1743-1746), and bcsel's are none,
+///   no type of it being a float (nir_opcodes.py:111-117, :1252-1254). An
+///   OpSelect left without is no left-out.
+/// - To 288: nor is a b2f, whose op takes preserve_sz alone
+///   (nir_opcodes.py:387-388): :493's matching any b2f is Mesa's own.
+/// Left out:
+/// - Modf and Frexp of a pointer and InterpolateAt*, which the walk
+///   refuses; the pass marks only the indexes of a pointer they are given
+///   (*V3D-only*).
+/// - An array whose length is a specialization constant is one leaf
+///   (*facet-wide*).
+/// - The phis nir_repair_ssa would add are vtn's variables here, the same
+///   values (*facet-wide*).
+/// - `compile`, the hand-made path of a module without a pipeline,
+///   reads no Invariant (*V3D-only*).
+/// 290: **The Component decoration.** vtn reads it as an input's or
+/// output's location_frac, the float of its location its first is
+/// (vtn_variables.c:1410-1412); until 289 a module with it was refused.
+/// What vtn and nir_assign_io_var_locations make of it is *facet-wide*;
+/// the slots and the VPM are the V3D's.
+/// - Fragment inputs: the variables of a location share its
+///   driver_location (nir_linking_helpers.c:1546-1552), read by it and
+///   their Component a float at a time (driver_location_compare,
+///   nir_to_vir.c:2371-2376; emit_fragment_input, :1123-1131). A float no
+///   variable is at is no varying (`order`).
+/// - The vertex key holds the floats the fragment program reads, a bit
+///   each (`VertexKey.read_floats`, `readFloats`), as used_outputs holds
+///   slots and components (v3dv_pipeline.c:1461-1473). The vertex program
+///   stores each at its slot among them, none it does not read
+///   (v3d_nir_lower_vs_early, vir.c:1093-1130), in the order of location
+///   * 4 + Component (nir_move_output_stores_to_end).
+/// - Attributes: the variables of a location share it, each read from
+///   its first plus its Component (nir_to_vir.c:2948-2961), the VPM given
+///   one more than the highest float read (:2398-2410).
+/// - Colours: the variables at a location are one vector
+///   (nir_opt_vectorize_io_vars, v3dv_pipeline.c:383-384; `colorOf`), a
+///   float none stores into 0.
+/// - Refused, as spirv-val reports them: a Component above 3
+///   (VUID-StandaloneSpirv-Component-04920) or past its location's four
+///   floats (-04921); two inputs at one float (VUID-StandaloneSpirv-
+///   OpEntryPoint-08721) or two outputs (-08722); floats and words at
+///   one colour.
+/// Correction to 287: the profile's list of what it has taken since 266
+/// did not get NoContraction.
+/// Left out:
+/// - A member's Component, refused with the user I/O blocks it would be
+///   in (*facet-wide*).
+/// - A colour of fewer than four floats, as before (*V3D-only*).
+/// - `compile`, the hand-made path of a module without a pipeline,
+///   refuses Component (*V3D-only*).
+/// 291: **Kept loops.** A loop nir_opt_loop_unroll leaves is a loop in
+/// the program, ntq_emit_uniform_loop's (nir_to_vir.c:4741-4757): its
+/// header's phis, the way back a branch to the header, each break a
+/// branch on all lanes of those dispatched (ntq_emit_uniform_if,
+/// :4381-4446; ntq_emit_uniform_jump, :4610-4614). Until 290 one was
+/// refused. Which loops are kept is *facet-wide*, process_loops'
+/// (nir_opt_loop_unroll.c:990): one the shader asks not to unroll
+/// (DontUnroll, :1024), one of no limiting terminator, whose count is a
+/// push constant's or a uniform buffer's, which nir_range_analysis has no
+/// case for (:1112-1114; try_find_limit, nir_loop_analyze.c:558-601),
+/// and one over the 16 trips or the cost check_unrolling_restrictions
+/// allows (:1116-1117), the walk read again from the start with it kept.
+/// - What the loop is: glslc's do-while (vtn's do_while, vtn_structured_
+///   cfg.c:1225-1236), a break in an arm, with an else either way round
+///   (opt_loop_terminator, nir_opt_loop.c:122-174; opt_if_simplification,
+///   nir_opt_if.c:741-782), a continue in an arm, a merge block glslc -O
+///   puts before the loop's last blocks, read where vtn's loop ends
+///   (structured_post_order_traversal, :275-283), and in a function, the
+///   inliner moving those blocks with the loop.
+/// - The header's phis a float each, of OpPhis and of the variables the
+///   loop stores, coalesced where they do not interfere and copied at the
+///   way in and the way back (resolve_parallel_copy, nir_from_ssa.c:
+///   718-906); the flags pushed again at the header (flags_temp, :4779);
+///   the TMU flushed at each block's end and before each jump (:4677-4689,
+///   :4658-4667).
+/// - A varying or a system value made once is made again where the walk
+///   is in no region of the first (`madeHere`), as ntq_emit_load_input
+///   makes a MOV of the varying at each load (:2960-2977): one first read
+///   in a loop's body, which a count of 0 passes over, is not read past
+///   the loop.
+/// Correction to 171: the same of a kept selection's arm. A varying or a
+/// system value first read in an arm and read again past the selection or
+/// in the other arm read the first arm's, which no lane had made where a
+/// branch passed over that arm: a vertex program's place loaded in each
+/// arm (glslc_outputs_kept_vert) is 69 instructions, not 67.
+/// Correction to 172: glslc_bounded and glslc_costly, refused since, are
+/// loops.
+/// Left out:
+/// - A divergent loop, and a break or a continue under the execute mask
+///   (ntq_emit_nonuniform_loop, :4694-4738; ntq_emit_jump) (*V3D-only*).
+/// - A loop in a loop or in a selection's arm, a return or a switch in a
+///   loop (nir_lower_returns; vtn's needs_nloop) (*facet-wide*).
+/// - A loop of a known trip count with a break besides its test, which
+///   complex_unroll unrolls (nir_opt_loop_unroll.c:337-463): refused as
+///   since 172 (*facet-wide*).
+/// - A value the breaks leave different (a phi past the loop), a header
+///   phi of bools, arrays and scratch in a kept loop (*facet-wide*).
+/// - A continue deeper than one if, a second, or in an else arm; a loop
+///   no break leaves or whose test is a constant; an if both of whose arms
+///   break, whose merge block glslc -O0 makes OpUnreachable, which the
+///   inliner refuses (*facet-wide*).
+/// - nir_opt_loop's peel_initial_break, merge_terminators and
+///   merge_break_continue, and nir_opt_gcm, on a kept loop
+///   (*facet-wide*).
+/// - `compile`, the hand-made path of a module without a pipeline, keeps
+///   no loop (*V3D-only*).
+/// 292: **Divergent loops, and phis past a loop.** A kept loop a lane may
+/// leave at another break than the rest is ntq_emit_nonuniform_loop's
+/// (nir_to_vir.c:4694-4738; *V3D-only*): its execute set to 0 where it
+/// begins, its first block activating the lanes whose execute is that
+/// block's index, each break a MOV of the break block's index into the
+/// execute of the lanes still running (ntq_emit_jump, :4576-4584), and at
+/// its end the lanes a continue left made 0 again and the way back an
+/// ANYA of the lanes dispatched (V3D_QPU_MSFIGN_P). A selection in it is
+/// nonuniform, and its stores and loads are under the mask. Until 291
+/// such a loop was refused.
+/// - Which loops differ is *facet-wide*, nir_divergence_analysis's: one
+///   with a break in a selection on a condition that differs (visit_jump,
+///   :1351-1365). A value made in it, not the same on every trip
+///   (instr_is_loop_invariant, :1389-1415; src_invariant, :121-136;
+///   visit_if_merge_phi, :1596-1602), differs where it is read past it
+///   (nir_src_is_divergent, :65-105): a selection on the counter is
+///   nonuniform there, and an index of a uniform buffer read through the
+///   TMU, not by ldunifa.
+/// - A value the breaks leave different, of any kept loop, is a phi past
+///   it, a float each, each break's by the block it leaves from
+///   (*facet-wide*), divergent where the loop is and its breaks bring
+///   different values (visit_loop_exit_phi, :1548-1580). Its web is
+///   coalesced with what a break brings where they do not interfere and
+///   are alike in divergence (aggressive_coalesce, nir_from_ssa.c:429),
+///   else copied at the break, under the mask (isolate_phi_nodes_block,
+///   :334-382; ntq_store_def, nir_to_vir.c:808-847). A uniform loop's
+///   break is its if's own jump only where no copy is before it
+///   (nir_block_first_instr, :4383-4389).
+/// - More loops kept (*facet-wide*): a test of no basic induction
+///   variable, whose step is_only_uniform_src does not find uniform
+///   (nir_loop_analyze.c:201-246: load_ubo alone, so an input's or a push
+///   constant's step is none); a limit try_find_limit finds no value of
+///   (:557-601), an operation of no constants alone that is no minimum or
+///   maximum, or a load of an input, a push constant or a buffer; a basic
+///   induction variable whose start or step is no constant (:1288-1300);
+///   and a loop find_loop_terminators makes complex, with a jump in an
+///   if besides the break that ends an arm (:335-397).
+/// - A header phi nothing live reads has no web (dce_block, dce_cf_list,
+///   nir_opt_dce.c:132-212): its floats, and what only they read, are no
+///   longer summed on every trip.
+/// Correction to 291: its left-out "a value the breaks leave different"
+/// is kept. glslc_divergent_break, glslc_divergent_loop, glslc_exit_value
+/// and assembled_deferred_exit_value, refused at 291, are loops. And
+/// glslc_kept_three_loops's first loop summed the colour's alpha, which
+/// nothing read, in a register of its own.
+/// Left out:
+/// - A loop in a loop or in a selection's arm, where the loop begins in
+///   nonuniform control flow; a return or a switch in a loop (1.293;
+///   *facet-wide*). The V3D's path for a loop begun under the mask is
+///   written and not reached.
+/// - A test of a logical and or or of comparisons, which
+///   try_find_trip_count_vars_in_logical_op looks into (:1079-1138),
+///   refused (*facet-wide*).
+/// - An unsigned test of a basic induction variable from a start that is
+///   no constant, whose most trips find_trip_count finds without the
+///   start (:1262-1286), refused (*facet-wide*).
+/// - A phi of bools past a loop, and a phi past a loop of more than four
+///   breaks, refused (*facet-wide*).
+/// - A continue deeper than one if, a second, or in an else arm, refused
+///   as since 291 (*facet-wide*); so a continue under the mask, which
+///   ntq_emit_jump makes a MOV of the continue block's index, is never
+///   met (*V3D-only*).
+/// 293: **Loops in loops and in arms.** Of item 3 (a return in a loop, a
+/// switch in a loop, a loop in a loop or in an arm), 293 takes the loops
+/// in loops and in arms, which vtn's needs_nloop for a break before a
+/// case's end builds on; the returns and switches in loops are 294's.
+/// - Which loops Mesa unrolls (*facet-wide*, process_loops,
+///   nir_opt_loop_unroll.c:990-1160): the inner loop first (:1008-1013).
+///   A loop with a loop left in it, of a count, is kept unless it breaks
+///   after its first trip (breaks_after_first_iteration, :1108-1114; its
+///   has_nested_loop set at `exit:`, :1159-1160), so a loop of two trips,
+///   one once peeled, is unrolled with a kept loop in each copy. A loop
+///   whose inner loop was unrolled waits a pass (:1019-1023): the walk is
+///   read again with it unrolled where no loop is left in it
+///   (`unroll_nested`).
+/// - The inner loop judged with the outer's phis not known: a start of
+///   the outer's counter has no count (nir_loop_analyze.c:1294-1300), and
+///   the inner loop is kept. The outer's test, breaks and stores are its
+///   own, not the inner loop's (`InnerLoops`).
+/// - Each kept loop's phis past it and its breaks' values kept apart
+///   from the loops around it while it is read (`kept_saves`).
+/// - A loop in a selection's arm: kept, the arm of more than one block,
+///   which nir_opt_peephole_select does not flatten (nir_opt_peephole_
+///   select.c:539-542), nor nir_opt_collapse_if through it (:413-428). An
+///   unrolled loop in an arm leaves blocks it may flatten. In nonuniform
+///   control flow the loop is ntq_emit_nonuniform_loop's (nir_to_vir.c:
+///   4787; *V3D-only*), under the selection's execute, which it leaves as
+///   it was (:4697-4700, :4733-4736): 292's path, reached now.
+/// - Divergence (*facet-wide*): a divergent inner loop in a uniform outer
+///   one has an execute of its own, a uniform inner one under a divergent
+///   outer one runs under the outer's.
+/// - The program laid out with a loop around those that begin at the
+///   same step (*V3D-only*).
+/// Correction to 172: glslc_loop_in_loop, refused since, is unrolled,
+/// both loops, the outer one of one trip once peeled.
+/// Left out:
+/// - A return or a switch in a loop, and a break before a case's end
+///   (nir_lower_returns; vtn's needs_nloop) (*facet-wide*; 294).
+/// - An outer loop's counter stepped in a loop in it, where Mesa unrolls
+///   that loop and finds the outer's count in its next pass: refused
+///   (*facet-wide*). Where the inner loop is kept, both are.
+/// - An unsigned loop from a start that is no constant, a loop in it
+///   unrolled, which only complex_unroll_single_terminator would take
+///   (:1151-1155): refused, as at the top level since 292 (*facet-wide*).
+/// - A conditional branch of no selection past a loop in an arm, refused
+///   (*facet-wide*).
+/// - As since 292: a test of a logical operation, an unsigned test from
+///   a start that is no constant, a phi of bools past a loop or one of
+///   more than four breaks, a continue deeper than one if, complex_
+///   unroll's loops of a known count, arrays and scratch in a kept loop,
+///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+/// 294: **Switches in loops.** Of item 3, 294 takes the switches in
+/// loops; a return in a loop and a break before a case's end, which both
+/// need vtn's loop around a case and a phi of bools past the loop, are
+/// 295's.
+/// - A switch in a loop's body or continue construct (*facet-wide*): no
+///   NIR node, each case an if in the loop's words on the ior of the
+///   selector's ieqs of its literals, the default's on the inot of the
+///   ior of the others' (vtn_structured_cfg.c:1697-1736, :1428-1455), as
+///   a switch outside a loop is since 279. A case's branch to the loop's
+///   continue target or merge block is the innermost loop's continue or
+///   break (:840-853), a jump in the case's if. The merge block's code
+///   goes on past the last if; where the merge block is a loop's header,
+///   the ifs branch to it. In a loop that is unrolled, each copy's ifs on
+///   a constant are taken out, and a case falling into the next is vtn's
+///   fallthrough variable (:1708-1709, :1218, :1723-1726).
+/// - In a uniform loop, a switch on a value that differs makes
+///   nonuniform ifs, ntq_emit_nonuniform_if's under the execute mask
+///   (nir_to_vir.c:4562-4570; *V3D-only*), as any if.
+/// - nir_opt_algebraic's iand of a bool and its inot, false, and ior,
+///   true (nir_opt_algebraic.py:1727, :1731; *facet-wide*): a switch's
+///   merge phi, once flattened, selects on both.
+/// Correction to 292: a selection flattened before a break, on the inot
+/// of the break's condition, has its bcsels rebuilt on the condition
+/// (bcsel(inot(a), b, c) to bcsel(a, c, b), :978), and nir_search
+/// rewrites every use of the value it replaces (nir_search.c:733). The
+/// walk left a phi past the loop naming the step it took out, which the
+/// layout renamed to none, and the compile stopped on an index out of
+/// bounds: a panic, which halts the board. glslc_loop_break_after_select
+/// is that loop.
+/// Correction to 279: glslc_switch_in_loop, refused since, is unrolled,
+/// each case an if on a constant.
+/// Left out:
+/// - A return in a loop, and a break out of a case before its end, which
+///   vtn wraps in a loop of its own (lower_returns_in_loop,
+///   nir_lower_returns.c:83; needs_nloop, vtn_structured_cfg.c:868-876):
+///   refused (*facet-wide*; 295).
+/// - A case falling into the next in a kept loop: vtn's fallthrough
+///   variable, a bool stored in a kept loop, refused (*facet-wide*).
+/// - A switch in a loop whose merge block no case reaches, OpUnreachable
+///   or not, which vtn never reads: refused (*facet-wide*).
+/// - A continue in an if in a case: a continue deeper than one if,
+///   refused as since 291 (*facet-wide*).
+/// - vtn stores a fallthrough variable's false before the switch's
+///   header block's code; the walk's inlined words store it before the
+///   first case's if. No instruction between reads it: the same program.
+/// - As since 293: an outer loop's counter stepped in a loop Mesa
+///   unrolls, an unsigned loop from a start that is no constant with a
+///   loop in it unrolled, and a conditional branch of no selection past a
+///   loop in an arm; as since 292, a test of a logical operation, an
+///   unsigned test from a start that is no constant, a phi of bools past
+///   a loop or one of more than four breaks, complex_unroll's loops of a
+///   known count, arrays and scratch in a kept loop, nir_opt_loop's other
+///   passes and nir_opt_gcm (*facet-wide*); the hand-made path keeps no
+///   loop (*V3D-only*).
+/// 295: **Returns in loops, a break before a case's end, and bools past
+/// a loop.** The rest of item 3.
+/// - A return in a loop (*facet-wide*): nir_lower_returns' break
+///   (lower_returns_in_block, nir_lower_returns.c:216-223), the value
+///   stored to the return variable and the flag set, in the inlined
+///   words; what follows the loop predicated on the flag
+///   (lower_returns_in_loop, :83-102; predicate_following, :48-80). In a
+///   loop in a loop, the loop around is broken on the flag in a block of
+///   its own, which the inner loop's breaks go to ahead of its merge
+///   block, whatever that block heads; past a loop in a case of a switch
+///   in a loop, in its merge block. A return in a case of a switch in a
+///   loop, or in an if there, breaks the same way, and glslc -O's
+///   merge-return comes to the same code.
+/// - A break out of a case before its end (*facet-wide*): vtn's loop of
+///   the case (needs_nloop, vtn_structured_cfg.c:869-876, :1729-1733) is
+///   taken away as v3d's nir_opt_loop and nir_opt_loop_unroll take it
+///   (opt_loop_merge_break_continue, opt_loop_last_block,
+///   is_block_singular; nir_opt_loop.c:69-98, :208-299, :18-24;
+///   wrapper_unroll, nir_opt_loop_unroll.c:547-608): what follows an if
+///   with an arm that breaks goes into its other arm, and the breaks left
+///   at the arms' ends go. vtn's break at the loop's end is not made:
+///   opt_loop_last_block takes it away as trivial, then walks the block
+///   as one that ends in no jump (:219-232), which `lastBlock` does at
+///   once. An inner if whose then arm is empty, which
+///   nir_opt_collapse_if does not take (nir_opt_peephole_select.c:
+///   426-428), is flattened.
+/// - Bools in kept loops (*facet-wide*): one stored in a kept loop, as
+///   vtn's fallthrough variable or a flag is, and a phi of bools past a
+///   loop, each break's ~0 or 0 moved into the phi's register under the
+///   execute mask (*V3D-only*: the moves).
+/// Correction to 294 and 292: glslc_switch_return_in_loop and its _o0,
+/// glslc_switch_mid_break_in_loop_o0, glslc_switch_loop_falls_o0 and
+/// glslc_divergent_bool_exit, refused, are kept; glslc_switch_mid_break
+/// and glslc_switch_merged_returns (279) come to what GLSL says, cell by
+/// cell.
+/// Left out:
+/// - A return or a break in a loop of a count: a second terminator,
+///   which only complex_unroll would take, as since 292
+///   (glslc_return_in_loop, glslc_broken; *facet-wide*).
+/// - A kept loop with a loop in it that a return or a break leaves
+///   (`loopScan`): refused, the inlined words made all the same
+///   (*facet-wide*).
+/// - A case that breaks before its end and returns, or holds a loop's
+///   jump: refused (*facet-wide*).
+/// - A case whose break is left after nir_opt_loop, as where the block
+///   past an if holds a phi, which is_block_singular does not take: Mesa
+///   keeps the loop, a complex one; refused (*facet-wide*).
+/// - A constant stored in an inner arm of a collapse-shaped if, a phi of
+///   bools at a loop's header, and a kept selection's phi of bools:
+///   refused as before (*facet-wide*).
+/// - The inlined words keep the OpNames of an inlined helper, as since
+///   278: names of ids no longer defined, which spirv-val reports;
+///   facet's compiler reads no name (*facet-wide*).
+/// - As since 294: a switch in a loop whose merge block no case reaches,
+///   and a continue in an if in a case; as since 293: an outer loop's
+///   counter stepped in a loop Mesa unrolls, an unsigned loop from a
+///   start that is no constant with a loop in it unrolled, and a
+///   conditional branch of no selection past a loop in an arm; as since
+///   292: a test of a logical operation, an unsigned test from a start
+///   that is no constant, a phi of more than four breaks, complex_
+///   unroll's loops of a known count, arrays and scratch in a kept loop,
+///   nir_opt_loop's other passes and nir_opt_gcm (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+/// 296: **complex_unroll: loops of a count with one more way out.** A
+/// for or while loop of a count with a break or a return besides its
+/// test, refused since 292, is unrolled as Mesa unrolls it.
+/// - The unroll (*facet-wide*): complex_unroll (nir_opt_loop_unroll.c:
+///   337-456) on the words, before the walk reads them (`unroll.zig`):
+///   each copy of the body in the other arm of the second terminator's
+///   if in the copy before (complex_unroll_loop_body, :236-293;
+///   move_cf_list_into_loop_term, :211-219), the copies the trip count
+///   once peeled and one more (:355-386). The break is the arm's, or the
+///   if's own branch to the loop's merge block. Each copy has ids of its
+///   own and each decoration of the loop's ids; what the loop leaves is
+///   a phi in the merge block of each copy's if. Blocks of one
+///   predecessor ending in an OpBranch are joined first, as NIR's are.
+/// - Which loops (*facet-wide*): as process_loops chooses (:1108-1157):
+///   two terminators, the count's known (:1123-1146); a trip's cost,
+///   measured as `checkLoopCost` measures one, times the trip count,
+///   within max_unroll_iterations * 26 (check_unrolling_restrictions,
+///   :898-931), or the loop kept and the words made again without that
+///   unroll; an Unroll loop control past the cost, DontUnroll kept
+///   (:901-905); a loop with a loop in it once the loops in it are
+///   unrolled (:1112-1114, :1160). A break in an if in an arm is no
+///   trivial loop if: kept (nir_loop_analyze.c:361-364).
+/// - `most_nesting` is 8 + max_unroll_iterations + 1 = 25, the ifs a loop
+///   of 16 trips is nested in; eight such loops a program
+///   (`ComplexTrips.most_complex`). Mesa sets neither (*facet-wide*).
+/// - 34 references, 7 new host tests (V3D: 675), 28 mutants each failing
+///   a test. FacetBoth 1.142: "shipped complex loops", at -O.
+/// Left out:
+/// - Three terminators, which process_loops keeps (:1125, :1151); a break
+///   on the counter, simple_unroll's (nir_loop_analyze.c:1356-1362;
+///   :1119-1120); a do-while loop of a count with a break; a break on a
+///   bool the loop stores into, a phi, which Mesa keeps a complex loop
+///   (nir_loop_analyze.c:369-372): each refused (*facet-wide*).
+/// - spirv-opt's phi of an OpUndef at -O is 0, as before: one select
+///   more than nir_opt_undef leaves (*facet-wide*).
+/// - An Unroll loop control past the walk's 512 steps or 25 nested
+///   selections, and a ninth such loop in a program: refused, where Mesa
+///   unrolls (*facet-wide*).
+/// - As since 295: a kept loop with a loop in it that a return or a
+///   break leaves, a case that breaks before its end and returns or
+///   holds a loop's jump, a case whose break is left after nir_opt_loop,
+///   a constant stored in an inner arm of a collapse-shaped if, a kept
+///   selection's phi of bools, and the OpNames of an inlined helper; as
+///   since 294, 293 and 292, the rest of 295's list but complex_unroll's
+///   loops (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+/// 297: **Continues taken out, and 296's loops in loops as
+/// process_loops takes them.** A continue anywhere in a loop's body is
+/// taken out as Mesa takes it out.
+/// - The lowering (*facet-wide*): nir_lower_continue_constructs
+///   (nir_lower_continue_constructs.c:317-372), which spirv_to_nir runs on
+///   each function (spirv_to_nir.c:7522), on the words before the walk
+///   reads them (`functions.zig`'s `treeLoop`, `Continues`). A loop's body
+///   is read into a tree, and each continue taken out, the loop's flag set
+///   in its place: what follows the selection it ends an arm of moves into
+///   the other arm, or into an if on the flag where it ended an arm of one
+///   nested deeper (nir_simplify_loop, lower_jumps_in_if,
+///   lower_jumps_in_cf_list; :107-270). Nothing follows an if both of
+///   whose arms jump (cf_list_ends_in_jump, :89-105). The loop is made
+///   anew from that tree, its continue construct as it was
+///   (`Emit.emitTree`), the flag made only where an if loads it.
+/// - From 291 to 296 the walk took a continue at a loop's top level
+///   itself; it refuses any continue left now.
+/// - Taken out: a continue deeper than one if, in an if in a case
+///   (refused since 294), in a kept loop, of a loop in a loop, in a helper
+///   called twice, of no merge instruction, in a do-while loop, in a loop
+///   whose update is a ternary, in an arm spirv-opt puts past its merge
+///   block, and with a block of the body past the continue construct.
+/// - Found by review, 296's loops in loops as process_loops takes them
+///   (nir_opt_loop_unroll.c:1104-1157, *facet-wide*):
+///   - a complex loop whose count or start is the counter of an outer
+///     loop the walk unrolls: 296 unrolled it for one trip's count in
+///     every trip, wrong values. Refused, where Mesa keeps it until the
+///     outer loop is unrolled and then unrolls each copy;
+///   - one of one trip with kept loops in it is unrolled
+///     (breaks_after_first_iteration, :1104-1114), kept in 296;
+///   - a loop around one kept for its cost is kept too (has_nested_loop,
+///     :1112-1114): the words are made again from the module's, where 296
+///     left it unrolled. Each with the same values.
+/// - 51 references, 5 new host tests (V3D: 680), 38 mutants each failing
+///   a test. FacetBoth 1.143: "shipped continues" and "shipped kept
+///   continues", at -O.
+/// Left out:
+/// - A continue in a loop with a return in its body: left, and refused.
+///   Mesa takes it out before nir_lower_returns runs (vk_nir.c:302); at
+///   -O spirv-opt has made a break of it, which is taken (*facet-wide*).
+/// - A loop whose continue construct's blocks do not follow one another,
+///   or end in a switch, and one whose body is no tree `listOf` reads: its
+///   words whole, a continue in it refused (*facet-wide*).
+/// - complex_unroll's copies as nir_opt_collapse_if nests them, each
+///   copy all of the true arm of the one before: refused by the walk, as
+///   since 159 (*facet-wide*).
+/// - Not checked against Mesa: opt_loop_merge_terminators (nir_opt_loop.c:
+///   649-713) and v3dv's force_indirect_unrolling.
+/// - **Correction** to 296: a loop of a count that breaks on a bool it
+///   stores into, ahead of the body's work (glslc_break_on_stored, _o0,
+///   glslc_break_on_arm_stored_o0), is not kept by Mesa. v3dv's
+///   preprocess runs v3d_optimize_nir with no unroll (v3dv_pipeline.c:
+///   413, :443; nir_to_vir.c:2287, :2344-2348): nir_opt_loop merges the
+///   break's if with the count's test (opt_loop_merge_terminators,
+///   nir_opt_loop.c:648-713) and peels the first trip (:370-377), which
+///   leaves no phi for find_loop_terminators, and nir_opt_loop_unroll
+///   unrolls it by complex_unroll_single_terminator
+///   (nir_opt_loop_unroll.c:1151-1153). Read, not run. Still refused:
+///   that unroll is not ported (*facet-wide*).
+/// - As since 296: three terminators, a break on the counter, a do-while
+///   loop of a count with a break, an Unroll loop control past the walk's
+///   bounds, and spirv-opt's phi of an OpUndef; as since 295, the rest of 296's list but a continue in an
+///   if in a case (*facet-wide*); the hand-made path keeps no loop
+///   (*V3D-only*).
+/// 298: **Loops tested on && and ||, and loops of one break.** A loop
+/// whose test is a logical and or or, refused since 292, and a loop of
+/// no test whose one way out is a break at its top level, are kept where
+/// Mesa keeps them.
+/// - The count (*facet-wide*): find_trip_count (nir_loop_analyze.c:
+///   1141-1366) of such a test, as try_find_trip_count_vars_in_logical_op
+///   reads it (:1080-1132): a loop leaving where the test is false needs
+///   an and, one leaving where it is true an or; each operand a
+///   comparison of two values (nir_loop_analyze.h:96-105) with an
+///   induction variable on one side, the first before the second, the
+///   first of a constant limit taken, else the last found; the count not
+///   exact. A limit no constant is judged as try_find_limit judges it
+///   (:558-601), by `inductionFree`. No count is no limiting terminator
+///   (:1334-1340): the loop is kept.
+/// - The short circuit (`logicalOf`, *facet-wide*): an OpLogicalAnd or
+///   OpLogicalOr; glslc's selection on the first operand whose merge
+///   block has a phi of it and of the second, which the arm computes and
+///   nir_opt_peephole_select flattens; that phi made a variable, as the
+///   continue lowering leaves it, stored at the top level and in the arm
+///   alone (`Shorts`, `ArmStore`). A load in the arm reads what was
+///   stored before the selection (`Defined.arm`). The logical nots of the
+///   selection's condition swap its arms.
+/// - A break of a loop of no test: the then arm's, or the else arm's with
+///   an empty then arm, as opt_if_simplification leaves it (nir_opt_if.c:
+///   741-782). glslc -O's loop merge block ahead of the loop's last
+///   blocks is read past (`merge_passed`). spirv-opt's loop test made the
+///   way to the continue target, where the header tests nothing, is no
+///   second terminator (`Continues.endsBody`).
+/// - Which loops (*facet-wide*): no count, or one over
+///   max_unroll_iterations + 1, of no Unroll loop control: kept. A count
+///   within it, or an Unroll loop control: refused, where process_loops
+///   unrolls the loop (nir_opt_loop_unroll.c:1112-1156):
+///   complex_unroll_single_terminator (:466-538) for a logical test,
+///   simple_unroll (:105) for an exact count. The one over is nir_opt_
+///   loop's peel of the first trip (opt_loop_peel_initial_break,
+///   nir_opt_loop.c:413-495).
+/// - 37 references, 3 new host tests (V3D: 683), 32 mutants each failing
+///   a test. FacetBoth 1.144: "shipped logical loops", at -O.
+/// Left out:
+/// - The unrolls above: refused, for 299 (*facet-wide*).
+/// - A logical test beside a second way out, or with a loop in the loop;
+///   an operand that is a logical not, which nir_opt_algebraic folds into
+///   a comparison where it is used once (nir_opt_algebraic.py:745-754);
+///   an unordered comparison; a short circuit's phi of a constant way,
+///   bcsel(a, b, false); a bool stored in the arms of two selections; a
+///   continue beside a test that ends the body, which glslc makes none
+///   of: each refused (*facet-wide*).
+/// - As since 297: a continue in a loop with a return in its body, a
+///   continue construct whose blocks do not follow one another, complex_
+///   unroll's copies as nir_opt_collapse_if nests them, a complex loop
+///   counted by an outer loop the walk unrolls, opt_loop_merge_terminators
+///   and v3dv's force_indirect_unrolling not checked; as since 296 and
+///   before, the rest of 297's list but a test of a logical operation
+///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+/// 299: **Loops of one terminator unrolled.** A loop tested on && or ||,
+/// or of no test but one break at its top level, of a count within
+/// max_unroll_iterations, refused at 298, is unrolled as Mesa unrolls it,
+/// and kept or unrolled as nir_opt_loop's peel of its first trip decides.
+/// - The unroll on the words (`unroll.zig`, *facet-wide*):
+///   complex_unroll_single_terminator (nir_opt_loop_unroll.c:466-538)
+///   with its count + 1 copies of the code ahead of the terminator, and
+///   simple_unroll (:105) of a lone break. A test at the header is kept
+///   in each copy (`Kind.kept_test`): a selection whose true way, the
+///   break, goes to the copy's merge block, an inot of the test where
+///   its true way was the body, as opt_if_simplification leaves the
+///   terminator (nir_opt_if.c:741-782); the rest of the copy and the
+///   copies after it its false way (complex_unroll_loop_body, :222-234,
+///   :261-289). A short circuit in the code ahead of the test is copied
+///   with it (`laterIn`); a branch from it to the continue target is
+///   refused. A lone break's copies end at its selection
+///   (`Kind.no_test`), a value of its arm read past the loop refused.
+///   glslc -O's merge block ahead of the loop's last blocks is put past
+///   them first (`mergeLast`).
+/// - The peel (`peelOf`, *facet-wide*): should_peel_initial_break
+///   (nir_opt_loop.c:352-410). None of a do-while loop, marked where its
+///   break is a way back too (vtn_structured_cfg.c:1226-1236); else a
+///   header phi of a constant way back, of any width, a bool's too
+///   (:331-350), or the condition folded and work past the if.
+///   can_constant_fold (:301-327, `foldable`): constants, header phis
+///   that come in with one, a variable the loop does not store into that
+///   holds one, and scalar operations of them in any block but an inner
+///   loop's, a short circuit's arm flattened; yes, no or not known
+///   (`Known`). The if is the first control flow past the header block
+///   where every selection ahead of it is its condition's short circuit,
+///   flattened (`shortsOf`). Unsure where another selection is ahead of
+///   it, the test is of the update def, or the fold or the constant way
+///   back is not known.
+/// - The short circuit flattened (`armOps`, *facet-wide*): its arm, at
+///   v3d's limit of 24 (nir_to_vir.c:2273-2278), of comparisons,
+///   logical and arithmetic operations, conversions, selects, selections
+///   of them, and loads of inputs, push constants and the function's own
+///   variables. A texture is never flattened (nir_opt_peephole_select.c:
+///   319): the terminator a phi of no count, which Mesa keeps.
+/// - Which loops (`oneTerminator`, *facet-wide*): a count over
+///   max_unroll_iterations once peeled, of no Unroll: kept; within it:
+///   unrolled, the cost of the trips left judged (:924-928). An unsure
+///   peel: refused, kept where either count is over. Unroll: unrolled at
+///   any count, peeled or not (check_unrolling_restrictions, :901-902),
+///   within the walk's own bounds; one nir_opt_loop peels a trip at a
+///   time (nir_opt_loop.c:361-364) of no count here: refused, never kept
+///   (`Loop.peels`); of no count and a condition that does not fold:
+///   kept, process_loops unrolling no loop without a limiting terminator
+///   (nir_opt_loop_unroll.c:1112-1114).
+/// - Found by review before the commit, each now with a reference: an
+///   Unroll loop over the limit kept or refused, which Mesa unrolls; one
+///   peeled away kept; a short circuit's arm nir_opt_peephole_select
+///   does not flatten read as an iand; a variable the loop does not store
+///   into, an operation `foldable` does not read and a load through a
+///   chain taken for values that do not fold; a header phi of a vector
+///   whose way back is a constant not seen.
+/// - **Correction** to 298: glslc_logical_count17, refused at 298 as a
+///   loop Mesa unrolls, is kept: should_peel_initial_break peels it not,
+///   can_constant_fold folding no test of a varying, and 17 is over the
+///   limit (nir_opt_loop_unroll.c:899-931). glslc_logical_forced stays
+///   refused, as a loop process_loops unrolls into 65 copies, past
+///   most_nesting.
+/// - 51 references, 3 new host tests (V3D: 686), 64 mutants each failing
+///   a test; four more change nothing: a copy fewer or more past the
+///   count, which the walk folds away, `mergeLast` taking a merge block
+///   that is a loop block, which none is, and a do-while loop refused only
+///   on a constant way back known, not known only where an arm, ahead of
+///   its test, takes it off that path. FacetBoth 1.145:
+///   "shipped unrolled loops", at -O.
+/// Left out:
+/// - A peel that turns on a selection ahead of the terminator being
+///   flattened, on the work past a test of the update def, on what
+///   `foldable` does not read, or on the constant way back of a variable
+///   stored into in an arm: refused, kept where both counts are over
+///   (*facet-wide*).
+/// - A loop peeled on a test that folds on the first trip but not on
+///   later ones: its copies in the taken arm of a selection on a known
+///   bool, which the walk refuses where it holds a selection kept (since
+///   273): refused (*facet-wide*).
+/// - A short circuit in a loop's test whose arm nir_opt_peephole_select
+///   may not flatten as far as the walk knows (an extended instruction, a
+///   buffer's load, a call, a loop, more than six operations) or does not
+///   (a texture, an image): refused, where Mesa keeps those it does not
+///   flatten (*facet-wide*).
+/// - A do-while loop of a count within the limit, its test at the end of
+///   its body: refused (*facet-wide*).
+/// - A lone break's arm that is a block of its own, whose value is read
+///   past the loop, which glslc makes none of: Mesa clones it into the
+///   last copy (:499-528); refused (*facet-wide*).
+/// - An Unroll loop whose copies nest past the walk's most_nesting, or
+///   whose steps run past most_steps: refused (*facet-wide*).
+/// - opt_loop_merge_terminators (nir_opt_loop.c:649-713) and the loops
+///   that break on a bool they store into, for 300 (*facet-wide*).
+/// - As since 298: a logical test beside a second way out or with a loop
+///   in the loop, an operand that is a logical not, an unordered
+///   comparison, a short circuit's phi of a constant way, a bool stored
+///   in the arms of two selections, a continue beside a test that ends
+///   the body; as since 297 and before, the rest of 298's list
+///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 299;

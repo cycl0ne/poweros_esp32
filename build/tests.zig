@@ -18,9 +18,14 @@ const isModule = build_disk.isModule;
 const fontsDir = build_fetched.fontsDir;
 const unicodeDir = build_fetched.unicodeDir;
 const cssTestsDir = build_fetched.cssTestsDir;
+const html5libTestsDir = build_fetched.html5libTestsDir;
+const whatwgDir = build_fetched.whatwgDir;
+const commonmarkDir = build_fetched.commonmarkDir;
+const xmltsDir = build_fetched.xmltsDir;
 const wptDir = build_fetched.wptDir;
 const Image = build_kernel.Image;
 const addKernel = build_kernel.addKernel;
+const addUnicodeTables = build_kernel.addUnicodeTables;
 const addReport = build_release.addReport;
 
 /// What `addCheckSteps` takes from the build so far.
@@ -40,6 +45,7 @@ pub const CheckStepsWith = struct {
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
     posfsck: *std.Build.Step.Compile,
+    regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
     sdk: *std.Build.Module,
     sdk_dep: *std.Build.Dependency,
@@ -68,6 +74,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
     const posfsck = with.posfsck;
+    const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
     const sdk = with.sdk;
     const sdk_dep = with.sdk_dep;
@@ -110,6 +117,17 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // run. No report of what failed is written (`wpt_report`).
     test_options.addOption([]const u8, "wpt_dir", wptDir(b) orelse "");
     test_options.addOption([]const u8, "wpt_report", "");
+    // And html5lib-tests and the W3C's XML conformance suite; empty when
+    // scripts/fetch-html5lib-tests.sh or scripts/fetch-xmlts.sh has not
+    // run.
+    test_options.addOption([]const u8, "html5lib_dir", html5libTestsDir(b) orelse "");
+    test_options.addOption([]const u8, "xmlts_dir", xmltsDir(b) orelse "");
+    // And the WHATWG's tables, the Encoding Standard's indexes among
+    // them; empty when scripts/fetch-whatwg.sh has not run.
+    test_options.addOption([]const u8, "whatwg_dir", whatwgDir(b) orelse "");
+    // And CommonMark's and GitHub's examples of Markdown; empty when
+    // scripts/fetch-commonmark.sh has not run.
+    test_options.addOption([]const u8, "commonmark_dir", commonmarkDir(b) orelse "");
     // The kernel C:test/Gpu runs, as the build makes it, for the tests of
     // the code objects amdgpu.resource loads.
     const gpu_test_code = b.createModule(.{
@@ -123,12 +141,14 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The kernel's reader of the firmware's SMBIOS tables is a root of its
     // own: it is the kernel's (src/arch/), which no module imports, and
     // its tests run on tables written down.
+    const unicode_tables = addUnicodeTables(b, sdk);
     for ([_][]const u8{ "src/tests.zig", "src/rom/devs/timer/timeval.zig", "src/arch/x64uefi/smbios.zig" }) |path| {
         const test_mod = b.createModule(.{
             .root_source_file = b.path(path),
             .target = b.graph.host,
         });
         test_mod.addImport("sdk", sdk);
+        test_mod.addImport("unicode_tables", unicode_tables);
         test_mod.addImport("gpu_test_code", gpu_test_code);
         test_mod.addImport("amd_engine_code", amd_engine_code);
         test_mod.addOptions("test_options", test_options);
@@ -139,17 +159,22 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // utility.library: those they reach through `host_rom`.
     const host_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host });
     host_rom.addImport("sdk", sdk);
+    host_rom.addImport("unicode_tables", unicode_tables);
     const disk_test_mod = b.createModule(.{
         .root_source_file = disk_dep.path("tests.zig"),
         .target = b.graph.host,
     });
     disk_test_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("host_rom", host_rom);
+    // The keymaps read the tables as they are compiled.
+    disk_test_mod.addImport("unicode_tables", unicode_tables);
     // anvil.library's strings, which its files import as `strings`, and
-    // http.library's, which its own import as `http_strings`: the modules
-    // of the disk's tests that have a catalog.
+    // http.library's and regexp.library's, which their own import as
+    // `http_strings` and `regexp_strings`: the modules of the disk's tests
+    // that have a catalog.
     disk_test_mod.addImport("strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/anvil/anvil.cd"), "sys/anvil.catalog"));
     disk_test_mod.addImport("http_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/http/http.cd"), "sys/http.catalog"));
+    disk_test_mod.addImport("regexp_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
     // The rasterizer core: its own tests, and the module its test programs
     // import, for the scenes they draw (c/test/raster/reference.zig). A
     // file belongs to one module, so the core is tested on its own.
@@ -173,6 +198,23 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
+    // html.library's reading, tree and writing, likewise, with the
+    // fetched suites its tests check it against; its tests of QueryHTML's
+    // walk match through the css module.
+    const html_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host });
+    html_mod.addImport("sdk", sdk);
+    html_mod.addImport("test_options", test_options_mod);
+    // unicode.library, which a page's layout calls, on the ROM's exec.
+    html_mod.addImport("host_rom", host_rom);
+    html_mod.addImport("css", css_mod);
+    disk_test_mod.addImport("html", html_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
+    // The heap an html.library page and a css.library cascade hold their
+    // memory in.
+    const heap_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/heap/heap.zig"), .target = b.graph.host });
+    heap_mod.addImport("sdk", sdk);
+    disk_test_mod.addImport("heap", heap_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = heap_mod })).step);
     // The V3D's control list packets and QPU instructions, on their own: the
     // rest of the driver is only of use on the board.
     const v3d_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/facet/driver/v3d/v3d.zig"), .target = b.graph.host });
@@ -267,6 +309,21 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     fontconv_tests_truetype.addImport("sdk", sdk);
     fontconv_tests.addImport("truetype", fontconv_tests_truetype);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = fontconv_tests })).step);
+    // htmlcompare's columns: set in the fetched fonts as graphics.library
+    // 0.65 sets them, cut by graphics' own code.
+    const column_tests = b.createModule(.{
+        .root_source_file = b.path("tools/htmlcompare/column.zig"),
+        .target = b.graph.host,
+    });
+    column_tests.addImport("sdk", sdk);
+    column_tests.addImport("truetype", fontconv_tests_truetype);
+    const column_tests_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host });
+    column_tests_shaping.addImport("sdk", sdk);
+    column_tests.addImport("shaping", column_tests_shaping);
+    // graphics' cut, and unicode.library it asks: both `host_rom`'s.
+    column_tests.addImport("host_rom", host_rom);
+    column_tests.addOptions("test_options", test_options);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = column_tests })).step);
     // emojigen's own tests: the list and the names it makes, read back
     // with the SDK's reader.
     const emojigen_tests = b.createModule(.{
@@ -275,9 +332,20 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     });
     emojigen_tests.addImport("sdk", sdk);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = emojigen_tests })).step);
+    // hyphgen's own tests: sets of patterns made and read back with the
+    // SDK's reader, and the set a language takes.
+    const hyphgen_tests = b.createModule(.{
+        .root_source_file = b.path("tools/hyphgen/hyphgen.zig"),
+        .target = b.graph.host,
+    });
+    hyphgen_tests.addImport("sdk", sdk);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = hyphgen_tests })).step);
     // svgcompare reads the modules' own code, not their calls: it is
     // compiled here so that a change to that code is seen in it.
     test_step.dependOn(&svgcompare.step);
+    // So is the regexp suite's runner, which makes regexp.library from
+    // its files.
+    test_step.dependOn(&regexpsuite.step);
     // Board facts are src/boards/'s and nothing a module imports: a
     // module asks expansion.library for its part (tools/boardcheck.zig).
     const boardcheck = b.addExecutable(.{

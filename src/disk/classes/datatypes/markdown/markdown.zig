@@ -1,36 +1,28 @@
 // SPDX-License-Identifier: MIT
-//! markdown.datatype: a Markdown document as text.
+//! markdown.datatype 3: a Markdown document as a page (the html and css
+//! plan's decision F).
 //!
-//! A text.datatype subclass. It reads the file in `OM_NEW`, turns it
-//! into the text a reader sees, the runs it is drawn as and the blocks
-//! they are in, and hands all three over with `TDTM_SETTEXT`; laying it
-//! out, drawing it, scrolling it, marking it and copying it are the
-//! superclass's.
-//!
-//! It is drawn the way GitHub draws a README: headings in steps of size
-//! and in bold, the first two over a rule; paragraphs a line apart;
-//! lists under discs, circles and squares, numbers, Roman numerals and
-//! letters, or a task's box; a quote behind a bar; a listing in the
-//! fixed font on a ground of its own; a table in lines, its head in
-//! bold and every other row shaded; code in a sentence on a ground of
-//! its own; a link in its own colour, underlined, with the name it
-//! leads to kept for the program to follow. The fonts are the ones
-//! font.prefs names for documents and for code.
+//! A subclass of html.datatype 2. `OM_NEW` reads the document - a file or
+//! memory -, makes it the HTML CommonMark says it is, with GitHub's
+//! extensions - tables, struck-out text, lists of tasks, addresses found
+//! in the text - and its headings named as GitHub names them, and hands
+//! that to html.datatype as the bytes it was made from (`DTST_MEMORY`).
+//! Everything after is html.datatype's and html.library's: laid out and
+//! drawn as a page, scrolled, marked and copied, a link pressed told the
+//! program, `DTM_GOTO` to `#a-heading`, the pictures it names fetched
+//! from beside it as a page's are (`DTA_SourceAddress` is still the
+//! file's name). Its look is html.library's for documents (`HPA_Look`'s
+//! `HTMLLOOK_SYSTEM`): GitHub's, in the fonts font.prefs names for
+//! documents and for code, dark where the user prefers it - the page
+//! brings no style sheet, so that is the look it is shown in.
 //!
 //! A document that is not UTF-8 from first to last is read as code page
-//! 1252, the Western code page of Windows, which a text written
-//! elsewhere is most often in.
+//! 1252, the Western code page of Windows, as 2.2 read it.
 //!
-//! **A picture is not fetched.** What its text says it is stands in its
-//! place, in italic. A document that reads one picture out of a drawer
-//! beside it would have to open a second file, and what is being shown
-//! is the document.
-//!
-//! The file is read in two passes: the first counts how much text, how
-//! many runs and how many blocks there will be, the second writes them.
-//! That is how the three are allocated exactly once and exactly large
-//! enough.
+//! The ESP32s, without html.library, keep 2.2 (`../markdown2/`), which
+//! draws a document as text.datatype's text.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
@@ -42,21 +34,23 @@ const gadgets = sdk.gadgets;
 const datatypes = sdk.datatypes;
 const subclass = datatypes.subclass;
 const dtc = datatypes.datatypesclass;
-const tdc = datatypes.textclass;
-const parse = @import("parse.zig");
+const hdc = datatypes.htmlclass;
+const commonmark = @import("commonmark.zig");
+const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const Class = classes.Class;
 const Object = classes.Object;
 const Base = gadgets.Base;
+const TagItem = utility.TagItem;
 
 /// The library the class is in; its ROM tag is `Library.resident_tag`.
 pub const Library = gadgets.ClassLibrary(.{
     .name = "markdown.datatype",
-    .version = 2,
-    .revision = 2,
-    .date = "11.11.2026",
-    .super = tdc.TEXTDTCLASS,
-    .opens = &.{tdc.TEXT_LIBRARY},
+    .version = 3,
+    .revision = 1,
+    .date = "08.12.2026",
+    .super = hdc.HTMLDTCLASS,
+    .opens = &.{ hdc.HTML_LIBRARY, dos.DOSNAME },
     .Instance = Data,
     .dispatch = dispatch,
 });
@@ -64,79 +58,141 @@ comptime {
     _ = Library;
 }
 
-/// markdown.datatype's part of an object: nothing. The text is the
-/// superclass's the moment it has been read.
+const opened_dos = 1;
+
+/// markdown.datatype's part of an object: the page it was made of, and
+/// the file it was read from, both kept until it goes - html.datatype
+/// was told the page is its source.
 pub const Data = extern struct {
-    unused: u32 = 0,
+    page: ?[*]u8 = null,
+    file: ?*dos.FileLock = null,
 };
 
-/// The document read and given to the superclass. What went wrong, or 0.
-fn takeText(base: *Base, cl: *Class, o: *Object, document: []const u8) i32 {
+/// exec's memory as Zig's allocator, for the converter: blocks of
+/// `AllocVec`, none grown in place.
+const ExecAllocator = struct {
+    sys: *ExecBase,
+
+    fn allocator(self: *ExecAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &vtable };
+    }
+
+    const vtable: std.mem.Allocator.VTable = .{
+        .alloc = alloc,
+        .resize = std.mem.Allocator.noResize,
+        .remap = std.mem.Allocator.noRemap,
+        .free = free,
+    };
+
+    fn alloc(context: *anyopaque, length: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
+        if (alignment.toByteUnits() > 8) return null;
+        const self: *ExecAllocator = @ptrCast(@alignCast(context));
+        return @ptrCast(self.sys.AllocVec(@max(length, 1), exec.MEMF_ANY) orelse return null);
+    }
+
+    fn free(context: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+        const self: *ExecAllocator = @ptrCast(@alignCast(context));
+        self.sys.FreeVec(memory.ptr);
+    }
+};
+
+/// The document the object is made of, in memory of its own (`FreeVec`).
+fn readDocument(base: *Base, dl: *DosBase, attrs: ?[*]const TagItem) subclass.Read {
     const sys = base.sys_base;
-    const utf8 = sdk.utility.utf8;
+    const ub = base.utility_base;
+    const handle = ub.GetTagData(dtc.DTA_Handle, 0, attrs);
+    switch (ub.GetTagData(dtc.DTA_SourceType, dtc.DTST_FILE, attrs)) {
+        dtc.DTST_FILE => return subclass.readWhole(sys, dl, @ptrFromInt(handle)),
+        dtc.DTST_MEMORY => {
+            const length = ub.GetTagData(dtc.DTA_SourceSize, 0, attrs);
+            if (handle == 0 or length == 0) return .no_file;
+            if (!subclass.roomFor(sys, length)) return .too_large;
+            const memory = sys.AllocVec(length, exec.MEMF_ANY) orelse return .too_large;
+            const bytes: [*]u8 = @ptrCast(memory);
+            const given: [*]const u8 = @ptrFromInt(handle);
+            @memcpy(bytes[0..length], given[0..length]);
+            return .{ .got = bytes[0..length] };
+        },
+        else => return .no_file,
+    }
+}
+
+/// The document as a page of HTML in `AllocVec`'s memory; null without
+/// room.
+fn pageOf(sys: *ExecBase, unicode_base: *sdk.interface.unicode.UnicodeBase, document: []const u8) ?[]u8 {
+    const utf8 = utility.utf8;
     var from = document;
     var converted: ?[*]u8 = null;
     defer if (converted) |it| sys.FreeVec(it);
     if (!utf8.valid(document)) {
         const size = utf8.cp1252Length(document);
-        const into: [*]u8 = @ptrCast(sys.AllocVec(@max(size, 1), exec.MEMF_ANY) orelse
-            return datatypes.DTERROR_NOT_ENOUGH_DATA);
+        const into: [*]u8 = @ptrCast(sys.AllocVec(@max(size, 1), exec.MEMF_ANY) orelse return null);
         converted = into;
         from = into[0..utf8.fromCp1252(document, into[0..size])];
     }
+    var memory: ExecAllocator = .{ .sys = sys };
+    return commonmark.toPage(memory.allocator(), unicode_base, from, .{ .gfm = true, .heading_ids = true }) catch null;
+}
 
-    // Room for a paragraph's lines put together, which is never more
-    // than the document.
-    const scratch_mem = sys.AllocVec(@intCast(from.len + 1), exec.MEMF_ANY) orelse
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
-    defer sys.FreeVec(scratch_mem);
-    const scratch: [*]u8 = @ptrCast(scratch_mem);
+fn make(base: *Base, cl: *Class, o: ?*Object, msg: *classusr.OpSet) usize {
+    const sys = base.sys_base;
+    const ub = base.utility_base;
+    const ib = base.intuition_base;
+    const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
+    const attrs = msg.attr_list;
 
-    var counting = parse.Build{ .scratch = scratch[0..from.len] };
-    parse.build(from, &counting);
-    if (counting.text_len == 0 or counting.piece_count == 0 or counting.block_count == 0)
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
-
-    // The text, and the link targets after it: they are in the same
-    // block because a run says where its target is as an offset into
-    // it, and past the end is where nothing draws them.
-    const whole = counting.text_len + counting.link_len;
-    const text = sys.AllocVec(whole, exec.MEMF_ANY) orelse
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
-    const runs = sys.AllocVec(counting.piece_count * @sizeOf(tdc.Piece), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
-        sys.FreeVec(text);
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
+    const document = switch (readDocument(base, dl, attrs)) {
+        .got => |read| read,
+        .too_large => {
+            _ = dl.SetIoErr(datatypes.DTERROR_TOO_LARGE);
+            return 0;
+        },
+        .no_file => {
+            _ = dl.SetIoErr(datatypes.DTERROR_COULDNT_OPEN);
+            return 0;
+        },
     };
-    const blocks = sys.AllocVec(counting.block_count * @sizeOf(tdc.Block), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
-        sys.FreeVec(text);
-        sys.FreeVec(runs);
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
+    const page = pageOf(sys, base.unicode_base, document);
+    sys.FreeVec(document.ptr);
+    const html = page orelse {
+        _ = dl.SetIoErr(dos.ERROR_NO_FREE_STORE);
+        return 0;
     };
 
-    var writing = parse.Build{
-        .scratch = scratch[0..from.len],
-        .text = @ptrCast(text),
-        .pieces = @ptrCast(@alignCast(runs)),
-        .blocks = @ptrCast(@alignCast(blocks)),
-        .link_base = counting.text_len,
+    // The tags as given, with the page in memory for the file.
+    const given = ub.CloneTagItems(attrs) orelse {
+        sys.FreeVec(html.ptr);
+        _ = dl.SetIoErr(dos.ERROR_NO_FREE_STORE);
+        return 0;
     };
-    parse.build(from, &writing);
-
-    var msg = tdc.TdtSetText{
-        .buffer = @ptrCast(text),
-        .buffer_len = writing.text_len,
-        .pieces = @ptrCast(@alignCast(runs)),
-        .piece_count = writing.piece_count,
-        .blocks = @ptrCast(@alignCast(blocks)),
-        .block_count = writing.block_count,
-    };
-    if (base.intuition_base.SendSuperMessage(cl, o, @ptrCast(&msg)) == 0) {
-        sys.FreeVec(text);
-        sys.FreeVec(runs);
-        sys.FreeVec(blocks);
-        return datatypes.DTERROR_NOT_ENOUGH_DATA;
+    defer ub.FreeTagItems(given);
+    const file: ?*dos.FileLock = if (ub.GetTagData(dtc.DTA_SourceType, dtc.DTST_FILE, attrs) == dtc.DTST_FILE)
+        @ptrFromInt(ub.GetTagData(dtc.DTA_Handle, 0, attrs))
+    else
+        null;
+    var at: usize = 0;
+    while (given[at].tag != utility.TAG_DONE) : (at += 1) {
+        switch (given[at].tag) {
+            dtc.DTA_SourceType, dtc.DTA_Handle, dtc.DTA_SourceSize => given[at].tag = utility.TAG_IGNORE,
+            else => {},
+        }
     }
-    return 0;
+    const tags = [_]TagItem{
+        .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
+        .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(html.ptr) },
+        .{ .tag = dtc.DTA_SourceSize, .data = html.len },
+        .{ .tag = utility.TAG_MORE, .data = @intFromPtr(given) },
+    };
+    var new = classusr.OpSet{ .method_id = classusr.OM_NEW, .attr_list = &tags, .gadget_info = msg.gadget_info };
+    const made = ib.SendSuperMessage(cl, o, @ptrCast(&new));
+    if (made == 0) {
+        // The file stays the caller's to close: NewDTObject closes it.
+        sys.FreeVec(html.ptr);
+        return 0;
+    }
+    const own = classes.instData(Data, cl, @ptrFromInt(made));
+    own.* = .{ .page = html.ptr, .file = file };
+    return made;
 }
 
 fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
@@ -147,38 +203,17 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
     const o: ?*Object = @ptrCast(object);
 
     switch (msg.method_id) {
-        classusr.OM_NEW => {
-            const made = ib.SendSuperMessage(cl, o, msg);
-            if (made == 0) return 0;
-            const obj: *Object = @ptrFromInt(made);
-            const dos_lib = base.sys_base.OpenLibrary(dos.DOSNAME, 0) orelse {
-                ib.DisposeObject(obj);
-                return 0;
-            };
-            const dl: *DosBase = @ptrCast(dos_lib);
-            defer base.sys_base.CloseLibrary(dos_lib);
-
-            const bytes = switch (subclass.readSource(base.sys_base, dl, ib, cl, obj)) {
-                .got => |read| read,
-                .too_large => {
-                    _ = dl.SetIoErr(datatypes.DTERROR_TOO_LARGE);
-                    ib.DisposeObject(obj);
-                    return 0;
-                },
-                .no_file => {
-                    _ = dl.SetIoErr(datatypes.DTERROR_COULDNT_OPEN);
-                    ib.DisposeObject(obj);
-                    return 0;
-                },
-            };
-            const failure = takeText(base, cl, obj, bytes);
-            base.sys_base.FreeVec(bytes.ptr);
-            if (failure != 0) {
-                _ = dl.SetIoErr(failure);
-                ib.DisposeObject(obj);
-                return 0;
+        classusr.OM_NEW => return make(base, cl, o, @ptrCast(@alignCast(msg))),
+        classusr.OM_DISPOSE => {
+            // Read before the object goes with its memory.
+            const own = classes.instData(Data, cl, o orelse return 0).*;
+            const result = ib.SendSuperMessage(cl, o, msg);
+            if (own.page) |page| base.sys_base.FreeVec(page);
+            if (own.file) |file| {
+                const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
+                dl.UnLock(file);
             }
-            return made;
+            return result;
         },
         else => return ib.SendSuperMessage(cl, o, msg),
     }

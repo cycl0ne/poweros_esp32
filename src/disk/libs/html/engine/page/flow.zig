@@ -1,0 +1,2999 @@
+// SPDX-License-Identifier: MIT
+//! Blocks laid out in normal flow (CSS 2's 10.3, 10.6 and 8.3.1, CSS
+//! Box Sizing 3): each block's width from its containing block's, its
+//! children stacked down it, their margins collapsing where they adjoin,
+//! and its height from what they take; the lines of a block of inline
+//! content are `line.zig`'s.
+//!
+//! **Margins collapse** as Blink's LayoutNG collapses them, by struts: a
+//! strut is the margins that adjoin so far - the largest positive and
+//! the most negative -, and a block hands its caller the strut that
+//! collapses through its top edge (its own top margin, and its first
+//! child's where nothing parts them), the one at its bottom edge, and
+//! whether the two meet (a block of no height through which margins
+//! collapse). The caller places it below what came before by the strut
+//! that ends there. A flow root - the root, an inline block, a block
+//! whose overflow is not visible, a table, a flex box, a grid - keeps
+//! its children's margins inside.
+//!
+//! **Widths** solve CSS 2's equation of the margins, borders, paddings
+//! and width with the containing block's, `auto` margins taking what is
+//! left over, `min-width` and `max-width` then holding it in, and
+//! `box-sizing` saying whether a width given is the content's or the
+//! border box's. An inline block is as wide as its content asks, within
+//! the room there is (shrink to fit), from its content's least and
+//! greatest widths (`intrinsic`). A `text-align` of `-webkit-left`,
+//! `-webkit-right` or `-webkit-center` - HTML's `<center>`'s and
+//! `align`'s, css.library's own values since its 1.26 - puts the box's
+//! block-level children narrower than it at the side it names, as
+//! Blink does (`left`, `right` and `center` do not); beside floats, in
+//! the room they leave, where their `auto` margins put them too. A
+//! block-level child's `justify-self` - or its parent's `justify-items`
+//! for `auto` - puts it ahead of those (`justifyOf`), as Chrome 158
+//! does, an `auto` width as its content asks then. Sizes and places add
+//! up saturating, as Blink's `LayoutUnit`s do: a page's `padding:
+//! 99999999px` reaches as far as 32 bits of 64ths go.
+//!
+//! **A replaced box** - a picture - is as large as CSS 2's 10.3.2 and
+//! 10.6.2 say: a size its style gives, the other side from it by its
+//! ratio, else its natural size; held in by its least and greatest
+//! sizes, by the table of 10.4 where both sides are its own; 300 by 150
+//! pixels where it has no natural size. A drawn picture - an SVG
+//! file's - may have a ratio and no size, or a side alone. Its
+//! `aspect-ratio`, where not `auto`, is its ratio in place of its own.
+//!
+//! **A MathML box** (`Box.math`, since 1.53) lays out what it holds as
+//! `math/layout.zig` says - a row, a fraction, scripts and the rest -,
+//! from the least and greatest widths it gives too; its children each
+//! as wide as their content asks, as inline blocks are.
+//!
+//! In the flow's own directions: a box's start side is the left one
+//! where its containing block runs left to right, the right one where
+//! it runs right to left; the block direction is down, until row 17
+//! sets text vertically.
+
+const std = @import("std");
+const css = @import("sdk").css;
+const memory_mod = @import("../memory.zig");
+const Memory = memory_mod.Memory;
+const Pool = memory_mod.Pool;
+const PointerMap = memory_mod.PointerMap;
+const seam = @import("seam.zig");
+const box_mod = @import("box.zig");
+const line = @import("line.zig");
+const hints = @import("hints.zig");
+const tree = @import("../tree.zig");
+const table = @import("table.zig");
+const float_mod = @import("float.zig");
+const position = @import("position.zig");
+const flex = @import("flex.zig");
+const grid = @import("grid.zig");
+const shape_mod = @import("shape.zig");
+const fields = @import("fields.zig");
+const transform = @import("transform.zig");
+const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
+const columns = @import("columns.zig");
+const frame_mod = @import("frame.zig");
+const math_layout = @import("math/layout.zig");
+
+const Box = box_mod.Box;
+const Face = box_mod.Face;
+const top = box_mod.top;
+const right = box_mod.right;
+const bottom = box_mod.bottom;
+const left = box_mod.left;
+
+pub const Error = memory_mod.PageError;
+
+/// An element and the language its text is in (`Layout.languages`).
+pub const KnownLanguage = struct {
+    node: ?*const tree.Node = null,
+    language: ?[]const u8 = null,
+};
+
+/// What a page is laid out with: its fonts, and memory for what layout
+/// leaves.
+pub const Layout = struct {
+    memory: Memory,
+    /// The lines' arrays: given back whole before the page is laid out
+    /// again.
+    pool: *Pool,
+    fonts: seam.Fonts,
+    /// unicode.library (`page.Options.unicode_base`).
+    unicode_base: *UnicodeBase,
+    styler: seam.Styler,
+    /// Where a word may break with a hyphen
+    /// (`page.Options.hyphenation`); none, and `hyphens: auto` breaks as
+    /// `manual` does.
+    hyphenation: ?seam.Hyphenation = null,
+    /// The document's own language, which text with no `lang` over it
+    /// is in (`line.documentLanguage`): looked for once the boxes are
+    /// made, the document maybe changed, and kept here - `language_length`
+    /// bytes, none for 0.
+    language: [32]u8 = undefined,
+    language_length: u8 = 0,
+    language_found: bool = false,
+    /// The languages the text of the last elements asked about is in
+    /// (`line.languageOf`), each with its element - its `lang` looked
+    /// for up the tree once, not for each of its texts -, the next to be
+    /// put in at `languages_next`; emptied as the document's own
+    /// language is looked for again.
+    languages: [8]KnownLanguage = @splat(.{}),
+    languages_next: u8 = 0,
+    /// The fonts opened, one for each font group the cascade made.
+    faces: PointerMap(*Face) = .{},
+    face_list: memory_mod.List(*Face) = .{},
+    /// The faces made of a font group's for what is drawn in it
+    /// otherwise (`variant`): its emphasis marks', its forms half, a
+    /// third and a quarter as wide. In `face_list` too.
+    variants: PointerMap(Variants) = .{},
+    quirks: bool = false,
+    /// The floats of the block formatting context being laid out.
+    bfc: *float_mod.Context = undefined,
+    /// The boxes positioned absolutely put aside until their containing
+    /// blocks are laid out (`position.zig`).
+    waiting: memory_mod.List(position.Waiting) = .{},
+    /// The viewport, in 64ths: the initial containing block, and what
+    /// a box `fixed` is positioned in.
+    viewport_width: i32 = 0,
+    viewport_height: i32 = 0,
+    root: ?*Box = null,
+    /// Heights known as widths are found.
+    measure: Measure = .{},
+    /// What the grid a subgrid is in gives it, as the subgrid is laid out
+    /// or measured (`grid.Frame`, its box named in it).
+    subgrid: ?*const grid.Frame = null,
+    /// While a multi-column container's content is measured: the widths
+    /// of the spanners in its flow, which are not a column's.
+    spans: ?*Sizes = null,
+    /// How high the content of the block laid out last made it, with its
+    /// scroll bars, before its own height was applied (`Laid.natural`).
+    natural: i32 = 0,
+    /// Set from another task where the page's layouts are to stop
+    /// (`Page.abort`); none, and they go on.
+    abort: ?*const std.atomic.Value(bool) = null,
+    /// How many blocks were laid out afresh, not given again from their
+    /// `Laid`: what a page's layout costs, for the tests.
+    fresh: u32 = 0,
+    /// The styles seen in vertical frames (`frame.zig`), kept as the
+    /// faces are.
+    frames: frame_mod.Styles = .{},
+    /// How far the last layout moved the page to the right, in 64ths: as
+    /// far as what a page whose start is at its right draws reaches left
+    /// of it (`frame.lead`).
+    lead: i32 = 0,
+    /// The frame of the page's principal writing mode, which its initial
+    /// containing block is laid out in (`frame.principalOf`).
+    principal: box_mod.Frame = .horizontal,
+    /// The page holds a box whose writing mode is vertical: its boxes are
+    /// given their frames as it is laid out. Met as a page not known to
+    /// hold one is laid out (`met_vertical`, `frame.note`), which is then
+    /// laid out again so (`Page.layOutRoot`), and known till its boxes
+    /// are made again - a page that holds none pays nothing more.
+    vertical: bool = false,
+    met_vertical: bool = false,
+    /// An orthogonal flow laid out, and the room it has along its lines,
+    /// where it is known: what its least and greatest widths' percentages
+    /// and `stretch` are of as it is measured (`frame.zig`).
+    crossing: Crossing = .{},
+    /// What the MathML box being laid out is stretched to by the box it
+    /// is in, and the italic correction of the operator laid out last
+    /// (`math/layout.zig`, since 1.53).
+    math_target: math_layout.Stretch = .{},
+    math_italic: math_layout.Italic = .{},
+
+    pub const Crossing = struct {
+        box: ?*const Box = null,
+        room: i32 = 0,
+    };
+
+    pub fn deinit(l: *Layout) void {
+        for (l.face_list.items()) |f| {
+            l.fonts.close(f.font);
+            if (f.features.len > 0) l.memory.free(css.FeatureSetting, f.features);
+            l.memory.destroy(Face, f);
+        }
+        l.face_list.deinit(l.memory);
+        l.faces.deinit(l.memory);
+        l.variants.deinit(l.memory);
+        l.waiting.deinit(l.memory);
+        l.frames.deinit(l.memory);
+    }
+
+    /// Stopped where the program asked (`AbortLayout`): before each
+    /// block laid out.
+    pub fn stopped(l: *const Layout) Error!void {
+        const a = l.abort orelse return;
+        if (a.load(.monotonic)) return error.Aborted;
+    }
+
+    /// The font of a font group, opened once.
+    pub fn face(l: *Layout, font: *const css.Font) memory_mod.Error!*const Face {
+        if (l.faces.get(font)) |f| return f.*;
+        const f = try l.opened(font);
+        try l.faces.put(l.memory, font, f);
+        return f;
+    }
+
+    /// What a font group's face is made for besides its own text
+    /// (`variant`).
+    pub const Variant = enum(u8) {
+        /// Emphasis marks (`emphasis.zig`): the font at half its size, as
+        /// CSS Text Decoration 3's 3.1 draws them. Since 1.33.
+        mark,
+        /// A text set across as one upright unit (`text-combine-upright`)
+        /// wider than an em: the font's forms half, a third and a quarter
+        /// as wide (OpenType's `hwid`, `twid` and `qwid`), as Blink tries
+        /// them. Since 1.34.
+        half_width,
+        third_width,
+        quarter_width,
+    };
+
+    pub const Variants = struct {
+        faces: [@typeInfo(Variant).@"enum".fields.len]?*Face = @splat(null),
+    };
+
+    /// A font group's face made for `which`, opened once.
+    pub fn variant(l: *Layout, font: *const css.Font, which: Variant) memory_mod.Error!*const Face {
+        const at = @intFromEnum(which);
+        var v: Variants = .{};
+        if (l.variants.get(font)) |kept| {
+            if (kept.faces[at]) |f| return f;
+            v = kept.*;
+        }
+        var made = font.*;
+        var features: []css.FeatureSetting = &.{};
+        switch (which) {
+            .mark => made.size = font.size * 0.5,
+            .half_width, .third_width, .quarter_width => {
+                // The font group's own after it, which win (`_look.zig`).
+                const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
+                features = l.memory.alloc(css.FeatureSetting, own.len +| 1) orelse return error.OutOfMemory;
+                features[0] = .{ .tag = switch (which) {
+                    .half_width => "hwid".*,
+                    .third_width => "twid".*,
+                    else => "qwid".*,
+                } };
+                @memcpy(features[1..], own);
+                made.features = features.ptr;
+                made.feature_count = @intCast(features.len);
+            },
+        }
+        const f = l.opened(&made) catch |e| {
+            if (features.len > 0) l.memory.free(css.FeatureSetting, features);
+            return e;
+        };
+        f.features = features;
+        v.faces[at] = f;
+        try l.variants.put(l.memory, font, v);
+        return f;
+    }
+
+    /// `font` opened, its face in `face_list`, closed with the layout.
+    fn opened(l: *Layout, font: *const css.Font) memory_mod.Error!*Face {
+        const f = l.memory.create(Face) orelse return error.OutOfMemory;
+        errdefer l.memory.destroy(Face, f);
+        var metrics: seam.Metrics = undefined;
+        const handle = l.fonts.open(font, &metrics) orelse return error.OutOfMemory;
+        errdefer l.fonts.close(handle);
+        f.* = .{ .font = handle, .metrics = metrics, .size = seam.fromPx(font.size) };
+        try l.face_list.append(l.memory, f);
+        return f;
+    }
+
+    /// A length-percentage in 64ths, its percentage of `basis`.
+    pub fn length(l: *Layout, value: css.LengthPercentage, basis: i32) i32 {
+        if (value.kind == .expression) {
+            const e = value.expression orelse return 0;
+            return seam.fromPx(l.styler.vtable.calc(l.styler.context, e, toPx(basis)));
+        }
+        if (value.kind == .length) return seam.fromPx(value.px);
+        return seam.fromPx(value.px) +| percentOf(value.percent, basis);
+    }
+};
+
+fn toPx(value: i32) f32 {
+    return @as(f32, @floatFromInt(value)) / seam.unit;
+}
+
+/// `percent` of `basis`, as Blink takes a percentage of a length: the
+/// product in floating point, the fraction below a 64th dropped.
+pub fn percentOf(percent: f32, basis: i32) i32 {
+    return seam.fromPx(percent * toPx(basis) / 100);
+}
+
+/// The margins that adjoin: the largest positive and the most negative.
+pub const Strut = struct {
+    positive: i32 = 0,
+    negative: i32 = 0,
+
+    pub fn add(s: *Strut, margin: i32) void {
+        if (margin > 0) s.positive = @max(s.positive, margin) else s.negative = @min(s.negative, margin);
+    }
+
+    pub fn merge(s: *Strut, other: Strut) void {
+        s.positive = @max(s.positive, other.positive);
+        s.negative = @min(s.negative, other.negative);
+    }
+
+    pub fn sum(s: Strut) i32 {
+        return s.positive +| s.negative;
+    }
+};
+
+/// What a block is laid out in.
+pub const Containing = struct {
+    /// The containing block's content width, and its height where it is
+    /// known (percentages of it are worked out against it).
+    width: i32,
+    height: ?i32 = null,
+    /// It runs right to left.
+    rtl: bool = false,
+    /// The side the box it is in puts its blocks at (`alignsWithin`):
+    /// its `-webkit-` `text-align`'s.
+    align_blocks: ?hints.Alignment = null,
+    /// The `justify-items` of the block the box is laid out in, which
+    /// its `justify-self: auto` is (`justifyOf`, since 1.53): `normal`
+    /// for an anonymous one; null where the box is not a block-level box
+    /// in block layout and `justify-self` puts it nowhere.
+    justify_items: ?css.Alignment = null,
+    /// The box is as wide as its content asks, within `width`: an inline
+    /// block.
+    shrink: bool = false,
+    /// The box's border box is `width` wide, whatever its style says: a
+    /// table's cell, as wide as its columns.
+    exact: bool = false,
+    /// `width` is the room the box has, not a width percentages of its
+    /// width are of, which are none: an orthogonal flow's in a block
+    /// whose height is not known (`frame.zig`).
+    unknown_width: bool = false,
+    /// What a percentage of its paddings and margins is of, where not
+    /// `width`: a cell's, of its table's content box.
+    percent_basis: ?i32 = null,
+    /// A cell's border-box height as its own `height` sets it, or as its
+    /// rows make it in a table of a set height: what is in it takes
+    /// percentages of its heights of that, less its borders and paddings
+    /// (Blink's table cells); none, and they take none.
+    cell_height: ?i32 = null,
+    /// The content box of a table cell whose height is not known yet,
+    /// in a table, row or cell given a height: a scroll container in it
+    /// whose height is a percentage of it is as high as its least height
+    /// (CSS Tables 3's 3.9, Blink's restricted cells); in others such a
+    /// percentage is `auto`.
+    measuring_cell: bool = false,
+    /// Where the containing block's content box is across its block
+    /// formatting context, and where the box's border box begins down
+    /// it as far as that is known - as if no margin collapsed with its
+    /// top margin but those before it -, in 64ths from the top left of
+    /// the border box of the box that begins the context (`float.zig`).
+    bfc_x: i32 = 0,
+    bfc_y: i32 = 0,
+    /// The room floats leave a box that avoids them - a flow root, a
+    /// table, a picture -, across the containing block's content box;
+    /// null where it has all of it.
+    room: ?[2]i32 = null,
+    /// The box's content height, whatever its style says: a box
+    /// positioned absolutely between two insets, a flex item.
+    forced_height: ?i32 = null,
+    /// That height is not one what the box holds takes percentages of:
+    /// a flex item's in a column whose height is not known (CSS Flexbox
+    /// 1's 9.8).
+    forced_indefinite: bool = false,
+    /// The box is a flex item: a table is as wide as `width` and as high
+    /// as `forced_height` say - its table box's borders and paddings
+    /// not counted in the height - as its container sizes it.
+    item: bool = false,
+    /// Its own height, least and greatest heights not applied: a flex
+    /// item measured for the height its content makes it.
+    unsized: bool = false,
+    /// The margins that adjoin the box's top border edge, collapsed into
+    /// `bfc_y` - those of a first child that collapse through its top
+    /// collapse with them there.
+    strut: Strut = .{},
+    /// The floats placed while those margins were still to be settled,
+    /// from this one of its formatting context's on: a child whose
+    /// margin would carry them down with it - one that clears them, one
+    /// that does not fit beside them - settles them first, without its
+    /// margin, and goes below them (Blink's adjoining floats).
+    adjoining: ?usize = null,
+    /// A multi-column container's content box's width, its flow laid out
+    /// as wide as a column: what a spanner in its flow is laid out
+    /// across (`columns.zig`) - and where that content box is across its
+    /// formatting context, which the spanner begins at.
+    span_width: ?i32 = null,
+    span_x: i32 = 0,
+};
+
+/// What laying out a block hands its caller about its margins.
+pub const Outcome = struct {
+    /// The margins that collapse through its top edge, and at its bottom
+    /// edge.
+    top: Strut = .{},
+    bottom: Strut = .{},
+    /// The two meet: nothing parts its top margin from its bottom one.
+    through: bool = false,
+};
+
+/// A box's least and greatest content widths: the widest thing that
+/// cannot break, and the whole of it on lines that break only where
+/// they must.
+pub const Sizes = struct { min: i32 = 0, max: i32 = 0 };
+
+/// The paddings, borders and margins that do not depend on the box's
+/// width: all but the `auto` margins, percentages of the containing
+/// block's width.
+pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
+    const none: box_mod.Sides = .{ 0, 0, 0, 0 };
+    // An anonymous picture - a marker's, generated content's - has a
+    // style of its own (`plainStyle`): its marker's margin.
+    if (box.flags.anonymous and !box.flags.replaced and !box.flags.field_inner) {
+        box.margin = none;
+        box.border = none;
+        box.padding = none;
+    } else {
+        const e = box.style.edges;
+        for (0..4) |side| {
+            box.padding[side] = @max(0, l.length(e.padding[side], cb_width));
+            box.border[side] = if (e.border_style[side] == .none or e.border_style[side] == .hidden) 0 else seam.fromPx(e.border_width[side]);
+            const m = e.margin[side];
+            box.margin[side] = if (m.kind == .length_percentage) l.length(m.value, cb_width) else 0;
+        }
+    }
+    // A table's parts take their own of the style.
+    switch (box.part) {
+        .none, .caption => {},
+        .wrapper => {
+            box.border = none;
+            box.padding = none;
+        },
+        .table => box.margin = none,
+        .cell => {
+            box.margin = none;
+            if (box.cell.collapsed) box.border = box.cell.border;
+        },
+        .row_group, .row, .column_group, .column => {
+            box.margin = none;
+            box.border = none;
+            box.padding = none;
+        },
+    }
+    if (box.flags.split_start) {
+        box.margin[left] = 0;
+        box.border[left] = 0;
+        box.padding[left] = 0;
+    }
+    if (box.flags.split_end) {
+        box.margin[right] = 0;
+        box.border[right] = 0;
+        box.padding[right] = 0;
+    }
+}
+
+fn borderPadding(box: *const Box, a: usize, b: usize) i32 {
+    return box.border[a] +| box.border[b] +| box.padding[a] +| box.padding[b];
+}
+
+/// A width or height as a content-box size: null for `auto`, for a
+/// percentage of a size not known, and for what only the content can
+/// say (`sizes` then says it).
+pub fn specified(l: *Layout, box: *Box, size: css.Size, basis: ?i32, bp: i32, sizes: ?Sizes, available: i32) ?i32 {
+    const v: i32 = switch (size.kind) {
+        .auto, .none, .stretch, .content => return null,
+        .length_percentage => blk: {
+            if (size.value.kind != .length and basis == null) return null;
+            break :blk l.length(size.value, basis orelse 0);
+        },
+        .min_content => return if (sizes) |s| s.min else null,
+        .max_content => return if (sizes) |s| s.max else null,
+        .fit_content => return if (sizes) |s| @min(s.max, @max(s.min, available -| bp)) else null,
+        .fit_content_of => blk: {
+            const s = sizes orelse return null;
+            const limit = l.length(size.value, basis orelse 0);
+            break :blk @min(s.max, @max(s.min, limit)) +| if (box.style.box.box_sizing == .border_box) bp else 0;
+        },
+    };
+    return if (box.style.box.box_sizing == .border_box) @max(0, v -| bp) else @max(0, v);
+}
+
+/// A width or height its style gives as a content-box size, of `basis`
+/// where it is a percentage: null for `auto` and what only the content
+/// can say.
+pub fn specifiedSize(l: *Layout, box: *Box, size: css.Size, basis: ?i32, bp: i32) ?i32 {
+    return specified(l, box, size, basis, bp, null, 0);
+}
+
+pub fn needsSizes(size: css.Size) bool {
+    return switch (size.kind) {
+        .min_content, .max_content, .fit_content, .fit_content_of => true,
+        else => false,
+    };
+}
+
+/// A block's width and its `auto` margins, as CSS 2's 10.3.3 solves
+/// them, held in by `min-width` and `max-width` (10.4).
+fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
+    if (cb.exact) {
+        box.width = cb.width;
+        box.margin[left] = 0;
+        box.margin[right] = 0;
+        return;
+    }
+    if (box.flags.anonymous) {
+        box.width = cb.width;
+        return;
+    }
+    const st = box.style;
+    const bp = borderPadding(box, left, right);
+    var sizes: ?Sizes = null;
+    if (cb.shrink or needsSizes(st.box.width) or needsSizes(st.box.min_width) or needsSizes(st.box.max_width)) {
+        sizes = try intrinsic(l, box);
+    }
+    const margins = st.edges.margin;
+    const start_auto = margins[left].kind == .auto;
+    const end_auto = margins[right].kind == .auto;
+    // Percentages of a width not known are none (`Containing.unknown_width`).
+    const basis: ?i32 = if (cb.unknown_width) null else cb.width;
+    var width = specified(l, box, st.box.width, basis, bp, sizes, cb.width);
+    // `stretch`: its margin box as wide as its containing block, where
+    // it would shrink to fit too (CSS Sizing 4's 6.1).
+    if (st.box.width.kind == .stretch and cb.shrink) width = @max(0, cb.width -| (if (start_auto) 0 else box.margin[left]) -| (if (end_auto) 0 else box.margin[right]) -| bp);
+    const justify = justifyOf(box, cb);
+    const stretches = if (justify) |j| j.kind == .stretch else false;
+    // `auto`, and a height it is given: as wide as its ratio makes that
+    // height, held in by its least and greatest, and no narrower than
+    // its content where its least width is `auto` (CSS Sizing 4's 5.1) -
+    // as wide as it has room for where its `justify-self` stretches it.
+    if (width == null and st.box.width.kind == .auto and !stretches) {
+        if (ratioOf(box)) |ra| {
+            const bp_h = borderPadding(box, top, bottom);
+            if (specified(l, box, st.box.height, cb.height, bp_h, null, 0)) |given| {
+                const least_h = specified(l, box, st.box.min_height, cb.height, bp_h, null, 0) orelse 0;
+                const most_h = @max(least_h, specified(l, box, st.box.max_height, cb.height, bp_h, null, 0) orelse no_limit);
+                var w = ra.widthOf(clampSize(given, least_h, most_h), bp, bp_h);
+                if (ratioHoldsContent(box, st.box.min_width)) {
+                    if (sizes == null) sizes = try intrinsic(l, box);
+                    w = @max(w, sizes.?.min);
+                }
+                width = w;
+            }
+        }
+    }
+    if (width == null and cb.shrink) {
+        const s = sizes.?;
+        const room = cb.width -| box.margin[left] -| box.margin[right] -| bp;
+        width = @min(@max(s.min, room), s.max);
+    }
+    // `auto`, and a `justify-self` that puts it somewhere: as wide as
+    // its content asks, within the room its margins - and floats - leave
+    // it (fit-content), as Chrome 158 sizes it; `stretch` fills the
+    // room as `normal` does.
+    if (width == null and st.box.width.kind == .auto and justify != null and !stretches) {
+        if (sizes == null) sizes = try intrinsic(l, box);
+        var from: i32 = if (start_auto) 0 else box.margin[left];
+        var to: i32 = cb.width -| (if (end_auto) 0 else box.margin[right]);
+        if (cb.room) |room| {
+            from = @max(from, room[0]);
+            to = @min(to, room[1]);
+        }
+        width = @min(@max(sizes.?.min, to -| from -| bp), sizes.?.max);
+    }
+    // Its margins as given: each width tried is solved from them.
+    const given = box.margin;
+    var used = solve(box, cb, width, start_auto, end_auto, bp);
+    var most: ?i32 = if (st.box.max_width.kind != .none) specified(l, box, st.box.max_width, basis, bp, sizes, cb.width) else null;
+    var least = specified(l, box, st.box.min_width, basis, bp, sizes, cb.width);
+    if (transferredWidths(l, box, cb.height)) |t| withTransferred(&least, &most, t);
+    if (most) |m| {
+        if (used > m) {
+            box.margin = given;
+            used = solve(box, cb, m, start_auto, end_auto, bp);
+        }
+    }
+    if (least) |m| {
+        if (used < m) {
+            box.margin = given;
+            used = solve(box, cb, m, start_auto, end_auto, bp);
+        }
+    }
+    if (cb.room) |room| {
+        const solved = box.margin;
+        const across = avoid(box, cb, room, used, width == null, bp);
+        if (width == null) {
+            // As wide as the room, within its least and greatest widths
+            // still - put in the room as one of that width is.
+            var held = across;
+            if (most) |m| held = @min(held, m);
+            if (least) |m| held = @max(held, m);
+            if (held != across) {
+                box.margin = solved;
+                beside(box, cb, room, held +| bp);
+            }
+            used = held;
+        } else used = across;
+    }
+    box.width = used +| bp;
+}
+
+/// The side a box puts its block-level children at: that its
+/// `text-align`'s `-webkit-left`, `-webkit-right` or `-webkit-center`
+/// names (css.library 1.26) - what HTML's `<center>` and `align` give
+/// it, as Chrome's sheet and hints do, and what it inherits so -; none
+/// for another value, `left`, `right` and `center` too, as Blink has it
+/// (`WebkitTextAlignAndJustifySelfOffset`). `above`, what the box it is
+/// in puts its blocks at, says nothing of the box's own: a child that
+/// sets its `text-align` again puts its blocks by that, and an HTML
+/// table's is set back to the start (css.library), so its cells put
+/// theirs nowhere unless their own says so.
+pub fn alignsWithin(box: *const Box, above: ?hints.Alignment) ?hints.Alignment {
+    _ = above;
+    return switch (box.style.text.text_align) {
+        .webkit_left => .left,
+        .webkit_right => .right,
+        .webkit_center => .center,
+        else => null,
+    };
+}
+
+/// A picture's size `size` where its `justify-self` stretches its
+/// `auto` width (`justifyStretches`), as Chrome 158 sizes it: as wide as
+/// the room its margins - and floats - leave it (`stretchedSize`).
+fn stretchedReplaced(l: *Layout, box: *Box, cb: Containing, size: [2]i32, bp: i32, bp_h: i32) [2]i32 {
+    const margins = box.style.edges.margin;
+    var from: i32 = if (margins[left].kind == .auto) 0 else box.margin[left];
+    var to: i32 = cb.width -| (if (margins[right].kind == .auto) 0 else box.margin[right]);
+    if (cb.room) |room| {
+        from = @max(from, room[0]);
+        to = @min(to, room[1]);
+    }
+    return stretchedSize(l, box, to -| from -| bp, if (cb.unknown_width) null else cb.width, cb.height, size, bp, bp_h);
+}
+
+/// A picture's size `size` stretched across: its content width `room`,
+/// held in by its least and greatest widths (of `basis`); as high as its
+/// ratio makes that where its height is `auto` (of `height`), held in
+/// by its least and greatest heights.
+pub fn stretchedSize(l: *Layout, box: *Box, room: i32, basis: ?i32, height: ?i32, size: [2]i32, bp: i32, bp_h: i32) [2]i32 {
+    const st = box.style;
+    var w: i32 = @max(0, room);
+    if (st.box.max_width.kind != .none) {
+        if (specified(l, box, st.box.max_width, basis, bp, null, basis orelse 0)) |m| w = @min(w, m);
+    }
+    if (specified(l, box, st.box.min_width, basis, bp, null, basis orelse 0)) |m| w = @max(w, m);
+    var h = size[1];
+    if (st.box.height.kind == .auto) {
+        if (throughRatio(box, w, false)) |high| {
+            const least_h = specified(l, box, st.box.min_height, height, bp_h, null, 0) orelse 0;
+            const most_h = @max(least_h, specified(l, box, st.box.max_height, height, bp_h, null, 0) orelse no_limit);
+            h = clampSize(high, least_h, most_h);
+        }
+    }
+    return .{ w, h };
+}
+
+/// A block-level box's `justify-self` in block layout, as Chrome 158
+/// has it (CSS Align 3's 6.1, Blink's `ResolvedJustifySelf`): its own,
+/// or for `auto` the `justify-items` of the block it is in - the
+/// position of a `legacy` one -; null for `normal`, which leaves it
+/// where its margins put it (or a `-webkit-` `text-align`,
+/// `alignsWithin`), and where the box is not laid out in a block
+/// (`Containing.justify_items`): a float, an inline block, a flex or
+/// grid item, a cell, a box positioned absolutely - and an anonymous
+/// one. A block in an inline box is in an anonymous block in Blink,
+/// whose `justify-items` is `normal`: its `auto` is that.
+pub fn justifyOf(box: *const Box, cb: Containing) ?css.Alignment {
+    const items = cb.justify_items orelse return null;
+    if (box.flags.anonymous or cb.exact or cb.shrink or cb.item or renderedLegend(box)) return null;
+    var al = box.style.layout.justify_self;
+    if (al.kind == .auto) al = if (box.split_from != null) css.Alignment{} else items;
+    return switch (al.kind) {
+        .auto, .normal, .legacy => null,
+        else => al,
+    };
+}
+
+/// Whether a box is its fieldset's legend, which Chrome puts by its
+/// own rules, not by its `justify-self`.
+fn renderedLegend(box: *const Box) bool {
+    const n = box.node orelse return false;
+    const up = n.parent orelse return false;
+    const p = box.parent orelse return false;
+    return tree.isHtml(n, .legend) and tree.isHtml(up, .fieldset) and p.node == up;
+}
+
+/// Whether a box's `justify-self` stretches it (`justifyOf`): an `auto`
+/// width the room it has, a table's, a picture's and a field's too.
+pub fn justifyStretches(box: *const Box, cb: Containing) bool {
+    const al = justifyOf(box, cb) orelse return false;
+    return al.kind == .stretch;
+}
+
+/// How far in from its containing block's start side a box goes, its
+/// margin box leaving `free` of the room it has across it (less than
+/// none where it is the wider), as its `justify-self` `al` puts it
+/// (Blink's `WebkitTextAlignAndJustifySelfOffset`): none at the start
+/// - for `stretch` and a baseline too -, all of it at the end, half in
+/// the middle; `left` and `right` as the block runs, `self-start` and
+/// `self-end` as the box does. Where it is the wider, it sticks out at
+/// the side it is put at - at its end where it is `safe`.
+pub fn justifyOffset(al: css.Alignment, box: *const Box, rtl: bool, free_in: i32) i32 {
+    const free = if (al.overflow == .safe) @max(0, free_in) else free_in;
+    const turned = (box.style.text.direction == .rtl) != rtl;
+    return switch (al.kind) {
+        .end, .flex_end => free,
+        .center, .anchor_center => @divTrunc(free, 2),
+        .left => if (rtl) free else 0,
+        .right => if (rtl) 0 else free,
+        .self_start => if (turned) free else 0,
+        .self_end => if (turned) 0 else free,
+        else => 0,
+    };
+}
+
+/// A box that avoids floats put in the room they leave, `room` across
+/// its containing block's content box, `solve` having left its margins
+/// as given (an `auto` one 0): its border box there - its margins may
+/// reach over the floats -, as wide as the room where its width is
+/// `auto`; one of a width of its own put in the room as `beside` says.
+/// Its content width is answered, its margins set.
+pub fn avoid(box: *Box, cb: Containing, room: [2]i32, used: i32, auto_width: bool, bp: i32) i32 {
+    if (auto_width) {
+        const from = @max(box.margin[left], room[0]);
+        const to = @min(cb.width -| box.margin[right], room[1]);
+        const inside = @max(0, to -| from -| bp);
+        // At its start side of what its margins leave: right to left
+        // left of it where that is narrower than its borders and
+        // paddings (Blink's `LayoutNewFormattingContext`).
+        const x = if (cb.rtl) to -| inside -| bp else from;
+        box.margin[left] = x;
+        box.margin[right] = cb.width -| x -| inside -| bp;
+        return inside;
+    }
+    beside(box, cb, room, used +| bp);
+    return used;
+}
+
+/// A box whose border box is `size` across put in the room floats leave
+/// it, as Blink puts a formatting context of its own in a layout
+/// opportunity (`LayoutNewFormattingContext`): from the room's start
+/// side, or from where its start margin puts it where that is further
+/// in, its margins as given; moved along from there by its `auto`
+/// margins, which share what the room leaves it - one at its start
+/// takes it all -, else by its `justify-self` (`justifyOf`), else by
+/// the side the box it is in puts its blocks at
+/// (`Containing.align_blocks`), given what the room and its margins
+/// leave - none where that is nothing for the latter.
+fn beside(box: *Box, cb: Containing, room: [2]i32, size: i32) void {
+    const given = box.margin;
+    const line_left = @max(given[left], room[0]);
+    const line_right = @min(cb.width -| given[right], room[1]);
+    const across = room[1] -| room[0];
+    const own = !box.flags.anonymous;
+    const margins = box.style.edges.margin;
+    const left_auto = own and margins[left].kind == .auto;
+    const right_auto = own and margins[right].kind == .auto;
+    // How far in from its start side.
+    var offset: i32 = 0;
+    if (left_auto or right_auto) {
+        // What the room leaves within the margins given - an `auto` one
+        // none -, which the `auto` margins share (Blink's
+        // `LayoutNewFormattingContext`: the line's room less its
+        // margins).
+        const avail = line_right -| line_left;
+        const start_auto = if (cb.rtl) right_auto else left_auto;
+        const end_auto = if (cb.rtl) left_auto else right_auto;
+        if (start_auto and end_auto) {
+            offset = @max(0, @divTrunc(avail -| size, 2));
+        } else if (start_auto) {
+            offset = @max(0, avail -| size);
+        }
+    } else if (justifyOf(box, cb)) |al| {
+        offset = justifyOffset(al, box, cb.rtl, across -| size -| given[left] -| given[right]);
+    } else if (cb.align_blocks) |a| {
+        const free = @max(0, across -| size -| given[left] -| given[right]);
+        offset = switch (a) {
+            .center => @divTrunc(free, 2),
+            .left => if (cb.rtl) free else 0,
+            .right => if (cb.rtl) 0 else free,
+        };
+    }
+    const x = if (cb.rtl) line_right -| offset -| size else line_left +| offset;
+    box.margin[left] = x;
+    box.margin[right] = cb.width -| x -| size;
+}
+
+/// CSS 2's equation solved for a content width `width` (null for
+/// `auto`): the margins it leaves are put in the box; the content width
+/// is answered.
+pub fn solve(box: *Box, cb: Containing, width: ?i32, start_auto_in: bool, end_auto_in: bool, bp: i32) i32 {
+    const start: usize = if (cb.rtl) right else left;
+    const end: usize = if (cb.rtl) left else right;
+    var start_auto = start_auto_in;
+    var end_auto = end_auto_in;
+    if (cb.rtl) std.mem.swap(bool, &start_auto, &end_auto);
+    if (cb.shrink) {
+        // An inline block's auto margins are none.
+        if (start_auto) box.margin[start] = 0;
+        if (end_auto) box.margin[end] = 0;
+        return width.?;
+    }
+    if (start_auto) box.margin[start] = 0;
+    if (end_auto) box.margin[end] = 0;
+    const w = width orelse {
+        return @max(0, cb.width -| box.margin[left] -| box.margin[right] -| bp);
+    };
+    // Beside floats its margins stay as given: `avoid` puts it in the
+    // room they leave.
+    if (cb.room != null) return w;
+    const left_over = cb.width -| box.margin[left] -| box.margin[right] -| bp -| w;
+    if (start_auto and end_auto) {
+        if (left_over > 0) {
+            box.margin[start] = @divTrunc(left_over, 2);
+            box.margin[end] = left_over -| box.margin[start];
+        }
+    } else if (start_auto) {
+        box.margin[start] = cb.width -| box.margin[end] -| bp -| w;
+    } else if (end_auto) {
+        box.margin[end] = cb.width -| box.margin[start] -| bp -| w;
+    } else if (justifyOf(box, cb)) |al| {
+        // Its `justify-self` (since 1.53): its margin box put in what is
+        // left over as that says, ahead of a `-webkit-` `text-align`.
+        box.margin[start] +|= justifyOffset(al, box, cb.rtl, left_over);
+        box.margin[end] = cb.width -| bp -| w -| box.margin[start];
+    } else if (cb.align_blocks) |a| {
+        // A `-webkit-` `text-align` of the box it is in: the margin box
+        // put at the side it names, in what is left over - none where
+        // the box is too wide, which sticks out at its end -, from its
+        // start (Blink's `WebkitTextAlignAndJustifySelfOffset`).
+        const free = @max(0, left_over);
+        box.margin[start] +|= switch (a) {
+            .center => @divTrunc(free, 2),
+            .left => if (cb.rtl) free else 0,
+            .right => if (cb.rtl) 0 else free,
+        };
+        box.margin[end] = cb.width -| bp -| w -| box.margin[start];
+    } else {
+        // Over-constrained: the end margin gives way.
+        box.margin[end] = cb.width -| box.margin[start] -| bp -| w;
+    }
+    return w;
+}
+
+// --- replaced boxes --------------------------------------------------
+
+/// What CSS 2 makes a box of no natural size: 300 by 150 pixels.
+const default_width: i32 = 300 *| seam.unit;
+const default_height: i32 = 150 *| seam.unit;
+const no_limit: i32 = std.math.maxInt(i32) / 2;
+
+/// That size across and down in the frame a box is laid out in: its
+/// width along the blocks of a vertical one (`frame.zig`).
+fn defaultSize(box: *const Box) [2]i32 {
+    return if (box.frame.vertical()) .{ default_height, default_width } else .{ default_width, default_height };
+}
+
+/// A replaced box's natural size and ratio, in 64ths.
+const Natural = struct {
+    width: ?i32 = null,
+    height: ?i32 = null,
+    /// A width and a height.
+    ratio: ?[2]i64 = null,
+    /// Without a natural size it is 300 by 150 (a picture, a canvas, a
+    /// video, a frame); the others - form controls, whose content makes
+    /// their size, a later row's - are as large as their style says.
+    defaults: bool = false,
+};
+
+/// A picture's natural size; a `<canvas>`'s, its `width` and `height`
+/// (300 and 150 unless given). Its ratio its own, or its
+/// `aspect-ratio`'s where that is not `auto`, or where it has none of
+/// its own.
+fn naturalOf(box: *const Box) Natural {
+    var n = Natural{};
+    if (box.picture) |p| {
+        n.defaults = true;
+        // The file's own under `image-orientation: none`; a drawn
+        // picture's ratio its own, which it may have without a size.
+        const own = p.naturalAt(box.style.effects.image_orientation_none, box.density);
+        if (own.width > 0) n.width = own.width;
+        if (own.height > 0) n.height = own.height;
+        n.ratio = own.ratio;
+    } else if (box.field != .none) {
+        // A checkbox's, a radio button's, a range's, a colour's
+        // (`fields.zig`); none where `appearance: none` takes its
+        // drawing away - but a range's, which keeps its thumb and its
+        // room to slide in, as Blink's does (since 1.35). No ratio:
+        // stretched, it is as wide and as high as it is stretched to, as
+        // the browsers' fields are.
+        if (box.style.ui.appearance != .none or box.field == .range) {
+            if (fields.naturalSize(box.field)) |size| {
+                // Along its own lines and across them - a range down
+                // its column in a vertical writing mode (since 1.32) -,
+                // seen in the frame it is laid out in.
+                const own = box_mod.Frame.of(box.style.text.writing_mode);
+                const across = own.vertical() != box.frame.vertical();
+                n.width = size[if (across) 1 else 0];
+                n.height = size[if (across) 0 else 1];
+            }
+        }
+        const ar = box.style.box.aspect_ratio;
+        if (ar.width > 0 and ar.height > 0) n.ratio = .{ seam.fromPx(ar.width), seam.fromPx(ar.height) };
+        return n;
+    } else if (box.node) |node| {
+        switch (tree.tagIn(node)) {
+            .canvas => {
+                n.defaults = true;
+                const w = if (tree.attributeValue(node, "width")) |v| hints.nonNegative(v) orelse 300 else 300;
+                const h = if (tree.attributeValue(node, "height")) |v| hints.nonNegative(v) orelse 150 else 150;
+                n.width = @as(i32, @intCast(@min(w, 1 << 20))) *| seam.unit;
+                n.height = @as(i32, @intCast(@min(h, 1 << 20))) *| seam.unit;
+            },
+            // A picture that is not there has no size of its own: what
+            // the page gives it, or none (Blink's).
+            .video, .iframe => n.defaults = true,
+            else => {},
+        }
+    }
+    // In a vertical frame its width is along the blocks (`frame.zig`).
+    if (box.frame.vertical()) {
+        std.mem.swap(?i32, &n.width, &n.height);
+        if (n.ratio) |r| n.ratio = .{ r[1], r[0] };
+    }
+    // Size containment: the size `contain-intrinsic-size` gives along
+    // what is contained, and no ratio of its own (CSS Contain 2's 3.3).
+    const width_contained = box_mod.widthContained(box);
+    const height_contained = box_mod.heightContained(box);
+    if (width_contained or height_contained) {
+        n.ratio = null;
+        n.defaults = false;
+        if (width_contained) n.width = box_mod.intrinsicOf(box, false);
+        if (height_contained) n.height = box_mod.intrinsicOf(box, true);
+    }
+    if (n.ratio == null and !width_contained and !height_contained) {
+        if (n.width) |w| {
+            if (n.height) |h| {
+                if (w > 0 and h > 0) n.ratio = .{ w, h };
+            }
+        }
+    }
+    const ar = box.style.box.aspect_ratio;
+    const ar_w = seam.fromPx(ar.width);
+    const ar_h = seam.fromPx(ar.height);
+    if (ar_w > 0 and ar_h > 0 and (!ar.auto or n.ratio == null)) n.ratio = .{ ar_w, ar_h };
+    return n;
+}
+
+/// A replaced box's ratio: its picture's, or its `aspect-ratio`'s.
+pub fn naturalRatio(box: *const Box) ?[2]i64 {
+    return naturalOf(box).ratio;
+}
+
+/// `v` taken through a ratio, `v` times `to` over `from`, the 64th
+/// below dropped as Blink's `LayoutUnit::MulDiv` drops it.
+fn through(v: i32, to: i64, from: i64) i32 {
+    if (from == 0) return 0;
+    const q = @divTrunc(@as(i64, v) *| to, from);
+    return @intCast(std.math.clamp(q, -@as(i64, no_limit), @as(i64, no_limit)));
+}
+
+fn clampSize(v: i32, least: i32, most: i32) i32 {
+    return @max(least, @min(v, most));
+}
+
+/// A replaced box's content box, across and down (CSS 2's 10.3.2,
+/// 10.6.2 and 10.4): a side its style gives, the other from it by the
+/// box's ratio, else from its natural size; each held in by its least
+/// and greatest. `cb_width` is null for its size alone, an intrinsic
+/// width: a percentage of it is then none. `bp_w` and `bp_h` are its
+/// borders and paddings across and down.
+pub fn replacedSize(l: *Layout, box: *Box, cb_width: ?i32, cb_height: ?i32, bp_w: i32, bp_h: i32) [2]i32 {
+    const st = box.style.box;
+    const n = naturalOf(box);
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
+    const least_w = specified(l, box, st.min_width, cb_width, bp_w, null, 0) orelse 0;
+    const most_w = @max(least_w, specified(l, box, st.max_width, cb_width, bp_w, null, 0) orelse no_limit);
+    const least_h = specified(l, box, st.min_height, cb_height, bp_h, null, 0) orelse 0;
+    const most_h = @max(least_h, specified(l, box, st.max_height, cb_height, bp_h, null, 0) orelse no_limit);
+    const given_w = specified(l, box, st.width, cb_width, bp_w, null, 0);
+    const given_h = specified(l, box, st.height, cb_height, bp_h, null, 0);
+    if (given_w) |gw| {
+        const w = clampSize(gw, least_w, most_w);
+        const h = given_h orelse if (n.ratio) |r| through(w, r[1], r[0]) else n.height orelse default_h;
+        return .{ w, clampSize(h, least_h, most_h) };
+    }
+    if (given_h) |gh| {
+        const h = clampSize(gh, least_h, most_h);
+        const w = if (n.ratio) |r| through(h, r[0], r[1]) else n.width orelse default_w;
+        return .{ clampSize(w, least_w, most_w), h };
+    }
+    const r = n.ratio orelse return .{
+        clampSize(n.width orelse default_w, least_w, most_w),
+        clampSize(n.height orelse default_h, least_h, most_h),
+    };
+    // Both sides its own, by its ratio; with a ratio and no size, as wide
+    // as the room there is (CSS 2's suggestion).
+    const w = n.width orelse if (n.height) |nh| through(nh, r[0], r[1]) else if (cb_width) |cw| @max(0, cw -| box.margin[left] -| box.margin[right] -| bp_w) else default_w;
+    const h = if (n.width == null and n.height != null) n.height.? else through(w, r[1], r[0]);
+    return heldIn(w, h, r, least_w, most_w, least_h, most_h);
+}
+
+/// A replaced box's content box as its natural size and ratio make it,
+/// no least or greatest size applied: what a picture that is a flex item
+/// asks along its main axis. `cb_width` and `bp_w` as `replacedSize`
+/// takes them.
+pub fn naturalSize(box: *Box, cb_width: ?i32, bp_w: i32) [2]i32 {
+    const n = naturalOf(box);
+    const default_w: i32 = if (n.defaults) defaultSize(box)[0] else 0;
+    const default_h: i32 = if (n.defaults) defaultSize(box)[1] else 0;
+    const r = n.ratio orelse return .{ n.width orelse default_w, n.height orelse default_h };
+    const w = n.width orelse if (n.height) |nh| through(nh, r[0], r[1]) else if (cb_width) |cw| @max(0, cw -| box.margin[left] -| box.margin[right] -| bp_w) else default_w;
+    const h = if (n.width == null and n.height != null) n.height.? else through(w, r[1], r[0]);
+    return .{ w, h };
+}
+
+/// A box's preferred aspect ratio of its own (CSS Sizing 4's 5): its
+/// `aspect-ratio`, of its content box or of the box `box-sizing` names -
+/// of its content box always for `auto && <ratio>`, as no box that is
+/// not a picture has a ratio of its own to take first.
+pub const Ratio = struct {
+    r: [2]i64,
+    content: bool,
+
+    /// The content height it makes of a content width.
+    pub fn heightOf(ra: Ratio, width: i32, bp_w: i32, bp_h: i32) i32 {
+        if (ra.content) return through(@max(0, width), ra.r[1], ra.r[0]);
+        return @max(0, through(@max(0, width) +| bp_w, ra.r[1], ra.r[0]) -| bp_h);
+    }
+
+    /// The content width it makes of a content height.
+    pub fn widthOf(ra: Ratio, height: i32, bp_w: i32, bp_h: i32) i32 {
+        if (ra.content) return through(@max(0, height), ra.r[0], ra.r[1]);
+        return @max(0, through(@max(0, height) +| bp_h, ra.r[0], ra.r[1]) -| bp_w);
+    }
+};
+
+/// The ratio of a box that is not a picture (`naturalOf` has a
+/// picture's): a block's, an inline block's, a flex container's. Null
+/// where it has none: no `aspect-ratio`, or a box it does not apply to -
+/// an anonymous one, a table or a part of one.
+pub fn ratioOf(box: *const Box) ?Ratio {
+    if (box.flags.replaced or box.flags.anonymous or box.part != .none) return null;
+    if (box.kind != .block and box.kind != .inline_block) return null;
+    const ar = box.style.box.aspect_ratio;
+    const w = seam.fromPx(ar.width);
+    const h = seam.fromPx(ar.height);
+    if (w <= 0 or h <= 0) return null;
+    return .{ .r = .{ w, h }, .content = ar.auto or box.style.box.box_sizing != .border_box };
+}
+
+/// The least and greatest widths a box's ratio carries over from its
+/// least and greatest heights where its height is the ratio's to make -
+/// `auto`, or a percentage of a height not known - and its width is not
+/// given as a length (CSS Sizing 4's 5.2.1, as Blink's
+/// `ComputeTransferredMinMaxInlineSizes`); null for any other.
+pub fn transferredWidths(l: *Layout, box: *Box, cb_height: ?i32) ?Sizes {
+    const ra = ratioOf(box) orelse return null;
+    const st = box.style;
+    if (st.box.width.kind == .length_percentage) return null;
+    const bp_w = borderPadding(box, left, right);
+    const bp_h = borderPadding(box, top, bottom);
+    if (specified(l, box, st.box.height, cb_height, bp_h, null, 0) != null) return null;
+    var s = Sizes{ .min = 0, .max = no_limit };
+    const least_h = specified(l, box, st.box.min_height, cb_height, bp_h, null, 0) orelse 0;
+    if (least_h > 0) s.min = ra.widthOf(least_h, bp_w, bp_h);
+    if (st.box.max_height.kind != .none) {
+        if (specified(l, box, st.box.max_height, cb_height, bp_h, null, 0)) |m| s.max = ra.widthOf(m, bp_w, bp_h);
+    }
+    s.max = @max(s.max, s.min);
+    return s;
+}
+
+/// A box's least and greatest widths `least` and `most` with those its
+/// ratio carries over (`transferredWidths`): its own least width kept
+/// over a greatest carried over.
+pub fn withTransferred(least: *?i32, most: *?i32, t: Sizes) void {
+    const most_v = most.* orelse no_limit;
+    const least_v = @max(least.* orelse 0, @min(t.min, most_v));
+    least.* = least_v;
+    most.* = @max(@min(most_v, t.max), least_v);
+}
+
+/// Whether a box with a ratio is held no smaller than its content along
+/// the side the ratio makes (CSS Sizing 4's 5.1): where its least size
+/// there is `auto`, and it is no scroll container.
+pub fn ratioHoldsContent(box: *const Box, least: css.Size) bool {
+    return least.kind == .auto and !box.flags.scrolls;
+}
+
+/// A replaced box's content size along one side from its size along the
+/// other by its ratio: its width from its height `size` (`across`), or
+/// its height from its width; null where it has no ratio.
+pub fn throughRatio(box: *const Box, size: i32, across: bool) ?i32 {
+    const r = naturalOf(box).ratio orelse return null;
+    return if (across) through(size, r[0], r[1]) else through(size, r[1], r[0]);
+}
+
+/// CSS 2's table of 10.4: a size `w` by `h` of ratio `r` held in by its
+/// least and greatest widths and heights, the ratio kept as far as they
+/// let it be.
+fn heldIn(w: i32, h: i32, r: [2]i64, least_w: i32, most_w: i32, least_h: i32, most_h: i32) [2]i32 {
+    if (w <= 0 or h <= 0) return .{ clampSize(w, least_w, most_w), clampSize(h, least_h, most_h) };
+    const wide = @as(i64, w);
+    const high = @as(i64, h);
+    if (w > most_w and h > most_h) {
+        if (@as(i64, most_w) *| high <= @as(i64, most_h) *| wide) return .{ most_w, @max(least_h, through(most_w, r[1], r[0])) };
+        return .{ @max(least_w, through(most_h, r[0], r[1])), most_h };
+    }
+    if (w < least_w and h < least_h) {
+        if (@as(i64, least_w) *| high <= @as(i64, least_h) *| wide) return .{ @min(most_w, through(least_h, r[0], r[1])), least_h };
+        return .{ least_w, @min(most_h, through(least_w, r[1], r[0])) };
+    }
+    if (w < least_w and h > most_h) return .{ least_w, most_h };
+    if (w > most_w and h < least_h) return .{ most_w, least_h };
+    if (w > most_w) return .{ most_w, @max(through(most_w, r[1], r[0]), least_h) };
+    if (w < least_w) return .{ least_w, @min(through(least_w, r[1], r[0]), most_h) };
+    if (h > most_h) return .{ @max(through(most_h, r[0], r[1]), least_w), most_h };
+    if (h < least_h) return .{ @min(through(least_h, r[0], r[1]), most_w), least_h };
+    return .{ w, h };
+}
+
+/// The borders and fixed paddings of two sides, from the style alone,
+/// before the box's edges are resolved.
+pub fn fixedBorderPadding(st: *const css.Style, a: usize, b: usize) i32 {
+    var v: i32 = 0;
+    const e = st.edges;
+    for ([_]usize{ a, b }) |side| {
+        if (e.padding[side].kind == .length) v +|= seam.fromPx(e.padding[side].px);
+        if (e.border_style[side] != .none and e.border_style[side] != .hidden) v +|= seam.fromPx(e.border_width[side]);
+    }
+    return v;
+}
+
+/// A size taken of the containing block's: a percentage, or a
+/// calculation that may hold one.
+/// A table cell whose table, row or own height is given: what is in it
+/// is laid out once as if its percentages of the cell's height were of
+/// nothing yet.
+fn restrictedCell(cell: *const Box) bool {
+    if (cell.style.box.height.kind != .auto) return true;
+    const row = cell.parent orelse return false;
+    if (row.style.box.height.kind != .auto) return true;
+    var at = row.parent;
+    while (at) |b| : (at = b.parent) {
+        if (b.part == .table) return b.style.box.height.kind != .auto;
+    }
+    return false;
+}
+
+fn isPercentage(size: css.Size) bool {
+    return size.kind == .length_percentage and size.value.kind != .length;
+}
+
+/// The root element's box laid out for a viewport `width` by `height`,
+/// in 64ths.
+pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
+    var outside = float_mod.Context{};
+    defer outside.deinit(l.memory);
+    l.bfc = &outside;
+    l.waiting.clear();
+    l.root = root;
+    l.lead = 0;
+    l.met_vertical = false;
+    // A page whose writing mode is vertical: laid out in its frame
+    // turned, the initial containing block with it, and put back once
+    // all is placed (`frame.zig`).
+    const principal = frame_mod.principalOf(root);
+    l.principal = principal;
+    if (principal.vertical()) {
+        errdefer frame_mod.restore(l, root);
+        try frame_mod.enter(l, root, principal);
+        l.viewport_width = height;
+        l.viewport_height = width;
+        try placeRoot(l, root, height, width);
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try frame_mod.settleRoot(l, root, principal, width, height);
+    } else if (l.vertical) {
+        // A horizontal page that holds a vertical box: each box given its
+        // frame, what a vertical one's content leaves put back.
+        errdefer frame_mod.restore(l, root);
+        try frame_mod.enter(l, root, principal);
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try placeRoot(l, root, width, height);
+        try frame_mod.settleRoot(l, root, principal, width, height);
+    } else {
+        l.viewport_width = width;
+        l.viewport_height = height;
+        try placeRoot(l, root, width, height);
+    }
+    // A page whose start is at its right begins where what it draws
+    // reaches leftwards.
+    frame_mod.lead(l, root, principal);
+    // Those `sticky`, told how they are held.
+    try position.settleSticky(l, root);
+}
+
+/// The root laid out in the initial containing block, `width` by
+/// `height`, and placed; the boxes positioned in that block or in the
+/// viewport laid out after it.
+fn placeRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
+    const rtl = root.style.text.direction == .rtl;
+    const cb = Containing{ .width = width, .height = height, .rtl = rtl };
+    // A root floated: as wide as its content, at its side of the
+    // initial containing block.
+    const side: ?float_mod.Side = switch (root.style.layout.float) {
+        .none => null,
+        .left => .left,
+        .right => .right,
+        .inline_start => if (rtl) .right else .left,
+        .inline_end => if (rtl) .left else .right,
+    };
+    if (side) |s| {
+        try layoutAtomic(l, root, cb);
+        root.x = if (s == .right) width -| root.margin[right] -| root.width else root.margin[left];
+    } else {
+        _ = try layoutBlock(l, root, cb);
+        root.x = root.margin[left];
+    }
+    root.y = root.margin[top];
+    // Moved where it is positioned relatively.
+    if (root.flags.positioned and root.style.layout.position == .relative) {
+        const d = position.relative(l, root, width, height, rtl);
+        root.x +|= d[0];
+        root.y +|= d[1];
+    }
+    // The boxes positioned in the initial containing block, or in the
+    // viewport.
+    try position.layOutAtRoot(l, root);
+}
+
+/// A block laid out in `cb`: its edges, width, children and height. Its
+/// place is the caller's to set. A flow root lays out its floats in a
+/// formatting context of its own, and is as high as they reach where
+/// its height is `auto`; a scroll container takes the room of its
+/// scroll bars from its content, between its padding and its border;
+/// the boxes positioned absolutely whose containing block it is are
+/// laid out once it is.
+pub fn layoutBlock(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    // A flex or grid item laid out again within what it was laid out in
+    // last, nothing in it laid out since: as it was. A flex in a flex
+    // measures its items, and they theirs, as many times over as they
+    // are deep (the html and css plan's row 12: GitHub's page was laid
+    // out ten times for each of its boxes).
+    if (box.laid) |was| {
+        if (was.holds(l, cb) or was.holdsAs(l, box, cb)) {
+            was.give(box);
+            try position.waitAgain(l, was.waiting);
+            return was.outcome;
+        }
+    }
+    // What holds it is laid out otherwise now.
+    var up: ?*Box = box;
+    while (up) |b| : (up = b.parent) {
+        if (b.laid) |was| was.valid = false;
+    }
+    if (!cb.item or l.subgrid != null or !box.flags.flow_root or isSubgrid(box)) return layoutOwn(l, box, cb);
+    const waiting_mark = l.waiting.len;
+    const out = try layoutOwn(l, box, cb);
+    // The boxes in it positioned for a containing block outside it, which
+    // it left put aside: kept with it, and put aside again where it is
+    // given again - else they would not be laid out. GitHub's headings
+    // for screen readers (`.sr-only`, absolute in a box far above) kept
+    // every flex item around them from being given again, and the page
+    // was laid out 128 times over where they were deepest (html.library
+    // 1.17).
+    const left_waiting = l.waiting.items()[waiting_mark..];
+    const kept = l.pool.alloc(position.Waiting, left_waiting.len) orelse return out;
+    @memcpy(kept, left_waiting);
+    const laid = box.laid orelse (l.pool.create(Laid) orelse return out);
+    laid.* = .{ .cb = cb, .outcome = out, .left = .of(box), .waiting = kept, .natural = l.natural };
+    box.laid = laid;
+    return out;
+}
+
+/// Whether two containing blocks are alike but for the height they give
+/// the box, or none, and what percentages of heights are of.
+fn alikeButHeight(a: Containing, b: Containing) bool {
+    var x = a;
+    var y = b;
+    x.height = null;
+    y.height = null;
+    x.forced_height = null;
+    y.forced_height = null;
+    x.forced_indefinite = false;
+    y.forced_indefinite = false;
+    x.unsized = false;
+    y.unsized = false;
+    return std.meta.eql(x, y);
+}
+
+/// Whether a size takes a percentage of a height, or fills it
+/// (`stretch`), where it is a height: an expression is taken for one.
+fn ofHeight(size: css.Size) bool {
+    return switch (size.kind) {
+        .length_percentage, .fit_content_of => size.value.kind != .length,
+        .stretch => true,
+        else => false,
+    };
+}
+
+/// Whether a box takes a percentage of the height of the block it is
+/// in, or fills it: its height, least or greatest height, inset down or
+/// up, or - a flex item (`item`) - its flex basis.
+fn takesHeight(b: *const Box, item: bool) bool {
+    const st = b.style;
+    if (ofHeight(st.box.height) or ofHeight(st.box.min_height) or ofHeight(st.box.max_height)) return true;
+    if (ofHeight(st.position.inset[top]) or ofHeight(st.position.inset[bottom])) return true;
+    return item and ofHeight(st.layout.flex_basis);
+}
+
+/// Whether a box, as high as it was, lays out as it was whatever height
+/// what it holds takes percentages of - its own, as a definite height,
+/// or none: nothing in its flow or on its lines takes one of it, and of
+/// a flex container's items - which take theirs of it, and are as
+/// definite as it is - neither those nor what they hold (as deep as
+/// items go). A block whose height is `auto` holds that off from what
+/// is in it. A grid, a table, columns and a row gap of a percentage are
+/// taken for such. Found once a styling, and kept on the box.
+pub fn heightsFree(box: *Box) bool {
+    switch (box.heights) {
+        .free => return true,
+        .taken => return false,
+        .unknown => {},
+    }
+    const gap = box.style.layout.row_gap;
+    var free = !box_mod.isGridContainer(box) and !box.flags.multicol and box.part == .none and
+        (gap.normal or gap.value.kind == .length);
+    if (free) free = childrenFree(box, box);
+    box.heights = if (free) .free else .taken;
+    return free;
+}
+
+/// Whether the children of `parent` - `holder`, or an inline box on its
+/// lines - take no percentage of `holder`'s height (`heightsFree`).
+fn childrenFree(holder: *Box, parent: *const Box) bool {
+    const items = box_mod.isFlexContainer(holder);
+    var child = parent.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .text or c.kind == .line_break or c.out.absolutely()) continue;
+        if (takesHeight(c, items)) return false;
+        if (c.kind == .@"inline") {
+            if (!childrenFree(holder, c)) return false;
+        } else if (items) {
+            if (c.part != .none or !heightsFree(c)) return false;
+        }
+    }
+    return true;
+}
+
+/// A box's last layout (`Box.laid`): what it was laid out within, what
+/// it gave, and what it left on the box.
+pub const Laid = struct {
+    cb: Containing,
+    outcome: Outcome,
+    left: Left,
+    /// The boxes positioned for a containing block outside it that it
+    /// put aside, as it left them.
+    waiting: []const position.Waiting = &.{},
+    /// How high its content made it, with its scroll bars (`Layout.natural`).
+    natural: i32 = 0,
+    /// Nothing in it laid out since.
+    valid: bool = true,
+
+    const Left = struct {
+        width: i32,
+        height: i32,
+        margin: box_mod.Sides,
+        border: box_mod.Sides,
+        padding: box_mod.Sides,
+        lines: ?*box_mod.Lines,
+        first_baseline: ?i32,
+        last_baseline: ?i32,
+        grid: ?*box_mod.Grid,
+        cell: box_mod.Cell,
+        scroll: ?*box_mod.Scroll,
+        sticky: ?*box_mod.Sticky,
+        clamp_lines: u32,
+        clamp_ellipsis: ?[]const u8,
+        multicol: ?*box_mod.Multicol,
+
+        fn of(b: *const Box) Left {
+            return .{
+                .width = b.width,
+                .height = b.height,
+                .margin = b.margin,
+                .border = b.border,
+                .padding = b.padding,
+                .lines = b.lines,
+                .first_baseline = b.first_baseline,
+                .last_baseline = b.last_baseline,
+                .grid = b.grid,
+                .cell = b.cell,
+                .scroll = b.scroll,
+                .sticky = b.sticky,
+                .clamp_lines = b.clamp_lines,
+                .clamp_ellipsis = b.clamp_ellipsis,
+                .multicol = b.multicol,
+            };
+        }
+    };
+
+    fn holds(laid: *const Laid, l: *const Layout, cb: Containing) bool {
+        return laid.valid and l.subgrid == null and std.meta.eql(laid.cb, cb);
+    }
+
+    /// Whether laid out within `cb`, which gives it another height to be,
+    /// or none, it would be as it was all the same - as Blink's layout
+    /// cache passes by such a change: a flex item measured, then laid out
+    /// as high as it measured; laid out, then stretched as high as it
+    /// already is. So where its own height is its content's, it comes out
+    /// as high as it was, and nothing in it takes a percentage of a height
+    /// (`heightsFree`), which would be of another one now.
+    fn holdsAs(laid: *const Laid, l: *Layout, box: *Box, cb: Containing) bool {
+        if (!laid.valid or l.subgrid != null or !alikeButHeight(laid.cb, cb)) return false;
+        if (box.flags.replaced or box.part != .none or box.field != .none or box.flags.multicol) return false;
+        const st = box.style;
+        if ((!box.flags.anonymous and st.box.height.kind != .auto) or ratioOf(box) != null) return false;
+        const e = laid.left;
+        const bp = e.border[top] +| e.border[bottom] +| e.padding[top] +| e.padding[bottom];
+        const now = cb.forced_height orelse laid.natural;
+        if (now != e.height -| bp) return false;
+        // Its least and greatest heights leave it so.
+        if (!box.flags.anonymous and !cb.unsized) {
+            const least = specified(l, box, st.box.min_height, cb.height, bp, null, 0) orelse 0;
+            if (now < least) return false;
+            if (st.box.max_height.kind != .none) {
+                if (specified(l, box, st.box.max_height, cb.height, bp, null, 0)) |most| {
+                    if (now > most) return false;
+                }
+            }
+        }
+        return heightsFree(box);
+    }
+
+    fn give(laid: *const Laid, b: *Box) void {
+        const e = laid.left;
+        b.width = e.width;
+        b.height = e.height;
+        b.margin = e.margin;
+        b.border = e.border;
+        b.padding = e.padding;
+        b.lines = e.lines;
+        b.first_baseline = e.first_baseline;
+        b.last_baseline = e.last_baseline;
+        b.grid = e.grid;
+        b.cell = e.cell;
+        b.scroll = e.scroll;
+        b.sticky = e.sticky;
+        b.clamp_lines = e.clamp_lines;
+        b.clamp_ellipsis = e.clamp_ellipsis;
+        b.multicol = e.multicol;
+    }
+};
+
+/// A grid whose columns or rows are its grid's: laid out with its
+/// grid's tracks.
+fn isSubgrid(box: *const Box) bool {
+    if (!box_mod.isGridContainer(box)) return false;
+    const gs = box.style.grid;
+    return gs.template_columns.kind == .subgrid or gs.template_rows.kind == .subgrid;
+}
+
+/// A block laid out afresh: in its own frame where that is not the one
+/// its parent lays it out in (`frame.layoutFramed`) - unless it is in
+/// its own already, measured as it is laid out there.
+fn layoutOwn(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    const outer = frame_mod.outerOf(l, box);
+    if (box.frame != outer and !frame_mod.inOwn(l, box)) return frame_mod.layoutFramed(l, box, cb, outer);
+    return layoutFresh(l, box, cb);
+}
+
+pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
+    try l.stopped();
+    l.fresh +%= 1;
+    frame_mod.note(l, box);
+    if (box.part == .wrapper) {
+        // The boxes positioned in the table laid out once it is.
+        const waiting_mark = l.waiting.len;
+        const o = try table.layoutWrapper(l, box, cb);
+        try position.layOutWaiting(l, table.tableOf(box), waiting_mark, false);
+        try position.layOutWaiting(l, box, waiting_mark, false);
+        return o;
+    }
+    resolveEdges(l, box, cb.percent_basis orelse cb.width);
+    const st = box.style;
+    const anonymous = box.flags.anonymous;
+    const replaced = box.flags.replaced;
+    // A cell's height is its row's, its own `height` one of what makes
+    // that (`table.zig`).
+    const cell = box.part == .cell;
+    var height: ?i32 = null;
+    // Its height is one what it holds takes percentages of.
+    var definite = true;
+    // Its height is its ratio's, and grows with its content.
+    var ratio_grows = false;
+    if (replaced) {
+        const bp = borderPadding(box, left, right);
+        var size = replacedSize(l, box, cb.width, cb.height, bp, borderPadding(box, top, bottom));
+        if (st.box.width.kind == .auto and justifyStretches(box, cb)) size = stretchedReplaced(l, box, cb, size, bp, borderPadding(box, top, bottom));
+        _ = solve(box, cb, size[0], st.edges.margin[left].kind == .auto, st.edges.margin[right].kind == .auto, bp);
+        if (cb.room) |room| _ = avoid(box, cb, room, size[0], false, bp);
+        box.width = size[0] +| bp;
+        height = size[1];
+        // A flex item's, as its container sizes it: as high as its ratio
+        // makes it at that width, where its style gives no height.
+        if (cb.exact) {
+            box.width = cb.width;
+            box.margin[left] = 0;
+            box.margin[right] = 0;
+            // A height not given, or of a percentage of none.
+            const unset = st.box.height.kind == .auto or (cb.height == null and isPercentage(st.box.height));
+            if (cb.item and unset) {
+                if (throughRatio(box, cb.width -| bp, false)) |h| {
+                    const bp_h = borderPadding(box, top, bottom);
+                    const least_h = specified(l, box, st.box.min_height, cb.height, bp_h, null, 0) orelse 0;
+                    const most_h = @max(least_h, specified(l, box, st.box.max_height, cb.height, bp_h, null, 0) orelse no_limit);
+                    height = clampSize(h, least_h, most_h);
+                }
+            }
+        }
+        if (cb.forced_height) |forced| height = forced;
+    } else {
+        try resolveWidth(l, box, cb);
+        if (!anonymous and !cell and !cb.unsized) height = specified(l, box, st.box.height, cb.height, borderPadding(box, top, bottom), null, 0);
+        if (height == null and cb.measuring_cell and box.flags.scrolls and isPercentage(st.box.height)) height = 0;
+        if (cb.forced_height) |forced| {
+            height = forced;
+            definite = !cb.forced_indefinite;
+        }
+        // An `auto` height its ratio makes of its width (CSS Sizing 4's
+        // 5.1): definite, and as high as its content where its least
+        // height is `auto`.
+        if (height == null and !cell) {
+            if (ratioOf(box)) |ra| {
+                height = ra.heightOf(box.width -| borderPadding(box, left, right), borderPadding(box, left, right), borderPadding(box, top, bottom));
+                ratio_grows = ratioHoldsContent(box, st.box.min_height);
+            }
+        }
+        // `min-height` or `max-height` as its content makes it (`min-content`,
+        // `max-content`, `fit-content`): a height it is given held in by the
+        // one it takes at `auto`, laid out first to be measured. A flow
+        // root's, whose floats stay in it.
+        if (height != null and cb.forced_height == null and !anonymous and !cell and !cb.unsized and box.flags.flow_root and
+            (needsSizes(st.box.min_height) or needsSizes(st.box.max_height)))
+        {
+            var measuring = cb;
+            measuring.unsized = true;
+            const waiting_mark = l.waiting.len;
+            _ = try layoutBlock(l, box, measuring);
+            l.waiting.len = waiting_mark;
+            const at_auto = box.height -| borderPadding(box, top, bottom);
+            if (needsSizes(st.box.max_height)) height = @min(height.?, at_auto);
+            if (needsSizes(st.box.min_height)) height = @max(height.?, at_auto);
+        }
+    }
+    const bp_given = borderPadding(box, top, bottom);
+    // A replaced box's size is held in already.
+    const unsized = anonymous or replaced or cell or cb.unsized;
+    const least: i32 = if (unsized) 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
+    const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
+
+    const flow_root = box.flags.flow_root;
+    // A flow root's floats are its own, placed from its border box.
+    var own_floats = float_mod.Context{};
+    const outer_floats = l.bfc;
+    if (flow_root) l.bfc = &own_floats;
+    defer if (flow_root) {
+        own_floats.deinit(l.memory);
+        l.bfc = outer_floats;
+    };
+    const floats_mark = l.bfc.mark();
+    const waiting_mark = l.waiting.len;
+    const box_bfc_x: i32 = if (flow_root) 0 else cb.bfc_x +| box.margin[left];
+    const box_bfc_y: i32 = if (flow_root) 0 else cb.bfc_y;
+
+    // A scroll container's bars: where it always has them, and where its
+    // gutter is kept. In a vertical frame the bar along its lines is at
+    // the physical bottom whichever way they run, its line-left side but
+    // in `sideways-lr` (`frame.scrollBack`).
+    const rtl = st.text.direction == .rtl;
+    const bars_left = if (box.frame == .horizontal) rtl else box.frame == .lr_up;
+    var bars = Bars{};
+    const scrolls = box.flags.scrolls and !replaced;
+    const overflow = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+    const thickness = barThickness(st);
+    if (scrolls) {
+        const gutter = st.layout.scrollbar_gutter;
+        if (overflow[1] == .scroll or (gutter.stable and box_mod.scrollsAlong(overflow[1]))) bars.v = thickness;
+        if (gutter.stable and gutter.both_edges and box_mod.scrollsAlong(overflow[1])) bars.both = true;
+        if (overflow[0] == .scroll) bars.h = thickness;
+    }
+
+    var out = Outcome{};
+    var natural: i32 = 0;
+    var tries: u32 = 0;
+    while (true) : (tries +|= 1) {
+        // The bars are laid out as more of its border: its border box is
+        // as its style makes it, its content the less for them - but for
+        // an `auto` height, which they add to.
+        bars.put(box, bars_left);
+        const content_width = box.contentWidth();
+        const top_collapses = !flow_root and box.border[top] == 0 and box.padding[top] == 0;
+        const bottom_collapses = !flow_root and box.border[bottom] == 0 and box.padding[bottom] == 0 and height == null and least == 0;
+        out = Outcome{};
+        out.top.add(box.margin[top]);
+        var content: i32 = 0;
+        // A grid's tracks' reach, across and down.
+        var tracks_reach: ?[2]i32 = null;
+        var empty = true;
+        var inner_bottom = Strut{};
+        box.first_baseline = null;
+        box.last_baseline = null;
+        const inner = Containing{
+            .width = content_width,
+            .height = if (cell) (if (cb.cell_height) |h| @max(0, h -| bp_given -| bars.h) else null) else if (height != null and definite) @max(0, height.? -| bars.h) else null,
+            .rtl = rtl,
+            .align_blocks = alignsWithin(box, cb.align_blocks),
+            .justify_items = if (anonymous) css.Alignment{} else st.layout.justify_items,
+            .bfc_x = box_bfc_x +| box.border[left] +| box.padding[left],
+            .bfc_y = box_bfc_y +| box.border[top] +| box.padding[top],
+            .strut = if (top_collapses) cb.strut else .{},
+            .adjoining = if (top_collapses) cb.adjoining else null,
+            .measuring_cell = cell and cb.cell_height == null and restrictedCell(box),
+            // A spanner in its flow spans the multi-column container's
+            // columns (`columns.zig`), but in a formatting context of
+            // its own.
+            .span_width = if (flow_root) null else cb.span_width,
+            .span_x = cb.span_x,
+        };
+        // What a MathML box draws laid out with it again.
+        if (box.math != .none) box.marks = &.{};
+        if (replaced) {
+            empty = false;
+        } else if (box.flags.skipped) {
+            // Its contents skipped: none of them laid out, its size its
+            // containment's (CSS Contain 2's 4).
+        } else if (math_layout.handles(box)) {
+            // A MathML box (since 1.53): what it holds placed by what it
+            // is, its baseline set.
+            content = try math_layout.layout(l, box, inner);
+            empty = false;
+        } else if (box_mod.isFlexContainer(box)) {
+            // Its items, in the height it is given or as high as they
+            // make it, within its least and greatest heights; a ratio's
+            // height that grows with them the least it may be - but the
+            // length a column's lines are broken at.
+            const lay = st.layout;
+            const column_lines = lay.flex_wrap != .nowrap and (lay.flex_direction == .column or lay.flex_direction == .column_reverse);
+            const grows = ratio_grows and !column_lines;
+            const known: ?i32 = if (grows) null else if (height) |h| @max(0, h -| bars.h) else null;
+            const floor = if (grows) @max(least, height.?) else least;
+            content = try flex.layout(l, box, inner, known, @max(0, floor -| bars.h), if (most) |m| @max(0, m -| bars.h) else null);
+            empty = false;
+        } else if (box_mod.isGridContainer(box)) {
+            // Its items, in its rows sized in the height it is given or
+            // as high as they make it, within its least and greatest
+            // heights.
+            const known: ?i32 = if (ratio_grows) null else if (height) |h| @max(0, h -| bars.h) else null;
+            const floor = if (ratio_grows) @max(least, height.?) else least;
+            const made = try grid.layout(l, box, inner, known, @max(0, floor -| bars.h), if (most) |m| @max(0, m -| bars.h) else null);
+            content = made.height;
+            tracks_reach = made.reach;
+            empty = false;
+        } else if (box.flags.multicol) {
+            // Its content in columns (`columns.zig`): balanced, or as
+            // high as it is given.
+            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, height.? -| bars.h) else null;
+            const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m -| bars.h) else null);
+            content = made.height;
+            empty = made.empty;
+        } else if (box.flags.lines) {
+            const r = try line.layout(l, box, content_width, inner);
+            if (r.nonempty) {
+                empty = false;
+                content = r.height;
+                box.first_baseline = r.first_baseline +| box.border[top] +| box.padding[top];
+                box.last_baseline = r.last_baseline +| box.border[top] +| box.padding[top];
+            }
+        } else if (box.first != null) {
+            const r = try layoutChildren(l, box, inner, top_collapses);
+            if (top_collapses) out.top.merge(r.top);
+            empty = r.through;
+            if (bottom_collapses) {
+                inner_bottom = r.bottom;
+                content = r.height;
+            } else {
+                content = r.height +| r.bottom.sum();
+            }
+        }
+        // A flow root holds its floats - a multi-column container in its
+        // columns.
+        if (flow_root and !replaced and !box.flags.multicol) {
+            if (own_floats.lowest()) |low| content = @max(content, low -| box.border[top] -| box.padding[top]);
+        }
+        // `line-clamp`: an auto height ends with the last line it keeps.
+        if (!replaced and clampOf(box.style) != null) {
+            if (clamp(box)) |end| content = end -| box.border[top] -| box.padding[top];
+        }
+        // A field's own height: a text field of lines' rows, a list's
+        // options (`fields.zig`).
+        if (box.field != .none and !replaced) {
+            if (try fieldHeight(l, box)) |h| content = h;
+        }
+        // Size containment: as high as `contain-intrinsic-height` makes
+        // it, whatever it holds (CSS Contain 2's 3.3) - a grid as high as
+        // its rows sized as if it had no items where it gives nothing.
+        // What it holds still reaches as far as it does.
+        const flow_height = content;
+        if (!replaced and box_mod.heightContained(box) and !(box_mod.isGridContainer(box) and st.containment.intrinsic_height.none))
+            content = box_mod.intrinsicOf(box, true);
+        natural = content +| bars.h;
+        var used = height orelse content +| bars.h;
+        if (ratio_grows) used = @max(used, content +| bars.h);
+        if (most) |m| used = @min(used, m);
+        used = @max(used, least);
+        box.height = used +| bp_given;
+        // Its content in the middle of a field higher than it, as the
+        // browsers have a line of text, a select and a button (`safe
+        // center`).
+        // A line of text's text stands in the middle even where it is
+        // higher than the field, as Blink has it.
+        if (centresContent(box)) {
+            const free = used -| content -| bars.h;
+            if (free > 0 or (free < 0 and box.field == .text)) shiftContent(box, @divTrunc(free, 2));
+        }
+        if (box.flags.list_item and !box.flags.skipped) try line.placeMarker(l, box);
+
+        out.bottom.add(box.margin[bottom]);
+        if (bottom_collapses and !empty) out.bottom.merge(inner_bottom);
+        if (empty and top_collapses and bottom_collapses and used == 0 and !replaced) {
+            out.through = true;
+            out.bottom.merge(inner_bottom);
+        } else if (empty and !top_collapses and bottom_collapses) {
+            out.bottom.merge(inner_bottom);
+        }
+        // The boxes positioned in it, now that it is laid out.
+        try position.layOutWaiting(l, box, waiting_mark, box.flags.lines);
+        if (!scrolls) {
+            bars.take(box, bars_left);
+            break;
+        }
+        // What it holds reaches past its scrollport: bars where it may
+        // have them, and laid out again with them.
+        var reach = overflowOf(box, flow_height);
+        // A grid's tracks with its end paddings.
+        if (tracks_reach) |r| {
+            if (!rtl) reach[0] = @max(reach[0], box.padding[left] +| r[0] +| box.padding[right]);
+            reach[1] = @max(reach[1], box.padding[top] +| r[1] +| box.padding[bottom]);
+        }
+        const port = box.width -| box.border[left] -| box.border[right];
+        const port_h = box.height -| box.border[top] -| box.border[bottom];
+        // Its lines starting at its right: what it holds reaches as far
+        // as it goes left past its scrollport, its left padding with
+        // it, and past its right, where it starts, nowhere one may
+        // scroll to, as Chrome has it (since 1.49). A vertical frame's
+        // `frame.scrollBack` turns it.
+        var lead_by: i32 = 0;
+        if (rtl and box.frame == .horizontal) {
+            const edge = box.border[left] +| box.padding[left];
+            lead_by = @max(0, edge -| leftmostInside(box, 0, edge));
+            reach[0] = port +| lead_by;
+        }
+        // Taken out as they were put in, before more are added.
+        bars.take(box, bars_left);
+        var again = false;
+        if (overflow[1] == .auto and bars.v == 0 and reach[1] > port_h and thickness > 0) {
+            bars.v = thickness;
+            again = true;
+        }
+        if (overflow[0] == .auto and bars.h == 0 and reach[0] > port and thickness > 0) {
+            bars.h = thickness;
+            again = true;
+        }
+        if (!again or tries >= 2) {
+            try keepScroll(l, box, bars, .{ @max(reach[0], port), @max(reach[1], port_h) }, overflow, rtl);
+            // What it holds moved right as far as it reaches left, and
+            // scrolled that far: its start seen, the rest to be
+            // scrolled back to, as `frame.scrollBack` has a
+            // `vertical-rl` one.
+            if (lead_by > 0) {
+                frame_mod.moveContent(box, box, lead_by);
+                box.scroll.?.x = lead_by;
+                box.scroll.?.lead = lead_by;
+            }
+            break;
+        }
+        l.bfc.reset(floats_mark);
+        l.waiting.len = waiting_mark;
+    }
+
+    // Layout containment keeps its baselines in: it has none to be
+    // aligned by (CSS Contain 2's 3.2).
+    if (!replaced and box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) {
+        box.first_baseline = null;
+        box.last_baseline = null;
+    }
+    if (flow_root) {
+        // Nothing inside collapses with its own margins.
+        out.top = .{};
+        out.top.add(box.margin[top]);
+        out.bottom = .{};
+        out.bottom.add(box.margin[bottom]);
+        out.through = false;
+    }
+    l.natural = natural;
+    return out;
+}
+
+/// How many lines `line-clamp` keeps of a block and the blocks in its
+/// flow (CSS Overflow 4's 4.1): `max-lines` where `continue` clamps -
+/// `line-clamp`'s `collapse` or `-webkit-legacy` -, or
+/// `-webkit-line-clamp` on a block of `display: -webkit-box`; null for
+/// no clamp.
+pub fn clampOf(st: *const css.Style) ?u32 {
+    const lay = st.layout;
+    // A block container's: not a flex or grid container's - a
+    // `-webkit-box` not vertical is one -, nor a table's.
+    const inside = st.box.display.inside;
+    if (inside != .flow and inside != .flow_root) return null;
+    const legacy_box = lay.webkit_box and lay.webkit_box_orient_vertical;
+    if (lay.webkit_line_clamp > 0) {
+        // `-webkit-line-clamp` - written after `line-clamp`, as the
+        // browsers take it - clamps a vertical `-webkit-box` only.
+        return if (legacy_box) lay.webkit_line_clamp else null;
+    }
+    if (lay.max_lines == 0) return null;
+    return switch (lay.@"continue") {
+        .collapse => lay.max_lines,
+        .webkit_legacy => if (legacy_box) lay.max_lines else null,
+        else => null,
+    };
+}
+
+/// What ends the last line a clamp keeps: `block-ellipsis` - an
+/// ellipsis for `-webkit-line-clamp` -; null for nothing.
+fn ellipsisOf(container: *const css.Style, block: *const css.Style) ?[]const u8 {
+    if (container.layout.webkit_line_clamp > 0 and container.layout.max_lines == 0) return ellipsis;
+    const e = block.layout.block_ellipsis;
+    return switch (e.kind) {
+        .no_ellipsis => null,
+        .ellipsis => ellipsis,
+        .string => if (e.string) |s| std.mem.span(s) else null,
+    };
+}
+
+/// U+2026, an ellipsis.
+pub const ellipsis = "\u{2026}";
+
+/// `box`'s lines and those of the blocks in its flow clamped as its
+/// `line-clamp` says: what is after the last line it keeps neither
+/// drawn nor found, an ellipsis at that line's end. How far down `box`'s
+/// border box that line ends; null where there is nothing after it,
+/// and nothing is clamped.
+fn clamp(box: *Box) ?i32 {
+    // An anonymous block has its parent's style, but not its
+    // `line-clamp`: that is not inherited.
+    if (box.flags.anonymous) return null;
+    const n = clampOf(box.style) orelse return null;
+    unclamp(box);
+    // A `fieldset`'s content is in its anonymous content box, a
+    // formatting context of its own (HTML's rendering, 15.3.13), which
+    // clamping passes by as it does every other.
+    if (box.node) |node| {
+        if (tree.tagIn(node) == .fieldset) return null;
+    }
+    // A text field of lines' lines are its value's, which no clamp cuts
+    // (a button's and a list's are cut as any block's).
+    if (box.field == .textarea) return null;
+    var c = Clamper{ .container = box, .left = n };
+    c.walk(box, 0);
+    const at = c.last orelse return null;
+    if (!c.more) {
+        unclamp(box);
+        // Nothing cut, but its floats still end where its content does.
+        box.flags.clamps = true;
+        return null;
+    }
+    at.block.clamp_lines = at.lines;
+    at.block.clamp_ellipsis = ellipsisOf(box.style, at.block.style);
+    box.flags.clamps = true;
+    return at.bottom;
+}
+
+/// What a clamp left from a layout before: all shown again.
+fn unclamp(box: *Box) void {
+    box.clamp_lines = std.math.maxInt(u32);
+    box.flags.clamps = false;
+    box.clamp_ellipsis = null;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        c.flags.clamped = false;
+        unclamp(c);
+    }
+}
+
+/// The lines of a block and of the blocks in its flow counted to the
+/// last one a clamp keeps; what comes after it marked.
+const Clamper = struct {
+    container: *Box,
+    left: u32,
+    /// The block of the last line kept, how many of its lines are, and
+    /// where the last ends, down the container's border box.
+    last: ?struct { block: *Box, lines: u32, bottom: i32 } = null,
+    /// Lines come after it: there is something to clamp.
+    more: bool = false,
+
+    fn walk(c: *Clamper, box: *Box, y: i32) void {
+        if (box.lines) |ls| {
+            // A line of nothing but empty inline boxes is none (CSS 2's
+            // 9.4.2): it is not counted, nor shown after the last kept.
+            for (ls.lines, 0..) |ln, index| {
+                if (ln.height == 0) continue;
+                if (c.last != null) {
+                    c.more = true;
+                    return;
+                }
+                c.left -|= 1;
+                if (c.left > 0) continue;
+                c.last = .{ .block = box, .lines = @intCast(index +| 1), .bottom = y +| box.border[top] +| box.padding[top] +| ln.top +| ln.height };
+            }
+            return;
+        }
+        var child = box.first;
+        while (child) |b| : (child = b.next) {
+            if (b.kind != .block) continue;
+            if (c.last != null) {
+                // After the last line kept: not shown.
+                b.flags.clamped = true;
+                if (!c.more and hasLines(b)) c.more = true;
+                continue;
+            }
+            // Only the lines of the blocks in its flow count.
+            if (b.out != .none or b.flags.flow_root or b.part != .none) continue;
+            c.walk(b, y +| b.y);
+        }
+    }
+};
+
+/// Whether a box has a line, or a block in it has.
+fn hasLines(box: *const Box) bool {
+    if (box.lines) |ls| {
+        for (ls.lines) |ln| {
+            if (ln.height > 0) return true;
+        }
+        return false;
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .block and hasLines(c)) return true;
+    }
+    return false;
+}
+
+/// The scroll bars a scroll container shows, or keeps the room of: the
+/// vertical one's thickness, at its end side - at both where its gutter
+/// is kept at both edges -, the horizontal one's at its bottom.
+const Bars = struct {
+    v: i32 = 0,
+    h: i32 = 0,
+    both: bool = false,
+
+    /// Laid out as if the bars were more of its border, between it and
+    /// the padding.
+    fn put(b: Bars, box: *Box, rtl: bool) void {
+        box.border[if (rtl) left else right] +|= b.v;
+        if (b.both) box.border[if (rtl) right else left] +|= b.v;
+        box.border[bottom] +|= b.h;
+    }
+
+    fn take(b: Bars, box: *Box, rtl: bool) void {
+        box.border[if (rtl) left else right] -|= b.v;
+        if (b.both) box.border[if (rtl) right else left] -|= b.v;
+        box.border[bottom] -|= b.h;
+    }
+};
+
+/// How thick a scroll bar is (`scrollbar-width`), as Chrome draws its
+/// own (Fluent's): 15 pixels, 10 thin - two thirds, rounded (since
+/// 1.49; 11 before).
+pub fn barThickness(st: *const css.Style) i32 {
+    return switch (st.layout.scrollbar_width) {
+        .auto => 15 *| seam.unit,
+        .thin => 10 *| seam.unit,
+        .none => 0,
+    };
+}
+
+/// A scroll container's state, from what its content reaches (`reach`)
+/// and its bars: where it was scrolled to is the page's to give back.
+fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css.Overflow, rtl: bool) Error!void {
+    const s = box.scroll orelse blk: {
+        const made = l.pool.create(box_mod.Scroll) orelse return error.OutOfMemory;
+        made.* = .{};
+        box.scroll = made;
+        break :blk made;
+    };
+    s.width = reach[0];
+    s.height = reach[1];
+    s.bar_v = bars.v;
+    s.bar_h = bars.h;
+    s.bar_left = rtl;
+    s.along_x = box_mod.scrollsAlong(overflow[0]);
+    s.along_y = box_mod.scrollsAlong(overflow[1]);
+    s.lead = 0;
+}
+
+/// How far what a box holds reaches from the top left of its
+/// scrollport - its padding box, less its bars, which are in its border
+/// as it is laid out: its scrollable overflow (CSS Overflow 3's 2.2),
+/// the border boxes of what is in it and its lines' content, and its
+/// content in the flow - `flow` high, its margins in - with its end
+/// padding.
+pub fn overflowOf(box: *const Box, flow: i32) [2]i32 {
+    var reach = [2]i32{ 0, 0 };
+    reachOf(box, 0, 0, &reach, true);
+    const down = box.padding[top] +| flow +| box.padding[bottom];
+    return .{ reach[0] -| box.border[left] +| box.padding[right], @max(reach[1] -| box.border[top], down) };
+}
+
+/// The right and bottom edges of what `box` holds, its border box at
+/// (`x`, `y`), into `reach`: not past a box that cuts off what it holds.
+fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
+    if (!own) {
+        reach[0] = @max(reach[0], x +| box.width);
+        reach[1] = @max(reach[1], y +| box.height);
+        // What layout containment holds is ink overflow, no one's to
+        // scroll to (CSS Contain 2's 3.2).
+        if (box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return;
+        if (box.flags.clips) {
+            // What a box cuts off and scrolls not - `overflow: clip`,
+            // paint containment - reaches as far as its overflow clip
+            // edge, `overflow-clip-margin` past its padding box (as
+            // Blink has it).
+            if (box.flags.scrolls) return;
+            var inner = reach.*;
+            reachOf(box, x, y, &inner, true);
+            const a = @import("paint.zig").clipArea(box, x, y);
+            const painted = box_mod.containOf(box) & css.CSSCN_PAINT != 0;
+            const st = box.style.box;
+            reach[0] = @max(reach[0], if (painted or st.overflow_x == .clip) @min(inner[0], a.x +| a.width) else inner[0]);
+            reach[1] = @max(reach[1], if (painted or st.overflow_y == .clip) @min(inner[1], a.y +| a.height) else inner[1]);
+            return;
+        }
+    }
+    if (box.multicol) |m| {
+        // A multi-column container's content as far as its pieces are
+        // shown: as far across as its last column's, as far down as the
+        // lowest.
+        var inner = [2]i32{ x, y };
+        reachInside(box, x, y, &inner);
+        for (m.pieces) |p| {
+            // Its flow across the page: its pieces' bands across it
+            // (since 1.38).
+            if (m.across) {
+                reach[0] = @max(reach[0], x +| p.bottom +| p.dx);
+                reach[1] = @max(reach[1], inner[1] +| p.dy);
+                continue;
+            }
+            reach[0] = @max(reach[0], inner[0] +| p.dx);
+            reach[1] = @max(reach[1], y +| p.bottom +| p.dy);
+        }
+        return;
+    }
+    reachInside(box, x, y, reach);
+}
+
+/// The right and bottom edges of a box's lines and children, as they
+/// are laid out.
+fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
+    if (box.lines) |ls| {
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind == .out or f.hangs) continue;
+                reach[0] = @max(reach[0], cx +| f.x +| f.width);
+                reach[1] = @max(reach[1], cy +| ln.top +| ln.height);
+            }
+        }
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) reachChild(c, x, y, reach);
+    // A flex or a grid container's items with their margins (CSS
+    // Overflow 3's 2.2, as Chrome has it; since 1.49).
+    if (box_mod.holdsItems(box)) {
+        child = box.first;
+        while (child) |c| : (child = c.next) {
+            if (c.out != .none or c.kind == .text or c.kind == .line_break) continue;
+            reach[0] = @max(reach[0], x +| c.x +| c.width +| c.margin[right]);
+            reach[1] = @max(reach[1], y +| c.y +| c.height +| c.margin[bottom]);
+        }
+    }
+}
+
+/// A child's reach: a box that is not inline at its place, an inline
+/// box's own children through it.
+fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
+    if (c.kind == .text or c.kind == .line_break) return;
+    if (c.kind == .@"inline") {
+        var g = c.first;
+        while (g) |gc| : (g = gc.next) reachChild(gc, x, y, reach);
+        return;
+    }
+    if (c.out == .fixed) return;
+    reachOf(c, x +| c.x, y +| c.y, reach, false);
+}
+
+/// How far left what `box` draws reaches, its border box at `x`, of
+/// `least`: its border box, and what it holds as `reachOf` counts it -
+/// not past a box that scrolls it or cuts it off across, nor what is
+/// fixed to the viewport. A multi-column container's content as its
+/// flow has it.
+pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
+    if (box.flags.clamped) return least;
+    const most_left = @min(least, x);
+    if (box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_left;
+    if (box.flags.scrolls) return most_left;
+    if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_x == .clip)) return most_left;
+    // A multi-column container whose flow runs across the page: as far
+    // left as its pieces are shown, not as its flow is laid out (since
+    // 1.38).
+    if (box.multicol) |m| {
+        if (m.across) {
+            var shown = most_left;
+            for (m.pieces) |p| shown = @min(shown, x +| p.top +| p.dx);
+            return shown;
+        }
+    }
+    return leftmostInside(box, x, most_left);
+}
+
+fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
+    var most_left = least;
+    if (box.lines) |ls| {
+        const cx = x +| box.border[left] +| box.padding[left];
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind != .out and !f.hangs) most_left = @min(most_left, cx +| f.x);
+            }
+        }
+    }
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        switch (c.kind) {
+            .text, .line_break => {},
+            .@"inline" => most_left = leftmostInside(c, x, most_left),
+            .block, .inline_block => if (c.out != .fixed) {
+                most_left = leftmostOf(c, x +| c.x, most_left);
+                // A flex or a grid container's item with its margin.
+                if (c.out == .none and box_mod.holdsItems(box)) most_left = @min(most_left, x +| c.x -| c.margin[left]);
+            },
+        }
+    }
+    return most_left;
+}
+
+const Children = struct {
+    height: i32 = 0,
+    top: Strut = .{},
+    bottom: Strut = .{},
+    through: bool = true,
+};
+
+/// A box that avoids floats in its formatting context: one that begins
+/// one of its own, a table, a picture (CSS 2's 9.5).
+fn avoidsFloats(c: *const Box) bool {
+    return c.flags.flow_root or c.flags.replaced or c.part == .wrapper;
+}
+
+/// The side a box's `clear` names, its containing block running right
+/// to left where `rtl`.
+pub fn clearOf(c: *const Box, rtl: bool) float_mod.Clear {
+    return switch (c.style.layout.clear) {
+        .none => .none,
+        .left => .left,
+        .right => .right,
+        .both => .both,
+        .inline_start => if (rtl) .right else .left,
+        .inline_end => if (rtl) .left else .right,
+    };
+}
+
+/// A float laid out in the room of its containing block's content box,
+/// `inner`, and placed in its formatting context (`putFloat`).
+pub fn placeFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32) Error!void {
+    try layoutAtomic(l, c, inner);
+    try putFloat(l, c, inner, x0, y0, y);
+}
+
+/// A float laid out placed in its formatting context: met at `y` down
+/// its containing block's content box `inner`, no higher than what it
+/// clears. Its place is set in the border box of the box its place is
+/// kept in, whose content box is `x0`, `y0` in; moved where it is
+/// positioned relatively.
+pub fn putFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32) Error!void {
+    const w = c.margin[left] +| c.width +| c.margin[right];
+    const h = c.margin[top] +| c.height +| c.margin[bottom];
+    var at_y = inner.bfc_y +| y;
+    if (l.bfc.clearance(clearOf(c, inner.rtl))) |low| at_y = @max(at_y, low);
+    const side: float_mod.Side = if (c.out == .float_right) .right else .left;
+    const at = l.bfc.place(side, w, h, at_y, inner.bfc_x, inner.bfc_x +| inner.width);
+    const shape = shape_mod.of(l, c, at[0], at[1]);
+    try l.bfc.add(l.memory, side, at[0], at[1], w, h, shape);
+    c.x = x0 +| at[0] -| inner.bfc_x +| c.margin[left];
+    c.y = y0 +| at[1] -| inner.bfc_y +| c.margin[top];
+    if (c.flags.positioned and c.style.layout.position == .relative) {
+        const d = position.relative(l, c, inner.width, inner.height, inner.rtl);
+        c.x +|= d[0];
+        c.y +|= d[1];
+    }
+}
+
+/// Whether a `display` makes an inline-level box: one a box positioned
+/// absolutely had before it was made a block (css.library 1.8's
+/// `display_before`) says where it stands (CSS 2's 10.3.7).
+pub fn inlineLevel(d: css.Display) bool {
+    return d.box == .normal and d.internal == .none and d.outside == .@"inline";
+}
+
+/// Where a box positioned absolutely that was inline-level stands among
+/// blocks, `y` down the content box: where an empty line there would
+/// begin - beside the floats at that height, put along by `text-align`
+/// as a line of nothing is -, from the content box's left. Its start
+/// side's point: the left of it, or the right in a block read from right
+/// to left. As Blink's `CalculateOutOfFlowStaticInlineLevelOffset`.
+fn inlineStatic(l: *Layout, parent: *const Box, inner: Containing, y: i32) i32 {
+    const at = inner.bfc_y +| y;
+    const room = l.bfc.room(at, at, inner.bfc_x, inner.bfc_x +| inner.width, true);
+    const w = room.width();
+    const rtl = inner.rtl;
+    // Blink's `LineOffsetForTextAlign` for a line of nothing.
+    const shift: i32 = switch (parent.style.text.text_align) {
+        .left, .webkit_left => if (rtl) @min(w, 0) else 0,
+        .right, .webkit_right => if (rtl) w else @max(w, 0),
+        .center, .webkit_center => if (w > 0) @divTrunc(w, 2) else if (rtl) w else 0,
+        .start, .match_parent, .justify => if (rtl) w else 0,
+        .end => if (rtl) @min(w, 0) else @max(w, 0),
+    };
+    return room.left -| inner.bfc_x +| shift;
+}
+
+/// A block's block children stacked down its content box, each placed
+/// in the block's border box; its floats placed beside them, those
+/// positioned absolutely put aside at their static positions. Where
+/// floats are, a child is laid out where its margins put it in its
+/// formatting context - again, where that was not where it was first
+/// thought to be -, one that clears them below them, one that avoids
+/// them beside them.
+fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bool) Error!Children {
+    var r = Children{};
+    var y: i32 = 0;
+    var pending = Strut{};
+    var at_top = top_collapses;
+    // Floats placed while the margins at its top are to be settled.
+    var adjoining: ?usize = if (at_top) inner.adjoining else null;
+    const x0 = parent.border[left] +| parent.padding[left];
+    const y0 = parent.border[top] +| parent.padding[top];
+    var child = parent.first;
+    while (child) |c| : (child = c.next) {
+        if (c.out.floats()) {
+            if (at_top and adjoining == null) adjoining = l.bfc.floats.len;
+            try placeFloat(l, c, inner, x0, y0, if (at_top) 0 else y +| pending.sum());
+            continue;
+        }
+        if (c.out.absolutely()) {
+            const sy = y0 +| if (at_top) 0 else y +| pending.sum();
+            // One that was block-level about the block's content box
+            // across, by its `justify-self` (since 1.53).
+            if (inlineLevel(c.style.layout.display_before)) {
+                try position.wait(l, c, parent, x0 +| inlineStatic(l, parent, inner, sy -| y0), sy);
+            } else try position.waitInBlock(l, c, parent, x0, sy, inner.width, inner.rtl);
+            continue;
+        }
+        // A spanner across its multi-column container's content box, not
+        // a column, below the floats of the column set before it
+        // (`columns.zig`).
+        const spans = c.flags.spanner and inner.span_width != null;
+        const own = if (spans) Containing{
+            .width = inner.span_width.?,
+            .height = inner.height,
+            .rtl = inner.rtl,
+            .align_blocks = inner.align_blocks,
+            .justify_items = inner.justify_items,
+            .bfc_x = inner.span_x,
+            .bfc_y = inner.bfc_y,
+            .strut = inner.strut,
+            .adjoining = inner.adjoining,
+        } else inner;
+        // Where its border box begins, as far as is known: its own top
+        // margin collapsed with those before it - with those at its
+        // parent's top, which move its parent, where it is first.
+        resolveEdges(l, c, own.percent_basis orelse own.width);
+        const was_top = at_top;
+        var before = if (at_top) inner.strut else pending;
+        before.add(c.margin[top]);
+        var est: i32 = if (at_top) before.sum() -| inner.strut.sum() else y +| before.sum();
+        // Clearance: below the floats it clears - below those adjoining
+        // its margin, whatever the margin, which would carry them down.
+        var cleared = false;
+        const clear = if (spans) float_mod.Clear.both else clearOf(c, inner.rtl);
+        if (clear != .none) {
+            if (l.bfc.clearance(clear)) |low| {
+                const carried = if (adjoining) |from| l.bfc.clearanceFrom(clear, from) != null else false;
+                if (carried) {
+                    est = @max(low -| inner.bfc_y, 0);
+                    cleared = true;
+                } else if (inner.bfc_y +| est < low) {
+                    est = low -| inner.bfc_y;
+                    cleared = true;
+                }
+            }
+        }
+        var cb = own;
+        cb.bfc_y = inner.bfc_y +| est;
+        cb.strut = if (cleared) .{} else before;
+        cb.adjoining = if (was_top and !cleared) adjoining else null;
+        // Beside the floats where it avoids them: the first place down
+        // where its border box fits between them. Floats adjoining its
+        // margin come down with it: where it does not fit beside them
+        // without it, below them, its margin gone.
+        if (avoidsFloats(c) and l.bfc.floats.len > 0) {
+            var placed = Beside{ .y = est, .room = null };
+            if (adjoining != null and !cleared) {
+                const here = try besideFloats(l, c, own, 0);
+                if (here.y != 0) placed = here else placed = try besideFloats(l, c, own, est);
+            } else {
+                placed = try besideFloats(l, c, own, est);
+            }
+            if (placed.y != est) {
+                cleared = true;
+                cb.strut = .{};
+                cb.adjoining = null;
+            }
+            est = placed.y;
+            cb.bfc_y = inner.bfc_y +| est;
+            cb.room = placed.room;
+        }
+        const floats_mark = l.bfc.mark();
+        const waiting_mark = l.waiting.len;
+        var o = try layoutBlock(l, c, cb);
+        // Floats placed inside one its margins collapse through, at the
+        // top: adjoining still.
+        if (at_top and o.through and !cleared and l.bfc.floats.len > floats_mark.count and adjoining == null) adjoining = floats_mark.count;
+        // Where it is: its margins collapsed with those before it.
+        var at = placeChild(c, o, &r, &pending, &at_top, y, y0, cleared, est);
+        if (!at_top) adjoining = null;
+        if (!avoidsFloats(c) and !was_top and inner.bfc_y +| at != cb.bfc_y and l.bfc.floats.len > 0) {
+            // Not where it was laid out: again where it is, its floats
+            // with it, where floats reach there.
+            const moved = l.bfc.floats.len > floats_mark.count or
+                l.bfc.anyIn(@min(cb.bfc_y, inner.bfc_y +| at), @max(cb.bfc_y, inner.bfc_y +| at) +| c.height);
+            if (moved) {
+                l.bfc.reset(floats_mark);
+                l.waiting.len = waiting_mark;
+                cb.bfc_y = inner.bfc_y +| at;
+                cb.strut = if (cleared) .{} else pending;
+                o = try layoutBlock(l, c, cb);
+            }
+        }
+        c.x = x0 +| c.margin[left];
+        // A spanner from its multi-column container's content box.
+        if (spans) c.x +|= inner.span_x -| inner.bfc_x;
+        // Margins that meet collapse on with what follows - but where
+        // clearance put it below floats, it is where it was put.
+        if (o.through and !cleared) continue;
+        at = c.y -| y0;
+        y = at +| c.height;
+        pending = o.bottom;
+        if (parent.first_baseline == null) {
+            if (c.first_baseline) |b| parent.first_baseline = c.y +| b;
+        }
+        if (c.last_baseline) |b| parent.last_baseline = c.y +| b;
+        // Moved where it is positioned relatively, after all is placed -
+        // and with the inline boxes it was put out of (CSS 2's 9.2.1.1).
+        if (c.flags.positioned and c.style.layout.position == .relative) {
+            const d = position.relative(l, c, inner.width, inner.height, inner.rtl);
+            c.x +|= d[0];
+            c.y +|= d[1];
+        }
+        var split = c.split_from;
+        while (split) |ib| : (split = ib.parent) {
+            if (ib.kind != .@"inline") break;
+            if (!ib.flags.positioned or ib.style.layout.position != .relative) continue;
+            const d = position.relative(l, ib, inner.width, inner.height, inner.rtl);
+            c.x +|= d[0];
+            c.y +|= d[1];
+        }
+        // No float goes above a block before it.
+        l.bfc.below(inner.bfc_y +| at);
+    }
+    r.height = y;
+    r.bottom = pending;
+    return r;
+}
+
+/// Where a child laid out goes down its parent's content box: its
+/// margins collapsed with those before it, or below the floats it
+/// cleared or avoided (`cleared`, at `est`). Its place is set; the
+/// answer is its border box's top in the content box.
+fn placeChild(c: *Box, o: Outcome, r: *Children, pending: *Strut, at_top: *bool, y: i32, y0: i32, cleared: bool, est: i32) i32 {
+    if (cleared) {
+        // Clearance parts it from what is before it and from its parent's
+        // top.
+        if (at_top.*) at_top.* = false;
+        r.through = false;
+        c.y = y0 +| est;
+        pending.* = .{};
+        return est;
+    }
+    if (o.through) {
+        if (at_top.*) {
+            r.top.merge(o.top);
+            r.top.merge(o.bottom);
+            c.y = y0;
+        } else {
+            var before = pending.*;
+            before.merge(o.top);
+            c.y = y0 +| y +| before.sum();
+            pending.merge(o.top);
+            pending.merge(o.bottom);
+        }
+        return c.y -| y0;
+    }
+    r.through = false;
+    if (at_top.*) {
+        r.top.merge(o.top);
+        c.y = y0;
+        at_top.* = false;
+    } else {
+        pending.merge(o.top);
+        c.y = y0 +| y +| pending.sum();
+    }
+    return c.y -| y0;
+}
+
+/// Where a box that avoids floats goes: its border box's top in its
+/// containing block's content box, and the room across it its border
+/// box is put in (null for all of it).
+const Beside = struct { y: i32, room: ?[2]i32 };
+
+/// The first place down from `est`, in its containing block's content
+/// box `inner`, where a box that avoids floats fits beside them: laid
+/// out in the room they leave across its height there - again in less
+/// where it is the higher for it -, and moved down to where a float
+/// ends where its border box does not fit (Blink's layout
+/// opportunities).
+fn besideFloats(l: *Layout, c: *Box, inner: Containing, est_in: i32) Error!Beside {
+    var est = est_in;
+    var high: i32 = seam.unit;
+    var tries: usize = 0;
+    while (tries < 2 *| l.bfc.floats.len +| 4) : (tries +|= 1) {
+        const top_y = inner.bfc_y +| est;
+        const band = l.bfc.room(top_y, top_y +| high, inner.bfc_x, inner.bfc_x +| inner.width, false);
+        // No float reaches below: all the room there is.
+        if (l.bfc.nextEdge(top_y) == null) return .{ .y = est, .room = null };
+        var cb = inner;
+        cb.bfc_y = top_y;
+        cb.room = if (band.intruded) .{ band.left -| inner.bfc_x, band.right -| inner.bfc_x } else null;
+        const mark = l.bfc.mark();
+        const waiting_mark = l.waiting.len;
+        _ = try layoutBlock(l, c, cb);
+        l.bfc.reset(mark);
+        l.waiting.len = waiting_mark;
+        // There where its border box meets no float over its height -
+        // one beside its containing block either, where it reaches past
+        // it -, is no wider than the room floats leave, and stays within
+        // that room on each side they take of its containing block's
+        // width, though it be no wide: its margins may reach over the
+        // floats, or past the room where none are (Blink's layout
+        // opportunities, as Chrome 158 fits one).
+        const h = @max(c.height, seam.unit);
+        const from = inner.bfc_x +| c.margin[left];
+        const r = l.bfc.room(top_y, top_y +| h, inner.bfc_x, inner.bfc_x +| inner.width, false);
+        const fits = !l.bfc.overlaps(top_y, top_y +| h, from, from +| c.width) and
+            (!r.intruded or c.width <= r.width()) and
+            (r.left <= inner.bfc_x or from >= r.left) and
+            (r.right >= inner.bfc_x +| inner.width or from +| c.width <= r.right);
+        if (fits) return .{ .y = est, .room = cb.room };
+        if (h > high and (r.left != band.left or r.right != band.right) and c.width <= r.width()) {
+            // Higher than the band it was laid out for, and less room
+            // across that: in that.
+            high = h;
+            continue;
+        }
+        est = (l.bfc.nextEdge(top_y) orelse return .{ .y = est, .room = null }) -| inner.bfc_y;
+        high = seam.unit;
+    }
+    return .{ .y = est, .room = null };
+}
+
+/// An atomic inline - an inline block - laid out in the room `cb`
+/// leaves it: as wide as its content asks unless its width is set.
+pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
+    var shrink = cb;
+    shrink.shrink = true;
+    shrink.align_blocks = null;
+    shrink.justify_items = null;
+    _ = try layoutBlock(l, box, shrink);
+}
+
+/// A box's least and greatest content widths (CSS Sizing 3's min- and
+/// max-content), its own paddings and borders not counted - an
+/// orthogonal flow's its height laid out in its own frame
+/// (`frame.crossingSizes`).
+pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
+    frame_mod.note(l, box);
+    if (frame_mod.crossing(l, box)) return frame_mod.crossingSizes(l, box);
+    var s = try contentSizes(l, box);
+    // A scroll container's bar beside them: where it always has one, and
+    // where it has one as it is laid out at its widest - what it holds
+    // reaching past the height it is given (CSS Overflow 3's 3.1).
+    if (box.flags.scrolls and !box.flags.replaced) {
+        const st = box.style;
+        const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
+        const gutter = st.layout.scrollbar_gutter;
+        const thickness = barThickness(st);
+        var shown = o[1] == .scroll or (gutter.stable and box_mod.scrollsAlong(o[1]));
+        if (!shown and o[1] == .auto and thickness > 0 and box.part != .wrapper) shown = try barShown(l, box, s.max +| thickness);
+        if (shown) {
+            const bar = thickness *| @as(i32, if (gutter.both_edges and gutter.stable) 2 else 1);
+            s.min +|= bar;
+            s.max +|= bar;
+        }
+    }
+    return s;
+}
+
+/// Whether a scroll container whose vertical bar is `auto` shows it
+/// laid out `width` wide inside its borders and paddings: laid out so,
+/// to be laid out again where it is.
+fn barShown(l: *Layout, box: *Box, width: i32) Error!bool {
+    const st = box.style;
+    // Its height as it is given: as high as what it holds where none is.
+    const fixed = struct {
+        fn is(size: css.Size) bool {
+            return size.kind == .length_percentage and size.value.kind == .length;
+        }
+    };
+    if (!fixed.is(st.box.height) and !fixed.is(st.box.max_height)) return false;
+    const floats_mark = l.bfc.mark();
+    const waiting_mark = l.waiting.len;
+    defer {
+        l.bfc.reset(floats_mark);
+        l.waiting.len = waiting_mark;
+    }
+    resolveEdges(l, box, 0);
+    const bp = borderPadding(box, left, right);
+    _ = try layoutBlock(l, box, .{ .width = width +| bp, .exact = true });
+    const s = box.scroll orelse return false;
+    return s.bar_v > 0;
+}
+
+fn contentSizes(l: *Layout, box: *Box) Error!Sizes {
+    if (box.part == .wrapper) return table.intrinsic(l, box);
+    // A ratio's width of a height it is given (CSS Sizing 4's 5.1), no
+    // less than its content's least where its least width is `auto`.
+    if (ratioOf(box)) |ra| {
+        const st = box.style;
+        const own: ?i32 = if (l.measure.box == box) l.measure.height else null;
+        const fixed_h = fixedLength(st.box.height);
+        if (fixed_h != null or own != null) {
+            const bp_w = fixedBorderPadding(st, left, right);
+            const bp_h = fixedBorderPadding(st, top, bottom);
+            const content_h = if (fixed_h) |given| (if (st.box.box_sizing == .border_box) @max(0, given -| bp_h) else given) else own.?;
+            const least_h = if (fixedLength(st.box.min_height)) |v| (if (st.box.box_sizing == .border_box) @max(0, v -| bp_h) else v) else 0;
+            const most_h = if (fixedLength(st.box.max_height)) |v| (if (st.box.box_sizing == .border_box) @max(0, v -| bp_h) else v) else no_limit;
+            var w = ra.widthOf(clampSize(content_h, least_h, @max(least_h, most_h)), bp_w, bp_h);
+            if (ratioHoldsContent(box, st.box.min_width)) w = @max(w, (try ownContentSizes(l, box)).min);
+            return .{ .min = w, .max = w };
+        }
+        // Its height the ratio's to make: its content's sizes held in by
+        // its least and greatest heights carried over.
+        var s = try ownContentSizes(l, box);
+        const bp_w = fixedBorderPadding(st, left, right);
+        const bp_h = fixedBorderPadding(st, top, bottom);
+        const sized = st.box.box_sizing == .border_box;
+        const lo = if (fixedLength(st.box.min_height)) |v| ra.widthOf(if (sized) @max(0, v -| bp_h) else v, bp_w, bp_h) else 0;
+        const hi = if (fixedLength(st.box.max_height)) |v| @max(lo, ra.widthOf(if (sized) @max(0, v -| bp_h) else v, bp_w, bp_h)) else no_limit;
+        s.min = clampSize(s.min, lo, hi);
+        s.max = clampSize(s.max, lo, hi);
+        return s;
+    }
+    return ownContentSizes(l, box);
+}
+
+/// A height its style gives as a length, or a percentage of `basis`,
+/// in 64ths; null for any other.
+fn givenHeight(l: *Layout, size: css.Size, basis: ?i32) ?i32 {
+    if (fixedLength(size)) |v| return v;
+    const b = basis orelse return null;
+    if (size.kind != .length_percentage) return null;
+    return l.length(size.value, b);
+}
+
+/// A width or height its style gives as a length, in 64ths; null for any
+/// other.
+fn fixedLength(size: css.Size) ?i32 {
+    if (size.kind != .length_percentage or size.value.kind != .length) return null;
+    return seam.fromPx(size.value.px);
+}
+
+/// A box's least and greatest content widths from what it holds.
+fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
+    if (box.part == .wrapper) return table.intrinsic(l, box);
+    // Size containment along its width: what `contain-intrinsic-width`
+    // gives, what it holds not (CSS Contain 2's 3.3) - a grid's columns
+    // as if it had no items where it gives nothing, a multi-column
+    // container's as if they held that.
+    if (!box.flags.replaced and box_mod.widthContained(box) and !(box_mod.isGridContainer(box) and box.style.containment.intrinsic_width.none)) {
+        const w = box_mod.intrinsicOf(box, false);
+        return columned(l, box, .{ .min = w, .max = w });
+    }
+    if (math_layout.handles(box)) return math_layout.intrinsic(l, box);
+    if (box_mod.isFlexContainer(box)) return flex.intrinsic(l, box);
+    if (box_mod.isGridContainer(box)) return grid.intrinsic(l, box);
+    if (box.flags.replaced) {
+        const st = box.style;
+        const own = l.measure.box == box;
+        const bp_h = fixedBorderPadding(st, top, bottom);
+        var w = replacedSize(l, box, null, if (own) l.measure.own_basis else null, fixedBorderPadding(st, left, right), bp_h)[0];
+        // Stretched to a height known: the width its ratio makes of it.
+        if (own and st.box.height.kind == .auto) {
+            if (l.measure.height) |h| w = throughRatio(box, h, true) orelse w;
+        }
+        // A percentage width lets it be as narrow as its container
+        // (CSS Sizing 3's compressible replaced elements).
+        const compressible = isPercentage(st.box.width) or isPercentage(st.box.max_width);
+        return .{ .min = if (compressible) 0 else w, .max = w };
+    }
+    if (box.field != .none) {
+        if (try fieldWidth(l, box)) |w| return .{ .min = w, .max = w };
+    }
+    if (box.flags.lines) return columned(l, box, try line.intrinsic(l, box));
+    var s = Sizes{};
+    // A multi-column container's spanners, as wide as its columns
+    // together at least: those in the blocks in its flow too.
+    var spans = Sizes{};
+    const outer_spans = l.spans;
+    if (box.flags.multicol) l.spans = &spans;
+    defer l.spans = outer_spans;
+    // The floats one after another are side by side, as wide as they
+    // all are together; a flow root goes beside them, and a block that
+    // clears them below (Blink's `ComputeMinMaxSizes`).
+    var floats: i32 = 0;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.out.absolutely()) continue;
+        const contribution = try contributionOf(l, c);
+        if (c.flags.spanner) {
+            if (l.spans) |sp| {
+                sp.min = @max(sp.min, contribution.min);
+                sp.max = @max(sp.max, contribution.max);
+                continue;
+            }
+        }
+        s.min = @max(s.min, contribution.min);
+        // One that clears them, a float too, below them.
+        if (c.style.layout.clear != .none) floats = 0;
+        if (c.out.floats()) {
+            floats +|= contribution.max;
+            s.max = @max(s.max, floats);
+            continue;
+        }
+        s.max = @max(s.max, contribution.max +| if (avoidsFloats(c)) floats else 0);
+    }
+    // A list: its options with room for a bar where one may come
+    // (`overflow-y: auto`; `scroll`, HTML's sheet's since 1.47, keeps
+    // its own as any box does, and there is none to keep room for
+    // under `hidden`, as Blink's); a text field of lines sized by its
+    // content too, as Blink keeps it.
+    const content_sized = box.field == .textarea and contentSized(box.style.box.width);
+    const list_bar = box.field == .list and box.style.box.overflow_y == .auto;
+    if ((list_bar or content_sized) and box.style.ui.field_sizing != .content) {
+        s.min +|= barRoom(box.style);
+        s.max +|= barRoom(box.style);
+    }
+    const made = columned(l, box, s);
+    return .{ .min = @max(made.min, spans.min), .max = @max(made.max, spans.max) };
+}
+
+/// A multi-column container's content widths from a column's
+/// (`columns.sizesOf`); any other box's as they are.
+fn columned(l: *Layout, box: *const Box, s: Sizes) Sizes {
+    if (!box.flags.multicol) return s;
+    return columns.sizesOf(l, box.style, s);
+}
+
+/// What a multi-column container's flow takes (`layoutFlow`): its
+/// height from its content box's top, and whether it holds nothing.
+pub const Flowed = struct { height: i32 = 0, empty: bool = true };
+
+/// A multi-column container's content laid out as one flow in `inner`,
+/// as wide as a column (`columns.zig`): its lines, or its children with
+/// their margins inside it, as a flow root's.
+pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
+    if (box.flags.lines) {
+        const r = try line.layout(l, box, inner.width, inner);
+        if (!r.nonempty) return .{};
+        box.first_baseline = r.first_baseline +| box.border[top] +| box.padding[top];
+        box.last_baseline = r.last_baseline +| box.border[top] +| box.padding[top];
+        return .{ .height = r.height, .empty = false };
+    }
+    if (box.first == null) return .{};
+    const r = try layoutChildren(l, box, inner, false);
+    return .{ .height = r.height +| r.bottom.sum(), .empty = r.through };
+}
+
+/// A field's own width, its content box's (`fields.zig`): `size`
+/// characters of a line of text, `cols` of a text field of lines with
+/// room for a bar - counted as Blink counts them since 1.35
+/// (`fields.fieldLength`) -, 34 of a file field; a select's widest option with
+/// the room for its arrow where it has one. Null for one as wide as what it holds - a
+/// button, a list (its options, with room for a bar), a field sized by
+/// its content (`field-sizing: content`).
+fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
+    const node = box.node orelse return null;
+    if (box.pseudo != .none or box.flags.replaced) return null;
+    const st = box.style;
+    if (st.ui.field_sizing == .content or (contentSized(st.box.width) and !fields.ofDate(node))) return null;
+    const face = try l.face(st.font);
+    const ch = fields.charWidth(face.metrics, face.size);
+    return switch (box.field) {
+        .text => fields.fieldLength(face.metrics, face.size, @min(fields.textSize(node), 4096), true),
+        .textarea => fields.fieldLength(face.metrics, face.size, @min(fields.sizeOf(node, "cols", 20), 4096), false) +| barRoom(st),
+        .file => ch *| 34,
+        // The room about it none under `appearance: none` (since 1.46).
+        .menu => try widestOption(l, node, face, st.text.text_transform) +| if (st.ui.appearance != .none) fields.menu_start +| fields.arrow_room else 0,
+        else => null,
+    };
+}
+
+/// The room a field keeps for a bar across: none where it has one
+/// always (`overflow-y: scroll`), which its width takes in as any box's.
+fn barRoom(st: *const css.Style) i32 {
+    return if (st.box.overflow_y == .scroll) 0 else fields.bar_room;
+}
+
+/// The widest of a select's options' labels, in its font, its
+/// `text-transform` applied, in whole pixels.
+fn widestOption(l: *Layout, select: *const tree.Node, face: *const Face, t: css.TextTransform) Error!i32 {
+    var widest: i32 = 0;
+    var at = fields.firstOption(select);
+    while (at) |o| : (at = fields.nextOptionOf(select, o)) {
+        var room: [512]u8 = undefined;
+        var w = fields.Out{ .buffer = &room };
+        fields.labelOf(o, &w);
+        var text: []const u8 = room[0..@min(w.len, room.len)];
+        var changed: [1536]u8 = undefined;
+        if (transform.active(t)) text = transformed(l.unicode_base, t, text, &changed);
+        if (text.len > 0) widest = @max(widest, l.fonts.width(face.font, text, .{}));
+    }
+    // Whole pixels, up, as Blink keeps it (`MenuListSelectType::
+    // UpdateOptionsWidth`'s ceilf; since 1.46).
+    return (std.math.divCeil(i32, widest, seam.unit) catch 0) *| seam.unit;
+}
+
+/// `text` as `text-transform` writes it, into `out`: a word's first
+/// letter in title case for `capitalize`.
+fn transformed(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    var word_start = true;
+    var it = (std.unicode.Utf8View.init(text) catch return text).iterator();
+    while (it.nextCodepoint()) |c| {
+        var into: [3]u32 = undefined;
+        for (transform.apply(unicode_base, t, c, word_start and t.kind == .capitalize, false, &into)) |d| {
+            if (n +| 4 > out.len) return out[0..n];
+            n +|= std.unicode.utf8Encode(@intCast(d), out[n..]) catch 0;
+        }
+        word_start = c == ' ';
+    }
+    return out[0..n];
+}
+
+/// A field's own content height: a text field of lines' `rows` lines
+/// (2 where it names none), a list's `size` options as high as its
+/// first - without one as Blink's `ListBoxDefaultItemHeight`, its font's
+/// ascent and descent and a pixel (since 1.47). Null for one as high as
+/// what it holds.
+fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
+    const node = box.node orelse return null;
+    if (box.pseudo != .none) return null;
+    const st = box.style;
+    switch (box.field) {
+        .textarea => {
+            if (st.ui.field_sizing == .content or contentSized(st.box.height)) return null;
+            const face = try l.face(st.font);
+            return line.lineHeight(st, face) *| @as(i32, @intCast(@min(fields.sizeOf(node, "rows", 2), 4096)));
+        },
+        .list => {
+            const face = try l.face(st.font);
+            const item = firstOptionHeight(box) orelse face.metrics.ascent +| face.metrics.descent +| seam.unit;
+            return item *| @as(i32, @intCast(@min(fields.displaySize(node), 4096)));
+        },
+        else => return null,
+    }
+}
+
+/// Whether a size is one of its content's (`min-content`, `max-content`,
+/// `fit-content`): a field so sized is its value's size, not its
+/// `size`'s, `cols`' or `rows`', as the browsers have it.
+fn contentSized(size: css.Size) bool {
+    return switch (size.kind) {
+        .min_content, .max_content, .fit_content, .fit_content_of => true,
+        else => false,
+    };
+}
+
+/// The margin box height of the first option in a list, laid out.
+fn firstOptionHeight(box: *const Box) ?i32 {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.node) |n| {
+            if (!c.flags.anonymous and tree.isHtml(n, .option)) return c.margin[top] +| c.height +| c.margin[bottom];
+        }
+        if (firstOptionHeight(c)) |h| return h;
+    }
+    return null;
+}
+
+/// The fields whose content stands in the middle of their height.
+fn centresContent(box: *const Box) bool {
+    return switch (box.field) {
+        .text, .button, .menu, .file => true,
+        else => false,
+    };
+}
+
+/// The heights known as a box's least and greatest widths are found:
+/// those of a grid item's area, where the rows' sizes are known (CSS
+/// Grid 2's 12.1), and then those it gives what it holds; none
+/// elsewhere.
+pub const Measure = struct {
+    /// What percentages of the heights of the boxes measured next are of.
+    basis: ?i32 = null,
+    /// The border-box height of the box measured next, stretched to one.
+    stretched: ?i32 = null,
+    /// The box measured, what its own percentages are of, and its
+    /// content height so known.
+    box: ?*const Box = null,
+    own_basis: ?i32 = null,
+    height: ?i32 = null,
+};
+
+/// Takes up `box` as the box measured: its height from its style, a
+/// percentage of the basis, or the height it is stretched to; that the
+/// basis of what it holds.
+fn enter(l: *Layout, box: *Box) void {
+    const m = l.measure;
+    l.measure.stretched = null;
+    if (m.basis == null or box.flags.anonymous) return;
+    const st = box.style;
+    const bp_h = fixedBorderPadding(st, top, bottom);
+    const content: ?i32 = if (givenHeight(l, st.box.height, m.basis)) |h|
+        (if (st.box.box_sizing == .border_box) @max(0, h -| bp_h) else h)
+    else if (st.box.height.kind == .auto)
+        (if (m.stretched) |h| @max(0, h -| bp_h) else null)
+    else
+        null;
+    l.measure = .{ .basis = content, .box = box, .own_basis = m.basis, .height = content };
+}
+
+/// A box's own least and greatest content widths where its heights'
+/// percentages are of `basis`, and it is `stretched` that high where that
+/// is given: a grid item's in its area.
+pub fn intrinsicIn(l: *Layout, box: *Box, basis: ?i32, stretched: ?i32) Error!Sizes {
+    const kept = l.measure;
+    defer l.measure = kept;
+    l.measure = .{ .basis = basis, .stretched = stretched };
+    enter(l, box);
+    return intrinsic(l, box);
+}
+
+/// What a box adds to its container's least and greatest widths: its
+/// margin box at each, a width of its own set in length.
+pub fn contributionOf(l: *Layout, box: *Box) Error!Sizes {
+    // Where heights' percentages are of a height known, what it holds
+    // takes them of its own.
+    const kept = l.measure;
+    defer l.measure = kept;
+    enter(l, box);
+    return contributionWithin(l, box);
+}
+
+fn contributionWithin(l: *Layout, box: *Box) Error!Sizes {
+    if (box.part == .wrapper) {
+        const s = if (frame_mod.crossing(l, box)) try frame_mod.crossingSizes(l, box) else try table.intrinsic(l, box);
+        const m = if (box.flags.anonymous) 0 else marginsOf(box.style);
+        return .{ .min = s.min +| m, .max = s.max +| m };
+    }
+    if (box.flags.anonymous and box.kind == .block) return intrinsic(l, box);
+    const st = box.style;
+    var outer: i32 = 0;
+    const e = st.edges;
+    for ([_]usize{ left, right }) |side| {
+        if (e.padding[side].kind == .length) outer +|= seam.fromPx(e.padding[side].px);
+        if (e.border_style[side] != .none and e.border_style[side] != .hidden) outer +|= seam.fromPx(e.border_width[side]);
+        if (e.margin[side].kind == .length_percentage and e.margin[side].value.kind == .length) outer +|= seam.fromPx(e.margin[side].value.px);
+    }
+    const bp_inner = outer -| marginsOf(st);
+    var s: Sizes = undefined;
+    const w = st.box.width;
+    // Its own sizes where a width, or a least or greatest one, asks
+    // for what it holds (`min-content` and its like).
+    var own: ?Sizes = null;
+    if (needsSizes(w) or needsSizes(st.box.max_width) or needsSizes(st.box.min_width)) own = try intrinsic(l, box);
+    if (w.kind == .length_percentage and w.value.kind == .length) {
+        var v = seam.fromPx(w.value.px);
+        if (st.box.box_sizing == .border_box) v = @max(0, v -| bp_inner);
+        s = .{ .min = v, .max = v };
+    } else if (needsSizes(w)) {
+        const v = specified(l, box, w, null, bp_inner, own, own.?.max +| bp_inner) orelse own.?.max;
+        s = .{ .min = v, .max = v };
+    } else {
+        s = own orelse try intrinsic(l, box);
+    }
+    const most: ?i32 = if (st.box.max_width.kind == .length_percentage and st.box.max_width.value.kind == .length) blk: {
+        var v = seam.fromPx(st.box.max_width.value.px);
+        if (st.box.box_sizing == .border_box) v = @max(0, v -| bp_inner);
+        break :blk v;
+    } else if (needsSizes(st.box.max_width)) specified(l, box, st.box.max_width, null, bp_inner, own, own.?.max +| bp_inner) else null;
+    if (most) |v| {
+        s.min = @min(s.min, v);
+        s.max = @min(s.max, v);
+    }
+    // A replaced box's percentage greatest width of nothing at its least
+    // (CSS Sizing 3's compressible replaced elements).
+    if (box.flags.replaced and isPercentage(st.box.max_width)) s.min = 0;
+    const least: ?i32 = if (st.box.min_width.kind == .length_percentage and st.box.min_width.value.kind == .length) blk: {
+        var v = seam.fromPx(st.box.min_width.value.px);
+        if (st.box.box_sizing == .border_box) v = @max(0, v -| bp_inner);
+        break :blk v;
+    } else if (needsSizes(st.box.min_width)) specified(l, box, st.box.min_width, null, bp_inner, own, own.?.max +| bp_inner) else null;
+    if (least) |v| {
+        s.min = @max(s.min, v);
+        s.max = @max(s.max, v);
+    }
+    return .{ .min = s.min +| outer, .max = s.max +| outer };
+}
+
+fn marginsOf(st: *const css.Style) i32 {
+    var m: i32 = 0;
+    for ([_]usize{ left, right }) |side| {
+        const margin = st.edges.margin[side];
+        if (margin.kind == .length_percentage and margin.value.kind == .length) m +|= seam.fromPx(margin.value.px);
+    }
+    return m;
+}
+
+/// A block's content moved down `dy`: its lines and the boxes on them,
+/// or its block children, its marker and its baselines with them.
+pub fn shiftContent(box: *Box, dy: i32) void {
+    if (box.lines) |ls| {
+        for (ls.lines) |*ln| ln.top +|= dy;
+        for (ls.lines) |ln| {
+            for (ls.fragments[ln.first..][0..ln.count]) |f| {
+                if (f.kind == .atomic) ls.items[f.item].box.y +|= dy;
+            }
+        }
+    } else {
+        var c = box.first;
+        while (c) |x| : (c = x.next) x.y +|= dy;
+    }
+    if (box.marker) |m| m.y +|= dy;
+    if (box.first_baseline) |*b| b.* +|= dy;
+    if (box.last_baseline) |*b| b.* +|= dy;
+    // A multi-column container's pieces and rules with its flow.
+    if (box.multicol) |m| {
+        for (m.pieces) |*p| {
+            if (m.across) {
+                p.left +|= dy;
+                continue;
+            }
+            p.top +|= dy;
+            p.bottom +|= dy;
+        }
+        for (m.rules) |*r| r.y +|= dy;
+    }
+}

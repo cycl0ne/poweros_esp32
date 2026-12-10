@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! An SVG document drawn through vector.library.
 //!
-//! The tree is walked in the order of the file, each element's style
-//! worked out from its parent's: the presentation attributes first, then
-//! the rules of the file's `style` elements that are for it (`css.zig`,
-//! since 1.2), then the `style` attribute's declarations over them, the
-//! inherited properties carried down and the others - `opacity`,
-//! `display`, `filter`, `clip-path`, `mask` - not. A shape is built into the one path, filled and then
+//! The elements' styles are worked out first, by css.library (since 1.9,
+//! `styles.zig`): the presentation attributes as hints, the rules of the
+//! file's `style` elements over them, the `style` attribute's
+//! declarations over those, as CSS cascades them - inherited properties
+//! carried down, `opacity`, `display`, `filter`, `clip-path` and `mask`
+//! not. The tree is then walked in the order of the file, each element
+//! drawn in its style. A shape is built into the one path, filled and then
 //! stroked through its matrix: the parents' transforms, the `viewBox`'s
 //! and the size the picture is drawn at, so a stroke is made in the
 //! shape's own units and comes out stretched where they are.
@@ -54,12 +55,14 @@
 //! `maskUnits`, `maskContentUnits`): the box of what it draws, not of
 //! its strokes. A group under a mask is drawn on a layer of its own, so
 //! it goes through it whole. A nested `svg`, and a `symbol`, clip what
-//! they draw to their viewport unless `overflow` says otherwise. A clip
+//! they draw to their viewport unless `overflow` says otherwise - SVG 2's
+//! sheet of the system's (since 1.9). A clip
 //! or a mask that is not there clips nothing; one with nothing in it
 //! lets nothing through.
 //!
 //! **`use`** (since 1.2) draws the element it names as a group's one
-//! child, moved by its `x` and `y`, its style carried in from the `use`;
+//! child, moved by its `x` and `y`, styled - since 1.9 - as the `use`'s
+//! shadow tree: inheriting from it, its selectors seeing it alone;
 //! a `symbol` it names is drawn as a nested `svg` the `use`'s width and
 //! height. A `use` that names one of the elements it is drawn inside is
 //! not drawn, and no more than `max_uses` are drawn in all.
@@ -108,9 +111,8 @@
 //!     read by datatypes.library) that the font has; the text's fill is
 //!     the colour the layers call the text's own. In a clip its outline
 //!     alone counts.
-//!   - A colour with an `icc-color` is taken through the ICC profile of
-//!     the `color-profile` it names, read through `ext` (`OpenFile`) and
-//!     converted by `icc.zig`; without one, the colour before it.
+//!   - A colour with an `icc-color` is the colour before it (since 1.9,
+//!     as the browsers and resvg draw it: no ICC profile is read).
 //!   - A span's font is the face of its family nearest its
 //!     `font-weight`, `font-stretch` and `font-style`, as CSS chooses
 //!     one (diskfont.library's `OpenOutlineFontTagList`): a family is
@@ -135,7 +137,12 @@
 //!   - `writing-mode` sets a text in columns: the ideographs, kana and
 //!     the like upright, the rest turned with the line - or, by
 //!     `text-orientation` or `glyph-orientation-vertical`, every glyph
-//!     upright or every glyph turned (since 1.7).
+//!     upright or every glyph turned (since 1.7). Since 1.14 which
+//!     characters stand upright is Unicode's Vertical_Orientation (UAX
+//!     #50; since 1.15 asked of unicode.library, `CharOrientation`):
+//!     those it sets upright or in the font's upright form for columns
+//!     (U, Tu), the others turned; 1.7 to 1.13 read a coarser list of
+//!     blocks.
 //!   - `font-kerning`, `font-variant: small-caps` and `text-rendering:
 //!     optimizeSpeed`, edges not smoothed.
 //!   - A text of both directions is read as Unicode's bidirectional
@@ -193,7 +200,8 @@
 //! masks inside one another deeper than `max_references` clip nothing.
 //!
 //! `vb` is anything with vector.library's calls by their names: the
-//! library itself on the machine, its module straight on the host.
+//! library itself on the machine, its module straight on the host; `cb`
+//! the same of css.library's.
 //! `ext` is what the picture reads besides: fonts by their families and
 //! their glyphs, the pictures of `data:` addresses, and the memory for
 //! a glyph the work block is too short for (`Without` has none of
@@ -209,11 +217,12 @@ pub const data = @import("data.zig");
 pub const address = @import("address.zig");
 pub const entity = @import("entity.zig");
 const values = @import("values.zig");
-const css = @import("css.zig");
+/// The styles of the elements, worked out by css.library (since 1.9).
+pub const styles = @import("styles.zig");
 const filter_ = @import("filter.zig");
 const loops = @import("loops.zig");
 const text_ = @import("text.zig");
-const icc = @import("icc.zig");
+const css = sdk.css;
 const truetype = sdk.truetype;
 const tts = sdk.truetypeshaping;
 const utf8 = sdk.utility.utf8;
@@ -293,13 +302,6 @@ pub const Image = struct {
     bytes_per_row: u32 = 0,
     /// An SVG document's text (since 1.7); its pens and size are none.
     document: ?[]u8 = null,
-    handle: ?*anyopaque = null,
-};
-
-/// A file's bytes, read whole for the picture (since 1.7): an ICC
-/// profile a `color-profile` names.
-pub const Bytes = struct {
-    bytes: []const u8 = &.{},
     handle: ?*anyopaque = null,
 };
 
@@ -416,6 +418,9 @@ pub const Without = struct {
     pub fn GlyphVerticalMetrics(_: *Without, _: *sdk.truetype.Outline, _: u32, _: *sdk.truetype.VerticalMetrics) bool {
         return false;
     }
+    pub fn CharOrientation(_: *Without, _: u32) sdk.unicode.VerticalOrientation {
+        return .rotated;
+    }
     pub fn GlyphSegments(_: *Without, _: *sdk.truetype.Outline, _: u32, _: *sdk.truetype.Segments) i32 {
         return sdk.truetype.TRUETYPEERR_GLYPH;
     }
@@ -435,10 +440,6 @@ pub const Without = struct {
     pub fn OpenImageBytes(_: *Without, _: []const u8) ?Image {
         return null;
     }
-    pub fn OpenFile(_: *Without, _: []const u8) ?Bytes {
-        return null;
-    }
-    pub fn CloseFile(_: *Without, _: Bytes) void {}
     pub fn CloseImage(_: *Without, _: Image) void {}
     pub fn AllocRoom(_: *Without, _: usize) ?Room {
         return null;
@@ -454,8 +455,9 @@ pub const Work = struct {
     dashes: [max_dashes]f32 = undefined,
     points: [chunk]vector.Point = undefined,
     verbs: [chunk]u8 = undefined,
-    /// The rules of the file's `style` elements, in the order they apply.
-    rules: [css.max_rules]css.Rule = undefined,
+    /// The styles worked out: the table of a small document, and what
+    /// the walk that makes it needs (since 1.9).
+    styling: styles.Scratch = undefined,
     /// A `text` laid out (since 1.7): its spans, its pieces of characters
     /// and their bytes, its characters, and the clusters and glyphs they
     /// are shaped into.
@@ -754,10 +756,9 @@ fn wantOf(style: *const Style) Want {
         want.axes[0] = .{ .tag = sdk.truetype.tableTag("ital"), .value = 1 };
         want.axis_count = 1;
     }
-    var set: [text_.max_variations]sdk.truetype.AxisValue = undefined;
-    const count = text_.variationsOf(style.variations, &set);
-    for (set[0..count]) |axis| {
-        want.axes[want.axis_count] = axis;
+    for (style.variations) |axis| {
+        if (want.axis_count == max_axes) break;
+        want.axes[want.axis_count] = .{ .tag = sdk.truetype.tableTag(&axis.tag), .value = axis.value };
         want.axis_count += 1;
     }
     return want;
@@ -808,6 +809,9 @@ const Frame = struct {
     chosen: bool = false,
     /// A `use`: the element it names, its one child; `none` otherwise.
     use: u32 = none,
+    /// Its children's entries in the styles' table: a child's number
+    /// plus this - not 0 in a `use`'s instance (since 1.9).
+    delta: u32 = 0,
     /// Clips and masks pushed for it, to be popped when it ends.
     clips: u8 = 0,
     /// Its filters run on its layer before it is put down.
@@ -831,8 +835,8 @@ const Style = struct {
     cap: u32 = vector.CAP_BUTT,
     join: u32 = vector.JOIN_MITER,
     miter_limit: f32 = 4,
-    /// The dash lengths' text, empty for none.
-    dashes: []const u8 = "",
+    /// The dash lengths, none for none.
+    dashes: []const css.LengthPercentage = &.{},
     dash_offset: Length = .{ .value = 0 },
     colour: Colour = .{},
     visible: bool = true,
@@ -841,7 +845,7 @@ const Style = struct {
     /// and the markers - since 1.7 - under both, or between them.
     stroke_first: bool = false,
     markers_at: MarkersAt = .last,
-    /// The markers, their `url(#...)`; empty for none (since 1.7).
+    /// The markers, their addresses (`#id`); empty for none (since 1.7).
     marker_start: []const u8 = "",
     marker_mid: []const u8 = "",
     marker_end: []const u8 = "",
@@ -855,16 +859,16 @@ const Style = struct {
     nearest: bool = false,
     linear_gradients: bool = false,
     // Text's (since 1.3), inherited.
-    font_family: []const u8 = "",
+    font_family: []const css.Family = &.{},
     font_size: f32 = 16,
     weight: u16 = 400,
     italic: bool = false,
     /// `font-style: oblique`, `italic` set with it; `font-stretch` in
-    /// tenths of a percent; `font-variation-settings` as written; and
+    /// tenths of a percent; `font-variation-settings`' axes; and
     /// `font-optical-sizing: auto` (since 1.7).
     oblique: bool = false,
     stretch: u16 = 1000,
-    variations: []const u8 = "",
+    variations: []const css.AxisSetting = &.{},
     optical: bool = true,
     anchor: Anchor = .start,
     letter_spacing: Length = .{ .value = 0 },
@@ -890,17 +894,21 @@ const Style = struct {
     // Not inherited.
     opacity: f32 = 1,
     shown: bool = true,
-    /// The `filter`, its `url(#...)`; empty for none.
-    filter: []const u8 = "",
+    /// The `filter`'s list; none for none.
+    filter: []const css.Filter = &.{},
     /// The `clip-path` and the `mask` it is drawn through, their
-    /// `url(#...)`; empty for none.
+    /// addresses (`#id`); empty for none.
     clip: []const u8 = "",
     mask: []const u8 = "",
+    /// A `clip-path` of a basic shape or a box alone (since 1.11); null
+    /// for none.
+    clip_shape: ?*const css.ClipPath = null,
     /// A `mask` by its coverage, not its luminance.
     mask_alpha: bool = false,
-    /// What a viewport does with what is drawn outside it: null for what
-    /// it does unless told, which for `svg` and `symbol` is to clip it.
-    overflow_visible: ?bool = null,
+    /// Whether a viewport shows what is drawn outside it: SVG 2's sheet
+    /// of the system's clips a nested `svg`, a `symbol` and a `marker`
+    /// unless told (since 1.9).
+    overflow_visible: bool = true,
     /// `mix-blend-mode` and `isolation` (since 1.7).
     blend: u32 = vector.BLEND_NORMAL,
     isolate: bool = false,
@@ -916,11 +924,11 @@ const Style = struct {
         var s = parent.*;
         s.opacity = 1;
         s.shown = true;
-        s.filter = "";
+        s.filter = &.{};
         s.clip = "";
         s.mask = "";
         s.mask_alpha = false;
-        s.overflow_visible = null;
+        s.overflow_visible = true;
         s.blend = vector.BLEND_NORMAL;
         s.isolate = false;
         s.decoration_own = 0;
@@ -966,7 +974,76 @@ pub const Intrinsic = struct {
     view: Matrix,
     /// What the outermost element's percentages are of.
     viewport: [2]f32,
+    /// A `viewBox` of no width or no height: nothing is drawn, as SVG
+    /// 2's 8.6 has it (since 1.10).
+    empty: bool = false,
 };
+
+/// What CSS sizes an SVG picture by (CSS Images 4's 5.2, SVG 2's 8.2):
+/// the root's `width` and `height` where each is a length, not a
+/// percentage, more than 0; its ratio theirs where it has both, else its
+/// `viewBox`'s, else none.
+pub const Natural = struct {
+    width: ?f32 = null,
+    height: ?f32 = null,
+    ratio: ?f32 = null,
+};
+
+pub fn natural(doc: *const Document) Natural {
+    var n = Natural{ .width = absolute(doc.get(0, .width)), .height = absolute(doc.get(0, .height)) };
+    if (n.width != null and n.height != null) {
+        n.ratio = n.width.? / n.height.?;
+    } else if (viewBox(doc.get(0, .viewBox))) |b| {
+        n.ratio = b.width / b.height;
+    }
+    return n;
+}
+
+/// The picture drawn into a box `width` by `height` (`PDTA_ViewportWidth`
+/// and `-Height`, since 1.10), as CSS Images 4 draws an SVG picture at
+/// its concrete size: the box its viewport, the root's own `width` and
+/// `height` given way. Its `viewBox` is fitted into it as its
+/// `preserveAspectRatio` says; without one, a root with both a width and
+/// a height is scaled from them as if they were its `viewBox`, as Gecko
+/// and Blink scale it; another is drawn a unit a pixel, its percentages
+/// of the box.
+pub fn intrinsicIn(doc: *const Document, width: f32, height: f32) Intrinsic {
+    const given = viewBox(doc.get(0, .viewBox));
+    const n = natural(doc);
+    const box: ?vector.Rect = given orelse if (n.width != null and n.height != null)
+        vector.Rect{ .width = n.width.?, .height = n.height.? }
+    else
+        null;
+    const view: Matrix = if (box) |b| viewBoxMatrix(b, doc.get(0, .preserveAspectRatio) orelse "", width, height) else .{};
+    return .{
+        .width = width,
+        .height = height,
+        .view = transformed(doc, view, width, height),
+        .viewport = if (box) |b| .{ b.width, b.height } else .{ width, height },
+        .empty = zeroViewBox(doc.get(0, .viewBox)),
+    };
+}
+
+/// The root's `transform` (SVG 2) applied after `view`, about its
+/// `transform-origin` - by default the middle of the picture, `w` by `h`.
+fn transformed(doc: *const Document, view: Matrix, w: f32, h: f32) Matrix {
+    const text = doc.get(0, .transform) orelse return view;
+    const m = values.transform(text) orelse return view;
+    const origin = originOf(doc.get(0, .@"transform-origin") orelse "50% 50%", .{ w, h }) orelse [2]f32{ w / 2, h / 2 };
+    return Matrix.translate(origin[0], origin[1]).then(m).then(Matrix.translate(-origin[0], -origin[1])).then(view);
+}
+
+/// A `viewBox` of four numbers whose width or height is 0 and neither
+/// below: one that disables the drawing.
+fn zeroViewBox(text: ?[]const u8) bool {
+    var s = values.Scanner{ .text = text orelse return false };
+    var v: [4]f32 = undefined;
+    for (&v, 0..) |*n, i| {
+        if (i > 0) s.skipSeparator();
+        n.* = s.number() orelse return false;
+    }
+    return s.done() and v[2] >= 0 and v[3] >= 0 and (v[2] == 0 or v[3] == 0);
+}
 
 /// The root's `width` and `height`; what one leaves out comes from the
 /// `viewBox`'s shape, and without one from CSS's 300 by 150. Its
@@ -988,18 +1065,13 @@ pub fn intrinsic(doc: *const Document) Intrinsic {
     }
     const w = width orelse 300;
     const h = height orelse 150;
-    var view: Matrix = if (box) |given| viewBoxMatrix(given, doc.get(0, .preserveAspectRatio) orelse "", w, h) else .{};
-    if (doc.get(0, .transform)) |text| {
-        if (values.transform(text)) |m| {
-            const origin = originOf(doc.get(0, .@"transform-origin") orelse "50% 50%", .{ w, h }) orelse [2]f32{ w / 2, h / 2 };
-            view = Matrix.translate(origin[0], origin[1]).then(m).then(Matrix.translate(-origin[0], -origin[1])).then(view);
-        }
-    }
+    const view: Matrix = if (box) |given| viewBoxMatrix(given, doc.get(0, .preserveAspectRatio) orelse "", w, h) else .{};
     return .{
         .width = w,
         .height = h,
-        .view = view,
+        .view = transformed(doc, view, w, h),
         .viewport = if (box) |b| .{ b.width, b.height } else .{ w, h },
+        .empty = zeroViewBox(doc.get(0, .viewBox)),
     };
 }
 
@@ -1102,25 +1174,28 @@ pub fn baseMatrix(size: Intrinsic, width: u32, height: u32) Matrix {
 /// The document drawn onto `canvas`, `path` the one every shape is built
 /// in. `base` takes the root's units to pixels: the picture's size over
 /// its intrinsic one, then `Intrinsic.view`.
-pub fn draw(vb: anytype, ext: anytype, doc: *const Document, canvas: *vector.Canvas, size: [2]u32, path: *vector.Path, work: *Work, base: Matrix, viewport: [2]f32) void {
-    var p = Painter(@TypeOf(vb), @TypeOf(ext)){ .vb = vb, .ext = ext, .doc = doc, .canvas = canvas, .size = size, .path = path, .work = work };
+pub fn draw(vb: anytype, ext: anytype, cb: anytype, doc: *const Document, canvas: *vector.Canvas, size: [2]u32, path: *vector.Path, work: *Work, base: Matrix, viewport: [2]f32, media: styles.Media) void {
+    var p = Painter(@TypeOf(vb), @TypeOf(ext), @TypeOf(cb)){ .vb = vb, .ext = ext, .cb = cb, .media = media, .doc = doc, .canvas = canvas, .size = size, .path = path, .work = work };
     p.walk(base, viewport);
     p.closeFaces();
-    p.closeProfile();
+    p.table.dispose(cb, ext);
 }
 
-fn Painter(comptime VB: type, comptime EXT: type) type {
+fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
     return struct {
         const P = @This();
 
         vb: VB,
         ext: EXT,
+        /// css.library, or what has its calls by their names (since 1.9).
+        cb: CB,
+        /// What the styles are worked out for, and the table of them.
+        media: styles.Media,
+        table: styles.Table = .{},
         doc: *const Document,
         canvas: *vector.Canvas,
         path: *vector.Path,
         work: *Work,
-        /// How many of the work's rules there are.
-        rule_count: u32 = 0,
         /// The frame drawn in now.
         depth: usize = 0,
         /// Clips and masks being made, one inside another.
@@ -1150,10 +1225,6 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// A `text` drawn into a `clipPath`'s coverage: its glyphs filled
         /// by this rule, whatever its paints (since 1.7).
         clipping: ?u32 = null,
-        /// The ICC profile last read for an `icc-color`, and the
-        /// `color-profile` that named it (since 1.7).
-        profile: ?Bytes = null,
-        profile_node: u32 = none,
         /// How many of the work's dropped references there are.
         dropped_count: u32 = 0,
         /// Filters being made one inside another, the first in the work.
@@ -1167,11 +1238,10 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         marker_depth: u32 = 0,
 
         fn walk(p: *P, base: Matrix, viewport: [2]f32) void {
-            p.readRules();
-            p.findLoops();
+            p.prepare();
             const frames = &p.work.frames;
             const root_default = Style{};
-            const root_style = p.styleOf(0, &root_default);
+            const root_style = p.styleOf(0, 0, &root_default);
             if (!root_style.shown or !p.conditionsHold(0)) return;
             // A width or a height of none disables the drawing.
             for ([_]Name{ .width, .height }) |name| {
@@ -1180,11 +1250,18 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             }
             const filtered = p.filterBy(&root_style, 0, base, viewport);
             if (filtered == .hidden) return;
-            p.background(base, viewport);
+            p.background();
             frames[0] = .{ .node = 0, .style = root_style, .matrix = base, .viewport = viewport };
             p.depth = 0;
             p.enter(&frames[0], base, viewport, null, filtered);
             p.drawFrom(0);
+        }
+
+        /// The styles worked out (`styles.zig`), and the references that
+        /// close loops found.
+        fn prepare(p: *P) void {
+            p.table = styles.build(p.cb, p.ext, p.doc, &p.work.styling, p.media);
+            p.findLoops();
         }
 
         /// The references that close loops found, for `styleOf` to drop;
@@ -1211,9 +1288,12 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             for (p.work.dropped[0..p.dropped_count]) |dropped| {
                 if (dropped.node != node) continue;
                 switch (dropped.name) {
-                    .@"clip-path" => style.clip = "",
+                    .@"clip-path" => {
+                        style.clip = "";
+                        style.clip_shape = null;
+                    },
                     .mask => style.mask = "",
-                    .filter => style.filter = "",
+                    .filter => style.filter = &.{},
                     .fill => if (paints) {
                         style.fill = .none;
                     },
@@ -1242,87 +1322,20 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             return false;
         }
 
-        /// A colour as `text` gives it: through the ICC profile its
-        /// `icc-color` names, where a `color-profile` of the document
-        /// names that and the colour comes through it, else the colour
-        /// before it (since 1.7).
-        pub fn colourOf(p: *P, text: []const u8) ?Colour {
-            if (values.iccColour(text)) |given| {
-                if (p.iccToSrgb(&given)) |made| return made;
-            }
-            return values.colour(text);
-        }
-
-        /// A paint as `text` gives it, its colour or its fallback colour
-        /// through `colourOf`.
-        fn paintIn(p: *P, text: []const u8) ?values.Paint {
-            var paint = values.paint(text) orelse return null;
-            const given = values.iccColour(text) orelse return paint;
-            const made = p.iccToSrgb(&given) orelse return paint;
-            switch (paint) {
-                .colour => paint = .{ .colour = made },
-                .url => |*url| if (url.fallback == .colour) {
-                    url.fallback = .{ .colour = made };
-                },
-                else => {},
-            }
-            return paint;
-        }
-
-        /// An ICC colour in sRGB, through the profile of the
-        /// `color-profile` named as it says - read through `ext`, and held
-        /// until another is asked for or the drawing ends - at its
-        /// `rendering-intent`. Null for no such profile, one that cannot
-        /// be read, or a colour it does not take.
-        fn iccToSrgb(p: *P, given: *const values.IccColour) ?Colour {
-            const nodes = p.doc.nodes;
-            var found: u32 = none;
-            for (nodes, 0..) |node, at| {
-                if (node.tag != .@"color-profile") continue;
-                const name = p.doc.get(@intCast(at), .name) orelse continue;
-                if (!std.mem.eql(u8, values.trim(name), given.name)) continue;
-                found = @intCast(at);
-                break;
-            }
-            if (found == none) return null;
-            if (p.profile_node != found) {
-                p.closeProfile();
-                const href = p.doc.get(found, .href) orelse p.doc.get(found, .@"xlink:href") orelse return null;
-                if (p.nesting != 0 and data.payloadOf(href) == null) return null;
-                p.profile = p.ext.OpenFile(href) orelse return null;
-                p.profile_node = found;
-            }
-            const intent_text = values.trim(p.doc.get(found, .@"rendering-intent") orelse "");
-            const intent: u32 = if (std.mem.eql(u8, intent_text, "relative-colorimetric"))
-                icc.INTENT_RELATIVE
-            else if (std.mem.eql(u8, intent_text, "saturation"))
-                icc.INTENT_SATURATION
-            else if (std.mem.eql(u8, intent_text, "absolute-colorimetric"))
-                icc.INTENT_ABSOLUTE
-            else
-                icc.INTENT_PERCEPTUAL;
-            return icc.toSrgb(p.profile.?.bytes, intent, given.values[0..given.count]);
-        }
-
-        fn closeProfile(p: *P) void {
-            if (p.profile) |held| p.ext.CloseFile(held);
-            p.profile = null;
-            p.profile_node = none;
-        }
-
-        /// The root's `background-color` (since 1.7) over its `viewBox`,
-        /// under all it draws and none of its opacity or filters.
-        fn background(p: *P, base: Matrix, viewport: [2]f32) void {
-            var colour: ?vector.Colour = null;
-            var cascaded = p.cascade(0);
-            while (cascaded.next()) |one| {
-                if (one.name == .@"background-color") colour = p.colourOf(one.value) orelse colour;
-            }
-            const paint = vector.Paint{ .colour = colour orelse return };
-            const box = viewBox(p.doc.get(0, .viewBox)) orelse vector.Rect{ .width = viewport[0], .height = viewport[1] };
+        /// The root's `background-color` (since 1.7) - over its `viewBox`
+        /// until 1.10, over all of the picture since -, under all it
+        /// draws and none of its opacity or filters.
+        fn background(p: *P) void {
+            const root = p.table.get(0) orelse return;
+            const given = root.background.color;
+            if (!given.current and given.alpha == 0) return;
+            const paint = vector.Paint{ .colour = values.fromComputed(given, values.fromComputed(root.text.color, .{})) };
+            // The canvas's, as a browser paints the root's: all of the
+            // picture, past its `viewBox` too (since 1.10).
+            const box = vector.Rect{ .width = @floatFromInt(p.size[0]), .height = @floatFromInt(p.size[1]) };
             p.vb.ClearPath(p.path);
             p.vb.AddRect(p.path, &box, 0, 0);
-            _ = p.vb.FillPath(p.canvas, p.path, &base, &paint, vector.RULE_NONZERO);
+            _ = p.vb.FillPath(p.canvas, p.path, &Matrix{}, &paint, vector.RULE_NONZERO);
         }
 
         /// Whether `node`'s conditions hold: it asks for no extension -
@@ -1380,14 +1393,20 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                         // A symbol only as what a `use` names.
                         if (tag == .symbol and top.use != node) continue;
                         var target: u32 = none;
+                        // The children's entries: those of the `use`'s
+                        // instance (`styles.zig`), which it needs.
+                        var delta = top.delta;
                         if (tag == .use) {
                             if (p.uses >= max_uses) continue;
                             target = p.useTarget(node, depth) orelse continue;
+                            const block = p.table.instance(node +% top.delta);
+                            if (block == none) continue;
+                            delta = block -% target;
                         }
-                        const style = p.styleOf(node, &top.style);
+                        const style = p.styleOf(node, top.delta, &top.style);
                         if (!style.shown) continue;
                         p.em = style.font_size;
-                        const space = top.matrix.then(p.ownTransform(node, top.viewport));
+                        const space = top.matrix.then(p.ownTransform(node, top.delta, top.viewport));
                         var matrix = space;
                         var inner = top.viewport;
                         var overflow: ?vector.Rect = null;
@@ -1396,14 +1415,14 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                             const view = p.viewportOf(node, sized_by, top.viewport) orelse continue;
                             matrix = view.matrix(space);
                             inner = view.inner;
-                            if (!(style.overflow_visible orelse false)) overflow = view.rect;
+                            if (!style.overflow_visible) overflow = view.rect;
                         }
                         const filtered = p.filterBy(&style, node, space, top.viewport);
                         if (filtered == .hidden) continue;
                         if (tag == .use) p.uses += 1;
                         depth += 1;
                         p.depth = depth;
-                        frames[depth] = .{ .node = node, .style = style, .matrix = matrix, .viewport = inner, .choosing = tag == .@"switch", .use = target };
+                        frames[depth] = .{ .node = node, .style = style, .matrix = matrix, .viewport = inner, .choosing = tag == .@"switch", .use = target, .delta = delta };
                         p.enter(&frames[depth], space, top.viewport, overflow, filtered);
                         child = if (target != none) target else p.doc.nodes[node].first_child;
                     },
@@ -1426,7 +1445,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const style = &frame.style;
             frame.space = space;
             frame.outer = viewport;
-            if (style.clip.len != 0) frame.clips += p.clipBy(style.clip, frame.node, space, viewport);
+            if (style.clip.len != 0) {
+                frame.clips += p.clipBy(style.clip, frame.node, space, viewport);
+            } else if (style.clip_shape) |cs| frame.clips += p.clipByShape(cs, frame.node, style, space, viewport);
             var masked = false;
             if (style.mask.len != 0) {
                 const owed = p.maskBy(style.mask, frame.node, space, viewport);
@@ -1574,12 +1595,13 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         }
 
         /// What an element's own units are in its parent's: its
-        /// `transform`, and a `use`'s `x` and `y` after it.
-        fn ownTransform(p: *P, node: u32, viewport: [2]f32) Matrix {
+        /// `transform`, and a `use`'s `x` and `y` after it. `delta` is
+        /// what its entry is of its number.
+        fn ownTransform(p: *P, node: u32, delta: u32, viewport: [2]f32) Matrix {
             // A symbol is placed by the `use` that names it, and its
             // own `x` and `y`: it has no transform.
             if (p.doc.nodes[node].tag == .symbol) return .{};
-            const m = p.transformOf(node, .transform, viewport);
+            const m = p.transformOf(node, delta, viewport);
             if (p.doc.nodes[node].tag != .use) return m;
             return m.then(Matrix.translate(p.lengthOf(node, .x, .x, viewport, 0), p.lengthOf(node, .y, .y, viewport, 0)));
         }
@@ -1648,7 +1670,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 },
                 .run => t.filtered = true,
             }
-            if (style.clip.len != 0) t.clips += p.clipBy(style.clip, node, space, viewport);
+            if (style.clip.len != 0) {
+                t.clips += p.clipBy(style.clip, node, space, viewport);
+            } else if (style.clip_shape) |cs| t.clips += p.clipByShape(cs, node, style, space, viewport);
             if (style.mask.len != 0) {
                 const owed = p.maskBy(style.mask, node, space, viewport);
                 t.clips += owed;
@@ -1666,13 +1690,13 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         }
 
         fn shape(p: *P, node: u32, top: *const Frame) void {
-            var style = p.styleOf(node, &top.style);
+            var style = p.styleOf(node, top.delta, &top.style);
             if (!style.shown) return;
             if (p.dropped_count != 0) p.dropLoops(node, &style, true);
             p.em = style.font_size;
             const vb = p.vb;
             const viewport = top.viewport;
-            const matrix = top.matrix.then(p.ownTransform(node, viewport));
+            const matrix = top.matrix.then(p.ownTransform(node, top.delta, viewport));
             const t = p.through(node, &style, matrix, viewport);
             defer for (0..t.clips) |_| vb.PopClip(p.canvas);
             if (t.hidden) return;
@@ -1864,12 +1888,13 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 .then(Matrix.translate(-ref_x, -ref_y));
             var marker_style = p.styleChain(marker);
             marker_style.opacity = 1;
-            marker_style.filter = "";
+            marker_style.filter = &.{};
             marker_style.clip = "";
+            marker_style.clip_shape = null;
             marker_style.mask = "";
             var clips: u8 = 0;
             // A marker clips to its box unless told.
-            if (!(marker_style.overflow_visible orelse false)) {
+            if (!marker_style.overflow_visible) {
                 // Its box, in the units of its content.
                 const inverse = box_matrix.invert() orelse return;
                 const clip = filter_.boxThrough(inverse, .{ .width = width, .height = height });
@@ -1900,7 +1925,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             defer p.freeFilterRoom(built);
             p.checking_filters += 1;
             defer p.checking_filters -= 1;
-            var entries = filter_.Entries.of(style.filter, style.font_size);
+            var entries = filter_.Entries.of(style.filter);
             var made = false;
             var failed = false;
             var setup: ?filter_.Setup = null;
@@ -1930,7 +1955,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const built = p.filterRoom() orelse return;
             defer p.freeFilterRoom(built);
             const setup = p.setupOf(node, space, style, viewport);
-            var entries = filter_.Entries.of(style.filter, style.font_size);
+            var entries = filter_.Entries.of(style.filter);
             while (entries.next()) |entry| {
                 const mark = p.picture_count;
                 defer p.freePictures(mark);
@@ -1950,7 +1975,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             p.checking_filters += 1;
             defer p.checking_filters -= 1;
             const setup = p.setupOf(node, space, style, viewport);
-            var entries = filter_.Entries.of(style.filter, style.font_size);
+            var entries = filter_.Entries.of(style.filter);
             var all: ?vector.Rect = null;
             while (entries.next()) |entry| {
                 const mark = p.picture_count;
@@ -2055,21 +2080,49 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             p.ext.FreeRoom(bytes[0..@sizeOf(filter_.Built)]);
         }
 
-        /// A property of an element as its style has it - the last of its
-        /// attribute, the rules for it and its `style` attribute - for a
-        /// filter primitive.
-        pub fn propertyOf(p: *P, node: u32, name: Name) ?[]const u8 {
-            var found: ?[]const u8 = null;
-            var cascaded = p.cascade(node);
-            while (cascaded.next()) |one| {
-                if (one.name == name) found = one.value;
-            }
-            return found;
+        /// What a filter primitive's style says of it (since 1.9): its
+        /// `flood-color` times its `flood-opacity`, its `lighting-color`,
+        /// and whether its `color-interpolation-filters` works in linear
+        /// light - all but `sRGB` do. Of an element of the document.
+        pub fn floodAt(p: *P, node: u32) Colour {
+            const computed = p.table.get(node) orelse return .{ .a = 0 };
+            var colour = values.fromComputed(computed.shape.flood_color, values.fromComputed(computed.text.color, .{}));
+            colour.a *= values.clamp01(computed.shape.flood_opacity);
+            return colour;
         }
 
-        /// The `color` an element has.
-        pub fn colourAt(p: *P, node: u32) Colour {
-            return p.styleChain(node).colour;
+        pub fn lightingAt(p: *P, node: u32) Colour {
+            const computed = p.table.get(node) orelse return .{ .r = 1, .g = 1, .b = 1 };
+            return values.fromComputed(computed.shape.lighting_color, values.fromComputed(computed.text.color, .{}));
+        }
+
+        pub fn linearAt(p: *P, node: u32) bool {
+            const computed = p.table.get(node) orelse return true;
+            return computed.painting.color_interpolation_filters != .srgb;
+        }
+
+        /// What `loops.zig` follows (since 1.9): the address an element
+        /// names a resource by - its `clip-path`, its `mask`, the pattern
+        /// of its `fill` or `stroke`, its markers - as it inherits it
+        /// where it does, and its filters.
+        pub fn addressAt(p: *P, node: u32, name: Name) ?[]const u8 {
+            const computed = p.table.get(node) orelse return null;
+            const link: ?[*:0]const u8 = switch (name) {
+                .@"clip-path" => computed.box.clip_path,
+                .mask => computed.box.mask_image,
+                .fill => if (computed.painting.fill.kind == .url) computed.painting.fill.url else null,
+                .stroke => if (computed.painting.stroke.kind == .url) computed.painting.stroke.url else null,
+                .@"marker-start" => computed.painting.marker_start,
+                .@"marker-mid" => computed.painting.marker_mid,
+                .@"marker-end" => computed.painting.marker_end,
+                else => null,
+            };
+            return if (link) |given| std.mem.span(given) else null;
+        }
+
+        pub fn filtersAt(p: *P, node: u32) []const css.Filter {
+            const computed = p.table.get(node) orelse return &.{};
+            return filtersOf(computed);
         }
 
         /// What an `feImage` draws, in the pixels of its subregion `rect`
@@ -2155,16 +2208,16 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// A `text` drawn: laid out, then span by span - the lines under
         /// and over it, its glyphs, the line through it.
         fn drawText(p: *P, node: u32, top: *const Frame) void {
-            const style = p.styleOf(node, &top.style);
+            const style = p.styleOf(node, top.delta, &top.style);
             if (!style.shown) return;
             p.em = style.font_size;
             const viewport = top.viewport;
-            const matrix = top.matrix.then(p.ownTransform(node, viewport));
+            const matrix = top.matrix.then(p.ownTransform(node, top.delta, viewport));
             // In a clip, the glyphs alone.
             const drawn_through = if (p.clipping != null) Through{} else p.through(node, &style, matrix, viewport);
             defer for (0..drawn_through.clips) |_| p.vb.PopClip(p.canvas);
             if (drawn_through.hidden) return;
-            const laid = p.layOut(node, &style, viewport, .{});
+            const laid = p.layOut(node, top.delta, &style, viewport, .{});
             if (laid.count == 0) return;
             // Its glyphs may overlap, and its spans: its opacity on a layer.
             const layered = p.clipping == null and layerFor(&drawn_through, &style, true);
@@ -2174,7 +2227,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             // A paint of the box's units is of the whole text's box.
             const saved_box = p.paint_box;
             p.paint_box = laid.box;
-            var again = Again{ .node = node, .style = &style, .viewport = viewport, .serial = laid.serial };
+            var again = Again{ .node = node, .delta = top.delta, .style = &style, .viewport = viewport, .serial = laid.serial };
             var start: u32 = 0;
             while (start < laid.count) {
                 const run = p.work.clusters[start].run;
@@ -2199,11 +2252,11 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
 
         /// What lays a `text` out again when a paint drew another text - in
         /// a pattern - in the same work.
-        const Again = struct { node: u32, style: *const Style, viewport: [2]f32, serial: u32 };
+        const Again = struct { node: u32, delta: u32, style: *const Style, viewport: [2]f32, serial: u32 };
 
         fn layAgain(p: *P, again: *Again) void {
             if (p.laid_serial == again.serial) return;
-            again.serial = p.layOut(again.node, again.style, again.viewport, .{}).serial;
+            again.serial = p.layOut(again.node, again.delta, again.style, again.viewport, .{}).serial;
         }
 
         /// A `text` being laid out: how much of the work it has taken, the
@@ -2211,6 +2264,8 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// goes when no `x` or `y` says.
         const Lay = struct {
             text: u32,
+            /// What the entries of its spans are of their numbers.
+            delta: u32,
             viewport: [2]f32,
             vertical: bool,
             run_count: u32 = 0,
@@ -2233,9 +2288,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// where they meet taken off, its characters given their places,
         /// and chunk by chunk - a piece of text at a place of its own -
         /// shaped, spaced, stretched and set on a line or along a path.
-        fn layOut(p: *P, node: u32, style: *const Style, viewport: [2]f32, outer: Matrix) Laid {
+        fn layOut(p: *P, node: u32, delta: u32, style: *const Style, viewport: [2]f32, outer: Matrix) Laid {
             p.laid_serial +%= 1;
-            var l = Lay{ .text = node, .viewport = viewport, .vertical = style.vertical };
+            var l = Lay{ .text = node, .delta = delta, .viewport = viewport, .vertical = style.vertical };
             const work = p.work;
             if (p.addRun(&l, node, style, no_run) == no_run) return .{ .serial = p.laid_serial };
             p.gather(&l, node, 0, 0);
@@ -2334,7 +2389,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                         if (tag == .textPath and element != l.text) continue;
                         if (depth + 1 >= max_span_depth) continue;
                         if (!p.conditionsHold(child)) continue;
-                        const style = p.styleOf(child, &p.work.runs[run_index].style);
+                        const style = p.styleOf(child, l.delta, &p.work.runs[run_index].style);
                         const index = p.addRun(l, child, &style, run_index);
                         if (index == no_run) continue;
                         if (tag == .tref) p.gatherTref(l, child, index, depth + 1) else p.gather(l, child, index, depth + 1);
@@ -2685,7 +2740,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             for (clusters) |*cluster| {
                 const middle = (cluster.ascent + cluster.descent) / 2;
                 const stands = switch (p.work.runs[cluster.run].style.orientation) {
-                    .mixed => text_.upright(p.work.characters[cluster.character].code),
+                    .mixed => text_.upright(p.ext.CharOrientation(p.work.characters[cluster.character].code)),
                     .upright => true,
                     .sideways => false,
                 };
@@ -2901,7 +2956,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const named = p.doc.byHref(p.doc.get(node, .href) orelse return false) orelse return false;
             if (!isShape(p.doc.nodes[named].tag)) return false;
             if (!p.buildShape(named, viewport)) return false;
-            path_matrix.* = p.ownTransform(named, viewport);
+            path_matrix.* = p.ownTransform(named, 0, viewport);
             return true;
         }
 
@@ -2971,12 +3026,12 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// generic family the first such name looks like, else a serif,
         /// is the font when no name of the list is found; a disk without
         /// it has sans, then Go's.
-        fn faceFor(p: *P, family: []const u8, want: *Want) u8 {
-            var names = text_.Names{ .list = family };
+        fn faceFor(p: *P, families: []const css.Family, want: *Want) u8 {
             var guessed = false;
             var look: ?text_.Generic = null;
-            while (names.next()) |name| {
-                if (p.listedFace(name, want)) |at| {
+            for (families) |family| {
+                const name = std.mem.span(family.name);
+                if (p.listedFace(&family, want)) |at| {
                     if (at != no_face) return at;
                     continue;
                 }
@@ -2999,13 +3054,14 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             return p.faceOf("go.font", want);
         }
 
-        /// The face a name of a `font-family` list is: of a generic family
-        /// as font.prefs names it, of the disk's family by the name, or of
-        /// the generic family a well-known font's name stands for;
-        /// `no_face` for one of them that does not open, and null for a
-        /// name that is none of them.
-        fn listedFace(p: *P, name: []const u8, want: *const Want) ?u8 {
-            if (text_.genericOf(name)) |generic| return p.genericFace(generic, want) orelse no_face;
+        /// The face a family of a `font-family` list is: of a generic
+        /// family as font.prefs names it, of the disk's family by the
+        /// name, or of the generic family a well-known font's name stands
+        /// for; `no_face` for one of them that does not open, and null for
+        /// a name that is none of them.
+        fn listedFace(p: *P, family: *const css.Family, want: *const Want) ?u8 {
+            if (genericOf(family.generic)) |generic| return p.genericFace(generic, want) orelse no_face;
+            const name = std.mem.span(family.name);
             if (name.len <= face_name) {
                 var named: [face_name + 1]u8 = undefined;
                 @memcpy(named[0..name.len], name);
@@ -3078,9 +3134,8 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const own = run.face;
             if (code < 0x20 or p.hasGlyph(own, code)) return own;
             const want = wantOf(&run.style);
-            var names = text_.Names{ .list = run.style.font_family };
-            while (names.next()) |name| {
-                const face = p.listedFace(name, &want) orelse continue;
+            for (run.style.font_family) |*family| {
+                const face = p.listedFace(family, &want) orelse continue;
                 if (face != no_face and face != own and p.hasGlyph(face, code)) return face;
             }
             const count = p.fallbackCount();
@@ -3386,17 +3441,16 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const path = p.vb.CreatePath() orelse return false;
             defer p.vb.DisposePath(path);
             flush.now(p);
-            var inner = P{ .vb = p.vb, .ext = p.ext, .doc = &nested.doc, .canvas = p.canvas, .size = p.size, .path = path, .work = nested.work, .nesting = p.nesting + 1 };
+            var inner = p.nestedPainter(&nested, path);
             const parent = nested.doc.nodes[element].parent;
             if (element == 0 or parent == none) {
                 inner.walk(placed.then(nested.size.view), nested.size.viewport);
             } else {
-                inner.readRules();
-                inner.findLoops();
+                inner.prepare();
                 inner.drawChildren(parent, element, placed, nested.size.viewport);
             }
             inner.closeFaces();
-            inner.closeProfile();
+            inner.table.dispose(p.cb, p.ext);
             return true;
         }
 
@@ -3499,8 +3553,8 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         }
 
         /// The box of a `text`'s glyphs in its units, through `m`.
-        fn textBounds(p: *P, node: u32, m: Matrix, style: *const Style, viewport: [2]f32) ?vector.Rect {
-            return p.layOut(node, style, viewport, m).box;
+        fn textBounds(p: *P, node: u32, delta: u32, m: Matrix, style: *const Style, viewport: [2]f32) ?vector.Rect {
+            return p.layOut(node, delta, style, viewport, m).box;
         }
 
         // --- images -------------------------------------------------------------------
@@ -3508,7 +3562,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// An `image` drawn in its place: its picture, or the SVG document
         /// its address holds.
         fn drawImage(p: *P, node: u32, top: *const Frame) void {
-            const style = p.styleOf(node, &top.style);
+            const style = p.styleOf(node, top.delta, &top.style);
             if (!style.shown or !style.visible) return;
             p.em = style.font_size;
             const href = p.doc.get(node, .href) orelse return;
@@ -3524,7 +3578,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             }
             // Without a width or a height, the picture's own (SVG 2).
             const place = p.imageRect(node, viewport, size[0], size[1]) orelse return;
-            const matrix = top.matrix.then(p.ownTransform(node, viewport));
+            const matrix = top.matrix.then(p.ownTransform(node, top.delta, viewport));
             const t = p.through(node, &style, matrix, viewport);
             defer for (0..t.clips) |_| p.vb.PopClip(p.canvas);
             if (t.hidden) return;
@@ -3608,10 +3662,18 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             }
             const path = p.vb.CreatePath() orelse return;
             defer p.vb.DisposePath(path);
-            var inner = P{ .vb = p.vb, .ext = p.ext, .doc = &nested.doc, .canvas = p.canvas, .size = p.size, .path = path, .work = nested.work, .nesting = p.nesting + 1 };
+            var inner = p.nestedPainter(nested, path);
             inner.walk(matrix.then(fit).then(size.view), size.viewport);
             inner.closeFaces();
-            inner.closeProfile();
+            inner.table.dispose(p.cb, p.ext);
+        }
+
+        /// The painter of a document drawn inside this one, on its canvas
+        /// with a path of its own: styled as a picture its size is, for
+        /// the screen this one is for.
+        fn nestedPainter(p: *P, nested: *const Nested, path: *vector.Path) P {
+            const media = styles.Media{ .width = nested.size.width, .height = nested.size.height, .dark = p.media.dark };
+            return .{ .vb = p.vb, .ext = p.ext, .cb = p.cb, .media = media, .doc = &nested.doc, .canvas = p.canvas, .size = p.size, .path = path, .work = nested.work, .nesting = p.nesting + 1 };
         }
 
         /// A picture drawn into `place` - in the units `matrix` takes to
@@ -3663,12 +3725,12 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
 
         // --- clips and masks ------------------------------------------------------
 
-        /// The element a `clip-path` or a `mask` names, if it is one of
-        /// `tag`.
-        fn referenced(p: *P, text: []const u8, tag: Tag) ?u32 {
-            const named = values.paint(text) orelse return null;
-            if (named != .url) return null;
-            const node = p.doc.byId(named.url.id) orelse return null;
+        /// The element an address names - a `clip-path`'s, a `mask`'s, a
+        /// marker's, `#id` - if it is one of `tag`; null for none, and
+        /// for one of another file.
+        fn referenced(p: *P, link: []const u8, tag: Tag) ?u32 {
+            if (link.len < 2 or link[0] != '#') return null;
+            const node = p.doc.byId(link[1..]) orelse return null;
             return if (p.doc.nodes[node].tag == tag) node else null;
         }
 
@@ -3700,7 +3762,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             var owed: u8 = 0;
             // A clipPath clipped itself.
             if (style.clip.len != 0) owed += p.clipBy(style.clip, node, space, viewport);
-            var m = space.then(p.transformOf(clip, .transform, viewport));
+            var m = space.then(p.transformOf(clip, 0, viewport));
             if (p.boxUnits(clip, .clipPathUnits, false)) {
                 const box = p.boundsOf(node, viewport) orelse return owed + p.clipAll();
                 m = m.then(boxMatrix(box));
@@ -3731,8 +3793,8 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 if (p.doc.nodes[piece.node].tag == .text) {
                     // Its glyphs, laid out from where it is: inside the
                     // clip, or the `use` that names it.
-                    const parent = if (piece.node == child) style else p.styleOf(child, &style);
-                    var frame = Frame{ .node = child, .style = parent, .matrix = m.then(piece.around), .viewport = viewport };
+                    const parent = if (piece.node == child) style else p.styleOf(child, 0, &style);
+                    var frame = Frame{ .node = child, .style = parent, .matrix = m.then(piece.around), .viewport = viewport, .delta = piece.delta };
                     p.clipping = piece.style.clip_rule;
                     p.drawText(piece.node, &frame);
                     p.clipping = null;
@@ -3745,31 +3807,36 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
 
         /// A shape or a text a `clipPath` is made of: the element, its
         /// style, its units in the clip's, and what its own transform is
-        /// inside: a `use`'s, or none.
-        const Piece = struct { node: u32, style: Style, matrix: Matrix, around: Matrix = .{} };
+        /// inside: a `use`'s, or none; and what its entry is of its number.
+        const Piece = struct { node: u32, style: Style, matrix: Matrix, around: Matrix = .{}, delta: u32 = 0 };
 
         /// A child of a `clipPath` as a piece of it - a shape, a text, or
         /// a `use` of one - or null for what is no part of it.
         fn pieceOf(p: *P, child: u32, clip_style: *const Style, viewport: [2]f32) ?Piece {
             const tag = p.doc.nodes[child].tag;
-            var style = p.styleOf(child, clip_style);
+            var style = p.styleOf(child, 0, clip_style);
             if (!style.shown or !style.visible) return null;
-            var matrix = p.ownTransform(child, viewport);
+            var matrix = p.ownTransform(child, 0, viewport);
             var node = child;
             var around = Matrix{};
+            var delta: u32 = 0;
             if (tag == .use) {
                 const target = p.doc.byHref(p.doc.get(child, .href) orelse return null) orelse return null;
                 const target_tag = p.doc.nodes[target].tag;
                 if (!isShape(target_tag) and target_tag != .text) return null;
+                // Styled in the `use`'s instance.
+                const block = p.table.instance(child);
+                if (block == none) return null;
+                delta = block -% target;
                 const own_clip = style.clip;
-                style = p.styleOf(target, &style);
+                style = p.styleOf(target, delta, &style);
                 if (!style.shown or !style.visible) return null;
                 if (style.clip.len == 0) style.clip = own_clip;
                 around = matrix;
-                matrix = matrix.then(p.transformOf(target, .transform, viewport));
+                matrix = matrix.then(p.transformOf(target, delta, viewport));
                 node = target;
             } else if (!isShape(tag) and tag != .text) return null;
-            return .{ .node = node, .style = style, .matrix = matrix, .around = around };
+            return .{ .node = node, .style = style, .matrix = matrix, .around = around, .delta = delta };
         }
 
         /// The `mask` `text` names pushed for `node`, drawn through
@@ -3799,8 +3866,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             const alpha = style.mask_alpha;
             style.opacity = 1;
             style.shown = true;
-            style.filter = "";
+            style.filter = &.{};
             style.clip = "";
+            style.clip_shape = null;
             style.mask = "";
             const content = if (content_box) space.then(boxMatrix(box)) else space;
             const saved = p.depth;
@@ -3824,13 +3892,14 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
         /// built in for it.
         fn boundsOf(p: *P, node: u32, viewport: [2]f32) ?vector.Rect {
             const style = p.styleChain(node);
-            const box = p.boundsIn(node, .{}, &style, viewport, 0) orelse return null;
+            const box = p.boundsIn(node, 0, .{}, &style, viewport, 0) orelse return null;
             if (!(box.width > 0) or !(box.height > 0)) return null;
             return box;
         }
 
-        /// The box of what `node` draws through `m`, its style `style`.
-        fn boundsIn(p: *P, node: u32, m: Matrix, style: *const Style, viewport: [2]f32, depth: u32) ?vector.Rect {
+        /// The box of what `node` draws through `m`, its style `style`;
+        /// `delta` what its entry is of its number.
+        fn boundsIn(p: *P, node: u32, delta: u32, m: Matrix, style: *const Style, viewport: [2]f32, depth: u32) ?vector.Rect {
             if (depth >= max_depth) return null;
             const tag = p.doc.nodes[node].tag;
             if (isShape(tag)) {
@@ -3838,7 +3907,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 var box: vector.Rect = undefined;
                 return if (p.vb.PathBounds(p.path, &m, &box)) box else null;
             }
-            if (tag == .text) return p.textBounds(node, m, style, viewport);
+            if (tag == .text) return p.textBounds(node, delta, m, style, viewport);
             if (tag == .image) {
                 // Its place, as a picture of its shape, unknown here, has it.
                 const w = p.optionalLength(node, .width, .x, viewport) orelse return null;
@@ -3850,6 +3919,8 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             var inner = viewport;
             var first = p.doc.nodes[node].first_child;
             var single = false;
+            // The children's entries: a `use`'s those of its instance.
+            var inside = delta;
             switch (tag) {
                 .g, .a, .@"switch", .mask, .clipPath => {},
                 .svg => if (node != 0) {
@@ -3860,6 +3931,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 .use => {
                     const target = p.doc.byHref(p.doc.get(node, .href) orelse return null) orelse return null;
                     if (target == node) return null;
+                    const block = p.table.instance(node +% delta);
+                    if (block == none) return null;
+                    inside = block -% target;
                     first = target;
                     single = true;
                 },
@@ -3868,9 +3942,9 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             var all: ?vector.Rect = null;
             var child = first;
             while (child != none) : (child = if (single) none else p.doc.nodes[child].next) {
-                const child_style = p.styleOf(child, style);
+                const child_style = p.styleOf(child, inside, style);
                 if (!child_style.shown) continue;
-                var at = content.then(p.ownTransform(child, inner));
+                var at = content.then(p.ownTransform(child, inside, inner));
                 var child_inner = inner;
                 const child_tag = p.doc.nodes[child].tag;
                 if (child_tag == .symbol) {
@@ -3880,14 +3954,14 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                     child_inner = view.inner;
                     var grandchild = p.doc.nodes[child].first_child;
                     while (grandchild != none) : (grandchild = p.doc.nodes[grandchild].next) {
-                        const grand_style = p.styleOf(grandchild, &child_style);
+                        const grand_style = p.styleOf(grandchild, inside, &child_style);
                         if (!grand_style.shown) continue;
-                        const each = p.boundsIn(grandchild, at.then(p.ownTransform(grandchild, child_inner)), &grand_style, child_inner, depth + 2);
+                        const each = p.boundsIn(grandchild, inside, at.then(p.ownTransform(grandchild, inside, child_inner)), &grand_style, child_inner, depth + 2);
                         all = unite(all, each);
                     }
                     continue;
                 }
-                all = unite(all, p.boundsIn(child, at, &child_style, child_inner, depth + 1));
+                all = unite(all, p.boundsIn(child, inside, at, &child_style, child_inner, depth + 1));
                 if (tag == .@"switch" and drawable(child_tag)) break;
             }
             return all;
@@ -3924,16 +3998,13 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
                 .miter_limit = style.miter_limit,
             };
             if (style.dashes.len == 0) return stroke;
-            var s = values.Scanner{ .text = style.dashes };
             var n: u32 = 0;
-            while (n < max_dashes) {
-                s.skipSeparator();
-                if (s.at >= s.text.len) break;
-                const l = values.lengthAt(&s) orelse return stroke;
-                p.work.dashes[n] = l.resolveAt(.other, viewport, style.font_size);
+            for (style.dashes) |dash| {
+                if (n == max_dashes) break;
+                if (dash.kind == .expression) return stroke;
+                p.work.dashes[n] = lengthFrom(dash).resolveAt(.other, viewport, style.font_size);
                 n += 1;
             }
-            if (n == 0) return stroke;
             stroke.dashes = &p.work.dashes;
             stroke.dash_count = n;
             stroke.dash_offset = style.dash_offset.resolveAt(.other, viewport, style.font_size);
@@ -4236,99 +4307,44 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             return false;
         }
 
-        /// The stops of the gradient `node` into the work's; how many. A
-        /// stop's `currentColor` is its own `color`, which it inherits
-        /// from the gradient and the elements around it; its `inherit` is
-        /// the gradient's `stop-color` or `stop-opacity`.
+        /// The stops of the gradient `node` into the work's; how many: each
+        /// its `stop-color` - `currentColor` its own `color` - times its
+        /// `stop-opacity`, at its `offset`.
         fn stopsOf(p: *P, node: u32) u32 {
             if (node == none) return 0;
-            const around = p.styleChain(node);
-            var parent = StopState{ .current = around.colour };
-            var holder = p.cascade(node);
-            while (holder.next()) |one| p.stopProperty(one.name, one.value, &parent, &parent);
             var n: u32 = 0;
             var child = p.doc.nodes[node].first_child;
             while (child != none and n < max_stops) : (child = p.doc.nodes[child].next) {
                 if (p.doc.nodes[child].tag != .stop) continue;
-                var stop = StopState{ .current = around.colour };
                 const offset = if (p.doc.get(child, .offset)) |t| values.fraction(t) orelse 0 else 0;
-                var c = p.cascade(child);
-                while (c.next()) |one| p.stopProperty(one.name, one.value, &stop, &parent);
-                var colour = if (stop.use_current) stop.current else stop.colour;
-                colour.a *= stop.opacity;
+                var colour = Colour{};
+                if (p.table.get(child)) |computed| {
+                    colour = values.fromComputed(computed.shape.stop_color, values.fromComputed(computed.text.color, .{}));
+                    colour.a *= values.clamp01(computed.shape.stop_opacity);
+                }
                 p.work.stops[n] = .{ .offset = offset, .colour = colour };
                 n += 1;
             }
             return n;
         }
 
-        /// A stop's colour as its properties come: `stop-color`, given
-        /// or `currentColor`, `stop-opacity` and `color`.
-        const StopState = struct {
-            colour: Colour = .{},
-            opacity: f32 = 1,
-            current: Colour,
-            use_current: bool = false,
-        };
-
-        fn stopProperty(p: *P, name: Name, text_in: []const u8, stop: *StopState, parent: *const StopState) void {
-            const text = values.trim(text_in);
-            const inherit = std.mem.eql(u8, text, "inherit");
-            switch (name) {
-                .@"stop-color" => {
-                    if (inherit) {
-                        stop.colour = if (parent.use_current) parent.current else parent.colour;
-                        stop.use_current = false;
-                    } else if (values.eqlLower(text, "currentcolor")) {
-                        stop.use_current = true;
-                    } else if (p.colourOf(text)) |given| {
-                        stop.colour = given;
-                        stop.use_current = false;
-                    }
-                },
-                .@"stop-opacity" => {
-                    if (inherit) {
-                        stop.opacity = parent.opacity;
-                    } else if (values.fraction(text)) |amount| stop.opacity = amount;
-                },
-                .color => if (p.colourOf(text)) |given| {
-                    stop.current = given;
-                },
-                else => {},
-            }
-        }
-
         // --- styles ---------------------------------------------------------------
 
-        /// An element's style: its parent's, then its properties as they
-        /// cascade.
-        fn styleOf(p: *P, node: u32, parent: *const Style) Style {
+        /// An element's style, as css.library worked it out (since 1.9;
+        /// `styles.zig`), its entry its number plus `delta`: its parent's
+        /// style `parent` gives what CSS has no property of - the lines of
+        /// the spans it is in, the language. One with no style is not
+        /// shown.
+        fn styleOf(p: *P, node: u32, delta: u32, parent: *const Style) Style {
             var s = Style.inherited(parent);
-            var c = p.cascade(node);
-            while (c.next()) |one| {
-                // `marker` is CSS's shorthand of the three; as an
-                // attribute it is nothing.
-                if (one.name == .marker) {
-                    if (one.css) for ([_]Name{ .@"marker-start", .@"marker-mid", .@"marker-end" }) |each| property(&s, parent, each, one.value);
-                    continue;
-                }
-                // `font-kerning`, `mix-blend-mode` and `isolation` are
-                // properties of CSS's alone.
-                const css_only = one.name == .@"font-kerning" or one.name == .@"mix-blend-mode" or one.name == .isolation;
-                if (css_only and !one.css) continue;
-                property(&s, parent, one.name, one.value);
-                // A colour of an ICC profile, through the profile.
-                switch (one.name) {
-                    .fill, .stroke, .color => if (values.iccColour(one.value) != null) {
-                        if (one.name == .color) {
-                            if (p.colourOf(one.value)) |given| s.colour = given;
-                        } else if (p.paintIn(one.value)) |paint| {
-                            if (one.name == .fill) s.fill = paint else s.stroke = paint;
-                        }
-                    },
-                    else => {},
-                }
-            }
+            const computed = p.table.get(node +% delta) orelse {
+                s.shown = false;
+                return s;
+            };
+            styleFrom(&s, computed, parent);
+            // The language its own `lang` or `xml:lang` names, else its
+            // parent's.
+            if (p.doc.get(node, .lang)) |code| s.language = tts.languageOf(values.trim(code));
             // `text-rendering` is a whole text's: a span's own is not.
             switch (p.doc.nodes[node].tag) {
                 .tspan, .textPath, .tref => s.text_aliased = parent.text_aliased,
@@ -4338,7 +4354,7 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             return s;
         }
 
-        /// An element's style where it is in the tree: its ancestors',
+        /// An element's style where it is in the document: its ancestors',
         /// from the root down, and then its own - what a `clipPath` or a
         /// `mask` has, wherever it is drawn from.
         fn styleChain(p: *P, node: u32) Style {
@@ -4353,44 +4369,85 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
             while (n > 0) {
                 n -= 1;
                 const parent = style;
-                style = p.styleOf(chain[n], &parent);
+                style = p.styleOf(chain[n], 0, &parent);
             }
             return style;
         }
 
-        fn cascade(p: *P, node: u32) Cascade {
-            return .{ .doc = p.doc, .rules = p.work.rules[0..p.rule_count], .node = node };
+        /// An element's `transform`: a sheet's or its `style` attribute's
+        /// over its attribute's, after its `translate`, `rotate` and
+        /// `scale` (CSS Transforms 2's 3.1), about its `transform-origin`
+        /// in the box its `transform-box` names, the attribute's too
+        /// (since 1.11). `delta` is what its entry is of its number.
+        fn transformOf(p: *P, node: u32, delta: u32, viewport: [2]f32) Matrix {
+            var m = values.transform(p.doc.get(node, .transform) orelse "") orelse Matrix{};
+            const computed = p.table.get(node +% delta) orelse return p.aroundOrigin(node, m, viewport);
+            const box = computed.box;
+            const e = computed.effects;
+            if (box.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and isIdentity(m)) return m;
+            const stroke = if (computed.painting.stroke.kind != .none) @max(0, computed.painting.stroke_width.of(diagonalOf(viewport))) else 0;
+            const reference = p.referenceBox(node, e.transform_box, stroke, viewport);
+            const size = [2]f32{ reference.width, reference.height };
+            if (box.transform_count != 0) m = transformFrom(box.transforms.?[0..box.transform_count], size);
+            var before = Matrix{};
+            if (!e.translate.none) before = Matrix.translate(e.translate.x.of(size[0]), e.translate.y.of(size[1]));
+            // A turn about an axis out of the picture's plane is left
+            // for the third dimension (row 16).
+            if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0) {
+                before = before.then(Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
+            }
+            if (!e.scale.none) before = before.then(Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+            m = before.then(m);
+            const origin = box.transform_origin;
+            const ox = reference.x + origin.x.of(size[0]);
+            const oy = reference.y + origin.y.of(size[1]);
+            return Matrix.translate(ox, oy).then(m).then(Matrix.translate(-ox, -oy));
         }
 
-        /// The rules of every `style` element into the work, in the order
-        /// they apply. One whose `type` is not CSS's is passed over.
-        fn readRules(p: *P) void {
-            var n: u32 = 0;
-            for (p.doc.nodes, 0..) |node, i| {
-                if (node.tag != .style) continue;
-                if (p.doc.get(@intCast(i), .type)) |kind| {
-                    const named = values.trim(kind);
-                    if (named.len != 0 and !values.eqlLower(named, "text/css")) continue;
-                }
-                for (p.doc.attributesOf(@intCast(i))) |a| {
-                    if (a.name == .@"#text") css.parse(a.value, &p.work.rules, &n);
-                }
+        /// The box `transform-box` names for `node`, in its own units, as
+        /// CSS Transforms 1 has it for an element of SVG's: the viewport's
+        /// size at its units' origin for `view-box`; what it draws for
+        /// `fill-box` and `content-box`, and that with half its stroke's
+        /// width `stroke` around it for `stroke-box` and `border-box`.
+        fn referenceBox(p: *P, node: u32, kind: css.TransformBox, stroke: f32, viewport: [2]f32) vector.Rect {
+            if (kind == .view_box) return .{ .x = 0, .y = 0, .width = viewport[0], .height = viewport[1] };
+            var r = p.boundsOf(node, viewport) orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+            if (kind == .stroke_box or kind == .border_box) {
+                const half = stroke / 2;
+                r = .{ .x = r.x - half, .y = r.y - half, .width = r.width + 2 * half, .height = r.height + 2 * half };
             }
-            p.rule_count = n;
-            css.sort(p.work.rules[0..n]);
+            return r;
         }
 
-        fn transformOf(p: *P, node: u32, name: Name, viewport: [2]f32) Matrix {
-            var m = values.transform(p.doc.get(node, name) orelse "") orelse Matrix{};
-            // An element's `transform` may be CSS's too: the last that
-            // reads is the one.
-            if (name == .transform and p.rule_count + @intFromBool(p.doc.get(node, .style) != null) > 0) {
-                var cascaded = p.cascade(node);
-                while (cascaded.next()) |one| {
-                    if (one.css and one.name == .transform) m = values.transform(one.value) orelse m;
-                }
+        /// A `clip-path` of a basic shape, or a box alone, pushed for
+        /// `node`, drawn through `space` (CSS Masking 1's 3.1; since
+        /// 1.11): the shape in the box it names - for an element of
+        /// SVG's `fill-box` for `content-box` and `padding-box`, and
+        /// `stroke-box` for `border-box` and `margin-box`, which is where
+        /// none is written -, its coordinates from the box's corner; how
+        /// many pops that owes. One of nothing clips everything away.
+        fn clipByShape(p: *P, cp: *const css.ClipPath, node: u32, style: *const Style, space: Matrix, viewport: [2]f32) u8 {
+            const kind: css.TransformBox = switch (cp.box) {
+                .fill_box, .content_box, .padding_box => .fill_box,
+                .view_box => .view_box,
+                else => .stroke_box,
+            };
+            const stroke = if (style.stroke != .none) @max(0, style.stroke_width.resolveAt(.other, viewport, style.font_size)) else 0;
+            const r = p.referenceBox(node, kind, stroke, viewport);
+            const vb = p.vb;
+            vb.ClearPath(p.path);
+            var rule: u32 = vector.RULE_NONZERO;
+            var at = space;
+            if (cp.kind == .box) {
+                vb.AddRect(p.path, &r, 0, 0);
+            } else {
+                const so = &cp.shape;
+                if (so.fill_rule == .evenodd) rule = vector.RULE_EVENODD;
+                const corner = addShape(vb, p.path, so, r) orelse return p.clipAll();
+                at = space.then(Matrix.translate(corner[0], corner[1]));
             }
-            return p.aroundOrigin(node, m, viewport);
+            _ = vb.PushClip(p.canvas, p.path, &at, rule);
+            return 1;
         }
 
         /// A transform of `node`'s about its `transform-origin` (SVG 2;
@@ -4425,112 +4482,351 @@ fn Painter(comptime VB: type, comptime EXT: type) type {
     };
 }
 
-/// An element's properties in the order they cascade: its presentation
-/// attributes, the rules for it, its `style` attribute.
-/// An element's properties in the order they apply: its attributes, the
-/// declarations of the rules for it, its `style` attribute's, and then
-/// the rules' and the `style` attribute's marked `!important`, again in
-/// that order.
-const Cascade = struct {
-    doc: *const Document,
-    rules: []const css.Rule,
-    node: u32,
-    phase: enum { attributes, rules, style, done } = .attributes,
-    /// The second time through the rules and the style: the important.
-    important: bool = false,
-    index: usize = 0,
-    declarations: values.Declarations = .{ .text = "" },
+// --- styles from css.library ------------------------------------------------------
 
-    /// A property, and whether it came from CSS - a rule or the `style`
-    /// attribute - rather than an attribute of its own.
-    const One = struct { name: Name, value: []const u8, css: bool = false };
+/// A style's values from the one css.library computed: what is drawn
+/// of each property. `parent` is the parent's: the lines of the spans it
+/// is in are its, a `stroke-miterlimit` under 1 - SVG's error - and a
+/// paint of another file's address - which 1.8 read as none - leave the
+/// parent's.
+fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
+    const painting = c.painting;
+    const font = c.font;
+    const text = c.text;
+    const box = c.box;
+    const shape = c.shape;
+    s.colour = values.fromComputed(text.color, parent.colour);
+    s.fill = paintFrom(&painting.fill, s.colour, parent.fill);
+    s.stroke = paintFrom(&painting.stroke, s.colour, parent.stroke);
+    s.fill_opacity = values.clamp01(painting.fill_opacity);
+    s.stroke_opacity = values.clamp01(painting.stroke_opacity);
+    s.fill_rule = if (painting.fill_rule == .evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO;
+    s.clip_rule = if (painting.clip_rule == .evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO;
+    s.stroke_width = lengthFrom(painting.stroke_width);
+    s.cap = switch (painting.stroke_linecap) {
+        .butt => vector.CAP_BUTT,
+        .round => vector.CAP_ROUND,
+        .square => vector.CAP_SQUARE,
+    };
+    // `arcs` drawn as a miter, as SVG 2 has it where arcs are not.
+    s.join = switch (painting.stroke_linejoin) {
+        .miter, .arcs => vector.JOIN_MITER,
+        .miter_clip => vector.JOIN_MITER_CLIP,
+        .round => vector.JOIN_ROUND,
+        .bevel => vector.JOIN_BEVEL,
+    };
+    s.miter_limit = if (painting.stroke_miterlimit >= 1) painting.stroke_miterlimit else parent.miter_limit;
+    s.dashes = if (painting.stroke_dasharray) |list| list[0..painting.dash_count] else &.{};
+    s.dash_offset = lengthFrom(painting.stroke_dashoffset);
+    s.visible = text.visibility == .visible;
+    // What `paint-order` names first comes first.
+    var at = [3]u8{ 0, 1, 2 };
+    for (painting.paint_order, 0..) |part, place| at[@intFromEnum(part)] = @intCast(place);
+    s.stroke_first = at[@intFromEnum(css.PaintOrderPart.stroke)] < at[@intFromEnum(css.PaintOrderPart.fill)];
+    s.markers_at = switch (at[@intFromEnum(css.PaintOrderPart.markers)]) {
+        0 => .first,
+        1 => .between,
+        else => .last,
+    };
+    s.marker_start = addressOf(painting.marker_start);
+    s.marker_mid = addressOf(painting.marker_mid);
+    s.marker_end = addressOf(painting.marker_end);
+    s.aliased = painting.shape_rendering == .crispedges or painting.shape_rendering == .optimizespeed;
+    s.text_aliased = text.text_rendering == .optimizespeed;
+    s.nearest = switch (painting.image_rendering) {
+        .optimizespeed, .pixelated, .crisp_edges => true,
+        else => false,
+    };
+    s.linear_gradients = painting.color_interpolation == .linearrgb;
+    // The font.
+    s.font_family = font.families[0..font.family_count];
+    s.font_size = font.size;
+    s.weight = @intFromFloat(@round(std.math.clamp(font.weight, 1, 1000)));
+    s.italic = font.style.kind != .normal;
+    s.oblique = font.style.kind == .oblique;
+    s.stretch = @intFromFloat(@round(std.math.clamp(font.width * 10, 0, 65535)));
+    s.variations = if (font.variations) |list| list[0..font.variation_count] else &.{};
+    s.optical = font.optical_sizing == .auto;
+    s.kerning = font.kerning != .none;
+    s.small_caps = font.variant_caps == .small_caps;
+    // The text.
+    s.anchor = switch (painting.text_anchor) {
+        .start => .start,
+        .middle => .middle,
+        .end => .end,
+    };
+    s.letter_spacing = if (text.letter_spacing.normal) .{ .value = 0 } else lengthFrom(text.letter_spacing.value);
+    s.word_spacing = lengthFrom(text.word_spacing);
+    const line = box.text_decoration_line;
+    s.decoration_own = (if (line.underline) decoration_under else 0) | (if (line.line_through) decoration_through else 0) | (if (line.overline) decoration_over else 0);
+    s.decoration = parent.decoration | s.decoration_own;
+    s.dominant = switch (painting.dominant_baseline) {
+        .auto => .auto,
+        .text_bottom => .after,
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .middle => .middle,
+        .central => .central,
+        .mathematical => .mathematical,
+        .hanging => .hanging,
+        .text_top => .before,
+    };
+    s.alignment = switch (shape.alignment_baseline) {
+        .baseline => .auto,
+        .text_bottom => .after,
+        .alphabetic => .alphabetic,
+        .ideographic => .ideographic,
+        .middle => .middle,
+        .central => .central,
+        .mathematical => .mathematical,
+        .text_top => .before,
+        .hanging => .hanging,
+    };
+    s.shift = switch (shape.baseline_shift) {
+        .sub => .sub,
+        .super => .super,
+        .length => if (shape.baseline_shift_value.kind == .length and shape.baseline_shift_value.px == 0) .none else .{ .length = lengthFrom(shape.baseline_shift_value) },
+        .top, .center, .bottom => .none,
+    };
+    s.vertical = text.writing_mode != .horizontal_tb;
+    s.orientation = switch (text.text_orientation) {
+        .mixed => .mixed,
+        .upright => .upright,
+        .sideways => .sideways,
+    };
+    s.preserve = text.white_space_collapse != .collapse;
+    s.rtl = text.direction == .rtl;
+    s.bidi = switch (box.unicode_bidi) {
+        .normal => .normal,
+        .embed => .embed,
+        .isolate => .isolate,
+        .bidi_override => .override,
+        .isolate_override => .isolate_override,
+        .plaintext => .plaintext,
+    };
+    // Not inherited.
+    s.opacity = values.clamp01(box.opacity);
+    s.shown = box.display.box != .none;
+    s.filter = filtersOf(c);
+    s.clip = addressOf(box.clip_path);
+    const cp = &c.effects.clip_path;
+    s.clip_shape = if (cp.kind == .shape or cp.kind == .box) cp else null;
+    s.mask = addressOf(box.mask_image);
+    s.mask_alpha = box.mask_type == .alpha;
+    s.overflow_visible = box.overflow_x == .visible or box.overflow_x == .auto;
+    s.blend = blendFrom(box.mix_blend_mode);
+    s.isolate = box.isolation == .isolate;
+}
 
-    fn next(c: *Cascade) ?One {
-        while (true) switch (c.phase) {
-            .attributes => {
-                const all = c.doc.attributesOf(c.node);
-                if (c.index < all.len) {
-                    const a = all[c.index];
-                    c.index += 1;
-                    if (a.name == .style or a.name == .@"#text") continue;
-                    return .{ .name = a.name, .value = a.value };
-                }
-                c.phase = .rules;
-                c.index = 0;
-            },
-            .rules => {
-                while (c.declarations.next()) |declaration| {
-                    if (declaration.important == c.important) return .{ .name = document.nameOf(declaration.name), .value = declaration.value, .css = true };
-                }
-                while (c.index < c.rules.len) {
-                    const rule = &c.rules[c.index];
-                    c.index += 1;
-                    if (rule.matches(c.doc, c.node)) {
-                        c.declarations = .{ .text = rule.declarations };
-                        break;
-                    }
-                } else {
-                    c.phase = .style;
-                    c.declarations = .{ .text = c.doc.get(c.node, .style) orelse "" };
-                }
-            },
-            .style => {
-                while (c.declarations.next()) |declaration| {
-                    if (declaration.important == c.important) return .{ .name = document.nameOf(declaration.name), .value = declaration.value, .css = true };
-                }
-                if (c.important) {
-                    c.phase = .done;
-                } else {
-                    c.important = true;
-                    c.phase = .rules;
-                    c.index = 0;
-                    c.declarations = .{ .text = "" };
-                }
-            },
-            .done => return null,
-        };
-    }
-};
-
-/// The order a `paint-order` paints in: what it names first comes
-/// first, what it leaves out after in the usual order - fill, stroke,
-/// markers. Null for one in error.
-const PaintOrder = struct { stroke_first: bool, markers: MarkersAt };
-
-fn paintOrder(text: []const u8) ?PaintOrder {
-    if (std.mem.eql(u8, text, "normal")) return .{ .stroke_first = false, .markers = .last };
-    var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
-    // Each of fill, stroke and markers by its place.
-    var order: [3]u8 = undefined;
-    var count: u8 = 0;
-    var seen = [3]bool{ false, false, false };
-    while (words.next()) |word| {
-        const kind: u8 = if (std.mem.eql(u8, word, "fill")) 0 else if (std.mem.eql(u8, word, "stroke")) 1 else if (std.mem.eql(u8, word, "markers")) 2 else return null;
-        if (seen[kind] or count == 3) return null;
-        seen[kind] = true;
-        order[count] = kind;
-        count += 1;
-    }
-    if (count == 0) return null;
-    for (0..3) |kind| {
-        if (!seen[kind]) {
-            order[count] = @intCast(kind);
-            count += 1;
-        }
-    }
-    const at = struct {
-        fn of(list: [3]u8, kind: u8) usize {
-            for (list, 0..) |one, index| if (one == kind) return index;
-            return 0;
-        }
-    }.of;
-    return .{
-        .stroke_first = at(order, 1) < at(order, 0),
-        .markers = switch (at(order, 2)) {
-            0 => .first,
-            1 => .between,
-            else => .last,
+/// A computed paint: `current` the element's `color`. One whose address
+/// is of another file is `parent`, as 1.8 read it.
+fn paintFrom(paint: *const css.Paint, current: Colour, parent: values.Paint) values.Paint {
+    return switch (paint.kind) {
+        .none => .none,
+        .colour => if (paint.colour.current) .current else .{ .colour = values.fromComputed(paint.colour, current) },
+        .context_fill => .context_fill,
+        .context_stroke => .context_stroke,
+        .url => {
+            const link = std.mem.span(paint.url orelse return parent);
+            if (link.len < 2 or link[0] != '#') return parent;
+            const fallback: values.Paint.Fallback = switch (paint.fallback) {
+                .not_given => .absent,
+                .none => .none,
+                .colour => if (paint.colour.current) .current else .{ .colour = values.fromComputed(paint.colour, current) },
+            };
+            return .{ .url = .{ .id = link[1..], .fallback = fallback } };
         },
+    };
+}
+
+/// A computed length: pixels, a percentage - of the viewport, as the
+/// property says - or both; a calculation of more is its pixels.
+fn lengthFrom(lp: css.LengthPercentage) Length {
+    return switch (lp.kind) {
+        .length, .expression => .{ .value = lp.px },
+        .percentage => .{ .value = lp.percent, .percent = true },
+        .both => .{ .value = lp.percent, .percent = true, .plus = lp.px },
+    };
+}
+
+/// An address a style holds, empty for none.
+fn addressOf(link: ?[*:0]const u8) []const u8 {
+    return if (link) |given| std.mem.span(given) else "";
+}
+
+fn filtersOf(c: *const css.Style) []const css.Filter {
+    return if (c.box.filters) |list| list[0..c.box.filter_count] else &.{};
+}
+
+/// A `mix-blend-mode` as vector.library blends.
+fn blendFrom(mode: css.BlendMode) u32 {
+    return switch (mode) {
+        .normal, .plus_darker => vector.BLEND_NORMAL,
+        .multiply => vector.BLEND_MULTIPLY,
+        .screen => vector.BLEND_SCREEN,
+        .overlay => vector.BLEND_OVERLAY,
+        .darken => vector.BLEND_DARKEN,
+        .lighten => vector.BLEND_LIGHTEN,
+        .color_dodge => vector.BLEND_COLOUR_DODGE,
+        .color_burn => vector.BLEND_COLOUR_BURN,
+        .hard_light => vector.BLEND_HARD_LIGHT,
+        .soft_light => vector.BLEND_SOFT_LIGHT,
+        .difference => vector.BLEND_DIFFERENCE,
+        .exclusion => vector.BLEND_EXCLUSION,
+        .hue => vector.BLEND_HUE,
+        .saturation => vector.BLEND_SATURATION,
+        .color => vector.BLEND_COLOUR,
+        .luminosity => vector.BLEND_LUMINOSITY,
+        .plus_lighter => vector.BLEND_PLUS_LIGHTER,
+    };
+}
+
+/// The generic family a computed family is, as diskfont.library numbers
+/// them; null for a family's own name - and for `ui-rounded`, `math`,
+/// `emoji` and `fangsong`, looked for by those names.
+fn genericOf(generic: css.Generic) ?text_.Generic {
+    return switch (generic) {
+        .serif, .ui_serif => .serif,
+        .sans_serif, .system_ui, .ui_sans_serif => .sans,
+        .monospace, .ui_monospace => .mono,
+        .cursive => .cursive,
+        .fantasy => .fantasy,
+        .none, .ui_rounded, .math, .emoji, .fangsong => null,
+    };
+}
+
+/// A percentage of a stroke's width is of the viewport's normalized
+/// diagonal.
+fn diagonalOf(viewport: [2]f32) f32 {
+    return @sqrt(viewport[0] * viewport[0] + viewport[1] * viewport[1]) / std.math.sqrt2;
+}
+
+/// A basic shape (CSS Shapes 1's) in the reference box `r` added to
+/// `path`: `inset()` - and `rect()` and `xywh()`, which compute to it -
+/// with its rounded corners, `circle()`, `ellipse()`, `polygon()`, and
+/// `path()` from the box's corner: the corner its coordinates are from,
+/// none but `path()`'s at 0 0. Null for one not taken yet (`shape()`, a
+/// picture's).
+fn addShape(vb: anytype, path: *vector.Path, so: *const css.ShapeOutside, r: vector.Rect) ?[2]f32 {
+    const w = r.width;
+    const h = r.height;
+    switch (so.kind) {
+        .inset => {
+            const t = so.lengths[0].of(h);
+            const right = so.lengths[1].of(w);
+            const b = so.lengths[2].of(h);
+            const l = so.lengths[3].of(w);
+            const inner = vector.Rect{ .x = r.x + l, .y = r.y + t, .width = @max(0, w - l - right), .height = @max(0, h - t - b) };
+            // One radius for the corners, the first's, as `AddRect`
+            // takes it.
+            const rx = if (so.round_given) @max(0, so.round[0].horizontal.of(inner.width)) else 0;
+            const ry = if (so.round_given) @max(0, so.round[0].vertical.of(inner.height)) else 0;
+            vb.AddRect(path, &inner, @min(rx, inner.width / 2), @min(ry, inner.height / 2));
+        },
+        .circle, .ellipse => {
+            const cx = so.at[0].of(w);
+            const cy = so.at[1].of(h);
+            const sides = [4]f32{ @abs(cx), @abs(w - cx), @abs(cy), @abs(h - cy) };
+            if (so.kind == .circle) {
+                const radius = radiusOf(so.radius[0], so.lengths[0], diagonalOf(.{ w, h }), sides, true);
+                vb.AddEllipse(path, r.x + cx, r.y + cy, radius, radius);
+            } else {
+                const rx = radiusOf(so.radius[0], so.lengths[0], w, .{ sides[0], sides[1], 0, 0 }, false);
+                const ry = radiusOf(so.radius[1], so.lengths[1], h, .{ sides[2], sides[3], 0, 0 }, false);
+                vb.AddEllipse(path, r.x + cx, r.y + cy, rx, ry);
+            }
+        },
+        .polygon => {
+            const given = so.points orelse return .{ 0, 0 };
+            if (so.point_count == 0) return .{ 0, 0 };
+            for (0..so.point_count) |i| {
+                const x = r.x + given[2 * i].of(w);
+                const y = r.y + given[2 * i + 1].of(h);
+                if (i == 0) vb.MoveTo(path, x, y) else vb.LineTo(path, x, y);
+            }
+            vb.ClosePath(path);
+        },
+        .path => {
+            const d = std.mem.span(so.path orelse return .{ 0, 0 });
+            _ = vb.AddPathData(path, d.ptr, @intCast(d.len));
+            return .{ r.x, r.y };
+        },
+        else => return null,
+    }
+    return .{ 0, 0 };
+}
+
+/// A radius of `circle()` or `ellipse()`: a length-percentage of
+/// `basis`, or a side or corner of the reference box - `sides` the
+/// distances from the centre to its left, right, top and bottom.
+fn radiusOf(kind: css.ShapeRadius, value: css.LengthPercentage, basis: f32, sides: [4]f32, circle: bool) f32 {
+    const n: usize = if (circle) 4 else 2;
+    var least = std.math.inf(f32);
+    var most: f32 = 0;
+    for (sides[0..n]) |d| {
+        least = @min(least, d);
+        most = @max(most, d);
+    }
+    return switch (kind) {
+        .length => @max(0, value.of(basis)),
+        .closest_side => least,
+        .farthest_side => most,
+        .closest_corner, .farthest_corner => blk: {
+            const a = if (kind == .closest_corner) @min(sides[0], sides[1]) else @max(sides[0], sides[1]);
+            const b = if (kind == .closest_corner) @min(sides[2], sides[3]) else @max(sides[2], sides[3]);
+            break :blk @sqrt(a * a + b * b);
+        },
+    };
+}
+
+fn isIdentity(m: Matrix) bool {
+    return m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1 and m.e == 0 and m.f == 0;
+}
+
+/// A computed `transform`, its functions one after another - applied
+/// right to left, as SVG's - in the units of the element; a
+/// translation's percentage is of the reference box `transform-box`
+/// names (`viewport`: its size).
+fn transformFrom(list: []const css.Transform, viewport: [2]f32) Matrix {
+    var m = Matrix{};
+    for (list) |f| {
+        const v = f.values;
+        const one: Matrix = switch (f.kind) {
+            .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
+            .translate => Matrix.translate(f.x.of(viewport[0]), f.y.of(viewport[1])),
+            .scale => Matrix.scale(v[0], v[1]),
+            .rotate => Matrix.rotate(v[0]),
+            .skew => .{ .b = @tan(v[1] * std.math.pi / 180), .c = @tan(v[0] * std.math.pi / 180) },
+            // SVG has no depth (css.library 1.20's functions of three
+            // dimensions): what each does across and down, as a
+            // browser flattens it.
+            .matrix3d => .{ .a = v[0], .b = v[1], .c = v[4], .d = v[5], .e = v[12], .f = v[13] },
+            .translate3d => Matrix.translate(f.x.of(viewport[0]), f.y.of(viewport[1])),
+            .scale3d => Matrix.scale(v[0], v[1]),
+            .rotate3d => flatRotation(v[0], v[1], v[2], v[3]),
+            else => .{},
+        };
+        m = m.then(one);
+    }
+    return m;
+}
+
+/// `rotate3d()`'s turn seen with no depth: its matrix's part across and
+/// down (CSS Transforms 2's formula); none about an axis of no length.
+fn flatRotation(x: f32, y: f32, z: f32, degrees: f32) Matrix {
+    const length = @sqrt(x * x + y * y + z * z);
+    if (!(length > 0)) return .{};
+    const ux = x / length;
+    const uy = y / length;
+    const uz = z / length;
+    const half = degrees * std.math.pi / 360;
+    const sc = @sin(half) * @cos(half);
+    const sq = @sin(half) * @sin(half);
+    return .{
+        .a = 1 - 2 * (uy * uy + uz * uz) * sq,
+        .b = 2 * (ux * uy * sq + uz * sc),
+        .c = 2 * (ux * uy * sq - uz * sc),
+        .d = 1 - 2 * (ux * ux + uz * uz) * sq,
     };
 }
 
@@ -4788,33 +5084,6 @@ fn anchorOffset(how: Anchor, width: f32) f32 {
     };
 }
 
-/// A `dominant-baseline` or an `alignment-baseline` by its name.
-fn baselineOf(text: []const u8) ?Baseline {
-    const names = [_]struct { name: []const u8, baseline: Baseline }{
-        .{ .name = "auto", .baseline = .auto },
-        .{ .name = "use-script", .baseline = .auto },
-        .{ .name = "reset-size", .baseline = .auto },
-        .{ .name = "baseline", .baseline = .baseline },
-        .{ .name = "alphabetic", .baseline = .alphabetic },
-        .{ .name = "ideographic", .baseline = .ideographic },
-        .{ .name = "hanging", .baseline = .hanging },
-        .{ .name = "mathematical", .baseline = .mathematical },
-        .{ .name = "central", .baseline = .central },
-        .{ .name = "center", .baseline = .central },
-        .{ .name = "middle", .baseline = .middle },
-        .{ .name = "before-edge", .baseline = .before },
-        .{ .name = "text-before-edge", .baseline = .before },
-        .{ .name = "text-top", .baseline = .before },
-        .{ .name = "top", .baseline = .before },
-        .{ .name = "after-edge", .baseline = .after },
-        .{ .name = "text-after-edge", .baseline = .after },
-        .{ .name = "text-bottom", .baseline = .after },
-        .{ .name = "bottom", .baseline = .after },
-    };
-    for (names) |one| if (std.mem.eql(u8, text, one.name)) return one.baseline;
-    return null;
-}
-
 /// How far down a span's glyphs are drawn to set them on the baseline
 /// `which` of its font: the edges of its ascent and descent, its middle,
 /// half its x height, or where most fonts have the others.
@@ -4836,292 +5105,4 @@ fn drawable(tag: Tag) bool {
         .g, .a, .@"switch", .svg, .path, .rect, .circle, .ellipse, .line, .polyline, .polygon, .use, .image, .text => true,
         else => false,
     };
-}
-
-/// One property set from its text; one that does not read leaves it as
-/// it was, and `inherit` takes the parent's.
-fn property(s: *Style, parent: *const Style, name: Name, text_in: []const u8) void {
-    const text = values.trim(text_in);
-    if (std.mem.eql(u8, text, "inherit")) {
-        switch (name) {
-            .fill => s.fill = parent.fill,
-            .@"fill-opacity" => s.fill_opacity = parent.fill_opacity,
-            .@"fill-rule" => s.fill_rule = parent.fill_rule,
-            .stroke => s.stroke = parent.stroke,
-            .@"stroke-opacity" => s.stroke_opacity = parent.stroke_opacity,
-            .@"stroke-width" => s.stroke_width = parent.stroke_width,
-            .@"stroke-linecap" => s.cap = parent.cap,
-            .@"stroke-linejoin" => s.join = parent.join,
-            .@"stroke-miterlimit" => s.miter_limit = parent.miter_limit,
-            .@"stroke-dasharray" => s.dashes = parent.dashes,
-            .@"stroke-dashoffset" => s.dash_offset = parent.dash_offset,
-            .color => s.colour = parent.colour,
-            .visibility => s.visible = parent.visible,
-            .opacity => s.opacity = parent.opacity,
-            .@"clip-rule" => s.clip_rule = parent.clip_rule,
-            .@"paint-order" => s.stroke_first = parent.stroke_first,
-            .@"font-family" => s.font_family = parent.font_family,
-            .@"font-size" => s.font_size = parent.font_size,
-            .@"font-weight" => s.weight = parent.weight,
-            .@"font-style" => {
-                s.italic = parent.italic;
-                s.oblique = parent.oblique;
-            },
-            .@"font-stretch" => s.stretch = parent.stretch,
-            .@"font-variation-settings" => s.variations = parent.variations,
-            .@"font-optical-sizing" => s.optical = parent.optical,
-            .@"text-anchor" => s.anchor = parent.anchor,
-            .@"letter-spacing" => s.letter_spacing = parent.letter_spacing,
-            .@"word-spacing" => s.word_spacing = parent.word_spacing,
-            .@"text-decoration" => s.decoration = parent.decoration,
-            .@"dominant-baseline" => s.dominant = parent.dominant,
-            .@"alignment-baseline" => s.alignment = parent.alignment,
-            .@"baseline-shift" => s.shift = parent.shift,
-            .@"writing-mode" => s.vertical = parent.vertical,
-            .@"text-orientation", .@"glyph-orientation-vertical" => s.orientation = parent.orientation,
-            .direction => s.rtl = parent.rtl,
-            .@"unicode-bidi" => s.bidi = parent.bidi,
-            .@"font-kerning" => s.kerning = parent.kerning,
-            .@"font-variant" => s.small_caps = parent.small_caps,
-            .@"white-space", .@"xml:space" => s.preserve = parent.preserve,
-            .lang => s.language = parent.language,
-            .@"marker-start" => s.marker_start = parent.marker_start,
-            .@"marker-mid" => s.marker_mid = parent.marker_mid,
-            .@"marker-end" => s.marker_end = parent.marker_end,
-            .@"shape-rendering" => s.aliased = parent.aliased,
-            .@"text-rendering" => s.text_aliased = parent.text_aliased,
-            .@"image-rendering" => s.nearest = parent.nearest,
-            .@"color-interpolation" => s.linear_gradients = parent.linear_gradients,
-            .@"mix-blend-mode" => s.blend = parent.blend,
-            .isolation => s.isolate = parent.isolate,
-            // What the parent shows, by default all it draws.
-            .overflow => s.overflow_visible = parent.overflow_visible orelse true,
-            else => {},
-        }
-        return;
-    }
-    switch (name) {
-        .fill => if (values.paint(text)) |paint| {
-            s.fill = paint;
-        },
-        .stroke => if (values.paint(text)) |paint| {
-            s.stroke = paint;
-        },
-        .@"fill-opacity" => if (values.fraction(text)) |f| {
-            s.fill_opacity = f;
-        },
-        .@"stroke-opacity" => if (values.fraction(text)) |f| {
-            s.stroke_opacity = f;
-        },
-        .opacity => if (values.fraction(text)) |f| {
-            s.opacity = f;
-        },
-        .@"fill-rule" => {
-            if (std.mem.eql(u8, text, "evenodd")) s.fill_rule = vector.RULE_EVENODD;
-            if (std.mem.eql(u8, text, "nonzero")) s.fill_rule = vector.RULE_NONZERO;
-        },
-        .@"stroke-width" => if (values.length(text)) |l| {
-            if (l.value >= 0) s.stroke_width = l;
-        },
-        .@"stroke-linecap" => {
-            if (std.mem.eql(u8, text, "butt")) s.cap = vector.CAP_BUTT;
-            if (std.mem.eql(u8, text, "round")) s.cap = vector.CAP_ROUND;
-            if (std.mem.eql(u8, text, "square")) s.cap = vector.CAP_SQUARE;
-        },
-        .@"stroke-linejoin" => {
-            // `arcs` drawn as a miter, as SVG 2 has it where arcs are not.
-            if (std.mem.eql(u8, text, "miter") or std.mem.eql(u8, text, "arcs")) s.join = vector.JOIN_MITER;
-            if (std.mem.eql(u8, text, "miter-clip")) s.join = vector.JOIN_MITER_CLIP;
-            if (std.mem.eql(u8, text, "round")) s.join = vector.JOIN_ROUND;
-            if (std.mem.eql(u8, text, "bevel")) s.join = vector.JOIN_BEVEL;
-        },
-        .@"stroke-miterlimit" => if (values.number(text)) |n| {
-            if (n >= 1) s.miter_limit = n;
-        },
-        .@"stroke-dasharray" => s.dashes = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"stroke-dashoffset" => if (values.length(text)) |l| {
-            s.dash_offset = l;
-        },
-        .color => if (values.colour(text)) |c| {
-            s.colour = c;
-        },
-        .display => s.shown = !std.mem.eql(u8, text, "none"),
-        .visibility => s.visible = std.mem.eql(u8, text, "visible"),
-        .filter => s.filter = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"clip-path" => s.clip = if (std.mem.eql(u8, text, "none")) "" else text,
-        .mask => s.mask = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"clip-rule" => {
-            if (std.mem.eql(u8, text, "evenodd")) s.clip_rule = vector.RULE_EVENODD;
-            if (std.mem.eql(u8, text, "nonzero")) s.clip_rule = vector.RULE_NONZERO;
-        },
-        .@"mask-type" => {
-            if (std.mem.eql(u8, text, "alpha")) s.mask_alpha = true;
-            if (std.mem.eql(u8, text, "luminance")) s.mask_alpha = false;
-        },
-        .overflow => {
-            if (std.mem.eql(u8, text, "visible") or std.mem.eql(u8, text, "auto")) s.overflow_visible = true;
-            if (std.mem.eql(u8, text, "hidden") or std.mem.eql(u8, text, "scroll")) s.overflow_visible = false;
-        },
-        .@"font-family" => if (text.len != 0) {
-            s.font_family = text;
-        },
-        .@"font-size" => if (text_.fontSize(text, parent.font_size)) |size| {
-            s.font_size = size;
-        },
-        .@"font-weight" => if (text_.weightOf(text, parent.weight)) |weight| {
-            s.weight = weight;
-        },
-        .@"font-style" => if (text_.leanOf(text)) |lean| {
-            s.italic = lean != .normal;
-            s.oblique = lean == .oblique;
-        },
-        .@"font-stretch" => if (text_.stretchOf(text, parent.stretch)) |stretch| {
-            s.stretch = stretch;
-        },
-        .@"font-variation-settings" => s.variations = text,
-        .@"font-optical-sizing" => {
-            if (std.mem.eql(u8, text, "none")) s.optical = false;
-            if (std.mem.eql(u8, text, "auto")) s.optical = true;
-        },
-        .font => if (text_.shorthand(text, parent.font_size, parent.weight, parent.stretch)) |shorthand| {
-            s.font_family = shorthand.family;
-            s.font_size = shorthand.size;
-            s.weight = shorthand.weight;
-            s.italic = shorthand.lean != .normal;
-            s.oblique = shorthand.lean == .oblique;
-            s.stretch = shorthand.stretch;
-            s.variations = "";
-            s.optical = true;
-            // What it does not say it sets back.
-            s.kerning = true;
-            s.small_caps = false;
-        },
-        .@"paint-order" => if (paintOrder(text)) |order| {
-            s.stroke_first = order.stroke_first;
-            s.markers_at = order.markers;
-        },
-        .@"marker-start" => s.marker_start = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"marker-mid" => s.marker_mid = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"marker-end" => s.marker_end = if (std.mem.eql(u8, text, "none")) "" else text,
-        .@"shape-rendering" => {
-            if (std.mem.eql(u8, text, "crispEdges") or std.mem.eql(u8, text, "optimizeSpeed")) s.aliased = true;
-            if (std.mem.eql(u8, text, "auto") or std.mem.eql(u8, text, "geometricPrecision")) s.aliased = false;
-        },
-        .@"text-rendering" => {
-            if (std.mem.eql(u8, text, "optimizeSpeed")) s.text_aliased = true;
-            if (std.mem.eql(u8, text, "auto") or std.mem.eql(u8, text, "optimizeLegibility") or std.mem.eql(u8, text, "geometricPrecision")) s.text_aliased = false;
-        },
-        .@"image-rendering" => {
-            if (std.mem.eql(u8, text, "optimizeSpeed") or std.mem.eql(u8, text, "pixelated") or std.mem.eql(u8, text, "crisp-edges")) s.nearest = true;
-            if (std.mem.eql(u8, text, "auto") or std.mem.eql(u8, text, "optimizeQuality") or std.mem.eql(u8, text, "smooth") or std.mem.eql(u8, text, "high-quality")) s.nearest = false;
-        },
-        .@"color-interpolation" => {
-            if (std.mem.eql(u8, text, "linearRGB")) s.linear_gradients = true;
-            if (std.mem.eql(u8, text, "sRGB") or std.mem.eql(u8, text, "auto")) s.linear_gradients = false;
-        },
-        .@"mix-blend-mode" => if (filter_.blendMode(text)) |mode| {
-            s.blend = mode;
-        },
-        .isolation => {
-            if (std.mem.eql(u8, text, "isolate")) s.isolate = true;
-            if (std.mem.eql(u8, text, "auto")) s.isolate = false;
-        },
-        .@"text-anchor" => {
-            if (std.mem.eql(u8, text, "start")) s.anchor = .start;
-            if (std.mem.eql(u8, text, "middle")) s.anchor = .middle;
-            if (std.mem.eql(u8, text, "end")) s.anchor = .end;
-        },
-        .@"letter-spacing" => {
-            if (std.mem.eql(u8, text, "normal")) s.letter_spacing = .{ .value = 0 } else if (values.length(text)) |l| {
-                s.letter_spacing = l;
-            }
-        },
-        .@"word-spacing" => {
-            if (std.mem.eql(u8, text, "normal")) s.word_spacing = .{ .value = 0 } else if (values.length(text)) |l| {
-                s.word_spacing = l;
-            }
-        },
-        .@"text-decoration" => {
-            var bits: u8 = 0;
-            var words = std.mem.tokenizeAny(u8, text, " \t\r\n");
-            while (words.next()) |word| {
-                if (std.mem.eql(u8, word, "underline")) bits |= decoration_under;
-                if (std.mem.eql(u8, word, "line-through")) bits |= decoration_through;
-                if (std.mem.eql(u8, word, "overline")) bits |= decoration_over;
-            }
-            // The lines of the spans it is in are drawn with it too.
-            s.decoration = parent.decoration | bits;
-            s.decoration_own = bits;
-        },
-        .@"dominant-baseline" => {
-            if (std.mem.eql(u8, text, "no-change")) s.dominant = parent.dominant else if (baselineOf(text)) |which| {
-                s.dominant = which;
-            }
-        },
-        .@"alignment-baseline" => if (baselineOf(text)) |which| {
-            s.alignment = which;
-        },
-        .@"baseline-shift" => {
-            if (std.mem.eql(u8, text, "baseline")) s.shift = .none else if (std.mem.eql(u8, text, "sub")) {
-                s.shift = .sub;
-            } else if (std.mem.eql(u8, text, "super")) {
-                s.shift = .super;
-            } else if (values.length(text)) |given| s.shift = .{ .length = given };
-        },
-        .direction => {
-            if (std.mem.eql(u8, text, "rtl")) s.rtl = true;
-            if (std.mem.eql(u8, text, "ltr")) s.rtl = false;
-        },
-        .@"unicode-bidi" => {
-            const kinds = [_]struct { name: []const u8, bidi: Bidi }{
-                .{ .name = "normal", .bidi = .normal },
-                .{ .name = "embed", .bidi = .embed },
-                .{ .name = "isolate", .bidi = .isolate },
-                .{ .name = "bidi-override", .bidi = .override },
-                .{ .name = "isolate-override", .bidi = .isolate_override },
-                .{ .name = "plaintext", .bidi = .plaintext },
-            };
-            for (kinds) |kind| {
-                if (std.mem.eql(u8, text, kind.name)) s.bidi = kind.bidi;
-            }
-        },
-        .@"text-orientation" => {
-            if (std.mem.eql(u8, text, "mixed")) s.orientation = .mixed;
-            if (std.mem.eql(u8, text, "upright")) s.orientation = .upright;
-            if (std.mem.eql(u8, text, "sideways") or std.mem.eql(u8, text, "sideways-right")) s.orientation = .sideways;
-        },
-        // The angle of a glyph to the column: 0 upright, 90 turned.
-        .@"glyph-orientation-vertical" => {
-            if (std.mem.eql(u8, text, "auto")) s.orientation = .mixed;
-            if (std.mem.eql(u8, text, "0") or std.mem.eql(u8, text, "0deg")) s.orientation = .upright;
-            if (std.mem.eql(u8, text, "90") or std.mem.eql(u8, text, "90deg")) s.orientation = .sideways;
-        },
-        .@"writing-mode" => {
-            if (std.mem.startsWith(u8, text, "tb") or std.mem.startsWith(u8, text, "vertical")) s.vertical = true;
-            if (std.mem.startsWith(u8, text, "lr") or std.mem.startsWith(u8, text, "rl") or std.mem.eql(u8, text, "horizontal-tb")) s.vertical = false;
-        },
-        .@"font-kerning" => {
-            if (std.mem.eql(u8, text, "none")) s.kerning = false;
-            if (std.mem.eql(u8, text, "normal") or std.mem.eql(u8, text, "auto")) s.kerning = true;
-        },
-        .kerning => {
-            if (std.mem.eql(u8, text, "auto")) s.kerning = true else if (values.length(text)) |given| {
-                s.kerning = given.value != 0;
-            }
-        },
-        .@"font-variant" => {
-            if (std.mem.eql(u8, text, "small-caps")) s.small_caps = true;
-            if (std.mem.eql(u8, text, "normal")) s.small_caps = false;
-        },
-        .lang => s.language = tts.languageOf(text),
-        .@"xml:space" => {
-            if (std.mem.eql(u8, text, "preserve")) s.preserve = true;
-            if (std.mem.eql(u8, text, "default")) s.preserve = false;
-        },
-        .@"white-space" => {
-            if (std.mem.startsWith(u8, text, "pre") or std.mem.eql(u8, text, "break-spaces")) s.preserve = true;
-            if (std.mem.eql(u8, text, "normal") or std.mem.eql(u8, text, "nowrap")) s.preserve = false;
-        },
-        else => {},
-    }
 }

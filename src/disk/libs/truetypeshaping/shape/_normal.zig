@@ -12,8 +12,9 @@
 //!
 //! Round 1, apart. A character with no mark behind it stays as it is
 //! where the font has a glyph for it. Where it has none, the character
-//! becomes its parts, a step of the table at a time, as soon as the
-//! font has all of them: the shortest form. A character with marks
+//! becomes its parts, a step of its canonical decomposition at a time
+//! (unicode.library's `DecomposeChar`), as soon as the font has all of
+//! them: the shortest form. A character with marks
 //! behind it, and each of those marks, is taken apart as far as the
 //! font has the parts, so that its own marks get in order with the
 //! ones behind it: the longest form. A character the font has no form
@@ -47,14 +48,15 @@
 //! over it (`hidden`); every other one is stepped over.
 //!
 //! Round 3, together. A mark and the last character of order 0 before
-//! it become the one character the table has for the two, where the
+//! it become the one character the two compose to (`ComposeChars`),
+//! where the
 //! font has a glyph for that one and nothing stands between the two
 //! that has the mark's order or a higher one. The syllables of Hangul
 //! are taken apart and never put together: a single jamo is no mark.
 //!
 //! A stretch in which no character has a mark behind it is done after
-//! round 1: what a character was taken apart into stays in the table's
-//! order.
+//! round 1: what a character was taken apart into stays in the order of
+//! its decomposition.
 //!
 //! A stretch of a script with a model of its own (`List.model`) reads
 //! each character by its parts: one is taken apart also where the font
@@ -62,12 +64,11 @@
 
 const sdk = @import("sdk");
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _buffer = @import("_buffer.zig");
 const Memory = _buffer.Memory;
 const Font = @import("_shape.zig").Font;
 const _scripts = @import("_scripts.zig");
-const _table = @import("_normal_table.zig");
 
 /// The widths a space is given where the font lacks its glyph: none; an
 /// em divided by the number (1 to 6, 16); four eighteenths of an em; the
@@ -88,16 +89,6 @@ const joiner = 0x034F;
 const blank = 0x0020;
 const hyphen = 0x2010;
 const hard_hyphen = 0x2011;
-
-/// Hangul's syllables: where they, the leading consonants, the vowels
-/// and the trailing consonants start, and how many of each there are.
-const syllable_base = 0xAC00;
-const leading_base = 0x1100;
-const vowel_base = 0x1161;
-const trailing_base = 0x11A7;
-const trailing_count = 28;
-const vowel_span = 21 * trailing_count;
-const syllable_count = 19 * vowel_span;
 
 /// The order of Hebrew's marks, by their combining classes 10 to 26, and
 /// of Arabic's, by 27 to 35.
@@ -124,22 +115,13 @@ pub fn modifies(char: u32) bool {
 
 /// Whether `char` is a mark: a character that goes with the one before
 /// it.
-fn isMark(char: u32) bool {
-    return char >= 0x0300 and unicode.class(char) == .mark;
+fn isMark(unicode_base: *UnicodeBase, char: u32) bool {
+    return char >= 0x0300 and unicode_base.CharClass(char) == .mark;
 }
 
 /// The combining class Unicode gives `char`.
-pub fn combiningOf(char: u32) u8 {
-    const starts = &_table.starts;
-    // The last entry that starts at or before the character; the first
-    // starts at 0.
-    var low: usize = 0;
-    var high: usize = starts.len;
-    while (high - low > 1) {
-        const middle = low + (high - low) / 2;
-        if (starts[middle] >> 8 <= char) low = middle else high = middle;
-    }
-    return @truncate(starts[low]);
+pub fn combiningOf(unicode_base: *UnicodeBase, char: u32) u8 {
+    return @intCast(unicode_base.CombiningClass(char));
 }
 
 /// The order the mark `char` is sorted by: its combining class, but for
@@ -148,13 +130,13 @@ pub fn combiningOf(char: u32) u8 {
 /// in, which their classes do not give; and a few marks of Telugu, Thai
 /// and Tibetan go before or behind the ones their classes put them
 /// with.
-pub fn orderOf(char: u32) u8 {
+pub fn orderOf(unicode_base: *UnicodeBase, char: u32) u8 {
     switch (char) {
         0x1A60, 0x0FC6 => return 254,
         0x0F39 => return 127,
         else => {},
     }
-    const combining = combiningOf(char);
+    const combining = combiningOf(unicode_base, char);
     return switch (combining) {
         10...26 => hebrew[combining - 10],
         27...35 => arabic[combining - 27],
@@ -173,49 +155,16 @@ const Parts = struct {
     second: u32,
 };
 
-/// The one or two characters `char` is, a step of the table; null for a
-/// character that is no others.
-fn partsOf(char: u32) ?Parts {
-    if (char < 0x00C0) return null;
-    if (char >= syllable_base and char < syllable_base + syllable_count) {
-        const index = char - syllable_base;
-        const trailing = index % trailing_count;
-        if (trailing != 0) return .{ .first = char - trailing, .second = trailing_base + trailing };
-        return .{
-            .first = leading_base + index / vowel_span,
-            .second = vowel_base + (index % vowel_span) / trailing_count,
-        };
-    }
-    const parts = &_table.parts;
-    var low: usize = 0;
-    var high: usize = parts.len;
-    while (low < high) {
-        const middle = low + (high - low) / 2;
-        const entry = parts[middle];
-        const code: u32 = @intCast(entry >> 42);
-        if (code == char) {
-            return .{ .first = @intCast((entry >> 21) & 0x1F_FFFF), .second = @intCast(entry & 0x1F_FFFF) };
-        }
-        if (code < char) low = middle + 1 else high = middle;
-    }
-    return null;
-}
-
-/// The character `first` and `second` are put together into; 0 for
-/// none.
-fn joinedOf(first: u32, second: u32) u32 {
-    const wanted = @as(u64, first) << 21 | second;
-    const joined = &_table.joined;
-    var low: usize = 0;
-    var high: usize = joined.len;
-    while (low < high) {
-        const middle = low + (high - low) / 2;
-        const entry = _table.parts[joined[middle]];
-        const pair = entry & 0x3FF_FFFF_FFFF;
-        if (pair == wanted) return @intCast(entry >> 42);
-        if (pair < wanted) low = middle + 1 else high = middle;
-    }
-    return 0;
+/// The one or two characters `char` is, a step of its decomposition -
+/// a syllable of Hangul by its jamo -; null for a character that is no
+/// others.
+fn partsOf(unicode_base: *UnicodeBase, char: u32) ?Parts {
+    var parts: [2]u32 = undefined;
+    return switch (unicode_base.DecomposeChar(char, &parts)) {
+        1 => .{ .first = parts[0], .second = 0 },
+        2 => .{ .first = parts[0], .second = parts[1] },
+        else => null,
+    };
 }
 
 /// The width the space `char` gets where the font lacks its glyph.
@@ -238,8 +187,10 @@ fn spaceOf(char: u32) u8 {
 }
 
 /// The advance of a space of the kind `space` that is drawn with the
-/// font's space glyph, whose advance is `advance`.
-pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
+/// font's space glyph, whose advance is `advance`: along the line, or
+/// down a column for `down`, where a digit's and a full stop's advances
+/// are theirs down the column.
+pub fn spaceAdvance(font: *const Font, space: u8, advance: i32, down: bool) i32 {
     switch (space) {
         space_none, space_plain => return advance,
         space_narrow => return @divTrunc(advance, 2),
@@ -248,7 +199,7 @@ pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
             var digit: u32 = '0';
             while (digit <= '9') : (digit += 1) {
                 const glyph = glyphFn(font.context, digit);
-                if (glyph != 0) return font.advanceFn(font.context, glyph);
+                if (glyph != 0) return font.advanceOf(glyph, down);
             }
             return advance;
         },
@@ -256,7 +207,7 @@ pub fn spaceAdvance(font: *const Font, space: u8, advance: i32) i32 {
             const glyphFn = font.glyphFn orelse return advance;
             var glyph = glyphFn(font.context, '.');
             if (glyph == 0) glyph = glyphFn(font.context, ',');
-            return if (glyph != 0) font.advanceFn(font.context, glyph) else advance;
+            return if (glyph != 0) font.advanceOf(glyph, down) else advance;
         },
         else => {},
     }
@@ -288,6 +239,8 @@ const whole_ra = 0x0931;
 
 pub const List = struct {
     memory: Memory,
+    /// What says what each character is.
+    unicode_base: *UnicodeBase,
     font: *const Font,
     entries: [*]Entry,
     len: u32,
@@ -310,10 +263,10 @@ pub const List = struct {
 
     /// A list for a stretch of `chars` characters, with none in it yet.
     /// Null without the memory.
-    pub fn init(memory: Memory, font: *const Font, chars: u32) ?List {
+    pub fn init(memory: Memory, unicode_base: *UnicodeBase, font: *const Font, chars: u32) ?List {
         const room = chars + chars / 4 + 8;
         const block = memory.alloc(@as(usize, room) * @sizeOf(Entry)) orelse return null;
-        return .{ .memory = memory, .font = font, .entries = @ptrCast(@alignCast(block)), .len = 0, .room = room };
+        return .{ .memory = memory, .unicode_base = unicode_base, .font = font, .entries = @ptrCast(@alignCast(block)), .len = 0, .room = room };
     }
 
     pub fn deinit(list: *List) void {
@@ -348,12 +301,12 @@ pub const List = struct {
     }
 
     fn add(list: *List, char: u32, cluster: u32, glyph: u32, space: u8) void {
-        const mark = isMark(char);
+        const mark = isMark(list.unicode_base, char);
         list.push(.{
             .char = char,
             .cluster = cluster,
             .glyph = glyph,
-            .order = if (mark) orderOf(char) else 0,
+            .order = if (mark) orderOf(list.unicode_base, char) else 0,
             .mark = mark,
             .space = space,
         });
@@ -370,7 +323,7 @@ pub const List = struct {
     /// form of its parts.
     fn apart(list: *List, shortest: bool, char: u32, cluster: u32) u32 {
         if (list.model and char == whole_ra) return 0;
-        const parts = partsOf(char) orelse return 0;
+        const parts = partsOf(list.unicode_base, char) orelse return 0;
         var second: u32 = 0;
         if (parts.second != 0) {
             second = list.glyphOf(parts.second);
@@ -546,7 +499,7 @@ pub const List = struct {
         while (at < entries.len) : (at += 1) {
             const entry = entries[at];
             if (entry.mark and (starter == kept - 1 or entries[kept - 1].order < entry.order)) {
-                const joined = if (list.model and entries[starter].mark) 0 else joinedOf(entries[starter].char, entry.char);
+                const joined = if (list.model and entries[starter].mark) 0 else list.unicode_base.ComposeChars(entries[starter].char, entry.char);
                 const glyph = if (joined != 0) list.glyphOf(joined) else 0;
                 if (glyph != 0) {
                     // The one character stands for all it was made of
@@ -562,11 +515,11 @@ pub const List = struct {
                         entries[behind].cluster = lowest;
                     }
                     for (entries[from..kept]) |*held| held.cluster = lowest;
-                    const mark = isMark(joined);
+                    const mark = isMark(list.unicode_base, joined);
                     entries[starter].char = joined;
                     entries[starter].glyph = glyph;
                     entries[starter].mark = mark;
-                    entries[starter].order = if (mark) orderOf(joined) else 0;
+                    entries[starter].order = if (mark) orderOf(list.unicode_base, joined) else 0;
                     continue;
                 }
             }
@@ -588,7 +541,7 @@ pub const List = struct {
             var cluster_end = at + read.length;
             while (cluster_end < end) {
                 const behind = utf8.read(bytes[cluster_end..end]);
-                if (!isMark(behind.char)) break;
+                if (!isMark(list.unicode_base, behind.char)) break;
                 if (_scripts.selects(behind.char)) selector = true;
                 cluster_end += behind.length;
             }

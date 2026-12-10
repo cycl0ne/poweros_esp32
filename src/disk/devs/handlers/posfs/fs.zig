@@ -699,7 +699,7 @@ pub const FileSystem = struct {
             const index = snapshots.findDos(&fs.vol, name) orelse return null;
             return snapshotRoot(snapshots.all(&fs.vol)[index].id);
         }
-        if (dir.oid == posfs.root_oid and dir.view == 0 and sdk.utility.unicode.equalFolded(name, posfs.snapshots_name)) return snapshots_object;
+        if (dir.oid == posfs.root_oid and dir.view == 0 and dirs.reservedInRoot(name)) return snapshots_object;
         var held: btree.Tree = undefined;
         const tree = try fs.viewTree(dir.view, &held);
         const entry = try dirs.lookupDosIn(&fs.vol, tree, dir.oid, name) orelse return null;

@@ -89,7 +89,7 @@ pub fn SetMemOwner(base: *ExecBase, memory_block: ?*anyopaque, task: ?*Task) boo
     defer sys.ReleaseLock(&base.lock_memory);
     const header = MemBlock.of(block);
     _ = _memory.regionOf(base, @intFromPtr(header)) orelse return false;
-    if (!header.inUse()) return false;
+    if (!header.inUse() or header.owner == sdk.exec.MEMOWNER_SPARE) return false;
     _memory.setOwner(block, owner);
     // A private block handed over is the new owner's to have freed at its
     // end.

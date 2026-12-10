@@ -11,14 +11,15 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _base = @import("truetypeshaping_base.zig");
 const TrueTypeShapingBase = _base.TrueTypeShapingBase;
 const truetypeshaping_lvo = @import("truetypeshaping_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.truetypeshaping.TRUETYPESHAPINGNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 11;
-const BUILD_DATE = "20.11.2026";
+pub const LIBRARY_REVISION = 15;
+const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -28,6 +29,11 @@ pub const LIBRARY_VERSION_STRING =
 /// with it `FontCoordinates` and `GlyphAdvance`.
 const place_revision = 11;
 
+/// The revision of unicode.library with the script, the joining and the
+/// bidirectional class of a character, the pairs of brackets and a
+/// step of a decomposition (`CharScript` to `DecomposeChar`).
+const chars_revision = 6;
+
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const sb = _base.trueTypeShapingBase(lib);
     const opened = sys_base.OpenLibrary(sdk.interface.truetype.NAME, sdk.truetype.TRUETYPE_VERSION) orelse return null;
@@ -36,8 +42,18 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         return null;
     }
     const truetype_base: *TrueTypeBase = @ptrCast(@alignCast(opened));
+    const unicode_lib = sys_base.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        sys_base.CloseLibrary(opened);
+        return null;
+    };
+    if (unicode_lib.version == 1 and unicode_lib.revision < chars_revision) {
+        sys_base.CloseLibrary(unicode_lib);
+        sys_base.CloseLibrary(opened);
+        return null;
+    }
+    const unicode_base: *UnicodeBase = @ptrCast(@alignCast(unicode_lib));
     const header = lib.*;
-    sb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list, .truetype_base = truetype_base };
+    sb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list, .truetype_base = truetype_base, .unicode_base = unicode_base };
     lib.revision = LIBRARY_REVISION;
     return lib;
 }
@@ -51,6 +67,7 @@ fn expunge(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const sys = sb.sys_base;
     const seg_list = sb.seg_list;
     sys.CloseLibrary(sb.truetype_base.lib());
+    sys.CloseLibrary(sb.unicode_base.lib());
     sys.DetachLibrary(lib);
     const start: *anyopaque = @ptrFromInt(@intFromPtr(lib) - lib.neg_size);
     sys.FreeMem(start, @as(usize, lib.neg_size) + lib.pos_size);

@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language hindi
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Hindi: a clause without its full stop. A
+; draft: it waits for a reader of Hindi to go through it.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+मेमोरी उपलब्ध नहीं
+MSG_BREAK
+रोका गया
+MSG_END
+पैटर्न किसी एस्केप, क्लास या समूह के भीतर समाप्त होता है
+MSG_ESCAPE
+ऐसा एस्केप जिसका कोई अर्थ नहीं
+MSG_CLASS
+ऐसा वर्ण या संक्रिया जो क्लास में वहाँ नहीं हो सकती
+MSG_RANGE
+क्लास की ऐसी सीमा जो आरंभ से पहले समाप्त होती है, या जिसके एक छोर पर क्लास है
+MSG_STRINGS
+उलटी क्लास में स्ट्रिंग
+MSG_PROPERTY
+ऐसा कोई यूनिकोड गुण नहीं, या इस ROM में समुच्चय नहीं
+MSG_REPEAT
+ऐसा क्वांटिफ़ायर जिसके पास दोहराने को कुछ नहीं
+MSG_COUNT
+ऐसी गिनती जो पूरी नहीं लिखी, या अपने आरंभ से नीचे समाप्त होती है
+MSG_SYNTAX
+अकेला खड़ा कोष्ठक या कर्ली ब्रेस
+MSG_GROUP
+"(?" जिसके बाद ऐसा कुछ नहीं जिससे समूह शुरू होता है
+MSG_MODIFIER
+संशोधक दोहराए गए, अनुपस्थित, या एक साथ जोड़े और हटाए गए
+MSG_NAME
+ऐसा समूह नाम जो नाम नहीं है, दो बार प्रयुक्त है, या किसी समूह का नाम नहीं
+MSG_BACKREF
+समूहों से आगे का पश्च-संदर्भ
+MSG_GROUPS
+255 से अधिक समूह
+MSG_NESTING
+समूह या क्लास एक-दूसरे में बहुत गहरे
+MSG_PAREN
+बिना जोड़ी का कोष्ठक
+MSG_QUANTIFIERS
+क्वांटिफ़ायर एक-दूसरे में बहुत गहरे
+MSG_BRACE
+"\\p" या "\\q" बिना अपने ब्रेस के
+MSG_SIZE
+पैटर्न बहुत बड़ा है
+MSG_UNKNOWN
+पैटर्न विफल हुआ (%d)

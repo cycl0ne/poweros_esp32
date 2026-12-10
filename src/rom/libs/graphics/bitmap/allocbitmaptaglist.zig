@@ -21,7 +21,7 @@ const pixel_alignment = _bitmap.pixel_alignment;
 /// fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface
 /// ```
 ///
-/// SINCE: 0.5. LVO -40.
+/// SINCE: 0.5, `BMTAG_Alpha` since 0.63. LVO -40.
 ///
 /// INPUTS:
 /// - `tag_list` - what to make:
@@ -33,6 +33,10 @@ const pixel_alignment = _bitmap.pixel_alignment;
 ///     is.
 ///   - `BMTAG_Clear` (bool) - zero it. Otherwise its contents are whatever
 ///     the memory held.
+///   - `BMTAG_Alpha` (bool, since 0.63) - a layer that keeps its alpha
+///     (`PIXMAPF_ALPHA`), cleared to nothing: `bgra32`, or `rgba32` where
+///     `BMTAG_Format` asks for it. A Friend's format does not count for
+///     it.
 ///
 ///   With neither Format nor Friend it is rgb565.
 ///
@@ -40,7 +44,8 @@ const pixel_alignment = _bitmap.pixel_alignment;
 /// A `Surface` to make a RastPort on with `RPTAG_Surface`, or null: no
 /// memory, a zero width or height, or a format no pen can be packed for -
 /// which is refused here rather than handed back to fail at the first
-/// drawing call.
+/// drawing call. `BMTAG_Alpha` with a format other than `bgra32` or
+/// `rgba32` is refused too (`GERR_BAD_FORMAT`).
 ///
 /// BEHAVIOR:
 /// The memory is the machine's, not the board's. A board's display memory
@@ -52,6 +57,12 @@ const pixel_alignment = _bitmap.pixel_alignment;
 /// The header and the pixels are one allocation, the pixels on a cache-line
 /// boundary behind the header - so there is no second pointer and no flag
 /// saying who owns what.
+///
+/// A bitmap made with `BMTAG_Alpha` starts with every pixel 0: nothing
+/// there. What is drawn on it lands as one layer over another (see
+/// `PIXMAPF_ALPHA`), so where nothing was drawn it stays clear, and
+/// `BlendPixelArray` lays it over a window afterwards as it is - the
+/// layer a page draws a group with opacity or a shadow into.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -107,11 +118,17 @@ pub fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface 
         @as(*const RastPort, @ptrFromInt(friend_data)).surface.format
     else
         null;
+    const alpha = ub.GetTagData(graphics.BMTAG_Alpha, 0, tags) != 0;
     const format: PixelFormat = @enumFromInt(@as(u8, @truncate(ub.GetTagData(
         graphics.BMTAG_Format,
-        @intFromEnum(from_friend orelse .rgb565),
+        @intFromEnum(if (alpha) PixelFormat.bgra32 else from_friend orelse .rgb565),
         tags,
     ))));
+    // A layer keeps its alpha only in a format that has one.
+    if (alpha and format != .bgra32 and format != .rgba32) {
+        rastport.report(gb, tags, graphics.BMTAG_ErrorPtr, graphics.GERR_BAD_FORMAT);
+        return null;
+    }
 
     // A format no pen can be packed for could never be drawn into, so it
     // is refused here rather than handed back to fail at the first call.
@@ -125,7 +142,7 @@ pub fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface 
     const pixels_bytes = pitch * height;
     const offset = _bitmap.pixel_offset;
 
-    const clear = ub.GetTagData(graphics.BMTAG_Clear, 0, tags) != 0;
+    const clear = alpha or ub.GetTagData(graphics.BMTAG_Clear, 0, tags) != 0;
     const flags: u32 = if (clear) exec.MEMF_CLEAR else 0;
     const block = gb.sys_base.AllocVec(offset + pixels_bytes + pixel_alignment, flags) orelse {
         rastport.report(gb, tags, graphics.BMTAG_ErrorPtr, graphics.GERR_NO_MEMORY);
@@ -141,7 +158,7 @@ pub fn AllocBitMapTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*Surface 
         .pitch = @truncate(pitch),
         .size_bytes = pixels_bytes,
         .format = format,
-        .flags = 0,
+        .flags = if (alpha) rtg.bitmaps.PIXMAPF_ALPHA else 0,
     };
     rastport.report(gb, tags, graphics.BMTAG_ErrorPtr, graphics.GERR_OK);
     return surface;

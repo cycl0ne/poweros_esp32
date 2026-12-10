@@ -17,8 +17,9 @@
 //! radio is named by its file in DEVS:NetInterfaces/ where it has one.
 //!
 //! **A link is one radio opened** (`Link`): one request for what is
-//! answered at once - the network joined, the signal, a join and a leave -
-//! and a copy of it for the scan, which takes seconds and runs while the
+//! answered at once - the network joined, the signal, the bands the radio
+//! has, a join, the bands it may join on, a leave - and a copy of it for
+//! the scan, which takes seconds and runs while the
 //! window goes on (`startScan`, `scanDone`). A scan's networks are built
 //! by the device in a pool the link gives it and keeps until the next
 //! scan; `gather` sorts them into one line per network name, the
@@ -185,17 +186,67 @@ pub fn authName(mode: usize) [*:0]const u8 {
         wireless.S2AUTH_WPA3_PSK => "WPA3",
         wireless.S2AUTH_WPA2_WPA3_PSK => "WPA2/WPA3",
         wireless.S2AUTH_ENTERPRISE => "enterprise",
+        wireless.S2AUTH_OWE => "OWE",
         else => "other",
     };
 }
 
-/// The bands, as `Network.bands` has them.
-pub const BAND_2G: u8 = 1 << 0;
-pub const BAND_5G: u8 = 1 << 1;
+/// Every band, as S2INFO_Bands has them.
+pub const all_bands = wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ;
 
-/// The band a channel is in: 1 to 14 are 2.4 GHz, the rest 5 GHz.
-pub fn bandOf(channel: u64) u8 {
-    return if (channel >= 1 and channel <= 14) BAND_2G else BAND_5G;
+/// The band a channel is in (S2BANDF_*) for a device that does not say:
+/// 1 to 14 are 2.4 GHz, the rest 5 GHz.
+pub fn bandOf(channel: u64) u32 {
+    return if (channel >= 1 and channel <= 14) wireless.S2BANDF_2GHZ else wireless.S2BANDF_5GHZ;
+}
+
+/// The band of a network's tag list: its S2INFO_Bands where that is one
+/// band, else the band of its channel.
+fn bandOfTags(utility: *UtilityBase, tags: [*]const TagItem, channel: u64) u32 {
+    const band: u32 = @truncate(utility.GetTagData(wireless.S2INFO_Bands, 0, tags));
+    return switch (band) {
+        wireless.S2BANDF_2GHZ, wireless.S2BANDF_5GHZ, wireless.S2BANDF_6GHZ => band,
+        else => bandOf(channel),
+    };
+}
+
+/// How many bands `bands` holds.
+pub fn bandCount(bands: u32) u32 {
+    return @popCount(bands & all_bands);
+}
+
+/// The bands an interface file's `Band` names (S2BANDF_*): `2.4`, `5`
+/// and `6`, each with `GHz` after it or not, one or several with a comma
+/// between, or `ALL` - 0, any band. Null for anything else.
+pub fn bandsOf(value: []const u8) ?u32 {
+    if (text.sameWord(value, "all")) return 0;
+    var bands: u32 = 0;
+    var start: usize = 0;
+    for (0..value.len + 1) |at| {
+        if (at < value.len and value[at] != ',') continue;
+        const item = value[start..at];
+        if (text.sameWord(item, "2.4") or text.sameWord(item, "2.4ghz")) {
+            bands |= wireless.S2BANDF_2GHZ;
+        } else if (text.sameWord(item, "5") or text.sameWord(item, "5ghz")) {
+            bands |= wireless.S2BANDF_5GHZ;
+        } else if (text.sameWord(item, "6") or text.sameWord(item, "6ghz")) {
+            bands |= wireless.S2BANDF_6GHZ;
+        } else return null;
+        start = at + 1;
+    }
+    return bands;
+}
+
+/// The value `Band` is written with for the bands the band chooser picks:
+/// one band, or 5 and 6 GHz together; null for any.
+pub fn bandWord(bands: u32) ?[]const u8 {
+    return switch (bands) {
+        wireless.S2BANDF_2GHZ => "2.4",
+        wireless.S2BANDF_5GHZ => "5",
+        wireless.S2BANDF_6GHZ => "6",
+        wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ => "5,6",
+        else => null,
+    };
 }
 
 /// A network name in range: its strongest access point's signal, channel
@@ -205,14 +256,15 @@ pub const Network = struct {
     signal: i32 = 0,
     channel: u32 = 0,
     auth: u32 = wireless.S2AUTH_OTHER,
-    bands: u8 = 0,
+    bands: u32 = 0,
 
     pub fn name(network: *const Network) []const u8 {
         return text.untilNul(&network.ssid);
     }
 
+    /// Whether it is joined without a passphrase: open, or OWE.
     pub fn open(network: *const Network) bool {
-        return network.auth == wireless.S2AUTH_OPEN;
+        return network.auth == wireless.S2AUTH_OPEN or network.auth == wireless.S2AUTH_OWE;
     }
 };
 
@@ -221,6 +273,8 @@ pub const Joined = struct {
     ssid: [ssid_max:0]u8 = @splat(0),
     bssid: [6]u8 = @splat(0),
     channel: u32 = 0,
+    /// Its band (one S2BANDF_* bit).
+    band: u32 = 0,
     signal: i32 = 0,
     auth: u32 = wireless.S2AUTH_OTHER,
 
@@ -343,6 +397,7 @@ pub const Link = struct {
         const bssid = utility.GetTagData(wireless.S2INFO_BSSID, 0, tags);
         if (bssid != 0) into.bssid = @as(*const [6]u8, @ptrFromInt(bssid)).*;
         into.channel = @truncate(utility.GetTagData(wireless.S2INFO_Channel, 0, tags));
+        into.band = bandOfTags(utility, tags, into.channel);
         into.signal = @truncate(@as(isize, @bitCast(utility.GetTagData(wireless.S2INFO_Signal, 0, tags))));
         into.auth = @truncate(utility.GetTagData(wireless.S2INFO_AuthMode, wireless.S2AUTH_OTHER, tags));
         return true;
@@ -360,13 +415,44 @@ pub const Link = struct {
         return quality.signal_level;
     }
 
+    /// The bands the radio has (S2BANDF_*); null when it does not say.
+    pub fn radioBands(link: *Link) ?u32 {
+        if (!link.opened) return null;
+        const sys = link.sys;
+        const pool = sys.CreatePool(exec.MEMF_ANY, 256, 128) orelse return null;
+        defer sys.DeletePool(pool);
+        link.req.req.command = wireless.S2_GETRADIOBANDS;
+        link.req.data = pool;
+        link.req.stat_data = null;
+        _ = sys.DoIO(&link.req.req);
+        if (link.req.req.err != 0) return null;
+        const tags: [*]const TagItem = @ptrCast(@alignCast(link.req.stat_data orelse return null));
+        const bands: u32 = @truncate(link.utility.GetTagData(wireless.S2INFO_Bands, 0, tags));
+        return if (bands == 0) null else bands;
+    }
+
     /// The network `ssid` asked for, with `passphrase` for a protected
-    /// one: the device's error, 0 when it took the request - whether the
-    /// station gets on comes after.
-    pub fn join(link: *Link, ssid: [*:0]const u8, passphrase: ?[*:0]const u8) i8 {
+    /// one, on an access point of `bands` (0 for any): the device's error,
+    /// 0 when it took the request - whether the station gets on comes
+    /// after.
+    pub fn join(link: *Link, ssid: [*:0]const u8, passphrase: ?[*:0]const u8, bands: u32) i8 {
         if (!link.opened) return exec.IOERR_OPENFAIL;
-        var tags = [_]TagItem{ .{ .tag = wireless.S2INFO_SSID, .data = @intFromPtr(ssid) }, .{}, .{} };
-        if (passphrase) |given| tags[1] = .{ .tag = wireless.S2INFO_Passphrase, .data = @intFromPtr(given) };
+        var tags = [_]TagItem{ .{ .tag = wireless.S2INFO_SSID, .data = @intFromPtr(ssid) }, .{}, .{}, .{} };
+        var at: usize = 1;
+        if (passphrase) |given| {
+            tags[at] = .{ .tag = wireless.S2INFO_Passphrase, .data = @intFromPtr(given) };
+            at += 1;
+        }
+        if (bands != 0) tags[at] = .{ .tag = wireless.S2INFO_Bands, .data = bands };
+        return link.setOptions(&tags);
+    }
+
+    /// The bands the network asked for may be joined on changed to
+    /// `bands` (0 for any): a station on an access point of another band
+    /// is joined to the network again by the device.
+    pub fn setBands(link: *Link, bands: u32) i8 {
+        if (!link.opened) return exec.IOERR_OPENFAIL;
+        const tags = [_]TagItem{ .{ .tag = wireless.S2INFO_Bands, .data = bands }, .{} };
         return link.setOptions(&tags);
     }
 
@@ -398,19 +484,19 @@ pub fn gather(utility: *UtilityBase, lists: []const [*]const TagItem, into: *[ma
         const channel = utility.GetTagData(wireless.S2INFO_Channel, 0, tags);
         const heard: i32 = @truncate(@as(isize, @bitCast(utility.GetTagData(wireless.S2INFO_Signal, 0, tags))));
         const auth: u32 = @truncate(utility.GetTagData(wireless.S2INFO_AuthMode, wireless.S2AUTH_OTHER, tags));
-        add(into, &count, name, heard, @truncate(channel), auth);
+        add(into, &count, name, heard, @truncate(channel), bandOfTags(utility, tags, channel), auth);
     }
     sortBySignal(into[0..count]);
     return count;
 }
 
-/// An access point taken into the networks: a name not yet there is
-/// added, one that is takes its signal, channel and way in when it is the
-/// stronger, and its band either way.
-pub fn add(into: *[max_networks]Network, count: *usize, name: []const u8, heard: i32, channel: u32, auth: u32) void {
+/// An access point on `band` taken into the networks: a name not yet
+/// there is added, one that is takes its signal, channel and way in when
+/// it is the stronger, and its band either way.
+pub fn add(into: *[max_networks]Network, count: *usize, name: []const u8, heard: i32, channel: u32, band: u32, auth: u32) void {
     for (into[0..count.*]) |*network| {
         if (!text.same(network.name(), name)) continue;
-        network.bands |= bandOf(channel);
+        network.bands |= band;
         if (heard > network.signal) {
             network.signal = heard;
             network.channel = channel;
@@ -420,7 +506,7 @@ pub fn add(into: *[max_networks]Network, count: *usize, name: []const u8, heard:
     }
     if (count.* == into.len) return;
     const network = &into[count.*];
-    network.* = .{ .signal = heard, .channel = channel, .auth = auth, .bands = bandOf(channel) };
+    network.* = .{ .signal = heard, .channel = channel, .auth = auth, .bands = band };
     _ = text.copyInto(&network.ssid, name);
     count.* += 1;
 }
@@ -440,18 +526,46 @@ const testing = @import("std").testing;
 test "access points gathered by name: the strongest one's channel and way in, every band" {
     var networks: [max_networks]Network = undefined;
     var count: usize = 0;
-    add(&networks, &count, "Home", -70, 1, wireless.S2AUTH_WPA2_PSK);
-    add(&networks, &count, "Cafe", -50, 6, wireless.S2AUTH_OPEN);
-    add(&networks, &count, "Home", -40, 36, wireless.S2AUTH_WPA2_WPA3_PSK);
-    add(&networks, &count, "Home", -80, 11, wireless.S2AUTH_WPA2_PSK);
+    add(&networks, &count, "Home", -70, 1, wireless.S2BANDF_2GHZ, wireless.S2AUTH_WPA2_PSK);
+    add(&networks, &count, "Cafe", -50, 6, wireless.S2BANDF_2GHZ, wireless.S2AUTH_OPEN);
+    add(&networks, &count, "Home", -40, 36, wireless.S2BANDF_5GHZ, wireless.S2AUTH_WPA2_WPA3_PSK);
+    add(&networks, &count, "Home", -80, 11, wireless.S2BANDF_2GHZ, wireless.S2AUTH_WPA2_PSK);
+    // Channel 37 on 6 GHz, which its number alone would put on 5 GHz.
+    add(&networks, &count, "Hotspot", -60, 37, wireless.S2BANDF_6GHZ, wireless.S2AUTH_OWE);
+    add(&networks, &count, "Hotspot", -65, 36, wireless.S2BANDF_5GHZ, wireless.S2AUTH_OPEN);
     sortBySignal(networks[0..count]);
-    try testing.expectEqual(@as(usize, 2), count);
+    try testing.expectEqual(@as(usize, 3), count);
     try testing.expectEqualStrings("Home", networks[0].name());
     try testing.expectEqual(@as(i32, -40), networks[0].signal);
     try testing.expectEqual(@as(u32, 36), networks[0].channel);
     try testing.expectEqual(wireless.S2AUTH_WPA2_WPA3_PSK, networks[0].auth);
-    try testing.expectEqual(BAND_2G | BAND_5G, networks[0].bands);
+    try testing.expectEqual(wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ, networks[0].bands);
     try testing.expectEqualStrings("Cafe", networks[1].name());
     try testing.expect(networks[1].open());
-    try testing.expectEqual(BAND_2G, networks[1].bands);
+    try testing.expectEqual(wireless.S2BANDF_2GHZ, networks[1].bands);
+    try testing.expectEqualStrings("Hotspot", networks[2].name());
+    try testing.expectEqual(@as(u32, 37), networks[2].channel);
+    try testing.expectEqual(wireless.S2AUTH_OWE, networks[2].auth);
+    try testing.expectEqual(wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ, networks[2].bands);
+    try testing.expect(networks[2].open());
+}
+
+test "the bands an interface file names, and how one is written" {
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_5GHZ), bandsOf("5"));
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_2GHZ), bandsOf("2.4GHz"));
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ), bandsOf("2.4,5"));
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_6GHZ), bandsOf("6"));
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ), bandsOf("5,6GHz"));
+    try testing.expectEqual(@as(?u32, 0), bandsOf("ALL"));
+    try testing.expectEqual(@as(?u32, null), bandsOf("7"));
+    try testing.expectEqual(@as(?u32, null), bandsOf(""));
+    try testing.expectEqualStrings("2.4", bandWord(wireless.S2BANDF_2GHZ).?);
+    try testing.expectEqualStrings("5", bandWord(wireless.S2BANDF_5GHZ).?);
+    try testing.expectEqualStrings("6", bandWord(wireless.S2BANDF_6GHZ).?);
+    try testing.expectEqualStrings("5,6", bandWord(wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ).?);
+    // What is written is read back as the same bands.
+    try testing.expectEqual(@as(?u32, wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ), bandsOf(bandWord(wireless.S2BANDF_5GHZ | wireless.S2BANDF_6GHZ).?));
+    try testing.expect(bandWord(0) == null);
+    try testing.expect(bandWord(wireless.S2BANDF_2GHZ | wireless.S2BANDF_5GHZ) == null);
+    try testing.expectEqual(@as(u32, 3), bandCount(all_bands));
 }

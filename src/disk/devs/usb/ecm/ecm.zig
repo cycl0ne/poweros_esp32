@@ -47,8 +47,8 @@ const Command = _ecm.Command;
 
 pub const DEVICE_NAME = _ecm.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 0;
-const BUILD_DATE = "12.10.2026";
+const DEVICE_REVISION = 1;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -56,13 +56,15 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// Enough for a request and the openers' copy calls; nothing here
-/// recurses.
-const stack_size = 4096;
+/// The task's stack: a request and the openers' copy calls, nothing
+/// recursive, and the interrupts served on it; as every task's, 16 KiB on
+/// the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// As the other network devices' tasks.
 const task_pri = 5;
-/// The DOS process that brings up the interfaces: it runs a command.
-const netif_stack = 8192;
+/// The DOS process that brings up the interfaces: it runs a command. As
+/// every task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const netif_stack = 4096 * @sizeOf(usize);
 const netif_pri = 4;
 
 // --- the task -------------------------------------------------------------

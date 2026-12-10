@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language hrvatski
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Croatian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+nema memorije
+MSG_BREAK
+zaustavljeno
+MSG_END
+uzorak završava unutar izlaznog niza, klase ili grupe
+MSG_ESCAPE
+izlazni niz koji ništa ne znači
+MSG_CLASS
+znak ili operacija koju klasa tamo ne može imati
+MSG_RANGE
+raspon klase koji završava prije početka ili ima klasu na kraju
+MSG_STRINGS
+nizovi u obrnutoj klasi
+MSG_PROPERTY
+nema takvog Unicode svojstva ili ovaj ROM nema skupove
+MSG_REPEAT
+kvantifikator bez ičega za ponavljanje
+MSG_COUNT
+broj koji nije napisan cijeli ili završava ispod svog početka
+MSG_SYNTAX
+usamljena uglata ili vitičasta zagrada
+MSG_GROUP
+"(?" iza kojeg nema ničega čime počinje grupa
+MSG_MODIFIER
+modifikatori ponovljeni, nedostaju ili su istodobno dodani i uklonjeni
+MSG_NAME
+ime grupe koje nije ime, korišteno je dvaput ili ne imenuje nijednu grupu
+MSG_BACKREF
+povratna referenca izvan grupa
+MSG_GROUPS
+više od 255 grupa
+MSG_NESTING
+grupe ili klase preduboko jedna u drugoj
+MSG_PAREN
+zagrada bez svog para
+MSG_QUANTIFIERS
+kvantifikatori preduboko jedan u drugom
+MSG_BRACE
+"\\p" ili "\\q" bez vitičastih zagrada
+MSG_SIZE
+uzorak je prevelik
+MSG_UNKNOWN
+uzorak nije uspio (%d)

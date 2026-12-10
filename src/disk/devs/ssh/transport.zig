@@ -122,7 +122,9 @@ comptime {
     if (crypto.GCM_TAG != crypto.POLY1305_TAG) @compileError("ssh.device takes both ciphers' tags to be the same length");
 }
 pub const in_bytes = 4 + packet_max + tag_bytes;
-pub const out_bytes = 16384;
+/// A channel's data packet (32 KiB of data) and the replies beside it:
+/// the unit sends each data packet before the next is made.
+pub const out_bytes = 40 * 1024;
 /// Room a reply needs in the output before another packet is taken in.
 pub const reply_room = 2048;
 /// Room for the messages held while keys are exchanged.
@@ -254,6 +256,16 @@ pub const Transport = struct {
     /// Room for bytes from the peer.
     pub fn inRoom(t: *const Transport) usize {
         return t.in.len - t.in_length;
+    }
+
+    /// The input's free part, for the connection to put the peer's bytes
+    /// straight into; `received` counts what it put.
+    pub fn inFree(t: *Transport) []u8 {
+        return t.in[t.in_length..];
+    }
+
+    pub fn received(t: *Transport, count: usize) void {
+        t.in_length += @min(count, t.inRoom());
     }
 
     /// Bytes from the peer, no more than `inRoom`.
@@ -451,30 +463,39 @@ pub const Transport = struct {
     /// held while keys are exchanged, unless it is one of the transport's
     /// own.
     pub fn send(t: *Transport, payload: []const u8) void {
+        t.sendParts(payload, &.{});
+    }
+
+    /// A packet whose payload is `head` followed by `body`, as `send`
+    /// makes it: the two put into the packet where it is built.
+    pub fn sendParts(t: *Transport, head: []const u8, body: []const u8) void {
         if (t.phase == .ended) return;
-        const kind = payload[0];
+        const payload_length = head.len + body.len;
+        const kind = head[0];
         const transport_message = kind < msg_service_request or (kind >= msg_kexinit and kind <= 49);
         if ((t.kex == .sent or t.kex == .exchanging) and !transport_message) {
-            if (held_bytes - t.held_length < 2 + payload.len) return t.end(reason_protocol_error);
-            t.held[t.held_length] = @truncate(payload.len >> 8);
-            t.held[t.held_length + 1] = @truncate(payload.len);
-            @memcpy(t.held[t.held_length + 2 ..][0..payload.len], payload);
-            t.held_length += 2 + payload.len;
+            if (held_bytes - t.held_length < 2 + payload_length) return t.end(reason_protocol_error);
+            t.held[t.held_length] = @truncate(payload_length >> 8);
+            t.held[t.held_length + 1] = @truncate(payload_length);
+            @memcpy(t.held[t.held_length + 2 ..][0..head.len], head);
+            @memcpy(t.held[t.held_length + 2 + head.len ..][0..body.len], body);
+            t.held_length += 2 + payload_length;
             return;
         }
         const sealed = t.sending.on;
         const block: usize = if (sealed) t.sending.block() else 8;
-        const counted: usize = if (sealed) 1 + payload.len else 4 + 1 + payload.len;
+        const counted: usize = if (sealed) 1 + payload_length else 4 + 1 + payload_length;
         var padding = block - counted % block;
         if (padding < 4) padding += block;
-        const length = 1 + payload.len + padding;
+        const length = 1 + payload_length + padding;
         const total = 4 + length + (if (sealed) tag_bytes else 0);
         if (t.out.len - t.out_length < total) return t.end(reason_protocol_error);
         const packet = t.out[t.out_length..][0..total];
         wire.put32(packet[0..4], @intCast(length));
         packet[4] = @intCast(padding);
-        @memcpy(packet[5..][0..payload.len], payload);
-        t.cb.RandomBytes(packet[5 + payload.len ..].ptr, @intCast(padding));
+        @memcpy(packet[5..][0..head.len], head);
+        @memcpy(packet[5 + head.len ..][0..body.len], body);
+        t.cb.RandomBytes(packet[5 + payload_length ..].ptr, @intCast(padding));
         if (sealed) switch (t.sending.cipher) {
             .chacha => sealChaCha(t.cb, &t.sending, t.send_sequence, packet[0 .. 4 + length], packet[4 + length ..][0..tag_bytes]),
             .aes_gcm => {

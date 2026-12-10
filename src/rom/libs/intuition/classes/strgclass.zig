@@ -20,7 +20,7 @@
 //! **The text is UTF-8.** The buffer, its length and the cursor are
 //! counted in bytes - `STRINGA_MaxChars` is the room in bytes - and the
 //! cursor always stands where a character starts: it steps over a
-//! cluster (`utility.unicode.clusterEnd`) - a letter with its marks, a
+//! cluster (unicode.library's `ClusterEnd`) - a letter with its marks, a
 //! syllable whose consonants a virama joins, a sequence a joiner holds
 //! together - Delete takes a cluster out and Backspace one character,
 //! the one last typed and not the cluster it belongs to, and a
@@ -183,8 +183,8 @@ fn charLength(text: [*]const u8, len: u32, at: u32) u32 {
 /// The bytes the cluster at `at` of `text` (`len` bytes, `at` before
 /// its end) takes: the character there with what Unicode keeps with it,
 /// which is what the cursor covers.
-fn clusterLength(text: [*]const u8, len: u32, at: u32) u32 {
-    return @intCast(utility.unicode.clusterEnd(text[0..len], at) - at);
+fn clusterLength(ib: *IntuitionBase, text: [*]const u8, len: u32, at: u32) u32 {
+    return @intCast(ib.unicode_base.ClusterEnd(text, len, at) - at);
 }
 
 /// Where the character before `at` (above 0) starts.
@@ -194,8 +194,8 @@ fn charBefore(text: [*]const u8, at: u32) u32 {
 
 /// Where the cluster before `at` (above 0) starts: the one the last
 /// byte before `at` is in.
-fn clusterBefore(text: [*]const u8, at: u32) u32 {
-    return @intCast(utility.unicode.clusterStart(text[0..at], at - 1));
+fn clusterBefore(ib: *IntuitionBase, text: [*]const u8, at: u32) u32 {
+    return @intCast(ib.unicode_base.ClusterStart(text, at, at - 1));
 }
 
 /// How many characters the first `len` bytes of `text` hold.
@@ -359,9 +359,9 @@ fn workTake(w: *sg.SGWork, at: u32) void {
 
 /// Takes the character at `at` out of the work together with the marks
 /// after it.
-fn workTakeCluster(w: *sg.SGWork, at: u32) void {
+fn workTakeCluster(ib: *IntuitionBase, w: *sg.SGWork, at: u32) void {
     if (at >= w.num_chars) return;
-    const left = w.num_chars - clusterLength(w.work_buffer, w.num_chars, at);
+    const left = w.num_chars - clusterLength(ib, w.work_buffer, w.num_chars, at);
     while (w.num_chars > left) workTake(w, at);
 }
 
@@ -379,7 +379,8 @@ fn workTakeCluster(w: *sg.SGWork, at: u32) void {
 /// A character typed by no key (`IECLASS_CHARACTER`) goes in as a key's
 /// does; its event's code is a code point and names no key.
 pub fn defaultEdit(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
-    _ = hook;
+    // The hook is the library's own: its base holds it.
+    const ib: *IntuitionBase = @alignCast(@fieldParentPtr("default_edit_hook", hook));
     const w: *sg.SGWork = @ptrCast(@alignCast(object orelse return 0));
     const command: *const u32 = @ptrCast(@alignCast(message orelse return 0));
     if (command.* != sg.SGH_KEY) return 0;
@@ -390,8 +391,8 @@ pub fn defaultEdit(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaqu
     if (e.class == ie.IECLASS_RAWKEY) switch (e.code) {
         raw_left, raw_right, raw_home, raw_end => {
             w.buffer_pos = switch (e.code) {
-                raw_left => if (shifted or w.buffer_pos == 0) 0 else clusterBefore(w.work_buffer, w.buffer_pos),
-                raw_right => if (shifted or w.buffer_pos >= w.num_chars) w.num_chars else w.buffer_pos + clusterLength(w.work_buffer, w.num_chars, w.buffer_pos),
+                raw_left => if (shifted or w.buffer_pos == 0) 0 else clusterBefore(ib, w.work_buffer, w.buffer_pos),
+                raw_right => if (shifted or w.buffer_pos >= w.num_chars) w.num_chars else w.buffer_pos + clusterLength(ib, w.work_buffer, w.num_chars, w.buffer_pos),
                 raw_home => 0,
                 else => w.num_chars,
             };
@@ -404,7 +405,7 @@ pub fn defaultEdit(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaqu
             if (shifted) {
                 w.num_chars = w.buffer_pos;
                 w.work_buffer[w.num_chars] = 0;
-            } else workTakeCluster(w, w.buffer_pos);
+            } else workTakeCluster(ib, w, w.buffer_pos);
             w.edit_op = sg.EO_DELFORWARD;
             return 1;
         },
@@ -463,7 +464,7 @@ pub fn defaultEdit(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaqu
         },
         0x7F => {
             if (fixed or w.buffer_pos >= w.num_chars) return 1;
-            workTakeCluster(w, w.buffer_pos);
+            workTakeCluster(ib, w, w.buffer_pos);
             w.edit_op = sg.EO_DELFORWARD;
         },
         else => {
@@ -613,7 +614,7 @@ fn render(ib: *IntuitionBase, cl: *Class, o: *Object, gi: ?*classusr.GadgetInfo,
     const shown_end = view.first + shown;
     const before = gb.TextOffsetToX(rp, text + view.first, shown, view.cursor - view.first);
     const cursor_x = left + before;
-    const under = if (past_end or view.cursor >= shown_end) 0 else @min(clusterLength(text, view.len, view.cursor), shown_end - view.cursor);
+    const under = if (past_end or view.cursor >= shown_end) 0 else @min(clusterLength(ib, text, view.len, view.cursor), shown_end - view.cursor);
     const cursor_w: i32 = if (past_end) space_w else gb.TextOffsetToX(rp, text + view.first, shown, view.cursor - view.first + under) - before;
     d.box(gb, rp, cursor_x, top, @max(cursor_w, 1), @intCast(height), ink);
     if (under > 0 and cursor_w > 0) {
@@ -966,6 +967,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const p = own(cl, obj);
             p.* = .{};
             _ = takeTags(ib, p, set.attr_list, true);
+            // The text pointer over it, unless it is made without
+            // (`GA_HoverMoves` false).
+            if (ib.utility_base.GetTagData(gc.GA_HoverMoves, 1, set.attr_list) != 0) {
+                gadgetclass.gadgetOf(ib, obj).flags |= gc.GFLG_HOVERMOVES;
+            }
 
             // Given up on through the superclass, not through this object's
             // own class: its instance data is half set up, and its own
@@ -1056,6 +1062,8 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             ask.domain = domain(ib, cl, o.?, ask.gadget_info, ask.which);
             return 1;
         },
+        // The pointer over it is the text pointer: it is typed into.
+        gc.GM_HOVER => return intuition.windows.POINTERTYPE_TEXT,
         gc.GM_HITTEST => {
             const ht: *gc.GpHitTest = @ptrCast(@alignCast(msg));
             const b = boxOf(ib, o.?, ht.gadget_info);

@@ -58,6 +58,7 @@ const testing = std.testing;
 const kexec = @import("../exec/exec.zig");
 const kgpio = @import("../../resources/gpio/gpio.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const kdos = @import("../dos/dos.zig");
 const FindBoardPart = @import("part/findboardpart.zig").FindBoardPart;
 const SystemTags = @import("part/systemtags.zig").SystemTags;
@@ -218,6 +219,7 @@ const Board = struct {
 /// `board` - or on no board at all.
 fn setUp(board: ?*Board) !*ExpansionBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     if (board) |it| {
         it.build();
@@ -482,7 +484,7 @@ test "MakeDosNode: the node, its startup message and its environment in one allo
     try testing.expectEqual(@as(u32, 3583), startup.environ.?.high_cyl);
     // No handler named yet; the stack and priority a file system gets.
     try testing.expectEqual(@as(?[*:0]const u8, null), node.misc.handler.handler);
-    try testing.expectEqual(@as(u32, 16 * 1024), node.misc.handler.stack_size);
+    try testing.expectEqual(@as(u32, 4096 * @sizeOf(usize)), node.misc.handler.stack_size);
     // One allocation: FreeVec takes all of it, as FreeDosEntry would.
     kexec.FreeVec(kexec.SysBase, node);
     try tearDown(eb);

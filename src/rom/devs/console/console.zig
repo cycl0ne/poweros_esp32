@@ -61,13 +61,14 @@ const IntuitionBase = sdk.interface.intuition.IntuitionBase;
 const LayersBase = sdk.interface.layers.LayersBase;
 const KeymapBase = sdk.interface.keymap.KeymapBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const term = @import("term.zig");
 const render = @import("render.zig");
 
 pub const DEVICE_NAME = con.CONSOLENAME;
 const DEVICE_VERSION = 0;
-const DEVICE_REVISION = 15;
-const BUILD_DATE = "18.11.2026";
+const DEVICE_REVISION = 16;
+const BUILD_DATE = "08.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -90,6 +91,8 @@ const ring_size = 512;
 const max_snip = 4096;
 /// utility.library, for CallHookPkt.
 const UTILITY_VERSION = 1;
+/// unicode.library, for the cells a character takes.
+const UNICODE_VERSION = 1;
 /// How many pointer events wait for the console's task.
 const pointer_ring: u32 = 16;
 /// The `io_Length` that says the data runs to a NUL instead of for a
@@ -229,6 +232,9 @@ pub const ConsoleBase = extern struct {
     layers_base: *LayersBase,
     keymap_base: *KeymapBase,
     utility_base: *UtilityBase,
+    /// What its terminals ask of a character: the cells it takes, and
+    /// whether a mark goes with the character before it.
+    unicode_base: *UnicodeBase,
     /// The units, and the semaphore that guards the list.
     units: exec.List = .{},
     list_lock: exec.SignalSemaphore = .{ .link = .{ .type = .signalsem } },
@@ -462,7 +468,7 @@ fn setView(u: *Unit, want: u32, again: bool) void {
     if (u.view_cells == null) {
         const memory = u.base.sys_base.AllocMem(u.cell_count * @sizeOf(term.Cell), exec.MEMF_ANY) orelse return;
         u.view_cells = @ptrCast(@alignCast(memory));
-        u.view_grid = term.Term.init(u.view_cells.?[0..u.cell_count], u.grid.cols, u.grid.rows);
+        u.view_grid = term.Term.init(u.base.unicode_base, u.view_cells.?[0..u.cell_count], u.grid.cols, u.grid.rows);
     }
     u.selecting = 0;
     u.view = back;
@@ -1633,8 +1639,8 @@ fn makeUnit(cb: *ConsoleBase, window: *wn.Window, unit_type: i32, flags: u32) ?*
         .window = window,
         .layer = @ptrFromInt(windowAttr(cb, window, wn.WA_Layer)),
         .rp = rp,
-        .grid = term.Term.init(grid[0..count], g.cols, g.rows),
-        .view_grid = term.Term.init(grid[0..0], 0, 0),
+        .grid = term.Term.init(cb.unicode_base, grid[0..count], g.cols, g.rows),
+        .view_grid = term.Term.init(cb.unicode_base, grid[0..0], 0, 0),
         .cells = grid,
         .cell_count = count,
         .key_map = cb.keymap_base.AskKeyMapDefault().*,
@@ -1749,11 +1755,20 @@ fn init(dev: *exec.Device, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(
         sys_base.CloseLibrary(gfx);
         return null;
     };
+    const uni = sys_base.OpenLibrary(sdk.interface.unicode.NAME, UNICODE_VERSION) orelse {
+        sys_base.CloseLibrary(util);
+        sys_base.CloseLibrary(key);
+        sys_base.CloseLibrary(lay);
+        sys_base.CloseLibrary(int);
+        sys_base.CloseLibrary(gfx);
+        return null;
+    };
     cb.graphics_base = @ptrCast(gfx);
     cb.intuition_base = @ptrCast(int);
     cb.layers_base = @ptrCast(lay);
     cb.keymap_base = @ptrCast(key);
     cb.utility_base = @ptrCast(util);
+    cb.unicode_base = @ptrCast(uni);
     cb.snip_hooks.init();
     cb.units.init(.unknown);
     sys_base.InitSemaphore(&cb.list_lock);

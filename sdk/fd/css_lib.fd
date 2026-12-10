@@ -22,7 +22,7 @@ bool ImportSheet(*css.Sheet sheet, u32 index, *css.Sheet imported)
 /// A declaration block given back. Null does nothing.
 void DisposeDeclarations(?*css.Declarations declarations)
 // Cascades
-/// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
+/// A cascade for a screen (CSSA_Width, CSSA_Height, CSSA_Scheme, CSSA_Dpi, CSSA_FontSize, CSSA_MonospaceSize, CSSA_Palette, CSSA_FontHook, CSSA_Quirks, CSSA_Language); null without the memory.
 ?*css.Cascade CreateCascadeTagList(?[*]const utility.TagItem tags)
 /// A cascade and every style it made given back; its sheets stay the caller's. Null does nothing.
 void DisposeCascade(?*css.Cascade cascade)
@@ -55,3 +55,39 @@ bool MarkElement(*css.Cascade cascade, *const css.Element element)
 u32 CascadeMarkWords(*const css.Cascade cascade)
 /// A calculation of a style (`min(10%, 3em)` ...) worked out, its percentages of `basis`, in pixels.
 f32 CalcValue(*const css.Calc calc, f32 basis)
+// Since 1.2: presentational hints, shadow trees
+/// An element's presentational hints (SVG's presentation attributes ...) read into a declaration block, each value alone as its property's; null without the memory.
+?*css.Declarations ParseHints([*]const css.Hint hints, u32 count)
+/// A shadow tree entered: the selectors see nothing outside it, its top elements inherit from `host` or the element entered last; false without the memory.
+bool EnterShadowTree(*css.Cascade cascade, ?*const css.Style host)
+/// The shadow tree entered last left.
+void LeaveShadowTree(*css.Cascade cascade)
+// Since 1.3: a selector on its own that looks ahead
+/// A selector list whose questions about what comes after an element - `:has()` ... - the walk that looks ahead answers with the sheets', so that MatchSelector answers them; false without the memory.
+bool AddSelector(*css.Cascade cascade, *const css.Selector selector)
+/// The element entered last made `:scope` to MatchSelector until it is left; before it, `:scope` is the root.
+void ScopeElement(*css.Cascade cascade)
+// Since 1.5: the system's colours
+/// A system colour (CSSSC_CANVAS ...) as the element styled `element` has it: the cascade's palette, light or dark as the element's colour scheme is used; null for the scheme the user prefers. 0xAARRGGBB; 0 for a colour it does not know.
+u32 SystemColour(*const css.Cascade cascade, ?*const css.Style element, u32 colour)
+// Since 1.7: the first line and the first letter
+/// The element entered last styled again (CSSPE_NONE) or its ::before, ::after or ::selection, or the ::first-line or ::first-letter of the element `up` levels above it, as if it inherited from `parent`; null where no rule names that pseudo-element, and without the memory.
+?*const css.Style StyleOver(*css.Cascade cascade, u32 pseudo, u32 up, *const css.Style parent)
+// Since 1.9: a picture's sources
+/// Whether a media query list, as `<source media>` or `matchMedia()` writes it, holds for the cascade's screen; an empty list does. False for one it cannot read, and without the memory.
+bool MatchMediaA(*css.Cascade cascade, [*:0]const u8 query)
+/// The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels: its first entry whose media condition holds, its length worked out; -1 where none does (the caller takes the viewport's width), and without the memory.
+f32 SourceSizeA(*css.Cascade cascade, [*:0]const u8 sizes)
+// Since 1.12: a page's own fonts
+/// The `index`th face of the cascade's `@font-face` rules that hold, in their order, with a family and a source the library answers for; null past the last, and without the memory to put the sheets in order. The cascade's until its sheets are put in order again.
+?*const css.FontFace FontFace(*css.Cascade cascade, u32 index)
+// Since 1.14: what a state reaches
+/// The elements whose styles a change of `states` of the element `element` describes may change, as `css.CSSSE_*` or'd: itself, those inside it, its later siblings, any; 0 for none. The element's own states are not read.
+u32 StateEffects(*css.Cascade cascade, *const css.Element element, *const css.ElementState states)
+/// The walk begun again, the styles the cascade answered kept: an element styled as before is answered the same style. Kept until `ResetCascade`.
+void RestartCascade(*css.Cascade cascade)
+// Since 1.17: transitions
+/// The element's transitions kept up as its style changes from `before` to `after` at `element.time`: those done ended, those of properties `after` no longer transitions cancelled, and one started for each property `after` transitions whose value changed; `element.transitions` made, changed or given back. True while one runs. With `before` the same as `after` it only ends what is done.
+bool StartTransitions(*css.Cascade cascade, *css.Element element, *const css.Style before, *const css.Style after)
+/// The transitions given back; null is none.
+void FreeTransitions(*css.Cascade cascade, ?*css.Transitions transitions)

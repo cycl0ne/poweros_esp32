@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! A glyph of colour layers read into the steps that draw it, from the
-//! font's `COLR` table and the first palette of its `CPAL`: what
+//! font's `COLR` table and the palette of its `CPAL` the outline was
+//! opened in (the first, unless `TTA_Palette` named another), with the
+//! colours `TTA_PaletteColours` replaced: what
 //! `GlyphPaints` hands out, and a tool on the host reads (`outlines.zig`).
 //!
 //! **A glyph of the table's first version** is a list of layers, each a
@@ -136,8 +138,10 @@ const Colr = struct {
         return (@as(f32, @floatFromInt(@as(i32, @bitCast(colr.long(at))))) + delta) / 65536;
     }
 
-    /// A stop's colour: the first palette's `index`, its alpha times
-    /// `alpha`; the text's for 0xFFFF and for one the palette lacks.
+    /// A stop's colour: the outline's palette's `index` (`TTA_Palette`,
+    /// the first by default), or the colour that replaces it
+    /// (`TTA_PaletteColours`), its alpha times `alpha`; the text's for
+    /// 0xFFFF and for one the palette lacks.
     fn colourOf(colr: *const Colr, index: u16, alpha: f32, step: *PaintStep) void {
         step.flags = truetype.STEPF_FOREGROUND;
         step.red = 0;
@@ -150,7 +154,20 @@ const Colr = struct {
         const entries: u32 = _outline.wordIn(font, cpal, 2);
         const records: u32 = _outline.wordIn(font, cpal, 6);
         if (_outline.wordIn(font, cpal, 4) == 0 or index >= entries) return;
-        const record = @as(u32, _outline.wordIn(font, cpal, 12)) + index;
+        // The later of two for one entry counts.
+        var o = font.overrides.len;
+        while (o > 0) {
+            o -= 1;
+            const given = font.overrides[o];
+            if (given.index != index) continue;
+            step.flags = 0;
+            step.red = @as(f32, @floatFromInt(given.rgba >> 24)) / 255;
+            step.green = @as(f32, @floatFromInt((given.rgba >> 16) & 0xFF)) / 255;
+            step.blue = @as(f32, @floatFromInt((given.rgba >> 8) & 0xFF)) / 255;
+            step.alpha = @as(f32, @floatFromInt(given.rgba & 0xFF)) / 255 * alpha;
+            return;
+        }
+        const record = @as(u32, _outline.wordIn(font, cpal, 12 + 2 * @as(u32, font.palette))) + index;
         if (record >= records) return;
         const at = _outline.longIn(font, cpal, 8) +| record *| 4;
         if (at >= cpal.len or cpal.len - at < 4) return;
@@ -162,6 +179,29 @@ const Colr = struct {
         step.alpha = @as(f32, @floatFromInt(_outline.byteIn(font, cpal, at + 3))) / 255 * alpha;
     }
 };
+
+/// Which palette of the font's `CPAL` table `asked` names
+/// (`TTA_Palette`): a number the font has a palette of, or the first it
+/// marks for a light or a dark ground (`PALETTE_LIGHT`,
+/// `PALETTE_DARK`, from version 1's palette types); 0 otherwise.
+pub fn paletteOf(font: *const Font, asked: usize) u16 {
+    const cpal = _outline.findTable(font, "CPAL") orelse return 0;
+    const count: u32 = _outline.wordIn(font, cpal, 4);
+    if (asked < count) return @intCast(asked);
+    const mark: u32 = switch (asked) {
+        truetype.PALETTE_LIGHT => 1,
+        truetype.PALETTE_DARK => 2,
+        else => return 0,
+    };
+    if (_outline.wordIn(font, cpal, 0) < 1) return 0;
+    const types = _outline.longIn(font, cpal, 12 + 2 * count);
+    if (types == 0) return 0;
+    var palette: u32 = 0;
+    while (palette < count) : (palette += 1) {
+        if (_outline.longIn(font, cpal, types +| palette * 4) & mark != 0) return @intCast(palette);
+    }
+    return 0;
+}
 
 /// The steps written as far as there is room, and counted all the way.
 const Writer = struct {

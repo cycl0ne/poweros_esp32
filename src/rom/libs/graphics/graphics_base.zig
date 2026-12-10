@@ -7,6 +7,7 @@ const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const RtgBase = sdk.interface.rtg.RtgBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const RtgBoard = sdk.rtg.RtgBoard;
 
 /// The base: everything about the library that can change.
@@ -36,6 +37,10 @@ pub const GraphicsBase = extern struct {
     /// are its, and so is the engine a board offers. This is what keeps
     /// rtg off the caller's side of the fence.
     rtg_base: *RtgBase,
+    /// unicode.library, opened by the init and kept: a text is cut into
+    /// its clusters, a letter and its mark put together and a bracket
+    /// mirrored by its calls.
+    unicode_base: *UnicodeBase,
     /// Every font the library knows, the three in this ROM to begin with.
     /// A list rather than an array because something that loads one from a
     /// file will add to it, and `OpenFont` should not have to change when

@@ -9,8 +9,8 @@ const _screen = @import("_screen.zig");
 const Screen = _screen.Screen;
 const findPublic = _screen.findPublic;
 const leave = _screen.leave;
-const lock = _screen.lock;
-const unlock = _screen.unlock;
+const pubLock = _screen.pubLock;
+const pubUnlock = _screen.pubUnlock;
 
 /// Unlocks a public screen.
 ///
@@ -35,7 +35,7 @@ const unlock = _screen.unlock;
 /// `SA_PubSig` if it asked for it.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the public screens' semaphore, not the screen list's.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -58,8 +58,8 @@ const unlock = _screen.unlock;
 /// ib.UnlockPubScreen(null, screen);
 /// ```
 pub fn UnlockPubScreen(ib: *IntuitionBase, name: ?[*:0]const u8, screen: ?*Screen) void {
-    lock(ib);
-    defer unlock(ib);
+    pubLock(ib);
+    defer pubUnlock(ib);
     const s = if (screen) |given| given else if (name) |wanted| (findPublic(ib, wanted) orelse return) else (ib.default_pub orelse findPublic(ib, sc.WBENCHNAME) orelse return);
     leave(ib, s);
 }

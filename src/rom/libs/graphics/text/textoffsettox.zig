@@ -18,19 +18,27 @@ const utf8 = sdk.utility.utf8;
 ///     count: u32, offset: u32) i32
 /// ```
 ///
-/// SINCE: 0.42. LVO -352.
+/// SINCE: 0.42, letter and word spacing since 0.58: a place lies past
+/// the spacing of the clusters before it; a text read from right to left
+/// since 0.61, a text in a column since 0.65, a text set from advances
+/// in 64ths since 0.67. LVO -352.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style, text direction and text
+///   orientation decide the answer.
 /// - `string` - the whole text as `Text` is given it, UTF-8.
 /// - `count` - its length in bytes.
 /// - `offset` - the byte the place is before: where a character starts.
 ///   At `count` or past it, the place after the text.
 ///
 /// RESULT:
-/// How many pixels right of the text's starting point the place is: 0
-/// before the first character, what `TextLength` answers after the last.
-/// With no font set the answer is 0 and the error is `GERR_NO_FONT`.
+/// How many pixels the place is from the text's starting point, the way
+/// the text reads: right of its left end, or left of its right end for a
+/// text read from right to left; in a column, along it from the point.
+/// 0 before the first character, what `TextLength` answers after the
+/// last. With no font set the answer is 0 and the error is
+/// `GERR_NO_FONT`; for a text in a column that could not be laid out, 0
+/// and `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// The text is laid out as `Text` draws it, the whole of it, and the
@@ -48,6 +56,13 @@ const utf8 = sdk.utility.utf8;
 ///
 /// In a font that does not shape its text every character is a cluster
 /// of its own and the place is the advances before it added up.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is laid out as `Text` draws it from where its point stands,
+/// and the place is told from the cursor - past which the point stands
+/// by its fraction (`RPTAG_TextFraction`) - in the whole pixels it is
+/// drawn at, the way the text reads: before the first character, the
+/// pixel the point rounds to.
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
@@ -70,8 +85,14 @@ const utf8 = sdk.utility.utf8;
 ///   are placed with this, and the text is drawn in one `Text` call. A
 ///   piece drawn by itself at the place answered here is shaped by
 ///   itself: its first letter is not kerned against the one before.
-/// - The place is counted from the starting point, the direction
-///   `RPTAG_TextDirection` names notwithstanding.
+/// - A text read from right to left (`RPTAG_TextDirection`, since 0.61)
+///   is laid out as `Text` draws it, from its right end, and the place
+///   counted leftwards from there: a cursor in it stands at the point
+///   less the answer.
+/// - A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid
+///   out as `Text` sets it there and the place counted along the column
+///   the way the text reads: a cursor in a column read down stands the
+///   answer below the point, in one read up the answer above it.
 /// - Without memory for the glyphs the answer is the one of a font that
 ///   does not shape.
 ///
@@ -95,16 +116,25 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
         return 0;
     };
     const bytes = string[0..count];
-    if (shaped.wanted(font)) {
-        if (shaped.layOut(gb, font, string, count)) |line| {
+    const spacing = _text.spacingOf(rp);
+    const way = _text.wayOf(rp);
+    if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            return shaped.xOf(font, rp.text_style, line.placed, bytes, offset);
+            shaped.spaceOut(line.placed, bytes, spacing, way);
+            // Counted in the order the text is read.
+            if (way.rtl) shaped.reverseClusters(line.placed);
+            return shaped.xOf(gb, font, rp.text_style, line.placed, bytes, offset) + way.leadRead();
+        }
+        if (way.column() and count != 0) {
+            rp.last_error = graphics.GERR_NO_MEMORY;
+            return 0;
         }
     }
     // Each character by itself: the advances of the ones that start
     // before the byte.
     var look = _text.lookOf(font, font, rp.text_style);
-    var pen: i32 = 0;
+    var pen: i32 = way.leadRead();
     var at: usize = 0;
     while (at < bytes.len and at < offset) {
         const found = _text.glyphOf(gb, font, _text.nextChar(gb, font, bytes, &at));

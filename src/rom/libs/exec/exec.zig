@@ -35,6 +35,8 @@ const _workers = @import("task/_workers.zig");
 const exec_base = @import("exec_base.zig");
 /// Memory regions, pools and the allocation trace (memory/).
 const _memory = @import("memory/_memory.zig");
+const _index = @import("memory/_index.zig");
+const _spares = @import("memory/_spares.zig");
 /// The allocation trace the shell reads and sets, in the base
 /// (`ExecBase.mem_trace`).
 pub const Trace = _memory.Trace;
@@ -500,10 +502,15 @@ pub const BOOTF_LOGDEBUG: u32 = 1 << 1;
 ///   state beside it.
 pub fn allocateExecBlock(mh: *MemHeader, bytes: usize) ?*anyopaque {
     const whole = _memory.wholeSize(bytes, false) orelse return null;
-    const no_base: *ExecBase = undefined; // Allocate never reads it
-    const chunk = Allocate(no_base, mh, whole) orelse return null;
-    return _memory.markBlock(chunk, whole, sdk.exec.MEMOWNER_SYSTEM, sdk.exec.MEMF_SYSTEM, false);
+    const at = _index.take(mh, whole, false) orelse return null;
+    return _memory.markBlock(@ptrFromInt(at), whole, sdk.exec.MEMOWNER_SYSTEM, sdk.exec.MEMF_SYSTEM, false, false);
 }
+
+/// A region for exec's memory list before exec exists: its MemHeader and
+/// the index its free space is kept in (`_index.create`). The kernel's
+/// bootstrap makes each of the board's regions with it; AddMemList the
+/// rest.
+pub const createRegion = _index.create;
 
 /// Take exec.library down again, giving its memory back to its region.
 /// Host tests only; every other library must be gone already.
@@ -523,16 +530,16 @@ pub fn deinit() void {
             // say where it is and how much of it there is.
             const cpus_header = sdk.exec.MemBlock.of(sys.cpus_block.?);
             const cpus_whole = _memory.alignUp(exec_base.coresStateSize(sys.cores_state), MEM_BLOCKSIZE) + MEM_BLOCKSIZE;
-            cpus_header.size = 0;
-            SysBase.iface().Deallocate(mh, cpus_header, cpus_whole);
+            cpus_header.size &= sdk.exec.MEMBF_PREVFREE;
+            _index.give(mh, @intFromPtr(cpus_header), cpus_whole, false);
             // Through the table like everything else: the vector is read
             // before the call, and what it frees is the memory holding
             // both the table and SysBase, so nothing may use either after.
             // The block goes with its MemBlock, as allocateExecBlock made it.
             const header = sdk.exec.MemBlock.of(@ptrFromInt(start));
             const whole = _memory.alignUp(size, MEM_BLOCKSIZE) + MEM_BLOCKSIZE;
-            header.size = 0;
-            return SysBase.iface().Deallocate(mh, header, whole);
+            header.size &= sdk.exec.MEMBF_PREVFREE;
+            return _index.give(mh, @intFromPtr(header), whole, false);
         }
     }
 }
@@ -625,6 +632,8 @@ test {
     _ = @import("library/setramlib.zig");
     _ = @import("library/ramlib.zig");
     _ = @import("memory/_memory.zig");
+    _ = @import("memory/_index.zig");
+    _ = @import("memory/_spares.zig");
     _ = @import("memory/creatememheader.zig");
     _ = @import("memory/allocate.zig");
     _ = @import("memory/deallocate.zig");
@@ -735,12 +744,13 @@ test {
     _ = @import("library/openresource.zig");
 }
 
-var test_ram: [96 * 1024]u8 align(16) = undefined;
+var test_ram: [160 * 1024]u8 align(16) = undefined;
 var test_ram_free: usize = 0;
 
-/// exec with 96 KiB of test RAM. It claims no attribute and sits at the
-/// lowest priority, so a region a test adds itself is always picked first.
-/// Also for the tests of the other libraries.
+/// exec with 160 KiB of test RAM, 32 KiB of it the idle task's stack. It
+/// claims no attribute and sits at the lowest priority, so a region a test
+/// adds itself is always picked first. Also for the tests of the other
+/// libraries.
 pub fn setUp() !void {
     try testBoot(&.{.{
         .name = "test ram",
@@ -768,7 +778,7 @@ fn testBoot(regions: []const MemRegion, boot: ?*const BootInfo) error{OutOfMemor
     // The tests run on one core, so there is one core's state.
     var cpus: ?*anyopaque = null;
     for (regions) |r| {
-        const mh = CreateMemHeader(no_base, r.size, r.attributes, r.pri, r.base, r.name) orelse continue;
+        const mh = createRegion(r.size, r.attributes, r.pri, r.base, r.name) orelse continue;
         if (block == null) {
             block = allocateExecBlock(mh, sizes.neg + sizes.pos);
             if (block != null) cpus = allocateExecBlock(mh, exec_base.coresStateSize(1));
@@ -930,7 +940,8 @@ test "the low-memory flush expunges one idle library per call, and passes over a
 /// came with FLUSH_EXPUNGING.
 const FlushLog = struct {
     stages: [8]u32 = undefined,
-    names: [8][*:0]const u8 = undefined,
+    /// Copied as they are told: a library's name goes with its memory.
+    names: [8][32:0]u8 = undefined,
     told: usize = 0,
     named: usize = 0,
 };
@@ -940,7 +951,10 @@ fn flushTold(_: *sdk.interface.exec.ExecBase, hook: *FlushHook, stage: u32, name
     log.stages[log.told] = stage;
     log.told += 1;
     if (name) |named| {
-        log.names[log.named] = named;
+        const span = std.mem.span(named);
+        const kept = @min(span.len, 32);
+        @memcpy(log.names[log.named][0..kept], span[0..kept]);
+        log.names[log.named][kept] = 0;
         log.named += 1;
     }
 }
@@ -977,9 +991,9 @@ test "FlushMemory: each idle library tried once, the hook told before and after,
     const told = [_]u32{ FLUSH_EXPUNGING, FLUSH_KEPT, FLUSH_EXPUNGING, FLUSH_GONE, FLUSH_EXPUNGING, FLUSH_GONE };
     try testing.expectEqualSlices(u32, &told, log.stages[0..log.told]);
     try testing.expectEqual(@as(usize, 3), log.named);
-    try testing.expectEqualStrings(LIBRARY_NAME, std.mem.span(log.names[0]));
-    try testing.expectEqualStrings("first.library", std.mem.span(log.names[1]));
-    try testing.expectEqualStrings("second.library", std.mem.span(log.names[2]));
+    try testing.expectEqualStrings(LIBRARY_NAME, std.mem.sliceTo(&log.names[0], 0));
+    try testing.expectEqualStrings("first.library", std.mem.sliceTo(&log.names[1], 0));
+    try testing.expectEqualStrings("second.library", std.mem.sliceTo(&log.names[2], 0));
 
     // Nothing left to free: nothing gained, and without a hook nothing told.
     try testing.expectEqual(@as(usize, 0), FlushMemory(SysBase, null));
@@ -1712,6 +1726,56 @@ test "FreeMem refuses a block that is not in use, and a size that is not the blo
     try expectNoLeaks();
 }
 
+test "each core's spares: a small block given back is handed out again, counted as free, refused twice, given back" {
+    try setUp();
+    defer deinit();
+    FakeAlert.install();
+    defer FakeAlert.uninstall();
+    const ram = testRam();
+    _spares.start(SysBase);
+    try testing.expectEqual(ram, SysBase.spare_region.?);
+    const whole = _memory.alignUp(100, MEM_BLOCKSIZE) + MEM_BLOCKSIZE;
+
+    // The first block of a size: a batch from the region, the rest kept.
+    const a = AllocMem(SysBase, 100, MEMF_ANY).?;
+    try testing.expectEqual(sdk.exec.MEMOWNER_SYSTEM, sdk.exec.MemBlock.of(a).owner);
+    try testing.expectEqual((_spares.batch - 1) * whole, _spares.held(SysBase));
+    // Given back, kept, and counted as free; taken again, the same block,
+    // cleared as asked.
+    FreeMem(SysBase, a, 100);
+    try testing.expectEqual(sdk.exec.MEMOWNER_SPARE, sdk.exec.MemBlock.of(a).owner);
+    try testing.expectEqual(_spares.batch * whole, _spares.held(SysBase));
+    try testing.expectEqual(@as(usize, ram.free) + _spares.held(SysBase), AvailMem(SysBase, MEMF_ANY));
+    const b = AllocMem(SysBase, 100, MEMF_ANY | MEMF_CLEAR).?;
+    try testing.expectEqual(a, b);
+    const bytes: [*]const u8 = @ptrCast(b);
+    try testing.expect(std.mem.allEqual(u8, bytes[0..100], 0));
+    // Kept again, then freed once more: refused, and still kept.
+    FreeMem(SysBase, b, 100);
+    FreeMem(SysBase, b, 100);
+    try testing.expectEqual(@as(u32, 1), FakeAlert.count);
+    try testing.expectEqual(sdk.exec.AN_FreeTwice, FakeAlert.last_num);
+    try testing.expectEqual(_spares.batch * whole, _spares.held(SysBase));
+    // A private block goes to the region, not to the spares.
+    const private = AllocMem(SysBase, 100, MEMF_ANY | MEMF_PRIVATE).?;
+    const held = _spares.held(SysBase);
+    FreeMem(SysBase, private, 100);
+    try testing.expectEqual(held, _spares.held(SysBase));
+    // More of a size than are kept: the rest back to the region.
+    var blocks: [2 * _spares.depth + 1]*anyopaque = undefined;
+    for (&blocks) |*slot| slot.* = AllocMem(SysBase, 40, MEMF_ANY).?;
+    for (blocks) |block| FreeMem(SysBase, block, 40);
+    const class = _spares.classOf(_memory.alignUp(40, MEM_BLOCKSIZE) + MEM_BLOCKSIZE).?;
+    try testing.expect(SysBase.cpu().spares.?.counts[class] <= _spares.depth);
+    try _index.expectConsistent(ram);
+    // All given back: the region as it was.
+    _spares.flush(SysBase);
+    try testing.expectEqual(@as(usize, 0), _spares.held(SysBase));
+    try _index.expectConsistent(ram);
+    _spares.stop(SysBase);
+    try expectNoLeaks();
+}
+
 test "tasks get numbers, own their own block, and exec's own tasks are the system's" {
     try setUp();
     defer deinit();
@@ -2085,7 +2149,7 @@ test "RegionWalk: a region's blocks and free space in order, and where it is dam
 
     FreeMem(SysBase, last, 64);
     FreeMem(SysBase, first, 40);
-    try _memory.expectOneChunk(region);
+    try _index.expectWhole(region);
     try expectNoLeaks();
 }
 
@@ -2298,7 +2362,8 @@ test "memory handlers: priority order, MEM_TRY_AGAIN with recycle, MEM_ALL_DONE"
     try setUp();
     defer deinit();
 
-    var internal_buf: [1024]u8 align(16) = undefined;
+    // Room for the region's index and the blocks below.
+    var internal_buf: [2048]u8 align(16) = undefined;
     _ = AddMemList(SysBase, internal_buf.len, MEMF_INTERNAL, 0, &internal_buf, "internal").?;
 
     var nothing_log: HandlerLog = .{};
@@ -5251,6 +5316,8 @@ test "system start: ROM scan, single-task stage; the exec task runs cold start a
     const dev: *Device = @fieldParentPtr("node", FindName(SysBase, &SysBase.device_list, "test.device").?);
     _ = RemDevice(SysBase, dev);
     _resident.deinitResidents(SysBase);
+    // The cores' spares multitasking made, and what they keep.
+    _spares.stop(SysBase);
     try expectNoLeaks();
 }
 

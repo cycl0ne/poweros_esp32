@@ -16,7 +16,11 @@
 //! takes the border's colours: what shows beside the knob is the border,
 //! and while the window is not the active one the knob is the inactive
 //! border's colour as well, told apart by its edge alone - with a frame of
-//! its own or without.
+//! its own or without. A bar of the old look keeps its own colours there.
+//!
+//! **In a window that is not the active one** the knob of every other bar
+//! is drawn in the grey of its colour, as whatever shows a value is
+//! (`DRIF_INACTIVE` on the DrawInfo the window's gadgets are handed).
 
 const sdk = @import("sdk");
 const utility = sdk.utility;

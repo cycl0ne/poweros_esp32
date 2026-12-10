@@ -13,7 +13,6 @@
 //! may hold it.
 
 const sdk = @import("sdk");
-const unicode = sdk.utility.unicode;
 const exec = sdk.exec;
 const dos = sdk.dos;
 const keymap = sdk.keymap;
@@ -91,7 +90,7 @@ fn listed(kb: *KeymapBase, name: [*:0]const u8) ?*keymap.KeyMap {
 fn named(kb: *KeymapBase, name: [*:0]const u8) ?*exec.Node {
     var nodes = kb.maps.iterator();
     while (nodes.next()) |node| {
-        if (sameName(node.name orelse continue, name)) return node;
+        if (sameName(kb, node.name orelse continue, name)) return node;
     }
     return null;
 }
@@ -133,7 +132,7 @@ fn load(kb: *KeymapBase, name: [*:0]const u8) ?*keymap.KeyMap {
     defer sys.CloseLibrary(dos_library);
     const dos_lib: *DosBase = @ptrCast(@alignCast(dos_library));
     const seg_list = dos_lib.LoadSeg(@ptrCast(&path)) orelse return null;
-    const file = fileIn(dos_lib, seg_list, name) orelse {
+    const file = fileIn(kb, dos_lib, seg_list, name) orelse {
         dos_lib.UnLoadSeg(seg_list);
         return null;
     };
@@ -154,18 +153,20 @@ fn load(kb: *KeymapBase, name: [*:0]const u8) ?*keymap.KeyMap {
 const InFile = struct { tables: *const keymap.KeyMapFile, name: [*:0]const u8 };
 
 /// The keymap of the tag named `name` in a loaded file.
-fn fileIn(dos_lib: *DosBase, seg_list: *dos.SegList, name: [*:0]const u8) ?InFile {
+fn fileIn(kb: *KeymapBase, dos_lib: *DosBase, seg_list: *dos.SegList, name: [*:0]const u8) ?InFile {
     var tag = dos_lib.FindSegResident(seg_list, null, .keymap);
     while (tag) |found| : (tag = dos_lib.FindSegResident(seg_list, found, .keymap)) {
-        if (!sameName(found.name, name)) continue;
+        if (!sameName(kb, found.name, name)) continue;
         return .{ .tables = @ptrCast(@alignCast(found.init orelse continue)), .name = found.name };
     }
     return null;
 }
 
 /// Whether two names are one, the case of their letters aside.
-fn sameName(one: [*:0]const u8, other: [*:0]const u8) bool {
-    return unicode.equalFolded(span(one), span(other));
+fn sameName(kb: *KeymapBase, one: [*:0]const u8, other: [*:0]const u8) bool {
+    const first = span(one);
+    const second = span(other);
+    return kb.unicode_base.CompareFolded(first.ptr, first.len, second.ptr, second.len) == 0;
 }
 
 fn span(text: [*:0]const u8) []const u8 {

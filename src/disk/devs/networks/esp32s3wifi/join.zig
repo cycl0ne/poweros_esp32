@@ -13,6 +13,9 @@
 //! unit's carrier comes when the station has joined (STA_CONNECTED), and
 //! goes when it leaves or is thrown off. S2INFO_Disassociate leaves.
 //!
+//! **The radio has 2.4 GHz alone**: S2INFO_Bands that hold it change
+//! nothing, and those that do not are refused; S2_GETRADIOBANDS says so.
+//!
 //! **S2_GETNETWORKINFO** answers, while the station is joined, the
 //! network's name, its access point, the channel and the signal, as a
 //! tag list in the caller's pool; S2ERR_OUTOFSERVICE while it is not.
@@ -47,8 +50,13 @@ pub fn setOptions(base: *WifiBase, req: *net.IOSana2Req) i8 {
         _ = vendor.esp_wifi_disconnect_internal();
         return 0;
     }
+    // The bands, which have to hold the radio's one.
+    const bands = utility.FindTagItem(wireless.S2INFO_Bands, list);
+    if (bands) |tag| {
+        if (tag.data != 0 and tag.data & radio_bands == 0) return net.S2ERR_BAD_ARGUMENT;
+    }
     const ssid: ?[*:0]const u8 = @ptrFromInt(utility.GetTagData(wireless.S2INFO_SSID, 0, list));
-    const name = ssid orelse return net.S2ERR_BAD_ARGUMENT;
+    const name = ssid orelse return if (bands != null) 0 else net.S2ERR_BAD_ARGUMENT;
     var config: vendor.StaConfig = .{};
     const name_length = copyString(&config.ssid, name) orelse return net.S2ERR_BAD_ARGUMENT;
     if (name_length == 0) return net.S2ERR_BAD_ARGUMENT;
@@ -132,6 +140,20 @@ pub fn left(base: *WifiBase, data: []const u8) void {
     }
 }
 
+/// The bands the radio has (S2BANDF_*).
+const radio_bands = wireless.S2BANDF_2GHZ;
+
+/// S2_GETRADIOBANDS: the bands the radio has, as a tag list in the
+/// caller's pool.
+pub fn radioBands(base: *WifiBase, req: *net.IOSana2Req) i8 {
+    const memory = base.sys_base.AllocPooled(req.data, 2 * @sizeOf(TagItem)) orelse return net.S2ERR_NO_RESOURCES;
+    const tags: [*]TagItem = @ptrCast(@alignCast(memory));
+    tags[0] = .{ .tag = wireless.S2INFO_Bands, .data = radio_bands };
+    tags[1] = .{};
+    req.stat_data = @ptrCast(tags);
+    return 0;
+}
+
 /// S2_GETNETWORKINFO: the network joined, as one tag list.
 pub fn networkInfo(base: *WifiBase, req: *net.IOSana2Req) i8 {
     if (base.net.carrier == 0) {
@@ -144,7 +166,7 @@ pub fn networkInfo(base: *WifiBase, req: *net.IOSana2Req) i8 {
         return net.S2ERR_OUTOFSERVICE;
     }
     const sys = base.sys_base;
-    const tag_count = 6;
+    const tag_count = 7;
     const memory: [*]u8 = @ptrCast(sys.AllocPooled(req.data, tag_count * @sizeOf(TagItem) + 33 + 6) orelse return net.S2ERR_NO_RESOURCES);
     const tags: [*]TagItem = @ptrCast(@alignCast(memory));
     const name = memory + tag_count * @sizeOf(TagItem);
@@ -159,7 +181,8 @@ pub fn networkInfo(base: *WifiBase, req: *net.IOSana2Req) i8 {
     tags[2] = .{ .tag = wireless.S2INFO_Channel, .data = record.primary };
     tags[3] = .{ .tag = wireless.S2INFO_Signal, .data = @bitCast(@as(isize, record.rssi)) };
     tags[4] = .{ .tag = wireless.S2INFO_AuthMode, .data = scan.authMode(record.authmode) };
-    tags[5] = .{};
+    tags[5] = .{ .tag = wireless.S2INFO_Bands, .data = wireless.S2BANDF_2GHZ };
+    tags[6] = .{};
     req.stat_data = @ptrCast(tags);
     return 0;
 }

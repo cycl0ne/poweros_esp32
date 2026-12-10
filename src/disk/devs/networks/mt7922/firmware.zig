@@ -14,8 +14,9 @@
 //! 36-byte trailer - its version, its build date, how many regions - and
 //! a 40-byte entry per region before it. The regions' data is packed
 //! from the start of the file in their order. A region marked as not to
-//! be downloaded - the country tables - is passed over; the one marked
-//! to override the start address names where the processor starts.
+//! be downloaded - the country tables, which country.zig reads
+//! (`countryTables`) - is passed over; the one marked to override the
+//! start address names where the processor starts.
 //!
 //! Every piece is announced to the boot ROM - where it goes, how long it
 //! is, how it is sealed - and then sent as bare data on the firmware's
@@ -58,6 +59,8 @@ const FEATURE_KEY_IDX: u8 = 0x6;
 const FEATURE_ENCRY_MODE: u8 = 1 << 4;
 const FEATURE_OVERRIDE_ADDR: u8 = 1 << 5;
 const FEATURE_NON_DL: u8 = 1 << 6;
+/// A region's type in the RAM file: the country tables.
+const REGION_CLC = 2;
 
 /// The patch's address, which takes PATCH_START_REQ rather than
 /// TARGET_ADDRESS_LEN_REQ.
@@ -219,6 +222,26 @@ fn loadRam(work: *Work, file: []const u8) Error!void {
     _ = try mcu.send(work, mcu.plain(mcu.FW_START_REQ), &payload, true);
 }
 
+/// The country tables in the RAM file `file`: the region not to be
+/// downloaded whose type says it holds them; null for none, or for a
+/// file whose regions do not hold together.
+pub fn countryTables(file: []const u8) ?[]const u8 {
+    if (file.len < ram_trailer) return null;
+    const trailer = file.len - ram_trailer;
+    const regions: usize = file[trailer + 2];
+    if (regions * ram_region > trailer) return null;
+    const table = trailer - regions * ram_region;
+    var data: usize = 0;
+    for (0..regions) |index| {
+        const at = table + index * ram_region;
+        const length = mcu.get32(file, at + 20);
+        if (data + length > table) return null;
+        if (file[at + 24] & FEATURE_NON_DL != 0 and file[at + 25] == REGION_CLC) return file[data .. data + length];
+        data += length;
+    }
+    return null;
+}
+
 fn ramMode(feature: u8) u32 {
     var mode = DL_MODE_NEED_RSP;
     if (feature & FEATURE_ENCRYPT != 0) {
@@ -237,4 +260,29 @@ fn copyText(into: *[16:0]u8, from: []const u8) void {
         if (index >= into.len or char < 0x20 or char > 0x7e) break;
         into[index] = char;
     }
+}
+
+// --- tests ----------------------------------------------------------------------
+
+const testing = @import("std").testing;
+
+test "the RAM file's country tables: the region not downloaded, of their type" {
+    var file: [6 + 4 + 2 * ram_region + ram_trailer]u8 = @splat(0);
+    @memcpy(file[0..6], "code..");
+    @memcpy(file[6..10], "clc!");
+    const table = 10;
+    mcu.put32(&file, table + 20, 6);
+    file[table + 24] = FEATURE_OVERRIDE_ADDR;
+    mcu.put32(&file, table + ram_region + 20, 4);
+    file[table + ram_region + 24] = FEATURE_NON_DL;
+    file[table + ram_region + 25] = REGION_CLC;
+    file[file.len - ram_trailer + 2] = 2;
+    try testing.expectEqualSlices(u8, "clc!", countryTables(&file).?);
+    // Not of their type: none.
+    file[table + ram_region + 25] = 0;
+    try testing.expect(countryTables(&file) == null);
+    // A region longer than the file: none.
+    file[table + ram_region + 25] = REGION_CLC;
+    mcu.put32(&file, table + ram_region + 20, 400);
+    try testing.expect(countryTables(&file) == null);
 }

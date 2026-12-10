@@ -18,17 +18,18 @@ const openResource = ramlib.openResource;
 
 pub const LIBRARY_NAME = "ramlib.library";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 6;
-const BUILD_DATE = "25.11.2026";
+pub const LIBRARY_REVISION = 7;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
     " (" ++ BUILD_DATE ++ ")\r\n";
 
-/// What the process is called, and how much stack a load needs: LoadSeg
-/// reads a file through a handler, which is the deepest this goes.
+/// What the process is called, and its stack: LoadSeg reads a file through
+/// a handler, which is the deepest this goes; as every task's, 16 KiB on
+/// the 32-bit chips, 32 KiB on the 64-bit ones.
 const PROCESS_NAME = "ramlib";
-const PROCESS_STACK = 8192;
+const PROCESS_STACK = 4096 * @sizeOf(usize);
 
 fn ramLibBase(lib: *exec.Library) *RamLibBase {
     return @fieldParentPtr("lib", lib);

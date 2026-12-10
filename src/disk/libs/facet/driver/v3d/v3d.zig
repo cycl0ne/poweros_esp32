@@ -34,6 +34,8 @@ test {
     _ = qpu;
     _ = compile;
     _ = @import("functions.zig");
+    _ = @import("invariance.zig");
+    _ = @import("unroll.zig");
     _ = cl;
     _ = csd;
     _ = frame;

@@ -37,6 +37,9 @@ const pointerclass = @import("classes/pointerclass.zig");
 /// The version of utility.library the hook and pack calls are taken from.
 const UTILITY_VERSION = 1;
 
+/// The version of unicode.library the cluster calls are taken from.
+const UNICODE_VERSION = 1;
+
 /// The name it is opened by, and the name in its ROM tag and on exec's
 /// library list. The SDK's, so a caller and the library cannot disagree.
 pub const LIBRARY_NAME = intuition.INTUITIONNAME;
@@ -356,8 +359,44 @@ pub const LIBRARY_VERSION = 1;
 /// display other than the first whose settings line names no place
 /// stands right of the one that ends furthest right on the desk, never
 /// over a placed one.
-pub const LIBRARY_REVISION = 122;
-const BUILD_DATE = "02.12.2026";
+/// 123: a window that is not the active one draws what shows a choice or a
+/// value in grey - a knob, an indicator, a selection, anything pressed or
+/// checked: its gadgets are handed the screen's DrawInfo with
+/// DRIF_INACTIVE, and drawn again as the window gains or loses the
+/// activation. A window that never takes it or has no border keeps its
+/// colours.
+/// 124: the system's pointers by name (E10): WA_PointerType with
+/// POINTERTYPE_* for OpenWindowTagList and SetWindowPointerA - the text
+/// pointer, the hand, the crosses, four ways, not allowed, the hands that
+/// grab, zoom, the arrows that size, the arrow with a question mark, a
+/// ring, a plus, a bent arrow and a menu. A gadget made with
+/// GA_HoverMoves is told of the pointer's moves over it while nothing is
+/// held, and when it leaves (GM_HOVER, GMHF_LEAVE); the pointer it
+/// answers is shown while the pointer is over it, before the active
+/// window's own but not its busy or hidden one. strgclass's gadgets are
+/// made with it and answer the text pointer.
+/// 125: the public screens under a semaphore of their own: LockPubScreen,
+/// UnlockPubScreen, GetDefaultPubScreen, SetDefaultPubScreen,
+/// PubScreenStatus and NextPubScreen no longer wait for the screen list's,
+/// which is held while a gadget's class runs. A task laying out a
+/// datatype's object - an SVG picture of a page, which looks up the
+/// default public screen as it is made - deadlocked against a program
+/// whose SetGadgetAttrsTagList disposed of the object, waiting for that
+/// layout, with the screens held.
+/// 126: a string gadget's clusters asked of unicode.library.
+/// 127: a key typed in a window folded by unicode.library before the
+/// gadgets are asked (GpKey's `folded`), a label's key with it.
+/// 128: a display whose board is in no mode shows nothing rather than
+/// failing: a driver loaded while screens are up (`Rtg RETRY`) can make
+/// a board the first, and the screens move to it, before its mode is set.
+/// 129: a gadget that has the input with no button held - a line of text
+/// being typed into, a page that has the keys - holds nothing the pointer
+/// does: what is under the pointer is hovered (GM_HOVER) and shows its
+/// pointer, as with no gadget active. The text pointer a field answered
+/// as it was pressed stayed wherever the pointer went until the field
+/// was done with.
+pub const LIBRARY_REVISION = 130;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -407,10 +446,17 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
+    const unicode_lib = sys_base.OpenLibrary(sdk.interface.unicode.NAME, UNICODE_VERSION) orelse {
+        sys_base.CloseLibrary(layers_lib);
+        sys_base.CloseLibrary(graphics_lib);
+        sys_base.CloseLibrary(utility_lib);
+        return null;
+    };
     ib.rtg_base = @ptrCast(@alignCast(sys_base.OpenLibrary(sdk.rtg.RTGNAME, 0)));
     ib.utility_base = @ptrCast(utility_lib);
     ib.graphics_base = @ptrCast(graphics_lib);
     ib.layers_base = @ptrCast(layers_lib);
+    ib.unicode_base = @ptrCast(unicode_lib);
     // The look every part has where nothing else says: constant data.
     ib.default_style = @import("style/_style.zig").defaultStyle();
 
@@ -439,6 +485,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     ib.default_edit_hook = .{ .entry = &strgclass.defaultEdit };
     ib.edit_hook = &ib.default_edit_hook;
     sys_base.InitSemaphore(&ib.screen_lock);
+    sys_base.InitSemaphore(&ib.pub_lock);
 
     ib.class_list.init();
     ib.openers.init();
@@ -503,6 +550,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         _ = ib.iface().FreeClass(ib.root_class);
         if (ib.keymap_base) |kb| sys_base.CloseLibrary(@ptrCast(@alignCast(kb)));
         if (ib.rtg_base) |rb| sys_base.CloseLibrary(@ptrCast(@alignCast(rb)));
+        sys_base.CloseLibrary(unicode_lib);
         sys_base.CloseLibrary(layers_lib);
         sys_base.CloseLibrary(graphics_lib);
         sys_base.CloseLibrary(utility_lib);

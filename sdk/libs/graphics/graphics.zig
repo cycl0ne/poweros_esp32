@@ -107,6 +107,29 @@ pub const Rect = extern struct {
     }
 };
 
+/// Where `TilePixelArray` (0.60) puts the copies of a picture: one
+/// copy's corner, the size of every copy, and how far it is from one
+/// copy to the next across and down - in 64ths of a pixel and the
+/// RastPort's coordinates, as a page lays a background out. Each copy's
+/// edges are rounded to the nearest pixel, a half up, so copies that
+/// meet leave no pixel between them and cover none twice.
+pub const Tiling = extern struct {
+    /// One copy's left edge; the others lie whole steps either side of
+    /// it.
+    x: i32 = 0,
+    /// Its top edge.
+    y: i32 = 0,
+    /// How wide every copy is; more than 0.
+    width: i32 = 0,
+    /// How tall every copy is; more than 0.
+    height: i32 = 0,
+    /// From one copy's left edge to the next one's. 0 or less: that copy
+    /// alone across. Less than `width` is `width`: copies never overlap.
+    step_x: i32 = 0,
+    /// From one copy's top edge to the next one's, the same way.
+    step_y: i32 = 0,
+};
+
 /// One place a drawing call may put pixels, and where those pixels go.
 ///
 /// A RastPort that has a list of these draws each part of what it is asked
@@ -248,6 +271,15 @@ pub const TextFont = extern struct {
     /// font, kept by graphics from `AddFont` to `RemFont`: graphics'
     /// own. A builder leaves it null.
     cache: ?*anyopaque = null,
+    /// More that describes the font than its name, its height, its
+    /// styles and its flags: tags `OpenFont` weighs against a request's
+    /// (`WeighTAMatch`) and `AskFont` answers - diskfont.library's
+    /// `DFA_` tags for a face of a family at an em. The builder sets
+    /// them before `AddFont` and never again, and keeps them, and what
+    /// they point to, for as long as the font is on the list or open.
+    /// Null for a font that is no more than the rest. Since
+    /// graphics.library 0.59.
+    tags: ?[*]const TagItem = null,
 
     /// Whether a text in this font may be shaped: the font, or one it
     /// falls back to, has a `shape` hook. Such a text is as wide as
@@ -295,6 +327,36 @@ pub const GlyphRequest = extern struct {
     glyph: fontimage.Glyph = .{},
 };
 
+/// One glyph of a text as `Text` draws it, as `TextGlyphs` hands it out
+/// (since graphics.library 0.64): for a program that draws the glyphs
+/// itself as well - their outlines stroked from the font's outline,
+/// on the places of the glyphs `Text` lays down.
+///
+/// In a column (`RPTAG_TextOrientation`, since 0.65) `x` is the distance
+/// down the column and `y` the distance across it, and a glyph the
+/// column turns says so in `flags`: it is drawn turned a quarter about
+/// its origin.
+pub const TextGlyph = extern struct {
+    /// The font it is of: the RastPort's, or a fallback of it.
+    font: *const TextFont,
+    /// The glyph: the character it is `font`'s glyph of, a code point -
+    /// or, with `GLYPHREQ_NUMBER` among `flags`, its number in the font.
+    which: u32,
+    /// `GLYPHREQ_NUMBER`, and in a column `GLYPHREQ_TURNED_RIGHT` or
+    /// `GLYPHREQ_TURNED_LEFT`, or nothing.
+    flags: u32 = 0,
+    /// The byte of the text at which its cluster starts.
+    cluster: u32 = 0,
+    /// Where its origin is - where its baseline starts -: this many
+    /// pixels right of the point, less than 0 in a text read from right
+    /// to left, which is drawn leftwards from the point - in a column,
+    /// this many rows below the point, less than 0 above it -,
+    x: i32 = 0,
+    /// and this many rows above the line's baseline - in a column, this
+    /// many pixels right of the point, less than 0 left of it.
+    y: i32 = 0,
+};
+
 /// `GlyphRequest.flags`: `which` is a glyph's number in the font, not a
 /// code point.
 pub const GLYPHREQ_NUMBER: u32 = 1 << 0;
@@ -305,6 +367,16 @@ pub const GLYPHREQ_NUMBER: u32 = 1 << 0;
 /// its first character's share and each of these the next one's, so a
 /// place inside the glyph is where the font says it is.
 pub const GLYPHREQ_SPACE: u32 = 1 << 1;
+/// `TextGlyph.flags`, as `TextGlyphs` answers them for a text in a
+/// column (since graphics.library 0.65): the glyph is drawn turned a
+/// quarter clockwise about its origin - its baseline running down the
+/// column, its top to the right -, as a Latin letter stands in a column
+/// of Japanese.
+pub const GLYPHREQ_TURNED_RIGHT: u32 = 1 << 2;
+/// The same, turned a quarter counter-clockwise: its baseline running up
+/// the column, its top to the left (`TEXTORIENT_SIDEWAYS_LEFT`). Since
+/// graphics.library 0.65.
+pub const GLYPHREQ_TURNED_LEFT: u32 = 1 << 3;
 
 /// A `render` hook's answer: the glyph is in the request.
 pub const GLYPH_OK: usize = 0;
@@ -321,14 +393,21 @@ pub const GLYPH_LATER: usize = 3;
 
 /// What a font's `shape` hook is asked for and answers: the glyphs one
 /// text is drawn with, in the order they are drawn from left to right,
-/// each with where it goes, in pixels at the image's height.
+/// each with where it goes, in pixels at the image's height. A text set
+/// upright in a column (`TEXTDIR_TOP_TO_BOTTOM`, since 0.65) is answered
+/// in the order it is drawn from the top down.
 pub const ShapeRequest = extern struct {
     /// The text, UTF-8.
     text: [*]const u8,
     /// How many bytes.
     length: u32,
     /// How the text reads: `TEXTDIR_LEFT_TO_RIGHT` or
-    /// `TEXTDIR_RIGHT_TO_LEFT`.
+    /// `TEXTDIR_RIGHT_TO_LEFT` - or, since 0.65, `TEXTDIR_TOP_TO_BOTTOM`
+    /// for a stretch standing upright in a column. A hook that does not
+    /// know the last - diskfont.library's before 1.20 - shapes the
+    /// stretch as a line, and its glyphs stand in the wrong places: a
+    /// program sets text upright in a column with a font whose builder
+    /// shapes columns.
     direction: u32 = TEXTDIR_LEFT_TO_RIGHT,
     /// Where the glyphs go.
     glyphs: [*]PlacedGlyph,
@@ -337,7 +416,22 @@ pub const ShapeRequest = extern struct {
     /// For the hook to set: how many glyphs the text has - or, with
     /// `SHAPE_ROOM`, needs.
     count: u32 = 0,
+    /// What graphics asks of the measures (since 0.67): with
+    /// `SHAPEREQ_64THS`, the advances and the places of the glyphs in
+    /// 64ths of a pixel, as the font has them, not rounded to whole
+    /// pixels. A hook that answers so puts `SHAPEREQ_IN_64THS` in as
+    /// well; one that leaves it out answered in whole pixels, and
+    /// graphics takes it so. A hook reads this only where graphics is
+    /// 0.67 or later: an older one's request ends before it.
+    flags: u32 = 0,
 };
+
+/// `ShapeRequest.flags`, set by graphics (since 0.67): the measures are
+/// wanted in 64ths of a pixel (`RPTAG_FractionalText`).
+pub const SHAPEREQ_64THS: u32 = 1 << 0;
+/// `ShapeRequest.flags`, set by the hook: the answer's advances and
+/// places are in 64ths of a pixel.
+pub const SHAPEREQ_IN_64THS: u32 = 1 << 1;
 
 /// One glyph of a shaped text.
 pub const PlacedGlyph = extern struct {
@@ -358,13 +452,17 @@ pub const PlacedGlyph = extern struct {
     /// names. In a text read from left to right it never goes back
     /// from one glyph to the next.
     cluster: u32,
-    /// How far the point moves past the glyph, in pixels. None for a
-    /// mark set on its letter.
+    /// How far the point moves past the glyph, in pixels - in a column
+    /// (`TEXTDIR_TOP_TO_BOTTOM`), down it. None for a mark set on its
+    /// letter.
     advance: i32,
-    /// Where the glyph is drawn from the point: this many columns to
-    /// the right,
+    /// Where the glyph's origin is drawn from the point: this many
+    /// columns to the right,
     x: i32 = 0,
-    /// and this many rows up.
+    /// and this many rows up. In a column the point is on the column's
+    /// middle line, at the top of the glyph's place, so a glyph a font
+    /// sets in the middle of its place has an `x` of half its own width
+    /// left and a `y` of its ascent down.
     y: i32 = 0,
 };
 
@@ -393,7 +491,8 @@ pub const TextAttr = extern struct {
     /// `FPF_` flags: `FPF_DESIGNED` refuses a font scaled from another
     /// size.
     flags: FontFlags = 0,
-    /// More that describes it, or null.
+    /// More that describes it, or null: weighed against a font's own
+    /// `tags` (since graphics.library 0.59).
     tags: ?[*]const TagItem = null,
 };
 
@@ -425,7 +524,11 @@ pub const FontExtent = extern struct {
 /// `extent` is where the ink lands relative to the current point, so it is
 /// above the line by the baseline and below it by the rest. Half-open like
 /// every rectangle here, so `max_y - min_y` is the height and no `+ 1`
-/// appears anywhere.
+/// appears anywhere. For a text in a column (`RPTAG_TextOrientation`,
+/// since 0.65) `width` is how far the point moves along the column and
+/// `height` how broad the column is, and `extent` is still in the
+/// RastPort's own directions: across from its left to its right, along
+/// from its top to its bottom.
 pub const TextExtent = extern struct {
     width: i32 = 0,
     height: i32 = 0,
@@ -743,13 +846,100 @@ pub const RPTAG_Lock = RPTAG_Dummy + 26;
 
 /// `TEXTDIR_` to set, `*u32` to get: how the text drawn through the
 /// RastPort reads. `TEXTDIR_LEFT_TO_RIGHT` is what a RastPort is made
-/// with, and how every text is drawn: `TEXTDIR_RIGHT_TO_LEFT` is kept
-/// and answered, and changes no drawing. Another value is not taken.
+/// with. `TEXTDIR_RIGHT_TO_LEFT` (acting since graphics 0.61; kept and
+/// answered only before) has `Text` shape the text from right to left
+/// and draw it from the point leftwards - the point its right end, a
+/// character Unicode mirrors drawn as its mirror image -, and the calls
+/// that measure, fit and find places in a text count it so, from its
+/// right end. A text of both directions is the caller's to cut into
+/// runs of one and put in order (truetypeshaping's `BidiLevels`).
+/// Another value is not taken.
 pub const RPTAG_TextDirection = RPTAG_Dummy + 27;
 /// A text that reads from left to right.
 pub const TEXTDIR_LEFT_TO_RIGHT: u32 = 0;
 /// A text that reads from right to left.
 pub const TEXTDIR_RIGHT_TO_LEFT: u32 = 1;
+/// For `ShapeRequest.direction` only (since 0.65): graphics asks a font's
+/// `shape` hook to shape a stretch standing upright in a column, read
+/// from the top down. `PlacedGlyph.advance` is then down the column, and
+/// `x` and `y` are from the point on the column's middle line at the top
+/// of the glyph's place. `RPTAG_TextDirection` does not take it: a
+/// RastPort's text is set in a column by `RPTAG_TextOrientation`.
+pub const TEXTDIR_TOP_TO_BOTTOM: u32 = 2;
+
+/// `i32` to set, `*i32` to get: what is put after each cluster of the
+/// text drawn through the RastPort - what a reader takes for one
+/// character, a letter with its marks - in 64ths of a pixel: CSS's
+/// `letter-spacing`, the Amiga's `TxSpacing`. Less than 0 draws the
+/// letters closer. A RastPort is made with 0. Along a text the spacing
+/// is added up and each cluster moved by the whole pixels its share
+/// comes to, so `Text`, `TextLength`, `TextExtent`, `TextFit`,
+/// `TextOffsetToX` and `TextXToOffset` agree on every place in it.
+pub const RPTAG_LetterSpacing = RPTAG_Dummy + 28;
+/// `i32` to set, `*i32` to get: what is put after each word separator
+/// as well, in 64ths of a pixel - after the space, the no-break space,
+/// and the word separators of Ethiopic, Aegean, Ugaritic and
+/// Phoenician: CSS's `word-spacing`, and the room a justified line
+/// shares out between its words. A RastPort is made with 0.
+pub const RPTAG_WordSpacing = RPTAG_Dummy + 29;
+
+/// `TEXTORIENT_` to set, `*u32` to get (since 0.65): whether the text
+/// drawn through the RastPort runs along a line or down a column, and
+/// how its glyphs stand in a column. A RastPort is made with
+/// `TEXTORIENT_HORIZONTAL`; another value is not taken.
+///
+/// In a column the point is on the column's middle line for
+/// `TEXTORIENT_MIXED` and `TEXTORIENT_UPRIGHT`, and on the turned
+/// baseline for `TEXTORIENT_SIDEWAYS` and `TEXTORIENT_SIDEWAYS_LEFT`;
+/// `Text` draws down from it - up for `TEXTORIENT_SIDEWAYS_LEFT` - and
+/// moves it along the column. `RPTAG_TextDirection` keeps its meaning
+/// along the column: a text read from right to left is drawn up the
+/// column from the point, the point its lower end. The calls that
+/// measure, fit and find places count along the column, as `Text`
+/// draws it.
+pub const RPTAG_TextOrientation = RPTAG_Dummy + 30;
+
+/// `bool` to set, `*u32` to get (since 0.67): whether the text drawn
+/// through the RastPort is set from its advances as the font has them,
+/// in 64ths of a pixel, rather than each rounded to whole pixels. The
+/// advances, and the letter and word spacing, are added up unrounded
+/// from the point, and each glyph is drawn at the whole pixel its place
+/// rounds to - the half up -, so a text is as wide as its advances come
+/// to and not as wide as each rounded: how a browser sets text without
+/// placing glyphs between pixels. `TextLength`, `TextExtent`,
+/// `TextFit`, `TextOffsetToX`, `TextXToOffset` and `TextGlyphs` count
+/// as `Text` draws, and `TextLength64` says how far the advances come
+/// to before the end is rounded. Only a font that shapes its text
+/// (`TextFont.shape`) whose hook answers in 64ths
+/// (`SHAPEREQ_IN_64THS`) has advances finer than a pixel; any other
+/// sets the same with it as without. A RastPort is made without it.
+pub const RPTAG_FractionalText = RPTAG_Dummy + 31;
+/// `i32` to set, `*i32` to get (since 0.67): with `RPTAG_FractionalText`,
+/// how many 64ths of a pixel, 0 to 63, the point a text is drawn from
+/// stands past the cursor - right of it along a line, below it in a
+/// column -, so that a program that lays text out in 64ths draws a piece
+/// of a line from where it lies: each glyph on the whole pixel its place
+/// rounds to from there, as the line's other pieces. `Text` leaves the
+/// cursor and the fraction where the text ends, so one `Text` goes on
+/// exactly where the one before it ended; `Move` and `RPTAG_Cursor` set
+/// it to 0. The calls that measure count from it as `Text` draws.
+/// Without `RPTAG_FractionalText` it is not taken into account. Another
+/// value is not taken.
+pub const RPTAG_TextFraction = RPTAG_Dummy + 32;
+/// Along a line: what a RastPort is made with.
+pub const TEXTORIENT_HORIZONTAL: u32 = 0;
+/// Down a column, each character as Unicode's vertical orientation has
+/// it: ideographs and kana upright, Latin and the like turned a quarter
+/// clockwise (CSS's `text-orientation: mixed`).
+pub const TEXTORIENT_MIXED: u32 = 1;
+/// Down a column, every character upright (`text-orientation: upright`).
+pub const TEXTORIENT_UPRIGHT: u32 = 2;
+/// Down a column, the whole text turned a quarter clockwise
+/// (`text-orientation: sideways`, `writing-mode: sideways-rl`).
+pub const TEXTORIENT_SIDEWAYS: u32 = 3;
+/// Up a column, the whole text turned a quarter counter-clockwise
+/// (`writing-mode: sideways-lr`).
+pub const TEXTORIENT_SIDEWAYS_LEFT: u32 = 4;
 
 /// What a hook that paints an empty area is told.
 ///
@@ -800,6 +990,12 @@ pub const BMTAG_Clear = BMTAG_Dummy + 5;
 /// `*i32`: where to write what went wrong, since this call has no RastPort
 /// to put it in.
 pub const BMTAG_ErrorPtr = BMTAG_Dummy + 6;
+/// bool: a bitmap that keeps its alpha (`PIXMAPF_ALPHA`, since 0.63),
+/// cleared to nothing - a layer to draw on and lay over another
+/// afterwards with `BlendPixelArray`. Its format is `bgra32`, or
+/// `rgba32` where `BMTAG_Format` asks for that; any other format asked
+/// for is refused (`GERR_BAD_FORMAT`).
+pub const BMTAG_Alpha = BMTAG_Dummy + 7;
 
 /// How a pen meets what is already in the surface. A set of flags rather
 /// than a choice, since they combine: `DRMD_JAM2 | DRMD_INVERSVID` is a

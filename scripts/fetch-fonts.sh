@@ -20,7 +20,11 @@
 # cubic curves, each font a region's forms of the characters, which the
 # host tests read too; and Noto Color Emoji, by Google, under the SIL
 # Open Font Licence 1.1, at a pinned release - the emoji as colour
-# pictures, a glyph for each sequence, which the host tests read too.
+# pictures, a glyph for each sequence, which the host tests read too;
+# and STIX Two Math, by the STI Pub companies, under the SIL Open Font
+# Licence 1.1, at a pinned release - a font of mathematics, with the
+# OpenType MATH table MathML is laid out by, which the host tests read
+# too.
 #
 # And the fonts only the host tests read, which go on no disk: Source
 # Sans 3 Regular, by Adobe, under the SIL Open Font Licence 1.1, at a
@@ -76,6 +80,19 @@ echo "$liberation_sha256  $tarball" | sha256sum -c --quiet
 tar xzf "$tarball"
 rm "$tarball"
 echo "fonts in $out/liberation-fonts-ttf-$liberation"
+
+# STIX Two Math for the 64-bit disks: the generic family `math` (row 20
+# of docs/html-css-plan.md). The release's fonts are in its tree, not
+# attached to it.
+stix=744a22a4dd626cd14d75728aef34fc8ad7c85db0 # stipub/stixfonts, v2.13b171
+mkdir -p stix-two-math
+curl -sSfL -o stix-two-math/STIXTwoMath-Regular.ttf "https://raw.githubusercontent.com/stipub/stixfonts/$stix/fonts/static_ttf/STIXTwoMath-Regular.ttf"
+curl -sSfL -o stix-two-math/OFL.txt "https://raw.githubusercontent.com/stipub/stixfonts/$stix/OFL.txt"
+(cd stix-two-math && sha256sum -c --quiet) <<EOF
+49b22767985171bce579307b21d98f4d35012fa39e316acc4ffcab8644dfb69b  STIXTwoMath-Regular.ttf
+0c8825913b60d858aacdb33c4ca6660a7d64b0d6464702efbb19313f5765861a  OFL.txt
+EOF
+echo "fonts in $out/stix-two-math"
 
 # Noto Sans Devanagari and Noto Sans Arabic for the 64-bit disks, Noto
 # Sans CJK and Noto

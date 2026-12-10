@@ -81,6 +81,8 @@ pub const Text = struct {
     /// An enum's value as the keyword it stands for: `sans_serif` as
     /// `sans-serif`.
     pub fn keyword(t: *Text, value: anytype) void {
+        // Blink's legacy keywords - `-webkit-center` - with their dash.
+        if (std.mem.startsWith(u8, @tagName(value), "webkit_")) t.add("-");
         t.dashed(@tagName(value));
     }
 
@@ -146,6 +148,7 @@ pub fn describe(style: *const css.Style, basis: f32, sink: anytype) void {
     w.generated(style.generated);
     w.painting(style.painting);
     w.shape(style.shape);
+    w.layout(style.layout);
     w.custom(style.custom);
 }
 
@@ -689,6 +692,55 @@ fn Writer(comptime Sink: type) type {
             }
         }
 
+        /// The layout's group (css.library 1.7): positioning, floats,
+        /// tables, flex boxes, what overflows.
+        fn layout(w: *W, l: *const css.Layout) void {
+            w.group("Layout", l);
+            w.keywordRow("position", l.position);
+            w.keywordRow("float", l.float);
+            w.keywordRow("clear", l.clear);
+            if (l.z_index_auto) w.t.add("auto") else w.t.number(@floatFromInt(l.z_index));
+            w.row("z-index");
+            w.keywordRow("pointer-events", l.pointer_events);
+            w.keywordRow("table-layout", l.table_layout);
+            w.keywordRow("border-collapse", l.border_collapse);
+            w.t.number(l.border_spacing[0]);
+            w.t.add("px ");
+            w.t.number(l.border_spacing[1]);
+            w.t.add("px");
+            w.row("border-spacing");
+            w.keywordRow("flex-direction", l.flex_direction);
+            w.keywordRow("flex-wrap", l.flex_wrap);
+            w.t.number(l.flex_grow);
+            w.t.add(" ");
+            w.t.number(l.flex_shrink);
+            w.t.add(" ");
+            w.size(l.flex_basis);
+            w.row("flex");
+            w.numberRow("order", @floatFromInt(l.order), "");
+            const alignments = [_]struct { []const u8, css.Alignment }{
+                .{ "justify-content", l.justify_content }, .{ "align-items", l.align_items },
+                .{ "align-self", l.align_self },           .{ "justify-items", l.justify_items },
+                .{ "justify-self", l.justify_self },
+            };
+            for (alignments) |one| {
+                if (one[1].overflow != .none) {
+                    w.t.keyword(one[1].overflow);
+                    w.t.add(" ");
+                }
+                if (one[1].legacy) w.t.add("legacy ");
+                w.t.keyword(one[1].kind);
+                w.row(one[0]);
+            }
+            const gaps = [_]struct { []const u8, css.Gap }{ .{ "row-gap", l.row_gap }, .{ "column-gap", l.column_gap } };
+            for (gaps) |one| {
+                if (one[1].normal) w.t.add("normal") else w.lengthPercentage(one[1].value);
+                w.row(one[0]);
+            }
+            w.keywordRow("text-overflow", l.text_overflow[0].kind);
+            w.keywordRow("shape-outside", l.shape_outside.kind);
+        }
+
         fn shape(w: *W, s: *const css.Shape) void {
             w.group("Shape", s);
             w.colourRow("stop-color", s.stop_color);
@@ -761,11 +813,12 @@ test "a style written out" {
         .shape = &.{},
         .generated = &.{},
         .custom = &.{ .count = 1, .properties = &[_]css.CustomProperty{.{ .name = "--gap", .value = "12px" }} },
+        .layout = &.{ .float = .left, .flex_grow = 2 },
     };
     var sink = TestSink{};
     defer sink.rows.deinit(std.testing.allocator);
     describe(&style, 100, &sink);
-    try std.testing.expectEqual(@as(u32, 11), sink.groups);
+    try std.testing.expectEqual(@as(u32, 12), sink.groups);
     const all = sink.rows.items;
     const want = [_][]const u8{
         "font-family: \"Liberation Sans\", sans-serif\n",
@@ -783,6 +836,8 @@ test "a style written out" {
         "color-scheme: normal\n",
         "paint-order: normal\n",
         "font-style: normal\n",
+        "float: left\n",
+        "flex: 2 1 auto\n",
     };
     for (want) |line| {
         if (std.mem.indexOf(u8, all, line) == null) {

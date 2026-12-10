@@ -63,7 +63,8 @@ pub const TDTA_NumLines = TDTA_Dummy + 8;
 /// The link the pointer was last let go on (`[*:0]const u8`), which is
 /// what a program follows; empty when the press was not on one, or on
 /// one longer than 1023 bytes (127 before 2.4). Read only, and only good
-/// until the next press.
+/// until the next press. Also answered as datatypes' `DTA_Link` (since
+/// 2.8), which every class with links answers.
 pub const TDTA_Link = TDTA_Dummy + 9;
 /// How many pixels a run's indent step is. Made and set.
 pub const TDTA_IndentWidth = TDTA_Dummy + 10;

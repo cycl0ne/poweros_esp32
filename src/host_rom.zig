@@ -7,7 +7,11 @@
 //! for a module that reads files and makes fonts, expansion.library for
 //! one that makes device nodes, and the fake display board for one that
 //! opens a window and looks at what it drew, keymap.library for one that
-//! turns characters into keys.
+//! turns characters into keys, and unicode.library, which graphics,
+//! intuition and keymap open (`unicode.makeForTests()` before them).
+//! graphics' cut of a text in a column (`graphics_column`) is here for
+//! htmlcompare, which cuts its columns as the machine does: a file
+//! belongs to one module, and this one holds graphics.
 //!
 //! It sits at the root of `src/` because utility.library reaches exec by
 //! path, and a module's files have to lie under its root.
@@ -23,3 +27,5 @@ pub const dos_process = @import("rom/libs/dos/process/_process.zig");
 pub const ram = @import("rom/handler/ram/ram.zig");
 pub const fakeboard = @import("rom/libs/rtg_driver/fakeboard/fakeboard.zig");
 pub const keymap = @import("rom/libs/keymap/keymap.zig");
+pub const unicode = @import("rom/libs/unicode/unicode.zig");
+pub const graphics_column = @import("rom/libs/graphics/text/_column.zig");

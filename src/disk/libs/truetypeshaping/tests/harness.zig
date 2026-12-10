@@ -17,6 +17,13 @@
 //! the glyph 'f'. What else the font has - other glyphs, glyphs for a
 //! character with a selector, a `kern` table's pairs, advances - the
 //! test lists.
+//!
+//! What each character is, the shaping asks unicode.library on the
+//! host's exec (`_unicode.zig`).
+//!
+//! Both fonts say each glyph's measures in a column (`Column`), as
+//! truetype.library's `GlyphVerticalMetrics` would, unless a test says
+//! they have none.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -26,6 +33,7 @@ const _buffer = @import("../shape/_buffer.zig");
 const _text = @import("../shape/_text.zig");
 const _normal = @import("../shape/_normal.zig");
 const variation = @import("../../truetype/outline/_variation.zig");
+const _unicode = @import("_unicode.zig");
 
 const testing = std.testing;
 
@@ -38,10 +46,34 @@ pub const Tables = struct {
     gpos: []const u8 = &.{},
 };
 
+/// What a font says of its glyphs in a column.
+pub const Column = struct {
+    /// Every glyph's advance down the column and its vertical origin,
+    /// but for those of `glyphs`.
+    advance: i32 = 1000,
+    origin_x: i32 = 500,
+    origin_y: i32 = 880,
+    /// `.{ glyph, advance, origin_x, origin_y }`.
+    glyphs: []const [4]i32 = &.{},
+    /// Whether the font says them at all, as truetype.library before
+    /// 1.17 does not.
+    said: bool = true,
+
+    fn of(column: *const Column, glyph: u32) sdk.truetype.VerticalMetrics {
+        for (column.glyphs) |entry| {
+            if (entry[0] == glyph) return .{ .advance = entry[1], .origin_x = entry[2], .origin_y = entry[3] };
+        }
+        return .{ .advance = column.advance, .origin_x = column.origin_x, .origin_y = column.origin_y };
+    }
+};
+
 pub const Options = struct {
     script: u32 = tts.TTS_SCRIPT_DEFAULT,
     language: u32 = tts.TTS_LANGUAGE_DEFAULT,
     backward: bool = false,
+    /// Set in a column, from the top down.
+    down: bool = false,
+    column: Column = .{},
     features: []const tts.Feature = &test_feature,
     /// A variable font's place: a coordinate an axis. None at its
     /// default.
@@ -122,11 +154,18 @@ fn release(context: *anyopaque, block: [*]u8) void {
     testing.allocator.free(start[0..length.*]);
 }
 
-/// The font `shape` shapes with: every glyph's advance, and its place.
+/// The font `shape` shapes with: every glyph's advance, its place, and
+/// its glyphs in a column.
 const Face = struct {
     advance: i32,
     coords: []const i16,
+    column: Column,
 };
+
+fn faceColumnOf(context: *anyopaque, glyph: u32) sdk.truetype.VerticalMetrics {
+    const face: *const Face = @ptrCast(@alignCast(context));
+    return face.column.of(glyph);
+}
 
 fn advanceOf(context: *anyopaque, glyph: u32) i32 {
     _ = glyph;
@@ -152,7 +191,7 @@ pub fn deltaAt(context: *anyopaque, store: []const u8, item: u32, regions: *u32)
 pub fn shape(tables: Tables, glyphs: []const u16, options: Options) Run {
     var run: Run = .{};
     var lender: Lender = .{ .left = options.blocks };
-    var face: Face = .{ .advance = options.advance, .coords = options.coords };
+    var face: Face = .{ .advance = options.advance, .coords = options.coords, .column = options.column };
     const memory: _buffer.Memory = .{ .context = &lender, .allocFn = allocate, .freeFn = release };
     const font: _shape.Font = .{
         .gdef = .{ .bytes = tables.gdef },
@@ -162,6 +201,7 @@ pub fn shape(tables: Tables, glyphs: []const u16, options: Options) Run {
         .context = &face,
         .advanceFn = advanceOf,
         .deltaFn = faceDeltaOf,
+        .columnFn = if (options.column.said) faceColumnOf else null,
     };
     var buffer = _buffer.Buffer.init(memory, @intCast(glyphs.len)) orelse {
         run.result = tts.TTSERR_NOMEM;
@@ -178,6 +218,7 @@ pub fn shape(tables: Tables, glyphs: []const u16, options: Options) Run {
         .script = options.script,
         .language = options.language,
         .backward = options.backward,
+        .down = options.down,
         .features = options.features,
     };
     run.result = _shape.shape(&order, &buffer);
@@ -202,6 +243,9 @@ pub fn shape(tables: Tables, glyphs: []const u16, options: Options) Run {
 pub const TextOptions = struct {
     language: u32 = tts.TTS_LANGUAGE_DEFAULT,
     backward: bool = false,
+    /// Set in a column, from the top down.
+    down: bool = false,
+    column: Column = .{},
     features: []const tts.Feature = &.{},
     /// Every glyph's advance, but for those of `advances`.
     advance: i32 = 1000,
@@ -278,6 +322,11 @@ fn textBoxOf(context: *anyopaque, glyph: u32, box: *_shape.Box) bool {
     return false;
 }
 
+fn textColumnOf(context: *anyopaque, glyph: u32) sdk.truetype.VerticalMetrics {
+    const options: *const TextOptions = @ptrCast(@alignCast(context));
+    return options.column.of(glyph);
+}
+
 fn textKerningOf(context: *anyopaque, left: u32, right: u32) i32 {
     const options: *const TextOptions = @ptrCast(@alignCast(context));
     for (options.kerning) |entry| {
@@ -294,6 +343,7 @@ pub fn shapeText(tables: Tables, text: []const u8, options: TextOptions) Run {
     var font_options = options;
     const request: _text.Text = .{
         .memory = .{ .context = &lender, .allocFn = allocate, .freeFn = release },
+        .unicode_base = _unicode.base(),
         .font = .{
             .gdef = .{ .bytes = tables.gdef },
             .gsub = .{ .bytes = tables.gsub },
@@ -307,9 +357,11 @@ pub fn shapeText(tables: Tables, text: []const u8, options: TextOptions) Run {
             .variantFn = textVariantOf,
             .emFn = textEmOf,
             .deltaFn = textDeltaOf,
+            .columnFn = if (options.column.said) textColumnOf else null,
         },
         .bytes = text,
         .backward = options.backward,
+        .down = options.down,
         .language = options.language,
         .features = options.features,
     };
@@ -359,7 +411,7 @@ fn listed(text: []const u8, lacking: []const u32, found: []u32, joining: bool) !
     for (text) |byte| {
         if (byte & 0xC0 != 0x80) chars += 1;
     }
-    var list = _normal.List.init(.{ .context = &lender, .allocFn = allocate, .freeFn = release }, &font, chars) orelse
+    var list = _normal.List.init(.{ .context = &lender, .allocFn = allocate, .freeFn = release }, _unicode.base(), &font, chars) orelse
         return error.OutOfMemory;
     defer list.deinit();
     list.joining = joining;

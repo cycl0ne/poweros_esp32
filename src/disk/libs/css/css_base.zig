@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-//! css.library's base: exec's Library header, what it was loaded as and
-//! the library it sorts with. Everything a call works on - a sheet, a
-//! cascade, a selector - is the caller's, so one base is shared by every
-//! opener and holds nothing else.
+//! css.library's base: exec's Library header, what it was loaded as, the
+//! library it sorts with and the stack the calls that read run on.
+//! Everything a call works on - a sheet, a cascade, a selector - is the
+//! caller's, so one base is shared by every opener.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -10,6 +10,7 @@ const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const style = @import("css");
+const heap_mod = @import("heap");
 
 pub const CSSBase = extern struct {
     lib: exec.Library,
@@ -19,6 +20,12 @@ pub const CSSBase = extern struct {
     /// utility.library, whose SortArray sorts for the module: opened by
     /// the first opener, closed after the last.
     utility_base: ?*UtilityBase = null,
+    /// The stack the calls that read run on (`onReadStack`): made by the
+    /// first of them after the library was opened, given back by the
+    /// last closer.
+    read_stack: ?*anyopaque = null,
+    /// 1 while a call reads on it: the one call it can hold at a time.
+    reading: u32 = 0,
 };
 
 /// The base from exec's Library header.
@@ -71,10 +78,41 @@ pub fn declarationsOf(declarations: *sdk.css.Declarations) *style.sheet.Declarat
 pub const Held = struct {
     cascade: *style.cascade.Cascade,
     stack: *anyopaque,
+    /// The cascade's memory: all it holds - its order of the sheets, its
+    /// walk, every style it made -, given back with it (1.13).
+    heap: heap_mod.Heap,
 };
 
-/// The stack a cascade's calls run on, and the one a call that reads
-/// gets for itself: twice the most the deepest the library's limits let
+/// A sheet's memory: a heap of its own, given back when the sheet is
+/// disposed of (`Memory.releaseFn`); null without memory for it (1.13).
+pub fn sheetMemoryOf(cb: *const CSSBase) ?style.memory.Memory {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(cb.sys_base.AllocVec(@sizeOf(heap_mod.Heap), exec.MEMF_ANY) orelse return null));
+    heap.* = .{ .sys = cb.sys_base };
+    var memory = heapMemoryOf(cb, heap);
+    memory.releaseFn = releaseHeap;
+    return memory;
+}
+
+/// A sheet's heap given back, and with it all the sheet held.
+pub fn releaseHeap(context: ?*anyopaque) void {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    const sys = heap.sys;
+    heap.deinit();
+    sys.FreeVec(heap);
+}
+
+/// The memory of a cascade: its heap; the sort utility.library's.
+pub fn heapMemoryOf(cb: *const CSSBase, heap: *heap_mod.Heap) style.memory.Memory {
+    return .{
+        .context = heap,
+        .allocFn = heap_mod.Heap.alloc,
+        .freeFn = heap_mod.Heap.free,
+        .sorter = .{ .context = cb.utility_base, .sortFn = sortArray },
+    };
+}
+
+/// The stack a cascade's calls run on, and the one the calls that read
+/// run on: twice the most the deepest the library's limits let
 /// them go took on RV64 - SYS:Tests/css/Deep.css, every nesting at its
 /// deepest, read and styled in QEMU (2026-12-01): 117600 bytes to read
 /// it, 128576 to style it. Reading goes as deep as 32 rules in each
@@ -125,6 +163,27 @@ pub fn onCascadeStack(cb: *const CSSBase, cascade: anytype, comptime function: a
     var call = Call(function){ .args = args };
     // -1 only for a block too small to be a stack, which this one is not.
     if (cb.sys_base.StackRun(&Call(function).run, &call, heldOf(cascade).stack, cascade_stack) < 0) {
+        return @call(.auto, function, args);
+    }
+    return call.answer;
+}
+
+/// `function(args)` on the library's stack for reading (exec's
+/// `StackRun`): made by the first call that reads, so that a call costs
+/// no allocation, and held by one call at a time - one made meanwhile,
+/// by another task, runs on a stack of its own (`onNewStack`). `failed`
+/// when there is not the memory for the stack.
+pub fn onReadStack(cb: *CSSBase, comptime function: anytype, args: std.meta.ArgsTuple(@TypeOf(function)), failed: Answer(function)) Answer(function) {
+    if (@cmpxchgStrong(u32, &cb.reading, 0, 1, .acquire, .monotonic) != null) return onNewStack(cb, function, args, failed);
+    defer @atomicStore(u32, &cb.reading, 0, .release);
+    // The library's, not the task's that happens to make it: it outlives
+    // the task, until the last closer.
+    const stack = cb.read_stack orelse
+        (cb.sys_base.AllocVec(read_stack, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return failed);
+    cb.read_stack = stack;
+    var call = Call(function){ .args = args };
+    // -1 only for a block too small to be a stack, which this one is not.
+    if (cb.sys_base.StackRun(&Call(function).run, &call, stack, read_stack) < 0) {
         return @call(.auto, function, args);
     }
     return call.answer;
@@ -193,6 +252,8 @@ pub fn settingsOf(tags: ?[*]const utility.TagItem, settings: style.cascade.Setti
         css.CSSA_Scheme => s.dark = item.data == @intFromEnum(css.Scheme.dark),
         css.CSSA_Dpi => s.dpi = if (item.data == 0) 96 else @floatFromInt(item.data),
         css.CSSA_FontSize => s.font_size = if (item.data == 0) 16 else @floatFromInt(item.data),
+        css.CSSA_MonospaceSize => s.monospace_size = if (item.data == 0) 13 else @floatFromInt(item.data),
+        css.CSSA_ReducedMotion => s.reduced_motion = item.data != 0,
         css.CSSA_Palette => s.palette = @ptrFromInt(item.data),
         css.CSSA_FontHook => s.font_hook = @ptrFromInt(item.data),
         css.CSSA_Quirks => s.quirks = item.data != 0,

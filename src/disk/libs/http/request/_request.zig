@@ -8,7 +8,10 @@
 //! the headers' values stay there as strings for as long as the request
 //! lives. Bytes of the body that came with the head wait behind it and are
 //! handed over first; the rest goes from the connection straight into the
-//! program's buffer, decoded from its chunks there.
+//! program's buffer, decoded from its chunks there. It is the request's
+//! own 8 KiB until an answer's head does not fit: then one four times as
+//! large, up to 256 KiB, as browsers take - a page's security policies
+//! alone are 7 KiB of Wikipedia's head.
 //!
 //! **A body ends** where its length says, at its last chunk, or where the
 //! server closes; an answer to HEAD, a 204 and a 304 have none. Only an
@@ -52,6 +55,8 @@ const MAGIC: u32 = 0x48545452;
 
 /// The request's head out, then the answer's head in.
 pub const buffer_bytes = 8192;
+/// The longest head of an answer, read into a buffer made larger.
+pub const head_most = 256 * 1024;
 /// The longest URL, redirects' included.
 pub const url_most = 2048;
 /// The longest method.
@@ -142,6 +147,9 @@ pub const Request = struct {
     filled: usize,
     taken: usize,
     unzip: ?*Unzip,
+    /// The buffer in use: `buffer`, or a larger one of its own once an
+    /// answer's head did not fit there.
+    room: []u8,
     buffer: [buffer_bytes]u8,
 
     fn sys(request: *Request) *sdk.interface.exec.ExecBase {
@@ -244,6 +252,7 @@ pub fn open(client: *Client, method: [*:0]const u8, url_text: [*:0]const u8, set
     request.verdict = tls.TLSV_TRUSTED;
     request.head = .{};
     request.chunked = .{};
+    request.room = &request.buffer;
     request.method_length = @intCast(method_length);
     @memcpy(request.method[0..method_length], method[0..method_length]);
     request.url_length = @intCast(url_length);
@@ -357,7 +366,7 @@ fn sendHead(request: *Request, url: Url, settings: Settings, body: ?[]const u8) 
     const client = request.client;
     const ub = client.base.utility_base;
     const connection = request.connection.?;
-    var writer: Writer = .{ .into = &request.buffer };
+    var writer: Writer = .{ .into = request.room };
     writer.put(request.methodText());
     writer.put(" ");
     if (url.path[0] == '?') writer.put("/");
@@ -416,11 +425,11 @@ fn sendHead(request: *Request, url: Url, settings: Settings, body: ?[]const u8) 
     // A body that fits goes in the same send, so it does not wait behind
     // the head for an acknowledgement.
     const bytes = body orelse &.{};
-    if (bytes.len <= request.buffer.len - writer.at) {
+    if (bytes.len <= request.room.len - writer.at) {
         writer.put(bytes);
-        return connection.send(request.buffer[0..writer.at]);
+        return connection.send(request.room[0..writer.at]);
     }
-    const code = connection.send(request.buffer[0..writer.at]);
+    const code = connection.send(request.room[0..writer.at]);
     if (code != http.HTTPERR_OK) return code;
     return connection.send(bytes);
 }
@@ -433,21 +442,24 @@ fn readHead(request: *Request) i32 {
     request.filled = 0;
     request.taken = 0;
     while (true) {
-        while (_protocol.headEnd(request.buffer[0..request.filled]) == null) {
-            if (request.filled == request.buffer.len) return http.HTTPERR_PROTOCOL;
-            const got = connection.receive(request.buffer[request.filled..]);
+        while (_protocol.headEnd(request.room[0..request.filled]) == null) {
+            if (request.filled == request.room.len) {
+                const code = grow(request);
+                if (code != http.HTTPERR_OK) return code;
+            }
+            const got = connection.receive(request.room[request.filled..]);
             if (got < 0) return got;
             if (got == 0) return if (request.filled == 0) http.HTTPERR_CLOSED else http.HTTPERR_TRUNCATED;
             request.filled += @intCast(got);
             request.answered = true;
         }
-        const head = _protocol.parseHead(request.buffer[0..request.filled]) orelse return http.HTTPERR_PROTOCOL;
+        const head = _protocol.parseHead(request.room[0..request.filled]) orelse return http.HTTPERR_PROTOCOL;
         // An interim answer (100 Continue) says nothing of the request's
         // outcome: dropped, and the next read.
         if (head.status >= 100 and head.status < 200 and head.status != 101) {
             const rest = request.filled - head.body_at;
             var index: usize = 0;
-            while (index < rest) : (index += 1) request.buffer[index] = request.buffer[head.body_at + index];
+            while (index < rest) : (index += 1) request.room[index] = request.room[head.body_at + index];
             request.filled = rest;
             continue;
         }
@@ -456,6 +468,21 @@ fn readHead(request: *Request) i32 {
         prepareBody(request);
         return http.HTTPERR_OK;
     }
+}
+
+/// The buffer, full and without the end of an answer's head in it, made
+/// four times as large - up to `head_most` - with what it holds. A head
+/// longer than that is no HTTP.
+fn grow(request: *Request) i32 {
+    const old = request.room;
+    if (old.len >= head_most) return http.HTTPERR_PROTOCOL;
+    const size = @min(old.len * 4, head_most);
+    const memory = request.sys().AllocVec(size, exec.MEMF_ANY) orelse return http.HTTPERR_NOMEM;
+    const larger: [*]u8 = @ptrCast(memory);
+    @memcpy(larger[0..request.filled], old[0..request.filled]);
+    if (old.ptr != &request.buffer) request.sys().FreeVec(old.ptr);
+    request.room = larger[0..size];
+    return http.HTTPERR_OK;
 }
 
 /// How the body the head announces ends.
@@ -522,7 +549,7 @@ pub fn readBody(request: *Request, into: []u8) i32 {
         var count: usize = 0;
         if (request.taken < request.filled) {
             count = @min(room.len, request.filled - request.taken);
-            @memcpy(room[0..count], request.buffer[request.taken..][0..count]);
+            @memcpy(room[0..count], request.room[request.taken..][0..count]);
             request.taken += count;
         } else {
             const got = request.connection.?.receive(room);
@@ -623,13 +650,13 @@ pub fn write(request: *Request, data: ?[]const u8) i32 {
             // and its line end in one send.
             var at: usize = 0;
             while (at < bytes.len) {
-                const piece = @min(bytes.len - at, request.buffer.len - 16);
-                var writer: Writer = .{ .into = &request.buffer };
+                const piece = @min(bytes.len - at, request.room.len - 16);
+                var writer: Writer = .{ .into = request.room };
                 writer.hex(@intCast(piece));
                 writer.put("\r\n");
                 writer.put(bytes[at..][0..piece]);
                 writer.put("\r\n");
-                const code = connection.send(request.buffer[0..writer.at]);
+                const code = connection.send(request.room[0..writer.at]);
                 if (code != http.HTTPERR_OK) return fail(request, code);
                 at += piece;
             }
@@ -685,6 +712,7 @@ pub fn close(request: *Request) void {
         if (unzip.started) unzip.cb.EndInflate(&unzip.stream);
         sys.FreeVec(unzip);
     }
+    if (request.room.ptr != &request.buffer) sys.FreeVec(request.room.ptr);
     request.magic = 0;
     sys.FreeVec(request);
 }

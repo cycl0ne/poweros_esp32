@@ -164,7 +164,7 @@ fn startAsker(ab: *AslBase, r: *Requester) bool {
     const process = ab.dos_base.CreateNewProc(&[_]TagItem{
         .{ .tag = dos.NP_Entry, .data = @intFromPtr(&askerMain) },
         .{ .tag = dos.NP_Name, .data = @intFromPtr("asl requester") },
-        .{ .tag = dos.NP_StackSize, .data = 16384 },
+        .{ .tag = dos.NP_StackSize, .data = 4096 * @sizeOf(usize) },
         .{ .tag = dos.NP_UserData, .data = @intFromPtr(r) },
         .{ .tag = dos.NP_HoldLibrary, .data = @intFromPtr(&ab.lib) },
         .{},

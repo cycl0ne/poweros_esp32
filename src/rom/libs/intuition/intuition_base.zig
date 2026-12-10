@@ -35,6 +35,9 @@ pub const IntuitionBase = extern struct {
     /// layers.library, opened by the init and kept: a screen's windows and
     /// its title bar are layers of its display.
     layers_base: *LayersBase,
+    /// unicode.library, opened by the init and kept: a string gadget's
+    /// cursor steps over a text's clusters.
+    unicode_base: *sdk.interface.unicode.UnicodeBase,
     /// rtg.library, opened by the init and kept when there is one: a screen
     /// is a buffer of its display's, allocated and shown through it.
     rtg_base: ?*sdk.interface.rtg.RtgBase,
@@ -52,9 +55,18 @@ pub const IntuitionBase = extern struct {
     /// first. Under `screen_lock`; null until a display is added on the
     /// first board or the screens follow it.
     first_board: ?*sdk.rtg.RtgBoard,
-    /// Guards `screen_list`, `displays`, `pub_screens`, the default public
-    /// screen, and every public screen's lock count.
+    /// Guards `screen_list` and `displays`. Held while a gadget's class
+    /// runs - the input task handles each event under it -, so it is never
+    /// what a task waits for that a class may be waiting on.
     screen_lock: exec.SignalSemaphore,
+    /// Guards `pub_screens`, the default public screen, and every public
+    /// screen's lock count and `PSNF_` flags: `LockPubScreen` and its
+    /// kind wait for this one only, so a task that runs no class - one
+    /// that lays out a datatype's object, which a class may wait for while
+    /// the screens are held - can lock a public screen. Taken after
+    /// `screen_lock` when both are; a screen joins or leaves `pub_screens`
+    /// with both held, so the list may be read under either.
+    pub_lock: exec.SignalSemaphore,
     /// The public screens, as `PubScreenNode`s, oldest first.
     pub_screens: exec.List,
     /// The screen `LockPubScreen(null)` answers, or null for Workbench.

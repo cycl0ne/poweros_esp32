@@ -33,11 +33,11 @@ const Task = exec.Task;
 const Printf = dos.stdio.Printf;
 
 const NAME = "Except";
-const VERSION_STRING = "\x00$VER: Except 1.0 (02.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Except 1.1 (10.12.2026)\r\n";
 const TEMPLATE = "SIGNALS/N";
 
 const default_signals = 500;
-const helper_stack = 4096;
+const helper_stack = 4096 * @sizeOf(usize);
 /// The helper's signals: ones every new task has free.
 const go_signal: u32 = 1 << 30;
 const answer_signal: u32 = 1 << 31;

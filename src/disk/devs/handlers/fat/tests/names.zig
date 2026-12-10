@@ -28,6 +28,7 @@ const withTail = subject.withTail;
 const testing = std.testing;
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 
 /// The library the names are cased through, brought up as its own tests
 /// do.
@@ -217,10 +218,11 @@ test "a long name is given in UTF-8, a pair as one character, a broken one not a
 }
 
 test "names compare without regard to case, over Latin-1" {
-    const ub = try utilityUp();
+    _ = try utilityUp();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
-    try testing.expect(same(ub, "ReadMe.TXT", "readme.txt"));
-    try testing.expect(same(ub, "CAF\xC9", "caf\xE9"));
-    try testing.expect(!same(ub, "abc", "abd"));
-    try testing.expect(!same(ub, "abc", "abcd"));
+    try testing.expect(same(unicode_base, "ReadMe.TXT", "readme.txt"));
+    try testing.expect(same(unicode_base, "CAF\xC9", "caf\xE9"));
+    try testing.expect(!same(unicode_base, "abc", "abd"));
+    try testing.expect(!same(unicode_base, "abc", "abcd"));
 }

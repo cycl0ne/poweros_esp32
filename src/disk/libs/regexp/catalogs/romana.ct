@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language romana
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Romanian: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+memorie insuficientă
+MSG_BREAK
+oprit
+MSG_END
+modelul se termină în interiorul unei secvențe de escape, al unei clase sau al unui grup
+MSG_ESCAPE
+o secvență de escape care nu înseamnă nimic
+MSG_CLASS
+un caracter sau o operație pe care o clasă nu le poate avea acolo
+MSG_RANGE
+un interval de clasă care se termină înainte să înceapă sau are o clasă la un capăt
+MSG_STRINGS
+șiruri într-o clasă inversată
+MSG_PROPERTY
+nu există o asemenea proprietate Unicode sau acest ROM nu are mulțimi
+MSG_REPEAT
+un cuantificator fără nimic de repetat
+MSG_COUNT
+un număr care nu e scris întreg sau se termină sub începutul său
+MSG_SYNTAX
+o paranteză dreaptă sau o acoladă singură
+MSG_GROUP
+"(?" urmat de nimic cu care începe un grup
+MSG_MODIFIER
+modificatori repetați, lipsă sau adăugați și scoși în același timp
+MSG_NAME
+un nume de grup care nu e nume, e folosit de două ori sau nu numește niciun grup
+MSG_BACKREF
+o referință înapoi dincolo de grupuri
+MSG_GROUPS
+mai mult de 255 de grupuri
+MSG_NESTING
+grupuri sau clase imbricate prea adânc
+MSG_PAREN
+o paranteză fără perechea ei
+MSG_QUANTIFIERS
+cuantificatori imbricați prea adânc
+MSG_BRACE
+"\\p" sau "\\q" fără acoladele sale
+MSG_SIZE
+modelul este prea mare
+MSG_UNKNOWN
+modelul a eșuat (%d)

@@ -2,7 +2,6 @@
 //! ToLower: a character in lower case, by Unicode's simple case mapping.
 
 const std = @import("std");
-const unicode = @import("sdk").utility.unicode;
 
 const UtilityBase = @import("../utility.zig").UtilityBase;
 
@@ -10,7 +9,7 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn ToLower(_: *UtilityBase, character: u32) u32
+/// fn ToLower(ub: *UtilityBase, character: u32) u32
 /// ```
 ///
 /// SINCE: 1.0, any code point since 1.7. LVO -120.
@@ -49,16 +48,19 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 /// ```zig
 /// const shown = ub.ToLower(key);
 /// ```
-pub fn ToLower(_: *UtilityBase, character: u32) u32 {
-    return unicode.lower(character);
+pub fn ToLower(ub: *UtilityBase, character: u32) u32 {
+    return ub.unicode_base.LowerChar(character);
 }
 
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = std.testing;
+const library = @import("../utility.zig");
+const kexec = @import("../../exec/exec.zig");
 
 test "ToLower over Unicode" {
-    const ub: *UtilityBase = undefined; // the string calls never read it
+    const ub = try library.setUp();
+    defer kexec.deinit();
     try testing.expectEqual(@as(u32, 'z'), ToLower(ub, 'Z'));
     try testing.expectEqual(@as(u32, 0xFE), ToLower(ub, 0xDE)); // Þ
     try testing.expectEqual(@as(u32, 0xD7), ToLower(ub, 0xD7)); // ×

@@ -63,7 +63,7 @@ The header's measures:
 font may start and stop anywhere and leave gaps. A code in no range that
 is a Latin, Greek or Cyrillic letter with marks is drawn as its base
 letter when the font has that - `Ā` as `A`, `Ǻ` as `Å` or else `A`, `ἀ`
-as `α` (`utility.unicode.base`) - and anything else as `default_char`,
+as `α` (unicode.library's `BaseLetter`) - and anything else as `default_char`,
 which every image must have. A font whose stand-in is no character of
 its own, a box or the outline's missing glyph, gives it the code
 `fontimage.MISSING`, one past the last code point, so no text names it.
@@ -97,8 +97,8 @@ nothing of it is the pen's.
 table inside it, ranges sorted, the default character there);
 `fontimage.sound(block, size)` whether its checksum is right.
 `fontimage.find` looks a code up, `glyphFor` the glyph it is drawn with
-(its own, a base letter's, or the default); `pixelsOf` finds a glyph's
-rows.
+(its own, a base letter's by the unicode.library it is given, or the
+default); `pixelsOf` finds a glyph's rows.
 
 ## Drawing text
 
@@ -132,9 +132,9 @@ gb.Text(rp, "Hello", 5);
   one they make**, where no font's layout tables shape them: `e` and
   U+0301 are the font's `é` - before a fallback that has the two is
   asked - and in a font without `é` its `e`, where the mark by itself
-  would be the default character (`utility.unicode.compose`, Unicode's
-  canonical pairs of the BMP, a letter with two marks made a mark at a
-  time). The text keeps its bytes: a place inside such a letter is
+  would be the default character (unicode.library's `ComposeChars`,
+  Unicode's canonical pairs - on the ESP32s those of the BMP -, a letter
+  with two marks made a mark at a time). The text keeps its bytes: a place inside such a letter is
   behind it, and `TextFit` cuts before or after it.
 - **A font may hold more glyphs than its image.** A font with a
   `render` hook - every size diskfont makes from an outline - is asked
@@ -162,9 +162,19 @@ gb.Text(rp, "Hello", 5);
   and answer places between clusters - a letter with the marks that
   follow it is one, as are the consonants a virama joins with their
   vowel sign, a flag's two characters and the pictographs a joiner
-  makes one (`utility.unicode.clusterEnd` cuts a text into them) - so
+  makes one (unicode.library's `ClusterEnd` cuts a text into them) - so
   a cursor never stands between a letter and its mark or inside a
   conjunct. They work with every font.
+- **The glyphs a text is drawn with** are `TextGlyphs`' to tell (since
+  0.64): each with the font of the chain it comes from, what it is in
+  that font - a character, or with `GLYPHREQ_NUMBER` a number of the
+  font's own - and where its origin is from the point, as `Text` lays
+  the text out with the RastPort's spacing and direction. A program
+  draws them itself on those places: a font `OpenDiskFont` made of an
+  outline is opened as the outline with its name and its `tags`
+  (`OpenOutlineFontTagList`), and truetype.library's `GlyphSegments`
+  gives each glyph's outline to stroke - a page's text outlined, over
+  or under the text `Text` draws.
 - **Each character has its own width.** `TextLength` adds the advances up;
   `TextExtent` also says where the ink goes (a kern back makes
   `extent.min_x` negative, bold and italic can carry it past `width`);
@@ -192,6 +202,33 @@ gb.Text(rp, "Hello", 5);
 - `GetRPAttrs` with `RPTAG_FontHeight`, `RPTAG_FontBaseline`,
   `RPTAG_FontWidth` (the nominal width) and `RPTAG_FontProportional`
   answers what a layout needs without touching the font.
+- **Text in a column** (since 0.65): `RPTAG_TextOrientation` sets a
+  RastPort's text down a column of vertical text - Japanese or Chinese
+  read from the top down, a Latin word in it turned a quarter. The
+  point is on the column's middle line (`TEXTORIENT_MIXED`,
+  `TEXTORIENT_UPRIGHT`) or on the turned baseline (`TEXTORIENT_SIDEWAYS`,
+  and `TEXTORIENT_SIDEWAYS_LEFT`, which reads up), and `Text` moves it
+  down the column. In a mixed column each cluster stands as Unicode's
+  vertical orientation has it (UAX #50, unicode.library's
+  `CharOrientation`):
+  ideographs, kana and Hangul upright, shaped by the font's hook down
+  the column (`TEXTDIR_TOP_TO_BOTTOM`; diskfont 1.20's sizes give the
+  font's forms for a column and its advances down it), a bracket or the
+  long vowel mark upright where the font has a form of it for a column,
+  Latin and the like turned with the line, the middle of the line on the
+  column's middle line. A font without a hook stands each cluster in a
+  cell as tall as the font. `TextLength`, `TextExtent`, `TextFit`,
+  `TextOffsetToX`, `TextXToOffset` and `TextGlyphs` count along the
+  column; `TextExtent`'s box and `TextGlyphs`' places are in the
+  RastPort's own directions, and a glyph the column turns says so
+  (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`).
+
+```zig
+// A column of Japanese with its middle line at x, from y down.
+gb.SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_MIXED }, .{} });
+gb.Move(rp, x, y);
+gb.Text(rp, line.ptr, @intCast(line.len));
+```
 
 ## Text from a description
 
@@ -337,6 +374,8 @@ FONTS:cjk-jp/NotoSansCJK-Regular.ttc
 FONTS:cjk-kr.font        another font of that file: a contents file alone
 FONTS:emoji.font         Noto Color Emoji: glyphs that are pictures in their own colours
 FONTS:emoji/NotoColorEmoji.ttf
+FONTS:math.font          STIX Two Math: a font of mathematics, with its MATH table
+FONTS:math/STIXTwoMath-Regular.ttf
 FONTS:source.font        a variable font: an entry a style, all of one file
 FONTS:source/SourceSans3VF-Upright.ttf
 ```
@@ -377,6 +416,16 @@ names, so an emoji in a text of any font, a window's title or a file's
 name is drawn from it (see [Fallback fonts](#fallback-fonts) for which
 font an emoji goes to). Like Noto Sans CJK it is on every 64-bit
 machine's disk.
+
+STIX Two Math (`FONTS:math.licence`, the same licence) is a font of
+mathematics: Latin and Greek in the styles a formula's letters take,
+the operators, and the OpenType `MATH` table - the constants a fraction,
+a root and a script are placed by, each glyph's larger variants and the
+parts a stretched bracket is built of. It is the family `math`, the
+generic family `math` (`GENERIC_MATH`) when `font.prefs` names no other,
+which html.library sets a page's MathML in. It is on every 64-bit
+machine's disk; an ESP32's has none, and a page's mathematics is drawn
+in its serif there.
 
 **What a font holds is what its source has**, under each character's
 code point: Spleen's sizes from 16 rows up have Latin with its
@@ -549,9 +598,10 @@ them - finds and opens a face with three calls (since 1.16):
   its faces, which give the same name, the family is the answer.
 - **`GenericFamily(generic, into, size)`** names the family a generic
   one is: `GENERIC_SERIF`, `GENERIC_SANS`, `GENERIC_MONO`,
-  `GENERIC_CURSIVE`, `GENERIC_FANTASY`, as `font.prefs` sets them (see
-  [The system's fonts](#the-systems-fonts)). Left out, the first three
-  are `serif.font`, `sans.font` and `mono.font`; the other two are none.
+  `GENERIC_CURSIVE`, `GENERIC_FANTASY`, `GENERIC_MATH` (since 1.23), as
+  `font.prefs` sets them (see [The system's fonts](#the-systems-fonts)).
+  Left out, the first three are `serif.font`, `sans.font` and
+  `mono.font`, `GENERIC_MATH` is `math.font`; the other two are none.
 - **`OpenOutlineFontTagList(name, tags)`** opens the face of a family
   nearest what the tags ask - `DFA_Weight` (1 to 1000), `DFA_Stretch`
   (tenths of a percent), `DFA_Italic` - from the family's own outline
@@ -562,7 +612,47 @@ them - finds and opens a face with three calls (since 1.16):
   names after that - the later of two for an axis winning, so a
   document's own settings come last. The outline is closed with
   `CloseOutlineFont`; truetype.library's `FontMetrics` says the weight
-  and width it is drawn at.
+  and width it is drawn at. `DFA_Palette` and `DFA_PaletteColours`
+  (diskfont.library 1.19) open it in another palette of its `CPAL`
+  table, colours of it replaced - CSS's `font-palette` and
+  `@font-palette-values` -, for a program that paints its glyphs in
+  colour (`GlyphPaints`): another outline of the one file in memory.
+
+**A font from memory** (diskfont.library 1.19). `AddFontData(data,
+length, tags)` adds a font a program has in memory - a page's
+`@font-face`, as TrueType, OpenType, a collection, WOFF or WOFF2 - and
+answers a handle, a `FontData`; `DFA_FontData` names it in the tags of
+`OpenDiskFont` and `OpenOutlineFontTagList` in place of a family's
+files, and the name asked only names the font made of it. The library
+keeps its own copy: WOFF's tables unpacked by zlib, WOFF2's stream by
+Brotli (compression.library 1.2) and its transformed glyphs and widths
+written out again as TrueType has them. `RemFontData` removes it: what
+nobody holds of it is freed at once, and the copy with the last size or
+outline of it.
+
+```zig
+const font = dfb.AddFontData(woff2.ptr, @intCast(woff2.len), null) orelse return error.NotAFont;
+defer dfb.RemFontData(font);
+const tags = [_]utility.TagItem{
+    .{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(font) },
+    .{ .tag = diskfont.DFA_Weight, .data = 700 },
+    .{ .tag = diskfont.DFA_Em, .data = 16 * 64 },
+    .{ .tag = utility.TAG_DONE, .data = 0 },
+};
+const size = dfb.OpenDiskFont(&.{ .name = "Page Sans", .y_size = 16, .tags = &tags }) orelse return;
+defer gb.CloseFont(size);
+```
+
+`OpenDiskFont` makes a size of the same face from the same tags in
+`TextAttr.tags`, and since 1.19 shapes its texts as CSS asks:
+`DFA_Features` and `DFA_FeatureCount` switch the font's features on or
+off (`font-feature-settings`, `font-variant-*`, `font-kerning`), and
+`DFA_Language` names the language as BCP 47 writes it (`lang`), for the
+forms a font has for it. Its `shape` hook passes both to
+truetypeshaping.library's `ShapeText`, and its fallbacks are shaped the
+same. A face asked again with the same features in the same order, a
+language of the same four letters and the same palette is the face made
+before; the face's own tags say what it was made with.
 
 ```zig
 var family: [64]u8 = undefined;
@@ -575,6 +665,40 @@ const tags = [_]utility.TagItem{
 const font = dfb.OpenOutlineFontTagList(@ptrCast(&family), &tags) orelse return;
 defer dfb.CloseOutlineFont(font);
 ```
+
+**A page's own fonts** (html.library 1.7) are made of these calls. The
+faces a page's `@font-face` rules name (css.library 1.12's `FontFace`)
+come before the system's families of the same name: of a family's faces
+those CSS takes for a font group - the nearest width, slant and weight -
+make one font, each character drawn in the first face whose
+`unicode-range` holds it and the rest in the families after it in the
+list. A face's file is fetched through the page's `html.FetchHook` the
+first time a text has a character of its range, once for every face
+that names the same address, added with `AddFontData` and removed when
+the page is disposed of; `local()` names a family on FONTS:. A face is
+opened at the em times its `size-adjust`, at its weight and width held
+to its ranges, its `ascent-override`, `descent-override` and
+`line-gap-override` the measures of its line. Every face, the system's
+too, is opened with the features `font-kerning`, `font-variant-*`,
+`font-variant-alternates` and `font-feature-settings` ask for - in CSS's
+order, the face's own `font-feature-settings` first -, the language of
+`font-language-override`, the palette of `font-palette` (a
+`@font-palette-values` rule's for the faces of its families alone), and
+on its axes where it varies (`DFA_Axes`): the optical size at the font's
+size in pixels unless `font-optical-sizing` is `none`, then the face's
+own `font-variation-settings`, then the property's. Where
+a font has no small capitals of its own (`smcp`, `c2sc`, `pcap`, `c2pc`
+in its `GSUB`), they are made of its capitals at 70% of the size, unless
+`font-synthesis-small-caps` is `none`. Where a family has no face as
+heavy or as slanted as asked, graphics' soft styles draw the rest over
+the face it has (html.library 1.7), as Blink makes them: a bold where
+the face is more than 200 lighter than asked - a page's own font where
+600 or more is asked of a rule under 600 -, an italic where the face is
+upright and a slant is asked, unless `font-synthesis-weight` or
+`font-synthesis-style` is `none`. A bold made is a pixel wider a
+character. A font with glyphs in colour
+(`COLR`) has them painted from `GlyphPaints` by vector.library, in the
+palette it was opened in.
 
 ## Outline fonts
 
@@ -750,7 +874,11 @@ and hands out how - for a program that draws vector shapes, as
 svg.datatype does; `RenderGlyph` draws the outline.
 
 - `GlyphPaints`: the glyph's layers of the `COLR` table, coloured from
-  the first palette of `CPAL`, as steps (`STEP_*`, a `PaintStep` each)
+  a palette of `CPAL` - the first, or the one `OpenOutline` was given
+  (`TTA_Palette`, 1.19: a number, or the first the font marks for a
+  light or a dark ground, `PALETTE_LIGHT` and `PALETTE_DARK`), with
+  colours of it replaced (`TTA_PaletteColours`) as CSS's
+  `@font-palette-values` replaces them -, as steps (`STEP_*`, a `PaintStep` each)
   in the font's units, y up: other glyphs' outlines filled with a
   colour or a linear, radial or sweeping gradient, inside clips of
   outlines and of boxes, through transforms, on layers put down in one
@@ -955,6 +1083,12 @@ the order they are drawn from left to right. A ligature has the lowest
 cluster of its parts, so a caret or a selection still finds the text a
 glyph stands for.
 
+What each character of a text is - its script, how it joins its
+neighbours, its class in the bidirectional algorithm, the bracket it
+pairs with, the characters it is made of - the library asks
+unicode.library, whose tables for these only the 64-bit machines' ROMs
+carry: truetypeshaping.library is on their disks alone (since 1.13).
+
 The script and the language are the font's four-letter names
 (`scriptTag("latn")`, `languageTag("TRK ")`), or the defaults. The
 features are a list ended by a tag of 0: each with its tag, a `value` -
@@ -1014,9 +1148,10 @@ and draws a line shaped at each place a font names.
 **A text** (since 1.1). `ShapeText(outline, text, length, direction,
 language, features, run)` takes the text itself, in UTF-8, and does what
 a caller of `ShapeGlyphs` would do by hand. It cuts the text into
-stretches of one script - a space, a digit, a comma and a mark belong to
-the stretch before them - and shapes each by what the font lists for
-that script. A stretch is first made the characters the font draws it
+stretches of one script (unicode.library's `CharScript`, a code point
+of none read as its neighbours) - a space, a digit, a comma and a mark
+belong to the stretch before them - and shapes each by what the font
+lists for that script. A stretch is first made the characters the font draws it
 with: a letter and a mark behind it become the one character there is
 for the two where the font has its glyph, a character the font lacks
 becomes its parts where it has those, and the marks on a letter are put
@@ -1084,7 +1219,7 @@ the other characters Unicode mirrors drawn as their mirror images
 (since 1.11). Since 1.11 a stretch of Arabic, Syriac, N'Ko, Mongolian
 or another script whose letters join is shaped with its joined forms:
 each letter takes `isol`, `init`, `medi` or `fina` by its neighbours'
-joining types, the marks between them passed over, Syriac's Alaph also
+joining types (`CharJoining`), the marks between them passed over, Syriac's Alaph also
 `fin2`, `fin3` and `med2`, and each form's lookups are applied before
 the next form's and before the ligatures. The marks of Arabic that
 change their letter - the hamza above and below, the small high seen
@@ -1207,13 +1342,13 @@ SCREEN=go.font/16 DEFAULT=go.font/16 FIXED=go-mono.font/16 DOCUMENT=go.font/18 C
 ```
 
 The line may also name what CSS's generic families are for a document
-that asks for them - an SVG picture's text - each a family without a
-size: `SERIF=`, `SANS=`, `MONO=`, `CURSIVE=` and `FANTASY=`. Left out,
-the first three are `serif.font`, `sans.font` and `mono.font`, and a
-document that asks for a handwriting or a decorative font gets none -
-svg.datatype then draws it in a serif. diskfont.library's
-`GenericFamily` reads them as they are now. The disk's line names the
-first three.
+that asks for them - an SVG picture's text, a web page's mathematics -
+each a family without a size: `SERIF=`, `SANS=`, `MONO=`, `CURSIVE=`,
+`FANTASY=` and `MATH=`. Left out, the first three are `serif.font`,
+`sans.font` and `mono.font`, `MATH` is `math.font`, and a document that
+asks for a handwriting or a decorative font gets none - svg.datatype
+then draws it in a serif. diskfont.library's `GenericFamily` reads them
+as they are now. The disk's line names the first three.
 
 Prefs' Fonts page sets all six, and the generic families. `SetPrefs SHOW` prints the three in use; a program reads and sets them with `GetPrefs` and
 `SetPrefs` (`IPREFS_ScreenFont`, `IPREFS_DefaultFont`,
@@ -1473,7 +1608,7 @@ mine.font.shape = &mine.shaper; // before AddFont, and never again
   height.
 - **`cluster`** is the byte of the text the glyph came of - of several
   characters drawn as one glyph, the first. graphics cuts the text
-  into its own clusters (`utility.unicode.clusterEnd`: a letter with
+  into its own clusters (unicode.library's `ClusterEnd`: a letter with
   its marks, a conjunct with its vowel sign, a flag, pictographs a
   joiner makes one) and takes a glyph for the cluster the byte it
   names lies in: a cluster is drawn from one font, fits or does not
@@ -1541,7 +1676,11 @@ mine.font.shape = &mine.shaper; // before AddFont, and never again
   takes the places from graphics when it answers yes.
 - **A direction** is passed on from the RastPort (`RPTAG_TextDirection`,
   `TEXTDIR_LEFT_TO_RIGHT` or `TEXTDIR_RIGHT_TO_LEFT`). The glyphs are
-  drawn from the starting point to the right either way.
+  drawn from the starting point to the right either way. A stretch that
+  stands upright in a column is asked for with `TEXTDIR_TOP_TO_BOTTOM`
+  (graphics 0.65): the glyphs from the top down, each advance down the
+  column, each place from the point on the column's middle line at the
+  top of the glyph's place - for diskfont's sizes since 1.20.
 
 A program that places things in a text asks for the places and draws
 the text in one:

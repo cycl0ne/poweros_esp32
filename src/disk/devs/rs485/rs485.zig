@@ -48,8 +48,8 @@ const Work = _rs485.Work;
 
 pub const DEVICE_NAME = _rs485.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 1;
-const BUILD_DATE = "12.10.2026";
+const DEVICE_REVISION = 2;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -57,8 +57,9 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// Enough for the task's loop; nothing here recurses.
-const stack_size = 4096;
+/// The task's loop, nothing recursive, and the interrupts served on it; as
+/// every task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Above dos's processes: a protocol's answer is due within milliseconds.
 const task_pri = 5;
 

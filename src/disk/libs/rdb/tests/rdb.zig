@@ -282,6 +282,7 @@ const DosRig = struct {
 
     fn init() !DosRig {
         try kexec.setUp();
+        _ = try host_rom.unicode.makeForTests();
         _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
         const expansion_made = kexec.InitResident(kexec.SysBase, &kexpansion.expansion_library_tag, null) orelse return error.NoExpansion;
         const dos_made = kexec.InitResident(kexec.SysBase, &kdos.dos_library_tag, null) orelse return error.NoDos;

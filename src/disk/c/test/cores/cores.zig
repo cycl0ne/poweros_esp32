@@ -46,7 +46,7 @@ const Task = exec.Task;
 const Printf = dos.stdio.Printf;
 
 const NAME = "Cores";
-const VERSION_STRING = "\x00$VER: Cores 1.6 (25.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Cores 1.7 (10.12.2026)\r\n";
 const TEMPLATE = "SECONDS/N,TASKS/N,PIN/S,FREE/S";
 
 /// The library every worker opens and closes. It has to be one that
@@ -129,7 +129,7 @@ const default_tasks = 4;
 /// More than a machine here has cores, so that every core can be given
 /// several tasks to go round with.
 const max_tasks = 64;
-const worker_stack = 4096;
+const worker_stack = 4096 * @sizeOf(usize);
 /// How many times a worker looks, inside a section, whether it is still
 /// alone there: long enough for another core to come in if it could.
 const section_looks = 64;

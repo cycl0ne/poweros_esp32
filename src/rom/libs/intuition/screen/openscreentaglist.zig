@@ -261,6 +261,7 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
     // screen's worth of memory is not spent on one colour.
     graphics.SetFont(gb, rp, font);
     menuImages(ib, s);
+    _screen.syncInactive(s);
     if (ub.GetTagData(sc.SA_ShowTitle, 1, tags) != 0 and ub.GetTagData(sc.SA_Quiet, 0, tags) == 0) {
         var font_height: u32 = 0;
         const metric = [_]TagItem{ .{ .tag = graphics.RPTAG_FontHeight, .data = @intFromPtr(&font_height) }, .{} };
@@ -327,8 +328,14 @@ pub fn OpenScreenTagList(ib: *IntuitionBase, tags: ?[*]const TagItem) ?*Screen {
         ib.sys_base.AddHead(@ptrCast(&ib.screen_list), @ptrCast(&s.node));
     }
     showFront(ib, s.display);
-    // On the public list, private until its owner says otherwise.
-    if (s.public) ib.sys_base.AddTail(&ib.pub_screens, &s.pub_node.node);
+    // On the public list, private until its owner says otherwise: with
+    // the public screens held too, as `LockPubScreen` reads it under them
+    // alone.
+    if (s.public) {
+        _screen.pubLock(ib);
+        defer _screen.pubUnlock(ib);
+        ib.sys_base.AddTail(&ib.pub_screens, &s.pub_node.node);
+    }
     // The first screen puts intuition on input.device's chain.
     @import("../input/_input.zig").start(ib);
     return s;

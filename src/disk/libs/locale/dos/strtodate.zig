@@ -97,11 +97,11 @@ fn nearDay(lb: *LocaleBase, loc: *const locale.Locale, text: [*:0]const u8, flag
         .{ .word = locale.TOMORROWSTR, .delta = 1 },
     };
     for (relative) |near| {
-        if (same(text, library.GetLocaleStr(loc, near.word))) return today.days + near.delta;
+        if (same(lb, text, library.GetLocaleStr(loc, near.word))) return today.days + near.delta;
     }
     var string_num = locale.DAY_1;
     while (string_num <= locale.ABDAY_7) : (string_num += 1) {
-        if (!same(text, library.GetLocaleStr(loc, string_num))) continue;
+        if (!same(lb, text, library.GetLocaleStr(loc, string_num))) continue;
         const want: i32 = @intCast((string_num - locale.DAY_1) % 7);
         var delta = want - @mod(today.days, 7);
         // The one just gone, or with DTF_FUTURE the one coming; today's
@@ -116,12 +116,12 @@ fn nearDay(lb: *LocaleBase, loc: *const locale.Locale, text: [*:0]const u8, flag
     return null;
 }
 
-/// Whether `text` is `word`, whatever the case of its letters; an empty
-/// word is none.
-fn same(text: [*:0]const u8, word: ?[*:0]const u8) bool {
+/// Whether `text` is `word`, whatever the case of its letters
+/// (unicode.library's folding); an empty word is none.
+fn same(lb: *LocaleBase, text: [*:0]const u8, word: ?[*:0]const u8) bool {
     const with = word orelse return false;
     if (with[0] == 0) return false;
-    return sdk.utility.unicode.equalFolded(text[0..lengthOf(text)], with[0..lengthOf(with)]);
+    return lb.unicode_base.CompareFolded(text, lengthOf(text), with, lengthOf(with)) == 0;
 }
 
 fn lengthOf(text: [*:0]const u8) usize {

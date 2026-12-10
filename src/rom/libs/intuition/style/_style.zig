@@ -332,7 +332,49 @@ pub fn look(ib: *const IntuitionBase, own: ?*const style.Style, draw_info: ?*con
         result.fill = source.*;
         result.has_fill = true;
     }
+    if (draw_info) |dri| {
+        if (dri.flags & sc.DRIF_INACTIVE != 0 and showsChoice(part, states)) greyLook(&result, dri);
+    }
     return result;
+}
+
+/// Whether a part in these states shows a choice or a value - what a
+/// window that is not the active one draws in grey: an indicator, a knob, a
+/// selection, and any part pressed or checked.
+fn showsChoice(part: u32, states: u32) bool {
+    return switch (part & style.PART_BASE_MASK) {
+        style.PART_INDICATOR, style.PART_KNOB, style.PART_SELECTION => true,
+        else => states & (style.STATE_PRESSED | style.STATE_CHECKED) != 0,
+    };
+}
+
+/// A look's colours made their greys, for a window that is not the active
+/// one: every colour property, and every stop of a fill. A colour that is
+/// the screen's background stays as it is - a checked box that keeps the
+/// ground keeps the ground the window is on, whatever its colour.
+fn greyLook(l: *Look, dri: *const sc.DrawInfo) void {
+    const pens = dri.pens;
+    const ground = pens[sc.BACKGROUNDPEN];
+    for (colour_props) |p| {
+        const colour = l.colour(p, pens, dri.num_pens);
+        if (colour == ground) continue;
+        l.values[@intFromEnum(p)] = greyOf(colour);
+        l.rgb |= @as(u32, 1) << @intFromEnum(p);
+    }
+    if (l.has_fill) {
+        for (&l.fill.stops) |*stop| stop.pen = greyOf(stop.pen);
+    }
+}
+
+/// A colour's grey: its lightness in all three channels - red, green and
+/// blue weighed as the eye weighs them, 299, 587 and 114 parts of 1000 -
+/// its alpha kept. Text on a colour reads as well on its grey.
+pub fn greyOf(colour: Pen) Pen {
+    const red: u32 = (colour >> 16) & 0xFF;
+    const green: u32 = (colour >> 8) & 0xFF;
+    const blue: u32 = colour & 0xFF;
+    const light = (299 * red + 587 * green + 114 * blue + 500) / 1000;
+    return (colour & 0xFF00_0000) | light << 16 | light << 8 | light;
 }
 
 /// `look`'s search through the styles in the order they are asked.

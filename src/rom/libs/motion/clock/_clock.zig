@@ -72,7 +72,9 @@ pub const Owner = extern struct {
 /// The clock task's priority: above programs, below input.device and
 /// intuition's input task (20).
 const task_pri = 10;
-const stack_size = 8192;
+/// Its stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on the
+/// 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 
 /// `clocked` made `task`'s (null: the caller's), and let go when that task
 /// ends. False when there was no memory for the task's `Owner`.

@@ -54,6 +54,21 @@
 //! (`Paint.flags`), a clip cut without smoothing, and a mask's luminance
 //! read in linear light.
 //!
+//! Since 1.6 a gradient is mixed in the colour space it names
+//! (`Paint.space`, read under `PAINTF_SPACE`): sRGB, linear sRGB,
+//! display-p3, Lab, Oklab, XYZ, HSL, HWB, LCH, OkLCh and the rest of CSS
+//! Color 4's, its colours premultiplied by their alpha as CSS mixes
+//! them, and a hue going round the shorter or the longer way, or always
+//! up or down (`Paint.hue`): CSS's `linear-gradient(in oklch longer hue,
+//! ...)`. And a layer may start as a copy of what lies under it
+//! (`PushBackdropLayer`), for CSS's `backdrop-filter` to filter.
+//!
+//! Since 1.7 an image paint may be placed with depth (`Paint.projective`,
+//! read under `PAINTF_PROJECTIVE`): a projective matrix, as CSS's 3D
+//! transforms flatten a plane onto the page, the image read where each
+//! pixel sees it - smaller, with more reads a pixel, where it is farther
+//! off - and nothing painted where a pixel would look behind the eye.
+//!
 //! Open it with OpenLibrary(VECTORNAME, VECTOR_VERSION); its functions
 //! are in sdk/interface/vector.zig. A path and a canvas are one task's at
 //! a time: the library holds no lock, and two tasks drawing on two
@@ -175,6 +190,55 @@ pub const Matrix = extern struct {
     }
 };
 
+/// A projective transform (since 1.7): a point (x, y) taken to
+/// (X, Y, W) = m (x, y, 1), and seen at (X / W, Y / W) - an affine one
+/// with depth, as CSS's 3D transforms are flattened onto a page. `m` row
+/// by row; the default is the identity. Where W is 0 or less the point
+/// is behind the eye, and is seen nowhere.
+pub const Projective = extern struct {
+    m: [9]f32 = .{ 1, 0, 0, 0, 1, 0, 0, 0, 1 },
+
+    pub fn fromMatrix(a: Matrix) Projective {
+        return .{ .m = .{ a.a, a.c, a.e, a.b, a.d, a.f, 0, 0, 1 } };
+    }
+
+    /// `p` after `q`: q is applied first.
+    pub fn then(p: Projective, q: Projective) Projective {
+        var out: Projective = undefined;
+        for (0..3) |r| for (0..3) |c| {
+            out.m[r * 3 + c] = p.m[r * 3] * q.m[c] + p.m[r * 3 + 1] * q.m[3 + c] + p.m[r * 3 + 2] * q.m[6 + c];
+        };
+        return out;
+    }
+
+    /// Where `point` is seen; null behind the eye.
+    pub fn apply(p: Projective, point: Point) ?Point {
+        const w = p.m[6] * point.x + p.m[7] * point.y + p.m[8];
+        if (!(w > 0)) return null;
+        return .{
+            .x = (p.m[0] * point.x + p.m[1] * point.y + p.m[2]) / w,
+            .y = (p.m[3] * point.x + p.m[4] * point.y + p.m[5]) / w,
+        };
+    }
+
+    /// The transform that undoes it; null for one that flattens the
+    /// plane, which nothing undoes.
+    pub fn invert(p: Projective) ?Projective {
+        const m = p.m;
+        const c0 = m[4] * m[8] - m[5] * m[7];
+        const c1 = m[5] * m[6] - m[3] * m[8];
+        const c2 = m[3] * m[7] - m[4] * m[6];
+        const det = m[0] * c0 + m[1] * c1 + m[2] * c2;
+        if (det == 0 or det != det) return null;
+        const k = 1 / det;
+        return .{ .m = .{
+            c0 * k, (m[2] * m[7] - m[1] * m[8]) * k, (m[1] * m[5] - m[2] * m[4]) * k,
+            c1 * k, (m[0] * m[8] - m[2] * m[6]) * k, (m[2] * m[3] - m[0] * m[5]) * k,
+            c2 * k, (m[1] * m[6] - m[0] * m[7]) * k, (m[0] * m[4] - m[1] * m[3]) * k,
+        } };
+    }
+};
+
 /// A colour, 0 to 1 a channel, not premultiplied: `a` is how much of it
 /// covers what is under it.
 pub const Colour = extern struct {
@@ -262,6 +326,16 @@ pub const Paint = extern struct {
     image_bytes_per_row: u32 = 0,
     /// `PAINTF_*` (since 1.5; 1.4 and before read none).
     flags: u32 = 0,
+    /// The space a gradient's colours are mixed in, `SPACE_*`, and which
+    /// way round a hue goes in one of the polar ones, `HUE_*` (since
+    /// 1.6): read only under `PAINTF_SPACE`, so that a paint of 1.5,
+    /// shorter, is never read past its end.
+    space: u32 = SPACE_SRGB,
+    hue: u32 = HUE_SHORTER,
+    /// An image paint's place with depth (since 1.7): read only under
+    /// `PAINTF_PROJECTIVE`, so that a paint of 1.6, shorter, is never
+    /// read past its end.
+    projective: Projective = .{},
 };
 
 /// `Paint.flags`: the edges not smoothed - a pixel is painted whole when
@@ -274,6 +348,59 @@ pub const PAINTF_NEAREST: u32 = 2;
 /// A gradient's colours mixed in linear light rather than as they are
 /// written: SVG's `color-interpolation: linearRGB`.
 pub const PAINTF_LINEARRGB: u32 = 4;
+/// A gradient's colours mixed as CSS mixes them (since 1.6): in
+/// `Paint.space`, its hue going round as `Paint.hue` says, each colour
+/// premultiplied by its alpha first - so a colour fading to
+/// `transparent` does not turn grey on its way. A stop's colour may be
+/// past 0 to 1 then, sRGB carried on past its gamut: a colour of
+/// display-p3 or Oklab that sRGB cannot show is mixed as itself, and
+/// only what the mix comes to is held to what sRGB shows. A grey's hue
+/// counts for nothing: it takes the hue of the colour it is mixed with,
+/// as CSS has it. `PAINTF_LINEARRGB` is not read with it.
+pub const PAINTF_SPACE: u32 = 8;
+/// An image paint placed by `Paint.projective` in place of `Paint.matrix`
+/// (since 1.7): the image's units taken to the path's through it, and
+/// each pixel of the path painted with the image where it lands there -
+/// read smaller where it is farther off, as a picture turned in space
+/// looks. The path is given as it is seen, cut already where the image
+/// would be behind the eye: what of it the image does not reach there
+/// paints nothing. Read by an image paint alone.
+pub const PAINTF_PROJECTIVE: u32 = 16;
+
+/// `Paint.space`: the spaces of CSS Color 4 a gradient is mixed in.
+/// sRGB as its colours are written.
+pub const SPACE_SRGB: u32 = 0;
+/// sRGB in linear light.
+pub const SPACE_SRGB_LINEAR: u32 = 1;
+pub const SPACE_DISPLAY_P3: u32 = 2;
+pub const SPACE_DISPLAY_P3_LINEAR: u32 = 3;
+pub const SPACE_A98_RGB: u32 = 4;
+pub const SPACE_PROPHOTO_RGB: u32 = 5;
+pub const SPACE_REC2020: u32 = 6;
+/// CIE Lab with D50's white, and its polar form.
+pub const SPACE_LAB: u32 = 7;
+pub const SPACE_LCH: u32 = 8;
+/// Björn Ottosson's Oklab, and its polar form OkLCh.
+pub const SPACE_OKLAB: u32 = 9;
+pub const SPACE_OKLCH: u32 = 10;
+/// CIE XYZ with D50's white, and with D65's (CSS's `xyz`).
+pub const SPACE_XYZ_D50: u32 = 11;
+pub const SPACE_XYZ_D65: u32 = 12;
+/// sRGB's hue, saturation and lightness, and its hue, whiteness and
+/// blackness.
+pub const SPACE_HSL: u32 = 13;
+pub const SPACE_HWB: u32 = 14;
+
+/// `Paint.hue`: which way round a hue goes from one colour to the next,
+/// in `SPACE_LCH`, `SPACE_OKLCH`, `SPACE_HSL` and `SPACE_HWB`. The
+/// shorter way, never more than half round.
+pub const HUE_SHORTER: u32 = 0;
+/// The longer way, never less than half round.
+pub const HUE_LONGER: u32 = 1;
+/// Always up, from 350 degrees to 10 by 360.
+pub const HUE_INCREASING: u32 = 2;
+/// Always down.
+pub const HUE_DECREASING: u32 = 3;
 
 // --- how a fill covers, and a stroke -------------------------------------
 

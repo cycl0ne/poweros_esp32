@@ -41,8 +41,8 @@ const UsbPortBase = usbport.UsbPortBase;
 
 pub const DEVICE_NAME = sdk.devices.usbserial.USBSERIALNAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 4;
-const BUILD_DATE = "13.10.2026";
+const DEVICE_REVISION = 5;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -67,7 +67,9 @@ const Mirror = struct {
     stack: [mirror_stack]u8 = undefined,
 };
 
-const mirror_stack = 3 * 1024;
+/// The mirror's stack, in internal memory with the rest of the block:
+/// 8 KiB, room for the port's calls and the interrupts served on it.
+const mirror_stack = 8 * 1024;
 const mirror_pri = -1;
 
 /// exec has copied the tag's name, version and ID string into the base.

@@ -296,6 +296,8 @@ pub const Name = enum(u8) {
     /// screen's (since 1.7).
     name,
     @"rendering-intent",
+    /// The media a `style` element's sheet is for (since 1.9).
+    media,
 };
 
 pub const none: u32 = std.math.maxInt(u32);

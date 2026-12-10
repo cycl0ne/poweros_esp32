@@ -30,10 +30,11 @@ const _acpi = @import("../acpi/_acpi.zig");
 /// How often the sensors are read: a round.
 const period_us: u32 = 2_000_000;
 const round_ms: u32 = period_us / 1000;
-/// The readings' frames; where the firmware has code to run, the frames
-/// of the zones' and fans' methods as well, as much as acpi.resource's
-/// own task has for them.
-const stack_size: u32 = if (_acpi.on_firmware) 32 * 1024 else 4096;
+/// The readings' frames; where the firmware has code to run, the frames of
+/// the zones' and fans' methods as well, as much as acpi.resource's own
+/// task has for them; elsewhere as every task's, 16 KiB on the 32-bit
+/// chips, 32 KiB on the 64-bit ones.
+const stack_size: u32 = if (_acpi.on_firmware) 32 * 1024 else 4096 * @sizeOf(usize);
 /// Below every program: it reads and nothing waits for it.
 const task_pri = -5;
 const task_name = "thermal.resource";

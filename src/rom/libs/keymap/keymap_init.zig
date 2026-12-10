@@ -18,9 +18,10 @@ pub const LIBRARY_VERSION = 0;
 /// 1: MapRawKey, MapANSI, the default, FindKeyMap; "usa" and "deutsch".
 /// 3: a keymap from a file of DEVS:Keymaps, the list under a lock,
 /// KeyMapName. 4: NextKeyMap, the list walked. 5: a name finds its
-/// keymap whatever the case of its letters.
-pub const LIBRARY_REVISION = 6;
-const BUILD_DATE = "18.11.2026";
+/// keymap whatever the case of its letters. 7: the names compared by
+/// unicode.library.
+pub const LIBRARY_REVISION = 7;
+const BUILD_DATE = "08.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -30,7 +31,8 @@ fn keymapBase(lib: *exec.Library) *KeymapBase {
     return @alignCast(@fieldParentPtr("lib", lib));
 }
 
-/// LibInit: the ROM's keymaps on the list, "deutsch" the default.
+/// LibInit: unicode.library opened, the ROM's keymaps on the list,
+/// "deutsch" the default.
 ///
 /// INPUTS:
 /// - `lib` - the base exec made from the init table.
@@ -38,7 +40,7 @@ fn keymapBase(lib: *exec.Library) *KeymapBase {
 /// - `sys_base` - SysBase, kept in the base.
 ///
 /// RESULT:
-/// The base; nothing here can fail.
+/// The base; null when unicode.library could not be opened.
 ///
 /// CONTEXT:
 /// - Waits: no. - Interrupts: no; it runs on the exec task at cold start.
@@ -50,6 +52,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     kb.sys_base = sys_base;
     kb.maps.init(.unknown);
     sys_base.InitLock(&kb.maps_lock, "keymaps", exec.LOCKORDER_DRIVER, 0);
+    kb.unicode_base = @ptrCast(sys_base.OpenLibrary(sdk.interface.unicode.NAME, 1) orelse return null);
     kb.rom = .{
         .{ .node = .{ .name = "deutsch" }, .key_map = deutsch.key_map },
         .{ .node = .{ .name = "usa" }, .key_map = usa.key_map },
@@ -66,8 +69,8 @@ const init_table = exec.InitTable{
     .init = &init,
 };
 
-/// Cold start, early: it needs nothing, and input handlers and intuition
-/// open it.
+/// Cold start, early: it needs unicode.library alone, and input handlers
+/// and intuition open it.
 pub export const keymap_library_tag: exec.Resident linksection(".resident") = .{
     .match_tag = &keymap_library_tag,
     .flags = exec.RTF_COLDSTART | exec.RTF_AUTOINIT,

@@ -4,10 +4,12 @@
 //! text does not show by itself, and which ones are marks where the font
 //! does not say.
 //!
-//! The script comes from `_script_table.zig`, a script's number being
-//! its place in the table's `codes`. Two numbers are no writing system's:
-//! `common` for what many scripts share - spaces, digits, punctuation -
-//! and `inherited` for marks, which take the script of what they sit on.
+//! The script is unicode.library's (`CharScript`), its four letters in a
+//! u32. Two are no writing system's: `common` (`Zyyy`) for what many
+//! scripts share - spaces, digits, punctuation - and `inherited`
+//! (`Zinh`) for marks, which take the script of what they sit on. A code
+//! point Unicode gives no script is read as its neighbours are, or as
+//! `common`.
 //!
 //! A font lists a script under a tag of four letters: the script's own
 //! four in small letters, with a few that are spelled otherwise, and for
@@ -15,25 +17,16 @@
 //! before the older one (`tagsOf`).
 
 const sdk = @import("sdk");
-const unicode = sdk.utility.unicode;
-const _table = @import("_script_table.zig");
+const unicode = sdk.unicode;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _buffer = @import("_buffer.zig");
 
-pub const common = _table.common;
-pub const inherited = _table.inherited;
+pub const common = unicode.SCRIPT_COMMON;
+pub const inherited = unicode.SCRIPT_INHERITED;
 
-/// The number of the script `char` is written in.
-pub fn scriptOf(char: u32) u8 {
-    const starts = &_table.starts;
-    // The last entry that starts at or before the character; the first
-    // starts at 0.
-    var low: usize = 0;
-    var high: usize = starts.len;
-    while (high - low > 1) {
-        const middle = low + (high - low) / 2;
-        if (starts[middle] >> 8 <= char) low = middle else high = middle;
-    }
-    return @truncate(starts[low]);
+/// The script `char` is written in, its four letters.
+pub fn scriptOf(unicode_base: *UnicodeBase, char: u32) u32 {
+    return unicode_base.CharScript(char, unicode.UNICODE_SCRIPT_NEIGHBOURS);
 }
 
 fn tag(comptime letters: *const [4]u8) u32 {
@@ -78,17 +71,15 @@ pub fn newest(first: u32) u32 {
     return if (first & 0xFF == '2') first + 1 else 0;
 }
 
-/// The tags a font lists the script of the number `script` under;
-/// `DFLT` for the two that are no writing system's.
-pub fn tagsOf(script: u8) Tags {
-    if (script == common or script == inherited or script >= _table.codes.len) return .{ .first = tag("DFLT") };
-    const letters = _table.codes[script];
-    const code = (@as(u32, letters[0]) << 24) | (@as(u32, letters[1]) << 16) | (@as(u32, letters[2]) << 8) | letters[3];
+/// The tags a font lists the script `script` under; `DFLT` for the
+/// three that are no writing system's.
+pub fn tagsOf(script: u32) Tags {
+    if (script == common or script == inherited or script == unicode.SCRIPT_UNKNOWN) return .{ .first = tag("DFLT") };
     for (spelled) |entry| {
-        if (entry.code == code) return entry.tags;
+        if (entry.code == script) return entry.tags;
     }
     // The capital becomes a small letter.
-    return .{ .first = code | 0x2000_0000 };
+    return .{ .first = script | 0x2000_0000 };
 }
 
 /// The characters a text does not show by itself: `.{ first, last }`,
@@ -150,9 +141,9 @@ pub fn selects(char: u32) bool {
 /// What a glyph of the character `char` is where the font does not sort
 /// its glyphs: `CLASS_MARK` for a mark of no width of its own that is
 /// drawn, `CLASS_BASE` for everything else.
-pub fn classOf(char: u32) u8 {
+pub fn classOf(unicode_base: *UnicodeBase, char: u32) u8 {
     if (char < 0x0300) return _buffer.CLASS_BASE;
-    if (unicode.class(char) != .mark or unicode.width(char) != 0) return _buffer.CLASS_BASE;
+    if (unicode_base.CharClass(char) != .mark or unicode_base.CharWidth(char) != 0) return _buffer.CLASS_BASE;
     if (within(&ignorable, char) or within(&enclosing, char)) return _buffer.CLASS_BASE;
     return _buffer.CLASS_MARK;
 }

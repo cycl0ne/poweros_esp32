@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Backgrounds</title>
+<!-- html.library's backgrounds: pictures fetched through the program's
+     hook and made by datatypes.library, sized, placed, repeated,
+     layered and clipped as CSS Backgrounds 3 says; a picture named in a
+     sheet read against the sheet's address; the body's background
+     taken by the canvas, its strip of tiles down the page's right
+     edge. -->
+<link rel="stylesheet" href="styles/Backgrounds.css">
+<style>
+body { font: 14px sans-serif; margin: 16px; background: #f4f1ea url(Tile.png) repeat-y right top; color: #222 }
+h1 { font-size: 22px; margin: 0 0 6px }
+h2 { font-size: 15px; margin: 10px 0 4px; color: #666 }
+.cell { display: inline-block; width: 176px; margin: 0 10px 6px 0; vertical-align: top; font-size: 12px }
+.box { width: 170px; height: 90px; border: 3px solid #888; background-color: white }
+.inline { background: url(Tile.png); padding: 2px 4px; border: 1px solid #888 }
+</style>
+
+<h1>Backgrounds</h1>
+
+<h2>Repeated, and placed</h2>
+<div class="cell"><div class="box" style="background-image: url(Tile.png)"></div>repeat</div>
+<div class="cell"><div class="box" style="background: white url(Tile.png) repeat-x"></div>repeat-x</div>
+<div class="cell"><div class="box" style="background: white url(Tile.png) repeat-y 50%"></div>repeat-y 50%</div>
+<div class="cell"><div class="box" style="background: white url(Tile.png) no-repeat center"></div>no-repeat center</div>
+<div class="cell"><div class="box" style="background: white url(Disc.png) no-repeat right 10px bottom 10px"></div>right 10px bottom 10px</div>
+
+<h2>Sized</h2>
+<div class="cell"><div class="box" style="background: #333 url(Garden.jpg) center / cover no-repeat"></div>cover</div>
+<div class="cell"><div class="box" style="background: #333 url(Garden.jpg) center / contain no-repeat"></div>contain</div>
+<div class="cell"><div class="box" style="background: url(Garden.jpg) 0 0 / 50% auto"></div>50% auto</div>
+<div class="cell"><div class="box" style="background: url(Garden.jpg) 0 0 / 100% 100%"></div>100% 100%</div>
+<div class="cell"><div class="box" style="background: url(Mono.png) 0 0 / 256px 128px; image-rendering: pixelated"></div>4 times, pixelated</div>
+
+<h2>Spaced, rounded, layered and clipped</h2>
+<div class="cell"><div class="box" style="background: #2a6 url(Disc.png) space"></div>space</div>
+<div class="cell"><div class="box" style="background: url(Tile.png) round"></div>round</div>
+<div class="cell"><div class="box" style="background: url(Disc.png) no-repeat 10px 10px, url(Disc.png) no-repeat 40px 30px, #fd7 url(Tile.png) 0 0 / 32px"></div>three layers</div>
+<div class="cell"><div class="box" style="padding: 8px; width: 154px; height: 74px; background: #9cf url(Tile.png) content-box"></div>content-box</div>
+<div class="cell"><div class="box" style="border: 8px solid rgba(0, 0, 0, 0.4); width: 160px; height: 80px; background: #9cf url(Tile.png) padding-box border-box"></div>under the border</div>
+
+<h2>From a sheet in a drawer, and across lines</h2>
+<div class="cell"><div class="box from-sheet"></div>from the sheet</div>
+<div class="cell"><div class="box" style="background: #cde url(../Colours.png) no-repeat center"></div>the same words here</div>
+<p style="width: 560px; line-height: 1.6">An inline box: <span class="inline">its background runs on from one line into the next, as if the box were one long strip of tiles cut</span> where the lines break.</p>

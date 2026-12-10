@@ -15,6 +15,8 @@
 pub const release = @import("release.zig");
 pub const exec = @import("libs/exec/exec.zig");
 pub const utility = @import("libs/utility/utility.zig");
+/// unicode.library: what each character is.
+pub const unicode = @import("libs/unicode/unicode.zig");
 pub const devices = @import("devices/devices.zig");
 pub const dos = @import("libs/dos/dos.zig");
 pub const resources = @import("resources/resources.zig");
@@ -42,6 +44,10 @@ pub const paintfx = @import("libs/paintfx/paintfx.zig");
 pub const http = @import("libs/http/http.zig");
 /// JSON text read into values, built and written out again.
 pub const json = @import("libs/json/json.zig");
+/// Regular expressions compiled and matched against UTF-8 text.
+pub const regexp = @import("libs/regexp/regexp.zig");
+/// Numbers written as text and read back, exactly, in any radix.
+pub const numeral = @import("libs/numeral/numeral.zig");
 /// A keyboard's or a mouse's reports made into keys, moves and buttons.
 pub const hid = @import("libs/hid/hid.zig");
 /// LZ4's block format (sdk/libs/lz4).
@@ -57,6 +63,9 @@ pub const vector = @import("libs/vector/vector.zig");
 /// Style sheets read, matched against a tree's elements and cascaded
 /// into each one's computed style, through css.library.
 pub const css = @import("libs/css/css.zig");
+/// Pages read into a tree as the HTML standard reads them, looked
+/// through, changed and written out again, through html.library.
+pub const html = @import("libs/html/html.zig");
 pub const asl = @import("libs/asl/asl.zig");
 pub const iffparse = @import("libs/iffparse/iffparse.zig");
 /// Programs that watch the input stream and act on it, through

@@ -28,6 +28,7 @@ const std = @import("std");
 const test_options = @import("test_options");
 const harness = @import("harness.zig");
 const _normal = @import("../shape/_normal.zig");
+const _unicode = @import("_unicode.zig");
 
 const testing = std.testing;
 
@@ -64,7 +65,8 @@ const Line = struct {
     fn sortedOtherwise(line: *const Line) bool {
         for ([_]usize{ 2, 4 }) |index| {
             for (line.columns[index].slice()) |char| {
-                if (_normal.orderOf(char) != _normal.combiningOf(char)) return true;
+                const unicode_base = _unicode.base();
+                if (_normal.orderOf(unicode_base, char) != _normal.combiningOf(unicode_base, char)) return true;
             }
         }
         return false;

@@ -547,6 +547,137 @@ if (sdk.iffparse.clip.readText(sys, ip)) |text| {
 }
 ```
 
+## Regular expressions
+
+regexp.library matches text with regular expressions in ECMAScript's
+syntax: alternatives, groups with names and without, lookahead and
+lookbehind, back references, greedy and lazy quantifiers, the classes
+`\d \s \w`, Unicode's properties with `\p{...}`, and with the `v` flag
+classes of strings, nested, intersected (`&&`) and subtracted (`--`);
+`(?i:...)` and its kind change the flags for part of a pattern.
+`CompileRegExp` makes a pattern into a `RegExp` once, and from then on
+it is only read, so any number of tasks match with it at once.
+`MatchRegExp` finds the first match from a byte on, as ECMAScript finds
+it, and fills a `Capture` for each group - the whole match first, then
+each `(` from the left: its first byte and the byte after its last,
+`REGEXP_UNSET` where the group took no part. `CountRegExpGroups` says how
+many that is, the whole match counted, and `FindRegExpGroup` which one a
+name is.
+
+```zig
+const regexp = sdk.regexp;
+const rb: *RegExpBase = @ptrCast(sys.OpenLibrary(regexp.REGEXPNAME, 1) orelse return);
+defer sys.CloseLibrary(rb.lib());
+
+const pattern = "(?<key>\\w+)=(?<value>[^;]*)";
+var report = regexp.Error{};
+const re = rb.CompileRegExp(pattern, pattern.len, regexp.REGEXPF_UNICODE, &report) orelse {
+    var why: [128]u8 = undefined;
+    _ = rb.Fault(report.code, "Settings", &why, why.len);
+    _ = Printf(dl, "%s at byte %lu\n", .{ @as([*:0]const u8, @ptrCast(&why)), @as(u64, report.offset) });
+    return;
+};
+defer rb.FreeRegExp(re);
+
+const text = "size=12;name=Work";
+var groups: [3]regexp.Capture = undefined; // the match, key, value
+var start: usize = 0;
+while (rb.MatchRegExp(re, text, text.len, start, &groups, 0) == 1) {
+    const value = groups[@intCast(rb.FindRegExpGroup(re, "value", &groups))];
+    use(text[value.start..value.end]);
+    // Past the match - a byte past one that is empty.
+    start = if (groups[0].end > groups[0].start) groups[0].end else groups[0].end + 1;
+}
+```
+
+The text is UTF-8 and needs no NUL at its end: a character is a whole
+UTF-8 sequence, U+10000 and above too, and a byte that starts none is a
+character of its own, U+DC00 plus its value, which `.` takes and
+`\uDCxx` names - so a text that is not all UTF-8 still matches, byte for
+byte. `REGEXPMF_LATIN1` reads every byte as the character of its value
+instead. The flags are ECMAScript's: `REGEXPF_IGNORECASE` (`i`),
+`REGEXPF_MULTILINE` (`m`), `REGEXPF_DOTALL` (`s`), `REGEXPF_STICKY` (`y`),
+and `REGEXPF_UNICODE` (`u`) or `REGEXPF_UNICODESETS` (`v`), which choose
+the strict syntax, `\u{...}` and `\p{...}`, and Unicode's simple case
+folding for `i` - without them `i` compares by upper case. `\p{...}`
+asks unicode.library for its sets, which only the 64-bit machines' ROMs
+have; elsewhere it does not compile (`REGEXPERR_PROPERTY`).
+
+`ReplaceRegExp` makes a new text with the first match, or every one
+(`REGEXPRF_ALL`), replaced by a template - `$&` the match, `$1` to `$99`
+a group, `$<name>` a named one, `` $` `` and `$'` the text before and
+after it, `$$` a dollar -, given back with exec's `FreeVec`;
+`SubstituteRegExp` writes one match's replacement into a buffer of the
+caller's. `EscapeRegExp` makes a text into a pattern that matches just
+it. `Fault` says why a pattern did not compile, in the locale's language.
+
+A pattern is compiled down the stack a level for each group or class
+inside another: `CompileRegExp` stops with `REGEXPERR_NESTING` while
+4 KiB of the task's stack is left, and backtracking while matching uses
+memory of its own, never the stack, ending with `-REGEXPERR_NOMEM` where
+there is none and with `-REGEXPERR_BREAK` at a Ctrl-C. regexp.library is
+on the disks of the 64-bit machines, in the `gui` set; `C:Search REGEXP`
+([dos](dos.md#text-in-files-csearch)) and a web form's `pattern` use it,
+and `C:test/RegExp` compiles and matches a pattern and prints each group
+with its time.
+
+## Numbers as text
+
+numeral.library writes a double or a whole number as text and reads a
+double from text, in any radix from 2 to 36. `FormatDouble` writes as few digits as read back as
+the same double (`NUMERALF_SHORTEST`: `0.1` for 0.1,
+`0.30000000000000004` for 0.1 + 0.2), a number of significant digits
+(`NUMERALF_PRECISION`), or a number of digits after the point
+(`NUMERALF_FRACTION`), the last two up to `NUMERAL_MAXDIGITS` (101) and
+in radix 10, a tie rounded away from zero. It answers the length the
+whole text takes and writes as much as fits, a NUL after it, so a call
+with no room asks how much is needed:
+
+```zig
+const numeral = sdk.numeral;
+const nb: *NumeralBase = @ptrCast(sys.OpenLibrary(numeral.NUMERALNAME, 1) orelse return);
+defer sys.CloseLibrary(nb.lib());
+
+var text: [32]u8 = undefined;
+_ = nb.FormatDouble(1234.5678, 10, 2, numeral.NUMERALF_FRACTION, &text, text.len); // "1234.57"
+_ = nb.FormatDouble(1e21, 10, 0, numeral.NUMERALF_SHORTEST, &text, text.len); // "1e+21"
+const length = nb.FormatDouble(-0x1p-1074, 2, 0, numeral.NUMERALF_NOEXPONENT, null, 0); // 1077
+```
+
+An exponent is written where ECMAScript's `toString`, `toPrecision`
+and `toFixed` write one; `NUMERALF_EXPONENT` always writes one and
+`NUMERALF_NOEXPONENT` never. It follows `e` in radix 10, `p` in radix 2,
+4, 8 and 16, where it is an exponent of 2, and `@` in the others.
+
+`FormatInteger` writes a whole number of 64 bits as its digits in any
+radix, the same way into the same kind of room: unsigned, or signed with
+`NUMERALIF_SIGNED`, which reads the value's bits as an `i64` - 66 bytes
+hold the longest with its NUL, 64 binary digits and a sign, and 21 every
+decimal one:
+
+```zig
+_ = nb.FormatInteger(@bitCast(@as(i64, -42)), 10, numeral.NUMERALIF_SIGNED, &text, text.len); // "-42"
+_ = nb.FormatInteger(0xFFFFFFFFFFFFFFFF, 36, 0, &text, text.len); // "3w5e11264sgsf"
+```
+
+`ParseDouble` reads the number a text starts with and says in `used`
+how many bytes it took - `12.5px` gives 12.5 and 4 -, NaN and 0 where
+the text starts with no number. With a radix of 0 it reads radix 10, or
+radix 16 after `0x`; `NUMERALPF_PREFIXES` adds `0o` and `0b`,
+`NUMERALPF_LEGACYOCTAL` reads `017` as octal, `NUMERALPF_UNDERSCORES`
+passes over a `_` between digits, and `NUMERALPF_INTEGER` stops before a
+point or an exponent. In radix 10 and the powers of two the double is
+the nearest to the exact value of every digit, however many there are.
+
+None of the calls allocates or waits, so any task, and an interrupt,
+may call them; each takes up to 1 KiB of the caller's stack, and a decimal
+number of more than 38 digits read takes 800 bytes more. numeral.library
+is on the disks of the 64-bit machines, in the `gui` set;
+`C:test/Numeral` reads a number and writes it again with the time each
+took, and `C:test/Numeral CHECK` holds the calls against known answers,
+writes 20000 numbers and reads them back, and writes whole numbers in
+every radix.
+
 ## When a check fails
 
 Programs are built ReleaseSafe, so an overflow, an index out of bounds or a
@@ -647,6 +778,24 @@ calls go deep has them run there, whatever stack its caller has. The
 bottom 16 bytes of a stack are the guard's, not the task's. A task's own
 block holds its stack below and its Task above, so a stack that runs past
 its end does not take the Task with it.
+
+An interrupt taken while a task runs is served on that task's stack: its
+registers are saved right below where the task's stack pointer stands,
+and the handlers run below them - up to about 1.3 KiB on the 64-bit
+machines and 0.8 KiB on the ESP32-S3. A stack sized to what its task's
+own code takes runs over only when an interrupt comes at the task's
+deepest moment, now and then, so a task needs that much room above the
+deepest its code goes.
+
+So every task the system makes has a stack of `4096 * @sizeOf(usize)`
+bytes - 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones, as
+`CLI_DEFAULT_STACK` - unless its code needs more, and a program's tasks
+take the same: it is what `CreateTask` gives for a size of 0, what
+`CreateNewProc` gives without `NP_StackSize`, and what a handler is
+started with when its mount entry names no `StackSize`. A stack that has
+to be in internal memory on an ESP32 - the flash's task, the Wi-Fi's, a
+core's idle task - has 8 KiB there, as internal memory is too small for
+more each.
 
 ### Memory written where it should not be
 

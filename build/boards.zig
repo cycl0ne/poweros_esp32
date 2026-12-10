@@ -17,7 +17,7 @@ const poweros_userland = @import("poweros_userland");
 pub const flash_size = 16 * 1024 * 1024;
 /// Where the disk starts unless `-Ddisk-offset` says otherwise, in KiB:
 /// the kernel image starts at offset 0 and has this much room to grow in.
-pub const default_disk_offset_kib = 2048;
+pub const default_disk_offset_kib = 3072;
 /// An MMU page: the disk's start has to be one, since flash.device maps
 /// the disk into the data window a page at a time.
 pub const mmu_page = 64 * 1024;

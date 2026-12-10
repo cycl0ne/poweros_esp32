@@ -27,8 +27,9 @@ const _bidi = @import("_bidi.zig");
 /// - `levels` - room for `length` levels, one for each byte.
 ///
 /// RESULT:
-/// `TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number;
-/// `TTSERR_NOMEM` without the memory, `levels` then as it was.
+/// `TTS_OK`; `TTSERR_DIRECTION` for a direction of no such number, and
+/// for `TTS_TOP_TO_BOTTOM`, which is no direction of a paragraph's
+/// levels; `TTSERR_NOMEM` without the memory, `levels` then as it was.
 ///
 /// BEHAVIOR:
 /// The text is cut into paragraphs after each paragraph separator
@@ -90,7 +91,7 @@ pub fn BidiLevels(sb: *TrueTypeShapingBase, text: [*]const u8, length: u32, dire
         else => return truetypeshaping.TTSERR_DIRECTION,
     };
     const memory: Memory = .{ .context = sb, .allocFn = allocate, .freeFn = release };
-    if (!_bidi.resolve(memory, text[0..length], base, levels[0..length])) return truetypeshaping.TTSERR_NOMEM;
+    if (!_bidi.resolve(memory, sb.unicode_base, text[0..length], base, levels[0..length])) return truetypeshaping.TTSERR_NOMEM;
     return truetypeshaping.TTS_OK;
 }
 

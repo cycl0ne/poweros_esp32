@@ -1,0 +1,52 @@
+## version $VER: sys/regexp.catalog 1.0 (09.12.2026)
+## language islenska
+## codeset 106
+; regexp.library's words for a pattern that did not compile or a
+; match that failed, in Icelandic: a clause that starts in lower case,
+; without its full stop.
+;
+; What each REGEXPERR_* means.
+MSG_NOMEM
+ekkert minni
+MSG_BREAK
+stöðvað
+MSG_END
+mynstrið endar inni í lausnarstaf, flokki eða hópi
+MSG_ESCAPE
+lausnarstafur sem stendur ekki fyrir neitt
+MSG_CLASS
+stafur eða aðgerð sem flokkur getur ekki haft þar
+MSG_RANGE
+flokksbil sem endar áður en það byrjar, eða hefur flokk við enda
+MSG_STRINGS
+strengir í viðsnúnum flokki
+MSG_PROPERTY
+enginn slíkur Unicode-eiginleiki, eða engin mengi í þessu ROM
+MSG_REPEAT
+magnari án nokkurs til að endurtaka
+MSG_COUNT
+fjöldi sem er ekki skrifaður allur, eða endar undir upphafi sínu
+MSG_SYNTAX
+hornklofi eða slaufusvigi sem stendur einn
+MSG_GROUP
+"(?" og á eftir ekkert sem hópur byrjar á
+MSG_MODIFIER
+breytar endurteknir, vantar, eða bæði bætt við og teknir burt
+MSG_NAME
+hópnafn sem er ekki nafn, er notað tvisvar eða nefnir engan hóp
+MSG_BACKREF
+tilvísun aftur á bak út fyrir hópana
+MSG_GROUPS
+fleiri en 255 hópar
+MSG_NESTING
+hópar eða flokkar of djúpt hver í öðrum
+MSG_PAREN
+svigi án mótparts síns
+MSG_QUANTIFIERS
+magnarar of djúpt hver í öðrum
+MSG_BRACE
+"\\p" eða "\\q" án slaufusviga sinna
+MSG_SIZE
+mynstrið er of stórt
+MSG_UNKNOWN
+mynstrið mistókst (%d)

@@ -28,8 +28,8 @@ const unit_file = @import("unit.zig");
 
 pub const DEVICE_NAME = _ssh.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 5;
-const BUILD_DATE = "18.11.2026";
+const DEVICE_REVISION = 8;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -37,9 +37,10 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// bsdsocket.library's and crypto.library's calls run on the task's
-/// stack, the curves' and ML-KEM's among them.
-const stack_size = 24576;
+/// bsdsocket.library's and crypto.library's calls run on the task's stack,
+/// the curves' and ML-KEM's among them: 24 KiB, and 32 KiB on the 64-bit
+/// chips, as every task's there.
+const stack_size = @max(24 * 1024, 4096 * @sizeOf(usize));
 /// Above the shells it serves, as the other devices' tasks are.
 const task_pri = 5;
 

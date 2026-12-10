@@ -14,13 +14,15 @@ const _text = @import("_text.zig");
 /// fn WeighTAMatch(gb: *GraphicsBase, req: *const graphics.TextAttr, target: *const graphics.TextAttr, target_tags: ?[*]const TagItem) i32
 /// ```
 ///
-/// SINCE: 0.19. LVO -280.
+/// SINCE: 0.19, tags weighed since 0.59. LVO -280.
 ///
 /// INPUTS:
-/// - `req` - what is asked for: height, style and flags.
+/// - `req` - what is asked for: height, style, flags and tags.
 /// - `target` - a font as it is: its height, the styles it was drawn
 ///   with, and its flags (`FPF_ROMFONT`, `FPF_DISKFONT`, `FPF_DESIGNED`).
-/// - `target_tags` - more about the font, or null. None is weighed yet.
+///   Its `tags` are not read.
+/// - `target_tags` - the font's own tags (`TextFont.tags`), or null for
+///   a font of none.
 ///
 /// RESULT:
 /// `MAXFONTMATCHWEIGHT` for a perfect match, less the further off, and 0
@@ -39,6 +41,13 @@ const _text = @import("_text.zig");
 /// - for a style the font was drawn with and not asked for - which
 ///   nothing can take away - italic 1024, bold 512, underlined 2048,
 ///   extended 0;
+/// - 1024 for each tag of the request's that the font has not, or has
+///   with other data, and for each tag of the font's the request has
+///   not: a font described by more than its height and style - a face
+///   of a family at an em, which diskfont.library describes with its
+///   `DFA_` tags - matches perfectly only a request that describes it
+///   the same, and a request without tags takes a font without them
+///   before one with them;
 /// - everything when `FPF_DESIGNED` is asked for and the font was scaled
 ///   from another size. A font in the ROM or loaded from a disk counts
 ///   as designed.
@@ -47,9 +56,15 @@ const _text = @import("_text.zig");
 /// A height in points (`FPF_POINTS`) on either side is weighed in the
 /// rows it comes to.
 ///
+/// The tags are walked as utility.library's `NextTagItem` walks them,
+/// and a tag is found as `FindTagItem` finds it. Their data is compared
+/// as it is: two tags that point to the same values in two places are
+/// not alike.
+///
 /// CONTEXT:
 /// - Waits: no.
-/// - Interrupts: safe. It reads its arguments and nothing else.
+/// - Interrupts: safe. It reads its arguments and nothing else, the
+///   tags through utility.library's calls, which are safe too.
 /// - Locks: none needed.
 /// - Process: a Task will do.
 ///
@@ -74,7 +89,6 @@ const _text = @import("_text.zig");
 /// const weight = gb.WeighTAMatch(&want, &have, null); // 32767 - 3 * 32
 /// ```
 pub fn WeighTAMatch(gb: *GraphicsBase, req_given: *const graphics.TextAttr, target_given: *const graphics.TextAttr, target_tags: ?[*]const TagItem) i32 {
-    _ = target_tags;
     const req = _text.inRows(gb, req_given);
     const target = _text.inRows(gb, target_given);
     if (req.y_size == 0 or target.y_size == 0) return 0;
@@ -96,7 +110,31 @@ pub fn WeighTAMatch(gb: *GraphicsBase, req_given: *const graphics.TextAttr, targ
     const designed = target.flags & (graphics.FPF_DESIGNED | made) != 0;
     if (req.flags & graphics.FPF_DESIGNED != 0 and !designed) return 0;
 
+    weight -|= tagsWeight(gb, req.tags, target_tags);
     return @max(weight, 0);
+}
+
+/// What a tag on one side only, or on both with other data, costs: as
+/// much as an italic the font was drawn with and was not asked for.
+const tag_weight: i32 = 1024;
+
+/// What the tags of a request and of a font cost against each other.
+fn tagsWeight(gb: *GraphicsBase, asked: ?[*]const TagItem, have: ?[*]const TagItem) i32 {
+    const ub = gb.utility_base;
+    var lost: i32 = 0;
+    var walk = asked;
+    while (ub.NextTagItem(&walk)) |item| {
+        const found = ub.FindTagItem(item.tag, have) orelse {
+            lost +|= tag_weight;
+            continue;
+        };
+        if (found.data != item.data) lost +|= tag_weight;
+    }
+    walk = have;
+    while (ub.NextTagItem(&walk)) |item| {
+        if (ub.FindTagItem(item.tag, asked) == null) lost +|= tag_weight;
+    }
+    return lost;
 }
 
 /// What each style costs: `missing` when it is asked for and the font

@@ -149,7 +149,7 @@ pub fn BltCoverBitMapRastPort(gb: *GraphicsBase, src: *const rtg.Surface, src_ar
                 const alpha = (pen >> 24) * amount / 255;
                 const to = r.surface.pixels.? + @as(usize, @intCast(y + r.dy)) * r.surface.pitch +
                     @as(usize, @intCast(x + r.dx)) * to_bytes;
-                _blit.blendPixel(to, to_bytes, r.surface.format, (pen & 0x00FF_FFFF) | (alpha << 24));
+                _blit.blendPixel(to, to_bytes, r.surface.format, (pen & 0x00FF_FFFF) | (alpha << 24), drawing.keepsAlpha(r.surface));
             }
             drawing.grow(&bound, y, &any);
         }

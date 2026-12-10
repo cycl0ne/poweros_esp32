@@ -25,6 +25,8 @@ const FallbackFamily = @import("font/fallbackfamily.zig").FallbackFamily;
 const FindFamily = @import("font/findfamily.zig").FindFamily;
 const GenericFamily = @import("font/genericfamily.zig").GenericFamily;
 const OpenOutlineFontTagList = @import("outline/openoutlinefonttaglist.zig").OpenOutlineFontTagList;
+const AddFontData = @import("data/addfontdata.zig").AddFontData;
+const RemFontData = @import("data/remfontdata.zig").RemFontData;
 
 /// diskfont.library's interface, as the SDK generates it from
 /// sdk/fd/diskfont_lib.fd.
@@ -60,6 +62,8 @@ const contract_files = [_][]const u8{
     @embedFile("font/findfamily.zig"),
     @embedFile("font/genericfamily.zig"),
     @embedFile("outline/openoutlinefonttaglist.zig"),
+    @embedFile("data/addfontdata.zig"),
+    @embedFile("data/remfontdata.zig"),
 };
 
 fn lvoOpenDiskFont(dfb: *DiskfontBase, text_attr: *const graphics.TextAttr) callconv(.c) ?*graphics.TextFont {
@@ -95,6 +99,12 @@ fn lvoGenericFamily(dfb: *DiskfontBase, generic: u32, into: [*]u8, size: u32) ca
 fn lvoOpenOutlineFontTagList(dfb: *DiskfontBase, name: [*:0]const u8, tags: ?[*]const sdk.utility.TagItem) callconv(.c) ?*sdk.diskfont.OutlineFont {
     return OpenOutlineFontTagList(dfb, name, tags);
 }
+fn lvoAddFontData(dfb: *DiskfontBase, data: [*]const u8, length: u32, tags: ?[*]const sdk.utility.TagItem) callconv(.c) ?*sdk.diskfont.FontData {
+    return AddFontData(dfb, data, length, tags);
+}
+fn lvoRemFontData(dfb: *DiskfontBase, font: ?*sdk.diskfont.FontData) callconv(.c) void {
+    return RemFontData(dfb, font);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(exec.libOpen),
@@ -112,6 +122,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoFindFamily),
     vec(lvoGenericFamily),
     vec(lvoOpenOutlineFontTagList),
+    vec(lvoAddFontData),
+    vec(lvoRemFontData),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

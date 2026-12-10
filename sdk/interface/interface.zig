@@ -4,6 +4,7 @@
 
 pub const exec = @import("exec.zig");
 pub const utility = @import("utility.zig");
+pub const unicode = @import("unicode.zig");
 pub const timer = @import("timer.zig");
 pub const watchdog = @import("watchdog.zig");
 pub const dma = @import("dma.zig");
@@ -32,6 +33,7 @@ pub const truetype = @import("truetype.zig");
 pub const truetypeshaping = @import("truetypeshaping.zig");
 pub const vector = @import("vector.zig");
 pub const css = @import("css.zig");
+pub const html = @import("html.zig");
 pub const asl = @import("asl.zig");
 pub const iffparse = @import("iffparse.zig");
 pub const commodities = @import("commodities.zig");
@@ -71,6 +73,8 @@ pub const locale = @import("locale.zig");
 pub const paintio = @import("paintio.zig");
 pub const paintfx = @import("paintfx.zig");
 pub const json = @import("json.zig");
+pub const regexp = @import("regexp.zig");
+pub const numeral = @import("numeral.zig");
 pub const bluetooth = @import("bluetooth.zig");
 pub const hid = @import("hid.zig");
 pub const btprofile = @import("btprofile.zig");

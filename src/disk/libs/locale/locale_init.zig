@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! locale.library's ROM tag, its init, its Open and its Expunge.
 //!
-//! The library opens dos.library and utility.library when it is first
-//! opened itself: every file is read through dos, and the hooks, the
-//! calendar and the settings' pairs are utility's. Its own locale is made
+//! The library opens dos.library, utility.library and unicode.library
+//! when it is first opened itself: every file is read through dos, the
+//! hooks, the calendar and the settings' pairs are utility's, and what a
+//! character is - its class, its case, the letter under its marks - is
+//! unicode's. Its own locale is made
 //! at init, and is the default until SetDefaultLocale names another.
 //!
-//! Expunge gives back the catalogs no one holds - that is what it is
+//! Expunge gives back the catalogs no one holds and the sets of
+//! hyphenation patterns no Hyphenate is using - that is what it is
 //! asked for when memory runs short - and the library itself only when it
 //! is not open and has not stood in front of dos's calls: once it has,
 //! dos calls into its code, and it holds itself open for good.
@@ -22,11 +25,12 @@ const LocaleBase = _base.LocaleBase;
 const locale_lvo = @import("locale_lvo.zig");
 const _locale = @import("locale/_locale.zig");
 const _catalog = @import("catalog/_catalog.zig");
+const _hyphenate = @import("hyphenate/_hyphenate.zig");
 
 pub const LIBRARY_NAME = sdk.locale.LOCALENAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 7;
-const BUILD_DATE = "20.11.2026";
+pub const LIBRARY_REVISION = 10;
+const BUILD_DATE = "09.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -41,6 +45,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         .seg_list = seg_list,
         .dos_base = undefined,
         .utility_base = undefined,
+        .unicode_base = undefined,
         .default_locale = &lb.builtin,
         .builtin = .{ .public = undefined },
     };
@@ -60,8 +65,14 @@ fn open(lib: *exec.Library) callconv(.c) ?*exec.Library {
             sys.CloseLibrary(dos_lib);
             return null;
         };
+        const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+            sys.CloseLibrary(util_lib);
+            sys.CloseLibrary(dos_lib);
+            return null;
+        };
         lb.dos_base = @ptrCast(dos_lib);
         lb.utility_base = @ptrCast(util_lib);
+        lb.unicode_base = @ptrCast(unicode_lib);
     }
     lib.open_cnt += 1;
     lib.flags &= ~exec.LIBF_DELEXP;
@@ -73,6 +84,7 @@ fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const sys = lb.sys_base;
     if (lib.open_cnt != 0) lib.open_cnt -= 1;
     if (lib.open_cnt != 0) return null;
+    sys.CloseLibrary(lb.unicode_base.lib());
     sys.CloseLibrary(@ptrCast(@alignCast(lb.utility_base)));
     sys.CloseLibrary(@ptrCast(@alignCast(lb.dos_base)));
     // A delayed expunge is CloseLibrary's, once this has answered.
@@ -82,6 +94,7 @@ fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
 fn expunge(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const lb = _base.localeBase(lib);
     _catalog.flush(lb);
+    _hyphenate.flush(lb);
     if (lib.open_cnt != 0) {
         lib.flags |= exec.LIBF_DELEXP;
         return null;

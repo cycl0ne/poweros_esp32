@@ -15,7 +15,8 @@ const CSSBase = _base.CSSBase;
 /// fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cascade
 /// ```
 ///
-/// SINCE: 1.0. LVO -44.
+/// SINCE: 1.0, `CSSA_MonospaceSize` since 1.4, `CSSA_ReducedMotion`
+/// since 1.17. LVO -44.
 ///
 /// INPUTS:
 /// - `tags` - what the page is shown on:
@@ -27,16 +28,23 @@ const CSSBase = _base.CSSBase;
 ///     pixel), for `resolution`.
 ///   - `CSSA_FontSize` - `medium` in pixels (16), what `rem` and `em`
 ///     come to at the root.
+///   - `CSSA_MonospaceSize` - `medium` in pixels for a text whose
+///     `font-family` is `monospace` alone (13), as browsers keep it: a
+///     `<pre>` on a page that sets no size is 13 pixels.
 ///   - `CSSA_Palette` - the system's colours, a `*const css.Palette`, for
 ///     `Canvas`, `LinkText` and the rest; the library's own without it.
 ///   - `CSSA_FontHook` - a `*const css.FontHook`, which the cascade asks
 ///     for a font's measures: `ex`, `cap`, `ch` and `ic`, and
-///     `font-size-adjust`. Without it they are CSS's fallbacks.
+///     `font-size-adjust`; since 1.26 for the parent's font's MATH
+///     scales, which `font-size: math` scales the size by. Without it
+///     they are CSS's fallbacks (0.71 a level of `math-depth`).
 ///   - `CSSA_Quirks` - the document is in quirks mode (false), as its
 ///     doctype says: ids and classes are matched in any case.
 ///   - `CSSA_Language` - the document's language where its root names
 ///     none (`[*:0]const u8`, none), HTTP's `Content-Language`, for
 ///     `:lang()`.
+///   - `CSSA_ReducedMotion` - the user prefers less motion (false):
+///     `prefers-reduced-motion: reduce`.
 ///
 /// RESULT:
 /// The cascade, or null when there was not the memory for it and its
@@ -96,11 +104,14 @@ pub fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css
         return null;
     };
     const settings = _base.settingsOf(tags, .{});
-    const cascade = style.cascade.Cascade.init(memory, settings) catch {
+    held.heap = .{ .sys = cb.sys_base };
+    const cascade = style.cascade.Cascade.init(_base.heapMemoryOf(cb, &held.heap), settings) catch {
+        held.heap.deinit();
         cb.sys_base.FreeVec(stack);
         memory.destroy(_base.Held, held);
         return null;
     };
-    held.* = .{ .cascade = cascade, .stack = stack };
+    held.cascade = cascade;
+    held.stack = stack;
     return @ptrCast(held);
 }

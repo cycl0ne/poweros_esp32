@@ -93,7 +93,18 @@ pub const Data = extern struct {
     layout_job: ?*anyopaque = null,
     /// How many bytes a source in memory has.
     source_size: usize = 0,
+    /// Where the bytes came from, copied; the file's name where none was
+    /// given.
+    source_address: ?[*:0]u8 = null,
+    /// How the contents fetch what they name: the program's.
+    fetch_hook: ?*const dtc.FetchHook = null,
 };
+
+/// `DTA_Link` of a class that has no links, or none pressed; and
+/// `DTA_LinkType` of one with no forms.
+const no_link: [*:0]const u8 = "";
+/// `DTA_LinkMethod` of a class with no forms.
+const link_get: [*:0]const u8 = "GET";
 
 /// A string copied into memory of its own, and the old copy given back.
 pub fn takeString(db: *DataTypesBase, into: *?[*:0]u8, text: ?[*:0]const u8) void {
@@ -108,6 +119,21 @@ pub fn takeString(db: *DataTypesBase, into: *?[*:0]u8, text: ?[*:0]const u8) voi
     @memcpy(copy[0..len], from[0..len]);
     copy[len] = 0;
     into.* = @ptrCast(copy);
+}
+
+/// Until the object's layout process, if one is running, has let go of
+/// it: what is given back must not be in use there. A class's part of
+/// an object is given back before datatypesclass's sees `OM_DISPOSE`,
+/// so `DisposeDTObject` waits before the object is sent it.
+pub fn waitForLayout(db: *DataTypesBase, own: *Data) void {
+    const sys = db.sys_base;
+    while (true) {
+        sys.ObtainSemaphore(&own.special.lock);
+        const running = own.special.flags & dtc.DTSIF_LAYOUTPROC != 0;
+        sys.ReleaseSemaphore(&own.special.lock);
+        if (!running) return;
+        db.dos_base.Delay(1);
+    }
 }
 
 /// Everything the object was given to read from, closed.
@@ -195,6 +221,8 @@ fn setAttrs(db: *DataTypesBase, own: *Data, tags: ?[*]const TagItem, new: bool) 
                 dtc.DTA_SourceType => own.source_type = @truncate(item.data),
                 dtc.DTA_Handle => own.handle = @ptrFromInt(item.data),
                 dtc.DTA_SourceSize => own.source_size = item.data,
+                dtc.DTA_SourceAddress => takeString(db, &own.source_address, @ptrFromInt(item.data)),
+                dtc.DTA_FetchHook => own.fetch_hook = @ptrFromInt(item.data),
                 dtc.DTA_DataType => own.data_type = @ptrFromInt(item.data),
                 else => {},
             },
@@ -226,6 +254,14 @@ fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
         dtc.DTA_SourceType => own.source_type,
         dtc.DTA_Handle => @intFromPtr(own.handle),
         dtc.DTA_SourceSize => own.source_size,
+        dtc.DTA_SourceAddress => @intFromPtr(own.source_address orelse own.name),
+        dtc.DTA_FetchHook => @intFromPtr(own.fetch_hook),
+        dtc.DTA_Link => @intFromPtr(no_link),
+        // Every link of a class with no forms is fetched as it is.
+        dtc.DTA_LinkMethod => @intFromPtr(link_get),
+        dtc.DTA_LinkBody => 0,
+        dtc.DTA_LinkBodyLength => 0,
+        dtc.DTA_LinkType => @intFromPtr(no_link),
         dtc.DTA_DataType => @intFromPtr(own.data_type),
         dtc.DTA_BaseName => if (own.data_type) |dt| @intFromPtr(dt.header.base_name) else 0,
         dtc.DTA_GroupID => if (own.data_type) |dt| dt.header.group_id else 0,
@@ -290,11 +326,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         classusr.OM_DISPOSE => {
             const own = classes.instData(Data, cl, o orelse return 0);
             // Nothing goes while the object is being laid out.
-            db.sys_base.ObtainSemaphore(&own.special.lock);
-            db.sys_base.ReleaseSemaphore(&own.special.lock);
+            waitForLayout(db, own);
             closeSource(db, own);
             takeString(db, &own.name, null);
             takeString(db, &own.title, null);
+            takeString(db, &own.source_address, null);
             // The kind the file was recognised as is the object's, as
             // its source is: whoever disposes of the object gives it
             // back, and that is not always the program - an object put

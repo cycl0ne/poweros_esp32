@@ -23,6 +23,7 @@ pub const core = .{
     @import("libs/keymap/keymap.zig"),
     @import("devs/console/console.zig"),
     @import("libs/utility/utility.zig"),
+    @import("libs/unicode/unicode.zig"),
     @import("libs/expansion/expansion.zig"),
     @import("resources/battmem/battmem.zig"),
     @import("libs/dos/dos.zig"),

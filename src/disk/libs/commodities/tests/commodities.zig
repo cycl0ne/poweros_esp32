@@ -36,6 +36,7 @@ const Rig = struct {
 
     fn init(rig: *Rig) !void {
         try kexec.setUp();
+        _ = try host.unicode.makeForTests();
         const keymap = kexec.InitResident(kexec.SysBase, &host.keymap.keymap_library_tag, null) orelse return error.NoKeymap;
         rig.keymap = @ptrCast(@alignCast(keymap));
         const lib = kexec.InitResident(kexec.SysBase, &commodities_init.commodities_library_tag, null) orelse return error.NoCommodities;
@@ -57,14 +58,15 @@ const Rig = struct {
         return _input.round(rig.real(), events);
     }
 
-    /// The library closed and expunged, keymap.library taken down, and
-    /// nothing left behind.
+    /// The library closed and expunged, keymap.library and
+    /// unicode.library taken down, and nothing left behind.
     fn deinit(rig: *Rig) !void {
         rig.sys().CloseLibrary(rig.cb.lib());
         _ = rig.sys().RemLibrary(rig.library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, cx.COMMODITIESNAME) == null);
         kexec.Remove(kexec.SysBase, &rig.keymap.node);
         kexec.freeLibraryMemory(kexec.SysBase, rig.keymap);
+        host.unicode.freeForTests();
         try kexec.expectNoLeaks();
         kexec.deinit();
     }

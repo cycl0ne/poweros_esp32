@@ -90,8 +90,8 @@ const tx = sdk.gadgets.text;
 const cb_class = sdk.gadgets.checkbox;
 
 pub const COMMAND_NAME = "Shares";
-const VERSION = "1.5";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (21.11.2026)\r\n";
+const VERSION = "1.6";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (08.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
 
@@ -1267,12 +1267,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     };
     defer dl.FreeArgs(rda);
 
-    var libraries: [8]?*exec.Library = @splat(null);
+    var libraries: [9]?*exec.Library = @splat(null);
     defer for (libraries) |lib| sys.CloseLibrary(lib);
     const wanted = [_][*:0]const u8{
         intuition.INTUITIONNAME, graphics.GRAPHICSNAME,     bsd.SOCKETNAME,
         crypto.CRYPTONAME,       lb.LISTBROWSER_LIBRARY,    st.STRING_LIBRARY,
-        tx.TEXT_LIBRARY,         cb_class.CHECKBOX_LIBRARY,
+        tx.TEXT_LIBRARY,         cb_class.CHECKBOX_LIBRARY, sdk.unicode.UNICODENAME,
     };
     for (wanted, 0..) |name, index| {
         libraries[index] = sys.OpenLibrary(name, 0) orelse {
@@ -1312,7 +1312,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             .sys = sys,
             .sb = sb,
             .cb = @ptrCast(crypto_lib),
-            .session = browse.sessionOn(sb, @ptrCast(crypto_lib), .{
+            .session = browse.sessionOn(sb, @ptrCast(crypto_lib), @ptrCast(libraries[8].?), .{
                 .send = bytes[@sizeOf(App)..][0..send_room],
                 .receive = bytes[@sizeOf(App) + send_room ..][0..receive_room],
             }),

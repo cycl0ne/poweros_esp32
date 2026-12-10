@@ -33,6 +33,11 @@
 //!   - a key is changed by Caps Lock when its shifted character is its
 //!     plain one's capital.
 //!
+//! What a mark makes of a letter, and which letter is another's capital,
+//! is unicode.library's tables, read as the keymap is compiled (the
+//! build's `unicode_tables`): the tables the keymap carries are the
+//! answers, and nothing of them is in the file.
+//!
 //! The keypad's digit keys type their digits, its decimal key the
 //! layout's `decimal`. The keys above 0x3F - the space bar, return, the
 //! cursor and function keys - are the ones the ROM's keymaps share: a
@@ -47,7 +52,7 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const km = sdk.keymap;
 const t = km.tables;
-const unicode = sdk.utility.unicode;
+const unicode = @import("unicode_tables");
 const utf8 = sdk.utility.utf8;
 
 const ExecBase = sdk.interface.exec.ExecBase;

@@ -24,8 +24,9 @@ const _class = @import("../class/_class.zig");
 const DataTypesBase = _base.DataTypesBase;
 const Object = classes.Object;
 
-/// The layout process's stack: a class's own layout runs on it.
-const stack_bytes = 16384;
+/// The layout process's stack: a class's own layout runs on it. As every
+/// task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_bytes = 4096 * @sizeOf(usize);
 
 /// What the process is given.
 const Job = extern struct {
@@ -36,7 +37,15 @@ const Job = extern struct {
 };
 
 /// The layout process: the object laid out, again if its size changed
-/// while it was being done, and then gone.
+/// while it was being done, the news told, and then gone.
+///
+/// `DTSIF_LAYOUTPROC` is cleared last of all, as the process lets go of
+/// the object: whoever disposes of the object waits for that
+/// (`_class.waitForLayout`), so the object - the class's part of it
+/// first - is not given back while anything here may still touch it.
+/// `DTA_LayoutProc` is cleared before the news is told, not after it:
+/// a program that hears it on another processor asks at once whether
+/// the object is laid out, and is to be told yes (since 1.8).
 fn layoutProcess(sys: *ExecBase) callconv(.c) void {
     const me = sys.FindTask(null).?;
     const job: *Job = @ptrCast(@alignCast(me.user_data orelse return));
@@ -45,53 +54,66 @@ fn layoutProcess(sys: *ExecBase) callconv(.c) void {
         sys.FreeVec(job);
         return;
     };
-    while (true) {
-        // A copy of its own to work from: `job.info` is where a resize
-        // that arrives meanwhile puts the new size, and it may be
-        // written while this pass is running.
-        sys.ObtainSemaphore(&own.special.lock);
-        var info = job.info;
-        sys.ReleaseSemaphore(&own.special.lock);
-        var lay = gc.GpLayout{
-            .method_id = dtc.DTM_ASYNCLAYOUT,
-            .gadget_info = &info,
-            .initial = job.initial,
-        };
-        sys.ObtainSemaphore(&own.special.lock);
-        own.special.flags |= dtc.DTSIF_LAYOUT;
-        sys.ReleaseSemaphore(&own.special.lock);
-        _ = db.intuition_base.SendMessage(job.object, @ptrCast(&lay));
-        sys.ObtainSemaphore(&own.special.lock);
-        own.special.flags &= ~dtc.DTSIF_LAYOUT;
-        if (own.special.flags & dtc.DTSIF_NEWSIZE == 0) {
-            own.special.flags &= ~dtc.DTSIF_LAYOUTPROC;
-            own.layout_proc = null;
-            own.layout_job = null;
-            sys.ReleaseSemaphore(&own.special.lock);
-            break;
-        }
-        own.special.flags &= ~dtc.DTSIF_NEWSIZE;
-        sys.ReleaseSemaphore(&own.special.lock);
-    }
-    // The numbers the object answers are only right once this is done,
-    // and what is on the screen was drawn from the layout this one
-    // replaces. Anything following the object hears `DTA_Sync` and reads
-    // the numbers again; a program whose object follows
-    // `ICTARGET_IDCMP` hears it as an IDCMP message and draws the object
-    // again with `RefreshDTObjectA`.
-    //
-    // **Nothing is drawn here.** The GadgetInfo this process was given
-    // is a copy, and the window it names may have been closed while the
-    // laying out went on; drawing through it would draw into a window
-    // that is no longer there.
     const told = [_]utility.TagItem{
         .{ .tag = dtc.DTA_Sync, .data = 1 },
         .{},
     };
-    sys.ObtainSemaphore(&own.special.lock);
-    var last = job.info;
-    sys.ReleaseSemaphore(&own.special.lock);
-    sdk.gadgets.support.notify(db.intuition_base, job.object, &last, &told, 0);
+    while (true) {
+        while (true) {
+            // A copy of its own to work from: `job.info` is where a
+            // resize that arrives meanwhile puts the new size, and it
+            // may be written while this pass is running.
+            sys.ObtainSemaphore(&own.special.lock);
+            var info = job.info;
+            own.special.flags |= dtc.DTSIF_LAYOUT;
+            sys.ReleaseSemaphore(&own.special.lock);
+            var lay = gc.GpLayout{
+                .method_id = dtc.DTM_ASYNCLAYOUT,
+                .gadget_info = &info,
+                .initial = job.initial,
+            };
+            _ = db.intuition_base.SendMessage(job.object, @ptrCast(&lay));
+            sys.ObtainSemaphore(&own.special.lock);
+            own.special.flags &= ~dtc.DTSIF_LAYOUT;
+            if (own.special.flags & dtc.DTSIF_NEWSIZE == 0) {
+                sys.ReleaseSemaphore(&own.special.lock);
+                break;
+            }
+            own.special.flags &= ~dtc.DTSIF_NEWSIZE;
+            sys.ReleaseSemaphore(&own.special.lock);
+        }
+        // The numbers the object answers are only right once this is
+        // done, and what is on the screen was drawn from the layout this
+        // one replaces. Anything following the object hears `DTA_Sync`
+        // and reads the numbers again; a program whose object follows
+        // `ICTARGET_IDCMP` hears it as an IDCMP message and draws the
+        // object again with `RefreshDTObjectA`.
+        //
+        // **Nothing is drawn here.** The GadgetInfo this process was
+        // given is a copy, and the window it names may have been closed
+        // while the laying out went on; drawing through it would draw
+        // into a window that is no longer there.
+        sys.ObtainSemaphore(&own.special.lock);
+        var last = job.info;
+        // Laid out: nothing lays it out any longer, though this process
+        // still holds it until it has told so.
+        own.layout_proc = null;
+        sys.ReleaseSemaphore(&own.special.lock);
+        sdk.gadgets.support.notify(db.intuition_base, job.object, &last, &told, 0);
+        // A size that came while the news was told is laid out for as
+        // well, by this process again; else the object is let go of.
+        sys.ObtainSemaphore(&own.special.lock);
+        if (own.special.flags & dtc.DTSIF_NEWSIZE != 0) {
+            own.special.flags &= ~dtc.DTSIF_NEWSIZE;
+            own.layout_proc = @ptrCast(me);
+            sys.ReleaseSemaphore(&own.special.lock);
+            continue;
+        }
+        own.special.flags &= ~dtc.DTSIF_LAYOUTPROC;
+        own.layout_job = null;
+        sys.ReleaseSemaphore(&own.special.lock);
+        break;
+    }
     sys.FreeVec(job);
 }
 
@@ -120,8 +142,12 @@ fn layoutProcess(sys: *ExecBase) callconv(.c) void {
 /// when it is done, which is what keeps a window being dragged to a new
 /// size from starting a process for every pixel.
 ///
-/// `DTSIF_LAYOUT` is set while the work is going on and the object's
-/// lock is held over it, so nothing disposes of an object mid-layout.
+/// `DTSIF_LAYOUT` is set while the work is going on, and
+/// `DTSIF_LAYOUTPROC` until the process has let go of the object, which
+/// `DisposeDTObject` waits for: nothing disposes of an object mid-layout
+/// (since 1.6). `DTA_LayoutProc` names the process from this call until
+/// the object is laid out, and is null by the time `DTA_Sync` is told
+/// (since 1.8).
 ///
 /// CONTEXT:
 /// - Waits: for memory and for the object's lock, briefly.
@@ -180,14 +206,18 @@ pub fn DoAsyncLayout(db: *DataTypesBase, object: *classusr.Object, layout: *gc.G
             .{ .tag = dos.NP_UserData, .data = @intFromPtr(job) },
             .{},
         };
+        // The lock is held until the process is named: the process takes
+        // it before anything else, so it cannot have laid the object out
+        // and said that nothing does - on another processor, before
+        // CreateNewProc is back - only to be named as laying it out
+        // after that, for good (since 1.8).
         sys.ObtainSemaphore(&own.special.lock);
         own.layout_job = block;
-        sys.ReleaseSemaphore(&own.special.lock);
         if (db.dos_base.CreateNewProc(&tags)) |process| {
             own.layout_proc = @ptrCast(process);
+            sys.ReleaseSemaphore(&own.special.lock);
             return 1;
         }
-        sys.ObtainSemaphore(&own.special.lock);
         own.layout_job = null;
         sys.ReleaseSemaphore(&own.special.lock);
         sys.FreeVec(block);

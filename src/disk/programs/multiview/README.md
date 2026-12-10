@@ -7,13 +7,17 @@ kind of file the system knows.
 ## Starting it
 
 Double-click a file whose icon opens MultiView, double-click MultiView's
-own icon to be asked for a file, or type in a shell:
+own icon for an empty window, or type in a shell:
 
 ```
 MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 ```
 
-- `FILE` is the file to show. Without one, a file requester asks for it.
+- `FILE` is the file to show, or an address on the web. A place on the
+  page after a `#` - `Work:Pages/book.html#chapter2` - is scrolled to
+  once the page is laid out. Without a `FILE` the
+  window is empty but for the address line and the Open button, and the
+  cursor waits in the line.
 - `CLIP` shows the contents of that clipboard unit instead of a file.
 - `SCALE` shows a picture at the size of the window rather than its own.
 - `PUBSCREEN` opens the window on that public screen rather than the
@@ -21,6 +25,17 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 
 ## Using it
 
+- The line at the top says where what is shown came from: a page's
+  address on the web, or a file's whole name. Type another there -
+  `https://example.com/`, `Work:Pages/index.html`, `#notes` for a place
+  on the page shown - and press Return to go to it, as a link would;
+  Backspace comes back. An address with no `https://` before it, like
+  `example.com/news`, is on the web when no file has that name. Ctrl-L
+  puts the cursor in the line, and Escape there puts back what it said.
+- Open, beside the line, asks for a file with a file requester - in the
+  drawer of the file shown - and shows it, as a link would.
+- Whatever is gone to is shown in the same window, which stays where it
+  is among the others and as large as it is.
 - The scroll bars on the right and at the bottom move the view over what
   does not fit.
 - A file dragged from the desktop and dropped on the window is shown in
@@ -40,6 +55,12 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 - A Markdown document is laid out as GitHub shows one - headings over
   rules, lists under their marks, tables, quotes, code on a ground of
   its own - in the fonts the Fonts page of Prefs gives documents.
+- A web page (`.html`) is shown as a browser shows it, with its style
+  sheets and its pictures, read from beside the file or fetched from the
+  web; its title is the window's. Dragging over its text marks it. A
+  link pressed is followed, Backspace goes back, and a link to a place
+  on the page - `#faq`, or `/#faq` on the page at `/` - scrolls there. On the ESP32 boards a page is shown as
+  text, its parts one under another.
 
 MultiView knows no formats itself. The datatypes classes in
 SYS:classes/datatypes read the files, and the descriptors in

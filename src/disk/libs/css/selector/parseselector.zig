@@ -44,10 +44,11 @@ const CSSBase = _base.CSSBase;
 /// is read here and not kept.
 ///
 /// NOTES:
-/// It reads on a stack of its own, 256 KiB through exec's
-/// `NewStackRun`, however deep the text nests: of the caller's it takes
-/// no more than the call. Without the memory for that stack it answers
-/// null too.
+/// It reads on the library's stack, 256 KiB through exec's `StackRun`,
+/// however deep the text nests: of the caller's it takes no more than
+/// the call, and nothing is allocated for it after the first time. While
+/// another task reads on that stack, it reads on one of its own, through
+/// `NewStackRun`. Without the memory for a stack it answers null too.
 ///
 /// BUGS:
 /// None known.
@@ -62,7 +63,7 @@ const CSSBase = _base.CSSBase;
 /// defer cb.DisposeSelector(external);
 /// ```
 pub fn ParseSelector(cb: *CSSBase, text: [*]const u8, length: usize) ?*css.Selector {
-    return _base.onNewStack(cb, parse, .{ _base.memoryOf(cb), text[0..length] }, null);
+    return _base.onReadStack(cb, parse, .{ _base.memoryOf(cb), text[0..length] }, null);
 }
 
 fn parse(memory: style.memory.Memory, text: []const u8) ?*css.Selector {

@@ -36,7 +36,10 @@
 //!   volume over for room it cannot get.
 //!
 //! The medium must offer what volume.zig asks for, plus `now()` for the
-//! date on a new file.
+//! date on a new file and `sameName(a, b)` for whether two names are one
+//! name: without regard to case, by Unicode's simple folding, the compare
+//! RAM: and every other file system make - unicode.library's
+//! `CompareFolded` on the machine.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -151,14 +154,6 @@ fn ptrArg(value: isize) usize {
 
 fn lockValue(l: ?*FileLock) isize {
     return @bitCast(@intFromPtr(l));
-}
-
-/// Whether two names are the same name: without regard to case, by
-/// Unicode's simple folding (sdk.utility.unicode), the compare RAM: and
-/// every other file system make, and one the tests have without the
-/// library.
-fn sameName(a: []const u8, b: []const u8) bool {
-    return sdk.utility.unicode.equalFolded(a, b);
 }
 
 /// The name a new entry is given, as it is kept: UTF-8, not empty, no
@@ -955,11 +950,10 @@ pub fn FileSystem(comptime Media: type) type {
         // --- names -----------------------------------------------------------
 
         fn child(fs: *Fs, dir: *Node, name: []const u8) Error!?*Node {
-            _ = fs;
             if (!dir.isDir()) return error.WrongType;
             var c = dir.children;
             while (c) |it| : (c = it.next) {
-                if (sameName(it.nameSlice(), name)) return it;
+                if (fs.media.sameName(it.nameSlice(), name)) return it;
             }
             return null;
         }

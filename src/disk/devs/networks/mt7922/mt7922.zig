@@ -9,12 +9,13 @@
 //! 4 GiB) and starts the worker, a DOS process, which brings the card up
 //! (bringup.zig): the chip's power, its reset, the DMA engine, the
 //! firmware from `DEVS:networks/firmware/mt7922/` (firmware.zig), what
-//! the firmware says the card has - its address among it - and the radio
-//! made ready to scan (station.zig). The init waits for that; a card that
+//! the firmware says the card has - its address among it - the country
+//! tables (country.zig), and the radio made ready to scan (station.zig). The init waits for that; a card that
 //! does not come up is given back and the device refused.
 //!
 //! **The worker does everything** the chip is asked: the commands to its
-//! firmware (mcu.zig), the unit's requests and the scans (radio.zig), the
+//! firmware (mcu.zig), the unit's requests and the scans (radio.zig) -
+//! and the country the access points name (country.zig) - the
 //! frames out (tx.zig), joining and leaving a network (join.zig, with the
 //! 802.11 frames of frames.zig and the firmware's records of peer.zig). The
 //! interrupt turns the chip's interrupts off and signals it; it reads the
@@ -47,8 +48,8 @@ const say = _mt.say;
 
 pub const DEVICE_NAME = _mt.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 4;
-const BUILD_DATE = "22.11.2026";
+const DEVICE_REVISION = 11;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -57,8 +58,9 @@ const DEVICE_VERSION_STRING =
 const vec = exec.libraries.vec;
 
 /// The worker reads the firmware into memory of its own, so its stack is
-/// what the calls take.
-const worker_stack = 16384;
+/// what the calls take; as every task's, 16 KiB on the 32-bit chips, 32 KiB
+/// on the 64-bit ones.
+const worker_stack = 4096 * @sizeOf(usize);
 const worker_pri = 5;
 
 // --- the worker ---------------------------------------------------------------
@@ -259,6 +261,7 @@ fn release(base: *Mt7922Base) void {
         base.pci_base = null;
     }
     if (base.work) |work| {
+        if (work.clc) |tables| sys.FreeVec(tables.ptr);
         sys.FreeVec(work);
         base.work = null;
     }
@@ -384,6 +387,7 @@ fn queued(command: u16) bool {
         sdk.devices.wireless.S2_SETOPTIONS,
         sdk.devices.wireless.S2_GETNETWORKINFO,
         sdk.devices.wireless.S2_GETSIGNALQUALITY,
+        sdk.devices.wireless.S2_GETRADIOBANDS,
         => true,
         else => false,
     };

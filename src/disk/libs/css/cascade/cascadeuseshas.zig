@@ -8,7 +8,8 @@ const _base = @import("../css_base.zig");
 const CSSBase = _base.CSSBase;
 
 /// Whether the sheets added ask what only a look ahead tells - `:has()`
-/// and the like - so that a tree is walked twice.
+/// and the like -, or the selectors added, so that a tree is walked
+/// twice.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -21,10 +22,11 @@ const CSSBase = _base.CSSBase;
 /// - `cascade` - the cascade, with its sheets added.
 ///
 /// RESULT:
-/// True when a rule of a sheet added asks about an element's
-/// descendants or later siblings: `:has()`, or `:nth-last-child()` and
-/// `:nth-last-of-type()` with `of`. False when none does, and when there
-/// was not the memory to put the sheets in order.
+/// True when a rule of a sheet added, or a selector list added with
+/// `AddSelector` (1.3), asks about an element's descendants or later
+/// siblings: `:has()`, or `:nth-last-child()` and `:nth-last-of-type()`
+/// with `of`. False when none does, and when there was not the memory
+/// to put the sheets in order.
 ///
 /// BEHAVIOR:
 /// The sheets are put in order here if they were not yet. A tree is
@@ -52,7 +54,8 @@ const CSSBase = _base.CSSBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`
+/// `MarkElement`, `CascadeMarkWords`, `StyleElement`, `AddSheet`,
+/// `AddSelector`
 ///
 /// EXAMPLES:
 /// ```zig

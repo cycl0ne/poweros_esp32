@@ -53,6 +53,11 @@ tags and constants, each with its doc comment.
 - [utility.library](guides/utility.md) - tag lists, pack tables, hooks,
   dates, arithmetic, strings and case, patterns, named objects, unique
   numbers, and comparing records.
+- [unicode.library](guides/unicode.md) - what each character is: case
+  and folding, classes, widths, emoji, base letters, mirrors,
+  compositions and decompositions, scripts, joining, bidirectional
+  classes and brackets; clusters, folded compares, the places lines and words
+  break, normal forms, and the sets of characters a property names.
 - [Intuition](guides/intuition.md) - screens and their pens, windows and
   their messages, window objects, BOOPSI objects and how they are
   connected, gadgets and layouts, the keyboard, gadgets in the border,
@@ -430,7 +435,7 @@ object, whatever format it came out of; see the
 | lottie.datatype | Lottie vector animations | [`animationclass.zig`](../libs/datatypes/animationclass.zig) |
 | text.datatype | every piece of text: runs in fonts, styles and pens, wrapped, marked and copied | [`textclass.zig`](../libs/datatypes/textclass.zig) |
 | ascii.datatype | plain text and IFF FTXT | [`textclass.zig`](../libs/datatypes/textclass.zig) |
-| markdown.datatype | Markdown | [`textclass.zig`](../libs/datatypes/textclass.zig) |
+| markdown.datatype | Markdown as GitHub shows it: a page on html.datatype (3, the 64-bit machines' disks), text on the ESP32s' (2.2) | [`htmlclass.zig`](../libs/datatypes/htmlclass.zig), [`textclass.zig`](../libs/datatypes/textclass.zig) |
 | html.datatype | HTML pages, by what their markup says | [`textclass.zig`](../libs/datatypes/textclass.zig) |
 
 What every format's class does the same way is in

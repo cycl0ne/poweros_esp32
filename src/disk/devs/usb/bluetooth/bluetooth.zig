@@ -40,8 +40,8 @@ const Unit = _bt.Unit;
 
 pub const DEVICE_NAME = _bt.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 1;
-const BUILD_DATE = "22.11.2026";
+const DEVICE_REVISION = 2;
+const BUILD_DATE = "10.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -49,9 +49,10 @@ const DEVICE_VERSION_STRING =
 
 const vec = exec.libraries.vec;
 
-/// The worker reads a firmware file and runs the chip's setup; the
-/// setup's packets are on its stack.
-const worker_stack = 16384;
+/// The worker reads a firmware file and runs the chip's setup; the setup's
+/// packets are on its stack, which is as every task's, 16 KiB on the 32-bit
+/// chips, 32 KiB on the 64-bit ones.
+const worker_stack = 4096 * @sizeOf(usize);
 const worker_pri = 5;
 
 // --- the class driver's calls -----------------------------------------------

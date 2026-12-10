@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Memory regions and what is allocated from them. A region carries its
-//! own MemHeader at its start; the free space behind it is a chain of
-//! MemChunks, address-ordered and never adjacent - a free block is always
-//! merged with its free neighbours, so an emptied region ends up as one
-//! chunk again. SysBase's memory list holds the regions by priority, and
-//! AllocMem takes the first that suits.
+//! own MemHeader at its start; its free space is in MemChunks, never
+//! adjacent - a free block is always merged with its free neighbours, so
+//! an emptied region ends up as one chunk again. SysBase's memory list
+//! holds the regions by priority, and AllocMem takes the first that
+//! suits.
+//!
+//! **A region on the list keeps its free space by size** (since 1.51,
+//! `_index.zig`): a chunk large enough found at once, a block given back
+//! joined with what is free beside it at once. A region of a caller's own
+//! (`CreateMemHeader`, a pool's puddle) keeps its chunks chained in
+//! address order, as `Allocate` and `Deallocate` go through them. And
+//! each core keeps small blocks given back on it, to hand out again
+//! without the memory lock (`_spares.zig`).
 //!
 //! **Every block AllocMem hands out carries a MemBlock in front**, one
 //! MEM_BLOCKSIZE: the task that owns it (its number, `Task.id`, or the
@@ -20,9 +28,9 @@
 //!
 //! `Allocate` and `Deallocate` take no lock: the region is the caller's and
 //! so is keeping others away from it, which is what lets a pool cut up a
-//! puddle with the same code. `AllocMem` and `FreeMem` are those two over
-//! the system list, under exec's memory lock; a pool's are under the
-//! pool's own lock.
+//! puddle with the same code. `AllocMem` and `FreeMem` are the index's
+//! take and give over the system list, under exec's memory lock; a pool's
+//! are under the pool's own lock.
 //!
 //!   base ────► ┌──────────────────────┐
 //!              │ MemHeader            │  mh_Node (NT_MEMORY), mh_Attributes
@@ -71,6 +79,8 @@
 
 const sdk = @import("sdk");
 const exec = @import("../exec.zig");
+const _index = @import("_index.zig");
+const _spares = @import("_spares.zig");
 const ExecBase = exec.ExecBase;
 
 const Node = sdk.exec.Node;
@@ -132,14 +142,16 @@ pub fn ownerFor(base: *ExecBase, requirements: u32) u32 {
 /// - `owner` - from `ownerFor`.
 /// - `requirements` - the call's MEMF_* word: MEMF_PRIVATE is kept.
 /// - `walled` - whether `whole` has room for a wall.
-pub fn markBlock(chunk: *anyopaque, whole: usize, owner: u32, requirements: u32, walled: bool) *anyopaque {
+/// - `prev_free` - free space is right below it (MEMBF_PREVFREE): a block
+///   from a chunk's top (`_index.takeTop`).
+pub fn markBlock(chunk: *anyopaque, whole: usize, owner: u32, requirements: u32, walled: bool, prev_free: bool) *anyopaque {
     const header: *MemBlock = @ptrCast(@alignCast(chunk));
     const wall: usize = if (walled) sdk.exec.MEM_WALLSIZE else 0;
     const size: usize = whole - MEM_BLOCKSIZE - wall;
     header.* = .{
         .owner = owner,
         .size = size | sdk.exec.MEMBF_INUSE | (requirements & sdk.exec.MEMBF_PRIVATE) |
-            if (walled) sdk.exec.MEMBF_WALLED else 0,
+            (if (walled) sdk.exec.MEMBF_WALLED else 0) | if (prev_free) sdk.exec.MEMBF_PREVFREE else 0,
     };
     return @ptrFromInt(@intFromPtr(chunk) + MEM_BLOCKSIZE);
 }
@@ -161,8 +173,8 @@ pub fn setOwner(block: *anyopaque, owner: u32) void {
 /// with its block - the stack below the Task goes, the Task stays. The
 /// MemBlock for the rest is written right below `keep`, and a wall's
 /// first word is made to say the size the rest was asked for; the old
-/// MemBlock is marked not in use. The caller gives the front back
-/// (`Deallocate`) and holds the memory lock.
+/// MemBlock is marked not in use, its MEMBF_PREVFREE kept. The caller
+/// gives the front back (`_index.give`) and holds the memory lock.
 ///
 /// INPUTS:
 /// - `header` - the block's MemBlock.
@@ -186,7 +198,7 @@ pub fn splitFront(header: *MemBlock, keep: usize) usize {
         .owner = header.owner,
         .size = (bytes - cut) | (header.size & sdk.exec.MEM_BLOCKMASK),
     };
-    header.size = 0;
+    header.size &= sdk.exec.MEMBF_PREVFREE;
     return cut;
 }
 
@@ -339,6 +351,8 @@ pub fn traceEvent(base: *ExecBase, letter: u8, size: usize, block: ?*anyopaque, 
 // memory it hands out still holds the pattern - what wrote it, wrote memory
 // after it was freed. Blocks keep their wall whether the mode stays on or
 // not; the free memory's pattern is made whole each time it is switched on.
+// A free chunk's own words - its MemChunk at the start, the link back and
+// its size at the end (`_index.interior`) - are not part of the pattern.
 
 /// What memory debugging has found since it was last switched on: what
 /// MemDebug hands out as it is.
@@ -361,22 +375,25 @@ fn firstNot(at: usize, bytes: usize, pattern: u32) ?usize {
     return null;
 }
 
-/// Memory debugging switched on: every free chunk's memory behind its
-/// MemChunk filled with MEM_PATTERN_FREED, under the memory lock, and new
-/// blocks walled from here.
+/// Memory debugging switched on: the cores' spares given back, every free
+/// chunk's memory between its own words filled with MEM_PATTERN_FREED,
+/// under the memory lock, and new blocks walled from here.
 ///
 /// INPUTS:
 /// - `base` - exec: its regions, its lock and the debugging state.
 pub fn debugOn(base: *ExecBase) void {
+    _spares.flush(base);
     const sys = base.iface();
     sys.AcquireLock(&base.lock_memory);
     defer sys.ReleaseLock(&base.lock_memory);
     var it = base.mem_list.iterator();
     while (it.next()) |node| {
         const mh: *MemHeader = @fieldParentPtr("node", node);
-        var chunk = mh.first;
-        while (chunk) |free_chunk| : (chunk = free_chunk.next) {
-            fill(@intFromPtr(free_chunk) + MEM_BLOCKSIZE, free_chunk.bytes - MEM_BLOCKSIZE, sdk.exec.MEM_PATTERN_FREED);
+        var walk = sdk.exec.RegionWalk.init(mh);
+        while (walk.next()) |stretch| {
+            if (!stretch.free) continue;
+            const inside = _index.interior(stretch.start, stretch.bytes);
+            fill(inside.at, inside.bytes, sdk.exec.MEM_PATTERN_FREED);
         }
     }
     base.mem_debug = .{ .on = true };
@@ -413,30 +430,6 @@ pub fn debugNew(base: *ExecBase, block: *anyopaque, byte_size: usize, requiremen
     first.* = byte_size ^ sdk.exec.MEM_PATTERN_WALL_WORD;
 }
 
-/// What a free left in its region, filled while memory debugging is on, so
-/// that every free chunk holds MEM_PATTERN_FREED behind its MemChunk: the
-/// block, the MemChunk Deallocate wrote at its start when the chunk below
-/// took it in, and the next chunk's MemChunk when it took that in. Under
-/// the memory lock, right after Deallocate.
-///
-/// INPUTS:
-/// - `region` - the region the block went back to.
-/// - `start` - where it started: its MemBlock.
-/// - `whole` - what it took, MemBlock and wall included.
-pub fn debugFreed(region: *MemHeader, start: usize, whole: usize) void {
-    const end = start + whole;
-    fill(start + MEM_BLOCKSIZE, whole - MEM_BLOCKSIZE, sdk.exec.MEM_PATTERN_FREED);
-    var chunk = region.first;
-    while (chunk) |free_chunk| : (chunk = free_chunk.next) {
-        const from = @intFromPtr(free_chunk);
-        if (from > start) return;
-        if (from + free_chunk.bytes < end) continue;
-        if (from < start) fill(start, MEM_BLOCKSIZE, sdk.exec.MEM_PATTERN_FREED);
-        if (from + free_chunk.bytes > end) fill(end, MEM_BLOCKSIZE, sdk.exec.MEM_PATTERN_FREED);
-        return;
-    }
-}
-
 /// One thing `debugCheck` found: a walled block written past its end, free
 /// memory written after its free, or a region whose blocks no longer
 /// chain. MemDebug hands these out as they are.
@@ -464,8 +457,9 @@ pub fn debugCheck(base: *ExecBase, found: []Damage) u32 {
             var wrong: ?Damage = null;
             if (stretch.free) {
                 if (base.mem_debug.on) {
-                    if (firstNot(stretch.start + MEM_BLOCKSIZE, stretch.bytes - MEM_BLOCKSIZE, sdk.exec.MEM_PATTERN_FREED)) |offset| {
-                        wrong = .{ .at = stretch.start + MEM_BLOCKSIZE + offset, .kind = sdk.exec.MEMDAMAGE_FREED };
+                    const inside = _index.interior(stretch.start, stretch.bytes);
+                    if (firstNot(inside.at, inside.bytes, sdk.exec.MEM_PATTERN_FREED)) |offset| {
+                        wrong = .{ .at = inside.at + offset, .kind = sdk.exec.MEMDAMAGE_FREED };
                     }
                 }
             } else if (stretch.walled) {

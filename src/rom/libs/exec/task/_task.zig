@@ -99,7 +99,8 @@ const Enqueue = @import("../list/enqueue.zig").Enqueue;
 const RemHead = @import("../list/remhead.zig").RemHead;
 const Remove = @import("../list/remove.zig").Remove;
 const AddTail = @import("../list/addtail.zig").AddTail;
-const Deallocate = @import("../memory/deallocate.zig").Deallocate;
+const _index = @import("../memory/_index.zig");
+const _spares = @import("../memory/_spares.zig");
 const _locks = @import("../locks/_locks.zig");
 const _waitable = @import("../waitable/_waitable.zig");
 const _memory = @import("../memory/_memory.zig");
@@ -112,8 +113,10 @@ pub const SFF_TQE: u16 = 1 << 14;
 /// The time slice, in ticks: how long a task keeps the processor before
 /// one of equal priority gets a turn.
 pub const default_quantum = 4;
-/// The stack `CreateTask` gives a task that asks for none.
-pub const default_stack_size = 8192;
+/// The stack `CreateTask` gives a task that asks for none: 16 KiB on the
+/// 32-bit chips, 32 KiB on the 64-bit ones, room for its calls and the
+/// interrupts served on it.
+pub const default_stack_size = 4096 * @sizeOf(usize);
 /// The smallest stack a task or `NewStackRun` is given.
 pub const min_stack_size = 1024;
 
@@ -187,7 +190,10 @@ fn checkStack(task: *const Task, context: *anyopaque) void {
 pub fn stackOverrun(where: usize) void {
     _interrupt.alertAt(sdk.exec.AT_DeadEnd | sdk.exec.AN_StackProbe, where, "a task's stack ran past its end");
 }
-const idle_stack_size = 4096;
+/// The idle task's stack, as every task's: 16 KiB on the 32-bit chips,
+/// 32 KiB on the 64-bit ones. It waits for interrupts, which are served on
+/// it.
+const idle_stack_size = 4096 * @sizeOf(usize);
 
 /// What exec needs from the CPU to run tasks.
 pub const TaskHardware = struct {
@@ -543,6 +549,9 @@ pub fn newTask(base: *ExecBase, name: [*:0]const u8, pri: i8, stack_size: usize)
 /// - `base` - exec: the last number given.
 pub fn nextTaskId(base: *ExecBase) u32 {
     base.task_ids +%= 1;
+    // Never the system's number, nor the one a core's spares are marked
+    // with: one past the other.
+    if (base.task_ids == sdk.exec.MEMOWNER_SPARE) base.task_ids +%= 1;
     if (base.task_ids == sdk.exec.MEMOWNER_SYSTEM) base.task_ids +%= 1;
     return base.task_ids;
 }
@@ -764,20 +773,46 @@ fn killEntry(task: *Task) callconv(.c) noreturn {
 }
 
 /// The task with number `id`, running, ready or waiting; null when there is
-/// none. Under Disable, which keeps the lists still: the task may end as
-/// soon as it is let go.
+/// none. The task may end as soon as it is found.
+///
+/// A task is on no core's lists between a move's two counts, and a walk
+/// may have passed both cores while it was: nothing found is believed only
+/// when no move was under way at the start or begun since, as `FindTask`
+/// has it.
 ///
 /// INPUTS:
 /// - `base` - exec: the running tasks and the lists.
 /// - `id` - a task's number (`Task.id`).
 pub fn findById(base: *ExecBase, id: u32) ?*Task {
-    for (base.cpus_at[0..base.cores_running]) |*cpu| {
-        if (cpu.this_task.id == id) return cpu.this_task;
+    while (true) {
+        const done = @atomicLoad(u32, &base.task_moves_done, .seq_cst);
+        if (walkForId(base, id)) |task| return task;
+        if (@atomicLoad(u32, &base.task_moves_begun, .seq_cst) == done) return null;
     }
+}
+
+/// One walk of the cores for task `id`: the caller's own task, then each
+/// core's running task and its lists. A core's running task is read under
+/// that core's lists: one read before them could be started from them in
+/// between, and be neither. The caller's interrupts are masked for all of
+/// it, as `takeTasks` asks: the caller keeps its core, and is not switched
+/// out while it holds a core's lists - its core's count of them would be
+/// let go of on another core, which has none, and the lists never would.
+///
+/// INPUTS:
+/// - `base` - exec: the running tasks and the lists.
+/// - `id` - a task's number.
+fn walkForId(base: *ExecBase, id: u32) ?*Task {
+    const state = _interrupt.mask();
+    defer _interrupt.unmask(state);
+    const own = base.cpu().this_task;
+    if (own.id == id) return own;
     for (0..base.cores_running) |number| {
         const core: u32 = @intCast(number);
         takeTasks(base, core, @returnAddress());
         defer dropTaskLists(base);
+        const there = base.cpus_at[core].this_task;
+        if (there.id == id) return there;
         for ([_]*sdk.exec.List{ &base.cpus_at[core].tasks.ready, &base.cpus_at[core].tasks.wait }) |list| {
             var it = list.iterator();
             while (it.next()) |node| {
@@ -807,8 +842,7 @@ pub fn freeTaskMemory(base: *ExecBase, task: *Task) void {
         const header = sdk.exec.MemBlock.of(block);
         const region = _memory.regionOf(base, @intFromPtr(header)) orelse return;
         const cut = _memory.splitFront(header, keep);
-        sys.Deallocate(region, header, cut);
-        if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), cut);
+        _index.give(region, @intFromPtr(header), cut, base.mem_debug.on);
         return;
     }
     sys.FreeMem(block, task.mem_size);
@@ -889,14 +923,12 @@ fn giveBackTaskMemory(base: *ExecBase, task: *Task) bool {
     // A killed task's: its stack only (`keptFrom`).
     if (keptFrom(task, block)) |keep| {
         const cut = _memory.splitFront(header, keep);
-        Deallocate(base, region, header, cut);
-        if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), cut);
+        _index.give(region, @intFromPtr(header), cut, base.mem_debug.on);
         return true;
     }
     const whole = header.extent() + sdk.exec.MEM_BLOCKSIZE;
-    header.size = 0;
-    Deallocate(base, region, header, whole);
-    if (base.mem_debug.on) _memory.debugFreed(region, @intFromPtr(header), whole);
+    header.size &= sdk.exec.MEMBF_PREVFREE;
+    _index.give(region, @intFromPtr(header), whole, base.mem_debug.on);
     return true;
 }
 
@@ -1371,11 +1403,14 @@ pub fn switchDue(base: *ExecBase) bool {
 /// task as its priority and its slice say. The kernel's, once, when the
 /// system is up - before, the boot runs on as the one task that matters,
 /// and the exec task it made waits for this. A switch that came due
-/// meanwhile is taken here.
+/// meanwhile is taken here. Each core gets its spares here (since 1.51,
+/// memory/_spares.zig).
 ///
 /// INPUTS:
 /// - `base` - exec: the flag, and this core's state.
 pub fn startMultitasking(base: *ExecBase) void {
+    // Each core's spares, from here on (memory/_spares.zig).
+    _spares.start(base);
     const hardware = _interrupt.interrupt_hardware;
     const state = hardware.disable();
     @atomicStore(u32, &base.multitasking, 1, .release);

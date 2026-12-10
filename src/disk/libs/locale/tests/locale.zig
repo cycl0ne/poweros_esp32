@@ -19,6 +19,7 @@ const _dos = @import("../dos/_dos.zig");
 const _datetostr = @import("../dos/datetostr.zig");
 const _strtodate = @import("../dos/strtodate.zig");
 const _fault = @import("../dos/fault.zig");
+const _chars = @import("../chars/_chars.zig");
 
 const testing = std.testing;
 const LocaleBase = sdk.interface.locale.LocaleBase;
@@ -208,6 +209,9 @@ test "characters: Unicode's classes and cases, in any locale" {
     try testing.expectEqual(@as(u32, 0x0178), lb.ConvToUpper(loc, 0xFF));
     try testing.expectEqual(@as(u32, 0x039C), lb.ConvToUpper(loc, 0xB5));
     try testing.expectEqual(@as(u32, 0x263A), lb.ConvToUpper(loc, 0x263A));
+    // The Latin-1 letters the collation's table is made of at compile
+    // time are the ones IsAlpha answers for.
+    for (1..256) |code| try testing.expectEqual(lb.IsAlpha(loc, @intCast(code)), _chars.latin1Letter(@intCast(code)));
 }
 
 /// `order` sorted by `compare_type` in `loc`, StrnCmp's answer and the
@@ -294,7 +298,7 @@ test "StrnCmp and StrConvert: case left out, marks left out, then case and marks
     // Every letter of the block has a place, so none keeps the key of
     // its code point, which is some other character's place.
     for (0x0900..0x0980) |char| {
-        const class = sdk.utility.unicode.class(@intCast(char));
+        const class = rig.real().unicode_base.CharClass(@intCast(char));
         if (class != .letter) continue;
         var letter: [5]u8 = @splat(0);
         _ = sdk.utility.utf8.encode(@intCast(char), letter[0..4]);
@@ -346,8 +350,8 @@ test "Order: names in the locale's order, and by folding without the library" {
     long_two[10] = 'B';
     try testing.expect(order.compare(&long_one, &long_two) < 0);
 
-    // No library: the folded code points, where ä is behind z.
-    const folded: locale.Order = .{};
+    // No locale: the folded code points, where ä is behind z.
+    const folded: locale.Order = .{ .unicode_base = order.unicode_base };
     try testing.expect(folded.compare("äpfel", "Zebra") > 0);
     try testing.expect(folded.compare("apple", "Banana") < 0);
     try testing.expect(folded.compareZ("Note", "notes") < 0);
@@ -1351,4 +1355,65 @@ test "the countries and languages shipped: each read whole, in a language shippe
     try testing.expectEqualStrings("€", span(german.mon_cs));
     try testing.expectEqualStrings("„", span(lb.GetLocaleStr(german, locale.OPENQUOTE)));
     try testing.expectEqualStrings("“", span(lb.GetLocaleStr(german, locale.CLOSEQUOTE)));
+}
+
+/// `word` written with a hyphen before each byte `points` marks.
+fn hyphenated(word: []const u8, points: []const u8, into: []u8) []const u8 {
+    var n: usize = 0;
+    for (word, 0..) |byte, i| {
+        if (points[i] == 1) {
+            into[n] = '-';
+            n += 1;
+        }
+        into[n] = byte;
+        n += 1;
+    }
+    return into[0..n];
+}
+
+test "revision 10: Hyphenate breaks a word by its language's set, read once from LOCALE:Hyphenation, as Chrome picks the set" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    const lb = rig.lb;
+    const dl = rig.dosLib();
+    dl.UnLock(dl.CreateDir("LOCALE:Hyphenation") orelse return error.NoDir);
+    // A set of German that knows the letters of one word, and breaks it
+    // as German does; an English one that breaks `table` by an exception.
+    const german = try locale.hyphenation.build(testing.allocator, "l1b n1t n1n silbentrennung", "", 2, 2);
+    defer testing.allocator.free(german);
+    try rig.write("LOCALE:Hyphenation/de-1996.patterns", german);
+    const english = try locale.hyphenation.build(testing.allocator, "t1a", "ta-ble", 2, 3);
+    defer testing.allocator.free(english);
+    try rig.write("LOCALE:Hyphenation/en-us.patterns", english);
+    try rig.write("LOCALE:Hyphenation/en-gb.patterns", "HYPH and nothing after it");
+
+    const word = "Silbentrennung";
+    var points: [32]u8 = @splat(7);
+    var shown: [64]u8 = undefined;
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de", word, word.len, &points, 0, 0));
+    try testing.expectEqualStrings("Sil-ben-tren-nung", hyphenated(word, points[0..word.len], &shown));
+    // Switzerland's German breaks as Germany's; only the traditional
+    // spelling has a set of its own, which is not there.
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de-CH", word, word.len, &points, 0, 0));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("de-CH-1901", word, word.len, &points, 0, 0));
+    for (points[0..word.len]) |p| try testing.expectEqual(@as(u8, 0), p);
+    // The fewest letters before and after a hyphen; capitals.
+    try testing.expectEqual(@as(u32, 2), lb.Hyphenate("DE-at", word, word.len, &points, 4, 0));
+    try testing.expectEqualStrings("Silben-tren-nung", hyphenated(word, points[0..word.len], &shown));
+    try testing.expectEqual(@as(u32, 2), lb.Hyphenate("de", "SILBENTRENNUNG", word.len, &points, 0, 5));
+    try testing.expectEqualStrings("SIL-BEN-TRENNUNG", hyphenated("SILBENTRENNUNG", points[0..word.len], &shown));
+    // `en` is the American set; a set that is no set, none; a language
+    // with none, none.
+    try testing.expectEqual(@as(u32, 1), lb.Hyphenate("en", "table", 5, &points, 2, 2));
+    try testing.expectEqualStrings("ta-ble", hyphenated("table", points[0..5], &shown));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("en-GB", "table", 5, &points, 2, 2));
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("fr", "table", 5, &points, 2, 2));
+
+    // Read once: the file gone, the set is still there - until memory
+    // runs short and it is given back.
+    try testing.expect(dl.DeleteFile("LOCALE:Hyphenation/de-1996.patterns"));
+    try testing.expectEqual(@as(u32, 3), lb.Hyphenate("de", word, word.len, &points, 0, 0));
+    @import("../hyphenate/_hyphenate.zig").flush(rig.real());
+    try testing.expectEqual(@as(u32, 0), lb.Hyphenate("de", word, word.len, &points, 0, 0));
 }

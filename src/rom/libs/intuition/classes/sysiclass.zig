@@ -71,6 +71,7 @@ const d = @import("draw.zig");
 const NORMAL = 0;
 const SELECTED = 1;
 const INACTIVE = 2;
+const state_count = 3;
 const S_N: u8 = 1 << NORMAL;
 const S_S: u8 = 1 << SELECTED;
 const S_I: u8 = 1 << INACTIVE;
@@ -232,9 +233,10 @@ pub const Data = extern struct {
     draw_info: ?*sc.DrawInfo = null,
     /// SYSIA_Pens: pens of its own, in place of the DrawInfo's.
     pens: ?[*]const Pen = null,
-    /// Each state as drawn, at `drawn_width` by `drawn_height`; null until
-    /// it is first wanted.
-    drawn: [3]?*rtg.Surface = .{ null, null, null },
+    /// Each state as drawn, at `drawn_width` by `drawn_height`, and after
+    /// them each as drawn for a window that is not the active one
+    /// (`DRIF_INACTIVE`); null until it is first wanted.
+    drawn: [2 * state_count]?*rtg.Surface = @splat(null),
     drawn_width: i32 = 0,
     drawn_height: i32 = 0,
     /// The style it was drawn in - a gadget's own, and the system's count
@@ -447,7 +449,8 @@ fn stateImage(ib: *IntuitionBase, sd: *Data, design: *const Design, state: usize
         sd.drawn_style = own;
         sd.drawn_serial = ib.style_serial;
     }
-    if (sd.drawn[state]) |s| return s;
+    const slot = if (dri != null and dri.?.flags & sc.DRIF_INACTIVE != 0) state_count + state else state;
+    if (sd.drawn[slot]) |s| return s;
 
     const tags = [_]TagItem{
         .{ .tag = graphics.BMTAG_Width, .data = @intCast(w) },
@@ -474,7 +477,7 @@ fn stateImage(ib: *IntuitionBase, sd: *Data, design: *const Design, state: usize
     };
     render(ib, rp, design, state, w, h, pens, sd.pens == null, dri, own);
     _ = gb.InitArea(rp, 0);
-    sd.drawn[state] = surface;
+    sd.drawn[slot] = surface;
     return surface;
 }
 
@@ -492,9 +495,19 @@ fn draw(ib: *IntuitionBase, cl: *Class, o: *Object, msg: *ic.ImpDraw) usize {
     };
     // Nowhere to prepare it: say so rather than report a picture that was
     // never put down.
-    const image = stateImage(ib, sd, design, state, im.width, im.height, msg.rast_port, sd.draw_info orelse msg.draw_info, msg.style) orelse return 0;
+    const image = stateImage(ib, sd, design, state, im.width, im.height, msg.rast_port, drawnBy(sd, msg.draw_info), msg.style) orelse return 0;
     ib.graphics_base.BltBitMapRastPort(image, 0, 0, msg.rast_port, im.left + msg.offset.x, im.top + msg.offset.y, im.width, im.height);
     return 1;
+}
+
+/// The DrawInfo the image is drawn by: the one it was given, else the one
+/// it is drawn with now - which wins when it is for a window that is not
+/// the active one (`DRIF_INACTIVE`), whose look the image takes then.
+fn drawnBy(sd: *const Data, now: ?*sc.DrawInfo) ?*sc.DrawInfo {
+    if (now) |given| {
+        if (given.flags & sc.DRIF_INACTIVE != 0) return given;
+    }
+    return sd.draw_info orelse now;
 }
 
 fn setAttrs(ib: *IntuitionBase, sd: *Data, tags: ?[*]const TagItem) void {

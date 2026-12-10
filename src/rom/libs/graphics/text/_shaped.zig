@@ -10,7 +10,7 @@
 //! glyph for each character otherwise.
 //!
 //! **Clusters.** The text is cut into its clusters, what a reader takes
-//! for one character each (`unicode.clusterEnd`): a letter with its
+//! for one character each (unicode.library's `ClusterEnd`): a letter with its
 //! marks, consonants a virama joins with their vowel sign, the two
 //! characters of a flag, pictographs a joiner makes one. One font draws
 //! a cluster, a glyph is of the cluster its first character is in, and
@@ -67,16 +67,78 @@
 //! what came after it, so it may be a little wider by itself than it
 //! was in the text: the piece that fits is found in the whole, then
 //! measured by itself and shortened a cluster at a time until it does.
+//!
+//! **Letter and word spacing** (`spaceOut`, since 0.58). What a RastPort
+//! puts after each cluster, and after each word separator as well, is
+//! given to the last glyph of the cluster, as whole pixels: the spacing
+//! in 64ths of a pixel is added up from the text's start, and each glyph
+//! moves the point on by what the sum comes to, rounded, less what it
+//! came to before. Every way through a text - drawn, measured, fitted,
+//! a place found - steps by the same glyphs (`stepOf`), so they agree.
+//! A text with spacing is laid out this way in every font, one that
+//! does not shape its text too: there a glyph is placed for each
+//! character, as the other way draws it.
+//!
+//! **Advances finer than a pixel** (`RPTAG_FractionalText`, since 0.67).
+//! A RastPort that sets text from its advances as the font has them
+//! asks each hook for them in 64ths of a pixel (`SHAPEREQ_64THS`), and
+//! keeps what it answers so beside each glyph (`Placed.fine`); a glyph
+//! the hook answered in whole pixels, or one no hook placed, has its
+//! whole pixels there. `spaceOut` then adds the advances and the
+//! spacing up from the text's start unrounded and gives each glyph the
+//! whole pixels by which the sum rounds to more after it than before
+//! it, and its place the whole pixel the sum and its offset round to:
+//! each glyph is drawn where its place rounds to, the text is as wide
+//! as its advances come to, and every way through it steps by the same
+//! whole pixels as before. A line laid out so is kept apart from one
+//! laid out in whole pixels (`Way.key`).
+//!
+//! **Right to left** (since 0.61). A text read from right to left
+//! (`RPTAG_TextDirection`) is laid out this way in every font as well:
+//! each stretch shaped by its font's hook in that direction
+//! (`ShapeRequest.direction`), or a glyph placed for each character of
+//! it - a character Unicode mirrors as the one it mirrors to, where the
+//! font has that (`MirrorChar`): `(` drawn as `)`. The glyphs are
+//! put down first in the order the text is read, cluster by cluster,
+//! then the clusters turned round (`reverseClusters`), so that the
+//! line's glyphs are in the order they are drawn from the left, as a
+//! line's always are, its first cluster at the right. A place in such a
+//! text, and what fits of it, is counted from its right end: the line
+//! is turned back to the order it is read in for that, and the clusters
+//! go as they do from the left in a text read the other way.
+//!
+//! **In a column** (`RPTAG_TextOrientation`, since 0.65). A text set in
+//! a column is laid out this way in every font too, as a line turned a
+//! quarter - clockwise, read down, or counter-clockwise for
+//! `TEXTORIENT_SIDEWAYS_LEFT`, read up -: the advances, the places and
+//! what fits are counted along it as along a line. It is cut first into
+//! the stretches that stand upright and those that are turned with the
+//! line (`_column.zig`, which htmlcompare cuts its texts with as well),
+//! then each by its fonts as above. A turned stretch is shaped across,
+//! as a line is, its glyphs turned with it, and stands with the middle of
+//! its line on the column's middle line where the column is not
+//! sideways. An upright stretch is shaped by its font's hook down the
+//! column (`TEXTDIR_TOP_TO_BOTTOM`), and in a font without a hook - or
+//! one whose hook could not shape it this time - each character stands
+//! in a cell as tall as its font (`_column.cell`). An upright glyph
+//! keeps its place as the hook said it, from the middle line at the top
+//! of its place, turned into the line's measures (`Placed.upright`); a
+//! turned glyph's baseline is put off the middle line when it is drawn
+//! (`Way.baselineOf`), not here. Read from right to left, a column is
+//! read up from the point, its clusters put in order as a line's are.
+//! A text in a column is always laid out: without the memory for it, it
+//! is neither drawn nor measured.
 
 const sdk = @import("sdk");
 const graphics = sdk.graphics;
 const exec = sdk.exec;
 const utf8 = sdk.utility.utf8;
-const unicode = sdk.utility.unicode;
 const GraphicsBase = @import("../graphics.zig").GraphicsBase;
 const _text = @import("_text.zig");
 const kept = @import("_kept.zig");
 const _lines = @import("_lines.zig");
+const _column = @import("_column.zig");
+pub const Orientation = _column.Orientation;
 
 const Glyph = graphics.fontimage.Glyph;
 const TextFont = graphics.TextFont;
@@ -93,13 +155,211 @@ pub const Placed = struct {
     font: *const TextFont,
     /// The byte of the text its cluster starts at.
     cluster: u32,
-    /// How far the point moves past it, before what a style adds.
+    /// How far the point moves past it, before what a style adds: along
+    /// the line - or the column, which is a line turned.
     advance: i32,
     /// Where it is drawn from the point: columns to the right,
     x: i32,
-    /// and rows up.
+    /// and rows up. In a column these are the line's the column is
+    /// turned from: `x` along the column; `y` up from the line's baseline
+    /// for a glyph turned with the line - which lies off the column's
+    /// middle line, `Way.baselineOf` -, and for an upright one the
+    /// columns right of the middle line the font's hook said.
     y: i32,
+    /// What the letter and word spacing move the point on past it, in
+    /// whole pixels: none but on the last glyph of a cluster.
+    spacing: i32 = 0,
+    /// Laid out with `RPTAG_FractionalText` (`Way.fractional`): the
+    /// advance, the places and the spacing as they are before they are
+    /// rounded, in 64ths of a pixel - what `spaceOut` turns into the
+    /// whole pixels above. All 0 otherwise.
+    fine: Fine = .{},
+    /// The glyph as the font names it: a code point - or, with
+    /// `GLYPHREQ_NUMBER` among `flags`, its number in the font. With
+    /// `GLYPHREQ_SPACE`, no glyph at all (`TextGlyphs`).
+    which: u32 = 0,
+    flags: u32 = 0,
+    /// In a column: the glyph stands upright, turned a quarter
+    /// counter-clockwise from the line the column is - its own right
+    /// across the column, its rows down it. Every other glyph is turned
+    /// with the line.
+    upright: bool = false,
 };
+
+/// A glyph's measures before they are rounded to whole pixels, in 64ths
+/// of a pixel (`Placed.fine`).
+pub const Fine = struct {
+    advance: i32 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    spacing: i32 = 0,
+};
+
+/// How a text is laid out: the way it reads, and whether it is set in a
+/// column and how its glyphs stand there.
+pub const Way = struct {
+    /// Read from right to left: along a line from the point leftwards,
+    /// in a column read down from the point upwards.
+    rtl: bool = false,
+    orientation: Orientation = .horizontal,
+    /// From advances in 64ths of a pixel (`RPTAG_FractionalText`).
+    fractional: bool = false,
+    /// With `fractional`: the 64ths of a pixel the point stands past the
+    /// cursor (`RPTAG_TextFraction`) - right of it along a line, below
+    /// it in a column. Not part of `key`: a line is kept before it is
+    /// set in whole pixels.
+    fraction: i32 = 0,
+
+    /// Whether the text is set in a column.
+    pub fn column(way: Way) bool {
+        return way.orientation.column();
+    }
+
+    /// Which way along the text the cursor's axis runs: 1 where the
+    /// text is laid out rightwards or down from the point, -1 in a
+    /// column read up (`Orientation.upward`).
+    fn sign(way: Way) i32 {
+        return if (way.column() and way.orientation.upward()) -1 else 1;
+    }
+
+    /// The whole pixels from the cursor to the point along the text, as
+    /// its fraction rounds (`RPTAG_TextFraction`): 0, or 1 - or -1 in a
+    /// column read up - from half a pixel on. What the glyphs are drawn
+    /// from where `Text` would draw them from the cursor.
+    pub fn lead(way: Way) i32 {
+        if (!way.fractional) return 0;
+        return wholePixels(@as(i64, way.sign()) * way.fraction);
+    }
+
+    /// `lead` the way the text reads: less than 0 behind the point for
+    /// a text read from right to left. What a place told from the point
+    /// the way the text reads (`TextOffsetToX`) is from the cursor more.
+    pub fn leadRead(way: Way) i32 {
+        return if (way.rtl) -way.lead() else way.lead();
+    }
+
+    /// What a line laid out this way is kept under, beside its text.
+    pub fn key(way: Way) u32 {
+        return @intFromBool(way.rtl) | @as(u32, @intFromEnum(way.orientation)) << 1 | @as(u32, @intFromBool(way.fractional)) << 4;
+    }
+
+    /// In a column, how far right of the point a turned glyph's baseline
+    /// lies - left of it in a column read up -: the middle of the line's
+    /// ascent and descent on the column's middle line in a column that
+    /// is not sideways (`_column.rise`), the point itself in one that is.
+    pub fn baselineOf(way: Way, line: *const TextFont) i32 {
+        if (!way.orientation.centred()) return 0;
+        const image = line.image;
+        return -_column.rise(image.baseline, @as(i32, image.height) - image.baseline);
+    }
+
+    /// In a column, the columns of the RastPort its line takes from the
+    /// point: from `min` to one before `max`, the line's rows turned.
+    pub fn across(way: Way, line: *const TextFont) Span {
+        const image = line.image;
+        const shift = way.baselineOf(line);
+        const height: i32 = image.height;
+        const base: i32 = image.baseline;
+        if (way.orientation.upward()) return .{ .min = -shift - base, .max = -shift + height - base };
+        return .{ .min = shift - (height - base), .max = shift + base };
+    }
+};
+
+/// Columns from `min` to one before `max`.
+pub const Span = struct {
+    min: i32,
+    max: i32,
+};
+
+/// What a RastPort puts after each cluster, and after each word
+/// separator as well, in 64ths of a pixel.
+pub const Spacing = struct {
+    letter: i32 = 0,
+    word: i32 = 0,
+
+    /// Whether there is any.
+    pub fn any(spacing: Spacing) bool {
+        return spacing.letter != 0 or spacing.word != 0;
+    }
+};
+
+/// The spacing put into a laid-out text: on the last glyph of each
+/// cluster, the whole pixels by which the spacing added up to the end of
+/// the cluster, rounded, is more than it was before - `word` too where
+/// the cluster is a word separator. `bytes` is the text that was laid
+/// out, `way` how. A text laid out from advances in 64ths
+/// (`Way.fractional`) is set in whole pixels here: each glyph's
+/// advance, places and spacing as the sum of the 64ths before and after
+/// it round (`settle`).
+pub fn spaceOut(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
+    if (way.fractional) return settle(placed, bytes, spacing, way);
+    if (!spacing.any()) return;
+    var total: i64 = 0;
+    for (placed, 0..) |*entry, at| {
+        if (at + 1 < placed.len and placed[at + 1].cluster == entry.cluster) continue;
+        const before = wholePixels(total);
+        total += spacing.letter;
+        if (entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) total += spacing.word;
+        entry.spacing = wholePixels(total) - before;
+    }
+}
+
+/// A text laid out from advances in 64ths set in whole pixels: the
+/// advances and the spacing added up from its start, each glyph moved
+/// on by the whole pixels the sum rounds to more after it than before
+/// it - the advance, then the spacing after the last glyph of each
+/// cluster -, and drawn from the whole pixel its place rounds to. The
+/// sum starts where the text's first glyph in the order they are drawn
+/// lies from the cursor (`Way.fraction`): the point's fraction, less
+/// the whole text where it is read from right to left - behind the
+/// point -, so each glyph lands on the whole pixel its place from the
+/// cursor rounds to; the first glyph is then drawn from `Way.lead`, or
+/// a text read from right to left from the point less its width.
+fn settle(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
+    var pen: i64 = @as(i64, way.sign()) * way.fraction;
+    if (way.rtl) {
+        var total: i64 = 0;
+        for (placed, 0..) |*entry, at| {
+            total += entry.fine.advance;
+            if (at + 1 == placed.len or placed[at + 1].cluster != entry.cluster) total += spacing.letter;
+            if ((at + 1 == placed.len or placed[at + 1].cluster != entry.cluster) and entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) total += spacing.word;
+        }
+        pen -= total;
+    }
+    var whole = wholePixels(pen);
+    for (placed, 0..) |*entry, at| {
+        const start = whole;
+        entry.x = wholePixels(pen + entry.fine.x) - start;
+        entry.y = wholePixels(entry.fine.y);
+        pen += entry.fine.advance;
+        const moved = wholePixels(pen);
+        entry.advance = moved - start;
+        var spaced: i32 = 0;
+        const last = at + 1 == placed.len or placed[at + 1].cluster != entry.cluster;
+        if (last) {
+            spaced = spacing.letter;
+            if (entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) spaced += spacing.word;
+        }
+        entry.fine.spacing = spaced;
+        pen += spaced;
+        whole = wholePixels(pen);
+        entry.spacing = whole - moved;
+    }
+}
+
+/// 64ths of a pixel as whole pixels, the half rounded up.
+fn wholePixels(sixty_fourths: i64) i32 {
+    return @intCast(@divFloor(sixty_fourths + 32, 64));
+}
+
+/// The word separators of CSS Text: the space, the no-break space, and
+/// the word separators of Ethiopic, Aegean, Ugaritic and Phoenician.
+fn isWordSeparator(char: u32) bool {
+    return switch (char) {
+        0x20, 0xA0, 0x1361, 0x10100, 0x10101, 0x1039F, 0x1091F => true,
+        else => false,
+    };
+}
 
 /// A laid-out text.
 pub const Line = struct {
@@ -108,6 +368,34 @@ pub const Line = struct {
     /// The memory they are in.
     block: *anyopaque,
 };
+
+/// A laid-out text's clusters put in the other order, the glyphs of each
+/// kept in theirs: from the order a text read from right to left is
+/// read in to the order it is drawn in, and back.
+pub fn reverseClusters(placed: []Placed) void {
+    reverse(placed);
+    var at: usize = 0;
+    while (at < placed.len) {
+        var end = at + 1;
+        while (end < placed.len and placed[end].cluster == placed[at].cluster) end += 1;
+        reverse(placed[at..end]);
+        at = end;
+    }
+}
+
+fn reverse(placed: []Placed) void {
+    if (placed.len < 2) return;
+    var low: usize = 0;
+    var high: usize = placed.len - 1;
+    while (low < high) : ({
+        low += 1;
+        high -= 1;
+    }) {
+        const held = placed[low];
+        placed[low] = placed[high];
+        placed[high] = held;
+    }
+}
 
 /// The longest text that is laid out, in bytes, and the most glyphs one
 /// may have. A longer one is drawn a character at a time.
@@ -137,15 +425,19 @@ pub fn wanted(font: *const TextFont) bool {
 /// - `font` - the font the text is in.
 /// - `string` - the text, UTF-8.
 /// - `count` - its length in bytes.
+/// - `way` - how it reads: from right to left - shaped so, its clusters
+///   drawn from the right, a font's mirrored characters as their mirror
+///   images -, and in a column, its stretches standing as the
+///   orientation has them.
 ///
 /// OWNERSHIP:
 /// The caller hands the line to `free`.
-pub fn layOut(gb: *GraphicsBase, font: *const TextFont, string: [*]const u8, count: u32) ?Line {
+pub fn layOut(gb: *GraphicsBase, font: *const TextFont, string: [*]const u8, count: u32, way: Way) ?Line {
     if (count == 0 or count > most_bytes) return null;
     const bytes = string[0..count];
     const store = kept.storeOf(font);
     if (store) |held| {
-        if (_lines.copyOf(gb, held, bytes)) |line| return line;
+        if (_lines.copyOf(gb, held, bytes, way.key())) |line| return line;
     }
     const misses = @atomicLoad(u32, &gb.misses, .acquire);
     const sys = gb.sys_base;
@@ -158,10 +450,10 @@ pub fn layOut(gb: *GraphicsBase, font: *const TextFont, string: [*]const u8, cou
         const block = sys.AllocVec(room * each, exec.MEMF_ANY) orelse return null;
         const placed: [*]Placed = @ptrCast(@alignCast(block));
         const scratch: [*]PlacedGlyph = @ptrFromInt(@intFromPtr(block) + room * @sizeOf(Placed));
-        switch (fill(gb, font, bytes, placed[0..room], scratch[0..room])) {
+        switch (fill(gb, font, bytes, placed[0..room], scratch[0..room], way)) {
             .done => |made| {
                 if (store) |held| {
-                    if (@atomicLoad(u32, &gb.misses, .acquire) == misses) _lines.keep(gb, held, bytes, placed[0..made]);
+                    if (@atomicLoad(u32, &gb.misses, .acquire) == misses) _lines.keep(gb, held, bytes, placed[0..made], way.key());
                 }
                 return .{ .placed = placed[0..made], .block = block };
             },
@@ -194,19 +486,82 @@ const Filled = union(enum) {
 
 /// Lays `bytes` out into `placed`, stretch by stretch. `scratch` is
 /// where a hook writes its glyphs before they are looked up, as long as
-/// `placed`.
-fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []Placed, scratch: []PlacedGlyph) Filled {
+/// `placed`. A text read from right to left (`way.rtl`) is put down in
+/// the order it is read, then its clusters turned round. A text in a
+/// column is cut into the stretches that stand upright and those turned
+/// with the line first (`_column.cut`).
+fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []Placed, scratch: []PlacedGlyph, way: Way) Filled {
     var made: u32 = 0;
-    var start: usize = 0;
-    var end = unicode.clusterEnd(bytes, 0);
-    var font = fontFor(gb, line, bytes[0..end], scratch);
-    while (start < bytes.len) {
+    if (!way.column()) {
+        if (fillPiece(gb, line, bytes, 0, bytes.len, placed, scratch, &made, .{ .rtl = way.rtl, .fractional = way.fractional })) |early| return early;
+    } else {
+        var forms = Forms{ .gb = gb, .line = line, .scratch = scratch };
+        var stretches = _column.cut(gb.unicode_base, bytes, way.orientation, &forms);
+        while (stretches.next()) |stretch| {
+            const how = How{ .rtl = way.rtl, .upright = stretch.upright, .fractional = way.fractional };
+            if (fillPiece(gb, line, bytes, stretch.start, stretch.end, placed, scratch, &made, how)) |early| return early;
+        }
+    }
+    if (way.rtl) reverseClusters(placed[0..made]);
+    return .{ .done = made };
+}
+
+/// How the clusters of a piece of a text stand.
+const How = struct {
+    /// Read from right to left: shaped so, mirrored where they are not
+    /// upright.
+    rtl: bool = false,
+    /// Upright in a column: shaped down it, or a cell a cluster.
+    upright: bool = false,
+    /// From advances in 64ths of a pixel (`Way.fractional`).
+    fractional: bool = false,
+};
+
+/// Whether the font that draws a cluster has a form of it for a column:
+/// what `_column.cut` asks of a character whose vertical orientation is
+/// Tr. The font's hook shapes the cluster down a column, and an answer
+/// with a glyph other than the one its first character has - named by
+/// number, as diskfont names a glyph `vert` put in - is the form. A
+/// font without a hook has none.
+const Forms = struct {
+    gb: *GraphicsBase,
+    line: *const TextFont,
+    scratch: []PlacedGlyph,
+
+    pub fn columnForm(forms: *Forms, cluster: []const u8) bool {
+        const font = fontFor(forms.gb, forms.line, cluster, forms.scratch) orelse return false;
+        const hook = font.shape orelse return false;
+        var request = graphics.ShapeRequest{
+            .text = cluster.ptr,
+            .length = @intCast(cluster.len),
+            .direction = graphics.TEXTDIR_TOP_TO_BOTTOM,
+            .glyphs = forms.scratch.ptr,
+            .room = @intCast(forms.scratch.len),
+        };
+        if (shapeIn(forms.gb, hook, font, &request) != graphics.SHAPE_OK) return false;
+        if (request.count > forms.scratch.len) return false;
+        for (forms.scratch[0..request.count]) |*glyph| {
+            if (glyph.flags & graphics.GLYPHREQ_NUMBER != 0 and glyph.which != 0) return true;
+        }
+        return false;
+    }
+};
+
+/// Lays the bytes from `from` to `to` of `bytes` - whole clusters - out
+/// into `placed` from `made.*` on, in stretches of one font, and moves
+/// `made` past them. Null once they are; what `fill` answers otherwise.
+fn fillPiece(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, from: usize, to: usize, placed: []Placed, scratch: []PlacedGlyph, made: *u32, how: How) ?Filled {
+    const rtl = how.rtl;
+    var start: usize = from;
+    var end = clusterTo(gb, bytes, from, to);
+    var font = fontFor(gb, line, bytes[start..end], scratch);
+    while (start < to) {
         // The stretch grows for as long as the next cluster is the same
         // font's.
         var next_end = end;
         var next_font: ?*const TextFont = null;
-        while (end < bytes.len) {
-            next_end = unicode.clusterEnd(bytes, end);
+        while (end < to) {
+            next_end = clusterTo(gb, bytes, end, to);
             next_font = fontFor(gb, line, bytes[end..next_end], scratch);
             if (next_font != font) break;
             end = next_end;
@@ -216,49 +571,95 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
         // or says so in its turn.
         const rest: u32 = @intCast(bytes.len - end);
         const shaper = if (font) |one| one.shape else null;
+        var shaped_by: ?*const TextFont = null;
+        var request: graphics.ShapeRequest = undefined;
         if (shaper) |hook| {
             const one = font.?;
-            var request = graphics.ShapeRequest{
+            request = .{
                 .text = stretch.ptr,
                 .length = @intCast(stretch.len),
+                .direction = if (how.upright) graphics.TEXTDIR_TOP_TO_BOTTOM else if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT,
                 .glyphs = scratch.ptr,
                 .room = @intCast(scratch.len),
+                .flags = if (how.fractional) graphics.SHAPEREQ_64THS else 0,
             };
             switch (shapeIn(gb, hook, one, &request)) {
-                graphics.SHAPE_OK => {},
+                graphics.SHAPE_OK => shaped_by = one,
                 graphics.SHAPE_ROOM => {
                     // A text that fits and is said not to would be
                     // asked for without end.
                     if (request.count <= scratch.len) return .failed;
-                    return .{ .room = made +| request.count +| rest +| 8 };
+                    return .{ .room = made.* +| request.count +| rest +| 8 };
                 },
-                else => return .failed,
+                // A hook that cannot shape a column - one from before
+                // it, or one without the memory this time - leaves the
+                // stretch to cells, as a font without a hook; a line it
+                // cannot shape is drawn the other way.
+                else => if (!how.upright) return .failed,
             }
+        }
+        if (shaped_by) |one| {
             if (request.count > scratch.len) return .failed;
-            if (request.count > placed.len - made) return .{ .room = made + request.count + rest + 8 };
+            if (request.count > placed.len - made.*) return .{ .room = made.* + request.count + rest + 8 };
+            const first = made.*;
+            // Shaped from right to left, the glyphs come from the
+            // stretch's end: taken from its start. Shaped down a column,
+            // they come in the order they are read.
+            const backwards = rtl and !how.upright;
+            // An answer in 64ths (since 0.67) is kept as it is and set
+            // in whole pixels by `spaceOut`; one in whole pixels, asked
+            // for 64ths, is kept as that many 64ths.
+            const in_64ths = how.fractional and request.flags & graphics.SHAPEREQ_IN_64THS != 0;
             var cluster: u32 = 0;
-            for (scratch[0..request.count]) |*from| {
+            var k: usize = 0;
+            while (k < request.count) : (k += 1) {
+                const glyph = &scratch[if (backwards) request.count - 1 - k else k];
                 // A cluster lies in the stretch, starts where the text's
                 // does - a mark named by its own byte is its letter's -
                 // and never goes back.
-                const named = @min(from.cluster, @as(u32, @intCast(stretch.len - 1)));
-                cluster = @max(cluster, @as(u32, @intCast(boundaryUpTo(stretch, named))));
-                placed[made] = .{
-                    .glyph = if (from.flags & graphics.GLYPHREQ_SPACE != 0)
+                const named = @min(glyph.cluster, @as(u32, @intCast(stretch.len - 1)));
+                cluster = @max(cluster, @as(u32, @intCast(boundaryUpTo(gb, stretch, named))));
+                placed[made.*] = .{
+                    .glyph = if (glyph.flags & graphics.GLYPHREQ_SPACE != 0)
                         null
-                    else if (from.flags & graphics.GLYPHREQ_NUMBER != 0)
-                        _text.glyphByNumber(gb, one, from.which)
+                    else if (glyph.flags & graphics.GLYPHREQ_NUMBER != 0)
+                        _text.glyphByNumber(gb, one, glyph.which)
                     else
-                        _text.glyphIn(gb, one, from.which),
+                        _text.glyphIn(gb, one, glyph.which),
                     .font = one,
                     .cluster = @as(u32, @intCast(start)) + cluster,
-                    .advance = from.advance,
-                    .x = from.x,
-                    .y = from.y,
+                    .advance = glyph.advance,
+                    // Down a column the hook's right is the line's up,
+                    // and its up the line's back.
+                    .x = if (how.upright) -glyph.y else glyph.x,
+                    .y = if (how.upright) glyph.x else glyph.y,
+                    .which = glyph.which,
+                    .flags = glyph.flags & (graphics.GLYPHREQ_NUMBER | graphics.GLYPHREQ_SPACE),
+                    .upright = how.upright,
                 };
-                made += 1;
+                if (in_64ths) {
+                    const entry = &placed[made.*];
+                    entry.fine = .{ .advance = entry.advance, .x = entry.x, .y = entry.y };
+                    entry.advance = wholePixels(entry.fine.advance);
+                    entry.x = wholePixels(entry.fine.x);
+                    entry.y = wholePixels(entry.fine.y);
+                }
+                made.* += 1;
             }
+            // The glyphs of each cluster back in the order the hook
+            // gave them.
+            if (backwards) {
+                var at = first;
+                while (at < made.*) {
+                    var past = at + 1;
+                    while (past < made.* and placed[past].cluster == placed[at].cluster) past += 1;
+                    reverse(placed[at..past]);
+                    at = past;
+                }
+            }
+            if (how.fractional and !in_64ths) wholeAsFine(placed[first..made.*]);
         } else {
+            const first = made.*;
             var at: usize = 0;
             var cluster: usize = 0;
             var cluster_end: usize = 0;
@@ -267,13 +668,14 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                 // Two characters that make one are that one where the
                 // font has it, as the font was chosen by; what no font
                 // draws is put together as the other way draws a text.
-                const code = if (font) |one| _text.nextIn(gb, one, stretch, &at) else _text.nextChar(gb, line, stretch, &at);
+                const read = if (font) |one| _text.nextIn(gb, one, stretch, &at) else _text.nextChar(gb, line, stretch, &at);
+                const code = if (rtl and !how.upright) mirroredIn(gb, font, line, read) else read;
                 if (here >= cluster_end) {
                     cluster = here;
-                    cluster_end = unicode.clusterEnd(stretch, here);
+                    cluster_end = gb.unicode_base.ClusterEnd(stretch.ptr, stretch.len, here);
                 }
-                if (made == placed.len) return .{ .room = made + @as(u32, @intCast(stretch.len - here)) + rest + 8 };
-                var entry = Placed{ .glyph = null, .font = line, .cluster = @intCast(start + cluster), .advance = 0, .x = 0, .y = 0 };
+                if (made.* == placed.len) return .{ .room = made.* + @as(u32, @intCast(stretch.len - here)) + rest + 8 };
+                var entry = Placed{ .glyph = null, .font = line, .cluster = @intCast(start + cluster), .advance = 0, .x = 0, .y = 0, .which = code };
                 if (font) |one| {
                     entry.font = one;
                     entry.glyph = _text.glyphIn(gb, one, code);
@@ -281,33 +683,91 @@ fn fill(gb: *GraphicsBase, line: *const TextFont, bytes: []const u8, placed: []P
                     const found = _text.glyphOf(gb, line, code);
                     entry.font = found.font;
                     entry.glyph = found.glyph;
+                    entry.which = found.which;
                 }
                 if (entry.glyph) |glyph| entry.advance = glyph.advance;
-                placed[made] = entry;
-                made += 1;
+                placed[made.*] = entry;
+                made.* += 1;
             }
+            if (how.upright) standInCells(placed[first..made.*]);
+            if (how.fractional) wholeAsFine(placed[first..made.*]);
         }
         start = end;
         end = next_end;
         font = next_font;
     }
-    return .{ .done = made };
+    return null;
+}
+
+/// Glyphs placed in whole pixels, in a text laid out from advances in
+/// 64ths: their whole pixels as 64ths.
+fn wholeAsFine(placed: []Placed) void {
+    for (placed) |*entry| entry.fine = .{ .advance = entry.advance * 64, .x = entry.x * 64, .y = entry.y * 64 };
+}
+
+/// Where the cluster that starts at `at` ends, `to` at the latest.
+fn clusterTo(gb: *GraphicsBase, bytes: []const u8, at: usize, to: usize) usize {
+    return @min(@max(gb.unicode_base.ClusterEnd(bytes.ptr, bytes.len, at), at + 1), to);
+}
+
+/// Glyphs placed a character at a time, as across, stood upright in a
+/// column: each cluster in a cell as tall as the line of its first
+/// glyph's font, its glyphs side by side as across with the middle of
+/// their advances on the column's middle line, their baseline as far
+/// below the cell's top as the font's (`_column.cell`).
+fn standInCells(placed: []Placed) void {
+    var at: usize = 0;
+    while (at < placed.len) {
+        var past = at + 1;
+        var wide: i32 = placed[at].advance;
+        while (past < placed.len and placed[past].cluster == placed[at].cluster) : (past += 1) wide += placed[past].advance;
+        const image = placed[at].font.image;
+        const cell = _column.cell(wide, image.height, image.baseline);
+        var across = cell.x;
+        for (placed[at..past], at..) |*entry, index| {
+            const advance = entry.advance;
+            entry.x = -cell.y;
+            entry.y = across;
+            entry.advance = if (index + 1 == past) cell.advance else 0;
+            entry.upright = true;
+            across += advance;
+        }
+        at = past;
+    }
+}
+
+/// The character `char` is drawn as in a text read from right to left:
+/// the one it mirrors to, where `font`, the stretch's, has a glyph for
+/// that - or, for a stretch no font draws whole, a font of the chain of
+/// `line` -; else itself.
+fn mirroredIn(gb: *GraphicsBase, font: ?*const TextFont, line: *const TextFont, char: u32) u32 {
+    const mirror = gb.unicode_base.MirrorChar(char);
+    if (mirror == 0) return char;
+    if (font) |one| return if (_text.glyphIn(gb, one, mirror) != null) mirror else char;
+    var at: ?*const TextFont = line;
+    var left: u32 = graphics.FONT_FALLBACKS + 1;
+    while (at) |one| : (at = one.fallback) {
+        if (left == 0) break;
+        left -= 1;
+        if (_text.glyphIn(gb, one, mirror) != null) return mirror;
+    }
+    return char;
 }
 
 /// Where the last cluster of `bytes`, which is not empty, starts.
-fn lastCluster(bytes: []const u8) usize {
-    return unicode.clusterStart(bytes, bytes.len - 1);
+fn lastCluster(gb: *GraphicsBase, bytes: []const u8) usize {
+    return gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, bytes.len - 1);
 }
 
 /// The first place at or behind `at` where a cluster starts.
-fn boundaryFrom(bytes: []const u8, at: usize) usize {
-    const start = unicode.clusterStart(bytes, at);
-    return if (start == at) at else unicode.clusterEnd(bytes, start);
+fn boundaryFrom(gb: *GraphicsBase, bytes: []const u8, at: usize) usize {
+    const start = gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, at);
+    return if (start == at) at else gb.unicode_base.ClusterEnd(bytes.ptr, bytes.len, start);
 }
 
 /// The last place at or before `at` where a cluster starts.
-fn boundaryUpTo(bytes: []const u8, at: usize) usize {
-    return unicode.clusterStart(bytes, at);
+fn boundaryUpTo(gb: *GraphicsBase, bytes: []const u8, at: usize) usize {
+    return gb.unicode_base.ClusterStart(bytes.ptr, bytes.len, at);
 }
 
 /// What a cluster asks of the glyphs it is drawn with.
@@ -322,10 +782,10 @@ const Form = enum {
 
 /// The form `cluster` asks for. A cluster of one byte asks for none: a
 /// digit or `#` by itself is text in any font.
-fn formOf(cluster: []const u8) Form {
+fn formOf(gb: *GraphicsBase, cluster: []const u8) Form {
     if (cluster.len < 2) return .any;
-    if (unicode.pictured(cluster)) return .picture;
-    return if (unicode.emoji(utf8.read(cluster).char) == .none) .any else .text;
+    if (gb.unicode_base.IsPictured(cluster.ptr, cluster.len)) return .picture;
+    return if (gb.unicode_base.CharEmoji(utf8.read(cluster).char) == .none) .any else .text;
 }
 
 /// How one font draws a cluster by itself.
@@ -385,7 +845,7 @@ fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratc
     var at: ?*const TextFont = line;
     var left: u32 = graphics.FONT_FALLBACKS + 1;
     // An emoji: the first font that draws it in the form it asks for.
-    const form = formOf(cluster);
+    const form = formOf(gb, cluster);
     if (form != .any) {
         const wanted_way: Drawn = if (form == .picture) .coloured else .plain;
         while (at) |one| : (at = one.fallback) {
@@ -401,7 +861,7 @@ fn fontFor(gb: *GraphicsBase, line: *const TextFont, cluster: []const u8, scratc
         left -= 1;
         if (hasEach(gb, one, cluster)) return one;
     }
-    if (!otherForms(cluster)) return null;
+    if (!otherForms(gb, cluster)) return null;
     at = line;
     left = graphics.FONT_FALLBACKS + 1;
     while (at) |one| : (at = one.fallback) {
@@ -428,11 +888,11 @@ fn hasEach(gb: *GraphicsBase, font: *const TextFont, cluster: []const u8) bool {
 /// it all the same: a letter and its marks can be one character or
 /// several, a space of a set width is the space moved, and a character
 /// that is not shown needs no glyph.
-fn otherForms(cluster: []const u8) bool {
+fn otherForms(gb: *GraphicsBase, cluster: []const u8) bool {
     const first = utf8.read(cluster);
     if (first.length < cluster.len) return true;
-    if (unicode.base(first.char) != null) return true;
-    return switch (unicode.class(first.char)) {
+    if (gb.unicode_base.BaseLetter(first.char) != 0) return true;
+    return switch (gb.unicode_base.CharClass(first.char)) {
         .space, .format => true,
         // The non-breaking hyphen is drawn with the hyphen.
         else => first.char == 0x2011,
@@ -458,14 +918,33 @@ fn shapesAlone(gb: *GraphicsBase, font: *const TextFont, cluster: []const u8, sc
 }
 
 /// How far the point moves past a glyph: its advance and what the style
-/// adds to one. A glyph with no advance - a mark on its letter - gets
-/// none from the style either.
+/// adds to one, and the spacing after it. A glyph with no advance - a
+/// mark on its letter - gets none from the style, and neither does one
+/// upright in a column, which the style widens across it.
 pub fn stepOf(entry: *const Placed, look: Look) i32 {
-    return if (entry.advance != 0) entry.advance + look.extra else 0;
+    const extra = if (entry.upright) 0 else look.extra;
+    return (if (moves(entry)) entry.advance + extra else 0) + entry.spacing;
+}
+
+/// Whether a glyph has an advance - in 64ths where it was laid out in
+/// them, which may round to no whole pixel.
+fn moves(entry: *const Placed) bool {
+    return entry.advance != 0 or entry.fine.advance != 0;
+}
+
+/// How far the point moves past a glyph in 64ths of a pixel, as
+/// `stepOf` counts it before it is rounded: its advance, what the style
+/// adds and the spacing, as they were laid out (`Placed.fine`) - or, in
+/// a text laid out in whole pixels, those times 64.
+fn fineStepOf(entry: *const Placed, look: Look) i32 {
+    if (entry.fine.advance == 0 and entry.fine.spacing == 0) return stepOf(entry, look) * 64;
+    const extra = if (entry.upright) 0 else look.extra;
+    return (if (moves(entry)) entry.fine.advance + extra * 64 else 0) + entry.fine.spacing;
 }
 
 /// The room one more glyph takes after `m`: `m` grown by it, as
-/// `_text.grow` grows it by a character's glyph.
+/// `_text.grow` grows it by a character's glyph. A glyph upright in a
+/// column takes its rows along it, and its bold and lean go across.
 ///
 /// INPUTS:
 /// - `m` - what the text so far takes.
@@ -475,6 +954,18 @@ pub fn grow(m: Measure, entry: *const Placed, look: Look) Measure {
     var next = m;
     const at = m.width;
     next.width = at + stepOf(entry, look);
+    next.exact = m.exact + fineStepOf(entry, look);
+    if (entry.upright) {
+        next.max_x = @max(next.max_x, next.width);
+        if (entry.glyph) |glyph| {
+            if (glyph.width != 0 and glyph.rows != 0) {
+                const ink_top = at + entry.x + @as(i32, glyph.top) - @as(i32, look.font.image.baseline);
+                next.min_x = @min(next.min_x, ink_top);
+                next.max_x = @max(next.max_x, ink_top + @as(i32, glyph.rows));
+            }
+        }
+        return next;
+    }
     next.max_x = @max(next.max_x, next.width + look.lean);
     if (entry.glyph) |glyph| {
         if (glyph.width != 0 and glyph.rows != 0) {
@@ -538,18 +1029,18 @@ const Clusters = struct {
 
 /// How many of the clusters in `text` - what some glyphs are drawn
 /// for together - start before byte `limit`.
-fn partsBefore(text: []const u8, limit: usize) u32 {
+fn partsBefore(gb: *GraphicsBase, text: []const u8, limit: usize) u32 {
     var parts: u32 = 0;
     var at: usize = 0;
-    while (at < text.len and at < limit) : (at = unicode.clusterEnd(text, at)) parts += 1;
+    while (at < text.len and at < limit) : (at = gb.unicode_base.ClusterEnd(text.ptr, text.len, at)) parts += 1;
     return parts;
 }
 
 /// The byte in `text` at which its cluster `which` starts.
-fn partStart(text: []const u8, which: u32) u32 {
+fn partStart(gb: *GraphicsBase, text: []const u8, which: u32) u32 {
     var parts: u32 = 0;
     var at: usize = 0;
-    while (at < text.len) : (at = unicode.clusterEnd(text, at)) {
+    while (at < text.len) : (at = gb.unicode_base.ClusterEnd(text.ptr, text.len, at)) {
         if (parts == which) return @intCast(at);
         parts += 1;
     }
@@ -560,20 +1051,21 @@ fn partStart(text: []const u8, which: u32) u32 {
 /// columns: the width of the whole for an offset at or past its end.
 ///
 /// INPUTS:
+/// - `gb` - the library.
 /// - `line` - the font the text is in.
 /// - `style` - the RastPort's style.
 /// - `placed` - the text laid out.
 /// - `bytes` - the text.
 /// - `offset` - the byte.
-pub fn xOf(line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, offset: u32) i32 {
+pub fn xOf(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, offset: u32) i32 {
     var clusters = Clusters.of(line, style, placed, @intCast(bytes.len));
     var pen: i32 = 0;
     while (clusters.next()) |cluster| {
         if (offset <= cluster.from) return pen;
         if (offset < cluster.to) {
             const text = bytes[cluster.from..cluster.to];
-            const parts: i32 = @intCast(partsBefore(text, text.len));
-            const before: i32 = @intCast(partsBefore(text, offset - cluster.from));
+            const parts: i32 = @intCast(partsBefore(gb, text, text.len));
+            const before: i32 = @intCast(partsBefore(gb, text, offset - cluster.from));
             return pen + @divTrunc(cluster.width * before, @max(parts, 1));
         }
         pen += cluster.width;
@@ -586,18 +1078,18 @@ pub fn xOf(line: *const TextFont, style: graphics.FontStyle, placed: []const Pla
 ///
 /// INPUTS:
 /// - as `xOf`, with `x` for the offset.
-pub fn offsetAt(line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, x: i32) u32 {
+pub fn offsetAt(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, placed: []const Placed, bytes: []const u8, x: i32) u32 {
     var clusters = Clusters.of(line, style, placed, @intCast(bytes.len));
     var pen: i32 = 0;
     while (clusters.next()) |cluster| {
         const text = bytes[cluster.from..cluster.to];
-        const parts: i32 = @intCast(partsBefore(text, text.len));
+        const parts: i32 = @intCast(partsBefore(gb, text, text.len));
         var part: i32 = 0;
         while (part < parts) : (part += 1) {
             const left = pen + @divTrunc(cluster.width * part, parts);
             const right = pen + @divTrunc(cluster.width * (part + 1), parts);
             // Nearer the part's left edge than its right one.
-            if (2 * x < left + right) return cluster.from + partStart(text, @intCast(part));
+            if (2 * x < left + right) return cluster.from + partStart(gb, text, @intCast(part));
         }
         pen += cluster.width;
     }
@@ -617,13 +1109,18 @@ pub fn offsetAt(line: *const TextFont, style: graphics.FontStyle, placed: []cons
 /// - `backward` - the piece is taken from the end.
 /// - `room_w` - the columns there are; below 0 for any number.
 /// - `room` - where the piece's measure goes.
-pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure) ?u32 {
+/// - `spacing` - the RastPort's letter and word spacing, put into each
+///   piece from its start.
+/// - `way` - how the text reads and stands, as `layOut` takes it.
+pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure, spacing: Spacing, way: Way) ?u32 {
+    const rtl = way.rtl;
     var take: usize = if (room_w < 0) bytes.len else @min(bytes.len, first_take);
     while (true) {
         // A piece of the text that is more than fits, or all of it.
-        take = if (backward) bytes.len - boundaryUpTo(bytes, bytes.len - take) else boundaryFrom(bytes, take);
+        take = if (backward) bytes.len - boundaryUpTo(gb, bytes, bytes.len - take) else boundaryFrom(gb, bytes, take);
         const piece = if (backward) bytes[bytes.len - take ..] else bytes[0..take];
-        const laid = layOut(gb, line, piece.ptr, @intCast(piece.len)) orelse return null;
+        const laid = layOut(gb, line, piece.ptr, @intCast(piece.len), way) orelse return null;
+        spaceOut(laid.placed, piece, spacing, way);
         const whole = measure(line, style, laid.placed);
         if (room_w < 0 or whole.max_x - whole.min_x <= room_w) {
             free(gb, laid);
@@ -634,19 +1131,22 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
             take = @min(bytes.len, take * 2);
             continue;
         }
+        // Counted in the order the text is read.
+        if (rtl) reverseClusters(laid.placed);
         var fits = fitting(line, style, laid.placed, @intCast(piece.len), backward, room_w);
         free(gb, laid);
         room.* = .{};
         while (fits != 0) {
             const part = if (backward) piece[piece.len - fits ..] else piece[0..fits];
-            const alone = layOut(gb, line, part.ptr, @intCast(part.len)) orelse return null;
+            const alone = layOut(gb, line, part.ptr, @intCast(part.len), way) orelse return null;
+            spaceOut(alone.placed, part, spacing, way);
             const taken = measure(line, style, alone.placed);
             free(gb, alone);
             if (taken.max_x - taken.min_x <= room_w) {
                 room.* = taken;
                 break;
             }
-            fits = if (backward) fits - @as(u32, @intCast(unicode.clusterEnd(part, 0))) else @intCast(lastCluster(part));
+            fits = if (backward) fits - @as(u32, @intCast(gb.unicode_base.ClusterEnd(part.ptr, part.len, 0))) else @intCast(lastCluster(gb, part));
         }
         return fits;
     }

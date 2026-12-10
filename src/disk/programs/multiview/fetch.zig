@@ -13,6 +13,17 @@
 //! `https:` is checked as http.library checks it: the server's
 //! certificate against the system's trusted roots, which needs the clock
 //! set.
+//!
+//! A page's own style sheets and pictures come through the same client
+//! (since 1.10): html.datatype asks for them through MultiView's fetch
+//! hook, on the process that lays the page out, while MultiView may be
+//! fetching the next page on its own. One fetch at a time goes over the
+//! client, under the semaphore.
+//!
+//! A form a page sends with POST (since 1.11) goes over the same client
+//! with its body and its type, and the page that answers is read as any
+//! page is; a redirect after it - 303, or 301 and 302 - asks for the
+//! page it leads to with GET, as http.library does.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -20,7 +31,7 @@ const dos = sdk.dos;
 const utility = sdk.utility;
 const bsd = sdk.bsdsocket;
 const http = sdk.http;
-const links = @import("links.zig");
+const links = sdk.http.address;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const SocketBase = sdk.interface.bsdsocket.SocketBase;
@@ -35,6 +46,8 @@ const redirects_most = 5;
 /// The network, as far as it has been needed.
 pub const Web = struct {
     sys: *ExecBase,
+    /// Held over a fetch: the client is one task's at a time.
+    lock: exec.SignalSemaphore = undefined,
     /// What the program calls itself to a server.
     agent: [*:0]const u8 = "PowerOS",
     socket_lib: ?*exec.Library = null,
@@ -42,28 +55,36 @@ pub const Web = struct {
     client: ?*http.Client = null,
     /// What went wrong with the last page that could not be fetched, in
     /// words.
-    why: [256]u8 = @splat(0),
+    why: Why = @splat(0),
+
+    pub const Why = [256]u8;
+
+    /// Ready for the first fetch: nothing is opened yet.
+    pub fn begin(web: *Web, sys: *ExecBase, agent: [*:0]const u8) void {
+        web.* = .{ .sys = sys, .agent = agent };
+        sys.InitSemaphore(&web.lock);
+    }
 
     /// The libraries opened and the client made, if they are not yet.
-    fn ready(web: *Web) bool {
+    fn ready(web: *Web, why: *Why) bool {
         if (web.client != null) return true;
         const sys = web.sys;
         if (web.socket_lib == null) web.socket_lib = sys.OpenLibrary(bsd.SOCKETNAME, 1);
         if (web.http_lib == null) web.http_lib = sys.OpenLibrary(http.HTTPNAME, 1);
-        const socket_lib = web.socket_lib orelse return web.say(bsd.SOCKETNAME ++ " is not there");
-        const http_lib = web.http_lib orelse return web.say(http.HTTPNAME ++ " is not there");
+        const socket_lib = web.socket_lib orelse return say(why, bsd.SOCKETNAME ++ " is not there");
+        const http_lib = web.http_lib orelse return say(why, http.HTTPNAME ++ " is not there");
         const hb: *HttpBase = @ptrCast(http_lib);
         web.client = hb.CreateClient(@ptrCast(socket_lib), &[_]utility.TagItem{
             .{ .tag = http.HTTP_UserAgent, .data = @intFromPtr(web.agent) },
             .{},
-        }) orelse return web.say("there is no memory for the network");
+        }) orelse return say(why, "there is no memory for the network");
         return true;
     }
 
-    fn say(web: *Web, words: []const u8) bool {
-        const length = @min(words.len, web.why.len - 1);
-        @memcpy(web.why[0..length], words[0..length]);
-        web.why[length] = 0;
+    fn say(why: *Why, words: []const u8) bool {
+        const length = @min(words.len, why.len - 1);
+        @memcpy(why[0..length], words[0..length]);
+        why[length] = 0;
         return false;
     }
 
@@ -87,15 +108,66 @@ pub const Web = struct {
     /// the redirects. Null, with why in `why`, when it could not be had:
     /// no network, a server that answered with no page, Ctrl-C.
     pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?[]u8 {
-        if (!web.ready()) return null;
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        return web.get(dl, where, "text/html, */*", &web.why, null);
+    }
+
+    /// A form's body sent to `where` with POST, and the page that
+    /// answers read as `fetch` reads one; `content_type` is the body's.
+    pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?[]u8 {
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type });
+    }
+
+    /// What a POST sends.
+    const Posted = struct { body: []const u8, content_type: []const u8 };
+
+    /// What a page names - a style sheet, a picture - fetched as `fetch`
+    /// fetches a page, for any task; why it could not be is not kept.
+    pub fn fetchNamed(web: *Web, dl: *DosBase, where: *links.Location) ?[]u8 {
+        var why: Why = @splat(0);
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        return web.get(dl, where, "*/*", &why, null);
+    }
+
+    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted) ?[]u8 {
+        if (!web.ready(why)) return null;
         const hb: *HttpBase = @ptrCast(web.http_lib.?);
         const client = web.client.?;
+        var header: [64]u8 = undefined;
+        const prefix = "Accept: ";
+        @memcpy(header[0..prefix.len], prefix);
+        @memcpy(header[prefix.len..][0..accept.len], accept);
+        header[prefix.len + accept.len] = 0;
+        // A POST's body and its type.
+        var typed: [300]u8 = undefined;
+        const type_prefix = "Content-Type: ";
+        var posting = false;
+        var has_type = false;
+        if (posted) |p| {
+            if (p.content_type.len + type_prefix.len >= typed.len) {
+                _ = say(why, "the form's type is too long");
+                return null;
+            }
+            has_type = p.content_type.len > 0;
+            @memcpy(typed[0..type_prefix.len], type_prefix);
+            @memcpy(typed[type_prefix.len..][0..p.content_type.len], p.content_type);
+            typed[type_prefix.len + p.content_type.len] = 0;
+            posting = true;
+        }
+        const body: []const u8 = if (posted) |p| p.body else &.{};
         var err: i32 = http.HTTPERR_OK;
-        const request = hb.OpenRequest(client, "GET", where.name(), &[_]utility.TagItem{
-            .{ .tag = http.HTTP_Header, .data = @intFromPtr("Accept: text/html, */*") },
+        const request = hb.OpenRequest(client, if (posting) "POST" else "GET", where.name(), &[_]utility.TagItem{
+            .{ .tag = http.HTTP_Header, .data = @intFromPtr(&header) },
+            .{ .tag = if (has_type) http.HTTP_Header else utility.TAG_IGNORE, .data = @intFromPtr(&typed) },
+            .{ .tag = if (posting) http.HTTP_Body else utility.TAG_IGNORE, .data = @intFromPtr(body.ptr) },
+            .{ .tag = if (posting) http.HTTP_BodyLength else utility.TAG_IGNORE, .data = body.len },
             .{ .tag = http.HTTP_Redirects, .data = redirects_most },
             .{},
-        }, &err) orelse return web.failed(hb, err);
+        }, &err) orelse return web.failed(hb, err, why);
         defer hb.CloseRequest(request);
 
         const status = hb.GetRequestAttr(request, http.HTTP_Status);
@@ -103,7 +175,7 @@ pub const Web = struct {
             const line: [*:0]const u8 = @ptrFromInt(hb.GetRequestAttr(request, http.HTTP_StatusLine));
             var length: usize = 0;
             while (line[length] != 0) length += 1;
-            _ = web.say(line[0..length]);
+            _ = say(why, line[0..length]);
             return null;
         }
         // Where it came from in the end, which its links are read
@@ -118,26 +190,26 @@ pub const Web = struct {
         const told = hb.GetRequestAttr(request, http.HTTP_ContentLength);
         var room: usize = if (told != http.HTTP_LENGTH_UNKNOWN and told < page_most) told + 1 else first_room;
         var page: [*]u8 = @ptrCast(web.sys.AllocVec(room, exec.MEMF_ANY) orelse {
-            _ = web.say("there is no memory for the page");
+            _ = say(why, "there is no memory for the page");
             return null;
         });
         var have: usize = 0;
         while (true) {
             if (dl.CheckSignal(exec.SIGBREAKF_CTRL_C) != 0) {
                 web.sys.FreeVec(page);
-                _ = web.say("stopped");
+                _ = say(why, "stopped");
                 return null;
             }
             if (have == room) {
                 if (room >= page_most) {
                     web.sys.FreeVec(page);
-                    _ = web.say("the page is larger than this program shows");
+                    _ = say(why, "the page is larger than this program shows");
                     return null;
                 }
                 const bigger = @min(room * 2, page_most);
                 const grown: [*]u8 = @ptrCast(web.sys.AllocVec(bigger, exec.MEMF_ANY) orelse {
                     web.sys.FreeVec(page);
-                    _ = web.say("there is no memory for the page");
+                    _ = say(why, "there is no memory for the page");
                     return null;
                 });
                 @memcpy(grown[0..have], page[0..have]);
@@ -149,21 +221,21 @@ pub const Web = struct {
             if (got == 0) break;
             if (got < 0) {
                 web.sys.FreeVec(page);
-                return web.failed(hb, got);
+                return web.failed(hb, got, why);
             }
             have += @intCast(got);
         }
         if (have == 0) {
             web.sys.FreeVec(page);
-            _ = web.say("the page is empty");
+            _ = say(why, "the page is empty");
             return null;
         }
         return page[0..have];
     }
 
     /// A request that failed, said in http.library's words.
-    fn failed(web: *Web, hb: *HttpBase, code: i32) ?[]u8 {
-        _ = hb.Fault(web.client, code, null, &web.why, web.why.len);
+    fn failed(web: *Web, hb: *HttpBase, code: i32, why: *Why) ?[]u8 {
+        _ = hb.Fault(web.client, code, null, why, why.len);
         return null;
     }
 };

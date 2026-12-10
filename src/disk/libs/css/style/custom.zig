@@ -243,6 +243,12 @@ const Writer = struct {
 /// computed-value time. `depth` is how deep `text` itself stands: 0 for
 /// a declaration's value.
 pub fn substitute(memory: Memory, text: []const u8, resolver: Resolver, out: *List(u8), depth: u32) Error!bool {
+    if (!mayName(text)) {
+        // Nothing to put in: the text as it is.
+        var w = Writer{ .memory = memory, .out = out };
+        try w.bytes(text);
+        return !w.too_long;
+    }
     var values = syntax.read(memory, text, .{}) catch return error.OutOfMemory;
     defer values.deinit(memory);
     var w = Writer{ .memory = memory, .out = out };
@@ -272,6 +278,19 @@ fn substituteRange(values: *const syntax.Values, range: syntax.Range, from: u32,
     }
     try copyText(values, at, to, w);
     return true;
+}
+
+/// Whether `text` may hold a `var()` or `env()`: a function token is its
+/// name and a `(` after it, so one of them is `var(` or `env(` written
+/// out in any case, or its name has an escape in it.
+fn mayName(text: []const u8) bool {
+    if (std.mem.indexOfScalar(u8, text, '\\') != null) return true;
+    var at: usize = 3;
+    while (std.mem.indexOfScalarPos(u8, text, at, '(')) |paren| : (at = paren + 1) {
+        const name = text[paren - 3 .. paren];
+        if (std.ascii.eqlIgnoreCase(name, "var") or std.ascii.eqlIgnoreCase(name, "env")) return true;
+    }
+    return false;
 }
 
 fn isSubstitution(name: []const u8) bool {
@@ -435,14 +454,13 @@ pub const Syntax = struct {
 };
 
 /// The type names a syntax may name, and what each is in the grammar;
-/// `<transform-function>` and `<transform-list>` are named grammars of
-/// properties.zig.
+/// `<image>`, `<transform-function>` and `<transform-list>` are named
+/// grammars of properties.zig.
 const syntax_types = [_]struct { []const u8, grammar.Basic }{
-    .{ "angle", .angle },                         .{ "color", .colour },    .{ "custom-ident", .custom_ident },
-    .{ "image", .image },                         .{ "integer", .integer }, .{ "length", .length },
-    .{ "length-percentage", .length_percentage }, .{ "number", .number },   .{ "percentage", .percentage },
-    .{ "resolution", .resolution },               .{ "string", .string },   .{ "time", .time },
-    .{ "url", .url },
+    .{ "angle", .angle },     .{ "color", .colour },          .{ "custom-ident", .custom_ident },
+    .{ "integer", .integer }, .{ "length", .length },         .{ "length-percentage", .length_percentage },
+    .{ "number", .number },   .{ "percentage", .percentage }, .{ "resolution", .resolution },
+    .{ "string", .string },   .{ "time", .time },             .{ "url", .url },
 };
 
 /// A `syntax` descriptor's string read; null when it is none.
@@ -489,6 +507,8 @@ fn readComponents(memory: Memory, text: []const u8, parts: *List(grammar.Node)) 
             rest = rest[close + 1 ..];
             if (std.mem.eql(u8, type_name, "transform-function")) {
                 single = .{ .kind = .named, .text = "transform-function" };
+            } else if (std.mem.eql(u8, type_name, "image")) {
+                single = .{ .kind = .named, .text = "image" };
             } else if (std.mem.eql(u8, type_name, "transform-list")) {
                 // A list already: no multiplier may follow it.
                 if (rest.len > 0 and (rest[0] == '+' or rest[0] == '#')) return false;

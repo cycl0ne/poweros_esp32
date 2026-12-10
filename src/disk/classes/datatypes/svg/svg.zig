@@ -33,7 +33,7 @@
 //! text along a path, in columns, on its baselines and in both
 //! directions - Arabic's letters joined, through truetypeshaping.library
 //! 1.11 - and a picture of an SVG file inside another; the CSS of
-//! `style` elements takes the selectors `css.zig` reads, the entities of
+//! `style` elements takes the selectors 1.7 read, the entities of
 //! a DOCTYPE are put in (`entity.zig`), and references that close a
 //! loop are dropped (`loops.zig`). Without those libraries, or a font,
 //! the text or the picture is left out and the rest is drawn. Since 1.7
@@ -41,7 +41,37 @@
 //! from a relative address is found from the directory of the file the
 //! picture was made from - the source's lock; a picture made from memory
 //! reads only one of an address with a volume's name. No address on a
-//! network is followed.
+//! network is followed. Since 1.9
+//! the styles are css.library's (`styles.zig`): the `style` elements'
+//! sheets with all CSS's selectors, `@media` - the picture's size, and
+//! `prefers-color-scheme` the ground of the screen `PDTA_Screen` names,
+//! else of the default public screen -, `!important`, `var()`, and what
+//! a `use` draws styled as its shadow tree. Without css.library at
+//! revision 2 no picture is made.
+//!
+//! **As a page's picture** (since 1.10): a page sizes an SVG picture as
+//! CSS Images 4 does, by its natural size and ratio, which the file need
+//! not give (`PDTA_NaturalWidth`, `-Height`, `-Ratio`, read only), and
+//! draws it again at the size it shows it (`PDTA_ViewportWidth`,
+//! `-Height` at `OM_NEW`: the box its viewport, the root's `width` and
+//! `height` given way, `draw.intrinsicIn`); one made as a page's picture
+//! (`PDTA_AsImage`) reads no file, only `data:` addresses. The root's
+//! `background-color` covers all of the picture, and a `viewBox` of no
+//! width or no height draws nothing. Since 1.12 such a picture's
+//! `prefers-color-scheme` is light unless `PDTA_Screen` names a screen:
+//! the default public screen is not looked up, as the task that makes
+//! it - a page's layout - may be one a program waits for with the
+//! screens held.
+//!
+//! **Transforms as CSS has them** (since 1.11): an element's `transform`
+//! comes after its `translate`, `rotate` and `scale`, about its
+//! `transform-origin` - the attribute a presentation attribute, an
+//! element's own 0 0 by default as SVG 2's sheet has it - in the box its
+//! `transform-box` names: the viewport's, or what it draws, with its
+//! stroke or without (css.library 1.9's `css.Effects`). Since 1.13 a
+//! function with depth (css.library 1.20's `matrix3d()`, `rotateX()`,
+//! `translate3d()` ...) draws by its part across and down, as a browser
+//! flattens one in an SVG picture: before, it drew as none.
 //!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
@@ -65,6 +95,7 @@ const datatypes = sdk.datatypes;
 const subclass = datatypes.subclass;
 const pic = datatypes.pictureclass;
 const vector = sdk.vector;
+const css = sdk.css;
 const compression = sdk.compression;
 const truetype = sdk.truetype;
 const tts = sdk.truetypeshaping;
@@ -79,6 +110,9 @@ const address = @import("address.zig");
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
+const IntuitionBase = sdk.interface.intuition.IntuitionBase;
+const CSSBase = sdk.interface.css.CSSBase;
 const VectorBase = sdk.interface.vector.VectorBase;
 const CompressionBase = sdk.interface.compression.CompressionBase;
 const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
@@ -98,8 +132,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 8,
-    .date = "01.12.2026",
+    .revision = 15,
+    .date = "08.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
     .Instance = Data,
@@ -134,24 +168,88 @@ const diskfont_revision = 16;
 /// locale.library's `LanguageCode`: the user's languages, which
 /// `systemLanguage` is held to.
 const locale_revision = 7;
+/// unicode.library's `CharOrientation`: how a character stands in a
+/// column of vertical text.
+const unicode_revision = 8;
+/// css.library's presentational hints, shadow trees, `transform` and
+/// SVG 1.1's values (1.2: E22 to E25); `translate`, `rotate`, `scale`
+/// and `transform-box` (1.9's `css.Effects`).
+const css_revision = 9;
 
 /// How much of a file recognise reads to find its first element.
 const recognise_most = 16 << 10;
 /// The most coverage a canvas keeps, vector.library's band.
 const band_bytes = 512 << 10;
 
-/// svg.datatype's part of an object: nothing. The picture is the
-/// superclass's the moment it has been drawn.
+/// svg.datatype's part of an object: what CSS sizes the picture by
+/// (since 1.10; `PDTA_NaturalWidth`, `-Height`, `-Ratio`), in pixels as
+/// 16.16 fixed point, 0 for none. The picture is the superclass's the
+/// moment it has been drawn.
 pub const Data = extern struct {
-    unused: u32 = 0,
+    natural_width: u32 = 0,
+    natural_height: u32 = 0,
+    natural_ratio: u32 = 0,
 };
 
+fn dataOf(cl: *Class, o: *Object) *Data {
+    return intuition.instData(Data, cl, o);
+}
+
+/// A size or a ratio as 16.16 fixed point, at least its least step -
+/// a `viewBox` a pixel wide and 2147483647 high has a ratio -; 0 for
+/// none.
+fn fixed(v: ?f32) u32 {
+    const given: f64 = v orelse return 0;
+    if (!(given > 0)) return 0;
+    return @max(1, @as(u32, @intFromFloat(@min(given * 65536, std.math.maxInt(u32)))));
+}
+
 /// The size a program wants the picture at, from `OM_NEW`'s tags; 0
-/// for a side not given.
+/// for a side not given. Whether the screen it is for has a dark
+/// ground, which `prefers-color-scheme` asks (since 1.9). The box it is
+/// drawn into, in pixels as 16.16 fixed point, 0 for a side not given,
+/// and whether it is made as a page's picture, reading only `data:`
+/// addresses (since 1.10).
 const Wanted = struct {
     width: u32 = 0,
     height: u32 = 0,
+    dark: bool = false,
+    viewport_width: u32 = 0,
+    viewport_height: u32 = 0,
+    as_image: bool = false,
 };
+
+/// The box the picture is drawn into, in pixels, where the program gives
+/// one (16.16 fixed point): a side not given from the other by the
+/// picture's natural ratio, else by the shape of its own size.
+fn viewportOf(doc: *const document.Document, wanted: Wanted) ?[2]f32 {
+    if (wanted.viewport_width == 0 and wanted.viewport_height == 0) return null;
+    const most: f32 = draw.max_side;
+    var w: f32 = @min(@as(f32, @floatFromInt(wanted.viewport_width)) / 65536, most);
+    var h: f32 = @min(@as(f32, @floatFromInt(wanted.viewport_height)) / 65536, most);
+    if (w == 0 or h == 0) {
+        const own = draw.intrinsic(doc);
+        const ratio = draw.natural(doc).ratio orelse own.width / own.height;
+        if (w == 0) w = @min(h * ratio, most) else h = @min(w / ratio, most);
+    }
+    return .{ w, h };
+}
+
+/// Whether a screen's ground is dark: its `BACKGROUNDPEN`'s brightness,
+/// red, green and blue weighed as the eye weighs them, below half - as
+/// text.datatype tells it. The screen `screen`, else the default public
+/// screen; none is light.
+fn darkGround(ib: *IntuitionBase, screen: ?*intuition.Screen) bool {
+    const on = screen orelse ib.LockPubScreen(null) orelse return false;
+    defer if (screen == null) ib.UnlockPubScreen(null, on);
+    const dri = ib.GetScreenDrawInfo(on);
+    defer ib.FreeScreenDrawInfo(on, dri);
+    const ground = dri.pens[intuition.screens.BACKGROUNDPEN];
+    const red = (ground >> 16) & 0xFF;
+    const green = (ground >> 8) & 0xFF;
+    const blue = ground & 0xFF;
+    return red * 299 + green * 587 + blue * 114 < 128 * 1000;
+}
 
 /// utility.library's SortArray, which puts a document's ids in order.
 fn sortArray(context: ?*anyopaque, array: [*]u8, length: usize, size: usize, hook: *utility.Hook) void {
@@ -167,6 +265,12 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const vb = vectorBase(base);
     const vector_lib = vb.lib();
     if (vector_lib.version == 1 and vector_lib.revision < vector_revision) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    // The styles are css.library's, opened for the picture: its stacks
+    // are given back once no one has it open.
+    const css_lib = sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    defer sys.CloseLibrary(css_lib);
+    if (css_lib.version == 1 and css_lib.revision < css_revision) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    const cb: *CSSBase = @ptrCast(css_lib);
     var bytes = file_bytes;
     var unpacked: ?[]u8 = null;
     defer if (unpacked) |text| sys.FreeVec(text.ptr);
@@ -196,8 +300,11 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     defer sys.FreeVec(block_memory);
     const block: [*]align(8) u8 = @ptrCast(@alignCast(block_memory));
     const doc = document.build(bytes, counts, block[0..doc_bytes], .{ .context = base.utility_base, .sortFn = sortArray });
-    const intrinsic = draw.intrinsic(&doc);
-    const full = draw.wantedSize(intrinsic, wanted.width, wanted.height);
+    const n = draw.natural(&doc);
+    dataOf(cl, o).* = .{ .natural_width = fixed(n.width), .natural_height = fixed(n.height), .natural_ratio = fixed(n.ratio) };
+    const box = viewportOf(&doc, wanted);
+    const intrinsic = if (box) |b| draw.intrinsicIn(&doc, b[0], b[1]) else draw.intrinsic(&doc);
+    const full = if (box != null) draw.fullSize(intrinsic) else draw.wantedSize(intrinsic, wanted.width, wanted.height);
 
     // Drawn the size it is, or smaller where there is no room for its
     // pens twice - the canvas's and the superclass's - and a band.
@@ -233,7 +340,11 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const work: *draw.Work = @ptrCast(@alignCast(work_memory));
     var sources = Sources.open(base, dl, directory);
     defer sources.close();
-    draw.draw(vb, &sources, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport);
+    sources.as_image = wanted.as_image;
+    // Its media queries see the size it is drawn at, before any shrink
+    // for memory.
+    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark };
+    if (!intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
 
     const header = pic.BitMapHeader{
         .width = @intCast(width),
@@ -282,6 +393,10 @@ const Sources = struct {
     dt: ?*DataTypesBase = null,
     lb: ?*LocaleBase = null,
     loc: ?*locale.Locale = null,
+    unicode_base: ?*UnicodeBase = null,
+    /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
+    /// alone.
+    as_image: bool = false,
 
     fn open(base: *Base, dl: *DosBase, directory: ?*dos.FileLock) Sources {
         const sys = base.sys_base;
@@ -292,6 +407,7 @@ const Sources = struct {
         s.dt = @ptrCast(sys.OpenLibrary(datatypes.DATATYPESNAME, 0));
         s.lb = @ptrCast(openAt(sys, locale.LOCALENAME, locale_revision));
         if (s.lb) |lb| s.loc = lb.OpenLocale(null);
+        s.unicode_base = @ptrCast(openAt(sys, sdk.unicode.UNICODENAME, unicode_revision));
         return s;
     }
 
@@ -301,6 +417,7 @@ const Sources = struct {
         if (s.sb) |l| sys.CloseLibrary(l.lib());
         if (s.tb) |l| sys.CloseLibrary(l.lib());
         if (s.dt) |l| sys.CloseLibrary(l.lib());
+        if (s.unicode_base) |l| sys.CloseLibrary(l.lib());
         if (s.lb) |lb| {
             lb.CloseLocale(s.loc);
             sys.CloseLibrary(lb.lib());
@@ -377,6 +494,10 @@ const Sources = struct {
     pub fn GlyphVerticalMetrics(s: *Sources, outline: *truetype.Outline, glyph: u32, metrics: *truetype.VerticalMetrics) bool {
         return s.tb.?.GlyphVerticalMetrics(outline, glyph, metrics);
     }
+    pub fn CharOrientation(s: *Sources, code: u32) sdk.unicode.VerticalOrientation {
+        const unicode_base = s.unicode_base orelse return .rotated;
+        return unicode_base.CharOrientation(code);
+    }
     pub fn GlyphSegments(s: *Sources, outline: *truetype.Outline, glyph: u32, segments: *truetype.Segments) i32 {
         return s.tb.?.GlyphSegments(outline, glyph, segments);
     }
@@ -413,16 +534,6 @@ const Sources = struct {
         return s.imageOf(read.memory, read.bytes);
     }
 
-    /// The bytes an address holds as they are - an ICC profile - read as
-    /// `OpenImage` reads a picture's.
-    pub fn OpenFile(s: *Sources, href: []const u8) ?draw.Bytes {
-        const read = s.readAddress(href) orelse return null;
-        return .{ .bytes = read.bytes, .handle = read.memory };
-    }
-    pub fn CloseFile(s: *Sources, file: draw.Bytes) void {
-        if (file.handle) |memory| s.base.sys_base.FreeVec(memory);
-    }
-
     /// The bytes of a `data:` address, or of the file it names, in
     /// memory of AllocVec's; null for none.
     fn readAddress(s: *Sources, href: []const u8) ?struct { memory: *anyopaque, bytes: []u8 } {
@@ -437,6 +548,7 @@ const Sources = struct {
             };
             return .{ .memory = memory, .bytes = bytes };
         }
+        if (s.as_image) return null;
         const place = address.placeOf(href) orelse return null;
         var path_room: [512]u8 = undefined;
         const path = address.dosPath(place, &path_room) orelse return null;
@@ -613,9 +725,19 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         classusr.OM_NEW => {
             const new: *classusr.OpSet = @ptrCast(@alignCast(msg));
             const ub = base.utility_base;
+            const screen: ?*intuition.Screen = @ptrFromInt(ub.GetTagData(pic.PDTA_Screen, 0, new.attr_list));
+            const as_image = ub.GetTagData(pic.PDTA_AsImage, 0, new.attr_list) != 0;
             const wanted = Wanted{
                 .width = @truncate(ub.GetTagData(pic.PDTA_WantedWidth, 0, new.attr_list)),
                 .height = @truncate(ub.GetTagData(pic.PDTA_WantedHeight, 0, new.attr_list)),
+                // A page's picture is made on its layout's task, which a
+                // program may wait for with the screens held (an object
+                // disposed of in SetGadgetAttrsTagList): no public screen
+                // locked there.
+                .dark = if (as_image and screen == null) false else darkGround(ib, screen),
+                .viewport_width = @truncate(ub.GetTagData(pic.PDTA_ViewportWidth, 0, new.attr_list)),
+                .viewport_height = @truncate(ub.GetTagData(pic.PDTA_ViewportHeight, 0, new.attr_list)),
+                .as_image = as_image,
             };
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;
@@ -647,6 +769,17 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 return 0;
             }
             return made;
+        },
+        classusr.OM_GET => {
+            const get: *classusr.OpGet = @ptrCast(@alignCast(msg));
+            const d = dataOf(cl, o.?);
+            get.storage.* = switch (get.attr_id) {
+                pic.PDTA_NaturalWidth => d.natural_width,
+                pic.PDTA_NaturalHeight => d.natural_height,
+                pic.PDTA_NaturalRatio => d.natural_ratio,
+                else => return ib.SendSuperMessage(cl, o, msg),
+            };
+            return 1;
         },
         else => return ib.SendSuperMessage(cl, o, msg),
     }

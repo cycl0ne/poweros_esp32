@@ -6,22 +6,29 @@
 //!
 //! It opens the named file through datatypes.library, which decides from
 //! the file's own contents what class reads it, and puts the object that
-//! comes back in a window with a scroll bar on the right and one below.
-//! Without a name it asks for one with a file requester. `CLIP` takes
+//! comes back in a window with a scroll bar on the right and one below,
+//! under a line with its address and an Open button.
+//! Without a name it opens an empty window, where an address is typed or
+//! the button asks for a file with a file requester. `CLIP` takes
 //! the contents of a clipboard unit instead of a file, `SCALE` shows a
 //! picture at the size of the window rather than its own, and
 //! `PUBSCREEN` names a screen other than the default. A file dragged from
 //! the desktop and let go on the window is shown in place of the one
-//! there, in a window where the last one was. Space pauses what the
+//! there, in the same window. Space pauses what the
 //! object holds, or goes on with it, when the object says it can be
 //! (`STM_PAUSE` among its trigger methods).
 //!
-//! **A link is followed.** A press on a link in a page of text - the
-//! object says which (`TDTA_Link`) - shows where it leads in place of
-//! the page, in a window where the last one was and as large: another
-//! file, read from the drawer the page is in, or a page on the web; a
-//! link to a place on the page scrolls there (`DTM_GOTO`), and one to a
-//! place on another page shows that page there. Backspace goes back the
+//! **A link is followed.** A press on a link in a page - the object
+//! says which (`DTA_Link`, which every class with links answers since
+//! datatypes.library 1.6; `TDTA_Link` of a text.datatype before it) -
+//! shows where it leads in place of the page, in the same window:
+//! another file, read from the drawer the page is in, or a page on the
+//! web; a link to a place on the page scrolls there (`DTM_GOTO`) - one
+//! that names the page itself as well, `/#faq` on `/`, too, as a
+//! browser does, without reading the page again (since 1.13) - and one
+//! to a place on another page shows that page there - and FILE with a
+//! place after a `#` too, the page shown there once it is laid out
+//! (since 1.14). Backspace goes back the
 //! way the links came, to where each page was left. A link that leads
 //! nowhere - no such file, no such page, no such place, or a kind of
 //! address this program does not go to - says so in a requester, with
@@ -29,7 +36,49 @@
 //! an address on the web, `http://` or `https://`. A page on the web is
 //! fetched whole through http.library and shown from memory, and the
 //! network is opened for the first one and not before (fetch.zig); where
-//! a link leads is links.zig's.
+//! a link leads is the SDK's `http.address`, as html.library reads it.
+//!
+//! **An address is typed** (since 1.12). Above the object is a line with
+//! where it came from: a page's address on the web, a file's whole name.
+//! What is typed there is gone to with Return as a link is - the page
+//! left is remembered, Backspace comes back -: an address on the web, a
+//! file, `#` and a place on the page shown. An address with no scheme
+//! whose first part names a host - `example.com/a` - and that is no file
+//! is on the web, by `https://`. Ctrl-L puts the cursor there. Without
+//! string.gadget the window has no such line.
+//!
+//! **An empty window first** (since 1.13). Started without a file or a
+//! clipboard unit, MultiView opens a window with nothing in it but the
+//! address line and Open beside it, rather than a file requester before
+//! any window: an address is typed there, or Open asks for a file. Open
+//! is there beside every object too, its requester in the drawer of the
+//! file shown; a file it opens is gone to as a link is.
+//!
+//! **One window** (since 1.13). What a link, an address, Open, a file
+//! let go on the window or Backspace leads to takes the place of what is
+//! shown in the layout (`CHILDA_Replace`), in the same window: it stays
+//! where it is among the other windows, as large as it is, rather than
+//! a window opened for each page coming up in front of them. The bars'
+//! connection is aimed at the new object, and the title and the address
+//! follow it.
+//!
+//! **A form is sent** (since 1.11). A form a page sends with GET is a
+//! link with its entries in its query, and is followed as one is. One
+//! sent with POST says so (`DTA_LinkMethod`, with `DTA_LinkBody`,
+//! `DTA_LinkBodyLength` and `DTA_LinkType`: datatypes.library 1.7) and
+//! goes to its address on the web through http.library, its body and
+//! its type with it; the page that answers is shown as a page fetched
+//! is, Backspace going back as it does after a link. A form sent to a
+//! file goes nowhere, and says so.
+//!
+//! **A page fetches what it names through MultiView** (since 1.10): an
+//! object is told where its bytes came from (`DTA_SourceAddress`: a
+//! file's whole name, a page's address after its redirects) and how to
+//! fetch what they name (`DTA_FetchHook`) - a page's style sheets and
+//! pictures, read from beside a file or fetched from the web over the
+//! same connections as the pages. Once a window's object is to go, what
+//! it still asks for is not fetched, so it goes without waiting for the
+//! rest of its pictures.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -47,6 +96,7 @@
 //! it is seen - once the window is open, and each time the object says it
 //! has laid itself out - and tell the bars.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
@@ -54,6 +104,7 @@ const utility = sdk.utility;
 const intuition = sdk.intuition;
 const wn = intuition.windows;
 const gc = intuition.gadgetclass;
+const st = sdk.gadgets.string;
 const lg = intuition.layoutgclass;
 const wc = intuition.windowclass;
 const icc = intuition.icclass;
@@ -64,7 +115,7 @@ const datatypes = sdk.datatypes;
 const dtc = datatypes.datatypesclass;
 const pic = datatypes.pictureclass;
 const tdc = datatypes.textclass;
-const links = @import("links.zig");
+const links = sdk.http.address;
 const fetch = @import("fetch.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
@@ -77,10 +128,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.8";
+const VERSION = "1.14";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (11.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (09.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -103,14 +154,26 @@ const MSG_OK = "OK";
 const WHY_KIND = "MultiView does not go to this kind of address";
 const WHY_UNREADABLE = "the address is too long, or not written as one";
 const WHY_NO_PLACE = "there is no place of that name on the page";
+const WHY_POST_FILE = "MultiView sends a form only to an address on the web";
 
 const ID_VERT = 1;
 const ID_HORIZ = 2;
 /// The object's, so that a press let go on it is told from the bars'.
 const ID_OBJECT = 3;
+/// The line an address is typed in.
+const ID_ADDRESS = 4;
+/// The button that asks for a file.
+const ID_OPEN = 5;
+/// What it says.
+const OPEN_LABEL = "Open...";
 
 /// The key that goes back.
 const KEY_BACK = 8;
+/// Ctrl-L: the cursor into the address.
+const KEY_ADDRESS = 12;
+/// The raw keys that end a line typed in as one that is to be gone to.
+const raw_return: u32 = 0x44;
+const raw_enter: u32 = 0x43;
 
 // --- what is connected to what ------------------------------------------------
 //
@@ -149,13 +212,85 @@ const to_object_map = [_]TagItem{
 };
 
 /// The object in a layout, which fills the part of the window inside
-/// the border.
+/// the border, under a row of the line its address is typed in, where
+/// there is one, and the Open button. Without an object, nothing fills
+/// it: the window is empty. `field` and `opener` are the layout's from
+/// here on, and disposed of where no layout is made.
 ///
 /// The bars are not in it: they live in the borders, and are the window
 /// object's.
-fn build(ib: *IntuitionBase, object: *Object) ?*Object {
-    return ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
-        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(object) },
+fn build(ib: *IntuitionBase, field: ?*Object, opener: ?*Object, object: ?*Object) ?Built {
+    // An empty layout where there is no object: room the window's ground
+    // shows through.
+    const below = object orelse ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{.{}}) orelse {
+        if (field) |line| ib.DisposeObject(line);
+        if (opener) |button| ib.DisposeObject(button);
+        return null;
+    };
+    if (field == null and opener == null) {
+        const alone = ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+            .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(below) },
+            .{},
+        }) orelse {
+            if (object == null) ib.DisposeObject(below);
+            return null;
+        };
+        return .{ .layout = alone, .child = below };
+    }
+    // A little room round the row, none round the object.
+    const row = ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+        .{ .tag = lg.LAYOUTA_Orientation, .data = lg.LORIENT_HORIZ },
+        .{ .tag = lg.LAYOUTA_Margin, .data = 2 },
+        .{ .tag = lg.LAYOUTA_Spacing, .data = 4 },
+        .{ .tag = if (field != null) lg.LAYOUTA_AddChild else utility.TAG_IGNORE, .data = @intFromPtr(field) },
+        .{ .tag = if (opener != null) lg.LAYOUTA_AddChild else utility.TAG_IGNORE, .data = @intFromPtr(opener) },
+        .{ .tag = if (opener != null) lg.CHILDA_WeightWidth else utility.TAG_IGNORE, .data = 0 },
+        .{},
+    }) orelse {
+        if (field) |line| ib.DisposeObject(line);
+        if (opener) |button| ib.DisposeObject(button);
+        if (object == null) ib.DisposeObject(below);
+        return null;
+    };
+    const layout = ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(row) },
+        .{ .tag = lg.CHILDA_WeightHeight, .data = 0 },
+        .{ .tag = lg.LAYOUTA_AddChild, .data = @intFromPtr(below) },
+        .{},
+    }) orelse {
+        ib.DisposeObject(row); // and what is in it
+        if (object == null) ib.DisposeObject(below);
+        return null;
+    };
+    return .{ .layout = layout, .child = below };
+}
+
+/// The window's layout, and the child in it that what is shown takes the
+/// place of: the object, or the empty room where there is none.
+const Built = struct { layout: *Object, child: *Object };
+
+/// The button that asks for a file to show.
+fn openButton(ib: *IntuitionBase) ?*Object {
+    return ib.NewObjectTagList(null, classusr.FRBUTTONCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Text, .data = @intFromPtr(OPEN_LABEL) },
+        .{ .tag = gc.GA_ID, .data = ID_OPEN },
+        .{ .tag = gc.GA_RelVerify, .data = 1 },
+        .{},
+    });
+}
+
+/// The line the address of what is shown is typed in, showing it: a
+/// page's address on the web, a file's whole name. Null without
+/// string.gadget.
+fn addressField(shown: *const Shown) ?*Object {
+    if (!shown.typed) return null;
+    var whole: links.Location = .{};
+    const text = shown.addressText(&whole);
+    return shown.ib.NewObjectTagList(null, st.STRING_CLASS, &[_]TagItem{
+        .{ .tag = gc.GA_ID, .data = ID_ADDRESS },
+        .{ .tag = gc.GA_RelVerify, .data = 1 },
+        .{ .tag = gc.STRINGA_MaxChars, .data = links.location_most + 1 },
+        .{ .tag = gc.STRINGA_TextVal, .data = @intFromPtr(text) },
         .{},
     });
 }
@@ -185,7 +320,7 @@ fn windowAttr(ib: *IntuitionBase, window: *intuition.Window, attr: utility.Tag) 
 /// draw itself, through that window, and take its layer to do it. So the
 /// object tells this program instead, and this program - which owns the
 /// window and knows it is still open - puts the numbers into the bars.
-fn connect(ib: *IntuitionBase, object: *Object) ?*Object {
+fn connect(ib: *IntuitionBase, object: ?*Object) ?Joined {
     // Its own target is this program, so that what the object says about
     // a finished layout arrives as an IDCMP message.
     const model = ib.NewObjectTagList(null, classusr.MODELCLASS, &[_]TagItem{
@@ -202,8 +337,13 @@ fn connect(ib: *IntuitionBase, object: *Object) ?*Object {
     };
     var joining = classusr.OpMember{ .method_id = classusr.OM_ADDMEMBER, .object = ic };
     _ = ib.SendMessage(model, @ptrCast(&joining));
-    return model;
+    return .{ .model = model, .connection = ic };
 }
+
+/// The bars' model, and the connection in it that passes what they say
+/// on to the object shown - aimed at the next one when it takes the
+/// place of this one.
+const Joined = struct { model: *Object, connection: *Object };
 
 /// One of the object's numbers.
 fn ask(ib: *IntuitionBase, object: *Object, attr: utility.Tag) i32 {
@@ -230,13 +370,15 @@ fn followObject(ib: *IntuitionBase, shown: Bars, object: *Object, window: *intui
     }
 }
 
-/// The file to show: what the argument said, or what a requester was
-/// asked for. The name is written into `into`.
-fn fileWanted(al: *AslBase, given: ?[*:0]const u8, into: *[264]u8) ?[*:0]const u8 {
-    if (given) |name| return name;
+/// A file to show asked for with a requester on `window`, which starts
+/// in `drawer_first`: its whole name, written into `into`. Null when
+/// none was chosen.
+fn askFile(al: *AslBase, window: *intuition.Window, drawer_first: [*:0]const u8, into: []u8) ?[*:0]const u8 {
     const request = al.AllocAslRequest(asl.ASL_FileRequest, &[_]TagItem{
         .{ .tag = asl.ASLFR_TitleText, .data = @intFromPtr("Show which file?") },
-        .{ .tag = asl.ASLFR_InitialDrawer, .data = @intFromPtr("SYS:") },
+        .{ .tag = asl.ASLFR_InitialDrawer, .data = @intFromPtr(drawer_first) },
+        .{ .tag = asl.ASLFR_Window, .data = @intFromPtr(window) },
+        .{ .tag = asl.ASLFR_SleepWindow, .data = 1 },
         .{},
     }) orelse return null;
     defer al.FreeAslRequest(request);
@@ -256,7 +398,7 @@ fn fileWanted(al: *AslBase, given: ?[*:0]const u8, into: *[264]u8) ?[*:0]const u
         at += 1;
     }
     into[at] = 0;
-    return @ptrCast(into);
+    return @ptrCast(into.ptr);
 }
 
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
@@ -301,6 +443,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(utility_lib);
     const ub: *UtilityBase = @ptrCast(utility_lib);
 
+    // The line an address is typed in; without it, none.
+    const string_lib = sys.OpenLibrary(st.STRING_LIBRARY, 0);
+    defer if (string_lib) |lib| sys.CloseLibrary(lib);
+
     const screen_name: ?[*:0]const u8 = @ptrFromInt(argv[arg_pubscreen]);
     const screen = ib.LockPubScreen(screen_name) orelse {
         _ = Printf(dl, MSG_NOSCREEN, .{});
@@ -316,33 +462,40 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }));
     defer sys.FreeVec(session);
     // Cleared, it is a session with nothing shown yet and no network.
-    session.web.sys = sys;
-    session.web.agent = USER_AGENT;
+    session.web.begin(sys, USER_AGENT);
     defer session.web.close();
+    session.sys = sys;
+    session.dl = dl;
+    session.task = sys.FindTask(null);
+    session.hook = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
+    session.fetchFor(true);
 
-    const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .screen = screen, .scale = argv[arg_scale] != 0, .session = session };
+    const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .al = al, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
 
-    // The clipboard, or a file or a page on the web - named, or asked
-    // for.
+    // The clipboard, or a file or a page on the web - or, named neither,
+    // an empty window to type an address in or ask for a file from.
     var unit_name: [8]u8 = @splat(0);
-    var chosen: [264]u8 = @splat(0);
-    var object: *Object = undefined;
+    var object: ?*Object = null;
     if (argv[arg_clip] != 0) {
         const unit: *const i32 = @ptrFromInt(argv[arg_clip]);
         const name = writeNumber(&unit_name, @max(unit.*, 0));
-        object = makeObject(dl, dt, name, dtc.DTST_CLIPBOARD, shown.scale) orelse {
+        object = makeObject(dl, dt, session, name, dtc.DTST_CLIPBOARD, shown.scale) orelse {
             var why: [128]u8 = @splat(0);
             _ = Printf(dl, MSG_NOOBJECT, .{ name, faultText(dl, &why) });
             return dos.RETURN_FAIL;
         };
-    } else {
-        const name = fileWanted(al, @ptrFromInt(argv[arg_file]), &chosen) orelse return dos.RETURN_WARN;
+    } else if (argv[arg_file] != 0) {
+        const name: [*:0]const u8 = @ptrFromInt(argv[arg_file]);
         var length: usize = 0;
         while (name[length] != 0) length += 1;
-        if (!session.next.take(name[0..length])) {
+        // A place on the page named after a `#` is gone to once it is
+        // laid out, as a link's is (since 1.14).
+        const named = shown.parted(name[0..length]);
+        if (!session.next.take(named.what)) {
             _ = Printf(dl, MSG_NOOBJECT, .{ name, "the name is too long" });
             return dos.RETURN_FAIL;
         }
+        session.arriveAt(named.place);
         object = shown.load(&session.next) orelse {
             if (session.next.web) {
                 _ = Printf(dl, MSG_NOOBJECT, .{ name, @as([*:0]const u8, @ptrCast(&session.web.why)) });
@@ -354,24 +507,23 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         };
         session.now = session.next;
     }
-    var place: ?Place = null;
-    while (true) {
-        switch (shown.show(object, &place)) {
-            .done => |code| return code,
-            .next => |next| object = next,
-        }
-    }
+    return shown.show(object);
 }
 
 /// A file or a clipboard unit opened as a data type object; null with
 /// IoErr saying why.
-fn makeObject(dl: *DosBase, dt: *DataTypesBase, name: [*:0]const u8, source: u32, scale: bool) ?*Object {
+fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]const u8, source: u32, scale: bool) ?*Object {
+    // A file says where it is from its volume on, which is what the
+    // names in it are read against wherever MultiView was started.
+    const whole = if (source == dtc.DTST_FILE) wholeName(dl, name, &session.address) else false;
     // The window is titled with the file's own name, not the path it
     // was reached by: a drawer name that fills the title bar tells a
     // person nothing they did not just type. A class whose contents name
     // themselves - a page's title - says so instead.
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = source },
+        .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(dl.FilePart(name)) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         // The object lays itself out on a process of its own, so the
@@ -392,11 +544,13 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, name: [*:0]const u8, source: u32
 /// their address until they name themselves. `file` is what they would
 /// be called as a file, the end of their address: when it says what they
 /// are - `README.md` - it decides, and otherwise what they hold does.
-fn memoryObject(dt: *DataTypesBase, bytes: []const u8, file: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
+fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, file: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
     return dt.NewDTObjectA(@ptrCast(file), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
+        .{ .tag = dtc.DTA_SourceAddress, .data = @intFromPtr(address) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(address) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         .{ .tag = icc.ICA_TARGET, .data = icc.ICTARGET_IDCMP },
@@ -407,13 +561,31 @@ fn memoryObject(dt: *DataTypesBase, bytes: []const u8, file: ?[*:0]const u8, add
     });
 }
 
-/// Where the window was, for the next one, and how large when the next
-/// is a link's page, which takes the size it was read at.
-const Place = struct { left: i32, top: i32, width: i32 = 0, height: i32 = 0 };
+/// The window and what is in it, as one object after another is shown.
+const Showing = struct {
+    layout: *Object,
+    /// What the next object takes the place of: the object shown, or the
+    /// empty room of an empty window.
+    child: *Object,
+    object: ?*Object,
+    field: ?*Object,
+    connection: ?*Object = null,
+    window_object: ?*Object = null,
+    window: ?*intuition.Window = null,
+    bars: Bars = .{ .vert = null, .horiz = null },
+    /// The title, with what was shrunk said.
+    title: [320]u8 = @splat(0),
 
-/// What showing an object came to: the program done, with its return
-/// code, or another object to show in its place.
-const Outcome = union(enum) { done: i32, next: *Object };
+    /// The title for the object shown: its own - a page's - or its file's
+    /// name, saying so where a picture is kept smaller.
+    fn titleOf(showing: *Showing, ib: *IntuitionBase) [*:0]const u8 {
+        const object = showing.object orelse return COMMAND_NAME;
+        var title_storage: usize = 0;
+        _ = ib.GetAttr(dtc.DTA_Title, object, &title_storage);
+        const named: [*:0]const u8 = if (title_storage != 0) @ptrFromInt(title_storage) else COMMAND_NAME;
+        return withShrink(ib, object, named, &showing.title);
+    }
+};
 
 /// How many pages back are kept.
 const back_most = 16;
@@ -440,6 +612,21 @@ const Session = struct {
     arrive_place: [place_most + 1]u8 = @splat(0),
     arrive_top: i32 = 0,
     web: fetch.Web,
+    /// How an object fetches what it names (`DTA_FetchHook`), and
+    /// whether it still may: only while its window is there to show it.
+    hook: dtc.FetchHook,
+    fetching: bool = true,
+    /// A file's whole name, as an object is told where it came from.
+    address: links.Location = .{},
+    sys: *ExecBase,
+    dl: *DosBase,
+    /// MultiView's own task: the one whose sockets `web` uses.
+    task: ?*exec.Task,
+
+    /// What objects ask for fetched, or no longer.
+    fn fetchFor(session: *Session, on: bool) void {
+        @atomicStore(bool, &session.fetching, on, .release);
+    }
 
     /// The page shown remembered, `top` down, before another is gone to;
     /// the oldest forgotten when there are as many as are kept.
@@ -450,6 +637,13 @@ const Session = struct {
         }
         session.back[session.back_count] = .{ .where = session.now, .top = top };
         session.back_count += 1;
+    }
+
+    /// The page shown left, `top` down, for the next one: remembered,
+    /// unless nothing was shown.
+    fn leave(session: *Session, top: i32) void {
+        if (session.now.len != 0) session.remember(top);
+        session.now = session.next;
     }
 
     /// The place on the next page to be gone to once it is laid out.
@@ -471,69 +665,89 @@ const Shown = struct {
     ib: *IntuitionBase,
     dt: *DataTypesBase,
     ub: *UtilityBase,
+    al: *AslBase,
     screen: *intuition.Screen,
     scale: bool,
     session: *Session,
+    /// Whether the window has a line to type an address in: string.gadget
+    /// was opened.
+    typed: bool,
 
-    /// `object` in a window - where the last one was, when there was one
-    /// - until the window is closed, or a link pressed or a file dropped
-    /// on it leads to something to be shown instead. The object is the
-    /// window's from here on.
-    fn show(shown: *const Shown, object: *Object, place: *?Place) Outcome {
+    /// What the address line says of what is shown: a page's address on
+    /// the web, a file's whole name - written into `whole` - or the name
+    /// it was given by where dos does not know it.
+    fn addressText(shown: *const Shown, whole: *links.Location) [*:0]const u8 {
+        const now = &shown.session.now;
+        if (now.web or now.len == 0) return now.name();
+        return if (wholeName(shown.dl, now.name(), whole)) whole.name() else now.name();
+    }
+
+    /// `first` in a window - or, null, an empty one but for the address
+    /// and Open - until the window is closed. A link pressed, an address
+    /// typed, a file asked for or dropped on it, the way back: what they
+    /// lead to takes the object's place in the same window, which stays
+    /// where it is among the others, as large as it is. The object is the
+    /// window's from here on. The program's return code.
+    fn show(shown: *const Shown, first: ?*Object) i32 {
         const ib = shown.ib;
         const dl = shown.dl;
         const dt = shown.dt;
         // From here on the object is the layout's child, and a layout
         // disposes of what is in it: this program disposes of the object
         // itself only while it is still in no layout.
-        const layout = build(ib, object) orelse {
-            dt.DisposeDTObject(object);
+        const field = addressField(shown);
+        const built = build(ib, field, openButton(ib), first) orelse {
+            if (first) |object| dt.DisposeDTObject(object);
             _ = Printf(dl, MSG_NOMEMORY, .{});
-            return .{ .done = dos.RETURN_FAIL };
+            return dos.RETURN_FAIL;
         };
-
-        var title_storage: usize = 0;
-        _ = ib.GetAttr(dtc.DTA_Title, object, &title_storage);
-        const named: [*:0]const u8 = if (title_storage != 0) @ptrFromInt(title_storage) else "MultiView";
-        // A picture too large to hold whole is kept smaller, and the title
-        // says so: a picture silently shown at half its size would have a
-        // person measuring the wrong thing.
-        var titled: [320]u8 = @splat(0);
-        const title = withShrink(ib, object, named, &titled);
+        var showing = Showing{ .layout = built.layout, .child = built.child, .object = first, .field = field };
+        const title = showing.titleOf(ib);
 
         // Made before the window object, whose bars are made with it as
         // their target; disposed of after it, so no bar is ever left
-        // pointing at nothing.
-        const model = connect(ib, object) orelse {
-            ib.DisposeObject(layout); // and the object in it
+        // pointing at nothing. The object it moves is the one shown.
+        const joined = connect(ib, first) orelse {
+            ib.DisposeObject(built.layout); // and the object in it
             _ = Printf(dl, MSG_NOMEMORY, .{});
-            return .{ .done = dos.RETURN_FAIL };
+            return dos.RETURN_FAIL;
         };
-        defer ib.DisposeObject(model); // and the connection in it
+        defer ib.DisposeObject(joined.model); // and the connection in it
+        showing.connection = joined.connection;
         const vert_bar = [_]TagItem{
             .{ .tag = gc.GA_ID, .data = ID_VERT },
-            .{ .tag = icc.ICA_TARGET, .data = @intFromPtr(model) },
+            .{ .tag = icc.ICA_TARGET, .data = @intFromPtr(joined.model) },
             .{ .tag = icc.ICA_MAP, .data = @intFromPtr(&vert_map) },
             .{},
         };
         const horiz_bar = [_]TagItem{
             .{ .tag = gc.GA_ID, .data = ID_HORIZ },
-            .{ .tag = icc.ICA_TARGET, .data = @intFromPtr(model) },
+            .{ .tag = icc.ICA_TARGET, .data = @intFromPtr(joined.model) },
             .{ .tag = icc.ICA_MAP, .data = @intFromPtr(&horiz_map) },
             .{},
         };
 
-        const at = place.*;
-        const sized = if (at) |p| p.width > 0 and p.height > 0 else false;
+        // An empty window is as large as two thirds of the screen, in its
+        // middle; one with an object, as large as the object asks.
+        var screen_width: usize = 0;
+        var screen_height: usize = 0;
+        ib.GetScreenAttrs(shown.screen, &[_]TagItem{
+            .{ .tag = intuition.screens.SA_Width, .data = @intFromPtr(&screen_width) },
+            .{ .tag = intuition.screens.SA_Height, .data = @intFromPtr(&screen_height) },
+            .{},
+        });
+        const across: usize = @min(screen_width, 1 << 16);
+        const down: usize = @min(screen_height, 1 << 16);
+        const empty = first == null;
         const window_object = ib.NewObjectTagList(null, classusr.WINDOWCLASS, &[_]TagItem{
             .{ .tag = wn.WA_Title, .data = @intFromPtr(title) },
             .{ .tag = wn.WA_ScreenTitle, .data = @intFromPtr(SCREEN_TITLE) },
             .{ .tag = wn.WA_PubScreen, .data = @intFromPtr(shown.screen) },
-            .{ .tag = if (at != null) wn.WA_Left else utility.TAG_IGNORE, .data = if (at) |p| @bitCast(@as(isize, p.left)) else 0 },
-            .{ .tag = if (at != null) wn.WA_Top else utility.TAG_IGNORE, .data = if (at) |p| @bitCast(@as(isize, p.top)) else 0 },
-            .{ .tag = if (sized) wn.WA_Width else utility.TAG_IGNORE, .data = if (at) |p| @bitCast(@as(isize, p.width)) else 0 },
-            .{ .tag = if (sized) wn.WA_Height else utility.TAG_IGNORE, .data = if (at) |p| @bitCast(@as(isize, p.height)) else 0 },
-            // A larger object than the last is moved in from the edge
+            .{ .tag = if (empty) wn.WA_Left else utility.TAG_IGNORE, .data = (across - across * 2 / 3) / 2 },
+            .{ .tag = if (empty) wn.WA_Top else utility.TAG_IGNORE, .data = (down - down * 2 / 3) / 2 },
+            .{ .tag = if (empty) wn.WA_Width else utility.TAG_IGNORE, .data = across * 2 / 3 },
+            .{ .tag = if (empty) wn.WA_Height else utility.TAG_IGNORE, .data = down * 2 / 3 },
+            // A larger object than the screen is moved in from the edge
             // rather than not shown.
             .{ .tag = wn.WA_AutoAdjust, .data = 1 },
             .{ .tag = wn.WA_CloseGadget, .data = 1 },
@@ -542,42 +756,41 @@ const Shown = struct {
             .{ .tag = wn.WA_SizeGadget, .data = 1 },
             .{ .tag = wn.WA_Activate, .data = 1 },
             .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_IDCMPUPDATE | wn.IDCMP_NEWSIZE },
-            .{ .tag = wc.WINDOWA_Layout, .data = @intFromPtr(layout) },
+            .{ .tag = wc.WINDOWA_Layout, .data = @intFromPtr(built.layout) },
             .{ .tag = wc.WINDOWA_VertScroller, .data = @intFromPtr(&vert_bar) },
             .{ .tag = wc.WINDOWA_HorizScroller, .data = @intFromPtr(&horiz_bar) },
             .{},
         }) orelse {
-            ib.DisposeObject(layout); // and the object in it
+            ib.DisposeObject(built.layout); // and the object in it
             _ = Printf(dl, MSG_NOMEMORY, .{});
-            return .{ .done = dos.RETURN_FAIL };
+            return dos.RETURN_FAIL;
         };
         // The window, and with it the layout, the bars and the object: a
         // layout disposes of what is in it, and a data type object gives
         // its kind back when it goes, so this is the whole of it.
         defer ib.DisposeObject(window_object);
+        showing.window_object = window_object;
+        // What the object asks for is fetched while its window is there,
+        // and no longer once it is to go: it goes without waiting for
+        // every picture it still wants.
+        shown.session.fetchFor(true);
+        defer shown.session.fetchFor(false);
 
         var open = wc.WmOpen{};
         if (ib.SendMessage(window_object, @ptrCast(&open)) == 0) {
             _ = Printf(dl, MSG_NOWINDOW, .{});
-            return .{ .done = dos.RETURN_FAIL };
+            return dos.RETURN_FAIL;
         }
         var window_ptr: usize = 0;
         _ = ib.GetAttr(wc.WINDOWA_Window, window_object, &window_ptr);
         const window: *intuition.Window = @ptrFromInt(window_ptr);
+        showing.window = window;
         var vert: usize = 0;
         var horiz: usize = 0;
         _ = ib.GetAttr(wc.WINDOWA_VertScroller, window_object, &vert);
         _ = ib.GetAttr(wc.WINDOWA_HorizScroller, window_object, &horiz);
         const made = Bars{ .vert = @ptrFromInt(vert), .horiz = @ptrFromInt(horiz) };
-        // Where the window was, for the next one, while it is still open:
-        // and as large, for a page a link led to.
-        var keep_size = false;
-        defer place.* = .{
-            .left = windowAttr(ib, window, wn.WA_Left),
-            .top = windowAttr(ib, window, wn.WA_Top),
-            .width = if (keep_size) windowAttr(ib, window, wn.WA_Width) else 0,
-            .height = if (keep_size) windowAttr(ib, window, wn.WA_Height) else 0,
-        };
+        showing.bars = made;
         // Files let go on the window, while the desktop runs; taken off
         // its list before the window closes.
         var target: sdk.anvil.DropTarget = .{};
@@ -585,15 +798,19 @@ const Shown = struct {
         defer target.remove();
         // What the object already knows, put into the bars. From here on
         // each IDCMPUPDATE puts in what its new layout worked out.
-        followObject(ib, made, object, window);
+        if (first) |object| followObject(ib, made, object, window);
+        // In an empty window the address is the thing to be typed.
+        if (first == null) {
+            if (field) |line| _ = ib.ActivateGadget(line, window, null);
+        }
 
         var code: u32 = 0;
         var handle = wc.WmHandleInput{ .code = &code };
         while (true) {
             const got = ib.WaitIMsg(window, target.signal() | exec.SIGBREAKF_CTRL_C);
-            if (got & exec.SIGBREAKF_CTRL_C != 0) return .{ .done = dos.RETURN_WARN };
+            if (got & exec.SIGBREAKF_CTRL_C != 0) return dos.RETURN_WARN;
             if (got & target.signal() != 0) {
-                if (shown.dropped(&target, window, object)) |next| return .{ .next = next };
+                if (shown.dropped(&target, window, showing.object)) |next| shown.put(&showing, next);
             }
             // Everything waiting is taken first and answered once.
             //
@@ -609,33 +826,48 @@ const Shown = struct {
             while (true) {
                 const word = ib.SendMessage(window_object, @ptrCast(&handle));
                 if (word == wc.WMHI_LASTMSG) break;
-                switch (word & wc.WMHI_CLASSMASK) {
-                    wc.WMHI_CLOSEWINDOW => return .{ .done = dos.RETURN_OK },
+                // What is shown may change below, and with it the object.
+                const shown_now = showing.object;
+                const next: ?*Object = switch (word & wc.WMHI_CLASSMASK) {
+                    wc.WMHI_CLOSEWINDOW => return dos.RETURN_OK,
                     // The object finished laying itself out on a process of
                     // its own: its numbers are right only now, and what is
                     // on the screen was drawn from the layout before it.
-                    wc.WMHI_IDCMPUPDATE => draw = true,
-                    // A press let go on the object: on a link, it is
-                    // followed.
-                    wc.WMHI_GADGETUP => if (word & wc.WMHI_GADGETMASK == ID_OBJECT) {
-                        if (shown.follow(object, window)) |next| {
-                            keep_size = true;
-                            return .{ .next = next };
-                        }
+                    wc.WMHI_IDCMPUPDATE => next: {
+                        draw = true;
+                        break :next null;
+                    },
+                    wc.WMHI_GADGETUP => switch (word & wc.WMHI_GADGETMASK) {
+                        // A press let go on the object: on a link, it is
+                        // followed.
+                        ID_OBJECT => if (shown_now) |object| shown.follow(object, window) else null,
+                        // Return in the address: where it says gone to.
+                        ID_ADDRESS => if (field != null and (code == raw_return or code == raw_enter)) shown.goTo(field.?, shown_now, window) else null,
+                        ID_OPEN => shown.openFile(shown_now, window),
+                        else => null,
                     },
                     wc.WMHI_VANILLAKEY => switch (word & wc.WMHI_KEYMASK) {
-                        27 => return .{ .done = dos.RETURN_OK },
-                        ' ' => pause(dt, object, window),
-                        KEY_BACK => if (shown.goBack(object, window, made)) |next| {
-                            keep_size = true;
-                            return .{ .next = next };
+                        27 => return dos.RETURN_OK,
+                        ' ' => next: {
+                            if (shown_now) |object| pause(dt, object, window);
+                            break :next null;
                         },
-                        else => {},
+                        KEY_ADDRESS => next: {
+                            if (field) |line| _ = ib.ActivateGadget(line, window, null);
+                            break :next null;
+                        },
+                        KEY_BACK => if (shown_now) |object| shown.goBack(object, window, made) else null,
+                        else => null,
                     },
-                    else => {},
+                    else => null,
+                };
+                if (next) |object| {
+                    shown.put(&showing, object);
+                    draw = false;
                 }
             }
             if (draw) {
+                const object = showing.object orelse continue;
                 // A page that is to be shown somewhere down is put there
                 // once it has been laid out for the window: not before,
                 // as where anything is is not known until then.
@@ -646,16 +878,49 @@ const Shown = struct {
         }
     }
 
+    /// `next` shown in the window in place of what is there, which goes:
+    /// the window, where it is among the others and as large as it is,
+    /// titled for it, its address in the line, the bars moving it.
+    fn put(shown: *const Shown, showing: *Showing, next: *Object) void {
+        const ib = shown.ib;
+        const window = showing.window.?;
+        // The busy pointer the page was waited for with.
+        ib.SetWindowPointerA(window, null);
+        // What the old object still wants is not fetched for it: it goes
+        // without waiting for it. The new one, made meanwhile, has what
+        // it needed to be made, and fetches the rest once it is shown.
+        shown.session.fetchFor(false);
+        _ = ib.SetGadgetAttrsTagList(showing.layout, window, &[_]TagItem{
+            .{ .tag = lg.LAYOUTA_ModifyChild, .data = @intFromPtr(showing.child) },
+            .{ .tag = lg.CHILDA_Replace, .data = @intFromPtr(next) },
+            .{},
+        });
+        shown.session.fetchFor(true);
+        showing.child = next;
+        showing.object = next;
+        if (showing.connection) |connection| {
+            _ = ib.SetAttrsTagList(connection, &[_]TagItem{ .{ .tag = icc.ICA_TARGET, .data = @intFromPtr(next) }, .{} });
+        }
+        if (showing.window_object) |window_object| {
+            _ = ib.SetAttrsTagList(window_object, &[_]TagItem{ .{ .tag = wn.WA_Title, .data = @intFromPtr(showing.titleOf(ib)) }, .{} });
+        }
+        if (showing.field) |line| {
+            var whole: links.Location = .{};
+            _ = ib.SetGadgetAttrsTagList(line, window, &[_]TagItem{ .{ .tag = gc.STRINGA_TextVal, .data = @intFromPtr(shown.addressText(&whole)) }, .{} });
+        }
+        followObject(ib, showing.bars, next, window);
+    }
+
     /// The page at `where` opened: a file, or a page fetched from the
     /// web, after which `where` names where it came from. Null when it
     /// could not be.
     fn load(shown: *const Shown, where: *links.Location) ?*Object {
-        if (!where.web) return makeObject(shown.dl, shown.dt, where.name(), dtc.DTST_FILE, shown.scale);
+        if (!where.web) return makeObject(shown.dl, shown.dt, shown.session, where.name(), dtc.DTST_FILE, shown.scale);
         const bytes = shown.session.web.fetch(shown.dl, where) orelse return null;
         defer shown.sys.FreeVec(bytes.ptr);
         var called: [dos.path_max + 1]u8 = undefined;
         const file = links.fileOf(shown.ub, where.slice(), &called);
-        return memoryObject(shown.dt, bytes, if (file.len > 0) file.ptr else null, where.name(), shown.scale);
+        return memoryObject(shown.dt, shown.session, bytes, if (file.len > 0) file.ptr else null, where.name(), shown.scale);
     }
 
     /// The page at `where` opened while the window waits, with the busy
@@ -687,37 +952,115 @@ const Shown = struct {
     /// of this one.
     fn follow(shown: *const Shown, object: *Object, window: *intuition.Window) ?*Object {
         const session = shown.session;
-        var storage: usize = 0;
-        if (shown.ib.GetAttr(tdc.TDTA_Link, object, &storage) == 0 or storage == 0) return null;
-        const pressed: [*:0]const u8 = @ptrFromInt(storage);
-        var length: usize = 0;
-        while (pressed[length] != 0) length += 1;
-        if (length == 0) return null;
-        const link = pressed[0..length];
-        const top = ask(shown.ib, object, dtc.DTA_TopVert);
-        switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
+        const link = pressedLink(shown.ib, object) orelse return null;
+        if (postedForm(shown, object)) |form| {
+            defer shown.sys.FreeVec(form.body.ptr);
+            return shown.post(window, link, &form, ask(shown.ib, object, dtc.DTA_TopVert));
+        }
+        return shown.lead(object, window, link, &session.now);
+    }
+
+    /// What the address line says gone to, as a link is: an address on
+    /// the web, a file, a place on this page. Read as it is, not against
+    /// the page shown; one with no scheme whose first part names a host
+    /// and that is no file is on the web, by `https://`.
+    fn goTo(shown: *const Shown, field: *Object, object: ?*Object, window: *intuition.Window) ?*Object {
+        var at: usize = 0;
+        _ = shown.ib.GetAttr(gc.STRINGA_TextVal, field, &at);
+        const given: [*:0]const u8 = if (at != 0) @ptrFromInt(at) else "";
+        var end: usize = 0;
+        while (given[end] != 0) end += 1;
+        var start: usize = 0;
+        while (start < end and given[start] == ' ') start += 1;
+        while (end > start and given[end - 1] == ' ') end -= 1;
+        if (end == start) return null;
+        const text = given[start..end];
+        // Copied, with `https://` before a host's name: the line's own
+        // text is the line's.
+        var address: [links.location_most + 1]u8 = undefined;
+        const web = shown.isHost(text);
+        const prefix: []const u8 = if (web) "https://" else "";
+        if (prefix.len + text.len > links.location_most) {
+            shown.tell(window, text, WHY_UNREADABLE);
+            return null;
+        }
+        @memcpy(address[0..prefix.len], prefix);
+        @memcpy(address[prefix.len..][0..text.len], text);
+        // Read against nowhere: as it is written.
+        const nowhere: links.Location = .{};
+        return shown.lead(object, window, address[0 .. prefix.len + text.len], &nowhere);
+    }
+
+    /// What FILE names, parted into what is opened and the place on it
+    /// to be gone to (since 1.14): an address on the web at its first
+    /// `#`, as a browser reads one; a file's name at its last `#`, where
+    /// no file is called by the whole of it - a name on a disk may have
+    /// a `#` in it. The place is empty where there is none.
+    fn parted(shown: *const Shown, text: []const u8) struct { what: []const u8, place: []const u8 } {
+        const at = (if (links.isWeb(text))
+            std.mem.indexOfScalar(u8, text, '#')
+        else if (shown.isFile(text)) null else std.mem.lastIndexOfScalar(u8, text, '#')) orelse
+            return .{ .what = text, .place = "" };
+        return .{ .what = text[0..at], .place = text[at + 1 ..] };
+    }
+
+    /// Whether a file or a drawer is called `text`.
+    fn isFile(shown: *const Shown, text: []const u8) bool {
+        var name: [links.location_most + 1]u8 = undefined;
+        if (text.len > links.location_most) return false;
+        @memcpy(name[0..text.len], text);
+        name[text.len] = 0;
+        const lock = shown.dl.Lock(@ptrCast(&name), dos.SHARED_LOCK) orelse return false;
+        shown.dl.UnLock(lock);
+        return true;
+    }
+
+    /// Whether `text` is a host's name and a path, with no scheme - its
+    /// first part, up to a `/`, `?` or `#`, has a dot and no colon - and
+    /// no file is called so.
+    fn isHost(shown: *const Shown, text: []const u8) bool {
+        var first = text.len;
+        for (text, 0..) |byte, k| {
+            if (byte == ':') return false;
+            if (first == text.len and (byte == '/' or byte == '?' or byte == '#')) first = k;
+        }
+        const host = text[0..first];
+        if (host.len == 0 or host[0] == '.') return false;
+        const dot = for (host) |byte| {
+            if (byte == '.') break true;
+        } else false;
+        if (!dot) return false;
+        var name: [links.location_most + 1]u8 = undefined;
+        if (text.len > links.location_most) return true;
+        @memcpy(name[0..text.len], text);
+        name[text.len] = 0;
+        const lock = shown.dl.Lock(@ptrCast(&name), dos.SHARED_LOCK) orelse return true;
+        shown.dl.UnLock(lock);
+        return false;
+    }
+
+    /// Where `link`, read against `from`, leads gone to: a place on this
+    /// page scrolled to, or the page it leads to opened, to be shown in
+    /// place of this one; where it leads nowhere, said why in a
+    /// requester.
+    fn lead(shown: *const Shown, given: ?*Object, window: *intuition.Window, link: []const u8, from: *const links.Location) ?*Object {
+        const session = shown.session;
+        const top = if (given) |object| ask(shown.ib, object, dtc.DTA_TopVert) else 0;
+        switch (links.resolve(shown.ub, from, link, &session.next)) {
             .nowhere => |why| shown.tell(window, link, switch (why) {
                 .kind => WHY_KIND,
                 .unreadable => WHY_UNREADABLE,
             }),
-            .here => |name| {
-                // `#` and the name, as the requester shows it if there
-                // is no such place: the name is what DTM_GOTO is given.
-                var goto_name: [place_most + 2]u8 = @splat(0);
-                if (name.len > place_most) {
-                    shown.tell(window, link, WHY_NO_PLACE);
+            .here => |name| shown.goHere(given, window, link, name, top),
+            .there => |name| {
+                // A place on the page shown, by its address - `/#faq` on
+                // `/` -: gone to there, as a browser does, not read again.
+                if (given != null and std.mem.indexOfScalar(u8, link, '#') != null and
+                    std.mem.eql(u8, session.next.slice(), session.now.slice()))
+                {
+                    shown.goHere(given, window, link, name, top);
                     return null;
                 }
-                goto_name[0] = '#';
-                @memcpy(goto_name[1..][0..name.len], name);
-                session.remember(top);
-                var goto = dtc.DtGoto{ .node_name = @ptrCast(&goto_name[1]) };
-                if (shown.dt.DoDTMethodA(object, window, null, @ptrCast(&goto)) == 0) {
-                    session.back_count -= 1;
-                    shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
-                }
-            },
-            .page => |name| {
                 // The place's name is the old object's, which goes with
                 // the window: kept before the next page is opened.
                 session.arriveAt(name);
@@ -725,12 +1068,109 @@ const Shown = struct {
                     session.arrival = .none;
                     return null;
                 };
-                session.remember(top);
-                session.now = session.next;
+                session.leave(top);
                 return next;
             },
         }
         return null;
+    }
+
+    /// The place `name` on the page shown scrolled to, where `link` led;
+    /// said why in a requester when there is no such place, or no page.
+    fn goHere(shown: *const Shown, given: ?*Object, window: *intuition.Window, link: []const u8, name: []const u8, top: i32) void {
+        const session = shown.session;
+        // `#` and the name, as the requester shows it if there is no such
+        // place: the name is what DTM_GOTO is given.
+        var goto_name: [place_most + 2]u8 = @splat(0);
+        if (name.len > place_most) {
+            shown.tell(window, link, WHY_NO_PLACE);
+            return;
+        }
+        goto_name[0] = '#';
+        @memcpy(goto_name[1..][0..name.len], name);
+        // In an empty window there is no page to have a place.
+        const object = given orelse {
+            shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
+            return;
+        };
+        session.remember(top);
+        var goto = dtc.DtGoto{ .node_name = @ptrCast(&goto_name[1]) };
+        if (shown.dt.DoDTMethodA(object, window, null, @ptrCast(&goto)) == 0) {
+            session.back_count -= 1;
+            shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
+        }
+    }
+
+    /// A file asked for with the file requester - in the drawer of the
+    /// file shown, or SYS: - opened, to be shown in place of what is
+    /// shown, as a link's page would be; said why in a requester when it
+    /// could not be.
+    fn openFile(shown: *const Shown, given: ?*Object, window: *intuition.Window) ?*Object {
+        const session = shown.session;
+        var drawer: [links.location_most + 1]u8 = undefined;
+        const first: [*:0]const u8 = if (!session.now.web and session.now.len != 0) first: {
+            const name = session.now.slice();
+            const path = shown.dl.PathPart(session.now.name());
+            const cut = @intFromPtr(path) - @intFromPtr(name.ptr);
+            @memcpy(drawer[0..cut], name[0..cut]);
+            drawer[cut] = 0;
+            break :first @ptrCast(&drawer);
+        } else "SYS:";
+        var chosen: [links.location_most + 1]u8 = @splat(0);
+        const name = askFile(shown.al, window, first, &chosen) orelse return null;
+        var length: usize = 0;
+        while (name[length] != 0) length += 1;
+        if (!session.next.take(name[0..length])) {
+            shown.tell(window, name[0..length], WHY_UNREADABLE);
+            return null;
+        }
+        session.arrival = .none;
+        const next = shown.loadWaiting(window, &session.next) orelse return null;
+        session.leave(if (given) |object| ask(shown.ib, object, dtc.DTA_TopVert) else 0);
+        return next;
+    }
+
+    /// A form sent with POST to where `link` leads, and the page that
+    /// answers opened, to be shown in place of this one; said why in a
+    /// requester where it could not be.
+    fn post(shown: *const Shown, window: *intuition.Window, link: []const u8, form: *const Form, top: i32) ?*Object {
+        const session = shown.session;
+        switch (links.resolve(shown.ub, &session.now, link, &session.next)) {
+            .nowhere => |why| {
+                shown.tell(window, link, switch (why) {
+                    .kind => WHY_KIND,
+                    .unreadable => WHY_UNREADABLE,
+                });
+                return null;
+            },
+            .here => session.next = session.now,
+            .there => {},
+        }
+        if (!session.next.web) {
+            shown.tell(window, link, WHY_POST_FILE);
+            return null;
+        }
+        shown.ib.SetWindowPointerA(window, &[_]TagItem{ .{ .tag = wn.WA_BusyPointer, .data = 1 }, .{} });
+        const made = made: {
+            const bytes = session.web.post(shown.dl, &session.next, form.body, form.content_type[0..form.type_length]) orelse {
+                shown.ib.SetWindowPointerA(window, null);
+                shown.tell(window, link, @ptrCast(&session.web.why));
+                return null;
+            };
+            defer shown.sys.FreeVec(bytes.ptr);
+            var called: [dos.path_max + 1]u8 = undefined;
+            const file = links.fileOf(shown.ub, session.next.slice(), &called);
+            break :made memoryObject(shown.dt, session, bytes, if (file.len > 0) file.ptr else null, session.next.name(), shown.scale);
+        } orelse {
+            var why: [128]u8 = @splat(0);
+            shown.ib.SetWindowPointerA(window, null);
+            shown.tell(window, link, faultText(shown.dl, &why));
+            return null;
+        };
+        session.arrival = .none;
+        session.remember(top);
+        session.now = session.next;
+        return made;
     }
 
     /// Back where the last link was pressed: on this page, scrolled there;
@@ -781,13 +1221,13 @@ const Shown = struct {
     /// The last file let go on the window opened as an object; null when
     /// none of them could be, each of which says why in a requester. It
     /// is gone to as a link is: Backspace comes back.
-    fn dropped(shown: *const Shown, target: *sdk.anvil.DropTarget, window: *intuition.Window, object: *Object) ?*Object {
+    fn dropped(shown: *const Shown, target: *sdk.anvil.DropTarget, window: *intuition.Window, given: ?*Object) ?*Object {
         const session = shown.session;
         var name: [dos.path_max + 1]u8 = undefined;
         var next: ?*Object = null;
         while (target.next(shown.dl, &name)) |file| {
             if (file.is_drawer) continue;
-            const made = makeObject(shown.dl, shown.dt, file.name, dtc.DTST_FILE, shown.scale) orelse {
+            const made = makeObject(shown.dl, shown.dt, session, file.name, dtc.DTST_FILE, shown.scale) orelse {
                 var why: [128]u8 = @splat(0);
                 var length: usize = 0;
                 while (file.name[length] != 0) length += 1;
@@ -801,14 +1241,134 @@ const Shown = struct {
             if (!session.next.take(file.name[0..length])) session.next = .{};
         }
         if (next != null) {
-            session.remember(ask(shown.ib, object, dtc.DTA_TopVert));
-            session.now = session.next;
+            session.leave(if (given) |object| ask(shown.ib, object, dtc.DTA_TopVert) else 0);
             session.arrival = .none;
             shown.ib.ActivateWindow(window);
         }
         return next;
     }
 };
+
+/// A form the object sends with POST: its body, copied - the object's
+/// own is its until the next press -, and its type.
+const Form = struct {
+    body: []u8,
+    content_type: [256]u8 = @splat(0),
+    type_length: usize = 0,
+};
+
+/// The form the press let go sent with POST (`DTA_LinkMethod`, since
+/// datatypes.library 1.7); null for a link, a GET, or no memory for the
+/// body - which is then followed as a link.
+fn postedForm(shown: *const Shown, object: *Object) ?Form {
+    const ib = shown.ib;
+    var storage: usize = 0;
+    if (ib.GetAttr(dtc.DTA_LinkMethod, object, &storage) == 0 or storage == 0) return null;
+    const method: [*:0]const u8 = @ptrFromInt(storage);
+    if (!(method[0] == 'P' and method[1] == 'O' and method[2] == 'S' and method[3] == 'T' and method[4] == 0)) return null;
+    var length: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBodyLength, object, &length);
+    var bytes: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBody, object, &bytes);
+    const memory: [*]u8 = @ptrCast(shown.sys.AllocVec(@max(length, 1), exec.MEMF_ANY) orelse return null);
+    if (length > 0 and bytes != 0) {
+        const from: [*]const u8 = @ptrFromInt(bytes);
+        @memcpy(memory[0..length], from[0..length]);
+    } else length = 0;
+    var form = Form{ .body = memory[0..length] };
+    var typed: usize = 0;
+    if (ib.GetAttr(dtc.DTA_LinkType, object, &typed) != 0 and typed != 0) {
+        const kind: [*:0]const u8 = @ptrFromInt(typed);
+        while (kind[form.type_length] != 0 and form.type_length < form.content_type.len - 1) : (form.type_length += 1) {
+            form.content_type[form.type_length] = kind[form.type_length];
+        }
+    }
+    return form;
+}
+
+/// The link last pressed in the object, as it writes it: `DTA_Link`, which
+/// every class with links answers, or a text.datatype's `TDTA_Link`
+/// where the class is older than that. Null where none was pressed.
+fn pressedLink(ib: *IntuitionBase, object: *Object) ?[]const u8 {
+    for ([_]utility.Tag{ dtc.DTA_Link, tdc.TDTA_Link }) |tag| {
+        var storage: usize = 0;
+        if (ib.GetAttr(tag, object, &storage) == 0 or storage == 0) continue;
+        const pressed: [*:0]const u8 = @ptrFromInt(storage);
+        var length: usize = 0;
+        while (pressed[length] != 0) length += 1;
+        if (length > 0) return pressed[0..length];
+    }
+    return null;
+}
+
+/// `name` as dos names it from its volume on, into `into`: what an
+/// object is told it came from, so that what it names is found beside it
+/// wherever MultiView was started. False where dos does not know it or
+/// it is too long.
+fn wholeName(dl: *DosBase, name: [*:0]const u8, into: *links.Location) bool {
+    const lock = dl.Lock(name, dos.SHARED_LOCK) orelse return false;
+    defer dl.UnLock(lock);
+    var buffer: [links.location_most + 1]u8 = undefined;
+    if (!dl.NameFromLock(lock, &buffer, buffer.len)) return false;
+    var length: usize = 0;
+    while (buffer[length] != 0) length += 1;
+    return into.take(buffer[0..length]);
+}
+
+/// What an object names, fetched for it (`DTA_FetchHook`): a file read
+/// whole, a page on the web. Called on the task that makes the object or
+/// on the process that lays it out; null once the object's window is to
+/// go.
+///
+/// A socket answers the task that opened bsdsocket.library: on
+/// MultiView's own task the session's client fetches it, over the
+/// connections it keeps; on another, a client of that task's own, made
+/// for the one fetch.
+fn fetchNamed(hook: *const dtc.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    if (!@atomicLoad(bool, &session.fetching, .acquire)) return null;
+    var size: usize = 0;
+    while (address[size] != 0) size += 1;
+    if (links.isWeb(address[0..size])) {
+        var where: links.Location = .{};
+        if (!where.take(address[0..size])) return null;
+        const bytes = if (session.sys.FindTask(null) == session.task)
+            session.web.fetchNamed(session.dl, &where) orelse return null
+        else blk: {
+            var own: fetch.Web = undefined;
+            own.begin(session.sys, session.web.agent);
+            defer own.close();
+            break :blk own.fetchNamed(session.dl, &where) orelse return null;
+        };
+        length.* = bytes.len;
+        return bytes.ptr;
+    }
+    return readFile(session.sys, session.dl, address, length);
+}
+
+fn releaseNamed(hook: *const dtc.FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void {
+    _ = length;
+    const session: *Session = @ptrCast(@alignCast(hook.data.?));
+    session.sys.FreeVec(@constCast(bytes));
+}
+
+/// A file's bytes in memory of their own, given back with FreeVec; null
+/// where it cannot be read.
+fn readFile(sys: *ExecBase, dl: *DosBase, name: [*:0]const u8, length: *usize) ?[*]const u8 {
+    const file = dl.Open(name, dos.MODE_OLDFILE) orelse return null;
+    defer _ = dl.Close(file);
+    // dos's Seek answers the old place: to the end, then back.
+    _ = dl.Seek(file, 0, dos.OFFSET_END);
+    const size = dl.Seek(file, 0, dos.OFFSET_BEGINNING);
+    if (size <= 0) return null;
+    const bytes: [*]u8 = @ptrCast(sys.AllocVec(@intCast(size), exec.MEMF_ANY) orelse return null);
+    if (dl.Read(file, bytes, @intCast(size)) != size) {
+        sys.FreeVec(bytes);
+        return null;
+    }
+    length.* = @intCast(size);
+    return bytes;
+}
 
 /// Whether the object has been laid out for its window: no process is
 /// laying it out any more.

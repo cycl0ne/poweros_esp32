@@ -38,6 +38,7 @@ const Rig = struct {
     fn init() !Rig {
         try kexec.setUp();
         errdefer kexec.deinit();
+        _ = try host_rom.unicode.makeForTests();
         const made = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
         return .{ .ub = @ptrCast(@alignCast(made)) };
     }

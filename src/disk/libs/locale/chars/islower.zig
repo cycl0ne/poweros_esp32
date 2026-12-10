@@ -51,7 +51,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// if (lb.IsLower(loc, first)) first = lb.ConvToUpper(loc, first);
 /// ```
-pub fn IsLower(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsLower(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.lower);
+    return _chars.is(lb.unicode_base, character, _chars.lower);
 }

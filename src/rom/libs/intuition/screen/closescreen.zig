@@ -41,7 +41,7 @@ const unlock = _screen.unlock;
 /// it.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore.
+/// - Waits: for the screen list's semaphore, then the public screens'.
 /// - Interrupts: no; it frees memory.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -68,11 +68,19 @@ pub fn CloseScreen(ib: *IntuitionBase, screen: ?*Screen) bool {
     const gb = ib.graphics_base;
     lock(ib);
     defer unlock(ib);
-    if (s.plain or s.pub_node.visitor_count != 0 or !s.windows.isEmpty()) return false;
+    if (s.plain or !s.windows.isEmpty()) return false;
+    {
+        // Its visitors counted and it taken off the public list at once,
+        // with the public screens held: `LockPubScreen` waits for them
+        // alone.
+        _screen.pubLock(ib);
+        defer _screen.pubUnlock(ib);
+        if (s.pub_node.visitor_count != 0) return false;
+        if (s.public) ib.sys_base.Remove(&s.pub_node.node);
+        if (ib.default_pub == s) ib.default_pub = null;
+    }
     ib.sys_base.Remove(@ptrCast(&s.node));
     @import("../input/_input.zig").forgetScreen(ib, s);
-    if (s.public) ib.sys_base.Remove(&s.pub_node.node);
-    if (ib.default_pub == s) ib.default_pub = null;
     ib.iface().DisposeObject(s.draw_info.check_mark);
     ib.iface().DisposeObject(s.draw_info.amiga_key);
     _style.drop(ib, @constCast(s.draw_info.style));

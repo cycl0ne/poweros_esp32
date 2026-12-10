@@ -4,16 +4,20 @@
 //! none has, it asks the low-memory handlers to free something and tries
 //! again after each one that did.
 //!
-//! The regions are walked under exec's memory lock, and the block's
+//! The regions are tried under exec's memory lock, and the block's
 //! MemBlock - its owner, size and MEMF_PRIVATE - is written under it too;
-//! the handlers run outside it, under their own semaphore.
+//! the handlers run outside it, under their own semaphore. Since 1.51 a
+//! region finds a chunk by its size (`_index.zig`), and a small block is
+//! first looked for among the core's spares (`_spares.zig`), without the
+//! lock.
 
 const sdk = @import("sdk");
 const _memory = @import("_memory.zig");
+const _index = @import("_index.zig");
+const _spares = @import("_spares.zig");
 
 const ExecBase = @import("../exec.zig").ExecBase;
 const Interrupt = sdk.exec.Interrupt;
-const MemChunk = sdk.exec.MemChunk;
 const MemHeader = sdk.exec.MemHeader;
 const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 
@@ -42,7 +46,9 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 ///     A private block its owner has not freed is freed when the owner
 ///     ends.
 ///   - `MEMF_CLEAR` - zero the block before answering.
-///   - `MEMF_REVERSE` - take it from the top of the region.
+///   - `MEMF_REVERSE` - take it from the top of the highest free chunk
+///     that is large enough. It looks through every chunk that is: for
+///     a block kept long, out of the way, not for many.
 ///   - `MEMF_SYSTEM` - the block is the system's, not the calling task's.
 ///   - `MEMF_NO_EXPUNGE` - fail rather than ask the low-memory handlers.
 ///
@@ -67,9 +73,19 @@ const MEM_BLOCKSIZE = sdk.exec.MEM_BLOCKSIZE;
 /// handler is exec's own, which expunges libraries and devices nobody has
 /// open - one per call, so only as much goes as the allocation needed.
 ///
-/// The regions are searched under exec's memory lock, a few hundred
-/// cycles; the handlers run outside it, under the memory handlers'
+/// **A region finds a free chunk by its size** (since 1.51): a list for
+/// each size class and a bitmap of the lists that have one, so a block
+/// takes as long however many a region holds; exec's memory lock is held
+/// for that. The handlers run outside it, under the memory handlers'
 /// semaphore, so that what they free goes straight back.
+///
+/// **A small block comes from the core's spares** (since 1.51): blocks of
+/// that size given back on the core, kept to hand out again without the
+/// memory lock - up to 4 KiB asked for on a 64-bit chip (1 KiB in 1.51),
+/// 248 bytes on a 32-bit one, of the first region on the list, when no
+/// attribute, MEMF_PRIVATE or MEMF_REVERSE is asked for and neither
+/// memory debugging nor the trace is on. The spares are given back to the region before
+/// the low-memory handlers are asked.
 ///
 /// CONTEXT:
 /// - Waits: only when memory runs short, for the memory handlers'
@@ -121,6 +137,18 @@ pub fn AllocMem(base: *ExecBase, byte_size: usize, requirements: u32) ?*anyopaqu
     const walled = base.mem_debug.on;
     const whole = _memory.wholeSize(byte_size, walled) orelse ~@as(usize, 0);
     const owner = _memory.ownerFor(base, requirements);
+    // A small block from the core's spares, without the lock.
+    if (!walled and _spares.usable(base, requirements)) {
+        if (_spares.take(base, whole)) |header| {
+            const block: *anyopaque = @ptrFromInt(@intFromPtr(header) + MEM_BLOCKSIZE);
+            _memory.setOwner(block, owner);
+            if (requirements & sdk.exec.MEMF_CLEAR != 0) {
+                const bytes: [*]u8 = @ptrCast(block);
+                @memset(bytes[0.._memory.alignUp(byte_size, MEM_BLOCKSIZE)], 0);
+            }
+            return block;
+        }
+    }
     const block = allocFromList(base, whole, requirements, owner, walled, caller) orelse
         lowMemory(base, byte_size, whole, requirements, owner, walled, caller) orelse
         return null;
@@ -145,11 +173,10 @@ pub fn AllocMem(base: *ExecBase, byte_size: usize, requirements: u32) ?*anyopaqu
 /// kept under too.
 ///
 /// INPUTS:
-/// - `base` - exec: its memory list and lock, and the jump table
-///   `Allocate` is called through.
+/// - `base` - exec: its memory list and lock.
 /// - `whole` - what the region gives up (`wholeSize`).
 /// - `requirements` - the MEMF_* word; `MEMF_REVERSE` takes the block
-///   from the top of the region.
+///   from the top of the highest chunk that fits.
 /// - `owner` - who the block is marked as.
 /// - `walled` - whether `whole` has room for a wall.
 /// - `caller` - AllocMem's caller, for the trace.
@@ -165,18 +192,21 @@ fn allocFromList(base: *ExecBase, whole: usize, requirements: u32, owner: u32, w
     while (it.next()) |node| {
         const mh: *MemHeader = @fieldParentPtr("node", node);
         if (@as(u32, mh.attributes) & wanted != wanted) continue;
-        const chunk = (if (requirements & sdk.exec.MEMF_REVERSE != 0)
-            allocateReverse(mh, whole)
-        else
-            sys.Allocate(mh, whole)) orelse continue;
-        const block = _memory.markBlock(chunk, whole, owner, requirements, walled);
+        var prev_free = false;
+        const at = if (requirements & sdk.exec.MEMF_REVERSE != 0) top: {
+            const top = _index.takeTop(mh, whole, walled) orelse continue;
+            prev_free = top.prev_free;
+            break :top top.at;
+        } else _index.take(mh, whole, walled) orelse continue;
+        const block = _memory.markBlock(@ptrFromInt(at), whole, owner, requirements, walled, prev_free);
         if (base.mem_trace.on) _memory.traceEvent(base, 'A', whole, block, caller);
         return block;
     }
     return null;
 }
 
-/// Out of memory: asks the handlers, highest priority first, and retries
+/// Out of memory: gives the cores' spares back to their region and tries
+/// again, then asks the handlers, highest priority first, and retries
 /// after each one that says it did something.
 ///
 /// `MEM_TRY_AGAIN` asks the same handler again with `MEMHF_RECYCLE`, so a
@@ -200,6 +230,10 @@ fn allocFromList(base: *ExecBase, whole: usize, requirements: u32, owner: u32, w
 /// The block, or null when every handler is spent - and at once under
 /// `MEMF_NO_EXPUNGE`.
 fn lowMemory(base: *ExecBase, byte_size: usize, whole: usize, requirements: u32, owner: u32, walled: bool, caller: usize) ?*anyopaque {
+    if (_spares.held(base) != 0) {
+        _spares.flush(base);
+        if (allocFromList(base, whole, requirements, owner, walled, caller)) |block| return block;
+    }
     // The caller asked to fail rather than have anything expunged.
     if (requirements & sdk.exec.MEMF_NO_EXPUNGE != 0) return null;
     const sys = base.iface();
@@ -226,34 +260,4 @@ fn lowMemory(base: *ExecBase, byte_size: usize, whole: usize, requirements: u32,
         node = if (current.succ.?.succ != null) current.succ else null;
     }
     return null;
-}
-
-/// `Allocate` for `MEMF_REVERSE`: the *last* chunk that fits, and the block
-/// comes off its top end rather than its start. Taking from the top keeps
-/// a long-lived allocation out of the way of the growing end of a region.
-///
-/// INPUTS:
-/// - `mh` - the region.
-/// - `byte_size` - what is wanted.
-///
-/// RESULT:
-/// The block or null, on the same terms as `Allocate`.
-fn allocateReverse(mh: *MemHeader, byte_size: usize) ?*anyopaque {
-    if (byte_size == 0 or byte_size > mh.free) return null;
-    const size = _memory.alignUp(byte_size, MEM_BLOCKSIZE);
-
-    var fitting: ?*?*MemChunk = null;
-    var link: *?*MemChunk = &mh.first;
-    while (link.*) |chunk| : (link = &chunk.next) {
-        if (chunk.bytes >= size) fitting = link;
-    }
-    const chunk_link = fitting orelse return null;
-    const chunk = chunk_link.*.?;
-    mh.free -= size;
-    if (chunk.bytes == size) {
-        chunk_link.* = chunk.next;
-        return chunk;
-    }
-    chunk.bytes -= size;
-    return @ptrFromInt(@intFromPtr(chunk) + chunk.bytes);
 }

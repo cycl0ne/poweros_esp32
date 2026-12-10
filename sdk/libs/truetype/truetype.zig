@@ -71,6 +71,12 @@
 //! (`GlyphPicture`, from `sbix` or `CBDT`), or the SVG document that
 //! draws it (`GlyphDocument`, from `SVG `).
 //!
+//! Since 1.19 an outline is opened in a palette of its `CPAL` table
+//! other than the first (`TTA_Palette`) - by its number, or the first
+//! the font says is for a light or a dark ground - with colours of it
+//! replaced (`TTA_PaletteColours`), as CSS's `font-palette` and
+//! `@font-palette-values` ask: `GlyphPaints` paints in it.
+//!
 //! Open it with OpenLibrary(TRUETYPENAME, 1); its functions are in
 //! sdk/interface/truetype.zig.
 
@@ -198,6 +204,16 @@ pub const TRUETYPEERR_NOMEM: i32 = -3;
 /// A line of no rows, or of more than 4096. Since 1.5.
 pub const TRUETYPEERR_ROWS: i32 = -4;
 
+/// Or'd into the `rows` of `RenderFontImage` and `RenderGlyph`: the rest
+/// is the em in 64ths of a pixel, not the line. The glyphs are scaled so
+/// that an em is that many pixels, the ascender and the descender are
+/// each rounded to whole pixels - as Chrome rounds them, the half up -
+/// and the line is the two together, which must come to 1 to 4096 rows.
+/// So a page's 16 pixels are 16, where a line of whole rows from
+/// ascender to descender would make the em of a font 1.2 em tall 15.8.
+/// Since 1.18.
+pub const TTSIZE_EM: u32 = 0x8000_0000;
+
 // --- a glyph by its number (since 1.5) ------------------------------------------
 
 /// A glyph rendered for a line of some height, as `RenderGlyph` gives
@@ -243,6 +259,36 @@ pub const TTA_AxisCount = TTA_Dummy + 3;
 /// that holds the pixels against the outline itself. Default false.
 /// Since 1.10.
 pub const TTA_Plain = TTA_Dummy + 4;
+/// (u32) The palette of the font's `CPAL` table `GlyphPaints` paints in:
+/// its number, from 0, or `PALETTE_LIGHT` or `PALETTE_DARK` - the first
+/// the font marks for a light or a dark ground. A number the font has
+/// no palette of, and a kind it marks none for, is palette 0. Default 0.
+/// Since 1.19.
+pub const TTA_Palette = TTA_Dummy + 5;
+/// ([*]const PaletteColour) Colours of the palette replaced:
+/// `TTA_PaletteColourCount` of them, each an entry of the palette by its
+/// number and the colour it is instead; of two for one entry the later
+/// counts, and one for an entry the palette has not is passed over. The
+/// colours are copied: the array is the caller's again once
+/// `OpenOutline` returns. Since 1.19.
+pub const TTA_PaletteColours = TTA_Dummy + 6;
+/// (u32) How many colours `TTA_PaletteColours` points at. Default 0.
+/// Since 1.19.
+pub const TTA_PaletteColourCount = TTA_Dummy + 7;
+
+/// `TTA_Palette`: the first palette the font marks as for a light
+/// ground, or for a dark one (`CPAL` version 1's palette types).
+pub const PALETTE_LIGHT: u32 = 0x1_0000;
+pub const PALETTE_DARK: u32 = 0x1_0001;
+
+/// An entry of a palette and the colour it is instead
+/// (`TTA_PaletteColours`). Since 1.19.
+pub const PaletteColour = extern struct {
+    /// The entry's number in the palette, from 0.
+    index: u32,
+    /// The colour, 0xRRGGBBAA.
+    rgba: u32,
+};
 
 /// A place on one axis of a variable font: the axis by its tag
 /// (`tableTag("wght")`) and a value in the axis' own units - a weight of

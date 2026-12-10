@@ -522,6 +522,45 @@ dl.MatchEnd(&anchor.ap);
 if (rc != dos.ERROR_NO_MORE_ENTRIES) _ = dl.PrintFault(rc, "RAM:#?.txt");
 ```
 
+### Text in files: C:Search
+
+`C:Search FROM/M,SEARCH/A,ALL/S,NONUM/S,QUIET/S,QUICK/S,FILE/S,PATTERN/S,REGEXP/S`
+prints the lines of files that hold a text, each after its number, under
+each file's name, indented by its depth. SEARCH is found without regard
+to case, by Unicode's simple case folding: alone it is a text, found
+anywhere in a line; with `PATTERN` a pattern as above, found anywhere in
+a line; with `REGEXP` a regular expression with ECMAScript's `u` flag
+([regular expressions](programs.md#regular-expressions)), whose `^` and
+`$` are the line's ends and whose `(?-i:...)` matches part of it with
+case - regexp.library is opened only then, and where it is not on the
+disk `REGEXP` says so. FROM names files, directories and patterns, and
+without it Search reads the current directory, with SEARCH's keyword
+then (`Search SEARCH text`), since a word alone fills FROM; a directory
+FROM names is searched, `ALL` goes into every one below. `QUIET` prints
+only the names of the files that hold SEARCH, with their paths, `QUICK`
+each name over the last on one line as it is searched, and `FILE`
+matches SEARCH against the names instead - a pattern the whole name
+matches, or an expression found in it. With its input redirected, by
+`<` or a pipe, Search reads that instead
+(`SEARCH/A,PATTERN/S,NONUM/S,REGEXP/S`); NIL:, the input of a command
+started in the background, is not read.
+
+A line longer than 1024 bytes is searched in pieces that overlap by half,
+a NUL ends a line as a newline does - so the texts in a program are
+found too -, a carriage return before a newline is left off, and a
+control character is printed as a dot. In quotes `*` is the shell's
+escape, so an expression's star is `**` there, and `*N` a newline, which
+a line has at either side for a text or a pattern. Ctrl-C stops the
+search and Ctrl-D leaves the file being read. Search ends with 0 when it
+found SEARCH, 5 when it did not and 20 on an error.
+
+```
+Search S: assign
+Search Work:src "fn \w+\(" REGEXP ALL
+Search SYS: #?.catalog FILE ALL
+List C: | Search "^\S**info\b" REGEXP NONUM
+```
+
 ## Command arguments
 
 A command reads its arguments with `ReadArgs(template, &argv, null)`.
@@ -638,7 +677,7 @@ waiting at its prompt runs none.
 |---|---|
 | `NP_Entry` | the function; required |
 | `NP_Name`, `NP_Priority` | its name, copied (default `New Process`); its priority (default the caller's) |
-| `NP_StackSize` | its stack in bytes (default 8192, at least 1024) |
+| `NP_StackSize` | its stack in bytes (default 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones; at least 1024) |
 | `NP_UserData` | a pointer it finds as `FindTask(null).?.user_data` |
 | `NP_Input`, `NP_Output`, `NP_Error` | its streams (default none), the first two closed at its end unless `NP_CloseInput`, `NP_CloseOutput` say false |
 | `NP_CurrentDir`, `NP_HomeDir` | locks it takes over (default copies of the caller's) |
@@ -1312,7 +1351,7 @@ the cursor, 256 colours, scroll regions, the other screen, the mouse.
 Its text is UTF-8 both ways, what is written and what is typed, and its
 controls are 7-bit: a byte past 0x7F is always part of a character, and
 `ESC [` is the one CSI. A character takes the cells Unicode gives it
-(`utility.unicode.width`): none for a mark written on the one before,
+(unicode.library's `CharWidth`): none for a mark written on the one before,
 two for a wide one - a CJK character, an emoji - which never starts in
 a row's last column. A character the console's font lacks is drawn from
 the font's [fallback fonts](fonts.md#fallback-fonts), in the middle of
@@ -1321,7 +1360,7 @@ its cell where that font's letters are of another width.
 A character of no width - an accent, a vowel sign above or below its
 letter, a virama, a joiner - is kept in the cell of the character
 before the cursor, when the two are one cluster
-(`utility.unicode.clusterEnd`). A cell keeps two of them and drops a
+(unicode.library's `ClusterEnd`). A cell keeps two of them and drops a
 third; one with nothing to go with, at a row's start or behind an empty
 cell, is dropped, and so is a format character such as U+200B. The
 marks are drawn with their character, where the font's shaping sets

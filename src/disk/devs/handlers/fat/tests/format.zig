@@ -19,6 +19,7 @@ const fat32_testvolume = @import("../fat32/testvolume.zig");
 const TestMedia = @import("../testmedia.zig").TestMedia;
 const utility_library = @import("host_rom").utility;
 const kexec = @import("host_rom").exec;
+const unicode_library = @import("host_rom").unicode;
 const DosPacket = sdk.dos.DosPacket;
 const FileHandle = sdk.dos.FileHandle;
 const UtilityBase = sdk.interface.utility.UtilityBase;
@@ -68,6 +69,7 @@ fn there(fs: anytype, name: [*:0]const u8) bool {
 
 test "a card's area formatted by size: a table, a FAT32 volume in it, named, empty, and it takes files" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var media = TestMedia.init(512, 2048 * mib_blocks);
     defer media.deinit();
@@ -84,7 +86,7 @@ test "a card's area formatted by size: a table, a FAT32 volume in it, named, emp
     try testing.expectEqual(@as(u32, @intCast(media.blocks() - 8192)), partition.blocks);
     try testing.expect(!fat.partitionOf(&block, 1).real());
 
-    var fs = Fat32.init(&media, ub, null);
+    var fs = Fat32.init(&media, ub, unicode_base, null);
     defer fs.deinit();
     try fs.mount();
     try testing.expectEqualStrings("PHOTOS", fs.volumeName());
@@ -97,6 +99,7 @@ test "a card's area formatted by size: a table, a FAT32 volume in it, named, emp
 
 test "exFAT asked for, on an area that is the volume itself: no table, the volume from block 0" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var media = TestMedia.init(512, 256 * mib_blocks);
     defer media.deinit();
@@ -107,11 +110,11 @@ test "exFAT asked for, on an area that is the volume itself: no table, the volum
     try testing.expectEqual(fat.Format.exfat, fat.formatOf(&block));
 
     // The FAT32 body has no volume there.
-    var other = Fat32.init(&media, ub, null);
+    var other = Fat32.init(&media, ub, unicode_base, null);
     defer other.deinit();
     try testing.expectError(error.NotImplemented, other.mount());
 
-    var fs = Exfat.init(&media, ub, null);
+    var fs = Exfat.init(&media, ub, unicode_base, null);
     defer fs.deinit();
     try fs.mount();
     try testing.expectEqualStrings("Card", fs.volumeName());
@@ -121,6 +124,7 @@ test "exFAT asked for, on an area that is the volume itself: no table, the volum
 
 test "a 64 GB card by size is exFAT, laid out as one is sold" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var media = TestMedia.init(512, 124_997_632);
     defer media.deinit();
@@ -133,7 +137,7 @@ test "a 64 GB card by size is exFAT, laid out as one is sold" {
     try testing.expectEqual(fat.TYPE_NTFS_OR_EXFAT, partition.kind);
     try testing.expectEqual(@as(u32, 32768), partition.first);
 
-    var fs = Exfat.init(&media, ub, null);
+    var fs = Exfat.init(&media, ub, unicode_base, null);
     defer fs.deinit();
     try fs.mount();
     try testing.expectEqual(@as(u64, 32768), fs.geo.first);
@@ -146,6 +150,7 @@ test "a 64 GB card by size is exFAT, laid out as one is sold" {
 
 test "refused before anything is written: a label too long, a format the area cannot have, a format there is none of" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     // Labels: eleven characters at most, and FAT32 takes no dot.
     var card = TestMedia.init(512, 64 * mib_blocks);
@@ -164,7 +169,7 @@ test "refused before anything is written: a label too long, a format the area ca
     try testing.expectEqual(@as(usize, 0), media.live);
     // The same area by size: too small for FAT32, so exFAT.
     try subject.format(&media, ub, dos.ID_MSDOS_DISK, "Small");
-    var fs = Exfat.init(&media, ub, null);
+    var fs = Exfat.init(&media, ub, unicode_base, null);
     defer fs.deinit();
     try fs.mount();
     try testing.expectEqualStrings("Small", fs.volumeName());
@@ -172,12 +177,13 @@ test "refused before anything is written: a label too long, a format the area ca
 
 test "an area laid out otherwise than its drive says is not a volume there" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var media = TestMedia.init(512, 64 * mib_blocks);
     defer media.deinit();
     try subject.format(&media, ub, dos.ID_MSDOS_DISK, "Whole");
     media.table = true;
-    var fs = Fat32.init(&media, ub, null);
+    var fs = Fat32.init(&media, ub, unicode_base, null);
     defer fs.deinit();
     try testing.expectError(error.MediumFailed, fs.mount());
     // And a table where the drive says the area is the volume.
@@ -191,17 +197,18 @@ test "an area laid out otherwise than its drive says is not a volume there" {
 
 test "formatted over a volume with files on it: what was there is gone" {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     const volume = try fat32_testvolume.Volume.init(.{ .clusters = 70_000, .sectors_per_cluster = 1, .first = 8192 });
     defer volume.deinit();
     {
-        var fs = Fat32.init(&volume.media, ub, null);
+        var fs = Fat32.init(&volume.media, ub, unicode_base, null);
         defer fs.deinit();
         try fs.mount();
         try roundTrip(&fs, "old file", "goes with the format");
     }
     try subject.format(&volume.media, ub, dos.ID_MSDOS_DISK_HD, "Fresh");
-    var fs = Fat32.init(&volume.media, ub, null);
+    var fs = Fat32.init(&volume.media, ub, unicode_base, null);
     defer fs.deinit();
     try fs.mount();
     try testing.expectEqualStrings("FRESH", fs.volumeName());
@@ -223,19 +230,20 @@ fn writeImage(media: *TestMedia, path: []const u8) !void {
 /// put on it, and the area written out.
 fn imageFor(dos_type: u32, label: []const u8, path: []const u8) !void {
     const ub = (try utility_library.setUp()).iface();
+    const unicode_base = try unicode_library.makeForTests();
     defer kexec.deinit();
     var media = TestMedia.init(512, 64 * mib_blocks);
     defer media.deinit();
     try subject.format(&media, ub, dos_type, label);
     switch (fat.formatOfType(dos_type)) {
         fat.FORMAT_EXFAT => {
-            var fs = Exfat.init(&media, ub, null);
+            var fs = Exfat.init(&media, ub, unicode_base, null);
             defer fs.deinit();
             try fs.mount();
             try roundTrip(&fs, "a file", "for the checker");
         },
         else => {
-            var fs = Fat32.init(&media, ub, null);
+            var fs = Fat32.init(&media, ub, unicode_base, null);
             defer fs.deinit();
             try fs.mount();
             try roundTrip(&fs, "a file", "for the checker");

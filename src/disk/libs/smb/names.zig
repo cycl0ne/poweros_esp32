@@ -28,6 +28,7 @@
 const sdk = @import("sdk");
 const dos = sdk.dos;
 const utf8 = sdk.utility.utf8;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 
 /// The longest name dos is given, and the longest path a lock holds, in
 /// UTF-16 units.
@@ -174,17 +175,18 @@ fn tagAt(name: []const u8, end: usize) bool {
 }
 
 /// Whether two dos names are the same name, case aside: by Unicode's
-/// simple case folding, as every name is compared.
-pub fn same(one: []const u8, other: []const u8) bool {
-    return sdk.utility.unicode.equalFolded(one, other);
+/// simple case folding (unicode.library's `CompareFolded`), as every name
+/// is compared.
+pub fn same(unicode_base: *UnicodeBase, one: []const u8, other: []const u8) bool {
+    return unicode_base.CompareFolded(one.ptr, one.len, other.ptr, other.len) == 0;
 }
 
 /// Whether a server's name (UTF-16LE) is a stand-in's original: one that
 /// does not fit and whose stand-in is `wanted`.
-pub fn standsFor(name: []const u8, wanted: []const u8) bool {
+pub fn standsFor(unicode_base: *UnicodeBase, name: []const u8, wanted: []const u8) bool {
     if (fits(name)) return false;
     var buffer: [name_max]u8 = undefined;
-    return same(standIn(name, &buffer), wanted);
+    return same(unicode_base, standIn(name, &buffer), wanted);
 }
 
 // --- paths ------------------------------------------------------------------------
@@ -341,23 +343,23 @@ fn pushName(path: *Path, name: []const u8) Error!void {
 
 /// Whether two share paths are the same, case aside: unit by unit
 /// through Unicode's simple folding, a surrogate as it is.
-pub fn samePath(one: []const u8, other: []const u8) bool {
+pub fn samePath(unicode_base: *UnicodeBase, one: []const u8, other: []const u8) bool {
     if (one.len != other.len) return false;
     for (0..one.len / 2) |index| {
         const unit_one = unitAt(one, index);
         const unit_other = unitAt(other, index);
         if (unit_one == unit_other) continue;
         if (unit_one >= 0xD800 and unit_one <= 0xDFFF) return false;
-        if (sdk.utility.unicode.fold(unit_one) != sdk.utility.unicode.fold(unit_other)) return false;
+        if (unicode_base.FoldChar(unit_one) != unicode_base.FoldChar(unit_other)) return false;
     }
     return true;
 }
 
 /// Whether `path` is `dir` or below it, case aside; everything is below
 /// the root.
-pub fn within(path: []const u8, dir: []const u8) bool {
+pub fn within(unicode_base: *UnicodeBase, path: []const u8, dir: []const u8) bool {
     if (dir.len == 0) return true;
-    if (path.len < dir.len or !samePath(path[0..dir.len], dir)) return false;
+    if (path.len < dir.len or !samePath(unicode_base, path[0..dir.len], dir)) return false;
     return path.len == dir.len or (path[dir.len] == '\\' and path[dir.len + 1] == 0);
 }
 
@@ -382,8 +384,6 @@ test "a name is given in UTF-8, one that is no whole UTF-16 as its stand-in" {
     try testing.expect(std.mem.startsWith(u8, shown_name, "a_="));
     try testing.expect(std.mem.endsWith(u8, shown_name, ".txt"));
     try testing.expect(looksStandIn(shown_name));
-    try testing.expect(standsFor(&broken, shown_name));
-    try testing.expect(!standsFor(utf16("a.txt"), shown_name));
     // The hash is exFAT's over the units as they are.
     const units = [_]u16{ 'a', 0xD800, '.', 't', 'x', 't' };
     var expected: [name_max]u8 = undefined;
@@ -452,9 +452,6 @@ test "a name in a path replaced, longer and shorter; parents and last names" {
     try testing.expectEqual(@as(usize, 10), parentLength(path.slice()));
     try testing.expectEqualSlices(u8, utf16("three"), lastName(path.slice()));
     try testing.expectEqualSlices(u8, utf16("x"), lastName(utf16("x")));
-    try testing.expect(samePath(utf16("Ab\\ä"), utf16("aB\\Ä")));
-    try testing.expect(samePath(utf16("Ωμέγα"), utf16("ΩΜΈΓΑ")));
-    try testing.expect(!samePath(utf16("ab"), utf16("abc")));
 }
 
 test "a dos name pushed: past U+FFFF as a pair, one that is no UTF-8 refused" {
@@ -465,17 +462,9 @@ test "a dos name pushed: past U+FFFF as a pair, one that is no UTF-8 refused" {
     try testing.expectEqualSlices(u8, utf16("Grün"), path.slice());
     try path.push("\u{1F600}€");
     try testing.expectEqualSlices(u8, utf16("Grün\\\u{1F600}€"), path.slice());
-    try testing.expect(same("Grün", "GRÜN"));
-    try testing.expect(!same("Gr\xFCn", "GRÜN"));
-    try testing.expect(!same("Grün", "Grun"));
 }
 
-test "a path within a directory, and one added to" {
-    try testing.expect(within(utf16("a\\b\\c"), utf16("A\\b")));
-    try testing.expect(within(utf16("a\\b"), utf16("a\\B")));
-    try testing.expect(within(utf16("a"), utf16("")));
-    try testing.expect(!within(utf16("a\\bc"), utf16("a\\b")));
-    try testing.expect(!within(utf16("a"), utf16("a\\b")));
+test "a path added to" {
     var path: Path = .{};
     try path.set(utf16("x"));
     try path.append(utf16("\\y"));

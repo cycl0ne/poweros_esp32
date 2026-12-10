@@ -96,6 +96,8 @@ const allocate = @import("compiler/allocate.zig");
 /// The calls inlined and the returns lowered, ahead of the walk (since
 /// 1.278).
 pub const functions = @import("functions.zig");
+pub const invariance = @import("invariance.zig");
+pub const unroll = @import("unroll.zig");
 
 /// The most ids a module may use. A back end carries its own bound
 /// because its tables are one word an id and it holds them on the heap,
@@ -207,6 +209,9 @@ pub const most_samplers = 16;
 /// nir_split_struct_vars and nir_split_array_vars make each a variable of
 /// its own. `Work.used` has a bit for each.
 pub const most_locals = 32;
+/// The breaks of a kept loop that a phi past it may tell apart (since
+/// 1.292).
+pub const most_exits = 4;
 /// The floats and vectors the aggregates the body holds as values come to
 /// all together, each held once (since 1.176).
 pub const most_leaves = 256;
@@ -341,8 +346,11 @@ pub const Copies = struct {
         copies.values[k] = copies.values[copies.count];
     }
 };
-/// How deep selections may be nested in each other's arms.
-pub const most_nesting = 8;
+/// How deep selections may be nested in each other's arms: eight of a
+/// program's own, and the 17 ifs complex_unroll nests the copies of a
+/// loop of `max_unroll_iterations` trips in, each copy in the arm of the
+/// if of the one before (`unroll`; since 1.296). Mesa sets no limit.
+pub const most_nesting = 8 + max_unroll_iterations + 1;
 /// One for each float a step answers.
 pub const most_slots = 4 * most_steps;
 /// Instructions chosen, before they are words.
@@ -1062,6 +1070,14 @@ pub const Tag = enum {
     /// NIR's b32csel (nir_to_vir.c:1740-1745; since 1.153). One float, or
     /// one bool where the two are bools (since 1.157).
     select,
+    /// `a` times 1.0 less `from[0]`, and `b` times `from[0]`, the three of
+    /// the step's kind: NIR's flrp, which vtn makes of GLSL.std.450's FMix
+    /// (vtn_glsl450.c:177). It is one instruction through v3d's loop of
+    /// passes, whose rules read it (`Order.lerpRule`), and is lowered after
+    /// that loop (`Order.lowerFlrp`; vir.c:2077-2085), so the back end
+    /// never meets one. Since 1.288: until then the walk lowered FMix as
+    /// it read it.
+    lerp,
     /// 1.0 where `a` is less than `b` and 0.0 where not: NIR's slt, which
     /// GLSL.std.450's Step is made of (nir_to_vir.c:1710-1723; since
     /// 1.153). `b` may be one float, read for each of `a`'s.
@@ -1313,6 +1329,23 @@ pub const Tag = enum {
     /// `part[0]` the true arm's float, `b` and `part[1]` the false arm's,
     /// `from[0]` the selection's condition.
     phi,
+    /// A loop Mesa keeps a nir_loop (since 1.291): `begin_loop` and
+    /// `end_loop` around its steps, which begin with its header's phis.
+    begin_loop,
+    end_loop,
+    /// A header's phi, as nir_lower_phis_to_scalar leaves it: `a` and
+    /// `part[0]` the float of the way in, `b` and `part[1]` the float of
+    /// the way back, which comes later in the program.
+    loop_phi,
+    /// A nir_jump_break: the last step of the arm of a kept selection it
+    /// ends, which leaves the loop; `at` which of the loop's breaks it
+    /// is, in the order the walk read them (since 1.292).
+    loop_break,
+    /// A phi of a kept loop's merge block, as nir_lower_phis_to_scalar
+    /// leaves it, of floats its breaks leave different (since 1.292): `a`
+    /// the loop's begin_loop, `at` how many breaks it has, and `from[k]`
+    /// and `part[k]` the float break `k` brings.
+    exit_phi,
 };
 
 /// What a `compare` asks, as NIR has SPIR-V's ordered comparisons and its
@@ -1508,6 +1541,11 @@ pub fn isBool(work: *const Work, at: u16) bool {
         .system => each.at == @intFromEnum(SystemValue.front_face) or each.at == @intFromEnum(SystemValue.helper_invocation),
         .select => isBool(work, each.b),
         .phi => isBool(work, each.a),
+        // A kept loop's phi of a bool variable, of what it held on the
+        // way in, and the phi past the loop of what its breaks left it
+        // (since 1.295).
+        .loop_phi => isBool(work, each.a),
+        .exit_phi => isBool(work, each.from[0]),
         else => false,
     };
 }
@@ -1562,6 +1600,21 @@ pub const Step = struct {
     /// A `constant`'s: a bool's, ~0 or 0, not a float of the same bits
     /// (`truthStep`; since 1.273).
     truth: bool = false,
+    /// The operation's nir_fp_exact: no rule that is inexact (`~`) or
+    /// wants contraction (`contract`) matches it (since 1.287). vtn gives
+    /// it each ALU instruction it builds of an instruction decorated
+    /// NoContraction (`Work.exact_now`), a rule each it builds of what it
+    /// matched (nir_search.c:332-335, :423), nir_lower_alu_to_scalar each
+    /// float of a vector one (nir_lower_alu_width.c:113), and nir_opt_cse
+    /// the one it keeps of two (nir_instr_set.c:859-864). Read of the
+    /// float operations alone, which are what carry it
+    /// (nir_op_valid_fp_math_ctrl, nir_opcodes.py:112-117).
+    exact: bool = false,
+    /// A `sub`'s: whether the fneg of its second is exact, the fneg of
+    /// the fadd it stands for (:2401, `addendsOf`), which is the fsub's
+    /// own where the module wrote one and the OpFNegate's where an OpFAdd
+    /// added one (since 1.287).
+    exact_negation: bool = false,
 };
 
 /// How a sample's level of detail is found, a nir_tex_instr's op: from
@@ -1635,8 +1688,25 @@ pub const Lookup = enum(u8) {
 pub const Region = u8;
 
 /// The most regions a program has at once: two for each selection kept
-/// and each one still being read, and none.
-pub const most_regions = 2 * (most_kept + most_nesting) + 1;
+/// and each one still being read, one for each loop kept (since 1.291),
+/// and none.
+pub const most_regions = 2 * (most_kept + most_nesting) + most_loops + 1;
+
+/// A loop Mesa keeps, as `read` leaves it for the list to lay out (since
+/// 1.291): its steps, its header's phis first, and its two marks put down
+/// around them.
+pub const KeptLoop = struct {
+    from: u16,
+    to: u16,
+    marks: [2]u16,
+};
+
+/// The most loops a program keeps. Mesa has no limit.
+pub const most_loops = 8;
+
+/// The phis a kept loop's header has at most: of its OpPhis and of each
+/// float of the variables of the function's own it stores into.
+pub const most_loop_phis = 4 * (most_settled + most_locals);
 
 /// A selection kept a branch, as `read` leaves it for the list to lay
 /// out (since 1.171): the steps of its arms, the true arm's first where
@@ -1671,6 +1741,9 @@ pub const Input = struct {
     /// (vtn_variables.c:1379-1381), whatever its interpolation, which
     /// emit_fragment_varying reads only where it is smooth (since 1.285).
     centroid: bool = false,
+    /// Which float of its location its first is, its Component: vtn's
+    /// var->data.location_frac (vtn_variables.c:1410-1412). Since 1.290.
+    component: u2 = 0,
     /// Which varying its first float is: the floats of every lower
     /// location, summed. The vertex function writes them in that order,
     /// and `ldvary` reads them in it (`_play.zig`'s `writeRecord`). A
@@ -2201,12 +2274,14 @@ pub const VertexKey = struct {
     /// time with `is_coord` (v3d_nir_setup_vpm_layout_vs,
     /// v3d_nir_lower_io.c:400-435).
     coordinate: bool = false,
-    /// The varyings the fragment program reads: how many floats of each
-    /// location, from location 0 up, in the order it reads them, which is
-    /// the key's used_outputs (v3d_varying_slot_vpm_offset, :79-102). A
-    /// fragment program of this device reads its locations from 0 up with
-    /// no gap (`order`).
-    reads: [most_varyings]u8 = @splat(0),
+    /// The varyings the fragment program reads: the floats of each
+    /// location, a bit each, from location 0 up, in the order it reads
+    /// them, which is the key's used_outputs (v3d_varying_slot_vpm_offset,
+    /// :79-102). A fragment program of this device reads its locations
+    /// from 0 up with no gap (`order`), and within one the floats its
+    /// variables' Components say (a count of floats from the first until
+    /// 1.290).
+    read_floats: [most_varyings]u8 = @splat(0),
     /// The fragment program reads the layer, VARYING_SLOT_LAYER, before
     /// any of `reads`: the slot before theirs, which the vertex program
     /// writes 0 to, as it writes no gl_Layer (`Code.reads_layer`; since
@@ -2319,6 +2394,11 @@ pub const Work = struct {
     class: [most_ids]u8 = @splat(0),
     /// From OpDecorate Location, or `none`.
     location: [most_ids]u16 = @splat(none),
+    /// From OpDecorate Component, else 0: which float of its location an
+    /// input's or output's first is (since 1.290).
+    component: [most_ids]u2 = @splat(0),
+    /// Some variable is decorated Component (since 1.290).
+    components: bool = false,
     /// From OpDecorate Flat and NoPerspective (since 1.190).
     interpolation: [most_ids]Interpolation = @splat(.smooth),
     /// From OpDecorate DescriptorSet and Binding, or `none`.
@@ -2386,6 +2466,19 @@ pub const Work = struct {
     centroid: std.StaticBitSet(most_ids) = .initEmpty(),
     /// A variable decorated Restrict (since 1.286).
     restrict: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// An id decorated NoContraction (since 1.287).
+    no_contraction: std.StaticBitSet(most_ids) = .initEmpty(),
+    /// What nir_propagate_invariant finds invariant of the words
+    /// (`invariance`), whose ALU steps are as exact as a NoContraction
+    /// one's (since 1.289).
+    invariance: invariance.Invariance = .{},
+    /// Whether the steps `put` makes are nir_fp_exact (`Step.exact`):
+    /// while the walk reads an instruction whose result is decorated
+    /// NoContraction (`step`), and while a rule or nir_lower_alu_to_scalar
+    /// builds of exact steps (since 1.287).
+    exact_now: bool = false,
+    /// And whether a `sub`'s fneg is (`Step.exact_negation`).
+    exact_negation_now: bool = false,
     /// An image type whose Sampled Type is an integer, and a sampled
     /// image type of one (since 1.240).
     whole_image: std.StaticBitSet(most_ids) = .initEmpty(),
@@ -2481,6 +2574,12 @@ pub const Work = struct {
     /// scratch_size (nir_lower_scratch.c:247-258; since 1.177).
     scratch: Scratch = .{},
     scratch_size: u32 = 0,
+    /// The header of a loop the walk found over check_unrolling_
+    /// restrictions' cost once its first trip was read, and the headers
+    /// of those found so, which a walk again keeps loops (`CostlyLoops`;
+    /// since 1.291).
+    costly: u32 = 0,
+    keep_costly: CostlyLoops = .{},
     /// A `scratch_pointer`'s deref: its `Path`'s place in `pointer_paths`
     /// (since 1.177).
     chain_path: [most_ids]u8 = @splat(0),
@@ -2586,9 +2685,18 @@ pub const Work = struct {
     input_count: u32 = 0,
     /// The colour outs, the variable at each location, `none` at one no
     /// variable is at (Mesa's output_color_var, nir_to_vir.c:2594-2602;
-    /// one at location 0 until 1.231), and how many there are.
+    /// one at location 0 until 1.231), and how many locations there are.
+    /// Where several share a location, the last of them: only the
+    /// hand-written programs read it, and they take no Component (since
+    /// 1.290).
     output: [most_colors]u16 = @splat(none),
     output_count: u32 = 0,
+    /// Each colour's floats, the variable each is of, which
+    /// nir_opt_vectorize_io_vars makes one vector where several share a
+    /// location (v3dv_pipeline.c:383-384; since 1.290).
+    output_floats: [most_colors][4]u16 = @splat(@splat(none)),
+    /// Each colour's floats are words, of an integer type (since 1.290).
+    output_words: [most_colors]bool = @splat(false),
 
     /// The stage the module is a program of, and what a vertex program
     /// is compiled for (since 1.163).
@@ -2772,6 +2880,14 @@ pub const Work = struct {
     /// does may leave helper pixels out (since 1.167).
     divergent: [most_steps]bool = @splat(false),
     skip_helpers: [most_steps]bool = @splat(false),
+    /// Of each step of the program laid out, the innermost kept loop it
+    /// is in, the place of that loop's begin_loop, or `none`; a loop's
+    /// marks are in the loop around it (since 1.292).
+    loop_of: [most_steps]u16 = @splat(none),
+    /// Of each step in a kept loop, whether it is the same on every trip
+    /// (def->loop_invariant, nir_divergence_analysis.c:1380-1415; since
+    /// 1.292).
+    invariant: [most_steps]bool = @splat(false),
 
     /// Each step's region (`Region`), the one `read` is in, and the
     /// selections it kept branches (since 1.171). Each region's parent,
@@ -2783,6 +2899,48 @@ pub const Work = struct {
     region_count: Region = 0,
     kept: [most_kept]Kept = undefined,
     kept_count: u8 = 0,
+    /// The loops kept (since 1.291).
+    loops: [most_loops]KeptLoop = undefined,
+    loop_count: u8 = 0,
+    /// The header phis of the loop being read, the way back of each to
+    /// be set where its body ends: an OpPhi's float `part` of the id
+    /// `id`, or float `part` of the variable `local`'s value there.
+    loop_phis: [most_loop_phis]LoopPhi = undefined,
+    loop_phi_count: u16 = 0,
+    /// What the variables hold where the loop being read is left, at its
+    /// first break, and which differ at a later one.
+    exit_values: Values = undefined,
+    exits: u32 = 0,
+    exit_mixed: std.StaticBitSet(most_locals) = .initEmpty(),
+    /// What the variables hold at each break of the loop being read, and
+    /// the block each leaves from, which a merge block's OpPhi names it
+    /// by (since 1.292).
+    exit_each: [most_exits]Values = undefined,
+    exit_label: [most_exits]u32 = undefined,
+    /// The begin_loop of the kept loop last closed, which a phi of its
+    /// merge block names (since 1.292).
+    exit_loop: u16 = none,
+    /// Its breaks, and the block each leaves from (since 1.293).
+    closed_exits: u32 = 0,
+    closed_label: [most_exits]u32 = undefined,
+    /// The kept loops open around the one being read, and what each had
+    /// of its own when the next began: where its header phis start in
+    /// `loop_phis`, and its breaks so far (since 1.293).
+    kept_open: u8 = 0,
+    kept_saves: [most_loops]KeptSave = undefined,
+    /// A loop kept for a loop in it alone, whose loops the walk unrolled
+    /// every one: the walk again unrolls it, as process_loops does once
+    /// they are gone (nir_opt_loop_unroll.c:1023-1026; since 1.293).
+    unnested: u32 = 0,
+    unroll_nested: CostlyLoops = .{},
+    /// A loop `planLoop` found complex_unroll's, which the words are
+    /// unrolled on for the walk again (`readUnrolled`); the loops they
+    /// were unrolled on, whose first copy's cost the walk measures; and
+    /// the header of one found over check_unrolling_restrictions' cost
+    /// so, which the words are read again with kept (since 1.296).
+    complex: Complex = .{},
+    unrolled: ComplexTrips = .{},
+    complex_costly: u32 = 0,
 
     pub const Thing = enum(u8) { none, other, float, vector, image, sampled_image, pointer, constant, variable, function, value, int, int_constant, structure, member_pointer, boolean, input_part, local_part, array, matrix, matrix_value, constant_matrix, system_part, plain_struct, local_aggregate, aggregate_value, constant_aggregate, scratch_pointer, local_tree, bool_vector, truth_vector, sampler, texel_pointer };
 
@@ -2805,6 +2963,9 @@ pub const Work = struct {
 /// already been turned down by `CreateShaderModule`.
 pub fn compile(work: *Work, words: []const u32) Error!Code {
     try readModule(work, words, .{}, .{});
+    // No hand-written program's varyings or colour are of Components
+    // (*V3D-only*; since 1.290).
+    if (work.components) return Error.Refused;
     // Every hand-written program writes one colour, at location 0, which
     // the tile buffer takes without a configuration of its own
     // (`qpu.zig`): several are Mesa's back end's (since 1.231).
@@ -2838,9 +2999,9 @@ pub fn compile(work: *Work, words: []const u32) Error!Code {
         // Nor does any compute beyond a sum and a product, nor a
         // derivative (since 1.267).
         .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
-        .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
+        .select, .lerp, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
         // Nor branches.
-        .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
+        .begin_if, .begin_else, .end_if, .phi, .begin_loop, .end_loop, .loop_phi, .loop_break, .exit_phi => return Error.Branches,
         else => {},
     };
     try settle(work);
@@ -2915,7 +3076,8 @@ pub fn compileVertexThroughMesa(work: *Work, words: []const u32, specialization:
 pub fn compileVertexVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: VertexKey) (Error || std.mem.Allocator.Error)!Code {
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .vertex, key, .{}, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .vertex, key, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2935,7 +3097,8 @@ pub fn compileComputeThroughMesa(work: *Work, words: []const u32, specialization
 pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: ComputeKey) (Error || std.mem.Allocator.Error)!Code {
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .gl_compute, .{}, .{}, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .gl_compute, .{}, .{}, key.robust);
     return compileRead(work, allocator, compiler, .{});
 }
 
@@ -2948,11 +3111,59 @@ pub fn compileComputeVir(work: *Work, words: []const u32, specialization: Specia
 pub fn compileVir(work: *Work, words: []const u32, specialization: Specialization, allocator: std.mem.Allocator, compiler: *const vir.Compiler, key: Key) (Error || std.mem.Allocator.Error)!Code {
     // vk_spirv_to_nir's nir_lower_returns and nir_inline_functions
     // (vk_nir.c:302-303), on the words, in an arena of their own
-    // (`functions`; since 1.278).
+    // (`functions`; since 1.278), and its nir_propagate_invariant
+    // (:347, `invariance`; since 1.289).
     var calls = std.heap.ArenaAllocator.init(allocator);
     defer calls.deinit();
-    try readStage(work, try functions.inlined(words, calls.allocator(), most_ids), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
+    const inlined = try functions.inlined(words, calls.allocator(), most_ids);
+    try readUnrolled(work, inlined, calls.allocator(), specialization, .fragment, .{}, .{ .inputs = key.tile_inputs, .samples = if (key.msaa) tile_samples_most else 1, .words = key.f32_color_rb, .points = key.is_points }, key.robust);
     return compileRead(work, allocator, compiler, key);
+}
+
+/// `readStage` on a module's inlined words, and nir_propagate_invariant's
+/// findings of them (vk_nir.c:347, `invariance`; since 1.289). A loop the
+/// walk finds complex_unroll's (`Work.complex`) is unrolled on the words
+/// (`unroll`), which are read again, with invariance found of them again;
+/// one whose first copy is then found over the cost is kept, the words
+/// read again without it unrolled (since 1.296), from the module's
+/// (since 1.297). Each loop is unrolled once, of
+/// `ComplexTrips.most_complex` at most.
+fn readUnrolled(work: *Work, inlined: []const u32, allocator: std.mem.Allocator, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) (Error || std.mem.Allocator.Error)!void {
+    var words = inlined;
+    var found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
+    var unrolled: ComplexTrips = .{};
+    var kept: CostlyLoops = .{};
+    while (true) {
+        readStage(work, words, specialization, stage, key, tiles, robust, found, unrolled, kept) catch |err| {
+            if (err != Error.Branches) return err;
+            const complex = work.complex;
+            if (work.complex_costly != 0 and kept.add(work.complex_costly)) {
+                // Kept: the words again, the module's, every unroll
+                // undone. The walk unrolls each loop again but that one;
+                // a loop it is in, which has a loop nested in it now,
+                // only where that loop breaks after its first trip
+                // (has_nested_loop, nir_opt_loop_unroll.c:1108-1114;
+                // since 1.297, found by review: until then the words
+                // were made again of every other unroll, a loop around
+                // the kept one's too).
+                words = inlined;
+                unrolled = .{};
+            } else if (complex.header != 0 and !unrolled.has(complex.header) and !kept.has(complex.header) and unrolled.count < ComplexTrips.most_complex) {
+                const made = unroll.unrolled(words, allocator, complex.header, complex.runs, most_ids, complex.kind) catch |failed| return if (failed == error.OutOfMemory) error.OutOfMemory else err;
+                words = made.words;
+                const k = unrolled.count;
+                unrolled.first[k] = complex.header;
+                unrolled.measure_from[k] = made.from;
+                unrolled.measure_to[k] = made.to;
+                unrolled.trips[k] = if (complex.kind == .complex) complex.runs - 1 else complex.trips;
+                unrolled.force[k] = complex.force;
+                unrolled.count += 1;
+            } else return err;
+            found = try invariance.propagated(words, allocator, most_ids) orelse invariance.Invariance{};
+            continue;
+        };
+        return;
+    }
 }
 
 /// The program a subpass of no colour draws with where the pipeline
@@ -3219,7 +3430,7 @@ const Units = struct {
 /// The words looked at against the profile and read into `work`: what
 /// `compile` and `compileVir` share.
 fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Error!void {
-    return readStage(work, words, .{}, .fragment, .{}, tiles, robust);
+    return readStage(work, words, .{}, .fragment, .{}, tiles, robust, .{}, .{}, .{});
 }
 
 /// The words of a program of `stage`, read into `work`; a vertex program
@@ -3228,12 +3439,20 @@ fn readModule(work: *Work, words: []const u32, tiles: Tiles, robust: Robust) Err
 /// the samples `tiles` says (since 1.238); its buffers' accesses held to
 /// their ranges where `robust` says so (since 1.255); its specialization
 /// constants of the values `specialization` gives them (since 1.274).
-fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust) Error!void {
+fn readStage(work: *Work, words: []const u32, specialization: Specialization, stage: spirv.ExecutionModel, key: VertexKey, tiles: Tiles, robust: Robust, found: invariance.Invariance, unrolled: ComplexTrips, kept: CostlyLoops) Error!void {
     // The variables found to live in scratch so far, each a walk of its
     // own (since 1.177).
     var scratch: Scratch = .{};
+    // The loops found over the cost the walk unrolls to, kept loops in
+    // the walk again (`checkLoopCost`; since 1.291); and the loops
+    // complex_unroll's cost keeps, which `readUnrolled` found so (since
+    // 1.296).
+    var costly: CostlyLoops = kept;
+    // The loops kept for the loops in them alone, each of which the walk
+    // unrolled, unrolled in the walk again (since 1.293).
+    var unnested: CostlyLoops = .{};
     while (true) {
-        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization };
+        work.* = .{ .stage = stage, .vertex_key = key, .robust = robust, .tile_inputs = tiles.inputs, .tile_samples = tiles.samples, .tile_words = tiles.words, .draws_points = tiles.points, .scratch = scratch, .scratch_size = scratch.size(), .specialization = specialization, .invariance = found, .keep_costly = costly, .unroll_nested = unnested, .unrolled = unrolled };
         // The VPM's layout, v3d_nir_setup_vpm_layout_vs (v3d_nir_lower_io.c:
         // 400-435): the coordinate program's position first, then the place
         // on screen; the vertex program's place, its Zs and 1/Wc. A point
@@ -3255,6 +3474,11 @@ fn readStage(work: *Work, words: []const u32, specialization: Specialization, st
         // A discard is read in the body: where it is the one shape taken, it
         // is a step, and anywhere else `read` answers `Error.Discards`.
         read(work, words, seen) catch |err| {
+            // A loop over the cost: the walk again, keeping it.
+            if (err == Error.Branches and costly.add(work.costly)) continue;
+            // A loop kept for loops in it that were all unrolled: the walk
+            // again, unrolling it (since 1.293).
+            if (err == Error.Branches and unnested.add(work.unnested)) continue;
             // A variable the walk found to want scratch: the walk again,
             // with it there.
             if (err != Error.Storage or work.scratch.same(&scratch)) return err;
@@ -3303,8 +3527,12 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
     var label: u32 = 0;
     // A loop, unrolled as nir_opt_loop_unroll unrolls it: the walk goes
     // through its words once for each time Mesa's copy of them runs, and
-    // back to its header for the next (since 1.172).
-    var loop: Loop = .{};
+    // back to its header for the next (since 1.172). The loops one is in,
+    // kept or unrolled, the innermost last, and `loops[0]` none (since
+    // 1.293).
+    var loops: [most_loops + 1]Loop = @splat(.{});
+    var loop_depth: u32 = 0;
+    var loop: *Loop = &loops[0];
     // The block a top-level OpBranch goes to, which is the next, and the
     // block it left, a phi's way in.
     var jumped: u32 = 0;
@@ -3320,7 +3548,20 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
     var block_at: u32 = 0;
     var entry_values: Values = undefined;
     var entry_steps: u16 = 0;
-    while (reader.next() catch return Error.Refused) |instruction| {
+    // The merge block of the loop kept last, whose phis are of what its
+    // breaks brought (since 1.291).
+    var kept_exit: u32 = 0;
+    // Where the walk goes on once a kept loop's merge block met before
+    // its last block is read, past the way back, and where that block
+    // ends (since 1.291).
+    var resume_at: u32 = 0;
+    var resume_end: u32 = 0;
+    while (true) {
+        if (resume_at != 0 and reader.at == resume_end) {
+            reader.at = resume_at;
+            resume_at = 0;
+        }
+        const instruction = (reader.next() catch return Error.Refused) orelse break;
         const operands = instruction.operands();
         if (returned) {
             // Past OpReturn only the function's end may follow.
@@ -3381,6 +3622,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             if (depth > 0) {
                 const outer = &nest[depth - 1];
                 outer.lone = inner.no == inner.merge or inner.quiet_no;
+                outer.inner_empty = inner.yes == inner.merge or (inner.quiet_yes and !inner.constant_yes and !inner.killed);
                 // One on a known bool is no selection by the time
                 // nir_opt_collapse_if looks (nir_to_vir.c:2264-2279): its
                 // arm taken is work in the outer arm (since 1.273).
@@ -4252,6 +4494,10 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.thing[id] = .variable;
                 work.class[id] = @intCast(@intFromEnum(class));
                 work.wide[id] = @intCast(floats.parts());
+                // Its floats within its location, as Vulkan has them
+                // (VUID-StandaloneSpirv-Component-04921, which spirv-val
+                // reports; since 1.290).
+                if (@as(u32, work.component[id]) + floats.parts() > 4) return Error.Location;
                 switch (class) {
                     .input => {
                         if (work.input_count == most_varyings) return Error.Varyings;
@@ -4259,7 +4505,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         if (at == none) return Error.Location;
                         if (work.stage == .vertex and at >= most_attributes) return Error.Location;
                         work.points[id] = @intCast(work.input_count);
-                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id) };
+                        work.inputs[work.input_count] = .{ .location = at, .kind = floats, .first = 0, .interpolation = work.interpolation[id], .centroid = work.centroid.isSet(id), .component = work.component[id] };
                         work.input_count += 1;
                     },
                     // A vertex program's varying: at a location, which
@@ -4281,11 +4527,30 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // output_color_var (ntq_setup_outputs,
                         // nir_to_vir.c:2580-2602; one at location 0 until
                         // 1.231).
+                        //
+                        // Several at a location are its floats, each a
+                        // Component's, which nir_opt_vectorize_io_vars
+                        // makes one vector (v3dv_pipeline.c:383-384) of
+                        // one type of float or word, so none overlaps
+                        // another (VUID-StandaloneSpirv-OpEntryPoint-08722,
+                        // which spirv-val reports)
+                        // and `copyOutputs` puts their floats together. A
+                        // colour of fewer than four floats is refused
+                        // (`copyOutputs`; since 1.290).
                         const at = work.location[id];
-                        if (at >= most_colors or work.output[at] != none) return Error.Location;
-                        if (floats != .f32x4) return Error.Type;
+                        if (at >= most_colors) return Error.Location;
+                        const first: u32 = work.component[id];
+                        const colour = &work.output_floats[at];
+                        for (colour[first..][0..floats.parts()]) |each| if (each != none) return Error.Location;
+                        const whole_numbers = isIntegerType(work, pointee);
+                        const taken = for (colour) |each| {
+                            if (each != none) break true;
+                        } else false;
+                        if (taken and work.output_words[at] != whole_numbers) return Error.Type;
+                        if (!taken) work.output_count += 1;
+                        work.output_words[at] = whole_numbers;
+                        for (colour[first..][0..floats.parts()]) |*each| each.* = id;
                         work.output[at] = id;
-                        work.output_count += 1;
                         work.points[id] = try outputLocal(work, floats);
                     },
                     else => return Error.Storage,
@@ -4308,7 +4573,20 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             .label => {
                 if (!in_body or operands.len < 1) return Error.Body;
                 const id = operands[0];
+                // A kept loop's merge block before the loop's last block,
+                // where glslc -O puts one a break alone goes to: read once
+                // the way back is, where vtn's loop has its blocks, the
+                // loop's own read first (since 1.291).
+                if (loop.kept and !loop.closed and id == loop.merge) {
+                    loop.deferred_at = @intCast(reader.at - instruction.words.len);
+                    loop.deferred_end = try blockEnd(reader);
+                    reader.at = loop.deferred_end;
+                    continue;
+                }
                 label = id;
+                // The first copy of a loop unrolled on the words, its
+                // cost measured (since 1.296).
+                try ComplexTrips.reached(work, id);
                 switch (flow) {
                     .body => {
                         // The function's first block; any other is a
@@ -4319,11 +4597,68 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         if (blocks > 1) {
                             if (id != jumped) return Error.Branches;
                             jumped = 0;
-                            if (loop.leaving and id == loop.merge) loop = .{};
-                            if (!loop.active) {
-                                block_at = @intCast(reader.at);
-                                entry_values = work.values;
-                                entry_steps = @intCast(work.step_count);
+                            if (loop.leaving and id == loop.merge) {
+                                // A loop kept in it is kept in each copy,
+                                // and keeps the loops it is in (since
+                                // 1.293).
+                                const inner_kept = loop.inner_kept;
+                                loop_depth -= 1;
+                                loop = &loops[loop_depth];
+                                if (inner_kept) loop.inner_kept = true;
+                            }
+                            // A kept loop's merge block, past its way
+                            // back: what its breaks left the variables
+                            // holding, and its phis of what they brought
+                            // (since 1.291).
+                            if (loop.kept and loop.closed and id == loop.merge) {
+                                // A loop kept for the loops in it alone,
+                                // which were each unrolled: the walk
+                                // again, unrolling it (since 1.293). A
+                                // complex one that breaks after its first
+                                // trip is unrolled with kept loops in it
+                                // all the same, in the pass after theirs
+                                // (breaks_after_first_iteration,
+                                // nir_opt_loop_unroll.c:1104-1114; since
+                                // 1.297, found by review).
+                                if (loop.nested and (!loop.inner_kept or loop.once)) {
+                                    work.unnested = loop.header;
+                                    return Error.Branches;
+                                }
+                                loop_depth -= 1;
+                                loop = &loops[loop_depth];
+                                if (loop.kept or loop.active) loop.inner_kept = true;
+                                kept_exit = id;
+                            }
+                            // Where the block starts, what the variables
+                            // hold and how many steps there are: a loop
+                            // header's, read where it is in a loop too
+                            // (since 1.293).
+                            block_at = @intCast(reader.at);
+                            entry_values = work.values;
+                            entry_steps = @intCast(work.step_count);
+                            // A loop Mesa keeps, read once, its header
+                            // the block begun (since 1.291), in a loop
+                            // too (since 1.293).
+                            if (keptPlanOf(work, reader.words, id, @intCast(reader.at), came_from, &work.values)) |plan| {
+                                if (loop_depth == most_loops) return Error.Branches;
+                                loop_depth += 1;
+                                loop = &loops[loop_depth];
+                                loop.* = .{
+                                    .header = id,
+                                    .merge = plan.merge,
+                                    .header_at = @intCast(reader.at),
+                                    .entered_from = came_from,
+                                    .kept = true,
+                                    .continue_target = plan.continue_target,
+                                    .depth = depth,
+                                    .nested = plan.nested,
+                                    .once = plan.once,
+                                };
+                                // A selection whose arm holds a loop is
+                                // kept, as nir_opt_peephole_select takes
+                                // an arm of one block alone (since 1.293).
+                                if (depth > 0) selection.keep();
+                                try openLoop(work, loop, plan, reader.words);
                             }
                         }
                     },
@@ -4339,6 +4674,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         const level = depth - 1;
                         if (selection.yes == selection.merge) work.ends[level][0] = work.before[level];
                         if (selection.no == selection.merge) work.ends[level][1] = work.before[level];
+                        // An arm a break ends brings nothing to the merge,
+                        // whose one way in is the other (since 1.291).
+                        if (selection.broke[0] and selection.broke[1]) return Error.Branches;
+                        if (selection.broke[0]) work.ends[level][0] = work.ends[level][1];
+                        if (selection.broke[1]) work.ends[level][1] = work.ends[level][0];
                         // nir_opt_collapse_if (nir_opt_peephole_select.c:
                         // 412-506) takes a selection of no false arm that
                         // is all of the true arm of another of none, but
@@ -4347,13 +4687,19 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         // either (since 1.159). Where the inner selection
                         // or the outer has a false arm that leaves nothing
                         // in NIR, whether NIR's block is empty is not known
-                        // here, and the shape is refused as before.
+                        // here, and the shape is refused as before; but
+                        // for an inner one whose true arm is empty too,
+                        // which the collapse does not take (:426-428) and
+                        // nir_opt_peephole_select flattens, as it does
+                        // what vtn's loop around a case that breaks before
+                        // its end leaves (since 1.295).
                         const no_else = selection.no == selection.merge or selection.quiet_no;
                         // nir_opt_dead_cf has taken one on a known bool out
                         // before (nir_to_vir.c:2264-2279; since 1.273).
                         if (selection.known == null and selection.collapses and no_else and !selection.kept_first) {
-                            if (selection.held.iand == none) return Error.Branches;
-                            selection.collapsed = try collapseOf(work, selection, level, reader);
+                            if (selection.held.iand != none) {
+                                selection.collapsed = try collapseOf(work, selection, level, reader);
+                            } else if (!selection.inner_empty) return Error.Branches;
                         }
                         // A discard nested in an arm is terminate_if of
                         // the iand, which only the collapse makes.
@@ -4382,7 +4728,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                         mergeCopies(work, selection, depth);
                         // In a loop read again, a load before the merge
                         // block is after it on the next trip.
-                        try merge(work, selection, level, if (loop.active) .initFull() else liveAfter(work, words, reader.at));
+                        try merge(work, selection, level, if (loop.active or loop.kept) .initFull() else liveAfter(work, words, reader.at));
                         flow = .merging;
                     } else if (id == selection.yes and !selection.seen_yes) {
                         selection.armed(work, id, depth);
@@ -4437,6 +4783,29 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 flow = .branch;
             },
             .branch_conditional => if (flow == .body) {
+                // Of no selection past a loop in an arm (since 1.293).
+                if (depth != loop.depth) return Error.Branches;
+                // A kept loop's test, of no selection: a break where it
+                // goes out, and the way back where its other way is the
+                // header, a do-while's (since 1.291).
+                if (loop.kept) {
+                    if (operands.len < 3) return Error.Body;
+                    const condition = work.step_of[try idOf(operands[0])];
+                    if (condition == none or !isBool(work, condition)) return Error.Body;
+                    const out_on_true = operands[1] == loop.merge;
+                    if (!out_on_true and operands[2] != loop.merge) return Error.Branches;
+                    const on = operands[if (out_on_true) 2 else 1];
+                    if (on == loop.merge) return Error.Branches;
+                    try keptTest(work, condition, out_on_true, label);
+                    came_from = label;
+                    if (on == loop.header) {
+                        try closeLoop(work, loop, liveAfterDeferred(work, words, loop.deferred_at, loop.deferred_end, @intCast(reader.at)));
+                        jumped = loop.merge;
+                        resume_end = loop.deferred_end;
+                        resumeDeferred(&reader, &loop.deferred_at, &resume_at);
+                    } else jumped = on;
+                    continue;
+                }
                 // A loop's test, of no selection: taken where Mesa's
                 // count says, as the comparison nothing reads any more
                 // (since 1.172).
@@ -4446,13 +4815,13 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 came_from = label;
                 if (loop.done < loop.continues) {
                     if (on == loop.header) {
-                        if (loop.done == 0) try checkLoopCost(work, &loop);
+                        if (loop.done == 0) try checkLoopCost(work, loop);
                         loop.done += 1;
                         reader.at = loop.header_at;
                         label = loop.header;
                     } else jumped = on;
                 } else {
-                    if (loop.done == 0) try checkLoopCost(work, &loop);
+                    if (loop.done == 0) try checkLoopCost(work, loop);
                     loop.leaving = true;
                     jumped = loop.merge;
                     reader.at = loop.merge_at;
@@ -4504,8 +4873,47 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 work.region_count += 2;
                 work.before[depth - 1] = work.values;
                 flow = .arms;
+                // A way straight to a kept loop's merge block: an arm of a
+                // break alone, vtn's nir_jump_break of the branch
+                // (vtn_branch_type_loop_break, vtn_structured_cfg.c:
+                // 1225-1236), read here, as no block of it comes (since
+                // 1.291). A selection whose own merge is the loop's is
+                // not.
+                if (loop.kept and (selection.yes == loop.merge or selection.no == loop.merge)) {
+                    if (selection.merge == loop.merge or selection.known != null) return Error.Branches;
+                    const arm = loop.merge;
+                    const side: u1 = if (arm == selection.yes) 0 else 1;
+                    selection.armed(work, arm, depth);
+                    if (side == 0) selection.seen_yes = true else selection.seen_no = true;
+                    selection.enter(arm);
+                    try keptBreak(work, selection, side, label);
+                    work.ends[depth - 1][side] = work.values;
+                    work.values = work.before[depth - 1];
+                    selection.ends_in[side] = label;
+                    if (side == 0) {
+                        selection.collapses = false;
+                        selection.quiet_yes = false;
+                        selection.constant_yes = false;
+                    } else selection.quiet_no = false;
+                }
             },
-            .branch => if (flow == .body) {
+            .branch => if (flow == .body and depth == loop.depth) {
+                // In a kept loop, the way back, which ends its body, or
+                // a block of it; a break of no selection's is not yet
+                // (since 1.291).
+                if (loop.kept) {
+                    if (operands.len < 1) return Error.Body;
+                    const to = operands[0];
+                    if (to == loop.merge) return Error.Branches;
+                    came_from = label;
+                    if (to == loop.header) {
+                        try closeLoop(work, loop, liveAfterDeferred(work, words, loop.deferred_at, loop.deferred_end, @intCast(reader.at)));
+                        jumped = loop.merge;
+                        resume_end = loop.deferred_end;
+                        resumeDeferred(&reader, &loop.deferred_at, &resume_at);
+                    } else jumped = to;
+                    continue;
+                }
                 // To a loop's header, or a block of a loop or after one:
                 // the next. The way back to a header is to its words
                 // again, for the next trip (since 1.172).
@@ -4513,7 +4921,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 const to = operands[0];
                 came_from = label;
                 if (loop.active and to == loop.header) {
-                    if (loop.done == 0) try checkLoopCost(work, &loop);
+                    if (loop.done == 0) try checkLoopCost(work, loop);
                     loop.done += 1;
                     reader.at = loop.header_at;
                     label = loop.header;
@@ -4521,8 +4929,41 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             } else {
                 // An arm's end, to the merge block. Any other OpBranch is
                 // a jump to a block no selection names, or of no
-                // structure.
-                if (flow != .arm or operands.len < 1 or operands[0] != selection.merge) return Error.Branches;
+                // structure; in a kept loop, a break (since 1.291), a
+                // continue taken out ahead since 1.297.
+                if (operands.len < 1) return Error.Branches;
+                // A loop in the arm: its blocks read as the body's are,
+                // the arm going on in its merge block, where it ends or
+                // another loop begins (since 1.293). Nothing NIR's
+                // nir_opt_peephole_select flattens holds a loop, nor an
+                // arm after one, till it is unrolled.
+                const to_loop = operands[0];
+                const jumps = loop.kept and (to_loop == loop.merge or to_loop == loop.continue_target);
+                if ((flow == .arm or flow == .body) and to_loop != selection.merge and !jumps and loopHeaderNext(reader, to_loop)) {
+                    selection.empty = false;
+                    selection.quiet = false;
+                    selection.lone = false;
+                    flow = .body;
+                    jumped = to_loop;
+                    came_from = label;
+                    continue;
+                }
+                if (flow == .body) flow = .arm;
+                if (flow != .arm) return Error.Branches;
+                if (operands[0] != selection.merge) {
+                    if (!loop.kept) return Error.Branches;
+                    const to = operands[0];
+                    const side: usize = if (selection.arm == selection.yes) 0 else 1;
+                    // vtn's nir_jump_continue is none here: since 1.297
+                    // functions.zig takes every continue out ahead of the
+                    // walk, as nir_lower_continue_constructs does
+                    // (`treeLoop`). One left is of a loop whose body it
+                    // does not read, which returns or whose blocks go on
+                    // past its merge block: refused. From 1.291 to 1.296
+                    // the walk took one itself, at the loop's top level.
+                    if (to != loop.merge) return Error.Branches;
+                    try keptBreak(work, selection, @intCast(side), label);
+                }
                 // What the arm leaves the variables holding, and the
                 // other arm begins from what they held before. The block
                 // it ends in is the way in a phi names.
@@ -4566,6 +5007,14 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 flow = .killed;
             },
             .phi => if (flow == .body) {
+                // A kept loop's header's, read with the loop begun
+                // (`openLoop`); its merge block's, of what its breaks
+                // brought (since 1.291).
+                if (loop.kept and label == loop.header) continue;
+                if (kept_exit != 0 and label == kept_exit) {
+                    try exitPhiOf(work, operands);
+                    continue;
+                }
                 // A loop header's: on its trips after the first, the
                 // value of the way back; else the value of the way the
                 // walk came (since 1.172).
@@ -4585,26 +5034,48 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 // a selection's arm, or one asked not to be unrolled, a
                 // loop; so is one nir_loop_analyze finds no trip count
                 // of, and one over the limits.
-                if (loop.active and label == loop.header) continue;
-                if (flow != .body or loop.active or blocks < 2 or block_at == 0) return Error.Branches;
+                if ((loop.active or loop.kept) and label == loop.header) continue;
+                // In a loop too, unrolled or kept (since 1.293).
+                if (flow != .body or blocks < 2 or block_at == 0) return Error.Branches;
                 if (operands.len < 3) return Error.Body;
                 const control = operands[2];
                 if (control & ~loop_controls != 0) return Error.Refused;
                 if (control & loop_dont_unroll != 0) return Error.Branches;
-                loop = .{
+                if (loop_depth == most_loops) return Error.Branches;
+                loop_depth += 1;
+                loop = &loops[loop_depth];
+                loop.* = .{
                     .header = label,
                     .merge = operands[0],
                     .header_at = block_at,
                     .entered_from = came_from,
                     .force = control & loop_unroll != 0,
                     .from = entry_steps,
+                    .depth = depth,
                 };
-                try planLoop(work, reader.words, &loop, operands[1], &entry_values);
+                planLoop(work, reader.words, loop, operands[1], &entry_values) catch |err| {
+                    // complex_unroll's: the words unrolled on, and read
+                    // again (since 1.296). Not where its count is one the
+                    // walk worked out from a trip of a loop around it
+                    // that it unrolls, whose every trip would read the
+                    // copies of one: Mesa keeps it, its count a phi, and
+                    // unrolls each copy of it once the loop around is
+                    // unrolled (process_loops, nir_opt_loop_unroll.c:
+                    // 1108-1157). Kept where `keptPlanOf` keeps it, else
+                    // refused (since 1.297, found by review).
+                    if (loop.complex and !loop.in_words) {
+                        for (loops[1..loop_depth]) |outer| {
+                            if (outer.active and !outer.kept) loop.complex = false;
+                        }
+                    }
+                    if (loop.complex) work.complex = .{ .header = label, .runs = loop.continues, .force = loop.force, .kind = loop.unroll_kind, .trips = loop.trips };
+                    return err;
+                };
                 loop.active = true;
                 two_ways = false;
             },
             .returns => {
-                if (flow != .body) return Error.Branches;
+                if (flow != .body or depth != 0) return Error.Branches;
                 returned = true;
             },
             .function_end => {},
@@ -4624,9 +5095,11 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
                 // compile's own loop of passes, counts its cost
                 // (nir_to_vir.c:2344-2347). Neither is here: refused (since
                 // 1.178).
-                if ((flow != .body or loop.active) and accessesTree(work, instruction)) return Error.Branches;
+                if ((flow != .body or loop.active or loop.kept) and accessesTree(work, instruction)) return Error.Branches;
                 var texture = false;
-                switch (flow) {
+                // In a loop in an arm, or past one, as in the arm (since
+                // 1.293).
+                switch (if (flow == .body and depth > 0) Flow.arm else flow) {
                     .body => {},
                     // An arm Mesa flattens holds ALU work and loads it may
                     // run where the arm is not taken
@@ -4702,7 +5175,7 @@ fn read(work: *Work, words: []const u32, seen: spirv.Seen) Error!void {
             },
         }
     }
-    if (loop.active or jumped != 0) return Error.Branches;
+    if (loop_depth != 0 or jumped != 0) return Error.Branches;
     try copyOutputs(work);
     try interpolatedVaryings(work);
     if (work.stage == .vertex) return finishVertex(work);
@@ -4750,7 +5223,7 @@ fn finishVertex(work: *Work) Error!void {
         try output(work, work.point_size, point_size_at);
     }
     for (work.varying_values[0..work.varying_count], work.varying_into[0..work.varying_count], work.varying_mask[0..work.varying_count]) |value, into, mask| {
-        try storeVarying(work, value, work.location[into], work.wide[into], mask);
+        try storeVarying(work, value, work.location[into], work.component[into], work.wide[into], mask);
     }
     try fixedOutputs(work);
     try algebraic(work);
@@ -4780,26 +5253,39 @@ fn finishCompute(work: *Work) Error!void {
 /// they would be transform feedback's (pipeline_populate_v3d_vs_key,
 /// v3dv_pipeline.c:1422-1429).
 fn slotOf(key: *const VertexKey, location: u32, component: u32) ?u32 {
-    if (key.coordinate or location >= most_varyings or component >= key.reads[location]) return null;
+    if (key.coordinate or location >= most_varyings or component > 3) return null;
+    const bit = @as(u8, 1) << @intCast(component);
+    if (key.read_floats[location] & bit == 0) return null;
     var before: u32 = @intFromBool(key.layer);
-    for (key.reads[0..location]) |each| before += each;
-    return before + component;
+    for (key.read_floats[0..location]) |each| before += @popCount(each);
+    return before + @popCount(key.read_floats[location] & (bit - 1));
+}
+
+/// A fragment program's floats of each location, a bit each at its
+/// variables' Components, which the vertex program is keyed by: the
+/// fragment program's input_slots, which pipeline_populate_v3d_vs_key
+/// makes the key's used_outputs (v3dv_pipeline.c:1461-1473; since 1.290).
+pub fn readFloats(work: *const Work) [most_varyings]u8 {
+    var floats: [most_varyings]u8 = @splat(0);
+    for (work.inputs[0..work.input_count]) |each| floats[each.location] |= locationFloats(each);
+    return floats;
 }
 
 /// The floats the fragment program reads of how many of them there are.
 fn usedOutputs(key: *const VertexKey) u32 {
     if (key.coordinate) return 0;
     var count: u32 = @intFromBool(key.layer);
-    for (key.reads) |each| count += each;
+    for (key.read_floats) |each| count += @popCount(each);
     return count;
 }
 
 /// One varying's stores, a float each where the fragment program reads it
-/// (v3d_nir_lower_vpm_output, v3d_nir_lower_io.c:194-217).
-fn storeVarying(work: *Work, value: u16, location: u32, floats: u32, mask: u8) Error!void {
+/// (v3d_nir_lower_vpm_output, v3d_nir_lower_io.c:194-217), its first at
+/// its Component (since 1.290).
+fn storeVarying(work: *Work, value: u16, location: u32, component: u32, floats: u32, mask: u8) Error!void {
     for (0..floats) |k| {
         if (mask & @as(u8, 1) << @intCast(k) == 0) continue;
-        const slot = slotOf(&work.vertex_key, location, @intCast(k)) orelse continue;
+        const slot = slotOf(&work.vertex_key, location, component + @as(u32, @intCast(k))) orelse continue;
         const bit = @as(u32, 1) << @intCast(slot);
         work.varyings_stored |= bit;
         try output(work, try floatOf(work, partOf(work, value, @intCast(k))), work.varyings_vpm_offset + slot);
@@ -4881,6 +5367,16 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
     for (work.stored) |stored| {
         if (stored != none) reads[stored] = 0b1111;
     }
+    // A kept loop's header phi reads a float made later, which the walk
+    // back reaches again (since 1.291).
+    while (floatsRead(work, &reads)) {}
+    return reads;
+}
+
+/// One walk of `liveFloats`' back through the steps: whether a header
+/// phi read more of a float the walk had passed.
+fn floatsRead(work: *const Work, reads: *[most_steps]u8) bool {
+    var more = false;
     var at = work.step_count;
     while (at > 0) {
         at -= 1;
@@ -4894,9 +5390,15 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
         if (floats == 0) continue;
         switch (each.tag) {
             .component => reads[each.a] |= @as(u8, 1) << @intCast(each.at),
-            .phi => {
+            .phi, .loop_phi => {
                 reads[each.a] |= @as(u8, 1) << @intCast(each.part[0]);
-                reads[each.b] |= @as(u8, 1) << @intCast(each.part[1]);
+                const back = @as(u8, 1) << @intCast(each.part[1]);
+                if (each.tag == .loop_phi and reads[each.b] & back == 0) more = true;
+                reads[each.b] |= back;
+            },
+            // The float each break brings (since 1.292).
+            .exit_phi => for (0..each.at) |k| {
+                reads[each.from[k]] |= @as(u8, 1) << @intCast(each.part[k]);
             },
             .construct => for (0..each.kind.parts()) |k| {
                 if (floats & @as(u8, 1) << @intCast(k) != 0) reads[each.from[k]] |= @as(u8, 1) << @intCast(each.part[k]);
@@ -4911,7 +5413,7 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
             },
         }
     }
-    return reads;
+    return more;
 }
 
 /// The attributes numbered by location, and the floats of each the
@@ -4933,14 +5435,13 @@ pub fn liveFloats(work: *const Work) [most_steps]u8 {
 fn attributes(work: *Work) Error!void {
     const inputs = work.inputs[0..work.input_count];
     for (inputs, 0..) |each, k| {
-        for (inputs[0..k]) |before| if (before.location == each.location) return Error.Location;
+        for (inputs[0..k]) |before| if (before.location == each.location and locationFloats(before) & locationFloats(each) != 0) return Error.Location;
     }
     const reads = liveFloats(work);
     const coordinate = work.vertex_key.coordinate;
     var values: SystemValues = if (coordinate) work.vertex_key.system_values else .{};
     for ([_]SystemValue{ .instance_id, .base_instance, .vertex_id }) |which| {
-        const at = work.system_step[@intFromEnum(which)];
-        if (at == none or reads[at] == 0) continue;
+        if (readsOfMade(work, .system, @intFromEnum(which), &reads) == 0) continue;
         switch (which) {
             .instance_id => values.instance_id = true,
             .base_instance => values.base_instance = true,
@@ -4953,13 +5454,22 @@ fn attributes(work: *Work) Error!void {
     var first: u32 = builtins;
     var driver: u32 = 0;
     for (0..most_attributes) |location| {
-        const which = for (inputs, 0..) |each, k| {
-            if (each.location == location) break k;
-        } else continue;
-        const each = &inputs[which];
-        each.live = if (each.step != none) reads[each.step] else 0;
-        const size: u8 = if (each.live == 0) 0 else 8 - @clz(each.live);
-        each.first = first;
+        // The floats of the location the program reads, of each variable
+        // at its Component, which share its driver_location
+        // (nir_linking_helpers.c:1546-1552): the VPM is given the highest
+        // and those below it (ntq_setup_vs_inputs, nir_to_vir.c:
+        // 2398-2410), each variable's first its Component's (load_input's
+        // component, ntq_emit_load_input, :2948-2961; since 1.290).
+        var floats: u8 = 0;
+        var declared = false;
+        for (inputs, 0..) |*each, index| if (each.location == location) {
+            declared = true;
+            each.live = readsOfMade(work, .input, @intCast(index), &reads);
+            floats |= each.live << each.component;
+            each.first = first + each.component;
+        };
+        if (!declared) continue;
+        const size: u8 = if (floats == 0) 0 else 8 - @clz(floats);
         first += size;
         if (driver == 0 and coordinate and size == 0 and builtins > 0) {
             first += 1;
@@ -5012,12 +5522,25 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
         },
         // A variable whose value is to come out the same of the same
         // expressions in another program: vtn's var->data.invariant
-        // (vtn_variables.c:1385-1386), which nothing on v3dv's or
-        // lavapipe's path reads, nir_propagate_invariant having no
-        // caller. A program here is compiled the same way from the same
-        // module each time (since 1.285).
+        // (vtn_variables.c:1385-1386), which nir_propagate_invariant
+        // reads, vk_spirv_to_nir calling it (vk_nir.c:347). `invariance`
+        // finds what it makes exact of the words, before the walk (since
+        // 1.285; the pass since 1.289).
         .invariant => {
             if (operands.len != 2) return Error.Refused;
+            return;
+        },
+        // An operation to be computed as it is written: vtn makes each ALU
+        // instruction it builds of an ALU instruction or an extended one
+        // whose result is decorated so nir_fp_exact
+        // (vtn_handle_fp_fast_math, vtn_alu.c:474-487, :772;
+        // vtn_glsl450.c:632), which `step` gives the steps it makes of
+        // one. Of any other instruction vtn reads none, nor of a variable
+        // or a type, which it warns of (vtn_variables.c:1481-1485;
+        // spirv_to_nir.c:1920-1924; since 1.287).
+        .no_contraction => {
+            if (operands.len != 2) return Error.Refused;
+            work.no_contraction.set(id);
             return;
         },
         // A storage buffer or a storage image no other variable reaches:
@@ -5158,6 +5681,11 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
             return;
         },
         .location, .descriptor_set, .binding => {},
+        // Which float of its location an input's or output's first is:
+        // vtn's var->data.location_frac (vtn_variables.c:1410-1412),
+        // whose floats nir_assign_io_var_locations gives the location's
+        // driver_location (nir_linking_helpers.c:1546-1552; since 1.290).
+        .component => {},
         // A precision of medium, which carries no literal
         // (since 1.239): of a sampler's variable, its texels
         // in 16-bit floats (`Sampler.relaxed`); of anything
@@ -5227,6 +5755,12 @@ fn decorate(work: *Work, operands: []const u32) Error!void {
     const value: u16 = @intCast(operands[2]);
     switch (what) {
         .location => work.location[id] = value,
+        .component => {
+            // At most 3 (VUID-StandaloneSpirv-Component-04920).
+            if (value > 3) return Error.Location;
+            work.component[id] = @intCast(value);
+            work.components = true;
+        },
         .descriptor_set => work.set[id] = value,
         .binding => work.binding[id] = value,
         // A word apart at least: ldunifa reads words.
@@ -5271,10 +5805,13 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
         if (operands.len != 3) return Error.Refused;
         return;
     }
-    // A member's Invariant, which vtn ignores as glslang's mistake
-    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722): glslang
-    // decorates gl_PerVertex's Position so for `invariant gl_Position`
-    // (since 1.285).
+    // A member's Invariant, which vtn ignores on the type
+    // (struct_member_decoration_cb, spirv_to_nir.c:1720-1722) and gives
+    // the variable of its block (var_decoration_cb, vtn_variables.c:
+    // 1749-1752), the member's own once nir_split_per_member_structs has
+    // split it: glslang decorates gl_PerVertex's Position so for
+    // `invariant gl_Position`. `invariance` reads it of the words (since
+    // 1.285; read since 1.289).
     if (what == .invariant) {
         if (operands.len != 3) return Error.Refused;
         return;
@@ -5285,6 +5822,12 @@ fn memberDecorate(work: *Work, operands: []const u32) Error!void {
     // giving a block's members the variable's Restrict (:1699-1716; since
     // 1.286).
     if (what == .coherent or what == .uniform or what == .restrict or what == .aliased) {
+        if (operands.len != 3) return Error.Refused;
+        return;
+    }
+    // A member's NoContraction, which vtn warns of and ignores
+    // (struct_member_decoration_cb, spirv_to_nir.c:1705-1710; since 1.287).
+    if (what == .no_contraction) {
         if (operands.len != 3) return Error.Refused;
         return;
     }
@@ -6094,10 +6637,81 @@ const Loop = struct {
     /// LoopControl's Unroll, which unrolls past the limits
     /// (check_unrolling_restrictions, :901-902).
     force: bool = false,
+    /// Its trip count found over max_unroll_iterations, which Mesa keeps
+    /// a loop (since 1.291).
+    over: bool = false,
+    /// Its count is of constants in the words: its limit, and the value
+    /// its induction variable comes in with, each an OpConstant. One the
+    /// walk worked out from a trip of a loop around it is not, and words
+    /// unrolled on are read on every trip (since 1.297).
+    in_words: bool = false,
     /// The steps before its first trip, which `loopCost` counts from.
     from: u16 = 0,
     active: bool = false,
     leaving: bool = false,
+    /// Kept a loop and read once (since 1.291): its continue target, its
+    /// region and the one it is in, and whether its way back was read,
+    /// its merge block next.
+    kept: bool = false,
+    continue_target: u32 = 0,
+    region: Region = 0,
+    parent_region: Region = 0,
+    closed: bool = false,
+    /// How deep in selections the walk was where it began: the depth of
+    /// its body's own blocks, more where it is in an arm (since 1.293).
+    depth: u32 = 0,
+    /// A kept loop's merge block met before its last block: where it is
+    /// and where it ends (since 1.291, a loop's own since 1.293).
+    deferred_at: u32 = 0,
+    deferred_end: u32 = 0,
+    /// Kept for the loops in it alone, and whether one of those was kept
+    /// (since 1.293); unrolled whether one was or not (since 1.297).
+    nested: bool = false,
+    inner_kept: bool = false,
+    once: bool = false,
+    /// Where its header phis start in `Work.loop_phis` (since 1.293).
+    phis_from: u16 = 0,
+    /// `planLoop` found a loop in it, and a side of its test a loop in
+    /// it steps (since 1.293).
+    has_inner: bool = false,
+    inner_steps: bool = false,
+    /// `planLoop` found it complex_unroll's: a for or a while loop of a
+    /// trip count with one more way out, a break that ends an arm of an
+    /// if at the top level of its body; or that, with a loop in it, which
+    /// process_loops unrolls first (since 1.296).
+    complex: bool = false,
+    complex_waits: bool = false,
+    /// Unrolled with its one terminator kept in each copy, the header's
+    /// test or a break of a loop of no test (`unroll.Kind`; since 1.299).
+    unroll_kind: unroll.Kind = .complex,
+    /// `planLoop` found its one terminator one find_trip_count gives no
+    /// trip count, Mesa keeping it a loop; and where that is so only for
+    /// a comparison of no constant limit, that comparison, which
+    /// `loopScan` asks `inductionFree` about (since 1.298).
+    uncounted: bool = false,
+    uncounted_test: u16 = 0,
+    /// LoopControl's Unroll, its condition one nir_opt_loop may fold on
+    /// the first trip: should_peel_initial_break peels it a trip at a
+    /// time while it folds (nir_opt_loop.c:361-364), in do-while form
+    /// too, until it is gone or no longer folds. Of no count the walk
+    /// finds, it is refused, never kept (since 1.299, found by review).
+    peels: bool = false,
+};
+
+/// A kept loop's header phi, whose way back is set where the body ends
+/// (`closeLoop`): float `part` of the id `id` there, an OpPhi's, or of
+/// what the variable `local` holds, where `id` is 0 (since 1.291).
+const LoopPhi = struct { step: u16, id: u16 = 0, kind: Kind = .f32x1, local: u16 = 0, part: u8 };
+
+/// What a kept loop had of its own when a loop in it began: where its
+/// header phis start, and its breaks so far (since 1.293).
+const KeptSave = struct {
+    phis_from: u16,
+    exits: u32,
+    exit_mixed: std.StaticBitSet(most_locals),
+    exit_values: Values,
+    exit_each: [most_exits]Values,
+    exit_label: [most_exits]u32,
 };
 
 /// A header phi's value for a trip, set with the others once all are
@@ -6120,8 +6734,224 @@ const Defined = struct {
     b: u16 = 0,
     order: u16 = 0,
     top: bool = false,
+    /// Made in a loop in the loop read (since 1.293).
+    inner: bool = false,
+    /// An OpLoad of a variable of the function's own, in an arm of a
+    /// selection or at the top level: what it reads where no arm has
+    /// stored into the variable since its last store at the top level,
+    /// the value stored there or, with `local_bit`, the variable's phi; 0
+    /// where one has. `a` is 0 where any arm before it has. The arm of
+    /// glslc's short circuit, which nir_opt_peephole_select flattens, may
+    /// load the induction variable a logical test compares, and at -O0 a
+    /// selection loads the bool it is on (since 1.298).
+    arm: u16 = 0,
+    /// An OpAccessChain's storage class, its pointer type's, for what a
+    /// short circuit's arm loads (`armOps`), and an OpLoad's, of what it
+    /// reads (`foldable`; since 1.299).
+    class: u8 = 0,
 };
 const local_bit: u16 = 0x8000;
+
+/// The selections at the top level of a loop `planLoop` reads, and the
+/// phis of two ways in at their merge blocks: glslc's && and || short
+/// circuit, a selection on the first operand whose one arm computes the
+/// second, and a phi of the two (since 1.298). The phi may be a variable
+/// stored into before the selection and in its arm, loaded in its merge
+/// block, as vtn reads an OpPhi where `functions` took continues out
+/// (vtn_cfg.c:529-598), which nir_lower_vars_to_ssa makes that phi.
+/// A store into a variable in the arm of a selection at the top level,
+/// the one since its last store at the top level (since 1.298).
+const ArmStore = struct { selection: u32, value: u16, block: u32 };
+
+const Shorts = struct {
+    const most = 16;
+    /// The block its OpSelectionMerge is in, its merge block, its
+    /// condition and its two ways.
+    header: [most]u32 = undefined,
+    merge: [most]u32 = undefined,
+    condition: [most]u16 = undefined,
+    yes: [most]u32 = undefined,
+    no: [most]u32 = undefined,
+    count: u32 = 0,
+    /// A selection begun whose branch is not read yet.
+    pending: bool = false,
+    /// The phis, each its value from the selection's header and from
+    /// the other block, and that block.
+    phi: [most]u16 = undefined,
+    values: [most][2]u16 = undefined,
+    parents: [most][2]u32 = undefined,
+    of: [most]u32 = undefined,
+    phi_count: u32 = 0,
+
+    /// A phi of the selection `selection`'s merge block: `straight` from
+    /// its header, `arm` from the block `from`.
+    fn addPhi(shorts: *Shorts, id: u16, selection: u32, straight: u16, arm: u16, from: u32) void {
+        if (shorts.phi_count == most) return;
+        shorts.phi[shorts.phi_count] = id;
+        shorts.values[shorts.phi_count] = .{ straight, arm };
+        shorts.parents[shorts.phi_count] = .{ shorts.header[selection], from };
+        shorts.of[shorts.phi_count] = selection;
+        shorts.phi_count += 1;
+    }
+
+    fn selectionOf(shorts: *const Shorts, block: u32) ?u32 {
+        for (shorts.merge[0..shorts.count], 0..) |each, k| {
+            if (each == block) return @intCast(k);
+        }
+        return null;
+    }
+};
+
+/// A loop's test as NIR has it once nir_opt_peephole_select has
+/// flattened glslc's short circuit (nir_to_vir.c:2264-2279): an iand or
+/// an ior of two values, the first the first operand of && or ||
+/// (since 1.298).
+const Logical = struct { op: LogicalOp, src: [2]u16 };
+const LogicalOp = enum { iand, ior };
+
+/// The logical operation the value `id` is: an OpLogicalAnd or an
+/// OpLogicalOr at the loop's top level, which vtn makes an iand and an
+/// ior; or a phi of a short circuit, or the load of its variable
+/// (`Shorts`), a selection on `a` one of whose arms computes `b` and goes
+/// to the merge block, the other way going there straight. vtn makes that an if, its phi a bcsel of `a`, `b` and `a`
+/// once flattened, an OpLogicalNot of `a` its condition swapping the two
+/// ways (bcsel(inot a, b, c) is bcsel(a, c, b)), and nir_opt_algebraic
+/// makes bcsel(a, b, a) iand(a, b) and bcsel(a, a, b) ior(a, b)
+/// (nir_opt_algebraic.py:978, :986, :988). Null for any other value, a
+/// phi whose way from the selection's block brings a constant among
+/// them (bcsel(a, b, false), :987, not taken here).
+fn logicalOf(defined: *const [most_ids]Defined, shorts: *const Shorts, id: u16) ?Logical {
+    const of = defined[id];
+    switch (of.op) {
+        .logical_and, .logical_or => {
+            if (!of.top or of.a == 0 or of.b == 0) return null;
+            return .{ .op = if (of.op == .logical_and) .iand else .ior, .src = .{ of.a, of.b } };
+        },
+        .phi, .load => {},
+        else => return null,
+    }
+    const k = for (shorts.phi[0..shorts.phi_count], 0..) |each, k| {
+        if (each == id) break k;
+    } else return null;
+    const selection = shorts.of[k];
+    const merge_block = shorts.merge[selection];
+    const straight = sideOf(defined, shorts.values[k][0]);
+    const arm = sideOf(defined, shorts.values[k][1]);
+    // The value each way of the selection brings to the phi.
+    var then_value: u16 = undefined;
+    var else_value: u16 = undefined;
+    if (shorts.yes[selection] == merge_block and shorts.no[selection] != merge_block) {
+        then_value = straight;
+        else_value = arm;
+    } else if (shorts.no[selection] == merge_block and shorts.yes[selection] != merge_block) {
+        then_value = arm;
+        else_value = straight;
+    } else return null;
+    var condition = sideOf(defined, shorts.condition[selection]);
+    while (condition & local_bit == 0 and defined[condition].op == .logical_not and defined[condition].top) {
+        condition = sideOf(defined, defined[condition].a);
+        std.mem.swap(u16, &then_value, &else_value);
+    }
+    if (condition == 0) return null;
+    if (then_value == arm and else_value == condition) return .{ .op = .iand, .src = .{ condition, arm } };
+    if (then_value == condition and else_value == arm) return .{ .op = .ior, .src = .{ condition, arm } };
+    return null;
+}
+
+/// An id through the loads `planLoop` read, in the arms of selections
+/// too (`Defined.arm`; since 1.298).
+fn sideOf(defined: *const [most_ids]Defined, id: u16) u16 {
+    var at = id;
+    var hops: u32 = 0;
+    while (at & local_bit == 0 and defined[at].op == .load and hops < most_ids) : (hops += 1) {
+        const next = if (defined[at].a != 0) defined[at].a else defined[at].arm;
+        if (next == 0) break;
+        at = next;
+    }
+    return at;
+}
+
+/// The loops in the loop `planLoop` or `loopScan` reads through, each a
+/// loop of its own that process_loops looks at first
+/// (nir_opt_loop_unroll.c:1008-1013; since 1.293): its test, its breaks
+/// and its way back are none of the outer loop's, and what it makes is
+/// made in no block of the outer loop's own. A merge block glslc -O puts
+/// before the loop's last blocks is past the loop, its blocks after it
+/// the loop's again until its way back.
+const InnerLoops = struct {
+    header: [most_loops]u32 = undefined,
+    merge: [most_loops]u32 = undefined,
+    /// Its way back met, and its merge block met before it.
+    back: [most_loops]bool = undefined,
+    passed: [most_loops]bool = undefined,
+    seen: u32 = 0,
+    /// The loops the block being read is in, innermost last.
+    stack: [most_loops]u8 = undefined,
+    open: u32 = 0,
+    /// The block being read is the innermost's merge block, met before
+    /// its way back; and the innermost ends with the block being read.
+    in_merge: bool = false,
+    ending: bool = false,
+
+    /// Whether the block being read is in a loop in the loop read.
+    fn inside(inner: *const InnerLoops) bool {
+        return inner.open > 0 and !inner.in_merge;
+    }
+
+    /// Whether `id` is the merge block of a loop in it, whose phis are
+    /// of what that loop brought.
+    fn isMerge(inner: *const InnerLoops, id: u32) bool {
+        return for (inner.merge[0..inner.seen]) |each| {
+            if (each == id) break true;
+        } else false;
+    }
+
+    /// At a block's label.
+    fn label(inner: *InnerLoops, id: u32) void {
+        inner.in_merge = false;
+        if (inner.ending) {
+            inner.open -= 1;
+            inner.ending = false;
+        }
+        if (inner.open == 0) return;
+        const top = inner.stack[inner.open - 1];
+        if (id != inner.merge[top]) return;
+        if (inner.back[top]) {
+            inner.open -= 1;
+        } else {
+            inner.in_merge = true;
+            inner.passed[top] = true;
+        }
+    }
+
+    /// An OpLoopMerge in a block that is no header of the loop read: one
+    /// more loop in it.
+    fn begin(inner: *InnerLoops, header: u32, merge_block: u32) bool {
+        if (inner.seen == most_loops) return false;
+        inner.header[inner.seen] = header;
+        inner.merge[inner.seen] = merge_block;
+        inner.back[inner.seen] = false;
+        inner.passed[inner.seen] = false;
+        inner.stack[inner.open] = @intCast(inner.seen);
+        inner.seen += 1;
+        inner.open += 1;
+        return true;
+    }
+
+    /// Whether a branch to `to` is a loop's in the loop read: its way
+    /// back, its test, or a break. The way back of one whose merge block
+    /// was met before ends it with this block.
+    fn owns(inner: *InnerLoops, to: u32) bool {
+        for (0..inner.seen) |k| {
+            if (to == inner.merge[k]) return true;
+            if (to != inner.header[k]) continue;
+            inner.back[k] = true;
+            if (inner.passed[k] and inner.open > 0 and inner.stack[inner.open - 1] == k) inner.ending = true;
+            return true;
+        }
+        return false;
+    }
+};
 
 /// NIR's comparisons a loop's test may be (nir_is_supported_terminator_
 /// condition, nir_loop_analyze.h:107-118).
@@ -6377,6 +7207,339 @@ fn constantBits(work: *const Work, id: u16) ?u32 {
 /// conditional branch out, a loop in it - is one nir_loop_analyze finds
 /// no exact count of, or complex_loop, and Mesa keeps it a loop:
 /// `Error.Branches`.
+/// Whether the value `id` is, at the top level of a loop `planLoop` reads,
+/// comes from a loop in it, within `depth` operations: made in one, or
+/// loaded from a variable one stores into (since 1.293).
+fn fromInner(defined: *const [most_ids]Defined, inner_stored: *const [most_locals]bool, id: u16, depth: u32) bool {
+    if (id == 0) return false;
+    if (id & local_bit != 0) return inner_stored[id & ~local_bit];
+    const of = defined[id];
+    if (of.inner) return true;
+    if (of.op == .load) return of.b & local_bit != 0 and inner_stored[of.b & ~local_bit];
+    if (depth == 0 or of.op == .phi or of.op == .nop) return false;
+    return fromInner(defined, inner_stored, of.a, depth - 1) or fromInner(defined, inner_stored, of.b, depth - 1);
+}
+
+/// A candidate `planLoop` finds for a basic induction variable: a header
+/// phi, or a variable stored into at the top level, which
+/// nir_lower_vars_to_ssa makes one. Its value on the way in, the id of
+/// its way back, and the induction found of the two.
+const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null, init_in_words: bool = false };
+
+/// A side of a comparison that is a candidate's basis, or its way back
+/// (the update def).
+const Side = struct { candidate: u32, on_def: bool };
+
+/// What get_induction_and_limit_vars (nir_loop_analyze.c:1050-1077) finds
+/// of a comparison: the side that is an induction variable, the left
+/// one first, and the other side, its limit (since 1.298).
+const Picked = struct { cmp: Cmp, ind: Side, limit_rhs: bool, limit: u16 };
+
+fn pickedOf(defined: *const [most_ids]Defined, candidates: []const Candidate, comparison: Defined, shape: Compared) ?Picked {
+    const sides: [2]u16 = if (shape.swap) .{ comparison.b, comparison.a } else .{ comparison.a, comparison.b };
+    var found: [2]?Side = .{ null, null };
+    for (sides, &found) |side, *each| {
+        if (side == 0) continue;
+        const value = sideOf(defined, side);
+        for (candidates, 0..) |candidate, k| {
+            if (candidate.induction == null) continue;
+            if (value == candidate.basis) each.* = .{ .candidate = @intCast(k), .on_def = false };
+            if (value == candidate.back) each.* = .{ .candidate = @intCast(k), .on_def = true };
+        }
+    }
+    const limit_rhs = found[0] != null;
+    const ind = found[0] orelse found[1] orelse return null;
+    const limit = sides[if (limit_rhs) 1 else 0];
+    if (limit == 0) return null;
+    return .{ .cmp = shape.cmp, .ind = ind, .limit_rhs = limit_rhs, .limit = limit };
+}
+
+/// A picked comparison's limit where it is a constant
+/// (nir_scalar_is_const).
+fn constantLimit(work: *const Work, defined: *const [most_ids]Defined, picked: Picked) ?u32 {
+    const at = sideOf(defined, picked.limit);
+    if (at & local_bit != 0 or defined[at].op != .nop) return null;
+    return constantBits(work, at);
+}
+
+/// What `foldable` finds, and whether a header phi has a constant way
+/// back: so, not so, or not known to the walk (since 1.299, found by
+/// review: a value the walk could not read was taken for one that does
+/// not fold).
+const Known = enum { no, yes, unsure };
+
+/// The operands of an operation that folds where each does.
+fn knownBoth(a: Known, b: Known) Known {
+    if (a == .no or b == .no) return .no;
+    if (a == .unsure or b == .unsure) return .unsure;
+    return .yes;
+}
+
+/// What the peel of a loop of one terminator turns on, worked out by
+/// `planLoop`: its condition folded on the first trip, a header phi of a
+/// constant way back, its if the first control flow after the header
+/// block, and whether vtn marks it do-while, its break a way back too
+/// (vtn_structured_cfg.c:1226-1236) (since 1.299).
+const PeelFacts = struct { fold: Known, constant_back: Known, first: bool, do_while: bool };
+
+/// Whether nir_opt_loop peels a loop of one terminator's first trip,
+/// ahead of nir_opt_loop_unroll (opt_loop_peel_initial_break,
+/// nir_opt_loop.c:412-495): where its if is the first control flow after
+/// the header block, and should_peel_initial_break takes it (:352-410).
+/// None of a do-while loop; else a header phi of a constant way back, or
+/// the condition folded and work past the if, which the update of a test
+/// of the phi is. Unsure where `planLoop` cannot tell: another selection
+/// ahead of the if, the test of the update def, the work past the if
+/// then not known, or what `foldable` does not know (since 1.299). Of
+/// LoopControl's Unroll, which process_loops unrolls whatever is peeled,
+/// `oneTerminator` does not ask; `Loop.peels` says whether nir_opt_loop
+/// peels it away.
+const Peel = enum { no, yes, unsure };
+
+fn peelOf(facts: PeelFacts, on_def: bool) Peel {
+    if (facts.do_while) return .no;
+    // A constant way back, or work past the if and the condition folded
+    // (:370-377): the work not known on the update def.
+    const by_fold: Known = if (facts.fold == .yes and on_def) .unsure else facts.fold;
+    const takes: Known = if (facts.constant_back == .yes or by_fold == .yes) .yes else if (facts.constant_back == .no and by_fold == .no) .no else .unsure;
+    return switch (takes) {
+        .no => .no,
+        .yes => if (facts.first) .yes else .unsure,
+        .unsure => .unsure,
+    };
+}
+
+/// A loop of one terminator, of `trips` as find_trip_count counts that
+/// terminator where it is, at the top of the body (since 1.299). Peeled,
+/// the loop is in do-while form, its terminator at its end on the update
+/// def, and its count one less (calculate_iterations' trip_offset,
+/// nir_loop_analyze.c:957-969). Over max_unroll_iterations, Mesa keeps it
+/// a loop (check_unrolling_restrictions, nir_opt_loop_unroll.c:898-931).
+/// An Unroll loop control it unrolls at any count (:901-902), peeled or
+/// not, which the peel only takes trips off: unrolled here past the
+/// limits, within the walk's own (since 1.299, found by review: until
+/// then it was kept past them where the peel was not sure, and refused
+/// where it was unsure). Within, process_loops unrolls it (:1112-1156):
+/// complex_unroll_single_terminator its count and one more copies, each
+/// of its if (:465-538), simple_unroll where the count is exact
+/// (:104-209), which the same copies come to once the walk has taken out
+/// each if of a known bool. `readUnrolled` unrolls it on the words
+/// (`unroll.unrolled`), and keeps it where a copy's cost is over. Where
+/// the peel is unsure and decides between the two: refused.
+fn oneTerminator(loop: *Loop, trips: u32, peel: Peel, kind: unroll.Kind) Error!void {
+    if (!loop.force and peel == .unsure) {
+        if (trips -| 1 > max_unroll_iterations) loop.over = true;
+        return Error.Branches;
+    }
+    const counted = if (peel == .yes) trips -| 1 else trips;
+    if (!loop.force and counted > max_unroll_iterations) {
+        loop.over = true;
+        return Error.Branches;
+    }
+    if (trips + 1 > most_steps) return Error.Steps;
+    loop.trips = counted;
+    loop.continues = trips + 1;
+    loop.unroll_kind = kind;
+    loop.complex = true;
+    return Error.Branches;
+}
+
+/// The short circuits `logicalOf` reads `id` of, through the logical
+/// operations it is of: a mask of their selections (since 1.299).
+fn shortsOf(defined: *const [most_ids]Defined, shorts: *const Shorts, id: u16, depth: u8) u32 {
+    if (depth == 0) return 0;
+    const at = sideOf(defined, id);
+    if (at == 0 or at & local_bit != 0) return 0;
+    var mask: u32 = 0;
+    for (shorts.phi[0..shorts.phi_count], 0..) |phi, k| {
+        if (phi != at) continue;
+        mask |= @as(u32, 1) << @intCast(shorts.of[k]);
+        mask |= shortsOf(defined, shorts, shorts.values[k][0], depth - 1) | shortsOf(defined, shorts, shorts.values[k][1], depth - 1);
+    }
+    const each = defined[at];
+    switch (each.op) {
+        .logical_and, .logical_or => mask |= shortsOf(defined, shorts, each.a, depth - 1) | shortsOf(defined, shorts, each.b, depth - 1),
+        .logical_not => mask |= shortsOf(defined, shorts, each.a, depth - 1),
+        else => {},
+    }
+    return mask;
+}
+
+/// A constant of the pool's, of any width, or the walk's for an id made
+/// before the loop, a bool's too: a load_const in NIR (since 1.299).
+fn madeConstant(work: *const Work, id: u16) bool {
+    if (isConstant(work, id)) return true;
+    const at = work.step_of[id];
+    return at != none and isConstantStep(work, at);
+}
+
+/// can_constant_fold (nir_opt_loop.c:301-327; since 1.299): whether `id`
+/// is made of constants and of header phis that come in with a constant,
+/// through scalar operations; not known through an inner loop's phis. A short circuit is as
+/// nir_opt_peephole_select leaves it, a bcsel of its two operands, its
+/// arm's operations flattened. A variable the loop does not store into
+/// at its top level is the phi nir_lower_vars_to_ssa makes, or none,
+/// and comes in with what it holds as the loop begins. Not known for
+/// another phi, which may be a bcsel by then, a load of a variable in an
+/// arm, and an operation not read here (since 1.299, found by review:
+/// all three were taken for values that do not fold).
+fn foldable(work: *const Work, defined: *const [most_ids]Defined, shorts: *const Shorts, candidates: []const Candidate, entry: *const Values, id: u16, depth: u8) Known {
+    if (depth == 0) return .unsure;
+    const at = sideOf(defined, id);
+    if (at == 0) return .unsure;
+    if (at & local_bit != 0) {
+        const local = at & ~local_bit;
+        if (work.local_kind[local] != .f32x1) return .unsure;
+        return if (floatBits(work, entry[local][0]) != null) .yes else .no;
+    }
+    for (candidates) |candidate| {
+        if (candidate.basis == at) return if (candidate.init != null or candidate.init_in_words) .yes else .no;
+    }
+    if (logicalOf(defined, shorts, at)) |logical| return knownBoth(foldable(work, defined, shorts, candidates, entry, logical.src[0], depth - 1), foldable(work, defined, shorts, candidates, entry, logical.src[1], depth - 1));
+    const each = defined[at];
+    if (each.op == .nop) return if (madeConstant(work, at)) .yes else .no;
+    const two_operands = comparedOf(each.op) != null or switch (each.op) {
+        .logical_equal, .logical_not_equal, .i_add, .i_sub, .i_mul, .f_add, .f_sub, .f_mul, .bitwise_and, .bitwise_or, .bitwise_xor => true,
+        else => false,
+    };
+    if (two_operands) return knownBoth(foldable(work, defined, shorts, candidates, entry, each.a, depth - 1), foldable(work, defined, shorts, candidates, entry, each.b, depth - 1));
+    return switch (each.op) {
+        .logical_not, .s_negate, .f_negate, .not, .composite_extract => foldable(work, defined, shorts, candidates, entry, each.a, depth - 1),
+        // A load of an input, a push constant or a buffer is an
+        // intrinsic; one of a variable, or through a chain into one, is
+        // not known (`Defined.arm`).
+        .load => if (inputOrBuffer(each.class)) .no else .unsure,
+        else => .unsure,
+    };
+}
+
+/// Whether a load of the storage class `class` is an intrinsic of an
+/// input, a push constant or a buffer, a uniform or a storage buffer in
+/// SPIR-V 1.0's Uniform, of no value known on the first trip (since
+/// 1.299).
+fn inputOrBuffer(class: u8) bool {
+    return switch (class) {
+        @intFromEnum(spirv.StorageClass.input), @intFromEnum(spirv.StorageClass.push_constant), @intFromEnum(spirv.StorageClass.uniform) => true,
+        else => false,
+    };
+}
+
+/// Of an instruction in an arm of glslc's short circuit, the operations
+/// nir_opt_peephole_select counts against v3d's limit of 24 (nir_opt_
+/// peephole_select.c:100-322; nir_to_vir.c:2273-2278), at most four of a
+/// vector each; null where it flattens no arm that holds it, or the walk
+/// does not know it does: a texture's or an image's, a call, a store but
+/// into a variable of the function's own, and a load but of one, of an
+/// input, or of a push constant, which v3dv makes a load_uniform
+/// (lower_load_push_constant, v3dv_pipeline.c:571-580) (since 1.299,
+/// found by review). Unflattened, the loop's terminator is on a phi, of
+/// no trip count. A selection in the arm the pass flattens first, as the
+/// walk does, its phi a bcsel counted with the rest.
+fn armOps(work: *const Work, defined: *const [most_ids]Defined, op: spirv.Op, operands: []const u32) ?u8 {
+    switch (op) {
+        .label, .branch, .selection_merge, .branch_conditional, .access_chain, .composite_extract, .composite_construct, .vector_shuffle, .copy_object => return 0,
+        .load, .store => {
+            const at: usize = if (op == .load) 2 else 0;
+            if (operands.len <= at or operands[at] >= most_ids) return null;
+            const from: u16 = @intCast(operands[at]);
+            if (isLocal(work, from)) return 0;
+            const chain = defined[from];
+            if (chain.op == .access_chain and chain.a & local_bit != 0) return 0;
+            const class = if (chain.op == .access_chain) chain.class else work.class[from];
+            return if (class == @intFromEnum(spirv.StorageClass.input) or class == @intFromEnum(spirv.StorageClass.push_constant)) 0 else null;
+        },
+        .phi, .logical_and, .logical_or, .logical_not, .logical_equal, .logical_not_equal, .select, .i_add, .i_sub, .i_mul, .f_add, .f_sub, .f_mul, .s_negate, .f_negate, .not, .bitwise_and, .bitwise_or, .bitwise_xor, .shift_left_logical, .shift_right_arithmetic, .shift_right_logical, .convert_s_to_f, .convert_u_to_f, .convert_f_to_s, .convert_f_to_u, .bitcast => return 4,
+        else => return if (comparedOf(op) != null) 4 else null,
+    }
+}
+
+/// find_trip_count for a loop's one terminator on a logical operation
+/// (nir_loop_analyze.c:1141-1366; since 1.298). `invert` says the loop
+/// leaves where the operation is false: its terminator, once
+/// opt_if_simplification has moved the break into its then arm, is on
+/// the operation's inot. try_find_trip_count_vars_in_logical_op
+/// (:1079-1131, called at :1172-1187) takes an inot of an iand, the
+/// loop leaving where the comparison it picks is false, and an ior, the
+/// loop leaving where it is true; nir_is_supported_terminator_condition
+/// (nir_loop_analyze.h:107-118) takes neither an iand nor an inot of an
+/// ior, of which there is no trip count. Of the two operands, src0 then
+/// src1, it picks a comparison of two inputs one side of which is an
+/// induction variable, stopping at one of a constant limit, else keeping
+/// the last; the trip count of that alone is the loop's maximum, never
+/// exact (:1180-1186).
+///
+/// Mesa keeps the loop where there is no count (no limiting_terminator,
+/// nir_opt_loop_unroll.c:1112-1114), or one over the limits, and
+/// complex_unroll_single_terminator unrolls it into the count plus one
+/// copies otherwise (:458-545, :1151-1153), which is not done here:
+/// refused. So is a logical test with a second terminator, or with a
+/// loop in it, and one whose operands `logicalOf` and this read
+/// differently from NIR: an inot of a comparison, which nir_opt_algebraic
+/// may fold into one (:745-754), and an unordered comparison, which vtn
+/// makes the inot of an ordered one (vtn_alu.c:953-985).
+fn logicalCount(work: *Work, defined: *const [most_ids]Defined, loop: *Loop, candidates: []const Candidate, logical: Logical, invert: bool, two: bool, facts: PeelFacts, kind: unroll.Kind) Error!void {
+    if (two or loop.has_inner) return Error.Branches;
+    const takes: LogicalOp = if (invert) .iand else .ior;
+    if (logical.op != takes) {
+        loop.uncounted = true;
+        return Error.Branches;
+    }
+    var picked: ?Picked = null;
+    var picked_at: u16 = 0;
+    for (logical.src) |raw| {
+        const src = sideOf(defined, raw);
+        if (src == 0 or src & local_bit != 0) continue;
+        const each = defined[src];
+        if (each.inner or each.op == .logical_not) return Error.Branches;
+        const shape = comparedOf(each.op) orelse continue;
+        if (shape.negate) return Error.Branches;
+        const found = pickedOf(defined, candidates, each, shape) orelse continue;
+        picked = found;
+        picked_at = src;
+        if (constantLimit(work, defined, found) != null) break;
+    }
+    const chosen = picked orelse {
+        loop.uncounted = true;
+        return Error.Branches;
+    };
+    const limit = constantLimit(work, defined, chosen) orelse {
+        // try_find_limit (:557-601) and guess_loop_limit (:399-512):
+        // `loopScan` looks at the limit.
+        loop.uncounted = true;
+        loop.uncounted_test = picked_at;
+        return Error.Branches;
+    };
+    const induction = candidates[chosen.ind.candidate].induction.?;
+    const test_of = Test{ .cmp = chosen.cmp, .limit = limit, .limit_rhs = chosen.limit_rhs, .invert = invert, .on_def = chosen.ind.on_def };
+    const trips = tripCount(test_of, induction) orelse {
+        // calculate_iterations' -1: no limiting terminator (:1333-1339).
+        loop.uncounted = true;
+        return Error.Branches;
+    };
+    loop.in_words = isConstant(work, sideOf(defined, chosen.limit)) and candidates[chosen.ind.candidate].init_in_words;
+    return oneTerminator(loop, trips, peelOf(facts, chosen.ind.on_def), kind);
+}
+
+/// find_trip_count for a loop of no test whose one terminator is a break
+/// at its top level, on a comparison of an induction variable and a
+/// constant (since 1.298). Of an exact count within the limits,
+/// simple_unroll unrolls it (nir_opt_loop_unroll.c:1119-1121), not done
+/// here: refused.
+fn loneCount(work: *Work, defined: *const [most_ids]Defined, loop: *Loop, candidates: []const Candidate, at: u16, invert_in: bool, facts: PeelFacts) Error!void {
+    if (loop.has_inner) return Error.Branches;
+    const comparison = defined[at];
+    if (!comparison.top) return Error.Branches;
+    const shape = comparedOf(comparison.op) orelse return Error.Branches;
+    const invert = if (shape.negate) !invert_in else invert_in;
+    const picked = pickedOf(defined, candidates, comparison, shape) orelse return Error.Branches;
+    const limit = constantLimit(work, defined, picked) orelse return Error.Branches;
+    const induction = candidates[picked.ind.candidate].induction.?;
+    const test_of = Test{ .cmp = picked.cmp, .limit = limit, .limit_rhs = picked.limit_rhs, .invert = invert, .on_def = picked.ind.on_def };
+    const trips = tripCount(test_of, induction) orelse return Error.Branches;
+    loop.in_words = isConstant(work, sideOf(defined, picked.limit)) and candidates[picked.ind.candidate].init_in_words;
+    return oneTerminator(loop, trips, peelOf(facts, picked.ind.on_def), .no_test);
+}
+
 fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, entry: *const Values) Error!void {
     const defined = &work.loop_defined;
     @memset(defined, .{});
@@ -6401,31 +7564,101 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     var heading = false;
     var place: u16 = 0;
     var label = loop.header;
-    var headers: u32 = 0;
+    // A break that ends an arm of a selection at the top level, or is its
+    // branch: a second terminator, of the condition of that selection
+    // (since 1.296).
+    var top_condition: u16 = 0;
+    var second: ?u16 = null;
+    // The ways of that selection, and of its break whether nir_loop_analyze
+    // reads its condition as it is (a break in its then arm) or inverted
+    // (one in its else arm, its then arm empty, which opt_if_simplification
+    // swaps, nir_opt_if.c:740-782); null for a break in an else arm after
+    // a then arm of its own (since 1.298).
+    var top_yes: u32 = 0;
+    var top_no: u32 = 0;
+    var top_merge: u32 = 0;
+    var second_invert: ?bool = null;
+    var shorts: Shorts = .{};
+    // The selections at the top level, and how many of them come ahead
+    // of the loop's terminator: the peel asks for that to be its first
+    // control flow (since 1.299).
+    var top_selections: u32 = 0;
+    var ahead: u32 = 0;
+    // Of each variable, its one store in an arm of a selection at the top
+    // level since its last there, for `Shorts`; null where there is none
+    // or more than one (since 1.298).
+    var arm_store: [most_locals]?ArmStore = @splat(null);
+    var arm_stores: [most_locals]u8 = @splat(0);
+    // The loops in it, and the variables they store into (since 1.293).
+    var inner: InnerLoops = .{};
+    var inner_stored: [most_locals]bool = @splat(false);
+    // The block read is one of a loop in it, its header too; or the
+    // merge block of one.
+    var in_inner = false;
+    var past_inner = false;
+    // The merge block met before the way back, of a loop of no test
+    // (since 1.298).
+    var merge_passed = false;
+    // Of each short circuit, whether nir_opt_peephole_select may leave
+    // its arm a branch, and the operations it counts there (`armOps`;
+    // since 1.299).
+    var short_doubt: u32 = 0;
+    var short_ops: [Shorts.most]u8 = @splat(0);
     while (true) {
         const at: u32 = @intCast(reader.at);
         const instruction = (reader.next() catch return Error.Refused) orelse return Error.Branches;
         const operands = instruction.operands();
         place +|= 1;
+        if (open > 0) if (shorts.selectionOf(merges[0])) |k| {
+            if (armOps(work, defined, instruction.op, operands)) |ops| {
+                short_ops[k] +|= ops;
+                if (short_ops[k] > 24) short_doubt |= std.math.shl(u32, 1, k);
+            } else short_doubt |= std.math.shl(u32, 1, k);
+        };
+        if (merge_passed and back_edges > 0 and (instruction.op == .label or instruction.op == .function_end)) {
+            if (open != 0) return Error.Branches;
+            break;
+        }
         switch (instruction.op) {
             .label => {
                 if (operands.len < 1) return Error.Body;
                 const id = operands[0];
                 if (id == loop.merge) {
+                    // One glslc -O puts before the loop's last blocks, a
+                    // break's, as `loopScan` reads past it (since 1.298).
+                    // Its loop is kept or refused, never unrolled from
+                    // `merge_at`: a test met past it comes after that
+                    // break, `second`, and is refused.
+                    if (back_edges == 0 and leaving == null and !merge_passed) {
+                        loop.merge_at = at;
+                        reader.at = blockEnd(reader) catch return Error.Refused;
+                        merge_passed = true;
+                        continue;
+                    }
                     if (open != 0) return Error.Branches;
                     loop.merge_at = at;
                     break;
                 }
                 if (open > 0 and id == merges[open - 1]) open -= 1;
+                inner.label(id);
+                in_inner = inner.inside() or headsLoop(reader);
+                past_inner = inner.isMerge(id);
                 label = id;
             },
-            .loop_merge => {
-                headers += 1;
-                if (headers > 1) return Error.Branches;
+            // A loop in it, stepped over (since 1.293).
+            .loop_merge => if (label != loop.header) {
+                if (operands.len < 1 or !inner.begin(label, operands[0])) return Error.Branches;
+                loop.has_inner = true;
             },
             .selection_merge => {
                 if (operands.len < 1) return Error.Body;
                 if (open == merges.len) return Error.Branches;
+                if (open == 0 and !in_inner) top_selections += 1;
+                if (open == 0 and !in_inner and shorts.count < Shorts.most) {
+                    shorts.header[shorts.count] = label;
+                    shorts.merge[shorts.count] = operands[0];
+                    shorts.pending = true;
+                }
                 merges[open] = operands[0];
                 open += 1;
                 heading = true;
@@ -6434,18 +7667,46 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             .branch_conditional => {
                 if (heading) {
                     // A selection's: neither way may leave the loop or
-                    // go to its continue target but through its merge.
+                    // go to its continue target but through its merge;
+                    // but for a break of one at the top level (since
+                    // 1.296).
                     heading = false;
                     if (operands.len < 3) return Error.Body;
-                    for (operands[1..3]) |to| {
-                        if (to == loop.merge or to == loop.header) return Error.Branches;
+                    if (open == 1) {
+                        top_condition = try idOf(operands[0]);
+                        top_yes = operands[1];
+                        top_no = operands[2];
+                        top_merge = merges[0];
+                    }
+                    if (shorts.pending) {
+                        shorts.pending = false;
+                        shorts.condition[shorts.count] = try idOf(operands[0]);
+                        shorts.yes[shorts.count] = operands[1];
+                        shorts.no[shorts.count] = operands[2];
+                        shorts.count += 1;
+                    }
+                    for (operands[1..3], 0..) |to, way| {
+                        if (to == loop.merge) {
+                            if (open != 1 or second != null or in_inner) return Error.Branches;
+                            second = top_condition;
+                            second_invert = if (way == 0) false else if (operands[1] == top_merge) true else null;
+                            ahead = top_selections -| 1;
+                            continue;
+                        }
+                        if (to == loop.header) return Error.Branches;
                         if (to == continue_target and merges[open - 1] != continue_target) return Error.Branches;
                     }
                     continue;
                 }
                 // A conditional branch of no selection: the loop's test.
                 // One in an arm, or a second, is a break or a continue
-                // that leaves the loop complex.
+                // that leaves the loop complex. One of a loop in it is
+                // that loop's (since 1.293).
+                if (operands.len >= 3) {
+                    const to_yes = inner.owns(operands[1]);
+                    const to_no = inner.owns(operands[2]);
+                    if (to_yes or to_no) continue;
+                }
                 if (open != 0 or leaving != null or operands.len < 3) return Error.Branches;
                 const yes = operands[1];
                 const no = operands[2];
@@ -6459,12 +7720,18 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             .branch => {
                 if (operands.len < 1) return Error.Body;
                 const to = operands[0];
+                if (inner.owns(to)) continue;
                 if (to == loop.header) {
                     if (open != 0) return Error.Branches;
                     back_edges += 1;
                     back_from = label;
                 } else if (to == loop.merge) {
-                    return Error.Branches;
+                    // The end of an arm of a selection at the top level
+                    // (since 1.296).
+                    if (open != 1 or second != null or in_inner) return Error.Branches;
+                    second = top_condition;
+                    second_invert = if (label == top_yes) false else if (label == top_no and top_yes == top_merge) true else null;
+                    ahead = top_selections -| 1;
                 } else if (to == continue_target and open != 0 and merges[open - 1] != continue_target) {
                     return Error.Branches;
                 }
@@ -6472,11 +7739,19 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             .phi => {
                 if (operands.len < 2) return Error.Body;
                 const id = try idOf(operands[1]);
-                defined[id] = .{ .op = .phi, .order = place, .top = open == 0 };
+                defined[id] = .{ .op = .phi, .order = place, .top = open == 0 and !in_inner and !past_inner, .inner = in_inner or past_inner };
                 if (label == loop.header) {
                     if (operands.len != 6 or phi_count == phis.len) return Error.Branches;
                     phis[phi_count] = .{ .id = id, .values = .{ try idOf(operands[2]), try idOf(operands[4]) }, .parents = .{ operands[3], operands[5] } };
                     phi_count += 1;
+                } else if (open == 0 and !in_inner and !past_inner and operands.len == 6 and shorts.phi_count < Shorts.most) {
+                    // One of two ways at a top-level selection's merge
+                    // block, for `logicalOf` (since 1.298).
+                    if (shorts.selectionOf(label)) |selection| {
+                        const header = shorts.header[selection];
+                        if (operands[3] == header) shorts.addPhi(id, selection, try idOf(operands[2]), try idOf(operands[4]), operands[5]);
+                        if (operands[5] == header) shorts.addPhi(id, selection, try idOf(operands[4]), try idOf(operands[2]), operands[3]);
+                    }
                 }
             },
             .load => {
@@ -6484,18 +7759,42 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                 const id = try idOf(operands[1]);
                 const from = try idOf(operands[2]);
                 var value: u16 = 0;
-                if (isLocal(work, from) and open == 0) {
+                var arm_value: u16 = 0;
+                if (isLocal(work, from) and !in_inner) {
                     const local = work.points[from];
-                    if (!in_arm[local]) value = if (stored[local] == 0) local_bit | local else stored[local];
+                    const reads = if (stored[local] == 0) local_bit | local else stored[local];
+                    if (open == 0 and !in_arm[local]) value = reads;
+                    if (arm_stores[local] == 0) arm_value = reads;
                 }
-                defined[id] = .{ .op = .load, .a = value, .order = place, .top = open == 0 };
+                // The variable it reads, for `fromInner` (since 1.293).
+                const read_of: u16 = if (isLocal(work, from)) local_bit | work.points[from] else 0;
+                // A phi of a short circuit, as vtn reads it (since 1.298):
+                // its variable stored into in one arm alone since its
+                // store at the top level, which `logicalOf` finds the
+                // selection's condition.
+                if (isLocal(work, from) and open == 0 and !in_inner) {
+                    const local = work.points[from];
+                    if (arm_stores[local] == 1) if (arm_store[local]) |each| shorts.addPhi(try idOf(operands[1]), each.selection, stored[local], each.value, each.block);
+                }
+                const class: u8 = if (defined[from].op == .access_chain) defined[from].class else work.class[from];
+                defined[id] = .{ .op = .load, .a = value, .b = read_of, .order = place, .top = open == 0 and !in_inner, .inner = in_inner, .arm = arm_value, .class = class };
             },
             .store => {
                 if (operands.len < 2) return Error.Body;
                 const into = try idOf(operands[0]);
                 if (isLocal(work, into)) {
                     const local = work.points[into];
-                    if (open == 0) stored[local] = try idOf(operands[1]) else in_arm[local] = true;
+                    if (in_inner) inner_stored[local] = true;
+                    if (open == 0 and !in_inner) {
+                        stored[local] = try idOf(operands[1]);
+                        arm_store[local] = null;
+                        arm_stores[local] = 0;
+                    } else {
+                        in_arm[local] = true;
+                        arm_stores[local] +|= 1;
+                        const selection = if (open == 1 and !in_inner) shorts.selectionOf(merges[0]) else null;
+                        arm_store[local] = if (selection) |each| .{ .selection = each, .value = try idOf(operands[1]), .block = label } else null;
+                    }
                 } else if (work.thing[into] == .local_aggregate) {
                     // The whole of an aggregate, or a chain into one whose
                     // index the loop computes: none of its variables is
@@ -6521,29 +7820,31 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     .{ .op = .access_chain, .a = defined[base].a, .b = defined[base].b, .order = place }
                 else
                     .{ .op = .access_chain, .a = if (isLocal(work, base)) local_bit | work.points[base] else 0, .order = place };
+                if (operands[0] < most_ids and work.thing[operands[0]] == .pointer) defined[id].class = work.class[operands[0]];
             },
             .returns, .return_value, .function_end => return Error.Branches,
             else => if (!makesNothing(instruction.op) and operands.len >= 2) {
                 const id = try idOf(operands[1]);
                 const a: u16 = if (operands.len > 2 and operands[2] < most_ids) @intCast(operands[2]) else 0;
                 const b: u16 = if (operands.len > 3 and operands[3] < most_ids) @intCast(operands[3]) else 0;
-                defined[id] = .{ .op = instruction.op, .a = a, .b = b, .order = place, .top = open == 0 };
+                defined[id] = .{ .op = instruction.op, .a = a, .b = b, .order = place, .top = open == 0 and !in_inner, .inner = in_inner };
             },
         }
     }
-    const test_branch = leaving orelse return Error.Branches;
+    // With no test, a break at the top level is the loop's one terminator
+    // (since 1.298).
+    if (leaving == null and (second == null or second_invert == null)) return Error.Branches;
     if (back_edges != 1) return Error.Branches;
 
     // Each candidate for a basic induction variable: a header phi, or a
     // variable stored into at the top level, which nir_lower_vars_to_ssa
     // makes one. Its value on the way in, and the id of its way back.
-    const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null };
     var candidates: [most_settled + most_locals]Candidate = undefined;
     var count: u32 = 0;
     for (phis[0..phi_count]) |phi| {
         const in_side: usize = if (phi.parents[0] == loop.entered_from) 0 else if (phi.parents[1] == loop.entered_from) 1 else return Error.Branches;
         if (phi.parents[1 - in_side] != back_from) return Error.Branches;
-        candidates[count] = .{ .basis = phi.id, .init = constantBits(work, phi.values[in_side]), .back = resolved(defined, phi.values[1 - in_side]) };
+        candidates[count] = .{ .basis = phi.id, .init = constantBits(work, phi.values[in_side]), .back = resolved(defined, phi.values[1 - in_side]), .init_in_words = isConstant(work, phi.values[in_side]) };
         count += 1;
     }
     for (0..most_locals) |local| {
@@ -6558,10 +7859,19 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // is an iadd or an fadd of its negation by then: nir_opt_algebraic
     // lowers the two (nir_opt_algebraic.py:2401-2402) and folds the
     // negation.
-    var constant_back = false;
+    // has_phi_with_constant_src (nir_opt_loop.c:331-350): of any width, a
+    // bool's too. A variable whose last store, at the top level, is a
+    // constant may be one, where an arm stores into it too; a candidate's
+    // is one (since 1.299, found by review).
+    var constant_back: Known = .no;
+    for (0..most_locals) |local| {
+        if (stored[local] == 0) continue;
+        const back = resolved(defined, stored[local]);
+        if (back & local_bit == 0 and defined[back].op == .nop and madeConstant(work, back)) constant_back = .unsure;
+    }
     for (candidates[0..count]) |*candidate| {
         const back = candidate.back;
-        if (back & local_bit == 0 and defined[back].op == .nop and constantBits(work, back) != null) constant_back = true;
+        if (back & local_bit == 0 and defined[back].op == .nop and madeConstant(work, back)) constant_back = .yes;
         const init = candidate.init orelse continue;
         if (back & local_bit != 0) continue;
         const of = defined[back];
@@ -6592,21 +7902,52 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // find_trip_count: the test's comparison, an inot of one unwrapped,
     // one side an induction variable or its update def, the other a
     // constant (get_induction_and_limit_vars, :1050-1077, the left side
-    // first).
-    var invert = test_branch.no == loop.merge;
-    var at = resolved(defined, test_branch.condition);
+    // first). An inot of an inot is what it inverts
+    // (nir_opt_algebraic.py:1736; one inot unwrapped before 1.298).
+    var invert = if (leaving) |test_branch| test_branch.no == loop.merge else second_invert.?;
+    var at = resolved(defined, if (leaving) |test_branch| test_branch.condition else second.?);
     if (at & local_bit != 0) return Error.Branches;
-    if (defined[at].op == .logical_not and defined[at].top) {
+    while (defined[at].op == .logical_not and defined[at].top) {
         at = resolved(defined, defined[at].a);
         if (at & local_bit != 0) return Error.Branches;
         invert = !invert;
     }
+    const fold = foldable(work, defined, &shorts, candidates[0..count], entry, at, 16);
+    if (loop.force and fold != .no) loop.peels = true;
+    // What the peel turns on (since 1.299): whether the terminator's if is
+    // the first control flow after the header block once
+    // nir_opt_peephole_select has flattened the short circuits of its
+    // condition, and its condition is folded on the first trip. Whether
+    // another selection ahead of it is flattened is not known here. A
+    // test at the header has only its condition's selections ahead of
+    // it. A test whose other way is back to the header is a do-while
+    // loop's.
+    if (leaving == null or logicalOf(defined, &shorts, at) != null) {
+        const used = shortsOf(defined, &shorts, at, 16);
+        // A short circuit of the condition nir_opt_peephole_select may
+        // not flatten: the terminator's condition a phi, of no trip
+        // count, or not known to be (since 1.299, found by review).
+        if (used & short_doubt != 0) return Error.Branches;
+        const do_while = if (leaving) |test_branch| (if (test_branch.yes == loop.merge) test_branch.no else test_branch.yes) == loop.header else false;
+        var first = true;
+        for (0..ahead) |selection| {
+            if (used & std.math.shl(u32, 1, selection) == 0) first = false;
+        }
+        const facts = PeelFacts{
+            .fold = fold,
+            .constant_back = constant_back,
+            .first = first,
+            .do_while = do_while,
+        };
+        if (logicalOf(defined, &shorts, at)) |logical| return logicalCount(work, defined, loop, candidates[0..count], logical, invert, second != null and leaving != null, facts, if (leaving != null) .kept_test else .no_test);
+        return loneCount(work, defined, loop, candidates[0..count], at, invert, facts);
+    }
+    const test_branch = leaving.?;
     const comparison = defined[at];
     if (!comparison.top) return Error.Branches;
     const shape = comparedOf(comparison.op) orelse return Error.Branches;
     if (shape.negate) invert = !invert;
     const sides: [2]u16 = if (shape.swap) .{ comparison.b, comparison.a } else .{ comparison.a, comparison.b };
-    const Side = struct { candidate: u32, on_def: bool };
     var found: [2]?Side = .{ null, null };
     for (sides, &found) |side, *each| {
         if (side == 0) continue;
@@ -6617,6 +7958,27 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             if (value == candidate.back) each.* = .{ .candidate = @intCast(k), .on_def = true };
         }
     }
+    // A side that would be an induction variable but for a loop in this
+    // one that steps it, against a constant: Mesa unrolls that loop
+    // first, which may make it one (nir_opt_loop_unroll.c:1008-1013). No
+    // count while that loop may be kept, which keeps this one; refused
+    // where it was unrolled and this one is to be (since 1.293).
+    if (found[0] == null and found[1] == null and loop.has_inner) {
+        for (sides, 0..) |side, k| {
+            const other = sides[1 - k];
+            if (side == 0 or other == 0) continue;
+            const value = resolved(defined, side);
+            const steps_inner = fromInner(defined, &inner_stored, value, 0) or for (candidates[0..count]) |candidate| {
+                if (candidate.basis == value and fromInner(defined, &inner_stored, candidate.back, 8)) break true;
+            } else false;
+            const limit_of = resolved(defined, other);
+            if (steps_inner and limit_of & local_bit == 0 and defined[limit_of].op == .nop and constantBits(work, limit_of) != null) {
+                if (work.unroll_nested.has(loop.header)) return Error.Refused;
+                loop.inner_steps = true;
+                return Error.Branches;
+            }
+        }
+    }
     const limit_rhs = found[0] != null;
     const ind = found[0] orelse found[1] orelse return Error.Branches;
     const limit_id = sides[if (limit_rhs) 1 else 0];
@@ -6624,12 +7986,42 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     const limit_at = resolved(defined, limit_id);
     if (limit_at & local_bit != 0 or defined[limit_at].op != .nop) return Error.Branches;
     const limit = constantBits(work, limit_at) orelse return Error.Branches;
+    loop.in_words = isConstant(work, limit_at) and candidates[ind.candidate].init_in_words;
     const induction = candidates[ind.candidate].induction.?;
     const update_order = defined[candidates[ind.candidate].back].order;
 
     const straight = !selection_before;
     const last = (if (test_branch.yes == loop.merge) test_branch.no else test_branch.yes) == loop.header;
     const test_of = Test{ .cmp = shape.cmp, .limit = limit, .limit_rhs = limit_rhs, .invert = invert, .on_def = true };
+    // The second terminator's test: one of a phi is no trivial loop if,
+    // and the loop complex (find_loop_terminators, nir_loop_analyze.c:
+    // 369-372); one of an induction variable and a constant has a trip
+    // count of its own, which find_trip_count counts (:1141-1366), the
+    // loop simple_unroll's with the if in each copy: refused. A
+    // variable's is a phi where the loop stores into it, as
+    // nir_lower_vars_to_ssa leaves it, and the value it came in with
+    // where it does not (since 1.296).
+    if (second) |condition| {
+        var at_second = resolved(defined, condition);
+        if (at_second & local_bit == 0 and defined[at_second].op == .logical_not) at_second = resolved(defined, defined[at_second].a);
+        if (at_second & local_bit != 0) {
+            const local = at_second & ~local_bit;
+            if (stored[local] != 0 or in_arm[local] or inner_stored[local]) return Error.Branches;
+        } else if (defined[at_second].op == .phi) {
+            return Error.Branches;
+        } else if (comparedOf(defined[at_second].op) != null) {
+            const both = [2]u16{ defined[at_second].a, defined[at_second].b };
+            for (both, 0..) |side, k| {
+                if (side == 0 or both[1 - k] == 0) continue;
+                const value = resolved(defined, side);
+                const other = resolved(defined, both[1 - k]);
+                const counted = for (candidates[0..count]) |candidate| {
+                    if (candidate.induction != null and (value == candidate.basis or value == candidate.back)) break true;
+                } else false;
+                if (counted and other & local_bit == 0 and defined[other].op == .nop and constantBits(work, other) != null) return Error.Branches;
+            }
+        }
+    }
     if (straight and !last and !ind.on_def and update_order > test_branch.order) {
         // A for or a while loop: its first test peeled, constant here,
         // and the loop in do-while form, the test of the update def. One
@@ -6644,18 +8036,876 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
         }
         loop.trips = tripCount(test_of, induction) orelse return Error.Branches;
         loop.continues = loop.trips + 1;
+    } else if (second != null) {
+        // A do-while loop's or one of no peel: which terminator is the
+        // second turns on what nir_opt_loop peels, not done here.
+        return Error.Branches;
     } else if (last and ind.on_def) {
         // A do-while loop, its test the last of it. One whose header has
         // a phi of a constant way back, or that asks to be unrolled, is
         // peeled as well where the test is its first control flow
         // (should_peel_initial_break, nir_opt_loop.c:352-410), which is
         // not done here.
-        if (straight and (loop.force or constant_back)) return Error.Branches;
+        if (straight and (loop.force or constant_back != .no)) return Error.Branches;
         loop.trips = tripCount(test_of, induction) orelse return Error.Branches;
         loop.continues = loop.trips;
     } else return Error.Branches;
-    if (!loop.force and loop.trips > max_unroll_iterations) return Error.Branches;
+    if (!loop.force and loop.trips > max_unroll_iterations) {
+        // Kept a loop (check_unrolling_restrictions, process_loops,
+        // nir_opt_loop_unroll.c:924-930, :1116-1117; since 1.291).
+        loop.over = true;
+        return Error.Branches;
+    }
     if (loop.continues > most_steps) return Error.Steps;
+    // complex_unroll's: `readUnrolled` unrolls it on the words (since
+    // 1.296). With a loop in it, process_loops unrolls it only in a pass
+    // after the one that unrolled the loops in it (has_nested_loop,
+    // nir_opt_loop_unroll.c:1112-1114, :1157): `keptPlanOf` keeps it for
+    // them, and once the walk finds it keeps none (`Work.unnested`), or
+    // a loop in it was unrolled on the words, it is unrolled.
+    if (second != null) {
+        if (loop.has_inner and !work.unroll_nested.has(loop.header)) {
+            loop.complex_waits = true;
+            return Error.Branches;
+        }
+        loop.complex = true;
+        return Error.Branches;
+    }
+}
+
+/// A loop Mesa keeps a nir_loop, which `read` reads once (since 1.291):
+/// its merge block, its continue target, and the variables of the
+/// function's own it stores into, each a phi in its header once
+/// nir_lower_vars_to_ssa has run.
+const KeptPlan = struct {
+    merge: u32,
+    continue_target: u32,
+    stored: std.StaticBitSet(most_locals) = .initEmpty(),
+    /// Kept for the loops in it alone until the walk has read them
+    /// (since 1.293).
+    nested: bool = false,
+    /// complex_unroll's, of a count of one: unrolled once the walk has
+    /// read the loops in it, whether it kept one or not (since 1.297).
+    once: bool = false,
+};
+
+/// The loop whose header's instructions start at `header_at`, where Mesa
+/// keeps it a loop and `read` reads it once (since 1.291); null where
+/// that block is no loop's header, or where the loop is one `planLoop`
+/// unrolls or refuses as before.
+///
+/// Mesa keeps a loop asked not to be unrolled, whatever its shape
+/// (process_loops, nir_opt_loop_unroll.c:1024); one whose trip count or
+/// whose cost is over check_unrolling_restrictions' limits (:924-930,
+/// :1116-1117), which `planLoop` finds of the trip count and
+/// `checkLoopCost` of the cost, a walk before; and one nir_loop_analyze
+/// finds no limiting terminator of, which no wrapper_unroll or
+/// partial_unroll takes either (:1070-1089, :1112-1114). Of the last, the
+/// loops read here are the ones each break of is on a comparison one side
+/// of which a push constant's or a uniform buffer's word is
+/// (`uncountedTest`): find_trip_count finds no constant limit there, no
+/// minimum or maximum of one, and nir_unsigned_upper_bound, which has no
+/// case for either load, no bound (try_find_limit, nir_loop_analyze.c:
+/// 558-601), so the terminator's trip count is unknown (:1222-1235). One
+/// that indexes an array of an input, an output, a variable of its own
+/// or an image by a value it computes is not: guess_loop_limit may take
+/// the array's length for the count and partial_unroll it (:1228-1231).
+fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came_from: u32, entry: *const Values) ?KeptPlan {
+    var reader = spirv.Reader{ .words = words, .at = header_at };
+    const operands = while (reader.next() catch return null) |instruction| switch (instruction.op) {
+        .loop_merge => break instruction.operands(),
+        .branch, .branch_conditional, .returns, .return_value, .kill, .switch_on, .@"unreachable", .label, .function_end => return null,
+        else => {},
+    } else return null;
+    if (operands.len < 3) return null;
+    const control = operands[2];
+    if (control & ~loop_controls != 0) return null;
+    var plan: KeptPlan = .{ .merge = operands[0], .continue_target = operands[1] };
+    var uncounted_test: u16 = 0;
+    // Asked not to be unrolled, or found over the cost by a walk before.
+    var any = control & loop_dont_unroll != 0 or work.keep_costly.has(header);
+    if (!any) {
+        var trial: Loop = .{
+            .header = header,
+            .merge = plan.merge,
+            .header_at = header_at,
+            .entered_from = came_from,
+            .force = control & loop_unroll != 0,
+            .from = @intCast(work.step_count),
+        };
+        // A loop in it that process_loops keeps keeps this one, unless it
+        // breaks after its first trip (has_nested_loop, nir_opt_loop_unroll.c:
+        // 1108-1114). Which loops in it are kept the walk finds as it reads
+        // them, with this one's phis not known, as Mesa's first pass
+        // looks at them before this one; where it keeps none, it reads
+        // the module again, this loop unrolled (`Work.unnested`). So for
+        // one it would unroll, or whose count waits on a loop in it; one
+        // of no count is kept whatever is in it (since 1.293).
+        const counted = if (planLoop(work, words, &trial, plan.continue_target, entry)) |_| true else |err| if (err != Error.Branches) return null else false;
+        if (!counted and trial.peels) return null;
+        uncounted_test = trial.uncounted_test;
+        const waits = if (counted) trial.trips > 1 else trial.inner_steps or trial.complex_waits;
+        if (trial.has_inner and !work.unroll_nested.has(header) and waits) {
+            plan.nested = true;
+            plan.once = !counted and trial.complex_waits and trial.trips <= 1;
+            any = true;
+        } else if (counted) return null else any = trial.over or trial.uncounted;
+    }
+    if (!loopScan(work, words, header, header_at, &plan, any, uncounted_test)) return null;
+    return plan;
+}
+
+/// The words of a loop kept, read through once for `keptPlanOf`: the
+/// variables it stores into; that it has one way back, no loop, return,
+/// discard or switch in it, no array indexed but a buffer's, and no
+/// variable of its own but a scalar's or a vector's stored; and that
+/// each break is on a test `uncountedTest` or `inductionFree` passes,
+/// where `any` does not say every shape is kept.
+///
+/// A break in a selection in an arm of the loop's own makes the loop
+/// complex: find_loop_terminators finds a jump in a top-level if besides
+/// a break that ends one of its arms (nir_is_trivial_loop_if,
+/// nir_loop_analyze.h:80-94) and gives none, so no terminator limits the
+/// loop and process_loops keeps it (nir_loop_analyze.c:357-363;
+/// nir_opt_loop_unroll.c:1069-1112; since 1.292).
+fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: *KeptPlan, any: bool, uncounted_test: u16) bool {
+    const defined = &work.loop_defined;
+    @memset(defined, .{});
+    var stores: Stores = .{};
+    var complex = false;
+    var reader = spirv.Reader{ .words = words, .at = header_at };
+    var merges: [most_nesting]u32 = undefined;
+    var conditions: [most_nesting]u16 = undefined;
+    var open: u32 = 0;
+    var heading: bool = false;
+    var label = header;
+    var back_edges: u32 = 0;
+    var tests: [most_kept]u16 = undefined;
+    var test_count: u32 = 0;
+    // A merge block met before the way back, which the walk reads past it
+    // (`blockEnd`): the loop's blocks end at the way back's.
+    var merge_passed = false;
+    // The loops in it, and whether the block read is one of theirs, its
+    // header too, or the merge block of one (since 1.293).
+    var inner: InnerLoops = .{};
+    var in_inner = false;
+    var past_inner = false;
+    while (true) {
+        const instruction = (reader.next() catch return false) orelse return false;
+        const operands = instruction.operands();
+        if (merge_passed and back_edges > 0 and (instruction.op == .label or instruction.op == .function_end)) {
+            if (open != 0) return false;
+            break;
+        }
+        switch (instruction.op) {
+            .label => {
+                if (operands.len < 1) return false;
+                const id = operands[0];
+                if (id == plan.merge) {
+                    if (back_edges == 0) {
+                        reader.at = blockEnd(reader) catch return false;
+                        merge_passed = true;
+                        continue;
+                    }
+                    if (open != 0) return false;
+                    break;
+                }
+                if (open > 0 and id == merges[open - 1]) open -= 1;
+                inner.label(id);
+                in_inner = inner.inside() or headsLoop(reader);
+                past_inner = inner.isMerge(id);
+                label = id;
+            },
+            // A loop in it, stepped over (since 1.293).
+            .loop_merge => if (label != header) {
+                if (operands.len < 1 or !inner.begin(label, operands[0])) return false;
+            },
+            .selection_merge => {
+                if (operands.len < 1 or open == merges.len) return false;
+                merges[open] = operands[0];
+                open += 1;
+                heading = true;
+            },
+            .branch_conditional => {
+                if (operands.len < 3) return false;
+                const condition = idOf(operands[0]) catch return false;
+                const out = operands[1] == plan.merge or operands[2] == plan.merge;
+                if (heading) {
+                    heading = false;
+                    conditions[open - 1] = condition;
+                    if (operands[1] == header or operands[2] == header) return false;
+                    if (out and open > 1) complex = true;
+                } else {
+                    // A loop's in it (since 1.293).
+                    const to_yes = inner.owns(operands[1]);
+                    const to_no = inner.owns(operands[2]);
+                    if (to_yes or to_no) continue;
+                    // The header's test or the latch's, of no selection.
+                    if (open != 0 or !out) return false;
+                    if (operands[1] == header or operands[2] == header) back_edges += 1;
+                }
+                if (out) {
+                    if (test_count == tests.len) return false;
+                    tests[test_count] = condition;
+                    test_count += 1;
+                }
+            },
+            .branch => {
+                if (operands.len < 1) return false;
+                if (inner.owns(operands[0])) continue;
+                if (operands[0] == header) {
+                    if (open != 0) return false;
+                    back_edges += 1;
+                } else if (operands[0] == plan.merge) {
+                    // A break, of the arm of the selection it is in.
+                    if (open == 0 or test_count == tests.len) return false;
+                    if (open > 1) complex = true;
+                    tests[test_count] = conditions[open - 1];
+                    test_count += 1;
+                }
+            },
+            .returns, .return_value, .kill, .switch_on, .@"unreachable", .function_end, .function_call, .copy_memory => return false,
+            // A header phi: its two values (since 1.292).
+            .phi => {
+                if (operands.len < 2) return false;
+                const id = idOf(operands[1]) catch return false;
+                const a: u16 = if (operands.len > 2 and operands[2] < most_ids) @intCast(operands[2]) else 0;
+                const b: u16 = if (operands.len > 4 and operands[4] < most_ids) @intCast(operands[4]) else 0;
+                defined[id] = .{ .op = .phi, .a = a, .b = b, .top = label == header, .inner = in_inner or past_inner };
+            },
+            .access_chain, .in_bounds_access_chain => {
+                if (operands.len < 3) return false;
+                const id = idOf(operands[1]) catch return false;
+                const base = idOf(operands[2]) catch return false;
+                const variable = if (defined[base].op == .access_chain) defined[base].a else base;
+                defined[id] = .{ .op = .access_chain, .a = variable };
+                const class = work.class[variable];
+                const buffer = work.thing[variable] == .variable and (class == @intFromEnum(spirv.StorageClass.uniform) or class == @intFromEnum(spirv.StorageClass.push_constant));
+                for (operands[3..]) |index| {
+                    const index_id = idOf(index) catch return false;
+                    if (!isConstant(work, index_id) and !buffer) return false;
+                }
+            },
+            .load => {
+                if (operands.len < 3) return false;
+                const id = idOf(operands[1]) catch return false;
+                const from = idOf(operands[2]) catch return false;
+                const variable = if (defined[from].op == .access_chain) defined[from].a else from;
+                if (!plainVariable(work, variable)) return false;
+                defined[id] = .{ .op = .load, .a = variable };
+            },
+            .store => {
+                if (operands.len < 2) return false;
+                const into = idOf(operands[0]) catch return false;
+                const variable = if (defined[into].op == .access_chain) defined[into].a else into;
+                if (!plainVariable(work, variable)) return false;
+                const local: ?u16 = if (isLocal(work, variable))
+                    work.points[variable]
+                else if (work.thing[into] == .local_part)
+                    work.points[into]
+                else
+                    null;
+                if (local) |each| {
+                    // A bool's too, ~0 or 0 as any value, its phis
+                    // `isBool`'s (since 1.295; refused before).
+                    plan.stored.set(each);
+                    stores.count[each] +|= 1;
+                    stores.value[each] = idOf(operands[1]) catch 0;
+                    stores.top[each] = open == 0 and !in_inner;
+                } else switch (@as(spirv.StorageClass, @enumFromInt(work.class[variable]))) {
+                    .function, .output, .private => return false,
+                    else => {},
+                }
+            },
+            else => if (!makesNothing(instruction.op) and operands.len >= 2) {
+                const id = idOf(operands[1]) catch return false;
+                const a: u16 = if (operands.len > 2 and operands[2] < most_ids) @intCast(operands[2]) else 0;
+                const b: u16 = if (operands.len > 3 and operands[3] < most_ids) @intCast(operands[3]) else 0;
+                defined[id] = .{ .op = instruction.op, .a = a, .b = b, .top = open == 0 and !in_inner, .inner = in_inner };
+            },
+        }
+    }
+    if (back_edges != 1) return false;
+    // The comparison a logical test picked, of no constant limit
+    // (`logicalCount`; since 1.298).
+    if (uncounted_test != 0 and !inductionFree(work, defined, &stores, uncounted_test)) return false;
+    if (any or complex) return true;
+    for (tests[0..test_count]) |condition| {
+        if (!uncountedTest(work, defined, condition) and !inductionFree(work, defined, &stores, condition)) return false;
+    }
+    return test_count > 0;
+}
+
+/// What `loopScan` finds of each variable of the function's own a kept
+/// loop stores into: how many stores, the value of the last and whether
+/// it is at the loop's top level (since 1.292).
+const Stores = struct {
+    count: [most_locals]u8 = @splat(0),
+    value: [most_locals]u16 = @splat(0),
+    top: [most_locals]bool = @splat(false),
+};
+
+/// Whether a break's condition is a comparison, or its inot, of which
+/// find_trip_count finds no trip count (since 1.292): neither side may be
+/// a basic induction variable (`mayStep`; nir_loop_analyze.c:1205-1210;
+/// get_induction_and_limit_vars, :1051-1077); or one side may, and its
+/// start or step is no constant (`unknownStart`), or the other side is a
+/// limit try_find_limit finds no value of (`limitless`). Both sides that
+/// may step are not taken, nor a logical operation of comparisons, which
+/// try_find_trip_count_vars_in_logical_op looks into (:1079-1138).
+fn inductionFree(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, condition: u16) bool {
+    var at = condition;
+    if (defined[at].op == .logical_not) at = defined[at].a;
+    const each = defined[at];
+    if (comparedOf(each.op) == null or each.a == 0 or each.b == 0) return false;
+    const steps_a = mayStep(work, defined, stores, each.a);
+    const steps_b = mayStep(work, defined, stores, each.b);
+    if (!steps_a and !steps_b) return true;
+    if (steps_a and steps_b) return false;
+    const unsigned = switch (each.op) {
+        .u_less_than, .u_greater_than, .u_greater_than_equal, .u_less_than_equal => true,
+        else => false,
+    };
+    if (!unsigned and unknownStart(work, defined, stores, if (steps_a) each.a else each.b)) return true;
+    return limitless(work, defined, if (steps_a) each.b else each.a);
+}
+
+/// Whether the side of a test that steps is a basic induction variable
+/// whose start or step is no constant, of which find_trip_count finds
+/// no trip count (nir_loop_analyze.c:1288-1300). Of an unsigned test and
+/// an iadd it finds the most trips without the start (:1262-1286), so
+/// one is not taken (since 1.292). What is not known is not either.
+fn unknownStart(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, id: u16) bool {
+    var at = id;
+    if (defined[at].op == .composite_extract) at = defined[at].a;
+    if (at == 0) return false;
+    const basis = basisOf(work, defined, stores, at) orelse found: {
+        const each = defined[at];
+        if (!stepping(each.op)) return false;
+        break :found basisOf(work, defined, stores, each.a) orelse basisOf(work, defined, stores, each.b) orelse return false;
+    };
+    var start_constant = false;
+    var back: u16 = 0;
+    if (basis & local_bit != 0) {
+        const local = basis & ~local_bit;
+        if (stores.count[local] != 1 or !stores.top[local]) return false;
+        back = stores.value[local];
+        const value = work.values[local][0];
+        start_constant = value.step != none and work.steps[value.step].tag == .constant;
+    } else {
+        const phi = defined[basis];
+        const in_a = phi.a != 0 and defined[phi.a].op == .nop;
+        const into = if (in_a) phi.a else phi.b;
+        back = if (in_a) phi.b else phi.a;
+        if (into == 0 or defined[into].op != .nop) return false;
+        const made = work.step_of[into];
+        start_constant = isConstant(work, into) or (made != none and work.steps[made].tag == .constant);
+    }
+    if (back == 0) return false;
+    const update = defined[back];
+    if (!stepping(update.op) or !update.top) return false;
+    const by = if (isBasis(work, defined, stores, update.a, basis)) update.b else if (isBasis(work, defined, stores, update.b, basis)) update.a else return false;
+    if (by == 0 or notUniform(work, defined, stores, by, 0)) return false;
+    return !start_constant or !isConstant(work, by);
+}
+
+/// Whether the other side of a test on an induction variable is a limit
+/// try_find_limit finds no value of (nir_loop_analyze.c:557-601): an ALU
+/// operation of no constants alone, nir_opt_constant_folding's, that is
+/// no minimum or maximum, which alone it looks into; or a load of an
+/// input, a push constant or a buffer, which no ALU makes and
+/// nir_unsigned_upper_bound bounds nothing of. guess_loop_limit then
+/// finds no array the variable indexes (:399-512), as `loopScan` lets
+/// the loop index none but a buffer, which nir_lower_explicit_io has
+/// made load_ubo and load_ssbo by then: v3dv's preprocess_nir lowers
+/// them (v3dv_pipeline.c:415-421), and only v3d_optimize_nir with a
+/// compile unrolls (nir_to_vir.c:2344-2347). Since 1.292.
+fn limitless(work: *const Work, defined: *const [most_ids]Defined, id: u16) bool {
+    var at = id;
+    if (defined[at].op == .composite_extract) at = defined[at].a;
+    if (at == 0) return false;
+    const each = defined[at];
+    switch (each.op) {
+        .nop => {
+            var made = work.step_of[at];
+            if (made == none) return false;
+            if (work.steps[made].tag == .component) made = work.steps[made].a;
+            return switch (work.steps[made].tag) {
+                .input, .push, .ubo, .ubo_indirect, .ssbo, .ssbo_indirect => true,
+                // The walk folds an operation of constants alone.
+                .add, .mul, .sub, .integer, .round_to_int, .negate => for (readsOf(work.steps[made])) |field| {
+                    if (field) |of| if (work.steps[of].tag != .constant) break true;
+                } else false,
+                else => false,
+            };
+        },
+        .load => {
+            if (isLocal(work, each.a)) return false;
+            const class = work.class[each.a];
+            return class == @intFromEnum(spirv.StorageClass.input) or class == @intFromEnum(spirv.StorageClass.push_constant) or class == @intFromEnum(spirv.StorageClass.uniform);
+        },
+        .convert_f_to_s, .convert_f_to_u, .convert_s_to_f, .convert_u_to_f, .f_negate, .s_negate => return each.a != 0 and !isConstant(work, each.a),
+        .i_add, .i_sub, .i_mul, .f_add, .f_sub, .f_mul, .f_div, .bitwise_and, .bitwise_or, .shift_left_logical, .shift_right_arithmetic, .shift_right_logical => return (each.a != 0 and !isConstant(work, each.a)) or (each.b != 0 and !isConstant(work, each.b)),
+        else => return false,
+    }
+}
+
+/// Whether an id may be a basic induction variable of the kept loop
+/// `loopScan` read, or a component of one: a phi of its header or a
+/// variable it stores into, or the value that steps it, where each trip
+/// steps it once at the top level by an iadd, an fadd, an imul, an fmul
+/// or a shift of it and of a value `notUniform` does not say is made of
+/// more than constants and uniform buffers (compute_induction_information,
+/// nir_loop_analyze.c:249-332; is_only_uniform_src, :201-246). What is not
+/// known may be one (since 1.292).
+fn mayStep(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, id: u16) bool {
+    var at = id;
+    if (defined[at].op == .composite_extract) at = defined[at].a;
+    if (at == 0) return true;
+    if (basisOf(work, defined, stores, at)) |basis| return basisSteps(work, defined, stores, basis);
+    const each = defined[at];
+    if (!stepping(each.op)) return false;
+    if (basisOf(work, defined, stores, each.a)) |basis| if (basisSteps(work, defined, stores, basis)) return true;
+    if (basisOf(work, defined, stores, each.b)) |basis| if (basisSteps(work, defined, stores, basis)) return true;
+    return false;
+}
+
+/// A candidate for a basic induction variable: a phi of the loop's
+/// header, by its id, or a variable of the function's own the loop stores
+/// into, by its local with `local_bit`, loaded.
+fn basisOf(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, id: u16) ?u16 {
+    if (id == 0) return null;
+    const each = defined[id];
+    if (each.op == .phi and each.top) return id;
+    if (each.op != .load or !isLocal(work, each.a)) return null;
+    const local = work.points[each.a];
+    if (stores.count[local] == 0) return null;
+    return local_bit | local;
+}
+
+/// Whether a candidate's way back may step it: an Update of it and of
+/// a value not known to be other than uniform, at the loop's top level.
+/// A way back that is a phi, nir_lower_vars_to_ssa's or glslc's of a
+/// selection's arms, may be one phi_instr_as_alu takes (:269-277), and a
+/// variable stored more than once, or into in an arm, may be one too.
+fn basisSteps(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, basis: u16) bool {
+    const back = if (basis & local_bit != 0) back: {
+        const local = basis & ~local_bit;
+        if (stores.count[local] != 1 or !stores.top[local]) return true;
+        break :back stores.value[local];
+    } else back: {
+        // The way back is the value made in the loop; the way in, made
+        // before it, `loopScan` has not defined.
+        const phi = defined[basis];
+        if (phi.a != 0 and defined[phi.a].op != .nop) break :back phi.a;
+        if (phi.b != 0 and defined[phi.b].op != .nop) break :back phi.b;
+        return false;
+    };
+    if (back == 0) return true;
+    const update = defined[back];
+    if (update.op == .phi) return true;
+    if (!stepping(update.op) or !update.top) return false;
+    if (isBasis(work, defined, stores, update.a, basis) and !notUniform(work, defined, stores, update.b, 0)) return true;
+    if (isBasis(work, defined, stores, update.b, basis) and !notUniform(work, defined, stores, update.a, 0)) return true;
+    return false;
+}
+
+fn isBasis(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, id: u16, basis: u16) bool {
+    return if (basisOf(work, defined, stores, id)) |each| each == basis else false;
+}
+
+/// The ALU operations compute_induction_information takes for a step
+/// (nir_loop_analyze.c:282-287); an isub or an fsub of a constant is an
+/// iadd or an fadd of its negation by then (nir_opt_algebraic.py:
+/// 2401-2402).
+fn stepping(op: spirv.Op) bool {
+    return switch (op) {
+        .i_add, .i_sub, .f_add, .f_sub, .i_mul, .f_mul, .shift_left_logical, .shift_right_arithmetic, .shift_right_logical => true,
+        else => false,
+    };
+}
+
+/// Whether an id is known to be made of more than constants and uniform
+/// buffers, which is_only_uniform_src says of nothing else
+/// (nir_loop_analyze.c:201-246): a load of an input or of a push
+/// constant, which v3dv makes a load_uniform (lower_load_push_constant,
+/// v3dv_pipeline.c:571-584), a phi, a sample, or an operation of one.
+/// A variable of the function's own the loop stores into is not known,
+/// nor is an operation of more than two operands.
+fn notUniform(work: *const Work, defined: *const [most_ids]Defined, stores: *const Stores, id: u16, depth: u8) bool {
+    if (id == 0 or depth > 8) return false;
+    const each = defined[id];
+    switch (each.op) {
+        .nop => {
+            const made = work.step_of[id];
+            return made != none and stepNotUniform(work, made, 0);
+        },
+        .phi => return true,
+        .load => {
+            if (isLocal(work, each.a)) {
+                const local = work.points[each.a];
+                if (stores.count[local] != 0) return false;
+                for (0..work.local_kind[local].parts()) |k| {
+                    const value = work.values[local][k];
+                    if (value.step != none and stepNotUniform(work, value.step, 0)) return true;
+                }
+                return false;
+            }
+            const class = work.class[each.a];
+            return class == @intFromEnum(spirv.StorageClass.input) or class == @intFromEnum(spirv.StorageClass.push_constant);
+        },
+        .image_sample_implicit_lod, .image_sample_explicit_lod, .image_sample_dref_implicit_lod, .image_sample_dref_explicit_lod, .image_sample_proj_implicit_lod, .image_sample_proj_explicit_lod, .image_sample_proj_dref_implicit_lod, .image_sample_proj_dref_explicit_lod => return true,
+        .composite_extract, .f_negate, .s_negate, .convert_s_to_f, .convert_u_to_f, .convert_f_to_s, .convert_f_to_u => return notUniform(work, defined, stores, each.a, depth + 1),
+        .i_add, .i_sub, .f_add, .f_sub, .i_mul, .f_mul, .f_div, .vector_times_scalar, .shift_left_logical, .shift_right_arithmetic, .shift_right_logical => return notUniform(work, defined, stores, each.a, depth + 1) or notUniform(work, defined, stores, each.b, depth + 1),
+        else => return false,
+    }
+}
+
+/// `notUniform` of a step the walk made before the loop: an input, a
+/// push constant, a system value, a phi, a sample or a load of memory
+/// other than a uniform buffer is no constant or load_ubo, and an
+/// operation of one is not either.
+fn stepNotUniform(work: *const Work, at: u16, depth: u8) bool {
+    if (depth > 8) return false;
+    const each = work.steps[at];
+    return switch (each.tag) {
+        .constant, .ubo, .ubo_indirect => false,
+        .input, .push, .system, .phi, .loop_phi, .exit_phi, .sample, .sample_compared, .ssbo, .ssbo_indirect, .scratch, .scratch_indirect, .shared, .image_load => true,
+        .component, .construct, .negate, .add, .mul, .sub, .min, .max, .integer, .round_to_int, .compare, .logic, .select => for (readsOf(each)) |field| {
+            if (field) |of| if (stepNotUniform(work, of, depth + 1)) break true;
+        } else false,
+        else => false,
+    };
+}
+
+/// A variable `loopScan` lets a kept loop load or store: a buffer's, the
+/// push constants', an input's, or one of the function's own, or an
+/// output's, that the walk holds the floats of (`isLocal`, a vector's
+/// component too), not an array or a structure, which nir_lower_vars_to_
+/// scratch or the trees hold.
+fn plainVariable(work: *const Work, variable: u16) bool {
+    const class = work.class[variable];
+    if (class == @intFromEnum(spirv.StorageClass.function) or class == @intFromEnum(spirv.StorageClass.output)) {
+        return work.thing[variable] == .variable and isLocal(work, variable);
+    }
+    return true;
+}
+
+/// Whether a break's condition is one find_trip_count finds no trip count
+/// of (`keptPlanOf`): a comparison, or its inot, one side of which a
+/// load of a push constant or of a uniform buffer gives, as its float or
+/// a component of it; or a bool the walk read before the loop, which no
+/// induction variable's phi is (get_induction_and_limit_vars,
+/// nir_loop_analyze.c:1081-1124).
+fn uncountedTest(work: *const Work, defined: *const [most_ids]Defined, condition: u16) bool {
+    var at = condition;
+    if (defined[at].op == .logical_not) at = defined[at].a;
+    const each = defined[at];
+    if (each.op == .nop) {
+        // A bool the walk knows, as OpConstantFalse, is a constant step
+        // (`truthStep`), which nir_opt_dead_cf takes the selection of.
+        const made = work.step_of[at];
+        return made != none and work.steps[made].tag != .constant;
+    }
+    if (comparedOf(each.op) == null) return false;
+    return bufferWord(work, defined, each.a) or bufferWord(work, defined, each.b);
+}
+
+/// Whether an id is a load of a push constant or of a uniform buffer, or
+/// a component of one: in the loop, as `loopScan` found it, or before it,
+/// as the walk made its step.
+fn bufferWord(work: *const Work, defined: *const [most_ids]Defined, id: u16) bool {
+    if (id == 0) return false;
+    var at = id;
+    if (defined[at].op == .composite_extract) at = defined[at].a;
+    if (defined[at].op == .load) {
+        const class = work.class[defined[at].a];
+        return class == @intFromEnum(spirv.StorageClass.uniform) or class == @intFromEnum(spirv.StorageClass.push_constant);
+    }
+    if (defined[at].op != .nop) return false;
+    var source = work.step_of[at];
+    if (source == none) return false;
+    if (work.steps[source].tag == .component) source = work.steps[source].a;
+    return switch (work.steps[source].tag) {
+        .push, .ubo, .ubo_indirect => true,
+        else => false,
+    };
+}
+
+/// A kept loop begun at its header (since 1.291): what each of its phis
+/// brings on the way in, made before it, then its region, and in it a
+/// phi for each float of each of the header's OpPhis and of each
+/// variable it stores into, which nir_lower_vars_to_ssa puts in the
+/// header, its way back set where the body ends (`closeLoop`).
+fn openLoop(work: *Work, loop: *Loop, plan: KeptPlan, words: []const u32) Error!void {
+    if (work.loop_count == most_loops or work.region_count + 1 >= most_regions) return Error.Branches;
+    const Header = struct { id: u16, kind: Kind, in: u16, back: u16 };
+    var header: [most_settled]Header = undefined;
+    var header_count: usize = 0;
+    var reader = spirv.Reader{ .words = words, .at = loop.header_at };
+    while (reader.next() catch return Error.Refused) |instruction| {
+        if (instruction.op != .phi) break;
+        const operands = instruction.operands();
+        if (operands.len != 6 or header_count == header.len) return Error.Branches;
+        const type_id = try idOf(operands[0]);
+        // A phi of bools is not yet.
+        if (work.thing[type_id] == .boolean or work.thing[type_id] == .bool_vector) return Error.Branches;
+        const kind = try kindOf(work, type_id);
+        const in_at: usize = if (operands[3] == loop.entered_from) 2 else if (operands[5] == loop.entered_from) 4 else return Error.Branches;
+        header[header_count] = .{ .id = try idOf(operands[1]), .kind = kind, .in = try operand(work, operands[in_at], kind), .back = try idOf(operands[6 - in_at]) };
+        header_count += 1;
+    }
+    var holds: [most_locals][4]Float = undefined;
+    for (0..work.local_count) |local| {
+        if (!plan.stored.isSet(local)) continue;
+        for (0..work.local_kind[local].parts()) |k| holds[local][k] = try heldOf(work, work.values[local][k]);
+    }
+    loop.parent_region = work.current_region;
+    loop.region = work.region_count + 1;
+    work.region_parent[loop.region] = work.current_region;
+    work.region_count += 1;
+    work.current_region = loop.region;
+    loop.from = @intCast(work.step_count);
+    // A kept loop it is in keeps its phis and its breaks so far, for its
+    // own body past this one (since 1.293).
+    if (work.kept_open == most_loops) return Error.Branches;
+    work.kept_saves[work.kept_open] = .{
+        .phis_from = work.loop_phi_count,
+        .exits = work.exits,
+        .exit_mixed = work.exit_mixed,
+        .exit_values = work.exit_values,
+        .exit_each = work.exit_each,
+        .exit_label = work.exit_label,
+    };
+    work.kept_open += 1;
+    loop.phis_from = work.loop_phi_count;
+    work.exits = 0;
+    work.exit_mixed = .initEmpty();
+    for (header[0..header_count]) |each| {
+        var made = Step{ .tag = .construct, .kind = each.kind };
+        for (0..each.kind.parts()) |k| {
+            made.from[k] = try loopPhi(work, partOf(work, each.in, @intCast(k)), .{ .step = none, .id = each.back, .kind = each.kind, .part = @intCast(k) });
+        }
+        work.step_of[each.id] = if (each.kind == .f32x1) made.from[0] else try put(work, made);
+    }
+    for (0..work.local_count) |local| {
+        if (!plan.stored.isSet(local)) continue;
+        for (0..work.local_kind[local].parts()) |k| {
+            const phi = try loopPhi(work, holds[local][k], .{ .step = none, .local = @intCast(local), .part = @intCast(k) });
+            work.values[local][k] = .{ .step = phi, .part = 0 };
+        }
+    }
+}
+
+/// A header phi of the float `in` on the way in, and of it on the way
+/// back too until `closeLoop` sets that, kept as `back` says.
+fn loopPhi(work: *Work, in: Float, back: LoopPhi) Error!u16 {
+    if (work.loop_phi_count == most_loop_phis) return Error.Branches;
+    var made = Step{ .tag = .loop_phi, .kind = .f32x1, .a = in.step, .b = in.step };
+    made.part[0] = in.part;
+    made.part[1] = in.part;
+    const at = try put(work, made);
+    var each = back;
+    each.step = at;
+    work.loop_phis[work.loop_phi_count] = each;
+    work.loop_phi_count += 1;
+    return at;
+}
+
+/// vtn's nir_jump_break in the arm `side` of a selection in a kept loop
+/// (vtn_emit_break_for_construct, vtn_structured_cfg.c:1131-1143), which
+/// no nir_opt_peephole_select flattens: the selection is kept
+/// (block_check_for_allowed_instrs, nir_opt_peephole_select.c:236), and
+/// the arm is no empty one. What the variables hold is what they hold
+/// past the loop (since 1.291).
+fn keptBreak(work: *Work, selection: *Selection, side: u1, label: u32) Error!void {
+    _ = try put(work, .{ .tag = .loop_break, .kind = .f32x1, .at = noteExit(work, label) });
+    selection.keep();
+    selection.broke[side] = true;
+    selection.empty = false;
+    selection.quiet = false;
+}
+
+/// Whether the next block `reader` reads is `to`, and a loop's header: an
+/// arm's branch into a loop (since 1.293).
+fn loopHeaderNext(reader: spirv.Reader, to: u32) bool {
+    var past = reader;
+    const first = (past.next() catch return false) orelse return false;
+    if (first.op != .label or first.operands().len < 1 or first.operands()[0] != to) return false;
+    return headsLoop(past);
+}
+
+/// Whether the block whose label `reader` has read is a loop's header:
+/// its phis and its test come before its OpLoopMerge, which ends it but
+/// for the branch (since 1.293).
+fn headsLoop(reader: spirv.Reader) bool {
+    var past = reader;
+    while (past.next() catch return false) |each| switch (each.op) {
+        .loop_merge => return true,
+        .label, .branch, .branch_conditional, .switch_on, .returns, .return_value, .kill, .@"unreachable", .function_end => return false,
+        else => {},
+    };
+    return false;
+}
+
+/// Where the block whose label `reader` has read ends: the next label's
+/// place, or the function's end's (since 1.291).
+fn blockEnd(reader: spirv.Reader) Error!u32 {
+    var past = reader;
+    while (past.next() catch return Error.Body) |each| {
+        if (each.op == .label or each.op == .function_end) return @intCast(past.at - each.words.len);
+    }
+    return Error.Body;
+}
+
+/// At a kept loop's way back: its merge block, met before, read next, and
+/// the walk back here past it (since 1.291).
+fn resumeDeferred(reader: *spirv.Reader, deferred_at: *u32, resume_at: *u32) void {
+    if (deferred_at.* == 0) return;
+    resume_at.* = @intCast(reader.at);
+    reader.at = deferred_at.*;
+    deferred_at.* = 0;
+}
+
+/// A kept loop's test of no selection, the way it goes out a break
+/// (since 1.291). vtn makes it a nir_if, the break in the arm that goes
+/// out and nothing in the other (vtn_emit_branch, vtn_structured_cfg.c:
+/// 1165-1260), and where that is the false arm, nir_opt_if's
+/// opt_if_simplification moves it to the true arm, on the condition's
+/// inot (nir_opt_if.c:741-788), which nir_opt_algebraic folds into a
+/// comparison where it can. A kept selection, as `guarded` makes one.
+fn keptTest(work: *Work, condition: u16, out_on_true: bool, label: u32) Error!void {
+    if (work.kept_count == most_kept) return Error.Branches;
+    const exit = noteExit(work, label);
+    const on = if (out_on_true) condition else try put(work, logicOf(.inot, condition, 0));
+    const from: u16 = @intCast(work.step_count);
+    _ = try put(work, .{ .tag = .loop_break, .kind = .f32x1, .at = exit });
+    const split: u16 = @intCast(work.step_count);
+    const marks: [3]u16 = .{
+        try put(work, .{ .tag = .begin_if, .kind = .f32x1, .a = on }),
+        try put(work, .{ .tag = .begin_else, .kind = .f32x1 }),
+        try put(work, .{ .tag = .end_if, .kind = .f32x1 }),
+    };
+    work.kept[work.kept_count] = .{ .from = from, .split = split, .to = split, .false_first = false, .marks = marks };
+    work.kept_count += 1;
+}
+
+/// A break out of the kept loop being read, from the block `label`, and
+/// which of its breaks it is: what the variables hold there is what they
+/// hold past the loop, where its breaks agree (since 1.291). One that
+/// differs between two is a phi past the loop (`closeLoop`; since
+/// 1.292).
+fn noteExit(work: *Work, label: u32) u32 {
+    if (work.exits == 0) {
+        work.exit_values = work.values;
+    } else for (0..work.local_count) |local| for (0..work.local_kind[local].parts()) |k| {
+        const was = work.exit_values[local][k];
+        const now = work.values[local][k];
+        if (was.step != now.step or was.part != now.part) work.exit_mixed.set(local);
+    };
+    if (work.exits < most_exits) {
+        work.exit_each[work.exits] = work.values;
+        work.exit_label[work.exits] = label;
+    }
+    work.exits += 1;
+    return work.exits - 1;
+}
+
+/// A kept loop's way back, where its body ends (since 1.291): each header
+/// phi's float of the way back, the region it was in again, its marks,
+/// and what the variables hold past it, which its breaks left them. One
+/// `named` past it that they differ on holds a phi of each of its floats
+/// past it, nir_lower_vars_to_ssa's in the loop's merge block (since
+/// 1.292).
+fn closeLoop(work: *Work, loop: *Loop, named: std.StaticBitSet(most_locals)) Error!void {
+    for (work.loop_phis[loop.phis_from..work.loop_phi_count]) |each| {
+        const back: Float = if (each.id != 0)
+            partOf(work, try operand(work, each.id, each.kind), each.part)
+        else
+            try heldOf(work, work.values[each.local][each.part]);
+        work.steps[each.step].b = back.step;
+        work.steps[each.step].part[1] = back.part;
+    }
+    // A loop no break leaves is not yet.
+    if (work.exits == 0) return Error.Branches;
+    const mixed = work.exit_mixed.intersectWith(named);
+    if (mixed.count() != 0 and work.exits > most_exits) return Error.Branches;
+    work.current_region = loop.parent_region;
+    const marks: [2]u16 = .{
+        try put(work, .{ .tag = .begin_loop, .kind = .f32x1 }),
+        try put(work, .{ .tag = .end_loop, .kind = .f32x1 }),
+    };
+    work.loops[work.loop_count] = .{ .from = loop.from, .to = marks[0], .marks = marks };
+    work.loop_count += 1;
+    work.exit_loop = marks[0];
+    work.closed_exits = work.exits;
+    work.closed_label = work.exit_label;
+    work.values = work.exit_values;
+    var each = mixed.iterator(.{});
+    while (each.next()) |local| for (0..work.local_kind[local].parts()) |k| {
+        var made = Step{ .tag = .exit_phi, .kind = .f32x1, .a = marks[0], .at = work.exits };
+        for (0..work.exits) |exit| {
+            const brought = try heldOf(work, work.exit_each[exit][local][k]);
+            made.from[exit] = brought.step;
+            made.part[exit] = brought.part;
+        }
+        work.values[local][k] = .{ .step = try put(work, made), .part = 0 };
+    };
+    loop.closed = true;
+    // The kept loop it is in goes on with its own (since 1.293).
+    work.kept_open -= 1;
+    const save = &work.kept_saves[work.kept_open];
+    work.loop_phi_count = save.phis_from;
+    work.exits = save.exits;
+    work.exit_mixed = save.exit_mixed;
+    work.exit_values = save.exit_values;
+    work.exit_each = save.exit_each;
+    work.exit_label = save.exit_label;
+}
+
+/// A phi of a kept loop's merge block, of what its breaks brought: the
+/// one value they agree on (since 1.291), or a phi of each float of
+/// values that differ, each break's by the block it leaves from (since
+/// 1.292), of bools too, ~0 and 0 as nir_lower_bool_to_int32 makes them
+/// (since 1.295).
+fn exitPhiOf(work: *Work, operands: []const u32) Error!void {
+    if (operands.len < 4 or operands.len % 2 != 0) return Error.Branches;
+    const type_id = try idOf(operands[0]);
+    if (work.thing[type_id] == .bool_vector) return Error.Branches;
+    const boolean = work.thing[type_id] == .boolean;
+    const kind: Kind = if (boolean) .f32x1 else try kindOf(work, type_id);
+    var value: u16 = none;
+    var mixed = false;
+    var at: usize = 2;
+    while (at < operands.len) : (at += 2) {
+        const each = if (boolean) try boolOf(work, operands[at]) else try operand(work, operands[at], kind);
+        if (value != none and each != value) mixed = true;
+        value = each;
+    }
+    if (!mixed) {
+        work.step_of[try idOf(operands[1])] = value;
+        return;
+    }
+    if (work.closed_exits > most_exits or operands.len / 2 - 1 != work.closed_exits) return Error.Branches;
+    var brought: [most_exits]u16 = undefined;
+    for (0..work.closed_exits) |exit| {
+        at = 2;
+        const found = while (at < operands.len) : (at += 2) {
+            if (operands[at + 1] == work.closed_label[exit]) break operands[at];
+        } else return Error.Branches;
+        brought[exit] = if (boolean) try boolOf(work, found) else try operand(work, found, kind);
+    }
+    var made = Step{ .tag = .construct, .kind = kind };
+    for (0..kind.parts()) |k| {
+        var phi = Step{ .tag = .exit_phi, .kind = .f32x1, .a = work.exit_loop, .at = work.closed_exits };
+        for (0..work.closed_exits) |exit| {
+            const float = partOf(work, brought[exit], @intCast(k));
+            phi.from[exit] = float.step;
+            phi.part[exit] = float.part;
+        }
+        made.from[k] = try put(work, phi);
+    }
+    work.step_of[try idOf(operands[1])] = if (kind == .f32x1) made.from[0] else try put(work, made);
 }
 
 /// An id through the loads of variables `planLoop` read: the value a load
@@ -6682,7 +8932,7 @@ fn loopCost(work: *const Work, from: u16, to: u16) u32 {
     for (from..to) |at| {
         const each = work.steps[at];
         switch (each.tag) {
-            .constant, .component, .construct, .phi, .begin_if, .begin_else, .end_if => continue,
+            .constant, .component, .construct, .phi, .begin_if, .begin_else, .end_if, .begin_loop, .end_loop, .loop_phi, .loop_break, .exit_phi => continue,
             .input => {
                 cost += each.kind.parts();
                 continue;
@@ -6713,12 +8963,87 @@ fn loopCost(work: *const Work, from: u16, to: u16) u32 {
 }
 
 /// check_unrolling_restrictions' cost (nir_opt_loop_unroll.c:924-928),
-/// once the loop's first trip is made.
-fn checkLoopCost(work: *const Work, loop: *const Loop) Error!void {
+/// once the loop's first trip is made. A loop over it Mesa keeps a loop
+/// (process_loops, :1116-1117): its header is noted for `readStage` to
+/// walk the words again keeping it (since 1.291).
+fn checkLoopCost(work: *Work, loop: *const Loop) Error!void {
     if (loop.force or loop.trips == 0) return;
     const cost = loopCost(work, loop.from, @intCast(work.step_count));
-    if (cost * loop.trips > max_unroll_iterations * loop_unroll_limit) return Error.Branches;
+    if (cost * loop.trips > max_unroll_iterations * loop_unroll_limit) {
+        work.costly = loop.header;
+        return Error.Branches;
+    }
 }
+
+/// The headers of the loops a walk found over check_unrolling_
+/// restrictions' cost, which `keptPlanOf` keeps loops in the next
+/// (since 1.291). Each is found once, so the walks are as many as they
+/// are at most, plus one.
+const CostlyLoops = struct {
+    headers: [most_costly]u32 = @splat(0),
+    count: u32 = 0,
+
+    const most_costly = 8;
+
+    fn has(costly: *const CostlyLoops, header: u32) bool {
+        for (costly.headers[0..costly.count]) |each| if (each == header) return true;
+        return false;
+    }
+
+    /// Whether `header` was added: none where it is there already or the
+    /// list is full.
+    fn add(costly: *CostlyLoops, header: u32) bool {
+        if (header == 0 or costly.has(header) or costly.count == most_costly) return false;
+        costly.headers[costly.count] = header;
+        costly.count += 1;
+        return true;
+    }
+};
+
+/// A loop complex_unroll takes (process_loops, nir_opt_loop_unroll.c:
+/// 1119-1148), as `planLoop` finds it: its header, the copies of its
+/// body, its trip count and one more, and whether it asks to be
+/// unrolled, which check_unrolling_restrictions then lets past its cost
+/// (:901-902; since 1.296).
+const Complex = struct { header: u32 = 0, runs: u32 = 0, force: bool = false, kind: unroll.Kind = .complex, trips: u32 = 0 };
+
+/// The loops `unroll` unrolled on the words, each by its header, the
+/// labels a trip's cost is measured between (`unroll.Unrolled`), its trip
+/// count and whether it asks to be unrolled; and the step the walk was at
+/// where it read the first label (since 1.296).
+const ComplexTrips = struct {
+    first: [most_complex]u32 = @splat(0),
+    measure_from: [most_complex]u32 = @splat(0),
+    measure_to: [most_complex]u32 = @splat(0),
+    trips: [most_complex]u32 = @splat(0),
+    force: [most_complex]bool = @splat(false),
+    from: [most_complex]u16 = @splat(0),
+    count: u32 = 0,
+
+    const most_complex = 8;
+
+    fn has(trips: *const ComplexTrips, header: u32) bool {
+        for (trips.first[0..trips.count]) |each| if (each == header) return true;
+        return false;
+    }
+
+    /// Where the walk reads a block's label: a trip's cost, once it
+    /// reads the second label, measured as `checkLoopCost` measures a trip
+    /// of a loop it unrolls. Over check_unrolling_restrictions' (:924-928),
+    /// process_loops keeps the loop (:1116-1117): the loop's header is
+    /// noted for the words to be read again with it kept.
+    fn reached(work: *Work, label: u32) Error!void {
+        const trips = &work.unrolled;
+        for (0..trips.count) |k| {
+            if (label == trips.measure_from[k]) trips.from[k] = @intCast(work.step_count);
+            if (label != trips.measure_to[k] or trips.force[k]) continue;
+            if (loopCost(work, trips.from[k], @intCast(work.step_count)) * trips.trips[k] > max_unroll_iterations * loop_unroll_limit) {
+                work.complex_costly = trips.first[k];
+                return Error.Branches;
+            }
+        }
+    }
+};
 
 /// A header phi's value for this trip: on the way in, the value of the
 /// block the walk came from; on the way back, the other.
@@ -6776,6 +9101,10 @@ const Selection = struct {
     lone: bool = false,
     collapses: bool = false,
     quiet_no: bool = false,
+    /// Whether the true arm of the last selection nested in it is a block
+    /// NIR has empty: none, or nothing NIR keeps and no constant stored,
+    /// whose load_const would be there (since 1.295).
+    inner_empty: bool = false,
     /// Its SelectionControl, which sets the limit it is flattened under
     /// (since 1.159).
     control: u32 = 0,
@@ -6826,6 +9155,8 @@ const Selection = struct {
     /// held before, on the bool constant, which :1933-1934 take out.
     known: ?bool = null,
     untaken: u32 = 0,
+    /// In a kept loop: the arms a break ends (since 1.291).
+    broke: [2]bool = .{ false, false },
 
     /// An arm holds what is not flattened: the selection is kept a branch
     /// (since 1.171), in a program of any stage (since 1.205), and in an
@@ -7289,6 +9620,13 @@ fn storedMask(work: *const Work, local: u16) u8 {
     return mask;
 }
 
+/// A varying's slot, its location's four floats and its Component, the
+/// order nir_move_output_stores_to_end stores them in
+/// (nir_move_output_stores_to_end.c:86-93; since 1.290).
+fn slotOfVariable(work: *const Work, id: u16) u32 {
+    return @as(u32, work.location[id]) * 4 + work.component[id];
+}
+
 /// nir_lower_io_vars_to_temporaries' copies, where the function ends
 /// (emit_output_copies_impl, nir_lower_io_vars_to_temporaries.c:133-144):
 /// each output the value its variable holds there, so it may be stored
@@ -7324,8 +9662,8 @@ fn copyOutputs(work: *Work) Error!void {
             if (work.sample_mask_local != none and storedMask(work, work.sample_mask_local) != 0) {
                 try output(work, try floatOf(work, work.values[work.sample_mask_local][0]), sample_mask_at);
             }
-            for (work.output, &work.stored) |id, *stored| {
-                if (id != none and storedMask(work, work.points[id]) != 0) stored.* = try outputValue(work, work.points[id]);
+            for (&work.output_floats, &work.stored) |*colour, *stored| {
+                if (try colorOf(work, colour)) |value| stored.* = value;
             }
         },
         .vertex => {
@@ -7339,7 +9677,7 @@ fn copyOutputs(work: *Work) Error!void {
             for (work.output_vars[0..work.output_var_count]) |id| {
                 if (storedMask(work, work.points[id]) == 0) continue;
                 var at = count;
-                while (at > 0 and work.location[sorted[at - 1]] > work.location[id]) : (at -= 1) sorted[at] = sorted[at - 1];
+                while (at > 0 and slotOfVariable(work, sorted[at - 1]) > slotOfVariable(work, id)) : (at -= 1) sorted[at] = sorted[at - 1];
                 sorted[at] = id;
                 count += 1;
             }
@@ -7353,6 +9691,35 @@ fn copyOutputs(work: *Work) Error!void {
         },
         else => {},
     }
+}
+
+/// The colour written of the variables whose floats `colour` names: the
+/// value of the one, or the floats of several at their Components, which
+/// nir_opt_vectorize_io_vars has made one variable (v3dv_pipeline.c:
+/// 383-384), and so one temporary that nir_lower_io_vars_to_temporaries
+/// copies whole, a float none stored into its 0. None where nothing was
+/// stored into any. A colour of fewer than four floats is refused, as a
+/// smaller vector's is (*V3D-only*; since 1.290).
+fn colorOf(work: *Work, colour: *const [4]u16) Error!?u16 {
+    if (std.mem.allEqual(u16, colour, none)) return null;
+    for (colour) |id| if (id == none) return Error.Type;
+    if (colour[0] == colour[3]) {
+        if (storedMask(work, work.points[colour[0]]) == 0) return null;
+        return try outputValue(work, work.points[colour[0]]);
+    }
+    const stored = for (colour) |id| {
+        if (storedMask(work, work.points[id]) != 0) break true;
+    } else false;
+    if (!stored) return null;
+    var floats: [4]u16 = undefined;
+    var k: usize = 0;
+    while (k < 4) {
+        const local = work.points[colour[k]];
+        const value = try outputValue(work, local);
+        for (0..work.local_kind[local].parts()) |j| floats[k + j] = try floatOf(work, partOf(work, value, @intCast(j)));
+        k += work.local_kind[local].parts();
+    }
+    return try vectorOf(work, &floats);
 }
 
 /// Whether an OpStore's pointer is a variable of the function's own, or
@@ -8243,10 +10610,27 @@ fn merge(work: *Work, selection: *Selection, level: u32, read_after: std.StaticB
 /// nir_lower_io_vars_to_temporaries makes (since 1.278). A word that
 /// only looks like a variable's id keeps the variable, as before 1.278.
 fn liveAfter(work: *const Work, words: []const u32, from: u32) std.StaticBitSet(most_locals) {
+    return liveIn(work, words, from, @intCast(words.len));
+}
+
+/// What `liveAfter` names past a kept loop whose merge block was met
+/// before its last block (since 1.291): those the merge block's words
+/// [`deferred_at`, `deferred_end`) name, and those from the word
+/// `resume_at` past the loop's last block on. The loop's own blocks
+/// between them, which the walk read before the merge block, are not
+/// past it.
+fn liveAfterDeferred(work: *const Work, words: []const u32, deferred_at: u32, deferred_end: u32, resume_at: u32) std.StaticBitSet(most_locals) {
+    if (deferred_at == 0) return liveAfter(work, words, resume_at);
+    return liveIn(work, words, deferred_at, deferred_end).unionWith(liveAfter(work, words, resume_at));
+}
+
+/// `liveAfter` of the words from `from` up to `to` or the function's end.
+fn liveIn(work: *const Work, words: []const u32, from: u32, to: u32) std.StaticBitSet(most_locals) {
     var named = std.StaticBitSet(most_locals).initEmpty();
     for (0..work.output_local_count) |local| named.set(local);
     var reader = spirv.Reader{ .words = words, .at = from };
-    while (reader.next() catch return .initFull()) |instruction| {
+    while (reader.at < to) {
+        const instruction = (reader.next() catch return .initFull()) orelse break;
         if (instruction.op == .function_end) break;
         for (instruction.operands(), 0..) |word, k| {
             if (instruction.op == .store and k == 0) continue;
@@ -8466,9 +10850,11 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 ///   1.175); (('fadd', a, a), ('fmul', a, 2.0)) (:274); of `a` and an
 ///   fadd of `a` read once, the other plus `a` times 2.0 (:275; since
 ///   1.175); an fmul by a zero, a zero (:277-278), by 1.0 the other
-///   operand (:292) and by -1.0 its fneg (:296); an fsub as the fadd of an
-///   fneg it is lowered to (:2401), and an fadd of an fneg that fsub, as
-///   the late rules make it (:3868). A vector a rule takes some floats of
+///   operand (:292) and by -1.0 its fneg (:296); an fmul of an fneg the
+///   fneg of the fmul, where something but an fsat reads it (:2409; since
+///   1.288); an fsub as the fadd of an fneg it is lowered to (:2401), and
+///   an fadd of an fneg that fsub, as the late rules make it (:3868). A
+///   vector a rule takes some floats of
 ///   and not the rest is taken a float at a time (`Order.split`), as
 ///   nir_lower_alu_to_scalar has left it.
 /// - (('inot', ('feq(is_used_once)', a, b)), ('fneu', a, b)) and the
@@ -8494,15 +10880,23 @@ fn boolOf(work: *const Work, word: u32) Error!u16 {
 ///   constants and the bools of bool constants are
 ///   nir_opt_constant_folding's, as is a terminate_if of one
 ///   (`Order.fold`).
+/// - Of a flrp, which v3d lowers after its loop (`Order.lerpRule`,
+///   `Order.lowerFlrp`; since 1.288): by 0.0, -0.0 or 1.0, of one value
+///   twice, from 0.0 or -0.0 and to 0.0, of a sum or a product of `a`,
+///   of two sums or two products sharing an operand, by a b2f, and of a
+///   NaN (:317-325, :493-497, :519, :521, :3558-3561); the bcsel of two
+///   flrps alike in two of their three (:3483-3488, `Order.lerpsHoisted`);
+///   and, late, (1.0 - c) + bc of 1.0 + c(b - 1.0) (:4168,
+///   `Order.lerpLate`).
 ///
 /// Not ported: the bcsels made an fmin or fmax, an fabs or an fsqrt, or a
 /// float itself, which want floats proven numbers or not zero (:823-838,
 /// :974-977, :1910-1913, :2510); the inot of an flt or fge made the
 /// opposite, which wants the same (:745-746); the iands and iors of
 /// comparisons sharing a float (:1157-1190) and of iands and iors
-/// (:1796-1797 and others); the bcsels of two of one operation hoisted
-/// (:3483-3496); and an iand or an ior of a bool and its inot (:1727,
-/// :1731).
+/// (:1796-1797 and others); the bcsels of two of one operation but a
+/// flrp hoisted (:3490-3496), and late of two fadds (:4170-4174). An
+/// iand or an ior of a bool and its inot (:1727, :1731) is since 1.294.
 /// Of integers: an iadd of two products or shifts sharing an operand
 /// (:248-249), a shift of three iadds (:732-733), a product of a shift
 /// (:597), the products of a negation and of products reassociated
@@ -8526,8 +10920,12 @@ fn algebraic(work: *Work) Error!void {
         const merged = list.cse(work);
         const rewrote = try list.run(work, false);
         const folded = try list.fold(work);
-        if (!scalarized and !merged and !rewrote and !folded and !flattened) break;
+        const unphied = try list.removePhis(work);
+        if (!scalarized and !merged and !rewrote and !folded and !flattened and !unphied) break;
     }
+    // nir_lower_flrp, once, after v3d_optimize_nir (vir.c:2077-2085;
+    // since 1.288).
+    try list.lowerFlrp(work);
     // v3d's late loop (vir.c:2087-2100): nir_opt_algebraic_late, then
     // nir_opt_constant_folding, nir_opt_dce and nir_opt_cse, until a round
     // of the late rules changes nothing (since 1.276). nir_opt_copy_prop
@@ -8595,7 +10993,11 @@ const Order = struct {
         for (work.kept[0..work.kept_count]) |kept| for (kept.marks) |mark| {
             marked[mark] = true;
         };
-        var laid: [most_kept]bool = @splat(false);
+        // A kept loop's marks around its steps (since 1.291).
+        for (work.loops[0..work.loop_count]) |kept| for (kept.marks) |mark| {
+            marked[mark] = true;
+        };
+        var laid: [most_kept + most_loops]bool = @splat(false);
         list.lay(work, &marked, &laid, 0, @intCast(work.step_count));
         return list;
     }
@@ -8604,14 +11006,32 @@ const Order = struct {
     /// selections begin, the outermost of them, its marks and its arms.
     /// Its arms are steps of `from` to `to`, and so is any selection in
     /// one (`read` puts its marks down there).
-    fn lay(list: *Order, work: *const Work, marked: *const [most_steps]bool, laid: *[most_kept]bool, from: u16, to: u16) void {
+    fn lay(list: *Order, work: *const Work, marked: *const [most_steps]bool, laid: *[most_kept + most_loops]bool, from: u16, to: u16) void {
         var at = from;
         while (true) {
+            // A kept loop that starts here: its marks around its steps
+            // (since 1.291). The outermost of those that start here, and
+            // a selection that starts here too and holds it outside it
+            // (since 1.293).
+            var looped: ?usize = null;
+            for (work.loops[0..work.loop_count], 0..) |kept, k| {
+                if (laid[most_kept + k] or kept.from != at or kept.to > to) continue;
+                if (looped == null or kept.to > work.loops[looped.?].to) looped = k;
+            }
             var outermost: ?usize = null;
             for (work.kept[0..work.kept_count], 0..) |kept, k| {
                 if (laid[k] or kept.from != at or kept.to > to) continue;
                 if (outermost == null or kept.to > work.kept[outermost.?].to) outermost = k;
             }
+            if (looped) |k| if (outermost == null or work.kept[outermost.?].to <= work.loops[k].to) {
+                laid[most_kept + k] = true;
+                const kept = work.loops[k];
+                list.append(kept.marks[0]);
+                list.lay(work, marked, laid, kept.from, kept.to);
+                list.append(kept.marks[1]);
+                at = kept.to;
+                continue;
+            };
             const k = outermost orelse {
                 if (at == to) return;
                 if (!marked[at]) list.append(at);
@@ -8651,7 +11071,7 @@ const Order = struct {
         var at = list.first;
         while (at != none) : (at = list.next[at]) {
             const each = work.steps[at];
-            if (each.tag == .phi) continue;
+            if (each.tag == .phi or each.tag == .loop_phi or each.tag == .exit_phi) continue;
             for (readsOf(each)) |field| if (field) |of| {
                 const tag = work.steps[of].tag;
                 if (tag != .constant and tag != .input) continue;
@@ -8698,6 +11118,13 @@ const Order = struct {
             if (each.tag == .compare or each.tag == .logic) {
                 const value = foldedTruth(work, each) orelse continue;
                 _ = list.replaced(work, at, list.link(work, at, try truthStep(work, value)));
+                progress = true;
+                continue;
+            }
+            // A flrp of constants (since 1.288).
+            if (each.tag == .lerp) {
+                const constant = try foldedLerp(work, each) orelse continue;
+                _ = list.replaced(work, at, list.link(work, at, constant));
                 progress = true;
                 continue;
             }
@@ -8755,12 +11182,24 @@ const Order = struct {
                 .add, .sub, .mul, .min, .max, .set_less => .{ .a = each.a, .b = each.b },
                 .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .sat, .sign => .{ .a = each.a, .b = null },
                 .integer => .{ .a = each.a, .b = if (@as(Integer, @enumFromInt(each.at)).unary()) null else each.b },
+                // A flrp's three are of its kind (since 1.288).
+                .lerp => .{ .a = each.a, .b = null },
                 else => continue,
             };
             if (each.kind.parts() == 1 or work.steps[operands.a].kind != each.kind) continue;
             if (operands.b) |of| if (work.steps[of].kind != each.kind and work.steps[of].kind != .f32x1) continue;
             const first_new = work.step_count;
-            const vector = (if (each.tag == .integer)
+            // Each float the vector's exactness (nir_lower_alu_width.c:113;
+            // since 1.287).
+            work.exact_now = each.exact;
+            work.exact_negation_now = each.exact_negation;
+            defer {
+                work.exact_now = false;
+                work.exact_negation_now = false;
+            }
+            const vector = (if (each.tag == .lerp)
+                try lerpChannelsOf(work, each)
+            else if (each.tag == .integer)
                 try channelsOf(work, Integer, @enumFromInt(each.at), operands.a, operands.b)
             else
                 try channelsOf(work, Tag, each.tag, operands.a, operands.b)) orelse continue;
@@ -8779,6 +11218,16 @@ const Order = struct {
     fn integerBefore(list: *Order, work: *Work, at: u16, op: Integer, a: u16, b: u16) Error!u16 {
         if (try foldedInteger(work, op, a, b)) |constant| return list.link(work, at, constant);
         return list.before(work, at, integerStep(op, work.steps[a].kind, a, b));
+    }
+
+    /// A bool constant put before `at`, as `truthStep` makes one (since
+    /// 1.294).
+    fn truthBefore(list: *Order, work: *Work, at: u16, value: bool) Error!u16 {
+        if (work.pool_count == work.pool.len) return Error.Uniforms;
+        const out = work.pool_count;
+        work.pool[out] = @bitCast(@as(u32, if (value) 0xFFFF_FFFF else 0));
+        work.pool_count += 1;
+        return list.before(work, at, .{ .tag = .constant, .kind = .f32x1, .at = out, .truth = true });
     }
 
     /// A constant of `f` of each word of the constant `from`, put before
@@ -8824,6 +11273,24 @@ const Order = struct {
         for (work.stored) |stored| if (stored != none) {
             reached[stored] = true;
         };
+        // A kept loop's header phi reads its way back's float, later in
+        // the list: the walk goes again until it reaches no more (since
+        // 1.291), as nir_opt_dce's worklist reaches any def a live one
+        // reads (nir_opt_dce.c).
+        var count: usize = 0;
+        while (true) {
+            list.reach(work, &reached);
+            const now = std.mem.count(bool, &reached, &.{true});
+            if (work.loop_count == 0 or now == count) break;
+            count = now;
+        }
+        for (0..work.step_count) |k| {
+            if (!reached[k]) list.gone[k] = true;
+        }
+    }
+
+    /// One walk of `dce`'s back through the list, from what it reached.
+    fn reach(list: *const Order, work: *const Work, reached: *[most_steps]bool) void {
         var at = list.last;
         while (at != none) : (at = list.prev[at]) {
             if (list.removed[at]) continue;
@@ -8838,13 +11305,12 @@ const Order = struct {
             // does not take out (since 1.171): `flattenEmptied` does, once
             // its arms are empty.
             if (each.tag == .begin_if or each.tag == .begin_else or each.tag == .end_if) reached[at] = true;
+            // Nor a kept loop's, nor its breaks (since 1.291).
+            if (each.tag == .begin_loop or each.tag == .end_loop or each.tag == .loop_break) reached[at] = true;
             if (!reached[at]) continue;
             for (readsOf(each)) |field| if (field) |operand_at| {
                 reached[operand_at] = true;
             };
-        }
-        for (0..work.step_count) |k| {
-            if (!reached[k]) list.gone[k] = true;
         }
     }
 
@@ -8884,6 +11350,36 @@ const Order = struct {
         return progress;
     }
 
+    /// nir_opt_remove_phis of a kept loop's header (remove_phis_instr,
+    /// nir_opt_remove_phis.c:95-178): a phi whose way back brings the
+    /// phi itself, or the float its way in brings, is that float, which
+    /// dominates it (since 1.291). Its rematerializing of a way's ALU
+    /// operation and its nested phis are not ported. A phi past a kept
+    /// loop each break of which brings one float is that float (since
+    /// 1.292).
+    fn removePhis(list: *Order, work: *Work) Error!bool {
+        var progress = false;
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const each = work.steps[at];
+            if (each.tag == .exit_phi) {
+                const same = for (1..each.at) |k| {
+                    if (!oneFloat(work, .{ .step = each.from[k], .part = each.part[k] }, .{ .step = each.from[0], .part = each.part[0] })) break false;
+                } else true;
+                if (!same) continue;
+                _ = list.replaced(work, at, try list.floatBefore(work, at, .{ .step = each.from[0], .part = each.part[0] }));
+                progress = true;
+                continue;
+            }
+            if (each.tag != .loop_phi) continue;
+            if (each.b != at and !(each.a == each.b and each.part[0] == each.part[1])) continue;
+            _ = list.replaced(work, at, try list.floatBefore(work, at, .{ .step = each.a, .part = each.part[0] }));
+            progress = true;
+        }
+        return progress;
+    }
+
     /// nir_opt_cse: a step equal to one before it - the same operation of
     /// the same floats, the two of an operation that does not mind their
     /// list either way about - is that one (nir_instrs_equal,
@@ -8916,13 +11412,58 @@ const Order = struct {
                 // in its other arm (since 1.171).
                 if (!dominates(work, earlier, at)) continue;
                 if (!equalSteps(work, work.steps[earlier], work.steps[at])) continue;
+                // The one kept is exact where either was: equalSteps reads
+                // no exactness, and the union is as safe as the two
+                // (nir_instr_set.c:613, :859-864; since 1.287).
+                if (work.steps[at].exact) work.steps[earlier].exact = true;
+                if (work.steps[at].exact_negation) work.steps[earlier].exact_negation = true;
                 replaceUses(work, at, earlier);
                 list.removed[at] = true;
                 progress = true;
                 break;
             }
         }
+        list.negationsShared(work);
         return progress;
+    }
+
+    /// The fnegs nir_opt_cse makes one: a sub here is vtn's fadd(a,
+    /// fneg(b)), its fneg no step of its own, so two subs of one `b` but
+    /// another `a`, or a sub and a negate of it, are two steps where NIR
+    /// has one fneg of `b`. That fneg is the first that dominates the
+    /// others, exact where any was (nir_instr_set.c:859-864), and each
+    /// reads it: so each fneg is as exact as the first of its float that
+    /// dominates it, and that one as each it dominates (since 1.287).
+    fn negationsShared(list: *Order, work: *Work) void {
+        // The first: each dominated one's exactness in it.
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const first = list.firstNegation(work, at) orelse continue;
+            if (negationExact(work, at)) setNegationExact(work, first);
+        }
+        // Then each dominated one: the first's.
+        at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at)) continue;
+            const first = list.firstNegation(work, at) orelse continue;
+            if (negationExact(work, first)) setNegationExact(work, at);
+        }
+    }
+
+    /// The first step before `at` whose fneg is of the floats `at`'s is
+    /// - one SSA value, as two components of one float are
+    /// (`sameValue`) - and that dominates it, or null where there is none
+    /// or `at` has no fneg (since 1.287).
+    fn firstNegation(list: *const Order, work: *const Work, at: u16) ?u16 {
+        const of = negatedOf(work, at) orelse return null;
+        var earlier = list.first;
+        while (earlier != at) : (earlier = list.next[earlier]) {
+            if (!list.present(earlier)) continue;
+            const other = negatedOf(work, earlier) orelse continue;
+            if (sameValue(work, other, of) and dominates(work, earlier, at)) return earlier;
+        }
+        return null;
     }
 
     /// nir_opt_uadd_carry, which v3d runs once after its late loop
@@ -9035,6 +11576,18 @@ const Order = struct {
         }
     }
 
+    /// Whether anything but an fsat reads `at`: is_used_by_non_fsat
+    /// (nir_search_helpers.h:93-110), a store not being an ALU
+    /// instruction (since 1.288).
+    fn usedByNonSat(list: *const Order, work: *const Work, at: u16) bool {
+        if (std.mem.count(u16, &work.stored, &.{at}) != 0) return true;
+        for (work.steps[0..work.step_count], 0..) |user, k| {
+            if (!list.present(@intCast(k)) or user.tag == .sat) continue;
+            for (readsOf(user)) |field| if (field == at) return true;
+        }
+        return false;
+    }
+
     /// How many times the steps still in the program, and the colours
     /// stored, read `at`: what is_used_once counts.
     fn usesOf(list: *const Order, work: *const Work, at: u16) u32 {
@@ -9070,7 +11623,16 @@ const Order = struct {
             const each = queue[head];
             head += 1;
             if (!list.present(each)) continue;
-            const left = (if (late) try list.lateRule(work, each) else try list.rule(work, each)) orelse continue;
+            // What a rule builds is exact where what it matched is
+            // (nir_search.c:335, :423): `at` by default, and what else a
+            // rule matched it adds. A sub's fneg is a variable of each
+            // rule that builds one, so the rule gives it its own (since
+            // 1.287).
+            work.exact_now = work.steps[each].exact;
+            const found = if (late) list.lateRule(work, each) else list.rule(work, each);
+            work.exact_now = false;
+            work.exact_negation_now = false;
+            const left = (try found) orelse continue;
             progress = true;
             for (work.steps[0..work.step_count], 0..) |user, k| {
                 if (!list.present(@intCast(k)) or !computes(user.tag) or !readsStep(user, left)) continue;
@@ -9120,6 +11682,16 @@ const Order = struct {
                     const pairs = [2][2]u16{ .{ each.a, each.b }, .{ each.b, each.a } };
                     for (pairs) |pair| if (isTruth(work, pair[1], !is_and)) return list.replaced(work, at, pair[1]);
                     for (pairs) |pair| if (isTruth(work, pair[1], is_and)) return list.replaced(work, at, pair[0]);
+                    // A bool and its inot (:1727, :1731; since 1.294): an
+                    // iand false, an ior true. vtn's default of a switch
+                    // is the inot of the other cases' ior, and a phi of
+                    // its merge block a variable each case stores.
+                    for (pairs) |pair| {
+                        const other = work.steps[pair[1]];
+                        if (other.tag == .logic and other.at == @intFromEnum(Logic.inot) and other.a == pair[0]) {
+                            return list.replaced(work, at, try list.truthBefore(work, at, !is_and));
+                        }
+                    }
                 },
             },
             .integer => if (try list.addressRule(work, at)) |left| return left,
@@ -9190,9 +11762,11 @@ const Order = struct {
                         return try list.rebuilt(work, at, selectOf(both, n.b, yes));
                     }
                 }
+                if (try list.lerpsHoisted(work, at)) |left| return left;
             },
             .compare => if (try list.truthCompareRule(work, at)) |left| return left,
-            .negate, .abs, .add, .sub, .mul => if (try list.floatRule(work, at)) |left| return left,
+            .negate, .abs, .add, .sub, .mul, .recip => if (try list.floatRule(work, at)) |left| return left,
+            .lerp => if (try list.lerpRule(work, at)) |left| return left,
             else => {},
         }
         return null;
@@ -9268,6 +11842,7 @@ const Order = struct {
     /// was before 1.276 (`floatRule`).
     fn lateRule(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
+        if (each.tag == .add or each.tag == .sub) return list.lerpLate(work, at);
         if (each.tag != .logic) return null;
         const which: Logic = @enumFromInt(each.at);
         if (which == .inot) return null;
@@ -9321,6 +11896,380 @@ const Order = struct {
         return false;
     }
 
+    /// The rules of a flrp (since 1.288), in the order nir_opt_algebraic
+    /// tries them:
+    /// - (('flrp(nnan,nsz)', a, b, 0.0), ('fcanonicalize', a)), and the
+    ///   same of -0.0 (:317-318); of 1.0, `b` (:319).
+    /// - (('~flrp', a, a, b), ('fcanonicalize', a)) (:320).
+    /// - (('flrp(nnan,nsz)', 0.0, a, b), ('fmul', a, b)), and the same of
+    ///   -0.0 (:321-322).
+    /// - (('~flrp', a, ('fadd(is_used_once)', a, b), c), ('fadd', ('fmul',
+    ///   b, c), a)) (:325).
+    /// - (('~flrp@32', a, b, ('b2f', 'c@1')), ('bcsel', c, b, a)) (:493).
+    /// - :325 again of an fadd read more than once (:495).
+    /// - (('~flrp@32', ('fadd(is_used_once)', a, b), ('fadd(is_used_once)',
+    ///   a, c), d), ('fadd', ('flrp', b, c, d), a)) (:496).
+    /// - (('~flrp@32', a, ('fmul(is_used_once)', a, b), c), ('fmul',
+    ///   ('flrp', 1.0, b, c), a)) (:497).
+    /// - :496 of two fmuls, ('fmul', ('flrp', b, c, d), a) (:519).
+    /// - (('~flrp', a, 0.0, c), ('fadd', ('fmul', ('fneg', a), c), a))
+    ///   (:521): of 0.0 alone, as nir_search tells -0.0 apart
+    ///   (nir_search.c:280-288).
+    /// - A NaN constant any of the three, NaN (:3558-3561).
+    /// The `@32` rules are `lower_flrp32`'s (:491-497), which v3dv sets
+    /// (v3dv_pipeline.c:195-196). The fcanonicalize is taken out
+    /// (:161-163), as `floatRule` has it. An fsub is the fadd of its fneg,
+    /// which a variable matches; an fadd is matched either way about, in
+    /// nir_search's order (nir_search.c:358-381). A vector some of whose
+    /// floats a rule of a constant, of `a` twice or of a b2f takes is
+    /// taken a float at a time (`splitLerp`), as `split` takes an fadd's;
+    /// the rules of two operations take a vector whole, as
+    /// `factored`'s does.
+    fn lerpRule(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const x = each.a;
+        const y = each.b;
+        const t = each.from[0];
+        if (allConstant(work, t, isSignedZero)) return list.replaced(work, at, x);
+        if (allConstant(work, t, isFloatOne)) return list.replaced(work, at, y);
+        if (!each.exact and sameValue(work, x, y)) return list.replaced(work, at, x);
+        if (allConstant(work, x, isSignedZero)) return try list.rebuilt(work, at, .{ .tag = .mul, .kind = each.kind, .a = y, .b = t });
+        if (!each.exact) {
+            if (try list.lerpOfSum(work, at, true)) |left| return left;
+            if (each.kind == .f32x1 and isB2f(work, t)) return try list.rebuilt(work, at, selectOf(work.steps[t].a, y, x));
+            if (try list.lerpOfSum(work, at, false)) |left| return left;
+            if (try list.lerpOfTwo(work, at, .add)) |left| return left;
+            if (try list.lerpOfProduct(work, at)) |left| return left;
+            if (try list.lerpOfTwo(work, at, .mul)) |left| return left;
+            if (allConstant(work, y, isPositiveZero)) {
+                const turned = try list.before(work, at, .{ .tag = .negate, .kind = each.kind, .a = x });
+                const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = turned, .b = t });
+                return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = product, .b = x });
+            }
+        }
+        for ([3]u16{ x, y, t }) |of| {
+            if (allConstant(work, of, isNanWord)) return list.replaced(work, at, try list.splatBefore(work, at, each.kind, nan_word));
+        }
+        return list.splitLerp(work, at);
+    }
+
+    /// :325 (`once`) or :495 of the flrp `at`: its `b` an fadd or fsub,
+    /// neither exact, of which one is its `a`.
+    fn lerpOfSum(list: *Order, work: *Work, at: u16, once: bool) Error!?u16 {
+        const each = work.steps[at];
+        const sum = work.steps[each.b];
+        const addends = addendsOf(work, each.b) orelse return null;
+        if (sum.exact or (once and list.usesOf(work, each.b) != 1)) return null;
+        for (0..2) |comb| {
+            const a = addends[comb];
+            const b = addends[1 - comb];
+            if (!isAddend(work, a, each.a)) continue;
+            if (work.steps[b.at].kind != each.kind) return null;
+            const other = try list.addendStepBefore(work, at, b, each.b);
+            const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = other, .b = each.from[0] });
+            return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = product, .b = each.a });
+        }
+        return null;
+    }
+
+    /// :496 (`op` .add) or :519 (.mul) of the flrp `at`: its `a` and `b`
+    /// two fadds or fsubs, or two fmuls, none exact and each read once,
+    /// sharing one operand, which is taken out of the flrp.
+    fn lerpOfTwo(list: *Order, work: *Work, at: u16, comptime op: Tag) Error!?u16 {
+        const each = work.steps[at];
+        const xs = operandsOf(work, each.a, op) orelse return null;
+        const ys = operandsOf(work, each.b, op) orelse return null;
+        if (work.steps[each.a].exact or work.steps[each.b].exact) return null;
+        if (list.usesOf(work, each.a) != 1 or list.usesOf(work, each.b) != 1) return null;
+        for (0..4) |comb| {
+            const shared = xs[comb & 1];
+            const b = xs[1 - (comb & 1)];
+            const c = ys[1 - (comb >> 1)];
+            if (!sameAddend(work, shared, ys[comb >> 1])) continue;
+            for ([3]Addend{ shared, b, c }) |of| if (work.steps[of.at].kind != each.kind) return null;
+            const b_at = try list.addendStepBefore(work, at, b, each.a);
+            const c_at = try list.addendStepBefore(work, at, c, each.b);
+            const inner = try list.before(work, at, lerpStep(each.kind, b_at, c_at, each.from[0]));
+            const a_at = try list.addendStepBefore(work, at, shared, each.a);
+            return try list.rebuilt(work, at, .{ .tag = op, .kind = each.kind, .a = inner, .b = a_at });
+        }
+        return null;
+    }
+
+    /// :497 of the flrp `at`: its `b` an fmul read once, not exact, one of
+    /// whose factors is its `a`.
+    fn lerpOfProduct(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const product = work.steps[each.b];
+        if (product.tag != .mul or product.exact or list.usesOf(work, each.b) != 1) return null;
+        for ([2][2]u16{ .{ product.a, product.b }, .{ product.b, product.a } }) |pair| {
+            if (!sameValue(work, pair[0], each.a)) continue;
+            if (work.steps[pair[1]].kind != each.kind) return null;
+            const unit = try list.splatBefore(work, at, each.kind, @bitCast(@as(f32, 1)));
+            const inner = try list.before(work, at, lerpStep(each.kind, unit, pair[1], each.from[0]));
+            return try list.rebuilt(work, at, .{ .tag = .mul, .kind = each.kind, .a = inner, .b = each.a });
+        }
+        return null;
+    }
+
+    /// An addend as a step, put before `at`: an fsub's second the fneg it
+    /// is, as exact as that fsub's (`exact_negation`); what the rule builds
+    /// after it is as exact as before.
+    fn addendStepBefore(list: *Order, work: *Work, at: u16, of: Addend, sum: u16) Error!u16 {
+        if (!of.turned) return of.at;
+        const kept = work.exact_now;
+        defer work.exact_now = kept;
+        work.exact_now = work.steps[sum].exact_negation;
+        return list.addendBefore(work, at, of);
+    }
+
+    /// A vector flrp some of whose floats a rule of `lerpRule` takes and
+    /// not the whole: nir_lower_alu_to_scalar has made it a flrp a float
+    /// (`split`; since 1.288).
+    fn splitLerp(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        if (each.kind == .f32x1) return null;
+        const parts = each.kind.parts();
+        const folds = for (0..parts) |k| {
+            if (lerpFolds(work, each, @intCast(k))) break true;
+        } else false;
+        if (!folds) return null;
+        var made = Step{ .tag = .construct, .kind = each.kind };
+        for (0..parts) |k| {
+            const x = try list.floatBefore(work, at, operandPart(work, each.a, @intCast(k)));
+            const y = try list.floatBefore(work, at, operandPart(work, each.b, @intCast(k)));
+            const t = try list.floatBefore(work, at, operandPart(work, each.from[0], @intCast(k)));
+            made.from[k] = try list.before(work, at, lerpStep(.f32x1, x, y, t));
+            made.part[k] = 0;
+        }
+        return try list.rebuilt(work, at, made);
+    }
+
+    /// The bcsel of two flrps alike in two of their three, the flrp of
+    /// the bcsel of the third, where one of the two is read once
+    /// (:3483-3488; since 1.288): neither rule is inexact, so an exact
+    /// flrp is taken too and the flrp built is exact where either was
+    /// (nir_search.c:335, :423). The two alike in the first two first,
+    /// then in the first and the third, then in the last two. A bcsel is
+    /// a float (`selectOf`), and so are the flrps it reads.
+    fn lerpsHoisted(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const y = work.steps[each.b];
+        const n = work.steps[each.from[0]];
+        if (y.tag != .lerp or n.tag != .lerp) return null;
+        if (list.usesOf(work, each.b) != 1 and list.usesOf(work, each.from[0]) != 1) return null;
+        work.exact_now = work.exact_now or y.exact or n.exact;
+        if (sameValue(work, y.a, n.a) and sameValue(work, y.b, n.b)) {
+            const inner = try list.before(work, at, selectOf(each.a, y.from[0], n.from[0]));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, y.a, y.b, inner));
+        }
+        if (sameValue(work, y.a, n.a) and sameValue(work, y.from[0], n.from[0])) {
+            const inner = try list.before(work, at, selectOf(each.a, y.b, n.b));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, y.a, inner, y.from[0]));
+        }
+        if (sameValue(work, y.b, n.b) and sameValue(work, y.from[0], n.from[0])) {
+            const inner = try list.before(work, at, selectOf(each.a, y.a, n.a));
+            return try list.rebuilt(work, at, lerpStep(.f32x1, inner, y.b, y.from[0]));
+        }
+        return null;
+    }
+
+    /// (('~fadd@32', 1.0, ('fmul(is_used_once)', c, ('fadd', b, -1.0))),
+    /// ('fadd', ('fadd', 1.0, ('fneg', c)), ('fmul', b, c)),
+    /// 'options->lower_flrp32') (:4168), late, of the fadd or fsub `at`
+    /// (since 1.288): an fsub of a constant is the fadd of the constant's
+    /// fneg, which nir_opt_constant_folding has made a constant. The fadd
+    /// of 1.0 and the fneg is the fsub nir_opt_algebraic_late makes of it
+    /// in its next round (:3868).
+    fn lerpLate(list: *Order, work: *Work, at: u16) Error!?u16 {
+        const each = work.steps[at];
+        const outer = addendsOf(work, at) orelse return null;
+        if (each.exact) return null;
+        for (0..8) |comb| {
+            const unit_addend = outer[comb & 1];
+            const product_addend = outer[1 - (comb & 1)];
+            if (!addendIs(work, unit_addend, 1.0) or product_addend.turned) continue;
+            const product = work.steps[product_addend.at];
+            if (product.tag != .mul or product.exact or list.usesOf(work, product_addend.at) != 1) continue;
+            const factors = [2]u16{ product.a, product.b };
+            const c = factors[(comb >> 1) & 1];
+            const sum_at = factors[1 - ((comb >> 1) & 1)];
+            const inner = addendsOf(work, sum_at) orelse continue;
+            if (work.steps[sum_at].exact) continue;
+            const b = inner[(comb >> 2) & 1];
+            if (!addendIs(work, inner[1 - ((comb >> 2) & 1)], -1.0)) continue;
+            if (work.steps[c].kind != each.kind or work.steps[b.at].kind != each.kind) continue;
+            const unit = try list.splatBefore(work, at, each.kind, @bitCast(@as(f32, 1)));
+            const less = try list.before(work, at, .{ .tag = .sub, .kind = each.kind, .a = unit, .b = c });
+            const b_at = try list.addendStepBefore(work, at, b, sum_at);
+            const times = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = b_at, .b = c });
+            return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = less, .b = times });
+        }
+        return null;
+    }
+
+    /// nir_lower_flrp after v3d's loop of passes (vir.c:2077-2085;
+    /// since 1.288), every flrp being 32 bits and v3dv setting
+    /// `lower_flrp32` (v3dv_pipeline.c:195-196): `always_precise` false,
+    /// and no FMA, which nir_lower_flrp asks of nir_prefers_fmad
+    /// (nir_lower_flrp.c:335; nir.h:7774-7779), v3dv having none to
+    /// offer. Each flrp in the program's order, each float of it as
+    /// convert_flrp_instruction chooses (`lerpLowering`), built where the
+    /// flrp is, as exact as it (:338), what is constant folded as the
+    /// builder folds it (`constant_fold_alu`, :560). nir_lower_flrp takes
+    /// the flrps out once all are lowered (:610-611): until then each one
+    /// lowered is still among the uses get_similar_flrp_stats counts, and
+    /// what read it reads what it was lowered to (:171-177). Here they
+    /// stay, read by nothing, until nir_opt_dce takes them out in the
+    /// late loop.
+    fn lowerFlrp(list: *Order, work: *Work) Error!void {
+        var at = list.first;
+        while (at != none) : (at = list.next[at]) {
+            if (!list.present(at) or work.steps[at].tag != .lerp) continue;
+            try list.lowerLerp(work, at);
+        }
+    }
+
+    /// The flrp `at` lowered. A vector is lowered whole where each float
+    /// is lowered the same way, each of the three is constant in every
+    /// float or in none, which folds the vector's operations as the
+    /// builder folds each float's, and no two floats share an operation
+    /// (`sharedAcross`); else float by float, the vec of them in its
+    /// place, as Mesa's flrp is one a float (preprocess_nir,
+    /// v3dv_pipeline.c:404), and the late loop's nir_opt_cse makes what two
+    /// floats share one.
+    fn lowerLerp(list: *Order, work: *Work, at: u16) Error!void {
+        const each = work.steps[at];
+        const parts = each.kind.parts();
+        var how: [4]Lowering = undefined;
+        for (0..parts) |k| how[k] = list.lerpLowering(work, at, @intCast(k));
+        const alike = for (how[1..parts]) |other| {
+            if (other != how[0]) break false;
+        } else true;
+        const whole = parts == 1 or (alike and constantOrNot(work, each.a) and constantOrNot(work, each.b) and constantOrNot(work, each.from[0]) and !sharedAcross(work, each, how[0]));
+        work.exact_now = each.exact;
+        work.exact_negation_now = each.exact;
+        defer {
+            work.exact_now = false;
+            work.exact_negation_now = false;
+        }
+        const lowered = if (whole) try list.lerpLowered(work, at, how[0], each.a, each.b, each.from[0]) else floats: {
+            var made = Step{ .tag = .construct, .kind = each.kind };
+            for (0..parts) |k| {
+                const x = try list.floatBefore(work, at, operandPart(work, each.a, @intCast(k)));
+                const y = try list.floatBefore(work, at, operandPart(work, each.b, @intCast(k)));
+                const t = try list.floatBefore(work, at, operandPart(work, each.from[0], @intCast(k)));
+                made.from[k] = try list.lerpLowered(work, at, how[k], x, y, t);
+                made.part[k] = 0;
+            }
+            break :floats try list.before(work, at, made);
+        };
+        replaceUses(work, at, lowered);
+    }
+
+    /// How convert_flrp_instruction lowers the float `k` of the flrp `at`
+    /// where there is no FMA (nir_lower_flrp.c:383-555), the first that
+    /// holds:
+    /// - exact: x(1 - t) + yt (:383-390);
+    /// - x and y constants whose exponents are no more than 11 apart:
+    ///   x + t(y - x), y - x folded
+    ///   (sources_are_constants_with_similar_magnitudes, :211-271; :402-405);
+    /// - x 1.0: (1.0 + -t) + yt, and x -1.0: (-1.0 + t) + yt (:418-429),
+    ///   as replace_with_expanded_ffma_and_add builds them, b*c + (a ± c)
+    ///   (:146, :154-166), where the comment of the choice says (yt ± t)
+    ///   + x (:408-414);
+    /// - y 1.0 or -1.0: x(1 - t) + yt (:450-454);
+    /// - another flrp of the same t and x, or of the same t and y: x(1 -
+    ///   t) + yt (get_similar_flrp_stats, :293-326; :513-517);
+    /// - t constant: x(1 - t) + yt (:533-536);
+    /// - else x + t(y - x) (:542).
+    fn lerpLowering(list: *const Order, work: *const Work, at: u16, k: u8) Lowering {
+        const each = work.steps[at];
+        if (each.exact) return .strict;
+        const x = floatBits(work, operandPart(work, each.a, k));
+        const y = floatBits(work, operandPart(work, each.b, k));
+        if (x != null and y != null and @abs(frexpExponent(x.?) - frexpExponent(y.?)) <= 23 / 2) return .fast;
+        if (x) |word| {
+            if (word == @as(u32, @bitCast(@as(f32, 1)))) return .less_t;
+            if (word == @as(u32, @bitCast(@as(f32, -1)))) return .plus_t;
+        }
+        if (y) |word| if (word == @as(u32, @bitCast(@as(f32, 1))) or word == @as(u32, @bitCast(@as(f32, -1)))) return .strict;
+        if (list.similarLerp(work, at, k)) return .strict;
+        if (floatBits(work, operandPart(work, each.from[0], k)) != null) return .strict;
+        return .fast;
+    }
+
+    /// get_similar_flrp_stats's two counts, src0_and_src2 and
+    /// src1_and_src2, not both 0 (nir_lower_flrp.c:293-326): another flrp
+    /// in the program, or another float of this one, of the same t as the
+    /// float `k` of `at`, and of the same x or the same y. One already
+    /// lowered is among them, as it is still among the uses of its t.
+    fn similarLerp(list: *const Order, work: *const Work, at: u16, k: u8) bool {
+        const each = work.steps[at];
+        const x = operandPart(work, each.a, k);
+        const y = operandPart(work, each.b, k);
+        const t = operandPart(work, each.from[0], k);
+        var other = list.first;
+        while (other != none) : (other = list.next[other]) {
+            if (!list.present(other) or work.steps[other].tag != .lerp) continue;
+            const that = work.steps[other];
+            for (0..that.kind.parts()) |j| {
+                if (other == at and j == k) continue;
+                if (!oneFloat(work, operandPart(work, that.from[0], @intCast(j)), t)) continue;
+                if (oneFloat(work, operandPart(work, that.a, @intCast(j)), x)) return true;
+                if (oneFloat(work, operandPart(work, that.b, @intCast(j)), y)) return true;
+            }
+        }
+        return false;
+    }
+
+    /// The flrp of `x`, `y` and `t`, which are of one kind, lowered `how`,
+    /// put before `at`: replace_with_strict (nir_lower_flrp.c:96-118),
+    /// replace_with_fast (:120-145) or replace_with_expanded_ffma_and_add
+    /// (:151-178), each instruction in the order it builds them.
+    fn lerpLowered(list: *Order, work: *Work, at: u16, how: Lowering, x: u16, y: u16, t: u16) Error!u16 {
+        switch (how) {
+            .strict => {
+                const unit = try list.splatBefore(work, at, work.steps[t].kind, @bitCast(@as(f32, 1)));
+                const one_less = try list.lessBefore(work, at, unit, t);
+                const first = try list.foldBefore(work, at, .mul, x, one_less);
+                const second = try list.foldBefore(work, at, .mul, y, t);
+                return list.foldBefore(work, at, .add, first, second);
+            },
+            .fast => {
+                const apart = try list.lessBefore(work, at, y, x);
+                const product = try list.foldBefore(work, at, .mul, t, apart);
+                return list.foldBefore(work, at, .add, x, product);
+            },
+            .less_t, .plus_t => {
+                const product = try list.foldBefore(work, at, .mul, y, t);
+                const inner = if (how == .less_t) try list.lessBefore(work, at, x, t) else try list.foldBefore(work, at, .add, x, t);
+                return list.foldBefore(work, at, .add, inner, product);
+            },
+        }
+    }
+
+    /// nir_fadd(p, nir_fneg(q)) as nir_lower_flrp's builder makes it: the
+    /// fneg of a constant folded, and the fadd of it an fadd; else the
+    /// fsub nir_opt_algebraic_late makes of the two (:3868), its fneg as
+    /// exact as the flrp.
+    fn lessBefore(list: *Order, work: *Work, at: u16, p: u16, q: u16) Error!u16 {
+        if (try foldedOf(work, .negate, q, null)) |negated| {
+            _ = list.link(work, at, negated);
+            return list.foldBefore(work, at, .add, p, negated);
+        }
+        return list.before(work, at, .{ .tag = .sub, .kind = work.steps[p].kind, .a = p, .b = q });
+    }
+
+    /// `tag` of `a` and `b`, put before `at`: the constant
+    /// nir_opt_constant_folding makes of it where both are constants, as
+    /// the builder folds what it builds (nir_builder.c's
+    /// `constant_fold_alu`).
+    fn foldBefore(list: *Order, work: *Work, at: u16, tag: Tag, a: u16, b: u16) Error!u16 {
+        if (try foldedOf(work, tag, a, b)) |constant| return list.link(work, at, constant);
+        return list.before(work, at, .{ .tag = tag, .kind = work.steps[a].kind, .a = a, .b = b });
+    }
+
     /// The identities of float arithmetic (since 1.174): `at`, an fneg,
     /// an fabs, an fadd, an fsub or an fmul, rewritten by the first that
     /// matches it, in the list's order, its operands either way about
@@ -9328,9 +12277,11 @@ const Order = struct {
     ///
     /// A Vulkan 1.0 module has no float controls and decorates nothing
     /// FPFastMathMode, so vtn leaves every float operation
-    /// nir_fp_fast_math (vtn_handle_fp_fast_math, vtn_alu.c:472-485); the
-    /// walk refuses NoContraction, which would make one nir_fp_exact. So
-    /// the inexact (`~`), `nsz` and `nnan` rules hold of every one here.
+    /// nir_fp_fast_math (vtn_handle_fp_fast_math, vtn_alu.c:472-485) but
+    /// what NoContraction makes nir_fp_exact (:485-486): the `nsz` and
+    /// `nnan` rules hold of every one here, and the inexact (`~`) and
+    /// `contract` ones of each that is not exact (`Step.exact`; since
+    /// 1.287). Until 1.287 the walk refused NoContraction.
     /// The fcanonicalize a rule leaves is taken out by
     /// optimize_fcanonicalize (:161-163): no module asks the V3D to flush
     /// denormals. An fsub is what nir_opt_algebraic lowers to an fadd of
@@ -9351,6 +12302,11 @@ const Order = struct {
             .negate => if (try list.negatedBefore(work, at, each.a)) |inner| return list.replaced(work, at, inner),
             // (('fabs', ('fneg', a)), ('fabs', a)) (:232; since 1.186).
             .abs => if (try list.negatedBefore(work, at, each.a)) |inner| return try list.rebuilt(work, at, .{ .tag = .abs, .kind = each.kind, .a = inner }),
+            // (('frcp(contract)', ('frcp', a)), ('fcanonicalize', a))
+            // (:1919), which folds away (:161-171): `contract` of both
+            // frcps (nir_algebraic.py:414-421), so of neither exact. A
+            // normalize's two, and 1.0 / (1.0 / x)'s (since 1.287).
+            .recip => if (work.steps[each.a].tag == .recip and work.steps[each.a].kind == each.kind and !each.exact and !work.steps[each.a].exact) return list.replaced(work, at, work.steps[each.a].a),
             .add => {
                 // (('fadd(nsz)', a, 0.0), ('fcanonicalize', a)) and
                 // (('fadd', a, -0.0), ('fcanonicalize', a)) (:236-237).
@@ -9373,7 +12329,12 @@ const Order = struct {
                 // (('fadd@32', a, ('fneg', 'b')), ('fsub', 'a', 'b'),
                 // 'options->has_fsub') (:3868), late.
                 for (pairs) |pair| if (work.steps[pair[0]].kind == each.kind) {
-                    if (try list.negatedBefore(work, at, pair[1])) |inner| return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = pair[0], .b = inner });
+                    if (try list.negatedBefore(work, at, pair[1])) |inner| {
+                        // The fsub's fneg is the one it matched (since
+                        // 1.287).
+                        work.exact_negation_now = work.steps[negationOf(work, pair[1])].exact;
+                        return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = pair[0], .b = inner });
+                    }
                 };
             },
             .sub => {
@@ -9381,7 +12342,11 @@ const Order = struct {
                 if (allConstant(work, each.b, isSignedZero) and work.steps[each.a].kind == each.kind) return list.replaced(work, at, each.a);
                 // A zero less `b`: an fadd of the zero and the fneg of
                 // `b`, that fneg (:236-237).
-                if (allConstant(work, each.a, isSignedZero) and work.steps[each.b].kind == each.kind) return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = each.b });
+                if (allConstant(work, each.a, isSignedZero) and work.steps[each.b].kind == each.kind) {
+                    // That fneg, exact as it was (since 1.287).
+                    work.exact_now = each.exact_negation;
+                    return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = each.b });
+                }
                 // `a` less itself: an fadd of `a` and its fneg (:266-267).
                 if (sameValue(work, each.a, each.b)) return list.replaced(work, at, try list.splatBefore(work, at, each.kind, 0));
                 // The fadd's (:271-272, :275; since 1.175).
@@ -9399,6 +12364,17 @@ const Order = struct {
                 for (pairs) |pair| if (allConstant(work, pair[1], isFloatOne) and work.steps[pair[0]].kind == each.kind) return list.replaced(work, at, pair[0]);
                 // (('fmul', a, -1.0), ('fneg', a)) (:296).
                 for (pairs) |pair| if (allConstant(work, pair[1], isFloatMinusOne) and work.steps[pair[0]].kind == each.kind) return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = pair[0] });
+                // (('fmul(is_used_by_non_fsat)', ('fneg', a), b), ('fneg',
+                // ('fmul', a, b))) (:2409; since 1.288): the fneg taken
+                // out of the product, where something but an fsat reads
+                // it, exact where the fmul or the fneg was.
+                if (list.usedByNonSat(work, at)) for (pairs) |pair| {
+                    const inner = try list.negatedBefore(work, at, pair[0]) orelse continue;
+                    if (work.steps[inner].kind != each.kind) continue;
+                    work.exact_now = work.exact_now or work.steps[negationOf(work, pair[0])].exact;
+                    const product = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = inner, .b = pair[1] });
+                    return try list.rebuilt(work, at, .{ .tag = .negate, .kind = each.kind, .a = product });
+                };
             },
             else => return null,
         }
@@ -9415,6 +12391,10 @@ const Order = struct {
     fn factored(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
         if (work.steps[each.a].tag != .mul or work.steps[each.b].tag != .mul) return null;
+        // `~`, which every operation of the pattern takes: none of the
+        // three exact (nir_algebraic.py:379, :417-424, :489-492;
+        // nir_search.c:332; since 1.287).
+        if (each.exact or work.steps[each.a].exact or work.steps[each.b].exact) return null;
         for (0..8) |comb| {
             const left = work.steps[if (comb & 1 != 0) each.b else each.a];
             const right = work.steps[if (comb & 1 != 0) each.a else each.b];
@@ -9456,6 +12436,14 @@ const Order = struct {
                 else
                     !p.turned and sameNegated(work, i, p.at);
                 if (!matched) continue;
+                // `~`: neither fadd exact, nor the fneg, an fsub's own
+                // where it is one's second (since 1.287).
+                const negation = if (!second) p else i;
+                const negation_exact = if (negation.turned) work.steps[if (!second) at else q.at].exact_negation else work.steps[negation.at].exact;
+                if (work.steps[at].exact or work.steps[q.at].exact or negation_exact) continue;
+                // `b`, which is no operation the pattern matched: an
+                // fsub's fneg as exact as it is.
+                work.exact_now = work.steps[q.at].exact_negation;
                 const left = try list.addendBefore(work, at, kept);
                 if (work.steps[left].kind != work.steps[at].kind) return null;
                 return list.replaced(work, at, left);
@@ -9470,19 +12458,29 @@ const Order = struct {
     /// fsub the late rules make of it (:3868).
     fn contracted(list: *Order, work: *Work, at: u16) Error!?u16 {
         const each = work.steps[at];
+        // `contract`, which the inner fadd takes too: neither
+        // nir_fp_no_contract, which an exact one is (nir_algebraic.py:396,
+        // :417-424, :494-495; nir.h:1645-1647; since 1.287).
+        if (each.exact) return null;
         const outer = addendsOf(work, at) orelse return null;
         for (0..4) |comb| {
             const a = outer[if (comb & 1 != 0) 1 else 0];
             const q = outer[if (comb & 1 != 0) 0 else 1];
             if (a.turned or q.turned or list.usesOf(work, q.at) != 1) continue;
             const inner = addendsOf(work, q.at) orelse continue;
+            if (work.steps[q.at].exact) continue;
             const other = inner[if (comb & 2 != 0) 1 else 0];
             const b = inner[if (comb & 2 != 0) 0 else 1];
             if (other.turned or !sameValue(work, a.at, other.at)) continue;
             if (work.steps[a.at].kind != each.kind) return null;
             if (!b.turned and work.steps[b.at].kind != each.kind) return null;
             const doubled = try list.before(work, at, .{ .tag = .mul, .kind = each.kind, .a = a.at, .b = try list.splatBefore(work, at, .f32x1, @bitCast(@as(f32, 2))) });
-            if (b.turned) return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = doubled, .b = b.at });
+            if (b.turned) {
+                // `b` the inner fsub's fneg, as exact as it was (since
+                // 1.287).
+                work.exact_negation_now = work.steps[q.at].exact_negation;
+                return try list.rebuilt(work, at, .{ .tag = .sub, .kind = each.kind, .a = doubled, .b = b.at });
+            }
             return try list.rebuilt(work, at, .{ .tag = .add, .kind = each.kind, .a = b.at, .b = doubled });
         }
         return null;
@@ -9925,6 +12923,33 @@ fn addendsOf(work: *const Work, at: u16) ?[2]Addend {
     };
 }
 
+/// The fneg step `negatedBefore` found `of` to be, or a float of
+/// (since 1.287).
+/// The float a step's fneg is of: a negate's, or a sub's second, of
+/// vtn's fadd(a, fneg(b)) (since 1.287).
+fn negatedOf(work: *const Work, at: u16) ?u16 {
+    return switch (work.steps[at].tag) {
+        .negate => work.steps[at].a,
+        .sub => work.steps[at].b,
+        else => null,
+    };
+}
+
+/// Whether a step's fneg is exact: a negate's own, a sub's
+/// `exact_negation` (since 1.287).
+fn negationExact(work: *const Work, at: u16) bool {
+    return if (work.steps[at].tag == .negate) work.steps[at].exact else work.steps[at].exact_negation;
+}
+
+fn setNegationExact(work: *Work, at: u16) void {
+    if (work.steps[at].tag == .negate) work.steps[at].exact = true else work.steps[at].exact_negation = true;
+}
+
+fn negationOf(work: *const Work, of: u16) u16 {
+    if (work.steps[of].tag == .negate) return of;
+    return partOf(work, of, 0).step;
+}
+
 /// Whether `of` is the fneg of the value `at`: an fneg step of it, or an
 /// fsub's second that is it.
 fn sameNegated(work: *const Work, of: Addend, at: u16) bool {
@@ -9974,7 +12999,8 @@ fn floatFolds(work: *const Work, each: Step, k: u8) bool {
     return switch (each.tag) {
         .add => isZeroBits(left) or isZeroBits(right) or sameFloats(a, b) or work.steps[a.step].tag == .negate or work.steps[b.step].tag == .negate,
         .sub => isZeroBits(left) or isZeroBits(right) or sameFloats(a, b) or work.steps[b.step].tag == .negate,
-        .mul => isFactorBits(left) or isFactorBits(right),
+        // And an fneg either side (:2409; since 1.288).
+        .mul => isFactorBits(left) or isFactorBits(right) or work.steps[a.step].tag == .negate or work.steps[b.step].tag == .negate,
         else => false,
     };
 }
@@ -10015,7 +13041,7 @@ fn computes(tag: Tag) bool {
         // has made it CAN_REORDER (`reorders`; since 1.250). A tile_load
         // is, as the txf it is made of is before it is one
         // (v3dv_pipeline.c:386, :413; since 1.237).
-        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic => false,
+        .input, .constant, .push, .component, .construct, .discard, .output, .viewport, .system, .ssbo_store, .ssbo_atomic, .barrier, .begin_if, .begin_else, .end_if, .phi, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .begin_loop, .end_loop, .loop_phi, .loop_break, .exit_phi => false,
         else => true,
     };
 }
@@ -10202,11 +13228,21 @@ fn commutes(each: Step) bool {
 /// What a step reads, field by field.
 fn readsOf(each: Step) [4]?u16 {
     return switch (each.tag) {
-        .input, .constant, .push, .buffer_size, .ubo, .ssbo, .viewport, .system, .begin_else, .end_if, .scratch => .{ null, null, null, null },
+        .input, .constant, .push, .buffer_size, .ubo, .ssbo, .viewport, .system, .begin_else, .end_if, .scratch, .begin_loop, .end_loop, .loop_break => .{ null, null, null, null },
         // A phi reads its two floats where each way ends, which is where
         // nir_convert_from_ssa copies them (since 1.171); the condition
         // is the begin_if's.
         .phi => .{ each.a, each.b, null, null },
+        // A kept loop's header phi its two too (since 1.291).
+        .loop_phi => .{ each.a, each.b, null, null },
+        // A phi past a kept loop its breaks' floats, where each break is
+        // (since 1.292); the loop is its `a`.
+        .exit_phi => .{
+            each.from[0],
+            if (each.at > 1) each.from[1] else null,
+            if (each.at > 2) each.from[2] else null,
+            if (each.at > 3) each.from[3] else null,
+        },
         .begin_if => .{ each.a, null, null, null },
         .construct => .{
             each.from[0],
@@ -10214,7 +13250,7 @@ fn readsOf(each: Step) [4]?u16 {
             if (each.kind.parts() > 2) each.from[2] else null,
             if (each.kind.parts() > 3) each.from[3] else null,
         },
-        .select => .{ each.a, each.b, each.from[0], null },
+        .select, .lerp => .{ each.a, each.b, each.from[0], null },
         .logic => .{ each.a, if (each.at != @intFromEnum(Logic.inot)) each.b else null, null, null },
         .integer => .{ each.a, if (!@as(Integer, @enumFromInt(each.at)).unary()) each.b else null, null, null },
         .component, .discard, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .output, .round_to_int, .ubo_indirect, .ssbo_indirect, .scratch_indirect, .ddx, .ddy => .{ each.a, null, null, null },
@@ -10272,7 +13308,7 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
         .construct => for (each.from[0..each.kind.parts()]) |*of| {
             of.* = renamed[of.*];
         },
-        .select => {
+        .select, .lerp => {
             each.a = renamed[each.a];
             each.b = renamed[each.b];
             each.from[0] = renamed[each.from[0]];
@@ -10281,6 +13317,10 @@ fn renameReads(each: *Step, renamed: *const [most_steps]u16) void {
             each.a = renamed[each.a];
             each.b = renamed[each.b];
             each.from[0] = renamed[each.from[0]];
+        },
+        .exit_phi => {
+            each.a = renamed[each.a];
+            for (each.from[0..each.at]) |*of| of.* = renamed[of.*];
         },
         .ssbo_store, .ssbo_atomic, .scratch_store, .shared_store, .shared_atomic => {
             each.a = renamed[each.a];
@@ -10317,7 +13357,7 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
             .construct => for (user.from[0..user.kind.parts()]) |*of| {
                 if (of.* == from) of.* = to;
             },
-            .select => {
+            .select, .lerp => {
                 if (user.a == from) user.a = to;
                 if (user.b == from) user.b = to;
                 if (user.from[0] == from) user.from[0] = to;
@@ -10330,6 +13370,13 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
                 if (user.a == from) user.a = to;
                 if (user.b == from) user.b = to;
                 if (user.from[0] == from) user.from[0] = to;
+            },
+            // A phi past a kept loop reads each break's float in `from`,
+            // as `renameReads` renames them: until 1.294 a rule that put
+            // a step in place of one left the phi naming the one it took
+            // out, which `layOut` then renamed to none.
+            .exit_phi => for (user.from[0..user.at]) |*of| {
+                if (of.* == from) of.* = to;
             },
             .ssbo_store, .ssbo_atomic, .scratch_store, .shared_store, .shared_atomic => {
                 if (user.a == from) user.a = to;
@@ -10359,6 +13406,12 @@ fn replaceUses(work: *Work, from: u16, to: u16) void {
     }
 }
 
+/// An input's floats of its location, a bit each: its Component's and
+/// those after it (since 1.290).
+fn locationFloats(input: Input) u8 {
+    return @intCast(((@as(u32, 1) << @intCast(input.kind.parts())) - 1) << input.component);
+}
+
 /// A type id as a count of floats.
 fn kindOf(work: *const Work, id: u16) Error!Kind {
     return switch (work.thing[id]) {
@@ -10374,23 +13427,32 @@ fn kindOf(work: *const Work, id: u16) Error!Kind {
 /// holds a shader to declaring its locations from 0 upwards, and
 /// `_play.zig`'s `writeRecord` lays them down in that order). So the
 /// locations have to be 0 upwards without a gap: a module that means
-/// another numbering is refused rather than mis-compiled.
+/// another numbering is refused rather than mis-compiled. Within a
+/// location, the floats of its variables by their Components, each read
+/// once: ntq_setup_fs_inputs takes the variables by driver_location and
+/// location_frac (driver_location_compare, nir_to_vir.c:2371-2376,
+/// :2505-2506) and a float of each at a time (emit_fragment_input,
+/// :1123-1131), and one no variable is at is no varying. Two variables
+/// at one float are refused (VUID-StandaloneSpirv-OpEntryPoint-08721,
+/// which spirv-val reports; since 1.290).
 ///
 /// The array is left in the order the variables were declared, because
 /// `points` names an input by its place in it.
 fn order(work: *Work) Error!void {
     const inputs = work.inputs[0..work.input_count];
-    var total: u32 = 0;
-    for (inputs, 0..) |each, k| {
-        if (each.location >= inputs.len) return Error.Location;
-        for (inputs[0..k]) |before| if (before.location == each.location) return Error.Location;
-        total += each.kind.parts();
+    var taken: [most_varyings]u8 = @splat(0);
+    for (inputs) |each| {
+        if (each.location >= most_varyings) return Error.Location;
+        if (taken[each.location] & locationFloats(each) != 0) return Error.Location;
+        taken[each.location] |= locationFloats(each);
     }
+    const locations = std.mem.indexOfScalar(u8, &taken, 0) orelse taken.len;
+    for (taken[locations..]) |each| if (each != 0) return Error.Location;
+    var total: u32 = 0;
+    for (taken[0..locations]) |each| total += @popCount(each);
     for (inputs) |*each| {
-        var first: u32 = 0;
-        for (inputs) |other| if (other.location < each.location) {
-            first += other.kind.parts();
-        };
+        var first: u32 = @popCount(taken[each.location] & ((@as(u8, 1) << each.component) - 1));
+        for (taken[0..each.location]) |below| first += @popCount(below);
         each.first = first;
     }
     if (total > most_varyings) return Error.Varyings;
@@ -10414,9 +13476,62 @@ fn order(work: *Work) Error!void {
     }
 }
 
+/// Whether vtn reads NoContraction of an instruction's result: of those
+/// it hands vtn_handle_alu (spirv_to_nir.c:6501-6622), which
+/// vtn_handle_fp_fast_math begins with (vtn_alu.c:772), and of an
+/// extended one (vtn_glsl450.c:632). OpSelect is vtn_handle_select's,
+/// which reads none (since 1.287).
+fn readsNoContraction(op: spirv.Op) bool {
+    return switch (op) {
+        .ext_inst, .transpose, .convert_f_to_u, .convert_f_to_s, .convert_s_to_f, .convert_u_to_f, .quantize_to_f16 => true,
+        .s_negate, .f_negate, .i_add, .f_add, .i_sub, .f_sub, .i_mul, .f_mul, .u_div, .s_div, .f_div, .u_mod, .s_rem, .s_mod, .f_rem, .f_mod => true,
+        .vector_times_scalar, .matrix_times_scalar, .vector_times_matrix, .matrix_times_vector, .matrix_times_matrix, .outer_product, .dot => true,
+        .i_add_carry, .i_sub_borrow, .u_mul_extended, .s_mul_extended, .any, .all, .is_nan, .is_inf => true,
+        .logical_equal, .logical_not_equal, .logical_or, .logical_and, .logical_not => true,
+        .i_equal, .i_not_equal, .u_greater_than, .s_greater_than, .u_greater_than_equal, .s_greater_than_equal => true,
+        .u_less_than, .s_less_than, .u_less_than_equal, .s_less_than_equal => true,
+        .f_ord_equal, .f_unord_equal, .f_ord_not_equal, .f_unord_not_equal, .f_ord_less_than, .f_unord_less_than => true,
+        .f_ord_greater_than, .f_unord_greater_than, .f_ord_less_than_equal, .f_unord_less_than_equal => true,
+        .f_ord_greater_than_equal, .f_unord_greater_than_equal => true,
+        .shift_right_logical, .shift_right_arithmetic, .shift_left_logical, .bitwise_or, .bitwise_xor, .bitwise_and, .not => true,
+        .bit_field_insert, .bit_field_s_extract, .bit_field_u_extract, .bit_reverse, .bit_count => true,
+        .dpdx, .dpdy, .fwidth, .dpdx_fine, .dpdy_fine, .fwidth_fine, .dpdx_coarse, .dpdy_coarse, .fwidth_coarse => true,
+        else => false,
+    };
+}
+
+/// Whether a step carries nir_fp_exact (`Step.exact`): the float
+/// arithmetic, which is what a rule here reads it of. NIR's comparisons
+/// and conversions of floats carry it too (nir_opcodes.py:112-117), which
+/// no rule here reads (since 1.287).
+fn carriesExact(tag: Tag) bool {
+    return switch (tag) {
+        .add, .mul, .sub, .min, .max, .negate, .abs, .sat, .sin, .cos, .sign, .floor, .ceil, .trunc, .round => true,
+        .recip, .rsqrt, .exp2, .log2, .ddx, .ddy, .set_less => true,
+        // A flrp's, which its lowering gives each instruction it builds
+        // (nir_lower_flrp.c:338; since 1.288).
+        .lerp => true,
+        else => false,
+    };
+}
+
 /// One instruction of the body.
 fn step(work: *Work, instruction: spirv.Instruction) Error!void {
     const operands = instruction.operands();
+    // The steps of an ALU instruction or an extended one whose result is
+    // decorated NoContraction are nir_fp_exact, each ALU instruction vtn
+    // builds of it (vtn_alu.c:772, vtn_glsl450.c:632), until the next
+    // (:776, :797; vtn_glsl450.c:677; since 1.287). So are those of one
+    // nir_propagate_invariant finds invariant, each ALU instruction it
+    // reaches from it (nir_propagate_invariant.c:154-162): a matrix's a
+    // column at a time, ModfStruct's fraction alone (since 1.289).
+    const reads = readsNoContraction(instruction.op) and operands.len >= 2 and operands[1] != 0 and operands[1] < most_ids;
+    work.exact_now = reads and (work.no_contraction.isSet(operands[1]) or work.invariance.any(operands[1]));
+    work.exact_negation_now = work.exact_now;
+    defer {
+        work.exact_now = false;
+        work.exact_negation_now = false;
+    }
     switch (instruction.op) {
         .store => {
             if (operands.len < 2) return Error.Body;
@@ -11685,12 +14800,15 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                 // `has_fsub`, v3dv_pipeline.c:207), either way round: the
                 // XOR the negation came to is then read by nothing and
                 // goes in vir_optimize.
-                .f_add => if (work.steps[b].tag == .negate)
-                    binary(work, .sub, a, work.steps[b].a)
-                else if (work.steps[a].tag == .negate)
-                    binary(work, .sub, b, work.steps[a].a)
-                else
-                    binary(work, .add, a, b),
+                // Its fneg the OpFNegate, as exact as that is (since
+                // 1.287).
+                .f_add => if (work.steps[b].tag == .negate) sub: {
+                    work.exact_negation_now = work.steps[b].exact;
+                    break :sub binary(work, .sub, a, work.steps[b].a);
+                } else if (work.steps[a].tag == .negate) sub: {
+                    work.exact_negation_now = work.steps[a].exact;
+                    break :sub binary(work, .sub, b, work.steps[a].a);
+                } else binary(work, .add, a, b),
                 .f_mul => binary(work, .mul, a, b),
                 else => binary(work, .sub, a, b),
             };
@@ -12081,9 +15199,9 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     // Of a transpose, the transpose of the original
                     // times it, which keeps its `transposed` (:216-223).
                     const made = if (scaled.transposed != none)
-                        work.matrices[try transposeOf(work, try keptMatrix(work, try timesScalar(work, work.matrices[scaled.transposed], scalar)))]
+                        work.matrices[try transposeOf(work, try keptMatrix(work, try timesScalar(work, work.matrices[scaled.transposed], scalar, exactColumns(work, id, true))))]
                     else
-                        try timesScalar(work, scaled, scalar);
+                        try timesScalar(work, scaled, scalar, exactColumns(work, id, false));
                     try holdShaped(work, id, type_id, made);
                 },
                 .matrix_times_vector, .matrix_times_matrix => {
@@ -12092,13 +15210,14 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                         work.matrices[try matrixOf(work, operands[3])]
                     else
                         try wrapped(work, operands[3]);
-                    try holdProduct(work, id, type_id, try multiplied(work, left, right));
+                    const columns = if (instruction.op == .matrix_times_matrix) exactColumns(work, id, false) else @intFromBool(work.exact_now);
+                    try holdProduct(work, id, type_id, try multiplied(work, left, right, columns, exactColumns(work, id, true)));
                 },
                 .vector_times_matrix => {
                     // matrix_multiply(transpose(M), v) (:225-233).
                     const of = try matrixOf(work, operands[3]);
                     const vector = try wrapped(work, operands[2]);
-                    try holdProduct(work, id, type_id, try multiplied(work, work.matrices[try transposeOf(work, of)], vector));
+                    try holdProduct(work, id, type_id, try multiplied(work, work.matrices[try transposeOf(work, of)], vector, @intFromBool(work.exact_now), 0));
                 },
                 .outer_product => {
                     // A column for each float of the second: the first
@@ -12106,7 +15225,12 @@ fn step(work: *Work, instruction: spirv.Instruction) Error!void {
                     const first = try operand(work, operands[2], try kindOfValue(work, operands[2]));
                     const second = try operand(work, operands[3], try kindOfValue(work, operands[3]));
                     var made = Matrix{ .count = @intCast(work.steps[second].kind.parts()) };
-                    for (0..made.count) |i| made.columns[i] = try binary(work, .mul, first, try channelOf(work, second, @intCast(i)));
+                    const columns = exactColumns(work, id, false);
+                    for (0..made.count) |i| {
+                        const channel = try channelOf(work, second, @intCast(i));
+                        work.exact_now = columnExact(columns, i);
+                        made.columns[i] = try binary(work, .mul, first, channel);
+                    }
                     try holdShaped(work, id, type_id, made);
                 },
                 else => unreachable,
@@ -12610,7 +15734,123 @@ fn lanes(work: *Work) void {
     const steps = work.program();
     work.divergent = @splat(false);
     work.skip_helpers = @splat(false);
+    loopsOf(work, steps);
+    // A kept loop's header phi differs where its way back does, a float
+    // made later: the walk goes again until nothing more differs, as
+    // nir_divergence_analysis visits a loop until its phis settle
+    // (visit_loop, nir_divergence_analysis.c; since 1.291).
+    while (differing(work, steps)) {}
+    if (work.stage != .fragment) return;
+    var needs: [most_steps]bool = @splat(false);
+    while (helped(work, steps, &needs)) {}
+    for (steps, 0..) |each, k| switch (each.tag) {
+        // v3d's callback lets a load_scratch skip them too
+        // (intrinsic_try_skip_helpers, vir.c:1937-1951; since 1.177),
+        // and an image_load (since 1.219), which has no offset to want
+        // them (nir_get_io_offset_src_number, nir_lower_io.c:1002-1135).
+        .sample, .sample_compared, .ubo_indirect, .ssbo_indirect, .scratch, .scratch_indirect, .image_load => work.skip_helpers[k] = work.divergent[k] and !needs[k],
+        else => {},
+    };
+}
+
+/// Which kept loop each step of the program is in (`Work.loop_of`), and
+/// of those in one, which are the same on every trip (`Work.invariant`;
+/// since 1.292).
+///
+/// instr_is_loop_invariant (nir_divergence_analysis.c:1389-1415): a
+/// constant is, and an ALU operation, a sample and an intrinsic NIR may
+/// reorder each source of which is (src_invariant, :121-136): made before
+/// the loop, or the same on every trip and in this loop, not one in it. A
+/// header phi is not (:1642), nor a phi of a selection but where its
+/// condition and both its floats are (:1597-1601). A load of memory the
+/// program may write, a load of scratch or of shared memory, an image's
+/// load and an atomic are not: load_ssbo is reordered only where its
+/// access says so (nir_intrinsic_can_reorder), which is not taken here.
+fn loopsOf(work: *Work, steps: []const Step) void {
+    var open: u16 = none;
     for (steps, 0..) |each, at| {
+        if (each.tag == .end_loop) open = work.loop_of[open];
+        work.loop_of[at] = open;
+        if (each.tag == .begin_loop) open = @intCast(at);
+        work.invariant[at] = false;
+        const loop = work.loop_of[at];
+        if (loop == none) continue;
+        work.invariant[at] = switch (each.tag) {
+            .constant => true,
+            .loop_phi, .exit_phi, .ssbo, .ssbo_indirect, .ssbo_atomic, .scratch, .scratch_indirect, .shared, .shared_atomic, .image_load, .image_atomic, .begin_loop, .end_loop, .loop_break, .begin_if, .begin_else, .end_if => false,
+            .phi => sameEachTrip(work, steps[each.from[0]].a, loop) and sameEachTrip(work, each.a, loop) and sameEachTrip(work, each.b, loop),
+            else => for (readsOf(each)) |field| {
+                if (field) |of| if (!sameEachTrip(work, of, loop)) break false;
+            } else true,
+        };
+    }
+}
+
+/// src_invariant (nir_divergence_analysis.c:121-136): `of` read in the
+/// loop whose begin_loop is at `loop` is made before it, or is the same on
+/// every trip and made in it, not in a loop in it (since 1.292).
+fn sameEachTrip(work: *const Work, of: u16, loop: u16) bool {
+    if (of < loop) return true;
+    return work.invariant[of] and work.loop_of[of] == loop;
+}
+
+/// nir_src_is_divergent (nir_divergence_analysis.c:65-105): whether the
+/// step `of` differs where the step `at` reads it. It does where it
+/// differs; and where it is made in a kept loop `at` is not in, whose
+/// break differs from lane to lane (marked at its begin_loop), and it is
+/// not the same on every trip: each lane holds what it held when it
+/// left. The loops around that one are walked the same, the value taken
+/// to change on each of their trips (since 1.292).
+pub fn divergentAt(work: *const Work, of: u16, at: u16) bool {
+    if (work.divergent[of]) return true;
+    var invariant = work.invariant[of];
+    var loop = work.loop_of[of];
+    while (loop != none) : (loop = work.loop_of[loop]) {
+        if (inLoopAt(work, at, loop)) return false;
+        if (work.divergent[loop] and !invariant) return true;
+        invariant = false;
+    }
+    return false;
+}
+
+/// Whether the step `at` is in the kept loop whose begin_loop is at
+/// `loop`, or in a loop in it.
+fn inLoopAt(work: *const Work, at: u16, loop: u16) bool {
+    var each = work.loop_of[at];
+    while (each != none) : (each = work.loop_of[each]) {
+        if (each == loop) return true;
+    }
+    return false;
+}
+
+/// One walk of `lanes` through the steps: whether a header phi's way
+/// back came to differ after the walk had passed the phi.
+///
+/// Each float a step reads is taken as it is where the step reads it
+/// (`divergentAt`), as the analysis reads a source once a loop's break
+/// has differed (src_divergent, nir_divergence_analysis.c:108-114; since
+/// 1.292). A begin_if is marked so with its condition, a load with its
+/// offset, and a kept loop's begin_loop where a break of it is in a
+/// selection in it on a condition that differs (visit_jump, :1351-1365;
+/// visit_if, :1606-1615; loop->divergent_break, :1683).
+fn differing(work: *Work, steps: []const Step) bool {
+    var open: [most_nesting + most_kept]u16 = undefined;
+    var depth: usize = 0;
+    for (steps, 0..) |each, at| {
+        switch (each.tag) {
+            .begin_if => if (depth < open.len) {
+                open[depth] = @intCast(at);
+                depth += 1;
+            },
+            .end_if => depth -|= 1,
+            .loop_break => {
+                const loop = work.loop_of[at];
+                if (loop != none) for (open[0..depth]) |begin| {
+                    if (begin > loop and work.divergent[begin]) work.divergent[loop] = true;
+                };
+            },
+            else => {},
+        }
         // An atomic's word differs too, whatever its operands
         // (nir_divergence_analysis.c:994-1010; since 1.169).
         // As does a load_scratch, whatever its offset (:989; since 1.177).
@@ -12636,15 +15876,31 @@ fn lanes(work: *Work) void {
             .base_instance, .first_vertex, .work_group_base_x, .work_group_base_y, .work_group_base_z, .num_work_groups_x, .num_work_groups_y, .num_work_groups_z => {},
         };
         for (readsOf(each)) |field| if (field) |of| {
-            if (work.divergent[of]) work.divergent[at] = true;
+            if (divergentAt(work, of, @intCast(at))) work.divergent[at] = true;
         };
         // A phi of a selection whose condition differs differs
         // (visit_if_merge_phi, nir_divergence_analysis.c:1478-1500; since
         // 1.171).
         if (each.tag == .phi and work.divergent[each.from[0]]) work.divergent[at] = true;
+        // A phi past a loop whose break differs, of floats that differ
+        // between its breaks (visit_loop_exit_phi, :1548-1580; since
+        // 1.292).
+        if (each.tag == .exit_phi and work.divergent[each.a]) {
+            for (1..each.at) |k| if (each.from[k] != each.from[0] or each.part[k] != each.part[0]) {
+                work.divergent[at] = true;
+            };
+        }
     }
-    if (work.stage != .fragment) return;
-    var needs: [most_steps]bool = @splat(false);
+    for (steps, 0..) |each, at| {
+        if (each.tag == .loop_phi and !work.divergent[at] and divergentAt(work, each.b, @intCast(at))) return true;
+    }
+    return false;
+}
+
+/// One walk of `lanes` back through the steps, of which want their
+/// helper pixels: whether a header phi wanted them of a float made later.
+fn helped(work: *const Work, steps: []const Step, needs: *[most_steps]bool) bool {
+    var more = false;
     var at = steps.len;
     while (at > 0) {
         at -= 1;
@@ -12670,17 +15926,11 @@ fn lanes(work: *Work) void {
         }
         if (!needs[at]) continue;
         for (readsOf(each)) |field| if (field) |of| {
+            if (of > at and !needs[of]) more = true;
             needs[of] = true;
         };
     }
-    for (steps, 0..) |each, k| switch (each.tag) {
-        // v3d's callback lets a load_scratch skip them too
-        // (intrinsic_try_skip_helpers, vir.c:1937-1951; since 1.177),
-        // and an image_load (since 1.219), which has no offset to want
-        // them (nir_get_io_offset_src_number, nir_lower_io.c:1002-1135).
-        .sample, .sample_compared, .ubo_indirect, .ssbo_indirect, .scratch, .scratch_indirect, .image_load => work.skip_helpers[k] = work.divergent[k] and !needs[k],
-        else => {},
-    };
+    return more;
 }
 
 /// `index` times `stride`, as nir_amul_imm builds it (_nir_mul_imm,
@@ -12897,11 +16147,31 @@ fn transposeOf(work: *Work, of: u16) Error!u16 {
 }
 
 /// Each column of `of` times `scalar`: mat_times_scalar (vtn_alu.c:
-/// 100-114).
-fn timesScalar(work: *Work, of: Matrix, scalar: u16) Error!Matrix {
+/// 100-114). Column `i`'s fmul is exact where bit `i` of `columns` is
+/// (`exactColumns`; since 1.289).
+fn timesScalar(work: *Work, of: Matrix, scalar: u16, columns: u8) Error!Matrix {
+    const kept = work.exact_now;
+    defer work.exact_now = kept;
     var made = Matrix{ .count = of.count };
-    for (of.columns[0..of.count], 0..) |column, i| made.columns[i] = try binary(work, .mul, column, scalar);
+    for (of.columns[0..of.count], 0..) |column, i| {
+        work.exact_now = columnExact(columns, i);
+        made.columns[i] = try binary(work, .mul, column, scalar);
+    }
     return made;
+}
+
+/// The columns of the matrix `id` whose ALU steps are exact, a bit each:
+/// every one where it is decorated NoContraction, and else those
+/// nir_propagate_invariant finds invariant - of the product no id names
+/// where `inner`, which a product of transposes is the transpose of
+/// (`invariance`; since 1.289).
+fn exactColumns(work: *const Work, id: u16, inner: bool) u8 {
+    if (work.no_contraction.isSet(id)) return 0xFF;
+    return if (inner) work.invariance.innerColumns(id) else work.invariance.columns(id);
+}
+
+fn columnExact(columns: u8, i: usize) bool {
+    return i < 8 and columns & (@as(u8, 1) << @intCast(i)) != 0;
 }
 
 /// `left` times `right`, matrices or vectors wrapped as one column:
@@ -12911,8 +16181,10 @@ fn timesScalar(work: *Work, of: Matrix, scalar: u16) Error!Matrix {
 /// nir_opt_algebraic makes fadd(fmul(a, b), c) on a device with no ffma,
 /// as the V3D has none (nir_opt_algebraic.py:424). Where both are
 /// transposes, it is the transpose of the originals multiplied the other
-/// way round, with the counts the transposes had (:69-77).
-fn multiplied(work: *Work, left: Matrix, right: Matrix) Error!Matrix {
+/// way round, with the counts the transposes had (:69-77). Column `i`'s
+/// steps are exact where bit `i` of `columns` is, or of `inner` for that
+/// product of the originals (`exactColumns`; since 1.289).
+fn multiplied(work: *Work, left: Matrix, right: Matrix, columns: u8, inner: u8) Error!Matrix {
     const left_columns = left.count;
     const right_columns = right.count;
     var src0 = left;
@@ -12927,10 +16199,14 @@ fn multiplied(work: *Work, left: Matrix, right: Matrix) Error!Matrix {
     // only matrices that are not square bring about, Mesa reads past
     // them: refused.
     if (src0.count < left_columns or src1.count < right_columns) return Error.Type;
+    const exact = if (transpose_result) inner else columns;
+    const kept = work.exact_now;
+    defer work.exact_now = kept;
     var made = Matrix{ .count = right_columns };
     for (0..right_columns) |i| {
         const column = src1.columns[i];
         if (work.steps[column].kind.parts() < left_columns) return Error.Type;
+        work.exact_now = columnExact(exact, i);
         var sum = try binary(work, .mul, src0.columns[left_columns - 1], try channelOf(work, column, left_columns - 1));
         var j: u8 = left_columns - 1;
         while (j > 0) {
@@ -13118,16 +16394,18 @@ fn glslCall(work: *Work, instruction: u32, kind: Kind, arguments: []const u32) E
             const less = try binary(work, .add, try binary(work, .mul, try unary(work, .negate, two), t), three);
             break :smooth binary(work, .mul, t, try binary(work, .mul, t, less));
         },
-        .f_mix => mix(work, x[0], x[1], x[2]),
+        .f_mix => lerpOf(work, x[0], x[1], x[2]),
         // fsqrt(fdot(v, v)) (nir_fast_length, nir_builtin_builder.c:63-66),
         // its square root lowered as Sqrt's.
         .length => lengthOf(work, x[0]),
         .distance => lengthOf(work, try binary(work, .sub, x[0], x[1])),
         // fdiv(v, fsqrt(fdot(v, v))) (nir_fast_normalize,
         // nir_builtin_builder.h:194-197): lowered, v times
-        // frcp(frcp(frsq(d))), the two frcp one fcanonicalize
-        // (nir_opt_algebraic.py:1919), which folds away (:161-171).
-        .normalize => binary(work, .mul, x[0], try unary(work, .rsqrt, try dotOf(work, x[0], x[0]))),
+        // frcp(frcp(frsq(d))), whose two frcps the algebraic pass makes
+        // one fcanonicalize (nir_opt_algebraic.py:1919), which folds away
+        // (:161-171), where neither is exact (`Order.floatRule`; since
+        // 1.287, the walk making v times frsq(d) until then).
+        .normalize => binary(work, .mul, x[0], try unary(work, .recip, try lengthOf(work, x[0]))),
         // nir_op_ffma_weak (vtn_glsl450.c:152-155), split.
         .fma => binary(work, .add, try binary(work, .mul, x[0], x[1]), x[2]),
         .asin => asinOf(work, x[0], true),
@@ -13182,7 +16460,12 @@ fn glslStructCall(work: *Work, instruction: u32, type_id: u16, id: u16, argument
     const kind = try kindOf(work, members[0]);
     if (try kindOf(work, members[1]) != kind) return Error.Type;
     const x = try operand(work, arguments[0], kind);
-    const made = if (instruction == @intFromEnum(spirv.Glsl.modf_struct)) try modfOf(work, x) else try frexpOf(work, x);
+    // The fsub nir_opt_algebraic lowers ModfStruct's ffract to is exact
+    // where the ffract is (nir_search.c:420-423), which is where the
+    // fraction is invariant; its fabs and ffloor are the whole's too
+    // (since 1.289).
+    const fraction_exact = work.no_contraction.isSet(id) or work.invariance.columns(id) & 1 != 0;
+    const made = if (instruction == @intFromEnum(spirv.Glsl.modf_struct)) try modfOf(work, x, fraction_exact) else try frexpOf(work, x);
     try holdAggregate(work, id, type_id, &made);
 }
 
@@ -13199,7 +16482,7 @@ fn glslMatrixCall(work: *Work, instruction: u32, type_id: u16, id: u16, argument
     if (instruction == @intFromEnum(spirv.Glsl.determinant)) {
         if (try kindOf(work, type_id) != .f32x1) return Error.Type;
         work.step_of[id] = try determinantOf(work, columns);
-    } else try holdShaped(work, id, type_id, try inverseOf(work, columns));
+    } else try holdShaped(work, id, type_id, try inverseOf(work, columns, exactColumns(work, id, false)));
 }
 
 /// The determinant of the square matrix of `columns`: build_det
@@ -13249,10 +16532,18 @@ fn minorOf(work: *Work, columns: []const u16, row: u8, column: u8) Error!u16 {
 /// builds it; nir_opt_cse (`Order.cse`; vir.c:2099) takes what is built
 /// twice for the first, but only once it is built, and the 256 steps are
 /// counted as steps are made (corrected at 1.202).
-fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
+fn inverseOf(work: *Work, columns: []const u16, exact: u8) Error!Matrix {
+    const kept = work.exact_now;
+    const kept_negation = work.exact_negation_now;
+    defer {
+        work.exact_now = kept;
+        work.exact_negation_now = kept_negation;
+    }
     var made = Matrix{ .count = @intCast(columns.len) };
     var adjugate: [4]u16 = undefined;
     for (adjugate[0..columns.len], 0..) |*each, c| {
+        work.exact_now = columnExact(exact, c);
+        work.exact_negation_now = work.exact_now;
         var elements: [4]u16 = undefined;
         for (elements[0..columns.len], 0..) |*element, r| {
             element.* = try minorOf(work, columns, @intCast(c), @intCast(r));
@@ -13260,8 +16551,14 @@ fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
         }
         each.* = try vectorOf(work, elements[0..columns.len]);
     }
+    // The determinant and its frcp, which every column reads.
+    work.exact_now = exact != 0;
+    work.exact_negation_now = work.exact_now;
     const reciprocal = try unary(work, .recip, try determinantOf(work, columns));
-    for (adjugate[0..columns.len], 0..) |each, i| made.columns[i] = try binary(work, .mul, each, reciprocal);
+    for (adjugate[0..columns.len], 0..) |each, i| {
+        work.exact_now = columnExact(exact, i);
+        made.columns[i] = try binary(work, .mul, each, reciprocal);
+    }
     return made;
 }
 
@@ -13270,13 +16567,20 @@ fn inverseOf(work: *Work, columns: []const u16) Error!Matrix {
 /// |x| is infinite, which an integer comparison with infinity tells; and
 /// the whole, its ffloor with that sign. The ffract is lowered
 /// (nir_opt_algebraic.py:546), its ffloor the whole's.
-fn modfOf(work: *Work, x: u16) Error![2]u16 {
+fn modfOf(work: *Work, x: u16, fraction_exact: bool) Error![2]u16 {
     const kind = work.steps[x].kind;
     const signed_zero = try integerOf(work, .iand, x, try integerSplat(work, kind, std.math.minInt(i32)));
     const abs = try unary(work, .abs, x);
     const infinite = try comparedFloats(work, .int_equal, abs, try immediate(work, std.math.inf(f32)));
     const floor = try unary(work, .floor, abs);
-    const fraction = try integerOf(work, .ior, signed_zero, try binary(work, .sub, abs, floor));
+    const kept = work.exact_now;
+    const kept_negation = work.exact_negation_now;
+    work.exact_now = fraction_exact;
+    work.exact_negation_now = fraction_exact;
+    const difference = try binary(work, .sub, abs, floor);
+    work.exact_now = kept;
+    work.exact_negation_now = kept_negation;
+    const fraction = try integerOf(work, .ior, signed_zero, difference);
     const part = try selectedFloats(work, infinite, signed_zero, fraction);
     return .{ part, try integerOf(work, .ior, signed_zero, floor) };
 }
@@ -13571,29 +16875,198 @@ fn double(value: f64) f32 {
     return @floatCast(value);
 }
 
-/// flrp(x, y, t) as nir_lower_flrp lowers it where there is no FMA and
-/// precision is not demanded (vir.c:2084-2085): x(1 - t) + yt where t is a
-/// constant, its 1 - t folded, and x + t(y - x) otherwise
-/// (convert_flrp_instruction, nir_lower_flrp.c:495-551,
-/// replace_with_strict and replace_with_fast, :96-145). Left out is the
-/// choice it makes for a flrp sharing its x or its y and its t with
-/// another (get_similar_flrp_stats), which shares work and changes no
-/// sum's terms but their order.
-fn mix(work: *Work, x: u16, y: u16, t: u16) Error!u16 {
-    const of_t = work.steps[t];
-    if (of_t.tag != .constant) {
-        const product = try binary(work, .mul, t, try binary(work, .sub, y, x));
-        return binary(work, .add, x, product);
-    }
-    const parts = of_t.kind.parts();
+/// GLSL.std.450's FMix: the flrp of `x`, `y` and `t` vtn makes of it
+/// (vtn_glsl450.c:177), exact where the instruction is NoContraction
+/// (`put`). `Order.lowerFlrp` lowers it after v3d's loop of passes, as
+/// nir_lower_flrp does (vir.c:2077-2085; since 1.288). Until then the walk
+/// lowered it here, so the rules of the loop read the lowered form and
+/// none of a flrp's (docs/facet-vulkan10.md, 1.288).
+fn lerpOf(work: *Work, x: u16, y: u16, t: u16) Error!u16 {
+    return put(work, lerpStep(work.steps[x].kind, x, y, t));
+}
+
+fn lerpStep(kind: Kind, x: u16, y: u16, t: u16) Step {
+    var made = Step{ .tag = .lerp, .kind = kind, .a = x, .b = y };
+    made.from[0] = t;
+    return made;
+}
+
+/// flrp's constant expression, `src0 * (1 - src2) + src1 * src2`
+/// (nir_opcodes.py:1236), each operation rounded to a float, as
+/// nir_opt_constant_folding works it out.
+fn lerpFolded(x: f32, y: f32, t: f32) f32 {
+    return x * (1 - t) + y * t;
+}
+
+/// How nir_lower_flrp lowers a flrp's float (`Order.lerpLowering`):
+/// replace_with_strict's x(1 - t) + yt, replace_with_fast's x + t(y - x),
+/// and replace_with_expanded_ffma_and_add's (x + -t) + yt of an x of 1.0
+/// and (x + t) + yt of -1.0 (nir_lower_flrp.c:96-178; since 1.288).
+const Lowering = enum { strict, fast, less_t, plus_t };
+
+/// The float `k` of a flrp of three constants, as
+/// nir_opt_constant_folding works it out (since 1.288).
+fn lerpConstant(work: *const Work, each: Step, k: u8) ?f32 {
+    const x = floatBits(work, operandPart(work, each.a, k)) orelse return null;
+    const y = floatBits(work, operandPart(work, each.b, k)) orelse return null;
+    const t = floatBits(work, operandPart(work, each.from[0], k)) orelse return null;
+    return lerpFolded(@bitCast(x), @bitCast(y), @bitCast(t));
+}
+
+/// A flrp all of whose floats are of constants, the constant
+/// nir_opt_constant_folding makes of it (`Order.fold`; since 1.288).
+fn foldedLerp(work: *Work, each: Step) Error!?u16 {
+    const parts = each.kind.parts();
+    var values: [4]f32 = undefined;
+    for (0..parts) |k| values[k] = lerpConstant(work, each, @intCast(k)) orelse return null;
     if (work.pool_count + parts > work.pool.len) return Error.Uniforms;
-    const at = work.pool_count;
-    for (0..parts) |k| work.pool[at + k] = 1.0 + -work.pool[of_t.at + k];
+    const out = work.pool_count;
+    for (0..parts) |k| work.pool[out + k] = values[k];
     work.pool_count += parts;
-    const one_less = try put(work, .{ .tag = .constant, .kind = of_t.kind, .at = at });
-    const first = try binary(work, .mul, x, one_less);
-    const second = try binary(work, .mul, y, t);
-    return binary(work, .add, first, second);
+    return try put(work, .{ .tag = .constant, .kind = each.kind, .at = out });
+}
+
+/// `channelsOf` of a vector flrp: a flrp of each float, the constant of
+/// those of three constants, where some floats are and some are not
+/// (`Order.scalarize`; since 1.288).
+fn lerpChannelsOf(work: *Work, each: Step) Error!?u16 {
+    const parts = each.kind.parts();
+    if (parts == 1) return null;
+    var folding: usize = 0;
+    for (0..parts) |k| {
+        if (lerpConstant(work, each, @intCast(k)) != null) folding += 1;
+    }
+    if (folding == 0 or folding == parts) return null;
+    var floats: [4]u16 = undefined;
+    for (0..parts) |k| {
+        if (lerpConstant(work, each, @intCast(k))) |value| {
+            floats[k] = try wordConstant(work, @bitCast(value));
+            continue;
+        }
+        const x = try floatOf(work, operandPart(work, each.a, @intCast(k)));
+        const y = try floatOf(work, operandPart(work, each.b, @intCast(k)));
+        const t = try floatOf(work, operandPart(work, each.from[0], @intCast(k)));
+        floats[k] = try put(work, lerpStep(.f32x1, x, y, t));
+    }
+    return try vectorOf(work, floats[0..parts]);
+}
+
+/// Whether a rule of `Order.lerpRule` that reads constants, `a` twice or
+/// a b2f takes the float `k` of the flrp `each` (`Order.splitLerp`; since
+/// 1.288).
+fn lerpFolds(work: *const Work, each: Step, k: u8) bool {
+    const x = operandPart(work, each.a, k);
+    const y = operandPart(work, each.b, k);
+    const t = operandPart(work, each.from[0], k);
+    const x_bits = floatBits(work, x);
+    const y_bits = floatBits(work, y);
+    const t_bits = floatBits(work, t);
+    for ([3]?u32{ x_bits, y_bits, t_bits }) |bits| if (bits) |word| if (isNanWord(word)) return true;
+    if (t_bits) |word| if (isSignedZero(word) or isFloatOne(word)) return true;
+    if (x_bits) |word| if (isSignedZero(word)) return true;
+    if (each.exact) return false;
+    if (oneFloat(work, x, y) or y_bits == 0) return true;
+    const turned = work.steps[t.step];
+    return turned.tag == .integer and turned.at == @intFromEnum(Integer.b2f32);
+}
+
+/// Whether `at` is a b2f, which the bcsel of 1.0 and 0.0 is made
+/// (`Order.boolFloatRule`).
+fn isB2f(work: *const Work, at: u16) bool {
+    const each = work.steps[at];
+    return each.tag == .integer and each.at == @intFromEnum(Integer.b2f32);
+}
+
+/// Whether two floats of the flrp `each`, lowered `how`, would compute an
+/// operation of the same operands, which a vector lowered whole computes
+/// twice and nir_opt_cse makes one of Mesa's flrps a float (since 1.288):
+/// 1 - t, x - t or x + t of one t not constant; x(1 - t) of one x and
+/// t; yt of one y and t; y - x of one x and y.
+fn sharedAcross(work: *const Work, each: Step, how: Lowering) bool {
+    const parts = each.kind.parts();
+    for (0..parts) |j| for (j + 1..parts) |k| {
+        const same_x = oneFloat(work, operandPart(work, each.a, @intCast(j)), operandPart(work, each.a, @intCast(k)));
+        const same_y = oneFloat(work, operandPart(work, each.b, @intCast(j)), operandPart(work, each.b, @intCast(k)));
+        const t = operandPart(work, each.from[0], @intCast(j));
+        const same_t = oneFloat(work, t, operandPart(work, each.from[0], @intCast(k)));
+        const t_varies = floatBits(work, t) == null;
+        if (switch (how) {
+            .strict => same_t and (t_varies or same_x or same_y),
+            .less_t, .plus_t => same_t and (t_varies or same_y),
+            .fast => same_x and same_y,
+        }) return true;
+    };
+    return false;
+}
+
+/// Whether every float of `at` is a constant, or none is.
+fn constantOrNot(work: *const Work, at: u16) bool {
+    const parts = work.steps[at].kind.parts();
+    var constants: usize = 0;
+    for (0..parts) |k| {
+        if (floatBits(work, partOf(work, at, @intCast(k))) != null) constants += 1;
+    }
+    return constants == 0 or constants == parts;
+}
+
+/// The two operands of an fadd or fsub (`op` .add) or of an fmul (.mul).
+fn operandsOf(work: *const Work, at: u16, comptime op: Tag) ?[2]Addend {
+    if (op == .add) return addendsOf(work, at);
+    const each = work.steps[at];
+    if (each.tag != .mul) return null;
+    return .{ .{ .at = each.a }, .{ .at = each.b } };
+}
+
+/// Whether the addend `of` is the value `at`: the same, or an fsub's fneg
+/// that `at`, an fneg of the same, is (nir_opt_cse has made two fnegs of
+/// one value one).
+fn isAddend(work: *const Work, of: Addend, at: u16) bool {
+    if (!of.turned) return sameValue(work, of.at, at);
+    return sameNegated(work, .{ .at = at }, of.at);
+}
+
+/// Whether two addends are one value.
+fn sameAddend(work: *const Work, p: Addend, q: Addend) bool {
+    if (p.turned == q.turned) return sameValue(work, p.at, q.at);
+    return if (p.turned) isAddend(work, p, q.at) else isAddend(work, q, p.at);
+}
+
+/// Whether an addend is the constant `value` in each float: an fsub's
+/// second the constant `-value`.
+fn addendIs(work: *const Work, of: Addend, value: f32) bool {
+    const want: u32 = @bitCast(if (of.turned) -value else value);
+    for (0..work.steps[of.at].kind.parts()) |k| {
+        if (floatBits(work, partOf(work, of.at, @intCast(k))) != want) return false;
+    }
+    return true;
+}
+
+fn isPositiveZero(word: u32) bool {
+    return word == 0;
+}
+
+/// A NaN, which Mesa's is_nan finds of a constant (nir_search_helpers.h).
+fn isNanWord(word: u32) bool {
+    return word & 0x7F80_0000 == 0x7F80_0000 and word & 0x007F_FFFF != 0;
+}
+
+/// nir_opt_algebraic's NAN (math.nan, nir_opt_algebraic.py:40) as a 32-bit
+/// constant: C's NAN made a float.
+const nan_word: u32 = 0x7FC0_0000;
+
+/// The exponent frexpf gives a float (glibc's s_frexpf.c): of x, e where
+/// x is f times 2 to the e and f is from 0.5 to 1; 0 of a zero, an
+/// infinity and a NaN.
+fn frexpExponent(word: u32) i32 {
+    const biased: i32 = @intCast((word >> 23) & 0xFF);
+    const mantissa = word & 0x7F_FFFF;
+    if (biased == 0xFF) return 0;
+    if (biased == 0) {
+        if (mantissa == 0) return 0;
+        const top: i32 = 31 - @as(i32, @clz(mantissa));
+        return top - 148;
+    }
+    return biased - 126;
 }
 
 /// fsqrt(fdot(v, v)) lowered: frcp(frsq(d)). A float alone is its own
@@ -13766,12 +17239,14 @@ fn roundEven(x: f32) f32 {
 /// multiply-add (lower_reduction, nir_lower_alu_width.c:96-127 and
 /// :161-173), so that the rules take a product of a zero or a one out
 /// (since 1.176). Until then it was `to_vir`'s to lower, after the rules.
+/// An exact fdot's is the first float's first (`reverse_order`, :167;
+/// since 1.287).
 fn dotOf(work: *Work, a: u16, b: u16) Error!u16 {
     const parts = work.steps[a].kind.parts();
     if (parts == 1) return binary(work, .mul, a, b);
     var last: u16 = none;
     for (0..parts) |i| {
-        const channel: u8 = @intCast(parts - 1 - i);
+        const channel: u8 = @intCast(if (work.exact_now) i else parts - 1 - i);
         const product = try binary(work, .mul, try floatOf(work, partOf(work, a, channel)), try floatOf(work, partOf(work, b, channel)));
         last = if (i == 0) product else try binary(work, .add, last, product);
     }
@@ -14563,13 +18038,43 @@ fn immediate(work: *Work, value: f32) Error!u16 {
 /// The step of the varying `which`, loaded the first time it is read: a
 /// varying is handed over once, so two loads of it are the one step, or
 /// the second would take the next varying rather than read this one
-/// again.
+/// again. Loaded again where the walk is in no region the step was made
+/// in (`madeHere`): one first read in a kept loop's body or arm is made
+/// where the body or the arm is, which the program may pass over, as
+/// ntq_emit_load_input makes a MOV of the varying at each load
+/// (nir_to_vir.c:2960-2977; since 1.291). The hand path, which keeps no
+/// branch, makes the one.
 fn inputStep(work: *Work, which: u16) Error!u16 {
-    if (work.inputs[which].step == none) {
+    const was = work.inputs[which].step;
+    if (was == none or !madeHere(work, was)) {
         const made = try put(work, .{ .tag = .input, .kind = work.inputs[which].kind, .at = which });
         work.inputs[which].step = made;
     }
     return work.inputs[which].step;
+}
+
+/// Whether the step `at` is there wherever the walk is now: made in the
+/// region the walk is in or one that region is in, as `dominates` has
+/// it. A step made once and read again, a varying's or a system value's,
+/// is made again where it is not (since 1.291).
+fn madeHere(work: *const Work, at: u16) bool {
+    var region = work.current_region;
+    while (region != work.region[at]) {
+        if (region == 0) return false;
+        region = work.region_parent[region];
+    }
+    return true;
+}
+
+/// The floats the program reads of the steps of `tag` made of `which`,
+/// a varying's or a system value's, summed: more than one where
+/// `madeHere` made it again (since 1.291).
+fn readsOfMade(work: *const Work, tag: Tag, which: u32, reads: *const [most_steps]u8) u8 {
+    var floats: u8 = 0;
+    for (work.program(), 0..) |each, at| {
+        if (each.tag == tag and each.at == which) floats |= reads[at];
+    }
+    return floats;
 }
 
 /// Which of VertexIndex (0) and InstanceIndex (1) the variable `id` is,
@@ -14579,10 +18084,11 @@ fn systemOf(work: *const Work, id: u16) ?usize {
     return null;
 }
 
-/// A `.system` step of `which`, made the first time it is read.
+/// A `.system` step of `which`, made the first time it is read, and again
+/// where `madeHere` says the first is not there (since 1.291).
 fn systemStep(work: *Work, which: SystemValue) Error!u16 {
     const at = &work.system_step[@intFromEnum(which)];
-    if (at.* == none) at.* = try put(work, .{ .tag = .system, .kind = .f32x1, .at = @intFromEnum(which) });
+    if (at.* == none or !madeHere(work, at.*)) at.* = try put(work, .{ .tag = .system, .kind = .f32x1, .at = @intFromEnum(which) });
     return at.*;
 }
 
@@ -14592,10 +18098,10 @@ fn systemStep(work: *Work, which: SystemValue) Error!u16 {
 /// nir_lower_compute_system_values lowers them (since 1.194).
 fn systemValueOf(work: *Work, which: usize) Error!u16 {
     if (which > @intFromEnum(Builtin.instance_index)) {
-        if (work.system_value[which] == none) work.system_value[which] = try computeValueOf(work, @enumFromInt(which));
+        if (work.system_value[which] == none or !madeHere(work, work.system_value[which])) work.system_value[which] = try computeValueOf(work, @enumFromInt(which));
         return work.system_value[which];
     }
-    if (work.system_value[which] == none) work.system_value[which] = if (which == 0)
+    if (work.system_value[which] == none or !madeHere(work, work.system_value[which])) work.system_value[which] = if (which == 0)
         // load_vertex_id, where the ids are zero based: the VPM's id plus
         // the first vertex (nir_lower_system_values.c:81-83). v3dv's are
         // not zero based (v3dv_pipeline.c:212), the hardware counting from
@@ -14731,9 +18237,11 @@ pub fn localIndexBits(work: *const Work) u5 {
     return @intCast(std.math.log2_int_ceil(u32, @max(invocations, 64)));
 }
 
-/// The local index (`computeValueOf`), made once.
+/// The local index (`computeValueOf`), made once, and again where
+/// `madeHere` says the first is not there (since 1.291).
 fn invocationIndexOf(work: *Work) Error!u16 {
-    if (work.system_value[@intFromEnum(Builtin.local_invocation_index)] == none)
+    const was = work.system_value[@intFromEnum(Builtin.local_invocation_index)];
+    if (was == none or !madeHere(work, was))
         work.system_value[@intFromEnum(Builtin.local_invocation_index)] = try integerOf(work, .ushr, try systemStep(work, .cs_payload1), try wordConstant(work, 32 - @as(u32, localIndexBits(work))));
     return work.system_value[@intFromEnum(Builtin.local_invocation_index)];
 }
@@ -16115,6 +19623,10 @@ fn put(work: *Work, made: Step) Error!u16 {
     if (work.step_count == most_steps) return Error.Steps;
     work.steps[work.step_count] = made;
     const at: u16 = @intCast(work.step_count);
+    if (carriesExact(made.tag)) {
+        if (work.exact_now) work.steps[at].exact = true;
+        if (work.exact_negation_now and made.tag == .sub) work.steps[at].exact_negation = true;
+    }
     work.region[at] = work.current_region;
     work.step_count += 1;
     return at;
@@ -16194,9 +19706,9 @@ fn settle(work: *Work) Error!void {
             .push, .buffer_size, .ubo, .ssbo, .ubo_indirect, .ssbo_indirect, .ssbo_store, .ssbo_atomic, .barrier, .scratch, .scratch_indirect, .scratch_store, .shared, .shared_store, .shared_atomic, .control_barrier, .image_load, .image_store, .image_atomic, .image_size, .tile_load => return Error.Storage,
             .compare, .discard => return Error.Discards,
             .sample_compared, .texture_size, .texture_levels, .texture_samples => return Error.Samplers,
-            .begin_if, .begin_else, .end_if, .phi => return Error.Branches,
+            .begin_if, .begin_else, .end_if, .phi, .begin_loop, .end_loop, .loop_phi, .loop_break, .exit_phi => return Error.Branches,
             .sub, .min, .max, .negate, .abs, .floor, .ceil, .trunc, .round, .recip, .rsqrt, .exp2, .log2, .ddx, .ddy => return Error.Body,
-            .select, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
+            .select, .lerp, .set_less, .sat, .sin, .cos, .sign, .logic, .integer => return Error.Body,
             // A vertex program's: `compile` reads a fragment program alone.
             .output, .viewport, .system, .round_to_int => return Error.Stage,
             // A float of its own, read where it is first wanted rather
@@ -19529,7 +23041,7 @@ test "a pixel dropped in the arm taken of a selection on a known bool is dropped
 /// `words` read as a fragment program, specialized as `specialization`
 /// says.
 fn readSpecialized(work: *Work, words: []const u32, specialization: Specialization) Error!void {
-    return readStage(work, words, specialization, .fragment, .{}, .{}, .{});
+    return readStage(work, words, specialization, .fragment, .{}, .{}, .{}, .{}, .{}, .{});
 }
 
 /// The specialization `reference.assembled_spec_ops` is read with: an
@@ -20415,12 +23927,10 @@ const recursive_call = [_]u32{
     0x000200FE, 0x00000010, 0x00010038,
 };
 
-test "a return in a loop, a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+test "a helper ending in a discard, a call in a loop's header to a helper with a selection, and a helper that calls itself are refused" {
+    // A return in a loop of four trips, refused until 1.296, is
+    // complex_unroll's (`glslc_return_in_loop_twin_o0`).
     var work: Work = .{};
-    // nir_lower_returns makes the return a break (nir_lower_returns.c:
-    // 216-222), which the walk refuses as every break.
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_return_in_loop));
-    work = .{};
     try expectRefusal(Error.Discards, throughMesa(&work, &reference.glslc_discarding_calls));
     work = .{};
     try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_header_call));
@@ -20507,45 +24017,140 @@ test "a default that falls into a case is emitted right before it, a case that f
     for (0..8) |column| {
         for (0..8) |row| {
             const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
-            var c = [4]f32{ 0, 0, 0, 1 };
-            switch (column & 3) {
-                1 => c[0] = 0.5,
-                2 => c[2] = 0.5,
-                else => {
-                    c[1] = 0.25;
-                    c[2] = 0.5;
-                },
-            }
-            switch (row & 3) {
-                0 => if (column == 7) {
-                    c[1] += 0.5;
-                },
-                3 => {
-                    c[3] = 0.75;
-                    c[0] += 0.125;
-                },
-                else => c[0] += 0.125,
-            }
-            const picked: f32 = switch (column + row) {
-                0 => 0.125,
-                2, 5 => 0.375,
-                else => 0.625,
-            };
-            c[1] += picked * 0.25;
-            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&work, work.stored[0], color, 0));
         }
     }
 }
 
-test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, and a switch in a loop are refused" {
-    // needs_nloop (vtn_structured_cfg.c:868-876): a loop with a break,
-    // which the walk refuses as every break (since 1.279).
+/// What `glslc_switch_falls` writes at the cell (column, row), as GLSL
+/// says: its switches' cases falling through, and its helper's returns.
+fn fallsColour(column: u32, row: u32) [4]f32 {
+    var c = [4]f32{ 0, 0, 0, 1 };
+    switch (column & 3) {
+        1 => c[0] = 0.5,
+        2 => c[2] = 0.5,
+        else => {
+            c[1] = 0.25;
+            c[2] = 0.5;
+        },
+    }
+    switch (row & 3) {
+        0 => if (column == 7) {
+            c[1] += 0.5;
+        },
+        3 => {
+            c[3] = 0.75;
+            c[0] += 0.125;
+        },
+        else => c[0] += 0.125,
+    }
+    const picked: f32 = switch (column + row) {
+        0 => 0.125,
+        2, 5 => 0.375,
+        else => 0.625,
+    };
+    c[1] += picked * 0.25;
+    return c;
+}
+
+test "a break out of a case before its end, which vtn wraps in a loop, as spirv-opt's returns merged into a switch of a default alone are, comes to what GLSL says once nir_opt_loop takes that loop away (since 1.295; refused before); a switch in a loop is unrolled since 1.294" {
+    // needs_nloop (vtn_structured_cfg.c:869-876): a loop of one trip, its
+    // breaks moved into arms (opt_loop_last_block, opt_loop_merge_break_
+    // continue; nir_opt_loop.c:208-299, :69-98), the loop then a block
+    // and taken away.
     var work: Work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_merged_returns));
+    var mid_twin: Work = .{};
+    try expectSameCode(try throughMesa(&mid_twin, &reference.glslc_switch_mid_break_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break));
+    var merged: Work = .{};
+    _ = try throughMesa(&merged, &reference.glslc_switch_merged_returns);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop) + stepsOf(&merged, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var c: [4]f32 = @splat(0.25);
+            if (column != 3) {
+                c[0] = 0.5;
+            } else if (row <= 2) c[1] = 0.75;
+            try testing.expectEqual(c, evaluatedOf(&work, work.stored[0], color, 0));
+            try testing.expectEqual(fallsColour(@intCast(column), @intCast(row)), evaluatedOf(&merged, merged.stored[0], color, 0));
+        }
+    }
+    // A loop of three trips: process_loops' three copies, each case an
+    // if on a constant, as the copies written out make them.
     work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break));
-    work = .{};
-    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_switch_in_loop));
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_unrolled_twin), try throughMesa(&work, &reference.glslc_switch_in_loop));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+}
+
+test "a case that breaks before its end comes to what GLSL says where it falls into the next, where its last if breaks in both arms and where it breaks in an if in an if; where it returns too it is refused, and the shapes of nested ifs the walk refuses are made all the same (since 1.295)" {
+    // opt_loop_last_block's walk and is_block_singular, and
+    // opt_loop_merge_break_continue (nir_opt_loop.c:208-299, :69-98).
+    var falls: Work = .{};
+    _ = try throughMesa(&falls, &reference.glslc_switch_mid_break_falls_o0);
+    var both: Work = .{};
+    _ = try throughMesa(&both, &reference.glslc_switch_mid_break_both_o0);
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_switch_mid_break_nested_o0);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&falls, .begin_loop) + stepsOf(&both, .begin_loop) + stepsOf(&nested, .begin_loop));
+    for (0..8) |column| {
+        for (0..8) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 8.0, (@as(f32, @floatFromInt(row)) + 0.61) / 8.0, 0, 0 };
+            var a: [4]f32 = @splat(0.25);
+            var c: [4]f32 = @splat(0.25);
+            var d: [4]f32 = @splat(0.25);
+            switch (column) {
+                3 => {
+                    if (row <= 2) {
+                        a[1] = 0.75;
+                        a[2] = 0.5;
+                    }
+                    if (row > 2) {
+                        c[2] = @as(f32, @floatFromInt(row)) * 0.125;
+                    } else c[1] = 3.0 * 0.0625;
+                    if (row > 1 and row <= 4) d[1] = 0.75;
+                },
+                4 => {
+                    a[2] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+                else => {
+                    a[0] = 0.5;
+                    c[0] = 0.5;
+                    d[0] = 0.5;
+                },
+            }
+            try testing.expectEqual(a, evaluatedOf(&falls, falls.stored[0], color, 0));
+            try testing.expectEqual(c, evaluatedOf(&both, both.stored[0], color, 0));
+            try testing.expectEqual(d, evaluatedOf(&nested, nested.stored[0], color, 0));
+        }
+    }
+    // vtn's loop of the case with a return in it, which nir_lower_returns
+    // breaks on its flag: refused.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_mid_break_return_o0));
+    // An if in an if whose arms both break, with code past the outer one;
+    // and at -O, the outer if's merge block empty but for the phi it
+    // feeds: no break left, the cases' ifs alone; then the walk refuses
+    // the nested ifs.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const shapes = [_][]const u32{ &reference.glslc_switch_mid_break_both_nested_o0, &reference.glslc_switch_mid_break_empty_block };
+    for (shapes) |shape| {
+        const words = try functions.inlined(shape, arena.allocator(), most_ids);
+        var reader = spirv.Reader.of(words);
+        var loops: usize = 0;
+        var switches: usize = 0;
+        while (try reader.next()) |each| switch (each.op) {
+            .loop_merge => loops += 1,
+            .switch_on => switches += 1,
+            else => {},
+        };
+        try testing.expectEqual(@as(usize, 0), loops + switches);
+        work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, shape));
+    }
 }
 
 test "a Private variable is the entry point's own, as nir_lower_global_vars_to_local makes it, its initializer stored at its top: glslc's store at main's top compiles to the code of an initializer, and both come to what glslc -O's Function variables do" {
@@ -23209,13 +26814,16 @@ test "a cube's constant gradient keeps its zeros' selections, the fsub of a zero
     // dPdx (0.01, 0, 0) and dPdy (0, 0.01, 0): each float of dQdx and
     // dQdy a bcsel of the constants, and a zero less tmp times its z the
     // fadd of the zero and the fneg (nir_opt_algebraic.py:2401), the zero
-    // taken out (:236) and the fneg v3d's XOR of the sign bit
-    // (nir_to_vir.c:1412-1419; since 1.184).
+    // taken out (:236; since 1.184). The fneg is taken out of the
+    // product by rcp_Q_z and of the fdot's product of it by itself
+    // (:2409), and the two fnegs are one another's (:230), so no XOR of
+    // the sign bit is left (since 1.288; until then one was, as :2409 had
+    // no port).
     var work: Work = .{};
     const code = try throughMesa(&work, &reference.glslc_grad_cube_constant);
     try testing.expectEqual(@as(usize, 1), countOf(code, "log "));
     try testing.expectEqual(@as(usize, 1), countOf(code, "mov tmuscm, "));
-    try testing.expectEqual(@as(usize, 1), countOf(code, "xor "));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "xor "));
 }
 
 test "a gradient is refused on an implicit level's sample and on a fetch" {
@@ -25022,7 +28630,7 @@ test "through Mesa's back end, a compute program's store in an arm of a selectio
 test "through Mesa's back end, a vertex program's nested selections kept, which the coordinate program flattens" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_nested_vertex, key);
     try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
     try testing.expectEqual(@as(usize, 7), stepsOf(&work, .phi));
@@ -27654,7 +31262,11 @@ test "through Mesa's back end, the matrix arithmetic SPIR-V has: transposes, pro
     // a, b and c read on from one unifa write at 0, two floats for
     // nothing between columns; pad at 112 for the outer product reads on
     // as well, and pad.x after it writes unifa again. The -0 is the
-    // negation's, an XOR of the sign (ntq_emit_alu's fneg).
+    // negation's, an XOR of the sign (ntq_emit_alu's fneg). The product
+    // of each fneg of -m.a's four floats is the fneg of the product
+    // (nir_opt_algebraic.py:2409), so each float of right is the fsub of
+    // the two fnegs' products, the first still an fneg (:3868): two XORs
+    // and two fsubs more, where there were four XORs (since 1.288).
     try testing.expectEqualSlices(Word, &.{
         .{ .ubo = .{ .set = 0, .binding = 0, .offset = 0 } },
         .{ .float = -0.0 },
@@ -27663,8 +31275,9 @@ test "through Mesa's back end, the matrix arithmetic SPIR-V has: transposes, pro
     try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifrf.unifa"));
     try testing.expectEqual(@as(usize, 33), countOf(code, "ldunifa"));
     try testing.expectEqual(@as(usize, 29), countOf(code, "fmul"));
-    try testing.expectEqual(@as(usize, 25), countOf(code, "fadd"));
-    try testing.expectEqual(@as(usize, 4), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 23), countOf(code, "fadd"));
+    try testing.expectEqual(@as(usize, 6), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "xor "));
     try testing.expectEqual(@as(usize, 51), code.words.len);
 }
 
@@ -27730,7 +31343,7 @@ test "a transpose of a transpose is the matrix itself, and two transposes multip
     // column 0 is B's first column times A's first column's x, added to
     // B's second times its y.
     const tb = try transposeOf(&work, at_b);
-    const product = try multiplied(&work, work.matrices[ta], work.matrices[tb]);
+    const product = try multiplied(&work, work.matrices[ta], work.matrices[tb], 0, 0);
     try testing.expect(product.transposed != none);
     const sum = work.steps[work.matrices[product.transposed].columns[0]];
     try testing.expectEqual(Tag.add, sum.tag);
@@ -28126,7 +31739,7 @@ test "through Mesa's back end, a vertex program that samples into its varying al
     // has its own units, which the draw configures for each
     // (`driver.VertexShader.samplers`).
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     var work: Work = .{};
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_texture, key);
     try testing.expectEqual(@as(u32, 1), vertex.sampler_count);
@@ -28602,7 +32215,7 @@ fn vertexThroughMesaSpecialized(work: *Work, words: []const u32, specialization:
 test "through Mesa's back end, a vertex shader is a vertex program: its attributes read from the VPM, its varyings and the fixed-function outputs written to it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // The inputs by location: p, c and moved at driver locations 0, 1
     // and 2, all of each read.
@@ -28643,7 +32256,7 @@ test "through Mesa's back end, a vertex shader is a vertex program: its attribut
 test "through Mesa's back end, the coordinate program writes the position and its place on screen alone, and reads only what they are made of" {
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // c is read by no output, so none of it is loaded: moved is VPM rows
     // 4 and 5, which the place on screen is written back into.
@@ -28669,8 +32282,8 @@ test "a vertex program stores what the fragment program reads alone, 0 where not
     // Two floats of location 0 and one of location 1: the colour's red
     // and green, and a float nothing writes.
     var key = VertexKey{};
-    key.reads[0] = 2;
-    key.reads[1] = 1;
+    key.read_floats[0] = 0b11;
+    key.read_floats[1] = 0b1;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // c's first two floats alone (nir_lower_io_vars_to_scalar and
     // nir_opt_dce, v3d_nir_lower_vs_early).
@@ -28774,7 +32387,7 @@ test "a loop counted down, or by a product, is counted as nir_loop_analyze count
     try testing.expectError(Error.Branches, throughMesa(&work, &scaled));
 }
 
-test "a loop is unrolled to 16 trips and a cost of 16 * 26, more where its LoopControl asks, and none where it asks not to be" {
+test "a loop is unrolled to 16 trips and a cost of 16 * 26, more where its LoopControl asks, and kept a loop past them or where it asks not to be" {
     // 17 runs of an fadd and an fmax of four floats: a trip count of 16,
     // max_unroll_iterations (v3dv_pipeline.c), at a cost of 16 * 8. The
     // first run's fadd is of the sum's 0.0, which the unrolled program
@@ -28784,34 +32397,2257 @@ test "a loop is unrolled to 16 trips and a cost of 16 * 26, more where its LoopC
     try testing.expectEqual(@as(usize, 16), stepsOf(&work, .add));
     try testing.expectEqual(@as(usize, 17), stepsOf(&work, .max));
     try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_if));
-    // 18 runs are 17 trips, over the limit (check_unrolling_restrictions)...
+    // 18 runs are 17 trips, over the limit (check_unrolling_restrictions):
+    // kept a loop (process_loops, nir_opt_loop_unroll.c:1116-1117; since
+    // 1.291, refused before)...
     work = .{};
     const longer = comptime patched(&reference.glslc_cheap, .constant, 1, 2, 18);
-    try testing.expectError(Error.Branches, throughMesa(&work, &longer));
+    _ = try throughMesa(&work, &longer);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .max));
     // ...but not for a loop of Unroll, which is unrolled whatever it costs.
     work = .{};
     const asked = comptime patched(&longer, .loop_merge, 0, 2, 1);
     _ = try throughMesa(&work, &asked);
     try testing.expectEqual(@as(usize, 18), stepsOf(&work, .max));
-    // DontUnroll: the loop kept, which is refused.
+    // DontUnroll: the loop kept, ntq_emit_loop's, of no trip unrolled
+    // (since 1.291; refused before).
     work = .{};
     const kept = comptime patched(&reference.glslc_looped, .loop_merge, 0, 2, 2);
-    try testing.expectError(Error.Branches, throughMesa(&work, &kept));
+    _ = try throughMesa(&work, &kept);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
     // 17 runs of twelve operations of four floats: a cost of 16 * 48,
-    // over 16 * 26.
+    // over 16 * 26, found once the first trip is read: kept a loop, the
+    // words walked again (`checkLoopCost`; since 1.291, refused before).
     work = .{};
-    try testing.expectError(Error.Branches, throughMesa(&work, &reference.glslc_costly));
+    _ = try throughMesa(&work, &reference.glslc_costly);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), work.keep_costly.count);
 }
 
-test "a loop to a push constant, one left by a break, and one in another are refused" {
-    // No trip count, a second terminator, and a loop not innermost: what
-    // only complex_unroll or a loop kept (ntq_emit_loop) would take.
+test "a loop to a push constant is kept, and one in another is unrolled with it" {
+    // No trip count: a loop kept, ntq_emit_loop's (since 1.291). One left
+    // by a break, refused until 1.296, is complex_unroll's
+    // (`glslc_broken_twin_o0`).
     var work: Work = .{};
-    try testing.expectError(Error.Branches, throughMesa(&work, &reference.glslc_bounded));
+    _ = try throughMesa(&work, &reference.glslc_bounded);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // A loop in a loop, both of two passes: process_loops unrolls the
+    // inner one, and the outer, whose trip count is 1 once its first test
+    // is peeled, whatever is in it (breaks_after_first_iteration,
+    // nir_opt_loop_unroll.c:1108-1110; since 1.293): the sum of v times
+    // 0, 1, 1 and 2, one product, in one walk.
     work = .{};
-    try testing.expectError(Error.Branches, throughMesa(&work, &reference.glslc_broken));
+    _ = try throughMesa(&work, &reference.glslc_loop_in_loop);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), work.unroll_nested.count);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+}
+
+test "complex_unroll's loops of a count with one more way out are the ifs it nests the copies in: a break, one the false arm of its if, a return, a value read past the loop, a break on a bool and loops in loops, each its twin's program to the word (since 1.296)" {
+    // complex_unroll_loop_body (nir_opt_loop_unroll.c:236-293): each copy
+    // in the other arm of the break's if in the copy before. The twins
+    // are written so, without -O; the loops with -O, and without where
+    // the module is another.
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_broken, &reference.glslc_broken_twin_o0 },
+        .{ &reference.assembled_broken_own_branch, &reference.glslc_broken_twin_o0 },
+        .{ &reference.glslc_return_in_loop, &reference.glslc_return_in_loop_twin_o0 },
+        .{ &reference.glslc_break_else, &reference.glslc_break_else_twin_o0 },
+        .{ &reference.glslc_break_else_o0, &reference.glslc_break_else_twin_o0 },
+        .{ &reference.glslc_found_o0, &reference.glslc_found_twin_o0 },
+        .{ &reference.glslc_break_on_bool, &reference.glslc_break_on_bool_twin_o0 },
+        .{ &reference.glslc_break_on_bool_o0, &reference.glslc_break_on_bool_twin_o0 },
+        .{ &reference.glslc_break_in_break, &reference.glslc_break_in_break_twin_o0 },
+        .{ &reference.glslc_break_in_break_o0, &reference.glslc_break_in_break_twin_o0 },
+        .{ &reference.glslc_simple_in_break, &reference.glslc_simple_in_break_twin_o0 },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        const made = try throughMesa(&work, pair[0]);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        try testing.expect(work.unrolled.count > 0);
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[1]), made);
+    }
+}
+
+test "complex_unroll with -O: the merge block's phis of the value found and the sum come to the twin's values; a compute and a vertex program's loops are unrolled too (since 1.296)" {
+    var found: Work = .{};
+    _ = try throughMesa(&found, &reference.glslc_found);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&found, .begin_loop));
+    var twin: Work = .{};
+    _ = try throughMesa(&twin, &reference.glslc_found_twin_o0);
+    for (0..8) |column| {
+        for (0..4) |row| {
+            const color = [4]f32{ (@as(f32, @floatFromInt(column)) + 0.37) / 4.0, (@as(f32, @floatFromInt(row)) + 0.61) / 4.0, 0.25, 0.75 };
+            try testing.expectEqual(evaluatedOf(&twin, twin.stored[0], color, 0), evaluatedOf(&found, found.stored[0], color, 0));
+        }
+    }
+    var compute: Work = .{};
+    _ = try computeThroughMesa(&compute, &reference.glslc_break_compute);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&compute, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), compute.unrolled.count);
+    var vertex: Work = .{};
+    _ = try vertexThroughMesa(&vertex, &reference.glslc_break_vertex, .{});
+    try testing.expectEqual(@as(usize, 0), stepsOf(&vertex, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), vertex.unrolled.count);
+}
+
+/// What FacetBoth 1.142's "shipped complex loops" computes, as its
+/// cores' half does (`complexLoopsOf` there): its loops as written.
+fn complexLoopsOf(c: [4]f32) [4]f32 {
+    const r: f32 = first: {
+        var i: i32 = 0;
+        while (i < 6) : (i += 1) {
+            if (c[0] < @as(f32, @floatFromInt(i)) * 0.125) break :first @as(f32, @floatFromInt(i)) * 0.0625;
+        }
+        break :first 0.75;
+    };
+    var g: f32 = 0;
+    var i: i32 = 0;
+    while (i < 5) : (i += 1) {
+        if (!(c[1] > @as(f32, @floatFromInt(i)) * 0.1875)) break;
+        g += 0.125;
+        if (c[0] > 0.5) g += 0.03125;
+    }
+    var b: f32 = -1.0;
+    var t: f32 = 0;
+    i = 0;
+    while (i < 6) : (i += 1) {
+        t += c[2] * 0.25;
+        if (t > 0.5) {
+            b = @as(f32, @floatFromInt(i)) * 0.125;
+            break;
+        }
+    }
+    if (b < 0) b = t;
+    var a: f32 = 0.25;
+    var j: i32 = 0;
+    while (j < 3) : (j += 1) {
+        if (c[2] > @as(f32, @floatFromInt(j)) * 0.375) break;
+        var k: i32 = 0;
+        while (k < 2) : (k += 1) {
+            if (c[0] + c[1] > @as(f32, @floatFromInt(k + j)) * 0.5) break;
+            a += 0.0625;
+        }
+        a += 0.03125;
+    }
+    return .{ r, g, b, a };
+}
+
+test "FacetBoth 1.142's complex loops: the V3D's program comes to what its cores' half does at each cell (since 1.296)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_complex_loops);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    // The helper's, the green's, the blue's, and the alpha's two.
+    try testing.expectEqual(@as(u32, 5), work.unrolled.count);
+    for (0..16) |column| {
+        for (0..16) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 16.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 16.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 };
+            try testing.expectEqual(complexLoopsOf(color), evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+}
+
+test "continues are taken out as nir_lower_continue_constructs takes them out: at a loop's top level, two, one in an arm past its merge block, one in an if in an if on the flag, in a kept loop, of a loop in a loop, in a helper called twice, in an if in a case, one of no merge instruction, and in a do-while loop and one whose update is a ternary, each the program of its twin; one with a block of its body past its continue construct, that of its base (since 1.297)" {
+    // nir_simplify_loop (nir_lower_continue_constructs.c:249-270), each
+    // twin written as it leaves the loop: what follows an if whose arm
+    // continued in the other arm, and an if on the flag where it ended an
+    // arm of an if nested deeper (lower_jumps_in_if, :107-199).
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_one_continue, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.glslc_one_continue_o0, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.assembled_mergeless_continue, &reference.glslc_one_continue_twin_o0 },
+        .{ &reference.glslc_two_continues, &reference.glslc_two_continues_twin_o0 },
+        .{ &reference.glslc_two_continues_o0, &reference.glslc_two_continues_twin_o0 },
+        .{ &reference.glslc_continue_else, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.glslc_continue_else_o0, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.assembled_continue_then_past, &reference.glslc_continue_else_twin_o0 },
+        .{ &reference.glslc_continue_deep_o0, &reference.glslc_continue_deep_twin_o0 },
+        .{ &reference.glslc_continue_kept_o0, &reference.glslc_continue_kept_twin_o0 },
+        .{ &reference.glslc_continue_inner, &reference.glslc_continue_inner_twin },
+        .{ &reference.glslc_continue_helper_o0, &reference.glslc_continue_helper_twin_o0 },
+        .{ &reference.glslc_switch_cond_continue_o0, &reference.glslc_switch_cond_continue_twin_o0 },
+        // A do-while loop's continue construct, its test, leaves to the
+        // merge block; a ternary's makes it a selection's blocks.
+        .{ &reference.glslc_continue_do_while, &reference.glslc_continue_do_while_twin_o0 },
+        .{ &reference.glslc_continue_do_while_o0, &reference.glslc_continue_do_while_twin_o0 },
+        .{ &reference.glslc_continue_ternary, &reference.glslc_continue_ternary_twin_o0 },
+        .{ &reference.glslc_continue_ternary_o0, &reference.glslc_continue_ternary_twin_o0 },
+        // A block of the body past the continue construct, ahead of the
+        // loop's merge block: read once, in the body.
+        .{ &reference.assembled_continue_after, &reference.glslc_continue_after_o0 },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[1]), try throughMesa(&work, pair[0]));
+    }
+    // At -O the same loops: unrolled, or kept where the count is a push
+    // constant's. Their code is the twins' but for spirv-opt's own order,
+    // and the phis vtn reads as variables of their own: one stored where
+    // the continue was is carried round a kept loop (vtn_cfg.c:529-598),
+    // as in Mesa, where nir_lower_continue_constructs runs on vtn's
+    // variables.
+    const kept = [_]struct { words: []const u32, loops: usize }{
+        .{ .words = &reference.glslc_continue_deep, .loops = 0 },
+        .{ .words = &reference.glslc_continue_kept, .loops = 1 },
+        .{ .words = &reference.glslc_continue_helper, .loops = 0 },
+        .{ .words = &reference.glslc_switch_cond_continue, .loops = 1 },
+    };
+    for (kept) |each| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, each.words);
+        try testing.expectEqual(each.loops, stepsOf(&work, .begin_loop));
+    }
+    var deep: Work = .{};
+    var deep_twin: Work = .{};
+    try testing.expectEqual((try throughMesa(&deep_twin, &reference.glslc_continue_deep_twin_o0)).words.len, (try throughMesa(&deep, &reference.glslc_continue_deep)).words.len);
+}
+
+test "a continue in a loop with a return in its body, or with a block of the body among its continue construct's, is left and refused, one spirv-opt has made a break of taken out; and with a continue out, copies nir_opt_collapse_if would take refused, as their twin is (since 1.297)" {
+    // nir_lower_returns runs once nir_lower_continue_constructs has: the
+    // loop's words are read whole, the walk refuses the continue.
+    var work: Work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.glslc_continue_return_o0));
+    // At -O the return a break and a phi past the loop: the continue
+    // taken out, the loop of a push constant's count kept in each copy
+    // of the helper.
     work = .{};
-    try testing.expectError(Error.Branches, throughMesa(&work, &reference.glslc_loop_in_loop));
+    _ = try throughMesa(&work, &reference.glslc_continue_return);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    // `continueEnd` takes a continue construct whose blocks follow one
+    // another, as glslc and spirv-opt put them, and leaves the loop whole
+    // where a block of the body lies among them.
+    work = .{};
+    try expectRefusal(Error.Branches, throughMesa(&work, &reference.assembled_continue_split));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continue_split_o0);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // Both arms jump: once the continue is out, the loop is complex_
+    // unroll's, each copy all of the true arm of the copy before's if
+    // of no false arm. The walk's nir_opt_collapse_if (since 1.159)
+    // refuses that shape, and so it does the twin written without the
+    // continue.
+    for ([_][]const u32{ &reference.glslc_both_jump, &reference.glslc_both_jump_o0, &reference.assembled_mergeless_both, &reference.glslc_both_jump_twin_o0 }) |words| {
+        work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+test "a loop whose continues are taken out: in the words made, the body's end the one way to its continue target, and a flag where an if on it is made, each copy of a helper's its own (since 1.297)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // `ways`: to the continue targets, where a continue is left; `made`:
+    // words made, not the module's own.
+    const all = [_]struct { words: []const u32, loops: usize, flags: usize, ways: ?usize = null, made: bool = true }{
+        .{ .words = &reference.glslc_one_continue, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_mergeless_continue, .loops = 1, .flags = 0 },
+        // Both arms jump: the body's end reached once the continue is
+        // out; spirv-opt's block of the break past the continue target;
+        // the merge block's OpUnreachable no way reaches, and one with
+        // no merge instruction.
+        .{ .words = &reference.glslc_both_jump, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_both_jump_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_mergeless_both, .loops = 1, .flags = 0 },
+        // A return in the body: its loops' words whole, their continues
+        // left (each copy's: the if's and the body's end), the flags
+        // nir_lower_returns' (since 1.295).
+        .{ .words = &reference.glslc_continue_return_o0, .loops = 2, .flags = 2, .ways = 4 },
+        // The body's end: none reached past a discard; one past a switch
+        // whose default is its merge block.
+        .{ .words = &reference.glslc_end_kill_o0, .loops = 2, .flags = 0, .ways = 1 },
+        .{ .words = &reference.glslc_end_switch_o0, .loops = 2, .flags = 0 },
+        // The continue construct a selection's blocks; and with a block of
+        // the body among them, the loop's words whole, its continue left.
+        .{ .words = &reference.glslc_continue_split_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.assembled_continue_split, .loops = 1, .flags = 0, .ways = 2, .made = false },
+        // A block of the body past the continue construct: in the body,
+        // and once.
+        .{ .words = &reference.assembled_continue_after, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_two_continues_o0, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_continue_else, .loops = 1, .flags = 0 },
+        .{ .words = &reference.glslc_continue_deep, .loops = 1, .flags = 1 },
+        .{ .words = &reference.glslc_continue_inner, .loops = 2, .flags = 0 },
+        .{ .words = &reference.glslc_continue_helper, .loops = 2, .flags = 2 },
+        .{ .words = &reference.glslc_switch_cond_continue, .loops = 1, .flags = 1 },
+    };
+    for (all) |each| {
+        const words = try functions.inlined(each.words, arena.allocator(), most_ids);
+        try testing.expectEqual(each.made, words.ptr != each.words.ptr);
+        // The continue targets, the pointer to a bool of StorageClass
+        // Function, and the flags: variables of it stored a constant.
+        var targets: [4]u32 = undefined;
+        var loops: usize = 0;
+        var bool_type: u32 = 0;
+        var bool_pointer: u32 = 0;
+        var reader = spirv.Reader.of(words);
+        while (try reader.next()) |instruction| {
+            const operands = instruction.operands();
+            switch (instruction.op) {
+                .loop_merge => {
+                    targets[loops] = operands[1];
+                    loops += 1;
+                },
+                .type_bool => bool_type = operands[0],
+                .type_pointer => if (operands[1] == 7 and operands[2] == bool_type) {
+                    bool_pointer = operands[0];
+                },
+                else => {},
+            }
+        }
+        try testing.expectEqual(each.loops, loops);
+        var ways: usize = 0;
+        var flags: usize = 0;
+        reader = spirv.Reader.of(words);
+        while (try reader.next()) |instruction| {
+            const operands = instruction.operands();
+            switch (instruction.op) {
+                .branch => for (targets[0..loops]) |target| {
+                    if (operands[0] == target) ways += 1;
+                },
+                .branch_conditional => for (operands[1..3]) |label| for (targets[0..loops]) |target| {
+                    if (label == target) ways += 1;
+                },
+                .variable => if (bool_pointer != 0 and operands[0] == bool_pointer) {
+                    flags += 1;
+                },
+                else => {},
+            }
+        }
+        try testing.expectEqual(each.ways orelse each.loops, ways);
+        try testing.expectEqual(each.flags, flags);
+        try expectBlocks(arena.allocator(), words);
+    }
+}
+
+/// That each block of `words` is one: its label made once, its code in
+/// it, one terminator ending it, and each block branched to one of the
+/// words (since 1.297).
+fn expectBlocks(allocator: std.mem.Allocator, words: []const u32) !void {
+    const labelled = try allocator.alloc(bool, words[3]);
+    @memset(labelled, false);
+    var targets: std.ArrayList(u32) = .empty;
+    var in_function = false;
+    var open = false;
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |instruction| {
+        const operands = instruction.operands();
+        switch (instruction.op) {
+            .function => in_function = true,
+            .function_parameter => {},
+            .function_end => {
+                try testing.expect(!open);
+                in_function = false;
+            },
+            .label => {
+                try testing.expect(!open and !labelled[operands[0]]);
+                labelled[operands[0]] = true;
+                open = true;
+            },
+            .branch, .branch_conditional, .switch_on, .returns, .return_value, .kill, .@"unreachable" => {
+                try testing.expect(open);
+                open = false;
+                switch (instruction.op) {
+                    .branch => try targets.append(allocator, operands[0]),
+                    .branch_conditional => try targets.appendSlice(allocator, operands[1..3]),
+                    else => {},
+                }
+            },
+            else => if (in_function) try testing.expect(open),
+        }
+    }
+    for (targets.items) |target| try testing.expect(labelled[target]);
+}
+
+/// What FacetBoth 1.143's "shipped continues" computes, as its cores'
+/// half does (`continuesOf` there): its loops as written.
+fn continuesOf(c: [4]f32) [4]f32 {
+    const skip = struct {
+        fn of(x: f32, stride: f32) f32 {
+            var s: f32 = 0;
+            var i: i32 = 0;
+            while (i < 4) : (i += 1) {
+                if (x > @as(f32, @floatFromInt(i)) * stride) {
+                    if (x < 0.625) continue;
+                    s += 0.03125;
+                }
+                s += 0.0625;
+            }
+            return s;
+        }
+    }.of;
+    var r: f32 = 0;
+    var i: i32 = 0;
+    while (i < 5) : (i += 1) {
+        if (c[0] > @as(f32, @floatFromInt(i)) * 0.1875) continue;
+        r += 0.0625;
+        if (c[1] > @as(f32, @floatFromInt(i)) * 0.25) continue;
+        r += 0.03125;
+    }
+    var g: f32 = 0;
+    i = 0;
+    while (i < 4) : (i += 1) {
+        if (!(c[1] > @as(f32, @floatFromInt(i)) * 0.25)) continue;
+        g += 0.0625;
+        g += c[0] * 0.125;
+    }
+    var b: f32 = 0;
+    i = 0;
+    while (i < 6) : (i += 1) {
+        if (i & 1 == 0) {
+            if (c[2] > @as(f32, @floatFromInt(i)) * 0.125) continue;
+            b += 0.0625;
+        } else {
+            b += c[0] * 0.0625;
+        }
+        b += 0.015625;
+    }
+    var j: i32 = 0;
+    while (j < 2) : (j += 1) {
+        var k: i32 = 0;
+        while (k < 2) : (k += 1) {
+            if (c[0] + c[2] > @as(f32, @floatFromInt(k + j)) * 0.5) continue;
+            b += 0.03125;
+        }
+    }
+    return .{ r, g, b, skip(c[0], 0.25) + skip(c[2], 0.125) };
+}
+
+test "FacetBoth 1.143's continues: the V3D's program comes to what its cores' half does at each cell, and its kept continues are three loops kept (since 1.297)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continues);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    for (0..16) |column| {
+        for (0..16) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 16.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 16.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 };
+            try testing.expectEqual(continuesOf(color), evaluatedOf(&work, work.stored[0], color, 0));
+        }
+    }
+    var kept: Work = .{};
+    _ = try throughMesa(&kept, &reference.glslc_kept_continues);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&kept, .begin_loop));
+}
+
+test "complex_unroll's loops in loops as process_loops takes them: one whose count a loop around it unrolled by the walk gives is refused; one of one trip is unrolled with kept loops in it; one of more is kept with a loop in it kept for its cost (since 1.297, found by review)" {
+    // The inner loop's count is the outer one's counter: the words
+    // unrolled on would be read on each of the walk's trips, of one
+    // trip's count. Refused, -O0's too, whose limit is a variable's load.
+    // So is one whose start is that counter.
+    for ([_][]const u32{ &reference.glslc_outer_count, &reference.glslc_outer_count_o0, &reference.glslc_outer_count_plus1, &reference.glslc_outer_start }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+    // breaks_after_first_iteration (nir_opt_loop_unroll.c:1108-1114):
+    // the outer loop unrolled once the loop in it is read, and kept, a
+    // kept loop in each copy; its twin's program to the instruction.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_once_kept_inner_twin_o0), try throughMesa(&work, &reference.glslc_once_kept_inner));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), work.unrolled.count);
+    // The inner loop kept for its cost, and the outer one, of three
+    // runs, with it: both loops kept, none unrolled on the words.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_costly_inner);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), work.unrolled.count);
+}
+
+test "a loop tested on && or ||, or of no test but one break at its top level, is kept where find_trip_count gives it no count or one over max_unroll_iterations, and refused where it is not read as NIR reads it (since 1.298)" {
+    // try_find_trip_count_vars_in_logical_op (nir_loop_analyze.c:
+    // 1079-1131): no count of an inot of an ior, of an iand of no
+    // comparison of an induction variable, of a comparison picked whose
+    // limit is a push constant's, or of an fmul's induction; a count over
+    // the limit at 18 and on.
+    const kept = [_][]const u32{
+        &reference.glslc_logical_push_limit,    &reference.glslc_logical_push_limit_o0,
+        &reference.glslc_logical_or_while,      &reference.glslc_logical_or_while_o0,
+        &reference.glslc_logical_nested,        &reference.glslc_logical_and64,
+        &reference.glslc_logical_and64_o0,      &reference.glslc_logical_swapped64,
+        &reference.glslc_logical_not_or64,      &reference.glslc_logical_do_while64,
+        &reference.glslc_logical_or_break64,    &reference.glslc_logical_or_break64_o0,
+        &reference.glslc_lone_break64,          &reference.glslc_lone_break64_o0,
+        &reference.glslc_logical_product,       &reference.glslc_logical_count18,
+        &reference.glslc_logical_double_not_o0, &reference.glslc_lone_unordered,
+        // A continue taken out, the short circuit's phi a variable; a
+        // bool stored again at the top level; a phi listing the arm's way
+        // first.
+        &reference.glslc_logical_continue,      &reference.glslc_logical_continue_o0,
+        &reference.glslc_logical_restored_o0,   &reference.assembled_logical_phi_swapped,
+        // A count over the limit at 17 too, where should_peel_initial_break
+        // (nir_opt_loop.c:352-410) peels nothing, as can_constant_fold
+        // folds no test of a varying (since 1.299).
+        &reference.glslc_logical_count17,
+    };
+    for (kept) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .loop_break));
+    }
+    // Not read as NIR reads it: a limit try_find_limit finds of a
+    // minimum; an inot of a comparison, of either operand, and an
+    // unordered one; a bool stored in the arms of two selections. Two
+    // terminators. The loops of a count within the limits this refused
+    // until 1.299 are unrolled since.
+    const refused = [_][]const u32{
+        &reference.glslc_logical_min_limit,     &reference.glslc_logical_not_operand_o0,
+        &reference.glslc_logical_unordered,     &reference.glslc_logical_two_terminators,
+        &reference.glslc_logical_not_second_o0, &reference.glslc_logical_two_stores_o0,
+    };
+    for (refused) |words| {
+        var work: Work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+test "a loop of one terminator whose count is within max_unroll_iterations is unrolled as Mesa unrolls it, peeled where nir_opt_loop peels it, and leaves the loop's values (since 1.299)" {
+    // complex_unroll_single_terminator (nir_opt_loop_unroll.c:458-538):
+    // a count within the limits, of src1 too, in the short circuit's arm
+    // too, of src0 of a constant limit before src1 of none, with a
+    // continue, of a break on an ior, of a step pushed; a test folded on
+    // the first trip, which should_peel_initial_break peels (nir_opt_loop.c:
+    // 352-410) to a count of 16, or of a header phi of a constant way
+    // back, of a vector or a bool too; and asked to be unrolled, which
+    // process_loops unrolls at any count, peeled or not
+    // (nir_opt_loop_unroll.c:901-902). simple_unroll's (:105), of a lone
+    // break on a comparison.
+    const unrolled = [_][]const u32{
+        &reference.glslc_logical_swapped8_o0,  &reference.glslc_logical_or_break,
+        &reference.assembled_logical_arm_load, &reference.glslc_logical_two_counters,
+        &reference.glslc_logical_continue8,    &reference.glslc_divergent_logical_test,
+        &reference.glslc_unrolled_loops,       &reference.glslc_unrolled_loops_o0,
+        &reference.glslc_fold17,               &reference.glslc_fold17_o0,
+        &reference.glslc_forced_fold20,        &reference.glslc_lone_break4,
+        &reference.glslc_lone4,                &reference.glslc_lone4_o0,
+        &reference.glslc_fold_sum_o0,          &reference.glslc_or_fold17_o0,
+        &reference.glslc_lone_arm_value,       &reference.glslc_constant_back17,
+        &reference.glslc_forced_varying20,     &reference.glslc_forced_unsure20,
+        &reference.glslc_vector_back17,        &reference.glslc_bool_back17,
+        &reference.glslc_vector_fold17,
+    };
+    for (unrolled) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .loop_break));
+    }
+    // The loops' values: a trip too few or too many, or a copy on the
+    // wrong way of its test, changes them.
+    const valued = [_]struct { words: []const u32, of: *const fn ([4]f32) [4]f32 }{
+        .{ .words = &reference.glslc_unrolled_loops, .of = &unrolledLoopsOf },
+        .{ .words = &reference.glslc_unrolled_loops_o0, .of = &unrolledLoopsOf },
+        .{ .words = &reference.glslc_fold17, .of = &fold17Of },
+        .{ .words = &reference.glslc_fold17_o0, .of = &fold17Of },
+        .{ .words = &reference.glslc_forced_fold20, .of = &forcedFold20Of },
+        .{ .words = &reference.glslc_fold_sum_o0, .of = &fold17Of },
+        .{ .words = &reference.glslc_or_fold17_o0, .of = &fold17Of },
+        .{ .words = &reference.glslc_lone_arm_value, .of = &loneArmValueOf },
+        .{ .words = &reference.glslc_constant_back17, .of = &constantBack17Of },
+        .{ .words = &reference.glslc_forced_varying20, .of = &forcedVarying20Of },
+        .{ .words = &reference.glslc_forced_unsure20, .of = &forcedUnsure20Of },
+        .{ .words = &reference.glslc_vector_back17, .of = &vectorBack17Of },
+        .{ .words = &reference.glslc_bool_back17, .of = &boolBack17Of },
+        .{ .words = &reference.glslc_vector_fold17, .of = &vectorFold17Of },
+    };
+    for (valued) |loop| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, loop.words);
+        for (0..8) |column| for (0..8) |row| {
+            const x = (@as(f32, @floatFromInt(column)) + 0.37) / 8.0;
+            const y = (@as(f32, @floatFromInt(row)) + 0.61) / 8.0;
+            const color = [4]f32{ x, y, 1.0 - x * 0.75, 0.5 + y * 0.25 };
+            const expected = loop.of(color);
+            const found = evaluatedOf(&work, work.stored[0], color, 0);
+            for (0..4) |k| try testing.expectApproxEqAbs(expected[k], found[k], 1e-6);
+        };
+    }
+    // The lone break peeled and unrolled: the program of its for loop.
+    var twin: Work = .{};
+    var lone: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_lone_twin4_o0), try throughMesa(&lone, &reference.glslc_lone4));
+    // Kept: 16 trips over the cost check_unrolling_restrictions allows
+    // (nir_opt_loop_unroll.c:924-928), peeled or not; a do-while loop,
+    // which should_peel_initial_break peels none of (nir_opt_loop.c:
+    // 366-368), of a count of 17; a count of 40 peeled or not; a count of
+    // 17 of an operand that starts at a varying, which can_constant_fold
+    // folds none of, or of a variable the loop does not store into, of a
+    // varying, or of a product of a varying and what the walk does not
+    // read, or of a value made of a varying ahead of the loop; of a
+    // uniform buffer's value; and one that asks to be unrolled, tested on
+    // a varying alone, of no count.
+    for ([_][]const u32{ &reference.glslc_costly16, &reference.glslc_fold17_muls24, &reference.glslc_do_while_fold, &reference.glslc_unsure40, &reference.glslc_varying_start17, &reference.glslc_local_varying17_o0, &reference.glslc_min_varying17_o0, &reference.glslc_ubo_first17, &reference.glslc_outside_varying17, &reference.glslc_forced_nocount }) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .loop_break));
+    }
+    // Refused: a peel that turns on a selection nir_opt_peephole_select
+    // may flatten, or on the work past a test of the update def; a
+    // do-while loop's test at the end of its body; a lone break's arm, a
+    // block of its own, whose value is read past the loop; a continue
+    // ahead of the test, which nir_lower_continue_constructs takes out
+    // first; 40 and 65 copies past most_nesting, and the copies of 20 at
+    // -O0, and of the 16 peeled trips of a cost at the limit, past
+    // most_steps. Found by review: an Unroll loop nir_opt_loop peels a
+    // trip at a time, of no count here, a test of a value or a lone
+    // break; a short circuit whose arm nir_opt_peephole_select does not
+    // flatten, a texture's or over its limit, the terminator on a phi, or
+    // may not, a uniform buffer's or an extended instruction's; a min() can_constant_fold folds and
+    // the walk does not read, and a vector variable read through a
+    // chain or whole; a variable stored into in an arm, its way back last a
+    // constant; and a test of a variable the loop does not store into,
+    // folded and peeled, whose copies the walk keeps in the arm of the
+    // first, on a known bool; one that asks to be unrolled on a min() the
+    // walk does not read, of no count; an extended instruction in a short
+    // circuit's arm; and a do-while loop with a vector whose way back is a
+    // constant.
+    for ([_][]const u32{ &reference.glslc_unsure17, &reference.glslc_unsure17_o0, &reference.glslc_on_def17, &reference.glslc_do_while8, &reference.assembled_lone_arm_split, &reference.assembled_test_continue, &reference.glslc_forced_fold40, &reference.glslc_logical_forced, &reference.glslc_forced_peels, &reference.glslc_forced_peels_lone, &reference.glslc_texture_arm8, &reference.glslc_long_arm8, &reference.glslc_fold_min17_o0, &reference.glslc_arm_back17_o0, &reference.glslc_local_limit17_o0, &reference.glslc_local_vector17_o0, &reference.assembled_whole_vector17, &reference.glslc_ubo_arm8, &reference.glslc_forced_min_nocount_o0, &reference.glslc_ext_arm8_o0, &reference.glslc_forced_unread, &reference.glslc_do_while_vector5, &reference.glslc_do_while_vector5_o0 }) |words| {
+        var work: Work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, words));
+    }
+    for ([_][]const u32{ &reference.glslc_forced_fold20_o0, &reference.glslc_fold17_muls23 }) |words| {
+        var work: Work = .{};
+        try expectFailure(Error.Steps, throughMesa(&work, words));
+    }
+}
+
+/// What glslc_unrolled_loops' four loops leave at the colour `c`.
+fn unrolledLoopsOf(c: [4]f32) [4]f32 {
+    var sum = [4]f32{ 0, 0, 0, 0 };
+    var i: u32 = 0;
+    while (i < 8 and sum[0] < c[0]) : (i += 1) sum[0] += 0.0625;
+    var j: u32 = 0;
+    while (!(j >= 6 or sum[1] > c[1])) : (j += 1) sum[1] += 0.125;
+    for (0..5) |_| sum[2] += c[2] * 0.125;
+    for (0..7) |_| sum[3] += c[3] * 0.0625;
+    return sum;
+}
+
+/// What glslc_fold17 leaves at the colour `c`: 17 trips.
+fn fold17Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    for (0..17) |_| t += c[0] * 0.0625;
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_lone_arm_value leaves at the colour `c`: 6 trips, and the
+/// value its break's arm computes.
+fn loneArmValueOf(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    for (0..6) |_| t += c[0] * 0.125;
+    return .{ t, t * 2.0 + c[1], c[2], 1 };
+}
+
+/// What glslc_vector_fold17 leaves at the colour `c`: 17 trips.
+fn vectorFold17Of(c: [4]f32) [4]f32 {
+    var v = [2]f32{ 0, 0 };
+    var i: i32 = 0;
+    while (i < 17 and v[0] < 8.0) : (i += 1) {
+        v[0] += 0.25;
+        v[1] += 0.125;
+    }
+    return .{ v[0], v[1], c[2], 1 };
+}
+
+/// What glslc_forced_varying20 leaves at the colour `c`: up to 20 trips.
+fn forcedVarying20Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var i: i32 = 0;
+    while (i < 20 and t < c[0]) : (i += 1) t += 0.0625;
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_forced_unsure20 leaves at the colour `c`: 21 trips, each
+/// past an if of its own.
+fn forcedUnsure20Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var j: i32 = 0;
+    while (true) : (j += 1) {
+        if (c[0] > 0.5) t += 0.03125;
+        if (j >= 20) break;
+        t += 0.0625;
+    }
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_vector_back17 leaves at the colour `c`: up to 17 trips,
+/// each adding what the one before set the vector to.
+fn vectorBack17Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var v = [2]f32{ 0, 0 };
+    var i: i32 = 0;
+    while (i < 17 and t < c[0]) : (i += 1) {
+        t += v[0] + v[1] + 0.0625;
+        v = .{ 0.03125, 0.015625 };
+    }
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_bool_back17 leaves at the colour `c`: up to 17 trips, the
+/// first adding more.
+fn boolBack17Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var first_trip = true;
+    var i: i32 = 0;
+    while (i < 17 and t < c[0]) : (i += 1) {
+        t += if (first_trip) 0.5 else 0.0625;
+        first_trip = false;
+    }
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_constant_back17 leaves at the colour `c`: up to 17 trips,
+/// each adding what the one before set `s` to.
+fn constantBack17Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var s: f32 = 0;
+    var i: i32 = 0;
+    while (true) {
+        i += 1;
+        if (!(i < 18 and t < c[0] * 4.0)) break;
+        t += c[0] * 0.0625 + s;
+        s = 0.03125;
+    }
+    return .{ t, c[1], c[2], 1 };
+}
+
+/// What glslc_forced_fold20 leaves at the colour `c`: 20 trips, the
+/// sum 1.25 under its limit.
+fn forcedFold20Of(c: [4]f32) [4]f32 {
+    var t: f32 = 0;
+    var u: f32 = 0;
+    for (0..20) |_| {
+        u += 0.0625;
+        t += c[0] * 0.03125;
+    }
+    return .{ t, u, c[2], 1 };
+}
+
+test "a loop tested on && or || that the V3D keeps is the program of its twin at -O0, glslc's -O test that ends the body kept as it is (since 1.298)" {
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_logical_push_limit_o0, &reference.glslc_logical_push_limit },
+        .{ &reference.glslc_logical_or_while_o0, &reference.glslc_logical_or_while },
+        .{ &reference.glslc_logical_and64_o0, &reference.glslc_logical_and64 },
+        .{ &reference.glslc_logical_and64_o0, &reference.glslc_logical_double_not_o0 },
+        .{ &reference.glslc_logical_or_break64_o0, &reference.glslc_logical_or_break64 },
+        .{ &reference.glslc_lone_break64_o0, &reference.glslc_lone_break64 },
+        .{ &reference.glslc_logical_continue_o0, &reference.glslc_logical_continue },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[0]), try throughMesa(&work, pair[1]));
+    }
+    // The test, at the body's end, has its one way to the continue
+    // target: nir_lower_continue_constructs takes out nothing, and the
+    // words are the module's own.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u32{ &reference.glslc_logical_and64, &reference.glslc_logical_push_limit }) |words| {
+        const made = try functions.inlined(words, arena.allocator(), most_ids);
+        try testing.expect(made.ptr == words.ptr);
+    }
+}
+
+test "FacetBoth 1.144's logical loops: four loops kept (since 1.298)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_logical_loops);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .loop_break));
+}
+
+test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; three ways out, a break on the counter, a do-while's and one on a bool the loop stores are refused (since 1.296)" {
+    // check_unrolling_restrictions (nir_opt_loop_unroll.c:898-931): 7
+    // trips of 65 over 16 * 26, the first copy's cost measured, and the
+    // words read again without it unrolled.
+    var costly: Work = .{};
+    _ = try throughMesa(&costly, &reference.glslc_break_costly);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&costly, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), costly.unrolled.count);
+    try testing.expectEqual(@as(u32, 1), costly.keep_costly.count);
+    // 7 trips of 57 within it: unrolled.
+    var cheap: Work = .{};
+    _ = try throughMesa(&cheap, &reference.glslc_break_cheap);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&cheap, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), cheap.unrolled.count);
+    var forced: Work = .{};
+    _ = try throughMesa(&forced, &reference.glslc_break_costly_unroll);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&forced, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), forced.unrolled.count);
+    var dont: Work = .{};
+    _ = try throughMesa(&dont, &reference.glslc_break_dont_unroll);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&dont, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), dont.unrolled.count);
+    // A break in an if in an arm: no trivial loop if, the loop complex
+    // (find_loop_terminators, nir_loop_analyze.c:361-364) and kept.
+    var nested: Work = .{};
+    _ = try throughMesa(&nested, &reference.glslc_break_nested_if);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&nested, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), nested.unrolled.count);
+    // In a loop of two trips, unrolled with it, and in one of a push
+    // constant's count, kept: both unrolled on the words.
+    var in_loops: Work = .{};
+    _ = try throughMesa(&in_loops, &reference.glslc_break_in_loops);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&in_loops, .begin_loop));
+    try testing.expectEqual(@as(u32, 2), in_loops.unrolled.count);
+    // A precise sum: each copy's.
+    var precise: Work = .{};
+    _ = try throughMesa(&precise, &reference.glslc_break_precise);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&precise, .begin_loop));
+    // Three terminators (process_loops, :1123-1124); two of a trip count,
+    // which simple_unroll takes with the second's if in each copy; a
+    // do-while's, whose second terminator turns on what nir_opt_loop
+    // peels; a phi's, no trivial loop if (nir_loop_analyze.c:369-372).
+    for ([_][]const u32{ &reference.glslc_three_ways, &reference.glslc_break_on_counter, &reference.glslc_break_do_while, &reference.glslc_break_on_stored, &reference.glslc_break_on_stored_o0, &reference.glslc_break_on_arm_stored_o0 }) |words| {
+        var work: Work = .{};
+        try expectRefusal(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+test "kept loops of 1.291: a do-while, a break in an arm, a continue and a uniform buffer's count, beside a switch and in a function, each one loop left on all lanes" {
+    // ntq_emit_uniform_loop (nir_to_vir.c:4741-4757): the one break, an
+    // if of it alone, is a branch on all lanes of those dispatched
+    // (msfign P) to the loop's break block (ntq_emit_uniform_if,
+    // :4381-4446), and the one way back a branch to the header.
+    const all = [_][]const u32{ &reference.glslc_bounded, &reference.glslc_kept_do_while, &reference.glslc_kept_arm_break, &reference.glslc_kept_continue, &reference.glslc_kept_ubo, &reference.glslc_kept_switch, &reference.glslc_kept_function, &reference.glslc_kept_samples };
+    for (all) |words| {
+        var work: Work = .{};
+        const code = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .loop_break));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allap") + countOf(code, "bu.allnap"));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "bu.any"));
+    }
+    // The test a branch where the count is passed; the do-while's sum and
+    // counter in place, each made 0 before the loop and added to in it:
+    // no MOV of them in the loop.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_bounded);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allnap"));
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_do_while);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allnap"));
+    try testing.expectEqual(@as(usize, 2), opsOf(code, "mov"));
+    // The arm's break goes to the merge block glslc -O put before the
+    // continue target: the words are read as they are, past it first.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const same = try functions.inlined(&reference.glslc_kept_arm_break, arena.allocator(), most_ids);
+    try testing.expectEqual(@intFromPtr(&reference.glslc_kept_arm_break), @intFromPtr(same.ptr));
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_arm_break);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allap"));
+    try testing.expectEqual(@as(usize, 2), opsOf(code, "mov"));
+    // The continue: one comparison, and four bcsels, each a SEL's
+    // conditional MOV (nir_to_vir.c:1742-1746).
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_continue);
+    try testing.expectEqual(@as(usize, 1), opsOf(code, "xor.pushz"));
+    try testing.expectEqual(@as(usize, 4), opsOf(code, "mov.ifa"));
+    // The uniform buffer's two words, each through unifa, written for
+    // each block (ntq_emit_load_unifa, :3398-3413).
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_ubo);
+    try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifrf.unifa"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "ldunifa"));
+    // The blur's sample, its thread switch and its four words back, are
+    // in the loop, before the way back's delay slots end: the block's
+    // TMU flushed at its end (ntq_emit_block, :4677-4689).
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_samples);
+    var back: usize = 0;
+    var last_ldtmu: usize = 0;
+    var first_thrsw: usize = code.words.len;
+    for (code.words, 0..) |word, k| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const line = disasm.disasm(word, &buffer).?;
+        if (std.mem.indexOf(u8, line, "bu  -") != null) back = k;
+        if (std.mem.indexOf(u8, line, "ldtmu") != null) last_ldtmu = k;
+        if (std.mem.indexOf(u8, line, "thrsw") != null) first_thrsw = @min(first_thrsw, k);
+    }
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    try testing.expect(last_ldtmu <= back + 3);
+    try testing.expect(first_thrsw < back);
+    // A break whose if has an else, either way round: the arm that stays
+    // moved after the if (opt_loop_terminator, nir_opt_loop.c:122-174),
+    // so the break is a branch on all lanes, ALLA where the comparison
+    // holds and ALLNA where it fails, and the loop has no other branch
+    // but its test's and its way back.
+    for ([_][]const u32{ &reference.glslc_kept_break_else, &reference.glslc_kept_else_breaks }, [_][]const u8{ "bu.allap", "bu.allnap" }, [_]usize{ 1, 2 }) |words, jump, jumps| {
+        work = .{};
+        code = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 2), stepsOf(&work, .loop_break));
+        try testing.expectEqual(jumps, countOf(code, jump));
+        try testing.expectEqual(@as(usize, 2), countOf(code, "bu.all"));
+        try testing.expectEqual(@as(usize, 3), countOf(code, "bu ") + countOf(code, "bu."));
+    }
+    // Beside the switch, made anew, the loop is the arm break's.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_switch);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allap"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "fadd rf16, rf16, 0x3d000000"));
+}
+
+test "kept loops of 1.291, their copies and flushes: a swap, a sample before the loop, stores in and before it, a flag over a do-while, a break that sets a variable, and a merge block read past the way back" {
+    // The swap: what each header phi brings back is another's value or
+    // a sum, copied at the way back (nir_from_ssa's parallel copies), four
+    // of the eight in the way back's delay slots: seventeen MOVs in all.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_kept_swap);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 17), opsOf(code, "mov"));
+    // The sample before the loop: its four words back before the loop's
+    // test, the block before the loop flushed at its end (ntq_emit_block,
+    // nir_to_vir.c:4677-4689).
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_sample_before);
+    try testing.expectEqual(@as(usize, 4), countOf(code, "ldtmu"));
+    try testing.expect(lastOf(code, "ldtmu") < firstOf(code, "bu.allnap"));
+    // The stores: one before the loop, waited for before its test, one in
+    // the arm the break ends and one at the way back, each waited for in
+    // its block.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_stores);
+    try testing.expectEqual(@as(usize, 3), countOf(code, "tmuwt"));
+    try testing.expect(firstOf(code, "tmuwt") < firstOf(code, "bu.allnap"));
+    try testing.expect(lastOf(code, "tmuwt") < lastOf(code, "bu  -") + 4);
+    // The flag over the do-while: the bool's comparison before the loop,
+    // and again at the header, which the way back comes to with the
+    // flags of the loop's test (flags_temp, nir_to_vir.c:4770-4779), once
+    // more in the way back's delay slots.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_flag_do_while);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 3), opsOf(code, "fcmp.pushn"));
+    // The break that sets a variable, in either arm: past the if the
+    // variable is the other arm's, no phi of it, and the break is a
+    // branch on all lanes.
+    for ([_][]const u32{ &reference.glslc_kept_yes_break_sets, &reference.glslc_kept_no_break_sets }, [_][]const u8{ "bu.allap", "bu.allnap" }, [_]usize{ 1, 2 }) |words, jump, jumps| {
+        work = .{};
+        code = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 0), stepsOf(&work, .phi));
+        try testing.expectEqual(jumps, countOf(code, jump));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "bu.any"));
+        try testing.expectEqual(@as(usize, 6), opsOf(code, "mov"));
+    }
+    // The merge block met before the way back, a conditional one: read
+    // once that is, and what it and the blocks past the loop read is
+    // what is live past the loop, not the counter the loop's own blocks
+    // after it read.
+    work = .{};
+    code = try throughMesa(&work, &reference.assembled_kept_deferred_merge);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .loop_break));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tmuwt"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack tlb"));
+    try testing.expect(lastOf(code, "tmuwt") < lastOf(code, "bu  -"));
+    // The same in a function: inlined with the loop, the blocks past the
+    // merge block through the continue target moved with it.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const moved = try functions.inlined(&reference.assembled_function_deferred_merge, arena.allocator(), most_ids);
+    try testing.expect(@intFromPtr(moved.ptr) != @intFromPtr(&reference.assembled_function_deferred_merge));
+    work = .{};
+    code = try throughMesa(&work, &reference.assembled_function_deferred_merge);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .loop_break));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allap"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
+}
+
+test "kept loops of 1.291 one after another: a varying and VertexIndex first read in a loop's body loaded again past it" {
+    // FacetBoth's three loops: the colour first read in the first loop's
+    // body, which a count of 0 passes over, is loaded again past the
+    // loops, where the third loop's header phi takes it: its MOVs into
+    // the phi's register after the second loop's way back, not in the
+    // first loop (ntq_emit_load_input, nir_to_vir.c:2960-2977). The
+    // first loop's sum of the colour's alpha, which nothing reads, has no
+    // register since 1.292 (`Selections.find`): rf24, not rf25.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_kept_three_loops);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .input));
+    var backs: [3]usize = undefined;
+    var count: usize = 0;
+    var copied: usize = 0;
+    for (code.words, 0..) |word, k| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        const line = disasm.disasm(word, &buffer).?;
+        if (std.mem.indexOf(u8, line, "bu  -") != null and count < backs.len) {
+            backs[count] = k;
+            count += 1;
+        }
+        if (std.mem.indexOf(u8, line, "mov rf24, rf6") != null) copied = k;
+    }
+    try testing.expectEqual(@as(usize, 3), count);
+    try testing.expect(copied > backs[1] + 3 and copied < backs[2]);
+    // VertexIndex and the place's y in a vertex program's loop, and both
+    // past it, the place whole: VertexIndex's add of the first vertex made
+    // twice, its row read once at the start (ntq_setup_vs_inputs,
+    // nir_to_vir.c:2416-2438), the y in the loop and the four floats past
+    // it, which the VPM is given.
+    work = .{};
+    code = try vertexThroughMesa(&work, &reference.glslc_kept_vertex_index, .{});
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    var made: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == .system and each.at == @intFromEnum(SystemValue.vertex_id)) made += 1;
+    }
+    try testing.expectEqual(@as(usize, 2), made);
+    try testing.expect(work.system_values.vertex_id);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .input));
+    try testing.expectEqual(@as(u8, 0xF), work.inputs[0].live);
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvpmv_in"));
+    // GlobalInvocationId's x and LocalInvocationIndex in a compute
+    // program's loop and past it: the payload's words and the work
+    // group's base each read where the body is and again past it.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_kept_invocation);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .system));
+}
+
+/// How many sides of a program's instructions are a MOV under the
+/// execute mask's flags of `what`: a block's index, a break's, or `rf`,
+/// a register, a copy into a phi's web.
+fn maskedMovesOf(code: Code, what: []const u8) usize {
+    var count: usize = 0;
+    for (code.words) |word| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        count += maskedMovesIn(disasm.disasm(word, &buffer).?, what);
+    }
+    return count;
+}
+
+/// `maskedMovesOf` of one instruction's text.
+fn maskedMovesIn(line: []const u8, what: []const u8) usize {
+    var count: usize = 0;
+    var sides = std.mem.splitScalar(u8, line, ';');
+    while (sides.next()) |side| {
+        const trimmed = std.mem.trim(u8, side, " ");
+        if (!std.mem.startsWith(u8, trimmed, "mov.ifa rf")) continue;
+        const comma = std.mem.indexOf(u8, trimmed, ", ") orelse continue;
+        const source = trimmed[comma + 2 ..];
+        if (std.mem.eql(u8, what, "rf")) {
+            if (source.len > 2 and std.mem.startsWith(u8, source, "rf") and std.ascii.isDigit(source[2])) count += 1;
+        } else if (std.mem.eql(u8, source, what)) count += 1;
+    }
+    return count;
+}
+
+/// Where the last instruction with a `maskedMovesOf` of `what` is, or 0.
+fn lastMaskedMoveOf(code: Code, what: []const u8) usize {
+    var last: usize = 0;
+    for (code.words, 0..) |word, at| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        if (maskedMovesIn(disasm.disasm(word, &buffer).?, what) > 0) last = at;
+    }
+    return last;
+}
+
+test "divergent loops of 1.292: ntq_emit_nonuniform_loop, each break under the execute mask, and a copy into the phi past the loop at each" {
+    // The loop's execute set to 0 where it begins, the blocks' indices
+    // the loop's first block 1 and the block past it 2 (vir_new_block):
+    // activated at the first block, a break's lanes given 2, and at the
+    // way back those of 1 made 0 again and the way taken while any lane
+    // dispatched is 0 (ntq_emit_nonuniform_loop, nir_to_vir.c:4694-4738;
+    // ntq_emit_jump, :4576-4596). The sum the same on each lane in the
+    // loop is written under the mask, and the phi past it, divergent, a
+    // web of its own: a copy at each break, before its MOV of 2
+    // (nir_from_ssa.c:429; ntq_store_def, :808-847).
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_divergent_exit_copies);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; nop                         ; ldvary.rf8",
+        "nop                           ; fmul rf9, rf8, rf3",
+        "fadd rf10, rf0, rf9           ; mov rf12, 0",
+        "nop                           ; mov rf13, 0",
+        "nop                           ; mov rf15, 0",
+        "nop                           ; nop                         ; ldvary.rf11",
+        "xor.pushz -, rf15, 1          ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf13        ; mov.ifa rf15, 0",
+        "nop                           ; mov.andz -, rf15",
+        "nop                           ; mov.ifa rf15, 4",
+        "nop                           ; mov.pushz -, rf15",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf15",
+        "mov.ifa rf15, 2               ; mov.ifa rf14, rf12",
+        "xor.pushz -, rf15, 4          ; nop",
+        "nop                           ; mov.ifa rf15, 0",
+        "nop                           ; mov.pushz -, rf15           ; ldunif",
+        "fadd.ifa rf12, rf0, rf12      ; nop                         ; ldunif",
+        "nop                           ; fmul rf16, rf6, rf0",
+        "fcmp.pushn -, rf16, rf12      ; nop",
+        "nop                           ; mov.nornz -, rf15",
+        "nop                           ; mov.ifa rf15, 6",
+        "nop                           ; mov.pushz -, rf15",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf15",
+        "mov.ifa rf15, 2               ; mov.ifa rf14, rf12",
+        "xor.pushz -, rf15, 6          ; nop",
+        "nop                           ; mov.ifa rf15, 0",
+        "nop                           ; mov.pushz -, rf15",
+        "add.ifa rf13, rf13, 1         ; nop",
+        "xor.pushz -, rf15, 1          ; nop",
+        "nop                           ; mov.ifa rf15, 0",
+        "nop                           ; mov.pushz -, rf15",
+        "bu.anyap  -304, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "itof rf17, rf13               ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; fmul rf18, rf17, 0x3e000000",
+        "vfpack tlb, rf14, rf18        ; nop                         ; thrsw",
+        "vfpack tlb, rf10, 0x3f800000  ; nop",
+        "nop                           ; nop",
+    });
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .exit_phi));
+    // The sum begun at a varying: the header's phi divergent too, the
+    // phi past the loop coalesced into its web, no copy.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_exit_coalesced);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .exit_phi));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+    try testing.expectEqual(@as(usize, 2), maskedMovesOf(code, "2"));
+    try testing.expectEqual(@as(usize, 0), maskedMovesOf(code, "rf"));
+    // A break that brings the header's phi, read there after the way
+    // back's value is made: the phi is live where that value is made, so
+    // they interfere and the way back copies; three masked copies, of
+    // -1, of the phi at the break and of the next at the way back.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_exit_old);
+    try testing.expectEqual(@as(usize, 3), maskedMovesOf(code, "rf"));
+    // 1.291's refusals: a break on a varying, and a loop to a varying's
+    // count of no basic induction variable.
+    for ([_][]const u32{ &reference.glslc_divergent_break, &reference.glslc_divergent_loop }) |words| {
+        work = .{};
+        code = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "bu  -"));
+        try testing.expectEqual(@as(usize, 2), maskedMovesOf(code, "2"));
+        try testing.expectEqual(@as(usize, 4), countOf(code, "fadd.ifa"));
+    }
+}
+
+test "divergent loops of 1.292: a break in an else arm, a do-while, a count and a start of a varying's, a vertex and a compute program's" {
+    // Each a nonuniform loop: its way back an ANYA, its breaks MOVs of
+    // the block past it under the mask.
+    const Case = struct { words: []const u32, breaks: usize, exits: usize };
+    for ([_]Case{
+        .{ .words = &reference.glslc_divergent_nested_break, .breaks = 2, .exits = 1 },
+        .{ .words = &reference.glslc_divergent_do_while, .breaks = 1, .exits = 0 },
+        .{ .words = &reference.glslc_divergent_count, .breaks = 1, .exits = 0 },
+        .{ .words = &reference.glslc_divergent_start, .breaks = 1, .exits = 0 },
+    }) |case| {
+        var work: Work = .{};
+        const code = try throughMesa(&work, case.words);
+        try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+        try testing.expectEqual(@as(usize, 0), countOf(code, "bu  -"));
+        try testing.expectEqual(case.breaks, maskedMovesOf(code, "2"));
+        try testing.expectEqual(case.exits, stepsOf(&work, .exit_phi));
+    }
+    // The nested break's selection is nonuniform: its arms' lanes given
+    // their blocks' indices, the else's way over the then arm an ALLA.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_divergent_nested_break);
+    try testing.expect(countOf(code, "bu.alla") >= 1);
+    // The count of a varying's, whole: the break's own flags pushed in
+    // its block, before its MOV (ntq_emit_jump, nir_to_vir.c:4578-4583).
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_count);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3",
+        "fadd rf12, rf0, rf11          ; fmul rf16, rf6, 0x41000000",
+        "ftoiz rf17, rf16              ; mov rf14, 0",
+        "nop                           ; mov rf15, 0",
+        "nop                           ; mov rf18, 0",
+        "nop                           ; nop                         ; ldvary.rf13",
+        "xor.pushz -, rf18, 1          ; nop",
+        "min.pushc -, rf17, rf15       ; mov.ifa rf18, 0",
+        "nop                           ; mov.andz -, rf18",
+        "nop                           ; mov.ifa rf18, 4",
+        "nop                           ; mov.pushz -, rf18",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf18",
+        "nop                           ; mov.ifa rf18, 2",
+        "xor.pushz -, rf18, 4          ; nop",
+        "nop                           ; mov.ifa rf18, 0",
+        "nop                           ; mov.pushz -, rf18",
+        "fadd.ifa rf14, rf9, rf14      ; add.ifa rf15, rf15, 1",
+        "xor.pushz -, rf18, 1          ; nop",
+        "nop                           ; mov.ifa rf18, 0",
+        "nop                           ; mov.pushz -, rf18",
+        "bu.anyap  -176, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop",
+        "vfpack tlb, rf14, rf9         ; nop                         ; thrsw",
+        "vfpack tlb, rf12, 0x3f800000  ; nop",
+        "nop                           ; nop",
+    });
+    // A while whose test reads the header's phi, stepped by a varying,
+    // and a counted loop whose break is in an if in an arm, complex
+    // (find_loop_terminators, nir_loop_analyze.c:335-397): both kept.
+    for ([_][]const u32{ &reference.glslc_divergent_while, &reference.glslc_divergent_complex, &reference.assembled_divergent_complex_out }) |words| {
+        work = .{};
+        code = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+    }
+    // A break whose arm stores first: the store's TMUWT before the
+    // break's MOV, as before any jump (ntq_emit_instr, :4658-4667).
+    work = .{};
+    code = try computeThroughMesa(&work, &reference.glslc_divergent_break_store_comp);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+    try testing.expectEqual(@as(usize, 2), maskedMovesOf(code, "2"));
+    try testing.expect(firstOf(code, "tmuwt") <= lastMaskedMoveOf(code, "2"));
+    // A vertex program's: the attribute's four floats summed under the
+    // mask and given the fragment program, the count's float of the
+    // same attribute; its constants are uniforms.
+    var key: VertexKey = .{};
+    key.read_floats[0] = 0xF;
+    work = .{};
+    code = try vertexThroughMesa(&work, &reference.glslc_divergent_vert, key);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "fadd.ifa"));
+    try testing.expectEqual(@as(usize, 8), countOf(code, "ldvpmv_in"));
+    // Its sum's y, z and w, read by nothing once the fragment program
+    // reads no varying: no register of their header phis, nothing summed
+    // (nir_opt_dce), and the attribute's x and w loaded alone.
+    work = .{};
+    code = try vertexThroughMesa(&work, &reference.glslc_divergent_vert, .{});
+    try testing.expectEqual(@as(usize, 1), countOf(code, "fadd.ifa"));
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvpmv_in"));
+    // A compute program's: a count from a storage buffer, a break on a
+    // push constant.
+    work = .{};
+    code = try computeThroughMesa(&work, &reference.glslc_divergent_comp);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anyap  -"));
+    try testing.expectEqual(@as(usize, 2), maskedMovesOf(code, "2"));
+}
+
+test "divergence past a divergent loop (1.292): a selection on its counter nonuniform, the counter's index of a uniform buffer read through the TMU, a value the same each trip by ldunifa" {
+    // The counter, which each lane leaves at its own break, is divergent
+    // past the loop (nir_src_is_divergent, nir_divergence_analysis.c:
+    // 65-105): the selection on it around a sample is nonuniform, its
+    // way over the arm an ALLNA like the loop's two selections', and
+    // the only ANYA the way back; and the index is read through the TMU,
+    // not by ldunifa (ntq_emit_load_unifa).
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_divergent_after);
+    try testing.expectEqual(@as(usize, 3), countOf(code, "bu.allna"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu.anya"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tmua"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+    // A product of push constants made in the do-while's body, the same
+    // on each trip (instr_is_loop_invariant, :1389-1415): uniform past it.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_do_while);
+    try testing.expectEqual(@as(usize, 0), countOf(code, "tmua"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldunifa"));
+    // A kept selection's phi in a compute program's do-while, of a
+    // product of a push constant loaded before the loop and of that load,
+    // on a push constant: the same each trip (visit_if_merge_phi,
+    // :1596-1602; src_invariant, :121-136), uniform past the loop. The
+    // selection, in the nonuniform loop, is nonuniform: its store and the
+    // loop's load under the mask.
+    work = .{};
+    code = try computeThroughMesa(&work, &reference.glslc_divergent_invariant_comp);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "ldunifa"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "add.ifa tmua"));
+    // Three breaks that leave three constants: the phi past the loop
+    // differs as its breaks do (visit_loop_exit_phi, :1548-1580), its
+    // index read through the TMU.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_exit_constants);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .exit_phi));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "tmua"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "ldunifa"));
+}
+
+test "kept in 1.292: phis past a uniform loop, a continue's divergent arm in a uniform loop, and a step of a uniform buffer's" {
+    // The phi past the loop of glslc_exit_value: -1 where the header's
+    // test leaves and the count's float where the break does. The
+    // header's break is no longer the if's own jump, as its arm holds the
+    // copy of -1 first (nir_block_first_instr, nir_to_vir.c:4383-4389):
+    // an ANYA over it, the copy in the jump's delay slot.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_exit_value);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3        ; ldvary.rf13",
+        "fadd rf12, rf0, rf11          ; fmul rf14, rf13, rf3",
+        "fadd rf15, rf0, rf14          ; mov rf16, 0",
+        "nop                           ; mov rf17, 0",
+        "nop                           ; mov rf18, 0",
+        "nop                           ; mov rf19, 0",
+        "nop                           ; mov rf20, 0",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf20        ; nop",
+        "bu.anyap  40, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "bu  88, r:unif",
+        "nop                           ; mov rf21, rf0",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "itof rf21, rf20               ; nop                         ; ldunif",
+        "fcmp.pushn -, rf0, rf21       ; nop",
+        "bu.allap  40, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "fadd rf16, rf6, rf16          ; add rf20, rf20, 1",
+        "bu  -176, r:unif",
+        "fadd rf17, rf9, rf17          ; nop",
+        "fadd rf18, rf12, rf18         ; nop",
+        "fadd rf19, rf15, rf19         ; nop",
+        "fadd rf22, rf16, rf21         ; nop                         ; thrsw",
+        "fadd rf23, rf17, rf21         ; nop                         ; thrsw",
+        "fadd rf24, rf18, rf21         ; nop",
+        "fadd rf25, rf19, rf21         ; nop",
+        "vfpack tlb, rf22, rf23        ; nop                         ; thrsw",
+        "vfpack tlb, rf24, rf25        ; nop",
+        "nop                           ; nop",
+    });
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .exit_phi));
+    // The variable a break leaves before the store and the way back after
+    // it: both its header phi's web, no copy; the MOVs the way in's two
+    // constants alone.
+    work = .{};
+    code = try throughMesa(&work, &reference.assembled_deferred_exit_value);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .exit_phi));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
+    try testing.expectEqual(@as(usize, 2), countOf(code, "mov rf"));
+    // A continue on a varying: the rest of the body a nonuniform
+    // selection's arm, the loop itself uniform.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_divergent_continue);
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
+    try testing.expectEqual(@as(usize, 0), countOf(code, "bu.anyap  -"));
+    try testing.expectEqual(@as(usize, 4), countOf(code, "fadd.ifa"));
+    // A step that is a uniform buffer's: a basic induction variable of no
+    // trip count, the loop kept.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_kept_ubo_step);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "bu  -"));
+}
+
+test "refused in 1.292: a phi past a loop of more than four breaks, and an unsigned count from a varying (a bool the breaks leave different is kept since 1.295, a test of a logical and unrolled since 1.299)" {
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_unsigned_start));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_divergent_five_exits));
+}
+
+/// Where the last instruction that `name` is in is, or 0.
+fn lastOf(code: Code, name: []const u8) usize {
+    var last: usize = 0;
+    for (code.words, 0..) |word, at| {
+        var buffer: [disasm.most_text]u8 = undefined;
+        if (std.mem.indexOf(u8, disasm.disasm(word, &buffer).?, name) != null) last = at;
+    }
+    return last;
+}
+
+test "refused in 1.291 still: a block of no loop among a loop's, and an if both arms of which break" {
+    // A block of the merge block's among the loop's, and a merge block no
+    // way reaches. The divergent loops and the phis past a loop 1.291
+    // refused here are kept since 1.292.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_loop_tail_outside));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_both_arms_break));
+    // A called function's loop whose merge block branches into the
+    // blocks past it, by an if, a switch's case or its default: the
+    // inliner refuses the tail.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u32{ &reference.assembled_function_tail_outside, &reference.assembled_function_tail_case, &reference.assembled_function_tail_default }) |words| {
+        if (functions.inlined(words, arena.allocator(), most_ids)) |_| return error.TestExpectedError else |err| try testing.expect(err == functions.Error.Branches);
+    }
+}
+
+/// Whether each step of `tag` differs from lane to lane, in the order the
+/// program lays them out; how many there are (since 1.293).
+fn divergenceOf(work: *const Work, tag: Tag, into: []bool) usize {
+    var count: usize = 0;
+    for (work.program(), 0..) |each, at| {
+        if (each.tag != tag) continue;
+        if (count < into.len) into[count] = work.divergent[at];
+        count += 1;
+    }
+    return count;
+}
+
+test "loops in loops of 1.293: two kept, the inner one read in the outer's body and its merge block in the outer's way back" {
+    // process_loops looks at the inner loop first (nir_opt_loop_unroll.c:
+    // 1008-1013): no trip count, kept; the outer, a loop in it, kept too
+    // (:1108-1114, :1159-1160). Each ntq_emit_uniform_loop
+    // (nir_to_vir.c:4741-4758): the outer's test, the inner's phis begun
+    // from the outer's, the inner's test, its body and way back; past it,
+    // acc.w + 0.5 and the outer's next, in the delay slots of the outer's
+    // way back, where the inner's break goes.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_loops_kept);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3        ; ldvary.rf13",
+        "fadd rf12, rf0, rf11          ; fmul rf14, rf13, rf3",
+        "fadd rf15, rf0, rf14          ; mov rf16, 0",
+        "nop                           ; mov rf17, 0",
+        "nop                           ; mov rf18, 0",
+        "nop                           ; mov rf19, 0",
+        "nop                           ; mov rf20, 0",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf20        ; nop",
+        "bu.allnap  152, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "mov rf22, rf17                ; mov rf21, rf16",
+        "mov rf24, rf19                ; mov rf23, rf18",
+        "nop                           ; mov rf25, 0",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf25        ; nop",
+        "bu.allnap  48, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; fmul rf26, rf6, 0x3e000000",
+        "fadd rf21, rf21, rf26         ; fmul rf27, rf9, 0x3e000000",
+        "bu  -96, r:unif",
+        "fadd rf22, rf22, rf27         ; fmul rf28, rf12, 0x3e000000",
+        "fadd rf23, rf23, rf28         ; fmul rf29, rf15, 0x3e000000",
+        "fadd rf24, rf24, rf29         ; add rf25, rf25, 1",
+        "bu  -200, r:unif",
+        "fadd rf19, rf24, 0x3f000000   ; mov rf16, rf21",
+        "add rf20, rf20, 1             ; mov rf17, rf22",
+        "nop                           ; mov rf18, rf23",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop",
+        "vfpack tlb, rf16, rf17        ; nop                         ; thrsw",
+        "vfpack tlb, rf18, rf19        ; nop",
+        "nop                           ; nop",
+    });
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // The inner loop's steps within the outer's; the inner one closed,
+    // and listed, first.
+    try testing.expect(work.loops[0].from > work.loops[1].from and work.loops[0].to < work.loops[1].to);
+    // A loop of three trips in a kept loop, unrolled in its body; a kept
+    // loop in a loop of four trips, which it keeps; an inner loop from
+    // the outer's counter, of no constant start: both kept. And a vertex
+    // program's two.
+    for ([_]struct { words: []const u32, loops: usize }{
+        // From a push constant: no count of an unknown start, of the
+        // outer's next past the inner loop.
+        .{ .words = &reference.glslc_loops_unknown_start, .loops = 2 },
+        .{ .words = &reference.glslc_loops_unrolled_in_kept, .loops = 1 },
+        .{ .words = &reference.glslc_loops_kept_in_counted, .loops = 2 },
+        .{ .words = &reference.glslc_loops_start_of_outer, .loops = 2 },
+    }) |each| {
+        work = .{};
+        _ = try throughMesa(&work, each.words);
+        try testing.expectEqual(each.loops, stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(u32, 0), work.unroll_nested.count);
+    }
+    work = .{};
+    _ = try vertexThroughMesa(&work, &reference.glslc_loops_vert, .{});
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+}
+
+test "loops in loops of 1.293: an outer loop unrolled once the loop in it is, by a second walk, and one of one trip unrolled with a kept loop in it" {
+    // Two trips in three: the inner one unrolled in Mesa's first pass, the
+    // outer in the next, holding no loop then. The walk keeps the outer
+    // for the loop in it, finds that one unrolled where the outer's merge
+    // block is, and walks again with the outer unrolled: no loop.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loops_unnested);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 1), work.unroll_nested.count);
+    // A loop of two trips: a trip count of 1 once its first test is
+    // peeled, unrolled whatever is in it (breaks_after_first_iteration,
+    // :1108-1110). Each copy a selection on a varying, kept for the kept
+    // loop in its arm.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_kept_in_unrolled_arms);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), work.unroll_nested.count);
+    var loops: [4]bool = undefined;
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &loops));
+    var selections: [8]bool = undefined;
+    const count = divergenceOf(&work, .begin_if, &selections);
+    // Each copy's selection on c.x and its loop's test.
+    try testing.expectEqual(@as(usize, 4), count);
+    try testing.expect(selections[0] and selections[2]);
+    // Three deep: the kept loop in one of two trips in one of three. The
+    // middle one unrolled with it, and the outer kept for the two copies,
+    // which it holds once the middle one is gone (:1159-1160).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loops_three_deep);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(u32, 0), work.unroll_nested.count);
+    // A kept loop in one of two trips, its merge block before its last
+    // block: its way back read, then the merge block; the outer's next
+    // past both, in the outer's continue block, or in the merge block of
+    // a while loop, the outer's either way. The outer unrolled: two kept
+    // loops one after the other, not one in the other.
+    for ([_][]const u32{ &reference.assembled_inner_merge_first, &reference.assembled_inner_merge_first_while }) |words| {
+        work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+        try testing.expect(work.loops[0].to <= work.loops[1].from);
+    }
+}
+
+test "loops in arms of 1.293: a kept loop keeps its selection, a nonuniform loop in a nonuniform one, and an unrolled loop flattened or not by the arm's cost" {
+    // A selection on a varying, a loop of a push constant's count in its
+    // arm: kept, nir_opt_peephole_select taking an arm of one block alone
+    // (nir_opt_peephole_select.c:539-542). In nonuniform control flow the
+    // loop is ntq_emit_nonuniform_loop's whatever its break
+    // (nir_to_vir.c:4787): no execute of its own, the selection's, its
+    // first block 4 activated where the selection's lanes are, its break
+    // 5, its way back an ANYA; past it the break block activated, the
+    // selection's arm ended (2) and its else, the phi's 0, under the mask
+    // (ntq_emit_nonuniform_if, :4455-4560).
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_loop_in_arm);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3",
+        "fadd rf12, rf0, rf11          ; mov rf21, 0",
+        "fcmp.pushn -, 0x3f000000, rf6 ; nop",
+        "nop                           ; nop                         ; ldvary.rf13",
+        "mov.ifna rf21, 3              ; fmul rf14, rf13, rf3",
+        "fadd rf15, rf0, rf14          ; mov.pushz -, rf21",
+        "bu.allna  328, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf21",
+        "nop                           ; mov.ifa rf16, 0",
+        "nop                           ; mov.ifa rf17, 0",
+        "nop                           ; mov.ifa rf18, 0",
+        "nop                           ; mov.ifa rf19, 0",
+        "nop                           ; mov.ifa rf20, 0",
+        "xor.pushz -, rf21, 4          ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf20        ; mov.ifa rf21, 0",
+        "nop                           ; mov.andz -, rf21",
+        "nop                           ; mov.ifa rf21, 7",
+        "nop                           ; mov.pushz -, rf21",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf21",
+        "nop                           ; mov.ifa rf21, 5",
+        "xor.pushz -, rf21, 7          ; nop",
+        "nop                           ; mov.ifa rf21, 0",
+        "mov.pushz -, rf21             ; fmul rf22, rf6, 0x3e800000",
+        "fadd.ifa rf16, rf16, rf22     ; fmul rf23, rf9, 0x3e800000",
+        "fadd.ifa rf17, rf17, rf23     ; fmul rf24, rf12, 0x3e800000",
+        "fadd.ifa rf18, rf18, rf24     ; fmul rf25, rf15, 0x3e800000",
+        "fadd.ifa rf19, rf19, rf25     ; add.ifa rf20, rf20, 1",
+        "xor.pushz -, rf21, 4          ; nop",
+        "nop                           ; mov.ifa rf21, 0",
+        "nop                           ; mov.pushz -, rf21",
+        "bu.anyap  -208, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "xor.pushz -, rf21, 5          ; nop",
+        "nop                           ; mov.ifa rf21, 0",
+        "nop                           ; mov.pushz -, rf21",
+        "nop                           ; mov.ifa rf21, 2",
+        "xor.pushz -, rf21, 2          ; nop",
+        "bu.alla  56, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "xor.pushz -, rf21, 3          ; nop",
+        "nop                           ; mov.ifa rf21, 0",
+        "nop                           ; mov.pushz -, rf21",
+        "nop                           ; mov.ifa rf16, 0",
+        "nop                           ; mov.ifa rf17, 0",
+        "nop                           ; mov.ifa rf18, 0",
+        "nop                           ; mov.ifa rf19, 0",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop",
+        "vfpack tlb, rf16, rf17        ; nop                         ; thrsw",
+        "vfpack tlb, rf18, rf19        ; nop",
+        "nop                           ; nop",
+    });
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // On a push constant, an else beside it: the selection uniform, the
+    // loop too.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_in_uniform_arm);
+    var lone_loop: [2]bool = undefined;
+    try testing.expectEqual(@as(usize, 1), divergenceOf(&work, .begin_loop, &lone_loop));
+    try testing.expect(!lone_loop[0]);
+    // A loop of three trips in the arm: unrolled, the arm one block under
+    // the limit of 24, flattened. One of eight: over it, the selection
+    // kept, no loop in it.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_unrolled_in_arm);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_if));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_unrolled_in_kept_arm);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_if));
+    // A kept loop in a selection on a varying in a kept loop: the outer
+    // uniform, the inner under the mask.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_in_arm_in_loop);
+    var both_loops: [2]bool = undefined;
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &both_loops));
+    try testing.expect(!both_loops[0]);
+    // A selection all of another's true arm, a kept loop in it:
+    // nir_opt_collapse_if looks at no more of the inner arm than that it
+    // is there (:423-428): one selection, on the iand.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_in_collapsed_arms);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    const collapsed = firstStep(&work, .begin_if).?;
+    try testing.expectEqual(Tag.logic, work.program()[collapsed.a].tag);
+    // A continue in a kept loop in an arm: its selection one deeper than
+    // the loop, the continue target its merge (since 1.291).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_continue_in_arm_loop);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // A loop of two trips sampling in an arm: unrolled, the selection
+    // kept for its samples, as for the arm's own.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_unrolled_sample_in_arm);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_if));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sample));
+}
+
+test "divergence of loops in loops (1.293): a divergent inner loop's own execute in a uniform outer one, and a uniform inner one under a divergent outer one's" {
+    // The inner loop's break on a varying: nir_loop_is_divergent, its
+    // execute made where it begins and dropped past it, as the control
+    // flow around it is uniform (ntq_emit_nonuniform_loop, nir_to_vir.c:
+    // 4694-4738); the outer one's way back a branch of all lanes.
+    var work: Work = .{};
+    var code = try throughMesa(&work, &reference.glslc_loops_divergent_inner);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3        ; ldvary.rf13",
+        "fadd rf12, rf0, rf11          ; fmul rf14, rf13, rf3",
+        "fadd rf15, rf0, rf14          ; mov rf16, 0",
+        "nop                           ; mov rf17, 0",
+        "nop                           ; mov rf18, 0",
+        "nop                           ; mov rf19, 0",
+        "nop                           ; mov rf20, 0",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf20        ; nop",
+        "bu.allnap  376, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "mov rf22, rf17                ; mov rf21, rf16",
+        "mov rf24, rf19                ; mov rf23, rf18",
+        "nop                           ; mov rf25, 0",
+        "nop                           ; mov rf26, 0",
+        "xor.pushz -, rf26, 5          ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf25        ; mov.ifa rf26, 0",
+        "nop                           ; mov.andz -, rf26",
+        "nop                           ; mov.ifa rf26, 8",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf26",
+        "nop                           ; mov.ifa rf26, 6",
+        "xor.pushz -, rf26, 8          ; nop",
+        "itof rf27, rf25               ; mov.ifa rf26, 0",
+        "nop                           ; fmul rf28, rf6, rf27",
+        "fcmp.pushn -, 0x3f000000, rf28; nop",
+        "nop                           ; mov.nornz -, rf26",
+        "nop                           ; mov.ifa rf26, 10",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf26",
+        "nop                           ; mov.ifa rf26, 6",
+        "xor.pushz -, rf26, 10         ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "mov.pushz -, rf26             ; fmul rf29, rf6, 0x3e000000",
+        "fadd.ifa rf21, rf21, rf29     ; fmul rf30, rf9, 0x3e000000",
+        "fadd.ifa rf22, rf22, rf30     ; fmul rf31, rf12, 0x3e000000",
+        "fadd.ifa rf23, rf23, rf31     ; fmul rf1, rf15, 0x3e000000",
+        "fadd.ifa rf24, rf1, rf24      ; add.ifa rf25, rf25, 1",
+        "xor.pushz -, rf26, 5          ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.anyap  -312, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "bu  -424, r:unif",
+        "fadd rf19, rf24, 0x3d800000   ; mov rf16, rf21",
+        "add rf20, rf20, 1             ; mov rf17, rf22",
+        "nop                           ; mov rf18, rf23",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop",
+        "vfpack tlb, rf16, rf17        ; nop                         ; thrsw",
+        "vfpack tlb, rf18, rf19        ; nop",
+        "nop                           ; nop",
+    });
+    var loops: [2]bool = undefined;
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &loops));
+    try testing.expect(!loops[0] and loops[1]);
+    // The outer one's break on a varying: the inner loop in nonuniform
+    // control flow, its phis begun under the mask, its first block 7,
+    // its break 8, the outer's 2; past it the inner's break block
+    // activated and the outer's next under the mask.
+    work = .{};
+    code = try throughMesa(&work, &reference.glslc_loops_divergent_outer);
+    try expectText(code, &.{
+        "nop                           ; nop                         ; ldvary.rf4",
+        "nop                           ; fmul rf5, rf4, rf3          ; ldvary.rf7",
+        "fadd rf6, rf0, rf5            ; fmul rf8, rf7, rf3          ; ldvary.rf10",
+        "fadd rf9, rf0, rf8            ; fmul rf11, rf10, rf3        ; ldvary.rf13",
+        "fadd rf12, rf0, rf11          ; fmul rf14, rf13, rf3",
+        "fadd rf15, rf0, rf14          ; mov rf16, 0",
+        "nop                           ; mov rf17, 0",
+        "nop                           ; mov rf18, 0",
+        "nop                           ; mov rf19, 0",
+        "nop                           ; mov rf20, 0",
+        "nop                           ; mov rf26, 0",
+        "xor.pushz -, rf26, 1          ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf16        ; mov.ifa rf26, 0",
+        "nop                           ; mov.andz -, rf26",
+        "nop                           ; mov.ifa rf26, 4",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf26",
+        "nop                           ; mov.ifa rf26, 2",
+        "xor.pushz -, rf26, 4          ; nop",
+        "itof rf27, rf16               ; mov.ifa rf26, 0",
+        "nop                           ; fmul rf28, 0x3e800000, rf27",
+        "fcmp.pushn -, rf6, rf28       ; nop",
+        "nop                           ; mov.nornz -, rf26",
+        "nop                           ; mov.ifa rf26, 6",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf26",
+        "nop                           ; mov.ifa rf26, 2",
+        "xor.pushz -, rf26, 6          ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "nop                           ; mov.pushz -, rf26",
+        "mov.ifa rf22, rf18            ; mov.ifa rf21, rf17",
+        "mov.ifa rf24, rf20            ; mov.ifa rf23, rf19",
+        "nop                           ; mov.ifa rf25, 0",
+        "xor.pushz -, rf26, 7          ; nop",
+        "nop                           ; nop                         ; ldunif",
+        "min.pushc -, rf0, rf25        ; mov.ifa rf26, 0",
+        "nop                           ; mov.andz -, rf26",
+        "nop                           ; mov.ifa rf26, 10",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.allna  16, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; mov.pushz -, rf26",
+        "nop                           ; mov.ifa rf26, 8",
+        "xor.pushz -, rf26, 10         ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "mov.pushz -, rf26             ; fmul rf29, rf6, 0x3d800000",
+        "fadd.ifa rf21, rf21, rf29     ; fmul rf30, rf9, 0x3d800000",
+        "fadd.ifa rf22, rf22, rf30     ; fmul rf31, rf12, 0x3d800000",
+        "fadd.ifa rf23, rf23, rf31     ; fmul rf1, rf15, 0x3d800000",
+        "fadd.ifa rf24, rf1, rf24      ; add.ifa rf25, rf25, 1",
+        "xor.pushz -, rf26, 7          ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.anyap  -208, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "xor.pushz -, rf26, 8          ; nop",
+        "nop                           ; mov.ifa rf26, 0",
+        "nop                           ; mov.pushz -, rf26",
+        "add.ifa rf16, rf16, 1         ; mov.ifa rf17, rf21",
+        "mov.ifa rf19, rf23            ; mov.ifa rf18, rf22",
+        "xor.pushz -, rf26, 1          ; mov.ifa rf20, rf24",
+        "nop                           ; mov.ifa rf26, 0",
+        "nop                           ; mov.pushz -, rf26",
+        "bu.anyap  -552, r:unif",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop                         ; thrsw",
+        "nop                           ; nop",
+        "vfpack tlb, rf17, rf18        ; nop                         ; thrsw",
+        "vfpack tlb, rf19, rf20        ; nop",
+        "nop                           ; nop",
+    });
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &loops));
+    try testing.expect(loops[0] and !loops[1]);
+    // Two breaks of a divergent loop before the loop in it, r left
+    // different: the inner one's breaks done where it closes, the
+    // outer's own two its phi past it, a float each.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loops_exits_before);
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &loops));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .exit_phi));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .loop_break));
+    // The two as variables: what each break left them holding, the
+    // outer's kept apart from the inner's while it is read, acc the
+    // header's at both. The optimized module's instructions, but for the
+    // order of the header phis' first values, its phis' and the
+    // variables'.
+    var o0: Work = .{};
+    const unoptimized = try throughMesa(&o0, &reference.glslc_loops_exits_before_o0);
+    work = .{};
+    const optimized = try throughMesa(&work, &reference.glslc_loops_exits_before);
+    var sorted: [2][128]u64 = undefined;
+    try testing.expectEqual(optimized.words.len, unoptimized.words.len);
+    try testing.expect(optimized.words.len <= sorted[0].len);
+    for ([2][]const u64{ optimized.words, unoptimized.words }, &sorted) |words, *into| {
+        @memcpy(into[0..words.len], words);
+        std.mem.sort(u64, into[0..words.len], {}, std.sort.asc(u64));
+    }
+    try testing.expectEqualSlices(u64, sorted[0][0..optimized.words.len], sorted[1][0..optimized.words.len]);
+    // Two do-whiles over a buffer's word, of no phi, the outer of no step
+    // before the inner: the two begun at one step, the outer laid out
+    // around the inner.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_loops_same_start_comp);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    try testing.expectEqual(work.loops[0].from, work.loops[1].from);
+    try testing.expectEqual(Tag.begin_loop, work.program()[0].tag);
+    var ends: [2]usize = undefined;
+    var found: usize = 0;
+    for (work.program(), 0..) |each, at| if (each.tag == .end_loop) {
+        if (found < ends.len) ends[found] = at;
+        found += 1;
+    };
+    try testing.expectEqual(@as(usize, 2), found);
+    try testing.expectEqual(work.program().len - 1, ends[1]);
+    // A compute program's: a loop to the local invocation index, in a
+    // loop of a push constant's count.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_loops_comp);
+    try testing.expectEqual(@as(usize, 2), divergenceOf(&work, .begin_loop, &loops));
+    try testing.expect(!loops[0] and loops[1]);
+}
+
+test "refused in 1.293: an outer loop's counter stepped in a loop in it, where that loop is unrolled, and a break of no selection past a loop in an arm" {
+    // Mesa unrolls the inner loop, and the outer's counter is an
+    // induction variable of step 2 after nir_opt_algebraic; the walk does
+    // not count through the loop in it. Kept where the inner loop is
+    // kept, which keeps the outer.
+    var work: Work = .{};
+    try expectFailure(Error.Refused, throughMesa(&work, &reference.glslc_loops_steps_outer));
+    // The counter a variable, stored in the inner loop.
+    work = .{};
+    try expectFailure(Error.Refused, throughMesa(&work, &reference.glslc_loops_steps_outer_o0));
+    // An unsigned loop from a varying, a loop of two trips in it: the
+    // outer of a most trips once the inner is unrolled, which only
+    // complex_unroll_single_terminator takes, as at the top level.
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_loops_unsigned_outer));
+    // A conditional branch of no selection past a loop in an arm: the
+    // outer loop's break, not its test.
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_break_after_arm_loop));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loops_steps_outer_kept);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
+}
+
+test "a switch in a loop of 1.294: vtn's if of each case in the loop's body, the default's on the inot of the others' ior, kept or unrolled with the loop" {
+    // A switch is no NIR node: each case an if on the ior of the
+    // selector's ieqs of its literals, the default's on the inot of the
+    // ior of the other cases' (vtn_structured_cfg.c:1697-1736,
+    // :1428-1455), in a loop as anywhere.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loop_pc_twin_o0), try throughMesa(&work, &reference.glslc_switch_in_loop_pc_o0));
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // Optimized, the cases' values a phi of the merge block.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_in_loop_pc);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // spirv-opt's switch in the loop's continue construct, past the
+    // break that is the loop's test.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_tail);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // A compute shader's, a case reading the buffer at the counter; and
+    // a case sampling, the lookup in the loop.
+    work = .{};
+    _ = try computeThroughMesa(&work, &reference.glslc_switch_in_loop_comp);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_if));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_sample_in_loop);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    var loop_at: usize = 0;
+    var sample_at: usize = 0;
+    var end_at: usize = 0;
+    for (work.program(), 0..) |each, at| switch (each.tag) {
+        .begin_loop => loop_at = at,
+        .sample => sample_at = at,
+        .end_loop => end_at = at,
+        else => {},
+    };
+    try testing.expect(loop_at < sample_at and sample_at < end_at);
+    // A loop of four trips unrolled, the switch on its counter: the
+    // copies written out, and a case falling into the next, vtn's
+    // fallthrough variable (:1708-1709, :1218, :1723-1726).
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_unrolled_twin_o0), try throughMesa(&work, &reference.glslc_switch_unrolled_o0));
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_unrolled_falls_twin_o0), try throughMesa(&work, &reference.glslc_switch_unrolled_falls_o0));
+    // A switch whose merge block is a loop's header, which SPIR-V allows:
+    // the case ifs' merge branching to it, as to the block of its own
+    // spirv-opt made before it.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_then_loop), try throughMesa(&work, &reference.assembled_switch_merge_header));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+}
+
+test "a bool's iand with its inot is false, its ior with its inot true (nir_opt_algebraic.py:1727, :1731; since 1.294)" {
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_logic_inot_twin_o0), try throughMesa(&work, &reference.glslc_logic_inot_o0));
+}
+
+test "a continue in a case of 1.294, and switches in loops in loops, in cases and in functions" {
+    // A continue from a case is the innermost loop's
+    // (vtn_structured_cfg.c:840-845): its if's continue, as written with
+    // ifs.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_continue_twin_o0), try throughMesa(&work, &reference.glslc_switch_continue_o0));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_continue);
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    // A switch in a loop in a loop, a continue of the inner from a case,
+    // and one in the outer past the inner.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_in_loops_twin_o0), try throughMesa(&work, &reference.glslc_switch_in_loops_o0));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // Optimized, a phi of each switch's merge block: its cases' bcsels,
+    // the default's on the inot of the other's condition, and their ior
+    // true (nir_opt_algebraic.py:1731), as the ifs' are.
+    work = .{};
+    twin = .{};
+    const switches = try throughMesa(&work, &reference.glslc_switch_in_loops);
+    const ifs = try throughMesa(&twin, &reference.glslc_switch_in_loops_twin);
+    try testing.expectEqual(ifs.words.len, switches.words.len);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // A function called twice, a continue in a case of its loop's switch.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_helper_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_helper_o0));
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    // A loop in a case, a switch in it; and a loop in a case of a switch
+    // in a loop.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_in_case_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_in_case_o0));
+    try testing.expectEqual(@as(u8, 1), work.loop_count);
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_loop_in_case_in_loop);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .begin_if));
+    // A loop in a case, a switch in it, and the outer loop's continue
+    // past it in the case: the case's jumps the outer loop's again once
+    // the inner switch is read.
+    work = .{};
+    twin = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_switch_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_switch_o0));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_loop_switch);
+    try testing.expectEqual(@as(u8, 2), work.loop_count);
+}
+
+test "a phi past a loop reads each break's float where a rule put another step in its place, as nir_search rewrites every use (corrected in 1.294), and a case breaking out of the loop" {
+    // bcsel(inot(a), b, c) is bcsel(a, c, b) (nir_opt_algebraic.py:978):
+    // a selection flattened before the break, on the inot of the break's
+    // condition, its bcsels rebuilt. nir_search rewrites every use of
+    // the replaced value (nir_search.c:733), a phi past the loop's too;
+    // until 1.294 the walk's left it naming the step taken out.
+    for ([_][]const u32{ &reference.glslc_loop_break_after_select_o0, &reference.glslc_loop_break_after_select }) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        var phis: usize = 0;
+        for (work.program()) |each| if (each.tag == .exit_phi) {
+            phis += 1;
+            for (each.from[0..each.at]) |of| try testing.expect(of < work.step_count);
+        };
+        try testing.expectEqual(@as(usize, 4), phis);
+    }
+    // A case breaking out of the loop, which SPIR-V allows and GLSL
+    // cannot write: the loop's break in the case's if (vtn_structured_cfg.c:
+    // 847-853), as an if's.
+    var work: Work = .{};
+    var twin: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_loop_break_after_select_o0), try throughMesa(&work, &reference.assembled_switch_case_break));
+}
+
+test "refused in 1.294: a switch whose merge block no case reaches, and a continue in an if in a case (a case falling into the next in a kept loop, and a return or a break before a case's end in a loop, are kept since 1.295; the continue is taken out since 1.297)" {
+    // A switch each case of which continues: its merge block
+    // OpUnreachable, or a block no case reaches, which vtn never reads.
+    // With one case breaking, the walk would take the two jumps; the
+    // merge block is what is refused.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_all_continue_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_merge));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_switch_unreached_break));
+    // A continue deeper than one if, refused as since 1.291 till 1.297,
+    // which takes it out (nir_simplify_loop, nir_lower_continue_
+    // constructs.c:249-270): the flag, and what follows the case's if an
+    // if on it. With the if's arm the continue target itself, the case's
+    // if is made all the same; the phi's value for that way is stored at
+    // the end of the case's block, ahead of the if, as vtn stores it
+    // (vtn_handle_phi_second_pass, vtn_cfg.c:567-598): a program of its
+    // own, the loop kept too.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_switch_cond_continue);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const words = try functions.inlined(&reference.assembled_switch_jump_continue, arena.allocator(), most_ids);
+    var reader = spirv.Reader.of(words);
+    var continue_target: u32 = 0;
+    var switches: usize = 0;
+    var continues: usize = 0;
+    while (try reader.next()) |each| switch (each.op) {
+        .loop_merge => continue_target = each.operands()[1],
+        .switch_on => switches += 1,
+        .branch => if (each.operands()[0] == continue_target) {
+            continues += 1;
+        },
+        .branch_conditional => for (each.operands()[1..3]) |label| {
+            if (label == continue_target) continues += 1;
+        },
+        else => {},
+    };
+    // The body's end alone goes to the continue target since 1.297.
+    try testing.expectEqual(@as(usize, 0), switches);
+    try testing.expectEqual(@as(usize, 1), continues);
+    var jump: Work = .{};
+    _ = try throughMesa(&jump, &reference.assembled_switch_jump_continue);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&jump, .begin_loop));
+}
+
+test "a return in a kept loop is the flag set and a break of the loop, and what follows the loop an if on the flag, as nir_lower_returns makes them: in main, in a helper through its return variable, in a case of a switch in a loop and in an if there; spirv-opt's merge-return at -O comes to the same (since 1.295)" {
+    // lower_returns_in_block in a loop, predicate_following
+    // (nir_lower_returns.c:216-223, :48-80), each twin written with a flag
+    // and a break.
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop_o0 },
+        .{ &reference.glslc_return_in_kept_loop_twin_o0, &reference.glslc_return_in_kept_loop },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop_o0 },
+        .{ &reference.glslc_helper_return_in_kept_loop_twin_o0, &reference.glslc_helper_return_in_kept_loop },
+        .{ &reference.glslc_switch_if_return_in_loop_twin_o0, &reference.glslc_switch_if_return_in_loop_o0 },
+        .{ &reference.glslc_switch_return_in_loop_twin_o0, &reference.glslc_switch_return_in_loop_o0 },
+    };
+    for (pairs) |pair| {
+        var twin: Work = .{};
+        var work: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[0]), try throughMesa(&work, pair[1]));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    }
+    // spirv-opt's merge-return of a return in a case: a switch of a
+    // default alone around the loop, and a bool phi past it, ~0 or 0, on
+    // which the colour each break stored is chosen.
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_switch_return_in_loop);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    // Two compares' ~0 under their flags, and the break's.
+    try testing.expectEqual(@as(usize, 3), countOf(code, ", -1"));
+    // FacetBoth 1.141's "shipped loop returns": five loops kept.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_shipped_loop_returns_o0);
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .begin_loop));
+}
+
+test "a break out of a case before its end in a kept loop, vtn's loop of the case taken away; a case falling into the next there, vtn's fallthrough variable a bool of the loop's; and a bool the breaks leave different, carried past the loop (since 1.295)" {
+    var twin: Work = .{};
+    var work: Work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_mid_break_in_loop_twin_o0), try throughMesa(&work, &reference.glslc_switch_mid_break_in_loop_o0));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    twin = .{};
+    work = .{};
+    try expectSameCode(try throughMesa(&twin, &reference.glslc_switch_loop_falls_twin_o0), try throughMesa(&work, &reference.glslc_switch_loop_falls_o0));
+    // The hit, ~0 at the break and 0 where the count ends the loop, moved
+    // into the exit phi's float under the execute mask, and hit ? 1.0 :
+    // 0.0 its iand with 1.0's bits.
+    work = .{};
+    const code = try throughMesa(&work, &reference.glslc_divergent_bool_exit);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 1), countOf(code, ", -1"));
+    try testing.expectEqual(@as(usize, 1), countOf(code, "and rf"));
+}
+
+/// The breaks `breakOnFlag` makes in `words`: each an OpLoad, an
+/// OpSelectionMerge and an OpBranchConditional on that load to the merge
+/// block of a loop begun before it, otherwise to the selection's merge,
+/// in a block that is a loop's merge block itself; how many of those
+/// selections' merges head a loop; and the branches to one of them from
+/// ahead of it but the break's, which go past the break (since 1.295).
+fn flagBreaksOf(words: []const u32) !struct { breaks: usize, to_headers: usize, past: usize } {
+    var merges: [16]u32 = undefined;
+    var merge_count: usize = 0;
+    var afters: [16]u32 = undefined;
+    var breaks: usize = 0;
+    var to_headers: usize = 0;
+    var label: u32 = 0;
+    var last: [2]?spirv.Instruction = .{ null, null };
+    var reader = spirv.Reader.of(words);
+    while (try reader.next()) |each| {
+        switch (each.op) {
+            .label => label = each.operands()[0],
+            .loop_merge => {
+                merges[merge_count] = each.operands()[0];
+                merge_count += 1;
+                for (afters[0..breaks]) |after| {
+                    if (after == label) to_headers += 1;
+                }
+            },
+            .branch_conditional => if (last[0] != null and last[0].?.op == .load and last[1].?.op == .selection_merge) {
+                const operands = each.operands();
+                const loaded = last[0].?.operands()[1] == operands[0];
+                const merged = last[1].?.operands()[0] == operands[2];
+                const looped = std.mem.indexOfScalar(u32, merges[0..merge_count], label) != null;
+                if (loaded and merged and looped and std.mem.indexOfScalar(u32, merges[0..merge_count], operands[1]) != null) {
+                    afters[breaks] = operands[2];
+                    breaks += 1;
+                }
+            },
+            else => {},
+        }
+        last = .{ last[1], each };
+    }
+    // The branches to each selection's merge ahead of its label: the
+    // break's alone.
+    var past: usize = 0;
+    for (afters[0..breaks]) |after| {
+        var ahead: usize = 0;
+        var walk = spirv.Reader.of(words);
+        while (try walk.next()) |each| {
+            if (each.op == .label and each.operands()[0] == after) break;
+            const targets: []const u32 = switch (each.op) {
+                .branch => each.operands()[0..1],
+                .branch_conditional => each.operands()[1..3],
+                else => &.{},
+            };
+            if (std.mem.indexOfScalar(u32, targets, after) != null) ahead += 1;
+        }
+        past += ahead - 1;
+    }
+    return .{ .breaks = breaks, .to_headers = to_headers, .past = past };
+}
+
+test "a return in a loop in a kept loop breaks the inner one, and the outer one on the flag in a block of its own the inner one's breaks go to, ahead of its merge block, which may head a loop; in a loop in a case of a switch in a loop, past the inner loop in the case (since 1.295)" {
+    // predicate_following in a loop (nir_lower_returns.c:60-67).
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const nested = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), nested.breaks);
+    try testing.expectEqual(@as(usize, 0), nested.to_headers + nested.past);
+    const header = try flagBreaksOf(try functions.inlined(&reference.assembled_return_inner_merge_header, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), header.breaks);
+    try testing.expectEqual(@as(usize, 1), header.to_headers);
+    try testing.expectEqual(@as(usize, 0), header.past);
+    // Three loops: the middle one broken on the flag past the innermost,
+    // the outer past the middle.
+    const third = try flagBreaksOf(try functions.inlined(&reference.glslc_return_in_third_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 2), third.breaks);
+    try testing.expectEqual(@as(usize, 0), third.to_headers + third.past);
+    // The return in a case of a switch in the inner loop.
+    const in_case = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_return_in_nested_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), in_case.breaks);
+    try testing.expectEqual(@as(usize, 0), in_case.to_headers + in_case.past);
+    // The loop in a case: the flag tested in its merge block.
+    const cased = try flagBreaksOf(try functions.inlined(&reference.glslc_switch_loop_return_in_loop_o0, arena.allocator(), most_ids));
+    try testing.expectEqual(@as(usize, 1), cased.breaks);
+    try testing.expectEqual(@as(usize, 0), cased.to_headers + cased.past);
+}
+
+test "refused in 1.295: a kept loop with a loop in it that a return breaks, as one that a break leaves" {
+    // `loopScan`: a loop in a kept loop that breaks, its twin of a flag
+    // and breaks refused as well.
+    var work: Work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.assembled_return_inner_merge_header));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_loop_return_in_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_switch_return_in_nested_loop_o0));
+    work = .{};
+    try expectFailure(Error.Branches, throughMesa(&work, &reference.glslc_return_in_third_loop_o0));
 }
 
 test "calculate_iterations: a count Mesa's bias test finds no exit for, a loop peeled, and an ine of no step" {
@@ -29876,7 +35712,7 @@ test "the reading takes Flat and NoPerspective of a fragment program's inputs an
     // `%17`.
     work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_flat, .decorate, 3, 0, 17), key));
     // Flat and NoPerspective alone are taken.
     work = .{};
@@ -29890,7 +35726,7 @@ test "the reading takes Flat and NoPerspective of a fragment program's inputs an
 
 test "a vertex program hands on a flat varying, integers and a varying without perspective as it hands on any, and its coordinate program too" {
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     // Flat changes nothing of a vertex program: the words are
     // glslc_vertex_as_it_is's (since 1.190).
     var work: Work = .{};
@@ -29974,7 +35810,7 @@ const all_three = SystemValues{ .instance_id = true, .base_instance = true, .ver
 test "through Mesa's back end, a vertex program reads the VPM's instance id, base instance and vertex id before its attributes: InstanceIndex the first two summed, VertexIndex the id and the draw's first vertex" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_index, key);
     try testing.expectEqual(all_three, code.vertex.system_values);
     try testing.expect(!code.vertex.first_row);
@@ -30004,7 +35840,7 @@ test "through Mesa's back end, a vertex program reads the VPM's instance id, bas
 test "through Mesa's back end, the coordinate program reads the rows the vertex program does, and loads only what its position is made of" {
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true, .system_values = all_three };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_index, key);
     // The vertex id's row is the vertex program's (`VertexKey`), and its
     // load dead code: p is rows 3 to 6, as it is there.
@@ -30029,7 +35865,7 @@ test "through Mesa's back end, the coordinate program reads the rows the vertex 
 test "GFXH-1602: a coordinate program that reads the vertex id and not its first driver location reads past a row of it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_index_place, key);
     // The vertex program: the id at row 0, p's x and y at 1 and 2, and c
     // as far as its blue at 3 to 5.
@@ -30061,7 +35897,7 @@ test "GFXH-1602 is the built-ins' alone: a coordinate program that reads neither
     const swapped = comptime patched(&patched(&reference.glslc_vertex_flat, .decorate, 1, 2, 1), .decorate, 5, 2, 0);
     var work: Work = .{};
     var key = VertexKey{ .coordinate = true };
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &swapped, key);
     try testing.expectEqual(SystemValues{}, code.vertex.system_values);
     try testing.expect(!code.vertex.first_row);
@@ -30072,7 +35908,7 @@ test "GFXH-1602 is the built-ins' alone: a coordinate program that reads neither
 
 test "VertexIndex and InstanceIndex are a vertex program's, of an input variable each: any other built-in of a variable is refused" {
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     // InstanceIndex made VertexId, which Vulkan has not.
     var work: Work = .{};
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_index, .decorate, 0, 2, 5), key));
@@ -30098,7 +35934,7 @@ fn outputRows(work: *const Work, into: []u32) []u32 {
 test "through Mesa's back end, a vertex program that writes gl_PointSize stores the larger of it and 1.0 in the VPM's row after the fixed-function outputs, and its varyings a row later" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_size, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqualSlices(u8, &.{ 4, 4, 2 }, code.vertex.vattr_sizes[0..3]);
@@ -30144,7 +35980,7 @@ test "through Mesa's back end, a vertex program that writes gl_PointSize stores 
 test "a point size of 1.0 is stored as it is, the fmax of it and 1.0 folded, as nir_opt_constant_folding folds it" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_one, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqual(@as(usize, 0), countOf(code, "fmax"));
@@ -30174,7 +36010,7 @@ test "a point size of 1.0 is stored as it is, the fmax of it and 1.0 folded, as 
 test "a point size stored after the varyings is stored before them, as nir_move_output_stores_to_end stores in the order of the slots, at its row all the same" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_point_last, key);
     try testing.expect(code.vertex.point_size);
     try testing.expectEqual(@as(usize, 9), countOf(code, "stvpmv"));
@@ -30260,8 +36096,8 @@ test "through Mesa's back end, FacetBoth 1.105's three robust programs are compi
     inline for (.{ false, true }) |coordinate| {
         work.* = .{};
         var key = VertexKey{ .coordinate = coordinate, .robust = Robust.of(true) };
-        key.reads[0] = 4;
-        key.reads[1] = 4;
+        key.read_floats[0] = 0b1111;
+        key.read_floats[1] = 0b1111;
         _ = try vertexThroughMesa(work, &reference.glslc_robust_vertex, key);
         const shift = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size0), 0, " ++ vertex ++ ")";
         const tint = "bcsel(uint_greater_equal(iadd(" ++ vertex ++ ", 15), size1), 0, " ++ vertex ++ ")";
@@ -30465,16 +36301,20 @@ test "through Mesa's back end, a robust store at a constant offset is held by it
 
 test "through Mesa's back end, a robust store in the deepest of the selections a program may nest is a branch one deeper" {
     // Eight selections, each kept a branch for its store, and each store
-    // a branch in its arm: the last nine deep, which the back end's
-    // branches hold one more than `most_nesting` for (since 1.255).
-    var loose: Work = .{};
-    const unkeyed = try computeThroughMesaKeyed(&loose, &reference.glslc_robust_deep, .{});
-    try testing.expectEqual(@as(usize, most_nesting), stepsOf(&loose, .begin_if));
-    try testing.expectEqual(@as(usize, most_nesting), countOf(unkeyed, "bu."));
-    var work: Work = .{};
-    const code = try computeThroughMesaKeyed(&work, &reference.glslc_robust_deep, .{ .robust = Robust.of(true) });
-    try testing.expectEqual(@as(usize, 2 * most_nesting), stepsOf(&work, .begin_if));
-    try testing.expectEqual(@as(usize, 2 * most_nesting), countOf(code, "bu."));
+    // a branch in its arm: the last nine deep (since 1.255). Since 1.296
+    // a program may nest 25 (`most_nesting`), the last store 26 deep,
+    // which the back end's branches hold one more than `most_nesting`
+    // for.
+    for ([_]struct { words: []const u32, deep: usize }{ .{ .words = &reference.glslc_robust_deep, .deep = 8 }, .{ .words = &reference.glslc_robust_deepest, .deep = most_nesting } }) |each| {
+        var loose: Work = .{};
+        const unkeyed = try computeThroughMesaKeyed(&loose, each.words, .{});
+        try testing.expectEqual(each.deep, stepsOf(&loose, .begin_if));
+        try testing.expectEqual(each.deep, countOf(unkeyed, "bu."));
+        var work: Work = .{};
+        const code = try computeThroughMesaKeyed(&work, each.words, .{ .robust = Robust.of(true) });
+        try testing.expectEqual(2 * each.deep, stepsOf(&work, .begin_if));
+        try testing.expectEqual(2 * each.deep, countOf(code, "bu."));
+    }
 }
 
 test "through Mesa's back end, a robust fragment program's uniform buffer reads and a robust vertex program's atomic are held to the ranges bound, and an atomic's value is 0 past it" {
@@ -30759,7 +36599,7 @@ test "a compute program says its workgroup's size, of 256 invocations at most an
     try testing.expectError(Error.Stage, computeThroughMesa(&work, &reference.glslc_vertex_index));
     work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     try testing.expectError(Error.Refused, vertexThroughMesa(&work, &comptime patched(&reference.glslc_vertex_index, .decorate, 0, 2, @intFromEnum(spirv.BuiltIn.global_invocation_id)), key));
 }
 
@@ -31102,7 +36942,7 @@ test "through Mesa's back end, a compute program's ids differ from lane to lane:
 test "through Mesa's back end, a vertex program's uniform buffer read at its vertex's and its instance's index goes through the TMU: neither is the same in every lane" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_tints, key);
     // The vertex id and the instance id differ (:975, :572-573); the
     // first vertex and the base instance, which VertexIndex and
@@ -31207,7 +37047,7 @@ test "through Mesa's back end, one invocation's store into shared memory is in i
 test "through Mesa's back end, a vertex program's uniform buffer read in an arm keeps the selection a branch, which nir_opt_dead_cf takes out of the coordinate program" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_branch, key);
     // The vertex program: the read in the arm, its address under the
     // mask, and the false arm's copies of vec4(0.5) jumped over where
@@ -31243,7 +37083,7 @@ test "through Mesa's back end, a vertex program's uniform buffer read in an arm 
 test "through Mesa's back end, a vertex program's two selections kept by DontFlatten: the place's in both programs, the colour's in the vertex program alone" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_kept, key);
     // Both on the vertex's number, which differs: two branches under the
     // execute mask. The id is read by the two conditions alone, which
@@ -31276,7 +37116,7 @@ test "through Mesa's back end, a vertex program's two selections kept by DontFla
 test "through Mesa's back end, a kept selection whose arm the coordinate program leaves empty is flattened where its phi is read" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const vertex = try vertexThroughMesa(&work, &reference.glslc_vertex_kept_phi, key);
     // The vertex program reads the colour in the arm: a branch.
     try testing.expect(hasBranch(&work));
@@ -31354,8 +37194,8 @@ test "through Mesa's back end, a vertex program's outputs stored in an arm, thro
     // vplace = p.xy in the other arm alone (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
-    key.reads[1] = 2;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b11;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_arms_vert, key);
     try testing.expect(!hasBranch(&work));
     // The position's y, and the colour's r and b: its g is c's g both
@@ -31389,7 +37229,7 @@ test "through Mesa's back end, a vertex program's varying of which two floats ar
     // are given 0 after the fixed-function outputs (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_part_vert, key);
     var rows: [16]u32 = undefined;
     try testing.expectEqualSlices(u32, &.{ 4, 7, 0, 1, 2, 3, 5, 6 }, outputRows(&work, &rows));
@@ -31412,7 +37252,7 @@ test "through Mesa's back end, a vertex program's position and varying stored in
     // position's (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_kept_vert, key);
     try testing.expect(hasBranch(&work));
     try testing.expectEqual(@as(usize, 8), stepsOf(&work, .phi));
@@ -31420,14 +37260,23 @@ test "through Mesa's back end, a vertex program's position and varying stored in
     var rows: [16]u32 = undefined;
     try testing.expectEqualSlices(u32, &.{ 4, 5, 6, 7, 0, 1, 2, 3 }, outputRows(&work, &rows));
     try testing.expectEqual(@as(usize, 1), countOf(code, "bu.allna"));
-    try testing.expectEqual(@as(usize, 67), code.words.len);
+    // The place loaded in each arm, as glslc loads it there and
+    // ntq_emit_load_input reads the VPM at each load (nir_to_vir.c:
+    // 2960-2977): an LDVPMV_IN of each float in each arm, besides
+    // VertexIndex's row. Before 1.291 the false arm read the true arm's,
+    // which no lane had loaded where all of them took the false arm and
+    // the branch passed over the true one: 67 instructions, not 69
+    // (`madeHere`).
+    try testing.expectEqual(@as(usize, 9), countOf(code, "ldvpmv_in"));
+    try testing.expectEqual(@as(usize, 69), code.words.len);
     work = .{};
     key.coordinate = true;
     const coordinate = try vertexThroughMesa(&work, &reference.glslc_outputs_kept_vert, key);
     try testing.expect(hasBranch(&work));
     try testing.expectEqual(@as(usize, 4), stepsOf(&work, .phi));
     try testing.expectEqual(@as(usize, 6), countOf(coordinate, "stvpmv"));
-    try testing.expectEqual(@as(usize, 53), coordinate.words.len);
+    // The place loaded in each arm here too: 55, 53 before 1.291.
+    try testing.expectEqual(@as(usize, 55), coordinate.words.len);
 }
 
 test "an output's float through a chain is gl_Position's alone, and gl_PerVertex's other members are still refused" {
@@ -31452,7 +37301,7 @@ test "through Mesa's back end, FacetBoth's shipped outputs: the colour stored in
 test "through Mesa's back end, FacetBoth's shipped vertex outputs: floats of the place and the colour stored again in a flattened arm, the place's x in a kept one" {
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_shipped_vertex_outputs, key);
     // The place's y and the colour's r and b, bcsels; the place's x the
     // kept selection's phi (since 1.206).
@@ -31479,8 +37328,8 @@ test "a vertex program's varyings are stored in the order of their locations, no
     // (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 2;
-    key.reads[1] = 4;
+    key.read_floats[0] = 0b11;
+    key.read_floats[1] = 0b1111;
     const swapped = comptime patched(&patched(&reference.glslc_outputs_arms_vert, .decorate, 2, 2, 1), .decorate, 4, 2, 0);
     _ = try vertexThroughMesa(&work, &swapped, key);
     var rows: [16]u32 = undefined;
@@ -31495,8 +37344,8 @@ test "a vertex program's varying declared and never stored takes none of the eig
     // stored, is eight (since 1.206).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
-    key.reads[7] = 4;
+    key.read_floats[0] = 0b1111;
+    key.read_floats[7] = 0b1111;
     const code = try vertexThroughMesa(&work, &reference.glslc_outputs_unstored_vert, key);
     try testing.expectEqual(@as(u32, 8), work.varying_count);
     var rows: [16]u32 = undefined;
@@ -31896,7 +37745,7 @@ test "a vertex program's Position and PointSize of variables of their own are gl
     // vtn reads either as it reads the block's member, VARYING_SLOT_POS
     // and _PSIZ (vtn_variables.c:892-898; since 1.280).
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     var block: Work = .{};
     var own: Work = .{};
     const of_block = try vertexThroughMesa(&block, &reference.glslc_position_parts, key);
@@ -31911,8 +37760,8 @@ test "a vertex program's Position and PointSize of variables of their own are gl
     // FacetBoth's "shipped point own" and its gl_PerVertex twin, which
     // read the place and the colour.
     var both = VertexKey{};
-    both.reads[0] = 4;
-    both.reads[1] = 4;
+    both.read_floats[0] = 0b1111;
+    both.read_floats[1] = 0b1111;
     block = .{};
     own = .{};
     const point_block = try vertexThroughMesa(&block, &reference.glslc_point_block, both);
@@ -32034,7 +37883,7 @@ test "a vertex program writes 0 to the layer a fragment program's subpassLoad re
     // (since 1.215).
     var work: Work = .{};
     var key = VertexKey{};
-    key.reads[0] = 4;
+    key.read_floats[0] = 0b1111;
     key.layer = true;
     const code = try vertexThroughMesa(&work, &reference.glslc_vertex_as_it_is, key);
     // The colour at rows 5 to 8 where it was at 4 to 7, the place at 0
@@ -33566,11 +39415,15 @@ test "the hand-written programs refuse a varying decorated Centroid, which they 
 }
 
 test "Invariant, of a variable and of gl_PerVertex's Position, changes nothing of the program: the same code and uniforms as without it (since 1.285)" {
-    // vtn_variables.c:1385-1386, spirv_to_nir.c:1720-1722; nothing on
-    // v3dv's path reads var->data.invariant.
+    // vtn_variables.c:1385-1386, of the member's too, which
+    // var_decoration_cb gives the member's variable (:1749-1752,
+    // walked from the block's type at :2352-2354; corrected at 1.289,
+    // spirv_to_nir.c:1720-1722 being the type's). nir_propagate_invariant makes
+    // what each is stored from exact (since 1.289), which here is loads
+    // alone: no step changes.
     for ([_]bool{ false, true }) |coordinate| {
         var key: VertexKey = .{ .coordinate = coordinate };
-        key.reads[0] = 4;
+        key.read_floats[0] = 0b1111;
         var invariant: Work = .{};
         const kept = try vertexThroughMesa(&invariant, &reference.glslc_invariant_position, key);
         var variant: Work = .{};
@@ -33593,8 +39446,9 @@ test "Centroid and Invariant take no literal, Centroid is not taken of a member,
     // Sample, which only sampleRateShading's per-sample interpolation
     // has (spirv.Decoration has no 17).
     try testing.expectError(Error.Refused, decorate(&work, &.{ 7, 17 }));
-    // A member's Invariant is taken, as vtn ignores it; a member's
-    // Centroid, of an interface block, is refused as its Flat is.
+    // A member's Invariant is taken, `invariance` reading it of the words
+    // (since 1.289); a member's Centroid, of an interface block, is
+    // refused as its Flat is.
     try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant) });
     try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.invariant), 0 }));
     try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.centroid) }));
@@ -33783,4 +39637,986 @@ test "Restrict, Aliased, Volatile, Coherent and Uniform take no literal, on a va
     try testing.expect(work.volatile_pointer[5] and !work.volatile_pointer[6]);
     const block = findBlock(&work, 8).?;
     try testing.expect(block.member_volatile[0] and !block.member_volatile[1]);
+}
+
+/// `words` with each NoContraction decoration whose bit `which` sets, the
+/// first in the module bit 0, made RelaxedPrecision, which vtn reads of
+/// no operation (since 1.287): of all of them, the module's twin of no
+/// exact operation.
+fn contractible(comptime words: []const u32, comptime which: u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var seen: u32 = 0;
+        var k: usize = 5;
+        while (k < copy.len) : (k += copy[k] >> 16) {
+            if (copy[k] & 0xFFFF != @intFromEnum(spirv.Op.decorate) or copy[k + 2] != @intFromEnum(spirv.Decoration.no_contraction)) continue;
+            if (which & (@as(u32, 1) << seen) != 0) copy[k + 2] = @intFromEnum(spirv.Decoration.relaxed_precision);
+            seen += 1;
+        }
+        if (seen == 0) @compileError("no NoContraction to change");
+        return copy;
+    }
+}
+
+fn countedThroughMesa(words: []const u32, tag: Tag) !usize {
+    var work: Work = .{};
+    _ = try throughMesa(&work, words);
+    return stepsOf(&work, tag);
+}
+
+test "an operation decorated NoContraction is exact: no inexact rule matches it, nor the contract rule, of whichever operation of the pattern (since 1.287)" {
+    // x * y + x * z, the three decorated: not factored (:246), with any
+    // one of the three exact; of none, x * (y + z).
+    const factor = &reference.glslc_precise_factor;
+    inline for (.{ 0b000, 0b110, 0b101, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(factor, patch), .mul));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(factor, patch), .add));
+    }
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(factor, 0b111), .mul));
+    // -x + (x + y), each decorated: not cancelled (:271), with the fneg,
+    // the inner sum or the outer exact; the outer the fsub of x. Of
+    // none, y.
+    const cancel = &reference.glslc_precise_cancel;
+    inline for (.{ 0b000, 0b110, 0b101, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(cancel, patch), .add));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(cancel, patch), .sub));
+    }
+    for ([_]Tag{ .add, .sub, .negate }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(cancel, 0b111), tag));
+    // x + (x + y) with both decorated and z + (z + w) with the inner:
+    // neither contracted (:275), so four sums. Of the first's outer
+    // alone, or its inner alone, it is not contracted and the second
+    // is; of none, y + x * 2.0 and w + z * 2.0.
+    const twice = &reference.glslc_precise_twice;
+    try testing.expectEqual(@as(usize, 4), try countedThroughMesa(twice, .add));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(twice, .mul));
+    inline for (.{ 0b101, 0b110, 0b011 }) |patch| {
+        try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&comptime contractible(twice, patch), .add));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(twice, patch), .mul));
+    }
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(twice, 0b111), .add));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(twice, 0b111), .mul));
+}
+
+test "an exact fneg stays exact through the rules: as the OpFNegate an OpFAdd's fsub takes, the fneg a zero less it is, and the fneg a product by -1.0 is, and none is cancelled (since 1.287)" {
+    // Of the three fnegs decorated: three sums kept and three fsubs.
+    try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&reference.glslc_precise_negated, .add));
+    try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&reference.glslc_precise_negated, .sub));
+    // Of none: z, x and y.
+    for ([_]Tag{ .add, .sub, .negate, .mul }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_negated, 0b111), tag));
+}
+
+test "nir_opt_cse keeps the exact one of two equal operations: x * y read in a sum with x * z and again decorated NoContraction, the sum not factored (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_shared);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    for (work.program()) |each| if (each.tag == .add) {
+        try testing.expectEqual(Tag.mul, work.steps[each.a].tag);
+        try testing.expectEqual(Tag.mul, work.steps[each.b].tag);
+    };
+    // Not decorated, x * (y + z) beside x * y.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_shared, 0b1));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    var factored = false;
+    for (work.program()) |each| if (each.tag == .mul and (work.steps[each.a].tag == .add or work.steps[each.b].tag == .add)) {
+        factored = true;
+    };
+    try testing.expect(factored);
+}
+
+test "nir_opt_cse makes two fsubs one, the fneg of one exact: x added to y - x and to y plus a NoContraction -x is not cancelled (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_merged);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    // Not decorated, x + (y - x) is y.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_merged, 0b1));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .add));
+}
+
+test "nir_opt_cse makes the fnegs of one float one: an exact OpFSub's fneg keeps an fneg of the same float, before it or after, from cancelling (since 1.287)" {
+    // Both decorated: four fsubs and the two sums.
+    const fnegs = &reference.glslc_precise_fnegs;
+    try testing.expectEqual(@as(usize, 4), try countedThroughMesa(fnegs, .sub));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(fnegs, .add));
+    // The first alone, or the second: the sum after it, or before it,
+    // cancelled.
+    inline for (.{ 0b01, 0b10 }) |patch| {
+        try testing.expectEqual(@as(usize, 3), try countedThroughMesa(&comptime contractible(fnegs, patch), .sub));
+        try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(fnegs, patch), .add));
+    }
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(fnegs, 0b11), .sub));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(fnegs, 0b11), .add));
+    // In two arms of a selection kept a branch, neither dominating the
+    // other: the sum cancelled, z.
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_arms, .sub));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&reference.glslc_precise_arms, .add));
+}
+
+test "an exact vector is exact: a sum of products of vec2s sharing a factor is not factored, nor a vec2's exact fneg cancelled; nor in each float of a vector a rule makes partly constant (since 1.287)" {
+    // Of vec2s, which a vector stays here where none of its floats is
+    // constant.
+    const vectors = &reference.glslc_precise_vectors;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(vectors, .mul));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(vectors, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(vectors, .sub));
+    // The products' alone: xy * (zw + wx).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(vectors, 0b0111), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(vectors, 0b0111), .sub));
+    // The fneg's alone: the sum xy.
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(vectors, 0b1000), .sub));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(vectors, 0b1000), .mul));
+    // k = vec2(0.0, y) once a rule has made x * 0.0 0, each operation of
+    // it then a float's: y * z + y * w, and (y + z) less the exact y.
+    const split = &reference.glslc_precise_split;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(split, .mul));
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(split, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(split, .sub));
+    // The products' alone: y * (z + w).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b01110), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b01110), .sub));
+    // The fneg's alone: the sum z.
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(split, 0b10000), .mul));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(split, 0b10000), .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b11111), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(split, 0b11111), .add));
+}
+
+test "what a rule keeps of an exact fneg stays exact: -x + (x - y) is the exact -y, and x + (x - y) is x * 2.0 less the exact y; y added to either is not cancelled (since 1.287)" {
+    // (y + w) - y.
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_kept, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_kept, .sub));
+    // Not decorated, w.
+    for ([_]Tag{ .add, .sub, .negate }) |tag| try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_kept, 0b1), tag));
+    // y + (x * 2.0 - y).
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.glslc_precise_doubled, .mul));
+    // Not decorated, x * 2.0.
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .add));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.glslc_precise_doubled, 0b1), .mul));
+}
+
+test "frcp(frcp(a)) is a where neither frcp is exact (nir_opt_algebraic.py:1919): 1.0 / (1.0 / x), its divisions decorated NoContraction, either or both, keeps both (since 1.287)" {
+    const reciprocal = &reference.glslc_precise_reciprocal;
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(reciprocal, .recip));
+    inline for (.{ 0b01, 0b10 }) |patch| try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&comptime contractible(reciprocal, patch), .recip));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(reciprocal, 0b11), .recip));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(reciprocal, 0b11), .mul));
+}
+
+/// Which float of its first operand the program's first fmul reads
+/// (since 1.287).
+fn firstProductFloat(work: *const Work) u8 {
+    for (work.program()) |each| if (each.tag == .mul) return partOf(work, each.a, 0).part;
+    return 0xFF;
+}
+
+test "an exact dot product, an extended normalize and an extended mix: the first float's product first, both frcps kept, and x(1 - t) + yt (since 1.287)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_dot);
+    try testing.expectEqual(@as(u8, 0), firstProductFloat(&work));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.glslc_precise_dot, 0b1));
+    try testing.expectEqual(@as(u8, 2), firstProductFloat(&work));
+    // normalize: v * frcp(frcp(frsq(d))), and of a plain one v *
+    // frsq(d).
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&reference.assembled_exact_normalize, .recip));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_normalize, .rsqrt));
+    try testing.expectEqual(@as(usize, 0), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_normalize, 0b1), .recip));
+    // mix: x * (1 - z) + y * z, and of a plain one x + z * (y - x).
+    try testing.expectEqual(@as(usize, 2), try countedThroughMesa(&reference.assembled_exact_mix, .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_mix, .sub));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&reference.assembled_exact_mix, .add));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_mix, 0b1), .mul));
+    try testing.expectEqual(@as(usize, 1), try countedThroughMesa(&comptime contractible(&reference.assembled_exact_mix, 0b1), .sub));
+}
+
+test "NoContraction takes no literal, on an id and on a member, whose is ignored; vtn reads it of an ALU instruction and an extended one alone (since 1.287)" {
+    var work: Work = .{};
+    try decorate(&work, &.{ 5, @intFromEnum(spirv.Decoration.no_contraction) });
+    try testing.expectError(Error.Refused, decorate(&work, &.{ 6, @intFromEnum(spirv.Decoration.no_contraction), 0 }));
+    try memberDecorate(&work, &.{ 8, 0, @intFromEnum(spirv.Decoration.no_contraction) });
+    try testing.expectError(Error.Refused, memberDecorate(&work, &.{ 8, 1, @intFromEnum(spirv.Decoration.no_contraction), 0 }));
+    try testing.expect(work.no_contraction.isSet(5) and !work.no_contraction.isSet(6));
+    for ([_]spirv.Op{ .f_add, .f_sub, .f_mul, .f_div, .f_negate, .dot, .vector_times_scalar, .matrix_times_vector, .ext_inst, .f_ord_less_than, .dpdx }) |op| try testing.expect(readsNoContraction(op));
+    for ([_]spirv.Op{ .load, .store, .select, .phi, .composite_construct, .composite_extract, .vector_shuffle, .image_sample_implicit_lod, .bitcast, .copy_object }) |op| try testing.expect(!readsNoContraction(op));
+}
+
+/// How many fsubs the program has of a constant less something: the fsub
+/// nir_opt_algebraic_late makes of the fadd of 1.0 and an fneg (since
+/// 1.288).
+fn subsFromConstant(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == .sub and floatBits(work, partOf(work, each.a, 0)) != null) count += 1;
+    }
+    return count;
+}
+
+/// How many fnegs the program has of something but a product (since
+/// 1.288).
+fn negationsNotOfProducts(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == .negate and work.program()[each.a].tag != .mul) count += 1;
+    }
+    return count;
+}
+
+/// How many bcsels the program has of two floats of varyings (since
+/// 1.288).
+fn selectsOfVaryings(work: *const Work) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag != .select) continue;
+        const arms = [2]Step{ work.program()[each.b], work.program()[each.from[0]] };
+        if (arms[0].tag == .component and arms[1].tag == .component) count += 1;
+    }
+    return count;
+}
+
+/// How many steps of `tag` the program has that are exact, and of a sub
+/// whose fneg is (since 1.288).
+fn exactStepsOf(work: *const Work, tag: Tag) [2]usize {
+    var count: [2]usize = .{ 0, 0 };
+    for (work.program()) |each| {
+        if (each.tag != tag) continue;
+        if (each.exact) count[0] += 1;
+        if (each.exact_negation) count[1] += 1;
+    }
+    return count;
+}
+
+/// How many steps of `tag` the program has of more than one float (since
+/// 1.288).
+fn vectorStepsOf(work: *const Work, tag: Tag) usize {
+    var count: usize = 0;
+    for (work.program()) |each| {
+        if (each.tag == tag and each.kind.parts() > 1) count += 1;
+    }
+    return count;
+}
+
+/// GLSL's mix(x, y, a), x(1 - a) + ya (GLSLangSpec 8.3; since 1.288).
+fn mixOf(x: f32, y: f32, a: f32) f32 {
+    return x * (1 - a) + y * a;
+}
+
+test "a mix is a flrp through v3d's loop of passes, lowered after it: by a constant half, x * 0.5 + y * 0.5, which no rule factors; to 1.0 and to -1.0, x(1 - t) + yt with the products by 1.0 and -1.0 kept (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_half);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .lerp));
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_unit_y);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+}
+
+test "nir_lower_flrp lowers two flrps of one x and t, or of one y and t, x(1 - t) + yt, and what they share is computed once; a flrp of a t no other has, x + t(y - x); and a vector's floats so too (since 1.288)" {
+    var work: Work = .{};
+    // Two x(1 - t) + yt, 1 - t and x(1 - t) one; two x + t(y - x).
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_x);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    // Two x(1 - t) + zt, 1 - t and zt one.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_y);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    // A vec2 from one float twice and one to one float twice, each by
+    // one float: each float x(1 - t) + yt, as its twin shares its t and
+    // its x or its y, lowered a float at a time, so 1 - t and xt, or zu,
+    // once: two fsubs, six fmuls and four fadds, as many instructions,
+    // where the vectors lowered whole would be four, eight and four.
+    work = .{};
+    const code = try throughMesa(&work, &reference.glslc_flrp_splat);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    // The eight varyings' fmuls and fadds besides.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "fsub"));
+    try testing.expectEqual(@as(usize, 14), countOf(code, "fmul"));
+    try testing.expectEqual(@as(usize, 12), countOf(code, "fadd"));
+}
+
+test "nir_lower_flrp lowers a flrp from 1.0 (1.0 + -t) + yt and from -1.0 (-1.0 + t) + yt, and one of constants whose exponents are no more than 11 apart x + t(y - x), y - x folded (since 1.288)" {
+    var work: Work = .{};
+    // 1.0 - z, y times z and their sum; -1.0 + w, x times w and theirs.
+    _ = try throughMesa(&work, &reference.glslc_flrp_unit);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .add));
+    // From 1.0 to 2.0 and to 2048.0: x + t(y - x), a product and a sum
+    // each; to 4096.0, 12 apart, (yt + -t) + 1.0, which has the fsub.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_magnitudes);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .add));
+}
+
+test "the rules of a flrp in v3d's loop: by 0.0 or -0.0 x, by 1.0 y, of z to z z, from 0.0 or -0.0 yt; to 0.0 x less xt, and to -0.0 none of them (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_ends);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    for ([_]Tag{ .add, .sub, .negate, .lerp }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // x; yw; x less xz, :521's fneg taken out of the product (:2409) and
+    // the fadd of it the fsub (:3868); and to -0.0 lowered after the loop,
+    // its -0.0 less y the fsub of the constant.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_zeros);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .negate));
+}
+
+test "the rules of a flrp of a sum or a product: :325 before :493, :495 of a sum read twice, :496 and :519 of two sharing an operand, and :497 (since 1.288)" {
+    var work: Work = .{};
+    // y times the b2f plus x, no bcsel.
+    _ = try throughMesa(&work, &reference.glslc_flrp_sum_bool);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .select));
+    // yz + x and yw + x, the sum unread; and wx less z.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_sum_twice);
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+    // flrp(y, z, t) + x, flrp(y, z, t) * x and flrp(x, z, t) less y,
+    // each flrp x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_shared_operand);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    // flrp(1.0, y, t) * x twice: yt, 1.0 - t, their sum, and times x.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_product);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+}
+
+test "a flrp by a b2f is a bcsel, one of a NaN a NaN, a vector's flrp a float at a time where a rule takes a float, and one of constants folded in the loop (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_bool);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    for ([_]Tag{ .add, .sub, .mul }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // A vec2's by a vec2 of bools, a float at a time.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_bools);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    for ([_]Tag{ .add, .sub, .mul }) |tag| try testing.expectEqual(@as(usize, 0), stepsOf(&work, tag));
+    // The NaNs folded; by the infinity x(1 - t) + yt, 1.0 less the
+    // infinity folded, two fmuls and an fadd; and the vec2's second
+    // float x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_nan);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .add));
+    // x, and the second float x + t(y - x).
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_split);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    // The two flrps of constants 1.0 in the loop, and the products by
+    // them taken out (:292): the second float's x + t(y - x) times w
+    // alone, two fmuls beside the four varyings'.
+    work = .{};
+    const constants = try throughMesa(&work, &reference.glslc_flrp_constants);
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 6), countOf(constants, "fmul"));
+}
+
+test "a bcsel of two flrps alike in two of their three is the flrp of the bcsel of the third (:3483-3488), and 1.0 + z(y - 1.0) is (1.0 - z) + yz late (:4168; since 1.288)" {
+    var work: Work = .{};
+    // Three flrps, of the bcsel of w.x and w.y and of that of w.z and
+    // w.w, which two share; the bcsel of two read again kept; the two
+    // with one read again the flrps of the bcsels of v.z and v.w and of
+    // v.w and v.y. g and h, of one t and y, x(1 - t) + yt, 1 - t and yt
+    // computed once; the seven others x + t(y - x), m's and n's y - x
+    // one.
+    _ = try throughMesa(&work, &reference.glslc_flrp_hoisted);
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 4), selectsOfVaryings(&work));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 13), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    // 1.0 - z, 1.0 - x and 1.0 - y; x less 2.0 kept.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_late);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 3), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+}
+
+test "nir_opt_peephole_select counts a flrp's float as one instruction: an arm of three vec4 mixes, their sum and product, is flattened (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_arms);
+    try testing.expectEqual(@as(u32, 0), work.kept_count);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .select));
+    // mix(v, w, v.x) and mix(v, w, v.z) share w - v.
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+}
+
+test "the fneg of an fmul's operand is taken out of the product where something but an fsat reads it (nir_opt_algebraic.py:2409), a vector's float by float (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_negated_products);
+    // -x * y under the fsat keeps its fneg of x; x - zw and w.x less the
+    // product of w.z and z are fsubs.
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual(@as(usize, 1), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sat));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .mul));
+}
+
+test "a vec2 flrp one of whose floats a rule of v3d's loop takes is a flrp a float (nir_lower_alu_to_scalar, v3dv_pipeline.c:404), and its other floats lowered with the program's other flrps (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_floats);
+    // The first floats: w.x; w.z times z; z less zx; x; the bcsel of
+    // w.x and x. The second floats' flrps: two of one x and t, x(1 - t) +
+    // yt, 1 - t and xt computed once; the rest x + t(y - x), three of one
+    // x and y sharing y - x; and the first float of the last 3.0 + z(w.x
+    // - 3.0), w.x less 3.0 an fadd of -3.0.
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+}
+
+test "a flrp decorated NoContraction no rule of v3d's loop takes, and nir_lower_flrp lowers x(1 - t) + yt; a rule's operation decorated keeps the rule from it; and the flrp of a bcsel of two flrps one of them exact is exact (since 1.288)" {
+    // Every flrp lowered x(1 - t) + yt: six 1 - t, a b2f's among them.
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.assembled_flrp_precise);
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 20), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 17), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    // What nir_lower_flrp builds is as exact as the flrp
+    // (nir_lower_flrp.c:338), each fsub's fneg too: no rule of the V3D's
+    // reads it after, but a device that fuses an fmul and an fadd would.
+    // The five sums that make the colour are not decorated.
+    try testing.expectEqual([2]usize{ 20, 0 }, exactStepsOf(&work, .mul));
+    try testing.expectEqual([2]usize{ 7, 7 }, exactStepsOf(&work, .sub));
+    try testing.expectEqual([2]usize{ 12, 0 }, exactStepsOf(&work, .add));
+    // The fsub and the fmul of 1.0 + z(y - 1.0) undecorated, its fadd
+    // decorated: :4168 is `~`, so no.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0xC0));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    // None decorated: each rule's, and 1.0 - z, which the flrp from 1.0
+    // and the late rule share.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FFFF));
+    try testing.expectEqual(@as(usize, 5), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    // The mixes undecorated, what they are of decorated: the `~` of a
+    // rule is its every operation's (nir_algebraic.py:379, :416-423; nir_search.c:332), so
+    // only the rules that match the flrp alone; then with the first sum
+    // undecorated, :325 too.
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF00));
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 14), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 2), stepsOf(&work, .select));
+    // Either sum of the second, either product of the fifth, or the fsub
+    // or the fmul of 1.0 + z(y - 1.0) decorated alone keeps its rule
+    // from it; the first product of the fourth alone undecorated, :497.
+    inline for (.{ 0x3FF02, 0x3FF04, 0x3FF10, 0x3FF20, 0x3FF40, 0x3FF80 }) |mask| {
+        work = .{};
+        _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, mask));
+        try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+        try testing.expectEqual(@as(usize, 0), subsFromConstant(&work));
+        try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 14), stepsOf(&work, .add));
+    }
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF08));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x3FF01));
+    try testing.expectEqual(@as(usize, 6), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 13), stepsOf(&work, .add));
+    // The two mixes of the bcsel undecorated, the flrp of it x + t(y -
+    // x); either of them decorated, x(1 - t) + yt (nir_search.c:417-423).
+    work = .{};
+    _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, 0x30000));
+    try testing.expectEqual(@as(usize, 19), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 5), subsFromConstant(&work));
+    inline for (.{ 0x10000, 0x20000 }) |mask| {
+        work = .{};
+        _ = try throughMesa(&work, &comptime contractible(&reference.assembled_flrp_precise, mask));
+        try testing.expectEqual(@as(usize, 20), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 6), subsFromConstant(&work));
+    }
+}
+
+test "the fneg of a stored product's operand is taken out of it, as the store is no fsat (nir_opt_algebraic.py:2409; since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_negated_stored);
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual(@as(usize, 0), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .mul));
+}
+
+test "what each lowering of a flrp, each rule of one and the bcsel of two, a vec2's a float at a time and the folded come to, worked out on the host (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_values);
+    for ([_][4]f32{ .{ 0.3, 0.85, 0.61, 0.123 }, .{ 0.7, 0.2, 0.35, 0.9 }, .{ 0.15, 0.45, 0.8, 0.66 }, .{ 0.95, 0.05, 0.4, 0.3 } }) |color| {
+        const x = color[0];
+        const y = color[1];
+        const z = color[2];
+        const w = color[3];
+        const c = x > 0.5;
+        const lowered = mixOf(x, y, z) + mixOf(y, w, x) + mixOf(y, z, x) + mixOf(1, w, y) + mixOf(-1, z, w);
+        const ruled = mixOf(x, w, 0.25) + mixOf(z, 1, w) + mixOf(x, x + w, y) + mixOf(x + y, z + x, w) + mixOf(x - y, z - y, x);
+        const more = mixOf(y * x, x * w, z) + mixOf(z, w * z, x) + mixOf(w, 0, z) + mixOf(0, y, w) + (1 + z * (y - 1));
+        const p = if (c) mixOf(z, y, w) else mixOf(z, y, x);
+        const q = if (c) mixOf(w, y, z) else mixOf(w, x, z);
+        const r = if (c) mixOf(y, x, w) else mixOf(z, x, w);
+        const s = p + q + r + mixOf(1, y, w) + mixOf(x, z, x) + (-x * y + z) + mixOf(0.25, 0.75, 0.625) + mixOf(0.25, 0.75, 0.375) + mixOf(x, w, y) + mixOf(y, w, if (c) 1 else 0);
+        const found = evaluatedOf(&work, work.stored[0], color, 0);
+        for ([4]f32{ lowered, ruled, more, s }, 0..) |expected, k| try testing.expectApproxEqAbs(expected, found[k], 1e-5);
+    }
+}
+
+test "FacetBoth's shipped mix compiles, and what it comes to worked out on the host as its cores' half does (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_shipped_mix);
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .lerp));
+    for ([_][4]f32{ .{ 0.3, 0.85, 0.61, 0.123 }, .{ 0.7, 0.2, 0.35, 0.9 }, .{ 0.5, 0.45, 0.8, 1.0 }, .{ 0.95, 0.05, 0.4, 0.3 } }) |c| {
+        const high = c[0] > 0.5;
+        const lowered = mixOf(c[0], c[1], c[2]) + mixOf(c[1], c[3], c[0]) + mixOf(c[1], c[2], c[0]) + mixOf(1, c[3], c[1]) + mixOf(-1, c[2], c[3]);
+        const alike = mixOf(c[0], c[0] + c[3], c[1]) + mixOf(c[0] + c[1], c[2] + c[0], c[3]) + mixOf(c[1] * c[0], c[0] * c[3], c[2]) + mixOf(c[2], c[3] * c[2], c[0]);
+        const ends = mixOf(c[3], 0, c[2]) + mixOf(0, c[1], c[3]) + (1 + c[2] * (c[1] - 1)) + mixOf(c[1], c[3], if (high) 1 else 0) * (c[0] - 0.5);
+        const chosen = (if (high) mixOf(c[2], c[1], c[0]) else mixOf(c[2], c[1], 1 - c[0])) + mixOf(1, c[1], c[3]) + mixOf(c[0], c[2], c[0]);
+        const expected = [4]f32{ (lowered + 1) * 0.125, alike * 0.125, (ends + 0.5) * 0.2, chosen * 0.25 };
+        const found = evaluatedOf(&work, work.stored[0], c, 0);
+        for (expected, found) |want, got| try testing.expectApproxEqAbs(want, got, 1e-5);
+    }
+}
+
+test "a mix to a sum of x read again by a bool made a float is :495's, as nir_opt_algebraic reaches the flrp first; :4168 wants its product read once and 1.0; and frexpf's exponents of denormals (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_more);
+    // The sum, y times the b2f plus x, the sum times w and theirs; p, 1.0
+    // + p, p times w.x and theirs; the denormals' x + t(y - x), y - x
+    // folded, and x(1 - t) + yt; 2.0 + w(z - 1.0) as it is.
+    try testing.expectEqual(@as(usize, 0), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 1), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 8), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .add));
+}
+
+test "a vec2 flrp whose two floats, lowered, would share an instruction is lowered a float at a time, and nir_opt_cse makes what they share one; one partly constant too; one neither whole (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.assembled_flrp_vectors);
+    // g alone whole: 1 - t, x(1 - t), yt and their sum, each a vec2.
+    try testing.expectEqual(@as(usize, 1), vectorStepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), vectorStepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 1), vectorStepsOf(&work, .add));
+    // a's 1 - v.z once, b's v.w * 0.75 once, c's v.y * 0.75 once, d's
+    // 1 - v.w once (and k's), e's v.x * 0.5 and its sum once, f's v.w -
+    // w.y once; k's w.z * 0.25 b's.
+    try testing.expectEqual(@as(usize, 7), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 4), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 24), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 35), stepsOf(&work, .add));
+}
+
+test "what each rule of a flrp asks of what it matches: a sum read once (:325) on the flrp's second visit, two sums each read once (:496), shared second in both, a product read once (:497), 1.0 and an fmul (:4168); a NaN y; an exact fneg kept by :496 not cancelled; an exact fneg's product exact, and one an fsat alone reads kept (:2409; since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_once);
+    // a: bcsel(c, s, x), s once, and s times w.x; flrp(x, z, t) less w
+    // plus w. b: flrp(p, w + y, t) and flrp(r, q, t), the four sums, p
+    // and q each times another, and the two twins, x + t(y - x) each,
+    // none sharing a t and an x or a y. c: flrp(y, w, t) + x and flrp(z,
+    // m, t), m and m times w.x. d: x - 1.0, its product, 1.0 less that,
+    // less the product of the fneg's, and the fsat of the product of
+    // -y. The NaN folded.
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .select));
+    try testing.expectEqual(@as(usize, 0), integerOpsOf(&work, .b2f32));
+    try testing.expectEqual(@as(usize, 11), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 1), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 15), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 25), stepsOf(&work, .add));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .sat));
+    try testing.expectEqual(@as(usize, 1), negationsNotOfProducts(&work));
+    try testing.expectEqual(@as(usize, 1), stepsOf(&work, .negate));
+    try testing.expectEqual([2]usize{ 1, 0 }, exactStepsOf(&work, .mul));
+}
+
+test "frexpf's exponents of a denormal and of a normal float decide x + t(y - x) at 11 apart and not at 12, and a vec2 flrp whose floats choose apart is lowered a float at a time (since 1.288)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_flrp_tiny);
+    // 2^-137 to 2^-126, to 2^-131, and 2^-136 to 2^-130 x + t(y - x), y
+    // - x folded; 2^-136 to 2^-124 x(1 - t) + yt. The vec2's first float
+    // and the mix of its x and t x(1 - t) + yt, sharing 1 - t and x(1 -
+    // t); its second x + t(y - x).
+    try testing.expectEqual(@as(usize, 3), stepsOf(&work, .sub));
+    try testing.expectEqual(@as(usize, 2), subsFromConstant(&work));
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    try testing.expectEqual(@as(usize, 12), stepsOf(&work, .add));
+    for ([_]Tag{ .sub, .mul, .add }) |tag| try testing.expectEqual(@as(usize, 0), vectorStepsOf(&work, tag));
+}
+
+/// `words` with each Invariant, of a variable and of a member, made
+/// OpNops of its words, which the reader passes over (since 1.289).
+fn withoutInvariant(comptime words: []const u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(100_000);
+        var copy: [words.len]u32 = words[0..words.len].*;
+        var seen: u32 = 0;
+        var k: usize = 5;
+        while (k < copy.len) {
+            const count = copy[k] >> 16;
+            const op = copy[k] & 0xFFFF;
+            const invariant = @intFromEnum(spirv.Decoration.invariant);
+            if ((op == @intFromEnum(spirv.Op.decorate) and copy[k + 2] == invariant) or (op == @intFromEnum(spirv.Op.member_decorate) and copy[k + 3] == invariant)) {
+                for (copy[k .. k + count]) |*word| word.* = 1 << 16;
+                seen += 1;
+            }
+            k += count;
+        }
+        if (seen == 0) @compileError("no Invariant to take out");
+        return copy;
+    }
+}
+
+/// The exact steps a reference through Mesa has of each tag
+/// `invariantTags` names (since 1.289).
+const InvariantCounts = struct { mul: [2]usize = .{ 0, 0 }, add: [2]usize = .{ 0, 0 }, sub: [2]usize = .{ 0, 0 }, negate: [2]usize = .{ 0, 0 }, abs: [2]usize = .{ 0, 0 }, floor: [2]usize = .{ 0, 0 }, recip: [2]usize = .{ 0, 0 } };
+
+fn invariantCounts(work: *const Work) InvariantCounts {
+    return .{
+        .mul = exactStepsOf(work, .mul),
+        .add = exactStepsOf(work, .add),
+        .sub = exactStepsOf(work, .sub),
+        .negate = exactStepsOf(work, .negate),
+        .abs = exactStepsOf(work, .abs),
+        .floor = exactStepsOf(work, .floor),
+        .recip = exactStepsOf(work, .recip),
+    };
+}
+
+test "an invariant output's ALU steps are exact back to where it starts, as nir_propagate_invariant makes them: a matrix's a column at a time, ModfStruct's fraction's fsub alone, a branch's condition not, an OpSelect's so; without Invariant none is (since 1.289)" {
+    var key: VertexKey = .{};
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b1111;
+    const Case = struct { []const u32, []const u32, bool, InvariantCounts };
+    const cases = [_]Case{
+        // p * q, p * 2.0 and their sum; gl_PointSize's q.x * 3.0, and o's
+        // q * 2.0 and sum, not.
+        .{ &reference.glslc_invariant_sums, &comptime withoutInvariant(&reference.glslc_invariant_sums), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_output, &comptime withoutInvariant(&reference.glslc_invariant_output), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        // Both values stored to the variable, then the sum alone.
+        .{ &reference.glslc_invariant_local, &comptime withoutInvariant(&reference.glslc_invariant_local), false, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_local_o, &comptime withoutInvariant(&reference.glslc_invariant_local_o), false, .{ .add = .{ 1, 0 } } },
+        // The condition's product as well where an OpSelect chooses.
+        .{ &reference.glslc_invariant_branch, &comptime withoutInvariant(&reference.glslc_invariant_branch), false, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_select, &comptime withoutInvariant(&reference.glslc_invariant_select), false, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        // Column 0's: m * n's two fmuls and fadd, the two products by a
+        // float's fmul each; and gl_Position's two fadds, its other two
+        // of 0.0, which an exact fadd is taken out of too
+        // (nir_opt_algebraic.py:236 excludes no exact one).
+        .{ &reference.glslc_invariant_matrix, &comptime withoutInvariant(&reference.glslc_invariant_matrix), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        // n * m's four fmuls and two fadds, m * b.x's two fmuls, the
+        // outer product's column 0, the three products of a vector's two
+        // fmuls and fadd each, and gl_Position's sums.
+        .{ &reference.glslc_invariant_transposed, &comptime withoutInvariant(&reference.glslc_invariant_transposed), false, .{ .mul = .{ 13, 0 }, .add = .{ 9, 0 } } },
+        // m's a.xy * b.y and m * b.x's two fmuls; p's and n's products,
+        // and n * p's six fmuls and four fadds.
+        .{ &reference.glslc_invariant_shapes, &comptime withoutInvariant(&reference.glslc_invariant_shapes), false, .{ .mul = .{ 11, 0 }, .add = .{ 4, 0 } } },
+        // The determinant's fmul and fsub, its frcp, column 0's fneg and
+        // two fmuls; and the viewport's fmul and fneg a rule makes of
+        // column 0's -m01 * the frcp, exact as what it matched
+        // (nir_search.c:420-423).
+        .{ &reference.glslc_invariant_inverse, &comptime withoutInvariant(&reference.glslc_invariant_inverse), false, .{ .mul = .{ 4, 0 }, .sub = .{ 1, 1 }, .negate = .{ 2, 0 }, .recip = .{ 1, 0 } } },
+        // p * q and p - q.
+        .{ &reference.glslc_invariant_struct, &comptime withoutInvariant(&reference.glslc_invariant_struct), false, .{ .mul = .{ 1, 0 }, .sub = .{ 1, 1 } } },
+        .{ &reference.glslc_invariant_overflow, &comptime withoutInvariant(&reference.glslc_invariant_overflow), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        .{ &reference.glslc_invariant_overflow_shared, &comptime withoutInvariant(&reference.glslc_invariant_overflow_shared), false, .{ .mul = .{ 4, 0 }, .add = .{ 3, 0 } } },
+        // The coordinates' products and the stored one.
+        .{ &reference.glslc_invariant_sampled, &comptime withoutInvariant(&reference.glslc_invariant_sampled), true, .{ .mul = .{ 3, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_buffer, &comptime withoutInvariant(&reference.glslc_invariant_buffer), true, .{ .mul = .{ 2, 0 }, .add = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_atomic, &comptime withoutInvariant(&reference.glslc_invariant_atomic), true, .{ .mul = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_component, &comptime withoutInvariant(&reference.glslc_invariant_component), true, .{ .mul = .{ 1, 0 }, .add = .{ 1, 0 } } },
+        // The fabs and the ffloor both members read; the fsub of the
+        // ffract the fraction's alone.
+        .{ &reference.glslc_invariant_modf, &comptime withoutInvariant(&reference.glslc_invariant_modf), true, .{ .mul = .{ 1, 0 }, .sub = .{ 1, 1 }, .abs = .{ 1, 0 }, .floor = .{ 1, 0 } } },
+        .{ &reference.glslc_invariant_modf_whole, &comptime withoutInvariant(&reference.glslc_invariant_modf_whole), true, .{ .mul = .{ 1, 0 }, .abs = .{ 1, 0 }, .floor = .{ 1, 0 } } },
+    };
+    for (cases, 0..) |each, at| {
+        errdefer std.debug.print("case {d}\n", .{at});
+        var work: Work = .{};
+        _ = if (each[2]) try throughMesaKeyed(&work, each[0], .{ .cbufs = 3 }) else try vertexThroughMesa(&work, each[0], key);
+        try testing.expectEqual(each[3], invariantCounts(&work));
+        var without: Work = .{};
+        _ = if (each[2]) try throughMesaKeyed(&without, each[1], .{ .cbufs = 3 }) else try vertexThroughMesa(&without, each[1], key);
+        try testing.expectEqual(InvariantCounts{}, invariantCounts(&without));
+    }
+}
+
+test "a matrix product decorated NoContraction is exact in every column, of two transposes and of a transpose and a float the product no id names (since 1.289)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_precise_matrix);
+    // m * n's and n * m's four fmuls and two fadds, m * a.y's two fmuls,
+    // b.xy * m's two fmuls and fadd; the outer product's, the inverse's
+    // and the sums of the colour not.
+    try testing.expectEqual(InvariantCounts{ .mul = .{ 12, 0 }, .add = .{ 5, 0 } }, invariantCounts(&work));
+}
+
+test "an invariant sum no inexact rule takes: p * q + p * 2.0 not factored (nir_opt_algebraic.py:246), nor a + (a + b) made b + 2a (:275), which would be infinite; where a + b is read twice, :275 takes neither (since 1.289)" {
+    var key: VertexKey = .{};
+    key.read_floats[0] = 0b1111;
+    key.read_floats[1] = 0b1111;
+    var work: Work = .{};
+    _ = try vertexThroughMesa(&work, &reference.glslc_invariant_sums, key);
+    try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+    work = .{};
+    _ = try vertexThroughMesa(&work, &comptime withoutInvariant(&reference.glslc_invariant_sums), key);
+    try testing.expectEqual(@as(usize, 9), stepsOf(&work, .mul));
+    // The fmul by 2.0 and one fadd fewer where it is not exact.
+    for ([_]bool{ true, false }) |invariant| {
+        work = .{};
+        _ = try vertexThroughMesa(&work, if (invariant) &reference.glslc_invariant_overflow else &comptime withoutInvariant(&reference.glslc_invariant_overflow), key);
+        try testing.expectEqual(@as(usize, if (invariant) 10 else 11), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, if (invariant) 4 else 3), stepsOf(&work, .add));
+        work = .{};
+        _ = try vertexThroughMesa(&work, if (invariant) &reference.glslc_invariant_overflow_shared else &comptime withoutInvariant(&reference.glslc_invariant_overflow_shared), key);
+        try testing.expectEqual(@as(usize, 10), stepsOf(&work, .mul));
+        try testing.expectEqual(@as(usize, 4), stepsOf(&work, .add));
+    }
+}
+
+/// `words` with the one place `old` is at made `new`, as long (since
+/// 1.290).
+fn withWords(comptime words: []const u32, comptime old: []const u32, comptime new: []const u32) [words.len]u32 {
+    comptime {
+        @setEvalBranchQuota(200_000);
+        if (old.len != new.len) @compileError("not as long");
+        const at = std.mem.indexOf(u32, words, old) orelse @compileError("no such words");
+        if (std.mem.indexOfPos(u32, words, at + 1, old) != null) @compileError("more than one place");
+        var copy = words[0..words.len].*;
+        @memcpy(copy[at..][0..new.len], new);
+        return copy;
+    }
+}
+
+/// OpDecorate `id` Component `component`'s words.
+fn componentWords(comptime id: u32, comptime component: u32) [4]u32 {
+    return .{ @as(u32, 4) << 16 | @as(u32, @intFromEnum(spirv.Op.decorate)), id, @intFromEnum(spirv.Decoration.component), component };
+}
+
+/// That `result` is the error `expected`: by comparison, as
+/// expectError's report of a Code that came instead reads its undefined
+/// fields (since 1.290).
+fn expectFailure(expected: Error, result: anytype) !void {
+    if (result) |_| return error.TestExpectedError else |found| if (found != expected) return error.TestUnexpectedError;
+}
+
+/// The step a float is of: a component's vector, else itself.
+fn floatSource(work: *const Work, at: u16) u16 {
+    const each = work.steps[at];
+    return if (each.tag == .component) each.a else at;
+}
+
+/// The value of the output step at row `at` of the VPM, or `none`.
+fn outputAt(work: *const Work, at: u32) u16 {
+    for (work.program()) |each| if (each.tag == .output and each.at == at) return each.a;
+    return none;
+}
+
+test "attributes at Components share their location's driver location, each read at its Component's float, the VPM given each location's floats up to the highest read (since 1.290)" {
+    var work: Work = .{};
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    const code = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    // pxy, pz and pw at location 0's floats 0, 2 and 3; cgb at location 1's
+    // 1 and 2, its first alone read; q at location 2's 3.
+    try testing.expectEqual(@as(u8, 3), code.vertex.attribute_count);
+    try testing.expectEqualSlices(u8, &.{ 0, 1, 2 }, code.vertex.attribute_location[0..3]);
+    try testing.expectEqualSlices(u8, &.{ 4, 2, 4 }, code.vertex.vattr_sizes[0..3]);
+    const firsts = [_][2]u32{ .{ 18, 0 }, .{ 21, 2 }, .{ 23, 3 }, .{ 42, 5 }, .{ 33, 9 } };
+    for (firsts) |each| try testing.expectEqual(each[1], work.inputs[work.points[each[0]]].first);
+    try testing.expectEqual(@as(u8, 0b01), work.inputs[work.points[42]].live);
+    // pxy's two, pz, pw, cgb's first and q.
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvpmv_in"));
+    // The loads at rows 0 to 3 and 9; 2.0 and 1.0; cgb's at row 5 where it
+    // is used, then the varyings at rows 4 to 7, past the four fixed ones,
+    // in the order of their slots, r's before gba's (since
+    // nir_move_output_stores_to_end), row 5's the uniform its load read
+    // (vir_uniform's own); then the place, Zs and 1/Wc.
+    try testing.expectEqualSlices(Word, &.{
+        vpmIndex(0),                vpmIndex(1),               vpmIndex(2),       vpmIndex(3),
+        vpmIndex(9),                .{ .float = 2.0 },         .{ .float = 1.0 }, vpmIndex(5),
+        vpmIndex(4),                vpmIndex(6),               vpmIndex(7),       .{ .viewport = .x_scale },
+        vpmIndex(0),                .{ .viewport = .y_scale }, vpmIndex(1),       .{ .viewport = .z_scale },
+        .{ .viewport = .z_offset }, vpmIndex(2),               vpmIndex(3),
+    }, code.stream());
+}
+
+test "a vertex program's varyings at Components are stored at their slots, those the fragment program reads, a float no variable of it is at not (since 1.290)" {
+    var work: Work = .{};
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    _ = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    // r = cgb.x at 0, gba = (q, pz * 2.0, 1.0) at 1 to 3.
+    const offset = work.varyings_vpm_offset;
+    try testing.expectEqual(Tag.input, work.steps[outputAt(&work, offset + 1)].tag);
+    try testing.expectEqual(Tag.mul, work.steps[outputAt(&work, offset + 2)].tag);
+    try testing.expectEqual(Tag.constant, work.steps[outputAt(&work, offset + 3)].tag);
+    try testing.expect(outputAt(&work, offset) != none);
+    // Location 0's floats 0 and 2 read: r at slot 0 and pz * 2.0 at 1,
+    // gba's first and last stored nowhere.
+    work = .{};
+    key.read_floats[0] = 0b0101;
+    _ = try vertexThroughMesa(&work, &reference.glslc_component_attributes, key);
+    try testing.expectEqual(Tag.mul, work.steps[outputAt(&work, work.varyings_vpm_offset + 1)].tag);
+    try testing.expect(outputAt(&work, work.varyings_vpm_offset) != none);
+    try testing.expectEqual(none, outputAt(&work, work.varyings_vpm_offset + 2));
+}
+
+test "a fragment program's varyings at Components are read by location and Component, a float no variable is at none; its colour of two vec2s one vector (since 1.290)" {
+    var work: Work = .{};
+    const code = try throughMesa(&work, &reference.glslc_component_varyings);
+    // r, ba, g and uv: location 0's floats 0, 2 and 3, location 1's 1 and
+    // location 2's two.
+    try testing.expectEqual(@as(u32, 6), code.varyings);
+    try testing.expectEqual(@as(usize, 6), countOf(code, "ldvary"));
+    const firsts = [_][2]u32{ .{ 11, 0 }, .{ 24, 1 }, .{ 13, 3 }, .{ 17, 4 } };
+    for (firsts) |each| try testing.expectEqual(each[1], work.inputs[work.points[each[0]]].first);
+    try testing.expectEqual(@as(u32, 0b001000), code.flat_shade_flags);
+    try testing.expectEqual(@as(u32, 0b110000), code.noperspective_flags);
+    // What the vertex program is keyed by.
+    try testing.expectEqualSlices(u8, &.{ 0b1101, 0b0010, 0b0011, 0 }, readFloats(&work)[0..4]);
+    // The colour: rg's two floats, then ba_out's.
+    const colour = work.steps[work.stored[0]];
+    try testing.expectEqual(Tag.construct, colour.tag);
+    try testing.expectEqual(Kind.f32x4, colour.kind);
+    for (colour.from[0..4], [_]Tag{ .mul, .mul, .add, .add }) |from, tag| try testing.expectEqual(tag, work.steps[floatSource(&work, from)].tag);
+    // Four floats to a target of half floats: two packs.
+    try testing.expectEqual(@as(usize, 2), countOf(code, "vfpack"));
+    // Two vec2s of words, the second never stored into, and two of floats:
+    // a vector each, the float none stored into its 0. Two at location 2
+    // neither of which is stored into, and a vec4 at 3.
+    work = .{};
+    _ = try throughMesa(&work, &reference.glslc_component_words);
+    for (work.stored[0..2]) |at| {
+        try testing.expectEqual(Tag.construct, work.steps[at].tag);
+        try testing.expectEqual(Kind.f32x4, work.steps[at].kind);
+    }
+    for (work.steps[work.stored[0]].from[2..4]) |from| try testing.expectEqual(Tag.constant, work.steps[from].tag);
+    try testing.expect(work.output_words[0] and !work.output_words[1]);
+    // Location 2's two, neither stored into: a target counted, but no
+    // colour written to it.
+    try testing.expectEqual(@as(u32, 4), work.output_count);
+    try testing.expectEqual(none, work.stored[2]);
+    // k, a vec4 alone, is what was
+    // stored into it: c's floats the other way round.
+    const whole = work.steps[work.stored[3]];
+    for (whole.from, whole.part, [_]u32{ 3, 2, 1, 0 }) |from, part, want| {
+        try testing.expectEqual(Tag.input, work.steps[from].tag);
+        try testing.expectEqual(want, @as(u32, part));
+    }
+}
+
+test "Component refused: two variables' floats at one place, past a location's four, or more than 3; a colour of fewer than four floats, or of floats and words at once; and by the hand-written programs (since 1.290)" {
+    var work: Work = .{};
+    // ba at Component 0, over r.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(24, 2), &componentWords(24, 0))));
+    work = .{};
+    // ba at Component 3, past its location's four.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(24, 2), &componentWords(24, 3))));
+    work = .{};
+    // Component 4.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(11, 0), &componentWords(11, 4))));
+    work = .{};
+    // ba_out at Component 0, over rg.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(23, 2), &componentWords(23, 0))));
+    work = .{};
+    // ba_out at Component 1, over rg's second.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &componentWords(23, 2), &componentWords(23, 1))));
+    work = .{};
+    // ba_out at location 1: location 0's colour of two floats, and 1's of
+    // its last two alone.
+    try expectFailure(Error.Type, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &.{ 0x0004_0047, 23, @intFromEnum(spirv.Decoration.location), 0 }, &.{ 0x0004_0047, 23, @intFromEnum(spirv.Decoration.location), 1 })));
+    work = .{};
+    // b a vec2 of floats beside a's words.
+    try expectFailure(Error.Type, throughMesa(&work, &comptime withWords(&reference.glslc_component_words, &.{ 0x0004_003B, 8, 29, 3 }, &.{ 0x0004_003B, 18, 29, 3 })));
+    work = .{};
+    // uv at location 3, no variable at 2.
+    try expectFailure(Error.Location, throughMesa(&work, &comptime withWords(&reference.glslc_component_varyings, &.{ 0x0004_0047, 17, @intFromEnum(spirv.Decoration.location), 2 }, &.{ 0x0004_0047, 17, @intFromEnum(spirv.Decoration.location), 3 })));
+    work = .{};
+    // pz at Component 1, over pxy.
+    var key = VertexKey{};
+    key.read_floats[0] = 0b1111;
+    try expectFailure(Error.Location, vertexThroughMesa(&work, &comptime withWords(&reference.glslc_component_attributes, &componentWords(21, 2), &componentWords(21, 1)), key));
+    work = .{};
+    try expectFailure(Error.Refused, compile(&work, &reference.glslc_component_hand));
+}
+
+test "FacetBoth 1.136's programs: the vertex program keyed by the floats the fragment program reads at Components stores each at its slot of them, those no variable of the fragment program's is at not (since 1.290)" {
+    var fragment: Work = .{};
+    _ = try throughMesa(&fragment, &reference.glslc_component_varyings);
+    var key = VertexKey{};
+    key.read_floats = readFloats(&fragment);
+    var work: Work = .{};
+    const code = try vertexThroughMesa(&work, &reference.glslc_component_vertex, key);
+    try testing.expectEqualSlices(u8, &.{ 4, 4, 2 }, code.vertex.vattr_sizes[0..3]);
+    // r, ba's two, g and uv's two at slots 0 to 5: rgb's red, its blue,
+    // alpha, rgb's green, 0.5 + 0.5 * green and 0.25 * red; unread and
+    // unread_flat at none.
+    const offset = work.varyings_vpm_offset;
+    const Stored = struct { tag: Tag, part: u32 = 0 };
+    const wanted = [_]Stored{ .{ .tag = .component, .part = 0 }, .{ .tag = .component, .part = 2 }, .{ .tag = .input }, .{ .tag = .component, .part = 1 }, .{ .tag = .add }, .{ .tag = .mul } };
+    for (wanted, 0..) |each, k| {
+        const at = outputAt(&work, offset + @as(u32, @intCast(k)));
+        try testing.expect(at != none);
+        try testing.expectEqual(each.tag, work.steps[at].tag);
+        if (each.tag == .component) try testing.expectEqual(each.part, @as(u32, work.steps[at].at));
+    }
+    try testing.expectEqual(none, outputAt(&work, offset + 6));
 }

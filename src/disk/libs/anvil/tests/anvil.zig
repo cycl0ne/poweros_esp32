@@ -208,9 +208,11 @@ test "a disk's title: how full, free and used, in K, then M, G, T and P past 9,9
 }
 
 test "rows: names in order case aside, the protection as hsparwed" {
-    try testing.expect(textview.nameBefore(&.{}, "apple", "Banana"));
-    try testing.expect(!textview.nameBefore(&.{}, "Banana", "apple"));
-    try testing.expect(textview.nameBefore(&.{}, "Note", "notes"));
+    const folding: textview.Order = .{ .unicode_base = try @import("host_rom").unicode.setUpForTests() };
+    defer kexec.deinit();
+    try testing.expect(textview.nameBefore(&folding, "apple", "Banana"));
+    try testing.expect(!textview.nameBefore(&folding, "Banana", "apple"));
+    try testing.expect(textview.nameBefore(&folding, "Note", "notes"));
     var bits: [8]u8 = undefined;
     textview.protectionText(&bits, 0);
     try testing.expectEqualStrings("----rwed", &bits);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! compression.library's stream and constants: what a program hands the
 //! library to have bytes packed with DEFLATE (RFC 1951) or unpacked, bare
-//! or in a zlib (RFC 1950) or gzip (RFC 1952) wrapping. The calls are in
+//! or in a zlib (RFC 1950) or gzip (RFC 1952) wrapping - and, since 1.2,
+//! Brotli (RFC 7932) unpacked, on the 64-bit machines. The calls are in
 //! `sdk.interface.compression`.
 //!
 //! **A stream is the caller's.** It says where the next input is and how
@@ -29,6 +30,15 @@ pub const FORMAT_ZLIB: u32 = 1;
 pub const FORMAT_GZIP: u32 = 2;
 /// Unpacking only: zlib or gzip, told apart by the first two bytes.
 pub const FORMAT_AUTO: u32 = 3;
+/// Unpacking only, since 1.2: a Brotli stream (RFC 7932) - what WOFF2
+/// fonts hold and what a server sends as `Content-Encoding: br`. Not
+/// told apart by FORMAT_AUTO: Brotli has no mark to know it by. Only
+/// on the 64-bit machines, which have room for its dictionary; on the
+/// others InitInflate and Uncompress refuse it with COMPRESSERR_STREAM.
+/// A Brotli meta-block is unpacked once all of it is at hand: Inflate
+/// keeps the input of one not yet whole, and the output waits behind
+/// its window until there is room for it.
+pub const FORMAT_BROTLI: u32 = 4;
 
 // --- levels -----------------------------------------------------------------------
 

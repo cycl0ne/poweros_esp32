@@ -232,7 +232,9 @@ letter of any script, `IsDigit` for a decimal digit of any script,
 `IsPunct` for what is printed and neither blank, a letter nor a digit -
 `€` and the emoji among them. `ConvToLower` and `ConvToUpper` are
 Unicode's simple case, a character to a character (`ÿ` to `Ÿ`; `ß`
-stays). A character of a string is what `sdk.utility.utf8.next` reads.
+stays): unicode.library's answers, which locale.library opens with
+utility.library. A character of a string is what `sdk.utility.utf8.next`
+reads.
 
 `StrnCmp(loc, a, b, length, type)` compares two UTF-8 strings character
 by character: `SC_ASCII` by the capitals' code points; `SC_COLLATE1` by

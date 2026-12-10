@@ -65,8 +65,9 @@ const RDBBase = @import("../interface/rdb.zig").RDBBase;
 const ExpansionBase = @import("../interface/expansion.zig").ExpansionBase;
 const EXPANSIONNAME = @import("../libs/expansion/expansion.zig").EXPANSIONNAME;
 
-/// What a unit's own drive's handler is started with.
-const handler_stack: u32 = 16384;
+/// What a unit's own drive's handler is started with: a stack as every
+/// task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const handler_stack: u32 = 4096 * @sizeOf(usize);
 const handler_pri: i32 = 5;
 
 /// The most drives of one medium that are started when it comes in: a

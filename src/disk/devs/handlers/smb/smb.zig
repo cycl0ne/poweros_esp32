@@ -86,8 +86,8 @@ const FileSystem = fs_area.FileSystem;
 
 pub const HANDLER_NAME = smb.SMB_HANDLER;
 const HANDLER_VERSION = 1;
-const HANDLER_REVISION = 23;
-const BUILD_DATE = "11.11.2026";
+const HANDLER_REVISION = 24;
+const BUILD_DATE = "08.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -171,6 +171,9 @@ pub fn fsHandler(sys: *ExecBase) callconv(.c) void {
     const utility_lib = sys.OpenLibrary(sdk.utility.UTILITYNAME, 1) orelse
         return refuse(dl, startup_packet, startup, smb.SMBSTAGE_MEMORY);
     defer sys.CloseLibrary(utility_lib);
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse
+        return refuse(dl, startup_packet, startup, smb.SMBSTAGE_MEMORY);
+    defer sys.CloseLibrary(unicode_lib);
 
     const send_buffer = sys.AllocVec(session_area.send_size, exec.MEMF_ANY) orelse
         return refuse(dl, startup_packet, startup, smb.SMBSTAGE_MEMORY);
@@ -201,6 +204,7 @@ pub fn fsHandler(sys: *ExecBase) callconv(.c) void {
         .node = node,
         .session = .{
             .cb = cb,
+            .unicode_base = @ptrCast(unicode_lib),
             .connection = .{ .sb = sb },
             .send_buffer = @as([*]u8, @ptrCast(send_buffer))[0..session_area.send_size],
             .receive_buffer = @as([*]u8, @ptrCast(receive_buffer))[0..session_area.receive_size],

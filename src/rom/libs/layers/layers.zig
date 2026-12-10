@@ -66,6 +66,7 @@ const interface = sdk.interface.layers;
 const info_mod = @import("layerinfo/_layerinfo.zig");
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const krtg = @import("../rtg/rtg.zig");
 const kgraphics = @import("../graphics/graphics.zig");
 const rtg = sdk.rtg;
@@ -118,6 +119,7 @@ test {
 
 fn setUp() !*LayersBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     _ = kexec.InitResident(kexec.SysBase, &kgraphics.graphics_library_tag, null) orelse return error.NoGraphics;

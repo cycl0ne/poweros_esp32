@@ -382,6 +382,53 @@ test "a connection to a port nobody listens on is refused" {
     try rig.deinit();
 }
 
+test "a connection a listener takes has the listener's buffer sizes" {
+    var rig = try Rig.init();
+    const a = rig.a.sb;
+    const b = rig.b.sb;
+    const listener = try stream(b);
+    var here = at(address_b, 86);
+    try testing.expectEqual(@as(i32, 0), b.Bind(listener, here.anyConst(), @sizeOf(bsd.sockaddr_in)));
+    try testing.expectEqual(@as(i32, 0), b.Listen(listener, 4));
+    const receive: i32 = 12 * 1024;
+    const send: i32 = 10 * 1024;
+    try testing.expectEqual(@as(i32, 0), b.SetSockOpt(listener, bsd.SOL_SOCKET, bsd.SO_RCVBUF, &receive, @sizeOf(i32)));
+    try testing.expectEqual(@as(i32, 0), b.SetSockOpt(listener, bsd.SOL_SOCKET, bsd.SO_SNDBUF, &send, @sizeOf(i32)));
+    const client = try stream(a);
+    _ = a.Connect(client, here.anyConst(), @sizeOf(bsd.sockaddr_in));
+    rig.pump();
+    var peer: bsd.sockaddr_in = .{};
+    var peer_length: u32 = @sizeOf(bsd.sockaddr_in);
+    const server = b.Accept(listener, peer.any(), &peer_length);
+    try testing.expect(server >= 0);
+    var value: i32 = 0;
+    var length: u32 = @sizeOf(i32);
+    try testing.expectEqual(@as(i32, 0), b.GetSockOpt(server, bsd.SOL_SOCKET, bsd.SO_RCVBUF, &value, &length));
+    try testing.expectEqual(receive, value);
+    try testing.expectEqual(@as(i32, 0), b.GetSockOpt(server, bsd.SOL_SOCKET, bsd.SO_SNDBUF, &value, &length));
+    try testing.expectEqual(send, value);
+    // The ring is that long: 9 KiB, more than the stack's 8 KiB, sent in
+    // one go is all taken.
+    var data: [9 * 1024]u8 = undefined;
+    @memset(&data, 0x5A);
+    try testing.expectEqual(@as(i32, data.len), b.Send(server, &data, data.len, 0));
+    var got: [data.len]u8 = undefined;
+    var received: usize = 0;
+    var rounds: usize = 0;
+    while (received < data.len and rounds < 20) : (rounds += 1) {
+        rig.pump();
+        const taken = a.Recv(client, got[received..].ptr, @intCast(got.len - received), 0);
+        if (taken > 0) received += @intCast(taken);
+    }
+    try testing.expectEqualSlices(u8, &data, &got);
+    _ = a.CloseSocket(client);
+    _ = b.CloseSocket(server);
+    rig.pump();
+    rig.advance(2 * _tcp.msl_us);
+    _ = b.CloseSocket(listener);
+    try rig.deinit();
+}
+
 test "a full receive ring shuts the window, and reading opens it again" {
     var rig = try Rig.init();
     const pair = try connected(&rig, 82);

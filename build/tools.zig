@@ -3,15 +3,20 @@
 //! nothing but one of them.
 
 const std = @import("std");
+const poweros_sdk = @import("poweros_sdk");
 const build_fetched = @import("fetched.zig");
+const build_kernel = @import("kernel.zig");
 
 const fontsDir = build_fetched.fontsDir;
 const hasFontSources = build_fetched.hasFontSources;
+const hasFontFile = build_fetched.hasFontFile;
 const liberation_dir = build_fetched.liberation_dir;
+const addUnicodeTables = build_kernel.addUnicodeTables;
 
 /// What `addHostTools` takes from the build so far.
 pub const HostToolsWith = struct {
     disk_dep: *std.Build.Dependency,
+    sdk_dep: *std.Build.Dependency,
     sdk: *std.Build.Module,
 };
 
@@ -23,11 +28,12 @@ pub const MadeHostTools = struct {
     posfsck: *std.Build.Step.Compile,
     acpicheck: *std.Build.Step.Compile,
     svgcompare: *std.Build.Step.Compile,
+    regexpsuite: *std.Build.Step.Compile,
 };
 
 /// The tools that run on the host and their steps: mkfs and posfsck, the
 /// icon maker, the stick maker, acpicheck, the benches of audio.device
-/// and graphics.library, and svgcompare.
+/// and graphics.library, svgcompare and htmlcompare.
 /// Where scripts/fetch-svg-suite.sh puts resvg's test suite: `tests/`,
 /// `resources/` and `fonts/` as the suite keeps them, and `commit`, the
 /// one it is.
@@ -82,6 +88,72 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
     step.dependOn(&summary.step);
 }
 
+/// Where scripts/fetch-wpt.sh puts web-platform-tests.
+const wpt_dir = "toolchain/wpt";
+
+/// The directories of reftests the plan's rows 4 to 20 check against
+/// (docs/html-css-plan.md §4), each run as a step of its own.
+const reftest_folders = [_][]const u8{
+    "css/CSS2/normal-flow",       "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
+    "css/CSS2/text",              "css/CSS2/fonts",                "css/CSS2/lists",
+    "css/CSS2/generated-content", "css/css-display",               "css/css-sizing",
+    "css/css-box",                "css/css-inline",                "css/css-text",
+    "css/css-text-decor",         "css/css-fonts",                 "css/css-lists",
+    "css/css-counter-styles",     "css/css-pseudo",                "css/css-logical",
+    "css/CSS2/tables",            "css/css-tables",                "css/CSS2/floats",
+    "css/CSS2/floats-clear",      "css/CSS2/positioning",          "css/CSS2/abspos",
+    "css/CSS2/zindex",            "css/css-shapes",                "css/css-position",
+    "css/css-overflow",           "css/css-scrollbars",            "css/css-flexbox",
+    "css/CSS2/bidi-text",         "css/css-backgrounds",           "css/css-borders",
+    "css/css-images",             "css/css-transforms",            "css/css-masking",
+    "css/filter-effects",         "css/compositing",               "css/css-ui",
+    "css/motion",                 "css/css-grid",                  "html/rendering",
+    "html/semantics",             "css/css-scroll-snap",           "css/css-contain",
+    "css/css-conditional",        "css/css-multicol",              "css/css-break",
+    "css/css-animations",         "css/css-transitions",           "css/css-writing-modes",
+    "css/css-ruby",               "css/css-shadow",                "shadow-dom",
+    "mathml",
+};
+
+/// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
+/// `reftest_folders`, side by side, and a `--summary` of their reports
+/// against the tests that pass today. Without web-platform-tests the step
+/// says how to fetch them.
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallback: ?[]const u8, math: ?[]const u8, hyphenation: ?[]const u8) void {
+    const io = b.graph.io;
+    b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
+        step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
+        return;
+    };
+    const summary = b.addRunArtifact(htmlcompare);
+    summary.setName("htmlcompare --summary");
+    summary.addArg("--summary");
+    summary.addFileArg(b.path("tools/htmlcompare/wpt-pass.txt"));
+    summary.has_side_effects = true;
+    summary.stdio = .inherit;
+    const reports = b.addWriteFiles();
+    for (reftest_folders) |folder| {
+        const run = b.addRunArtifact(htmlcompare);
+        run.setName(b.fmt("htmlcompare --report {s}", .{folder}));
+        run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
+        if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
+        if (fallback) |file| run.addArgs(&.{ "--fallback", file });
+        if (math) |file| run.addArgs(&.{ "--math", file });
+        if (hyphenation) |dir| run.addArgs(&.{ "--hyphenation", dir });
+        run.addArg("--report");
+        const report = run.addOutputFileArg("report");
+        run.addArg(folder);
+        run.addFileInput(b.path(wpt_dir ++ "/commit"));
+        const name = b.dupe(folder);
+        std.mem.replaceScalar(u8, name, '/', '-');
+        _ = reports.addCopyFile(report, b.fmt("{s}.txt", .{name}));
+    }
+    summary.addDirectoryArg(reports.getDirectory());
+    // `-- --write`: the list written again from what passes now.
+    if (b.args) |args| summary.addArgs(args);
+    step.dependOn(&summary.step);
+}
+
 fn earlierPath(_: void, one: []const u8, other: []const u8) bool {
     return std.mem.lessThan(u8, one, other);
 }
@@ -101,6 +173,10 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
         .optimize = .ReleaseSafe,
     });
     fs_mod.addImport("sdk", sdk);
+    // Names compared folded, as unicode.library compares them: by its
+    // tables, built in (flashfs's medium of the tests, mkfs's image).
+    const unicode_tables = addUnicodeTables(b, sdk);
+    fs_mod.addImport("unicode_tables", unicode_tables);
     const mkfs = b.addExecutable(.{
         .name = "mkfs",
         .root_module = b.createModule(.{
@@ -111,6 +187,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     });
     mkfs.root_module.addImport("sdk", sdk);
     mkfs.root_module.addImport("fs", fs_mod);
+    mkfs.root_module.addImport("unicode_tables", unicode_tables);
     // tools/posfsck, the handler's check of a posfs volume run on an
     // image: `zig build posfsck -- [--data] <image>`, or without the
     // arguments installed as zig-out/bin/posfsck. The check is the
@@ -250,6 +327,9 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare_vector.addImport("sdk", sdk);
     const svgcompare_svg = b.createModule(.{ .root_source_file = disk_dep.path("classes/datatypes/svg/draw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_svg.addImport("sdk", sdk);
+    // css.library's module, which styles the files since svg.datatype 1.9.
+    const svgcompare_css = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    svgcompare_css.addImport("sdk", sdk);
     const svgcompare_truetype = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetype/outlines.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_truetype.addImport("sdk", sdk);
     const svgcompare_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -272,12 +352,41 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     svgcompare.root_module.addImport("sdk", sdk);
     svgcompare.root_module.addImport("vector", svgcompare_vector);
     svgcompare.root_module.addImport("svg", svgcompare_svg);
+    svgcompare.root_module.addImport("css", svgcompare_css);
     svgcompare.root_module.addImport("truetype", svgcompare_truetype);
     svgcompare.root_module.addImport("shaping", svgcompare_shaping);
-    svgcompare.root_module.addImport("gif", svgcompare_gif);
-    svgcompare.root_module.addImport("lzw", svgcompare_lzw);
-    svgcompare.root_module.addImport("jpeg", svgcompare_jpeg);
-    svgcompare.root_module.addImport("webp", svgcompare_webp);
+    // The ROM's exec and unicode.library, which the shaping of a text
+    // asks; shared with htmlcompare, whose page's layout calls it too.
+    const tools_rom = b.createModule(.{ .root_source_file = b.path("src/host_rom.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    tools_rom.addImport("sdk", sdk);
+    tools_rom.addImport("unicode_tables", unicode_tables);
+    svgcompare.root_module.addImport("host_rom", tools_rom);
+    // vector.library's calls by their names onto its module, for code
+    // handed the library as `vb`; shared with htmlcompare.
+    const vectordirect = b.createModule(.{ .root_source_file = b.path("tools/vectordirect/direct.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    vectordirect.addImport("sdk", sdk);
+    vectordirect.addImport("vector", svgcompare_vector);
+    svgcompare.root_module.addImport("vectordirect", vectordirect);
+    // The readers of the pictures a drawing names, and the PNGs the
+    // tools write, shared with htmlcompare.
+    const pictures = b.createModule(.{ .root_source_file = b.path("tools/pictures/pictures.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    pictures.addImport("sdk", sdk);
+    pictures.addImport("gif", svgcompare_gif);
+    pictures.addImport("lzw", svgcompare_lzw);
+    pictures.addImport("jpeg", svgcompare_jpeg);
+    pictures.addImport("webp", svgcompare_webp);
+    svgcompare.root_module.addImport("pictures", pictures);
+    // svg.datatype's drawing on the host, shared with htmlcompare.
+    const svgdraw = b.createModule(.{ .root_source_file = b.path("tools/svgdraw/svgdraw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    svgdraw.addImport("sdk", sdk);
+    svgdraw.addImport("vector", svgcompare_vector);
+    svgdraw.addImport("svg", svgcompare_svg);
+    svgdraw.addImport("css", svgcompare_css);
+    svgdraw.addImport("truetype", svgcompare_truetype);
+    svgdraw.addImport("shaping", svgcompare_shaping);
+    svgdraw.addImport("pictures", pictures);
+    svgdraw.addImport("vectordirect", vectordirect);
+    svgcompare.root_module.addImport("svgdraw", svgdraw);
     const run_svgcompare = b.addRunArtifact(svgcompare);
     // Text in the disk's Liberation fonts, when scripts/fetch-fonts.sh
     // fetched them.
@@ -287,6 +396,105 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     if (b.args) |args| run_svgcompare.addArgs(args);
     b.step("svgcompare", "Draw SVG files as svg.datatype does and compare them with PNGs of them: svgcompare [--size N] [--out DIR] <file.svg> <drawn.png> ...").dependOn(&run_svgcompare.step);
     addSvgSuite(b, b.step("svg-suite", "Draw resvg's test suite (scripts/fetch-svg-suite.sh) as svg.datatype does; fails on a file further from resvg's picture than tools/svgcompare/suite-far.txt allows"), svgcompare);
+
+    // tools/htmlcompare: web-platform-tests' reftests laid out and drawn
+    // on the host with html.library's module, styled by css.library's,
+    // their text in the disk's Liberation fonts and WPT's Ahem, read by
+    // truetype.library's code, drawn by vector.library's.
+    const htmlcompare_html = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_html.addImport("sdk", sdk);
+    htmlcompare_html.addImport("css", svgcompare_css);
+    const htmlcompare = b.addExecutable(.{
+        .name = "htmlcompare",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/htmlcompare/htmlcompare.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }),
+    });
+    htmlcompare.root_module.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("html", htmlcompare_html);
+    htmlcompare.root_module.addImport("host_rom", tools_rom);
+    htmlcompare.root_module.addImport("unicode_tables", unicode_tables);
+    htmlcompare.root_module.addImport("css", svgcompare_css);
+    htmlcompare.root_module.addImport("vector", svgcompare_vector);
+    htmlcompare.root_module.addImport("vectordirect", vectordirect);
+    htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
+    htmlcompare.root_module.addImport("pictures", pictures);
+    htmlcompare.root_module.addImport("svgdraw", svgdraw);
+    // truetypeshaping's code, html.library's levels and its shaping.
+    htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
+    // graphics.library's cut of a text in a column into the stretches
+    // that stand upright and those turned comes with `host_rom`
+    // (`graphics_column`), so that a column is cut on the host as the
+    // machine cuts it (tools/htmlcompare/column.zig).
+    // A page's own fonts as html.library 1.7 has them: its look of a
+    // font, its colour glyphs; WOFF and WOFF2 unpacked by diskfont's and
+    // compression.library's code.
+    const htmlcompare_look = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/page/_look.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_look.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("look", htmlcompare_look);
+    const htmlcompare_colour = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/page/colourglyph.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_colour.addImport("sdk", sdk);
+    htmlcompare_colour.addImport("html", htmlcompare_html);
+    htmlcompare.root_module.addImport("colourglyph", htmlcompare_colour);
+    const htmlcompare_fontfiles = b.createModule(.{ .root_source_file = disk_dep.path("libs/diskfont/data/fontfiles.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_fontfiles.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("fontfiles", htmlcompare_fontfiles);
+    const htmlcompare_brotli = b.createModule(.{ .root_source_file = disk_dep.path("libs/compression/brotli/_brotli.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare_brotli.addImport("sdk", sdk);
+    htmlcompare.root_module.addImport("brotli", htmlcompare_brotli);
+    const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
+    // The font a character the asked-for face lacks is drawn in, as
+    // font.prefs' FALLBACK names `cjk-jp.font` on the machine: Noto Sans
+    // CJK, the first font of its collection (Japanese).
+    const cjk_path = build_fetched.devanagari_dir ++ "/" ++ build_fetched.cjk_file;
+    const cjk: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontFile(b, dir, cjk_path)) b.pathJoin(&.{ dir, cjk_path }) else null) else null;
+    // The generic family `math`, as the 64-bit disks' font.prefs names
+    // `math.font`: STIX Two Math, with the fonts where they are had.
+    const math_path = "stix-two-math/STIXTwoMath-Regular.ttf";
+    const math: ?[]const u8 = if (liberation != null) (if (fontsDir(b)) |dir| (if (hasFontFile(b, dir, math_path)) b.pathJoin(&.{ dir, math_path }) else null) else null) else null;
+    // The patterns text is hyphenated by (`hyphens: auto`), as the
+    // 64-bit disks' LOCALE:Hyphenation has them.
+    const hyphenation = build_fetched.hyphenationDir(b);
+    const run_htmlcompare = b.addRunArtifact(htmlcompare);
+    run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
+    if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
+    if (cjk) |file| run_htmlcompare.addArgs(&.{ "--fallback", file });
+    if (math) |file| run_htmlcompare.addArgs(&.{ "--math", file });
+    if (hyphenation) |dir| run_htmlcompare.addArgs(&.{ "--hyphenation", dir });
+    if (b.args) |args| run_htmlcompare.addArgs(args);
+    b.step("htmlcompare", "Draw web-platform-tests' reftests as html.library does: htmlcompare --out DIR <test> ...").dependOn(&run_htmlcompare.step);
+    // The corpus of real pages against Chrome's boxes of them.
+    const run_corpus = b.addRunArtifact(htmlcompare);
+    if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
+    if (cjk) |file| run_corpus.addArgs(&.{ "--fallback", file });
+    if (math) |file| run_corpus.addArgs(&.{ "--math", file });
+    if (hyphenation) |dir| run_corpus.addArgs(&.{ "--hyphenation", dir });
+    run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
+    run_corpus.has_side_effects = true;
+    run_corpus.stdio = .inherit;
+    if (b.args) |args| run_corpus.addArgs(args);
+    b.step("html-corpus", "Lay out the corpus of real pages (scripts/fetch-html-corpus.py) as html.library does and hold their elements' boxes against Chrome's: how many are within a pixel; -- --detail names the first that are not").dependOn(&run_corpus.step);
+    // tools/regexpsuite: test262's generated tests of regular
+    // expressions against regexp.library, made from its ROM tag on the
+    // ROM's exec with unicode.library. A test binary, since exec stands
+    // on the host only in one, run as a program so that it may print,
+    // from the build's root, where the suite and its list are.
+    const regexp_library = b.createModule(.{ .root_source_file = disk_dep.path("libs/regexp/regexp_init.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    regexp_library.addImport("sdk", sdk);
+    regexp_library.addImport("regexp_strings", poweros_sdk.addStrings(b, with.sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
+    const regexpsuite_mod = b.createModule(.{ .root_source_file = b.path("tools/regexpsuite/regexpsuite.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    regexpsuite_mod.addImport("sdk", sdk);
+    regexpsuite_mod.addImport("host_rom", tools_rom);
+    regexpsuite_mod.addImport("regexp_init", regexp_library);
+    const regexpsuite = b.addTest(.{ .name = "regexpsuite", .root_module = regexpsuite_mod, .filters = &.{"regexp-suite"} });
+    const run_regexpsuite = std.Build.Step.Run.create(b, "run regexpsuite");
+    run_regexpsuite.addArtifactArg(regexpsuite);
+    run_regexpsuite.setCwd(b.path("."));
+    run_regexpsuite.has_side_effects = true;
+    b.step("regexp-suite", "Match test262's generated tests of regular expressions (scripts/fetch-test262.sh) with regexp.library; fails on a case that fails and is not in tools/regexpsuite/suite-fail.txt").dependOn(&run_regexpsuite.step);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk, math, hyphenation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{
@@ -305,5 +513,6 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
         .posfsck = posfsck,
         .acpicheck = acpicheck,
         .svgcompare = svgcompare,
+        .regexpsuite = regexpsuite,
     };
 }

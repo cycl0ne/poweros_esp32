@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! css.library's ROM tag, its init, Open, Close and Expunge. Every
 //! opener shares the one base; the first opener opens utility.library,
-//! which the library sorts with, and the last closes it.
+//! which the library sorts with, and the last closes it and gives back
+//! the stack the library reads on.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -13,8 +14,191 @@ const css_lvo = @import("css_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.css.CSSNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 0;
-const BUILD_DATE = "01.12.2026";
+/// 1: the calls that read run on a stack the library keeps, through
+/// exec's StackRun, rather than on one allocated for each call.
+/// 2: ParseHints, EnterShadowTree and LeaveShadowTree; `transform`;
+/// SVG 1.1's `writing-mode` words, `glyph-orientation-vertical`,
+/// `kerning`, the words of `dominant-baseline`, `alignment-baseline`
+/// (`hanging` among them), `baseline-shift` and `font-stretch` that CSS
+/// dropped, and the ICC colour after a colour (E22 to E25). The strings
+/// of the elements a walk keeps are copied: 1.0 and 1.1 kept the
+/// caller's, which a caller that reuses its room had changed.
+/// 3: AddSelector: a selector list on its own asks its `:has()` in the
+/// walk that looks ahead, and MatchSelector answers it; ScopeElement:
+/// MatchSelector's `:scope` an element of the walk (html.library's
+/// QueryHTML).
+/// 4: `CSSA_MonospaceSize`, `medium` for `monospace` alone, and the
+/// keyword sizes as Blink has them (E27).
+/// 5: SystemColour, a system colour as an element has it - the canvas
+/// of a page (E28); `content` of a quote alone is that quote, where 1.4
+/// read it as `normal`.
+/// 6: the backgrounds' pictures (E29): `background-image`, `-position`
+/// with `-position-x` and `-y`, `-size`, `-repeat`, `-attachment`,
+/// `-origin` and `-clip`, and the `background` shorthand, each a list a
+/// layer; a picture's address with the address of the sheet it was
+/// written in (`css.BackgroundImage`).
+/// 7: `css.Layout`, a group of its own at the end of `css.Style`, with
+/// the properties of positioning, floats, tables, flex boxes and their
+/// alignment, overflow and scrolling, and shapes, their shorthands, and
+/// what CSS 2's 9.7 settles between `display`, `position` and `float`;
+/// StyleOver, an element or a pseudo-element of it styled as if it
+/// inherited from another style - the first line, the first letter,
+/// `::selection` (E33).
+/// 8: `align-content`'s `safe` and `unsafe`
+/// (`css.Layout.align_content_overflow`, E36), and the display an
+/// element had before it was made a block (`css.Layout.display_before`,
+/// E37).
+/// 9: `css.Effects`, a group of its own at the end of `css.Style`, with
+/// the properties of pictures and paint (E38): gradients, `image-set()`,
+/// `light-dark()` and `image()` of a colour as pictures (`css.Image`) -
+/// of backgrounds, masks, `border-image`, `list-style-image`, `content`
+/// and `shape-outside` -, `background-blend-mode` and `background-clip:
+/// text`, `box-shadow` and `text-shadow`, the outline, `border-image`,
+/// `object-fit` and `-position`, `image-orientation`,
+/// `backdrop-filter`, `clip-path`'s shapes and boxes, the mask
+/// properties and their shorthand, `translate`, `rotate`, `scale`,
+/// `transform-box`, the motion path's `offset-*`, and
+/// `-webkit-text-stroke` and `-fill-color`. A `?` part of a grammar,
+/// and a `&&` group's parts that may be empty, are matched each way
+/// they can be: 1.8 took a `?` part's first match, so that
+/// `radial-gradient(10px 10px, ...)` or `box-shadow: 4px 4px green`
+/// did not read. MatchMediaA and SourceSizeA, a media query list and a
+/// `sizes` attribute answered for a cascade's screen, for a picture's
+/// sources (E41).
+/// 10: `css.Grid`, a group of its own at the end of `css.Style`, with the
+/// properties of grids (E44): `grid-template-columns` and `-rows` - the
+/// tracks with their lines' names, `repeat()` with a count, `auto-fill`
+/// or `auto-fit`, `minmax()`, `fit-content()`, `fr`, and `subgrid` with
+/// its names -, `grid-template-areas`, `grid-auto-columns`, `-rows` and
+/// `-flow`, the item's `grid-row-start` and its kin, and the shorthands
+/// `grid`, `grid-template`, `grid-area`, `grid-row` and `grid-column`;
+/// `grid-gap`, `grid-row-gap` and `grid-column-gap` as the gaps' names.
+/// A grammar writes a block in square brackets as `'[' ... ']'`.
+/// 11: `css.UI`, a group of its own at the end of `css.Style` (E45),
+/// with what fields, the pointer and scrolling read: `appearance`
+/// (`-webkit-appearance`), `accent-color`, `caret-color` with its second
+/// colour, `caret-shape`, `caret-animation` and the `caret` shorthand,
+/// `field-sizing`, `user-select` (`-webkit-user-select`),
+/// `interactivity`, `resize`, `cursor` with its pictures and their hot
+/// spots, `touch-action`, `scroll-behavior`, `overscroll-behavior` and
+/// its longhands, `scroll-snap-type`, `-align` and `-stop`,
+/// `overflow-anchor`, `scroll-padding` and `scroll-margin` with their
+/// logical longhands and shorthands. `StyleOver` styles `::target-text`
+/// as it does `::selection`.
+/// 12: a page's own fonts (E48): `FontFace` answers the faces of the
+/// sheets' `@font-face` rules that hold (`css.FontFace`), each source of
+/// `src` the library does not answer for left out; `css.Font` gains its
+/// features - `font-feature-settings` and the alternates
+/// `font-variant-alternates` names through `@font-feature-values` -,
+/// `font-language-override` and `font-palette`, a `@font-palette-values`
+/// it names read. `@supports font-format()` answers for WOFF and WOFF2,
+/// `font-tech()` for palettes.
+/// 13: a cascade's memory and each sheet's a heap of their own
+/// (libs/heap), given back with them: the html and css plan's row 12.
+/// 14: what a change of an element's states reaches (E50):
+/// `StateEffects` answers whose styles may change - the element, those
+/// inside it, its later siblings, any - from the compounds of the rules
+/// that test the states, found once for the rules as they are filed;
+/// `RestartCascade` begins a walk again with the styles kept, so that an
+/// element styled as before is answered the same style - a calculation
+/// kept once for it, as strings and lists are.
+/// 15: containment and containers (E49): `css.Containment`, a group of
+/// its own at the end of `css.Style` - `contain`, `content-visibility`,
+/// `contain-intrinsic-width` and `-height` with their logical longhands
+/// and `contain-intrinsic-size`, `container-type`, `container-name` and
+/// `container`, and `queried` -; `@container` answered for each element
+/// against the containers above it - their sizes, names and `style()`
+/// with custom properties -, and the `cq` units of their sizes, given by
+/// `css.Element.container_width` and `-height` where
+/// `ElementFlags.container_laid` says so.
+/// 16: columns and breaks (E51): `css.Columns`, a group of its own at
+/// the end of `css.Style` - `column-count`, `column-width` and
+/// `columns`, `column-rule-width`, `-style`, `-color` and `column-rule`,
+/// `column-span`, `column-fill`, `break-before`, `break-after` and
+/// `break-inside` with CSS 2's `page-break-*`, `widows`, `orphans` and
+/// `box-decoration-break`, and the `-webkit-` names of the columns'.
+/// 17: animations and transitions (E52): `css.Animations`, a group of
+/// its own at the end of `css.Style` - `animation-*` and `animation`,
+/// `transition-*` and `transition`, `animation-timeline`,
+/// `animation-range` and the scroll and view timelines with
+/// `timeline-scope`, every easing function of CSS Easing 2, and their
+/// `-webkit-` names -, and `CSSA_ReducedMotion`, the user's
+/// `prefers-reduced-motion` (no preference at first). The cascade runs
+/// them: `@keyframes` rules are read, and an element's animations are
+/// shown at the times `css.Element.animation_times` gives - each
+/// property between the keyframes on either side, eased, every value
+/// interpolated as CSS Values 4 says, each animation over those
+/// before it as `animation-composition` says -, its transitions at
+/// `css.Element.time`; `StartTransitions` starts and ends them as an
+/// element's style changes, `FreeTransitions` gives them back, and
+/// `css.ElementFlags.starting_style` styles an element for its
+/// `@starting-style`.
+/// 18: an animation on a scroll or view timeline is shown at its
+/// progress through its range (`css.Element.animation_times`), its
+/// iterations sharing the range alike - a duration in seconds as well as
+/// `auto` -, and active at both ends of it, as Blink keeps one at such a
+/// timeline's boundary.
+/// 19: a page styled in half to a quarter of the time on GitHub's
+/// pages, every style the same: a rule filed under `:root` and its
+/// subject's attribute too, and each branch of an `:is()` or a `:where()`
+/// subject; only the properties the rules decide computed; `::before`
+/// and `::after` with no rule giving them `content` not styled; a value
+/// with `var()` read once for the same custom properties; the custom
+/// properties' group ordered by their names' rank, and taken again for
+/// a map with the entries of one before it.
+/// 20: transforms in three dimensions: `transform`'s 3D functions
+/// (`css.TransformKind`'s new kinds), `perspective`,
+/// `perspective-origin`, `transform-style` and `backface-visibility` in
+/// `css.Effects`, and 3D transforms mixed as CSS Transforms 2 has them.
+/// 21: East Asian text (row 17): six inherited properties at the end of
+/// `css.Text` - `text-combine-upright`, `ruby-position`, `ruby-align`,
+/// `text-emphasis-style`, `text-emphasis-color` and
+/// `text-emphasis-position`, with the shorthand `text-emphasis` -; the
+/// `-webkit-` names Blink and WebKit read (`-webkit-text-emphasis*`,
+/// `-webkit-text-combine`, `-webkit-ruby-position`,
+/// `-webkit-writing-mode`, `-webkit-text-orientation`), and
+/// `text-orientation`'s old `sideways-right`.
+/// 23: built for the 32-bit chips again - the heap's block taken from a
+/// class's list cast to the alignment it is cut at.
+/// 24: `hyphenate-limit-chars` (row 18), inherited, at the end of
+/// `css.Text` (`css.HyphenateLimitChars`).
+/// 25: shadow trees from markup (row 19), as Blink styles them:
+/// `CSSA_Tree` puts a page's sheet in a shadow tree, whose elements alone
+/// its rules style; `css.Element.shadow_tree` and `EnterShadowTree` with
+/// null enter that tree, its host featureless above it (`:host`,
+/// `:host()`, `:host-context()`, `:host:has()`); `flags.slotted` puts an
+/// element in its slot - the host's child to the host's tree,
+/// `::slotted()` of each slot's tree -; `::part()` with `exportparts`;
+/// each tree a context of the cascade, its layers and `@keyframes` its
+/// own, its `@font-face` and `@property` left out.
+/// 26: MathML Core's properties (row 20), inherited, at the end of
+/// `css.Text`: `math-depth` (`auto-add`, `add()`, an integer; within
+/// -32768 to 32767), `math-style` and `math-shift`; `font-size: math`,
+/// the parent's size scaled from its `math-depth` to the element's by
+/// the scales of the parent's font's MATH table the font hook gives
+/// (`css.FontMetrics.script_scale_down` and
+/// `script_script_scale_down`, 0.71 a level without them), as Blink
+/// works it out. `display: math` and `block math` only on MathML's
+/// elements - `inline` and `block` on another's and on a pseudo-element
+/// -, and a math box's children blocks. `math-depth` mixed as an
+/// integer only between two keyframes that give one, flipped otherwise
+/// and in a discrete transition; `font-size: math` in a keyframe
+/// flipped, then worked out for the depth mixed. As Blink: an integer
+/// mixed to the nearest, a half towards +infinity (-2.5 is -2, as
+/// `z-index` and `order` are), an integer written past an i32's range
+/// its end, a font's size no more than 10000 pixels. `text-align`'s
+/// `-webkit-center`, `-webkit-left` and `-webkit-right`, which 1.25
+/// read and left out, kept as their own values (`css.TextAlign`) and
+/// inherited so, `match-parent` keeping them - the layout moves the
+/// blocks in such a box too (MathML's `mtd`, HTML's `<center>`) -, an
+/// HTML `table`'s set back to `start` as Blink's style adjuster does;
+/// `-webkit-match-parent` and `-webkit-auto` (`start`) read, as Chrome
+/// reads them. `flow-start` and `flow-end` read as `flex-start` and
+/// `flex-end`; `anchor-center` a box's own alignment only (not
+/// `justify-items`' or `align-items`'), a `safe` or `unsafe` before it
+/// read and dropped, as Chrome 158 reads them.
+pub const LIBRARY_REVISION = 26;
+const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -40,13 +224,16 @@ fn open(lib: *exec.Library) callconv(.c) ?*exec.Library {
     return lib;
 }
 
-/// The last closer closes utility.library again.
+/// The last closer closes utility.library again, and gives back the
+/// stack the library reads on: with no opener left, no call runs on it.
 fn close(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const cb = _base.cssBase(lib);
     if (lib.open_cnt != 0) lib.open_cnt -= 1;
     if (lib.open_cnt != 0) return null;
     if (cb.utility_base) |ub| cb.sys_base.CloseLibrary(@ptrCast(@alignCast(ub)));
     cb.utility_base = null;
+    if (cb.read_stack) |stack| cb.sys_base.FreeVec(stack);
+    cb.read_stack = null;
     // A delayed expunge is CloseLibrary's, once this has answered.
     return null;
 }

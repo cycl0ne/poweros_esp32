@@ -15,6 +15,10 @@ pub const Memory = struct {
     /// The sort `sort` goes through. A Memory made on another one hands
     /// its sorter on.
     sorter: Sorter,
+    /// What gives the memory itself back once all made in it is gone: a
+    /// sheet's heap, when it is disposed of (`sheet.dispose`); none, and
+    /// nothing is.
+    releaseFn: ?*const fn (context: ?*anyopaque) void = null,
 
     /// `items` put in order in place, `before(context, a, b)` saying
     /// whether `a` goes before `b`: through the caller's sort, a heap

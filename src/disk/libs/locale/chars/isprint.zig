@@ -51,7 +51,7 @@ const _chars = @import("_chars.zig");
 /// ```zig
 /// const shown: u32 = if (lb.IsPrint(loc, char)) char else '.';
 /// ```
-pub fn IsPrint(_: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
+pub fn IsPrint(lb: *LocaleBase, loc: *const locale.Locale, character: u32) bool {
     _ = loc;
-    return _chars.is(character, _chars.print);
+    return _chars.is(lb.unicode_base, character, _chars.print);
 }

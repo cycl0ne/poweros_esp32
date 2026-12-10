@@ -12,7 +12,8 @@
 //!
 //! **Text is runs, not characters.** A run is a stretch drawn one way: a
 //! font, a style, a pen, and where it leads when it is pressed - which
-//! the program reads (`TDTA_Link`) and follows. Where it leads may be a
+//! the program reads (`TDTA_Link`, or datatypes' `DTA_Link` since 2.8)
+//! and follows. Where it leads may be a
 //! place in the text itself, one of the anchors a format's class names,
 //! and `DTM_GOTO` scrolls to one. Plain
 //! text is one run a line; a marked-up document is several, in blocks -
@@ -65,8 +66,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = tdc.TEXTDTCLASS,
     .version = 2,
-    .revision = 7,
-    .date = "12.11.2026",
+    .revision = 8,
+    .date = "03.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, iffparse.IFFPARSENAME, sdk.diskfont.DISKFONTNAME, sdk.dos.DOSNAME },
     .Instance = _text.Data,
@@ -118,7 +119,8 @@ fn getAttr(own: *Data, attr: utility.Tag, storage: *usize) bool {
         tdc.TDTA_IndentWidth => @bitCast(@as(isize, own.indent_width)),
         tdc.TDTA_MarkStart => own.mark_start,
         tdc.TDTA_MarkEnd => own.mark_end,
-        tdc.TDTA_Link => @intFromPtr(&own.link),
+        // The link pressed, under the name every class answers it by.
+        tdc.TDTA_Link, dtc.DTA_Link => @intFromPtr(&own.link),
         else => return false,
     };
     return true;

@@ -3,7 +3,6 @@
 //! regard to case, a character at a time once folded.
 
 const std = @import("std");
-const unicode = @import("sdk").utility.unicode;
 
 const UtilityBase = @import("../utility.zig").UtilityBase;
 
@@ -12,7 +11,7 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn Strnicmp(_: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
+/// fn Strnicmp(ub: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32
 /// ```
 ///
 /// SINCE: 1.0, UTF-8 since 1.7. LVO -112.
@@ -63,10 +62,12 @@ const UtilityBase = @import("../utility.zig").UtilityBase;
 /// ```zig
 /// if (ub.Strnicmp(line, "set ", 4) == 0) return parseSet(line + 4);
 /// ```
-pub fn Strnicmp(_: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32 {
+pub fn Strnicmp(ub: *UtilityBase, string1: [*:0]const u8, string2: [*:0]const u8, length: i32) i32 {
     if (length <= 0) return 0;
     const limit: usize = @intCast(length);
-    return unicode.compareFolded(upTo(string1, limit), upTo(string2, limit));
+    const one = upTo(string1, limit);
+    const other = upTo(string2, limit);
+    return ub.unicode_base.CompareFolded(one.ptr, one.len, other.ptr, other.len);
 }
 
 /// A string's bytes before its NUL, `limit` at most.

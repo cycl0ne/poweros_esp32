@@ -107,6 +107,9 @@ pub const LVO = struct {
     pub const BltBitMapRects = libraries.lvo(89);
     pub const BlendBitMapPixels = libraries.lvo(90);
     pub const BlendBitMapRect = libraries.lvo(91);
+    pub const TilePixelArray = libraries.lvo(92);
+    pub const TextGlyphs = libraries.lvo(93);
+    pub const TextLength64 = libraries.lvo(94);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -200,6 +203,9 @@ pub const Fn = struct {
     pub const BltBitMapRects = *const fn (*GraphicsBase, *const rtg.Surface, *rtg.RtgBitMap, [*]const rtg.RtgCopy, u32) callconv(.c) i32;
     pub const BlendBitMapPixels = *const fn (*GraphicsBase, *rtg.RtgBitMap, *const rtg.RtgRect, *const rtg.RtgPixels, u32) callconv(.c) i32;
     pub const BlendBitMapRect = *const fn (*GraphicsBase, *rtg.RtgBitMap, *const rtg.RtgRect, graphics.Pen) callconv(.c) i32;
+    pub const TilePixelArray = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32, u32, *const graphics.Rect, *const graphics.Tiling, *const graphics.Rect) callconv(.c) void;
+    pub const TextGlyphs = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32, ?[*]graphics.TextGlyph, u32) callconv(.c) u32;
+    pub const TextLength64 = *const fn (*GraphicsBase, *graphics.RastPort, [*]const u8, u32) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -810,5 +816,31 @@ pub const GraphicsBase = opaque {
     /// core.
     pub fn BlendBitMapRect(self: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pen: graphics.Pen) i32 {
         return libraries.call(self, LVO.BlendBitMapRect, Fn.BlendBitMapRect, .{ dest, area, pen });
+    }
+
+    /// A picture put down again and again across `dest_area`: each copy as
+    /// ScalePixelArray puts `src_area` of it down at the copy's size, the
+    /// copies where `tiling` lays them - one's corner, every one's size and
+    /// the step from one to the next, in 64ths of a pixel - and only what
+    /// lies in `dest_area` written. A page's background in one call: small
+    /// copies are made once at each size and laid by rows on every core.
+    pub fn TilePixelArray(self: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const u8, pitch: u32, format: u32, src_area: *const graphics.Rect, tiling: *const graphics.Tiling, dest_area: *const graphics.Rect) void {
+        return libraries.call(self, LVO.TilePixelArray, Fn.TilePixelArray, .{ rp, pixels, pitch, format, src_area, tiling, dest_area });
+    }
+
+    /// The glyphs Text would draw `string` with on `rp`, with its font,
+    /// style, spacing and direction: each with the font of the chain it is
+    /// of, the character or number it is there, its cluster and where its
+    /// origin is from the point. At most `room` of them in `glyphs`; the
+    /// answer is how many there are.
+    pub fn TextGlyphs(self: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) u32 {
+        return libraries.call(self, LVO.TextGlyphs, Fn.TextGlyphs, .{ rp, string, count, glyphs, room });
+    }
+
+    /// How far `string` moves the point in 64ths of a pixel, as TextLength
+    /// lays it out: with RPTAG_FractionalText what its advances come to
+    /// before the end is rounded, without it TextLength times 64.
+    pub fn TextLength64(self: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32) i32 {
+        return libraries.call(self, LVO.TextLength64, Fn.TextLength64, .{ rp, string, count });
     }
 };

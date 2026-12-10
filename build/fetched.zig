@@ -63,7 +63,7 @@ pub const FontPlace = struct {
 /// What scripts/fetch-fonts.sh fetches, as far as a tree may have one
 /// part and not another: `base` is what every fetch brought, the others
 /// came later and a tree fetched before them lacks them.
-const FontSet = enum { base, liberation, devanagari, arabic, cjk, emoji };
+const FontSet = enum { base, liberation, devanagari, arabic, cjk, emoji, math };
 
 /// Noto Sans CJK Regular as scripts/fetch-fonts.sh names it, in
 /// `devanagari_dir`: one file of ten fonts.
@@ -91,6 +91,13 @@ pub const devanagari_dir = "noto";
 /// toolchain/fonts.
 pub const liberation_dir = "liberation-fonts-ttf-2.1.5";
 
+/// Where scripts/fetch-fonts.sh puts STIX Two Math and its licence
+/// (`OFL.txt`), in toolchain/fonts.
+pub const math_dir = "stix-two-math";
+
+/// STIX Two Math as scripts/fetch-fonts.sh names it, in `math_dir`.
+pub const math_file = "STIXTwoMath-Regular.ttf";
+
 /// A Liberation family and its faces: `name`, `name`-bold, -italic and
 /// -bolditalic, from Liberation`file`-Regular.ttf and the rest.
 fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]DiskFont {
@@ -112,9 +119,11 @@ fn liberationFamily(comptime name: []const u8, comptime file: []const u8) [4]Dis
 /// and bold, which `font.prefs` names as the fonts a text falls back to
 /// for their scripts,
 /// Noto Sans CJK - Japanese, Chinese and Korean - as five families of the one file, a region's forms each:
-/// Japan's, Korea's, China's, Taiwan's and Hong Kong's - and Noto Color
+/// Japan's, Korea's, China's, Taiwan's and Hong Kong's -, Noto Color
 /// Emoji, 10.7 MB of glyphs in their own colours, which `font.prefs`
-/// names last among the fonts a text falls back to.
+/// names last among the fonts a text falls back to, and STIX Two Math,
+/// the generic family `math` (diskfont.library's `GENERIC_MATH`), whose
+/// OpenType MATH table a web page's MathML is laid out by.
 pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("serif", "Serif") ++ liberationFamily("mono", "Mono") ++ [_]DiskFont{
     .{
         .name = "spleen",
@@ -138,6 +147,7 @@ pub const disk_fonts = liberationFamily("sans", "Sans") ++ liberationFamily("ser
     cjkFamily("cjk-tc", "3"),
     cjkFamily("cjk-hk", "4"),
     .{ .name = "emoji", .sources = &.{devanagari_dir ++ "/" ++ emoji_file}, .outlines = &.{emoji_file}, .wide = true, .set = .emoji },
+    .{ .name = "math", .sources = &.{math_dir ++ "/" ++ math_file}, .outlines = &.{math_file}, .wide = true, .set = .math },
 };
 
 /// Whether scripts/fetch-fonts.sh has fetched `sub` into the fonts' `dir`.
@@ -172,7 +182,7 @@ pub fn fontsDir(b: *std.Build) ?[]const u8 {
 /// are made from.
 pub fn unicodeDir(b: *std.Build) ?[]const u8 {
     const io = b.graph.io;
-    const path = b.pathFromRoot("toolchain/unicode/16.0.0");
+    const path = b.pathFromRoot("toolchain/unicode/18.0.0");
     var dir = std.Io.Dir.cwd().openDir(io, path, .{}) catch return null;
     dir.close(io);
     return path;
@@ -187,8 +197,46 @@ pub fn cssTestsDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// Where scripts/fetch-html5lib-tests.sh put html5lib-tests, if it has:
+/// the `html` module's host tests read its tokenizer and encoding cases.
+pub fn html5libTestsDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/html5lib-tests");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
+/// Where scripts/fetch-whatwg.sh put the WHATWG's tables, if it has: the
+/// `html` module's host tests read the Encoding Standard's indexes of
+/// the Chinese, Japanese and Korean encodings.
+pub fn whatwgDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/whatwg");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
+/// Where scripts/fetch-commonmark.sh put CommonMark's and GitHub's
+/// examples, if it has: markdown.datatype's host tests read them.
+pub fn commonmarkDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/commonmark");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "commit" }), .{}) catch return null;
+    return path;
+}
+
+/// Where scripts/fetch-xmlts.sh put the W3C's XML conformance suite, if
+/// it has: the `html` module's host tests read it with the XML reader.
+pub fn xmltsDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/xmlts/xmlconf");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "xmlconf.xml" }), .{}) catch return null;
+    return path;
+}
+
 /// Where scripts/fetch-wpt.sh put web-platform-tests, if it has: the
-/// `css` module's host tests read their parsing tests as data.
+/// `css` module's host tests read their parsing tests as data, the
+/// `html` module's the tree construction tests.
 pub fn wptDir(b: *std.Build) ?[]const u8 {
     const io = b.graph.io;
     const path = b.pathFromRoot("toolchain/wpt");
@@ -233,6 +281,39 @@ pub const emoji_languages = [_]EmojiLanguage{
     .{ .name = "zhongwen", .codes = &.{"zh"} },
     .{ .name = "zhongwen-fanti", .codes = &.{"zh_Hant"} },
 };
+
+/// Where scripts/fetch-hyphenation.sh put hyph-utf8's patterns, if it
+/// has.
+pub fn hyphenationDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/hyphenation/5684c0f51c0b81133db2efbe60a408b4155a3ff5");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "hyph-en-us.pat.txt" }), .{}) catch {
+        std.log.info("no hyphenation patterns (scripts/fetch-hyphenation.sh): the 64-bit disks have no LOCALE:Hyphenation", .{});
+        return null;
+    };
+    return path;
+}
+
+/// A set of hyphenation patterns on the disk - one of sdk's
+/// `locale.hyphenation.sets`, which says the rest -, whether it has a
+/// file of exceptions, and the notice it comes under
+/// (tools/hyphgen/licences).
+const HyphenationSet = struct {
+    name: []const u8,
+    exceptions: bool,
+    licence: []const u8,
+};
+
+pub const hyphenation_sets = [_]HyphenationSet{
+    .{ .name = "de-1996", .exceptions = false, .licence = "de" },
+    .{ .name = "de-1901", .exceptions = false, .licence = "de" },
+    .{ .name = "de-ch-1901", .exceptions = false, .licence = "de" },
+    .{ .name = "en-gb", .exceptions = true, .licence = "en-gb" },
+    .{ .name = "en-us", .exceptions = true, .licence = "en-us" },
+};
+
+/// The notices of the sets, each once.
+pub const hyphenation_licences = [_][]const u8{ "de", "en-gb", "en-us" };
 
 /// Where scripts/fetch-icons.sh put the pictures drawn at `size`, if it
 /// has.

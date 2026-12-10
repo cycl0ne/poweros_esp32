@@ -4,6 +4,7 @@
 //! drew checked. The drawing itself is tested in its module (draw/).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sdk = @import("sdk");
 const vector = sdk.vector;
 const utility = sdk.utility;
@@ -381,7 +382,7 @@ test "revision 4: an image painted, placed by its matrix; a layer blurred; neith
 test "revision 5: a layer multiplied down, filtered, a path measured and its vertices read" {
     const rig = try Rig.open();
     const vb = rig.vb;
-    try testing.expectEqual(@as(u16, 5), rig.library.revision);
+    try testing.expect(rig.library.revision >= 5);
     var pens: [16 * 16]Pen = @splat(0xFFFFFF00);
     const canvas = try canvasOver(vb, &pens, 16, 16);
     const square = vb.CreatePath() orelse return error.NoPath;
@@ -433,5 +434,365 @@ test "revision 5: a layer multiplied down, filtered, a path measured and its ver
 
     vb.DisposePath(square);
     vb.DisposeCanvas(canvas);
+    try rig.close();
+}
+
+test "revision 6: a gradient mixed in OkLCh the longer way, a layer that starts as what is under it" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    try testing.expect(rig.library.revision >= 6);
+    var pens: [16 * 16]Pen = @splat(0xFFFFFFFF);
+    const canvas = try canvasOver(vb, &pens, 16, 16);
+    const all = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(all, &.{ .x = 0, .y = 0, .width = 16, .height = 16 }, 0, 0);
+
+    // Red to blue across: the shorter way round in OkLCh goes through
+    // magenta, the longer through green; as written, red and blue alone.
+    const stops = [_]vector.Stop{ .{ .offset = 0, .colour = .{ .r = 1 } }, .{ .offset = 1, .colour = .{ .b = 1 } } };
+    var paint = vector.Paint{ .kind = vector.PAINT_LINEAR, .stops = &stops, .stop_count = 2, .x1 = 0, .x2 = 16, .flags = vector.PAINTF_SPACE, .space = vector.SPACE_OKLCH };
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const shorter = pens[8 * 16 + 8];
+    try testing.expect(shorter & 0xFF > shorter >> 8 & 0xFF and shorter >> 16 & 0xFF > shorter >> 8 & 0xFF);
+    paint.hue = vector.HUE_LONGER;
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const longer = pens[8 * 16 + 8];
+    try testing.expect(longer >> 8 & 0xFF > longer & 0xFF);
+    // Without the flag the space is not read.
+    paint.flags = 0;
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    const plain = pens[8 * 16 + 8];
+    try testing.expectEqual(@as(u32, 0), plain >> 8 & 0xFF);
+    try testing.expect(@abs(@as(i32, @intCast(plain >> 16 & 0xFF)) + @as(i32, @intCast(plain & 0xFF)) - 255) <= 2);
+
+    // A backdrop: the gradient under it, copied, cut by a filter to the
+    // left half, put down again: nothing changes.
+    const before = pens;
+    try testing.expectEqual(vector.VECTOR_OK, vb.PushBackdropLayer(canvas, 1, vector.BLEND_NORMAL));
+    const region = vector.Rect{ .x = 0, .y = 0, .width = 8, .height = 16 };
+    const steps = [_]vector.FilterPrimitive{
+        .{ .kind = vector.FILTER_OFFSET, .region = region, .flags = 0, .as = .{ .offset = .{ .dx = 0, .dy = 0 } } },
+    };
+    try testing.expectEqual(vector.VECTOR_OK, vb.FilterLayer(canvas, &steps, steps.len, &region));
+    vb.PopLayer(canvas);
+    for (0..16) |y| for (0..16) |x| try testing.expectEqual(before[y * 16 + x], pens[y * 16 + x]);
+
+    vb.DisposePath(all);
+    vb.DisposeCanvas(canvas);
+    try rig.close();
+}
+
+// --- since 1.7 ---------------------------------------------------------------------
+
+/// Six by five pixels of every kind: colours, a half covered one, a
+/// clear one.
+const varied = [_]Pen{
+    0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF, 0xFF000000, 0xFF808080,
+    0xFF102030, 0x80FF8000, 0xFF40C0FF, 0xFFC0C000, 0x00FFFFFF, 0xFF7F007F,
+    0xFF00FFFF, 0xFFFF00FF, 0xFF3060A0, 0xFFA06030, 0xFF20E020, 0xFFE02020,
+    0xFF2020E0, 0xFF909090, 0xFF606060, 0x40000000, 0xFFFFFF00, 0xFF00C080,
+    0xFF8000C0, 0xFFC08000, 0xFF0080C0, 0xFF80C000, 0xFFC00080, 0xFF00FF80,
+};
+
+fn variedPaint() vector.Paint {
+    return .{ .kind = vector.PAINT_IMAGE, .image = &varied, .image_width = 6, .image_height = 5, .image_bytes_per_row = 24 };
+}
+
+test "revision 7: an image placed by a projective matrix with no depth paints as the matrix does" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    try testing.expect(rig.library.revision >= 7);
+    var flat_pens: [40 * 40]Pen = @splat(0);
+    var deep_pens: [40 * 40]Pen = @splat(0);
+    const flat_canvas = try canvasOver(vb, &flat_pens, 40, 40);
+    const deep_canvas = try canvasOver(vb, &deep_pens, 40, 40);
+    const all = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(all, &.{ .x = -10, .y = -10, .width = 60, .height = 60 }, 0, 0);
+    const drawn = vector.Matrix.translate(3, 1).then(vector.Matrix.scale(1.5, 1.25));
+    // Turned and enlarged (one read), turned and shrunk (reads in a
+    // grid), only moved (the pixel the centre falls in), and each spread.
+    const places = [_]vector.Matrix{
+        vector.Matrix.translate(12, 4).then(vector.Matrix.rotate(25)).then(vector.Matrix.scale(4, 3.5)),
+        vector.Matrix.translate(20, 2).then(vector.Matrix.rotate(-40)).then(vector.Matrix.scale(0.4, 0.7)),
+        vector.Matrix.translate(5, 7),
+    };
+    for (places) |place| for ([_]u32{ vector.SPREAD_PAD, vector.SPREAD_REFLECT, vector.SPREAD_REPEAT }) |spread| for ([_]u32{ 0, vector.PAINTF_NEAREST }) |flags| {
+        @memset(&flat_pens, 0xFF203040);
+        @memset(&deep_pens, 0xFF203040);
+        var flat = variedPaint();
+        flat.matrix = place;
+        flat.spread = spread;
+        flat.flags = flags;
+        flat.opacity = 0.75;
+        // Its matrix not read under the flag.
+        var deep = flat;
+        deep.matrix = .{ .a = 7, .d = 0.1 };
+        deep.flags = flags | vector.PAINTF_PROJECTIVE;
+        deep.projective = vector.Projective.fromMatrix(place);
+        try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(flat_canvas, all, &drawn, &flat, vector.RULE_NONZERO));
+        try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(deep_canvas, all, &drawn, &deep, vector.RULE_NONZERO));
+        try testing.expectEqualSlices(Pen, &flat_pens, &deep_pens);
+        // Its every entry doubled, W 2: the same transform, and the
+        // same pixels, halving being exact.
+        for (&deep.projective.m) |*entry| entry.* *= 2;
+        @memset(&deep_pens, 0xFF203040);
+        _ = vb.FillPath(deep_canvas, all, &drawn, &deep, vector.RULE_NONZERO);
+        try testing.expectEqualSlices(Pen, &flat_pens, &deep_pens);
+    };
+    vb.DisposePath(all);
+    vb.DisposeCanvas(flat_canvas);
+    vb.DisposeCanvas(deep_canvas);
+    try rig.close();
+}
+
+/// CSS's `perspective(d) rotateY(degrees)` about the middle of a box
+/// `width` by `height` at (left, top), as a 4x4 matrix of column vectors,
+/// reduced to 3x3 for a plane at z 0: the z row and column dropped.
+fn cssTurnedPlane(d: f64, degrees: f64, left: f64, top: f64, width: f64, height: f64) [9]f64 {
+    const M4 = [4][4]f64;
+    const identity: M4 = .{ .{ 1, 0, 0, 0 }, .{ 0, 1, 0, 0 }, .{ 0, 0, 1, 0 }, .{ 0, 0, 0, 1 } };
+    var to_origin = identity;
+    to_origin[0][3] = -width / 2;
+    to_origin[1][3] = -height / 2;
+    var back = identity;
+    back[0][3] = left + width / 2;
+    back[1][3] = top + height / 2;
+    var perspective = identity;
+    perspective[3][2] = -1 / d;
+    const a = degrees * std.math.pi / 180;
+    const turn: M4 = .{ .{ @cos(a), 0, @sin(a), 0 }, .{ 0, 1, 0, 0 }, .{ -@sin(a), 0, @cos(a), 0 }, .{ 0, 0, 0, 1 } };
+    var m = back;
+    for ([_]M4{ perspective, turn, to_origin }) |next| {
+        var out: M4 = undefined;
+        for (0..4) |r| for (0..4) |c| {
+            var sum: f64 = 0;
+            for (0..4) |k| sum += m[r][k] * next[k][c];
+            out[r][c] = sum;
+        };
+        m = out;
+    }
+    return .{ m[0][0], m[0][1], m[0][3], m[1][0], m[1][1], m[1][3], m[3][0], m[3][1], m[3][3] };
+}
+
+fn invert3(m: [9]f64) [9]f64 {
+    const c0 = m[4] * m[8] - m[5] * m[7];
+    const c1 = m[5] * m[6] - m[3] * m[8];
+    const c2 = m[3] * m[7] - m[4] * m[6];
+    const k = 1 / (m[0] * c0 + m[1] * c1 + m[2] * c2);
+    return .{
+        c0 * k, (m[2] * m[7] - m[1] * m[8]) * k, (m[1] * m[5] - m[2] * m[4]) * k,
+        c1 * k, (m[0] * m[8] - m[2] * m[6]) * k, (m[2] * m[3] - m[0] * m[5]) * k,
+        c2 * k, (m[1] * m[6] - m[0] * m[7]) * k, (m[0] * m[4] - m[1] * m[3]) * k,
+    };
+}
+
+/// (x, y) through `m` and divided by its W; null behind the eye.
+fn seen(m: [9]f64, x: f64, y: f64) ?[2]f64 {
+    const w = m[6] * x + m[7] * y + m[8];
+    if (!(w > 0)) return null;
+    return .{ (m[0] * x + m[1] * y + m[2]) / w, (m[3] * x + m[4] * y + m[5]) / w };
+}
+
+test "revision 7: an image turned about the y axis in perspective, as CSS turns it, read where each pixel sees it" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    // 80 by 60 pixels whose colours run straight across and down - read
+    // between four pixels, what is read is the same line anywhere -
+    // filling a box of 160 by 120 at (30, 20), two of its units a pixel,
+    // turned 40 degrees under a perspective of 500.
+    const iw = 80;
+    const ih = 60;
+    var image: [iw * ih]Pen = undefined;
+    for (0..ih) |j| for (0..iw) |i| {
+        image[j * iw + i] = 0xFF000000 | @as(Pen, @intCast(3 * i)) << 16 | @as(Pen, @intCast(4 * j)) << 8 | @as(Pen, @intCast(255 - 2 * i - j));
+    };
+    var exact = cssTurnedPlane(500, 40, 30, 20, 2 * iw, 2 * ih);
+    for ([_]usize{ 0, 1, 3, 4, 6, 7 }) |i| exact[i] *= 2;
+    var paint = vector.Paint{ .kind = vector.PAINT_IMAGE, .image = &image, .image_width = iw, .image_height = ih, .image_bytes_per_row = iw * 4, .flags = vector.PAINTF_PROJECTIVE };
+    for (&paint.projective.m, exact) |*entry, value| entry.* = @floatCast(value);
+    // What the paint carries, and its corners as they are seen: the far
+    // side shorter than the near one.
+    var carried: [9]f64 = undefined;
+    for (&carried, paint.projective.m) |*entry, value| entry.* = value;
+    const corners = [_][2]f64{ .{ 0, 0 }, .{ iw, 0 }, .{ iw, ih }, .{ 0, ih } };
+    var seen_corners: [4][2]f64 = undefined;
+    for (corners, &seen_corners) |corner, *at| at.* = seen(carried, corner[0], corner[1]).?;
+    try testing.expect(seen_corners[2][1] - seen_corners[1][1] < 0.85 * (seen_corners[3][1] - seen_corners[0][1]));
+
+    const cw = 96;
+    const ch = 80;
+    var pens: [cw * ch]Pen = @splat(0);
+    const canvas = try canvasOver(vb, &pens, cw, ch);
+    const plane = vb.CreatePath() orelse return error.NoPath;
+    vb.MoveTo(plane, @floatCast(seen_corners[0][0]), @floatCast(seen_corners[0][1]));
+    for (seen_corners[1..]) |at| vb.LineTo(plane, @floatCast(at[0]), @floatCast(at[1]));
+    vb.ClosePath(plane);
+    // The path's units to the canvas's pixels, a half each: where the
+    // plane is farther off a pixel spans more than one and a quarter of
+    // the image's across, and is read twice.
+    const shift = -1;
+    const half = 0.5;
+    const place = vector.Matrix.translate(shift, shift).then(vector.Matrix.scale(half, half));
+    try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(canvas, plane, &place, &paint, vector.RULE_NONZERO));
+
+    // Each pixel well inside the plane against the image read at its
+    // centre, taken back in f64: within one level a channel.
+    const back = invert3(carried);
+    var checked: u32 = 0;
+    var twice: u32 = 0;
+    for (0..ch) |y| for (0..cw) |x| {
+        const px: f64 = @floatFromInt(x);
+        const py: f64 = @floatFromInt(y);
+        // All of the pixel's square lands a pixel or more inside the
+        // image: covered whole, and read between four of its pixels.
+        var inside = true;
+        for ([_][2]f64{ .{ 0, 0 }, .{ 1, 0 }, .{ 0, 1 }, .{ 1, 1 } }) |corner| {
+            const at = seen(back, (px + corner[0] - shift) / half, (py + corner[1] - shift) / half) orelse {
+                inside = false;
+                break;
+            };
+            if (at[0] < 1 or at[1] < 1 or at[0] > iw - 1 or at[1] > ih - 1) inside = false;
+        }
+        if (!inside) continue;
+        const at = seen(back, (px + 0.5 - shift) / half, (py + 0.5 - shift) / half).?;
+        const u = at[0] - 0.5;
+        const v = at[1] - 0.5;
+        const want = [3]f64{ 3 * u, 4 * v, 255 - 2 * u - v };
+        const pen = pens[y * cw + x];
+        try testing.expectEqual(@as(Pen, 0xFF), pen >> 24);
+        const got = [3]f64{ @floatFromInt(pen >> 16 & 0xFF), @floatFromInt(pen >> 8 & 0xFF), @floatFromInt(pen & 0xFF) };
+        for (got, want) |g, w| try testing.expect(@abs(g - w) <= 1);
+        // A step across the canvas more than one and a quarter of the
+        // image's pixels: read twice.
+        if (seen(back, (px + 1.5 - shift) / half, (py + 0.5 - shift) / half).?[0] - at[0] > 1.25) twice += 1;
+        checked += 1;
+    };
+    try testing.expect(checked > 2000 and twice > 1000 and twice < checked - 1000);
+    // Outside it, nothing.
+    try testing.expectEqual(@as(Pen, 0), pens[0]);
+    try testing.expectEqual(@as(Pen, 0), pens[cw * ch - 1]);
+
+    vb.DisposePath(plane);
+    vb.DisposeCanvas(canvas);
+    try rig.close();
+}
+
+test "revision 7: where the image would be behind the eye nothing is painted" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    var pens: [16 * 4]Pen = @splat(0);
+    const canvas = try canvasOver(vb, &pens, 16, 4);
+    const all = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(all, &.{ .width = 16, .height = 4 }, 0, 0);
+    // The image's x seen at x / (1 + x / 8): its horizon at the canvas's
+    // x 8, past which a pixel looks behind the eye - though the image
+    // repeats without end.
+    var paint = variedPaint();
+    paint.spread = vector.SPREAD_REPEAT;
+    paint.flags = vector.PAINTF_PROJECTIVE;
+    paint.projective = .{ .m = .{ 1, 0, 0, 0, 1, 0, 0.125, 0, 1 } };
+    try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO));
+    for (0..4) |y| {
+        try testing.expect(pens[y * 16] >> 24 != 0);
+        try testing.expect(pens[y * 16 + 7] >> 24 != 0);
+        for (8..16) |x| try testing.expectEqual(@as(Pen, 0), pens[y * 16 + x]);
+    }
+    // W below 0 everywhere, or 0: nothing at all, filled or stroked.
+    @memset(&pens, 0);
+    paint.projective = .{ .m = .{ 1, 0, 0, 0, 1, 0, 0, 0, -1 } };
+    try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO));
+    try testing.expectEqual(vector.VECTOR_OK, vb.StrokePath(canvas, all, null, &paint, &.{ .width = 2 }));
+    paint.projective.m[8] = 0;
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    // And a transform that flattens the plane onto a line.
+    paint.projective = .{ .m = .{ 1, 2, 0, 2, 4, 0, 0.01, 0.02, 1 } };
+    _ = vb.FillPath(canvas, all, null, &paint, vector.RULE_NONZERO);
+    for (pens) |pen| try testing.expectEqual(@as(Pen, 0), pen);
+    vb.DisposePath(all);
+    vb.DisposeCanvas(canvas);
+    try rig.close();
+}
+
+test "revision 7: without its flag a paint's projective matrix is not read, nor by a gradient with it" {
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    var plain_pens: [20 * 20]Pen = @splat(0);
+    var wild_pens: [20 * 20]Pen = @splat(0);
+    const plain_canvas = try canvasOver(vb, &plain_pens, 20, 20);
+    const wild_canvas = try canvasOver(vb, &wild_pens, 20, 20);
+    const square = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(square, &.{ .x = 2, .y = 2, .width = 16, .height = 16 }, 0, 0);
+    var plain = variedPaint();
+    plain.matrix = vector.Matrix.translate(3, 2).then(vector.Matrix.scale(2.5, 3));
+    var wild = plain;
+    wild.projective = .{ .m = @splat(std.math.nan(f32)) };
+    _ = vb.FillPath(plain_canvas, square, null, &plain, vector.RULE_NONZERO);
+    _ = vb.FillPath(wild_canvas, square, null, &wild, vector.RULE_NONZERO);
+    try testing.expectEqualSlices(Pen, &plain_pens, &wild_pens);
+    try testing.expect(wild_pens[10 * 20 + 10] != 0);
+    wild.projective = .{ .m = .{ 0, 0, 0, 0, 0, 0, 0, 0, -1 } };
+    @memset(&wild_pens, 0);
+    _ = vb.FillPath(wild_canvas, square, null, &wild, vector.RULE_NONZERO);
+    try testing.expectEqualSlices(Pen, &plain_pens, &wild_pens);
+    // A gradient with the flag: it is read by an image paint alone.
+    const stops = [_]vector.Stop{ .{ .offset = 0, .colour = .{ .r = 1, .a = 1 } }, .{ .offset = 1, .colour = .{ .b = 1, .a = 1 } } };
+    var ramp = vector.Paint{ .kind = vector.PAINT_LINEAR, .stops = &stops, .stop_count = 2, .x1 = 2, .x2 = 18 };
+    _ = vb.FillPath(plain_canvas, square, null, &ramp, vector.RULE_NONZERO);
+    ramp.flags = vector.PAINTF_PROJECTIVE;
+    ramp.projective = .{ .m = @splat(std.math.nan(f32)) };
+    _ = vb.FillPath(wild_canvas, square, null, &ramp, vector.RULE_NONZERO);
+    try testing.expectEqualSlices(Pen, &plain_pens, &wild_pens);
+    vb.DisposePath(square);
+    vb.DisposeCanvas(plain_canvas);
+    vb.DisposeCanvas(wild_canvas);
+    try rig.close();
+}
+
+test "revision 7: a paint of 1.6, which ends before the projective matrix, is not read past its end" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const rig = try Rig.open();
+    const vb = rig.vb;
+    // A page of the host's own with one after it that nothing may read:
+    // a paint as 1.6 laid it out put where that page begins. A read past
+    // its end ends the test run.
+    const linux = std.os.linux;
+    const page = std.heap.pageSize();
+    const memory = try std.posix.mmap(null, 2 * page, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+    defer std.posix.munmap(memory);
+    if (linux.errno(linux.mprotect(memory.ptr + page, page, .{})) != .SUCCESS) return error.NotClosed;
+    const old_size = @offsetOf(vector.Paint, "projective");
+    try testing.expect(old_size % @alignOf(vector.Paint) == 0);
+    const at = memory[page - old_size .. page];
+
+    var pens: [20 * 20]Pen = @splat(0);
+    var want: [20 * 20]Pen = @splat(0);
+    const canvas = try canvasOver(vb, &pens, 20, 20);
+    const want_canvas = try canvasOver(vb, &want, 20, 20);
+    const square = vb.CreatePath() orelse return error.NoPath;
+    vb.AddRect(square, &.{ .x = 2, .y = 2, .width = 16, .height = 16 }, 0, 0);
+    const stops = [_]vector.Stop{ .{ .offset = 0, .colour = .{ .r = 1, .a = 1 } }, .{ .offset = 1, .colour = .{ .b = 1, .a = 1 } } };
+    var image = variedPaint();
+    image.matrix = vector.Matrix.translate(3, 2).then(vector.Matrix.scale(2.5, 3));
+    var nearest = image;
+    nearest.flags = vector.PAINTF_NEAREST;
+    const paints = [_]vector.Paint{
+        image,
+        nearest,
+        .{ .kind = vector.PAINT_LINEAR, .stops = &stops, .stop_count = 2, .x1 = 2, .x2 = 18, .flags = vector.PAINTF_SPACE, .space = vector.SPACE_OKLCH },
+        .{ .colour = .{ .g = 1 } },
+    };
+    for (paints) |paint| {
+        @memcpy(at, std.mem.asBytes(&paint)[0..old_size]);
+        const old: *const vector.Paint = @ptrCast(@alignCast(at.ptr));
+        @memset(&pens, 0);
+        @memset(&want, 0);
+        try testing.expectEqual(vector.VECTOR_OK, vb.FillPath(canvas, square, null, old, vector.RULE_NONZERO));
+        _ = vb.StrokePath(canvas, square, null, old, &.{ .width = 1.5 });
+        _ = vb.FillPath(want_canvas, square, null, &paint, vector.RULE_NONZERO);
+        _ = vb.StrokePath(want_canvas, square, null, &paint, &.{ .width = 1.5 });
+        try testing.expectEqualSlices(Pen, &want, &pens);
+    }
+    vb.DisposePath(square);
+    vb.DisposeCanvas(canvas);
+    vb.DisposeCanvas(want_canvas);
     try rig.close();
 }

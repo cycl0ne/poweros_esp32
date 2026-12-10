@@ -603,7 +603,7 @@ pub fn Library(comptime spec: Spec) type {
             const tags = [_]TagItem{
                 .{ .tag = dos.NP_Entry, .data = @intFromPtr(&askProcess) },
                 .{ .tag = dos.NP_Name, .data = @intFromPtr(spec.name.ptr) },
-                .{ .tag = dos.NP_StackSize, .data = 16384 },
+                .{ .tag = dos.NP_StackSize, .data = 4096 * @sizeOf(usize) },
                 .{ .tag = dos.NP_UserData, .data = @intFromPtr(job) },
                 .{},
             };

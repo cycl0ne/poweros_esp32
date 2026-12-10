@@ -18,7 +18,7 @@ const RastPort = rastport.RastPort;
 /// fn Move(_: *GraphicsBase, rp: *RastPort, x: i32, y: i32) void
 /// ```
 ///
-/// SINCE: 0.6. LVO -52.
+/// SINCE: 0.6, the point's fraction set to 0 since 0.67. LVO -52.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort.
@@ -32,7 +32,9 @@ const RastPort = rastport.RastPort;
 /// BEHAVIOR:
 /// The current point is where the next `Draw` starts. Nothing is clipped
 /// or handed on, and `last_error` is left alone: a call that cannot fail
-/// saying so would clear what the call before it found.
+/// saying so would clear what the call before it found. The 64ths of a
+/// pixel a text's point stands past it (`RPTAG_TextFraction`, since
+/// 0.67) are set to 0: the point is the cursor, on its whole pixel.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -61,4 +63,5 @@ const RastPort = rastport.RastPort;
 pub fn Move(_: *GraphicsBase, rp: *RastPort, x: i32, y: i32) void {
     rp.cp_x = x;
     rp.cp_y = y;
+    rp.text_fraction = 0;
 }

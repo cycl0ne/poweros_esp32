@@ -23,8 +23,9 @@ const TextFont = _text.TextFont;
 /// INPUTS:
 /// - `font` - a font somebody built: `node.name` its name, `image` its
 ///   glyphs, `fallback` the font with the characters it lacks, `render`
-///   the hook that makes the glyphs the image does not hold. The name,
-///   height and style are what `OpenFont` weighs.
+///   the hook that makes the glyphs the image does not hold, `tags` more
+///   that describes it (since 0.59). The name, height, style, flags and
+///   tags are what `OpenFont` weighs.
 ///
 /// RESULT:
 /// False if it is already on the list, if its image does not hold
@@ -57,11 +58,11 @@ const TextFont = _text.TextFont;
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// The font, its name, its image and its hook stay the caller's. The
-/// library only holds it on a list, and `RemFont` takes it off again;
-/// the caller frees it after that, never before. The glyphs the hook
-/// made are the library's, in memory of the system's, and `RemFont`
-/// frees them; `TextFont.cache` is the library's to write.
+/// The font, its name, its image, its hooks and its tags stay the
+/// caller's. The library only holds it on a list, and `RemFont` takes it
+/// off again; the caller frees it after that, never before. The glyphs
+/// the hook made are the library's, in memory of the system's, and
+/// `RemFont` frees them; `TextFont.cache` is the library's to write.
 ///
 /// NOTES:
 /// The hook runs on the stack of whatever task draws the text, and

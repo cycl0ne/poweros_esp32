@@ -74,8 +74,18 @@ pub const Options = struct {
 pub fn read(memory: Memory, text: []const u8, options: Options) Error!Values {
     var values = Values{ .text = text };
     errdefer values.deinit(memory);
+    try readSpan(memory, &values, 0, text.len, options);
+    return values;
+}
+
+/// The component values of `values.text[from..to]` added to `values`,
+/// read on their own: a block opened in them is closed at `to`. So the
+/// values of several texts - an element's presentational hints - are
+/// kept in one list, each read as if it were the whole text.
+pub fn readSpan(memory: Memory, values: *Values, from: usize, to: usize, options: Options) Error!void {
     var tokenizer = tokens.Tokenizer{
-        .text = text,
+        .text = values.text[0..to],
+        .at = from,
         .memory = memory,
         .pool = &values.pool,
         .unicode_ranges = options.unicode_ranges,
@@ -92,7 +102,7 @@ pub fn read(memory: Memory, text: []const u8, options: Options) Error!Values {
                     block.to = token.from;
                     block.flags.unclosed = true;
                 }
-                return values;
+                return;
             },
             .function, .open_paren, .open_square, .open_curly => {
                 if (!open.append(memory, @intCast(values.list.len))) return error.OutOfMemory;
@@ -135,6 +145,18 @@ pub const Range = struct {
         return range.start >= range.end;
     }
 };
+
+/// A range without the white space at its ends.
+pub fn trim(values: *const Values, range: Range) Range {
+    var cursor = Cursor.of(values, range);
+    cursor.skipWhitespace();
+    const start = cursor.at;
+    var end = start;
+    while (!cursor.done()) : (cursor.skip()) {
+        if (cursor.kind() != .whitespace) end = cursor.value().end;
+    }
+    return .{ .start = start, .end = end };
+}
 
 /// The values inside a function or block.
 pub fn inside(values: *const Values, index: u32) Range {

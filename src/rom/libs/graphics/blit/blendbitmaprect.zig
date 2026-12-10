@@ -9,6 +9,7 @@ const GraphicsBase = @import("../graphics.zig").GraphicsBase;
 const Rect = graphics.Rect;
 const rastport = @import("../rastport/_rastport.zig");
 const _lay = @import("_lay.zig");
+const drawing = @import("../draw/_draw.zig");
 
 /// Lays a colour over a rectangle of a buffer by the colour's alpha.
 ///
@@ -69,7 +70,7 @@ const _lay = @import("_lay.zig");
 pub fn BlendBitMapRect(gb: *GraphicsBase, dest: *rtg.RtgBitMap, area: *const rtg.RtgRect, pen: graphics.Pen) i32 {
     if (dest.pixels == null) return graphics.GERR_BAD_SIZE;
     if (rastport.packPen(dest.format, 0) == null) return graphics.GERR_BAD_FORMAT;
-    if (dest.board != null and gb.rtg_base.BlendRect(dest, area, pen) == rtg.errors.RTGERR_OK) return graphics.GERR_OK;
+    if (dest.board != null and !drawing.keepsAlpha(@ptrCast(dest)) and gb.rtg_base.BlendRect(dest, area, pen) == rtg.errors.RTGERR_OK) return graphics.GERR_OK;
     if (area.width <= 0 or area.height <= 0) return graphics.GERR_OK;
     // Wide, so that a rectangle near the end of the numbers cannot wrap.
     const left = @max(@as(i64, area.x), 0);

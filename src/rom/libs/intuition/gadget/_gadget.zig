@@ -106,7 +106,7 @@ pub fn info(w: *Window) classusr.GadgetInfo {
     return .{
         .screen = @ptrCast(w.screen),
         .window = @ptrCast(w),
-        .draw_info = &w.screen.draw_info,
+        .draw_info = drawInfoOf(w),
         .detail_pen = w.detail_pen,
         .block_pen = w.block_pen,
         .rast_port = w.gi_rp,
@@ -116,6 +116,41 @@ pub fn info(w: *Window) classusr.GadgetInfo {
         .domain_width = size.width,
         .domain_height = size.height,
     };
+}
+
+/// The DrawInfo a window's gadgets are handed: its screen's, or while the
+/// window is not the active one the screen's for such a window
+/// (`DRIF_INACTIVE`), so that what shows a choice or a value goes grey with
+/// the window, as its border does. A window that never takes the
+/// activation, or has no border to show it by - a dock, a desktop, a
+/// keyboard on the screen - says nothing by its gadgets either: it keeps
+/// the screen's.
+pub fn drawInfoOf(w: *Window) *intuition.screens.DrawInfo {
+    if (w.flags & (_window.WF_ACTIVE | _window.WF_NOACTIVATE | _window.WF_BORDERLESS) != 0) return &w.screen.draw_info;
+    return &w.screen.inactive_draw_info;
+}
+
+/// The gadgets of a window's room and of its requesters drawn again, back
+/// to front, after the window became the active one or stopped being it:
+/// they are drawn by whether it is (`drawInfoOf`). Those in the border are
+/// drawn with the border; a hidden window is drawn when it is shown.
+pub fn renderForActivation(ib: *IntuitionBase, w: *Window) void {
+    if (w.flags & (_window.WF_NOACTIVATE | _window.WF_BORDERLESS) != 0) return;
+    if (w.more_flags & _window.WMF_HIDDEN != 0) return;
+    if (w.gadgets) |first| {
+        var count: u32 = 0;
+        var o: ?*Object = first;
+        while (o) |g| : (o = gadgetOf(ib, g).next) count += 1;
+        while (count > 0) {
+            count -= 1;
+            const g = nth(ib, first, count) orelse continue;
+            if (!inBorder(ib, w, g)) render(ib, w, g, gc.GREDRAW_REDRAW);
+        }
+    }
+    var req = w.first_request;
+    while (req) |r| : (req = r.older) {
+        if (r.gadgets) |first| renderRange(ib, w, first, -1);
+    }
 }
 
 /// A point in the window, in the coordinates its gadgets are measured in.

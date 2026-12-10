@@ -31,6 +31,7 @@
 //! is kept as its block, for the rows that use it.
 
 const std = @import("std");
+const css = @import("sdk").css;
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
 const List = memory_module.List;
@@ -65,6 +66,9 @@ pub const Block = struct {
     count: u32 = 0,
     first_custom: u32 = 0,
     custom_count: u32 = 0,
+    /// Whether any of them is `!important`: else the cascade passes
+    /// over its important part.
+    important: bool = false,
 
     pub fn isEmpty(block: Block) bool {
         return block.count == 0 and block.custom_count == 0;
@@ -81,6 +85,9 @@ pub const Declared = struct {
     store: grammar.Store = .{},
     declarations: List(properties.Declaration) = .{},
     customs: List(Custom) = .{},
+    /// The address of the sheet they are in, which their `url()`s are
+    /// read against: the sheet's own copy; empty for none.
+    address: []const u8 = "",
 
     pub fn deinit(d: *Declared) void {
         d.customs.deinit(d.memory);
@@ -100,6 +107,8 @@ pub const Declared = struct {
         }
         block.count = @intCast(d.declarations.len - block.first);
         block.custom_count = @intCast(d.customs.len - block.first_custom);
+        for (d.declarationsOf(block)) |declaration| block.important = block.important or declaration.important;
+        for (d.customsOf(block)) |declaration| block.important = block.important or declaration.important;
         return block;
     }
 
@@ -154,13 +163,15 @@ pub const Layer = struct {
 
 /// A condition rules are under: `@media`, `@container`, or
 /// `@starting-style`, which holds only for a transition's start (row
-/// 15). The condition it is in is under its parent.
+/// 15). The condition it is in is under its parent. `@container`'s
+/// holds for some elements: the cascade asks it of each (row 13).
 pub const Condition = struct {
     parent: u32 = none,
     kind: enum(u8) { media, container, starting_style },
-    /// `@media`'s queries.
+    /// `@media`'s queries; `@container`'s conditions
+    /// (`media.parseContainer`).
     queries: ?*media.MediaList = null,
-    /// `@container`'s prelude, kept for row 13.
+    /// `@container`'s prelude, as written.
     prelude: syntax.Range = .{},
 };
 
@@ -196,6 +207,27 @@ pub const Kept = struct {
     condition: u32 = none,
 };
 
+/// A `@keyframes` rule read (1.17): its name and its keyframes, the
+/// sheet's `keyframe_list` from `first`, `count` of them, in the order
+/// they were written.
+pub const KeyframesRule = struct {
+    name: []const u8,
+    layer: u32 = none,
+    condition: u32 = none,
+    first: u32 = 0,
+    count: u32 = 0,
+};
+
+/// A keyframe: one of its selector's offsets - from 0 to 1, of a view
+/// timeline's `range` where it names one - and its declarations, but
+/// those marked `!important`. A selector of several offsets makes one
+/// keyframe for each, sharing the declarations.
+pub const Keyframe = struct {
+    offset: f32,
+    range: css.RangeName = .normal,
+    block: Block,
+};
+
 pub const KeptKind = enum(u8) {
     font_face,
     counter_style,
@@ -206,11 +238,59 @@ pub const KeptKind = enum(u8) {
     view_transition,
 };
 
+/// A keyframe selector's offsets, into `out`; null where one does not
+/// read.
+fn keyframeOffsets(values: *const syntax.Values, range: syntax.Range, out: []Keyframe) ?usize {
+    var cursor = syntax.Cursor.of(values, range);
+    var n: usize = 0;
+    while (true) {
+        cursor.skipWhitespace();
+        if (cursor.done() or n == out.len) return null;
+        var k = Keyframe{ .offset = 0, .block = .{} };
+        switch (cursor.kind()) {
+            .ident => {
+                const word = values.string(cursor.value().value);
+                if (std.ascii.eqlIgnoreCase(word, "from")) {
+                    k.offset = 0;
+                } else if (std.ascii.eqlIgnoreCase(word, "to")) {
+                    k.offset = 1;
+                } else {
+                    var lower: [16]u8 = undefined;
+                    if (word.len > lower.len) return null;
+                    for (word, 0..) |c, i| lower[i] = if (c == '-') '_' else std.ascii.toLower(c);
+                    k.range = std.meta.stringToEnum(css.RangeName, lower[0..word.len]) orelse return null;
+                    if (k.range == .normal or k.range == .scroll) return null;
+                    cursor.skip();
+                    cursor.skipWhitespace();
+                    if (cursor.done() or cursor.kind() != .percentage) return null;
+                    k.offset = @floatCast(cursor.value().number / 100);
+                }
+            },
+            .percentage => {
+                const p = cursor.value().number;
+                if (p < 0 or p > 100) return null;
+                k.offset = @floatCast(p / 100);
+            },
+            else => return null,
+        }
+        out[n] = k;
+        n += 1;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (cursor.done()) return n;
+        if (cursor.kind() != .comma) return null;
+        cursor.skip();
+    }
+}
+
 pub const Namespace = selectors.Namespaces.Prefix;
 
 /// What a sheet is read with.
 pub const Options = struct {
     origin: Origin = .author,
+    /// The shadow tree whose sheet it is, as the caller numbers them from
+    /// 1; 0 for the document's (`CSSA_Tree`, row 19).
+    tree: u32 = 0,
     /// The address its `url()`s are read against.
     address: ?[]const u8 = null,
     /// The media it is for (`<link media>`).
@@ -223,6 +303,10 @@ pub const Options = struct {
 pub const Sheet = struct {
     declared: Declared,
     origin: Origin,
+    /// The shadow tree whose sheet it is (`Options.tree`): an author
+    /// sheet styles that tree's elements alone; 0 for the document's.
+    /// An imported sheet counts as its importer's tree.
+    tree: u32 = 0,
     address: []u8 = &.{},
     rules: List(Rule) = .{},
     layers: List(Layer) = .{},
@@ -236,6 +320,9 @@ pub const Sheet = struct {
     default_namespace: ?[]const u8 = null,
     registrations: List(custom.Registration) = .{},
     kept: List(Kept) = .{},
+    /// Its `@keyframes` rules, read (1.17).
+    keyframes: List(KeyframesRule) = .{},
+    keyframe_list: List(Keyframe) = .{},
     /// The sheet's own media (`CSSA_Media`); null for all.
     queries: ?*media.MediaList = null,
     /// Selector lists the sheet made itself: `&` for declarations after
@@ -275,6 +362,8 @@ pub const Sheet = struct {
         sheet.imports.deinit(m);
         sheet.namespaces.deinit(m);
         sheet.kept.deinit(m);
+        sheet.keyframes.deinit(m);
+        sheet.keyframe_list.deinit(m);
         sheet.synthetic.deinit(m);
         m.free(u8, sheet.address);
         sheet.declared.deinit();
@@ -352,7 +441,7 @@ pub const Sheet = struct {
 /// only for memory.
 pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     const sheet = m.create(Sheet) orelse return error.OutOfMemory;
-    sheet.* = .{ .declared = .{ .memory = m }, .origin = options.origin };
+    sheet.* = .{ .declared = .{ .memory = m }, .origin = options.origin, .tree = options.tree };
     errdefer {
         sheet.deinit();
         m.destroy(Sheet, sheet);
@@ -363,6 +452,7 @@ pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     if (options.address) |address| {
         sheet.address = m.alloc(u8, address.len) orelse return error.OutOfMemory;
         @memcpy(sheet.address, address);
+        sheet.declared.address = sheet.address;
     }
     sheet.synthetic = try syntax.read(m, synthetic_text, .{});
     var reader = Reader{ .sheet = sheet };
@@ -378,6 +468,7 @@ pub fn dispose(sheet: *Sheet) void {
     const m = sheet.memory();
     sheet.deinit();
     m.destroy(Sheet, sheet);
+    if (m.releaseFn) |release| release(m.context);
 }
 
 /// The text the sheet's own selectors are read from: `&` (values 0 to
@@ -654,8 +745,11 @@ const Reader = struct {
             },
             .container => {
                 _ = block orelse return null;
+                // A prelude that does not parse: the rule is not read.
+                var list = try media.parseContainer(r.memory(), r.values(), item.prelude) orelse return null;
+                const queries = try r.keepMedia(&list);
                 var inner = context;
-                inner.condition = try r.addCondition(.{ .parent = context.condition, .kind = .container, .prelude = item.prelude });
+                inner.condition = try r.addCondition(.{ .parent = context.condition, .kind = .container, .queries = queries, .prelude = item.prelude });
                 return inner;
             },
             .starting_style => {
@@ -683,9 +777,62 @@ const Reader = struct {
                     else => unreachable,
                 };
                 if (!r.sheet.kept.append(r.memory(), .{ .kind = kind, .prelude = item.prelude, .block = syntax.inside(r.values(), b), .layer = context.layer, .condition = context.condition })) return error.OutOfMemory;
+                if (kind == .keyframes) try r.keyframes(item, b, context);
                 return null;
             },
         }
+    }
+
+    /// A `@keyframes` rule (CSS Animations 1 §3): its name - a name but
+    /// `none` and the CSS-wide keywords, or a string -, then each
+    /// keyframe whose selector reads, `from`, `to`, percentages from 0%
+    /// to 100%, or a view timeline's range and a percentage (CSS
+    /// Scroll-driven Animations 1 §4.5). A rule of another name is not
+    /// read; a keyframe of another selector is left out.
+    fn keyframes(r: *Reader, item: syntax.Item, block: u32, context: Context) Error!void {
+        const m = r.memory();
+        const text = r.values();
+        var cursor = syntax.Cursor.of(text, item.prelude);
+        cursor.skipWhitespace();
+        if (cursor.done()) return;
+        const kind = cursor.kind();
+        if (kind != .ident and kind != .string) return;
+        const rule_name = text.string(cursor.value().value);
+        if (kind == .ident) {
+            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule", "default" }) |word| {
+                if (std.ascii.eqlIgnoreCase(rule_name, word)) return;
+            }
+        } else if (rule_name.len == 0) return;
+        cursor.skip();
+        cursor.skipWhitespace();
+        if (!cursor.done()) return;
+        var rule = KeyframesRule{ .name = rule_name, .layer = context.layer, .condition = context.condition, .first = @intCast(r.sheet.keyframe_list.len) };
+        var items: List(syntax.Item) = .{};
+        defer items.deinit(m);
+        try syntax.blockContents(m, text, syntax.inside(text, block), &items);
+        var declarations: List(syntax.Item) = .{};
+        defer declarations.deinit(m);
+        for (items.items()) |keyframe| {
+            if (keyframe.kind != .qualified_rule) continue;
+            const inner = keyframe.block orelse continue;
+            var offsets: [16]Keyframe = undefined;
+            const n = keyframeOffsets(text, keyframe.prelude, &offsets) orelse continue;
+            var inner_items: List(syntax.Item) = .{};
+            defer inner_items.deinit(m);
+            try syntax.blockContents(m, text, syntax.inside(text, inner), &inner_items);
+            declarations.clear();
+            for (inner_items.items()) |d| {
+                if (d.kind != .declaration or d.important) continue;
+                if (!declarations.append(m, d)) return error.OutOfMemory;
+            }
+            const read = try r.sheet.declared.readBlock(declarations.items());
+            for (offsets[0..n]) |*k| {
+                k.block = read;
+                if (!r.sheet.keyframe_list.append(m, k.*)) return error.OutOfMemory;
+            }
+        }
+        rule.count = @intCast(r.sheet.keyframe_list.len - rule.first);
+        if (!r.sheet.keyframes.append(m, rule)) return error.OutOfMemory;
     }
 
     fn addCondition(r: *Reader, condition: Condition) Error!u32 {
@@ -1087,6 +1234,56 @@ pub fn parseDeclarations(m: Memory, text: []const u8) Error!*Declarations {
     defer items.deinit(m);
     try syntax.blockContents(m, &d.declared.values, d.declared.values.all(), &items);
     d.block = try d.declared.readBlock(items.items());
+    return d;
+}
+
+/// A presentational hint as `parseHints` reads it: a property's name and
+/// its value as an attribute holds it.
+pub const Hint = struct {
+    name: []const u8,
+    value: []const u8,
+};
+
+/// An element's presentational hints read into a block: each value read
+/// on its own as its property's, without `!important`, a number without
+/// a unit a length in pixels where the property takes a length (SVG 2's
+/// presentation attributes); one whose property is not known, or whose
+/// value the property does not take, passed over. `hint(context, i)`
+/// gives the `i`th of `count`.
+pub fn parseHints(m: Memory, count: usize, context: anytype, comptime hint: fn (@TypeOf(context), usize) Hint) Error!*Declarations {
+    const d = m.create(Declarations) orelse return error.OutOfMemory;
+    d.* = .{ .declared = .{ .memory = m } };
+    errdefer {
+        d.deinit();
+        m.destroy(Declarations, d);
+    }
+    // The values one after another in one text, each preprocessed on
+    // its own, and where each ends.
+    var text: List(u8) = .{};
+    defer text.deinit(m);
+    const ends = m.alloc(usize, count) orelse return error.OutOfMemory;
+    defer m.free(usize, ends);
+    for (0..count) |i| {
+        const decoded = try input.fromText(m, hint(context, i).value);
+        defer m.free(u8, decoded);
+        if (!text.appendSlice(m, decoded)) return error.OutOfMemory;
+        ends[i] = text.len;
+    }
+    d.declared.text = m.alloc(u8, text.len) orelse return error.OutOfMemory;
+    @memcpy(d.declared.text, text.items());
+    d.declared.values = .{ .text = d.declared.text };
+    var from: usize = 0;
+    for (0..count) |i| {
+        const start: u32 = @intCast(d.declared.values.list.len);
+        try syntax.readSpan(m, &d.declared.values, from, ends[i], .{});
+        from = ends[i];
+        const range = syntax.trim(&d.declared.values, .{ .start = start, .end = @intCast(d.declared.values.list.len) });
+        const name = hint(context, i).name;
+        if (range.isEmpty() or syntax.isCustomName(name)) continue;
+        const property = properties.lookup(name) orelse continue;
+        _ = try properties.parseWith(m, &d.declared.values, &d.declared.store, property, range, false, &d.declared.declarations, .{ .unitless = true });
+    }
+    d.block = .{ .count = @intCast(d.declared.declarations.len) };
     return d;
 }
 

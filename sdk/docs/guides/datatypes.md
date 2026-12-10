@@ -291,9 +291,15 @@ alpha`, by coverage, in the user's units or the box's - through
 vector.library 1.3's clips, `use` and `symbol`, and a nested `svg`'s
 or a symbol's viewport clips what is in it. The presentation attributes
 are read first, then the rules of the file's `<style>` sheets that are
-for the element - selectors of types, classes, ids and attributes,
-joined by descendant, child and sibling combinators, and
-`:first-child` - then its style attribute's declarations. A
+for the element, then its style attribute's declarations. Since 1.9
+css.library works them out as a browser's CSS does - every selector,
+`@media` of the size the picture is drawn at (and `prefers-color-scheme`
+dark when the ground of the screen it is for is dark), `@layer`,
+`@supports`, `@scope`, nesting, `!important` and `var()` - and what a
+`use` draws is styled as SVG 2's shadow tree: the sheets' selectors do
+not see past it, and it inherits from the `use`.
+`SYS:Tests/datatypes/Styles.svg` is forty squares, all green when the
+styles hold. Without css.library at revision 2 no picture is read. A
 file packed with gzip, an `.svgz`, is unpacked by compression.library
 and drawn the same (the SVGZ descriptor). Since 1.3 it draws text, in
 the families of `FONTS:` through diskfont.library's outlines and
@@ -378,14 +384,9 @@ place of its own a paragraph of the text's `direction`, a span's
 `unicode-bidi` the embedding, override or isolate it names; each run
 of one direction is shaped in it, Arabic's letters in their joined
 forms, and a text whose `direction` is `rtl` is anchored by its right
-end. A colour followed by an `icc-color` is the colour of the ICC profile
-the `color-profile` of that name holds - a file read as an `image`'s
-is, or a `data:` address - at its `rendering-intent`: a profile of
-tables of 8 or 16 bits or of the fourth version takes CMYK or any other
-colour space of up to eight values to the screen's, one of curves and a
-matrix RGB or grey. Each value runs from 0 to 1, a Lab colour's as Lab
-does (L 0 to 100, a and b -128 to 127). Without such a profile, or for
-a colour it does not take, the colour before it is drawn.
+end. A colour followed by an `icc-color` is drawn as the colour before
+it, as the browsers draw it - since 1.9; 1.7 and 1.8 took it through
+the ICC profile the `color-profile` of that name held.
 `systemLanguage` and `requiredExtensions` choose what is drawn, a
 DOCTYPE's entities are put in where they are named, and a clip, mask,
 pattern, filter or marker that reaches itself through what it draws
@@ -544,7 +545,8 @@ for the text and `CODE` for `TDFONT_FIXED` (see the fonts guide).
 `DTA_TextAttr` given to the object takes the place of `DOCUMENT`. The
 other `TDFONT_` sizes are steps of it, as a heading needs them.
 
-`markdown.datatype` is that and nothing more: it reads the document as
+`markdown.datatype` 2.2, on the ESP32s' disks, is that and nothing
+more: it reads the document as
 GitHub does - CommonMark's blocks, lists inside lists and quotes, tight
 and loose lists, fenced and indented listings, tables with their
 columns' alignment, task lists, emphasis, `~~struck~~` text, code,
@@ -552,6 +554,18 @@ links, autolinks, entities and the HTML tags that say how text looks -
 and hands over the text, the runs and the blocks. A picture is not
 fetched: what its text says it is stands in its place. `ascii.datatype`
 sets a plain file in `CODE`'s font, one run, no blocks.
+
+On the 64-bit machines' disks `markdown.datatype` 3 is a subclass of
+`html.datatype` 2 instead. It makes the document the HTML CommonMark
+0.31.2 says it is - with GitHub's extensions: tables, `~~struck~~`
+text, task lists, addresses found in the text, the tags GitHub filters
+written as text - its headings named as GitHub names them, so a link to
+`#a-heading` finds its place, and hands that over as the bytes the
+object is made from (`DTST_MEMORY`). html.library lays it out and draws
+it in its look for documents: GitHub's, in `DOCUMENT`'s and `CODE`'s
+fonts, dark on a dark screen. A picture it names is fetched from beside
+it as a page's is, its first heading is its title, and it is marked,
+copied and searched as a page is.
 
 Text is UTF-8 inside the object, and a stretch is wrapped, marked and
 copied in whole characters. A stretch that is marked stays where it
@@ -848,7 +862,9 @@ about what a step does.
 
 A link on a page is followed. A press let go on the object is reported
 (`GA_RelVerify`, which the window object answers with `WMHI_GADGETUP`
-and the object's `GA_ID`), and MultiView reads `TDTA_Link`: a place on
+and the object's `GA_ID`), and MultiView reads `DTA_Link` - which every
+class with links answers since datatypes.library 1.6, `TDTA_Link` of an
+older text.datatype -: a place on
 the page is gone to with `DTM_GOTO`; another page - a file, named from
 the drawer this one is in, or an address on the web, read against this
 page's own - opens in the same window at the same size, and its place
@@ -865,6 +881,37 @@ link that leads nowhere - no such file, no such page, no place of that
 name, or a mail address or a script, which MultiView does not go to -
 says so in a requester, with why: what dos said of the file, or the
 server's answer.
+
+A form is sent the same way (datatypes.library 1.7, MultiView 1.11).
+html.datatype 2.1 lets the reader fill a page's form in - a press done
+as a browser does it, the keys typed into the field pressed -, and a
+form sent is told as a link is: a GET's address with its entries in the
+query, followed as any link; a POST's with `DTA_LinkMethod` `"POST"`,
+the body in `DTA_LinkBody` and `DTA_LinkBodyLength` and its
+`Content-Type` in `DTA_LinkType`, all four read at the gadget-up and the
+object's until the next. A class with no forms answers `"GET"` and no
+body. MultiView copies the body and sends it with http.library
+(`HTTP_Body`), and shows the page that answers as it shows one fetched:
+
+```zig
+var method: usize = 0;
+_ = ib.GetAttr(dtc.DTA_LinkMethod, object, &method);
+if (std.mem.eql(u8, std.mem.span(@as([*:0]const u8, @ptrFromInt(method))), "POST")) {
+    var body: usize = 0;
+    var length: usize = 0;
+    var kind: usize = 0;
+    _ = ib.GetAttr(dtc.DTA_LinkBody, object, &body);
+    _ = ib.GetAttr(dtc.DTA_LinkBodyLength, object, &length);
+    _ = ib.GetAttr(dtc.DTA_LinkType, object, &kind);
+    // OpenRequest(client, "POST", link, HTTP_Body = body,
+    // HTTP_BodyLength = length, a Content-Type header of kind)
+}
+```
+
+A file field asks for its files itself, in an ASL file requester on the
+object's screen. A name `DTM_GOTO` is given may carry text directives
+after `:~:` (`#:~:text=braune%20Fuchs`): html.datatype marks the text
+they name and puts the first found in the middle of the view.
 
 ## Writing a class
 

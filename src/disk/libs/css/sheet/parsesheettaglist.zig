@@ -24,13 +24,26 @@ const CSSBase = _base.CSSBase;
 ///   - `CSSA_Origin` - whose it is, a `css.Origin`: the system's
 ///     (`user_agent`), the user's or the page's (`author`, the default).
 ///   - `CSSA_Address` - the address it came from (`[*:0]const u8`), kept
-///     with it for what it names.
+///     with it for what it names: since 1.6 a background's picture has
+///     it with its own address (`css.BackgroundImage.base`), as its
+///     `url()` is read against it.
 ///   - `CSSA_Media` - the media it is for (`[*:0]const u8`), a media query
 ///     list as `<link media>` gives it; all when not given.
 ///   - `CSSA_Charset` - the encoding the protocol names, HTTP's `charset`
 ///     (`[*:0]const u8`).
 ///   - `CSSA_DocumentCharset` - the encoding of the document that refers
 ///     to the sheet (`[*:0]const u8`).
+///   - `CSSA_Tree` - since 1.25, the shadow tree whose sheet it is (u32),
+///     as the caller numbers its trees from 1 (`css.Element.shadow_tree`
+///     of the host); 0, the default, the document's. A page's sheet of a
+///     shadow tree styles that tree's elements, its host (`:host`,
+///     `:host()`, `:host-context()`), the elements assigned to its slots
+///     (`::slotted()`) and its own parts (`:host::part()`) - nothing
+///     else -, and through `::part()` the parts of the shadow trees of
+///     its hosts; its `@keyframes` are for its own rules alone, and its
+///     `@font-face`, `@font-feature-values`, `@font-palette-values` and
+///     `@property` are left out, as Blink leaves them out. The user
+///     agent's and the user's sheets style every tree whatever it says.
 ///
 /// RESULT:
 /// The sheet, or null when there was not the memory for it.
@@ -63,10 +76,11 @@ const CSSBase = _base.CSSBase;
 /// A sheet's imports are fetched by the caller: `SheetImport` names each
 /// and `ImportSheet` hands it in.
 ///
-/// It reads on a stack of its own, 256 KiB through exec's
-/// `NewStackRun`, however deep the text nests: of the caller's it takes
-/// no more than the call. Without the memory for that stack it answers
-/// null too.
+/// It reads on the library's stack, 256 KiB through exec's `StackRun`,
+/// however deep the text nests: of the caller's it takes no more than
+/// the call, and nothing is allocated for it after the first time. While
+/// another task reads on that stack, it reads on one of its own, through
+/// `NewStackRun`. Without the memory for a stack it answers null too.
 ///
 /// BUGS:
 /// None known.
@@ -97,9 +111,15 @@ pub fn ParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?
         css.CSSA_Media => options.media = _base.textOf(item.data),
         css.CSSA_Charset => options.charset = _base.textOf(item.data),
         css.CSSA_DocumentCharset => options.document_charset = _base.textOf(item.data),
+        css.CSSA_Tree => options.tree = @truncate(item.data),
         else => {},
     };
-    return _base.onNewStack(cb, parse, .{ _base.memoryOf(cb), text[0..length], options }, null);
+    // Its memory a heap of its own (1.13).
+    const memory = _base.sheetMemoryOf(cb) orelse return null;
+    return _base.onReadStack(cb, parse, .{ memory, text[0..length], options }, null) orelse {
+        _base.releaseHeap(memory.context);
+        return null;
+    };
 }
 
 fn parse(memory: style.memory.Memory, text: []const u8, options: style.sheet.Options) ?*css.Sheet {

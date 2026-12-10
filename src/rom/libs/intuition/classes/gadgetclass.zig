@@ -66,8 +66,8 @@ pub const Data = extern struct {
     text: ?[*:0]const u8 = null,
     itext: ?[*]const TagItem = null,
     label_image: ?*Object = null,
-    /// `GA_Key`: the character that works it from the keyboard, in lower
-    /// case; 0 for none.
+    /// `GA_Key`: the character that works it from the keyboard, case
+    /// folded; 0 for none.
     key: u32 = 0,
     /// `GFLG_GADGH*`: how it shows being selected.
     highlight: u32 = gc.GFLG_GADGHCOMP,
@@ -383,7 +383,7 @@ fn setAttrs(ib: *IntuitionBase, g: *Data, tags: ?[*]const TagItem) usize {
                 // A `_` in the label names the key; a `GA_Key` of the
                 // same call has the last word, whichever order they come
                 // in, because it is read again at the end.
-                g.key = gc.labelKey(g.text);
+                g.key = gc.labelKey(ib.unicode_base, g.text);
                 changed = 1;
             },
             gc.GA_Animate => setFlag(&g.flags, GFLG_STILL, v == 0),
@@ -424,6 +424,7 @@ fn setAttrs(ib: *IntuitionBase, g: *Data, tags: ?[*]const TagItem) usize {
             gc.GA_SysGType => g.sys_type = @truncate(v),
             gc.GA_FollowMouse => setFlag(&g.activation, GACT_FOLLOWMOUSE, v != 0),
             gc.GA_MenuButton => setFlag(&g.activation, GACT_MENUBUTTON, v != 0),
+            gc.GA_HoverMoves => setFlag(&g.flags, gc.GFLG_HOVERMOVES, v != 0),
             gc.GA_Image => {
                 g.image = @ptrFromInt(v);
                 changed = 1;
@@ -451,7 +452,7 @@ fn setAttrs(ib: *IntuitionBase, g: *Data, tags: ?[*]const TagItem) usize {
             gc.GA_RelVerify => setFlag(&g.activation, GACT_RELVERIFY, v != 0),
             gc.GA_DrawInfo => g.draw_info = @ptrFromInt(v),
             gc.GA_Key => {
-                g.key = gc.keyOf(@truncate(v));
+                g.key = ib.unicode_base.FoldChar(@truncate(v));
                 changed = 1;
             },
             icc.ICA_TARGET => g.target = v,
@@ -483,6 +484,7 @@ fn get(g: *Data, msg: *classusr.OpGet) bool {
         gc.GA_SysGType => out.* = g.sys_type,
         gc.GA_FollowMouse => out.* = @intFromBool(g.activation & GACT_FOLLOWMOUSE != 0),
         gc.GA_MenuButton => out.* = @intFromBool(g.activation & GACT_MENUBUTTON != 0),
+        gc.GA_HoverMoves => out.* = @intFromBool(g.flags & gc.GFLG_HOVERMOVES != 0),
         gc.GA_GadgetHelp => out.* = @intFromBool(g.flags & GFLG_GADGETHELP != 0),
         gc.GA_Image => out.* = @intFromPtr(g.image),
         gc.GA_Left, gc.GA_RelRight => out.* = @bitCast(@as(isize, g.left)),
@@ -596,6 +598,8 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         // A gadget that moves nothing with the wheel leaves it to the
         // window.
         gc.GM_WHEEL => return 0,
+        // A gadget with no pointer of its own to show leaves the window's.
+        gc.GM_HOVER => return 0,
         // Asked about a point already known to be in the box: it is this
         // gadget's, and it has nothing more particular to say about which
         // part of itself was pointed at.

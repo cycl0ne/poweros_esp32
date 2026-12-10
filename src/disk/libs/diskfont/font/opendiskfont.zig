@@ -6,12 +6,16 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
 const graphics = sdk.graphics;
+const diskfont = sdk.diskfont;
+const truetype = sdk.truetype;
+const utility = sdk.utility;
 const fontfile = sdk.diskfont.fontfile;
 const TextFont = graphics.TextFont;
 const TextAttr = graphics.TextAttr;
 const _base = @import("../diskfont_base.zig");
 const DiskfontBase = _base.DiskfontBase;
 const _font = @import("_font.zig");
+const _face = @import("../outline/_face.zig");
 const Contents = _font.Contents;
 
 /// The nearest font to what is asked for, loaded or scaled as needed.
@@ -22,13 +26,30 @@ const Contents = _font.Contents;
 /// ```
 ///
 /// SINCE: 1.0, fallback fonts since 1.8, an outline's glyphs made when
-/// wanted since 1.9, a variable font's own bold and italic since 1.13.
-/// LVO -20.
+/// wanted since 1.9, a variable font's own bold and italic since 1.13,
+/// a face by its tags and a size at an em since 1.17, a face's glyphs
+/// all made when wanted since 1.18, its features, language and palette
+/// since 1.19. LVO -20.
 ///
 /// INPUTS:
 /// - `text_attr` - the font's name ("spleen.font", or a path to its
 ///   contents file), height - in rows, or in points with `FPF_POINTS` -
-///   style and flags. A height of 0 is 1.
+///   style and flags. A height of 0 is 1. Its `tags` may ask for a face
+///   (since 1.17):
+///   - `DFA_Weight`, `DFA_Stretch`, `DFA_Italic`, `DFA_Axes` and
+///     `DFA_AxisCount` - the face, as `OpenOutlineFontTagList` takes
+///     them; the weight is 700 where it is not given and `FSF_BOLD` is
+///     asked, italic where `FSF_ITALIC` is;
+///   - `DFA_Em` (u32) - the size as the em in 64ths of a pixel, in
+///     place of the height;
+///   - `DFA_Features` (`[*]const truetypeshaping.Feature`) and
+///     `DFA_FeatureCount` (u32) - features its texts are shaped with
+///     (since 1.19);
+///   - `DFA_Language` (`[*:0]const u8`) - the language they are shaped
+///     in, as BCP 47 writes it (since 1.19);
+///   - `DFA_Palette` (u32), `DFA_PaletteColours` and
+///     `DFA_PaletteColourCount` - the palette its outline is opened in,
+///     as `OpenOutlineFontTagList` takes them (since 1.19).
 ///
 /// RESULT:
 /// The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -36,7 +57,44 @@ const Contents = _font.Contents;
 /// and no size drawn.
 ///
 /// BEHAVIOR:
-/// **A font in memory that matches perfectly is answered at once.**
+/// **A face asked by its tags** - any of the `DFA_` tags - is the face
+/// `OpenOutlineFontTagList` takes for them: of the outline entries of
+/// the family and of its faces' families, the nearest width, then the
+/// slant, then the nearest weight, a variable font moved on its axes.
+/// It is made at the height in rows, or with `DFA_Em` at that em: the
+/// outline rendered so that its em is that many pixels, its ascender
+/// and its descender each rounded to whole pixels and the line the two
+/// together, as a browser lays out text, so the font's height is the
+/// line and not the em. A face made already at that size is the one
+/// answered. The font is called by the family's name and described by
+/// the `DFA_` tags as it is drawn - its weight, width and slant, its
+/// em, its place on its axes, its features, language and palette
+/// (`TextFont.tags`), which `AskFont` answers and which open it again,
+/// here and with graphics' `OpenFont`. What
+/// was asked and is not drawn - a bold the family has no face for - a
+/// program draws itself with the soft styles, if it will. A face's
+/// image holds no glyph but its missing one (since 1.18): every glyph
+/// is made the first time a text draws or measures it, and kept with
+/// the face (`TextFont.render`) - a page asks for faces at many sizes
+/// and draws a few dozen characters in each. A face's texts are shaped
+/// with its features and in its language where its outline has layout
+/// tables (since 1.19): its `shape` hook passes them to
+/// truetypeshaping.library's `ShapeText`, the features as a face keeps
+/// them - of two for one tag and the same characters the later, at most
+/// 32 - and the language as the four letters fonts list it under
+/// (`languageOf`), so "de" and "de-AT" ask for the one face. A face
+/// asked again with features, a language or a palette is the one made
+/// with the same ones: the features in the same order with the same
+/// values, the palette's colours too. graphics' text calls draw
+/// a face like any font; a program that reads a font's image itself
+/// asks without tags, and is given a size whose image is whole. A
+/// family with no outline at all is opened as below, its bold and
+/// italic asked as styles - a weight of 600 or more is bold - and at
+/// the em's whole pixels in rows. Other tags are not read.
+///
+/// **A font in memory that matches perfectly is answered at once**,
+/// unless it is a face made by its tags: a request without them is never
+/// answered with one.
 ///
 /// **Bold and italic are the family's own faces where it has them.**
 /// Asked for `FSF_BOLD` or `FSF_ITALIC`, the faces installed beside the
@@ -87,7 +145,8 @@ const Contents = _font.Contents;
 /// `FPF_DESIGNED` - loaded, rendered or scaled - and chained in the
 /// order written, so graphics' text calls take a character the font has
 /// no glyph for from the first of them that has one. A family of the
-/// list is itself given the families after it. A family that is not
+/// list is itself given the families after it. A face's fallbacks are
+/// faces at its size, with its features and language. A family that is not
 /// installed, cannot be had at the height, or is in memory as a font a
 /// program added, is passed over; a font of the ROM's at the height is
 /// taken as it is, and ends the chain. The file is read at each call
@@ -107,7 +166,9 @@ const Contents = _font.Contents;
 /// loaded for as long as that one, opened by anybody or not. A size
 /// rendered from an outline keeps the outline open - its font file
 /// in memory, one for all the sizes made from it and for every style
-/// of a variable font - for as long as the size is loaded.
+/// of a variable font - for as long as the size is loaded. The tags are
+/// read during the call only; the font's own are the library's, for as
+/// long as the font is open.
 ///
 /// BUGS:
 /// None known.
@@ -126,12 +187,16 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
     const gb = dfb.graphics_base;
     const dl = dfb.dos_base;
     const sys = dfb.sys_base;
+    const ub = dfb.utility_base;
 
     var want = text_attr.*;
     // In rows from here on: every size found, loaded or scaled is rows.
     want.y_size = @intCast(gb.FontRows(text_attr));
     want.flags &= ~graphics.FPF_POINTS;
     want.name = dl.FilePart(text_attr.name);
+    // The tags are read here and nowhere else: what is weighed from here
+    // on has none, as a size from the disk has none.
+    want.tags = null;
     if (want.y_size == 0) want.y_size = 1;
 
     sys.ObtainSemaphore(&dfb.load_lock);
@@ -140,14 +205,62 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
     // makes: font.prefs may have changed since the last.
     dfb.fallbacks_read = false;
 
+    const tags = text_attr.tags;
+    if (asksFace(ub, tags)) {
+        const asked = _face.askedOf(ub, tags, text_attr.style);
+        const em: u32 = @intCast(@min(ub.GetTagData(diskfont.DFA_Em, 0, tags), ~truetype.TTSIZE_EM));
+        const size = if (em != 0) truetype.TTSIZE_EM | em else want.y_size;
+        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language });
+        // A font added from memory is that font or none.
+        if (asked.data != null) return null;
+        // A family of bitmaps alone: the face's bold and italic are
+        // styles, and the em whole pixels.
+        if (asked.weight >= 600) want.style |= graphics.FSF_BOLD;
+        if (asked.italic) want.style |= graphics.FSF_ITALIC;
+        if (em != 0) want.y_size = @intCast(@max(1, @min(0xFFFF, (em + 32) / 64)));
+    }
+
     if (want.style & face_styles != 0) {
-        if (gb.OpenFont(&want)) |font| {
+        if (openPlain(dfb, &want)) |font| {
             if (weightOf(dfb, &want, font) == graphics.MAXFONTMATCHWEIGHT) return font;
             gb.CloseFont(font);
         }
         if (openFace(dfb, &want, text_attr.name)) |font| return font;
     }
     return openFamily(dfb, &want, text_attr.name);
+}
+
+/// Whether `tags` ask for a face: a weight, a width, a slant, values on
+/// axes, features, a language, a palette, a font added from memory, or
+/// a size at an em.
+fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagItem) bool {
+    if (tags == null) return false;
+    for (_face.face_tags) |tag| {
+        if (ub.FindTagItem(tag, tags) != null) return true;
+    }
+    return ub.FindTagItem(diskfont.DFA_Em, tags) != null;
+}
+
+/// The family `name` as a face like `asked`, at `size` - rows, or
+/// `TTSIZE_EM` and an em - as `OpenDiskFont` makes one; a family of
+/// bitmaps alone at `rows`, as `openFamily` opens it. The caller holds
+/// the load lock.
+pub fn openFamilyFace(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const _face.Asked, size: u32, rows: u16) ?*TextFont {
+    const family = dfb.dos_base.FilePart(name);
+    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, &.{ .features = asked.features, .language = asked.language });
+    const want = TextAttr{ .name = family, .y_size = rows };
+    return openFamily(dfb, &want, name);
+}
+
+/// What graphics' `OpenFont` finds for `want`, a request of a name, a
+/// height and styles, unless it is a face made by its tags: such a font
+/// is weighed with the rest, and stands in for none of them.
+fn openPlain(dfb: *DiskfontBase, want: *const TextAttr) ?*TextFont {
+    const gb = dfb.graphics_base;
+    const font = gb.OpenFont(want) orelse return null;
+    if (font.tags == null) return font;
+    gb.CloseFont(font);
+    return null;
 }
 
 /// The styles a family may have faces of its own for.
@@ -201,7 +314,7 @@ pub fn faceName(name: [*:0]const u8, suffix: []const u8, into: *[256:0]u8) bool 
 pub fn openFamily(dfb: *DiskfontBase, want: *const TextAttr, name: [*:0]const u8) ?*TextFont {
     const gb = dfb.graphics_base;
 
-    var ram = gb.OpenFont(want);
+    var ram = openPlain(dfb, want);
     var ram_weight = weightOf(dfb, want, ram);
     if (ram_weight == graphics.MAXFONTMATCHWEIGHT) return ram;
 
@@ -237,7 +350,7 @@ pub fn openFamily(dfb: *DiskfontBase, want: *const TextAttr, name: [*:0]const u8
     const source = scaleSource(dfb, want, &contents) orelse blk: {
         var designed = want.*;
         designed.flags |= graphics.FPF_DESIGNED;
-        ram = gb.OpenFont(&designed);
+        ram = openPlain(dfb, &designed);
         ram_weight = weightOf(dfb, &designed, ram);
         break :blk openWeighed(dfb, &designed, &contents, ram, ram_weight);
     } orelse return null;
@@ -252,7 +365,7 @@ pub fn openFamily(dfb: *DiskfontBase, want: *const TextAttr, name: [*:0]const u8
 fn weightOf(dfb: *DiskfontBase, want: *const TextAttr, font: ?*TextFont) i32 {
     const found = font orelse return 0;
     const attr = _font.attrOf(found);
-    return dfb.graphics_base.WeighTAMatch(want, &attr, null);
+    return dfb.graphics_base.WeighTAMatch(want, &attr, attr.tags);
 }
 
 /// "FONTS:<name>", or the name itself when it names a place.
@@ -287,7 +400,7 @@ fn openExact(dfb: *DiskfontBase, want: *const TextAttr, contents: *Contents, sca
     const gb = dfb.graphics_base;
     var ask = want.*;
     if (!scale_ok) ask.flags |= graphics.FPF_DESIGNED;
-    if (gb.OpenFont(&ask)) |font| {
+    if (openPlain(dfb, &ask)) |font| {
         if (font.image.height == want.y_size and font.image.style & drawn_styles == want.style & drawn_styles) return font;
         gb.CloseFont(font);
     }

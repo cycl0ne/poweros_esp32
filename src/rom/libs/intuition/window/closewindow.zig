@@ -47,7 +47,8 @@ const unlock = _window.unlock;
 /// screen's windows.
 ///
 /// CONTEXT:
-/// - Waits: for the screen list's semaphore, and the layers' locks.
+/// - Waits: for the screen list's semaphore, the layers' locks, and for a
+///   visitor the public screens' semaphore.
 /// - Interrupts: no.
 /// - Locks: none needed.
 /// - Process: a Task will do.
@@ -116,5 +117,9 @@ pub fn CloseWindow(ib: *IntuitionBase, window: ?*Window) void {
     repairScreen(ib, s);
     // The activation back where it was before: drawn once the screen is.
     if (was_active) if (_window.latest(s)) |before| _window.activate(ib, before);
-    if (visitor) _screen.leave(ib, s);
+    if (visitor) {
+        _screen.pubLock(ib);
+        defer _screen.pubUnlock(ib);
+        _screen.leave(ib, s);
+    }
 }

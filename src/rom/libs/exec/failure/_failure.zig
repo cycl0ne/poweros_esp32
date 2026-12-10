@@ -72,8 +72,10 @@ pub const State = extern struct {
     mask: u32 = 0,
 };
 
-/// How much stack the helper has: a requester's call and its formatting.
-const helper_stack = 8192;
+/// How much stack the helper has: a requester's call and its formatting,
+/// and the interrupts served on it. 8 KiB on the 32-bit chips, whose
+/// internal memory is small, 32 KiB on the 64-bit ones, as every task's.
+const helper_stack = if (@sizeOf(usize) == 8) 4096 * @sizeOf(usize) else 8 * 1024;
 
 /// How long a recoverable alert waits on the display for an answer, in
 /// frames of a 60 Hz display: ten seconds, so a board nobody watches goes

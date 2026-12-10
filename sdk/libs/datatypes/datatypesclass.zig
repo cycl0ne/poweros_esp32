@@ -59,7 +59,11 @@ pub const DTA_Data = DTA_Dummy + 22;
 pub const DTA_TextFont = DTA_Dummy + 23;
 /// A `[*]const MethodID` ending in `~0`: the methods the object answers.
 pub const DTA_Methods = DTA_Dummy + 24;
-/// The process laying the object out, while one is running.
+/// The process laying the object out, while one is running. Null again
+/// by the time the layout is told done (`DTA_Sync`), while the process
+/// is still telling it - a program asking as it hears so is told no
+/// process - and from the first, never naming a process that has gone
+/// (since datatypes.library 1.8).
 pub const DTA_LayoutProc = DTA_Dummy + 27;
 /// Bool: the program's pointer shows that something is going on.
 pub const DTA_Busy = DTA_Dummy + 28;
@@ -111,6 +115,59 @@ pub const DTA_NominalVert = DTA_Dummy + 124;
 pub const DTA_NominalHoriz = DTA_Dummy + 125;
 /// How many bytes a source in memory (`DTST_MEMORY`) has. Made and read.
 pub const DTA_SourceSize = DTA_Dummy + 126;
+/// Where the bytes came from, as an address (a C string): a page's
+/// `http://` address, or a file's whole name - what the addresses the
+/// contents name are read against. A file's name (`DTA_Name`) where
+/// none is given. Made and read; copied (since 1.6).
+pub const DTA_SourceAddress = DTA_Dummy + 127;
+/// How to fetch what the contents name (`*const FetchHook`): a page's
+/// style sheets and pictures. Without one, an object fetches nothing.
+/// Made and read; the program's, for as long as the object is there
+/// (since 1.6).
+pub const DTA_FetchHook = DTA_Dummy + 128;
+/// The link last pressed in the object (a C string), told with the
+/// object's gadget-up: the address as the contents write it, read
+/// against `DTA_SourceAddress`; empty where none was. From any class
+/// that has links, so a program need not know which one it shows.
+/// Read only; the object's, until the next press (since 1.6).
+///
+/// A form sent is a link too (since 1.7): its address, a GET's entries
+/// in its query - which the program follows as any link -, or a POST's
+/// address with `DTA_LinkMethod` `"POST"` and the body to send in
+/// `DTA_LinkBody`, `DTA_LinkBodyLength` and `DTA_LinkType`. All four are
+/// read at the same gadget-up, and are the object's until the next.
+pub const DTA_Link = DTA_Dummy + 129;
+/// How `DTA_Link` is to be fetched (a C string): `"GET"`, which every
+/// link is, or `"POST"`, a form whose body is sent. Read only; since
+/// 1.7, `"GET"` from a class with no forms.
+pub const DTA_LinkMethod = DTA_Dummy + 130;
+/// A POST's body (`*const u8`), `DTA_LinkBodyLength` bytes: the form's
+/// entries as `DTA_LinkType` says. Null for a GET. Read only; since 1.7.
+pub const DTA_LinkBody = DTA_Dummy + 131;
+/// How many bytes `DTA_LinkBody` has (u32); 0 for a GET. Read only;
+/// since 1.7.
+pub const DTA_LinkBodyLength = DTA_Dummy + 132;
+/// The body's `Content-Type` (a C string), sent with it:
+/// `application/x-www-form-urlencoded`, `multipart/form-data` with its
+/// boundary, or `text/plain;charset=UTF-8`; empty for a GET. Read only;
+/// since 1.7.
+pub const DTA_LinkType = DTA_Dummy + 133;
+
+/// How an object fetches what its contents name (`DTA_FetchHook`): the
+/// bytes at an address, read already against the address the contents
+/// came from. Called on whichever task lays the object out or makes it,
+/// so it may wait - on a disk, on the network - but must not need the
+/// program's own task to answer. html.library's `FetchHook` is laid out
+/// as this, and is handed this.
+pub const FetchHook = extern struct {
+    /// The bytes at `address`, their length in `length`; null where they
+    /// cannot be had. They are the hook's until `release` is called with
+    /// them.
+    fetch: *const fn (hook: *const FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8,
+    release: *const fn (hook: *const FetchHook, bytes: [*]const u8, length: usize) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
 
 /// Where an object's contents come from.
 /// Nowhere yet: an empty object of a class, to be filled by the program

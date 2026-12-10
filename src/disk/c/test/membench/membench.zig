@@ -2,11 +2,12 @@
 //! MemBench: how fast exec's AllocVec and FreeVec are, and how that holds
 //! up when the memory is cut up. Built against the SDK only.
 //!
-//!   MemBench TEST/K,STREAM/K/N,ROUNDS/K/N
+//!   MemBench TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N
 //!
 //!   MemBench                   every test
 //!   MemBench TEST stream       the streams only
 //!   MemBench STREAM 64         ... of 64 MiB each
+//!   MemBench TEST crowd CROWD 100000
 //!
 //! Each test is timed as a whole and given as the time per call:
 //!
@@ -26,6 +27,18 @@
 //!   stream kept, with no neighbour. A neighbour's block given back between
 //!   the stream's is filled by three of them and a remainder that fits
 //!   none, and every later block is looked for past all of those.
+//! - **crowd** (since 1.1): what a program that holds many small blocks
+//!   leaves the others - an html page's, say. CROWD (50000) blocks of 16
+//!   to 256 bytes taken and every second given back, so the memory is
+//!   that many blocks with holes between them; then 2000 pairs of 16 to
+//!   4096 bytes taken and given back beside them, and the rest of the
+//!   crowd given back in a random order.
+//! - **cores** (since 1.1): ROUNDS rounds over 256 blocks of 16 bytes to
+//!   4 KiB, one given back and taken again, first on one core, then on
+//!   each core at once (`ShareWork`): how much the cores are in each
+//!   other's way. Each core's time for a call is the wall clock's over
+//!   the calls it made, so a core that is not held up by the others takes
+//!   as long as one alone.
 //!
 //! The sizes are each power of two as likely as the next. A stream is cut
 //! to a quarter of the largest free block. What MemBench measures is time
@@ -43,15 +56,16 @@ const TimerBase = sdk.interface.timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MemBench";
-const VERSION_STRING = "\x00$VER: MemBench 1.0 (28.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: MemBench 1.1 (06.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TEST/K,STREAM/K/N,ROUNDS/K/N";
+const template = "TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N";
 const arg_test = 0;
 const arg_stream = 1;
 const arg_rounds = 2;
+const arg_crowd = 3;
 
-const Test = enum { small, held, mixed, large, stream };
+const Test = enum { small, held, mixed, large, stream, crowd, cores };
 
 const default_stream_mib: u32 = 200;
 const default_rounds: u32 = 100_000;
@@ -66,6 +80,11 @@ const stream_data = 1024;
 const neighbour_block = 4096;
 const neighbour_every = 38;
 const neighbour_batch = 64;
+const default_crowd: u32 = 50_000;
+/// The pairs taken and given back beside a crowd.
+const crowd_pairs = 2000;
+/// The blocks each core keeps in `cores`.
+const lane_blocks = 256;
 
 const Run = struct {
     sys: *ExecBase,
@@ -92,19 +111,12 @@ const Run = struct {
     }
 
     fn next(run: *Run) u64 {
-        run.random ^= run.random << 13;
-        run.random ^= run.random >> 7;
-        run.random ^= run.random << 17;
-        return run.random;
+        return nextOf(&run.random);
     }
 
     /// From `least` to `most` (powers of two), each power as likely.
     fn size(run: *Run, comptime least: u32, comptime most: u32) u32 {
-        const low = std.math.log2_int(u32, least);
-        const high = std.math.log2_int(u32, most);
-        const power: u5 = @intCast(low + run.next() % (high - low));
-        const base = @as(u32, 1) << power;
-        return base + @as(u32, @intCast(run.next() % base));
+        return sizeOf(&run.random, least, most);
     }
 
     /// The E-clock in nanoseconds.
@@ -129,7 +141,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
 
-    var argv: [3]usize = @splat(0);
+    var argv: [4]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -141,11 +153,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         only = for (std.enums.values(Test)) |candidate| {
             if (std.ascii.eqlIgnoreCase(name, @tagName(candidate))) break candidate;
         } else {
-            _ = Printf(dl, "%s: no test %s: small, held, mixed, large or stream\n", .{ COMMAND_NAME, name.ptr });
+            _ = Printf(dl, "%s: no test %s: small, held, mixed, large, stream, crowd or cores\n", .{ COMMAND_NAME, name.ptr });
             return dos.RETURN_ERROR;
         };
     }
     const rounds = @max(number(argv[arg_rounds], default_rounds), 1);
+    const crowd_blocks = @max(number(argv[arg_crowd], default_crowd), 2);
     const largest = sys.AvailMem(exec.MEMF_ANY | exec.MEMF_LARGEST);
     const stream_bytes = @min(@as(usize, number(argv[arg_stream], default_stream_mib)) << 20, largest / 4);
 
@@ -163,10 +176,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             .mixed => mixed(&run, rounds),
             .large => large(&run),
             .stream => streams(&run, stream_bytes / stream_data),
+            .crowd => crowd(&run, crowd_blocks),
+            .cores => cores(&run, rounds),
         };
         if (result != dos.RETURN_OK) return result;
         if (run.broken) return dos.RETURN_WARN;
     }
+    _ = Printf(dl, "%zu KiB free at the end\n", .{sys.AvailMem(exec.MEMF_ANY) >> 10});
     return dos.RETURN_OK;
 }
 
@@ -195,12 +211,7 @@ fn held(run: *Run) i32 {
     }
     run.report("taken, 16 to 1024 bytes", count, run.now() - started);
     // Shuffled before the clock runs again.
-    var index = count;
-    while (index > 1) {
-        index -= 1;
-        const other: usize = @intCast(run.next() % (index + 1));
-        std.mem.swap(?*anyopaque, &table[index], &table[other]);
-    }
+    shuffle(run, table[0..count]);
     started = run.now();
     for (table[0..count]) |block| run.give(block);
     run.report("given back", count, run.now() - started);
@@ -337,7 +348,130 @@ fn giveStream(run: *Run, from: *Stream, what: [*:0]const u8) void {
     run.report(what, count, run.now() - started);
 }
 
+// --- crowd and cores ----------------------------------------------------------------------
+
+fn crowd(run: *Run, blocks: u32) i32 {
+    _ = Printf(run.dl, "crowd: %u blocks of 16 to 256 bytes held, every second given back\n", .{blocks});
+    const table = takeTable(run, blocks) orelse return noMemory(run, blocks * @sizeOf(?*anyopaque));
+    defer giveTable(run, table);
+    var count: usize = 0;
+    var started = run.now();
+    while (count < table.len and !run.stopped(count)) : (count += 1) {
+        table[count] = run.take(run.size(16, 256)) orelse break;
+    }
+    run.report("taken", count, run.now() - started);
+    const ran_out = count < table.len and !run.broken;
+    started = run.now();
+    var index: usize = 0;
+    var holes: usize = 0;
+    while (index < count) : (index += 2) {
+        run.give(table[index]);
+        table[index] = null;
+        holes += 1;
+    }
+    run.report("every second given back", holes, run.now() - started);
+    var pairs: u32 = 0;
+    started = run.now();
+    while (!ran_out and pairs < crowd_pairs and !run.stopped(pairs)) : (pairs += 1) {
+        const block = run.take(run.size(16, 4096)) orelse break;
+        run.give(block);
+    }
+    run.report("pairs of 16 to 4096 bytes beside them", @as(u64, pairs) * 2, run.now() - started);
+    // The rest side by side in the table, shuffled before the clock runs.
+    var kept: usize = 0;
+    for (table[0..count]) |slot| {
+        const block = slot orelse continue;
+        table[kept] = block;
+        kept += 1;
+    }
+    shuffle(run, table[0..kept]);
+    started = run.now();
+    for (table[0..kept]) |block| run.give(block);
+    run.report("the rest given back in a random order", kept, run.now() - started);
+    if (ran_out) return noMemory(run, 256);
+    return dos.RETURN_OK;
+}
+
+/// What each core's part of `cores` is given: its own blocks, side by
+/// side in one table.
+const Lanes = struct {
+    sys: *ExecBase,
+    rounds: u32,
+    table: []?*anyopaque,
+    /// A part found no memory.
+    short: bool = false,
+};
+
+fn cores(run: *Run, rounds: u32) i32 {
+    const count = run.sys.CoreCount();
+    _ = Printf(run.dl, "cores: a block of 256 given back and taken again, on one core and on %u at once\n", .{count});
+    const table = takeTable(run, count * lane_blocks) orelse return noMemory(run, count * lane_blocks * @sizeOf(?*anyopaque));
+    defer giveTable(run, table);
+    var lanes = Lanes{ .sys = run.sys, .rounds = rounds, .table = table };
+    var started = run.now();
+    _ = run.sys.ShareWork(lane, &lanes, 1);
+    run.report("rounds on one core", @as(u64, rounds) * 2, run.now() - started);
+    if (count > 1 and !lanes.short) {
+        started = run.now();
+        const parts = run.sys.ShareWork(lane, &lanes, count);
+        const nanos = run.now() - started;
+        var what: [64]u8 = undefined;
+        const label = std.fmt.bufPrintZ(&what, "rounds on each of {d} cores at once", .{parts}) catch unreachable;
+        run.report(label.ptr, @as(u64, rounds) * 2, nanos);
+        run.report("  all of them", @as(u64, rounds) * 2 * parts, nanos);
+    }
+    if (lanes.short) return noMemory(run, 4096);
+    return dos.RETURN_OK;
+}
+
+/// One core's part of `cores`: its blocks taken, `rounds` times one of
+/// them given back and taken again, then all given back.
+fn lane(data: ?*anyopaque, part: u32, parts: u32) callconv(.c) void {
+    _ = parts;
+    const lanes: *Lanes = @ptrCast(@alignCast(data.?));
+    const sys = lanes.sys;
+    const blocks = lanes.table[part * lane_blocks ..][0..lane_blocks];
+    var random: u64 = 0x9E37_79B9_7F4A_7C15 *% (@as(u64, part) + 1) | 1;
+    for (blocks) |*slot| slot.* = sys.AllocVec(sizeOf(&random, 16, 4096), exec.MEMF_ANY);
+    var round: u32 = 0;
+    while (round < lanes.rounds) : (round += 1) {
+        const slot = &blocks[@intCast(nextOf(&random) % lane_blocks)];
+        sys.FreeVec(slot.*);
+        slot.* = sys.AllocVec(sizeOf(&random, 16, 4096), exec.MEMF_ANY);
+        if (slot.* == null) lanes.short = true;
+    }
+    for (blocks) |*slot| {
+        sys.FreeVec(slot.*);
+        slot.* = null;
+    }
+}
+
 // --- the rest -----------------------------------------------------------------------------
+
+fn nextOf(random: *u64) u64 {
+    random.* ^= random.* << 13;
+    random.* ^= random.* >> 7;
+    random.* ^= random.* << 17;
+    return random.*;
+}
+
+/// From `least` to `most` (powers of two), each power as likely.
+fn sizeOf(random: *u64, comptime least: u32, comptime most: u32) u32 {
+    const low = std.math.log2_int(u32, least);
+    const high = std.math.log2_int(u32, most);
+    const power: u5 = @intCast(low + nextOf(random) % (high - low));
+    const base = @as(u32, 1) << power;
+    return base + @as(u32, @intCast(nextOf(random) % base));
+}
+
+fn shuffle(run: *Run, table: []?*anyopaque) void {
+    var index = table.len;
+    while (index > 1) {
+        index -= 1;
+        const other: usize = @intCast(run.next() % (index + 1));
+        std.mem.swap(?*anyopaque, &table[index], &table[other]);
+    }
+}
 
 /// A table of `count` blocks, empty.
 fn takeTable(run: *Run, count: usize) ?[]?*anyopaque {

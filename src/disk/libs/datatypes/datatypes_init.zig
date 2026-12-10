@@ -33,8 +33,15 @@ pub const LIBRARY_VERSION = 1;
 /// 4: bytes in memory with a name are tried by it, then by what they hold.
 /// 5: `DTST_RAM`, an empty object of a group's class or of the one
 /// `DTA_BaseName` names; `DTST_MEMORY` is 5, `DTST_HOTLINK` 4.
-pub const LIBRARY_REVISION = 5;
-const BUILD_DATE = "19.11.2026";
+/// 6: `DTA_SourceAddress`, `DTA_FetchHook` and `DTA_Link`, for every
+/// class; an object is given back only once its layout process has let
+/// go of it, as `DisposeDTObject` always said.
+/// 7: a form sent through the program, for every class: `DTA_LinkMethod`,
+/// `DTA_LinkBody`, `DTA_LinkBodyLength` and `DTA_LinkType` beside
+/// `DTA_Link`, read at the object's gadget-up - `"GET"` and no body from
+/// a class with no forms.
+pub const LIBRARY_REVISION = 9;
+const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

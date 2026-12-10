@@ -20,17 +20,22 @@ const softStyles = _text.softStyles;
 /// ```
 ///
 /// SINCE: 0.11, UTF-8 since 0.38, fallback fonts since 0.40, glyphs made
-/// when wanted since 0.41, text a font shapes since 0.42. LVO -136.
+/// when wanted since 0.41, text a font shapes since 0.42, letter and
+/// word spacing since 0.58 (counted as `Text` puts it), text read from
+/// right to left since 0.61, text in a column since 0.65, text set from
+/// advances in 64ths since 0.67. LVO -136.
 ///
 /// INPUTS:
-/// - `rp` - the RastPort. Its font and text style decide the answer.
+/// - `rp` - the RastPort. Its font, text style, text direction and text
+///   orientation decide the answer.
 /// - `string` - the text, UTF-8, as `Text` takes it.
 /// - `count` - its length in bytes.
 ///
 /// RESULT:
 /// The pixels `Text` would move the point along. The style counts: bold
 /// and extended each widen a character. With no font set the answer is 0
-/// and the error is `GERR_NO_FONT`.
+/// and the error is `GERR_NO_FONT`; for a text in a column that could
+/// not be laid out, 0 and `GERR_NO_MEMORY`.
 ///
 /// BEHAVIOR:
 /// The characters' advances added up, each as its glyph gives it, so a
@@ -51,6 +56,25 @@ const softStyles = _text.softStyles;
 /// nothing. So the lengths of a text's pieces do not add up to the
 /// length of the text; `TextOffsetToX` says where in it a piece starts.
 ///
+/// A text read from right to left (`RPTAG_TextDirection`) is laid out
+/// as `Text` draws it - shaped so, its mirrored characters as their
+/// mirror images - and the answer is how far the point moves to the
+/// left.
+///
+/// A text in a column (`RPTAG_TextOrientation`, since 0.65) is laid out
+/// as `Text` sets it there, and the answer is how far the point moves
+/// along the column: down it, or up it for a text read from right to
+/// left or `TEXTORIENT_SIDEWAYS_LEFT`. An upright glyph counts its
+/// advance down the column, and bold and extended widen it across, not
+/// along.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is as wide as `Text` draws it from where its point stands: the
+/// whole pixels from the column its start rounds to to the one its end
+/// rounds to, which with the point's fraction (`RPTAG_TextFraction`) may
+/// be one more or less than the same text from a whole pixel.
+/// `TextLength64` answers how far the point moves, exactly.
+///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
 ///   another task makes a glyph of the same font, and for a moment while
@@ -68,7 +92,8 @@ const softStyles = _text.softStyles;
 /// copy of them for the next call with the same text (since 0.55).
 ///
 /// BUGS:
-/// None known.
+/// A text in a column of more than a megabyte, which is not laid out,
+/// is measured as 0 (`GERR_NO_MEMORY`).
 ///
 /// SEE ALSO:
 /// `TextExtent`, `TextFit`, `TextOffsetToX`, `Text`
@@ -83,5 +108,9 @@ pub fn TextLength(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
         rp.last_error = graphics.GERR_NO_FONT;
         return 0;
     };
-    return _text.measure(gb, font, rp.text_style, string, count).width;
+    const room = _text.measure(gb, font, rp.text_style, string, count, _text.spacingOf(rp), _text.wayOf(rp)) orelse {
+        rp.last_error = graphics.GERR_NO_MEMORY;
+        return 0;
+    };
+    return room.width;
 }

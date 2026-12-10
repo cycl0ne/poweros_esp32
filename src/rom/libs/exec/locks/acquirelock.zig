@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! AcquireLock: a spinlock taken, spinning while another core holds it.
 
+const std = @import("std");
 const sdk = @import("sdk");
 const _locks = @import("_locks.zig");
 const _interrupt = @import("../interrupt/_interrupt.zig");
@@ -27,8 +28,11 @@ const Lock = sdk.exec.Lock;
 /// Task switching on this core stops first - on this core only: the other
 /// core goes on - and a `LOCKF_INTERRUPT` lock is taken inside `Disable`
 /// as well, which masks this core's interrupts and holds off the other
-/// core's; both last until `ReleaseLock`. Then the lock is
-/// taken, or tried again until it is free. A lock this very core holds
+/// core's; both last until `ReleaseLock`. Then the lock is taken, or
+/// tried again once it is seen free: a core waiting for it reads it, and
+/// only a lock that reads free is tried (since exec 1.52) - a try takes
+/// the lock's cache line from the core that holds it, and many cores
+/// trying at once made each hand-over slow. A lock this very core holds
 /// already - taken by the code an interrupt interrupted, or by a task
 /// that waited while holding it - would never come free: that is a dead
 /// end (`AN_LockDeadlock`), not a spin.
@@ -73,9 +77,16 @@ pub fn AcquireLock(base: *ExecBase, lock: *Lock) void {
     // Free and taken in the first stretch, as nearly always.
     if (_locks.takeLock(base, lock, true, where)) return;
     const here = _locks.heldHere(base);
-    while (!_locks.compareAndSet(base, &lock.state, 0, here)) {
+    while (true) {
+        // Read until it is free, and tried only then: a try takes the
+        // line from the core that holds it.
+        const state = @atomicLoad(u32, &lock.state, .monotonic);
+        if (state == 0) {
+            if (_locks.compareAndSet(base, &lock.state, 0, here)) break;
+            continue;
+        }
         // Held on this very core: nothing here can let it go.
-        if (@atomicLoad(u32, &lock.state, .monotonic) == here) {
+        if (state == here) {
             _locks.deadlock(base, lock, where);
             // Reached only where a dead end comes back: the host tests.
             _locks.releaseCore(base, lock);
@@ -84,6 +95,7 @@ pub fn AcquireLock(base: *ExecBase, lock: *Lock) void {
         // Spinning with the interrupts perhaps masked: a core that holds
         // this one still is answered from here.
         _interrupt.interrupt_hardware.park_if_asked();
+        std.atomic.spinLoopHint();
     }
     _locks.noteTaken(base, lock);
 }

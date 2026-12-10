@@ -30,6 +30,7 @@ fn typed(kb: *KeymapBase, map: *const km.KeyMap, code: u32, qualifier: u32, buff
 test "inscript: the two Devanagari levels, the US layout on alt, the conjunct keys" {
     try kexec.setUp();
     defer kexec.deinit();
+    _ = try host.unicode.makeForTests();
     const made = kexec.InitResident(kexec.SysBase, &host.keymap.keymap_library_tag, null) orelse return error.NoKeymap;
     const library: *exec.Library = @ptrCast(@alignCast(made));
     const sys = kexec.SysBase.iface();
@@ -92,6 +93,7 @@ test "inscript: the two Devanagari levels, the US layout on alt, the conjunct ke
     sys.CloseLibrary(kb.lib());
     kexec.Remove(kexec.SysBase, &library.node);
     kexec.freeLibraryMemory(kexec.SysBase, library);
+    host.unicode.freeForTests();
     try kexec.expectNoLeaks();
 }
 

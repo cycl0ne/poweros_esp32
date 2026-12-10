@@ -230,7 +230,8 @@ fn listening(stack: *StackBase, listener: *Socket, seg: *const Segment, header: 
     }
     const owner = listener.owner orelse return;
     const child = _socket.createIn(stack, owner, bsd.SOCK_STREAM, bsd.IPPROTO_TCP) orelse return;
-    if (!_tcp.create(stack, child)) return _socket.free(stack, child);
+    // Its rings are as long as the listener's SO_SNDBUF and SO_RCVBUF say.
+    if (!_tcp.create(stack, child, listener.send_limit, listener.receive_limit)) return _socket.free(stack, child);
     const tcb = _tcp.of(child);
     child.local_address = header.destination;
     child.local_port = listener.local_port;

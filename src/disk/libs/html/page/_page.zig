@@ -1,0 +1,2171 @@
+// SPDX-License-Identifier: MIT
+//! What the page calls share: a page as the library holds it - the
+//! module's page (`engine/page/`), the libraries it was made with, open
+//! for as long as it lives, and the two seams over them: css.library's
+//! calls for its styles, and diskfont.library's fonts, measured and
+//! drawn by graphics.library, for its text. unicode.library, open with
+//! them, says what each character is and where a text breaks.
+//!
+//! **A font** is the one a style's `font-family` list asks for, found as
+//! svg.datatype finds it: CSS's generic families as font.prefs names
+//! them (`GenericFamily`), any other by its fonts' own name or its
+//! contents file's (`FindFamily`), and Arial, Helvetica, Times New Roman
+//! and Courier New - and their stand-ins' names - as the generic family
+//! the disk's fonts are drawn to the widths of, where the disk has no
+//! family of the name. When the list names nothing the disk has, the
+//! page's text is in the serif family, as a browser's is. It is opened
+//! as a TextFont at the size the style asks, to the 64th of a pixel,
+//! in the face its weight, width and slant ask (`OpenDiskFont` with
+//! `DFA_Em`), and every width is graphics' own, so what is laid out is
+//! what is drawn. The gap between lines, the heights of an x and a
+//! capital and the lines a text is decorated with are its outline's,
+//! from truetype.library; a font whose `OS/2` table asks to be set by
+//! its typographic measures (`USE_TYPO_METRICS`) has its line's ascent,
+//! descent and gap from those, as Chrome sets it (1.53). Where the disk
+//! has no font for a text at all, not even a serif, it is in the ROM's
+//! font, at 8 or 16 rows.
+//!
+//! **Bidirectional text**: the levels of a block's text are
+//! truetypeshaping.library's (`BidiLevels`, 1.11), opened the first
+//! time a page has text that is not all read from left to right; a run
+//! read from right to left is measured and drawn so by graphics
+//! (`RPTAG_TextDirection`, 0.61). Without truetypeshaping.library a
+//! page's text is read from left to right.
+//!
+//! **Hyphenation**: text whose style asks for it (`hyphens: auto`) is
+//! hyphenated by its language's patterns, as locale.library's
+//! `Hyphenate` (1.10) finds them in LOCALE:Hyphenation; the library is
+//! opened the first time a page asks it (1.51). Without it, or before
+//! 1.10, no text is hyphenated so, and where a language has no
+//! patterns, its text is not.
+
+const std = @import("std");
+const mem = std.mem;
+const sdk = @import("sdk");
+const css = sdk.css;
+const html = sdk.html;
+const graphics = sdk.graphics;
+const diskfont = sdk.diskfont;
+const truetype = sdk.truetype;
+const utility = sdk.utility;
+const http = sdk.http;
+const exec = sdk.exec;
+const rtg = sdk.rtg;
+const CSSBase = sdk.interface.css.CSSBase;
+const GraphicsBase = sdk.interface.graphics.GraphicsBase;
+const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
+const TrueTypeBase = sdk.interface.truetype.TrueTypeBase;
+const UtilityBase = sdk.interface.utility.UtilityBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
+const DosBase = sdk.interface.dos.DosBase;
+const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
+const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
+const VectorBase = sdk.interface.vector.VectorBase;
+const RegExpBase = sdk.interface.regexp.RegExpBase;
+const regexp = sdk.regexp;
+const LocaleBase = sdk.interface.locale.LocaleBase;
+const locale = sdk.locale;
+const TimerBase = sdk.interface.timer.TimerBase;
+const timer = sdk.devices.timer;
+const vector = sdk.vector;
+const truetypeshaping = sdk.truetypeshaping;
+const datatypes = sdk.datatypes;
+const dtc = datatypes.datatypesclass;
+const pic = datatypes.pictureclass;
+const intuition = sdk.intuition;
+const dos = sdk.dos;
+const font_prefs = sdk.prefs.font;
+const engine = @import("html");
+pub const seam = engine.page_seam;
+const _base = @import("../html_base.zig");
+const HTMLBase = _base.HTMLBase;
+const _webfont = @import("_webfont.zig");
+const _runs = @import("_runs.zig");
+const _measures = @import("_measures.zig");
+const heap_mod = @import("heap");
+const _look = @import("_look.zig");
+
+/// The first revisions with what a page takes: css.library's MathML -
+/// `math-depth`, `math-style`, `font-size: math` scaled by what the font
+/// hook says (`css.FontMetrics.script_scale_down`, 1.26) -, its shadow
+/// trees of a page's own (`CSSA_Tree`, `css.Element.shadow_tree` and
+/// `slotted`, 1.25), its
+/// `hyphenate-limit-chars` at the end of `css.Text` (1.24), its room for
+/// `0` set upright (`css.FontMetrics.zero_upright`, filled by the font
+/// hook, 1.22), its text of
+/// East Asia at the end of `css.Text` (`text_combine_upright`, the ruby's
+/// and the emphasis marks' properties, 1.21 - a restyle compares the whole
+/// group), its transforms
+/// in three dimensions (`css.Effects`' `perspective`, `transform_style`,
+/// `backface_visibility`, read by html.library 1.21: 1.20), its states
+/// that reach (`StateEffects`) and its walks begun again
+/// (`RestartCascade`, 1.14), its own fonts of a page (`FontFace`, 1.12)
+/// and diskfont.library's fonts added from memory (`AddFontData`, 1.19);
+/// css.library's fields, pointer and scrolling (`css.UI`, 1.11), its grids (`css.Grid`, 1.10),
+/// its effects (1.9), `align-content: safe` and the display before a box
+/// was made a block (1.8), diskfont.library's faces at an em (1.17),
+/// graphics.library's text read from right to left (0.61), with its
+/// pictures again and again (`TilePixelArray`, 0.60) and its fonts
+/// described by tags (0.59).
+pub const CSS_REVISION = 26;
+/// The first css.library that runs animations and transitions: the
+/// cascade reads `css.Element`'s times, and starts transitions.
+pub const TRANSITIONS_REVISION = 17;
+pub const DISKFONT_REVISION = 19;
+pub const GRAPHICS_REVISION = 61;
+/// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
+pub const DATATYPES_REVISION = 2;
+/// The levels of bidirectional text (`BidiLevels`).
+pub const TRUETYPESHAPING_REVISION = 11;
+/// A gradient's colours mixed as CSS mixes them (`PAINTF_SPACE`).
+pub const VECTOR_REVISION = 6;
+/// An image painted where a plane with depth is seen
+/// (`PAINTF_PROJECTIVE`): a 3D transform drawn as it is; before it, by its
+/// 2D part.
+pub const VECTOR_PROJECTIVE_REVISION = 7;
+/// A layer that keeps its alpha (`BMTAG_Alpha`), for a page's effects;
+/// a page is drawn without them on graphics before it.
+pub const GRAPHICS_ALPHA_REVISION = 63;
+/// The glyphs a text is drawn with told (`TextGlyphs`), for a page's
+/// text stroked (`-webkit-text-stroke`); drawn without its stroke on
+/// graphics before it.
+pub const GRAPHICS_GLYPHS_REVISION = 64;
+/// Text set from its advances in 64ths of a pixel
+/// (`RPTAG_FractionalText`, `TextLength64`), measured and drawn as a
+/// browser sets it (1.50); in whole pixels on graphics before it.
+pub const GRAPHICS_FRACTIONAL_REVISION = 67;
+/// Words hyphenated by their language (`Hyphenate`), for `hyphens:
+/// auto`; none before it.
+pub const LOCALE_REVISION = 10;
+
+/// Whether graphics sets text from advances in 64ths of a pixel.
+pub fn fractional(gb: *GraphicsBase) bool {
+    const gfx = gb.lib();
+    return gfx.version != graphics.GRAPHICS_VERSION or gfx.revision >= GRAPHICS_FRACTIONAL_REVISION;
+}
+
+/// How far `text` moves the point on `rp`, in 64ths of a pixel: its
+/// advances unrounded where graphics sets them so (`TextLength64`),
+/// else its whole pixels.
+pub fn lengthOf(gb: *GraphicsBase, rp: *graphics.RastPort, text: []const u8) i32 {
+    if (text.len == 0) return 0;
+    if (fractional(gb)) return gb.TextLength64(rp, text.ptr, @intCast(text.len));
+    return gb.TextLength(rp, text.ptr, @intCast(text.len)) * seam.unit;
+}
+
+/// The whole pixel a RastPort's cursor goes to for a text drawn from
+/// `at`, in 64ths of a pixel: the one at or before it where graphics
+/// sets text from 64ths - the rest is the point's fraction past it
+/// (`placeFraction`) -, else the one `at` rounds to.
+pub fn cursorOf(gb: *GraphicsBase, at: i32) i32 {
+    return if (fractional(gb)) @divFloor(at, seam.unit) else pixels(at);
+}
+
+/// The 64ths of a pixel `rp`'s point stands past its cursor (`cursorOf`)
+/// for a text drawn from `at`, set (`RPTAG_TextFraction`, graphics 0.67):
+/// each glyph then lands on the pixel its place on the page rounds to,
+/// as a browser draws it (1.50). After `Move`, which sets it to 0;
+/// nothing on a graphics before 0.67.
+pub fn placeFraction(gb: *GraphicsBase, rp: *graphics.RastPort, at: i32) void {
+    if (!fractional(gb)) return;
+    gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intCast(@mod(at, seam.unit)) }, .{} });
+}
+
+/// `rp`'s point put `at` 64ths of a pixel along a line, on the row
+/// `baseline` (`cursorOf`, `placeFraction`).
+pub fn moveAlong(gb: *GraphicsBase, rp: *graphics.RastPort, at: i32, baseline: i32) void {
+    gb.Move(rp, cursorOf(gb, at), baseline);
+    placeFraction(gb, rp, at);
+}
+
+/// `rp`'s point put in the column `x`, `at` 64ths of a pixel down it
+/// (`cursorOf`, `placeFraction`).
+pub fn moveDown(gb: *GraphicsBase, rp: *graphics.RastPort, x: i32, at: i32) void {
+    gb.Move(rp, x, cursorOf(gb, at));
+    placeFraction(gb, rp, at);
+}
+
+/// A page as the library holds it.
+pub const Held = struct {
+    hb: *HTMLBase,
+    document: *const html.Document,
+    page: *engine.page.Page,
+    cb: *CSSBase,
+    gb: *GraphicsBase,
+    db: *DiskfontBase,
+    /// For the measures only an outline has; null without truetype.library.
+    tb: ?*TrueTypeBase,
+    ub: *UtilityBase,
+    unicode_base: *UnicodeBase,
+    /// What text is measured on: a RastPort on a pixel of its own.
+    rp: *graphics.RastPort,
+    pixel: u32 = 0,
+    surface: rtg.Surface = .{},
+    screen: html.Screen = .{},
+    fetch: ?*const html.FetchHook = null,
+    /// The bytes of `data:` addresses fetched and not yet released,
+    /// decoded here and not by the hook.
+    decoded: [4]?[]u8 = @splat(null),
+    look: u32 = html.HTMLLOOK_SYSTEM,
+    /// The user's sheet, copied.
+    user_sheet: ?[]u8 = null,
+    /// The families of the system's look, as font.prefs names them.
+    document_family: [font_prefs.value_len:0]u8 = @splat(0),
+    code_family: [font_prefs.value_len:0]u8 = @splat(0),
+    /// What the page found on FONTS: and the faces it opened, kept for
+    /// its other fonts.
+    found: Found = .{},
+    /// The files of its own fonts, fetched (`_webfont.zig`, 1.7).
+    web: _webfont.Fonts = .{},
+    font_hook: css.FontHook = .{ .function = fontHook },
+    /// datatypes.library, opened for the first picture the page names;
+    /// null before, and where it cannot be.
+    dt: ?*DataTypesBase = null,
+    dt_tried: bool = false,
+    /// truetypeshaping.library, opened for the first text not all read
+    /// from left to right; null before, and where it cannot be.
+    tsb: ?*TrueTypeShapingBase = null,
+    tsb_tried: bool = false,
+    /// vector.library, opened for the first page drawn with effects -
+    /// rounded corners, gradients, shadows, groups -; null before, and
+    /// where it cannot be.
+    vb: ?*VectorBase = null,
+    vb_tried: bool = false,
+    /// regexp.library, opened for the first field with a `pattern`;
+    /// null before, and where it cannot be. Its patterns compiled, the
+    /// last few, kept with their sources, one that does not compile too;
+    /// both under `lazy`.
+    rb: ?*RegExpBase = null,
+    rb_tried: bool = false,
+    patterns: [most_patterns]Pattern = @splat(.{}),
+    patterns_next: u32 = 0,
+    /// locale.library, opened for the first word to be hyphenated by its
+    /// language; null before, and where it cannot be (1.51). Opened
+    /// under `lazy`.
+    lb: ?*LocaleBase = null,
+    lb_tried: bool = false,
+    /// Held a moment while what a drawing makes the first time it needs
+    /// it is made - vector.library opened, a picture turned (1.23):
+    /// several tasks may draw the page at once.
+    lazy: exec.SignalSemaphore = undefined,
+    /// The outlines of the fonts the page's stroked text and its text in
+    /// colour are drawn from, opened as it is painted (1.23).
+    outlines: Outlines = .{},
+    /// The outlines of the fonts its formulas are laid out by - their
+    /// MATH tables, their glyphs by number (`seam.Fonts.table`, 1.53) -,
+    /// opened as the page is laid out, on the task that lays it out: one
+    /// stays open as long as its font.
+    math_outlines: Outlines = .{},
+    /// The layers of the groups that move, kept as drawn (`HDPL_MOVING`).
+    kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
+    /// What its texts measured in the faces it keeps (`measure`).
+    measures: _measures.Measures = .{},
+    /// The memory of its page in the engine: all it holds, given back
+    /// with it (1.8).
+    heap: heap_mod.Heap = undefined,
+    /// timer.device, for the page's time - its animations' and
+    /// transitions' (1.12) -: the E-clock, in microseconds since the
+    /// page was made. Not open, and the time stands still at 0, as in
+    /// the host tests.
+    clock: timer.TimeRequest = .{},
+    clock_open: bool = false,
+    clock_start: u64 = 0,
+    /// The user wants less motion (`HPA_ReducedMotion`).
+    reduced_motion: bool = false,
+};
+
+/// The E-clock now, in microseconds; 0 without timer.device.
+fn eclock(h: *const Held) u64 {
+    if (!h.clock_open) return 0;
+    const tb: *TimerBase = @ptrCast(@alignCast(h.clock.node.device.?));
+    var value: timer.EClockVal = .{};
+    const rate = tb.ReadEClock(&value);
+    if (rate == 0) return 0;
+    const ticks = value.toTicks();
+    return ticks / rate * 1_000_000 + ticks % rate * 1_000_000 / rate;
+}
+
+/// timer.device opened for the page's time; where it cannot be, the time
+/// stands still.
+pub fn openClock(h: *Held) void {
+    const sys = h.hb.sys_base;
+    if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &h.clock.node, 0) != 0) return;
+    h.clock_open = true;
+    h.clock_start = eclock(h);
+}
+
+pub fn closeClock(h: *Held) void {
+    if (!h.clock_open) return;
+    h.hb.sys_base.CloseDevice(&h.clock.node);
+    h.clock_open = false;
+}
+
+/// What tells the engine's page its time, in seconds.
+pub fn seconds(h: *Held) seam.Seconds {
+    return .{ .context = h, .now = secondsNow };
+}
+
+fn secondsNow(context: ?*anyopaque) f64 {
+    const h: *Held = @ptrCast(@alignCast(context.?));
+    if (!h.clock_open) return 0;
+    return @as(f64, @floatFromInt(eclock(h) -% h.clock_start)) / 1_000_000;
+}
+
+/// The memory of the page in the engine: its heap (1.8).
+pub fn pageMemoryOf(h: *Held) engine.memory.Memory {
+    return .{ .context = &h.heap, .allocFn = heap_mod.Heap.alloc, .freeFn = heap_mod.Heap.free };
+}
+
+pub fn heldOf(page: *html.Page) *Held {
+    return @ptrCast(@alignCast(page));
+}
+
+pub fn heldOfConst(page: *const html.Page) *const Held {
+    return @ptrCast(@alignCast(page));
+}
+
+/// The libraries a page takes opened, each at the revision it needs;
+/// false, with none left open, where one cannot be.
+pub fn openLibraries(h: *Held) bool {
+    const sys = h.hb.sys_base;
+    const css_lib = sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return false;
+    const gfx_lib = sys.OpenLibrary(graphics.GRAPHICSNAME, graphics.GRAPHICS_VERSION) orelse {
+        sys.CloseLibrary(css_lib);
+        return false;
+    };
+    const df_lib = sys.OpenLibrary(diskfont.DISKFONTNAME, diskfont.DISKFONT_VERSION) orelse {
+        sys.CloseLibrary(gfx_lib);
+        sys.CloseLibrary(css_lib);
+        return false;
+    };
+    const ut_lib = sys.OpenLibrary(utility.UTILITYNAME, 0) orelse {
+        sys.CloseLibrary(df_lib);
+        sys.CloseLibrary(gfx_lib);
+        sys.CloseLibrary(css_lib);
+        return false;
+    };
+    const unicode_lib = sys.OpenLibrary(sdk.unicode.UNICODENAME, 1) orelse {
+        sys.CloseLibrary(ut_lib);
+        sys.CloseLibrary(df_lib);
+        sys.CloseLibrary(gfx_lib);
+        sys.CloseLibrary(css_lib);
+        return false;
+    };
+    const too_old = (css_lib.version == css.CSS_VERSION and css_lib.revision < CSS_REVISION) or
+        (gfx_lib.version == graphics.GRAPHICS_VERSION and gfx_lib.revision < GRAPHICS_REVISION) or
+        (df_lib.version == diskfont.DISKFONT_VERSION and df_lib.revision < DISKFONT_REVISION);
+    if (too_old) {
+        sys.CloseLibrary(unicode_lib);
+        sys.CloseLibrary(ut_lib);
+        sys.CloseLibrary(df_lib);
+        sys.CloseLibrary(gfx_lib);
+        sys.CloseLibrary(css_lib);
+        return false;
+    }
+    h.cb = @ptrCast(css_lib);
+    h.gb = @ptrCast(gfx_lib);
+    h.db = @ptrCast(df_lib);
+    h.ub = @ptrCast(ut_lib);
+    h.unicode_base = @ptrCast(unicode_lib);
+    h.tb = if (sys.OpenLibrary(truetype.TRUETYPENAME, truetype.TRUETYPE_VERSION)) |l| @ptrCast(l) else null;
+    return true;
+}
+
+pub fn closeLibraries(h: *Held) void {
+    const sys = h.hb.sys_base;
+    for (&h.patterns) |*kept| forgetPattern(h, kept);
+    if (h.rb) |rb| sys.CloseLibrary(rb.lib());
+    if (h.lb) |lb| sys.CloseLibrary(lb.lib());
+    if (h.vb) |vb| sys.CloseLibrary(@ptrCast(@alignCast(vb)));
+    if (h.tsb) |tsb| sys.CloseLibrary(@ptrCast(@alignCast(tsb)));
+    if (h.dt) |dt| sys.CloseLibrary(@ptrCast(@alignCast(dt)));
+    if (h.tb) |tb| sys.CloseLibrary(@ptrCast(@alignCast(tb)));
+    sys.CloseLibrary(h.unicode_base.lib());
+    sys.CloseLibrary(@ptrCast(@alignCast(h.ub)));
+    sys.CloseLibrary(@ptrCast(@alignCast(h.db)));
+    sys.CloseLibrary(@ptrCast(@alignCast(h.gb)));
+    sys.CloseLibrary(@ptrCast(@alignCast(h.cb)));
+}
+
+/// The RastPort text is measured on: a pixel of the Held's own, its
+/// text set from advances in 64ths (graphics.library 0.67, 1.50).
+pub fn makeMeasurer(h: *Held) bool {
+    h.surface = .{ .pixels = @ptrCast(&h.pixel), .width = 1, .height = 1, .pitch = 4, .size_bytes = 4, .format = .bgra32 };
+    const tags = [_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&h.surface) },
+        .{ .tag = graphics.RPTAG_FractionalText, .data = 1 },
+        .{},
+    };
+    h.rp = h.gb.CreateRastPortTagList(&tags) orelse return false;
+    return true;
+}
+
+// --- the styling seam ----------------------------------------------------------
+
+pub fn styler(h: *Held) seam.Styler {
+    return .{ .context = h, .vtable = &styler_vtable };
+}
+
+const styler_vtable = seam.Styler.VTable{
+    .parseSheet = parseSheet,
+    .disposeSheet = disposeSheet,
+    .parseDeclarations = parseDeclarations,
+    .parseHints = parseHints,
+    .disposeDeclarations = disposeDeclarations,
+    .createCascade = createCascade,
+    .disposeCascade = disposeCascade,
+    .addSheet = addSheet,
+    .usesHas = usesHas,
+    .markWords = markWords,
+    .mark = mark,
+    .style = style,
+    .stylePseudo = stylePseudo,
+    .styleOver = styleOver,
+    .leave = leave,
+    .enterShadowTree = enterShadowTree,
+    .leaveShadowTree = leaveShadowTree,
+    .reset = reset,
+    .calc = calc,
+    .systemColour = systemColour,
+    .matchMedia = matchMedia,
+    .sourceSize = sourceSize,
+    .stateEffects = stateEffects,
+    .restart = restart,
+    .startTransitions = startTransitions,
+    .freeTransitions = freeTransitions,
+};
+
+fn cssOf(context: *anyopaque) *CSSBase {
+    const h: *Held = @ptrCast(@alignCast(context));
+    return h.cb;
+}
+
+fn parseSheet(context: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, tree: u32) ?*css.Sheet {
+    var media_z: [256:0]u8 = undefined;
+    var tags: [5]utility.TagItem = undefined;
+    var n: usize = 0;
+    tags[n] = .{ .tag = css.CSSA_Origin, .data = @intFromEnum(origin) };
+    n += 1;
+    if (tree != 0) {
+        tags[n] = .{ .tag = css.CSSA_Tree, .data = tree };
+        n += 1;
+    }
+    if (address) |a| {
+        tags[n] = .{ .tag = css.CSSA_Address, .data = @intFromPtr(a) };
+        n += 1;
+    }
+    if (media) |m| {
+        // A list too long for the room is taken as one for every medium.
+        if (m.len < media_z.len) {
+            @memcpy(media_z[0..m.len], m);
+            media_z[m.len] = 0;
+            tags[n] = .{ .tag = css.CSSA_Media, .data = @intFromPtr(&media_z) };
+            n += 1;
+        }
+    }
+    tags[n] = .{};
+    return cssOf(context).ParseSheetTagList(bytes.ptr, bytes.len, &tags);
+}
+fn disposeSheet(context: *anyopaque, sheet: *css.Sheet) void {
+    cssOf(context).DisposeSheet(sheet);
+}
+fn parseDeclarations(context: *anyopaque, text: []const u8) ?*css.Declarations {
+    return cssOf(context).ParseDeclarations(text.ptr, text.len);
+}
+fn parseHints(context: *anyopaque, hints: []const css.Hint) ?*css.Declarations {
+    return cssOf(context).ParseHints(hints.ptr, @intCast(hints.len));
+}
+fn disposeDeclarations(context: *anyopaque, d: *css.Declarations) void {
+    cssOf(context).DisposeDeclarations(d);
+}
+
+/// A cascade's tags from what the page is styled for.
+fn cascadeTags(settings: *const seam.Settings, tags: *[11]utility.TagItem) void {
+    tags.* = .{
+        .{ .tag = css.CSSA_Width, .data = @intFromFloat(@max(0, settings.width)) },
+        .{ .tag = css.CSSA_Height, .data = @intFromFloat(@max(0, settings.height)) },
+        .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(if (settings.dark) css.Scheme.dark else css.Scheme.light) },
+        .{ .tag = css.CSSA_Dpi, .data = @intFromFloat(@max(1, settings.dpi)) },
+        .{ .tag = css.CSSA_FontSize, .data = @intFromFloat(@max(1, settings.font_size)) },
+        .{ .tag = css.CSSA_MonospaceSize, .data = @intFromFloat(@max(1, settings.monospace_size)) },
+        .{ .tag = css.CSSA_Quirks, .data = @intFromBool(settings.quirks) },
+        if (settings.palette) |p| .{ .tag = css.CSSA_Palette, .data = @intFromPtr(p) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        if (settings.font_hook) |f| .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(f) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        .{ .tag = css.CSSA_ReducedMotion, .data = @intFromBool(settings.reduced_motion) },
+        .{},
+    };
+}
+
+fn createCascade(context: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
+    var tags: [11]utility.TagItem = undefined;
+    cascadeTags(settings, &tags);
+    return cssOf(context).CreateCascadeTagList(&tags);
+}
+fn disposeCascade(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).DisposeCascade(c);
+}
+fn addSheet(context: *anyopaque, c: *css.Cascade, sheet: *css.Sheet) bool {
+    return cssOf(context).AddSheet(c, sheet);
+}
+fn usesHas(context: *anyopaque, c: *css.Cascade) bool {
+    return cssOf(context).CascadeUsesHas(c);
+}
+fn markWords(context: *anyopaque, c: *css.Cascade) u32 {
+    return cssOf(context).CascadeMarkWords(c);
+}
+fn mark(context: *anyopaque, c: *css.Cascade, e: *const css.Element) bool {
+    return cssOf(context).MarkElement(c, e);
+}
+fn style(context: *anyopaque, c: *css.Cascade, e: *const css.Element) ?*const css.Style {
+    return cssOf(context).StyleElement(c, e);
+}
+fn stylePseudo(context: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const css.Style {
+    return cssOf(context).StylePseudo(c, @intFromEnum(pseudo));
+}
+fn styleOver(context: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
+    return cssOf(context).StyleOver(c, if (pseudo) |p| @intFromEnum(p) else css.CSSPE_NONE, up, parent);
+}
+fn leave(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).LeaveElement(c);
+}
+fn enterShadowTree(context: *anyopaque, c: *css.Cascade) bool {
+    return cssOf(context).EnterShadowTree(c, null);
+}
+fn leaveShadowTree(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).LeaveShadowTree(c);
+}
+fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
+    var tags: [11]utility.TagItem = undefined;
+    cascadeTags(settings, &tags);
+    cssOf(context).ResetCascade(c, &tags);
+}
+fn calc(context: *anyopaque, e: *const css.Calc, basis: f32) f32 {
+    return cssOf(context).CalcValue(e, basis);
+}
+fn systemColour(context: *anyopaque, c: *css.Cascade, element: *const css.Style, colour: css.SystemColour) u32 {
+    return cssOf(context).SystemColour(c, element, @intFromEnum(colour));
+}
+/// An attribute's words ended by a NUL, for a call that takes a C
+/// string; null for one longer than `room`.
+fn terminated(text: []const u8, room: []u8) ?[*:0]const u8 {
+    if (text.len >= room.len) return null;
+    @memcpy(room[0..text.len], text);
+    room[text.len] = 0;
+    return @ptrCast(room.ptr);
+}
+fn matchMedia(context: *anyopaque, c: *css.Cascade, query: []const u8) ?bool {
+    var room: [512]u8 = undefined;
+    return cssOf(context).MatchMediaA(c, terminated(query, &room) orelse return null);
+}
+fn sourceSize(context: *anyopaque, c: *css.Cascade, sizes: []const u8) ?f32 {
+    var room: [512]u8 = undefined;
+    const width = cssOf(context).SourceSizeA(c, terminated(sizes, &room) orelse return null);
+    return if (width >= 0) width else null;
+}
+fn stateEffects(context: *anyopaque, c: *css.Cascade, element: *const css.Element, states: css.ElementState) u32 {
+    return cssOf(context).StateEffects(c, element, &states);
+}
+fn restart(context: *anyopaque, c: *css.Cascade) void {
+    cssOf(context).RestartCascade(c);
+}
+/// css.library 1.17's: an older one transitions nothing.
+fn startTransitions(context: *anyopaque, c: *css.Cascade, e: *css.Element, before: *const css.Style, after: *const css.Style) bool {
+    const cb = cssOf(context);
+    if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < TRANSITIONS_REVISION) return false;
+    return cb.StartTransitions(c, e, before, after);
+}
+fn freeTransitions(context: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
+    cssOf(context).FreeTransitions(c, t);
+}
+
+// --- the system's look -------------------------------------------------------------
+
+/// The system's look for documents (decision B): font.prefs' DOCUMENT
+/// and CODE fonts - DEFAULT's and FIXED's where it names neither -, each
+/// the family CSS names and its em in pixels. Where font.prefs cannot be
+/// read or names none, the generic families at the standard's sizes.
+pub fn systemLook(h: *Held) engine.page.System {
+    var system = engine.page.System{};
+    const sys = h.hb.sys_base;
+    const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return system;
+    defer sys.CloseLibrary(dos_lib);
+    const read = sdk.prefs.loadWhole(sys, @ptrCast(dos_lib), font_prefs.ENV_FILE) orelse return system;
+    defer sys.FreeVec(read.ptr);
+    var line: font_prefs.Line = .{};
+    const words = sdk.prefs.firstLine(read) orelse return system;
+    if (font_prefs.parse(h.ub, words, &line) != null) return system;
+    if (systemFont(h, &line, .document, &h.document_family)) |f| {
+        system.document = f.family;
+        system.font_size = f.em;
+    }
+    if (systemFont(h, &line, .code, &h.code_family)) |f| {
+        system.code = f.family;
+        system.monospace_size = f.em;
+    }
+    return system;
+}
+
+const SystemFont = struct { family: []const u8, em: f32 };
+
+/// One of font.prefs' fonts: its family - the contents file's name
+/// without ".font", which `FindFamily` finds - and its em, whole pixels.
+/// An outline's rows are its ascender to its descender, so its em is
+/// that share of them; a bitmap font's rows are its em.
+fn systemFont(h: *Held, line: *const font_prefs.Line, which: font_prefs.Which, name: *[font_prefs.value_len:0]u8) ?SystemFont {
+    const text = line.get(which) orelse if (font_prefs.standIn(which)) |other| line.get(other) orelse return null else return null;
+    const attr = font_prefs.attrOf(text, name) orelse return null;
+    const rows: f32 = @floatFromInt(h.gb.FontRows(&attr));
+    var em = rows;
+    if (h.tb) |tb| {
+        if (h.db.OpenOutlineFontTagList(name, null)) |outline| {
+            defer h.db.CloseOutlineFont(outline);
+            var fm: truetype.FontMetrics = .{};
+            tb.FontMetrics(outline.outline, &fm);
+            const tall = fm.ascender - fm.descender;
+            if (fm.units_per_em > 0 and tall > 0) em = rows * @as(f32, @floatFromInt(fm.units_per_em)) / @as(f32, @floatFromInt(tall));
+        }
+    }
+    const full = mem.span(@as([*:0]const u8, name));
+    const family = if (std.ascii.endsWithIgnoreCase(full, ".font")) full[0 .. full.len - ".font".len] else full;
+    if (family.len == 0) return null;
+    return .{ .family = family, .em = @max(1, @round(em)) };
+}
+
+// --- the text seam ---------------------------------------------------------------
+
+pub fn fonts(h: *Held) seam.Fonts {
+    return .{ .context = h, .vtable = &fonts_vtable };
+}
+
+const fonts_vtable = seam.Fonts.VTable{
+    .open = openFont,
+    .close = closeFont,
+    .width = widthOf,
+    .levels = levelsOf,
+    .painted = painted,
+    .column = columnOf,
+    .table = tableIn,
+    .glyph = glyphOf,
+    .glyphBox = glyphBoxOf,
+    .ink = inkIn,
+};
+
+/// The outline a formula in `face` is laid out by (1.53): its font's,
+/// the face's first font - a page's own font's part that holds a space,
+/// the face of small capitals' own -, opened the first time; null for a
+/// font of bitmaps, or without truetype.library.
+fn mathOutline(h: *Held, face: *const Face) ?Outlines.Outline {
+    if (face.none or h.tb == null) return null;
+    if (h.math_outlines.of(face.font)) |o| return o;
+    h.math_outlines.open(h, face.font, face.font);
+    return h.math_outlines.of(face.font);
+}
+
+/// The bytes of a table of a face's outline (`seam.Fonts.table`).
+fn tableIn(context: *anyopaque, font: *anyopaque, tag: u32) ?[]const u8 {
+    return tableOf(@ptrCast(@alignCast(context)), @ptrCast(@alignCast(font)), tag);
+}
+
+/// The bytes of a table of `face`'s outline; null for a font of bitmaps,
+/// or without the table.
+pub fn tableOf(h: *Held, face: *const Face, tag: u32) ?[]const u8 {
+    const o = mathOutline(h, face) orelse return null;
+    var length: u32 = 0;
+    const bytes = h.tb.?.FontTable(o.held.?.outline, tag, &length) orelse return null;
+    return bytes[0..length];
+}
+
+/// The glyph of a character in a face's outline (`seam.Fonts.glyph`).
+fn glyphOf(context: *anyopaque, font: *anyopaque, char: u32) u32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const o = mathOutline(h, @ptrCast(@alignCast(font))) orelse return 0;
+    return h.tb.?.GlyphIndex(o.held.?.outline, char);
+}
+
+/// A glyph's advance and box in a face's outline, scaled to its em
+/// (`seam.Fonts.glyphBox`): the advance the fraction below a 64th
+/// dropped, as Blink takes a glyph's width, the box's sides each on the
+/// nearest 64th (`scaledBox`).
+fn glyphBoxOf(context: *anyopaque, font: *anyopaque, glyph: u32, box: *seam.Fonts.GlyphBox) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const o = mathOutline(h, @ptrCast(@alignCast(font))) orelse return false;
+    var m: truetype.GlyphMetrics = .{};
+    if (!h.tb.?.GlyphMetrics(o.held.?.outline, glyph, &m)) return false;
+    box.* = scaledBox(m, o.em, o.units_per_em);
+    return true;
+}
+
+/// How far the ink of a text reaches as it is drawn in a face
+/// (`seam.Fonts.ink`, 1.53): its glyphs as `Text` lays them out
+/// (`TextGlyphs`) - each run of a page's own font in its font, each
+/// glyph in the font of the chain it is of, a fallback's where the
+/// font lacks the character, mirrored where it is read from right to
+/// left -, each glyph's box in that font's outline at its em, its sides
+/// on the nearest 64th (`scaledBox`), where it is laid. False for a text of no ink, in a
+/// font of bitmaps, or without truetype.library.
+fn inkIn(context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *seam.Fonts.Ink) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (face.none or text.len == 0 or text.len > std.math.maxInt(u32)) return false;
+    const tb = h.tb orelse return false;
+    const memory = _base.memoryOf(h.hb);
+    var room: [64]graphics.TextGlyph = undefined;
+    var found = false;
+    var it = _runs.runs(h, face, text);
+    while (it.next()) |run| {
+        if (run.text.len == 0) continue;
+        const tags = [_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) },
+            .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft },
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{},
+        };
+        h.gb.SetRPAttrs(h.rp, &tags);
+        const count: u32 = @intCast(run.text.len);
+        const n = h.gb.TextGlyphs(h.rp, run.text.ptr, count, &room, room.len);
+        var glyphs: []graphics.TextGlyph = room[0..@min(n, room.len)];
+        var held: ?[]graphics.TextGlyph = null;
+        defer if (held) |more| memory.free(graphics.TextGlyph, more);
+        if (n > room.len) {
+            if (memory.alloc(graphics.TextGlyph, n)) |more| {
+                held = more;
+                glyphs = more[0..@min(h.gb.TextGlyphs(h.rp, run.text.ptr, count, more.ptr, n), n)];
+            }
+        }
+        for (glyphs) |g| {
+            h.math_outlines.open(h, g.font, run.font);
+            const o = h.math_outlines.of(g.font) orelse continue;
+            const outline = o.held.?.outline;
+            const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else tb.GlyphIndex(outline, g.which);
+            var m: truetype.GlyphMetrics = .{};
+            if (!tb.GlyphMetrics(outline, number, &m)) continue;
+            const b = scaledBox(m, o.em, o.units_per_em);
+            if (b.x_max <= b.x_min or b.y_max <= b.y_min) continue;
+            const ascent = b.y_max + g.y * seam.unit;
+            const descent = -(b.y_min + g.y * seam.unit);
+            if (found) {
+                reach.ascent = @max(reach.ascent, ascent);
+                reach.descent = @max(reach.descent, descent);
+            } else reach.* = .{ .ascent = ascent, .descent = descent };
+            found = true;
+        }
+    }
+    return found;
+}
+
+/// A glyph's measures in its font's units as 64ths, at an em of `em`
+/// 64ths in a font of `units_per_em` units to its em, worked out
+/// exactly: the advance truncated, each side of the box on the nearest
+/// 64th, the half away from 0 - as FreeType scales an outline's points
+/// (`FT_MulFix`) for Chrome, whose glyph boxes are those rounded out to
+/// whole pixels: STIX Two Math's circumflex at 11.2 pixels (716 64ths)
+/// rises from 6, not 5.984.
+pub fn scaledBox(m: truetype.GlyphMetrics, em: u32, units_per_em: u32) seam.Fonts.GlyphBox {
+    const of = struct {
+        fn of(v: i32, by: u32, per: u32, comptime how: enum { trunc, nearest }) i32 {
+            if (per == 0) return 0;
+            const n = @as(i64, v) * by;
+            const d: i64 = per;
+            const r = switch (how) {
+                .trunc => @divTrunc(n, d),
+                .nearest => if (n < 0) -@divTrunc(-n + @divTrunc(d, 2), d) else @divTrunc(n + @divTrunc(d, 2), d),
+            };
+            return @intCast(std.math.clamp(r, -1_000_000_000, 1_000_000_000));
+        }
+    }.of;
+    return .{
+        .advance = of(m.advance, em, units_per_em, .trunc),
+        .x_min = of(m.x_min, em, units_per_em, .nearest),
+        .y_min = of(m.y_min, em, units_per_em, .nearest),
+        .x_max = of(m.x_max, em, units_per_em, .nearest),
+        .y_max = of(m.y_max, em, units_per_em, .nearest),
+    };
+}
+
+/// The page painted: what drawing it takes made ready (`DrawPage`'s
+/// `ready`).
+fn painted(context: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    @import("drawpage.zig").ready(h);
+}
+
+/// The generic families diskfont.library's `GenericFamily` numbers, by
+/// CSS's: `system-ui` and the `ui-` ones as the nearest of them.
+fn genericOf(g: css.Generic) ?u32 {
+    return switch (g) {
+        .none, .emoji => null,
+        .serif, .ui_serif, .fangsong => diskfont.GENERIC_SERIF,
+        // The mathematics font font.prefs names (`MATH`, 1.53).
+        .math => diskfont.GENERIC_MATH,
+        .sans_serif, .system_ui, .ui_sans_serif, .ui_rounded => diskfont.GENERIC_SANS,
+        .monospace, .ui_monospace => diskfont.GENERIC_MONO,
+        .cursive => diskfont.GENERIC_CURSIVE,
+        .fantasy => diskfont.GENERIC_FANTASY,
+    };
+}
+
+/// The names the disk's generic families are drawn to the widths of, as
+/// svg.datatype takes them.
+const stand_ins = [_]struct { []const u8, u32 }{
+    .{ "arial", diskfont.GENERIC_SANS },
+    .{ "arialmt", diskfont.GENERIC_SANS },
+    .{ "helvetica", diskfont.GENERIC_SANS },
+    .{ "helvetica neue", diskfont.GENERIC_SANS },
+    .{ "arimo", diskfont.GENERIC_SANS },
+    .{ "times", diskfont.GENERIC_SERIF },
+    .{ "times new roman", diskfont.GENERIC_SERIF },
+    .{ "timesnewromanpsmt", diskfont.GENERIC_SERIF },
+    .{ "tinos", diskfont.GENERIC_SERIF },
+    .{ "courier", diskfont.GENERIC_MONO },
+    .{ "courier new", diskfont.GENERIC_MONO },
+    .{ "couriernewpsmt", diskfont.GENERIC_MONO },
+    .{ "cousine", diskfont.GENERIC_MONO },
+};
+
+pub fn standInOf(name: []const u8) ?u32 {
+    for (stand_ins) |s| {
+        if (std.ascii.eqlIgnoreCase(s[0], name)) return s[1];
+    }
+    return null;
+}
+
+/// The contents file of the family `font` asks for, and a NUL, into
+/// `into`; false where the disk has not even a serif. `math` set where it
+/// is the mathematics font's.
+fn familyOf(h: *Held, font: *const css.Font, into: []u8, taken: *?[]const u8, math: *bool) bool {
+    for (font.families[0..font.family_count]) |f| {
+        if (genericOf(f.generic)) |g| {
+            // A mathematics font the disk could not open once is not
+            // tried again (`Found.no_math`).
+            const missing = f.generic == .math and h.found.no_math;
+            if (!missing and h.found.family(h, null, g, into)) {
+                math.* = f.generic == .math;
+                return true;
+            }
+            // No mathematics font - a diskfont.library before 1.23 -: the
+            // serif, as Chrome takes its standard font for `math` where
+            // the system has none (1.53).
+            if (f.generic == .math and h.found.family(h, null, diskfont.GENERIC_SERIF, into)) return true;
+            continue;
+        }
+        if (f.generic != .none) continue;
+        taken.* = mem.span(f.name);
+        if (h.found.family(h, f.name, 0, into)) return true;
+        if (standInOf(mem.span(f.name))) |g| {
+            if (h.found.family(h, null, g, into)) return true;
+        }
+        taken.* = null;
+    }
+    return h.found.family(h, null, diskfont.GENERIC_SERIF, into);
+}
+
+/// What a page found on FONTS:, kept for its other fonts: `FindFamily`
+/// reads the header of every contents file at each call, `GenericFamily`
+/// reads font.prefs, an outline is opened for a face's measures, and
+/// `OpenDiskFont` reads its font each time. A page's fonts are a few
+/// families in a few faces, each asked for again by every element whose
+/// lengths are in a font's units (`ex`, `ch` ...), by every group of
+/// styles and by every layout; a family the disk does not have is kept
+/// too, as one it does not have. The faces stay open until the page is
+/// disposed of (`closeFaces`).
+pub const Found = struct {
+    families: [most]Family = undefined,
+    family_count: usize = 0,
+    outlines: [most]Outline = undefined,
+    outline_count: usize = 0,
+    faces: [face_most]*Face = undefined,
+    face_count: usize = 0,
+    /// The mathematics font font.prefs names could not be opened (1.53):
+    /// a disk without it - the ESP32 boards' - has the page's formulas in
+    /// the serif without asking for it again.
+    no_math: bool = false,
+
+    const most = 24;
+    const face_most = 64;
+    const name_most = 64;
+    const file_most = 128;
+
+    /// A family by the name a page gives it, or a generic family, and
+    /// the contents file's name it is, empty for none.
+    const Family = struct {
+        named: bool,
+        name: [name_most]u8,
+        name_len: usize,
+        generic: u32,
+        file: [file_most]u8,
+        file_len: usize,
+    };
+
+    /// An outline's measures, in its units, at a weight, a width and a
+    /// slant; `has` false for a face that is no outline.
+    const Outline = struct {
+        file: [file_most]u8,
+        file_len: usize,
+        weight: usize,
+        stretch: usize,
+        italic: usize,
+        has: bool,
+        metrics: truetype.FontMetrics,
+        /// Its average advance and its box's width (`outlineWidths`).
+        widths: [2]i32,
+        /// It has glyphs in colour (`COLR`).
+        colour: bool,
+        /// Its line as its `OS/2` sets it, where it asks to be set so
+        /// (`typoLine`).
+        typo: ?[3]i32,
+        /// What `font-size: math` scales by in it (`Face.scales`).
+        scales: [2]f32,
+    };
+
+    /// The contents file's name of the family `name` gives, or of the
+    /// generic family `g` where `name` is null, into `into`, a NUL after
+    /// it; false for none.
+    pub fn family(found: *Found, h: *Held, name: ?[*:0]const u8, g: u32, into: []u8) bool {
+        const asked: []const u8 = if (name) |n| mem.span(n) else "";
+        for (found.families[0..found.family_count]) |*f| {
+            const same = if (name != null)
+                f.named and std.ascii.eqlIgnoreCase(f.name[0..f.name_len], asked)
+            else
+                !f.named and f.generic == g;
+            if (!same) continue;
+            if (f.file_len == 0 or f.file_len >= into.len) return false;
+            @memcpy(into[0..f.file_len], f.file[0..f.file_len]);
+            into[f.file_len] = 0;
+            return true;
+        }
+        const room: u32 = @intCast(into.len);
+        const ok = if (name) |n| h.db.FindFamily(n, into.ptr, room) else h.db.GenericFamily(g, into.ptr, room);
+        // Kept where there is room; one too long to keep is asked again.
+        if (found.family_count == most or asked.len > name_most) return ok;
+        const file_len = if (ok) mem.indexOfScalar(u8, into, 0) orelse into.len else 0;
+        if (file_len > file_most) return ok;
+        const f = &found.families[found.family_count];
+        f.named = name != null;
+        f.generic = g;
+        f.name_len = asked.len;
+        @memcpy(f.name[0..asked.len], asked);
+        f.file_len = file_len;
+        @memcpy(f.file[0..file_len], into[0..file_len]);
+        found.family_count += 1;
+        return ok;
+    }
+
+    /// The measures of the outline `file` names at `tags`' weight, width
+    /// and slant (given again as the key they are kept under); null for
+    /// a face that is no outline.
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32, typo: *?[3]i32, scales: *[2]f32) ?truetype.FontMetrics {
+        colour.* = false;
+        widths.* = .{ 0, 0 };
+        typo.* = null;
+        scales.* = .{ 0, 0 };
+        const tb = h.tb orelse return null;
+        const name = mem.span(file);
+        for (found.outlines[0..found.outline_count]) |*o| {
+            if (o.weight == weight and o.stretch == stretch and o.italic == italic and mem.eql(u8, o.file[0..o.file_len], name)) {
+                colour.* = o.colour;
+                widths.* = o.widths;
+                typo.* = o.typo;
+                scales.* = o.scales;
+                return if (o.has) o.metrics else null;
+            }
+        }
+        var fm: truetype.FontMetrics = .{};
+        var has = false;
+        if (h.db.OpenOutlineFontTagList(file, tags)) |opened| {
+            defer h.db.CloseOutlineFont(opened);
+            tb.FontMetrics(opened.outline, &fm);
+            colour.* = hasColour(tb, opened.outline);
+            widths.* = outlineWidths(tb, opened.outline);
+            typo.* = typoLine(tb, opened.outline);
+            scales.* = outlineScales(tb, opened.outline);
+            has = true;
+        }
+        if (found.outline_count < most and name.len <= file_most) {
+            const o = &found.outlines[found.outline_count];
+            o.file_len = name.len;
+            @memcpy(o.file[0..name.len], name);
+            o.weight = weight;
+            o.stretch = stretch;
+            o.italic = italic;
+            o.has = has;
+            o.metrics = fm;
+            o.widths = widths.*;
+            o.colour = colour.*;
+            o.typo = typo.*;
+            o.scales = scales.*;
+            found.outline_count += 1;
+        }
+        return if (has) fm else null;
+    }
+
+    /// The face kept as `key` asks; null for one not kept.
+    fn faceOf(found: *const Found, key: Face.Key) ?*Face {
+        for (found.faces[0..found.face_count]) |f| {
+            if (f.key.em == key.em and f.key.none == key.none and f.key.weight == key.weight and
+                f.key.stretch == key.stretch and f.key.italic == key.italic and f.key.look == key.look and
+                f.key.synthesis == key.synthesis and
+                mem.eql(u8, f.file[0..f.file_len], key.file)) return f;
+        }
+        return null;
+    }
+
+    /// `opened`, opened as `key` asks and measured as `metrics`, kept for
+    /// the page's other fonts where there is room; one that is not is
+    /// closed when the layout lets it go.
+    fn keep(found: *Found, opened: *Face, key: Face.Key, metrics: seam.Metrics) void {
+        if (found.face_count == face_most or key.file.len > file_most) return;
+        opened.kept = true;
+        opened.key = key;
+        @memcpy(opened.file[0..key.file.len], key.file);
+        opened.file_len = key.file.len;
+        opened.key.file = opened.file[0..key.file.len];
+        opened.metrics = metrics;
+        found.faces[found.face_count] = opened;
+        found.face_count += 1;
+    }
+};
+
+/// The files of the page's own fonts removed from diskfont.library:
+/// when it is disposed of, after its faces were closed.
+pub fn freeWebFonts(h: *Held) void {
+    _webfont.freeAll(h);
+}
+
+/// The faces the page kept closed: when it is disposed of, after its
+/// layout has let them go.
+pub fn closeFaces(h: *Held) void {
+    const memory = _base.memoryOf(h.hb);
+    h.outlines.closeAll(h);
+    h.math_outlines.closeAll(h);
+    h.measures.deinit(memory);
+    for (h.found.faces[0..h.found.face_count]) |f| {
+        h.gb.CloseFont(f.font);
+        memory.destroy(Face, f);
+    }
+    h.found.face_count = 0;
+}
+
+/// A font the page opened: diskfont's, and whether it is drawn at all
+/// (a size below a 64th of a pixel is not).
+pub const Face = struct {
+    font: *graphics.TextFont,
+    none: bool = false,
+    /// Kept by the page (`Found`) until it is disposed of; one that is
+    /// not is closed when the layout lets it go.
+    kept: bool = false,
+    /// What a kept face was opened as, and its measures.
+    key: Key = .{},
+    file: [Found.file_most]u8 = undefined,
+    file_len: usize = 0,
+    metrics: seam.Metrics = .{ .ascent = 0, .descent = 0 },
+    /// A page's own font (`@font-face`, 1.7): its faces and the face of
+    /// the rest of its list, `font` the first that holds a space; null
+    /// for the system's.
+    web: ?*_webfont.Composite = null,
+    /// Small capitals made (1.7): the face and the one of its capitals,
+    /// `font` the first's; null where the font draws its own or none
+    /// are asked.
+    caps: ?*_runs.Caps = null,
+    /// Its font has glyphs in colour (`COLR`, 1.7), which `DrawPage`
+    /// paints.
+    colour: bool = false,
+    /// The bold and the italic graphics draws over its font (1.7), where
+    /// the family has no face as heavy or as slanted as asked and
+    /// `font-synthesis` lets them be made (`softOf`).
+    soft: graphics.FontStyle = 0,
+    /// What `font-size: math` scales by in it (1.53): its outline's
+    /// MATH table's `scriptPercentScaleDown` and
+    /// `scriptScriptPercentScaleDown` over 100 (`scaleDowns`), read once
+    /// as the face is opened; 0 for a font that has none.
+    scales: [2]f32 = .{ 0, 0 },
+
+    /// A face as `openFace` asks for it: the contents file, the em in
+    /// 64ths, and the weight, width and slant diskfont is given.
+    const Key = struct {
+        file: []const u8 = "",
+        em: u32 = 0,
+        none: bool = false,
+        weight: usize = 0,
+        stretch: usize = 0,
+        italic: usize = 0,
+        /// Its features, language, palette and axes (`_look.Look.key`).
+        look: u64 = 0,
+        /// What `font-synthesis` lets be made (`synthesisOf`).
+        synthesis: graphics.FontStyle = 0,
+    };
+};
+
+fn openFont(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
+    const h: *Held = @ptrCast(@alignCast(context));
+    return openCapsFace(h, font, metrics);
+}
+
+/// `font` opened as `openFace` opens it, its small capitals made where
+/// they are asked for and the font has none (`_runs.zig`).
+fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face {
+    const caps = font.variant_caps;
+    const all = caps == .all_small_caps or caps == .all_petite_caps;
+    const petite = caps == .petite_caps or caps == .all_petite_caps;
+    if (!(all or petite or caps == .small_caps) or font.synthesis_small_caps == .none) return openFace(h, font, font.size, metrics);
+    const t = truetype.tableTag;
+    const small_tags: []const u32 = if (all) &.{ t("smcp"), t("c2sc") } else &.{t("smcp")};
+    const petite_tags: []const u32 = if (all) &.{ t("pcap"), t("c2pc") } else &.{t("pcap")};
+    const base = openFace(h, font, font.size, metrics) orelse return null;
+    if (base.none) return base;
+    if (_runs.hasFeatures(h, base.font, if (petite) petite_tags else small_tags)) return base;
+    var plain = font.*;
+    if (petite and _runs.hasFeatures(h, base.font, small_tags)) {
+        // Small capitals stand in for petite ones.
+        plain.variant_caps = if (all) .all_small_caps else .small_caps;
+        const small = openFace(h, &plain, font.size, metrics) orelse return base;
+        closeFace(h, base);
+        return small;
+    }
+    plain.variant_caps = .normal;
+    var small_metrics: seam.Metrics = undefined;
+    const small = openFace(h, &plain, font.size * _runs.small_scale, &small_metrics) orelse return base;
+    const memory = _base.memoryOf(h.hb);
+    const split_caps = memory.create(_runs.Caps) orelse {
+        closeFace(h, small);
+        return base;
+    };
+    const face = memory.create(Face) orelse {
+        memory.destroy(_runs.Caps, split_caps);
+        closeFace(h, small);
+        return base;
+    };
+    split_caps.* = .{ .base = base, .small = small, .all = all, .unicode_base = h.unicode_base };
+    face.* = .{ .font = base.font, .caps = split_caps, .scales = base.scales };
+    return face;
+}
+
+/// The list of the serif alone, a formula's where the disk has no
+/// mathematics font.
+const serif_family = [_]css.Family{.{ .name = "serif", .generic = .serif }};
+
+/// `font` at `size` pixels opened, and its measures into `metrics`: a
+/// page's own font where the first family of its list that is had is
+/// (`_webfont.zig`), else the system's.
+pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metrics) ?*Face {
+    if (_webfont.open(h, font, size, metrics)) |face| return face;
+    const memory = _base.memoryOf(h.hb);
+    var name: [128]u8 = undefined;
+    const em = seam.fromPx(size);
+    const none = em <= 0;
+    const used: u32 = @intCast(if (none) seam.unit else em);
+    var taken: ?[]const u8 = null;
+    var math = false;
+    if (!familyOf(h, font, &name, &taken, &math)) return romFace(h, used, none, metrics);
+    // Its features, language, palette and axes (`_look.zig`).
+    const look = _look.of(font, taken, &.{}, &.{});
+    var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
+    dfa[0..4].* = .{
+        .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(std.math.clamp(font.weight, 1, 1000)) },
+        .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(std.math.clamp(font.width * 10, 500, 2000)) },
+        .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(font.style.kind != .normal) },
+        .{ .tag = diskfont.DFA_Em, .data = used },
+    };
+    const extra = look.tags(dfa[4..]);
+    dfa[4 + extra.len] = .{};
+    const key = Face.Key{
+        .file = mem.sliceTo(&name, 0),
+        .em = used,
+        .none = none,
+        .weight = dfa[0].data,
+        .stretch = dfa[1].data,
+        .italic = dfa[2].data,
+        .look = look.key(),
+        .synthesis = synthesisOf(font),
+    };
+    if (h.found.faceOf(key)) |kept| {
+        metrics.* = kept.metrics;
+        return kept;
+    }
+    const attr = graphics.TextAttr{
+        .name = @ptrCast(&name),
+        .y_size = @intCast(std.math.clamp((used + 32) / 64, 1, std.math.maxInt(u16))),
+        .tags = &dfa,
+    };
+    const tf = h.db.OpenDiskFont(&attr) orelse {
+        // A disk without the mathematics font font.prefs names - the
+        // 64-bit disks' is STIX Two Math -: the serif (1.53), from now on
+        // without trying it again.
+        if (math) {
+            h.found.no_math = true;
+            var serif = font.*;
+            serif.families = &serif_family;
+            serif.family_count = serif_family.len;
+            return openFace(h, &serif, size, metrics);
+        }
+        return romFace(h, used, none, metrics);
+    };
+    const face = memory.create(Face) orelse {
+        h.gb.CloseFont(tf);
+        return null;
+    };
+    face.* = .{ .font = tf, .none = none };
+    face.soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
+    const image = tf.image;
+    metrics.* = .{
+        .ascent = @as(i32, image.baseline) * seam.unit,
+        .descent = (@as(i32, image.height) - @as(i32, image.baseline)) * seam.unit,
+    };
+    if (none) {
+        metrics.* = .{ .ascent = 0, .descent = 0 };
+        h.found.keep(face, key, metrics.*);
+        return face;
+    }
+    // The outline's measures, at the em.
+    var colour = false;
+    var widths: [2]i32 = undefined;
+    var typo: ?[3]i32 = null;
+    var scales: [2]f32 = .{ 0, 0 };
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths, &typo, &scales)) |fm| {
+        outlineMeasures(fm, em, metrics);
+        widthMeasures(fm, widths, metrics);
+        if (typo) |line| typoMeasures(line, fm.units_per_em, em, metrics);
+    }
+    face.colour = colour;
+    face.scales = scales;
+    metrics.kerned = fractional(h.gb);
+    metrics.space = measure(h, face, " ", .{}, false);
+    metrics.zero = measure(h, face, "0", .{}, false);
+    metrics.ideograph = measure(h, face, "\u{6C34}", .{}, false);
+    h.found.keep(face, key, metrics.*);
+    return face;
+}
+
+/// What `font-synthesis` lets be made of `font`: `FSF_BOLD` where
+/// `font-synthesis-weight` is `auto`, `FSF_ITALIC` where
+/// `font-synthesis-style` is.
+pub fn synthesisOf(font: *const css.Font) graphics.FontStyle {
+    var allowed: graphics.FontStyle = 0;
+    if (font.synthesis_weight == .auto) allowed |= graphics.FSF_BOLD;
+    if (font.synthesis_style == .auto) allowed |= graphics.FSF_ITALIC;
+    return allowed;
+}
+
+/// The bold and the italic to draw over `tf`, a face asked `weight`
+/// heavy and `italic` or not, of the styles `allowed`: as Blink makes
+/// them for a system's font - a bold where the face drawn is more than
+/// 200 lighter than asked, an italic where it is upright and a slant is
+/// asked (`font_cache_skia.cc`). The face drawn is what its tags say
+/// (`TextFont.tags`, diskfont.library 1.17).
+pub fn softOf(h: *Held, tf: *const graphics.TextFont, allowed: graphics.FontStyle, weight: usize, italic: bool) graphics.FontStyle {
+    const tags = tf.tags orelse return 0;
+    var soft: graphics.FontStyle = 0;
+    if (weight > h.ub.GetTagData(diskfont.DFA_Weight, weight, tags) + 200) soft |= graphics.FSF_BOLD;
+    if (italic and h.ub.GetTagData(diskfont.DFA_Italic, 1, tags) == 0) soft |= graphics.FSF_ITALIC;
+    return soft & allowed;
+}
+
+/// Whether an outline has glyphs of colour layers (`COLR`).
+pub fn hasColour(tb: *TrueTypeBase, outline: *truetype.Outline) bool {
+    var length: u32 = 0;
+    return tb.FontTable(outline, truetype.tableTag("COLR"), &length) != null and length != 0;
+}
+
+/// What an outline's `OS/2` and `head` say of its widths, in its units:
+/// its average advance and its box's width (`seam.tableWidths`).
+pub fn outlineWidths(tb: *TrueTypeBase, outline: *truetype.Outline) [2]i32 {
+    var os2_length: u32 = 0;
+    var head_length: u32 = 0;
+    const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &os2_length);
+    const head = tb.FontTable(outline, truetype.tableTag("head"), &head_length);
+    return seam.tableWidths(if (os2) |t| t[0..os2_length] else &.{}, if (head) |t| t[0..head_length] else &.{});
+}
+
+/// An outline's line as its `OS/2` table sets it, where the font asks to
+/// be set so (`USE_TYPO_METRICS`, bit 7 of `fsSelection`): its
+/// typographic ascender, descender (negative) and line gap, in its
+/// units, as Skia reads a font for Chrome in place of `hhea`'s (since
+/// 1.53); null where it does not ask, or has no such table.
+pub fn typoLine(tb: *TrueTypeBase, outline: *truetype.Outline) ?[3]i32 {
+    var length: u32 = 0;
+    const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &length) orelse return null;
+    return typoOf(os2[0..length]);
+}
+
+/// `typoLine` of an `OS/2` table's bytes.
+pub fn typoOf(os2: []const u8) ?[3]i32 {
+    if (os2.len < 74) return null;
+    if (mem.readInt(u16, os2[62..64], .big) & 0x80 == 0) return null;
+    return .{
+        mem.readInt(i16, os2[68..70], .big),
+        mem.readInt(i16, os2[70..72], .big),
+        mem.readInt(i16, os2[72..74], .big),
+    };
+}
+
+/// A line set by an outline's `OS/2` (`typoLine`) into `metrics`, at an
+/// em of `em` 64ths: its ascent and its descent each the nearest whole
+/// number of pixels, the half up - as truetype.library sets `hhea`'s at
+/// an em (`TTSIZE_EM`) -, its gap between lines.
+pub fn typoMeasures(line: [3]i32, units_per_em: u32, em: i32, metrics: *seam.Metrics) void {
+    if (units_per_em == 0 or em <= 0) return;
+    const per: i64 = 64 * @as(i64, units_per_em);
+    const above = @divFloor(@as(i64, line[0]) * em + @divFloor(per, 2), per);
+    const below = @divFloor(-@as(i64, line[1]) * em + @divFloor(per, 2), per);
+    metrics.ascent = @intCast(std.math.clamp(above * seam.unit, 0, std.math.maxInt(i32) / 2));
+    metrics.descent = @intCast(std.math.clamp(below * seam.unit, 0, std.math.maxInt(i32) / 2));
+    metrics.line_gap = @intCast(std.math.clamp(@divTrunc(@as(i64, line[2]) * em, units_per_em), std.math.minInt(i32) / 2, std.math.maxInt(i32) / 2));
+}
+
+/// An outline's widths (`outlineWidths`) into `metrics`, with the units
+/// of its em: what a field's `size` and `cols` count in (since 1.35).
+pub fn widthMeasures(fm: truetype.FontMetrics, widths: [2]i32, metrics: *seam.Metrics) void {
+    metrics.average = widths[0];
+    metrics.widest = widths[1];
+    metrics.units_per_em = @intCast(@min(fm.units_per_em, std.math.maxInt(i32)));
+}
+
+/// An outline's measures at an em of `em` 64ths into `metrics`: the gap
+/// between lines, the heights of an x and a capital, the lines a text is
+/// decorated with.
+pub fn outlineMeasures(fm: truetype.FontMetrics, em: i32, metrics: *seam.Metrics) void {
+    if (fm.units_per_em == 0) return;
+    const scale = struct {
+        fn of(v: i32, e: i32, upem: u32) i32 {
+            return @intCast(@divTrunc(@as(i64, v) * e, upem));
+        }
+    }.of;
+    metrics.line_gap = scale(fm.line_gap, em, fm.units_per_em);
+    metrics.x_height = scale(fm.x_height, em, fm.units_per_em);
+    metrics.cap_height = scale(fm.cap_height, em, fm.units_per_em);
+    metrics.underline_offset = -scale(fm.underline_position, em, fm.units_per_em);
+    metrics.underline_thickness = scale(fm.underline_thickness, em, fm.units_per_em);
+    metrics.strikeout_offset = scale(fm.strikeout_position, em, fm.units_per_em);
+    metrics.strikeout_thickness = scale(fm.strikeout_thickness, em, fm.units_per_em);
+}
+
+/// The ROM's font, at its size nearest the em, where the disk has no
+/// font at all for a text: a page is read in it rather than not at all.
+fn romFace(h: *Held, em: u32, none: bool, metrics: *seam.Metrics) ?*Face {
+    const rows: u16 = if (em >= 12 * seam.unit) 16 else 8;
+    const tf = h.gb.OpenFont(&.{ .name = graphics.POSPAZNAME, .y_size = rows }) orelse return null;
+    const face = _base.memoryOf(h.hb).create(Face) orelse {
+        h.gb.CloseFont(tf);
+        return null;
+    };
+    face.* = .{ .font = tf, .none = none };
+    const image = tf.image;
+    metrics.* = .{
+        .ascent = @as(i32, image.baseline) * seam.unit,
+        .descent = (@as(i32, image.height) - @as(i32, image.baseline)) * seam.unit,
+    };
+    if (none) {
+        metrics.* = .{ .ascent = 0, .descent = 0 };
+        return face;
+    }
+    metrics.space = measure(h, face, " ", .{}, false);
+    metrics.zero = measure(h, face, "0", .{}, false);
+    return face;
+}
+
+fn closeFont(context: *anyopaque, font: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    closeFace(h, @ptrCast(@alignCast(font)));
+}
+
+/// A face the layout let go closed, unless the page keeps it: a page's
+/// own font with its parts and the rest of its list.
+pub fn closeFace(h: *Held, face: *Face) void {
+    if (face.kept) return;
+    if (face.caps) |c| {
+        closeFace(h, c.base);
+        closeFace(h, c.small);
+        _base.memoryOf(h.hb).destroy(_runs.Caps, c);
+    } else if (face.web) |c| {
+        _webfont.close(h, c);
+    } else {
+        h.outlines.forget(h, face.font);
+        h.math_outlines.forget(h, face.font);
+        h.gb.CloseFont(face.font);
+    }
+    _base.memoryOf(h.hb).destroy(Face, face);
+}
+
+fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    return measure(h, @ptrCast(@alignCast(font)), text, spacing, rtl);
+}
+
+/// How far `text` moves the point in `face`, in 64ths: as graphics sets
+/// it - its advances in 64ths on graphics.library 0.67 (1.50), whole
+/// pixels before -, read from right to left where `rtl`; in a page's own
+/// font, each piece in its face.
+pub fn measure(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (face.none or text.len == 0) return 0;
+    // Measured before in a face the page keeps: as it was (1.8).
+    const keyed = face.kept and text.len <= _measures.most_bytes;
+    if (keyed) {
+        if (h.measures.get(face, text, spacing, _measures.way(rtl, 0))) |width| return width;
+    }
+    const width = if (_runs.split(face)) _runs.measure(h, face, text, spacing, rtl) else measureIn(h, face.font, face.soft, text, spacing, rtl);
+    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, _measures.way(rtl, 0), width);
+    return width;
+}
+
+fn columnOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    return measureColumn(h, @ptrCast(@alignCast(font)), text, spacing, orientation, rtl);
+}
+
+/// How far `text` moves the point down a column of vertical text set as
+/// `orientation` says, in `face` (row 17's part C2, since 1.29): as
+/// `measure`, with graphics.library 0.65's `RPTAG_TextOrientation` set
+/// on the page's RastPort while it is measured. On graphics before it
+/// the tag is not taken, and the text is measured as across.
+pub fn measureColumn(h: *Held, face: *const Face, text: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool) i32 {
+    if (face.none or text.len == 0) return 0;
+    const how = _measures.way(rtl, @intFromEnum(orientation));
+    const keyed = face.kept and text.len <= _measures.most_bytes;
+    if (keyed) {
+        if (h.measures.get(face, text, spacing, how)) |width| return width;
+    }
+    h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromEnum(orientation) }, .{} });
+    defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    const width = if (_runs.split(face)) _runs.measure(h, face, text, spacing, rtl) else measureIn(h, face.font, face.soft, text, spacing, rtl);
+    if (keyed) h.measures.put(_base.memoryOf(h.hb), face, text, spacing, how, width);
+    return width;
+}
+
+/// How far `text` moves the point in the font `tf` with the bold and
+/// italic `soft` drawn over it, in 64ths.
+pub fn measureIn(h: *Held, tf: *graphics.TextFont, soft: graphics.FontStyle, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
+    if (text.len == 0) return 0;
+    const tags = [_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(tf) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = soft },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @bitCast(@as(isize, spacing.letter)) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @bitCast(@as(isize, spacing.word)) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+        .{},
+    };
+    h.gb.SetRPAttrs(h.rp, &tags);
+    return lengthOf(h.gb, h.rp, text);
+}
+
+/// The bidirectional levels of `text` by truetypeshaping.library.
+fn levelsOf(context: *anyopaque, text: []const u8, base: seam.Base, levels: []u8) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const tsb = shapingOf(h) orelse return false;
+    if (text.len > std.math.maxInt(u32)) return false;
+    const direction: u32 = switch (base) {
+        .left_to_right => truetypeshaping.TTS_LEFT_TO_RIGHT,
+        .right_to_left => truetypeshaping.TTS_RIGHT_TO_LEFT,
+        .first_strong => truetypeshaping.TTS_FIRST_STRONG,
+    };
+    return tsb.BidiLevels(text.ptr, @intCast(text.len), direction, levels.ptr) == truetypeshaping.TTS_OK;
+}
+
+/// vector.library, opened the first time a page draws an effect, at
+/// the revision that mixes gradients as CSS does; null where it cannot
+/// be, or graphics.library keeps no layer's alpha.
+///
+/// Opened as the page is painted where its drawing needs it (`ready`,
+/// 1.23); else under `lazy`, once, by the first of the tasks that draw
+/// it.
+pub fn vectorOf(h: *Held) ?*VectorBase {
+    if (@atomicLoad(bool, &h.vb_tried, .acquire)) return h.vb;
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
+    if (h.vb_tried) return h.vb;
+    defer @atomicStore(bool, &h.vb_tried, true, .release);
+    const gfx = h.gb.lib();
+    if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < GRAPHICS_ALPHA_REVISION) return null;
+    const lib = sys.OpenLibrary(vector.VECTORNAME, vector.VECTOR_VERSION) orelse return null;
+    if (lib.version == vector.VECTOR_VERSION and lib.revision < VECTOR_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.vb = @ptrCast(lib);
+    return h.vb;
+}
+
+/// The outlines the page's stroked text and its text in colour are drawn
+/// from, by the font of each glyph (`TextGlyphs`' `font`, which may be a
+/// fallback's): opened as the page is painted (`ready`, 1.23), on the
+/// task that paints it, and only read as it is drawn - a drawing opens
+/// no outline, which reads files, so several tasks may draw at once. One
+/// stays open till the page closes the font it was opened through - the
+/// glyph's own, or the one it fell back from -, or is disposed of; the
+/// next painting opens it again where it is still drawn.
+pub const Outlines = struct {
+    at: []Outline = &.{},
+    count: usize = 0,
+
+    /// A font's outline, and how many pixels a unit of it is; none for
+    /// a font made of no outline at an em - a font of bitmaps.
+    pub const Outline = struct {
+        font: *const graphics.TextFont,
+        /// The page's font the glyph was asked of: `font`, or the one
+        /// it fell back from.
+        via: *const graphics.TextFont,
+        held: ?*diskfont.OutlineFont,
+        scale: f32 = 0,
+        /// Its em in 64ths of a pixel and its font's units to an em:
+        /// `scale` exactly (`scaledBox`).
+        em: u32 = 0,
+        units_per_em: u32 = 0,
+        /// It has glyphs in colour (`COLR`, 1.7).
+        colour: bool = false,
+    };
+
+    /// `font`'s outline, where it was opened and it has one.
+    pub fn of(o: *const Outlines, font: *const graphics.TextFont) ?Outline {
+        for (o.at[0..o.count]) |one| {
+            if (one.font == font) return if (one.held != null) one else null;
+        }
+        return null;
+    }
+
+    /// `font`'s outline opened, where it is not yet: the face it was made
+    /// of, by its name and its tags, at the em they tell; asked of the
+    /// page's font `via`. A font of no outline is kept as one, so it is
+    /// not asked again; without memory for it, a font is drawn as one of
+    /// bitmaps.
+    pub fn open(o: *Outlines, h: *Held, font: *const graphics.TextFont, via: *const graphics.TextFont) void {
+        for (o.at[0..o.count]) |one| {
+            if (one.font == font) return;
+        }
+        const tb = h.tb orelse return;
+        if (o.count == o.at.len) {
+            const memory = _base.memoryOf(h.hb);
+            const more = memory.alloc(Outline, @max(8, o.at.len * 2)) orelse return;
+            @memcpy(more[0..o.count], o.at[0..o.count]);
+            if (o.at.len > 0) memory.free(Outline, o.at);
+            o.at = more;
+        }
+        var entry = Outline{ .font = font, .via = via, .held = null };
+        const em = h.ub.GetTagData(diskfont.DFA_Em, 0, font.tags);
+        const name = font.node.name;
+        if (font.tags != null and em != 0 and name != null) {
+            if (h.db.OpenOutlineFontTagList(name.?, font.tags)) |held| {
+                var metrics = truetype.FontMetrics{};
+                tb.FontMetrics(held.outline, &metrics);
+                if (metrics.units_per_em != 0) {
+                    entry.held = held;
+                    entry.scale = @as(f32, @floatFromInt(em)) / seam.unit / @as(f32, @floatFromInt(metrics.units_per_em));
+                    entry.em = @intCast(em);
+                    entry.units_per_em = metrics.units_per_em;
+                    entry.colour = hasColour(tb, held.outline);
+                } else h.db.CloseOutlineFont(held);
+            }
+        }
+        o.at[o.count] = entry;
+        o.count += 1;
+    }
+
+    /// The outlines opened through `font` given back, as the page closes
+    /// it: another font may be made where it was, or where a font it
+    /// fell back to was.
+    pub fn forget(o: *Outlines, h: *Held, font: *const graphics.TextFont) void {
+        var i: usize = 0;
+        while (i < o.count) {
+            if (o.at[i].font != font and o.at[i].via != font) {
+                i += 1;
+                continue;
+            }
+            if (o.at[i].held) |held| h.db.CloseOutlineFont(held);
+            o.count -= 1;
+            o.at[i] = o.at[o.count];
+        }
+    }
+
+    pub fn closeAll(o: *Outlines, h: *Held) void {
+        for (o.at[0..o.count]) |one| {
+            if (one.held) |held| h.db.CloseOutlineFont(held);
+        }
+        if (o.at.len > 0) _base.memoryOf(h.hb).free(Outline, o.at);
+        o.* = .{};
+    }
+};
+
+/// truetypeshaping.library, opened the first time it is wanted, at the
+/// revision with `BidiLevels`; null where it cannot be.
+fn shapingOf(h: *Held) ?*TrueTypeShapingBase {
+    if (h.tsb_tried) return h.tsb;
+    h.tsb_tried = true;
+    const sys = h.hb.sys_base;
+    const lib = sys.OpenLibrary(truetypeshaping.TRUETYPESHAPINGNAME, truetypeshaping.TRUETYPESHAPING_VERSION) orelse return null;
+    if (lib.version == truetypeshaping.TRUETYPESHAPING_VERSION and lib.revision < TRUETYPESHAPING_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.tsb = @ptrCast(lib);
+    return h.tsb;
+}
+
+/// The cascade's hook for the units of a font (`ex`, `cap`, `ch`, `ic`).
+fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *css.FontMetrics) callconv(.c) bool {
+    const h: *Held = @fieldParentPtr("font_hook", @constCast(hook));
+    var metrics: seam.Metrics = undefined;
+    const face = openFace(h, font, size, &metrics) orelse return false;
+    defer closeFont(h, face);
+    const px = struct {
+        fn of(v: i32) f32 {
+            return @as(f32, @floatFromInt(v)) / seam.unit;
+        }
+    }.of;
+    out.* = .{
+        .x_height = px(metrics.x_height),
+        .cap_height = px(metrics.cap_height),
+        .zero_advance = px(metrics.zero),
+        .ideograph_advance = px(metrics.ideograph),
+        // `0` set upright down a column, for `ch` there (since 1.30;
+        // css.library 1.22, `CSS_REVISION`, has room for it).
+        .zero_upright = px(measureColumn(h, face, "0", .{}, .upright, false)),
+    };
+    // What `font-size: math` scales by, as the font's MATH table says
+    // (since 1.53; css.library 1.26, `CSS_REVISION`, has room for it):
+    // read as the face was opened, not asked again.
+    out.script_scale_down = face.scales[0];
+    out.script_script_scale_down = face.scales[1];
+    return true;
+}
+
+/// What `font-size: math` scales by in an outline (`Face.scales`): its
+/// MATH table's two percentages over 100; 0 for one that has none.
+pub fn outlineScales(tb: *TrueTypeBase, outline: *truetype.Outline) [2]f32 {
+    var length: u32 = 0;
+    const math = tb.FontTable(outline, truetype.tableTag("MATH"), &length) orelse return .{ 0, 0 };
+    return scaleDowns(math[0..length]) orelse .{ 0, 0 };
+}
+
+/// A MATH table's `scriptPercentScaleDown` and
+/// `scriptScriptPercentScaleDown` as fractions; null for a table that
+/// does not hold them.
+pub fn scaleDowns(math: []const u8) ?[2]f32 {
+    if (math.len < 6 or std.mem.readInt(u16, math[0..2], .big) != 1) return null;
+    // In a usize: an offset near 64 KiB plus 2 must not overflow a u16.
+    const at: usize = std.mem.readInt(u16, math[4..6], .big);
+    if (at == 0 or math.len < at + 4) return null;
+    const script = std.mem.readInt(i16, math[at..][0..2], .big);
+    const script_script = std.mem.readInt(i16, math[at + 2 ..][0..2], .big);
+    return .{ @as(f32, @floatFromInt(script)) / 100, @as(f32, @floatFromInt(script_script)) / 100 };
+}
+
+// --- fetching ---------------------------------------------------------------------
+
+/// A layer of a group that moves, kept as it was drawn (`HDPL_MOVING`):
+/// of the group at `index` of the display list as the page drew at
+/// `drawing` (`Page.drawing`), its pixels `source` from its corner;
+/// none where `surface` is null.
+pub const Kept = struct {
+    index: u32 = 0,
+    drawing: u32 = 0,
+    surface: ?*rtg.Surface = null,
+    canvas: ?*vector.Canvas = null,
+    source: [4]i32 = .{ 0, 0, 0, 0 },
+};
+
+/// The whole page laid out, in pixels: what must be drawn again where
+/// it was laid out again.
+pub fn whole(h: *const Held) graphics.Rect {
+    return .{
+        .min_x = 0,
+        .min_y = 0,
+        .max_x = pixelsUp(h.page.width),
+        .max_y = pixelsUp(h.page.height),
+    };
+}
+
+/// What the last change drew otherwise, in pixels, as `redrawn` says:
+/// nothing, where only what is drawn changed what of it changed (since
+/// 1.16), else the whole page.
+pub fn redrawnPart(h: *const Held) graphics.Rect {
+    const all = whole(h);
+    switch (h.page.redrawn) {
+        .nothing => return .{},
+        .laid_out => return all,
+        .painted => switch (h.page.changed) {
+            .nothing => return .{},
+            .all => return all,
+            .part => |s| {
+                const r = graphics.Rect{
+                    .min_x = @max(s[0], 0),
+                    .min_y = @max(s[1], 0),
+                    .max_x = @min(s[2], all.max_x),
+                    .max_y = @min(s[3], all.max_y),
+                };
+                if (r.max_x <= r.min_x or r.max_y <= r.min_y) return .{};
+                return r;
+            },
+        },
+    }
+}
+
+/// What reads the files a file field holds for a form sent as
+/// `multipart/form-data`: dos.library's `ReadFile`, the whole of each.
+pub fn files(h: *Held) engine.page.Files {
+    return .{ .context = h, .read = readFile, .release = releaseFile };
+}
+
+fn readFile(context: *anyopaque, name: [:0]const u8) ?[]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const sys = h.hb.sys_base;
+    const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return null;
+    defer sys.CloseLibrary(dos_lib);
+    const dl: *DosBase = @ptrCast(dos_lib);
+    var length: usize = 0;
+    const bytes = dl.ReadFile(name.ptr, ~@as(usize, 0), exec.MEMF_ANY, &length) orelse return null;
+    return bytes[0..length];
+}
+
+fn releaseFile(context: *anyopaque, bytes: []const u8) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    h.hb.sys_base.FreeVec(@ptrCast(@constCast(bytes.ptr)));
+}
+
+pub fn fetcher(h: *Held) ?engine.page.Fetch {
+    if (h.fetch == null) return null;
+    return .{ .context = h, .fetch = fetch, .release = release, .resolve = resolve };
+}
+
+/// `address` read against `base` - the page's `<base>`, or the address
+/// of the sheet a `url()` is in -, itself read against the page's own
+/// address, into `into`; false where it cannot be read.
+fn locate(h: *Held, address: []const u8, base: ?[]const u8, into: *http.address.Location) bool {
+    var from: http.address.Location = .{};
+    if (h.document.address) |a| {
+        if (!from.take(mem.span(a))) return false;
+    }
+    if (base) |b| {
+        var based: http.address.Location = .{};
+        switch (http.address.resolve(h.ub, &from, b, &based)) {
+            .there => from = based,
+            else => {},
+        }
+    }
+    return switch (http.address.resolve(h.ub, &from, address, into)) {
+        .there => true,
+        else => false,
+    };
+}
+
+/// `fetch` for the page's own fonts (`_webfont.zig`); `releaseBytes`
+/// gives the bytes back.
+pub fn fetchBytes(h: *Held, address: []const u8, base: ?[]const u8) ?[]const u8 {
+    return fetch(h, address, base);
+}
+
+pub fn releaseBytes(h: *Held, bytes: []const u8) void {
+    release(h, bytes);
+}
+
+/// `address` read against `base` (the document's for null) into `room`.
+pub fn resolveAddress(h: *Held, address: []const u8, base: ?[]const u8, room: []u8) ?[]const u8 {
+    return resolve(h, address, base, room);
+}
+
+/// `address` read as `locate` reads it and fetched through the
+/// program's hook; a `data:` address's bytes decoded here, with no hook
+/// asked (`engine.data`).
+fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    if (engine.data.room(address)) |room| return decodedOf(h, address, room);
+    const hook = h.fetch orelse return null;
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base, &into)) return null;
+    var length: usize = 0;
+    const bytes = hook.fetch(hook, into.name(), &length) orelse return null;
+    return bytes[0..length];
+}
+
+/// `address` read as `locate` reads it, into `room` with a NUL after it:
+/// the address a `<link>`'s sheet has, which its `url()`s are read
+/// against.
+fn resolve(context: *anyopaque, address: []const u8, base: ?[]const u8, room: []u8) ?[:0]const u8 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    var into: http.address.Location = .{};
+    if (!locate(h, address, base, &into)) return null;
+    const name = into.slice();
+    if (name.len >= room.len) return null;
+    @memcpy(room[0..name.len], name);
+    room[name.len] = 0;
+    return room[0..name.len :0];
+}
+
+/// A `data:` address's bytes, in memory of the library's kept in a slot
+/// of `decoded`; null where it cannot be read or every slot is taken.
+fn decodedOf(h: *Held, address: []const u8, room: usize) ?[]const u8 {
+    const slot = for (&h.decoded) |*one| {
+        if (one.* == null) break one;
+    } else return null;
+    const memory = _base.memoryOf(h.hb);
+    const into = memory.alloc(u8, @max(room, 1)) orelse return null;
+    const bytes = engine.data.decode(address, into) orelse {
+        memory.free(u8, into);
+        return null;
+    };
+    slot.* = into;
+    return bytes;
+}
+
+fn release(context: *anyopaque, bytes: []const u8) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    for (&h.decoded) |*one| {
+        const kept = one.* orelse continue;
+        if (kept.ptr != bytes.ptr) continue;
+        _base.memoryOf(h.hb).free(u8, kept);
+        one.* = null;
+        return;
+    }
+    const hook = h.fetch orelse return;
+    hook.release(hook, bytes.ptr, bytes.len);
+}
+
+// --- pictures --------------------------------------------------------------------
+
+/// A picture a page names, as the page keeps it: the object
+/// datatypes.library made of it, and its pixels, which are good while
+/// the object lives.
+pub const Picture = struct {
+    object: *intuition.Object,
+    /// Rows of `pitch` bytes, each pixel a `graphics.Pen`: `bgra32`.
+    pixels: [*]const u8,
+    pitch: u32,
+    /// Its size as kept, in pixels: smaller than the file's where
+    /// datatypes.library shrank it to fit memory.
+    width: u32,
+    height: u32,
+    /// How datatypes.library turned its pixels from the file's to stand
+    /// up (`PDTA_Orientation`, Exif's 1 to 8).
+    orientation: u8 = 1,
+    /// Copies turned by Exif's 2 to 8, each made the first time it is
+    /// drawn so (`image-orientation: none`, since 1.4) and kept till the
+    /// picture goes (1.23): a task may draw from one while another task
+    /// makes another.
+    turned: [7]?[*]u32 = @splat(null),
+    /// A drawn picture's file, kept to make it again at the sizes it is
+    /// shown at (`openPictureIn`, since 1.4); null for the picture made
+    /// at a size, and for one of pixels.
+    bytes: ?[]u8 = null,
+
+    pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
+
+    /// Its pixels turned by Exif's `turn`: as kept for 1, otherwise the
+    /// turned copy, made now where it is not yet - under the page's
+    /// `lazy`, by the first of the tasks that draw it; null without the
+    /// memory for it.
+    pub fn viewAs(p: *Picture, h: *Held, turn: u8) ?View {
+        if (turn <= 1 or turn > 8) return .{ .pixels = p.pixels, .pitch = p.pitch, .width = p.width, .height = p.height };
+        const across = if (turn >= 5) p.height else p.width;
+        const down = if (turn >= 5) p.width else p.height;
+        const slot = &p.turned[turn - 2];
+        const copy = @atomicLoad(?[*]u32, slot, .acquire) orelse made: {
+            const sys = h.hb.sys_base;
+            sys.ObtainSemaphore(&h.lazy);
+            defer sys.ReleaseSemaphore(&h.lazy);
+            if (slot.*) |other| break :made other;
+            const room = _base.memoryOf(h.hb).alloc(u32, @as(usize, across) * down) orelse return null;
+            const from: [*]const u32 = @ptrCast(@alignCast(p.pixels));
+            const row = p.pitch / 4;
+            for (0..down) |y| {
+                for (0..across) |x| {
+                    const at = seam.turnedFrom(turn, p.width, p.height, @intCast(x), @intCast(y));
+                    room[y * across + x] = from[@as(usize, at[1]) * row + at[0]];
+                }
+            }
+            @atomicStore(?[*]u32, slot, room.ptr, .release);
+            break :made room.ptr;
+        };
+        return .{ .pixels = @ptrCast(copy), .pitch = across * 4, .width = across, .height = down };
+    }
+};
+
+/// The picture seam: a picture the page names fetched through the
+/// program's hook and made by datatypes.library; none without a hook.
+pub fn pictures(h: *Held) ?seam.Pictures {
+    if (h.fetch == null) return null;
+    return .{ .context = h, .vtable = &pictures_vtable };
+}
+
+const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn };
+
+/// The paths boxes are moved along, measured by vector.library: none
+/// where it cannot be opened.
+pub fn paths(h: *Held) seam.Paths {
+    return .{ .context = h, .vtable = &paths_vtable };
+}
+
+const paths_vtable = seam.Paths.VTable{ .measure = measurePath };
+
+fn measurePath(context: *anyopaque, data: []const u8, distance: f32, share: bool, closed: bool) ?seam.Paths.Place {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const vb = vectorOf(h) orelse return null;
+    return seam.measureWith(vb, data, distance, share, closed);
+}
+
+/// The fields' `pattern`s, judged by regexp.library: none where it
+/// cannot be opened.
+pub fn patterns(h: *Held) seam.Patterns {
+    return .{ .context = h, .vtable = &patterns_vtable };
+}
+
+const patterns_vtable = seam.Patterns.VTable{ .matches = matchPattern };
+
+/// The patterns a page keeps compiled: a form's fields are judged again
+/// each time it is styled.
+pub const most_patterns = 8;
+
+/// A field's pattern compiled, with the source it was compiled from;
+/// `re` null for one that does not compile.
+pub const Pattern = struct {
+    source: ?[]u8 = null,
+    length: usize = 0,
+    re: ?*regexp.RegExp = null,
+};
+
+/// Whether the whole of `text` matches `pattern`, compiled as a field's
+/// is: with the `v` flag, as `^(?:pattern)$`. Null where it does not
+/// compile, or regexp.library cannot be opened.
+fn matchPattern(context: *anyopaque, pattern: []const u8, text: []const u8) ?bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
+    const rb = regexpOf(h) orelse return null;
+    const re = compiledPattern(h, rb, pattern) orelse return null;
+    const answer = rb.MatchRegExp(re, text.ptr, text.len, 0, null, 0);
+    if (answer < 0) return null;
+    return answer == 1;
+}
+
+/// regexp.library, opened the first time a field's pattern is judged.
+fn regexpOf(h: *Held) ?*RegExpBase {
+    if (h.rb_tried) return h.rb;
+    h.rb_tried = true;
+    const lib = h.hb.sys_base.OpenLibrary(regexp.REGEXPNAME, 1) orelse return null;
+    h.rb = @ptrCast(lib);
+    return h.rb;
+}
+
+/// `pattern` compiled: one the page keeps, or compiled now and kept in
+/// place of the one kept longest. Null where it does not compile. Sticky
+/// as well, which `^` makes no other: the match is tried at the start
+/// alone.
+fn compiledPattern(h: *Held, rb: *RegExpBase, pattern: []const u8) ?*regexp.RegExp {
+    for (&h.patterns) |*kept| {
+        if (kept.source) |source| if (mem.eql(u8, source[0..kept.length], pattern)) return kept.re;
+    }
+    const memory = _base.memoryOf(h.hb);
+    const open = "^(?:";
+    const close = ")$";
+    const wrapped = memory.alloc(u8, open.len + pattern.len + close.len) orelse return null;
+    defer memory.free(u8, wrapped);
+    @memcpy(wrapped[0..open.len], open);
+    @memcpy(wrapped[open.len..][0..pattern.len], pattern);
+    @memcpy(wrapped[open.len + pattern.len ..], close);
+    // The source kept with a byte more, so that an empty one is kept too.
+    const source = memory.alloc(u8, pattern.len + 1) orelse return null;
+    @memcpy(source[0..pattern.len], pattern);
+    const re = rb.CompileRegExp(wrapped.ptr, wrapped.len, regexp.REGEXPF_UNICODESETS | regexp.REGEXPF_STICKY, null);
+    const slot = &h.patterns[h.patterns_next];
+    h.patterns_next = (h.patterns_next + 1) % most_patterns;
+    forgetPattern(h, slot);
+    slot.* = .{ .source = source, .length = pattern.len, .re = re };
+    return re;
+}
+
+fn forgetPattern(h: *Held, kept: *Pattern) void {
+    if (kept.re) |re| h.rb.?.FreeRegExp(re);
+    if (kept.source) |source| _base.memoryOf(h.hb).free(u8, source);
+    kept.* = .{};
+}
+
+/// Words hyphenated by their language, by locale.library's `Hyphenate`:
+/// none where it cannot be opened (1.51).
+pub fn hyphenation(h: *Held) seam.Hyphenation {
+    return .{ .context = h, .vtable = &hyphenation_vtable };
+}
+
+const hyphenation_vtable = seam.Hyphenation.VTable{ .hyphenate = hyphenate };
+
+/// The longest language tag a word is hyphenated in: BCP 47's are far
+/// shorter.
+const most_language = 63;
+
+/// `Hyphenate` of `word` in `language`, the tag ended with a 0 for it;
+/// 0 where locale.library is not there, or the tag is longer than any.
+fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const lb = localeOf(h) orelse return 0;
+    if (language.len > most_language or word.len > points.len) return 0;
+    var tag: [most_language + 1]u8 = undefined;
+    @memcpy(tag[0..language.len], language);
+    tag[language.len] = 0;
+    return lb.Hyphenate(tag[0..language.len :0].ptr, word.ptr, @intCast(word.len), points.ptr, before, after);
+}
+
+/// locale.library, opened the first time a word is hyphenated: one
+/// before `LOCALE_REVISION` closed again, as none.
+fn localeOf(h: *Held) ?*LocaleBase {
+    if (@atomicLoad(bool, &h.lb_tried, .acquire)) return h.lb;
+    const sys = h.hb.sys_base;
+    sys.ObtainSemaphore(&h.lazy);
+    defer sys.ReleaseSemaphore(&h.lazy);
+    if (h.lb_tried) return h.lb;
+    defer @atomicStore(bool, &h.lb_tried, true, .release);
+    const lib = sys.OpenLibrary(locale.LOCALENAME, 1) orelse return null;
+    if (lib.version == 1 and lib.revision < LOCALE_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.lb = @ptrCast(lib);
+    return h.lb;
+}
+
+/// datatypes.library, opened the first time a page wants it.
+fn datatypesOf(h: *Held) ?*DataTypesBase {
+    if (h.dt_tried) return h.dt;
+    h.dt_tried = true;
+    const sys = h.hb.sys_base;
+    const lib = sys.OpenLibrary(datatypes.DATATYPESNAME, 1) orelse return null;
+    if (lib.version == 1 and lib.revision < DATATYPES_REVISION) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    h.dt = @ptrCast(lib);
+    return h.dt;
+}
+
+fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size: *seam.Pictures.Size) ?*anyopaque {
+    const h: *Held = @ptrCast(@alignCast(context));
+    // Nothing fetched without datatypes.library to make it.
+    _ = datatypesOf(h) orelse return null;
+    const bytes = fetch(context, address, base) orelse return null;
+    defer release(context, bytes);
+    if (bytes.len == 0) return null;
+    const picture = made(h, bytes, null) orelse return null;
+    // A drawn picture's natural size and ratio are the class's to say
+    // (svg.datatype 1.10's PDTA_NaturalWidth ...); a picture of pixels
+    // has the file's, a CSS pixel for each of its own.
+    var natural_width: usize = 0;
+    var natural_height: usize = 0;
+    var natural_ratio: usize = 0;
+    const natural_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_NaturalWidth, .data = @intFromPtr(&natural_width) },
+        .{ .tag = pic.PDTA_NaturalHeight, .data = @intFromPtr(&natural_height) },
+        .{ .tag = pic.PDTA_NaturalRatio, .data = @intFromPtr(&natural_ratio) },
+        .{},
+    };
+    // Answered, all three, by a class that draws its pictures.
+    if (h.dt.?.GetDTAttrsA(picture.object, &natural_tags) == 3) {
+        // In 16.16 pixels: to 64ths.
+        size.* = .{
+            .width = @intCast(@min(natural_width >> 10, 1 << 26)),
+            .height = @intCast(@min(natural_height >> 10, 1 << 26)),
+            .ratio = @intCast(@min(natural_ratio, std.math.maxInt(u32))),
+            .drawn = true,
+        };
+        // Kept to make it again at the sizes it is shown at.
+        const memory = _base.memoryOf(h.hb);
+        if (memory.alloc(u8, bytes.len)) |copy| {
+            @memcpy(copy, bytes);
+            picture.bytes = copy;
+        }
+        return picture;
+    }
+    var source_width: usize = 0;
+    var source_height: usize = 0;
+    const source_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_SourceWidth, .data = @intFromPtr(&source_width) },
+        .{ .tag = pic.PDTA_SourceHeight, .data = @intFromPtr(&source_height) },
+        .{},
+    };
+    _ = h.dt.?.GetDTAttrsA(picture.object, &source_tags);
+    const w: i32 = @intCast(@min(if (source_width != 0) source_width else picture.width, 1 << 20));
+    const ht: i32 = @intCast(@min(if (source_height != 0) source_height else picture.height, 1 << 20));
+    size.* = .{ .width = w * seam.unit, .height = ht * seam.unit, .orientation = picture.orientation };
+    return picture;
+}
+
+/// A drawn picture `openPicture` made, made again from its file drawn
+/// into a box `width` by `height`, in 64ths of a pixel (svg.datatype
+/// 1.10's PDTA_ViewportWidth and -Height, in 16.16).
+fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i32) ?*anyopaque {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const from: *Picture = @ptrCast(@alignCast(handle));
+    const bytes = from.bytes orelse return null;
+    if (width <= 0 or height <= 0) return null;
+    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 });
+}
+
+/// The picture datatypes.library makes of a file's `bytes`, as a page's
+/// picture is made (`PDTA_AsImage`: an SVG file reads no file it names);
+/// drawn into a box `box` pixels, 16.16, where given; null where it
+/// cannot.
+fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
+    const dt = datatypesOf(h) orelse return null;
+    // datatypes.library copies the bytes as it makes the object.
+    const made_tags = [_]utility.TagItem{
+        .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
+        .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
+        .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
+        .{ .tag = dtc.DTA_GroupID, .data = datatypes.GID_PICTURE },
+        .{ .tag = pic.PDTA_AsImage, .data = 1 },
+        if (box) |b| .{ .tag = pic.PDTA_ViewportWidth, .data = b[0] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        if (box) |b| .{ .tag = pic.PDTA_ViewportHeight, .data = b[1] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        .{},
+    };
+    const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
+    var header: usize = 0;
+    var pixels_at: usize = 0;
+    var pitch: usize = 0;
+    var orientation: usize = 1;
+    const get_tags = [_]utility.TagItem{
+        .{ .tag = pic.PDTA_Orientation, .data = @intFromPtr(&orientation) },
+        .{ .tag = pic.PDTA_BitMapHeader, .data = @intFromPtr(&header) },
+        .{ .tag = pic.PDTA_Pixels, .data = @intFromPtr(&pixels_at) },
+        .{ .tag = pic.PDTA_BytesPerRow, .data = @intFromPtr(&pitch) },
+        .{},
+    };
+    _ = dt.GetDTAttrsA(object, &get_tags);
+    return made: {
+        if (header == 0 or pixels_at == 0) break :made null;
+        const kept: *const pic.BitMapHeader = @ptrFromInt(header);
+        if (kept.width == 0 or kept.height == 0) break :made null;
+        const p = _base.memoryOf(h.hb).create(Picture) orelse break :made null;
+        p.* = .{
+            .object = object,
+            .pixels = @ptrFromInt(pixels_at),
+            .pitch = @intCast(pitch),
+            .width = kept.width,
+            .height = kept.height,
+            .orientation = if (orientation >= 1 and orientation <= 8) @intCast(orientation) else 1,
+        };
+        break :made p;
+    } orelse {
+        dt.DisposeDTObject(object);
+        return null;
+    };
+}
+
+fn closePicture(context: *anyopaque, handle: *anyopaque) void {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const picture: *Picture = @ptrCast(@alignCast(handle));
+    if (h.dt) |dt| dt.DisposeDTObject(picture.object);
+    for (picture.turned) |kept| {
+        const copy = kept orelse continue;
+        _base.memoryOf(h.hb).free(u32, copy[0 .. @as(usize, picture.width) * picture.height]);
+    }
+    if (picture.bytes) |copy| _base.memoryOf(h.hb).free(u8, copy);
+    _base.memoryOf(h.hb).destroy(Picture, picture);
+}
+
+/// 64ths of a pixel to whole pixels, the half up, as a browser snaps
+/// what it draws.
+pub fn pixels(v: i32) i32 {
+    return @divFloor(v + seam.unit / 2, seam.unit);
+}
+
+/// 64ths of a pixel to the whole pixel past them: the end of a part of
+/// the page that must be drawn again, so that all of it is.
+pub fn pixelsUp(v: i32) i32 {
+    return @divFloor(v + seam.unit - 1, seam.unit);
+}

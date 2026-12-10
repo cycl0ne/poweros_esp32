@@ -342,7 +342,7 @@ fn replaceChild(ib: *IntuitionBase, cl: *Class, o: *Object, record: *Child, new:
 
 /// The key `record`'s label names, given to `child`.
 fn nameKey(ib: *IntuitionBase, record: *const Child, child: *Object) void {
-    const key = gc.labelKey(record.label);
+    const key = gc.labelKey(ib.unicode_base, record.label);
     if (key == 0) return;
     const named = [_]TagItem{ .{ .tag = gc.GA_Key, .data = key }, .{} };
     _ = ib.iface().SetAttrsTagList(child, &named);
@@ -521,7 +521,7 @@ fn setAttrs(ib: *IntuitionBase, cl: *Class, o: *Object, tags: ?[*]const TagItem)
                         // A `_` in the label names the key the child is
                         // worked by; a label without one leaves the key
                         // the child already has.
-                        const key = gc.labelKey(record.label);
+                        const key = gc.labelKey(ib.unicode_base, record.label);
                         if (key != 0) {
                             const named = [_]TagItem{ .{ .tag = gc.GA_Key, .data = key }, .{} };
                             _ = ib.iface().SetAttrsTagList(record.object, &named);

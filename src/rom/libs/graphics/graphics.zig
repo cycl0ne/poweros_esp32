@@ -66,13 +66,16 @@ const LIBRARY_REVISION = graphics_init.LIBRARY_REVISION;
 /// whole stack up around it.
 const kexec = @import("../exec/exec.zig");
 const kutility = @import("../utility/utility.zig");
+const kunicode = @import("../unicode/unicode.zig");
 const krtg = @import("../rtg/rtg.zig");
 const fake = @import("../rtg_driver/fakeboard/fakeboard.zig");
 
-/// exec on its test RAM, then utility, rtg and graphics from their tags -
-/// the cold-start order, which is the order the init needs them in.
+/// exec on its test RAM, then utility, unicode, rtg and graphics from
+/// their tags - the cold-start order, which is the order the init needs
+/// them in.
 fn setUp() !*GraphicsBase {
     try kexec.setUp();
+    _ = try kunicode.makeForTests();
     _ = kexec.InitResident(kexec.SysBase, &kutility.utility_library_tag, null) orelse return error.NoUtility;
     _ = kexec.InitResident(kexec.SysBase, &krtg.rtg_library_tag, null) orelse return error.NoRtg;
     const made = kexec.InitResident(kexec.SysBase, &graphics_library_tag, null) orelse return error.NoGraphics;
@@ -111,11 +114,13 @@ fn tearDown(gb: *GraphicsBase) !void {
 }
 
 /// What the library owns and never gives back, since it never expunges -
-/// its region pool and its copy of the ROM fonts - freed for a host test
-/// that takes it down, this one's and those of the libraries built on it.
+/// its region pool, its copy of the ROM fonts and its open of
+/// unicode.library - given back for a host test that takes it down, this
+/// one's and those of the libraries built on it.
 pub fn freeOwnedForTests(gb: *GraphicsBase) void {
     gb.sys_base.DeletePool(gb.region_pool);
     gb.sys_base.FreeVec(gb.rom_fonts);
+    gb.sys_base.CloseLibrary(@ptrCast(@alignCast(gb.unicode_base)));
 }
 
 /// A surface over memory of the test's own, which no board is behind.
@@ -159,6 +164,7 @@ test {
     _ = @import("blit/bltbitmaprects.zig");
     _ = @import("blit/blendbitmappixels.zig");
     _ = @import("blit/blendbitmaprect.zig");
+    _ = @import("blit/tilepixelarray.zig");
     _ = @import("blit/_blit.zig");
     _ = @import("blit/bitmapscale.zig");
     _ = @import("blit/bltbitmap.zig");
@@ -213,6 +219,7 @@ test {
     _ = @import("region/xorrectregion.zig");
     _ = @import("region/xorregionregion.zig");
     _ = @import("rows/_rows.zig");
+    _ = @import("text/_column.zig");
     _ = @import("text/_text.zig");
     _ = @import("text/addfont.zig");
     _ = @import("text/asksoftstyle.zig");
@@ -1840,6 +1847,80 @@ test "AllocBitMap: memory of one's own, and its format from a friend" {
     try tearDown(gb);
 }
 
+test "BMTAG_Alpha: a layer that keeps its alpha, drawn on and laid over a window as it would have been drawn there" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    const tags = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 2 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{},
+    };
+    const layer = base(gb).AllocBitMapTagList(&tags) orelse return error.NoBitMap;
+    // bgra32, cleared to nothing, and it says it keeps its alpha.
+    try testing.expectEqual(rtg.bitmaps.PixelFormat.bgra32, layer.format);
+    try testing.expect(layer.flags & rtg.bitmaps.PIXMAPF_ALPHA != 0);
+    for (layer.pixels.?[0..layer.size_bytes]) |byte| try testing.expectEqual(@as(u8, 0), byte);
+
+    // Half red, then half blue over its left half.
+    const blend = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer) },
+        .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_BLEND },
+        .{ .tag = graphics.RPTAG_APen, .data = 0x80FF_0000 },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&blend) orelse return error.NoRastPort;
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    // Over nothing a pen is itself, alpha and all - not mixed with black.
+    try testing.expectEqual(@as(u32, 0x80FF_0000), pen32At(layer, 3, 0));
+    try testing.expectEqual(@as(u32, 0), pen32At(layer, 0, 1));
+    base(gb).SetRPAttrs(rp, &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(rp, &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    // Two halves make three quarters; the blue on top counts the more.
+    try testing.expectEqual(@as(u32, 0xC055_00AA), pen32At(layer, 0, 0));
+    try testing.expectEqual(@as(u32, 0x8000_00FF), pen32At(layer, 1, 1));
+
+    // The same two drawn straight on to a white window, and the layer laid
+    // over another white one: the two windows come out alike, to the
+    // rounding of a step.
+    var direct_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var direct = sizedSurface(&direct_pixels, .bgra32, 4, 2);
+    var laid_pixels: [4 * 2 * 4]u8 = @splat(0xFF);
+    var laid = sizedSurface(&laid_pixels, .bgra32, 4, 2);
+    const window = try onMemory(gb, &direct, blend[1..].ptr);
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 1 });
+    base(gb).SetRPAttrs(@ptrCast(window), &[_]TagItem{ .{ .tag = graphics.RPTAG_APen, .data = 0x8000_00FF }, .{} });
+    base(gb).RectFill(@ptrCast(window), &.{ .min_x = 0, .min_y = 0, .max_x = 2, .max_y = 2 });
+    const other = try onMemory(gb, &laid, null);
+    base(gb).BlendPixelArray(@ptrCast(other), layer.pixels.?, layer.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), 0, 0, &.{ .min_x = 0, .min_y = 0, .max_x = 4, .max_y = 2 });
+    for (0..2) |y| for (0..4) |x| {
+        const a = pen32At(&direct, @intCast(x), @intCast(y));
+        const b = pen32At(&laid, @intCast(x), @intCast(y));
+        inline for (.{ 0, 8, 16, 24 }) |shift| {
+            const da: i32 = @intCast(a >> shift & 0xFF);
+            const db: i32 = @intCast(b >> shift & 0xFF);
+            try testing.expect(@abs(da - db) <= 1);
+        }
+    };
+
+    // A layer in a format without an alpha is refused.
+    const bad = [_]TagItem{
+        .{ .tag = graphics.BMTAG_Width, .data = 4 },
+        .{ .tag = graphics.BMTAG_Height, .data = 4 },
+        .{ .tag = graphics.BMTAG_Alpha, .data = 1 },
+        .{ .tag = graphics.BMTAG_Format, .data = @intFromEnum(rtg.bitmaps.PixelFormat.rgb565) },
+        .{},
+    };
+    try testing.expect(base(gb).AllocBitMapTagList(&bad) == null);
+
+    base(gb).FreeRastPort(rp);
+    base(gb).FreeRastPort(@ptrCast(window));
+    base(gb).FreeRastPort(@ptrCast(other));
+    base(gb).FreeBitMap(layer);
+    try tearDown(gb);
+}
+
 test "BltRastPort: what was covered can be kept and put back" {
     const gb = try setUp();
     defer kexec.deinit();
@@ -3073,8 +3154,8 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     try testing.expectEqual(@as(u32, 13), baseline);
     const eight_image = @as(*fonts.TextFont, @ptrCast(@alignCast(font))).image;
     const sixteen_image = @as(*fonts.TextFont, @ptrCast(@alignCast(sixteen))).image;
-    const eight_a = fontimage.glyphFor(eight_image, 'A');
-    const sixteen_a = fontimage.glyphFor(sixteen_image, 'A');
+    const eight_a = fontimage.glyphFor(gb.unicode_base, eight_image, 'A');
+    const sixteen_a = fontimage.glyphFor(gb.unicode_base, sixteen_image, 'A');
     try testing.expectEqual(eight_a.width, sixteen_a.width);
     try testing.expectEqual(eight_a.left, sixteen_a.left);
     try testing.expectEqual(2 * eight_a.rows, sixteen_a.rows);
@@ -3092,16 +3173,16 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // letter down its chain of base letters that it has.
     const box = fontimage.find(eight_image, fontimage.MISSING).?;
     try testing.expectEqual(eight_image.default_char, fontimage.MISSING);
-    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(eight_image, code));
+    for ([_]u32{ 7, 0x85, 0x9F, 0x3042, 0xFFFD, 0x1F600 }) |code| try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, code));
     for ([_]u32{ 0x0152, 0x0153, 0x0160, 0x0161, 0x0178, 0x017D, 0x017E, 0x0192, 0x02C6, 0x02DC, 0x2013, 0x2014, 0x2018, 0x2019, 0x201A, 0x201C, 0x201D, 0x201E, 0x2020, 0x2021, 0x2022, 0x2026, 0x2030, 0x2039, 0x203A, 0x20AC, 0x2122 }) |code| {
         try testing.expect(fontimage.find(eight_image, code) != null);
         try testing.expect(fontimage.find(sixteen_image, code) != null);
     }
-    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(eight_image, 0x0100)); // Ā
-    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(eight_image, 0x0127)); // ħ
-    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(eight_image, 0x01FA)); // Ǻ as Å
-    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(eight_image, 0x1EAD)); // ậ as ạ, then a
-    try testing.expectEqual(box, fontimage.glyphFor(eight_image, 0x03B1)); // α: no Greek here
+    try testing.expectEqual(fontimage.find(eight_image, 'A').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0100)); // Ā
+    try testing.expectEqual(fontimage.find(eight_image, 'h').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x0127)); // ħ
+    try testing.expectEqual(fontimage.find(eight_image, 0xC5).?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x01FA)); // Ǻ as Å
+    try testing.expectEqual(fontimage.find(eight_image, 'a').?, fontimage.glyphFor(gb.unicode_base, eight_image, 0x1EAD)); // ậ as ạ, then a
+    try testing.expectEqual(box, fontimage.glyphFor(gb.unicode_base, eight_image, 0x03B1)); // α: no Greek here
     // UTF-8: a character is one glyph, whatever its bytes; a byte that
     // is no UTF-8 is U+FFFD, which this font draws as its box.
     base(gb).SetRPAttrs(rp, &use);
@@ -3112,7 +3193,7 @@ test "fonts: two Pospaz in the ROM, told apart by height" {
     // the font's own é, and for an Ā it lacks its A - one glyph each,
     // where the mark by itself would be the box. A letter with two
     // marks is made a mark at a time; two that make nothing stay two.
-    const unicode = sdk.utility.unicode;
+    const unicode = @import("unicode_tables");
     try testing.expectEqual(@as(?u32, 0xE9), unicode.compose('e', 0x301));
     try testing.expectEqual(@as(?u32, 0x1EBF), unicode.compose(unicode.compose('e', 0x302).?, 0x301));
     try testing.expectEqual(@as(?u32, 0x304C), unicode.compose(0x304B, 0x3099)); // か and its voicing mark
@@ -3506,6 +3587,99 @@ test "measuring text: the room it takes, and how much of it fits" {
     try tearDown(gb);
 }
 
+test "revision 58: letter and word spacing in 64ths of a pixel, after each cluster and each word separator" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [128 * 8 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{
+        .pixels = &pixels,
+        .width = 128,
+        .height = 8,
+        .pitch = 256,
+        .size_bytes = pixels.len,
+        .format = .rgb565,
+    };
+    var apart: [128 * 8 * 2]u8 = @splat(0);
+    var apart_surface = surface;
+    apart_surface.pixels = &apart;
+    const font = base(gb).OpenFont(&.{ .name = graphics.POSPAZNAME, .y_size = 8 }) orelse return error.NoFont;
+    // Two pixels after each letter, from birth.
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(font) },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = 2 * 64 },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    const plain_tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&apart_surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(font) },
+        .{},
+    };
+    const plain = base(gb).CreateRastPortTagList(&plain_tags) orelse return error.NoRastPort;
+
+    var letter: i32 = 0;
+    var word: i32 = 99;
+    const ask = [_]TagItem{
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = @intFromPtr(&letter) },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = @intFromPtr(&word) },
+        .{},
+    };
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(@as(i32, 128), letter);
+    try testing.expectEqual(@as(i32, 0), word);
+
+    // After the last letter too; measured as it is drawn.
+    try testing.expectEqual(@as(i32, 30), base(gb).TextLength(rp, "abc", 3));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "abc", 3, &room);
+    try testing.expectEqual(@as(i32, 30), room.width);
+    // A place is past the spacing of the letters before it, and a
+    // column is the place nearest it.
+    try testing.expectEqual(@as(i32, 20), base(gb).TextOffsetToX(rp, "abc", 3, 2));
+    try testing.expectEqual(@as(u32, 2), base(gb).TextXToOffset(rp, "abc", 3, 19));
+    try testing.expectEqual(@as(u32, 1), base(gb).TextXToOffset(rp, "abc", 3, 14));
+    // What fits counts it.
+    try testing.expectEqual(@as(u32, 2), base(gb).TextFit(rp, "abcd", 4, &room, null, graphics.TEXT_FORWARD, 29, 0));
+    try testing.expectEqual(@as(i32, 20), room.width);
+    // Drawn: each letter where it would stand drawn by itself, and the
+    // point past the last one's spacing.
+    base(gb).Move(rp, 0, 6);
+    base(gb).Text(rp, "ab", 2);
+    var point: graphics.Point = .{};
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} });
+    try testing.expectEqual(@as(i32, 20), point.x);
+    base(gb).Move(plain, 0, 6);
+    base(gb).Text(plain, "a", 1);
+    base(gb).Move(plain, 10, 6);
+    base(gb).Text(plain, "b", 1);
+    try testing.expectEqualSlices(u8, &apart, &pixels);
+
+    // Word spacing: after a space as well, and only there.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{ .tag = graphics.RPTAG_WordSpacing, .data = 4 * 64 }, .{} });
+    try testing.expectEqual(@as(i32, 3 * 8 + 4), base(gb).TextLength(rp, "a b", 3));
+    try testing.expectEqual(@as(i32, 3 * 8), base(gb).TextLength(rp, "a-b", 3));
+    try testing.expectEqual(@as(i32, 8 + 8 + 4), base(gb).TextOffsetToX(rp, "a b", 3, 2));
+    // Half a pixel after each letter: a whole one after every second.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 32 }, .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 }, .{} });
+    try testing.expectEqual(@as(i32, 32 + 2), base(gb).TextLength(rp, "aaaa", 4));
+    try testing.expectEqual(@as(i32, 8 + 1), base(gb).TextOffsetToX(rp, "aaaa", 4, 1));
+    try testing.expectEqual(@as(i32, 16 + 1), base(gb).TextOffsetToX(rp, "aaaa", 4, 2));
+    try testing.expectEqual(@as(i32, 24 + 2), base(gb).TextOffsetToX(rp, "aaaa", 4, 3));
+    // Less than 0 draws them closer.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = @as(u32, @bitCast(@as(i32, -64))) }, .{} });
+    try testing.expectEqual(@as(i32, 3 * 7), base(gb).TextLength(rp, "abc", 3));
+    // A letter with its mark is one cluster, spaced once.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 2 * 64 }, .{} });
+    try testing.expectEqual(@as(i32, 8 + 2), base(gb).TextLength(rp, "e\u{301}", 3));
+
+    base(gb).FreeRastPort(plain);
+    base(gb).FreeRastPort(rp);
+    base(gb).CloseFont(font);
+    try tearDown(gb);
+}
+
 /// How many pixels of a surface are exactly this colour.
 fn countOf(surface: *const rtg.Surface, colour: u16) u32 {
     var n: u32 = 0;
@@ -3779,7 +3953,7 @@ test "font images: built, checked, and refused when they do not hold together" {
     try testing.expectEqual(@as(u32, 4), image.range_count);
     try testing.expectEqual(@as(i16, -1), fontimage.find(image, 'j').?.left);
     try testing.expect(fontimage.find(image, 'k') == null);
-    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(image, 'k'));
+    try testing.expectEqual(fontimage.find(image, '?').?, fontimage.glyphFor(null, image, 'k'));
 
     // Built whole: the longwords add up to zero, and a changed byte
     // shows.
@@ -4606,8 +4780,10 @@ const shape_font: [fontimage.imageSize(shape_spec)]u8 align(4) = fontimage.build
 /// that glyph; "fi" is glyph 30; 'm' is twelve 'i'; 'L' cannot be
 /// shaped the first time; the consonants U+0915 and U+0937 are five
 /// columns each, the virama U+094D two, the non-joiner none; anything
-/// else it does not know is glyph 0. The maker has glyphs 20 and 30,
-/// and of characters those four.
+/// else it does not know is glyph 0. Shaped from right to left, its
+/// glyphs come as they are drawn, the clusters turned round, as a real
+/// shaper's do. The maker has glyphs 20 and 30, and of characters those
+/// four.
 const Shaper = struct {
     calls: u32 = 0,
     later: u32 = 0,
@@ -4655,7 +4831,22 @@ const Shaper = struct {
             }
         }
         request.count = made;
-        return if (made > request.room) graphics.SHAPE_ROOM else graphics.SHAPE_OK;
+        if (made > request.room) return graphics.SHAPE_ROOM;
+        if (request.direction == graphics.TEXTDIR_RIGHT_TO_LEFT) turnClusters(request.glyphs[0..made]);
+        return graphics.SHAPE_OK;
+    }
+
+    /// The glyphs' clusters in the other order, each one's glyphs in
+    /// theirs.
+    fn turnClusters(glyphs: []graphics.PlacedGlyph) void {
+        std.mem.reverse(graphics.PlacedGlyph, glyphs);
+        var at: usize = 0;
+        while (at < glyphs.len) {
+            var end = at + 1;
+            while (end < glyphs.len and glyphs[end].cluster == glyphs[at].cluster) end += 1;
+            std.mem.reverse(graphics.PlacedGlyph, glyphs[at..end]);
+            at = end;
+        }
     }
 
     fn put(request: *graphics.ShapeRequest, made: *u32, glyph: graphics.PlacedGlyph) void {
@@ -4840,9 +5031,8 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
     try testing.expectEqual(@as(i32, 14), room.width);
     try testing.expectEqual(@as(u32, 6), base(gb).TextFit(rp, pairs.ptr + 5, 6, &room, null, graphics.TEXT_BACKWARD, 0, 0));
 
-    // The direction is the RastPort's to keep: left to right until it
-    // is set, only a direction there is taken, and the text is laid out
-    // left to right whichever it is.
+    // The direction is the RastPort's: left to right until it is set,
+    // and only a direction there is taken.
     var direction: u32 = 99;
     const ask_direction = [_]TagItem{ .{ .tag = graphics.RPTAG_TextDirection, .data = @intFromPtr(&direction) }, .{} };
     base(gb).GetRPAttrs(rp, &ask_direction);
@@ -4851,9 +5041,35 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
     base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = 7 }, .{} });
     base(gb).GetRPAttrs(rp, &ask_direction);
     try testing.expectEqual(graphics.TEXTDIR_RIGHT_TO_LEFT, direction);
+    // A text read from right to left is shaped so - "AV" anew, the line
+    // kept of it from left to right another -, drawn from the point
+    // leftwards, its first letter the rightmost, and measured, fitted and
+    // its places counted from its right end.
     shaper.direction = 99;
-    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "VA", 2));
-    try testing.expectEqual(graphics.TEXTDIR_LEFT_TO_RIGHT, shaper.direction);
+    try testing.expectEqual(@as(i32, 14), base(gb).TextLength(rp, "AV", 2));
+    try testing.expectEqual(graphics.TEXTDIR_RIGHT_TO_LEFT, shaper.direction);
+    base(gb).TextExtent(rp, "AV", 2, &room);
+    try testing.expectEqual(@as(i32, 14), room.width);
+    try testing.expectEqual(@as(i32, -14), room.extent.min_x);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 40, 10);
+    base(gb).Text(rp, "AV", 2);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 26), point.x);
+    try testing.expectEqual(@as(u32, 2), litCount(&surface));
+    // The 'V' at the left, the 'A' - narrower before the 'V' - right of it.
+    try testing.expect(pixelAt(&surface, 26, 6) != 0 and pixelAt(&surface, 34, 6) != 0);
+    for ([_]i32{ 0, 6, 14, 14 }, [_]u32{ 0, 1, 2, 5 }) |x, offset| {
+        try testing.expectEqual(x, base(gb).TextOffsetToX(rp, "AV", 2, offset));
+    }
+    for ([_]i32{ -2, 2, 4, 9, 11, 30 }, [_]u32{ 0, 0, 1, 1, 2, 2 }) |x, offset| {
+        try testing.expectEqual(offset, base(gb).TextXToOffset(rp, "AV", 2, x));
+    }
+    try testing.expectEqual(@as(u32, 2), base(gb).TextFit(rp, pairs, 6, &room, null, graphics.TEXT_FORWARD, 20, 0));
+    try testing.expectEqual(@as(i32, 14), room.width);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
     const leftward = [_]TagItem{
         .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
         .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
@@ -4891,6 +5107,181 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
     try tearDown(gb);
 }
 
+/// 8 rows, baseline 6: '(' a pixel at its left, ')' one at its right,
+/// 'a' two pixels on row 4; '?' is the default.
+const mirror_spec = fontimage.Spec{
+    .height = 8,
+    .baseline = 6,
+    .x_size = 4,
+    .default_char = '?',
+    .glyphs = &.{
+        testGlyph('?', 4, 0, 0, 4, 1, &.{0xF0}),
+        testGlyph('(', 4, 0, 2, 1, 1, &.{0x80}),
+        testGlyph(')', 4, 3, 2, 1, 1, &.{0x80}),
+        testGlyph('a', 4, 0, 4, 2, 1, &.{0xC0}),
+    },
+};
+const mirror_font: [fontimage.imageSize(mirror_spec)]u8 align(4) = fontimage.build(mirror_spec);
+
+test "a text read from right to left: drawn from the point leftwards, a bracket as its mirror image" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var plain = fonts.TextFont{ .node = .{ .name = "mirror.font" }, .image = @ptrCast(&mirror_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    var point: graphics.Point = .{};
+    const ask_point = [_]TagItem{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} };
+
+    // "a(": the 'a' at the right, the bracket left of it drawn as ')' -
+    // its pixel at its right -, and the point at the left end.
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "a(", 2);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 12), point.x);
+    try testing.expectEqual(@as(u32, 3), litCount(&surface));
+    try testing.expect(pixelAt(&surface, 15, 6) != 0);
+    try testing.expect(pixelAt(&surface, 16, 8) != 0 and pixelAt(&surface, 17, 8) != 0);
+    // Measured, and its places counted, from the right end.
+    try testing.expectEqual(@as(i32, 8), base(gb).TextLength(rp, "a(", 2));
+    try testing.expectEqual(@as(i32, 4), base(gb).TextOffsetToX(rp, "a(", 2, 1));
+    try testing.expectEqual(@as(u32, 1), base(gb).TextXToOffset(rp, "a(", 2, 5));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "a(", 2, &room);
+    try testing.expectEqual(@as(i32, -8), room.extent.min_x);
+    try testing.expectEqual(@as(i32, 0), room.extent.max_x);
+    // What fits is the text's start, the way it reads: the 'a'.
+    try testing.expectEqual(@as(u32, 1), base(gb).TextFit(rp, "a(", 2, &room, null, graphics.TEXT_FORWARD, 6, 0));
+
+    // One text after another goes on leftwards.
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "a", 1);
+    base(gb).Text(rp, "(", 1);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(@as(i32, 12), point.x);
+    try testing.expect(pixelAt(&surface, 16, 8) != 0 and pixelAt(&surface, 15, 6) != 0);
+
+    // Left to right, the bracket is itself again.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 10);
+    base(gb).Text(rp, "(", 1);
+    try testing.expect(pixelAt(&surface, 20, 6) != 0);
+    try testing.expectEqual(@as(u32, 1), litCount(&surface));
+
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
+test "revision 64: TextGlyphs - the glyphs Text draws a text with, their fonts and their places" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = base(gb).CreateRastPortTagList(&.{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) }, .{} }) orelse return error.NoRastPort;
+    var why: i32 = 0;
+    const ask_why = [_]TagItem{ .{ .tag = graphics.RPTAG_LastError, .data = @intFromPtr(&why) }, .{} };
+    var glyphs: [8]graphics.TextGlyph = undefined;
+
+    // No font: none, and it says so.
+    try testing.expectEqual(@as(u32, 0), base(gb).TextGlyphs(rp, "ab", 2, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_NO_FONT, why);
+
+    // A font that does not shape: a glyph a character, at the advances
+    // added up; a character none of it has is the font's default.
+    var plain = fonts.TextFont{ .node = .{ .name = "list.font" }, .image = @ptrCast(&list_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, "abz", 3, &glyphs, glyphs.len));
+    base(gb).GetRPAttrs(rp, &ask_why);
+    try testing.expectEqual(graphics.GERR_OK, why);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[0].which);
+    try testing.expectEqual(@as(i32, 0), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'b'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 8), glyphs[1].x);
+    try testing.expectEqual(@as(u32, '?'), glyphs[2].which);
+    try testing.expectEqual(@as(u32, 2), glyphs[2].cluster);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expect(glyphs[2].font == &plain);
+
+    // A font that shapes, with a fallback: a kerned pair, a ligature by
+    // its number, and a letter only the fallback has, of the fallback.
+    var shaper = Shaper{};
+    var shape_hook = sdk.utility.Hook{ .entry = &Shaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &Shaper.make, .data = &shaper };
+    var tall = fonts.TextFont{ .node = .{ .name = "tall.font" }, .image = @ptrCast(&tall_font) };
+    var line = fonts.TextFont{ .node = .{ .name = "shaped.font" }, .image = @ptrCast(&shape_font), .fallback = &tall, .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) }, .{} });
+    // How many there are, asked with no room.
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, null, 0));
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    const expected = [_]struct { which: u32, flags: u32, cluster: u32, x: i32, tall: bool }{
+        .{ .which = 'A', .flags = 0, .cluster = 0, .x = 0, .tall = false },
+        .{ .which = 'V', .flags = 0, .cluster = 1, .x = 6, .tall = false },
+        .{ .which = 30, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 2, .x = 14, .tall = false },
+        .{ .which = 'o', .flags = 0, .cluster = 4, .x = 21, .tall = true },
+    };
+    for (expected, glyphs[0..4]) |e, g| {
+        try testing.expectEqual(e.which, g.which);
+        try testing.expectEqual(e.flags, g.flags);
+        try testing.expectEqual(e.cluster, g.cluster);
+        try testing.expectEqual(e.x, g.x);
+        try testing.expectEqual(@as(i32, 0), g.y);
+        try testing.expect(g.font == if (e.tall) &tall else &line);
+    }
+    // The last glyph where Text's point is before it.
+    try testing.expectEqual(base(gb).TextOffsetToX(rp, "AVfio", 5, 4), glyphs[3].x);
+    // As much as there is room for, the answer all the same.
+    glyphs[1].which = 0;
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, 1));
+    try testing.expectEqual(@as(u32, 0), glyphs[1].which);
+    // Spacing after each cluster: a pixel after each.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 64 }, .{} });
+    try testing.expectEqual(@as(u32, 4), base(gb).TextGlyphs(rp, "AVfio", 5, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(i32, 7), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 16), glyphs[2].x);
+    try testing.expectEqual(@as(i32, 24), glyphs[3].x);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{} });
+    // A mark on its letter: two rows up, four columns back from where
+    // the letter ends.
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "\u{e9}", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, 'e'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 20), glyphs[1].which);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].x);
+    try testing.expectEqual(@as(i32, 2), glyphs[1].y);
+
+    // Read from right to left: from the text's left end, left of the
+    // point - the bracket, drawn as its mirror image, first.
+    var mirror = fonts.TextFont{ .node = .{ .name = "mirror.font" }, .image = @ptrCast(&mirror_font) };
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&mirror) },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    });
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "a(", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(@as(u32, ')'), glyphs[0].which);
+    try testing.expectEqual(@as(u32, 1), glyphs[0].cluster);
+    try testing.expectEqual(@as(i32, -8), glyphs[0].x);
+    try testing.expectEqual(@as(u32, 'a'), glyphs[1].which);
+    try testing.expectEqual(@as(i32, -4), glyphs[1].x);
+
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expect(base(gb).RemFont(&line));
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
 /// The shaper's glyphs, but U+0915 cannot be made the first time it is
 /// asked for.
 const Missing = struct {
@@ -4906,6 +5297,392 @@ const Missing = struct {
         return Shaper.make(hook, object, message);
     }
 };
+
+/// 8 rows, baseline 6, ink, for the tests of columns: 'a' a pixel on row
+/// 2, 'b' on row 4; the ideograph 漢 (U), the ideographic comma (Tu),
+/// the long vowel mark (Tr) and the angle bracket (Tr) a pixel on row
+/// 2, 5, 3 and 3. Each 8 across.
+const column_spec = fontimage.Spec{
+    .height = 8,
+    .baseline = 6,
+    .x_size = 8,
+    .default_char = '?',
+    .glyphs = &.{
+        testGlyph('?', 8, 0, 0, 8, 1, &.{0xFF}),
+        testGlyph('a', 8, 0, 2, 1, 1, &.{0x80}),
+        testGlyph('b', 8, 0, 4, 1, 1, &.{0x80}),
+        testGlyph(0x3001, 8, 0, 5, 1, 1, &.{0x80}),
+        testGlyph(0x3008, 8, 0, 3, 1, 1, &.{0x80}),
+        testGlyph(0x30FC, 8, 0, 3, 1, 1, &.{0x80}),
+        testGlyph(0x6F22, 8, 0, 2, 1, 1, &.{0x80}),
+    },
+};
+const column_font: [fontimage.imageSize(column_spec)]u8 align(4) = fontimage.build(column_spec);
+
+/// A font's hooks for the tests of columns. Across, every character is
+/// its own glyph, 8 columns on. Down a column (`TEXTDIR_TOP_TO_BOTTOM`)
+/// every one is 10 rows on, its origin 4 columns left of the middle
+/// line and 7 rows below its place's top; the ideographic comma and the
+/// long vowel mark become the glyphs 40 and 41, their forms for a
+/// column, which the maker draws a pixel on row 1. With `no_columns` it
+/// shapes no column, as a hook whose shaper cannot.
+const ColumnShaper = struct {
+    calls: u32 = 0,
+    /// The directions asked for, a bit each.
+    asked: u32 = 0,
+    no_columns: bool = false,
+
+    fn shape(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+        _ = object;
+        const shaper: *ColumnShaper = @ptrCast(@alignCast(hook.data.?));
+        const request: *graphics.ShapeRequest = @ptrCast(@alignCast(message.?));
+        shaper.calls += 1;
+        shaper.asked |= @as(u32, 1) << @intCast(@min(request.direction, 31));
+        const down = request.direction == graphics.TEXTDIR_TOP_TO_BOTTOM;
+        if (down and shaper.no_columns) return graphics.SHAPE_LATER;
+        const text = request.text[0..request.length];
+        var made: u32 = 0;
+        var at: usize = 0;
+        while (at < text.len) {
+            const here: u32 = @intCast(at);
+            const code = sdk.utility.utf8.next(text, &at);
+            var glyph = graphics.PlacedGlyph{ .which = code, .cluster = here, .advance = 8 };
+            if (down) {
+                glyph.advance = 10;
+                glyph.x = -4;
+                glyph.y = -7;
+                switch (code) {
+                    0x3001 => glyph = .{ .which = 40, .flags = graphics.GLYPHREQ_NUMBER, .cluster = here, .advance = 10, .x = -4, .y = -7 },
+                    0x30FC => glyph = .{ .which = 41, .flags = graphics.GLYPHREQ_NUMBER, .cluster = here, .advance = 10, .x = -4, .y = -7 },
+                    else => {},
+                }
+            }
+            Shaper.put(request, &made, glyph);
+        }
+        request.count = made;
+        if (made > request.room) return graphics.SHAPE_ROOM;
+        if (request.direction == graphics.TEXTDIR_RIGHT_TO_LEFT) Shaper.turnClusters(request.glyphs[0..made]);
+        return graphics.SHAPE_OK;
+    }
+
+    fn make(hook: *sdk.utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+        _ = hook;
+        _ = object;
+        const request: *graphics.GlyphRequest = @ptrCast(@alignCast(message.?));
+        if (request.flags & graphics.GLYPHREQ_NUMBER == 0 or (request.which != 40 and request.which != 41)) return graphics.GLYPH_NONE;
+        request.kind = .mono1;
+        request.size = 1;
+        if (request.room < 1) return graphics.GLYPH_ROOM;
+        request.pixels[0] = 0x80;
+        request.glyph = .{ .width = 1, .rows = 1, .top = 1, .advance = 8, .pitch = 1 };
+        return graphics.GLYPH_OK;
+    }
+};
+
+/// The pixels of a 64 by 32 rgb565 surface that are lit, as (x, y).
+fn litPixels(surface: *const rtg.Surface, out: [][2]u32) usize {
+    var n: usize = 0;
+    for (0..surface.height) |y| {
+        for (0..surface.width) |x| {
+            if (pixelAt(surface, @intCast(x), @intCast(y)) == 0) continue;
+            if (n < out.len) out[n] = .{ @intCast(x), @intCast(y) };
+            n += 1;
+        }
+    }
+    return n;
+}
+
+test "revision 65: RPTAG_TextOrientation - set, read, made with; another value not taken" {
+    const gb = try setUp();
+    defer kexec.deinit();
+    try testing.expect(gb.lib.revision >= 65);
+    var pixels: [8 * 8 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 8, .height = 8, .pitch = 16, .size_bytes = pixels.len, .format = .rgb565 };
+    var orientation: u32 = 99;
+    const ask = [_]TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromPtr(&orientation) }, .{} };
+    const rp = base(gb).CreateRastPortTagList(&.{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) }, .{} }) orelse return error.NoRastPort;
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.TEXTORIENT_HORIZONTAL, orientation);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_SIDEWAYS_LEFT }, .{} });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.TEXTORIENT_SIDEWAYS_LEFT, orientation);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = 5 }, .{} });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.TEXTORIENT_SIDEWAYS_LEFT, orientation);
+    base(gb).FreeRastPort(rp);
+    const made = base(gb).CreateRastPortTagList(&.{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_MIXED },
+        .{},
+    }) orelse return error.NoRastPort;
+    base(gb).GetRPAttrs(made, &ask);
+    try testing.expectEqual(graphics.TEXTORIENT_MIXED, orientation);
+    base(gb).FreeRastPort(made);
+    const other = base(gb).CreateRastPortTagList(&.{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = 9 },
+        .{},
+    }) orelse return error.NoRastPort;
+    base(gb).GetRPAttrs(other, &ask);
+    try testing.expectEqual(graphics.TEXTORIENT_HORIZONTAL, orientation);
+    base(gb).FreeRastPort(other);
+    try tearDown(gb);
+}
+
+test "revision 65: a text in a column - upright by the font's hook, turned with the line, a Tr character by the font's forms; measured, fitted and told along it" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = base(gb).CreateRastPortTagList(&.{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{},
+    }) orelse return error.NoRastPort;
+    var shaper = ColumnShaper{};
+    var shape_hook = sdk.utility.Hook{ .entry = &ColumnShaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &ColumnShaper.make, .data = &shaper };
+    var line = fonts.TextFont{ .node = .{ .name = "column.font" }, .image = @ptrCast(&column_font), .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_MIXED },
+        .{},
+    });
+    var point: graphics.Point = .{};
+    const ask_point = [_]TagItem{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} };
+    var lit: [8][2]u32 = undefined;
+    const kan = "\u{6F22}";
+    const text = kan ++ "ab";
+
+    // The ideograph upright, shaped down the column, 10 rows; "ab"
+    // turned, shaped across, 8 each.
+    try testing.expectEqual(@as(i32, 26), base(gb).TextLength(rp, text, text.len));
+    const down = @as(u32, 1) << graphics.TEXTDIR_TOP_TO_BOTTOM;
+    const across = @as(u32, 1) << graphics.TEXTDIR_LEFT_TO_RIGHT;
+    try testing.expectEqual(down | across, shaper.asked);
+
+    // Drawn from the point on the middle line at (20, 2). The
+    // ideograph's origin 4 left of it and 7 down: its pixel on row 2 of
+    // its line at (16, 5). The line turned clockwise with its middle on
+    // the middle line - the baseline 2 left of it, so the line's rows
+    // from 4 left to 4 right -: 'a', 4 rows above the baseline, at 21,
+    // 10 rows down; 'b', 2 above, at 19, 18 down. The point ends 26
+    // rows down.
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, text, text.len);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(graphics.Point{ .x = 20, .y = 28 }, point);
+    try testing.expectEqual(@as(usize, 3), litPixels(&surface, &lit));
+    try testing.expectEqual([2]u32{ 16, 5 }, lit[0]);
+    try testing.expectEqual([2]u32{ 21, 12 }, lit[1]);
+    try testing.expectEqual([2]u32{ 19, 20 }, lit[2]);
+
+    // Its extent: 26 along, as broad as the font, the line's rows from 4
+    // left of the point to 4 right, down from it to its end.
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, text, text.len, &room);
+    try testing.expectEqual(graphics.TextExtent{ .width = 26, .height = 8, .extent = .{ .min_x = -4, .min_y = 0, .max_x = 4, .max_y = 26 } }, room);
+
+    // Places along it, and what fits of it: the ideograph and 'a' do not
+    // fit in 15 rows, the ideograph does.
+    try testing.expectEqual(@as(i32, 10), base(gb).TextOffsetToX(rp, text, text.len, 3));
+    try testing.expectEqual(@as(i32, 18), base(gb).TextOffsetToX(rp, text, text.len, 4));
+    try testing.expectEqual(@as(u32, 3), base(gb).TextXToOffset(rp, text, text.len, 12));
+    try testing.expectEqual(@as(u32, 4), base(gb).TextXToOffset(rp, text, text.len, 16));
+    try testing.expectEqual(@as(u32, 3), base(gb).TextFit(rp, text, text.len, &room, null, graphics.TEXT_FORWARD, 15, 0));
+    try testing.expectEqual(graphics.TextExtent{ .width = 10, .height = 8, .extent = .{ .min_x = -4, .min_y = 0, .max_x = 4, .max_y = 10 } }, room);
+    // Too narrow a column for the font: nothing fits.
+    try testing.expectEqual(@as(u32, 0), base(gb).TextFit(rp, text, text.len, &room, null, graphics.TEXT_FORWARD, 100, 7));
+
+    // The glyphs told: the ideograph upright, its origin 7 rows down and
+    // 4 left; 'a' and 'b' turned right, their baseline 2 left.
+    var glyphs: [4]graphics.TextGlyph = undefined;
+    try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, text, text.len, &glyphs, glyphs.len));
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 0x6F22, .flags = 0, .cluster = 0, .x = 7, .y = -4 }, glyphs[0]);
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 'a', .flags = graphics.GLYPHREQ_TURNED_RIGHT, .cluster = 3, .x = 10, .y = -2 }, glyphs[1]);
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 'b', .flags = graphics.GLYPHREQ_TURNED_RIGHT, .cluster = 4, .x = 18, .y = -2 }, glyphs[2]);
+
+    // The long vowel mark (Tr) has a form in the font: upright, as glyph
+    // 41. The angle bracket (Tr) has none: turned. The comma (Tu) is
+    // upright whatever the font has.
+    const marks = "\u{30FC}\u{3008}\u{3001}";
+    try testing.expectEqual(@as(u32, 3), base(gb).TextGlyphs(rp, marks, marks.len, &glyphs, glyphs.len));
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 41, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 0, .x = 7, .y = -4 }, glyphs[0]);
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 0x3008, .flags = graphics.GLYPHREQ_TURNED_RIGHT, .cluster = 3, .x = 10, .y = -2 }, glyphs[1]);
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 40, .flags = graphics.GLYPHREQ_NUMBER, .cluster = 6, .x = 25, .y = -4 }, glyphs[2]);
+    try testing.expectEqual(@as(i32, 28), base(gb).TextLength(rp, marks, marks.len));
+
+    // Bold widens a turned glyph along the column, an upright one across.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextStyle, .data = graphics.FSF_BOLD }, .{} });
+    try testing.expectEqual(@as(i32, 28), base(gb).TextLength(rp, text, text.len));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextStyle, .data = graphics.FS_NORMAL }, .{} });
+
+    // Read from right to left: up the column from the point, its first
+    // cluster at the bottom. From (20, 30): 'b' turned, its pixel 26
+    // rows up, 'a' 18 up; the ideograph's 7 up, left of the middle
+    // line.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT }, .{} });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 30);
+    base(gb).Text(rp, text, text.len);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(graphics.Point{ .x = 20, .y = 4 }, point);
+    try testing.expectEqual(@as(usize, 3), litPixels(&surface, &lit));
+    try testing.expectEqual([2]u32{ 19, 4 }, lit[0]);
+    try testing.expectEqual([2]u32{ 21, 12 }, lit[1]);
+    try testing.expectEqual([2]u32{ 16, 23 }, lit[2]);
+    base(gb).TextExtent(rp, text, text.len, &room);
+    try testing.expectEqual(graphics.TextExtent{ .width = 26, .height = 8, .extent = .{ .min_x = -4, .min_y = -26, .max_x = 4, .max_y = 0 } }, room);
+    try testing.expectEqual(@as(i32, 10), base(gb).TextOffsetToX(rp, text, text.len, 3));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
+
+    // Every glyph upright: "ab" shaped down the column as well.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_UPRIGHT }, .{} });
+    try testing.expectEqual(@as(i32, 30), base(gb).TextLength(rp, text, text.len));
+    // Every glyph turned, the baseline on the point: the ideograph
+    // across too.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_SIDEWAYS }, .{} });
+    try testing.expectEqual(@as(i32, 24), base(gb).TextLength(rp, text, text.len));
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, "a", 1);
+    try testing.expectEqual(@as(usize, 1), litPixels(&surface, &lit));
+    try testing.expectEqual([2]u32{ 23, 2 }, lit[0]);
+    base(gb).TextExtent(rp, "a", 1, &room);
+    try testing.expectEqual(graphics.TextExtent{ .width = 8, .height = 8, .extent = .{ .min_x = -2, .min_y = 0, .max_x = 6, .max_y = 8 } }, room);
+    // Turned the other way and read up: the ascent to the left.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_SIDEWAYS_LEFT }, .{} });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 30);
+    base(gb).Text(rp, "a", 1);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(graphics.Point{ .x = 20, .y = 22 }, point);
+    try testing.expectEqual(@as(usize, 1), litPixels(&surface, &lit));
+    try testing.expectEqual([2]u32{ 16, 29 }, lit[0]);
+    base(gb).TextExtent(rp, "a", 1, &room);
+    try testing.expectEqual(graphics.TextExtent{ .width = 8, .height = 8, .extent = .{ .min_x = -6, .min_y = -8, .max_x = 2, .max_y = 0 } }, room);
+    try testing.expectEqual(@as(u32, 1), base(gb).TextGlyphs(rp, "a", 1, &glyphs, glyphs.len));
+    try testing.expectEqual(graphics.TextGlyph{ .font = &line, .which = 'a', .flags = graphics.GLYPHREQ_TURNED_LEFT, .cluster = 0, .x = 0, .y = 0 }, glyphs[0]);
+
+    // A line is kept for each way: across and in a column the same text
+    // is asked of the hook once each.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    shaper.calls = 0;
+    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "ba", 2));
+    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "ba", 2));
+    try testing.expectEqual(@as(u32, 1), shaper.calls);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_UPRIGHT }, .{} });
+    try testing.expectEqual(@as(i32, 20), base(gb).TextLength(rp, "ba", 2));
+    try testing.expectEqual(@as(i32, 20), base(gb).TextLength(rp, "ba", 2));
+    try testing.expectEqual(@as(u32, 2), shaper.calls);
+
+    base(gb).FreeRastPort(rp);
+    try testing.expect(base(gb).AttemptRemFont(&line));
+    try tearDown(gb);
+}
+
+test "revision 65: a column in a font that does not shape one - a cell for each cluster, as tall as the font, its advance centred" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = base(gb).CreateRastPortTagList(&.{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_UPRIGHT },
+        .{},
+    }) orelse return error.NoRastPort;
+    var point: graphics.Point = .{};
+    const ask_point = [_]TagItem{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} };
+    var lit: [16][2]u32 = undefined;
+
+    // A font of bitmaps alone: 'a' and 'b' each in a cell of 8 rows, the
+    // middle of its 8 columns on the middle line, its baseline 6 rows
+    // below the cell's top.
+    var plain = fonts.TextFont{ .node = .{ .name = "list.font" }, .image = @ptrCast(&list_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "ab", 2));
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, "ab", 2);
+    base(gb).GetRPAttrs(rp, &ask_point);
+    try testing.expectEqual(graphics.Point{ .x = 20, .y = 18 }, point);
+    // Each a bar of 8 columns: on row 2 of the first cell, row 4 of the
+    // second.
+    try testing.expectEqual(@as(usize, 16), litPixels(&surface, &lit));
+    try testing.expectEqual([2]u32{ 16, 4 }, lit[0]);
+    try testing.expectEqual([2]u32{ 16, 14 }, lit[8]);
+    try testing.expect(pixelAt(&surface, 23, 4) != 0 and pixelAt(&surface, 24, 4) == 0 and pixelAt(&surface, 23, 14) != 0);
+    var glyphs: [4]graphics.TextGlyph = undefined;
+    try testing.expectEqual(@as(u32, 2), base(gb).TextGlyphs(rp, "ab", 2, &glyphs, glyphs.len));
+    try testing.expectEqual(graphics.TextGlyph{ .font = &plain, .which = 'b', .flags = 0, .cluster = 1, .x = 14, .y = -4 }, glyphs[1]);
+
+    // A hook that cannot shape a column: cells as well, and the line not
+    // kept - asked again the next time.
+    var shaper = ColumnShaper{ .no_columns = true };
+    var shape_hook = sdk.utility.Hook{ .entry = &ColumnShaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &ColumnShaper.make, .data = &shaper };
+    var line = fonts.TextFont{ .node = .{ .name = "column.font" }, .image = @ptrCast(&column_font), .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) }, .{} });
+    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "ab", 2));
+    try testing.expectEqual(@as(i32, 16), base(gb).TextLength(rp, "ab", 2));
+    try testing.expectEqual(@as(u32, 2), shaper.calls);
+    // In a mixed column only the ideograph stands in its cell; "ab" is
+    // shaped across.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_MIXED }, .{} });
+    try testing.expectEqual(@as(i32, 24), base(gb).TextLength(rp, "\u{6F22}ab", 5));
+
+    // The paper under JAM2: the line's rows turned, along the text. A
+    // sideways 'a' from (20, 2): the bar down column 23, rows 2 to 9, on
+    // a ground from column 18 to 25.
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_SIDEWAYS },
+        .{ .tag = graphics.RPTAG_BPen, .data = graphics.penRGB(0, 0, 255) },
+        .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM2 },
+        .{},
+    });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, "a", 1);
+    try testing.expectEqual(@as(usize, 64), litPixels(&surface, &lit));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 23, 2));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 23, 9));
+    try testing.expectEqual(@as(u16, 0x001F), pixelAt(&surface, 18, 2));
+    try testing.expectEqual(@as(u16, 0x001F), pixelAt(&surface, 25, 9));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM1 }, .{} });
+
+    // A font of palette entries turned: its red, then the pen, down the
+    // column. One of 32-bit colour upright in its cell: red whole at the
+    // cell's left.
+    var colour = fonts.TextFont{ .node = .{ .name = "colour.font" }, .image = @ptrCast(&colour_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&colour) }, .{} });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, "c", 1);
+    try testing.expectEqual(@as(usize, 2), litPixels(&surface, &lit));
+    try testing.expectEqual(@as(u16, 0xF800), pixelAt(&surface, 21, 2));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 21, 3));
+    var rgba = fonts.TextFont{ .node = .{ .name = "rgba.font" }, .image = @ptrCast(&rgba_font) };
+    base(gb).SetRPAttrs(rp, &.{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&rgba) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_UPRIGHT },
+        .{},
+    });
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 20, 2);
+    base(gb).Text(rp, "r", 1);
+    try testing.expectEqual(@as(u16, 0xF800), pixelAt(&surface, 18, 3));
+    try testing.expect(pixelAt(&surface, 19, 3) != 0 and pixelAt(&surface, 20, 3) != 0 and pixelAt(&surface, 21, 3) == 0);
+    try testing.expectEqual(@as(usize, 3), litPixels(&surface, &lit));
+
+    base(gb).FreeRastPort(rp);
+    try testing.expect(base(gb).AttemptRemFont(&line));
+    try tearDown(gb);
+}
 
 test "a font's shape hook: a text laid out is kept with the font, until a hand makes room" {
     const gb = try setUp();
@@ -5280,6 +6057,79 @@ test "OpenFont: the nearest font of the name, by height, style and flags" {
     for (&list) |*font| try testing.expect(base(gb).RemFont(font));
     try testing.expect(base(gb).RemFont(&list[0]));
     try testing.expect(base(gb).OpenFont(&.{ .name = "match.font", .y_size = 8 }) == null);
+    try tearDown(gb);
+}
+
+test "revision 59: a font's tags weighed against a request's, and answered by AskFont" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    // Three of one name and height: a face described by a tag, the same
+    // at an em too, and the font that is no more than its name.
+    const weight_tag = sdk.utility.TAG_USER + 1;
+    const em_tag = sdk.utility.TAG_USER + 2;
+    const light_tags = [_]TagItem{ .{ .tag = weight_tag, .data = 300 }, .{} };
+    const em_tags = [_]TagItem{ .{ .tag = weight_tag, .data = 300 }, .{ .tag = em_tag, .data = 1024 }, .{} };
+    var list = [_]fonts.TextFont{
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8), .tags = &light_tags },
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8), .tags = &em_tags },
+        .{ .node = .{ .name = "faces.font" }, .image = @ptrCast(&match_8) },
+    };
+    for (&list) |*font| try testing.expect(base(gb).AddFont(font));
+
+    // Without tags the font without them, though the faces came first;
+    // with them the face they describe.
+    const plain = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8 }).?;
+    try testing.expectEqual(&list[2], plain);
+    const light = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8, .tags = &light_tags }).?;
+    try testing.expectEqual(&list[0], light);
+    // Alike in what they say, in another list.
+    const asked_em = [_]TagItem{ .{ .tag = em_tag, .data = 1024 }, .{ .tag = weight_tag, .data = 300 }, .{} };
+    const at_em = base(gb).OpenFont(&.{ .name = "faces.font", .y_size = 8, .tags = &asked_em }).?;
+    try testing.expectEqual(&list[1], at_em);
+
+    // The weights: a tag on one side only, or with other data, costs
+    // 1024; the lists are walked as utility.library walks them.
+    const want = graphics.TextAttr{ .name = "", .y_size = 8, .tags = &light_tags };
+    const bare = graphics.TextAttr{ .name = "", .y_size = 8 };
+    const heavier = [_]TagItem{ .{ .tag = weight_tag, .data = 400 }, .{} };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&want, &bare, &light_tags));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, null));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, &heavier));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 1024, base(gb).WeighTAMatch(&want, &bare, &em_tags));
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 2048, base(gb).WeighTAMatch(&bare, &bare, &em_tags));
+    // The target's own `tags` are not read: only `target_tags` are.
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&bare, &want, null));
+    const rest = [_]TagItem{ .{ .tag = em_tag, .data = 1024 }, .{} };
+    const chained = [_]TagItem{
+        .{ .tag = sdk.utility.TAG_IGNORE, .data = 7 },
+        .{ .tag = weight_tag, .data = 300 },
+        .{ .tag = sdk.utility.TAG_MORE, .data = @intFromPtr(&rest) },
+    };
+    const followed = graphics.TextAttr{ .name = "", .y_size = 8, .tags = &chained };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT, base(gb).WeighTAMatch(&followed, &bare, &em_tags));
+    // Rows still count, and a tag counts for more than a few of them.
+    const taller = graphics.TextAttr{ .name = "", .y_size = 9, .tags = &light_tags };
+    try testing.expectEqual(graphics.MAXFONTMATCHWEIGHT - 32 - 1024, base(gb).WeighTAMatch(&taller, &bare, &em_tags));
+
+    // AskFont answers the tags, and they open the font again.
+    var pixels: [8 * 8 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 8, .height = 8, .pitch = 16, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(at_em) },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var asked: graphics.TextAttr = undefined;
+    base(gb).AskFont(rp, &asked);
+    try testing.expectEqual(@as(?[*]const TagItem, &em_tags), asked.tags);
+    const again = base(gb).OpenFont(&asked).?;
+    try testing.expectEqual(at_em, again);
+    base(gb).FreeRastPort(rp);
+
+    for ([_]*graphics.TextFont{ plain, light, at_em, again }) |font| base(gb).CloseFont(font);
+    for (&list) |*font| try testing.expect(base(gb).RemFont(font));
     try tearDown(gb);
 }
 
@@ -6479,4 +7329,159 @@ test "a smooth scale of 32 bits a pixel: each pixel what the sampling answers, m
     base(gb).ScalePixelArray(rp, pixels, 24 * 4, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &src, &dest);
     try testing.expectEqual(drawing.over(stored, wordAt(&before, pitch, 30, 20)), wordAt(&memory, pitch, 30, 20));
     base(gb).FreeRastPort(rp);
+}
+
+test "TilePixelArray: each copy as ScalePixelArray puts one down where the tiling lays it, only within the rectangle" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    const pitch = 64 * 4;
+    var tiled: [pitch * 48]u8 align(64) = undefined;
+    var copied: [tiled.len]u8 align(64) = undefined;
+    var picture: [9 * 7]u32 = undefined;
+    var prng = std.Random.DefaultPrng.init(60);
+    prng.random().bytes(std.mem.sliceAsBytes(&picture));
+    // Some pixels that cover fully and some that cover nothing.
+    for (0..9) |i| {
+        picture[i * 7] |= 0xFF00_0000;
+        picture[i * 5 + 3] &= 0x00FF_FFFF;
+    }
+    const pixels: [*]const u8 = @ptrCast(&picture);
+    const bgra32 = @intFromEnum(rtg.bitmaps.PixelFormat.bgra32);
+    // Seven by five of the nine by seven.
+    const src = graphics.Rect{ .min_x = 1, .min_y = 1, .max_x = 8, .max_y = 6 };
+    var tiled_surface = rtg.Surface{ .pixels = &tiled, .width = 64, .height = 48, .pitch = pitch, .size_bytes = tiled.len, .format = .bgra32 };
+    var copied_surface = rtg.Surface{ .pixels = &copied, .width = 64, .height = 48, .pitch = pitch, .size_bytes = copied.len, .format = .bgra32 };
+
+    const u = 64;
+    const Case = struct { tiling: graphics.Tiling, area: graphics.Rect };
+    const cases = [_]Case{
+        // At its own size both ways, from a corner off the rectangle.
+        .{ .tiling = .{ .x = 3 * u + 20, .y = -5 * u + 7, .width = 7 * u, .height = 5 * u, .step_x = 7 * u, .step_y = 5 * u }, .area = .{ .min_x = 2, .min_y = 1, .max_x = 60, .max_y = 45 } },
+        // Made larger by fractions of a pixel: two widths and two heights.
+        .{ .tiling = .{ .x = -37, .y = 11, .width = 10 * u + 23, .height = 7 * u + 50, .step_x = 10 * u + 23, .step_y = 7 * u + 50 }, .area = .{ .max_x = 64, .max_y = 48 } },
+        // Made smaller, and spaced: room between the copies.
+        .{ .tiling = .{ .x = 5 * u, .y = 3 * u + 40, .width = 4 * u + 10, .height = 3 * u, .step_x = 6 * u + 33, .step_y = 5 * u }, .area = .{ .min_x = 4, .min_y = 2, .max_x = 57, .max_y = 40 } },
+        // One copy across; down, a step shorter than a copy is the copy.
+        .{ .tiling = .{ .x = 20 * u + 32, .width = 7 * u, .height = 5 * u, .step_y = 2 * u }, .area = .{ .min_y = 3, .max_x = 64, .max_y = 47 } },
+        // Copies of less than a pixel across, and of a little more down.
+        .{ .tiling = .{ .x = 7, .y = 3, .width = 40, .height = 70, .step_x = 40, .step_y = 70 }, .area = .{ .min_x = 10, .min_y = 10, .max_x = 30, .max_y = 25 } },
+        // Copies too large to be made once, each drawn by itself and cut.
+        .{ .tiling = .{ .x = 2 * u + 5, .y = -1000 * u + 13, .width = 5 * u + 17, .height = 3300 * u, .step_x = 5 * u + 47 }, .area = .{ .min_x = 5, .min_y = 6, .max_x = 50, .max_y = 40 } },
+    };
+    const clips = [_]?graphics.Rect{ null, .{ .min_x = 9, .min_y = 4, .max_x = 41, .max_y = 30 } };
+    for (cases) |case| for ([_]bool{ false, true }) |smooth| for (clips) |clip| {
+        prng.random().bytes(&tiled);
+        copied = tiled;
+        const shown = if (clip) |c| graphics.Rect.intersect(case.area, c) else case.area;
+        const tiler = base(gb).CreateRastPortTagList(&[_]TagItem{
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&tiled_surface) },
+            .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(smooth) },
+            .{ .tag = if (clip != null) graphics.RPTAG_ClipRect else sdk.utility.TAG_IGNORE, .data = if (clip) |*c| @intFromPtr(c) else 0 },
+            .{},
+        }) orelse return error.NoRastPort;
+        defer base(gb).FreeRastPort(tiler);
+        base(gb).TilePixelArray(tiler, pixels, 9 * 4, bgra32, &src, &case.tiling, &case.area);
+
+        // The copies one by one, the rectangle the clip.
+        const copier = base(gb).CreateRastPortTagList(&[_]TagItem{
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&copied_surface) },
+            .{ .tag = graphics.RPTAG_Smooth, .data = @intFromBool(smooth) },
+            .{ .tag = graphics.RPTAG_ClipRect, .data = @intFromPtr(&shown) },
+            .{},
+        }) orelse return error.NoRastPort;
+        defer base(gb).FreeRastPort(copier);
+        const t = case.tiling;
+        const step_x: i64 = if (t.step_x <= 0) 0 else @max(t.step_x, t.width);
+        const step_y: i64 = if (t.step_y <= 0) 0 else @max(t.step_y, t.height);
+        var n: i64 = -100;
+        while (n <= 100) : (n += 1) {
+            if (step_y == 0 and n != 0) continue;
+            var m: i64 = -100;
+            while (m <= 100) : (m += 1) {
+                if (step_x == 0 and m != 0) continue;
+                const copy = graphics.Rect{
+                    .min_x = nearestPixel(t.x + m * step_x),
+                    .min_y = nearestPixel(t.y + n * step_y),
+                    .max_x = nearestPixel(t.x + m * step_x + t.width),
+                    .max_y = nearestPixel(t.y + n * step_y + t.height),
+                };
+                if (copy.isEmpty() or graphics.Rect.intersect(copy, shown).isEmpty()) continue;
+                base(gb).ScalePixelArray(copier, pixels, 9 * 4, bgra32, &src, &copy);
+            }
+        }
+        try testing.expectEqualSlices(u8, &copied, &tiled);
+    };
+
+    // Copies of no size are no copies; an empty rectangle is nothing to do.
+    var err: i32 = 0;
+    const rp = base(gb).CreateRastPortTagList(&[_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&tiled_surface) }, .{} }) orelse return error.NoRastPort;
+    defer base(gb).FreeRastPort(rp);
+    const ask = [_]TagItem{ .{ .tag = graphics.RPTAG_LastError, .data = @intFromPtr(&err) }, .{} };
+    copied = tiled;
+    base(gb).TilePixelArray(rp, pixels, 9 * 4, bgra32, &src, &.{ .width = 0, .height = 5 * u, .step_x = 7 * u }, &.{ .max_x = 64, .max_y = 48 });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.GERR_BAD_SIZE, err);
+    base(gb).TilePixelArray(rp, pixels, 9 * 4, bgra32, &src, &.{ .width = 7 * u, .height = 5 * u, .step_x = 7 * u }, &.{ .min_x = 8, .max_x = 8, .max_y = 48 });
+    base(gb).GetRPAttrs(rp, &ask);
+    try testing.expectEqual(graphics.GERR_OK, err);
+    try testing.expectEqualSlices(u8, &copied, &tiled);
+}
+
+/// A place in 64ths of a pixel as the nearest whole pixel, a half up:
+/// where `TilePixelArray` puts a copy's edge.
+fn nearestPixel(at: i64) i32 {
+    return @intCast(@divFloor(at + 32, 64));
+}
+
+/// The cut of a text set in a column (`text/_column.zig`), asked of
+/// unicode.library as the machine asks it.
+const _column = @import("text/_column.zig");
+
+/// A font that has a form for a column of the corner bracket alone.
+const ColumnForms = struct {
+    asked: *u32,
+
+    pub fn columnForm(forms: ColumnForms, cluster: []const u8) bool {
+        forms.asked.* += 1;
+        return sdk.utility.utf8.read(cluster).char == 0x300C;
+    }
+};
+
+test "a text in a column, cut: a mixed text's ideographs and kana upright, Latin turned, a Tr character by the font's forms" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var asked: u32 = 0;
+    const forms = ColumnForms{ .asked = &asked };
+    // 漢字 (U), "ab" (R), ー (Tr, no form), 「 (Tr, a form), 。 (Tu).
+    const text = "\u{6F22}\u{5B57}ab\u{30FC}\u{300C}\u{3002}";
+    var stretches = _column.cut(ub, text, .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 6, .upright = true }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 6, .end = 11, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 11, .end = 17, .upright = true }, stretches.next().?);
+    try testing.expect(stretches.next() == null);
+    // Each Tr character asked once.
+    try testing.expectEqual(@as(u32, 2), asked);
+
+    // A mark stands with its letter: é turned whole, a Latin letter
+    // with a mark that is itself U is still turned.
+    stretches = _column.cut(ub, "e\u{301}\u{6F22}", .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 3, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 3, .end = 6, .upright = true }, stretches.next().?);
+
+    // Upright and sideways: one stretch, and nothing asked.
+    asked = 0;
+    stretches = _column.cut(ub, text, .upright, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = true }, stretches.next().?);
+    try testing.expect(stretches.next() == null);
+    stretches = _column.cut(ub, text, .sideways_left, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = text.len, .upright = false }, stretches.next().?);
+    try testing.expectEqual(@as(u32, 0), asked);
+    // Nothing for no text, and a byte that is no UTF-8 stands as U+FFFD
+    // does: upright.
+    stretches = _column.cut(ub, "", .mixed, forms);
+    try testing.expect(stretches.next() == null);
+    stretches = _column.cut(ub, "a\xFF", .mixed, forms);
+    try testing.expectEqual(_column.Stretch{ .start = 0, .end = 1, .upright = false }, stretches.next().?);
+    try testing.expectEqual(_column.Stretch{ .start = 1, .end = 2, .upright = true }, stretches.next().?);
 }

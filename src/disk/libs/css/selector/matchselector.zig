@@ -32,6 +32,11 @@ const CSSBase = _base.CSSBase;
 /// rules are: against the open elements above it and the siblings left
 /// before it. A program finds the elements a selector names - as
 /// `querySelectorAll()` does - by asking after each `StyleElement`.
+/// `:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
+/// `of`, ask what comes after the element: they are answered from its
+/// marks where the list was added with `AddSelector` (1.3) before the
+/// walk that looked ahead, and match no element otherwise. `:scope` is
+/// the element `ScopeElement` (1.3) made it, else the root.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -47,13 +52,12 @@ const CSSBase = _base.CSSBase;
 /// the caller's it takes no more than the call.
 ///
 /// BUGS:
-/// `:has()`, and `:nth-last-child()` and `:nth-last-of-type()` with
-/// `of`, match no element here: they ask what comes after it, which
-/// only a walk that looks ahead learns, and that walk answers the
-/// sheets' questions, not a selector's read on its own.
+/// Before 1.3, `:has()`, and `:nth-last-child()` and
+/// `:nth-last-of-type()` with `of`, matched no element: there was no
+/// `AddSelector`.
 ///
 /// SEE ALSO:
-/// `ParseSelector`, `StyleElement`
+/// `ParseSelector`, `StyleElement`, `AddSelector`, `ScopeElement`
 ///
 /// EXAMPLES:
 /// ```zig

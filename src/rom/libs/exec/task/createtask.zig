@@ -24,8 +24,9 @@ const TaskFn = sdk.exec.TaskFn;
 ///   memory, so the caller's string need not outlive the call.
 /// - `pri` - its priority.
 /// - `init_pc` - where it starts, handed the SDK's `ExecBase`.
-/// - `stack_size` - bytes of stack, or 0 for the default 8 KiB. Rounded up
-///   to at least a task's smallest.
+/// - `stack_size` - bytes of stack, or 0 for the default: 16 KiB on the
+///   32-bit chips, 32 KiB on the 64-bit ones. Rounded up to at least a
+///   task's smallest.
 ///
 /// RESULT:
 /// The task, already running or ready, or null if there was no memory.
