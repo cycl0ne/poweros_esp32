@@ -1617,8 +1617,12 @@ fn treeLoop(m: *Module, f: *Function, made: *Node, header: Block, depth: u32) Er
     // a block no way reaches, as of an if both of whose arms jump, vtn
     // does not read, nor does `listOf`.
     if (returnsIn(list.items)) return;
-    var c = Continues{ .m = m, .loop = made, .continue_label = continue_label, .list = &list };
+    var c = Continues{ .m = m, .loop = made, .continue_label = continue_label, .list = &list, .body = &list, .merge = merge, .header_tests = terminator.op == .branch_conditional };
     _ = try c.lowerList(&list);
+    // The loop's test that ends the body keeps its way to the continue
+    // target (`Continues.endsBody`), and the loop its continues: one
+    // besides it, which glslc makes none of, is not taken out (since
+    // 1.298).
     if (jumpsTo(list.items, continue_label) or (!c.lowered and !treeIn(list.items))) return;
     made.tree = true;
     made.returns = false;
@@ -1693,8 +1697,32 @@ const Continues = struct {
     continue_label: u32,
     /// state->cf_list.
     list: *List,
+    /// The body's own list, the loop's merge block, and whether its
+    /// header has a test of its own.
+    body: *const List,
+    merge: u32,
+    header_tests: bool,
     /// A continue was taken out.
     lowered: bool = false,
+
+    /// The loop's test where spirv-opt has made the continue target the
+    /// block past it: a conditional branch of no merge instruction that
+    /// ends the body, one way the continue target and the other the
+    /// loop's merge block, of a loop whose header has no test of its own.
+    /// lower_jump deletes that continue (:74-87) and vtn's if of the
+    /// branch is what is left, so taking it out changes nothing: it is
+    /// kept as it is, the loop's test where `planLoop` finds one at -O0
+    /// too, and the words as they are (since 1.298). Past a header's test
+    /// it is a second terminator, as the walk reads vtn's if (since
+    /// 1.297).
+    fn endsBody(c: *const Continues, made: *const Node, at: usize) bool {
+        if (c.header_tests or !made.mergeless or c.list != c.body or at + 1 != c.list.items.len) return false;
+        if (made.yes.items.len != 1 or made.no.items.len != 1) return false;
+        const yes = made.yes.items[0];
+        const no = made.no.items[0];
+        if (yes.kind != .jump or no.kind != .jump) return false;
+        return (yes.value == c.continue_label and no.value == c.merge) or (yes.value == c.merge and no.value == c.continue_label);
+    }
 
     /// lower_jumps_in_cf_list (:201-238): from the list's end back, so
     /// that what follows a selection is lowered before it may move.
@@ -1723,6 +1751,7 @@ const Continues = struct {
 
     /// lower_jumps_in_if (:107-199).
     fn lowerIf(c: *Continues, made: *Node, at: usize) Error!bool {
+        if (c.endsBody(made, at)) return false;
         const then_jumps = endsInJump(made.yes.items);
         const else_jumps = endsInJump(made.no.items);
         var progress = false;

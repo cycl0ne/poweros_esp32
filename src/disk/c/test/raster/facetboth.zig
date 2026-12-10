@@ -348,7 +348,11 @@
 //! twice; the kept continues case is continues in kept loops, at -O: in
 //! an if in an if in a loop of a pushed count, in an if in a case of a
 //! switch on the counter, and in an if in an if in a loop each pixel
-//! leaves at its own trip (facet 1.297).
+//! leaves at its own trip (facet 1.297). The logical loops case (since
+//! 1.144) is loops tested on && and ||, at -O, which the V3D keeps: one
+//! of a pushed count and a colour, one of 40 trips and a colour, a while
+//! on || of a pushed count, and one of no test whose one break is on ||
+//! (facet 1.298).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -363,7 +367,7 @@ const FacetBase = sdk.interface.facet.FacetBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FacetBoth";
-const VERSION_STRING = "\x00$VER: FacetBoth 1.143 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FacetBoth 1.144 (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "SIZE/K,ONLY/K,ROBUST/S";
@@ -4683,6 +4687,47 @@ fn keptContinuesFragment(fragments: *const shader.Fragments) callconv(.c) void {
     }
 }
 
+/// What `shipped_logical_loops` computes, for the cores: its loops as
+/// written, of the pushed counts, each pixel to its own trips (since
+/// 1.144).
+fn logicalLoopsOf(c: [4]f32, push: LoopReturnsPush) [4]f32 {
+    var acc = [4]f32{ 0, 0, 0, 0 };
+    var i: i32 = 0;
+    while (i < push.n and acc[0] < c[0]) : (i += 1) acc[0] += 0.0625;
+    i = 0;
+    while (i < 40 and acc[1] < c[1]) : (i += 1) acc[1] += 0.03125;
+    var k: i32 = 0;
+    while (k < push.m or acc[2] < c[2] * 0.5) : (k += 1) acc[2] += 0.0625;
+    var j: i32 = 0;
+    while (true) : (j += 1) {
+        if (j >= 48 or acc[3] * 2.0 > c[0]) break;
+        acc[3] += 0.03125;
+    }
+    return acc;
+}
+
+/// `logicalLoopsOf` a pixel at a time, of the colour as it is
+/// interpolated and the draw's push constants (since 1.144).
+fn logicalLoopsFragment(fragments: *const shader.Fragments) callconv(.c) void {
+    @setRuntimeSafety(false);
+    const push = fragments.resources.constants(LoopReturnsPush).*;
+    var rows = shader.Rows(5).of(fragments);
+    for (fragments.quads[0..fragments.count], fragments.colors[0..fragments.count]) |quad, *out| {
+        const planes = rows.at(quad);
+        const over = @as(shader.Pixels, @splat(1)) / planes[0];
+        var v: [4]shader.Pixels = undefined;
+        inline for (&v, 0..) |*each, c| each.* = planes[1 + c] * over;
+        var made: [4]shader.Pixels = undefined;
+        inline for (0..4) |p| {
+            const result = logicalLoopsOf(.{ v[0][p], v[1][p], v[2][p], v[3][p] }, push);
+            inline for (&made, 0..) |*each, c| each.*[p] = result[c];
+        }
+        var bytes: [4]@Vector(4, u32) = undefined;
+        inline for (&bytes, 0..) |*channel, c| channel.* = channelOf(made[c]);
+        out.* = bytes[3] << @splat(24) | bytes[0] << @splat(16) | bytes[1] << @splat(8) | bytes[2];
+    }
+}
+
 /// What `shipped_image_atomics` computes, for the cores: in rows 0 to 7
 /// of the R32_UINT at set 0, binding 2, each invocation's own texel
 /// changed by eleven atomics in turn, what they hand back mixed into the
@@ -6432,6 +6477,8 @@ const shipped_entries = [_]shader.Entry{
     // Continues, taken out (since 1.143).
     shader.fragment("shipped continues", &continuesFragment, 4),
     shader.fragment("shipped kept continues", &keptContinuesFragment, 4),
+    // Loops tested on && and ||, kept (since 1.144).
+    shader.fragment("shipped logical loops", &logicalLoopsFragment, 4),
 };
 /// glslc's own output, at -O: `shippedRobust`, "shipped readonly"'s
 /// triangles read, counted and written through ranges that end short of
@@ -6812,7 +6859,7 @@ const shipped_words = [_]shader.Spirv{
     shader.Spirv.of(&shipped_volatile),              shader.Spirv.of(&shipped_precise),           shader.Spirv.of(&shipped_mix),                 shader.Spirv.of(&shipped_invariant_sums),
     shader.Spirv.of(&shipped_invariant_sums_shared), shader.Spirv.of(&shipped_components_vertex), shader.Spirv.of(&shipped_components),          shader.Spirv.of(&shipped_kept_loops),
     shader.Spirv.of(&shipped_divergent_loops),       shader.Spirv.of(&shipped_nested_loops),      shader.Spirv.of(&shipped_loop_switches),       shader.Spirv.of(&shipped_loop_returns),
-    shader.Spirv.of(&shipped_complex_loops),         shader.Spirv.of(&shipped_continues),         shader.Spirv.of(&shipped_kept_continues),
+    shader.Spirv.of(&shipped_complex_loops),         shader.Spirv.of(&shipped_continues),         shader.Spirv.of(&shipped_kept_continues),      shader.Spirv.of(&shipped_logical_loops),
 };
 
 /// glslc's own output, at -O, for three textures of whole numbers at the
@@ -15875,6 +15922,152 @@ const shipped_kept_continues = [_]u32{
     0x00000087, 0x00050080, 0x0000000C, 0x00000097, 0x000000B2, 0x00000040,
     0x000200F9, 0x00000077, 0x000200F8, 0x00000079, 0x0003003E, 0x00000099,
     0x000000B3, 0x000100FD, 0x00010038,
+};
+
+/// "shipped logical loops", whose cores' half is
+/// `logicalLoopsFragment`: loops tested on && and ||, which the V3D keeps,
+/// at -O (since 1.144).
+///
+/// ```glsl
+/// #version 450
+/// // facet 1.298, FacetBoth 1.144: loops tested on && and ||, which the V3D
+/// // keeps: one of a pushed count and a colour, one of 40 trips and a colour,
+/// // a while on || of a pushed count, and one of no test whose one break is
+/// // on || of a count of 48.
+/// layout(push_constant) uniform P { int n; int m; } pc;
+/// layout(location = 0) in vec4 c;
+/// layout(location = 0) out vec4 o;
+/// void main() {
+///     vec4 acc = vec4(0.0);
+///     for (int i = 0; i < pc.n && acc.x < c.x; i++) {
+///         acc.x += 0.0625;
+///     }
+///     for (int i = 0; i < 40 && acc.y < c.y; i++) {
+///         acc.y += 0.03125;
+///     }
+///     int k = 0;
+///     while (k < pc.m || acc.z < c.z * 0.5) {
+///         acc.z += 0.0625;
+///         k++;
+///     }
+///     for (int j = 0; ; j++) {
+///         if (j >= 48 || acc.w * 2.0 > c.x)
+///             break;
+///         acc.w += 0.03125;
+///     }
+///     o = acc;
+/// }
+/// ```
+///
+/// ```sh
+/// glslc -O -fshader-stage=frag logical_loops.frag -o logical_loops.spv   # 619 words
+/// spirv-val --target-env vulkan1.0 logical_loops.spv   # no output, and 0
+/// ```
+const shipped_logical_loops = [_]u32{
+    0x07230203, 0x00010000, 0x000D000B, 0x000000A3, 0x00000000, 0x00020011,
+    0x00000001, 0x0006000B, 0x00000001, 0x4C534C47, 0x6474732E, 0x3035342E,
+    0x00000000, 0x0003000E, 0x00000000, 0x00000001, 0x0007000F, 0x00000004,
+    0x00000004, 0x6E69616D, 0x00000000, 0x00000026, 0x00000087, 0x00030010,
+    0x00000004, 0x00000007, 0x00030047, 0x00000017, 0x00000002, 0x00050048,
+    0x00000017, 0x00000000, 0x00000023, 0x00000000, 0x00050048, 0x00000017,
+    0x00000001, 0x00000023, 0x00000004, 0x00040047, 0x00000026, 0x0000001E,
+    0x00000000, 0x00040047, 0x00000087, 0x0000001E, 0x00000000, 0x00020013,
+    0x00000002, 0x00030021, 0x00000003, 0x00000002, 0x00030016, 0x00000006,
+    0x00000020, 0x00040017, 0x00000007, 0x00000006, 0x00000004, 0x0004002B,
+    0x00000006, 0x0000000A, 0x00000000, 0x0007002C, 0x00000007, 0x0000000B,
+    0x0000000A, 0x0000000A, 0x0000000A, 0x0000000A, 0x00040015, 0x0000000C,
+    0x00000020, 0x00000001, 0x0004002B, 0x0000000C, 0x0000000F, 0x00000000,
+    0x00020014, 0x00000015, 0x0004001E, 0x00000017, 0x0000000C, 0x0000000C,
+    0x00040020, 0x00000018, 0x00000009, 0x00000017, 0x0004003B, 0x00000018,
+    0x00000019, 0x00000009, 0x00040020, 0x0000001A, 0x00000009, 0x0000000C,
+    0x00040015, 0x00000020, 0x00000020, 0x00000000, 0x0004002B, 0x00000020,
+    0x00000021, 0x00000000, 0x00040020, 0x00000025, 0x00000001, 0x00000007,
+    0x0004003B, 0x00000025, 0x00000026, 0x00000001, 0x00040020, 0x00000027,
+    0x00000001, 0x00000006, 0x0004002B, 0x00000006, 0x0000002C, 0x3D800000,
+    0x0004002B, 0x0000000C, 0x00000032, 0x00000001, 0x0004002B, 0x0000000C,
+    0x0000003B, 0x00000028, 0x0004002B, 0x00000020, 0x0000003F, 0x00000001,
+    0x0004002B, 0x00000006, 0x00000046, 0x3D000000, 0x0004002B, 0x00000020,
+    0x0000005A, 0x00000002, 0x0004002B, 0x00000006, 0x0000005F, 0x3F000000,
+    0x0004002B, 0x0000000C, 0x0000006F, 0x00000030, 0x0004002B, 0x00000006,
+    0x00000077, 0x40000000, 0x00040020, 0x00000086, 0x00000003, 0x00000007,
+    0x0004003B, 0x00000086, 0x00000087, 0x00000003, 0x00050036, 0x00000002,
+    0x00000004, 0x00000000, 0x00000003, 0x000200F8, 0x00000005, 0x000200F9,
+    0x00000010, 0x000200F8, 0x00000010, 0x000700F5, 0x00000007, 0x0000009A,
+    0x0000000B, 0x00000005, 0x0000008C, 0x00000011, 0x000700F5, 0x0000000C,
+    0x00000099, 0x0000000F, 0x00000005, 0x00000033, 0x00000011, 0x000400F6,
+    0x00000012, 0x00000011, 0x00000000, 0x000200F9, 0x00000014, 0x000200F8,
+    0x00000014, 0x00050041, 0x0000001A, 0x0000001B, 0x00000019, 0x0000000F,
+    0x0004003D, 0x0000000C, 0x0000001C, 0x0000001B, 0x000500B1, 0x00000015,
+    0x0000001D, 0x00000099, 0x0000001C, 0x000300F7, 0x0000001F, 0x00000000,
+    0x000400FA, 0x0000001D, 0x0000001E, 0x0000001F, 0x000200F8, 0x0000001E,
+    0x00050051, 0x00000006, 0x00000024, 0x0000009A, 0x00000000, 0x00050041,
+    0x00000027, 0x00000028, 0x00000026, 0x00000021, 0x0004003D, 0x00000006,
+    0x00000029, 0x00000028, 0x000500B8, 0x00000015, 0x0000002A, 0x00000024,
+    0x00000029, 0x000200F9, 0x0000001F, 0x000200F8, 0x0000001F, 0x000700F5,
+    0x00000015, 0x0000002B, 0x0000001D, 0x00000014, 0x0000002A, 0x0000001E,
+    0x000400FA, 0x0000002B, 0x00000011, 0x00000012, 0x000200F8, 0x00000011,
+    0x00050051, 0x00000006, 0x0000002E, 0x0000009A, 0x00000000, 0x00050081,
+    0x00000006, 0x0000002F, 0x0000002E, 0x0000002C, 0x00060052, 0x00000007,
+    0x0000008C, 0x0000002F, 0x0000009A, 0x00000000, 0x00050080, 0x0000000C,
+    0x00000033, 0x00000099, 0x00000032, 0x000200F9, 0x00000010, 0x000200F8,
+    0x00000012, 0x000200F9, 0x00000035, 0x000200F8, 0x00000035, 0x000700F5,
+    0x00000007, 0x0000009C, 0x0000009A, 0x00000012, 0x00000090, 0x00000036,
+    0x000700F5, 0x0000000C, 0x0000009B, 0x0000000F, 0x00000012, 0x0000004C,
+    0x00000036, 0x000400F6, 0x00000037, 0x00000036, 0x00000000, 0x000200F9,
+    0x00000039, 0x000200F8, 0x00000039, 0x000500B1, 0x00000015, 0x0000003C,
+    0x0000009B, 0x0000003B, 0x000300F7, 0x0000003E, 0x00000000, 0x000400FA,
+    0x0000003C, 0x0000003D, 0x0000003E, 0x000200F8, 0x0000003D, 0x00050051,
+    0x00000006, 0x00000041, 0x0000009C, 0x00000001, 0x00050041, 0x00000027,
+    0x00000042, 0x00000026, 0x0000003F, 0x0004003D, 0x00000006, 0x00000043,
+    0x00000042, 0x000500B8, 0x00000015, 0x00000044, 0x00000041, 0x00000043,
+    0x000200F9, 0x0000003E, 0x000200F8, 0x0000003E, 0x000700F5, 0x00000015,
+    0x00000045, 0x0000003C, 0x00000039, 0x00000044, 0x0000003D, 0x000400FA,
+    0x00000045, 0x00000036, 0x00000037, 0x000200F8, 0x00000036, 0x00050051,
+    0x00000006, 0x00000048, 0x0000009C, 0x00000001, 0x00050081, 0x00000006,
+    0x00000049, 0x00000048, 0x00000046, 0x00060052, 0x00000007, 0x00000090,
+    0x00000049, 0x0000009C, 0x00000001, 0x00050080, 0x0000000C, 0x0000004C,
+    0x0000009B, 0x00000032, 0x000200F9, 0x00000035, 0x000200F8, 0x00000037,
+    0x000200F9, 0x0000004E, 0x000200F8, 0x0000004E, 0x000700F5, 0x00000007,
+    0x0000009F, 0x0000009C, 0x00000037, 0x00000094, 0x0000004F, 0x000700F5,
+    0x0000000C, 0x0000009E, 0x0000000F, 0x00000037, 0x00000068, 0x0000004F,
+    0x000400F6, 0x00000050, 0x0000004F, 0x00000000, 0x000200F9, 0x00000052,
+    0x000200F8, 0x00000052, 0x00050041, 0x0000001A, 0x00000054, 0x00000019,
+    0x00000032, 0x0004003D, 0x0000000C, 0x00000055, 0x00000054, 0x000500B1,
+    0x00000015, 0x00000056, 0x0000009E, 0x00000055, 0x000400A8, 0x00000015,
+    0x00000057, 0x00000056, 0x000300F7, 0x00000059, 0x00000000, 0x000400FA,
+    0x00000057, 0x00000058, 0x00000059, 0x000200F8, 0x00000058, 0x00050051,
+    0x00000006, 0x0000005C, 0x0000009F, 0x00000002, 0x00050041, 0x00000027,
+    0x0000005D, 0x00000026, 0x0000005A, 0x0004003D, 0x00000006, 0x0000005E,
+    0x0000005D, 0x00050085, 0x00000006, 0x00000060, 0x0000005E, 0x0000005F,
+    0x000500B8, 0x00000015, 0x00000061, 0x0000005C, 0x00000060, 0x000200F9,
+    0x00000059, 0x000200F8, 0x00000059, 0x000700F5, 0x00000015, 0x00000062,
+    0x00000056, 0x00000052, 0x00000061, 0x00000058, 0x000400FA, 0x00000062,
+    0x0000004F, 0x00000050, 0x000200F8, 0x0000004F, 0x00050051, 0x00000006,
+    0x00000064, 0x0000009F, 0x00000002, 0x00050081, 0x00000006, 0x00000065,
+    0x00000064, 0x0000002C, 0x00060052, 0x00000007, 0x00000094, 0x00000065,
+    0x0000009F, 0x00000002, 0x00050080, 0x0000000C, 0x00000068, 0x0000009E,
+    0x00000032, 0x000200F9, 0x0000004E, 0x000200F8, 0x00000050, 0x000200F9,
+    0x0000006A, 0x000200F8, 0x0000006A, 0x000700F5, 0x00000007, 0x000000A2,
+    0x0000009F, 0x00000050, 0x00000098, 0x0000006D, 0x000700F5, 0x0000000C,
+    0x000000A1, 0x0000000F, 0x00000050, 0x00000085, 0x0000006D, 0x000400F6,
+    0x0000007D, 0x0000006D, 0x00000000, 0x000200F9, 0x0000006B, 0x000200F8,
+    0x0000006B, 0x000500AF, 0x00000015, 0x00000070, 0x000000A1, 0x0000006F,
+    0x000400A8, 0x00000015, 0x00000071, 0x00000070, 0x000300F7, 0x00000073,
+    0x00000000, 0x000400FA, 0x00000071, 0x00000072, 0x00000073, 0x000200F8,
+    0x00000072, 0x00050051, 0x00000006, 0x00000076, 0x000000A2, 0x00000003,
+    0x00050085, 0x00000006, 0x00000078, 0x00000076, 0x00000077, 0x00050041,
+    0x00000027, 0x00000079, 0x00000026, 0x00000021, 0x0004003D, 0x00000006,
+    0x0000007A, 0x00000079, 0x000500BA, 0x00000015, 0x0000007B, 0x00000078,
+    0x0000007A, 0x000200F9, 0x00000073, 0x000200F8, 0x00000073, 0x000700F5,
+    0x00000015, 0x0000007C, 0x00000070, 0x0000006B, 0x0000007B, 0x00000072,
+    0x000300F7, 0x0000007E, 0x00000000, 0x000400FA, 0x0000007C, 0x0000007D,
+    0x0000007E, 0x000200F8, 0x0000007D, 0x0003003E, 0x00000087, 0x000000A2,
+    0x000100FD, 0x000200F8, 0x0000007E, 0x00050051, 0x00000006, 0x00000081,
+    0x000000A2, 0x00000003, 0x00050081, 0x00000006, 0x00000082, 0x00000081,
+    0x00000046, 0x00060052, 0x00000007, 0x00000098, 0x00000082, 0x000000A2,
+    0x00000003, 0x000200F9, 0x0000006D, 0x000200F8, 0x0000006D, 0x00050080,
+    0x0000000C, 0x00000085, 0x000000A1, 0x00000032, 0x000200F9, 0x0000006A,
+    0x00010038,
 };
 
 /// The values the V3D's pipelines of the specialized cases are given, by
@@ -29621,6 +29814,20 @@ const Cases = struct {
         side.draw(counter_at, 3);
         side.end();
     }
+    /// The shipped logical loops: the first triangle to counts of 12 and
+    /// 5; the second to 3 and 0, the while on its colour alone (since
+    /// 1.144).
+    fn logicalLoops(side: *Side) Failure!void {
+        side.begin(.{});
+        try side.use(.{ .vertex = "as it is", .fragment = "shipped logical loops", .layout = side.push_layout.? });
+        const first = LoopReturnsPush{ .n = 12, .m = 5 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(LoopReturnsPush), &first);
+        side.draw(clockwise_at, 3);
+        const second = LoopReturnsPush{ .n = 3, .m = 0 };
+        side.fb.CmdPushConstants(side.commands.?, side.push_layout.?, facet.SHADER_STAGE_FRAGMENT, 0, @sizeOf(LoopReturnsPush), &second);
+        side.draw(counter_at, 3);
+        side.end();
+    }
     /// The vertices' colour times a pushed float, plus a pushed colour.
     fn tinted(side: *Side) Failure!void {
         side.begin(.{});
@@ -30975,6 +31182,9 @@ const cases = [_]Case{
     // since facet 1.297.
     .{ .name = "shipped continues: two at a loop's top level, one in an else arm, one in an if in a case, one of a loop in a loop, and one in an if in an if in a helper called twice", .run = &Cases.continues },
     .{ .name = "shipped kept continues: in an if in an if in a loop of a pushed count, in an if in a case of a switch on the counter, and in a loop each pixel leaves at its own trip", .run = &Cases.keptContinues },
+    // 1.144: loops tested on && and ||, which the V3D keeps, since facet
+    // 1.298.
+    .{ .name = "shipped logical loops: one of a pushed count and a colour, one of 40 trips and a colour, a while on || of a pushed count, and one whose one break is on ||", .run = &Cases.logicalLoops },
     .{ .name = "shipped vertex texture", .run = &Cases.shippedVertexTexture },
     .{ .name = "shipped vertex image", .run = &Cases.shippedVertexImage },
     // 1.78: the same texels by a draw's imageStore, which the V3D compiles

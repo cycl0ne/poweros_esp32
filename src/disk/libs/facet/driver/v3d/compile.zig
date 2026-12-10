@@ -6681,6 +6681,12 @@ const Loop = struct {
     /// process_loops unrolls first (since 1.296).
     complex: bool = false,
     complex_waits: bool = false,
+    /// `planLoop` found its one terminator one find_trip_count gives no
+    /// trip count, Mesa keeping it a loop; and where that is so only for
+    /// a comparison of no constant limit, that comparison, which
+    /// `loopScan` asks `inductionFree` about (since 1.298).
+    uncounted: bool = false,
+    uncounted_test: u16 = 0,
 };
 
 /// A kept loop's header phi, whose way back is set where the body ends
@@ -6721,8 +6727,136 @@ const Defined = struct {
     top: bool = false,
     /// Made in a loop in the loop read (since 1.293).
     inner: bool = false,
+    /// An OpLoad of a variable of the function's own, in an arm of a
+    /// selection or at the top level: what it reads where no arm has
+    /// stored into the variable since its last store at the top level,
+    /// the value stored there or, with `local_bit`, the variable's phi; 0
+    /// where one has. `a` is 0 where any arm before it has. The arm of
+    /// glslc's short circuit, which nir_opt_peephole_select flattens, may
+    /// load the induction variable a logical test compares, and at -O0 a
+    /// selection loads the bool it is on (since 1.298).
+    arm: u16 = 0,
 };
 const local_bit: u16 = 0x8000;
+
+/// The selections at the top level of a loop `planLoop` reads, and the
+/// phis of two ways in at their merge blocks: glslc's && and || short
+/// circuit, a selection on the first operand whose one arm computes the
+/// second, and a phi of the two (since 1.298). The phi may be a variable
+/// stored into before the selection and in its arm, loaded in its merge
+/// block, as vtn reads an OpPhi where `functions` took continues out
+/// (vtn_cfg.c:529-598), which nir_lower_vars_to_ssa makes that phi.
+/// A store into a variable in the arm of a selection at the top level,
+/// the one since its last store at the top level (since 1.298).
+const ArmStore = struct { selection: u32, value: u16, block: u32 };
+
+const Shorts = struct {
+    const most = 16;
+    /// The block its OpSelectionMerge is in, its merge block, its
+    /// condition and its two ways.
+    header: [most]u32 = undefined,
+    merge: [most]u32 = undefined,
+    condition: [most]u16 = undefined,
+    yes: [most]u32 = undefined,
+    no: [most]u32 = undefined,
+    count: u32 = 0,
+    /// A selection begun whose branch is not read yet.
+    pending: bool = false,
+    /// The phis, each its value from the selection's header and from
+    /// the other block, and that block.
+    phi: [most]u16 = undefined,
+    values: [most][2]u16 = undefined,
+    parents: [most][2]u32 = undefined,
+    of: [most]u32 = undefined,
+    phi_count: u32 = 0,
+
+    /// A phi of the selection `selection`'s merge block: `straight` from
+    /// its header, `arm` from the block `from`.
+    fn addPhi(shorts: *Shorts, id: u16, selection: u32, straight: u16, arm: u16, from: u32) void {
+        if (shorts.phi_count == most) return;
+        shorts.phi[shorts.phi_count] = id;
+        shorts.values[shorts.phi_count] = .{ straight, arm };
+        shorts.parents[shorts.phi_count] = .{ shorts.header[selection], from };
+        shorts.of[shorts.phi_count] = selection;
+        shorts.phi_count += 1;
+    }
+
+    fn selectionOf(shorts: *const Shorts, block: u32) ?u32 {
+        for (shorts.merge[0..shorts.count], 0..) |each, k| {
+            if (each == block) return @intCast(k);
+        }
+        return null;
+    }
+};
+
+/// A loop's test as NIR has it once nir_opt_peephole_select has
+/// flattened glslc's short circuit (nir_to_vir.c:2264-2279): an iand or
+/// an ior of two values, the first the first operand of && or ||
+/// (since 1.298).
+const Logical = struct { op: LogicalOp, src: [2]u16 };
+const LogicalOp = enum { iand, ior };
+
+/// The logical operation the value `id` is: an OpLogicalAnd or an
+/// OpLogicalOr at the loop's top level, which vtn makes an iand and an
+/// ior; or a phi of a short circuit, or the load of its variable
+/// (`Shorts`), a selection on `a` one of whose arms computes `b` and goes
+/// to the merge block, the other way going there straight. vtn makes that an if, its phi a bcsel of `a`, `b` and `a`
+/// once flattened, an OpLogicalNot of `a` its condition swapping the two
+/// ways (bcsel(inot a, b, c) is bcsel(a, c, b)), and nir_opt_algebraic
+/// makes bcsel(a, b, a) iand(a, b) and bcsel(a, a, b) ior(a, b)
+/// (nir_opt_algebraic.py:978, :986, :988). Null for any other value, a
+/// phi whose way from the selection's block brings a constant among
+/// them (bcsel(a, b, false), :987, not taken here).
+fn logicalOf(defined: *const [most_ids]Defined, shorts: *const Shorts, id: u16) ?Logical {
+    const of = defined[id];
+    switch (of.op) {
+        .logical_and, .logical_or => {
+            if (!of.top or of.a == 0 or of.b == 0) return null;
+            return .{ .op = if (of.op == .logical_and) .iand else .ior, .src = .{ of.a, of.b } };
+        },
+        .phi, .load => {},
+        else => return null,
+    }
+    const k = for (shorts.phi[0..shorts.phi_count], 0..) |each, k| {
+        if (each == id) break k;
+    } else return null;
+    const selection = shorts.of[k];
+    const merge_block = shorts.merge[selection];
+    const straight = sideOf(defined, shorts.values[k][0]);
+    const arm = sideOf(defined, shorts.values[k][1]);
+    // The value each way of the selection brings to the phi.
+    var then_value: u16 = undefined;
+    var else_value: u16 = undefined;
+    if (shorts.yes[selection] == merge_block and shorts.no[selection] != merge_block) {
+        then_value = straight;
+        else_value = arm;
+    } else if (shorts.no[selection] == merge_block and shorts.yes[selection] != merge_block) {
+        then_value = arm;
+        else_value = straight;
+    } else return null;
+    var condition = sideOf(defined, shorts.condition[selection]);
+    while (condition & local_bit == 0 and defined[condition].op == .logical_not and defined[condition].top) {
+        condition = sideOf(defined, defined[condition].a);
+        std.mem.swap(u16, &then_value, &else_value);
+    }
+    if (condition == 0) return null;
+    if (then_value == arm and else_value == condition) return .{ .op = .iand, .src = .{ condition, arm } };
+    if (then_value == condition and else_value == arm) return .{ .op = .ior, .src = .{ condition, arm } };
+    return null;
+}
+
+/// An id through the loads `planLoop` read, in the arms of selections
+/// too (`Defined.arm`; since 1.298).
+fn sideOf(defined: *const [most_ids]Defined, id: u16) u16 {
+    var at = id;
+    var hops: u32 = 0;
+    while (at & local_bit == 0 and defined[at].op == .load and hops < most_ids) : (hops += 1) {
+        const next = if (defined[at].a != 0) defined[at].a else defined[at].arm;
+        if (next == 0) break;
+        at = next;
+    }
+    return at;
+}
 
 /// The loops in the loop `planLoop` or `loopScan` reads through, each a
 /// loop of its own that process_loops looks at first
@@ -7073,6 +7207,145 @@ fn fromInner(defined: *const [most_ids]Defined, inner_stored: *const [most_local
     return fromInner(defined, inner_stored, of.a, depth - 1) or fromInner(defined, inner_stored, of.b, depth - 1);
 }
 
+/// A candidate `planLoop` finds for a basic induction variable: a header
+/// phi, or a variable stored into at the top level, which
+/// nir_lower_vars_to_ssa makes one. Its value on the way in, the id of
+/// its way back, and the induction found of the two.
+const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null, init_in_words: bool = false };
+
+/// A side of a comparison that is a candidate's basis, or its way back
+/// (the update def).
+const Side = struct { candidate: u32, on_def: bool };
+
+/// What get_induction_and_limit_vars (nir_loop_analyze.c:1050-1077) finds
+/// of a comparison: the side that is an induction variable, the left
+/// one first, and the other side, its limit (since 1.298).
+const Picked = struct { cmp: Cmp, ind: Side, limit_rhs: bool, limit: u16 };
+
+fn pickedOf(defined: *const [most_ids]Defined, candidates: []const Candidate, comparison: Defined, shape: Compared) ?Picked {
+    const sides: [2]u16 = if (shape.swap) .{ comparison.b, comparison.a } else .{ comparison.a, comparison.b };
+    var found: [2]?Side = .{ null, null };
+    for (sides, &found) |side, *each| {
+        if (side == 0) continue;
+        const value = sideOf(defined, side);
+        for (candidates, 0..) |candidate, k| {
+            if (candidate.induction == null) continue;
+            if (value == candidate.basis) each.* = .{ .candidate = @intCast(k), .on_def = false };
+            if (value == candidate.back) each.* = .{ .candidate = @intCast(k), .on_def = true };
+        }
+    }
+    const limit_rhs = found[0] != null;
+    const ind = found[0] orelse found[1] orelse return null;
+    const limit = sides[if (limit_rhs) 1 else 0];
+    if (limit == 0) return null;
+    return .{ .cmp = shape.cmp, .ind = ind, .limit_rhs = limit_rhs, .limit = limit };
+}
+
+/// A picked comparison's limit where it is a constant
+/// (nir_scalar_is_const).
+fn constantLimit(work: *const Work, defined: *const [most_ids]Defined, picked: Picked) ?u32 {
+    const at = sideOf(defined, picked.limit);
+    if (at & local_bit != 0 or defined[at].op != .nop) return null;
+    return constantBits(work, at);
+}
+
+/// Where a loop's count is one Mesa keeps it a loop for, over
+/// max_unroll_iterations (check_unrolling_restrictions,
+/// nir_opt_loop_unroll.c:899-931), one over the count counted here: a
+/// peel of the first trip (opt_loop_peel_initial_break, nir_opt_loop.c:
+/// 412-502), which is not worked out here, takes one off it. Unrolled at
+/// a count within the limits, or for LoopControl's Unroll at any: not
+/// yet, refused (since 1.298).
+fn keptOverCount(loop: *Loop, trips: u32) Error!void {
+    if (!loop.force and trips > max_unroll_iterations + 1) loop.over = true;
+    return Error.Branches;
+}
+
+/// find_trip_count for a loop's one terminator on a logical operation
+/// (nir_loop_analyze.c:1141-1366; since 1.298). `invert` says the loop
+/// leaves where the operation is false: its terminator, once
+/// opt_if_simplification has moved the break into its then arm, is on
+/// the operation's inot. try_find_trip_count_vars_in_logical_op
+/// (:1079-1131, called at :1172-1187) takes an inot of an iand, the
+/// loop leaving where the comparison it picks is false, and an ior, the
+/// loop leaving where it is true; nir_is_supported_terminator_condition
+/// (nir_loop_analyze.h:107-118) takes neither an iand nor an inot of an
+/// ior, of which there is no trip count. Of the two operands, src0 then
+/// src1, it picks a comparison of two inputs one side of which is an
+/// induction variable, stopping at one of a constant limit, else keeping
+/// the last; the trip count of that alone is the loop's maximum, never
+/// exact (:1180-1186).
+///
+/// Mesa keeps the loop where there is no count (no limiting_terminator,
+/// nir_opt_loop_unroll.c:1112-1114), or one over the limits, and
+/// complex_unroll_single_terminator unrolls it into the count plus one
+/// copies otherwise (:458-545, :1151-1153), which is not done here:
+/// refused. So is a logical test with a second terminator, or with a
+/// loop in it, and one whose operands `logicalOf` and this read
+/// differently from NIR: an inot of a comparison, which nir_opt_algebraic
+/// may fold into one (:745-754), and an unordered comparison, which vtn
+/// makes the inot of an ordered one (vtn_alu.c:953-985).
+fn logicalCount(work: *Work, defined: *const [most_ids]Defined, loop: *Loop, candidates: []const Candidate, logical: Logical, invert: bool, two: bool) Error!void {
+    if (two or loop.has_inner) return Error.Branches;
+    const takes: LogicalOp = if (invert) .iand else .ior;
+    if (logical.op != takes) {
+        loop.uncounted = true;
+        return Error.Branches;
+    }
+    var picked: ?Picked = null;
+    var picked_at: u16 = 0;
+    for (logical.src) |raw| {
+        const src = sideOf(defined, raw);
+        if (src == 0 or src & local_bit != 0) continue;
+        const each = defined[src];
+        if (each.inner or each.op == .logical_not) return Error.Branches;
+        const shape = comparedOf(each.op) orelse continue;
+        if (shape.negate) return Error.Branches;
+        const found = pickedOf(defined, candidates, each, shape) orelse continue;
+        picked = found;
+        picked_at = src;
+        if (constantLimit(work, defined, found) != null) break;
+    }
+    const chosen = picked orelse {
+        loop.uncounted = true;
+        return Error.Branches;
+    };
+    const limit = constantLimit(work, defined, chosen) orelse {
+        // try_find_limit (:557-601) and guess_loop_limit (:399-512):
+        // `loopScan` looks at the limit.
+        loop.uncounted = true;
+        loop.uncounted_test = picked_at;
+        return Error.Branches;
+    };
+    const induction = candidates[chosen.ind.candidate].induction.?;
+    const test_of = Test{ .cmp = chosen.cmp, .limit = limit, .limit_rhs = chosen.limit_rhs, .invert = invert, .on_def = chosen.ind.on_def };
+    const trips = tripCount(test_of, induction) orelse {
+        // calculate_iterations' -1: no limiting terminator (:1333-1339).
+        loop.uncounted = true;
+        return Error.Branches;
+    };
+    return keptOverCount(loop, trips);
+}
+
+/// find_trip_count for a loop of no test whose one terminator is a break
+/// at its top level, on a comparison of an induction variable and a
+/// constant (since 1.298). Of an exact count within the limits,
+/// simple_unroll unrolls it (nir_opt_loop_unroll.c:1119-1121), not done
+/// here: refused.
+fn loneCount(work: *Work, defined: *const [most_ids]Defined, loop: *Loop, candidates: []const Candidate, at: u16, invert_in: bool) Error!void {
+    if (loop.has_inner) return Error.Branches;
+    const comparison = defined[at];
+    if (!comparison.top) return Error.Branches;
+    const shape = comparedOf(comparison.op) orelse return Error.Branches;
+    const invert = if (shape.negate) !invert_in else invert_in;
+    const picked = pickedOf(defined, candidates, comparison, shape) orelse return Error.Branches;
+    const limit = constantLimit(work, defined, picked) orelse return Error.Branches;
+    const induction = candidates[picked.ind.candidate].induction.?;
+    const test_of = Test{ .cmp = picked.cmp, .limit = limit, .limit_rhs = picked.limit_rhs, .invert = invert, .on_def = picked.ind.on_def };
+    const trips = tripCount(test_of, induction) orelse return Error.Branches;
+    return keptOverCount(loop, trips);
+}
+
 fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, entry: *const Values) Error!void {
     const defined = &work.loop_defined;
     @memset(defined, .{});
@@ -7102,6 +7375,21 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // (since 1.296).
     var top_condition: u16 = 0;
     var second: ?u16 = null;
+    // The ways of that selection, and of its break whether nir_loop_analyze
+    // reads its condition as it is (a break in its then arm) or inverted
+    // (one in its else arm, its then arm empty, which opt_if_simplification
+    // swaps, nir_opt_if.c:740-782); null for a break in an else arm after
+    // a then arm of its own (since 1.298).
+    var top_yes: u32 = 0;
+    var top_no: u32 = 0;
+    var top_merge: u32 = 0;
+    var second_invert: ?bool = null;
+    var shorts: Shorts = .{};
+    // Of each variable, its one store in an arm of a selection at the top
+    // level since its last there, for `Shorts`; null where there is none
+    // or more than one (since 1.298).
+    var arm_store: [most_locals]?ArmStore = @splat(null);
+    var arm_stores: [most_locals]u8 = @splat(0);
     // The loops in it, and the variables they store into (since 1.293).
     var inner: InnerLoops = .{};
     var inner_stored: [most_locals]bool = @splat(false);
@@ -7109,16 +7397,34 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // merge block of one.
     var in_inner = false;
     var past_inner = false;
+    // The merge block met before the way back, of a loop of no test
+    // (since 1.298).
+    var merge_passed = false;
     while (true) {
         const at: u32 = @intCast(reader.at);
         const instruction = (reader.next() catch return Error.Refused) orelse return Error.Branches;
         const operands = instruction.operands();
         place +|= 1;
+        if (merge_passed and back_edges > 0 and (instruction.op == .label or instruction.op == .function_end)) {
+            if (open != 0) return Error.Branches;
+            break;
+        }
         switch (instruction.op) {
             .label => {
                 if (operands.len < 1) return Error.Body;
                 const id = operands[0];
                 if (id == loop.merge) {
+                    // One glslc -O puts before the loop's last blocks, a
+                    // break's, as `loopScan` reads past it (since 1.298).
+                    // Its loop is kept or refused, never unrolled from
+                    // `merge_at`: a test met past it comes after that
+                    // break, `second`, and is refused.
+                    if (back_edges == 0 and leaving == null and !merge_passed) {
+                        loop.merge_at = at;
+                        reader.at = blockEnd(reader) catch return Error.Refused;
+                        merge_passed = true;
+                        continue;
+                    }
                     if (open != 0) return Error.Branches;
                     loop.merge_at = at;
                     break;
@@ -7137,6 +7443,11 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             .selection_merge => {
                 if (operands.len < 1) return Error.Body;
                 if (open == merges.len) return Error.Branches;
+                if (open == 0 and !in_inner and shorts.count < Shorts.most) {
+                    shorts.header[shorts.count] = label;
+                    shorts.merge[shorts.count] = operands[0];
+                    shorts.pending = true;
+                }
                 merges[open] = operands[0];
                 open += 1;
                 heading = true;
@@ -7150,11 +7461,24 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     // 1.296).
                     heading = false;
                     if (operands.len < 3) return Error.Body;
-                    if (open == 1) top_condition = try idOf(operands[0]);
-                    for (operands[1..3]) |to| {
+                    if (open == 1) {
+                        top_condition = try idOf(operands[0]);
+                        top_yes = operands[1];
+                        top_no = operands[2];
+                        top_merge = merges[0];
+                    }
+                    if (shorts.pending) {
+                        shorts.pending = false;
+                        shorts.condition[shorts.count] = try idOf(operands[0]);
+                        shorts.yes[shorts.count] = operands[1];
+                        shorts.no[shorts.count] = operands[2];
+                        shorts.count += 1;
+                    }
+                    for (operands[1..3], 0..) |to, way| {
                         if (to == loop.merge) {
                             if (open != 1 or second != null or in_inner) return Error.Branches;
                             second = top_condition;
+                            second_invert = if (way == 0) false else if (operands[1] == top_merge) true else null;
                             continue;
                         }
                         if (to == loop.header) return Error.Branches;
@@ -7194,6 +7518,7 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     // (since 1.296).
                     if (open != 1 or second != null or in_inner) return Error.Branches;
                     second = top_condition;
+                    second_invert = if (label == top_yes) false else if (label == top_no and top_yes == top_merge) true else null;
                 } else if (to == continue_target and open != 0 and merges[open - 1] != continue_target) {
                     return Error.Branches;
                 }
@@ -7206,6 +7531,14 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                     if (operands.len != 6 or phi_count == phis.len) return Error.Branches;
                     phis[phi_count] = .{ .id = id, .values = .{ try idOf(operands[2]), try idOf(operands[4]) }, .parents = .{ operands[3], operands[5] } };
                     phi_count += 1;
+                } else if (open == 0 and !in_inner and !past_inner and operands.len == 6 and shorts.phi_count < Shorts.most) {
+                    // One of two ways at a top-level selection's merge
+                    // block, for `logicalOf` (since 1.298).
+                    if (shorts.selectionOf(label)) |selection| {
+                        const header = shorts.header[selection];
+                        if (operands[3] == header) shorts.addPhi(id, selection, try idOf(operands[2]), try idOf(operands[4]), operands[5]);
+                        if (operands[5] == header) shorts.addPhi(id, selection, try idOf(operands[4]), try idOf(operands[2]), operands[3]);
+                    }
                 }
             },
             .load => {
@@ -7213,13 +7546,24 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                 const id = try idOf(operands[1]);
                 const from = try idOf(operands[2]);
                 var value: u16 = 0;
-                if (isLocal(work, from) and open == 0 and !in_inner) {
+                var arm_value: u16 = 0;
+                if (isLocal(work, from) and !in_inner) {
                     const local = work.points[from];
-                    if (!in_arm[local]) value = if (stored[local] == 0) local_bit | local else stored[local];
+                    const reads = if (stored[local] == 0) local_bit | local else stored[local];
+                    if (open == 0 and !in_arm[local]) value = reads;
+                    if (arm_stores[local] == 0) arm_value = reads;
                 }
                 // The variable it reads, for `fromInner` (since 1.293).
                 const read_of: u16 = if (isLocal(work, from)) local_bit | work.points[from] else 0;
-                defined[id] = .{ .op = .load, .a = value, .b = read_of, .order = place, .top = open == 0 and !in_inner, .inner = in_inner };
+                // A phi of a short circuit, as vtn reads it (since 1.298):
+                // its variable stored into in one arm alone since its
+                // store at the top level, which `logicalOf` finds the
+                // selection's condition.
+                if (isLocal(work, from) and open == 0 and !in_inner) {
+                    const local = work.points[from];
+                    if (arm_stores[local] == 1) if (arm_store[local]) |each| shorts.addPhi(try idOf(operands[1]), each.selection, stored[local], each.value, each.block);
+                }
+                defined[id] = .{ .op = .load, .a = value, .b = read_of, .order = place, .top = open == 0 and !in_inner, .inner = in_inner, .arm = arm_value };
             },
             .store => {
                 if (operands.len < 2) return Error.Body;
@@ -7227,7 +7571,16 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
                 if (isLocal(work, into)) {
                     const local = work.points[into];
                     if (in_inner) inner_stored[local] = true;
-                    if (open == 0 and !in_inner) stored[local] = try idOf(operands[1]) else in_arm[local] = true;
+                    if (open == 0 and !in_inner) {
+                        stored[local] = try idOf(operands[1]);
+                        arm_store[local] = null;
+                        arm_stores[local] = 0;
+                    } else {
+                        in_arm[local] = true;
+                        arm_stores[local] +|= 1;
+                        const selection = if (open == 1 and !in_inner) shorts.selectionOf(merges[0]) else null;
+                        arm_store[local] = if (selection) |each| .{ .selection = each, .value = try idOf(operands[1]), .block = label } else null;
+                    }
                 } else if (work.thing[into] == .local_aggregate) {
                     // The whole of an aggregate, or a chain into one whose
                     // index the loop computes: none of its variables is
@@ -7263,13 +7616,14 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
             },
         }
     }
-    const test_branch = leaving orelse return Error.Branches;
+    // With no test, a break at the top level is the loop's one terminator
+    // (since 1.298).
+    if (leaving == null and (second == null or second_invert == null)) return Error.Branches;
     if (back_edges != 1) return Error.Branches;
 
     // Each candidate for a basic induction variable: a header phi, or a
     // variable stored into at the top level, which nir_lower_vars_to_ssa
     // makes one. Its value on the way in, and the id of its way back.
-    const Candidate = struct { basis: u16, init: ?u32, back: u16, induction: ?Induction = null, init_in_words: bool = false };
     var candidates: [most_settled + most_locals]Candidate = undefined;
     var count: u32 = 0;
     for (phis[0..phi_count]) |phi| {
@@ -7324,21 +7678,24 @@ fn planLoop(work: *Work, words: []const u32, loop: *Loop, continue_target: u32, 
     // find_trip_count: the test's comparison, an inot of one unwrapped,
     // one side an induction variable or its update def, the other a
     // constant (get_induction_and_limit_vars, :1050-1077, the left side
-    // first).
-    var invert = test_branch.no == loop.merge;
-    var at = resolved(defined, test_branch.condition);
+    // first). An inot of an inot is what it inverts
+    // (nir_opt_algebraic.py:1736; one inot unwrapped before 1.298).
+    var invert = if (leaving) |test_branch| test_branch.no == loop.merge else second_invert.?;
+    var at = resolved(defined, if (leaving) |test_branch| test_branch.condition else second.?);
     if (at & local_bit != 0) return Error.Branches;
-    if (defined[at].op == .logical_not and defined[at].top) {
+    while (defined[at].op == .logical_not and defined[at].top) {
         at = resolved(defined, defined[at].a);
         if (at & local_bit != 0) return Error.Branches;
         invert = !invert;
     }
+    if (logicalOf(defined, &shorts, at)) |logical| return logicalCount(work, defined, loop, candidates[0..count], logical, invert, second != null and leaving != null);
+    if (leaving == null) return loneCount(work, defined, loop, candidates[0..count], at, invert);
+    const test_branch = leaving.?;
     const comparison = defined[at];
     if (!comparison.top) return Error.Branches;
     const shape = comparedOf(comparison.op) orelse return Error.Branches;
     if (shape.negate) invert = !invert;
     const sides: [2]u16 = if (shape.swap) .{ comparison.b, comparison.a } else .{ comparison.a, comparison.b };
-    const Side = struct { candidate: u32, on_def: bool };
     var found: [2]?Side = .{ null, null };
     for (sides, &found) |side, *each| {
         if (side == 0) continue;
@@ -7512,6 +7869,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
     const control = operands[2];
     if (control & ~loop_controls != 0) return null;
     var plan: KeptPlan = .{ .merge = operands[0], .continue_target = operands[1] };
+    var uncounted_test: u16 = 0;
     // Asked not to be unrolled, or found over the cost by a walk before.
     var any = control & loop_dont_unroll != 0 or work.keep_costly.has(header);
     if (!any) {
@@ -7532,14 +7890,15 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
         // one it would unroll, or whose count waits on a loop in it; one
         // of no count is kept whatever is in it (since 1.293).
         const counted = if (planLoop(work, words, &trial, plan.continue_target, entry)) |_| true else |err| if (err != Error.Branches) return null else false;
+        uncounted_test = trial.uncounted_test;
         const waits = if (counted) trial.trips > 1 else trial.inner_steps or trial.complex_waits;
         if (trial.has_inner and !work.unroll_nested.has(header) and waits) {
             plan.nested = true;
             plan.once = !counted and trial.complex_waits and trial.trips <= 1;
             any = true;
-        } else if (counted) return null else any = trial.over;
+        } else if (counted) return null else any = trial.over or trial.uncounted;
     }
-    if (!loopScan(work, words, header, header_at, &plan, any)) return null;
+    if (!loopScan(work, words, header, header_at, &plan, any, uncounted_test)) return null;
     return plan;
 }
 
@@ -7556,7 +7915,7 @@ fn keptPlanOf(work: *Work, words: []const u32, header: u32, header_at: u32, came
 /// nir_loop_analyze.h:80-94) and gives none, so no terminator limits the
 /// loop and process_loops keeps it (nir_loop_analyze.c:357-363;
 /// nir_opt_loop_unroll.c:1069-1112; since 1.292).
-fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: *KeptPlan, any: bool) bool {
+fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: *KeptPlan, any: bool, uncounted_test: u16) bool {
     const defined = &work.loop_defined;
     @memset(defined, .{});
     var stores: Stores = .{};
@@ -7714,6 +8073,9 @@ fn loopScan(work: *Work, words: []const u32, header: u32, header_at: u32, plan: 
         }
     }
     if (back_edges != 1) return false;
+    // The comparison a logical test picked, of no constant limit
+    // (`logicalCount`; since 1.298).
+    if (uncounted_test != 0 and !inductionFree(work, defined, &stores, uncounted_test)) return false;
     if (any or complex) return true;
     for (tests[0..test_count]) |condition| {
         if (!uncountedTest(work, defined, condition) and !inductionFree(work, defined, &stores, condition)) return false;
@@ -32242,6 +32604,92 @@ test "complex_unroll's loops in loops as process_loops takes them: one whose cou
     _ = try throughMesa(&work, &reference.glslc_costly_inner);
     try testing.expectEqual(@as(usize, 2), stepsOf(&work, .begin_loop));
     try testing.expectEqual(@as(u32, 0), work.unrolled.count);
+}
+
+test "a loop tested on && or ||, or of no test but one break at its top level, is kept where find_trip_count gives it no count or one over max_unroll_iterations, and refused where Mesa unrolls it (since 1.298)" {
+    // try_find_trip_count_vars_in_logical_op (nir_loop_analyze.c:
+    // 1079-1131): no count of an inot of an ior, of an iand of no
+    // comparison of an induction variable, of a comparison picked whose
+    // limit is a push constant's, or of an fmul's induction; a count over
+    // the limit at 18 and on.
+    const kept = [_][]const u32{
+        &reference.glslc_logical_push_limit,    &reference.glslc_logical_push_limit_o0,
+        &reference.glslc_logical_or_while,      &reference.glslc_logical_or_while_o0,
+        &reference.glslc_logical_nested,        &reference.glslc_logical_and64,
+        &reference.glslc_logical_and64_o0,      &reference.glslc_logical_swapped64,
+        &reference.glslc_logical_not_or64,      &reference.glslc_logical_do_while64,
+        &reference.glslc_logical_or_break64,    &reference.glslc_logical_or_break64_o0,
+        &reference.glslc_lone_break64,          &reference.glslc_lone_break64_o0,
+        &reference.glslc_logical_product,       &reference.glslc_logical_count18,
+        &reference.glslc_logical_double_not_o0, &reference.glslc_lone_unordered,
+        // A continue taken out, the short circuit's phi a variable; a
+        // bool stored again at the top level; a phi listing the arm's way
+        // first.
+        &reference.glslc_logical_continue,      &reference.glslc_logical_continue_o0,
+        &reference.glslc_logical_restored_o0,   &reference.assembled_logical_phi_swapped,
+    };
+    for (kept) |words| {
+        var work: Work = .{};
+        _ = try throughMesa(&work, words);
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .begin_loop));
+        try testing.expectEqual(@as(usize, 1), stepsOf(&work, .loop_break));
+    }
+    // complex_unroll_single_terminator's (nir_opt_loop_unroll.c:458-545):
+    // a count within the limits, of src1 too, in the short circuit's arm
+    // too, of src0 of a constant limit before src1 of none, with a
+    // continue, of a break on an ior, at 17,
+    // and asked to be unrolled; a limit try_find_limit finds of a
+    // minimum. simple_unroll's, of a lone break on a comparison. Not read
+    // as NIR reads it: an inot of a comparison, of either operand, and an
+    // unordered one; a bool stored in the arms of two selections. Two
+    // terminators.
+    const refused = [_][]const u32{
+        &reference.glslc_logical_swapped8_o0,     &reference.glslc_logical_or_break,
+        &reference.glslc_logical_count17,         &reference.glslc_logical_forced,
+        &reference.glslc_logical_min_limit,       &reference.glslc_lone_break4,
+        &reference.glslc_logical_not_operand_o0,  &reference.glslc_logical_unordered,
+        &reference.glslc_logical_two_terminators, &reference.glslc_divergent_logical_test,
+        &reference.glslc_logical_not_second_o0,   &reference.glslc_logical_two_counters,
+        &reference.glslc_logical_continue8,       &reference.glslc_logical_two_stores_o0,
+        &reference.assembled_logical_arm_load,
+    };
+    for (refused) |words| {
+        var work: Work = .{};
+        try expectFailure(Error.Branches, throughMesa(&work, words));
+    }
+}
+
+test "a loop tested on && or || that the V3D keeps is the program of its twin at -O0, glslc's -O test that ends the body kept as it is (since 1.298)" {
+    const pairs = [_][2][]const u32{
+        .{ &reference.glslc_logical_push_limit_o0, &reference.glslc_logical_push_limit },
+        .{ &reference.glslc_logical_or_while_o0, &reference.glslc_logical_or_while },
+        .{ &reference.glslc_logical_and64_o0, &reference.glslc_logical_and64 },
+        .{ &reference.glslc_logical_and64_o0, &reference.glslc_logical_double_not_o0 },
+        .{ &reference.glslc_logical_or_break64_o0, &reference.glslc_logical_or_break64 },
+        .{ &reference.glslc_lone_break64_o0, &reference.glslc_lone_break64 },
+        .{ &reference.glslc_logical_continue_o0, &reference.glslc_logical_continue },
+    };
+    for (pairs) |pair| {
+        var work: Work = .{};
+        var twin: Work = .{};
+        try expectSameCode(try throughMesa(&twin, pair[0]), try throughMesa(&work, pair[1]));
+    }
+    // The test, at the body's end, has its one way to the continue
+    // target: nir_lower_continue_constructs takes out nothing, and the
+    // words are the module's own.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u32{ &reference.glslc_logical_and64, &reference.glslc_logical_push_limit }) |words| {
+        const made = try functions.inlined(words, arena.allocator(), most_ids);
+        try testing.expect(made.ptr == words.ptr);
+    }
+}
+
+test "FacetBoth 1.144's logical loops: four loops kept (since 1.298)" {
+    var work: Work = .{};
+    _ = try throughMesa(&work, &reference.glslc_logical_loops);
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .begin_loop));
+    try testing.expectEqual(@as(usize, 4), stepsOf(&work, .loop_break));
 }
 
 test "complex_unroll's loops over the cost, or asked not to be unrolled, are kept; asked to be, unrolled whatever the cost; three ways out, a break on the counter, a do-while's and one on a bool the loop stores are refused (since 1.296)" {
