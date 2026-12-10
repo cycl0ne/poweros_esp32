@@ -805,7 +805,9 @@ volume and mute of the output played through itself.
 audiocodec.library codes sound too (1.18): 16-bit samples in, packets
 out, each as media.library's `WriteMediaPacket` takes it - so a program
 that records, or converts a file, writes an `.m4a` or a film's sound
-track with the two libraries. The kind is AAC-LC, coded by
+track with the two libraries; videocodec.library's writer does the same
+for the sound of a film it encodes (`WriteVideoSound`,
+[Video](video.md#with-sound)). The kind is AAC-LC, coded by
 `aac.acodec` (1.1) beside its decoder, in one or two channels at any of
 AAC's rates from 7350 to 96000 Hz. Which kinds this machine can code is
 `ACA_Encoders`, asked of `GetAudioStreamAttrs` with no stream; a module

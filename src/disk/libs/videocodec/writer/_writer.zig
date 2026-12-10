@@ -13,35 +13,93 @@
 //!
 //! **A frame** is given its time - counted from the rate, or its own
 //! counted from the first frame's (`VCA_FrameTimes`) - and sent to the
-//! encoder (`send`); then every packet the encoder has ready is taken and
-//! written into the file (`drain`). A frame the encoder has no room for
-//! waits until its packets are written. The encoder's own packets come in
-//! the order they are decoded, each with its times, which is how the file
-//! takes them.
+//! encoder (`send`); then every packet the encoder has ready is taken
+//! (`drain`) and put in line for the file (`put`). A frame the encoder
+//! has no room for waits until its packets are taken. The encoder's own
+//! packets come in the order they are decoded, each with its times, which
+//! is how the file takes them.
+//!
+//! **The sound** is a second track of the same file, opened with
+//! `VCA_SoundRate`: audiocodec.library's encoder takes the samples
+//! (`WriteVideoSound`), and its packets are put in line beside the
+//! pictures'. Its first sample is heard when the first picture is shown,
+//! so its packets' times - the priming before the first, below 0 - and
+//! the pictures' count from the same moment.
+//!
+//! **In line**: each track's packets wait in a queue of their own, copied
+//! - an encoder lends a packet only until its next call - and the file is
+//! given the packet decoded first of the two queues' heads (`interleave`).
+//! While one queue is empty its track may still bring a packet that
+//! belongs before the other's, so the other waits - until its track has
+//! ended, or it holds more than `hold_most_us` of its own (`runsAhead`):
+//! then its head is written all the same. A second is more than any
+//! encoder here keeps back - AAC's look-ahead is two packets, 43 ms at
+//! 48 kHz - and more than a program feeding both by the clock hands of
+//! one ahead of the other, yet it bounds what is held to a second of a
+//! track: a megabyte of pictures at 8 Mbit/s. A program that hands in one
+//! track far ahead of the other gets a file that is still right, whose
+//! tracks are side by side to that second only. A film of pictures alone
+//! holds nothing: with the other track ended and nothing waiting, a
+//! packet goes to the file as it comes.
 //!
 //! **Errors**: a frame refused - another size, another layout, a time
 //! that does not rise - is answered at its call and leaves the film as it
 //! was. What breaks the film - the file that cannot be written, an
-//! encoder that fails - is kept, answered by every call after it and by
-//! CloseVideoWriter.
-//!
-//! **The sound**, once it is written too, is a second track of the same
-//! file: audiocodec.library's encoder takes the samples, and its packets
-//! and the pictures' go into the file by when each is decoded - the
-//! track whose next packet is decoded first is written first.
+//! encoder that fails, no memory to hold a packet - is kept, answered by
+//! every call after it and by CloseVideoWriter.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const media = sdk.media;
 const rtg = sdk.rtg;
+const ac = sdk.audiocodec;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const MediaBase = sdk.interface.media.MediaBase;
+const AudioCodecBase = sdk.interface.audiocodec.AudioCodecBase;
 const VCodecBase = sdk.interface.vcodec.VCodecBase;
 const VideoCodecBase = @import("../videocodec_base.zig").VideoCodecBase;
 const _codec = @import("../codec/_codec.zig");
 const _stream = @import("../stream/_stream.zig");
+
+/// The most of its own decode time a track holds while it waits for the
+/// other's packets: a second (the file header says why).
+pub const hold_most_us: i64 = 1_000_000;
+
+/// The lines: the pictures', the sound's.
+pub const pictures_line = 0;
+pub const sound_line = 1;
+
+/// A packet waiting for its turn in the file: what WriteMediaPacket is
+/// given, its bytes - a copy - right behind this.
+const Held = struct {
+    next: ?*Held = null,
+    packet: media.MediaPacket,
+};
+
+/// A track's packets waiting, in the order they are decoded; and whether
+/// the track has ended - no packet comes after these - which a film's
+/// sound has from the start when there is none.
+pub const Line = struct {
+    first: ?*Held = null,
+    last: ?*Held = null,
+    ended: bool = false,
+};
+
+/// The film's sound: audiocodec.library, its encoder and what it says of
+/// its packets, the track, and what was written.
+pub const Sound = struct {
+    lib: ?*exec.Library = null,
+    acb: ?*AudioCodecBase = null,
+    encoder: ?*ac.AudioEncoder = null,
+    info: ac.AudioEncoderInfo = .{},
+    track: u32 = 0,
+    /// Frames handed in; packets written and their bytes.
+    frames: u64 = 0,
+    packets: u32 = 0,
+    bytes: u64 = 0,
+};
 
 pub const Writer = struct {
     base: *VideoCodecBase,
@@ -88,6 +146,11 @@ pub const Writer = struct {
     /// The modules that encode the codec, in the order they are tried:
     /// OpenVideoWriter's while it finds the encoder.
     candidates: [_codec.max_modules]_codec.Module = @splat(.{}),
+    /// The sound, where the film has it.
+    sound: Sound = .{},
+    /// The packets waiting for the file: the pictures', the sound's - a
+    /// film of pictures alone has its sound ended from the start.
+    lines: [2]Line = .{ .{}, .{ .ended = true } },
 };
 
 pub fn of(writer: *vc.VideoWriter) *Writer {
@@ -95,7 +158,7 @@ pub fn of(writer: *vc.VideoWriter) *Writer {
 }
 
 /// `code` kept as what broke the film, unless something did before.
-fn broke(film: *Writer, code: i32) i32 {
+pub fn broke(film: *Writer, code: i32) i32 {
     if (film.broken == vc.VCERR_OK) film.broken = code;
     return code;
 }
@@ -133,24 +196,156 @@ pub fn send(film: *Writer, frame: *const vc.VideoFrame) i32 {
     return drain(film);
 }
 
-/// The packets the encoder has ready written into the file: VCERR_OK, or
-/// what broke the film.
+/// The packets the encoder has ready put in line for the file: VCERR_OK,
+/// or what broke the film.
 pub fn drain(film: *Writer) i32 {
     var packet: media.MediaPacket = .{};
     while (true) {
         const got = film.vb.ReceiveVEncoderPacket(film.encoder, &packet);
         switch (got) {
             vc.VCERR_OK => {
-                const wrote = film.mb.WriteMediaPacket(film.file, film.track, &packet);
-                if (wrote != media.MERR_OK) return broke(film, fromMedia(wrote));
-                film.packets += 1;
-                film.bytes += packet.size;
-                if (packet.flags & media.MPKT_KEY != 0) film.keys += 1;
+                const put_in = put(film, pictures_line, &packet);
+                if (put_in != vc.VCERR_OK) return put_in;
             },
             vc.VCERR_NEED_DATA, vc.VCERR_END => return vc.VCERR_OK,
             else => return broke(film, got),
         }
     }
+}
+
+/// The packets the sound's encoder has ready put in line for the file:
+/// VCERR_OK, or what broke the film. After the end, every packet it had
+/// left, and the sound's line ended.
+pub fn drainSound(film: *Writer) i32 {
+    const acb = film.sound.acb.?;
+    const encoder = film.sound.encoder.?;
+    var packet: media.MediaPacket = .{};
+    while (true) {
+        const got = acb.ReceiveAudioPacket(encoder, &packet);
+        switch (got) {
+            ac.ACERR_OK => {
+                const put_in = put(film, sound_line, &packet);
+                if (put_in != vc.VCERR_OK) return put_in;
+            },
+            ac.ACERR_NEED_DATA => return vc.VCERR_OK,
+            ac.ACERR_END => {
+                film.lines[sound_line].ended = true;
+                return interleave(film);
+            },
+            else => return broke(film, fromAudio(got)),
+        }
+    }
+}
+
+/// The sound ended: the encoder told, and what it held back put in line.
+/// VCERR_OK, or what broke the film.
+pub fn endSound(film: *Writer) i32 {
+    if (film.lines[sound_line].ended) return vc.VCERR_OK;
+    _ = film.sound.acb.?.EncodeAudio(film.sound.encoder.?, null, 0);
+    return drainSound(film);
+}
+
+/// A packet of `line`'s track put in line - written at once when nothing
+/// can come before it - and what may go then written: VCERR_OK, or what
+/// broke the film.
+pub fn put(film: *Writer, line: usize, packet: *const media.MediaPacket) i32 {
+    const other = &film.lines[1 - line];
+    if (film.lines[line].first == null and other.first == null and other.ended) {
+        return writeOne(film, line, packet);
+    }
+    const memory = film.sys.AllocVec(@sizeOf(Held) + packet.size, exec.MEMF_ANY) orelse return broke(film, vc.VCERR_NOMEMORY);
+    const held: *Held = @ptrCast(@alignCast(memory));
+    const bytes: [*]u8 = @as([*]u8, @ptrCast(memory)) + @sizeOf(Held);
+    if (packet.size != 0) @memcpy(bytes[0..packet.size], packet.data.?[0..packet.size]);
+    held.* = .{ .packet = packet.* };
+    held.packet.data = bytes;
+    const queue = &film.lines[line];
+    if (queue.last) |last| last.next = held else queue.first = held;
+    queue.last = held;
+    return interleave(film);
+}
+
+/// The packets that may go written, the one decoded first first: until a
+/// line is empty whose track may still bring one that belongs before the
+/// other's - unless the other runs ahead. VCERR_OK, or what broke the
+/// film.
+pub fn interleave(film: *Writer) i32 {
+    while (true) {
+        const pictures = film.lines[pictures_line].first;
+        const sound = film.lines[sound_line].first;
+        var line: usize = undefined;
+        if (pictures != null and sound != null) {
+            // At the same time the pictures go first.
+            line = if (sound.?.packet.dts < pictures.?.packet.dts) sound_line else pictures_line;
+        } else if (pictures != null) {
+            if (!film.lines[sound_line].ended and !runsAhead(&film.lines[pictures_line])) return vc.VCERR_OK;
+            line = pictures_line;
+        } else if (sound != null) {
+            if (!film.lines[pictures_line].ended and !runsAhead(&film.lines[sound_line])) return vc.VCERR_OK;
+            line = sound_line;
+        } else {
+            return vc.VCERR_OK;
+        }
+        const queue = &film.lines[line];
+        const held = queue.first.?;
+        queue.first = held.next;
+        if (queue.first == null) queue.last = null;
+        const wrote = writeOne(film, line, &held.packet);
+        film.sys.FreeVec(held);
+        if (wrote != vc.VCERR_OK) return wrote;
+    }
+}
+
+/// Whether a line holds more than `hold_most_us` of its track.
+fn runsAhead(queue: *const Line) bool {
+    const first = queue.first orelse return false;
+    return queue.last.?.packet.dts - first.packet.dts > hold_most_us;
+}
+
+/// A packet of `line`'s track written into the file, and counted:
+/// VCERR_OK, or what broke the film.
+fn writeOne(film: *Writer, line: usize, packet: *const media.MediaPacket) i32 {
+    if (film.broken != vc.VCERR_OK) return film.broken;
+    const track = if (line == pictures_line) film.track else film.sound.track;
+    const wrote = film.mb.WriteMediaPacket(film.file, track, packet);
+    if (wrote != media.MERR_OK) return broke(film, fromMedia(wrote));
+    if (line == pictures_line) {
+        film.packets += 1;
+        film.bytes += packet.size;
+        if (packet.flags & media.MPKT_KEY != 0) film.keys += 1;
+    } else {
+        film.sound.packets += 1;
+        film.sound.bytes += packet.size;
+    }
+    return vc.VCERR_OK;
+}
+
+/// Both tracks ended and every packet waiting written, as long as the
+/// file takes them: VCERR_OK, or what broke the film.
+pub fn finish(film: *Writer) i32 {
+    film.lines[pictures_line].ended = true;
+    film.lines[sound_line].ended = true;
+    return interleave(film);
+}
+
+/// What still waits given back, unwritten: a film that broke.
+pub fn dropHeld(film: *Writer) void {
+    for (&film.lines) |*queue| {
+        while (queue.first) |held| {
+            queue.first = held.next;
+            film.sys.FreeVec(held);
+        }
+        queue.last = null;
+    }
+}
+
+/// The sound's encoder and audiocodec.library given back.
+pub fn closeSound(sys: *ExecBase, sound: *Sound) void {
+    if (sound.encoder) |encoder| sound.acb.?.CloseAudioEncoder(encoder);
+    if (sound.lib) |lib| sys.CloseLibrary(lib);
+    sound.encoder = null;
+    sound.lib = null;
+    sound.acb = null;
 }
 
 /// When frame `number` is shown at `rate_num / rate_den` frames a second,
@@ -161,6 +356,33 @@ pub fn frameTime(number: u32, rate_num: u32, rate_den: u32) i64 {
     const seconds = ticks / rate_num;
     const rest = ticks % rate_num;
     return @intCast(seconds * 1_000_000 + (rest * 1_000_000 + rate_num / 2) / rate_num);
+}
+
+/// What audiocodec.library answered, as the writer's codes say it: the
+/// same numbers for the same failures.
+pub fn fromAudio(code: i32) i32 {
+    return switch (code) {
+        ac.ACERR_NOMEMORY => vc.VCERR_NOMEMORY,
+        ac.ACERR_OPEN => vc.VCERR_OPEN,
+        ac.ACERR_UNSUPPORTED => vc.VCERR_UNSUPPORTED,
+        else => vc.VCERR_CORRUPT,
+    };
+}
+
+/// The container's codec for audiocodec.library's kind of sound;
+/// MCODEC_UNKNOWN for a kind none carries.
+pub fn soundCodec(codec: u32) u32 {
+    return switch (codec) {
+        ac.ACODEC_AAC => media.MCODEC_AAC,
+        ac.ACODEC_MP3 => media.MCODEC_MP3,
+        ac.ACODEC_FLAC => media.MCODEC_FLAC,
+        ac.ACODEC_VORBIS => media.MCODEC_VORBIS,
+        ac.ACODEC_OPUS => media.MCODEC_OPUS,
+        ac.ACODEC_AC3 => media.MCODEC_AC3,
+        ac.ACODEC_EAC3 => media.MCODEC_EAC3,
+        ac.ACODEC_DTS => media.MCODEC_DTS,
+        else => media.MCODEC_UNKNOWN,
+    };
 }
 
 /// What media.library answered, as the writer's codes say it.

@@ -975,7 +975,10 @@ fn WriteMediaPacket(base: *MediaBase, writer: *media.MediaWriter, track: u32, pa
   coded, `MPKT_KEY` on one a decoder can start at, when it is shown
   (`pts`) and decoded (`dts`) in microseconds - below 0 for priming -
   and how long it lasts (`duration`); and `padding_ns`, which a
-  Matroska file keeps. `index` and `ticks` are not looked at.
+  Matroska file keeps with the block, and an MP4 - a track's last
+  packet's, where its length is not given - as its edit's length,
+  where the file can go back (mp4.container 1.6). `index` and `ticks`
+  are not looked at.
 
 **RESULT**
 

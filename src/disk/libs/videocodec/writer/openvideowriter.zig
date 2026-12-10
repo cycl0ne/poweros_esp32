@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! OpenVideoWriter: a film opened to be written - an encoder found for
-//! its pictures, and its file made with media.library.
+//! its pictures, one opened for its sound, and its file made with
+//! media.library.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const dos = sdk.dos;
 const media = sdk.media;
 const rtg = sdk.rtg;
+const ac = sdk.audiocodec;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
 const MediaBase = sdk.interface.media.MediaBase;
+const AudioCodecBase = sdk.interface.audiocodec.AudioCodecBase;
 const VCodecBase = sdk.interface.vcodec.VCodecBase;
 const VideoCodecBase = @import("../videocodec_base.zig").VideoCodecBase;
 const _codec = @import("../codec/_codec.zig");
@@ -20,6 +23,9 @@ const Writer = _writer.Writer;
 
 /// media.library's first revision that writes.
 const writing_revision = 13;
+
+/// audiocodec.library's first revision that encodes.
+const encoding_revision = 18;
 
 /// QP when nothing says how fine.
 const default_qp = 23;
@@ -44,19 +50,25 @@ const default_qp = 23;
 ///   none -; `VCA_KeyInterval`, `VCA_Preset`, `VCA_Profile`,
 ///   `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; what the numbers mean
 ///   (`VCA_Matrix`, `VCA_Range`, `VCA_Primaries`, `VCA_Transfer`, as
-///   `rtg.RtgYuv` numbers them). media.library's `MDA_Kind` - MEDIA_MP4
-///   by default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
+///   `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
+///   has it: `VCA_SoundRate` - given, the film has sound - with
+///   `VCA_SoundChannels` (2 by default), `VCA_SoundCodec` (audiocodec's
+///   `ACODEC_AAC` by default) and `VCA_SoundBitRate` (the encoder's
+///   choice by default). media.library's `MDA_Kind` - MEDIA_MP4 by
+///   default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
 ///   `MDA_Tracks`, are handed on to `OpenMediaWriter` as they are.
 /// - `err`: where why it failed goes (VCERR_*), or null.
 ///
 /// RESULT:
 /// The writer, or null - and `err` says why: VCERR_OPEN without a place
-/// to write to, when the file would not be made or media.library 1.13
-/// could not be opened; VCERR_UNSUPPORTED without a size, for a size or
-/// setting no encoder takes, or a container that cannot carry the codec;
-/// VCERR_NOCODEC when no codec module encodes the codec here; VCERR_BUSY
-/// when the chip's encoders are all in use and no other module takes
-/// the film; VCERR_WRITE, VCERR_NOMEMORY.
+/// to write to, when the file would not be made, or media.library 1.13 -
+/// or for sound audiocodec.library 1.18 - could not be opened;
+/// VCERR_UNSUPPORTED without a size, for a size or setting no encoder
+/// takes, a container that cannot carry the codec, or a sound no module
+/// encodes - a codec other than AAC, a rate or channels AAC is not coded
+/// at; VCERR_NOCODEC when no codec module encodes the codec here;
+/// VCERR_BUSY when the chip's encoders are all in use and no other module
+/// takes the film; VCERR_WRITE, VCERR_NOMEMORY.
 ///
 /// BEHAVIOR:
 /// The codec modules in LIBS:codecs/ whose tag says they encode the
@@ -76,6 +88,14 @@ const default_qp = 23;
 /// whatever time it carries; with it each frame's own time is taken,
 /// counted from the first frame's, and must rise.
 ///
+/// With `VCA_SoundRate` the sound's encoder is opened as well, before the
+/// file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
+/// at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
+/// tags say. The file gets a second track after the pictures': the
+/// encoder's setup (AudioSpecificConfig), its rate as the track's
+/// timescale, its priming as the track's delay. `WriteVideoSound` takes
+/// the samples.
+///
 /// CONTEXT:
 /// - Waits: yes, on the file and LIBS:codecs/.
 /// - Interrupts: no.
@@ -92,12 +112,11 @@ const default_qp = 23;
 /// NOTES:
 /// h264.vcodec takes, for a 1080p film, some 16 MiB: two pictures and
 /// the source, what it keeps of each macroblock, and the buffer a slice
-/// is coded into, as large as the worst a slice can be. An MP4 is
-/// written in fragments, one at each key picture: a key picture every ten
-/// seconds by default (at most 250 pictures), which `VCA_KeyInterval`
-/// makes more often for a film to be cut or sought in.
-///
-/// The sound is not written yet.
+/// is coded into, as large as the worst a slice can be; an AAC encoder
+/// some 140 KiB. An MP4 is written in fragments, one at each key picture:
+/// a key picture every ten seconds by default (at most 250 pictures),
+/// which `VCA_KeyInterval` makes more often for a film to be cut or
+/// sought in.
 ///
 /// BUGS:
 /// None known.
@@ -115,6 +134,8 @@ const default_qp = 23;
 ///     .{ .tag = vc.VCA_Height, .data = 720 },
 ///     .{ .tag = vc.VCA_RateNum, .data = 30 },
 ///     .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+///     .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+///     .{ .tag = vc.VCA_SoundChannels, .data = 2 },
 ///     .{ .tag = media.MDA_Title, .data = @intFromPtr("Clip") },
 ///     .{},
 /// }, &err) orelse {
@@ -185,6 +206,45 @@ fn rangeOf(base: *VideoCodecBase, tags: ?[*]const utility.TagItem) u8 {
     return @truncate(base.utility_base.GetTagData(vc.VCA_Range, rtg.RTGYUV_LIMITED, tags));
 }
 
+/// The sound's encoder as the tags ask for it, into `sound`: VCERR_OK, or
+/// why not - with nothing left open.
+fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_writer.Sound) i32 {
+    const sys = base.sys_base;
+    const ub = base.utility_base;
+    const codec: u32 = @truncate(ub.GetTagData(vc.VCA_SoundCodec, ac.ACODEC_AAC, tags));
+    if (_writer.soundCodec(codec) == media.MCODEC_UNKNOWN) return vc.VCERR_UNSUPPORTED;
+    const lib = sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return vc.VCERR_OPEN;
+    if (lib.version == 1 and lib.revision < encoding_revision) {
+        sys.CloseLibrary(lib);
+        return vc.VCERR_OPEN;
+    }
+    const acb: *AudioCodecBase = @ptrCast(lib);
+    var refused: i32 = ac.ACERR_OK;
+    const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+        .{ .tag = ac.ACA_Codec, .data = codec },
+        .{ .tag = ac.ACA_Rate, .data = ub.GetTagData(vc.VCA_SoundRate, 0, tags) },
+        .{ .tag = ac.ACA_Channels, .data = ub.GetTagData(vc.VCA_SoundChannels, 2, tags) },
+        .{ .tag = ac.ACA_BitRate, .data = ub.GetTagData(vc.VCA_SoundBitRate, 0, tags) },
+        .{},
+    }, &refused) orelse {
+        sys.CloseLibrary(lib);
+        return _writer.fromAudio(refused);
+    };
+    sound.* = .{ .lib = lib, .acb = acb, .encoder = encoder };
+    acb.GetAudioEncoderInfo(encoder, &sound.info);
+    return vc.VCERR_OK;
+}
+
+/// What open made before it failed given back: the sound's encoder, the
+/// pictures', their module, media.library and the writer's memory.
+fn undo(sys: *ExecBase, film: *Writer, media_lib: ?*exec.Library, sound: *_writer.Sound) void {
+    _writer.closeSound(sys, sound);
+    if (media_lib) |opened| sys.CloseLibrary(opened);
+    film.vb.CloseVEncoder(film.encoder);
+    sys.CloseLibrary(film.lib);
+    sys.FreeVec(film);
+}
+
 /// The encoder of the first module that takes the film, into `writer`'s
 /// `module`, `lib`, `vb` and `encoder`: VCERR_OK, or why none did - the
 /// first refusal that was not VCERR_NOCODEC, else VCERR_NOCODEC.
@@ -236,17 +296,24 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     const encoder = film.encoder;
     var info: vcodec.VEncInfo = .{};
     const told = vb.GetVEncoderInfo(encoder, &info);
+    var sound: _writer.Sound = .{};
 
     const media_lib = sys.OpenLibrary(media.MEDIANAME, 1);
     const usable = if (media_lib) |opened| opened.version > 1 or opened.revision >= writing_revision else false;
     if (told != vc.VCERR_OK or !usable) {
-        if (media_lib) |opened| sys.CloseLibrary(opened);
-        vb.CloseVEncoder(encoder);
-        sys.CloseLibrary(lib);
-        sys.FreeVec(memory);
+        undo(sys, film, media_lib, &sound);
         return failed(code, if (told != vc.VCERR_OK) told else vc.VCERR_OPEN);
     }
     const mb: *MediaBase = @ptrCast(media_lib.?);
+    // The sound's encoder before the file, so a sound nothing codes
+    // leaves no file behind either.
+    if (ub.GetTagData(vc.VCA_SoundRate, 0, tags) != 0) {
+        const opened = openSound(base, tags, &sound);
+        if (opened != vc.VCERR_OK) {
+            undo(sys, film, media_lib, &sound);
+            return failed(code, opened);
+        }
+    }
 
     // Where the film goes, the rest of the caller's tags after it.
     var where: [3]utility.TagItem = @splat(.{});
@@ -261,10 +328,7 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     where[at] = .{ .tag = utility.TAG_MORE, .data = @intFromPtr(tags) };
     var media_err: i32 = media.MERR_OK;
     const file = mb.OpenMediaWriter(&where, &media_err) orelse {
-        sys.CloseLibrary(media_lib.?);
-        vb.CloseVEncoder(encoder);
-        sys.CloseLibrary(lib);
-        sys.FreeVec(memory);
+        undo(sys, film, media_lib, &sound);
         return failed(code, _writer.fromMedia(media_err));
     };
     film.* = .{
@@ -287,6 +351,8 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
         .range = rangeOf(base, tags),
         .profile = info.profile,
         .level = info.level,
+        .sound = sound,
+        .lines = .{ .{}, .{ .ended = sound.encoder == null } },
     };
     const timescale = _writer.timescaleOf(params.rate_num);
     var track: media.MediaTrack = .{
@@ -306,16 +372,34 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     };
     track.language = "und\x00".*;
     const added = mb.AddMediaTrack(file, &track);
-    if (added < 0) {
+    const sound_added = if (added >= 0 and film.sound.encoder != null) addSound(mb, file, &film.sound.info) else added;
+    if (added < 0 or sound_added < 0) {
         _ = mb.CloseMediaWriter(file);
-        sys.CloseLibrary(media_lib.?);
-        vb.CloseVEncoder(encoder);
-        sys.CloseLibrary(lib);
-        sys.FreeVec(memory);
+        undo(sys, film, media_lib, &film.sound);
         // The file made is left, empty: what it should hold could not be
         // written into it.
-        return failed(code, _writer.fromMedia(added));
+        return failed(code, _writer.fromMedia(if (added < 0) added else sound_added));
     }
     film.track = @intCast(added);
+    film.sound.track = @intCast(sound_added);
     return @ptrCast(film);
+}
+
+/// The sound's track added, as its encoder describes it: its number, or
+/// media.library's error.
+fn addSound(mb: *MediaBase, file: *media.MediaWriter, info: *const ac.AudioEncoderInfo) i32 {
+    var track: media.MediaTrack = .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = _writer.soundCodec(info.codec),
+        .timescale = info.rate,
+        .delay = info.delay,
+        .rate = info.rate,
+        .channels = info.channels,
+        .bitrate = info.bitrate,
+        .max_packet = info.max_packet,
+        .config = info.config,
+        .config_size = info.config_size,
+    };
+    track.language = "und\x00".*;
+    return mb.AddMediaTrack(file, &track);
 }

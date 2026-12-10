@@ -36,7 +36,9 @@ const in_codecs = "codecs/";
 /// level the size and rate need). The frames handed in so far, the
 /// packets written into the file, the key pictures among them and their
 /// bytes - what the pictures take of the file, its own boxes or elements
-/// apart.
+/// apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
+/// channels and bit rate as its encoder says them, its frames handed in,
+/// and its packets written and their bytes.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -49,7 +51,8 @@ const in_codecs = "codecs/";
 ///
 /// NOTES:
 /// An encoder that holds frames back has written fewer packets than it
-/// was handed frames until the writer is closed.
+/// was handed frames until the writer is closed; so has a track whose
+/// packets wait for the other's.
 ///
 /// BUGS:
 /// None known.
@@ -77,7 +80,16 @@ pub fn GetVideoWriterInfo(_: *VideoCodecBase, writer: *vc.VideoWriter, info: *vc
         .packets = film.packets,
         .keys = film.keys,
         .bytes = film.bytes,
+        .sound_frames = film.sound.frames,
+        .sound_packets = film.sound.packets,
+        .sound_bytes = film.sound.bytes,
     };
+    if (film.sound.encoder != null) {
+        info.sound_codec = film.sound.info.codec;
+        info.sound_rate = film.sound.info.rate;
+        info.sound_channels = film.sound.info.channels;
+        info.sound_bitrate = film.sound.info.bitrate;
+    }
     var length: usize = 0;
     while (length < film.module.name.len and film.module.name[length] != 0) length += 1;
     var name: []const u8 = film.module.name[0..length];

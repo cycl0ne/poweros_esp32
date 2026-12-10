@@ -33,7 +33,10 @@
 //!
 //! **At the end** the `mfra` lists for each track where its fragments
 //! begin and the time of the first key packet of each, and where the file
-//! can go back, the movie's length is put into its header.
+//! can go back, the movie's length is put into its header - and a track's
+//! into its edit where its last packet was filled up past the end
+//! (`padding_ns`), an encoder's sound, so the track ends where the sound
+//! does and not with the silence its last packet was made whole with.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -100,6 +103,12 @@ const Out = struct {
     last_dts: i64 = 0,
     end: i64 = 0,
     written: bool = false,
+    /// The ticks its last packet handed in was filled up with past the
+    /// end (`padding_ns`), and where its edit's length lies in the file,
+    /// to be put in at the end - 0 where its length is known or it has no
+    /// edit.
+    padding: i64 = 0,
+    edit_length_at: u64 = 0,
 };
 
 /// What the kind keeps of a file being written.
@@ -215,6 +224,7 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
         if (!out.data.add(sys, packet.data.?[0..packet.size])) return media.MERR_NOMEMORY;
     }
     if (!out.held.append(sys, held)) return media.MERR_NOMEMORY;
+    out.padding = if (packet.padding_ns > 0) @intCast(@divFloor(@as(i128, packet.padding_ns) * timescale + 500_000_000, 1_000_000_000)) else 0;
     if (state.held_count == 0) state.first_us = packet.dts;
     state.held_count += 1;
     state.held_bytes += packet.size;
@@ -237,6 +247,17 @@ pub fn finishWriting(writer: *Writer) i32 {
         // reader of a recording takes.
         _ = _writer.patch(writer, state.length_at, &length);
     }
+    if (result == media.MERR_OK) {
+        // A track whose last packet was filled up past its end presents
+        // up to there: its edit's length, left 0 - to its end - where the
+        // file cannot go back.
+        for (writer.tracks[0..writer.track_count], state.tracks[0..writer.track_count]) |*track, *out| {
+            if (out.edit_length_at == 0 or out.padding == 0 or !out.written) continue;
+            var length: [4]u8 = undefined;
+            putBe32(&length, @intCast(@min(scaled(presented(track, out), track.info.timescale, state.movie_timescale), ~@as(u32, 0))));
+            _ = _writer.patch(writer, out.edit_length_at, &length);
+        }
+    }
     for (&state.tracks) |*out| {
         out.data.free(sys);
         out.held.free(sys);
@@ -248,18 +269,23 @@ pub fn finishWriting(writer: *Writer) i32 {
     return writer.failed;
 }
 
-/// The longest track's length in the movie's timescale: what it presents
-/// - its length where the track says it, as its edit does, else from its
-/// edit to its end.
+/// The longest track's length in the movie's timescale: what it presents.
 fn movieLength(writer: *Writer) u64 {
     const state = stateOf(writer);
     var longest: u64 = 0;
     for (writer.tracks[0..writer.track_count], state.tracks[0..writer.track_count]) |*track, *out| {
         if (!out.written) continue;
-        const ticks: u64 = if (track.info.length != 0) track.info.length else @intCast(@max(0, out.end - out.edit));
-        longest = @max(longest, scaled(ticks, track.info.timescale, state.movie_timescale));
+        longest = @max(longest, scaled(presented(track, out), track.info.timescale, state.movie_timescale));
     }
     return longest;
+}
+
+/// What a track presents, in its ticks: its length where the track says
+/// it, as its edit does, else from its edit to its end, less what its
+/// last packet was filled up with.
+fn presented(track: *const _writer.WriterTrack, out: *const Out) u64 {
+    if (track.info.length != 0) return track.info.length;
+    return @intCast(@max(0, out.end - out.edit - out.padding));
 }
 
 /// `ticks` of `from` in ticks of `to`, to the nearest.
@@ -491,6 +517,9 @@ fn writeHead(writer: *Writer) i32 {
     b.end(moov);
     if (!b.ok) return media.MERR_NOMEMORY;
     state.length_at = writer.position + length_at;
+    for (state.tracks[0..writer.track_count]) |*out| {
+        if (out.edit_length_at != 0) out.edit_length_at += writer.position;
+    }
     if (!_writer.put(writer, state.scratch.slice())) return writer.failed;
     return media.MERR_OK;
 }
@@ -542,6 +571,9 @@ fn trak(writer: *Writer, b: *Boxes, number: u32) void {
         const edts = b.begin("edts");
         const elst = b.full("elst", 0, 0);
         b.be32(1);
+        // Where the length is not known yet, its place in the head, which
+        // writeHead makes the file's.
+        if (info.length == 0) out.edit_length_at = b.out.len;
         b.be32(@intCast(@min(scaled(info.length, info.timescale, state.movie_timescale), ~@as(u32, 0))));
         b.be32(@intCast(@min(out.edit, 0x7FFF_FFFF)));
         b.be32(0x0001_0000);

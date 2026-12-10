@@ -1,8 +1,9 @@
 //! videocodec.library's functions: a film opened, its pictures handed out
 //! as frames in the order they are shown and its sound as 16-bit samples,
 //! each by a task of its own if need be; and a film written, its frames
-//! encoded (SINCE 1.15). Open it with OpenLibrary("videocodec.library",
-//! 1); the structures are in sdk.videocodec.
+//! encoded (SINCE 1.15) and its sound beside them (SINCE 1.16). Open it
+//! with OpenLibrary("videocodec.library", 1); the structures are in
+//! sdk.videocodec.
 ##include libs/videocodec/videocodec as videocodec
 ##include libs/utility/utility as utility
 ##include libs/media/media as media
@@ -70,4 +71,8 @@ void GetVideoWriterInfo(*videocodec.VideoWriter writer, *videocodec.VideoWriterI
 /// What the encoder held back written, the file finished and closed, the
 /// writer freed: 0, or the first VCERR_* the writing met (SINCE 1.15).
 i32 CloseVideoWriter(?*videocodec.VideoWriter writer)
+/// Up to `frames` frames of 16-bit samples, the channels interleaved, as
+/// DecodeVideoSound hands them out, coded into the film's sound track -
+/// or the sound's end (null): 0, or a VCERR_* (SINCE 1.16).
+i32 WriteVideoSound(*videocodec.VideoWriter writer, ?[*]const i16 samples, u32 frames)
 ##end

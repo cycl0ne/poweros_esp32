@@ -63,7 +63,13 @@
 //! blue - a screen's, a drawing's - and converts it. `CloseVideoWriter`
 //! codes what the encoder held back and finishes the file. Each frame's
 //! time is counted from the rate, or taken from the frame
-//! (`VCA_FrameTimes`).
+//! (`VCA_FrameTimes`). A film written with sound (SINCE 1.16) is opened
+//! with its rate (`VCA_SoundRate`) and channels, and `WriteVideoSound`
+//! takes the samples as `DecodeVideoSound` hands them out: they are coded
+//! by audiocodec.library - AAC - into a second track, and the two
+//! tracks' packets go into the file by when each is decoded, so a player
+//! reading it front to back finds the sound beside the pictures of the
+//! same moment.
 
 const utility = @import("../utility/utility.zig");
 const rtg = @import("../rtg/rtg.zig");
@@ -204,6 +210,20 @@ pub const VCA_Matrix = VCA_Dummy + 0x2F;
 pub const VCA_Range = VCA_Dummy + 0x30;
 pub const VCA_Primaries = VCA_Dummy + 0x31;
 pub const VCA_Transfer = VCA_Dummy + 0x32;
+/// `u32`: the sound's frames a second (SINCE 1.16). Given, the film has
+/// sound: a second track, whose samples `WriteVideoSound` takes at this
+/// rate; without it the film is pictures alone.
+pub const VCA_SoundRate = VCA_Dummy + 0x33;
+/// `u32`: the sound's channels, 1 or 2; 2 by default (SINCE 1.16).
+pub const VCA_SoundChannels = VCA_Dummy + 0x34;
+/// `u32`: the codec the sound is coded in, audiocodec.library's
+/// `ACODEC_*` - `ACODEC_AAC`, the default, is the one kind a module
+/// encodes so far (SINCE 1.16).
+pub const VCA_SoundCodec = VCA_Dummy + 0x35;
+/// `u32`: the bits a second the sound is coded in, on average; 0, the
+/// default, for the encoder's choice - AAC's 64000 a channel (SINCE
+/// 1.16).
+pub const VCA_SoundBitRate = VCA_Dummy + 0x36;
 
 /// No track: `VCA_Subtitles` and `SelectVideoTrack` for subtitles off.
 pub const VIDEO_NO_TRACK: u32 = 0xFFFF_FFFF;
@@ -345,6 +365,17 @@ pub const VideoWriterInfo = extern struct {
     packets: u32 = 0,
     keys: u32 = 0,
     bytes: u64 align(4) = 0,
+    /// The sound (SINCE 1.16): its codec, audiocodec.library's
+    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second,
+    /// its channels and the bits a second it is coded in.
+    sound_codec: u32 = 0,
+    sound_rate: u32 = 0,
+    sound_channels: u32 = 0,
+    sound_bitrate: u32 = 0,
+    /// The sound's frames handed in, its packets written and their bytes.
+    sound_frames: u64 align(4) = 0,
+    sound_packets: u32 = 0,
+    sound_bytes: u64 align(4) = 0,
 };
 
 // --- errors -----------------------------------------------------------------------
@@ -374,7 +405,8 @@ pub const VCERR_CORRUPT: i32 = -6;
 pub const VCERR_NOSEEK: i32 = -7;
 /// DecodeVideoFrame: every frame has been handed out. GetVideoTrack and
 /// SelectVideoTrack: past the last track; GetVideoSubtitle: nothing shows
-/// (SINCE 1.3).
+/// (SINCE 1.3). WriteVideoSound: samples after the sound's end (SINCE
+/// 1.16).
 pub const VCERR_END: i32 = -8;
 /// Nothing here decodes the pictures' codec - no module in LIBS:codecs/
 /// opens a decoder for it: MPEG-4 Part 2, a codec unknown, one whose
@@ -386,7 +418,8 @@ pub const VCERR_NOCODEC: i32 = -9;
 /// given back (DecodeVideoFrame).
 pub const VCERR_BUSY: i32 = -10;
 /// DecodeVideoSound on a stream without sound; SelectVideoTrack of sound
-/// on one opened without it (SINCE 1.3).
+/// on one opened without it (SINCE 1.3); WriteVideoSound on a writer
+/// opened without `VCA_SoundRate` (SINCE 1.16).
 pub const VCERR_NOSOUND: i32 = -11;
 /// A codec module's decoder wants a packet before it hands out another
 /// frame (ReceiveVCodecFrame). Never a program's (SINCE 1.4).

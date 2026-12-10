@@ -405,11 +405,68 @@ level is the lowest the size, rate and bit rate fit, or `VCA_Level`'s
 where that is higher. `VCA_Preset`, `VCA_Profile` and `VCA_Cores` are
 read by encoders that have the choice; h264.vcodec codes on one core.
 
-The **sound** is not written yet. It will be a second track of the same
-file: audiocodec.library's encoder takes the samples, and its packets
-and the pictures' go into the file by when each is decoded - the track
-whose next packet is decoded first is written first - through a call
-of its own beside `WriteVideoFrame`.
+### With sound
+
+```zig
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("RAM:clip.mp4") },
+    .{ .tag = vc.VCA_Width, .data = info.width },
+    .{ .tag = vc.VCA_Height, .data = info.height },
+    .{ .tag = vc.VCA_RateNum, .data = info.rate_num },
+    .{ .tag = vc.VCA_RateDen, .data = info.rate_den },
+    .{ .tag = vc.VCA_FrameTimes, .data = 1 },
+    .{ .tag = vc.VCA_SoundRate, .data = info.sound_rate },
+    .{ .tag = vc.VCA_SoundChannels, .data = info.sound_channels },
+    .{},
+}, &err) orelse return;
+const frame_us: i64 = @intCast(@as(u64, info.rate_den) * 1_000_000 / info.rate_num);
+var heard: u64 = 0; // frames of sound handed over
+while (vcb.DecodeVideoFrame(film, &frame) == vc.VCERR_OK) {
+    const ends: u64 = @intCast(@divFloor((frame.time + frame_us) * info.sound_rate, 1_000_000));
+    _ = vcb.WriteVideoFrame(copy, &frame);
+    vcb.ReleaseVideoFrame(film, &frame);
+    while (heard < ends) { // the sound up to this frame's end
+        const got = vcb.DecodeVideoSound(film, samples.ptr, @intCast(@min(ends - heard, 1024)));
+        if (got <= 0) break;
+        _ = vcb.WriteVideoSound(copy, samples.ptr, @intCast(got));
+        heard += @intCast(got);
+    }
+}
+// the rest of the sound, then its end
+_ = vcb.WriteVideoSound(copy, null, 0);
+const done = vcb.CloseVideoWriter(copy);
+```
+
+`VCA_SoundRate` gives the film a sound track (1.16): its channels
+(`VCA_SoundChannels`, two without), its codec (`VCA_SoundCodec`,
+audiocodec.library's `ACODEC_AAC` - the one there is an encoder for;
+another is `VCERR_UNSUPPORTED`) and its bit rate (`VCA_SoundBitRate`,
+the encoder's choice without - 64 kbit/s a channel for AAC). The writer
+opens audiocodec.library's encoder and adds a second track: the
+encoder's AudioSpecificConfig as its setup, the encoder's priming as
+its delay, which the track's edit leaves out. `WriteVideoSound` takes
+16-bit samples, the channels interleaved, as `DecodeVideoSound` hands
+them out, any number at a time, and null for the end; `CloseVideoWriter`
+ends a sound that was not ended. A film opened without sound answers it
+`VCERR_NOSOUND`; samples after the end, `VCERR_END`.
+
+The sound is one stream from the film's start: its first frame is heard
+when the first picture is shown - so a film whose pictures begin late
+leaves the sound before them out. Its packets and the pictures' go into
+the file in the order they are decoded: a track's packets wait for the
+other's while that one may still bring an earlier one, **up to a second
+of their own**, and then go all the same. A second is what a program
+feeding both tracks by the clock never comes near - AAC holds back
+43 ms at 48000 Hz, a frame of pictures one - and it bounds what waits:
+a second of 8 Mbit/s pictures is a megabyte, a copy of each packet in
+memory of the writer's own. A program that hands the sound over after
+each frame, up to its end, gets a file whose tracks never run apart by
+more than a packet. The sound's length is kept to the frame: its last
+packet, filled up with silence, says how much of it is played - a
+Matroska file's block with its padding, an MP4's edit with its length
+where the file can go back (mp4.container 1.6). `GetVideoWriterInfo`
+says the sound's codec, rate, channels and bit rate, and the frames,
+packets and bytes of it written so far.
 
 ## Codec modules
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! CloseVideoWriter: a film being written finished - what its encoder
-//! held back written - and its file closed.
+//! CloseVideoWriter: a film being written finished - what its encoders
+//! held back written, both tracks' packets in order - and its file
+//! closed.
 
 const sdk = @import("sdk");
 const media = sdk.media;
@@ -8,7 +9,7 @@ const vc = sdk.videocodec;
 const VideoCodecBase = @import("../videocodec_base.zig").VideoCodecBase;
 const _writer = @import("_writer.zig");
 
-/// Writes what the encoder held back, finishes and closes the film's
+/// Writes what the encoders held back, finishes and closes the film's
 /// file, and frees the writer.
 ///
 /// SYNOPSIS:
@@ -22,18 +23,21 @@ const _writer = @import("_writer.zig");
 /// - `writer`: what OpenVideoWriter made, or null.
 ///
 /// RESULT:
-/// VCERR_OK, or the first error that broke the film - the encoder's, or
+/// VCERR_OK, or the first error that broke the film - an encoder's, or
 /// VCERR_WRITE, VCERR_NOMEMORY from its file - which is what the file
 /// lacks. VCERR_OK for null.
 ///
 /// BEHAVIOR:
-/// The encoder is told the film ended, and the packets it held back are
-/// written; the encoder is closed, and its module with it, to be
-/// expunged once nothing has it open. The file is finished as
-/// media.library's CloseMediaWriter finishes one - an MP4's last fragment
-/// and the index of its fragments, a Matroska file's cues - and closed
-/// where the writer made it (VCA_Name). A film that broke on the way is
-/// finished as well, with what it got.
+/// The pictures' encoder is told the film ended, and the sound's that
+/// the sound did, where `WriteVideoSound` did not say so; the packets
+/// they held back, and those that waited for the other track, are
+/// written in the order they are decoded. The encoders are closed, and
+/// the pictures' module with it, to be expunged once nothing has it open.
+/// The file is finished as media.library's CloseMediaWriter finishes one
+/// - an MP4's last fragment, the index of its fragments and its sound's
+/// length, a Matroska file's cues - and closed where the writer made it
+/// (VCA_Name). A film that broke on the way is finished as well, with
+/// what it got.
 ///
 /// CONTEXT:
 /// - Waits: yes, on the file.
@@ -75,6 +79,11 @@ pub fn CloseVideoWriter(_: *VideoCodecBase, writer: ?*vc.VideoWriter) i32 {
             break;
         }
     }
+    if (film.broken == vc.VCERR_OK) _ = _writer.endSound(film);
+    // What still waits, in order - as much as the file takes.
+    _ = _writer.finish(film);
+    _writer.dropHeld(film);
+    _writer.closeSound(sys, &film.sound);
     film.vb.CloseVEncoder(film.encoder);
     sys.CloseLibrary(film.lib);
     const closed = film.mb.CloseMediaWriter(film.file);

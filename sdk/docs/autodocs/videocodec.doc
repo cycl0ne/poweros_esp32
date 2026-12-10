@@ -19,6 +19,7 @@ videocodec.library/SelectVideoTrack
 videocodec.library/VideoErrorText
 videocodec.library/WriteVideoFrame
 videocodec.library/WriteVideoPicture
+videocodec.library/WriteVideoSound
 videocodec.library/CloseVideoStream        videocodec.library/CloseVideoStream
 
    NAME
@@ -69,7 +70,7 @@ videocodec.library/WriteVideoPicture
 videocodec.library/CloseVideoWriter        videocodec.library/CloseVideoWriter
 
    NAME
-	CloseVideoWriter -- Writes what the encoder held back, finishes and closes the film's file, and frees the writer.
+	CloseVideoWriter -- Writes what the encoders held back, finishes and closes the film's file, and frees the writer.
 
    SYNOPSIS
 	    fn CloseVideoWriter(base: *VideoCodecBase, writer: ?*vc.VideoWriter) i32
@@ -81,18 +82,21 @@ videocodec.library/WriteVideoPicture
 	- `writer`: what OpenVideoWriter made, or null.
 
    RESULT
-	VCERR_OK, or the first error that broke the film - the encoder's, or
+	VCERR_OK, or the first error that broke the film - an encoder's, or
 	VCERR_WRITE, VCERR_NOMEMORY from its file - which is what the file
 	lacks. VCERR_OK for null.
 
    BEHAVIOR
-	The encoder is told the film ended, and the packets it held back are
-	written; the encoder is closed, and its module with it, to be
-	expunged once nothing has it open. The file is finished as
-	media.library's CloseMediaWriter finishes one - an MP4's last fragment
-	and the index of its fragments, a Matroska file's cues - and closed
-	where the writer made it (VCA_Name). A film that broke on the way is
-	finished as well, with what it got.
+	The pictures' encoder is told the film ended, and the sound's that
+	the sound did, where `WriteVideoSound` did not say so; the packets
+	they held back, and those that waited for the other track, are
+	written in the order they are decoded. The encoders are closed, and
+	the pictures' module with it, to be expunged once nothing has it open.
+	The file is finished as media.library's CloseMediaWriter finishes one
+	- an MP4's last fragment, the index of its fragments and its sound's
+	length, a Matroska file's cues - and closed where the writer made it
+	(VCA_Name). A film that broke on the way is finished as well, with
+	what it got.
 
    CONTEXT
 	- Waits: yes, on the file.
@@ -555,7 +559,9 @@ videocodec.library/WriteVideoPicture
 	level the size and rate need). The frames handed in so far, the
 	packets written into the file, the key pictures among them and their
 	bytes - what the pictures take of the file, its own boxes or elements
-	apart.
+	apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
+	channels and bit rate as its encoder says them, its frames handed in,
+	and its packets written and their bytes.
 
    CONTEXT
 	- Waits: no.
@@ -568,7 +574,8 @@ videocodec.library/WriteVideoPicture
 
    NOTES
 	An encoder that holds frames back has written fewer packets than it
-	was handed frames until the writer is closed.
+	was handed frames until the writer is closed; so has a track whose
+	packets wait for the other's.
 
    BUGS
 	None known.
@@ -766,19 +773,25 @@ videocodec.library/WriteVideoPicture
 	  none -; `VCA_KeyInterval`, `VCA_Preset`, `VCA_Profile`,
 	  `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; what the numbers mean
 	  (`VCA_Matrix`, `VCA_Range`, `VCA_Primaries`, `VCA_Transfer`, as
-	  `rtg.RtgYuv` numbers them). media.library's `MDA_Kind` - MEDIA_MP4
-	  by default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
+	  `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
+	  has it: `VCA_SoundRate` - given, the film has sound - with
+	  `VCA_SoundChannels` (2 by default), `VCA_SoundCodec` (audiocodec's
+	  `ACODEC_AAC` by default) and `VCA_SoundBitRate` (the encoder's
+	  choice by default). media.library's `MDA_Kind` - MEDIA_MP4 by
+	  default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
 	  `MDA_Tracks`, are handed on to `OpenMediaWriter` as they are.
 	- `err`: where why it failed goes (VCERR_*), or null.
 
    RESULT
 	The writer, or null - and `err` says why: VCERR_OPEN without a place
-	to write to, when the file would not be made or media.library 1.13
-	could not be opened; VCERR_UNSUPPORTED without a size, for a size or
-	setting no encoder takes, or a container that cannot carry the codec;
-	VCERR_NOCODEC when no codec module encodes the codec here; VCERR_BUSY
-	when the chip's encoders are all in use and no other module takes
-	the film; VCERR_WRITE, VCERR_NOMEMORY.
+	to write to, when the file would not be made, or media.library 1.13 -
+	or for sound audiocodec.library 1.18 - could not be opened;
+	VCERR_UNSUPPORTED without a size, for a size or setting no encoder
+	takes, a container that cannot carry the codec, or a sound no module
+	encodes - a codec other than AAC, a rate or channels AAC is not coded
+	at; VCERR_NOCODEC when no codec module encodes the codec here;
+	VCERR_BUSY when the chip's encoders are all in use and no other module
+	takes the film; VCERR_WRITE, VCERR_NOMEMORY.
 
    BEHAVIOR
 	The codec modules in LIBS:codecs/ whose tag says they encode the
@@ -798,6 +811,14 @@ videocodec.library/WriteVideoPicture
 	whatever time it carries; with it each frame's own time is taken,
 	counted from the first frame's, and must rise.
 
+	With `VCA_SoundRate` the sound's encoder is opened as well, before the
+	file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
+	at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
+	tags say. The file gets a second track after the pictures': the
+	encoder's setup (AudioSpecificConfig), its rate as the track's
+	timescale, its priming as the track's delay. `WriteVideoSound` takes
+	the samples.
+
    CONTEXT
 	- Waits: yes, on the file and LIBS:codecs/.
 	- Interrupts: no.
@@ -814,12 +835,11 @@ videocodec.library/WriteVideoPicture
    NOTES
 	h264.vcodec takes, for a 1080p film, some 16 MiB: two pictures and
 	the source, what it keeps of each macroblock, and the buffer a slice
-	is coded into, as large as the worst a slice can be. An MP4 is
-	written in fragments, one at each key picture: a key picture every ten
-	seconds by default (at most 250 pictures), which `VCA_KeyInterval`
-	makes more often for a film to be cut or sought in.
-
-	The sound is not written yet.
+	is coded into, as large as the worst a slice can be; an AAC encoder
+	some 140 KiB. An MP4 is written in fragments, one at each key picture:
+	a key picture every ten seconds by default (at most 250 pictures),
+	which `VCA_KeyInterval` makes more often for a film to be cut or
+	sought in.
 
    BUGS
 	None known.
@@ -836,6 +856,8 @@ videocodec.library/WriteVideoPicture
 	        .{ .tag = vc.VCA_Height, .data = 720 },
 	        .{ .tag = vc.VCA_RateNum, .data = 30 },
 	        .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+	        .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+	        .{ .tag = vc.VCA_SoundChannels, .data = 2 },
 	        .{ .tag = media.MDA_Title, .data = @intFromPtr("Clip") },
 	        .{},
 	    }, &err) orelse {
@@ -1176,3 +1198,80 @@ videocodec.library/WriteVideoPicture
 	    defer gfx.FreeBitMap(picture);
 	    // ... drawn ...
 	    const wrote = vcb.WriteVideoPicture(copy, picture, 0);
+videocodec.library/WriteVideoSound          videocodec.library/WriteVideoSound
+
+   NAME
+	WriteVideoSound -- Codes samples into the sound track of a film being written, or ends the sound.
+
+   SYNOPSIS
+	    fn WriteVideoSound(base: *VideoCodecBase, writer: *vc.VideoWriter, samples: ?[*]const i16, frames: u32) i32
+
+   SINCE
+	1.16. LVO -96.
+
+   INPUTS
+	- `writer`: what OpenVideoWriter made with `VCA_SoundRate`.
+	- `samples`: 16-bit samples, the channels interleaved, at the rate and
+	  in the channels the writer was opened with - as `DecodeVideoSound`
+	  hands them out - or null for the end of the sound.
+	- `frames`: how many frames `samples` holds; any number, 0 too.
+
+   RESULT
+	VCERR_OK. VCERR_NOSOUND for a writer opened without sound, VCERR_END
+	for samples after the end - the film as it was. What broke the film,
+	answered by every call after it: VCERR_WRITE when the file could not
+	be written, VCERR_NOMEMORY, or the encoder's error (VCERR_CORRUPT).
+
+   BEHAVIOR
+	The sound is one stream from the film's start: its first frame is
+	heard when the first picture is shown, and each frame after it
+	1 / rate of a second later - whatever times the pictures carry, so a
+	program converting a film whose pictures begin late leaves out the
+	sound before them. The samples are coded by audiocodec.library's
+	encoder - AAC: a packet every 1024 frames, the first after 1024 frames
+	of priming, which the track's edit leaves out - and each packet is
+	written beside the pictures, the two tracks' packets in the order they
+	are decoded. A track's packets wait for the other's while that one
+	may still bring an earlier packet, up to a second of their own; past
+	that they are written all the same, and the file stays right.
+
+	The end (null) codes the last frames, filled up with silence to a
+	whole packet that says how much of it is played, and writes what the
+	encoder held back; the pictures after it go to the file as they come.
+	`CloseVideoWriter` ends a sound that was not ended.
+
+   CONTEXT
+	- Waits: yes, on the file.
+	- Interrupts: no.
+	- Locks: no spinlock may be held.
+	- Process: a process for a file; a task will do with MDA_WriteFunc.
+
+   OWNERSHIP
+	The samples are the caller's again when the call returns. A packet
+	waiting for the other track is a copy, the writer's, freed when it is
+	written or with the writer.
+
+   NOTES
+	A program decoding a film hands the sound up to each frame's end after
+	the frame - `DecodeVideoSound` for `rate * frame duration` frames -
+	so neither track waits long for the other. The sound's own length is
+	kept to the frame: an MP4's edit says how much of its last packet is
+	played where the file can go back, a Matroska file's last block says
+	it with its padding.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenVideoWriter`, `WriteVideoFrame`, `CloseVideoWriter`,
+	`DecodeVideoSound`
+
+   EXAMPLES
+	    var samples: [1024 * 2]i16 = undefined;
+	    const got = vcb.DecodeVideoSound(film, &samples, 1024);
+	    if (got > 0) {
+	        const wrote = vcb.WriteVideoSound(copy, &samples, @intCast(got));
+	        if (wrote != vc.VCERR_OK) return wrote;
+	    } else {
+	        _ = vcb.WriteVideoSound(copy, null, 0);
+	    }
