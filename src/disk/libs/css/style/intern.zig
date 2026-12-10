@@ -377,7 +377,22 @@ pub const Arena = struct {
             }
         }
         const header = std.mem.alignForward(usize, @sizeOf(Chunk), 8);
-        const chunk_bytes = @max(chunk_size, header + size);
+        if (size > chunk_size / 4) {
+            // A block of its own, kept behind the one being filled, which
+            // goes on being filled: what is left of it is not lost.
+            const block = arena.backing.allocFn(arena.backing.context, header + size) orelse return null;
+            const chunk: *Chunk = @ptrCast(block);
+            if (arena.last) |current| {
+                chunk.* = .{ .previous = current.previous, .size = header + size };
+                current.previous = chunk;
+            } else {
+                chunk.* = .{ .previous = null, .size = header + size };
+                arena.last = chunk;
+                arena.used = header + size;
+            }
+            return @alignCast(block + header);
+        }
+        const chunk_bytes = chunk_size;
         const block = arena.backing.allocFn(arena.backing.context, chunk_bytes) orelse return null;
         const chunk: *Chunk = @ptrCast(block);
         chunk.* = .{ .previous = arena.last, .size = chunk_bytes };

@@ -1375,11 +1375,13 @@ pub const BarPlaces = struct {
 /// one along its bottom, within its border; where it resizes (`resize`)
 /// and is shown, its resizer's corner at their end, the bottom right of
 /// its padding box - its bottom left right to left -, which a bar alone
-/// is shortened by (since 1.44).
+/// is shortened by (since 1.44). Not a `::before`'s or an `::after`'s,
+/// which `resize` does not apply to (CSS UI 4's 5.1; as Chrome 158 has
+/// it, since 1.56).
 pub fn barPlaces(box: *const Box) BarPlaces {
     const s = box.scroll orelse return .{};
     const port = box.scrollport();
-    const resizes = box.style.ui.resize != .none and !box.flags.hidden;
+    const resizes = box.style.ui.resize != .none and !box.flags.hidden and box.pseudo == .none;
     // Saturating, as the layout's sizes are: a fieldset's scrollport is
     // below its legend (`Box.scrollport`), however far down that reaches.
     const pad_left = port[0] -| (if (s.bar_left) s.bar_v else 0);
@@ -1478,6 +1480,14 @@ pub const Link = struct {
     effect: u32 = 0,
 };
 
+/// A band of a multi-column container `m`'s flow down the page painted
+/// (`Painter.span`), from `from` to `to` down the page, its flow moved
+/// `dy` down there: where a box broken across the columns that clones
+/// its decorations (`box-decoration-break: clone`) has them again, and
+/// one broken before its block-end border and padding is not where it
+/// is none of itself (`box.Gap`) - since 1.56.
+const Span = struct { from: i32, to: i32, m: *const box_mod.Multicol, dy: i32 };
+
 /// The most links a layer is painted within; past them, it is painted
 /// as if there were no more.
 const most_links = 64;
@@ -1505,6 +1515,9 @@ const Layer = struct {
     z: i32 = 0,
     /// Its place in the tree's order among its context's layers.
     order: usize = 0,
+    /// Not a layer: a multi-column container whose floats are painted
+    /// here, in the pieces of its flow (`floatsOf`, since 1.56).
+    columns: bool = false,
 
     fn before(_: void, a: Layer, b: Layer) bool {
         return a.z < b.z;
@@ -1546,7 +1559,9 @@ fn isItem(b: *const Box) bool {
     return b.out == .none and box_mod.holdsItems(parent);
 }
 
-fn orderOf(b: *const Box) i32 {
+/// A flex or grid item's place in the order its container paints its
+/// items in (`itemsInOrder`), and what is at a point is found in.
+pub fn orderOf(b: *const Box) i32 {
     return if (b.flags.anonymous) 0 else b.style.layout.order;
 }
 
@@ -1636,11 +1651,39 @@ fn legendInFlow(b: *const Box) bool {
     return true;
 }
 
-/// A block that begins a formatting context, painted whole where it
-/// stands: not a spanner, a MathML box's child (`inMathFlow`), a
-/// fieldset's legend in its flow (`legendInFlow`).
-fn rootPaintedWhole(b: *const Box) bool {
-    return b.flags.flow_root and !spanned(b) and !inMathFlow(b) and !legendInFlow(b);
+/// Whether a box is inside a multi-column container: what begins a
+/// formatting context there is painted whole, in the piece of the
+/// columns it is in, or in each it is broken across (`columns`).
+fn inColumns(b: *const Box) bool {
+    var up = b.parent;
+    while (up) |u| : (up = u.parent) {
+        if (u.multicol != null) return true;
+    }
+    return false;
+}
+
+/// A block painted whole where it stands, as Blink paints a box
+/// "atomically": in the foreground of what it is in - with the lines
+/// there -, its background, its blocks', its floats, its lines and its
+/// outlines at once, as if it made a stacking context but for what is
+/// positioned in it. A flex or grid container's item, painted as an
+/// inline block is (CSS Flexbox 1's 4.4, CSS Grid 2's 6.4); a fieldset's
+/// rendered legend not painted in its fieldset's phases (`legendInFlow`);
+/// inside a multi-column container, a block that begins a formatting
+/// context, but for a spanner (`spanned`) and a MathML box's child
+/// (`inMathFlow`). Every other block that begins one - `display:
+/// flow-root`, one that cuts off or scrolls what it holds, a table, a
+/// fieldset, a flex or grid container, a multi-column container, a form
+/// control, a picture, one whose `align-content` is not `normal` - is
+/// painted in the phases of the stacking context it is in, as the blocks
+/// in the flow are: its background and its scroll bars with theirs, its
+/// floats with theirs, its lines with theirs, its outline with theirs,
+/// as Chrome 158 paints them (CSS 2's appendix E; since 1.56).
+pub fn paintedWhole(b: *const Box) bool {
+    if (!b.flags.flow_root or b.kind != .block) return false;
+    if (b.flags.legend) return !legendInFlow(b);
+    if (inColumns(b)) return !spanned(b) and !inMathFlow(b);
+    return isItem(b);
 }
 
 fn isAncestorOrSelf(a: *const Box, b: *const Box) bool {
@@ -1774,12 +1817,26 @@ const Rounded = struct {
 /// A length-percentage in pixels, its percentage of `basis` pixels: as
 /// the effects ask for one.
 /// A box whose outline is still to be drawn: its style, and its border
-/// box - or its part's, for an inline box's.
+/// box - or its part's, for an inline box's -; and the clips and scrolls
+/// of the boxes it is in that were open where it was painted, which it
+/// is drawn within (since 1.56): the innermost of them in the painter's
+/// `outline_links` (`chain`, `no_link` for none), and how many they are.
 const Outline = struct {
     box: *const Box,
     style: *const css.Style,
     area: Area,
+    chain: u32 = no_link,
+    depth: u32 = 0,
 };
+
+/// A clip or scroll of an outline's chain (`Outline.chain`): the link,
+/// and the one it is inside - its place in `outline_links`, or
+/// `no_link`. Those of boxes nested shared by the outlines in them, so
+/// that what is kept for them and what is drawn for them grows with
+/// the boxes, not with how deep they are each (since 1.56).
+const ChainLink = struct { link: Link, up: u32 };
+
+const no_link = std.math.maxInt(u32);
 
 /// A block whose lines are painted, at (`x`, `y`) (`Painter.line_block`).
 const LineBlock = struct { box: *const Box, x: i32, y: i32 };
@@ -1982,14 +2039,17 @@ fn ruleStroke(style: css.BorderStyle) fx_mod.Stroke {
 /// its own - but `currentcolor` in a style Blink shades, `inset`,
 /// `outset`, `groove` or `ridge`, #EEEEEE whatever the text's colour,
 /// as Chrome 158 has it, on any box but a table, a table's cell and its
-/// caption.
+/// caption. Since 1.56 so too a colour made from `currentcolor`
+/// (`via_current`): the colour css.library works out with #EEEEEE put
+/// in for `currentcolor` (`border_three_d`), as Chrome does for these
+/// styles.
 fn borderPen(box: *const Box, st: *const css.Style, side: usize) u32 {
     const c = st.edges.border_color[side];
-    if (c.current) {
+    if (c.current or c.via_current) {
         switch (st.edges.border_style[side]) {
             .inset, .outset, .groove, .ridge => switch (box.part) {
                 .table, .cell, .caption => {},
-                else => return 0xFFEEEEEE,
+                else => return st.edges.border_three_d[side],
             },
             else => {},
         }
@@ -2060,6 +2120,20 @@ pub const Painter = struct {
     /// - or box painted whole - being painted, drawn over its content
     /// (`drawOutlines`).
     outlines: List(Outline) = .{},
+    /// Their chains (`Outline.chain`), each link once.
+    outline_links: List(ChainLink) = .{},
+    /// The clips and scrolls of the boxes open in the list as their
+    /// content is painted (`openLinksOf`), outermost first: what an
+    /// outline painted there is drawn within, drawn later (since 1.56).
+    open_links: List(Link) = .{},
+    /// Where each of them is kept in `outline_links`, once an outline
+    /// inside it is: `no_link` till then.
+    open_ids: List(u32) = .{},
+    /// The chain opened as the outlines are drawn, past the links open
+    /// (`drawOutlines`), outermost first, and that of the outline to be
+    /// drawn.
+    drawn_chain: List(u32) = .{},
+    wanted_chain: List(u32) = .{},
     /// While a background clipped to the text is painted (`background-
     /// clip: text`): the box whose text it shows through. Only that
     /// box's text and its descendants' is kept then, opaque, and the
@@ -2089,6 +2163,9 @@ pub const Painter = struct {
     /// The band of that piece (`bandOf`): what a flow root the columns
     /// break is painted within, in each piece it is in (since 1.55).
     band: ?Link = null,
+    /// As a piece of a multi-column container's flow down the page is
+    /// painted: the band it is shown in (`Span`).
+    span: ?Span = null,
     /// What was done to the page's fields; none, and they are drawn as
     /// the page was read.
     forms: ?*const forms_mod.Forms = null,
@@ -2127,6 +2204,11 @@ pub const Painter = struct {
         p.context_links.deinit(p.memory);
         p.overlays.deinit(p.memory);
         p.outlines.deinit(p.memory);
+        p.outline_links.deinit(p.memory);
+        p.open_links.deinit(p.memory);
+        p.open_ids.deinit(p.memory);
+        p.drawn_chain.deinit(p.memory);
+        p.wanted_chain.deinit(p.memory);
         p.floating.deinit(p.memory);
         p.layered.deinit(p.memory);
     }
@@ -2221,57 +2303,100 @@ pub const Painter = struct {
     /// draws a focus ring (`focusRing`).
     fn drawOutlines(p: *Painter, mark: usize) Error!void {
         defer p.outlines.len = mark;
+        // The links opened for the outline drawn last, past those open
+        // still, kept open for the next as far as its chain is the same:
+        // the outlines of boxes nested drawn within a clip each, not
+        // within all those around them again for each (since 1.56).
+        p.drawn_chain.clear();
         var i = mark;
         while (i < p.outlines.len) : (i += 1) {
             const o = p.outlines.items()[i];
-            if (o.style.effects.outline_style == .auto) {
-                try p.focusRing(o);
-                continue;
+            // Within the clips and scrolls of the boxes it is in that are
+            // shut by now: those open where it was painted, past those
+            // open still.
+            const from = @min(p.open_links.len, o.depth);
+            p.wanted_chain.clear();
+            try p.wanted_chain.reserve(p.memory, o.depth - from);
+            p.wanted_chain.len = o.depth - from;
+            var at = o.chain;
+            var k = o.depth;
+            while (k > from) {
+                k -= 1;
+                p.wanted_chain.items()[k - from] = at;
+                at = p.outline_links.items()[at].up;
             }
-            const e = o.style.effects;
-            const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
-            if (colour >> 24 == 0) continue;
-            const width = seam.fromPx(e.outline_width);
-            // `inset`: inside the border box by its width.
-            const offset = if (e.outline_offset_inset) -width else seam.fromPx(e.outline_offset);
-            const kind = fx_mod.effective(lineStroke(e.outline_style), wholePx(width));
-            const plain = kind == .solid or kind == .double;
-            if (p.roundOf(o.box, o.style, o.area, all_sides, !plain)) |r| {
-                const outer = r.outer.spread(toPx(offset +| width));
-                const inner = r.outer.spread(toPx(offset));
-                // Rounded dashes and dots as before Blink's painter; the
-                // rest - square ones too, since 1.55 - as it draws a
-                // border, which it draws an outline as.
-                const dashes = kind == .dashed or kind == .dotted;
-                try p.ring(o.box, r, outer, inner, colour, kind, kind != .solid and (!dashes or (outer.isSquare() and inner.isSquare())));
-                continue;
+            const drawn = p.drawn_chain.items();
+            const wanted = p.wanted_chain.items();
+            var same: usize = 0;
+            while (same < drawn.len and same < wanted.len and drawn[same] == wanted[same]) same += 1;
+            try p.closeChain(same);
+            for (wanted[same..]) |id| {
+                try p.openLink(p.outline_links.items()[id].link);
+                try p.drawn_chain.append(p.memory, id);
             }
-            // Square: each band a ring of squares.
-            const a = o.area;
-            const out = offset +| width;
-            const ox = a.x -| out;
-            const oy = a.y -| out;
-            const ow = a.width +| 2 *| out;
-            const oh = a.height +| 2 *| out;
-            if (ow <= 0 or oh <= 0) continue;
-            const bands = fx_mod.bandsOf(kind, colour, top, wholePx(width), false);
-            for (0..bands.count) |k| {
-                var pens: [4]u32 = undefined;
-                var from: [4]i32 = undefined;
-                var thick: [4]i32 = undefined;
-                for (0..4) |side| {
-                    const b = fx_mod.bandsOf(kind, colour, side, wholePx(width), false).bands[k];
-                    pens[side] = b.pen;
-                    from[side] = b.from * seam.unit;
-                    thick[side] = (b.to - b.from) * seam.unit;
-                }
-                // The last band reaching the outline's edge, whatever
-                // its width in 64ths.
-                if (k + 1 == bands.count) {
-                    for (&thick, from) |*t, f| t.* = width -| f;
-                }
-                try p.bandRing(o.box, ox, oy, ow, oh, from, thick, pens);
+            try p.drawOutline(o);
+        }
+        try p.closeChain(0);
+    }
+
+    /// The links opened as outlines are drawn (`drawn_chain`) shut,
+    /// the innermost first, but for the first `keep`.
+    fn closeChain(p: *Painter, keep: usize) Error!void {
+        while (p.drawn_chain.len > keep) {
+            const id = p.drawn_chain.pop().?;
+            try p.closeLink(p.outline_links.items()[id].link);
+        }
+    }
+
+    /// One outline (`drawOutlines`).
+    fn drawOutline(p: *Painter, o: Outline) Error!void {
+        if (o.style.effects.outline_style == .auto) {
+            try p.focusRing(o);
+            return;
+        }
+        const e = o.style.effects;
+        const colour = if (e.outline_color_auto) colourOf(o.style, .{ .current = true }) else colourOf(o.style, e.outline_color);
+        if (colour >> 24 == 0) return;
+        const width = seam.fromPx(e.outline_width);
+        // `inset`: inside the border box by its width.
+        const offset = if (e.outline_offset_inset) -width else seam.fromPx(e.outline_offset);
+        const kind = fx_mod.effective(lineStroke(e.outline_style), wholePx(width));
+        const plain = kind == .solid or kind == .double;
+        if (p.roundOf(o.box, o.style, o.area, all_sides, !plain)) |r| {
+            const outer = r.outer.spread(toPx(offset +| width));
+            const inner = r.outer.spread(toPx(offset));
+            // Rounded dashes and dots as before Blink's painter; the
+            // rest - square ones too, since 1.55 - as it draws a
+            // border, which it draws an outline as.
+            const dashes = kind == .dashed or kind == .dotted;
+            try p.ring(o.box, r, outer, inner, colour, kind, kind != .solid and (!dashes or (outer.isSquare() and inner.isSquare())));
+            return;
+        }
+        // Square: each band a ring of squares.
+        const a = o.area;
+        const out = offset +| width;
+        const ox = a.x -| out;
+        const oy = a.y -| out;
+        const ow = a.width +| 2 *| out;
+        const oh = a.height +| 2 *| out;
+        if (ow <= 0 or oh <= 0) return;
+        const bands = fx_mod.bandsOf(kind, colour, top, wholePx(width), false);
+        for (0..bands.count) |k| {
+            var pens: [4]u32 = undefined;
+            var from: [4]i32 = undefined;
+            var thick: [4]i32 = undefined;
+            for (0..4) |side| {
+                const b = fx_mod.bandsOf(kind, colour, side, wholePx(width), false).bands[k];
+                pens[side] = b.pen;
+                from[side] = b.from * seam.unit;
+                thick[side] = (b.to - b.from) * seam.unit;
             }
+            // The last band reaching the outline's edge, whatever
+            // its width in 64ths.
+            if (k + 1 == bands.count) {
+                for (&thick, from) |*t, f| t.* = width -| f;
+            }
+            try p.bandRing(o.box, ox, oy, ow, oh, from, thick, pens);
         }
     }
 
@@ -2445,9 +2570,53 @@ pub const Painter = struct {
     /// make put end to end, where it is given.
     fn decorate(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
         if (box.flags.anonymous or box.flags.hidden or p.coverage != null) return;
+        // A block broken across columns that clones its decorations: in
+        // the piece of the columns painted, the part of it there, with
+        // every side, as Chrome 158 paints each of its fragments (since
+        // 1.56).
+        if (box.kind == .block and whole == null) {
+            if (p.span) |sp| {
+                if (st.columns.decoration_clone and (y < sp.from or y +| h > sp.to)) {
+                    const t = @max(y, sp.from);
+                    const b = @min(y +| h, sp.to);
+                    if (b > t) try p.decorateBox(box, st, x, t, w, b - t, sides, null);
+                    return;
+                }
+                // What of a box broken before its block-end border and
+                // padding is none of it, or where a box around it clones
+                // its decorations (`box.Gap`), left out: the parts of it
+                // between, each within its own clip - its gaps in the
+                // order they are down the flow.
+                var at = sp.from;
+                var gapped = false;
+                for (sp.m.gaps) |g| {
+                    if (g.box != box) continue;
+                    const g0 = sp.dy +| g.top;
+                    const g1 = sp.dy +| g.bottom;
+                    if (g1 <= sp.from or g0 >= sp.to) continue;
+                    gapped = true;
+                    if (g0 > at) try p.decorateWithin(box, st, x, y, w, h, sides, whole, at, g0);
+                    at = @max(at, g1);
+                }
+                if (gapped) {
+                    if (sp.to > at) try p.decorateWithin(box, st, x, y, w, h, sides, whole, at, sp.to);
+                    return;
+                }
+            }
+        }
         try p.decorateBox(box, st, x, y, w, h, sides, whole);
         // A select's arrow, over its ground, at its end.
         if (box.field == .menu and st.ui.appearance != .none) try p.selectArrow(box, st, x, y);
+    }
+
+    /// A box's background and borders (`decorateBox`) drawn from `from`
+    /// to `to` down the page alone.
+    fn decorateWithin(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area, from: i32, to: i32) Error!void {
+        const far = std.math.maxInt(i32) / 4;
+        const link = Link{ .box = box, .kind = .clip, .area = .{ .x = -far, .y = from, .width = 2 * far, .height = to -| from } };
+        try p.openLink(link);
+        try p.decorateBox(box, st, x, y, w, h, sides, whole);
+        try p.closeLink(link);
     }
 
     /// A field's frame as the system draws it (`nativeLook`): its ground
@@ -2652,14 +2821,33 @@ pub const Painter = struct {
         });
     }
 
-    fn decorateBox(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
-        // A table's wrapper draws nothing of the table's style; its parts
-        // are drawn by the table (`table`).
-        if (box.part != .none and box.part != .caption) return;
-        const border_box = Area{ .x = x, .y = y, .width = w, .height = h };
-        if (st.effects.outline_style == .auto or (st.effects.outline_style != .none and st.effects.outline_width > 0)) {
-            try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = border_box });
+    /// A box's outline, where its style gives it one, kept to be drawn
+    /// over the content of the stacking context it is in, within the
+    /// clips and scrolls open as it is painted (`drawOutlines`).
+    fn outlineOf(p: *Painter, box: *const Box, st: *const css.Style, area: Area) Error!void {
+        const e = st.effects;
+        if (e.outline_style != .auto and (e.outline_style == .none or e.outline_width <= 0)) return;
+        // The links open kept as its chain, each once: those kept for
+        // an outline before it shared.
+        var up: u32 = no_link;
+        for (p.open_links.items(), p.open_ids.items()) |link, *id| {
+            if (id.* == no_link) {
+                id.* = @intCast(p.outline_links.len);
+                try p.outline_links.append(p.memory, .{ .link = link, .up = up });
+            }
+            up = id.*;
         }
+        try p.outlines.append(p.memory, .{ .box = box, .style = st, .area = area, .chain = up, .depth = @intCast(p.open_links.len) });
+    }
+
+    fn decorateBox(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32, w: i32, h: i32, sides: [4]bool, whole: ?Area) Error!void {
+        const border_box = Area{ .x = x, .y = y, .width = w, .height = h };
+        // A table's outline round its wrapper, its captions too, as
+        // Chrome 158 draws it (since 1.56).
+        if (box.part == .none or box.part == .caption or box.part == .wrapper) try p.outlineOf(box, st, border_box);
+        // A table's wrapper draws nothing else of the table's style; its
+        // parts are drawn by the table (`table`).
+        if (box.part != .none and box.part != .caption) return;
         // A fieldset's under its rendered legend (`legendCut`).
         const cut = legendCut(p.layout, box, border_box);
         const own = cut.area;
@@ -3817,7 +4005,7 @@ pub const Painter = struct {
     /// what it holds: it scrolls, shows no bars, resizes (`Overlay`).
     fn overlaid(box: *const Box) bool {
         const s = box.scroll orelse return false;
-        return !box.flags.hidden and box.style.ui.resize != .none and s.bar_v == 0 and s.bar_h == 0;
+        return !box.flags.hidden and box.style.ui.resize != .none and box.pseudo == .none and s.bar_v == 0 and s.bar_h == 0;
     }
 
     /// The resizer of `box`, a scroll container whose walk was kept as
@@ -3874,7 +4062,7 @@ pub const Painter = struct {
         const opened = try p.openLinksOf(box, x, y);
         const outlined = p.outlines.len;
         if (box.multicol) |m| {
-            try p.columns(box, m, x, y);
+            try p.columns(box, m, x, y, .all);
         } else {
             try p.blocks(box, x, y);
             try p.floatsOf(box, x, y);
@@ -3890,9 +4078,12 @@ pub const Painter = struct {
     /// column, a spanner - moved to where it is shown and within its
     /// band there: the first piece's reaching up and the last's down
     /// without end, what overflows them shown. A float is found within
-    /// its piece's band.
-    fn columns(p: *Painter, box: *const Box, m: *const box_mod.Multicol, x: i32, y: i32) Error!void {
-        if (!box.flags.hidden) {
+    /// its piece's band. All of it, or for a container painted in the
+    /// phases it is in (`paintedWhole`, since 1.56) what of it each
+    /// phase paints: its rules and the blocks' backgrounds, its floats,
+    /// its lines.
+    fn columns(p: *Painter, box: *const Box, m: *const box_mod.Multicol, x: i32, y: i32, phase: enum { all, blocks, floats, inlines }) Error!void {
+        if (!box.flags.hidden and (phase == .all or phase == .blocks)) {
             const c = box.style.columns;
             const colour = colourOf(box.style, c.rule_color);
             // Across the page between columns stacked down it, where its
@@ -3908,23 +4099,32 @@ pub const Painter = struct {
             const px = x +| piece.dx;
             const py = y +| piece.dy;
             const outlined = p.outlines.len;
-            try p.openLink(band);
-            try p.blocks(box, px, py);
-            try p.closeLink(band);
-            const base = p.walk.len;
-            try p.walk.append(p.memory, band);
-            try p.floatsOf(box, px, py);
-            p.walk.len = base;
-            const was = p.slice;
-            const was_of = p.slice_of;
-            const was_band = p.band;
-            p.slice = .{ from, to };
-            p.slice_of = m;
-            p.band = band;
-            try p.inlines(box, px, py);
-            p.slice = was;
-            p.slice_of = was_of;
-            p.band = was_band;
+            const was_span = p.span;
+            defer p.span = was_span;
+            p.span = if (m.across) null else .{ .from = from, .to = to, .m = m, .dy = py };
+            if (phase == .all or phase == .blocks) {
+                try p.openLink(band);
+                try p.blocks(box, px, py);
+                try p.closeLink(band);
+            }
+            if (phase == .all or phase == .floats) {
+                const base = p.walk.len;
+                try p.walk.append(p.memory, band);
+                try p.floatsOf(box, px, py);
+                p.walk.len = base;
+            }
+            if (phase == .all or phase == .inlines) {
+                const was = p.slice;
+                const was_of = p.slice_of;
+                const was_band = p.band;
+                p.slice = .{ from, to };
+                p.slice_of = m;
+                p.band = band;
+                try p.inlines(box, px, py);
+                p.slice = was;
+                p.slice_of = was_of;
+                p.band = was_band;
+            }
             // The outlines of what is shown in the piece, round what of
             // it is: a box broken has one round each of its parts.
             var kept = outlined;
@@ -4073,17 +4273,29 @@ pub const Painter = struct {
 
     /// The backgrounds and borders of the blocks in the flow inside
     /// `box`: not those painted whole - floats, those positioned, those
-    /// that begin a formatting context of their own.
+    /// `paintedWhole`. A block that begins a formatting context its own
+    /// is painted here as the others are (since 1.56): its background,
+    /// then its scroll bars, as Blink paints those of a box that scrolls
+    /// with its background (`PaintOverflowControls`), then the blocks in
+    /// it within its clip - a table's cells' backgrounds and the blocks in
+    /// them, its collapsed borders (`tableBackground`), a multi-column
+    /// container's column rules and the blocks in each piece of its flow
+    /// (`columns`).
     fn blocks(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.flags.lines) return;
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind != .block or isLayer(c) or c.out.floats() or rootPaintedWhole(c) or c.flags.clamped) continue;
+            if (c.kind != .block or isLayer(c) or c.out.floats() or paintedWhole(c) or c.flags.clamped) continue;
             const cx = x +| c.x;
             const cy = y +| c.y;
+            if (c.part == .table) {
+                try p.tableBackground(c, cx, cy);
+                continue;
+            }
             try p.decorate(c, c.style, cx, cy, c.width, c.height, all_sides, null);
+            try p.bars(c, cx, cy);
             const opened = try p.openLinksOf(c, cx, cy);
-            try p.blocks(c, cx, cy);
+            if (c.multicol) |m| try p.columns(c, m, cx, cy, .blocks) else try p.blocks(c, cx, cy);
             try p.closeLinks(opened);
         }
     }
@@ -4099,7 +4311,22 @@ pub const Painter = struct {
         try p.clampLink(box, y);
         try p.collectFloats(&floats, box, x, y);
         p.walk.len = base;
-        for (floats.items()) |l| try p.paintLayer(l);
+        for (floats.items()) |l| {
+            if (!l.columns) {
+                try p.paintLayer(l);
+                continue;
+            }
+            // A multi-column container painted in the phases it is in:
+            // its floats, those in each piece of its flow (`columns`).
+            // Its chain read by place, as what is kept past it grows.
+            for (0..l.chain[1]) |k| try p.openLink(p.links.items()[l.chain[0] + k]);
+            try p.columns(l.box, l.box.multicol.?, l.x, l.y, .floats);
+            var k = l.chain[1];
+            while (k > 0) {
+                k -= 1;
+                try p.closeLink(p.links.items()[l.chain[0] + k]);
+            }
+        }
         p.links.len = mark;
     }
 
@@ -4131,9 +4358,25 @@ pub const Painter = struct {
                 try out.append(p.memory, .{ .box = c, .x = cx, .y = cy, .chain = .{ start, p.links.len - start } });
                 continue;
             }
-            if (c.kind == .inline_block or (c.kind == .block and rootPaintedWhole(c))) continue;
+            if (c.kind == .inline_block or (c.kind == .block and paintedWhole(c))) continue;
+            // A table's cell its table leaves out, or cuts off where rows
+            // or columns are collapsed (`cellContent`).
+            if (c.part == .cell and c.cell.gone) continue;
             const base = p.walk.len;
+            if (c.part == .cell and c.cell.clipped) try p.walk.append(p.memory, .{ .box = c, .kind = .clip, .area = .{ .x = cx, .y = cy, .width = c.width, .height = c.height } });
             if (!inline_) try p.pushLinksOf(c, cx, cy);
+            // A multi-column container painted in the phases it is in
+            // (`paintedWhole`): its floats found in the pieces of its flow,
+            // in the order of the tree.
+            if (c.kind == .block and c.multicol != null) {
+                if (p.coverage != null or p.met_skipped or p.floating.get(c) != null) {
+                    const start = p.links.len;
+                    try p.links.appendSlice(p.memory, p.walk.items());
+                    try out.append(p.memory, .{ .box = c, .x = cx, .y = cy, .chain = .{ start, p.links.len - start }, .columns = true });
+                }
+                p.walk.len = base;
+                continue;
+            }
             try p.clampLink(c, cy);
             try p.collectFloats(out, c, cx, cy);
             p.walk.len = base;
@@ -4204,7 +4447,7 @@ pub const Painter = struct {
         if (isLayer(c) and (p.coverage == null or c.out.absolutely())) return;
         const cx = x +| c.x;
         const cy = y +| c.y;
-        if (rootPaintedWhole(c) or c.flags.replaced) {
+        if (paintedWhole(c) or c.flags.replaced) {
             // A flow root the columns break (`columns.breakable`, as
             // Chrome 158 breaks a fieldset, `display: flow-root`):
             // painted in each piece of them it, or what overflows it,
@@ -4235,10 +4478,22 @@ pub const Painter = struct {
                 p.slice = was;
                 p.band = was_band;
             }
-            if (rootPaintedWhole(c)) try p.atomically(c, cx, cy) else try p.inlines(c, cx, cy);
+            if (paintedWhole(c)) try p.atomically(c, cx, cy) else try p.inlines(c, cx, cy);
+        } else if (c.part == .table) {
+            // A table painted in the phases it is in: the rest of its
+            // cells' content, their floats painted with the others.
+            try p.cellContent(c, cx, cy, .foreground);
         } else {
+            // A fieldset's rendered legend apart from its content, first,
+            // as it comes first in the flow (`apart`).
+            if (flow.legendOf(c)) |lg| {
+                if (apart(lg)) try p.inlineChild(lg, cx, cy);
+            }
             const opened = try p.openLinksOf(c, cx, cy);
-            try p.inlines(c, cx, cy);
+            // As coverage, a layer's floats with it: the walk for floats
+            // passes it by (`collectFloats`).
+            if (p.coverage != null and isLayer(c) and c.multicol == null) try p.floatsOf(c, cx, cy);
+            if (c.multicol) |m| try p.columns(c, m, cx, cy, if (p.coverage != null and isLayer(c)) .all else .inlines) else try p.inlines(c, cx, cy);
             try p.closeLinks(opened);
         }
     }
@@ -4477,16 +4732,23 @@ pub const Painter = struct {
     fn openLinksOf(p: *Painter, box: *const Box, x: i32, y: i32) Error!u8 {
         if (!box.flags.clips) return 0;
         var opened: u8 = opened_clip;
-        try p.openLink(.{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
+        try p.openKept(.{ .box = box, .kind = .clip, .area = clipArea(box, x, y) });
         if (try p.roundClip(box, x, y)) |link| {
-            try p.openLink(link);
+            try p.openKept(link);
             opened |= opened_round;
         }
         if (box.flags.scrolls and box.scroll != null) {
-            try p.openLink(.{ .box = box, .kind = .scroll });
+            try p.openKept(.{ .box = box, .kind = .scroll });
             opened |= opened_scroll;
         }
         return opened;
+    }
+
+    /// A link opened, and kept among those open (`open_links`).
+    fn openKept(p: *Painter, link: Link) Error!void {
+        try p.openLink(link);
+        try p.open_links.append(p.memory, link);
+        try p.open_ids.append(p.memory, no_link);
     }
 
     const opened_clip: u8 = 1;
@@ -4494,6 +4756,8 @@ pub const Painter = struct {
     const opened_scroll: u8 = 4;
 
     fn closeLinks(p: *Painter, opened: u8) Error!void {
+        p.open_links.len -= @popCount(opened);
+        p.open_ids.len = p.open_links.len;
         if (opened & opened_scroll != 0) try p.add(.{ .kind = .unshift, .box = undefined, .x = 0, .y = 0 });
         if (opened & opened_round != 0) try p.add(.{ .kind = .ungroup, .box = undefined, .x = 0, .y = 0 });
         if (opened & opened_clip != 0) try p.add(.{ .kind = .unclip, .box = undefined, .x = 0, .y = 0 });
@@ -4643,6 +4907,14 @@ pub const Painter = struct {
     /// the collapsed borders over them all; then the rest of the cells'
     /// content (Blink's order).
     fn table(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        try p.tableBackground(box, x, y);
+        try p.cellContent(box, x, y, .inlines);
+    }
+
+    /// What a table paints with the backgrounds of the blocks in the
+    /// flow (`table`): its background and borders, its parts' and cells'
+    /// backgrounds, the blocks' in its cells, its collapsed borders.
+    fn tableBackground(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         const g = box.grid orelse return;
         if (!box.flags.anonymous and !box.flags.hidden) {
             const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
@@ -4670,13 +4942,14 @@ pub const Painter = struct {
         try p.cellContent(box, x, y, .blocks);
         // A table not shown shows none of its collapsed borders.
         if (g.collapsed and !box.flags.hidden) try p.collapsedBorders(box, g, x, y);
-        try p.cellContent(box, x, y, .inlines);
     }
 
     /// The backgrounds and borders of the blocks in a table's cells, or
-    /// the rest of what is in them; a cell over collapsed rows or columns
+    /// the rest of what is in them - without their floats, `foreground`,
+    /// where the stacking context the table is painted in the phases of
+    /// paints them (since 1.56) -; a cell over collapsed rows or columns
     /// cut to what is left of it.
-    fn cellContent(p: *Painter, box: *const Box, x: i32, y: i32, phase: enum { blocks, inlines }) Error!void {
+    fn cellContent(p: *Painter, box: *const Box, x: i32, y: i32, phase: enum { blocks, inlines, foreground }) Error!void {
         var group = box.first;
         while (group) |gb| : (group = gb.next) {
             if (gb.part != .row_group) continue;
@@ -4698,9 +4971,10 @@ pub const Painter = struct {
                             try p.floatsOf(cb, cx, cy);
                             try p.inlines(cb, cx, cy);
                         },
+                        .foreground => try p.inlines(cb, cx, cy),
                     }
                     try p.closeLinks(opened);
-                    if (phase == .inlines) try p.bars(cb, cx, cy);
+                    if (phase != .blocks) try p.bars(cb, cx, cy);
                     if (cb.cell.clipped) try p.popClip(cb);
                 }
             }
@@ -4729,6 +5003,8 @@ pub const Painter = struct {
         try p.behind(gb, ga, ca);
         try p.behind(rb, ra, ca);
         if (cell.flags.anonymous or cell.flags.hidden) return;
+        // Its outline, over its stacking context's content (since 1.56).
+        if (p.coverage == null) try p.outlineOf(cell, cell.style, ca);
         if (g.collapsed) {
             if (p.canvas_from != cell) try p.background(cell, cell.style, ca, all_sides, ca, null);
         } else {
@@ -4990,7 +5266,7 @@ pub const Painter = struct {
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.field != .none) return p.fieldWidget(box, x, y);
         if (box.flags.hidden) return;
-        const shown = box.picture orelse return;
+        const shown = box.picture orelse return p.unshown(box, x, y);
         const w = box.contentWidth();
         const h = box.contentHeight();
         if (w <= 0 or h <= 0) return;
@@ -5034,10 +5310,10 @@ pub const Painter = struct {
                 .cover_scale_down => if (natural[0] <= cover[0]) natural else cover,
             };
         }
-        const px = cx + p.layout.length(e.object_position.x, w - size[0]);
-        const py = cy + p.layout.length(e.object_position.y, h - size[1]);
+        const px = cx +| p.layout.length(e.object_position.x, w -| size[0]);
+        const py = cy +| p.layout.length(e.object_position.y, h -| size[1]);
         const o = box_mod.usedOverflow(st.box.overflow_x, st.box.overflow_y);
-        const beyond = px < cx or py < cy or px + size[0] > cx + w or py + size[1] > cy + h;
+        const beyond = px < cx or py < cy or px +| size[0] > cx +| w or py +| size[1] > cy +| h;
         // Cut off where it reaches past what `overflow` lets it.
         var clipped = false;
         if (beyond and (o[0] != .visible or o[1] != .visible)) {
@@ -5047,7 +5323,7 @@ pub const Painter = struct {
                 const own = Area{ .x = x, .y = y, .width = box.width, .height = box.height };
                 from = own.inner(box, all_sides, lay.overflow_clip_margin_box);
                 const grow = seam.fromPx(lay.overflow_clip_margin);
-                from = .{ .x = from.x - grow, .y = from.y - grow, .width = from.width + 2 * grow, .height = from.height + 2 * grow };
+                from = .{ .x = from.x -| grow, .y = from.y -| grow, .width = from.width +| 2 *| grow, .height = from.height +| 2 *| grow };
             }
             // `hidden`, `scroll` and `auto` cut it off at its content box
             // as well, with no bars.
@@ -5082,6 +5358,38 @@ pub const Painter = struct {
         });
         if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         if (clipped) try p.popClip(box);
+    }
+
+    /// An `<img>` that names no picture and says nothing in its place
+    /// (`build.Missing`): a light grey line a pixel wide within its
+    /// content box, where that is more than 2 pixels each way, as
+    /// Blink's `ImagePainter` draws an image it has not got (since
+    /// 1.56).
+    fn unshown(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        const node = box.node orelse return;
+        if (node.space != tree.NS_HTML or tree.tagIn(node) != .img) return;
+        const w = box.contentWidth();
+        const h = box.contentHeight();
+        if (w <= 2 * seam.unit or h <= 2 * seam.unit) return;
+        // Snapped saturating, as the layout's sizes are: a picture as
+        // large as a box may be, far down the page, has its edges past
+        // what an i32 holds.
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
+        const x0 = snappedSat(cx);
+        const y0 = snappedSat(cy);
+        const cw = snappedSat(cx +| w) -| x0;
+        const ch = snappedSat(cy +| h) -| y0;
+        const one = seam.unit;
+        if (cw <= 2 * one or ch <= 2 * one) return;
+        const grey: u32 = 0xFFC0C0C0;
+        const edges = [4]Area{
+            .{ .x = x0, .y = y0, .width = cw, .height = one },
+            .{ .x = x0, .y = y0 +| ch -| one, .width = cw, .height = one },
+            .{ .x = x0, .y = y0 +| one, .width = one, .height = ch -| 2 * one },
+            .{ .x = x0 +| cw -| one, .y = y0 +| one, .width = one, .height = ch -| 2 * one },
+        };
+        for (edges) |a| try p.add(.{ .kind = .rect, .box = box, .x = a.x, .y = a.y, .width = a.width, .height = a.height, .colour = grey });
     }
 
     /// What is marked in a text field's run (`after` false: under its
@@ -5237,7 +5545,7 @@ pub const Painter = struct {
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
             const mark_column = line.orientationIn(block.style.text.writing_mode, line_style);
             var cut: ?Cut = null;
-            if (line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) {
+            if ((line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) or line_index + 1 == block.clamp_mark) {
                 if (block.clamp_ellipsis) |mark| cut = try p.cutColumn(block, line_style, ls, frags, mark, false, ln.rtl, mark_column, up);
             } else if (overflow_mark) |mark| {
                 cut = try p.cutColumn(block, line_style, ls, frags, mark, true, ln.rtl, mark_column, up);
@@ -5559,7 +5867,7 @@ pub const Painter = struct {
             a.x = alongOf(g, high, up);
             a.width = g.height;
         }
-        return p.cutLine(block, st, ls, seen, mark, overflows, rtl, column);
+        return p.cutLine(block, st, ls, seen, null, mark, overflows, rtl, column);
     }
 
     /// The mark a line set down a column is cut for (`cutColumn`), from
@@ -5660,10 +5968,10 @@ pub const Painter = struct {
             var cut: ?Cut = null;
             // The mark in the line's style: `::first-line`'s on the first.
             const line_style = if (line_index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
-            if (line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) {
-                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, mark, false, ln.rtl, null);
+            if ((line_index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) or line_index + 1 == block.clamp_mark) {
+                if (block.clamp_ellipsis) |mark| cut = try p.cutLine(block, line_style, ls, frags, breakEnding(ls, line_index), mark, false, ln.rtl, null);
             } else if (overflow_mark) |mark| {
-                cut = try p.cutLine(block, line_style, ls, frags, mark, true, ln.rtl, null);
+                cut = try p.cutLine(block, line_style, ls, frags, null, mark, true, ln.rtl, null);
             }
             // `::first-line`'s opacity: the line laid down as one.
             const faded = only == null and line_index == 0 and frags.len > 0 and frags[0].first_line and block.line != null and
@@ -5814,10 +6122,25 @@ pub const Painter = struct {
     /// it - `x` and `width` where each runs from the line-left end -, the
     /// mark set as `column` says, and the edge the block's content box's
     /// end down the column.
-    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
-        const face = try p.layout.face(st.font);
-        const spacing = spacingOf(p.layout, st);
-        const mark_width = p.layout.fonts.lengthIn(face.font, mark, spacing, column, false);
+    ///
+    /// A clamp's mark that fits goes where what it is put after ends, as
+    /// Blink's `NGLineTruncator` places it next to that child (since
+    /// 1.56): the `<br>` the line ends with (`ending`) - past the inline
+    /// boxes ended before it, with their end margins -, else the text or
+    /// atomic box reaching furthest, an inline box's end padding,
+    /// border and margin after that under the mark.
+    fn cutLine(p: *Painter, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
+        return cutIn(p.layout, block, st, ls, frags, ending, mark, overflows, rtl, column);
+    }
+
+    /// `cutLine` measured in `layout`'s fonts, for `endMark` as well
+    /// (since 1.56): with the fragment the mark is put after - the one
+    /// shown furthest towards the line's end -, or whether it follows
+    /// the `<br>` the line ends with.
+    fn cutIn(layout: *flow.Layout, block: *const Box, st: *const css.Style, ls: *const box_mod.Lines, frags: []const box_mod.Fragment, ending: ?*const Box, mark: []const u8, overflows: bool, rtl: bool, column: ?seam.Orientation) Error!?Cut {
+        const face = try layout.face(st.font);
+        const spacing = spacingOf(layout, st);
+        const mark_width = layout.fonts.lengthIn(face.font, mark, spacing, column, false);
         const edge = if (column != null) block.contentHeight() else block.contentWidth();
         const far = std.math.maxInt(i32) / 4;
         // Its lines moved right by as far as they reach left past its
@@ -5829,59 +6152,98 @@ pub const Painter = struct {
         // left, or the right where the line reads from right to left -:
         // how far the content reaches.
         var reach: i32 = 0;
-        for (frags) |f| {
+        // The text or atomic box reaching furthest, the last of those as
+        // far: what the mark follows, as Blink's `NGLineTruncator` puts
+        // it after the last child it can.
+        var last = Furthest{ .rtl = rtl };
+        for (frags, 0..) |f, i| {
             if (f.kind == .out or f.hangs) continue;
-            reach = @max(reach, if (rtl) edge - (f.x - shift) else (f.x - shift) + f.width);
+            const r = if (rtl) edge - (f.x - shift) else (f.x - shift) + f.width;
+            reach = @max(reach, r);
+            if (f.kind == .atomic or (f.kind == .text and f.end > f.start)) last.offer(i, r);
         }
         if (overflows and reach <= edge) return null;
         const limit = edge - mark_width;
-        if (!overflows and reach <= limit) return cut.place(far, reach, edge);
+        if (!overflows) {
+            // Where what it is put after ends: the `<br>`, else the text
+            // or atomic box reaching furthest - else the line's end.
+            const after_end = if (ending) |br| breakReach(ls, frags, br, edge, shift, rtl) else if (last.index != null) last.reach else reach;
+            if (after_end <= limit) {
+                var placed = cut.place(far, after_end, edge);
+                if (ending == null) placed.after = last.index;
+                placed.after_break = ending != null;
+                return placed;
+            }
+        }
         // What fits before the mark.
-        var shown: i32 = 0;
-        for (frags) |f| {
+        var shown = Furthest{ .rtl = rtl };
+        for (frags, 0..) |f, i| {
             const near = if (rtl) edge - ((f.x - shift) + f.width) else (f.x - shift);
             const far_end = near + f.width;
             switch (f.kind) {
                 .out, .box => {},
                 .atomic => if (far_end <= limit) {
-                    shown = @max(shown, far_end);
+                    shown.offer(i, far_end);
                 },
                 .text => {
                     if (near >= limit) continue;
                     if (far_end <= limit) {
-                        shown = @max(shown, far_end);
+                        shown.offer(i, far_end);
                         continue;
                     }
-                    const kept = p.keptOf(ls, f, limit - near, false, rtl) orelse continue;
-                    shown = @max(shown, near + kept.width);
+                    const kept = keptIn(layout, ls, f, limit - near, false, rtl) orelse continue;
+                    shown.offer(i, near + kept.width);
                 },
             }
         }
-        if (shown > 0) return cut.place(limit, shown, edge);
+        if (shown.reach > 0) {
+            var placed = cut.place(limit, shown.reach, edge);
+            placed.after = shown.index;
+            return placed;
+        }
         // The first character or atomic box of a line is cut off, not
         // taken away: the mark after it. The first is the one nearest
         // the line's start side.
-        var first: ?box_mod.Fragment = null;
+        var first: ?usize = null;
         var first_near: i32 = far;
-        for (frags) |f| {
+        for (frags, 0..) |f, i| {
             switch (f.kind) {
                 .out, .box => {},
                 .atomic, .text => {
                     if (f.kind == .text and f.end == f.start) continue;
                     const near = if (rtl) edge - ((f.x - shift) + f.width) else (f.x - shift);
                     if (near < first_near) {
-                        first = f;
+                        first = i;
                         first_near = near;
                     }
                 },
             }
         }
-        if (first) |f| {
-            const wide = if (f.kind == .atomic) f.width else if (p.keptOf(ls, f, far, true, rtl)) |kept| kept.width else 0;
-            return cut.place(first_near + wide, first_near + wide, edge);
+        if (first) |i| {
+            const f = frags[i];
+            const wide = if (f.kind == .atomic) f.width else if (keptIn(layout, ls, f, far, true, rtl)) |kept| kept.width else 0;
+            var placed = cut.place(first_near + wide, first_near + wide, edge);
+            placed.after = i;
+            return placed;
         }
         return cut.place(limit, 0, edge);
     }
+
+    /// The fragment of a line reaching furthest from its start side
+    /// (`cutIn`): of those as far, the last towards its end - the
+    /// right, the left where it reads from right to left -, offered in
+    /// the order they stand from the left.
+    const Furthest = struct {
+        rtl: bool,
+        index: ?usize = null,
+        reach: i32 = 0,
+
+        fn offer(f: *Furthest, i: usize, reach: i32) void {
+            if (f.index != null and (reach < f.reach or (reach == f.reach and f.rtl))) return;
+            f.index = i;
+            f.reach = reach;
+        }
+    };
 
     /// The mark a line is cut for (`cutLine`) from `x` on the baseline
     /// at `baseline`: in runs of one level each, as the bidirectional
@@ -5967,17 +6329,22 @@ pub const Painter = struct {
     /// where it reads the other way; whole characters, the first alone
     /// where `one`. Null for none.
     fn keptOf(p: *Painter, ls: *const box_mod.Lines, f: box_mod.Fragment, room: i32, one: bool, rtl: bool) ?Kept {
+        return keptIn(p.layout, ls, f, room, one, rtl);
+    }
+
+    /// `keptOf` measured in `layout`'s fonts (since 1.56).
+    fn keptIn(layout: *flow.Layout, ls: *const box_mod.Lines, f: box_mod.Fragment, room: i32, one: bool, rtl: bool) ?Kept {
         const item = ls.items[f.item];
         const face = item.face orelse return null;
-        var spacing = spacingOf(p.layout, item.style);
+        var spacing = spacingOf(layout, item.style);
         spacing.word += f.word_spacing;
         const text = ls.text[f.start..f.end];
         if (f.rtl() == rtl) {
-            const fit = fitText(p.layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
+            const fit = fitText(layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
             if (fit.len == 0) return null;
             return .{ .start = f.start, .end = f.start + @as(u32, @intCast(fit.len)), .width = fit.width };
         }
-        const tail = fitTail(p.layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
+        const tail = fitTail(layout.fonts, face.font, text, spacing, room, one, f.rtl(), f.orientation());
         if (tail.start == text.len) return null;
         return .{ .start = f.start + @as(u32, @intCast(tail.start)), .end = f.end, .width = tail.width };
     }
@@ -6133,6 +6500,11 @@ const Cut = struct {
     /// How far right the line was moved after it was laid out
     /// (`Scroll.lead`).
     shift: i32 = 0,
+    /// The fragment of the line the mark is put after, its index in
+    /// those cut; or whether it is put after the `<br>` the line ends
+    /// with (`cutIn`, since 1.56).
+    after: ?usize = null,
+    after_break: bool = false,
 
     /// The cut at `at` with the mark from `x`, both measured from the
     /// line's start side's edge of a content box `edge` wide, put from
@@ -6241,6 +6613,113 @@ fn textOverflowOf(block: *const Box) ?[]const u8 {
         .ellipsis => flow.ellipsis,
         .string => if (end.string) |s| std.mem.span(s) else null,
     };
+}
+
+/// The mark a line ends with (`endMark`): its box, from the top left of
+/// its block's content box - as high as its font -, and the box of what
+/// it is put after.
+pub const EndMark = struct {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    /// A text's box, an atomic box, or the `<br>` the line ends with;
+    /// null for none.
+    after: ?*const Box,
+};
+
+/// The mark line `index` of `block` ends with as `Painter.lines` draws
+/// it - a clamp's ellipsis, or `text-overflow`'s on a line reaching past
+/// the end edge -, and what it is put after, whose the ellipsis is as
+/// Blink's `NGLineTruncator` makes it its child's: the text or atomic
+/// box shown furthest towards the line's end, or the `<br>` ending the
+/// line where it follows all the line holds (since 1.56). Null for
+/// none, and down columns.
+pub fn endMark(layout: *flow.Layout, block: *const Box, index: usize) Error!?EndMark {
+    const ls = block.lines orelse return null;
+    if (ls.frame.vertical()) return null;
+    const shown = @min(ls.lines.len, @as(usize, block.clamp_lines));
+    if (index >= shown) return null;
+    const clamped = (index + 1 == shown and block.clamp_lines != std.math.maxInt(u32)) or index + 1 == block.clamp_mark;
+    const mark = (if (clamped) block.clamp_ellipsis else textOverflowOf(block)) orelse return null;
+    const ln = ls.lines[index];
+    const frags = ls.fragments[ln.first..][0..ln.count];
+    const line_style = if (index == 0 and frags.len > 0 and frags[0].first_line) block.line orelse block.style else block.style;
+    const ending = if (clamped) breakEnding(ls, index) else null;
+    const cut = (try Painter.cutIn(layout, block, line_style, ls, frags, ending, mark, !clamped, ln.rtl, null)) orelse return null;
+    const m = cut.face.metrics;
+    var after: ?*const Box = if (cut.after_break) ending else null;
+    if (cut.after) |i| after = ls.items[frags[i].item].box;
+    return .{ .x = cut.x, .y = ln.top + ln.baseline - m.ascent, .width = cut.width, .height = m.ascent + m.descent, .after = after };
+}
+
+/// The `<br>` line `index` of `ls` ends with, if one does: the first
+/// forced break among the items after the line's and before those the
+/// next line shows.
+fn breakEnding(ls: *const box_mod.Lines, index: usize) ?*const Box {
+    const ln = ls.lines[index];
+    if (ln.count == 0) return null;
+    var after: u32 = 0;
+    for (ls.fragments[ln.first..][0..ln.count]) |f| after = @max(after, f.item);
+    // An inline box's part on a line is of the item it begins with,
+    // before that line's.
+    var before: usize = ls.items.len;
+    for (ls.lines[index + 1 ..]) |n| {
+        for (ls.fragments[n.first..][0..n.count]) |f| {
+            if (f.kind != .box) before = @min(before, f.item);
+        }
+        if (before < ls.items.len) break;
+    }
+    var i: usize = after + 1;
+    while (i < before) : (i += 1) {
+        if (ls.items[i].kind == .line_break) return ls.items[i].box;
+    }
+    return null;
+}
+
+/// How far from a line's start side the `<br>` it ends with stands
+/// (`Painter.cutIn`): past the texts and atomic boxes before it, and the
+/// inline boxes ending before it with their end margins - not those it
+/// is in -, measured as `cutIn` measures, `edge` wide, `shift` right.
+fn breakReach(ls: *const box_mod.Lines, frags: []const box_mod.Fragment, br: *const Box, edge: i32, shift: i32, rtl: bool) i32 {
+    var reach: i32 = 0;
+    for (frags) |f| {
+        if (f.kind == .out or f.hangs) continue;
+        var r = if (rtl) edge - (f.x - shift) else (f.x - shift) + f.width;
+        if (f.kind == .box) {
+            const b = ls.items[f.item].box;
+            if (!f.has_end or inBox(b, br)) continue;
+            r += b.margin[if (rtl) left else right];
+        }
+        reach = @max(reach, r);
+    }
+    return reach;
+}
+
+/// Whether `inner` is in `outer`.
+fn inBox(outer: *const Box, inner: *const Box) bool {
+    var up = inner.parent;
+    while (up) |u| : (up = u.parent) {
+        if (u == outer) return true;
+    }
+    return false;
+}
+
+/// Whether an inline box is one Blink makes no box fragment of its own
+/// for (`LayoutInline::ComputeInitialShouldCreateBoxFragment`): no
+/// background, border, padding, margin, shadow or outline, neither
+/// positioned nor a stacking context. Its rectangles are then those of
+/// what is in it, the ellipsis a line ends with after something in it
+/// one of them (since 1.56).
+pub fn culled(box: *const Box) bool {
+    if (box.kind != .@"inline" or isLayer(box)) return false;
+    for (0..4) |side| {
+        if (box.margin[side] != 0 or box.border[side] != 0 or box.padding[side] != 0) return false;
+    }
+    const st = box.style;
+    const e = st.effects;
+    if (hasBackground(st) or e.box_shadow_count > 0) return false;
+    return e.outline_style == .none or (e.outline_style != .auto and e.outline_width <= 0);
 }
 
 fn textHidden(st: *const css.Style) bool {
@@ -6608,6 +7087,11 @@ fn underTransform(box: *const Box) bool {
 /// `v`, in 64ths, at the nearest whole pixel, the half up.
 fn snapped(v: i32) i32 {
     return @divFloor(v + seam.unit / 2, seam.unit) * seam.unit;
+}
+
+/// `snapped`, saturating where `v` is near the end of what an i32 holds.
+fn snappedSat(v: i32) i32 {
+    return @divFloor(v +| seam.unit / 2, seam.unit) *| seam.unit;
 }
 
 /// The most fragments of a line `visualOrder` puts in order.

@@ -185,6 +185,8 @@ pub const Kept = struct {
     calc_nodes: intern.Lists(calc.Node) = .{},
     calc_kids: intern.Lists(u32) = .{},
     expressions: intern.Set(Expression) = .{},
+    /// The colours made from `currentcolor` (1.29).
+    made: MadeColours = .{},
 
     pub fn deinit(k: *Kept) void {
         k.strings.deinit(k.table);
@@ -192,9 +194,11 @@ pub const Kept = struct {
         k.calc_nodes.deinit(k.table);
         k.calc_kids.deinit(k.table);
         k.expressions.deinit(k.table);
+        k.made.deinit(k.table);
     }
 
-    /// Forgets everything (the memory it was in is emptied).
+    /// Forgets everything (the memory it was in is emptied) but the
+    /// colours made from `currentcolor`, which are in the tables' own.
     pub fn clear(k: *Kept) void {
         k.strings.clear();
         inline for (list_fields) |name| @field(k, name).clear();
@@ -216,6 +220,104 @@ pub const Kept = struct {
             if (@TypeOf(@field(k, name)) == intern.Lists(T)) return &@field(k, name);
         }
         @compileError("computed: no list of " ++ @typeName(T));
+    }
+};
+
+/// The colours made from `currentcolor` a cascade's styles hold
+/// (`css.Colour.made`), each kept once by its computed value as Chrome
+/// writes it, numbered from 1 in the order they are first met: two
+/// equal numbers are one value, two others are not. Kept past the
+/// cascade's restarts, so that a style kept from one walk to the next -
+/// a restyle's, a hover's - finds its colours by the same numbers, and
+/// past its resets while a transition runs, whose values hold them; given
+/// back at a reset otherwise (`Cascade.reset`). At most `most` of them,
+/// some 1.5 KB each: a page that makes more - a script that mixes
+/// `currentcolor` by a percentage it changes each frame - has those past
+/// them worked out as a colour of their own (`made` 0), which an
+/// element that inherits it takes as it is and a border of `inset`,
+/// `outset`, `groove` or `ridge` is shaded from (1.29).
+pub const MadeColours = struct {
+    /// How many a cascade keeps at most.
+    pub const most = 512;
+
+    pub const Entry = struct {
+        /// The computed value as Chrome writes it:
+        /// `color-mix(in srgb, currentcolor, rgb(255, 0, 0))`.
+        text: []u8,
+        hash: u64,
+        /// `text` read, worked out again with an element's colour.
+        values: syntax.Values,
+        /// The colour with #EEEEEE put in for `currentcolor`
+        /// (`css.Edges.border_three_d`).
+        three_d: u32,
+    };
+
+    entries: memory_module.List(Entry) = .{},
+    /// The entries' numbers by their texts' hashes; 0 for none.
+    slots: []u32 = &.{},
+
+    /// Every colour given back: their numbers are free again (`most`).
+    pub fn deinit(made: *MadeColours, table: Memory) void {
+        for (made.entries.items()) |*entry| {
+            entry.values.deinit(table);
+            table.free(u8, entry.text);
+        }
+        made.entries.deinit(table);
+        table.free(u32, made.slots);
+        made.* = .{};
+    }
+
+    /// The colour numbered `number`; null for 0.
+    pub fn of(made: *const MadeColours, number: u32) ?*const Entry {
+        if (number == 0 or number > made.entries.len) return null;
+        return &made.entries.items()[number - 1];
+    }
+
+    /// The number of the colour written `text`, if it is kept.
+    pub fn find(made: *const MadeColours, text: []const u8) ?u32 {
+        if (made.slots.len == 0) return null;
+        const h = std.hash.Wyhash.hash(0, text);
+        const mask = made.slots.len - 1;
+        var at: usize = @intCast(h & mask);
+        while (made.slots[at] != 0) : (at = (at + 1) & mask) {
+            const entry = made.entries.items()[made.slots[at] - 1];
+            if (entry.hash == h and std.mem.eql(u8, entry.text, text)) return made.slots[at];
+        }
+        return null;
+    }
+
+    /// The colour written `text`, not kept yet, kept: its number.
+    pub fn add(made: *MadeColours, table: Memory, text: []const u8, three_d: u32) Error!u32 {
+        if ((made.entries.len + 1) * 4 > made.slots.len * 3) {
+            const size = @max(made.slots.len * 2, 16);
+            const room = table.alloc(u32, size) orelse return error.OutOfMemory;
+            @memset(room, 0);
+            table.free(u32, made.slots);
+            made.slots = room;
+            for (made.entries.items(), 1..) |entry, number| made.put(entry.hash, @intCast(number));
+        }
+        const copy = table.alloc(u8, text.len) orelse return error.OutOfMemory;
+        @memcpy(copy, text);
+        var values = syntax.read(table, copy, .{}) catch {
+            table.free(u8, copy);
+            return error.OutOfMemory;
+        };
+        const h = std.hash.Wyhash.hash(0, text);
+        if (!made.entries.append(table, .{ .text = copy, .hash = h, .values = values, .three_d = three_d })) {
+            values.deinit(table);
+            table.free(u8, copy);
+            return error.OutOfMemory;
+        }
+        const number: u32 = @intCast(made.entries.len);
+        made.put(h, number);
+        return number;
+    }
+
+    fn put(made: *MadeColours, h: u64, number: u32) void {
+        const mask = made.slots.len - 1;
+        var at: usize = @intCast(h & mask);
+        while (made.slots[at] != 0) at = (at + 1) & mask;
+        made.slots[at] = number;
     }
 };
 
@@ -255,6 +357,13 @@ pub const Builder = struct {
     metrics_font: ?css.Font = null,
     /// The root's font's, the same.
     root_metrics: ?Metrics = null,
+    /// A value read the element's place among its siblings
+    /// (`sibling-index()`): its style is its own (`calc.Environment`).
+    sibling_read: bool = false,
+    /// `color` was given another value once the rest were worked out -
+    /// an animation's or a transition's -: the colours made from
+    /// `currentcolor` are worked out again with it (1.29).
+    recoloured: bool = false,
 
     /// The inherited groups as the parent's, the others initial.
     pub fn init(context: *const Context) Builder {
@@ -395,37 +504,41 @@ pub const Builder = struct {
     }
 
     /// What is left once every longhand is in: a border with no style
-    /// has no width, and `currentcolor` is the element's colour.
+    /// has no width, `currentcolor` is the element's colour, and so is
+    /// it in a colour made from it (1.29).
     pub fn finish(b: *Builder) Error!void {
         for (0..4) |i| {
             if (b.edges.border_style[i] == .none or b.edges.border_style[i] == .hidden) b.edges.border_width[i] = 0;
         }
         if (b.columns.rule_style == .none or b.columns.rule_style == .hidden) b.columns.rule_width = 0;
-        const current = b.text.color;
-        for (&b.edges.border_color) |*c| resolveCurrent(c, current);
-        resolveCurrent(&b.box.text_decoration_color, current);
-        resolveCurrent(&b.background.color, current);
-        resolveCurrent(&b.shape.stop_color, current);
-        resolveCurrent(&b.shape.flood_color, current);
-        resolveCurrent(&b.shape.lighting_color, current);
-        resolveCurrent(&b.painting.fill.colour, current);
-        resolveCurrent(&b.painting.stroke.colour, current);
-        if (b.box.filters) |filters| for (filters[0..b.box.filter_count]) |*f| {
-            resolveCurrent(@constCast(&f.colour), current);
-        };
-        resolveCurrent(&b.layout.scrollbar_thumb, current);
-        resolveCurrent(&b.layout.scrollbar_track, current);
-        resolveCurrent(&b.effects.outline_color, current);
-        resolveCurrent(&b.columns.rule_color, current);
-        resolveCurrent(&b.effects.text_stroke_color, current);
-        resolveCurrent(&b.effects.text_fill_color, current);
-        resolveCurrent(&b.text.text_emphasis_colour, current);
-        resolveCurrent(&b.ui.accent_color, current);
-        resolveCurrent(&b.ui.caret_color, current);
-        resolveCurrent(&b.ui.caret_text, current);
-        try effects.resolveColours(css.Shadow, b, b.effects.box_shadow_count, &b.effects.box_shadows);
-        try effects.resolveColours(css.Shadow, b, b.effects.text_shadow_count, &b.effects.text_shadows);
-        try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters);
+        // A colour made from `currentcolor` is worked out again where it
+        // may have been with another colour than the element's (1.29).
+        const again = b.recolour();
+        for (&b.edges.border_color) |*c| try b.settleColour(c, again);
+        try b.settleColour(&b.box.text_decoration_color, again);
+        try b.settleColour(&b.background.color, again);
+        try b.settleColour(&b.shape.stop_color, again);
+        try b.settleColour(&b.shape.flood_color, again);
+        try b.settleColour(&b.shape.lighting_color, again);
+        try b.settleColour(&b.painting.fill.colour, again);
+        try b.settleColour(&b.painting.stroke.colour, again);
+        // A copy: the list is kept with the styles, and another element
+        // of another colour may have it (1.29).
+        try effects.resolveColours(css.Filter, b, b.box.filter_count, &b.box.filters, again);
+        try b.settleColour(&b.layout.scrollbar_thumb, again);
+        try b.settleColour(&b.layout.scrollbar_track, again);
+        try b.settleColour(&b.effects.outline_color, again);
+        try b.settleColour(&b.columns.rule_color, again);
+        try b.settleColour(&b.effects.text_stroke_color, again);
+        try b.settleColour(&b.effects.text_fill_color, again);
+        try b.settleColour(&b.text.text_emphasis_colour, again);
+        try b.settleColour(&b.ui.accent_color, again);
+        try b.settleColour(&b.ui.caret_color, again);
+        try b.settleColour(&b.ui.caret_text, again);
+        try effects.resolveColours(css.Shadow, b, b.effects.box_shadow_count, &b.effects.box_shadows, again);
+        try effects.resolveColours(css.Shadow, b, b.effects.text_shadow_count, &b.effects.text_shadows, again);
+        try effects.resolveColours(css.Filter, b, b.effects.backdrop_filter_count, &b.effects.backdrop_filters, again);
+        for (b.edges.border_color, &b.edges.border_three_d) |c, *three_d| three_d.* = b.threeD(c);
         try settleFeatures(b);
         b.settleLayout();
         b.settleText();
@@ -513,6 +626,7 @@ pub const Builder = struct {
             .vertical = b.text.writing_mode != .horizontal_tb,
             .sibling_index = b.context.sibling_index,
             .sibling_count = b.context.sibling_count,
+            .sibling_read = &b.sibling_read,
             .container_found = b.context.query_found,
             .container = b.context.query,
             .queried = &b.containment.queried,
@@ -581,7 +695,63 @@ pub const Builder = struct {
     pub fn usedDark(b: *const Builder) bool {
         return usedDarkOf(b.text.color_scheme, b.context.dark);
     }
+
+    /// What a colour is read with: the element's colour, scheme,
+    /// palettes and units.
+    fn colourContext(b: *const Builder, env: *const calc.Environment) colour.Context {
+        var context = colour.Context{ .dark = b.usedDark(), .current = toColour(b.text.color), .environment = env };
+        if (b.context.palette) |palette| {
+            context.light_palette = @ptrCast(&palette.light);
+            context.dark_palette = @ptrCast(&palette.dark);
+        }
+        return context;
+    }
+
+    /// Whether the colours made from `currentcolor` (`css.Colour.made`)
+    /// may have been worked out with another colour than the element's:
+    /// the parent's, inherited or taken with `inherit`, or its own
+    /// before an animation gave it another (1.29).
+    fn recolour(b: *const Builder) bool {
+        if (b.recoloured) return true;
+        const parent = b.context.parent orelse return false;
+        return !sameColour(b.text.color, parent.text.color);
+    }
+
+    /// `currentcolor` made the element's colour; where `again`, a colour
+    /// made from it worked out again with that colour, as Chrome works
+    /// out an inherited one (1.29).
+    pub fn settleColour(b: *Builder, c: *css.Colour, again: bool) Error!void {
+        resolveCurrent(c, b.text.color);
+        if (!again or c.made == 0) return;
+        const kept = b.context.kept orelse return;
+        const made = kept.made.of(c.made) orelse return;
+        const env = b.environment();
+        const context = b.colourContext(&env);
+        const parsed = try colour.parse(b.context.memory, &made.values, 0, &context) orelse return;
+        switch (parsed) {
+            .colour => |worked| {
+                const number = c.made;
+                c.* = fromColour(worked);
+                c.via_current = true;
+                c.made = number;
+            },
+            .later => {},
+        }
+    }
+
+    /// What a border in `c` of `inset`, `outset`, `groove` or `ridge` is
+    /// shaded from (`css.Edges.border_three_d`, 1.29).
+    fn threeD(b: *const Builder, c: css.Colour) u32 {
+        if (c.current) return 0xFF000000 | three_d_current;
+        if (c.made != 0) if (b.context.kept) |kept| if (kept.made.of(c.made)) |made| return made.three_d;
+        return c.argb;
+    }
 };
+
+/// Whether two colours `color` gives are the same colour.
+fn sameColour(x: css.Colour, y: css.Colour) bool {
+    return x.argb == y.argb and std.mem.eql(f32, &x.c, &y.c) and x.alpha == y.alpha and x.space == y.space and x.none == y.none and x.legacy == y.legacy;
+}
 
 /// Whether colours of `scheme` are dark where the user prefers a dark
 /// scheme or not: `normal` and a scheme without `dark` are light, one
@@ -601,6 +771,8 @@ fn lineHeightOf(font: *const css.Font) f64 {
     };
 }
 
+/// `currentcolor` (`c.current`) made the element's colour; the flag is
+/// kept.
 pub fn resolveCurrent(c: *css.Colour, current: css.Colour) void {
     if (!c.current) return;
     c.argb = current.argb;
@@ -1418,7 +1590,8 @@ pub fn calcValue(expression: *const css.Calc, basis: f64, memory: Memory) f64 {
 // --- colours -------------------------------------------------------------------------
 
 /// The colour a leaf is, worked out; `currentcolor` kept as itself (the
-/// element's colour, filled in by `finish`).
+/// element's colour, filled in by `finish`), and so a `light-dark()`
+/// whose branch for the scheme is `currentcolor` (1.29).
 pub fn colourOf(b: *Builder, s: Source, m: Match) Error!css.Colour {
     const t = token(s, m);
     if (t.kind == .ident and std.ascii.eqlIgnoreCase(s.values.string(t.value), "currentcolor")) {
@@ -1426,28 +1599,75 @@ pub fn colourOf(b: *Builder, s: Source, m: Match) Error!css.Colour {
     }
     var parsed: ?colour.Parsed = null;
     if (m.node.kind == .basic and m.node.basic == .colour and m.payload < s.store.colours.len) parsed = s.store.colours.items()[m.payload];
-    const ready: colour.Colour = if (parsed) |p| switch (p) {
-        .colour => |c| c,
-        .later => try colourLater(b, s, m),
-    } else try colourLater(b, s, m);
-    return fromColour(ready);
+    if (parsed) |p| switch (p) {
+        .colour => |c| return fromColour(c),
+        .later => {},
+    };
+    return colourLater(b, s, m);
 }
 
 /// A colour that needs the element: read again with its colour, scheme
-/// and units.
-fn colourLater(b: *Builder, s: Source, m: Match) Error!colour.Colour {
+/// and units. One made from `currentcolor` is `via_current`, and `made`
+/// its computed value as the cascade keeps it (1.29).
+fn colourLater(b: *Builder, s: Source, m: Match) Error!css.Colour {
     const env = b.environment();
-    var context = colour.Context{ .dark = b.usedDark(), .current = toColour(b.text.color), .environment = &env };
-    if (b.context.palette) |palette| {
-        context.light_palette = @ptrCast(&palette.light);
-        context.dark_palette = @ptrCast(&palette.dark);
-    }
+    const context = b.colourContext(&env);
     const parsed = try colour.parse(b.context.memory, s.values, m.start, &context) orelse return .{ .legacy = true };
-    return switch (parsed) {
+    const ready = switch (parsed) {
         .colour => |c| c,
-        .later => .{ .legacy = true },
+        .later => return .{ .legacy = true },
     };
+    switch (colour.currentIn(s.values, m.start, context.dark)) {
+        .none => return fromColour(ready),
+        .itself => return .{ .current = true },
+        .within => {
+            var c = fromColour(ready);
+            c.via_current = true;
+            c.made = try madeOf(b, s.values, m.start, &context);
+            return c;
+        },
+    }
 }
+
+/// The number of the colour made from `currentcolor` at `at` in the
+/// cascade's `MadeColours`, kept there now if it is new; 0 without them,
+/// for a value too long to write, or once they are as many as they are
+/// at most (`MadeColours.most`) (1.29).
+fn madeOf(b: *Builder, values: *const syntax.Values, at: u32, context: *const colour.Context) Error!u32 {
+    const kept = b.context.kept orelse return 0;
+    const memory = b.context.memory;
+    // Written on the stack; a long one in the tables' memory, which is
+    // given back (the styles' is not before a reset).
+    var stack: [256]u8 = undefined;
+    var size: usize = stack.len;
+    while (size <= 1 << 16) : (size *= 2) {
+        const room: []u8 = if (size == stack.len) &stack else (kept.table.alloc(u8, size) orelse return error.OutOfMemory);
+        defer if (size != stack.len) kept.table.free(u8, room);
+        var out = std.Io.Writer.fixed(room);
+        serialize.computedColour(&out, memory, values, at, context) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.WriteFailed => continue,
+        };
+        const text = out.buffered();
+        if (kept.made.find(text)) |number| return number;
+        if (kept.made.entries.len >= MadeColours.most) return 0;
+        // Chrome works out the colour of a border in `inset`, `outset`,
+        // `groove` or `ridge` with #EEEEEE for `currentcolor`, as Blink's
+        // `ComputedStyleUtils::BorderSideColor` does.
+        var grey = context.*;
+        grey.current = colour.fromRgb24(three_d_current, 1);
+        const three_d: u32 = if (try colour.parse(memory, values, at, &grey)) |p| switch (p) {
+            .colour => |g| colour.toArgb(&g),
+            .later => 0xFF000000 | three_d_current,
+        } else 0xFF000000 | three_d_current;
+        return kept.made.add(kept.table, text, three_d);
+    }
+    return 0;
+}
+
+/// What Chrome takes `currentcolor` for in the colour of a border of
+/// `inset`, `outset`, `groove` or `ridge` (outside tables): #EEEEEE.
+const three_d_current: u32 = 0xEEEEEE;
 
 /// The bit of `css.Colour.none` for the alpha; the three below it are
 /// the components'.
@@ -1506,7 +1726,14 @@ fn colourProperty(b: *Builder, s: Source) Error!void {
     }
     if (b.context.parent) |p| b.text.color = p.text.color;
     b.text.color.current = false;
-    b.text.color = try colourOf(b, s, m);
+    // `light-dark(currentcolor, ...)` is the parent's colour too; the
+    // colour is the colour, whatever it was made from (1.29).
+    var c = try colourOf(b, s, m);
+    resolveCurrent(&c, b.text.color);
+    c.current = false;
+    c.via_current = false;
+    c.made = 0;
+    b.text.color = c;
 }
 
 // --- handlers ------------------------------------------------------------------------
@@ -3977,11 +4204,13 @@ pub fn shapeFunction(b: *Builder, s: Source, m: Match, items: []const Match) Err
 /// from the matches of its syntax: a length in pixels; an angle, a time
 /// and a resolution in their canonical units; a number worked out, an
 /// integer rounded; a percentage as it is; a length-percentage as one of
-/// the two or their sum in `calc()`; a colour computed, its
-/// `currentcolor` the element's colour, and written as CSS Color 4
-/// writes one. Keywords, names, strings, addresses and pictures are
-/// written as they are. A list's items are a space apart, or a comma and
-/// a space; a function's arguments as its grammar separates them.
+/// the two or their sum in `calc()`; a colour computed and written as
+/// CSS Color 4 writes one, but `currentcolor` and a colour made from it
+/// kept as Chrome keeps them (1.29: `currentcolor`,
+/// `color-mix(in srgb, currentcolor, rgb(255, 0, 0))`). Keywords, names,
+/// strings, addresses and pictures are written as they are. A list's
+/// items are a space apart, or a comma and a space; a function's
+/// arguments as its grammar separates them.
 pub fn registeredText(b: *Builder, s: Source, out: *std.Io.Writer) serialize.Error!void {
     var w = RegisteredWriter{ .b = b, .s = s, .out = out };
     try w.range(0, s.matches.len);
@@ -4068,8 +4297,15 @@ const RegisteredWriter = struct {
                 try values_module.writeDimension(out, try canonicalIn(b, s, m, &env), Unit.canonical(base));
             },
             .colour => {
-                var c = try colourOf(b, s, m);
-                resolveCurrent(&c, b.text.color);
+                // `currentcolor`, and a colour made from it, kept as
+                // Chrome 158 keeps them (1.29).
+                const c = try colourOf(b, s, m);
+                if (c.current) return out.writeAll("currentcolor");
+                if (c.via_current) {
+                    if (b.context.kept) |kept| if (kept.made.of(c.made)) |made| return out.writeAll(made.text);
+                    const context = b.colourContext(&env);
+                    return serialize.computedColour(out, b.context.memory, s.values, m.start, &context);
+                }
                 const plain = toColour(c);
                 try serialize.colourValue(out, null, &plain);
             },

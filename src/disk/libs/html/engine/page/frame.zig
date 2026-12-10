@@ -207,6 +207,7 @@ const Turned = struct {
         e.border_width = turned(f32, e.border_width, f);
         e.border_style = turned(css.BorderStyle, e.border_style, f);
         e.border_color = turned(css.Colour, e.border_color, f);
+        e.border_three_d = turned(u32, e.border_three_d, f);
         t.style.edges = &t.edges;
         t.position = own.position.*;
         t.position.inset = turned(css.Size, t.position.inset, f);

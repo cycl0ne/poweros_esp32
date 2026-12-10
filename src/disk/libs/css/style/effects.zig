@@ -469,20 +469,23 @@ pub fn textShadows(b: *Builder, s: Source) Error!void {
 }
 
 /// A list of shadows or filters with `currentcolor` in it made the
-/// element's colour, kept again where that changes it.
-pub fn resolveColours(comptime T: type, b: *Builder, count: u32, items: *?[*]const T) Error!void {
+/// element's colour, kept again where that changes it; where `again`, a
+/// colour made from it worked out again with that colour too (1.29,
+/// `Builder.settleColour`).
+pub fn resolveColours(comptime T: type, b: *Builder, count: u32, items: *?[*]const T, again: bool) Error!void {
     const list = items.* orelse return;
     const current = b.text.color;
     var changed = false;
     for (list[0..count]) |item| {
         if (item.colour.current and item.colour.argb != current.argb) changed = true;
+        if (again and item.colour.made != 0) changed = true;
     }
     if (!changed) return;
     var copy: [32]T = undefined;
     const n = @min(count, copy.len);
     for (list[0..n], 0..) |item, i| {
         copy[i] = item;
-        computed.resolveCurrent(&copy[i].colour, current);
+        try b.settleColour(&copy[i].colour, again);
     }
     items.* = try keepSlice(b, T, copy[0..n]);
 }

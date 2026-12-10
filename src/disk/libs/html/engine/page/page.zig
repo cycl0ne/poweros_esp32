@@ -1919,9 +1919,10 @@ pub const Page = struct {
             i -= 1;
             const u = units[i];
             // An inline box's part of its block's lines is found in the
-            // block's.
-            if (u.lines_of != null) continue;
-            var h = Hitter{ .page = page, .x = x, .y = y, .unit = u.box };
+            // block's; a float in the flow of what it is painted in, in
+            // its phase (`Hitter.floats`, since 1.56).
+            if (u.lines_of != null or floatInFlow(u.box)) continue;
+            var h = Hitter{ .page = page, .x = x, .y = y };
             var shut = false;
             for (links[u.chain[0]..][0..u.chain[1]]) |link| {
                 switch (link.kind) {
@@ -1950,7 +1951,7 @@ pub const Page = struct {
                 }
             }
             if (shut) continue;
-            h.block(u.box, u.x, u.y);
+            _ = h.block(u.box, u.x, u.y);
             // The root's element holds what no box does.
             if (h.node == null and u.box == root) h.node = elementOf(root);
             if (h.node != null) {
@@ -2001,11 +2002,16 @@ pub const Page = struct {
     /// Where `node` is on the page, as a browser's `getBoundingClientRect`
     /// has it: a block's or an inline block's border box; for an inline
     /// box, every part of it on every line joined, with the blocks that
-    /// split it in between; null where it makes no box.
+    /// split it in between, and the ellipsis a line ends with where that
+    /// is put after something in it (`markedFor`, since 1.56) - a
+    /// `<br>`'s that alone; null where it makes no box.
     pub fn nodeBox(page: *const Page, node: *const Node) ?Rect {
         if (!page.laid) return null;
         const root = page.root orelse return null;
-        var f = Finder{ .node = node };
+        // The ellipsis a line ends with measured as painting measures it,
+        // in the layout's faces, which that opens where it has not yet
+        // (`Finder.endMark`).
+        var f = Finder{ .node = node, .layout = @constCast(&page.layout), .br = tree.isHtml(node, .br) };
         f.visit(root, root.x, root.y);
         return f.found;
     }
@@ -2132,6 +2138,7 @@ fn forgetLaid(box: *Box) void {
     box.last_baseline = null;
     box.cell = .{};
     box.clamp_lines = std.math.maxInt(u32);
+    box.clamp_mark = std.math.maxInt(u32);
     box.clamp_ellipsis = null;
     box.multicol = null;
     // A MathML box's marks are in the results forgotten too (1.53).
@@ -2202,7 +2209,7 @@ const Revealer = struct {
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
                     const b = ls.items[frag.item].box;
                     switch (frag.kind) {
-                        .atomic, .out => try r.visit(b, x + b.x - dx, y + b.y - dy, inner),
+                        .atomic, .out => try r.visit(b, x +| b.x -| dx, y +| b.y -| dy, inner),
                         .box, .text => {},
                     }
                 }
@@ -2312,9 +2319,29 @@ const Finder = struct {
     found: ?Rect = null,
     /// A box of the node's own was found: nothing more is looked for.
     done: bool = false,
+    /// It is positioned absolutely: in a multi-column container a column
+    /// of which is higher than its columns are, broken by their height
+    /// alone (`spreadShown`, since 1.56).
+    abs: bool = false,
+    /// What the ellipsis a line ends with is measured in, for it to be
+    /// one of the node's rectangles (`endMark`); null for none. And
+    /// whether the node is a `<br>`, which has no box but that.
+    layout: ?*flow.Layout = null,
+    br: bool = false,
 
     fn add(f: *Finder, r: Rect) void {
         f.found = if (f.found) |g| join(g, r) else r;
+    }
+
+    /// The ellipsis line `index` of `block` ends with, the block's
+    /// content box at (`cx`, `cy`): one of the node's rectangles where
+    /// it is put after something of the node's (`markedFor`), as Blink
+    /// measures it (since 1.56).
+    fn endMark(f: *Finder, block: *const Box, index: usize, cx: i32, cy: i32) void {
+        const layout = f.layout orelse return;
+        const m = (paint.endMark(layout, block, index) catch return) orelse return;
+        if (!markedFor(m.after orelse return, f.node)) return;
+        f.add(.{ .x = cx +| m.x, .y = cy +| m.y, .width = m.width, .height = m.height });
     }
 
     fn visit(f: *Finder, box: *const Box, x: i32, y: i32) void {
@@ -2322,6 +2349,7 @@ const Finder = struct {
         if (box.pseudo == .none and !box.flags.anonymous and box.node == f.node and (box.kind == .block or box.kind == .inline_block)) {
             f.found = .{ .x = x, .y = y, .width = box.width, .height = box.height };
             f.done = true;
+            f.abs = box.out.absolutely();
             return;
         }
         if (box.kind == .block and splits(box, f.node)) f.add(.{ .x = x, .y = y, .width = box.width, .height = box.height });
@@ -2336,16 +2364,16 @@ const Finder = struct {
         }
         if (box.multicol) |m| {
             // In a multi-column container: found in its flow, shown
-            // where the piece it begins in is.
+            // where its pieces are - broken across them, its pieces
+            // there joined, as Chrome 158's `getBoundingClientRect`
+            // joins its fragments (since 1.56).
             const before = f.found;
             f.found = null;
             f.inside(box, x, y);
             if (f.found) |r| {
-                // Where it begins: its right where the flow runs right to
-                // left (since 1.38). Saturating, as the layout's sizes
-                // are.
-                const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
-                const shown = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
+                const spread = if (f.abs) spreadShown(m, r, y) else null;
+                f.abs = false;
+                const shown = spread orelse shownPieces(m, r, x, y, f.node);
                 f.found = if (before) |b| join(b, shown) else shown;
             } else f.found = before;
             return;
@@ -2359,19 +2387,29 @@ const Finder = struct {
         if (box.lines) |ls| {
             const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
             const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
-            for (ls.lines) |ln| {
+            // Not the lines a `line-clamp` hides, which are neither drawn
+            // nor found (since 1.56).
+            const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
+            for (shown, 0..) |ln, index| {
+                // A part of the node's on the line: the ellipsis it ends
+                // with may be one too.
+                var on = f.br;
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
                     const item = ls.items[frag.item];
                     const b = item.box;
                     switch (frag.kind) {
-                        .atomic => f.visit(b, x + b.x, y + b.y),
-                        .box => if (b.node == f.node and b.pseudo == .none) f.add(.{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height }),
+                        .atomic => f.visit(b, x +| b.x, y +| b.y),
+                        .box => if (b.node == f.node and b.pseudo == .none) {
+                            f.add(.{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height });
+                            on = true;
+                        },
                         .text => {},
                         // Placed elsewhere: in the block it is kept in.
-                        .out => f.visit(b, x + b.x, y + b.y),
+                        .out => f.visit(b, x +| b.x, y +| b.y),
                     }
                     if (f.done) return;
                 }
+                if (on) f.endMark(box, index, cx, cy);
             }
             return;
         }
@@ -2384,7 +2422,37 @@ const Finder = struct {
     }
 };
 
+/// Whether the ellipsis a line ends with, put after `after`
+/// (`paint.EndMark`), is one of `node`'s rectangles, as Blink has it the
+/// rectangles of the box it is put after: those of a `<br>`, and of the
+/// inline boxes it is in that have no box fragment of their own
+/// (`paint.culled`) - one that has is measured by that alone, and so is
+/// every box it is in (since 1.56).
+fn markedFor(after: *const Box, node: *const Node) bool {
+    if (after.kind == .line_break and after.node == node) return true;
+    var up = after.parent;
+    while (up) |u| : (up = u.parent) {
+        if (!paint.culled(u)) return false;
+        if (u.node == node and u.pseudo == .none and !u.flags.anonymous) return true;
+    }
+    return false;
+}
+
 /// The element a box is of: an anonymous one's parent's.
+/// A float painted as a part of its own (`paint.Unit`) that is found in
+/// the flow of what it is in, in the phase its floats are found in
+/// (`Hitter.floats`): not a layer, nor in an inline box that is - whose
+/// part of its block's lines is painted, and found, apart.
+fn floatInFlow(box: *const Box) bool {
+    if (!box.out.floats() or paint.isLayer(box)) return false;
+    var up = box.parent;
+    while (up) |u| : (up = u.parent) {
+        if (u.kind != .@"inline") return true;
+        if (paint.isLayer(u)) return false;
+    }
+    return true;
+}
+
 fn elementOf(box: *const Box) ?*const Node {
     var at: ?*const Box = box;
     while (at) |b| : (at = b.parent) {
@@ -2450,12 +2518,23 @@ const Hitter = struct {
     /// the point is on (`HTMLHP_*`).
     scroller: ?*const Box = null,
     part: u32 = sdk_html.HTMLHP_CONTENT,
-    /// The box of the part looked through: looked into, though it is a
-    /// layer or a float.
-    unit: ?*const Box = null,
+    /// The innermost multi-column container the point is looked for in
+    /// the flow of, and how far down its border box is (since 1.56).
+    cols: ?struct { m: *const box_mod.Multicol, y: i32 } = null,
 
     fn inside(h: *const Hitter, x: i32, y: i32, w: i32, height: i32) bool {
         return h.x >= x and h.x < x +| w and h.y >= y and h.y < y +| height;
+    }
+
+    /// Whether the point is where a box broken across the columns of the
+    /// multi-column container it is in is none of itself (`box.Gap`,
+    /// since 1.56): not on it, as Chrome 158 finds its fragments.
+    fn inGap(h: *const Hitter, box: *const Box) bool {
+        const c = h.cols orelse return false;
+        for (c.m.gaps) |g| {
+            if (g.box == box and h.y -| c.y >= g.top and h.y -| c.y < g.bottom) return true;
+        }
+        return false;
     }
 
     /// The point on a text: the element it is in, as Blink's hit has it
@@ -2468,43 +2547,101 @@ const Hitter = struct {
         if (p.kind == tree.ELEMENT) h.node = p;
     }
 
-    /// A box and what is in it, its border box at (`x`, `y`): the
-    /// innermost that holds the point, what it holds within its clip and
-    /// scrolled as far as it is; not a box painted as a part of its own.
-    fn block(h: *Hitter, box: *const Box, x: i32, y: i32) void {
-        if (box != h.unit and (paint.isLayer(box) or box.out.floats())) return;
+    /// What a hit has found so far: all of the `Hitter` but the point.
+    const State = struct {
+        node: ?*const Node,
+        text: ?*const Node,
+        offset: u32,
+        style: ?*const css.Style,
+        on_text: bool,
+        scroller: ?*const Box,
+        part: u32,
+    };
+
+    fn state(h: *const Hitter) State {
+        return .{ .node = h.node, .text = h.text, .offset = h.offset, .style = h.style, .on_text = h.on_text, .scroller = h.scroller, .part = h.part };
+    }
+
+    fn restore(h: *Hitter, s: State) void {
+        h.node = s.node;
+        h.text = s.text;
+        h.offset = s.offset;
+        h.style = s.style;
+        h.on_text = s.on_text;
+        h.scroller = s.scroller;
+        h.part = s.part;
+    }
+
+    /// The point on `box` itself.
+    fn mark(h: *Hitter, box: *const Box) void {
+        h.node = elementOf(box);
+        h.style = box.style;
+        h.on_text = false;
+    }
+
+    /// What of a stacking context's content a point is looked for in, in
+    /// the order Chrome 158 looks (Blink's `HitTestPhase`, since 1.56):
+    /// the lines - and what is painted whole on them or in their place
+    /// (`paint.paintedWhole`) - and the scroll bars, the floats, the
+    /// blocks with their backgrounds.
+    const Phase = enum { foreground, float, background };
+
+    /// A box painted as a part of its own and what is in it - a part of
+    /// the page painted as one (`paint.Unit`), a float, a box painted
+    /// whole where it stands -, its border box at (`x`, `y`): what is at
+    /// the point, looked for as Chrome 158 looks (Blink's
+    /// `HitTestAllPhases`, since 1.56) - in its foreground, then its
+    /// floats, then its blocks, each phase's the last painted first -,
+    /// then the box itself. A later block's background is found before
+    /// an earlier one's lines then only where those lines are not, a
+    /// float under a later block's line box, though painted over its
+    /// background. Whether anything is found, in `node`.
+    fn block(h: *Hitter, box: *const Box, x: i32, y: i32) bool {
         // Clamped away (`line-clamp`): not shown.
-        if (box.flags.clamped) return;
-        const in = h.inside(x, y, box.width, box.height);
-        if (in and !box.flags.hidden and box.style.layout.pointer_events != .none) {
-            if (elementOf(box)) |n| {
-                h.node = n;
-                h.style = box.style;
-                h.on_text = false;
-            }
-        }
-        if (in) {
+        if (box.flags.clamped) return false;
+        if (h.nodeAt(box, x, y, .foreground)) return true;
+        if (h.nodeAt(box, x, y, .float)) return true;
+        return h.nodeAt(box, x, y, .background);
+    }
+
+    /// What of `box` - its border box at (`x`, `y`) - is at the point in
+    /// `phase` (Blink's `NodeAtPoint`): in the foreground its scroll bars
+    /// first; what is in it (`children`), within its clip, scrolled, and
+    /// moved to where its columns' flow has it; a fieldset's rendered
+    /// legend apart from its content; then the box itself, in the phase
+    /// it is found in - a block with the backgrounds, a picture in the
+    /// foreground, as Blink finds a `LayoutBlock` and a `LayoutReplaced` -,
+    /// with the place in its text nearest the point (`lines`). Called
+    /// again for each box deeper: what it calls that keeps much on the
+    /// stack is kept out of its frame (`onBars`, `lineItems`, `noinline`).
+    fn nodeAt(h: *Hitter, box: *const Box, x: i32, y: i32, phase: Phase) bool {
+        const in = h.inside(x, y, box.width, box.height) and !h.inGap(box);
+        const shown = !box.flags.hidden and box.style.layout.pointer_events != .none;
+        // Its scroll bars and its resizer; its scroll corner but for a
+        // resizer found as the box is, with its background.
+        if (phase == .foreground and in and shown) {
             if (box.scroll) |s| {
-                if (h.onBars(box, s, x, y)) return;
+                if (h.onBars(box, s, x, y, false)) {
+                    h.mark(box);
+                    return true;
+                }
             }
         }
-        // Its contents skipped (`content-visibility`): none found.
-        if (box.flags.skipped) return;
-        // A fieldset's rendered legend apart from its content: where it
-        // is laid out, not cut off, scrolled nor moved with a piece of
-        // its columns (`paint.apart`, since 1.54).
-        if (flow.legendOf(box)) |lg| {
-            if (paint.apart(lg)) h.block(lg, x +| lg.x, y +| lg.y);
-        }
+        const own: Phase = if (box.flags.replaced and box.field == .none) .foreground else .background;
+        const self = in and shown and phase == own and elementOf(box) != null;
         const kept = [2]i32{ h.x, h.y };
+        const kept_scroller = h.scroller;
+        const kept_part = h.part;
         defer {
             h.x = kept[0];
             h.y = kept[1];
         }
-        if (box.flags.clips) {
+        // Its contents skipped (`content-visibility`): none found.
+        var within = !box.flags.skipped;
+        if (within and box.flags.clips) {
             const a = paint.clipArea(box, x, y);
-            if (h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height) return;
-            if (box.flags.scrolls) {
+            within = !(h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height);
+            if (within and box.flags.scrolls) {
                 if (box.scroll) |s| {
                     h.x +|= s.x;
                     h.y +|= s.y;
@@ -2513,31 +2650,178 @@ const Hitter = struct {
                 }
             }
         }
-        // In a multi-column container: where in its flow the piece the
-        // point is in, or the nearest, is laid out.
-        if (box.multicol) |m| {
-            const d = box_mod.shiftAt(m, h.x -| x, h.y -| y);
-            h.x -|= d[0];
-            h.y -|= d[1];
+        if (within) {
+            // In a multi-column container: where in its flow the piece
+            // the point is in, or the nearest, is laid out.
+            const was_cols = h.cols;
+            if (box.multicol) |m| {
+                const d = box_mod.shiftAt(m, h.x -| x, h.y -| y);
+                h.x -|= d[0];
+                h.y -|= d[1];
+                h.cols = .{ .m = m, .y = y };
+            }
+            const found = h.children(box, x, y, phase);
+            h.cols = was_cols;
+            if (found) return true;
+            if (self) {
+                h.mark(box);
+                if (box.lines) |ls| h.lines(box, ls, x, y);
+                return true;
+            }
         }
-        if (box.lines) |ls| {
-            if (in) h.lines(box, ls, x, y);
-            return;
+        h.x = kept[0];
+        h.y = kept[1];
+        h.scroller = kept_scroller;
+        h.part = kept_part;
+        // A fieldset's rendered legend apart from its content: where it
+        // is laid out, not cut off, scrolled nor moved with a piece of
+        // its columns (`paint.apart`, since 1.54), painted before it.
+        if (phase == .foreground and !box.flags.skipped) {
+            if (flow.legendOf(box)) |lg| {
+                if (paint.apart(lg) and h.block(lg, x +| lg.x, y +| lg.y)) return true;
+            }
         }
+        if (!self) return false;
+        h.mark(box);
+        if (box.scroll) |s| _ = h.onBars(box, s, x, y, true);
+        return true;
+    }
+
+    /// What in `box`'s flow is at the point in `phase`, its border box at
+    /// (`x`, `y`): its lines' foreground (`lineItems`), its floats
+    /// (`floats`), or its blocks, the last painted first - in the order a
+    /// flex or grid container paints its items in -, those painted whole
+    /// in the foreground alone and in all their phases at once.
+    fn children(h: *Hitter, box: *const Box, x: i32, y: i32, phase: Phase) bool {
+        if (phase == .float) return h.floats(box, x, y);
+        if (box.lines) |ls| return phase == .foreground and h.lineItems(box, ls, x, y);
+        const items = box_mod.holdsItems(box);
+        const was = h.state();
+        var found: ?State = null;
+        var last: i32 = 0;
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block and !paint.apart(c)) h.block(c, x +| c.x, y +| c.y);
+            if (c.kind != .block or paint.apart(c) or paint.isLayer(c) or c.out.floats() or c.flags.clamped) continue;
+            const cx = x +| c.x;
+            const cy = y +| c.y;
+            const hit = if (paint.paintedWhole(c)) phase == .foreground and h.block(c, cx, cy) else h.nodeAt(c, cx, cy, phase);
+            if (!hit) continue;
+            const order = if (items) paint.orderOf(c) else 0;
+            if (found == null or order >= last) {
+                found = h.state();
+                last = order;
+            }
+            h.restore(was);
         }
+        h.restore(found orelse return false);
+        return true;
+    }
+
+    /// The floats in `box`'s flow at the point, its border box at (`x`,
+    /// `y`), the last first, each found in all its phases (Blink's
+    /// `HitTestFloatingChildren`): not those in a box painted whole, nor
+    /// in one positioned; through a box that cuts off what it holds
+    /// within its clip, scrolled (`nodeAt`).
+    fn floats(h: *Hitter, box: *const Box, x: i32, y: i32) bool {
+        const was = h.state();
+        var found: ?State = null;
+        var child = box.first;
+        while (child) |c| : (child = c.next) {
+            if (c.kind == .text or c.kind == .line_break or paint.isLayer(c) or c.flags.clamped) continue;
+            const inline_ = c.kind == .@"inline";
+            const cx = if (inline_) x else x +| c.x;
+            const cy = if (inline_) y else y +| c.y;
+            const hit = if (c.out.floats())
+                h.block(c, cx, cy)
+            else if (c.kind == .inline_block or (c.kind == .block and paint.paintedWhole(c)) or (c.part == .cell and c.cell.gone))
+                false
+            else if (!inline_ and (c.flags.clips or c.flags.skipped or c.multicol != null))
+                h.nodeAt(c, cx, cy, .float)
+            else
+                h.floats(c, cx, cy);
+            if (!hit) continue;
+            found = h.state();
+            h.restore(was);
+        }
+        h.restore(found orelse return false);
+        return true;
+    }
+
+    /// What in a block's lines is at the point, its border box at (`x`,
+    /// `y`), in the foreground (Blink's `HitTestItemsChildren` and
+    /// `HitTestLineBoxFragment`): a box painted whole on a line that
+    /// holds it, the last first, found in it; else on a line, a text, an
+    /// inline box's part, or the line box itself - from where what is on
+    /// it begins to where it ends - that holds it: the block's element,
+    /// or what of it `lines` finds at the point. Not the block where it
+    /// is not shown, nor where it is not found (`pointer-events`).
+    noinline fn lineItems(h: *Hitter, box: *const Box, ls: *const box_mod.Lines, x: i32, y: i32) bool {
+        const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
+        const cx = x +| box.border[box_mod.left] +| box.padding[box_mod.left];
+        const cy = y +| box.border[box_mod.top] +| box.padding[box_mod.top];
+        const vertical = ls.frame.vertical();
+        const was = h.state();
+        var found: ?State = null;
+        for (shown) |l| {
+            for (ls.fragments[l.first..][0..l.count]) |f| {
+                if (f.kind != .atomic) continue;
+                const b = ls.items[f.item].box;
+                if (paint.isLayer(b) or !h.inside(x +| b.x, y +| b.y, b.width, b.height)) continue;
+                if (!h.block(b, x +| b.x, y +| b.y)) continue;
+                found = h.state();
+                h.restore(was);
+            }
+        }
+        if (found) |f| {
+            h.restore(f);
+            return true;
+        }
+        const on = for (shown) |l| {
+            var from: i32 = std.math.maxInt(i32);
+            var to: i32 = std.math.minInt(i32);
+            for (ls.fragments[l.first..][0..l.count]) |f| {
+                if (f.kind == .out or f.hangs) continue;
+                var a = if (vertical) f.y else f.x;
+                var b = a +| (if (vertical) f.height else f.width);
+                // A box's margins in the line too: a line beginning with
+                // a margin begins where the margin does - its line-left
+                // end the bottom of a column set `sideways-lr`.
+                if (f.kind != .text) {
+                    const m = ls.items[f.item].box.margin;
+                    const up = ls.frame == .lr_up;
+                    const first_side = if (vertical) (if (up) f.right_edge else f.left_edge) else f.left_edge;
+                    const last_side = if (vertical) (if (up) f.left_edge else f.right_edge) else f.right_edge;
+                    if (first_side) a -|= if (vertical) m[box_mod.top] else m[box_mod.left];
+                    if (last_side) b +|= if (vertical) m[box_mod.bottom] else m[box_mod.right];
+                }
+                from = @min(from, a);
+                to = @max(to, b);
+            }
+            if (to <= from) continue;
+            if (vertical) {
+                if (h.x >= cx +| l.x and h.x < cx +| l.x +| l.width and h.y >= cy +| from and h.y < cy +| to) break true;
+            } else if (h.y >= cy +| l.top and h.y < cy +| l.top +| l.height and h.x >= cx +| from and h.x < cx +| to) break true;
+        } else false;
+        if (!on) return false;
+        if (!box.flags.hidden and box.style.layout.pointer_events != .none) h.mark(box);
+        h.lines(box, ls, x, y);
+        if (h.node != null) return true;
+        h.restore(was);
+        return false;
     }
 
     /// Whether the point is on a scroll bar of `box`, its border box at
-    /// (`x`, `y`): which part of which, kept.
-    /// Its resizer's corner (since 1.44) the first, over what it holds
-    /// where it has no bars, as Blink takes a press there before all.
-    fn onBars(h: *Hitter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32) bool {
+    /// (`x`, `y`): which part of which, kept. Its resizer's corner (since
+    /// 1.44) the first, over what it holds where it has no bars, as Blink
+    /// takes a press there before all. Its scroll corner - where its bars
+    /// meet and it does not resize - only for `corner`, and for `corner`
+    /// that alone: found with the box's background, not before what is
+    /// over it, as Chrome 158 finds it (since 1.56).
+    noinline fn onBars(h: *Hitter, box: *const Box, s: *const box_mod.Scroll, x: i32, y: i32, corner: bool) bool {
         _ = s;
         const places = paint.barPlaces(box);
         const on_corner = if (places.corner) |c| h.inside(x +| c.x, y +| c.y, c.width, c.height) else false;
+        if (corner != (on_corner and !places.resizer)) return false;
         if (on_corner) {
             h.part = if (places.resizer) sdk_html.HTMLHP_RESIZER else sdk_html.HTMLHP_CORNER;
         } else if (places.v != null and h.inside(x + places.v.?.x, y + places.v.?.y, places.v.?.width, places.v.?.height)) {
@@ -2578,14 +2862,17 @@ const Hitter = struct {
         var ln = shown[0];
         for (shown) |l| {
             if (l.height == 0) continue;
-            if (h.y >= cy + l.top) ln = l;
+            if (h.y >= cy +| l.top) ln = l;
         }
         const frags = ls.fragments[ln.first..][0..ln.count];
         // Ruby: an annotation over or under its base's text, found before
         // it (`ruby.zig`).
         for (frags) |f| {
             const b = ls.items[f.item].box;
-            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+                _ = h.block(b, x +| b.x, y +| b.y);
+                return;
+            }
         }
         // The text the point is in; else the nearest left of it, at its
         // right end, or with none the nearest right of it, at its left -
@@ -2596,9 +2883,9 @@ const Hitter = struct {
         var after: ?box_mod.Fragment = null;
         for (frags) |f| {
             const item = ls.items[f.item];
-            const fx = cx + f.x;
+            const fx = cx +| f.x;
             switch (f.kind) {
-                .box => if (h.x >= fx and h.x < fx + f.width and item.box.style.layout.pointer_events != .none) {
+                .box => if (h.x >= fx and h.x < fx +| f.width and item.box.style.layout.pointer_events != .none) {
                     if (elementOf(item.box)) |n| {
                         h.node = n;
                         h.style = item.box.style;
@@ -2608,7 +2895,10 @@ const Hitter = struct {
                 .atomic => {
                     const b = item.box;
                     if (paint.isLayer(b)) continue;
-                    if (h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+                    if (h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+                        _ = h.block(b, x +| b.x, y +| b.y);
+                        return;
+                    }
                 },
                 // Placed elsewhere, and found there.
                 .out => {},
@@ -2616,10 +2906,10 @@ const Hitter = struct {
                     // A hyphen at a line's end is after the text before it.
                     if (item.box.pseudo != .none or f.hyphen) continue;
                     if (item.box.style.layout.pointer_events == .none) continue;
-                    if (h.x >= fx and h.x < fx + f.width) {
+                    if (h.x >= fx and h.x < fx +| f.width) {
                         in = f;
                         // On the text where the point is on its line.
-                        if (h.y >= cy + ln.top and h.y < cy + ln.top + ln.height and !item.box.flags.hidden) {
+                        if (h.y >= cy +| ln.top and h.y < cy +| ln.top +| ln.height and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
                             h.textParent(item.box);
@@ -2627,7 +2917,7 @@ const Hitter = struct {
                         break;
                     }
                     if (h.x >= fx +| f.width) {
-                        if (before == null or f.x + f.width >= before.?.x + before.?.width) before = f;
+                        if (before == null or f.x +| f.width >= before.?.x +| before.?.width) before = f;
                     } else if (after == null or f.x < after.?.x) {
                         after = f;
                     }
@@ -2638,7 +2928,7 @@ const Hitter = struct {
         var at: u32 = undefined;
         if (in) |one| {
             f = one;
-            at = h.offsetIn(ls, ls.items[f.item], f, h.x - (cx + f.x));
+            at = h.offsetIn(ls, ls.items[f.item], f, h.x -| (cx +| f.x));
         } else if (before) |one| {
             f = one;
             at = if (f.rtl()) f.start else f.end;
@@ -2668,20 +2958,23 @@ const Hitter = struct {
         var nearest: i32 = std.math.maxInt(i32);
         for (shown) |l| {
             if (l.width == 0) continue;
-            const lx = cx + l.x;
-            const d: i32 = if (h.x < lx) lx - h.x else if (h.x >= lx + l.width) h.x - (lx + l.width) + 1 else 0;
+            const lx = cx +| l.x;
+            const d: i32 = if (h.x < lx) lx -| h.x else if (h.x >= lx +| l.width) h.x -| (lx +| l.width) +| 1 else 0;
             if (d < nearest) {
                 nearest = d;
                 ln = l;
             }
         }
-        const point = if (up) cy + high - h.y else h.y - cy;
+        const point = if (up) cy +| high -| h.y else h.y -| cy;
         const frags = ls.fragments[ln.first..][0..ln.count];
         // Ruby: an annotation beside its base's text, found before it
         // as across (since 1.39).
         for (frags) |f| {
             const b = ls.items[f.item].box;
-            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+            if (f.kind == .atomic and b.flags.ruby_annotation and !paint.isLayer(b) and h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+                _ = h.block(b, x +| b.x, y +| b.y);
+                return;
+            }
         }
         var in: ?box_mod.Fragment = null;
         var before: ?box_mod.Fragment = null;
@@ -2690,9 +2983,9 @@ const Hitter = struct {
         var after_at: i32 = std.math.maxInt(i32);
         for (frags) |f| {
             const item = ls.items[f.item];
-            const at = if (up) high - f.y - f.height else f.y;
+            const at = if (up) high -| f.y -| f.height else f.y;
             switch (f.kind) {
-                .box => if (point >= at and point < at + f.height and item.box.style.layout.pointer_events != .none) {
+                .box => if (point >= at and point < at +| f.height and item.box.style.layout.pointer_events != .none) {
                     if (elementOf(item.box)) |n| {
                         h.node = n;
                         h.style = item.box.style;
@@ -2702,25 +2995,28 @@ const Hitter = struct {
                 .atomic => {
                     const b = item.box;
                     if (paint.isLayer(b)) continue;
-                    if (h.inside(x + b.x, y + b.y, b.width, b.height)) return h.block(b, x + b.x, y + b.y);
+                    if (h.inside(x +| b.x, y +| b.y, b.width, b.height)) {
+                        _ = h.block(b, x +| b.x, y +| b.y);
+                        return;
+                    }
                 },
                 .out => {},
                 .text => {
                     if (item.box.pseudo != .none or f.hyphen) continue;
                     if (item.box.style.layout.pointer_events == .none) continue;
-                    if (point >= at and point < at + f.height) {
+                    if (point >= at and point < at +| f.height) {
                         in = f;
-                        if (h.x >= cx + ln.x and h.x < cx + ln.x + ln.width and !item.box.flags.hidden) {
+                        if (h.x >= cx +| ln.x and h.x < cx +| ln.x +| ln.width and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
                             h.textParent(item.box);
                         }
                         break;
                     }
-                    if (point >= at + f.height) {
-                        if (at + f.height >= before_reach) {
+                    if (point >= at +| f.height) {
+                        if (at +| f.height >= before_reach) {
                             before = f;
-                            before_reach = at + f.height;
+                            before_reach = at +| f.height;
                         }
                     } else if (at < after_at) {
                         after = f;
@@ -2733,7 +3029,7 @@ const Hitter = struct {
         var at: u32 = undefined;
         if (in) |one| {
             f = one;
-            at = h.offsetIn(ls, ls.items[f.item], f, h.y - (cy + f.y));
+            at = h.offsetIn(ls, ls.items[f.item], f, h.y -| (cy +| f.y));
         } else if (before) |one| {
             f = one;
             at = if (f.rtl()) f.start else f.end;
@@ -2755,7 +3051,7 @@ const Hitter = struct {
         const column = f.orientation();
         const length = if (column != null) f.height else f.width;
         const back = if (column) |o| (o == .sideways_left) != rtl else rtl;
-        const along = if (back) length - dx else dx;
+        const along = if (back) length -| dx else dx;
         if (along <= 0) return f.start;
         // A tab, or a text combined (since 1.34), one unit: before it in
         // its first half, after it in its second.
@@ -2856,6 +3152,75 @@ fn splits(block: *const Box, node: *const Node) bool {
     const parent = block.parent orelse return false;
     const container = parent.node orelse return false;
     return !flat.isInclusiveAncestor(node, container);
+}
+
+/// Where a rectangle `r` in the flow of a multi-column container whose
+/// border box is at (`x`, `y`) is shown: each part of it in a piece of
+/// the flow - the first reaching back and the last on without end -
+/// moved where that is shown, the parts that are not empty joined - of
+/// those that are, the last -, as Chrome 158 joins a box's fragments
+/// (since 1.56), what is none of a box of `node` (`box.Gap`) left out;
+/// where it begins - its right where the flow runs right to left (since
+/// 1.38) - for one no higher than nothing, or where the flow runs
+/// across.
+fn shownPieces(m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, node: *const Node) Rect {
+    // Saturating, as the layout's sizes are.
+    const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
+    const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
+    if (m.across or r.height <= 0) return start;
+    const a = r.y -| y;
+    const b = a +| r.height;
+    var out: ?Rect = null;
+    for (m.pieces, 0..) |p, i| {
+        if (!m.bandHolds(i, a, b)) continue;
+        var lo = if (i == 0) a else @max(a, p.top);
+        var hi = if (i + 1 == m.pieces.len) b else @min(b, p.bottom);
+        for (m.gaps) |g| {
+            if (g.box.node != node or g.bottom <= lo or g.top >= hi) continue;
+            if (g.top <= lo) lo = @max(lo, g.bottom) else hi = @min(hi, g.top);
+        }
+        if (hi <= lo) continue;
+        const part = Rect{ .x = r.x +| p.dx, .y = y +| lo +| p.dy, .width = r.width, .height = hi -| lo };
+        out = if (out) |o| (if (o.width <= 0) part else if (part.width <= 0) o else join(o, part)) else part;
+    }
+    return out orelse start;
+}
+
+/// Where a rectangle `r` of a box positioned absolutely in the flow of a
+/// multi-column container whose border box is `y` down is shown
+/// where a column of it is higher than its columns are
+/// (`Multicol.overflows`): broken by their height alone from the column
+/// its top is in on, as it is painted (`paint.Painter.spreadOver`), its
+/// parts joined; null where its columns hold what is in them (since
+/// 1.56).
+fn spreadShown(m: *const box_mod.Multicol, r: Rect, y: i32) ?Rect {
+    if (!m.overflows or m.across or m.pieces.len == 0 or r.height <= 0) return null;
+    const a = r.y -| y;
+    const b = a +| r.height;
+    var k: usize = m.pieces.len - 1;
+    for (m.pieces, 0..) |p, i| {
+        if (a < p.bottom) {
+            k = i;
+            break;
+        }
+    }
+    const from = m.pieces[k];
+    if (from.height <= 0) return null;
+    var out: ?Rect = null;
+    var j: i32 = 0;
+    // No more than so many, as it is painted.
+    while (j < 512) : (j += 1) {
+        const t = from.top +| j *| from.height;
+        const e = t +| from.height;
+        const lo = if (j == 0) a else @max(a, t);
+        const hi = @min(b, e);
+        if (hi > lo) {
+            const part = Rect{ .x = r.x +| from.dx +| j *| from.step, .y = y +| lo +| from.dy -| j *| from.height, .width = r.width, .height = hi -| lo };
+            out = if (out) |o| (if (o.width <= 0) part else if (part.width <= 0) o else join(o, part)) else part;
+        }
+        if (e >= b) break;
+    }
+    return out;
 }
 
 fn join(a: Rect, b: Rect) Rect {

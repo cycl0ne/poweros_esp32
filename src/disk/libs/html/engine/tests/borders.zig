@@ -193,6 +193,32 @@ test "the colours a border is drawn in (1.55): its own, but currentcolor in a 3D
     try testing.expectEqual(@as([4]u32, @splat(0xFFFF0000)), i.colours);
 }
 
+test "colours made from currentcolor (1.56): a 3D border in the colour worked out with #EEEEEE for currentcolor (border_three_d) where css.library marks its colour via_current - #EEEEEE for color-mix() of currentcolor alone or a relative colour that gives it back, #EEEEEE mixed for a mix -, as where it is currentcolor, light-dark()'s among them; solid and double sides in the colour itself, an inherited one's of the element's colour, a table's, an outline's" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; color: blue } div { height: 20px; margin: 10px }</style>
+        \\<div id=a style="border: 4px outset color-mix(in srgb, currentcolor 100%, red 0%)"></div>
+        \\<div id=b style="border: 4px inset light-dark(currentcolor, red)"></div>
+        \\<div id=c style="border: 4px groove rgb(from currentcolor b g r)"></div>
+        \\<div id=d style="border: 4px solid color-mix(in srgb, currentcolor 100%, red 0%); border-top-style: double"></div>
+        \\<div id=e style="display: table; border: 4px ridge color-mix(in srgb, currentcolor 100%, red 0%); width: 20px"></div>
+        \\<div id=f style="border: 4px outset light-dark(red, currentcolor)"></div>
+        \\<div id=g style="outline: 4px outset color-mix(in srgb, currentcolor 100%, red 0%)"></div>
+        \\<div id=h style="border: 4px outset color-mix(in srgb, currentcolor 50%, red)"></div>
+        \\<div style="border-color: color-mix(in srgb, currentcolor 50%, red)"><p id=i style="color: lime; border: 4px solid; border-color: inherit; border-top-style: double"></p></div>
+    );
+    defer laid.deinit();
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("a").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("b").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("c").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("d").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("e").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFFF0000)), laid.border("f").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("g").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFF77777)), laid.border("h").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF808000)), laid.border("i").?.colours);
+}
+
 test "column rules (1.55): inset drawn as ridge and outset as groove, a rule down the page as the left side of a border: its light half left of its dark one" {
     var laid: Laid = undefined;
     try laid.init(

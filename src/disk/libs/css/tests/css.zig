@@ -1409,9 +1409,10 @@ test "custom properties in the style: as written, a registered one computed, sha
     try testing.expectEqualStrings("rgb(255, 0, 0)", customOf(root, "--tint").?);
 
     const p_style = cb.StyleElement(cascade, &p).?;
-    // --size inherited as it computed: 20px, not 2em of the p's font.
+    // --size inherited as it computed: 20px, not 2em of the p's font;
+    // --tint `currentcolor`, as Chrome 158 keeps it (1.29).
     try testing.expectEqualStrings("20px", customOf(p_style, "--size").?);
-    try testing.expectEqualStrings("rgb(0, 0, 255)", customOf(p_style, "--tint").?);
+    try testing.expectEqualStrings("currentcolor", customOf(p_style, "--tint").?);
     try testing.expectEqual(@as(f32, 20), p_style.box.width.value.px);
     // The pseudo-element's: the p's, and its own.
     const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;

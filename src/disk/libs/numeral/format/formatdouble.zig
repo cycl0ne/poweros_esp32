@@ -11,9 +11,9 @@ const Big = _big.Big;
 const Limb = _big.Limb;
 const Output = _output.Output;
 
-/// Writes a double as text: as few digits as read back as the same
-/// number, a number of significant digits, or a number of digits after
-/// the point.
+/// Writes a double - or a float - as text: as few digits as read back as
+/// the same number, a number of significant digits, or a number of
+/// digits after the point.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -32,7 +32,8 @@ const Output = _output.Output;
 /// - `flags`: one of `NUMERALF_SHORTEST` (0), `NUMERALF_PRECISION` and
 ///   `NUMERALF_FRACTION`; one of `NUMERALF_AUTOEXPONENT` (0),
 ///   `NUMERALF_EXPONENT` and `NUMERALF_NOEXPONENT`; and
-///   `NUMERALF_MINUSZERO`.
+///   `NUMERALF_MINUSZERO`, `NUMERALF_SINGLE` (since 1.3) and
+///   `NUMERALF_TIEEVEN` (since 1.3).
 /// - `into`: where the text goes; null to ask only its length.
 /// - `size`: the room at `into` in bytes, the NUL included.
 ///
@@ -49,12 +50,32 @@ const Output = _output.Output;
 ///
 /// - `NUMERALF_SHORTEST` writes as few digits as `ParseDouble` reads
 ///   back as the same double, the nearest to the exact value where
-///   several such are as few. A whole number below 2^53 is its digits.
+///   several such are as few, a tie to the even one. A whole number
+///   below 2^53 is its digits.
 /// - `NUMERALF_PRECISION` writes `digits` significant digits, a tie
 ///   rounded away from zero; trailing zeros stay.
 /// - `NUMERALF_FRACTION` writes `digits` digits after the point - none,
 ///   and no point, for 0 -, a tie rounded away from zero, every digit
 ///   before the point written out and never an exponent.
+///
+/// `NUMERALF_TIEEVEN` rounds the tie of `NUMERALF_PRECISION` and
+/// `NUMERALF_FRACTION` - a value exactly halfway between two numbers of
+/// the digits asked for - to the one whose last digit is even, as C's
+/// `printf` does: 0.125 to two places is `0.12`, 2.5 to none `2`, and
+/// 1234565 to six significant digits `1.23456e+6`; a value only near
+/// halfway rounds to the nearer as before. `NUMERALF_SHORTEST` does not
+/// look at it.
+///
+/// `NUMERALF_SINGLE` takes the value as a float (f32) widened to a
+/// double - a double that is none is first rounded to the nearest
+/// float, a tie to the even one, past the largest an infinity -, and
+/// `NUMERALF_SHORTEST` writes as few digits as `ParseDouble` with
+/// `NUMERALPF_SINGLE` reads back as the same float: the digits Ryu and
+/// Zig's `{d}` and `{e}` write for an f32 (0.1 as a float is `0.1`, not
+/// `0.10000000149011612`; the largest float `3.4028235e+38`). A whole
+/// number below 2^24 is its digits; where an exponent is written stays
+/// as without it. The other two formats write the float's exact value
+/// as they write a double's.
 ///
 /// The text is a `-` for a number below zero, the digits - `0`-`9`, then
 /// `a`-`z` from 10 - and a point where there is a fraction:
@@ -91,7 +112,13 @@ const Output = _output.Output;
 /// ESP32-P4, 880 on the ESP32-S3, 1040 on x86-64. The longest text is
 /// written in radix 2 without an exponent: 1077 bytes and the NUL, for
 /// minus the smallest double. In radix 10 `NUMERALF_SHORTEST` takes at most 25
-/// bytes, and `NUMERALF_FRACTION` with 101 digits 412.
+/// bytes, and `NUMERALF_FRACTION` with 101 digits 412; a float's
+/// fewest digits (`NUMERALF_SINGLE`) take at most 22 bytes, 48 with
+/// `NUMERALF_NOEXPONENT`.
+///
+/// Before 1.3 the library knows neither `NUMERALF_SINGLE` nor
+/// `NUMERALF_TIEEVEN` and passes them over: a caller that needs them
+/// checks the library's revision.
 ///
 /// BUGS:
 /// None known.
@@ -108,6 +135,10 @@ const Output = _output.Output;
 /// // "3"
 /// _ = nb.FormatDouble(255, 16, 0, 0, &text, text.len);
 /// // "ff"
+/// _ = nb.FormatDouble(@as(f32, 0.1), 10, 0, numeral.NUMERALF_SINGLE, &text, text.len);
+/// // "0.1"
+/// _ = nb.FormatDouble(0.125, 10, 2, numeral.NUMERALF_FRACTION | numeral.NUMERALF_TIEEVEN, &text, text.len);
+/// // "0.12"
 /// ```
 pub fn FormatDouble(_: *NumeralBase, value: f64, radix: u32, digits: u32, flags: u32, into: ?[*]u8, size: usize) usize {
     var out: Output = .{ .into = into, .size = size };
@@ -135,6 +166,39 @@ const limit_limbs = 19;
 
 const mantissa_mask: u64 = (1 << 52) - 1;
 
+const infinity_bits: u64 = 0x7FF << 52;
+
+/// A double's bits rounded to the nearest float - a tie to the even one,
+/// past the largest an infinity -, as the bits of the double that float
+/// widens to: what a cast to f32 makes of it, worked in whole numbers.
+fn narrowed(bits: u64) u64 {
+    const sign = bits & 1 << 63;
+    const biased: i32 = @intCast(bits >> 52 & 0x7FF);
+    if (biased == 0x7FF) return bits; // infinite, or NaN
+    // A subnormal double lies far below half the smallest float.
+    if (biased == 0) return sign;
+    // The number is mantissa * 2^(power - 52).
+    var power = biased - 1023;
+    const mantissa = bits & mantissa_mask | 1 << 52;
+    // A float keeps 24 bits, fewer below 2^-126; below 2^-151 nothing.
+    const kept: i32 = if (power >= -126) 24 else 150 + power;
+    if (kept < -1) return sign;
+    const cut: u6 = @intCast(53 - kept);
+    var rounded = mantissa >> cut;
+    const rest = mantissa & ((@as(u64, 1) << cut) - 1);
+    const half = @as(u64, 1) << (cut - 1);
+    if (rest > half or (rest == half and rounded & 1 != 0)) rounded += 1;
+    if (rounded == 0) return sign;
+    var whole = rounded << cut;
+    // Rounded up into a bit more.
+    if (whole >= 1 << 53) {
+        whole >>= 1;
+        power += 1;
+    }
+    if (power > 127) return sign | infinity_bits;
+    return sign | @as(u64, @intCast(power + 1023)) << 52 | (whole & mantissa_mask);
+}
+
 /// The text of `value`; the arguments are allowed.
 fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     var work_room: [work_limbs]Limb = undefined;
@@ -142,7 +206,11 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     const format = flags & numeral.NUMERALF_FORMAT;
     const radix_shift: u5 = @intCast(@ctz(radix));
     const radix_odd = radix >> radix_shift;
-    const bits: u64 = @bitCast(value);
+    const single = flags & numeral.NUMERALF_SINGLE != 0;
+    const float = if (single) _big.single else _big.double;
+    // A tie of NUMERALF_PRECISION and NUMERALF_FRACTION.
+    const tie: _big.Rounding = if (flags & numeral.NUMERALF_TIEEVEN != 0) .nearest_even else .nearest_away;
+    const bits: u64 = if (single) narrowed(@bitCast(value)) else @bitCast(value);
     const negative = bits >> 63 != 0;
     var exponent: i32 = @intCast(bits >> 52 & 0x7FF);
     var mantissa: u64 = bits & mantissa_mask;
@@ -173,11 +241,11 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     exponent -= 1022;
     // The number is mantissa * 2^(exponent - 53).
 
-    if (format == numeral.NUMERALF_SHORTEST and exponent >= 1 and exponent <= 53 and
+    if (format == numeral.NUMERALF_SHORTEST and exponent >= 1 and exponent <= float.bits and
         mantissa & ((@as(u64, 1) << @intCast(53 - exponent)) - 1) == 0 and
         flags & numeral.NUMERALF_EXPONENTS != numeral.NUMERALF_EXPONENT)
     {
-        // A whole number below 2^53: its digits.
+        // A whole number below 2^53 (2^24 for a float): its digits.
         return _output.putWhole(out, mantissa >> @intCast(53 - exponent), radix);
     }
 
@@ -188,16 +256,17 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     switch (format) {
         numeral.NUMERALF_SHORTEST => {
             // Fewer and fewer digits, while they read back as the same
-            // double; the most a double needs always do. At a power of
-            // two the double below lies half as far as the one above:
-            // where the nearest digits, below it, read back as that one,
-            // the digits one higher may still read back as this.
+            // double (float); the most it needs always do. At a power of
+            // two above the smallest normal one the number below lies
+            // half as far as the one above: where the nearest digits,
+            // below it, read back as that one, the digits one higher may
+            // still read back as this.
             const first_places = places;
-            const power_of_two = mantissa == 1 << 52 and bits >> 52 & 0x7FF > 1;
+            const power_of_two = mantissa == 1 << 52 and exponent > float.lowest_normal;
             var found_count: i32 = 0;
             var found_places: i32 = 0;
             var found: u64 = 0;
-            count = _radix.shortest_max_digits[radix - 2];
+            count = if (single) _radix.shortest_max_digits_single[radix - 2] else _radix.shortest_max_digits[radix - 2];
             while (true) {
                 const limit = _big.pow(radix, @intCast(count));
                 places = first_places;
@@ -214,7 +283,7 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
                     candidate /= radix;
                     count -= 1;
                 }
-                if (found_count != 0 and !readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift)) {
+                if (found_count != 0 and !readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift, float)) {
                     if (!power_of_two) break;
                     candidate = all + 1;
                     count = all_count;
@@ -228,7 +297,7 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
                         candidate /= radix;
                         count -= 1;
                     }
-                    if (!readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift)) break;
+                    if (!readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift, float)) break;
                 }
                 found_count = count;
                 found_places = places;
@@ -241,7 +310,7 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
             work.setU64(found);
         },
         numeral.NUMERALF_FRACTION => {
-            _big.mulPowRound(&work, mantissa, exponent - 53, radix_odd, radix_shift, radix_digits, .nearest_away);
+            _big.mulPowRound(&work, mantissa, exponent - 53, radix_odd, radix_shift, radix_digits, tie);
             // A digit more before the point than the number can need,
             // left out where it is 0.
             const integer_digits: u32 = @intCast(@max(places + 1, 1));
@@ -256,7 +325,7 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
             const shift = _big.mulPow(&limit, radix_odd, radix_shift, count, false, 0);
             _big.shiftRound(&limit, shift, .toward_zero);
             while (true) {
-                _big.mulPowRound(&work, mantissa, exponent - 53, radix_odd, radix_shift, count - places, .nearest_away);
+                _big.mulPowRound(&work, mantissa, exponent - 53, radix_odd, radix_shift, count - places, tie);
                 if (_big.compare(&work, &limit) < 0) break;
                 places += 1; // once at the most
             }
@@ -265,12 +334,12 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     place(out, &work, radix, radix_shift, radix_odd, places, count, format, radix_digits, flags);
 }
 
-/// Whether `digits` times radix^`power` reads back as the double
-/// mantissa * 2^(exponent - 53). `work` is used up.
-fn readsBack(work: *Big, digits: u64, power: i32, mantissa: u64, exponent: i32, radix_odd: u32, radix_shift: u5) bool {
+/// Whether `digits` times radix^`power` reads back as the double (or
+/// float, `float`) mantissa * 2^(exponent - 53). `work` is used up.
+fn readsBack(work: *Big, digits: u64, power: i32, mantissa: u64, exponent: i32, radix_odd: u32, radix_shift: u5, float: _big.Float) bool {
     work.setU64(digits);
     var back_exponent: i32 = undefined;
-    const back = _big.mulPowRoundToDouble(&back_exponent, work, radix_odd, radix_shift, power, false, .nearest_even);
+    const back = _big.mulPowRoundToFloat(&back_exponent, work, radix_odd, radix_shift, power, false, float, .nearest_even);
     return back == mantissa and back_exponent == exponent;
 }
 

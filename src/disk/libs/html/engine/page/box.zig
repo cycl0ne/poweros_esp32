@@ -607,6 +607,10 @@ pub const Box = struct {
     /// for nothing.
     clamp_lines: u32 = std.math.maxInt(u32),
     clamp_ellipsis: ?[]const u8 = null,
+    /// A block whose line `-webkit-line-clamp` clamps at, as Chrome 158
+    /// does (`flow.WebkitClamp`): that line, counted from 1, ends with
+    /// `clamp_ellipsis`, and all its lines are shown (since 1.56).
+    clamp_mark: u32 = std.math.maxInt(u32),
     /// A flex or grid item's last layout, given again where it is laid
     /// out once more within the same before anything in it is laid out
     /// otherwise (`flow.layoutBlock`); in the layout's pool.
@@ -663,7 +667,7 @@ pub const Box = struct {
     }
 
     pub fn contentHeight(box: *const Box) i32 {
-        return box.height - box.border[top] - box.border[bottom] - box.padding[top] - box.padding[bottom];
+        return box.height -| box.border[top] -| box.border[bottom] -| box.padding[top] -| box.padding[bottom];
     }
 
     /// A scroll container's scrollport: its padding box less its bars,
@@ -758,6 +762,9 @@ pub const Multicol = struct {
     /// absolutely in its flow is then broken by the columns' height
     /// alone (`Piece.height`), as Chrome 158 breaks it.
     overflows: bool = false,
+    /// The stretches of the boxes broken across its columns that are
+    /// none of them (`Gap`, since 1.56).
+    gaps: []Gap = &.{},
 
     /// Where along its flow a box from (`x`, `y`) in its border box,
     /// `width` wide, begins: its top - where the flow runs across, its
@@ -780,6 +787,15 @@ pub const Multicol = struct {
         return a < hi and b > lo;
     }
 };
+
+/// A stretch of a multi-column container's flow, from `top` to `bottom`
+/// down its border box, inside a box broken across its columns that is
+/// none of it: from where what it holds ends, at a break before its
+/// block-end border and padding, to the next column's top - the strut
+/// the break puts in it -, as Chrome 158's fragment of the box ends
+/// where its content does there (since 1.56). Neither painted nor in
+/// the box's rectangle.
+pub const Gap = struct { box: *const Box, top: i32, bottom: i32 };
 
 /// A piece of a multi-column container's flow, from `top` to `bottom`
 /// down its border box - across it, from its left, where the flow runs
@@ -823,13 +839,31 @@ pub fn shiftOf(m: *const Multicol, x: i32, y: i32) [2]i32 {
 
 /// The piece a point shown at (`x`, `y`) in a multi-column container's
 /// border box is in, or the nearest, as how far it is shown moved: what
-/// is subtracted to have where in the flow it is.
+/// is subtracted to have where in the flow it is. Of those whose band
+/// it is in along the flow - the first reaching back and the last on
+/// without end, as they are painted (`paint.bandOf`) -, where there are
+/// any (since 1.56): not a later piece's for a point above the
+/// container, as Chrome 158 finds none of its fragments there.
 pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
     var best: ?Piece = null;
     var best_far: i64 = std.math.maxInt(i64);
     // Along the flow and across it.
     const a = if (m.across) x else y;
     const c = if (m.across) y else x;
+    for (m.pieces, 0..) |p, i| {
+        const o = if (m.across) p.dx else p.dy;
+        const first = i == 0;
+        const last = i + 1 == m.pieces.len;
+        const lo = if (if (m.back) last else first) std.math.minInt(i32) else p.top +| o;
+        const hi = if (if (m.back) first else last) std.math.maxInt(i32) else p.bottom +| o;
+        if (a < lo or a >= hi or p.bottom <= p.top) continue;
+        const far: i64 = if (c < p.left) p.left -| c else if (c >= p.left +| p.width) c -| (p.left +| p.width) +| 1 else 0;
+        if (far < best_far) {
+            best_far = far;
+            best = p;
+        }
+    }
+    if (best) |p| return .{ p.dx, p.dy };
     for (m.pieces) |p| {
         const t = p.top +| (if (m.across) p.dx else p.dy);
         const b = p.bottom +| (if (m.across) p.dx else p.dy);

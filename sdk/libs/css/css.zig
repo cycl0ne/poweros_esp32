@@ -464,8 +464,31 @@ pub const Colour = extern struct {
     /// An sRGB colour CSS writes as `rgb()`.
     legacy: bool = true,
     /// `currentcolor`: `argb` is the element's `color`, and an element
-    /// that inherits it takes its own.
+    /// that inherits it takes its own. Since 1.29 also a `light-dark()`
+    /// whose branch for the element's scheme is `currentcolor`, as
+    /// Chrome computes it; and a border's colour an animation or a
+    /// transition shows is never `current` (nor `via_current`): Chrome
+    /// paints it in its colour.
     current: bool = false,
+    /// Made from `currentcolor`: in `color-mix()`, a relative colour,
+    /// `contrast-color()` or `alpha()`, at any depth, and in the branch
+    /// of a `light-dark()` the element's scheme takes. `argb` is the
+    /// colour worked out with the element's `color`, and an element
+    /// that inherits it works it out with its own; Chrome shades a
+    /// border of `inset`, `outset`, `groove` or `ridge` in it from the
+    /// colour worked out with #EEEEEE instead (`Edges.border_three_d`).
+    /// Since 1.29.
+    via_current: bool = false,
+    /// css.library's own name for a computed colour function that holds
+    /// `currentcolor` (`color-mix()`, a relative colour, `contrast-color()`,
+    /// `alpha()`), 0 for none: an element that inherits it works it out
+    /// again with its own `color`. Programs leave it alone; two equal
+    /// numbers other than 0 are one computed value, of the styles a
+    /// cascade gave since it was last reset. A cascade numbers some
+    /// hundreds of them; one past those is 0 - `via_current`, worked out
+    /// once, and an element that inherits it takes the colour it is.
+    /// Since 1.29.
+    made: u32 = 0,
 };
 
 pub const LengthKind = enum(u8) {
@@ -1108,6 +1131,12 @@ pub const Edges = extern struct {
     border_style: [4]BorderStyle = .{ .none, .none, .none, .none },
     border_color: [4]Colour = .{ .{ .current = true }, .{ .current = true }, .{ .current = true }, .{ .current = true } },
     radius: [4]Radius = .{ .{}, .{}, .{}, .{} },
+    /// Each side's colour worked out with #EEEEEE put in for
+    /// `currentcolor` (0xAARRGGBB): what Chrome shades a box's `inset`,
+    /// `outset`, `groove` or `ridge` border from, outside tables.
+    /// Meaningful where the side's colour is `current` or `via_current`.
+    /// Since 1.29.
+    border_three_d: [4]u32 = .{ 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE },
 };
 
 /// Where a box is put; not inherited. `position` and `z-index` come with
@@ -1305,7 +1334,9 @@ pub const CustomProperty = extern struct {
     /// space at its ends left off - a registered property's (`@property`)
     /// as its syntax computes it, each length in pixels, each angle,
     /// time and resolution in its canonical unit, a number worked out, a
-    /// colour as CSS Color 4 writes a computed one.
+    /// colour as CSS Color 4 writes a computed one (since 1.29
+    /// `currentcolor` and a colour made from it kept as Chrome keeps
+    /// them: `color-mix(in srgb, currentcolor, rgb(255, 0, 0))`).
     value: [*:0]const u8,
 };
 

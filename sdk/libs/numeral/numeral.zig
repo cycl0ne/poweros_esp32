@@ -9,14 +9,19 @@
 //! (`1e+21`, `1.5e-7`), `NaN`, `Infinity` and `-Infinity` as words.
 //! `NUMERALF_PRECISION` asks for a number of significant digits instead,
 //! `NUMERALF_FRACTION` for a number of digits after the point; both
-//! round a tie away from zero. A radix other than 10 writes its digits
-//! with the letters `a` to `z`, and its exponent after `p` (radix 2, 4,
-//! 8 and 16, an exponent of two) or `@`.
+//! round a tie away from zero, or with `NUMERALF_TIEEVEN` to the even
+//! digit as C's `printf` does (since 1.3). With `NUMERALF_SINGLE` the
+//! number is a float (f32) widened, and the fewest digits are those
+//! that read back as the same float (since 1.3). A radix other than 10
+//! writes its digits with the letters `a` to `z`, and its exponent
+//! after `p` (radix 2, 4, 8 and 16, an exponent of two) or `@`.
 //!
 //! **Read** (`ParseDouble`) a text gives the double nearest it, a tie
-//! to the even one: an optional sign, digits with or without a point,
-//! and an exponent; `Infinity`; and with a radix of 0, `0x` before hex
-//! digits. The text needs no NUL; where the number ends is handed back.
+//! to the even one - with `NUMERALPF_SINGLE` the float nearest it,
+//! widened (since 1.3): an optional sign, digits with or without a
+//! point, and an exponent; `Infinity`; and with a radix of 0, `0x`
+//! before hex digits. The text needs no NUL; where the number ends is
+//! handed back.
 //!
 //! **A whole number** of 64 bits (`FormatInteger`) is written as its
 //! digits in any radix, with a `-` before it where `NUMERALIF_SIGNED`
@@ -49,6 +54,16 @@ pub const NUMERALF_EXPONENTS: u32 = 3 << 2;
 /// Minus zero written `-0`, not `0`.
 pub const NUMERALF_MINUSZERO: u32 = 1 << 4;
 
+/// The value is a float (f32) widened to a double: `NUMERALF_SHORTEST`
+/// writes as few digits as read back as the same float. Since 1.3.
+pub const NUMERALF_SINGLE: u32 = 1 << 5;
+
+/// With `NUMERALF_PRECISION` and `NUMERALF_FRACTION`, a tie - the value
+/// exactly halfway between two numbers of the digits asked for - rounds
+/// to the one whose last digit is even, as C's `printf` rounds it, not
+/// away from zero. Since 1.3.
+pub const NUMERALF_TIEEVEN: u32 = 1 << 6;
+
 /// The most digits `NUMERALF_PRECISION` and `NUMERALF_FRACTION` write.
 pub const NUMERAL_MAXDIGITS: u32 = 101;
 
@@ -64,6 +79,10 @@ pub const NUMERALPF_PREFIXES: u32 = 1 << 1;
 pub const NUMERALPF_LEGACYOCTAL: u32 = 1 << 2;
 /// `_` between two digits is passed over: `1_000_000`.
 pub const NUMERALPF_UNDERSCORES: u32 = 1 << 3;
+/// The float (f32) nearest the text, rounded once from its digits -
+/// not the double nearest it rounded again -, handed back widened to a
+/// double. Since 1.3.
+pub const NUMERALPF_SINGLE: u32 = 1 << 4;
 
 // --- how a whole number is written ------------------------------------------
 

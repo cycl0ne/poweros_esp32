@@ -6,8 +6,9 @@
 //! largest, below half the smallest -, decimal numbers longer than the
 //! 38 digits read the first time, to 800 digits and past them; and every
 //! double written as few digits as read back, in every radix, read back
-//! as itself. The library is made from its ROM tag and nothing is left
-//! behind.
+//! as itself; and texts read as the float nearest them
+//! (`NUMERALPF_SINGLE`), against std's `parseFloat`. The library is made
+//! from its ROM tag and nothing is left behind.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -240,6 +241,141 @@ test "every double written as few digits as read back, in every radix, read back
                 try testing.expectEqual(bits, @as(u64, @bitCast(rig.nb.ParseDouble(precise.ptr, precise.len, 10, 0, null))));
             }
         }
+    }
+    try rig.deinit();
+}
+
+test "texts read as the float nearest them (NUMERALPF_SINGLE, 1.3): rounded once from their digits, a tie to the even one" {
+    var rig: Rig = .{};
+    try rig.init();
+    const single = numeral.NUMERALPF_SINGLE;
+    const Case = struct { text: []const u8, radix: u32, bits: u32, used: usize };
+    const cases = [_]Case{
+        .{ .text = "0.1", .radix = 10, .bits = 0x3DCCCCCD, .used = 3 },
+        .{ .text = "-1.5e+2px", .radix = 10, .bits = 0xC3160000, .used = 7 },
+        .{ .text = "-0", .radix = 10, .bits = 0x80000000, .used = 2 },
+        .{ .text = "Infinity", .radix = 10, .bits = 0x7F800000, .used = 8 },
+        // Halfway between 1 and the float after it: the even one; a
+        // digit past it either way decides. The double nearest the second
+        // and the third is that halfway point, which rounded again goes
+        // to the even float.
+        .{ .text = "1.000000059604644775390625", .radix = 10, .bits = 0x3F800000, .used = 26 },
+        .{ .text = "1.000000059604644775390625000000000000000000001", .radix = 10, .bits = 0x3F800001, .used = 47 },
+        .{ .text = "1.00000005960464477539062501", .radix = 10, .bits = 0x3F800001, .used = 28 },
+        .{ .text = "1.00000017881393432617187499", .radix = 10, .bits = 0x3F800001, .used = 28 },
+        .{ .text = "1.00000017881393432617187501", .radix = 10, .bits = 0x3F800002, .used = 28 },
+        // The largest float, halfway past it (the even one: an infinity),
+        // and just below halfway, whose double is the halfway point.
+        .{ .text = "3.4028234663852886e38", .radix = 10, .bits = 0x7F7FFFFF, .used = 21 },
+        .{ .text = "340282356779733661637539395458142568448", .radix = 10, .bits = 0x7F800000, .used = 39 },
+        .{ .text = "340282356779733661637539395458142568447.99", .radix = 10, .bits = 0x7F7FFFFF, .used = 42 },
+        .{ .text = "3.4028235677973366e38", .radix = 10, .bits = 0x7F7FFFFF, .used = 21 },
+        .{ .text = "-1e39", .radix = 10, .bits = 0xFF800000, .used = 5 },
+        // The smallest: half of it is zero (the even one), a little more
+        // the smallest; three halves the even one, 2^-148.
+        .{ .text = "1e-45", .radix = 10, .bits = 0x00000001, .used = 5 },
+        .{ .text = "7.00649232162408535461864791644958065640130970938257885878534141944895541342930300743319094181060791015625e-46", .radix = 10, .bits = 0x00000000, .used = 110 },
+        .{ .text = "7.0064923216240854e-46", .radix = 10, .bits = 0x00000001, .used = 22 },
+        .{ .text = "2.101947696487225606385594374934874196920392912814773657635602425834686624028790902229957282543182373046875e-45", .radix = 10, .bits = 0x00000002, .used = 111 },
+        .{ .text = "1.1754942e-38", .radix = 10, .bits = 0x007FFFFF, .used = 13 },
+        .{ .text = "1.1754944e-38", .radix = 10, .bits = 0x00800000, .used = 13 },
+        .{ .text = "1e-400", .radix = 10, .bits = 0x00000000, .used = 6 },
+        // Below zero, past the largest an infinity and below half the
+        // smallest minus zero.
+        .{ .text = "-Infinity", .radix = 10, .bits = 0xFF800000, .used = 9 },
+        .{ .text = "-1e-46", .radix = 10, .bits = 0x80000000, .used = 6 },
+        .{ .text = "-7.0064923216240854e-46", .radix = 10, .bits = 0x80000001, .used = 23 },
+        .{ .text = "-1e-400", .radix = 10, .bits = 0x80000000, .used = 7 },
+        .{ .text = "-3.4028236e38", .radix = 10, .bits = 0xFF800000, .used = 13 },
+        // Other radices: halfway after 1 in hex, the even one; a third.
+        .{ .text = "1.000001", .radix = 16, .bits = 0x3F800000, .used = 8 },
+        .{ .text = "1.000003", .radix = 16, .bits = 0x3F800002, .used = 8 },
+        .{ .text = "0x1.0000010000000001p0", .radix = 0, .bits = 0x3F800001, .used = 22 },
+        .{ .text = "0.1", .radix = 3, .bits = 0x3EAAAAAB, .used = 3 },
+    };
+    for (cases) |case| {
+        var used: usize = 0;
+        const value = rig.nb.ParseDouble(case.text.ptr, case.text.len, case.radix, single, &used);
+        const narrow: f32 = @floatCast(value);
+        testing.expectEqual(case.bits, @as(u32, @bitCast(narrow))) catch |failure| {
+            std.debug.print("\"{s}\": {e}\n", .{ case.text, value });
+            return failure;
+        };
+        // Handed back as the double the float widens to.
+        try testing.expectEqual(@as(f64, narrow), value);
+        try testing.expectEqual(case.used, used);
+    }
+    var used: usize = 12345;
+    try testing.expectEqual(nan_bits, @as(u64, @bitCast(rig.nb.ParseDouble("x", 1, 10, single, &used))));
+    try testing.expectEqual(@as(usize, 0), used);
+
+    // Against std's parseFloat(f32): halfway between two floats with every
+    // digit, a digit more or less, at random, long, subnormal, near the
+    // largest.
+    var prng = std.Random.DefaultPrng.init(0x5146);
+    const r = prng.random();
+    var room: [1300]u8 = undefined;
+    for (0..60_000) |n| {
+        var length: usize = 0;
+        switch (n % 5) {
+            0, 1 => {
+                // Halfway between a float and the next, as the library
+                // writes it with 101 digits - every one, where they reach.
+                const bits = r.intRangeAtMost(u32, 0x00800000, 0x7F7FFFFE);
+                const low: f32 = @bitCast(bits);
+                const high: f32 = @bitCast(bits + 1);
+                const half = (@as(f64, low) + @as(f64, high)) / 2;
+                const text = try rig.format(half, 10, 101, numeral.NUMERALF_PRECISION | numeral.NUMERALF_EXPONENT, &room);
+                length = text.len;
+                if (n % 5 == 1) {
+                    // A little above or below it: the last digit one more,
+                    // or 800 nines after one less.
+                    const e_at = std.mem.indexOfScalar(u8, text, 'e').?;
+                    if (r.boolean()) {
+                        room[e_at - 1] += @intFromBool(room[e_at - 1] < '9');
+                    } else {
+                        const tail = try std.fmt.bufPrint(room[1200..], "{s}", .{text[e_at..]});
+                        var at = e_at - 1;
+                        while (room[at] == '0') : (at -= 1) room[at] = '9';
+                        room[at] -= 1;
+                        @memset(room[e_at..][0..300], '9');
+                        @memcpy(room[e_at + 300 ..][0..tail.len], tail);
+                        length = e_at + 300 + tail.len;
+                    }
+                }
+            },
+            2 => {
+                // Digits at random, 1 to 60 of them, anywhere in a float's
+                // range and past it.
+                const digits = r.intRangeAtMost(usize, 1, 60);
+                for (room[0..digits]) |*c| c.* = '0' + r.intRangeAtMost(u8, 0, 9);
+                length = digits + (try std.fmt.bufPrint(room[digits..], "e{d}", .{r.intRangeAtMost(i32, -110, 50)})).len;
+            },
+            3 => {
+                // The subnormal range.
+                room[0] = '0' + r.intRangeAtMost(u8, 1, 9);
+                room[1] = '.';
+                const digits = r.intRangeAtMost(usize, 1, 30);
+                for (room[2..][0..digits]) |*c| c.* = '0' + r.intRangeAtMost(u8, 0, 9);
+                length = 2 + digits + (try std.fmt.bufPrint(room[2 + digits ..], "e{d}", .{r.intRangeAtMost(i32, -47, -37)})).len;
+            },
+            else => {
+                // Near the largest float and 2^128.
+                const near = "3402823567797336616375393954581425684480000";
+                length = r.intRangeAtMost(usize, 30, near.len);
+                @memcpy(room[0..length], near[0..length]);
+                if (r.boolean()) room[length - 1] = '0' + r.intRangeAtMost(u8, 0, 9);
+                length += (try std.fmt.bufPrint(room[length..], "e{d}", .{38 - @as(i32, @intCast(length)) + 1})).len;
+            },
+        }
+        const text = room[0..length];
+        const want = std.fmt.parseFloat(f32, text) catch unreachable;
+        const got = rig.nb.ParseDouble(text.ptr, text.len, 10, single, &used);
+        testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(@as(f32, @floatCast(got))))) catch |failure| {
+            std.debug.print("\"{s}\"\n", .{text});
+            return failure;
+        };
+        try testing.expectEqual(text.len, used);
     }
     try rig.deinit();
 }

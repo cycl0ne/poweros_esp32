@@ -6,7 +6,9 @@
 //! halfway points, where a double rounded again goes wrong -, and Zig's
 //! `{d}` for a double and a float written - every power of two and those
 //! beside it, at random, and halfway between two numbers of the fewest
-//! digits -; and ECMAScript's forms of the same numbers.
+//! digits -; ECMAScript's forms of the same numbers; a number's first
+//! significant digits as C's `printf` rounds them; and numeral.library
+//! refused before 1.3, whose flags the float forms ask for.
 
 const std = @import("std");
 const numbers = @import("../numbers.zig");
@@ -295,4 +297,54 @@ test "floats with a number of digits after the point as Zig's {d:.N} wrote them,
         try testing.expectEqual(@as(?[]const u8, null), numbers.bufPrint(ours[0 .. want.len - 1], case[0], case[1]));
         try testing.expectEqualStrings(want, numbers.bufPrint(ours[0..want.len], case[0], case[1]).?);
     }
+}
+
+test "a number's first significant digits as C's printf rounds them: a tie to the even digit" {
+    const Case = struct { value: f64, count: u8, digits: []const u8, exponent: i32 };
+    for ([_]Case{
+        .{ .value = 1234565, .count = 6, .digits = "123456", .exponent = 6 },
+        .{ .value = 1234575, .count = 6, .digits = "123458", .exponent = 6 },
+        .{ .value = -0.125, .count = 2, .digits = "12", .exponent = -1 },
+        .{ .value = 0.375, .count = 2, .digits = "38", .exponent = -1 },
+        .{ .value = 2.5, .count = 1, .digits = "2", .exponent = 0 },
+        // 9.5 to one digit: 9 is odd, so up, to 1e1, as printf's "%.0e"
+        // writes it (before numeral.library 1.3 this was 9).
+        .{ .value = 9.5, .count = 1, .digits = "1", .exponent = 1 },
+        .{ .value = 999999.5, .count = 6, .digits = "100000", .exponent = 6 },
+        .{ .value = 0.1, .count = 17, .digits = "10000000000000001", .exponent = -1 },
+        .{ .value = 1.005, .count = 3, .digits = "100", .exponent = 0 },
+        .{ .value = 5e-324, .count = 1, .digits = "5", .exponent = -324 },
+    }) |case| {
+        const got = numbers.significant(case.value, case.count);
+        testing.expectEqualStrings(case.digits, got.digits[0..got.count]) catch |failure| {
+            std.debug.print("{e} to {d} digits\n", .{ case.value, case.count });
+            return failure;
+        };
+        try testing.expectEqual(case.exponent, got.exponent);
+    }
+}
+
+test "numeral.library opened for these calls: 1.3 or later, an older one refused and closed again" {
+    const Rig = @import("format.zig").Rig;
+    const kexec = @import("host_rom").exec;
+    var rig: Rig = .{};
+    try rig.init();
+    const sys = kexec.SysBase.iface();
+    const name = @import("sdk").numeral.NUMERALNAME;
+    const opened = rig.library.open_cnt;
+    const nb = numbers.usableBase(sys, sys.OpenLibrary(name, 1).?) orelse return error.NotOpened;
+    try testing.expect(numbers.usable(nb.lib()));
+    try testing.expectEqual(opened + 1, rig.library.open_cnt);
+    sys.CloseLibrary(nb.lib());
+    // As numeral.library 1.2 would be.
+    rig.library.revision = 2;
+    try testing.expect(!numbers.usable(rig.library));
+    try testing.expect(numbers.usableBase(sys, sys.OpenLibrary(name, 1).?) == null);
+    try testing.expectEqual(opened, rig.library.open_cnt);
+    // A later version, whatever its revision.
+    rig.library.version = 2;
+    try testing.expect(numbers.usable(rig.library));
+    rig.library.version = 1;
+    rig.library.revision = 3;
+    try rig.deinit();
 }

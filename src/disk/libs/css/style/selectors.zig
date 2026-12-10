@@ -48,6 +48,7 @@ pub const Bloom = matching.Bloom;
 pub const matches = matching.matches;
 pub const matchesSelector = matching.matchesSelector;
 pub const inScope = matching.inScope;
+pub const stateOf = matching.stateOf;
 
 // --- specificity -------------------------------------------------------------------
 

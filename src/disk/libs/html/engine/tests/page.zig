@@ -2236,7 +2236,7 @@ test "image-orientation: each of Exif's eight turns undone by the turn a picture
     }
 }
 
-test "pictures that cannot be had: the alt text inline, else a box of the size given, else nothing" {
+test "pictures that cannot be had, as Chrome 158 shows them (1.56): the icon of a broken picture and the alt text in a box of their own, else a frame of the size given, else the icon, else nothing" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } p { margin: 0 }
@@ -2249,28 +2249,63 @@ test "pictures that cannot be had: the alt text inline, else a box of the size g
         \\<p id=p6>x<img id=k src="gone.png" alt="k">y</p>
     , 400, 300);
     defer laid.deinit();
-    // The text, an inline box's, 8 characters of 8 pixels.
-    try expectRect(&laid, "t", .{ 8, 0, 64, 16 });
-    // No alt and both sides: a box of that size on the baseline.
+    // The icon, 16 pixels square, and the text, 8 characters of 8
+    // pixels, in an atomic box on the line.
+    try expectRect(&laid, "t", .{ 8, 0, 80, 16 });
+    // No alt and both sides: a frame of that size on the baseline.
     try expectRect(&laid, "s", .{ 8, 16, 50, 20 });
     try expectRect(&laid, "p2", .{ 0, 16, 400, 23 });
-    // An empty alt, and none with no size: nothing.
-    try expectRect(&laid, "n", .{ 8, 39, 0, 16 });
-    try expectRect(&laid, "z", .{ 8, 71, 0, 16 });
-    // No source at all: the alt text.
-    try expectRect(&laid, "e", .{ 8, 55, 72, 16 });
-    // Not replaced: its ::before and ::after are made.
-    try expectRect(&laid, "k", .{ 8, 87, 24, 16 });
-    // The missing picture asked for once; nothing drawn as a picture.
-    try testing.expectEqual(@as(usize, 1), laid.pictures.asked);
-    var room: [4]paint.Item = undefined;
-    try testing.expectEqual(@as(usize, 0), laid.pictureItems(&room).len);
+    // An empty alt where it names a picture: nothing, an empty box on
+    // the baseline.
+    try expectRect(&laid, "n", .{ 8, 52, 0, 0 });
+    // No source at all: the icon and the alt text.
+    try expectRect(&laid, "e", .{ 8, 55, 88, 16 });
+    // No alt and no size: the icon alone, its bottom on the baseline.
+    try expectRect(&laid, "z", .{ 8, 71, 16, 16 });
+    try expectRect(&laid, "p5", .{ 0, 71, 400, 19 });
+    // Not replaced: its ::before and ::after are made, the icon floated
+    // before them.
+    try expectRect(&laid, "k", .{ 8, 90, 40, 16 });
+    // The missing picture asked for once, and the icon; the icon drawn
+    // five times - in the frame too.
+    try testing.expectEqual(@as(usize, 2), laid.pictures.asked);
+    var room: [8]paint.Item = undefined;
+    try testing.expectEqual(@as(usize, 5), laid.pictureItems(&room).len);
     // The alt text is drawn, not read as the page's text.
     try expectTexts(&laid, &.{ "Alt text", "No source", "[", "k", "]" });
     var out: memory_mod.List(u8) = .{};
     defer out.deinit(memory_mod.test_memory);
     try laid.page.text(.{}, .{}, &out);
     try testing.expectEqualStrings("xy\nxy\nxy\nxy\nxy\nxy", out.items());
+}
+
+test "an <img> that names no picture and says nothing: a light grey line a pixel wide inside its content box, where that is more than 2 pixels each way, as Chrome 158 draws it (1.56)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } img { vertical-align: top }</style>
+        \\<img id=a width=100 height=50 style="padding: 3px"><img id=b width=2 height=10><img id=c width=3 height=3>
+    , 400, 300);
+    defer laid.deinit();
+    var lines: [16]paint.Item = undefined;
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFFC0C0C0 and n < lines.len) {
+            lines[n] = item;
+            n += 1;
+        }
+    }
+    // Four lines for each of the two, none for the one 2 pixels wide.
+    try testing.expectEqual(@as(usize, 8), n);
+    const one = seam.unit;
+    // Along the top of the first's content box, 3 pixels in.
+    try testing.expectEqual(@as(i32, 3 * one), lines[0].x);
+    try testing.expectEqual(@as(i32, 3 * one), lines[0].y);
+    try testing.expectEqual(@as(i32, 100 * one), lines[0].width);
+    try testing.expectEqual(@as(i32, one), lines[0].height);
+    // Down its right side, between the lines across.
+    try testing.expectEqual(@as(i32, 102 * one), lines[3].x);
+    try testing.expectEqual(@as(i32, 4 * one), lines[3].y);
+    try testing.expectEqual(@as(i32, 48 * one), lines[3].height);
 }
 
 test "pictures as blocks: centred by auto margins, held in by min-width, an aspect-ratio of their own, pixelated, sized by the border box" {
@@ -2399,8 +2434,10 @@ test "line-clamp: the lines kept, an ellipsis ending the last; the block as high
     try expectRect(&laid, "w", .{ 0, 64, 50, 16 });
     try expectRect(&laid, "f", .{ 0, 80, 200, 100 });
     // What comes after the last line kept is not drawn; an ellipsis
-    // after it, in the block's font, on its baseline.
-    try expectDrawn(&laid, &.{ "aaa", "bbb", "\u{2026}", "aaa", "bbb", "ddd", "\u{2026}", "ggg", "\u{2026}" });
+    // after it, in the block's font, on its baseline. After the line
+    // `-webkit-line-clamp` clamps at, drawn below the block, as Chrome
+    // 158 has it (since 1.56).
+    try expectDrawn(&laid, &.{ "aaa", "bbb", "\u{2026}", "aaa", "bbb", "ddd", "\u{2026}", "eee", "fff", "ggg", "\u{2026}" });
     const bbb = drawnItem(&laid, "bbb").?;
     var ellipsis: ?paint.Item = null;
     for (laid.page.display.items()) |item| {
@@ -2411,9 +2448,10 @@ test "line-clamp: the lines kept, an ellipsis ending the last; the block as high
     }
     try testing.expectEqual(bbb.x + 3 * 8 * 64, ellipsis.?.x);
     try testing.expectEqual(bbb.baseline, ellipsis.?.baseline);
-    // A point on a line clamped away finds the last one kept.
+    // A point on a line clamped away finds the last one kept - past
+    // the end of the line of `w`'s drawn over it.
     const f = tree.findId(laid.doc.public.node, "f").?;
-    const hit = laid.page.hit(4 * 64, (80 + 16 + 4) * 64).?;
+    const hit = laid.page.hit(40 * 64, (80 + 16 + 4) * 64).?;
     try testing.expectEqual(@as(?*const Node, f.first.?), hit.place.node);
 }
 
@@ -4296,10 +4334,11 @@ test "columns (1.11): a flow balanced in three columns, a spanner parting it, a 
     , 400, 300);
     defer laid.deinit();
     // Two lines in each column, then the spanner, then the block's 90
-    // shared out as 30 in each.
+    // shared out as 30 in each - its rectangle the one its pieces make,
+    // as Chrome 158's getBoundingClientRect joins them (1.56).
     try expectRect(&laid, "m", .{ 0, 0, 320, 100 });
     try expectRect(&laid, "s", .{ 0, 40, 320, 30 });
-    try expectRect(&laid, "t", .{ 0, 70, 100, 90 });
+    try expectRect(&laid, "t", .{ 0, 70, 320, 30 });
     var drawn: usize = 0;
     for (laid.page.display.items()) |item| {
         if (item.kind == .text and mem.eql(u8, item.text, "a3")) drawn += 1;
@@ -5880,7 +5919,7 @@ test "text combined (row 17's F): across as one upright unit an em long down its
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0; font: 20px/40px x } div { writing-mode: vertical-rl; height: 100px; width: 40px; float: left }
         \\.t { text-combine-upright: all }</style>
-        \\<body><div>a<span class=t id=s>12</span>b<span class=t id=w> 1234 </span>c</div><div style="height: 30px">ab <span class=t>1 2</span> cd</div>
+        \\<body><div>a<span class=t id=s>12</span>b<span class=t id=w> 1234 </span>c</div><div style="height: 30px; overflow: hidden">ab <span class=t>1 2</span> cd</div>
         \\<div style="text-emphasis: sesame"><span class=t>12</span></div></body>
     , 400, 300);
     defer laid.deinit();
@@ -5915,6 +5954,8 @@ test "text combined (row 17's F): across as one upright unit an em long down its
     // One mark on the unit, not one on each character.
     try testing.expectEqual(@as(usize, 1), marks);
     // A place in it: before it in its first half, after it in its second.
+    // The second block's lines cut off: what overflows it to the left,
+    // over the first, is found there in Chrome 158, the later float's.
     const s = byId(&laid, "s").first.?;
     const before = laid.page.hit(15 * 64, 12 * 64).?;
     try testing.expectEqual(@as(?*const Node, s), before.place.node);

@@ -19,7 +19,14 @@ pub const LIBRARY_VERSION = 1;
 //    than the one above, the shortest digits that read back - those
 //    above the power too (5.960464477539063e-8 for 2^-24, not
 //    5.9604644775390625e-8) - as JavaScript and Ryu write it.
-pub const LIBRARY_REVISION = 2;
+// 3: floats and C's ties: NUMERALF_SINGLE writes a float's fewest digits
+//    (0.1, not 0.10000000149011612; as Ryu and Zig write an f32),
+//    NUMERALPF_SINGLE reads the float nearest a text, rounded once from
+//    its digits, and NUMERALF_TIEEVEN rounds an exact tie of
+//    NUMERALF_PRECISION and NUMERALF_FRACTION to the even digit as C's
+//    printf does (0.125 to two places 0.12). Without them every number
+//    is written and read as before.
+pub const LIBRARY_REVISION = 3;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

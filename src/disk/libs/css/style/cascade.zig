@@ -155,7 +155,32 @@ const Entry = struct {
     /// What its subject styles (row 19): the element it matches, or the
     /// one `::slotted()` or `::part()` reaches; `pseudo` is that one's.
     reach: selectors.Subject.Reach = .element,
+    /// The selector's `Complex.ancestors`, kept here so that a rule the
+    /// Bloom filter passes over is not read further.
+    ancestors: [4]u32 = .{ 0, 0, 0, 0 },
+    /// The states the element its subject compound is matched at must
+    /// have (`requiredStates`): one that lacks any is passed over.
+    states: u64 = 0,
 };
+
+/// The `element.State` bits a selector's subject compound asks of the
+/// element it is matched at, each set: the pseudo-classes of its own
+/// that test a state alone - not those in a list it holds, nor those
+/// after a pseudo-element, which are asked of another element or of the
+/// pseudo-element's states.
+fn requiredStates(list: *const selectors.SelectorList, complex: *const selectors.Complex) u64 {
+    if (complex.invalid or complex.compounds.count == 0) return 0;
+    const compounds = list.compoundsOf(complex);
+    var states: u64 = 0;
+    for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
+        .pseudo_class => |pc| if (selectors.stateOf(pc.class)) |bit| {
+            states |= @as(u64, 1) << bit;
+        },
+        .pseudo_element => break,
+        else => {},
+    };
+    return states;
+}
 
 const unstyled: u8 = 0xFF;
 
@@ -551,7 +576,16 @@ const CustomEntry = struct { number: u32, kept: bool = false, value: custom.Valu
 /// An element's custom properties, by number; shared with its parent's
 /// when it declares none.
 const CustomMap = struct {
+    /// Its entries in the order of their numbers: all of them, or -
+    /// where `base` is set - those it has otherwise than that one, each
+    /// over the entry of its number there.
     entries: []const CustomEntry = &.{},
+    /// The map it differs from in a few entries alone, which it shares:
+    /// its parent's, or the one that is the base of its parent's. Never
+    /// one with a base of its own. Where a page's root declares some
+    /// thousand custom properties and many elements one or two of their
+    /// own, those are not copied for each.
+    base: ?*const CustomMap = null,
     /// The group they are in the styles, once made (`customGroup`).
     group: ?*const css.Custom = null,
     /// What it was worked out of, where it is kept to be taken again
@@ -561,17 +595,71 @@ const CustomMap = struct {
     own: []const OwnCustom = &.{},
 
     fn find(map: *const CustomMap, number: u32) ?custom.Value {
+        if (findEntry(map.entries, number)) |value| return value;
+        const base = map.base orelse return null;
+        return findEntry(base.entries, number);
+    }
+
+    fn findEntry(entries: []const CustomEntry, number: u32) ?custom.Value {
         var low: usize = 0;
-        var high: usize = map.entries.len;
+        var high: usize = entries.len;
         while (low < high) {
             const mid = (low + high) / 2;
-            const e = map.entries[mid];
+            const e = entries[mid];
             if (e.number == number) return e.value;
             if (e.number < number) low = mid + 1 else high = mid;
         }
         return null;
     }
+
+    /// How many entries it has, its base's with them.
+    fn count(map: *const CustomMap) usize {
+        const base = map.base orelse return map.entries.len;
+        var n = base.entries.len;
+        for (map.entries) |e| {
+            if (findEntry(base.entries, e.number) == null) n += 1;
+        }
+        return n;
+    }
+
+    /// Its entries in the order of their numbers, its base's among them.
+    fn iterator(map: *const CustomMap) Entries {
+        return .{ .own = map.entries, .base = if (map.base) |b| b.entries else &.{} };
+    }
+
+    const Entries = struct {
+        own: []const CustomEntry,
+        base: []const CustomEntry,
+        i: usize = 0,
+        j: usize = 0,
+
+        fn next(it: *Entries) ?*const CustomEntry {
+            if (it.i < it.own.len) {
+                const o = &it.own[it.i];
+                if (it.j < it.base.len) {
+                    const b = &it.base[it.j];
+                    if (b.number < o.number) {
+                        it.j += 1;
+                        return b;
+                    }
+                    // One of its own over the base's.
+                    if (b.number == o.number) it.j += 1;
+                }
+                it.i += 1;
+                return o;
+            }
+            if (it.j < it.base.len) {
+                it.j += 1;
+                return &it.base[it.j - 1];
+            }
+            return null;
+        }
+    };
 };
+
+/// How many entries a map that has a base holds at most (`CustomMap`):
+/// one with more is made whole.
+const most_differing = 32;
 
 const empty_customs = CustomMap{};
 
@@ -682,9 +770,10 @@ const CustomGroups = struct {
 
     /// The entries' numbers and texts hashed: what `sameEntries`
     /// compares.
-    fn hashOf(entries: []const CustomEntry) u64 {
-        var h: u64 = entries.len;
-        for (entries) |e| h = std.hash.Wyhash.hash(h ^ e.number, e.value.text);
+    fn hashOf(map: *const CustomMap) u64 {
+        var h: u64 = map.count();
+        var it = map.iterator();
+        while (it.next()) |e| h = std.hash.Wyhash.hash(h ^ e.number, e.value.text);
         return h;
     }
 
@@ -694,7 +783,7 @@ const CustomGroups = struct {
         const mask = set.slots.len - 1;
         var at: usize = @intCast(h & mask);
         while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-            if (slot.hash == h and sameEntries(slot.map.entries, map.entries)) return slot.map.group;
+            if (slot.hash == h and sameEntries(slot.map, map)) return slot.map.group;
         }
         return null;
     }
@@ -723,17 +812,158 @@ const CustomGroups = struct {
     }
 };
 
+/// What a style is worked out of besides the declarations that apply to
+/// it (`Shared`): its parent's style, the style of the box its boxes go
+/// into, the root's (`rem`), its parent's custom properties, the size
+/// containers its `cq` units are of, and the pseudo-element, the MathML
+/// element or HTML `table` it is, and whether a rule's `@container`
+/// condition asked a container.
+const ShareKey = struct {
+    parent: ?*const css.Style,
+    layout_parent: ?*const css.Style,
+    root: ?*const css.Style,
+    customs: *const CustomMap,
+    query: [2]u64,
+    bits: u32,
+
+    fn hash(k: *const ShareKey, parts: []const Part) u64 {
+        var h = CustomMaps.mix(@intFromPtr(k.parent), @intFromPtr(k.layout_parent));
+        h = CustomMaps.mix(h, @intFromPtr(k.root));
+        h = CustomMaps.mix(h, @intFromPtr(k.customs));
+        h = CustomMaps.mix(h, k.query[0] ^ (k.query[1] << 1));
+        h = CustomMaps.mix(h, @as(u64, k.bits) << 32 | parts.len);
+        for (parts) |*part| h = CustomMaps.mix(h, part.key.high ^ (part.key.low *% 0xC2B2AE3D27D4EB4F));
+        return h;
+    }
+
+    fn same(a: *const ShareKey, b: *const ShareKey) bool {
+        return a.parent == b.parent and a.layout_parent == b.layout_parent and a.root == b.root and
+            a.customs == b.customs and a.query[0] == b.query[0] and a.query[1] == b.query[1] and a.bits == b.bits;
+    }
+};
+
+/// A style shared by the elements that are worked out of the same: as
+/// Blink's matched properties cache, an element whose declarations - the
+/// rules it matched, in the same places of the cascade - and whose
+/// `ShareKey` are another's takes the style that one was given, and its
+/// custom properties, without cascading and computing them again. A
+/// part's key says which declarations it is (`makeKey`: the rule's place,
+/// its importance and how it was matched), so the keys alone are kept. A
+/// style that read anything else - a font's measures, the element's place
+/// among its siblings, its animations' times - is not shared, nor that of
+/// an element with declarations of its own (`mayShare`).
+const Shared = struct {
+    hash: u64,
+    key: ShareKey,
+    parts: []const Key,
+    style: ?*const css.Style,
+    customs: *const CustomMap,
+};
+
+/// The styles shared, by what they were worked out of; until the cascade
+/// is reset, or its sheets are put in order again. The entries are in the
+/// arena, the table in the cascade's memory.
+///
+/// One task styles with a cascade at a time, and the shortcuts of 1.29
+/// lean on it: this table, the maps of custom properties (`CustomMaps`;
+/// a map's entries take their kept texts in place, and a map its `group`,
+/// when its style is first made), the colours made from `currentcolor`
+/// (`computed.MadeColours`, which grow as a style is computed), the
+/// lists worked in (`custom_rooms`, `map_entries`, `group_ranked`,
+/// `group_sorted`, `own_key`), the kept tables and the arena are all
+/// written as an element is styled. Elements styled on several tasks at
+/// once would each need lists of their own, and the rest a lock, or
+/// tables of their own merged as the walk ends: a style a task shares
+/// from another's table it may take only once that one has put it there
+/// whole.
+const SharedStyles = struct {
+    slots: []?*const Shared = &.{},
+    count: usize = 0,
+
+    fn deinit(set: *SharedStyles, table: Memory) void {
+        table.free(?*const Shared, set.slots);
+        set.* = .{};
+    }
+
+    fn clear(set: *SharedStyles) void {
+        @memset(set.slots, null);
+        set.count = 0;
+    }
+
+    fn find(set: *const SharedStyles, key: *const ShareKey, parts: []const Part) ?*const Shared {
+        if (set.slots.len == 0) return null;
+        const h = key.hash(parts);
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(h & mask);
+        while (set.slots[at]) |entry| : (at = (at + 1) & mask) {
+            if (entry.hash != h or entry.parts.len != parts.len or !entry.key.same(key)) continue;
+            const same = for (entry.parts, parts) |k, *part| {
+                if (k.high != part.key.high or k.low != part.key.low) break false;
+            } else true;
+            if (same) return entry;
+        }
+        return null;
+    }
+
+    /// A style kept for the elements worked out of the same as one.
+    fn put(set: *SharedStyles, table: Memory, values: Memory, key: *const ShareKey, parts: []const Part, style: ?*const css.Style, customs: *const CustomMap) Error!void {
+        if ((set.count + 1) * 4 > set.slots.len * 3) {
+            const size = @max(set.slots.len * 2, 256);
+            const slots = table.alloc(?*const Shared, size) orelse return error.OutOfMemory;
+            @memset(slots, null);
+            const old = set.slots;
+            set.slots = slots;
+            set.count = 0;
+            for (old) |slot| if (slot) |s| set.place(s);
+            table.free(?*const Shared, old);
+        }
+        const keys = values.alloc(Key, parts.len) orelse return error.OutOfMemory;
+        for (keys, parts) |*k, *part| k.* = part.key;
+        const entry = values.create(Shared) orelse return error.OutOfMemory;
+        entry.* = .{ .hash = key.hash(parts), .key = key.*, .parts = keys, .style = style, .customs = customs };
+        set.place(entry);
+    }
+
+    fn place(set: *SharedStyles, entry: *const Shared) void {
+        const mask = set.slots.len - 1;
+        var at: usize = @intCast(entry.hash & mask);
+        while (set.slots[at] != null) at = (at + 1) & mask;
+        set.slots[at] = entry;
+        set.count += 1;
+    }
+};
+
+/// The font hook handed to the values in place of the cascade's, which
+/// it calls: whether a value asked a font's measures (`Shared`).
+const HookProbe = struct {
+    hook: css.FontHook = .{ .function = call },
+    real: ?*const css.FontHook,
+    asked: bool = false,
+
+    fn call(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        const p: *HookProbe = @constCast(@fieldParentPtr("hook", hook));
+        p.asked = true;
+        const real = p.real orelse return false;
+        return real.function(real, font, size, metrics);
+    }
+};
+
 /// Whether two maps' entries are the same properties with the same
 /// texts: what their groups are made of, besides the registered ones.
-fn sameEntries(a: []const CustomEntry, b: []const CustomEntry) bool {
-    if (a.len != b.len) return false;
-    if (a.ptr == b.ptr) return true;
-    for (a, b) |x, y| {
-        if (x.number != y.number) return false;
-        if (x.value.text.ptr == y.value.text.ptr and x.value.text.len == y.value.text.len) continue;
-        if (!std.mem.eql(u8, x.value.text, y.value.text)) return false;
+fn sameEntries(a: *const CustomMap, b: *const CustomMap) bool {
+    if (a.base == b.base and a.entries.len == b.entries.len and a.entries.ptr == b.entries.ptr) return true;
+    var x = a.iterator();
+    var y = b.iterator();
+    while (true) {
+        const one = x.next();
+        const other = y.next();
+        if (one == null or other == null) return one == null and other == null;
+        const p = one.?;
+        const q = other.?;
+        if (p.number != q.number) return false;
+        if (p.value.text.ptr == q.value.text.ptr and p.value.text.len == q.value.text.len) continue;
+        if (!std.mem.eql(u8, p.value.text, q.value.text)) return false;
     }
-    return true;
 }
 
 /// Whether a container has the name `name` among its `container-name`s.
@@ -1308,6 +1538,18 @@ pub const Cascade = struct {
     /// A custom group's properties by their names' places, while it is
     /// made: an index plus one, 0 where none is.
     group_slots: List(u32) = .{},
+    /// A custom group's properties while it is made, as they come and
+    /// in their order: kept from one group to the next, as a page's
+    /// groups are often each of some thousand.
+    group_ranked: List(Ranked) = .{},
+    group_sorted: List(css.CustomProperty) = .{},
+    /// A map of custom properties while it is made, before it is copied
+    /// into the arena (`customProperties`); kept from one to the next.
+    map_entries: List(CustomEntry) = .{},
+    /// What the custom properties being worked out are read into and
+    /// substituted into, one for each of the first depths of
+    /// `CustomWork`'s stack.
+    custom_rooms: [kept_rooms]custom.Room = @splat(.{}),
     /// Values with var() in them as they were last read, by their text
     /// and the custom properties put in (`substitutedOf`); made when
     /// first needed, forgotten when the cascade is reset or its sheets
@@ -1330,6 +1572,22 @@ pub const Cascade = struct {
     /// The declarations of the element's custom properties as
     /// `customProperties` finds its map by (`ownKey`).
     own_key: List(OwnCustom) = .{},
+    /// The styles shared by the elements worked out of the same
+    /// (`Shared`); until the cascade is reset, or its sheets are put in
+    /// order again.
+    shared: SharedStyles = .{},
+    /// How many elements' transitions (`css.Transitions`) are not given
+    /// back: their values hold the numbers of the colours made from
+    /// `currentcolor` (`computed.MadeColours`), which a reset keeps while
+    /// any is.
+    transition_sets: usize = 0,
+    /// Whether the cascade takes its shortcuts (1.29): styles shared
+    /// (`Shared`), maps of custom properties over a base
+    /// (`CustomMap.base`), rules passed over by the states their subject
+    /// asks (`Entry.states`), the selectors in a `:has()` by what their
+    /// subject asks (`Registry.filter`). The tests turn them off to hold
+    /// what is worked out without them against what is with them.
+    shortcuts: bool = true,
 
     pub fn init(m: Memory, settings: Settings) Error!*Cascade {
         const c = m.create(Cascade) orelse return error.OutOfMemory;
@@ -1359,6 +1617,7 @@ pub const Cascade = struct {
         c.groups.deinit(m);
         c.custom_groups.deinit(m);
         c.custom_maps.deinit(m);
+        c.shared.deinit(m);
         c.own_key.deinit(m);
         c.kept.deinit();
         c.arena.reset();
@@ -1392,6 +1651,10 @@ pub const Cascade = struct {
         c.name_ranks.deinit(m);
         c.kept_names.deinit(m);
         c.group_slots.deinit(m);
+        c.group_ranked.deinit(m);
+        c.group_sorted.deinit(m);
+        c.map_entries.deinit(m);
+        for (&c.custom_rooms) |*room| room.deinit(m);
         c.forgetSubstitutions();
         m.free(?*Substituted, c.substitutions);
         c.initials.deinit(m);
@@ -1431,6 +1694,10 @@ pub const Cascade = struct {
         c.empty_group = null;
         c.custom_groups.clear();
         c.custom_maps.clear();
+        c.shared.clear();
+        // No style is left that holds a colour made from currentcolor,
+        // nor a transition: their numbers are free again.
+        if (c.transition_sets == 0) c.kept.made.deinit(c.kept.table);
         c.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
@@ -1494,6 +1761,8 @@ pub const Cascade = struct {
         if (c.index.built) return;
         const m = c.memory;
         c.index.deinit(m);
+        // The rules are numbered again: no style is shared by them.
+        c.shared.clear();
         // What var() names may be registered otherwise.
         c.forgetSubstitutions();
         // The layers' roots, one per origin - and one for each shadow
@@ -1966,6 +2235,8 @@ pub const Cascade = struct {
                 .container = under_container,
                 .starting = under_starting,
                 .reach = subject.reach,
+                .ancestors = complex.ancestors,
+                .states = requiredStates(list, complex),
             };
             if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
             const number: u32 = @intCast(c.index.entries.len - 1);
@@ -2305,6 +2576,7 @@ pub const Cascade = struct {
         if (c.settings.mark_walk) {
             if (c.index.uses_look_ahead) {
                 const t = try c.treeOf(&c.rooms[0], d, false, &c.rooms[1]);
+                c.index.registry.filter = c.shortcuts;
                 try c.index.registry.enter(c.memory, t, level.tree);
             }
             return null;
@@ -2743,9 +3015,15 @@ pub const Cascade = struct {
         // where the document's elements are matched: the rules of others
         // are sorted out of those filed together (`Index.merged`).
         const sift = pass.page != 0 or !pass.base;
+        const entries = c.index.entries.items();
+        const has: u64 = @bitCast(place.element(t).state);
         for (numbers) |number| {
-            const entry = c.index.entries.items()[number];
+            const entry = &entries[number];
             if (entry.pseudo == unstyled) continue;
+            // What the entry tells alone first: the states its subject
+            // asks, and the ancestors' names.
+            if (entry.states & ~has != 0 and c.shortcuts) continue;
+            if (!c.bloom.mayMatchHashes(entry.ancestors)) continue;
             const occurrence = &c.index.occurrences.items()[entry.occurrence];
             if (sift) {
                 if (occurrence.origin == .author) {
@@ -2753,8 +3031,6 @@ pub const Cascade = struct {
                 } else if (!pass.base) continue;
             }
             const rule = &occurrence.sheet.rules.items()[entry.rule];
-            const complex = &rule.selectors.items()[entry.complex];
-            if (!c.bloom.mayMatch(complex)) continue;
             var proximity: u32 = std.math.maxInt(u32);
             if (rule.scope != none) {
                 proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place, pass) orelse continue;
@@ -2950,12 +3226,25 @@ pub const Cascade = struct {
             }
         }
         // Every key ends in its rule's place, so no two parts that differ
-        // compare alike.
-        m.sort(Part, c.parts.items(), {}, struct {
-            fn less(_: void, a: Part, b: Part) bool {
-                return a.key.less(b.key);
-            }
-        }.less);
+        // compare alike: any sort puts them in the same order. An element's
+        // are a few, put in their places one by one; many go through the
+        // caller's sort.
+        const parts = c.parts.items();
+        if (parts.len < 2) return;
+        if (parts.len > 32) {
+            m.sort(Part, parts, {}, struct {
+                fn less(_: void, a: Part, b: Part) bool {
+                    return a.key.less(b.key);
+                }
+            }.less);
+            return;
+        }
+        for (1..parts.len) |i| {
+            const part = parts[i];
+            var j = i;
+            while (j > 0 and part.key.less(parts[j - 1].key)) : (j -= 1) parts[j] = parts[j - 1];
+            parts[j] = part;
+        }
     }
 
     const hints_layer: u32 = none - 1;
@@ -3201,25 +3490,50 @@ pub const Cascade = struct {
             context.sibling_count = @floatFromInt(e.count);
         }
         if (c.depth > 0) c.queryContainers(pseudo, &context);
+        const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
+        // Styled again for its starting style (1.17, `StyleOver`): what
+        // its children take stays its own style's.
+        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and c.levels.items()[c.depth - 1].style != null else false);
+        // The style worked out before from the same declarations and the
+        // same of everything else it is worked out of: that one.
+        var share: ?ShareKey = null;
+        if (c.shortcuts and mayShare(given, pseudo)) {
+            share = shareKeyOf(&context, parent_customs, pseudo, c.asked_container);
+            if (c.shared.find(&share.?, c.parts.items())) |hit| {
+                if (own_level) c.levels.items()[c.depth - 1].customs = hit.customs;
+                return hit.style;
+            }
+        }
+        // The font hook watched: a style worked out with a font's measures
+        // is not shared, as the font may be another once it is loaded.
+        var hook = HookProbe{ .real = c.settings.font_hook };
+        if (share != null and context.font_hook != null) context.font_hook = &hook.hook;
         var b = computed.Builder.init(&context);
+        var customs: *const CustomMap = parent_customs;
+        const style = try c.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
+        if (share) |*key| {
+            if (!hook.asked and !b.sibling_read and !runsAnimations(&b, pseudo)) try c.shared.put(c.memory, c.arena.memory(), key, c.parts.items(), style, customs);
+        }
+        return style;
+    }
+
+    /// The rest of `styleOf`: the element's declarations decided and its
+    /// values worked out into `b`, its custom properties put in `customs`.
+    fn workOut(c: *Cascade, given: ?*const css.Element, parent_customs: *const CustomMap, own_level: bool, pseudo: u8, b: *computed.Builder, customs: **const CustomMap) Error!?*const css.Style {
         // Custom properties first: every other value may name them.
         try c.decide(.horizontal_tb, .ltr, null, true);
         // ::before and ::after make a box only with content, which no
         // rule gives them here.
         if ((pseudo == before_code or pseudo == after_code) and !c.decided.isSet(content_id)) return null;
-        const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
-        var customs = try c.customProperties(parent_customs, null);
-        // Styled again for its starting style (1.17, `StyleOver`): what
-        // its children take stays its own style's.
-        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and c.levels.items()[c.depth - 1].style != null else false);
-        if (own_level) c.levels.items()[c.depth - 1].customs = customs;
+        customs.* = try c.customProperties(parent_customs, null);
+        if (own_level) c.levels.items()[c.depth - 1].customs = customs.*;
         // The writing mode and direction, which the logical properties
         // are mapped by.
         try c.decide(.horizontal_tb, .ltr, &flow, false);
-        for (flow) |property| try c.computeOne(&b, property, customs);
+        for (flow) |property| try c.computeOne(b, property, customs.*);
         try c.decide(b.text.writing_mode, b.text.direction, null, false);
         for (early) |property| {
-            try c.computeOne(&b, property, customs);
+            try c.computeOne(b, property, customs.*);
             // The size a family of `monospace` alone takes, before the
             // line height and the units of the rest are worked out.
             if (property == properties.id("font-size")) b.settleFontSize();
@@ -3228,9 +3542,9 @@ pub const Cascade = struct {
         // their syntaxes say, now that its font and colour are known, and
         // those that name them put together again: what the rest of its
         // values and its children take.
-        if (customs != parent_customs and c.declaresRegistered()) {
-            customs = try c.customProperties(parent_customs, &b);
-            if (own_level) c.levels.items()[c.depth - 1].customs = customs;
+        if (customs.* != parent_customs and c.declaresRegistered()) {
+            customs.* = try c.customProperties(parent_customs, b);
+            if (own_level) c.levels.items()[c.depth - 1].customs = customs.*;
         }
         // The rest in the order of their ids: those no declaration
         // decides keep their defaults.
@@ -3239,10 +3553,10 @@ pub const Cascade = struct {
             if (early_set.isSet(i)) continue;
             const property: properties.Id = @intCast(i);
             if (computed.slotOf(property) == null) continue;
-            try c.computeOne(&b, property, customs);
+            try c.computeOne(b, property, customs.*);
         }
         // Its animations and transitions at its time (1.17).
-        if (pseudo == 0) if (given) |g| try c.animate(&b, g, customs);
+        if (pseudo == 0) if (given) |g| try c.animate(b, g, customs.*);
         try b.finish();
         // A size container's size asked by a rule's condition.
         if (c.asked_container) b.containment.queried = true;
@@ -3250,7 +3564,47 @@ pub const Cascade = struct {
             // ::before and ::after make a box only with content.
             if (b.generated.content != .list) return null;
         }
-        return try c.keepStyle(&b, try c.customGroup(customs));
+        return try c.keepStyle(b, try c.customGroup(customs.*));
+    }
+
+    // --- styles shared ------------------------------------------------------------------
+
+    /// Whether a style may be shared (`Shared`): not one of an element
+    /// with a style attribute or hints - the caller's declarations, known
+    /// by no rule -, one styled for its starting style, or one with
+    /// transitions running.
+    fn mayShare(given: ?*const css.Element, pseudo: u8) bool {
+        const g = given orelse return pseudo != 0;
+        if (pseudo != 0) return false;
+        return g.style == null and g.hints == null and !g.flags.starting_style and g.transitions == null;
+    }
+
+    /// What a style is worked out of besides the declarations that apply.
+    fn shareKeyOf(context: *const computed.Context, customs: *const CustomMap, pseudo: u8, asked_container: bool) ShareKey {
+        var bits: u32 = pseudo;
+        if (context.mathml) bits |= 1 << 8;
+        if (context.html_table) bits |= 1 << 9;
+        if (asked_container) bits |= 1 << 10;
+        var query: [2]u64 = .{ 0, 0 };
+        for (0..2) |axis| {
+            if (context.query_found[axis]) bits |= @as(u32, 1) << @intCast(11 + axis);
+            if (context.query[axis]) |size| {
+                bits |= @as(u32, 1) << @intCast(13 + axis);
+                query[axis] = @bitCast(size);
+            }
+        }
+        return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits };
+    }
+
+    /// Whether the element's style runs animations, which its times
+    /// decide: not shared.
+    fn runsAnimations(b: *const computed.Builder, pseudo: u8) bool {
+        if (pseudo != 0) return false;
+        const a = &b.animations;
+        for (0..a.name_count) |k| {
+            if (a.names.?[k] != null) return true;
+        }
+        return false;
     }
 
     /// One longhand's winning declaration applied to the builder; with
@@ -3623,10 +3977,19 @@ pub const Cascade = struct {
                 for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
             }
         }
+        // The sets counted: what keeps the colours made from
+        // `currentcolor` past a reset (`transition_sets`).
+        const had = given.transitions != null;
+        defer {
+            const has = given.transitions != null;
+            if (has and !had) c.transition_sets += 1;
+            if (had and !has) c.transition_sets -|= 1;
+        }
         return transitions.start(c.memory, given, before, after, &animated, &physicalOf);
     }
 
     pub fn freeTransitions(c: *Cascade, given: ?*css.Transitions) void {
+        if (given != null) c.transition_sets -|= 1;
         transitions.free(c.memory, given);
     }
 
@@ -3645,10 +4008,11 @@ pub const Cascade = struct {
         // registered properties compute by.
         const keyed = builder == null;
         const h = if (keyed) try c.ownKey(parent) else 0;
-        if (keyed) if (c.custom_maps.find(h, parent, c.own_key.items())) |map| return map;
+        if (keyed and c.shortcuts) if (c.custom_maps.find(h, parent, c.own_key.items())) |map| return map;
         const kept_own: []const OwnCustom = if (keyed) try c.keepOwn() else &.{};
-        // The parent's, those that do not inherit left off, and the
-        // element's own over them, in the order of their numbers.
+        // The element's own, in the order of their numbers, each worked
+        // out: var() put in, cycles found. What they name and the element
+        // does not declare is its parent's.
         const own = c.custom_decided.items();
         c.memory.sort(u32, own, {}, struct {
             fn less(_: void, a: u32, b: u32) bool {
@@ -3657,33 +4021,70 @@ pub const Cascade = struct {
         }.less);
         var list: List(Pending) = .{};
         defer list.deinit(c.memory);
-        if (!list.reserve(c.memory, parent.entries.len + own.len)) return error.OutOfMemory;
+        if (!list.reserve(c.memory, own.len)) return error.OutOfMemory;
+        for (own) |number| c.ownCustom(&list, parent, number);
+        var work = CustomWork{ .cascade = c, .list = list.items(), .parent = parent, .builder = builder };
+        for (0..list.len) |i| _ = try work.resolve(@intCast(i), 0);
+        // The parent's, those that do not inherit left off, and the
+        // element's own over them, the invalid ones left off.
+        const merged = &c.map_entries;
+        merged.clear();
+        const mine = list.items();
+        // A few entries over the parent's, or its base's, where none is
+        // left off: those alone, over the base's (`CustomMap.base`).
+        const base: ?*const CustomMap = if (!c.shortcuts) null else parent.base orelse (if (parent.entries.len > 0) parent else null);
+        const differs = for (mine) |p| {
+            if (p.state != .done) break false;
+        } else !resets and mine.len <= most_differing and (parent.base == null or parent.entries.len + mine.len <= most_differing * 2);
+        if (base != null and differs) {
+            // Those of the parent's own that differ from the base, and
+            // the element's own over them.
+            if (!merged.reserve(c.memory, (if (parent.base != null) parent.entries.len else 0) + mine.len)) return error.OutOfMemory;
+            const theirs: []const CustomEntry = if (parent.base != null) parent.entries else &.{};
+            var k: usize = 0;
+            for (theirs) |e| {
+                while (k < mine.len and mine[k].number < e.number) : (k += 1) ownEntry(merged, mine[k]);
+                if (k < mine.len and mine[k].number == e.number) {
+                    ownEntry(merged, mine[k]);
+                    k += 1;
+                    continue;
+                }
+                merged.room[merged.len] = e;
+                merged.len += 1;
+            }
+            while (k < mine.len) : (k += 1) ownEntry(merged, mine[k]);
+            if (merged.len <= most_differing) {
+                const entries = values_memory.alloc(CustomEntry, merged.len) orelse return error.OutOfMemory;
+                @memcpy(entries, merged.items());
+                const map = values_memory.create(CustomMap) orelse return error.OutOfMemory;
+                map.* = .{ .entries = entries, .base = base };
+                if (keyed) {
+                    map.parent = parent;
+                    map.own = kept_own;
+                    try c.custom_maps.put(c.memory, h, map);
+                }
+                return map;
+            }
+            merged.clear();
+        }
+        if (!merged.reserve(c.memory, parent.count() + mine.len)) return error.OutOfMemory;
+        const sift = c.index.not_inherited.len > 0;
         var k: usize = 0;
-        for (parent.entries) |e| {
-            while (k < own.len and own[k] < e.number) : (k += 1) c.ownCustom(&list, parent, own[k]);
-            if (k < own.len and own[k] == e.number) {
-                c.ownCustom(&list, parent, own[k]);
+        var theirs = parent.iterator();
+        while (theirs.next()) |e| {
+            while (k < mine.len and mine[k].number < e.number) : (k += 1) ownEntry(merged, mine[k]);
+            if (k < mine.len and mine[k].number == e.number) {
+                ownEntry(merged, mine[k]);
                 k += 1;
                 continue;
             }
-            if (c.registeredOf(e.number)) |r| if (!r.registration.inherits) continue;
-            _ = list.append(c.memory, .{ .number = e.number, .value = e.value, .state = .done, .kept = e.kept });
+            if (sift) if (c.registeredOf(e.number)) |r| if (!r.registration.inherits) continue;
+            merged.room[merged.len] = e.*;
+            merged.len += 1;
         }
-        while (k < own.len) : (k += 1) c.ownCustom(&list, parent, own[k]);
-        // Each one declared worked out: var() put in, cycles found.
-        var work = CustomWork{ .cascade = c, .list = list.items(), .parent = parent, .builder = builder };
-        for (0..list.len) |i| _ = try work.resolve(@intCast(i), 0);
-        // Kept: the invalid ones left off.
-        var count: usize = 0;
-        for (list.items()) |e| if (e.state == .done) {
-            count += 1;
-        };
-        const entries = values_memory.alloc(CustomEntry, count) orelse return error.OutOfMemory;
-        var n: usize = 0;
-        for (list.items()) |e| if (e.state == .done) {
-            entries[n] = .{ .number = e.number, .value = e.value, .kept = e.kept };
-            n += 1;
-        };
+        while (k < mine.len) : (k += 1) ownEntry(merged, mine[k]);
+        const entries = values_memory.alloc(CustomEntry, merged.len) orelse return error.OutOfMemory;
+        @memcpy(entries, merged.items());
         const map = values_memory.create(CustomMap) orelse return error.OutOfMemory;
         map.* = .{ .entries = entries };
         if (keyed) {
@@ -3692,6 +4093,14 @@ pub const Cascade = struct {
             try c.custom_maps.put(c.memory, h, map);
         }
         return map;
+    }
+
+    /// An element's own custom property put in its map where it has a
+    /// value (`customProperties`).
+    fn ownEntry(merged: *List(CustomEntry), p: Pending) void {
+        if (p.state != .done) return;
+        merged.room[merged.len] = .{ .number = p.number, .value = p.value, .kept = p.kept };
+        merged.len += 1;
     }
 
     /// The declarations that decide the element's custom properties, in
@@ -3766,7 +4175,13 @@ pub const Cascade = struct {
             .initial => false,
             else => if (c.registeredOf(number)) |r| r.registration.inherits else true,
         };
-        const value = (if (inherit) parent.find(number) else null) orelse return;
+        // Inherited or initial: none where neither has a value, over
+        // the parent's.
+        const value = (if (inherit) parent.find(number) else null) orelse {
+            list.room[list.len] = .{ .number = number, .value = .{ .text = "" }, .state = .absent };
+            list.len += 1;
+            return;
+        };
         list.room[list.len] = .{ .number = number, .value = value, .state = .done };
         list.len += 1;
     }
@@ -3809,7 +4224,7 @@ pub const Cascade = struct {
         } else if (map.group) |g| return g;
         // A map with the entries of one made before, as an element is
         // styled again: that one's group.
-        const h = CustomGroups.hashOf(map.entries);
+        const h = CustomGroups.hashOf(map);
         if (!empty) if (c.custom_groups.find(h, map)) |g| {
             @constCast(map).group = g;
             return g;
@@ -3817,20 +4232,67 @@ pub const Cascade = struct {
         const m = c.memory;
         const values = c.arena.memory();
         const strings = &c.kept.strings;
+        const sorted = &c.group_sorted;
+        sorted.clear();
+        // A map that differs from its base in a few entries, the base's
+        // group made: that group's properties, those entries put in.
+        if (map.base) |base| if (base.group) |base_group| {
+            const n = base_group.count;
+            if (!sorted.reserve(m, n + map.entries.len)) return error.OutOfMemory;
+            if (n > 0) @memcpy(sorted.room[0..n], base_group.properties.?[0..n]);
+            sorted.len = n;
+            for (@constCast(map.entries)) |*e| {
+                if (!e.kept) {
+                    const text = try strings.intern(c.kept.table, values, e.value.text);
+                    e.value.text = text[0..e.value.text.len];
+                    e.kept = true;
+                }
+                const property = css.CustomProperty{ .name = try c.keptName(e.number), .value = @ptrCast(e.value.text.ptr) };
+                // Its place among the names, in the order of their text.
+                const items = sorted.items();
+                var low: usize = 0;
+                var high = items.len;
+                const same = while (low < high) {
+                    const mid = (low + high) / 2;
+                    const order = if (items[mid].name == property.name) .eq else std.mem.orderZ(u8, items[mid].name, property.name);
+                    switch (order) {
+                        .eq => {
+                            low = mid;
+                            break true;
+                        },
+                        .lt => low = mid + 1,
+                        .gt => high = mid,
+                    }
+                } else false;
+                if (same) {
+                    items[low].value = property.value;
+                } else {
+                    sorted.len += 1;
+                    const all = sorted.items();
+                    std.mem.copyBackwards(css.CustomProperty, all[low + 1 ..], all[low .. all.len - 1]);
+                    all[low] = property;
+                }
+            }
+            return c.keepGroup(map, h, sorted.items());
+        };
         try c.rankNames();
         const ranks = c.name_ranks.items();
-        var list: List(Ranked) = .{};
-        defer list.deinit(m);
+        const list = &c.group_ranked;
+        list.clear();
+        if (!list.reserve(m, map.count())) return error.OutOfMemory;
         // The map's entries take the texts kept, for its children's, which
         // are copied from them.
-        for (@constCast(map.entries)) |*e| {
+        var entries = map.iterator();
+        while (entries.next()) |entry| {
+            const e = @constCast(entry);
             if (!e.kept) {
                 const text = try strings.intern(c.kept.table, values, e.value.text);
                 e.value.text = text[0..e.value.text.len];
                 e.kept = true;
             }
             const value: [*:0]const u8 = @ptrCast(e.value.text.ptr);
-            if (!list.append(m, .{ .rank = ranks[e.number], .property = .{ .name = try c.keptName(e.number), .value = value } })) return error.OutOfMemory;
+            list.room[list.len] = .{ .rank = ranks[e.number], .property = .{ .name = try c.keptName(e.number), .value = value } };
+            list.len += 1;
         }
         for (c.index.registered.items(), 0..) |r, n| {
             if (r == null or map.find(@intCast(n)) != null) continue;
@@ -3841,8 +4303,6 @@ pub const Cascade = struct {
         // In the order of their names, by their places among all the
         // names: each put in its place where they are many, sorted where
         // they are few.
-        var sorted: List(css.CustomProperty) = .{};
-        defer sorted.deinit(m);
         if (!sorted.reserve(m, list.len)) return error.OutOfMemory;
         if (list.len * 16 >= ranks.len) {
             while (c.group_slots.len < ranks.len) if (!c.group_slots.append(m, 0)) return error.OutOfMemory;
@@ -3860,12 +4320,19 @@ pub const Cascade = struct {
             }.less);
             for (list.items()) |e| _ = sorted.append(m, e.property);
         }
-        const items = try c.kept.listOf(css.CustomProperty).intern(c.kept.table, values, sorted.items());
+        return c.keepGroup(map, h, sorted.items());
+    }
+
+    /// A map's group made of its properties in order, kept with it.
+    fn keepGroup(c: *Cascade, map: *const CustomMap, h: u64, in_order: []const css.CustomProperty) Error!*const css.Custom {
+        const m = c.memory;
+        const values = c.arena.memory();
+        const items = try c.kept.listOf(css.CustomProperty).intern(c.kept.table, values, in_order);
         const group = try c.groups.custom.intern(m, values, &.{
             .count = @intCast(items.len),
             .properties = if (items.len == 0) null else items.ptr,
         });
-        if (empty) {
+        if (map == &empty_customs) {
             c.empty_group = group;
         } else {
             @constCast(map).group = group;
@@ -4084,6 +4551,15 @@ pub const Cascade = struct {
 
 // --- custom properties -----------------------------------------------------------------
 
+/// How deep custom properties naming others are worked out: one that
+/// names its way deeper is invalid (`CustomWork`).
+const custom_work_depth = 64;
+
+/// How many of `CustomWork`'s depths keep the memory they work in from
+/// one value to the next (`Cascade.custom_rooms`): a chain of names
+/// deeper than that is rare, and each deeper one would keep its own.
+const kept_rooms = 4;
+
 const Pending = struct {
     number: u32,
     value: custom.Value,
@@ -4091,12 +4567,16 @@ const Pending = struct {
     /// Its text is the one the styles keep, where it is the parent's.
     kept: bool = false,
 
-    const State = enum { pending, working, done, invalid };
+    /// `absent`: declared `initial`, or `inherit` with nothing to
+    /// inherit - none, over the parent's.
+    const State = enum { pending, working, done, invalid, absent };
 };
 
 /// The element's custom properties worked out, each when first needed.
 const CustomWork = struct {
     cascade: *Cascade,
+    /// The element's own, by number; the others it names are its
+    /// parent's.
     list: []Pending,
     parent: *const CustomMap,
     /// The element's values worked out so far, once its font and colour
@@ -4104,9 +4584,9 @@ const CustomWork = struct {
     builder: ?*computed.Builder = null,
     /// The numbers being worked out, outermost first: a reference back
     /// to one of them is a cycle.
-    stack: [64]u32 = undefined,
+    stack: [custom_work_depth]u32 = undefined,
     depth: usize = 0,
-    in_cycle: [64]bool = undefined,
+    in_cycle: [custom_work_depth]bool = undefined,
 
     fn indexOf(w: *const CustomWork, number: u32) ?usize {
         var low: usize = 0;
@@ -4127,6 +4607,7 @@ const CustomWork = struct {
         switch (entry.state) {
             .done => return entry.value,
             .invalid => return null,
+            .absent => return null,
             .working => {
                 // A cycle: everything from it up the stack is in it.
                 var k = w.depth;
@@ -4144,13 +4625,19 @@ const CustomWork = struct {
             return null;
         }
         entry.state = .working;
+        const c = w.cascade;
+        // Its own room: a value it names is worked out in the next. The
+        // first few are kept from one value to the next, a deeper one
+        // given back at once (`kept_rooms`).
+        const at = w.depth;
+        var own_room: custom.Room = .{};
+        const room = if (at < kept_rooms) &c.custom_rooms[at] else &own_room;
+        defer if (at < kept_rooms) room.trim(c.memory) else room.deinit(c.memory);
         w.stack[w.depth] = entry.number;
         w.in_cycle[w.depth] = false;
         w.depth += 1;
-        const c = w.cascade;
-        var out: List(u8) = .{};
-        defer out.deinit(c.memory);
-        const ok = try custom.substitute(c.memory, entry.value.text, .{ .context = w, .variable = variable }, &out, depth);
+        const ok = try custom.substituteIn(c.memory, room, entry.value.text, .{ .context = w, .variable = variable }, depth);
+        const out = &room.out;
         w.depth -= 1;
         const cycle = w.in_cycle[w.depth];
         if (!ok or cycle) {
@@ -4160,7 +4647,7 @@ const CustomWork = struct {
         // The text kept with the styles.
         const kept = c.arena.memory().alloc(u8, out.len) orelse return error.OutOfMemory;
         @memcpy(kept, out.items());
-        var value = try custom.valueOf(c.memory, kept);
+        var value = try custom.valueIn(c.memory, room, kept);
         // A registered property takes only what its syntax allows, and
         // computes as it says.
         if (c.registeredOf(entry.number)) |r| {
@@ -4193,7 +4680,15 @@ const CustomWork = struct {
         const w: *CustomWork = @ptrCast(@alignCast(context));
         const c = w.cascade;
         const number = c.names.find(name) orelse return null;
-        if (w.indexOf(number)) |i| return w.resolve(@intCast(i), depth + 1);
+        if (w.indexOf(number)) |i| {
+            if (w.list[i].state != .absent) return w.resolve(@intCast(i), depth + 1);
+            return c.initialOf(number);
+        }
+        // The parent's, where it inherits.
+        if (w.parent.find(number)) |value| {
+            const r = c.registeredOf(number);
+            if (r == null or r.?.registration.inherits) return value;
+        }
         return c.initialOf(number);
     }
 };
@@ -4389,4 +4884,5 @@ pub fn disposeSelector(standalone: *Standalone) void {
 
 test {
     _ = @import("tests/cascade.zig");
+    _ = @import("tests/shared_styles.zig");
 }

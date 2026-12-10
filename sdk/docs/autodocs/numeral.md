@@ -8,13 +8,13 @@ Generated from the source by `./zig build autodoc`.
 
 ## Index
 
-- [FormatDouble](#formatdouble) - Writes a double as text: as few digits as read back as the same number, a number of significant digits, or a number of digits after the point.
+- [FormatDouble](#formatdouble) - Writes a double - or a float - as text: as few digits as read back as the same number, a number of significant digits, or a number of digits after the point.
 - [FormatInteger](#formatinteger) - Writes a whole number of 64 bits, signed or not, as its digits.
-- [ParseDouble](#parsedouble) - Reads the number a text starts with, as the double nearest it.
+- [ParseDouble](#parsedouble) - Reads the number a text starts with, as the double nearest it - or the float nearest it, widened to a double.
 
 ## FormatDouble
 
-Writes a double as text: as few digits as read back as the same number, a number of significant digits, or a number of digits after the point.
+Writes a double - or a float - as text: as few digits as read back as the same number, a number of significant digits, or a number of digits after the point.
 
 **SYNOPSIS**
 
@@ -37,7 +37,8 @@ fn FormatDouble(base: *NumeralBase, value: f64, radix: u32, digits: u32, flags: 
 - `flags`: one of `NUMERALF_SHORTEST` (0), `NUMERALF_PRECISION` and
   `NUMERALF_FRACTION`; one of `NUMERALF_AUTOEXPONENT` (0),
   `NUMERALF_EXPONENT` and `NUMERALF_NOEXPONENT`; and
-  `NUMERALF_MINUSZERO`.
+  `NUMERALF_MINUSZERO`, `NUMERALF_SINGLE` (since 1.3) and
+  `NUMERALF_TIEEVEN` (since 1.3).
 - `into`: where the text goes; null to ask only its length.
 - `size`: the room at `into` in bytes, the NUL included.
 
@@ -56,12 +57,32 @@ The digits are those of the number's exact value, rounded once:
 
 - `NUMERALF_SHORTEST` writes as few digits as `ParseDouble` reads
   back as the same double, the nearest to the exact value where
-  several such are as few. A whole number below 2^53 is its digits.
+  several such are as few, a tie to the even one. A whole number
+  below 2^53 is its digits.
 - `NUMERALF_PRECISION` writes `digits` significant digits, a tie
   rounded away from zero; trailing zeros stay.
 - `NUMERALF_FRACTION` writes `digits` digits after the point - none,
   and no point, for 0 -, a tie rounded away from zero, every digit
   before the point written out and never an exponent.
+
+`NUMERALF_TIEEVEN` rounds the tie of `NUMERALF_PRECISION` and
+`NUMERALF_FRACTION` - a value exactly halfway between two numbers of
+the digits asked for - to the one whose last digit is even, as C's
+`printf` does: 0.125 to two places is `0.12`, 2.5 to none `2`, and
+1234565 to six significant digits `1.23456e+6`; a value only near
+halfway rounds to the nearer as before. `NUMERALF_SHORTEST` does not
+look at it.
+
+`NUMERALF_SINGLE` takes the value as a float (f32) widened to a
+double - a double that is none is first rounded to the nearest
+float, a tie to the even one, past the largest an infinity -, and
+`NUMERALF_SHORTEST` writes as few digits as `ParseDouble` with
+`NUMERALPF_SINGLE` reads back as the same float: the digits Ryu and
+Zig's `{d}` and `{e}` write for an f32 (0.1 as a float is `0.1`, not
+`0.10000000149011612`; the largest float `3.4028235e+38`). A whole
+number below 2^24 is its digits; where an exponent is written stays
+as without it. The other two formats write the float's exact value
+as they write a double's.
 
 The text is a `-` for a number below zero, the digits - `0`-`9`, then
 `a`-`z` from 10 - and a point where there is a fraction:
@@ -101,7 +122,13 @@ It takes up to 1 KiB of the caller's stack: 830 bytes on the
 ESP32-P4, 880 on the ESP32-S3, 1040 on x86-64. The longest text is
 written in radix 2 without an exponent: 1077 bytes and the NUL, for
 minus the smallest double. In radix 10 `NUMERALF_SHORTEST` takes at most 25
-bytes, and `NUMERALF_FRACTION` with 101 digits 412.
+bytes, and `NUMERALF_FRACTION` with 101 digits 412; a float's
+fewest digits (`NUMERALF_SINGLE`) take at most 22 bytes, 48 with
+`NUMERALF_NOEXPONENT`.
+
+Before 1.3 the library knows neither `NUMERALF_SINGLE` nor
+`NUMERALF_TIEEVEN` and passes them over: a caller that needs them
+checks the library's revision.
 
 **BUGS**
 
@@ -121,6 +148,10 @@ _ = nb.FormatDouble(2.5, 10, 0, numeral.NUMERALF_FRACTION, &text, text.len);
 // "3"
 _ = nb.FormatDouble(255, 16, 0, 0, &text, text.len);
 // "ff"
+_ = nb.FormatDouble(@as(f32, 0.1), 10, 0, numeral.NUMERALF_SINGLE, &text, text.len);
+// "0.1"
+_ = nb.FormatDouble(0.125, 10, 2, numeral.NUMERALF_FRACTION | numeral.NUMERALF_TIEEVEN, &text, text.len);
+// "0.12"
 ```
 
 ## FormatInteger
@@ -202,7 +233,7 @@ _ = nb.FormatInteger(35, 36, 0, &text, text.len);
 
 ## ParseDouble
 
-Reads the number a text starts with, as the double nearest it.
+Reads the number a text starts with, as the double nearest it - or the float nearest it, widened to a double.
 
 **SYNOPSIS**
 
@@ -220,15 +251,17 @@ fn ParseDouble(base: *NumeralBase, text: [*]const u8, length: usize, radix: u32,
   in it ends the number.
 - `radix`: 2 to 36, or 0 for 10 with the prefixes `flags` allow.
 - `flags`: `NUMERALPF_INTEGER`, `NUMERALPF_PREFIXES`,
-  `NUMERALPF_LEGACYOCTAL` and `NUMERALPF_UNDERSCORES`.
+  `NUMERALPF_LEGACYOCTAL`, `NUMERALPF_UNDERSCORES` and
+  `NUMERALPF_SINGLE` (since 1.3).
 - `used`: where the bytes the number takes are written; null where
   they are not wanted.
 
 **RESULT**
 
-The double nearest the number, a tie to the even one; NaN, with 0 in
-`used`, when the text starts with no number or `radix` is none of
-the above.
+The double nearest the number, a tie to the even one - with
+`NUMERALPF_SINGLE` the float nearest it, a tie to the even one,
+widened to a double; NaN, with 0 in `used`, when the text starts with
+no number or `radix` is none of the above.
 
 **BEHAVIOR**
 
@@ -259,6 +292,17 @@ half the smallest one zero, each with the number's sign.
 The result is the double nearest the exact value of every digit, in
 radix 10 and in the powers of two. In the other radices the digits
 after the first 128 bits' worth only count as being there.
+
+`NUMERALPF_SINGLE` reads the same text, and rounds its exact value
+once to a float's 24 bits (fewer below 2^-126): not the double
+nearest it rounded again, which goes wrong where that double lies
+halfway between two floats and the text does not
+(`3.4028235677973366e38`, just below halfway between the largest
+float and 2^128, is the largest float, though the double nearest it
+is that halfway point). From halfway past the largest float on - the
+tie to the even one - it is an infinity, at half the smallest float
+(2^-150) or below it zero. The float is handed back as the double it
+widens to, which a cast to f32 takes as it is.
 
 **CONTEXT**
 
@@ -296,4 +340,6 @@ const mask = nb.ParseDouble("0xff", 4, 0, 0, null);
 // 255
 const million = nb.ParseDouble("1_000_000", 9, 10, numeral.NUMERALPF_UNDERSCORES, null);
 // 1000000
+const tenth: f32 = @floatCast(nb.ParseDouble("0.1", 3, 10, numeral.NUMERALPF_SINGLE, null));
+// 0.1 as a float: 0.100000001490116119384765625
 ```

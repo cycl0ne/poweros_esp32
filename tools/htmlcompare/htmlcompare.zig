@@ -127,7 +127,10 @@
 //!   `press=ID` (a press in the middle of the element ID), `type=TEXT`
 //!   (its characters as keys), `key=NAME` (`tab`, `enter`, `left`,
 //!   `right`, `up`, `down`, `home`, `end`, `backspace`, `delete`,
-//!   `escape`, `space`, each with `shift-` before it for Shift).
+//!   `escape`, `space`, each with `shift-` before it for Shift),
+//!   `hit=X:Y` (what is at the point X,Y of the page, in pixels, printed
+//!   as Chrome's `elementFromPoint` names it - its `id`, else its tag -,
+//!   with the place in the text found: the text's start, the offset).
 //! - `htmlcompare --fonts DIR [--fallback FILE] --corpus DIR [--detail
 //!   [--sizes]]` - each
 //!   page of the corpus (scripts/fetch-html-corpus.py) laid out at the
@@ -3708,7 +3711,20 @@ fn act(doc: *tree.Doc, page: *page_mod.Page, list: []const u8) !void {
             } else fatal("--act: no key {s}", .{name});
             k |= code;
             _ = try page.key(k);
-        } else fatal("--act: {s}: not press, type or key", .{what});
+        } else if (mem.eql(u8, what, "hit")) {
+            const colon = mem.indexOfScalar(u8, value, ':') orelse fatal("--act: hit={s}: no :", .{value});
+            const x = std.fmt.parseInt(i32, value[0..colon], 10) catch fatal("--act: hit={s}", .{value});
+            const y = std.fmt.parseInt(i32, value[colon + 1 ..], 10) catch fatal("--act: hit={s}", .{value});
+            const got = page.hit(x * 64, y * 64);
+            const found = if (got) |h| h.node else null;
+            var name_buf: [32]u8 = undefined;
+            const name = if (found) |n| tree.attributeValue(n, "id") orelse std.ascii.upperString(&name_buf, tree.nameOf(n)[0..@min(32, tree.nameOf(n).len)]) else "none";
+            // The place in the text found too: its text's start, and the
+            // offset in it.
+            const place = if (got) |h| h.place else sdk.html.Place{};
+            const text: []const u8 = if (place.node) |n| (if (n.kind == tree.TEXT) (if (n.text) |t| mem.span(t) else "") else "") else "";
+            std.debug.print("hit {s} {s} \"{s}\"@{d}\n", .{ value, name, text[0..@min(8, text.len)], place.offset });
+        } else fatal("--act: {s}: not press, type, key or hit", .{what});
     }
 }
 

@@ -133,7 +133,7 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 16,
+    .revision = 17,
     .date = "10.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
@@ -273,6 +273,9 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     const vb = vectorBase(base);
     const vector_lib = vb.lib();
     if (vector_lib.version == 1 and vector_lib.revision < vector_revision) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
+    // numeral.library 1.3 (since 1.17), which reads the float nearest a
+    // number's text.
+    if (numeral.through_library and !numeral.usable(base.opened[3].?)) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
     // The styles are css.library's, opened for the picture: its stacks
     // are given back once no one has it open.
     const css_lib = sys.OpenLibrary(css.CSSNAME, css.CSS_VERSION) orelse return dos.ERROR_INVALID_RESIDENT_LIBRARY;

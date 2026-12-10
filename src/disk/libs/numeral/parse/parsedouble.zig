@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! ParseDouble: the double nearest the number a text starts with.
+//! ParseDouble: the double nearest the number a text starts with, or
+//! the float nearest it.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -10,7 +11,8 @@ const _radix = @import("../radix/_radix.zig");
 const Big = _big.Big;
 const Limb = _big.Limb;
 
-/// Reads the number a text starts with, as the double nearest it.
+/// Reads the number a text starts with, as the double nearest it - or
+/// the float nearest it, widened to a double.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -24,14 +26,16 @@ const Limb = _big.Limb;
 ///   in it ends the number.
 /// - `radix`: 2 to 36, or 0 for 10 with the prefixes `flags` allow.
 /// - `flags`: `NUMERALPF_INTEGER`, `NUMERALPF_PREFIXES`,
-///   `NUMERALPF_LEGACYOCTAL` and `NUMERALPF_UNDERSCORES`.
+///   `NUMERALPF_LEGACYOCTAL`, `NUMERALPF_UNDERSCORES` and
+///   `NUMERALPF_SINGLE` (since 1.3).
 /// - `used`: where the bytes the number takes are written; null where
 ///   they are not wanted.
 ///
 /// RESULT:
-/// The double nearest the number, a tie to the even one; NaN, with 0 in
-/// `used`, when the text starts with no number or `radix` is none of
-/// the above.
+/// The double nearest the number, a tie to the even one - with
+/// `NUMERALPF_SINGLE` the float nearest it, a tie to the even one,
+/// widened to a double; NaN, with 0 in `used`, when the text starts with
+/// no number or `radix` is none of the above.
 ///
 /// BEHAVIOR:
 /// The number is read from the first byte - white space before it is no
@@ -61,6 +65,17 @@ const Limb = _big.Limb;
 /// The result is the double nearest the exact value of every digit, in
 /// radix 10 and in the powers of two. In the other radices the digits
 /// after the first 128 bits' worth only count as being there.
+///
+/// `NUMERALPF_SINGLE` reads the same text, and rounds its exact value
+/// once to a float's 24 bits (fewer below 2^-126): not the double
+/// nearest it rounded again, which goes wrong where that double lies
+/// halfway between two floats and the text does not
+/// (`3.4028235677973366e38`, just below halfway between the largest
+/// float and 2^128, is the largest float, though the double nearest it
+/// is that halfway point). From halfway past the largest float on - the
+/// tie to the even one - it is an infinity, at half the smallest float
+/// (2^-150) or below it zero. The float is handed back as the double it
+/// widens to, which a cast to f32 takes as it is.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -92,6 +107,8 @@ const Limb = _big.Limb;
 /// // 255
 /// const million = nb.ParseDouble("1_000_000", 9, 10, numeral.NUMERALPF_UNDERSCORES, null);
 /// // 1000000
+/// const tenth: f32 = @floatCast(nb.ParseDouble("0.1", 3, 10, numeral.NUMERALPF_SINGLE, null));
+/// // 0.1 as a float: 0.100000001490116119384765625
 /// ```
 pub fn ParseDouble(_: *NumeralBase, text: [*]const u8, length: usize, radix: u32, flags: u32, used: ?*usize) f64 {
     const source: Text = .{ .bytes = text, .length = length };
@@ -170,6 +187,7 @@ fn failed() Reading {
 /// decimal digits, a digit past them kept as a half below the last.
 fn read(source: Text, radix_wanted: u32, flags: u32, room: []Limb, long: bool) Reading {
     const integer = flags & numeral.NUMERALPF_INTEGER != 0;
+    const float = if (flags & numeral.NUMERALPF_SINGLE != 0) _big.single else _big.double;
     var separator: u32 = if (flags & numeral.NUMERALPF_UNDERSCORES != 0) '_' else 256;
     var radix = radix_wanted;
     var index: usize = 0;
@@ -340,17 +358,18 @@ fn read(source: Text, radix_wanted: u32, flags: u32, room: []Limb, long: bool) R
         const top = power + @as(i64, digit_count) * radix_bits;
         if (top >= 1024 + radix_bits) return finished(infinity_bits, negative, index);
         if (top <= -1075) return finished(0, negative, index);
-        mantissa = _big.roundToDouble(&double_exponent, &number, @intCast(-power), .nearest_even);
+        mantissa = _big.roundToFloat(&double_exponent, &number, @intCast(-power), float, .nearest_even);
     } else {
         power -= after_point;
         const top = power + digit_count;
         if (top >= _radix.max_exponent[radix - 2] + 1) return finished(infinity_bits, negative, index);
         if (top <= _radix.min_exponent[radix - 2]) return finished(0, negative, index);
-        mantissa = _big.mulPowRoundToDouble(&double_exponent, &number, radix_odd, radix_shift, @intCast(power), halved, .nearest_even);
+        mantissa = _big.mulPowRoundToFloat(&double_exponent, &number, radix_odd, radix_shift, @intCast(power), halved, float, .nearest_even);
     }
+    // A float is a normal double: the last two never hold for one.
     if (mantissa == 0) {
         bits = 0;
-    } else if (double_exponent > 1024) {
+    } else if (double_exponent > float.max_exponent) {
         bits = infinity_bits;
     } else if (double_exponent < -1073) {
         bits = 0;

@@ -2445,8 +2445,14 @@ element makes no box - `display: none`, `display: contents`, in a
 A block's or an inline block's border box; for an inline element,
 its parts on every line joined - each the height of its font with
 its paddings and borders -, with the blocks that split it, where it
-holds any, in between. The edges fall on whole pixels as a browser
-puts them when it draws.
+holds any, in between. The ellipsis a line ends with - a clamp's,
+`text-overflow`'s - is one of those parts where it is put after
+what the element holds and neither the element nor one between has
+a background, border, padding, margin, outline or position of its
+own, as Chrome measures it; a `<br>` that ends such a line has that
+ellipsis's box, and none elsewhere (since 1.56). Lines a
+`line-clamp` hides are none. The edges fall on whole pixels as a
+browser puts them when it draws.
 
 **CONTEXT**
 

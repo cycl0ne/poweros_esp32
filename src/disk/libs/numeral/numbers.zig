@@ -20,32 +20,38 @@
 //!
 //! - `read`: a whole text as one decimal number - a sign, digits with a
 //!   point among them, an exponent, or `Infinity` -, null for anything
-//!   else; `readSingle` the same as a float, the float nearest the text.
+//!   else; `readSingle` the same as a float, the float nearest the text
+//!   (`NUMERALPF_SINGLE`).
 //! - `shortest`: a double as ECMAScript writes it, the fewest digits that
 //!   read back as the same double (HTML's "best representation of the
 //!   number as a floating-point number").
 //! - `decimal`: a double as the fewest digits that read back as it, never
 //!   with an exponent - every zero written out -, minus zero `-0`;
 //!   `decimalSingle` a float as the fewest digits that read back as the
-//!   same float, in the same form: what Zig's `{d}` wrote for either.
+//!   same float (`NUMERALF_SINGLE`), in the same form: what Zig's `{d}`
+//!   wrote for either.
 //! - `fixed`: a number with a number of digits after the point;
-//!   `fixedSingle` a float as Zig's `{d:.N}` wrote it.
+//!   `fixedSingle` a float as Zig's `{d:.N}` wrote it, its fewest digits
+//!   rounded at the last place.
 //! - `significant`: a number's first significant digits, a tie to the
-//!   even one, as C's `printf` rounds (css's `%g`).
+//!   even one, as C's `printf` rounds (css's `%g`; `NUMERALF_TIEEVEN`).
 //! - `bufPrint`: `std.fmt.bufPrint` with the floats in it written as Zig
 //!   wrote them, by the library.
 //!
-//! What the library rounds to a double, `readSingle` rounds once more to
-//! a float, and decides the one case that rounding twice gets wrong - a
-//! double halfway between two floats - by the text's own digits; the
-//! fewest digits of a float are found by asking for one significant digit
-//! after another until they read back as the float (`decimalSingle`).
+//! The float forms and `significant` ask for numeral.library 1.3's
+//! `NUMERALF_SINGLE`, `NUMERALPF_SINGLE` and `NUMERALF_TIEEVEN`, which
+//! an older library passes over: a library that builds this in hands
+//! the numeral.library its init opened to `usableBase`, which refuses
+//! one before 1.3, and a class that has it opened for it checks it with
+//! `usable`.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const sdk = @import("sdk");
+const exec = sdk.exec;
 const numeral = sdk.numeral;
 const NumeralBase = sdk.interface.numeral.NumeralBase;
+const ExecBase = sdk.interface.exec.ExecBase;
 
 /// Whether the calls go through numeral.library's jump table: on the
 /// machine. On the host numeral's own code is built in.
@@ -55,6 +61,29 @@ pub const through_library = builtin.os.tag == .freestanding;
 /// long as that is there: set in its init (or its class's), cleared at
 /// its expunge. Not used on the host.
 pub var base: ?*NumeralBase = null;
+
+/// The revision of numeral.library (version 1) these calls need: 1.3,
+/// whose `NUMERALF_SINGLE`, `NUMERALPF_SINGLE` and `NUMERALF_TIEEVEN`
+/// the float forms and `significant` ask for.
+pub const revision = 3;
+
+/// Whether `lib`, numeral.library as a class's `opens` opened it, is
+/// new enough for these calls: version 1 at `revision` at least, or a
+/// later version.
+pub fn usable(lib: *const exec.Library) bool {
+    return lib.version > 1 or lib.revision >= revision;
+}
+
+/// `lib`, numeral.library as an init opened it, as the base for these
+/// calls, for the init to put in `base`: null - and `lib` closed again -
+/// where it is older than `revision`.
+pub fn usableBase(sys: *ExecBase, lib: *exec.Library) ?*NumeralBase {
+    if (!usable(lib)) {
+        sys.CloseLibrary(lib);
+        return null;
+    }
+    return @ptrCast(lib);
+}
 
 /// numeral's own code, on the host.
 const own = if (through_library) struct {} else struct {
@@ -114,194 +143,26 @@ pub fn read(text: []const u8) ?f64 {
 }
 
 /// `text`, all of it, as `read` takes it, the float nearest it: rounded
-/// once, a tie to the even one.
+/// once from its digits, a tie to the even one (`NUMERALPF_SINGLE`).
 pub fn readSingle(text: []const u8) ?f32 {
-    return single(read(text) orelse return null, text);
+    if (text.len == 0) return null;
+    var used: usize = 0;
+    const value = parseDouble(text, 10, numeral.NUMERALPF_SINGLE, &used);
+    if (used != text.len) return null;
+    return @floatCast(value);
 }
 
 /// The float nearest the number `text` writes (as `read` takes it),
-/// `wide` being the double nearest it, as `read` answered. Rounding the
-/// double again is right but where the double lies exactly halfway
-/// between two floats and the text does not: then the text's digits say
-/// which way.
+/// `wide` being the double nearest it, as `read` answered: `wide` itself
+/// where it is a float - the text then lies far nearer it than halfway
+/// to the next -, else the text read again as a float
+/// (`NUMERALPF_SINGLE`): rounding the double again goes wrong where it
+/// lies just halfway between two floats and the text does not.
 pub fn single(wide: f64, text: []const u8) f32 {
     const narrow: f32 = @floatCast(wide);
-    const halfway = halfwayOf(wide) orelse return narrow;
-    const below: f32 = @floatCast(halfway[0]);
-    const above: f32 = if (halfway[1] > std.math.floatMax(f32)) std.math.inf(f32) else @floatCast(halfway[1]);
-    return switch (compareText(text, @abs(wide))) {
-        .lt => if (wide < 0) -below else below,
-        .gt => if (wide < 0) -above else above,
-        .eq => narrow,
-    };
+    if (@as(f64, narrow) == wide) return narrow;
+    return @floatCast(parseDouble(text, 10, numeral.NUMERALPF_SINGLE, null));
 }
-
-/// The two floats `wide` lies halfway between, in its size - the one above
-/// the largest float being 2^128 -; null when it does not.
-fn halfwayOf(wide: f64) ?[2]f64 {
-    const size = @abs(wide);
-    if (!std.math.isFinite(size) or size == 0) return null;
-    // The float nearest, toward zero.
-    var low: f32 = @floatCast(@min(size, std.math.floatMax(f32)));
-    if (@as(f64, low) > size) low = std.math.nextAfter(f32, low, 0);
-    if (@as(f64, low) == size) return null;
-    const next = std.math.nextAfter(f32, low, std.math.inf(f32));
-    const high: f64 = if (std.math.isInf(next)) 0x1p128 else next;
-    // Exact: both have 24 bits, and their halves fit a double's 53.
-    if ((@as(f64, low) + high) / 2 != size) return null;
-    return .{ low, high };
-}
-
-/// How the number `text` writes (as `read` takes it) stands to `value`,
-/// a double halfway between two floats, both without their sign: by
-/// their decimal digits, every one of `value`'s (`exactText`).
-fn compareText(text: []const u8, value: f64) std.math.Order {
-    var room: [exact_room]u8 = undefined;
-    const exact = exactText(value, &room) orelse return .eq;
-    var a = Digits.ofText(text);
-    var b = Digits.ofText(exact);
-    a.trim();
-    b.trim();
-    if (a.count == 0 or b.count == 0) return std.math.order(a.count, b.count);
-    if (a.point != b.point) return std.math.order(a.point, b.point);
-    var at: usize = 0;
-    while (at < @max(a.count, b.count)) : (at += 1) {
-        const x = a.digit(at);
-        const y = b.digit(at);
-        if (x != y) return std.math.order(x, y);
-    }
-    return .eq;
-}
-
-/// The room `exactText` needs: the 113 digits of the longest double
-/// halfway between two floats (below 2^25 * 5^150) and its exponent.
-const exact_room = 128;
-
-/// Every decimal digit of `value`, a double halfway between two floats,
-/// and the power of ten after them - `<digits>` or `<digits>e-<n>`, as
-/// `Digits.ofText` reads them -, worked out here: below 2^-109 such a
-/// double has more than the `numeral.NUMERAL_MAXDIGITS` the library
-/// writes. A mantissa m times 2^-n is m times 5^n over 10^n. Null where
-/// they do not fit `room`, which no such double needs.
-fn exactText(value: f64, room: *[exact_room]u8) ?[]const u8 {
-    const bits: u64 = @bitCast(@abs(value));
-    const exponent_bits: i32 = @intCast(bits >> 52);
-    var mantissa = bits & ((1 << 52) - 1);
-    var exponent: i32 = exponent_bits - 1075;
-    if (exponent_bits == 0) exponent = -1074 else mantissa |= 1 << 52;
-    if (mantissa == 0) {
-        room[0] = '0';
-        return room[0..1];
-    }
-    const zeros: u6 = @intCast(@ctz(mantissa));
-    mantissa >>= zeros;
-    exponent += zeros;
-    // The digits, the lowest first, multiplied by 5 (or 2) once for each
-    // power of two below (above) 1.
-    var digits: [exact_room]u8 = undefined;
-    var count: usize = 0;
-    while (mantissa > 0) : (mantissa /= 10) {
-        digits[count] = @intCast(mantissa % 10);
-        count += 1;
-    }
-    const factor: u32 = if (exponent < 0) 5 else 2;
-    var times = @abs(exponent);
-    while (times > 0) : (times -= 1) {
-        var carry: u32 = 0;
-        for (digits[0..count]) |*digit| {
-            const product = @as(u32, digit.*) * factor + carry;
-            digit.* = @intCast(product % 10);
-            carry = product / 10;
-        }
-        if (carry == 0) continue;
-        if (count == digits.len) return null;
-        digits[count] = @intCast(carry);
-        count += 1;
-    }
-    var out = Out{ .room = room };
-    var at = count;
-    while (at > 0) {
-        at -= 1;
-        out.put('0' + digits[at]);
-    }
-    if (exponent < 0) {
-        var power: [8]u8 = undefined;
-        out.text(std.fmt.bufPrint(&power, "e-{d}", .{-exponent}) catch return null);
-    }
-    return out.done();
-}
-
-/// A decimal number's significant digits as written: 0.`digits` times
-/// 10^`point`.
-const Digits = struct {
-    text: []const u8 = "",
-    /// Where in `text` each digit is: the digits are the text's bytes
-    /// from `first` on, a point passed over.
-    first: usize = 0,
-    count: usize = 0,
-    point: i64 = 0,
-    /// The index in `text` of the point; past the digits for none.
-    dot: usize = 0,
-
-    /// The digits of a text `read` takes, or the library wrote: a sign,
-    /// digits and a point, an exponent.
-    fn ofText(written: []const u8) Digits {
-        var d = Digits{ .text = written };
-        var at: usize = 0;
-        if (at < written.len and (written[at] == '+' or written[at] == '-')) at += 1;
-        // Leading zeros, before and after the point, are no digits.
-        var point: i64 = 0;
-        var seen_point = false;
-        while (at < written.len) : (at += 1) {
-            if (written[at] == '0') {
-                if (seen_point) point -= 1;
-            } else if (written[at] == '.' and !seen_point) {
-                seen_point = true;
-            } else break;
-        }
-        d.first = at;
-        d.dot = written.len;
-        while (at < written.len) : (at += 1) {
-            const c = written[at];
-            if (c >= '0' and c <= '9') {
-                d.count += 1;
-                if (!seen_point) point += 1;
-            } else if (c == '.' and !seen_point) {
-                seen_point = true;
-                d.dot = at;
-            } else break;
-        }
-        if (at < written.len and (written[at] == 'e' or written[at] == 'E')) {
-            at += 1;
-            var negative = false;
-            if (at < written.len and (written[at] == '+' or written[at] == '-')) {
-                negative = written[at] == '-';
-                at += 1;
-            }
-            var exponent: i64 = 0;
-            while (at < written.len and written[at] >= '0' and written[at] <= '9') : (at += 1) {
-                exponent = @min(exponent * 10 + (written[at] - '0'), 1 << 40);
-            }
-            point += if (negative) -exponent else exponent;
-        }
-        if (d.count == 0) point = 0;
-        d.point = point;
-        return d;
-    }
-
-    /// Digit `n`, '0' past the last.
-    fn digit(d: *const Digits, n: usize) u8 {
-        if (n >= d.count) return '0';
-        const index = d.first + n + @intFromBool(d.dot < d.first + n + 1);
-        return d.text[index];
-    }
-
-    /// The zeros at the end taken off.
-    fn trim(d: *Digits) void {
-        while (d.count > 0 and d.digit(d.count - 1) == '0') d.count -= 1;
-        if (d.count == 0) d.point = 0;
-    }
-};
 
 // --- writing -----------------------------------------------------------------
 
@@ -346,17 +207,17 @@ fn special(nan: bool, negative: bool, room: []u8) ?[]const u8 {
 /// Null where it does not fit `room` (the longest is 48 bytes).
 pub fn decimalSingle(value: f32, room: []u8) ?[]const u8 {
     if (!std.math.isFinite(value)) return special(std.math.isNan(value), std.math.signbit(value), room);
-    var out = Out{ .room = room };
-    if (std.math.signbit(value)) out.put('-');
-    const size = @abs(value);
-    if (size == 0) {
-        out.put('0');
-        return out.done();
-    }
-    const found = fewest(size);
-    out.plain(found.digits[0..found.count], found.exponent);
-    return out.done();
+    // The library puts a NUL after the text: written aside, so that a
+    // room of the text's length is enough.
+    var aside: [single_room]u8 = undefined;
+    const text = write(value, 0, numeral.NUMERALF_SHORTEST | numeral.NUMERALF_SINGLE | numeral.NUMERALF_NOEXPONENT | numeral.NUMERALF_MINUSZERO, &aside).?;
+    if (text.len > room.len) return null;
+    @memcpy(room[0..text.len], text);
+    return room[0..text.len];
 }
+
+/// The room of `decimalSingle`'s longest text, 48 bytes, and the NUL.
+const single_room = 49;
 
 /// A float with `places` digits after the point - none, and no point,
 /// for 0 -, as Zig's `{d:.N}` writes a float: its fewest digits
@@ -368,7 +229,7 @@ pub fn fixedSingle(value: f32, places: u32, room: []u8) ?[]const u8 {
     var out = Out{ .room = room };
     if (std.math.signbit(value)) out.put('-');
     const size = @abs(value);
-    var found = if (size == 0) Scientific.lone('0', 0) else fewest(size);
+    var found = if (size == 0) Scientific.lone('0', 0) else Scientific.fewest(size);
     // The digits kept: those down to the last place.
     const kept: i64 = @as(i64, found.exponent) + 1 + places;
     if (kept < found.count) {
@@ -435,13 +296,11 @@ fn unescaped(comptime text: []const u8) []const u8 {
 
 /// `value`'s first `count` significant digits (1 to 17) rounded once
 /// from its exact value, a tie to the even one - as C's `printf` rounds
-/// -: d.ddd times 10^`exponent`, its sign aside. `value` finite and not
-/// zero.
+/// (`NUMERALF_TIEEVEN`) -: d.ddd times 10^`exponent`, its sign aside.
+/// `value` finite and not zero.
 pub fn significant(value: f64, count: u8) Scientific {
-    const nearest = Scientific.of(@abs(value), count);
-    // The library rounds a tie away from zero.
-    if (tieAt(value, count) and !nearest.even()) return nearest.down();
-    return nearest;
+    var room: [32]u8 = undefined;
+    return Scientific.ofText(write(@abs(value), count, numeral.NUMERALF_PRECISION | numeral.NUMERALF_EXPONENT | numeral.NUMERALF_TIEEVEN, &room).?);
 }
 
 /// A number's significant digits: d.ddd times 10^`exponent`.
@@ -457,11 +316,16 @@ pub const Scientific = struct {
         return s;
     }
 
-    /// `count` significant digits of `value`, rounded once, a tie away
-    /// from zero.
-    fn of(value: f64, count: u8) Scientific {
+    /// The fewest significant digits that read back as `size`, a float
+    /// above zero (`NUMERALF_SINGLE`).
+    fn fewest(size: f32) Scientific {
         var room: [32]u8 = undefined;
-        const written = write(value, count, numeral.NUMERALF_PRECISION | numeral.NUMERALF_EXPONENT, &room).?;
+        return ofText(write(size, 0, numeral.NUMERALF_SHORTEST | numeral.NUMERALF_SINGLE | numeral.NUMERALF_EXPONENT, &room).?);
+    }
+
+    /// The digits of a number the library wrote with an exponent,
+    /// `d.ddde+x`, its sign aside.
+    fn ofText(written: []const u8) Scientific {
         var s = Scientific{};
         var at: usize = 0;
         while (at < written.len and written[at] != 'e') : (at += 1) {
@@ -490,119 +354,7 @@ pub const Scientific = struct {
         next.exponent += 1;
         return next;
     }
-
-    /// One less in the last digit; the digits stay as many.
-    fn down(s: Scientific) Scientific {
-        var next = s;
-        var at: usize = next.count;
-        while (at > 0) {
-            at -= 1;
-            if (next.digits[at] != '0') {
-                next.digits[at] -= 1;
-                break;
-            }
-            next.digits[at] = '9';
-        }
-        if (next.digits[0] == '0') {
-            // 1000 less one: 9999 of a power of ten lower, one digit fewer
-            // kept as many by a 9 more.
-            std.mem.copyForwards(u8, next.digits[0 .. next.count - 1], next.digits[1..next.count]);
-            next.digits[next.count - 1] = '9';
-            next.exponent -= 1;
-        }
-        return next;
-    }
-
-    /// The float the digits read as.
-    fn single(s: *const Scientific) f32 {
-        var room: [32]u8 = undefined;
-        room[0] = s.digits[0];
-        room[1] = '.';
-        @memcpy(room[2..][0 .. s.count - 1], s.digits[1..s.count]);
-        const written = std.fmt.bufPrint(room[s.count + 1 ..], "e{d}", .{s.exponent}) catch unreachable;
-        return readSingle(room[0 .. s.count + 1 + written.len]).?;
-    }
-
-    fn even(s: *const Scientific) bool {
-        return (s.digits[s.count - 1] - '0') % 2 == 0;
-    }
 };
-
-/// The fewest significant digits that read back as `size`, a float above
-/// zero: one, two, ... of its exact value, rounded, until they do - nine
-/// always do. Where the value lies just halfway between two such, the
-/// even one; at a power of two, whose float below is nearer than the one
-/// above, the digits above where those below are too far.
-fn fewest(size: f32) Scientific {
-    const value: f64 = size;
-    var count: u8 = 1;
-    while (count < 9) : (count += 1) {
-        var nearest = Scientific.of(value, count);
-        var other: ?Scientific = null;
-        if (tieAt(value, count)) {
-            // Rounded away from zero; the even one first.
-            const toward = nearest.down();
-            if (nearest.even()) {
-                other = toward;
-            } else {
-                other = nearest;
-                nearest = toward;
-            }
-        }
-        const back = nearest.single();
-        if (back == size) return nearest;
-        if (other) |o| {
-            if (o.single() == size) return o;
-        }
-        if (@as(u32, @bitCast(size)) & 0x7FFFFF == 0 and back < size) {
-            const above = nearest.up();
-            if (above.single() == size) return above;
-        }
-    }
-    return Scientific.of(value, 9);
-}
-
-/// Whether `value`'s exact digits are `count` and a 5 after them, so
-/// that it lies just halfway between two numbers of `count` significant
-/// digits.
-fn tieAt(value: f64, count: u32) bool {
-    const bits: u64 = @bitCast(@abs(value));
-    const exponent_bits: i32 = @intCast(bits >> 52);
-    var mantissa = bits & ((1 << 52) - 1);
-    var exponent: i32 = exponent_bits - 1075;
-    if (exponent_bits == 0) exponent = -1074 else mantissa |= 1 << 52;
-    if (mantissa == 0) return false;
-    const zeros: u6 = @intCast(@ctz(mantissa));
-    mantissa >>= zeros;
-    exponent += zeros;
-    // The digits before the zeros the value ends in, no more than `count`
-    // and the 5: below 1, mantissa * 2^exponent is mantissa *
-    // 5^-exponent / 10^-exponent; a whole number, an odd mantissa times
-    // 2^exponent, ends in a 5 after its zeros only where the mantissa
-    // holds 5^exponent - each 2 a 10 with one -, and is mantissa /
-    // 5^exponent times 10^exponent.
-    var limit: u128 = 1;
-    for (0..count + 1) |_| limit *= 10;
-    var product: u128 = mantissa;
-    if (exponent > 0) {
-        // An odd mantissa below 2^53 holds 5 no more than 22 times.
-        if (exponent > 22) return false;
-        var fives: u64 = 1;
-        for (0..@intCast(exponent)) |_| fives *= 5;
-        if (mantissa % fives != 0) return false;
-        product = mantissa / fives;
-    }
-    if (product >= limit) return false;
-    var left = @max(-exponent, 0);
-    while (left > 0) : (left -= 1) {
-        product *= 5;
-        if (product >= limit) return false;
-    }
-    if (product % 10 != 5) return false;
-    var length: u32 = 0;
-    while (product > 0) : (product /= 10) length += 1;
-    return length == count + 1;
-}
 
 /// Bytes put into a room, counted past it.
 const Out = struct {
@@ -612,28 +364,6 @@ const Out = struct {
     fn put(out: *Out, c: u8) void {
         if (out.len < out.room.len) out.room[out.len] = c;
         out.len += 1;
-    }
-
-    fn zeros(out: *Out, n: i64) void {
-        var left = n;
-        while (left > 0) : (left -= 1) out.put('0');
-    }
-
-    /// Digits d.ddd times 10^`exponent`, without an exponent.
-    fn plain(out: *Out, digits: []const u8, exponent: i32) void {
-        const whole: i64 = @as(i64, exponent) + 1;
-        if (whole <= 0) {
-            out.put('0');
-            out.put('.');
-            out.zeros(-whole);
-            for (digits) |c| out.put(c);
-            return;
-        }
-        for (digits, 0..) |c, i| {
-            if (i == whole) out.put('.');
-            out.put(c);
-        }
-        out.zeros(whole - @as(i64, @intCast(digits.len)));
     }
 
     /// Digits d.ddd times 10^`exponent` with `count` digits after the

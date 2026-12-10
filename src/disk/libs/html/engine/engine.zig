@@ -83,9 +83,12 @@ test {
     _ = @import("tests/align_content_block.zig");
     _ = @import("tests/align_insets.zig");
     _ = @import("tests/webkit_box.zig");
+    _ = @import("tests/webkit_line_clamp.zig");
     _ = @import("tests/fieldset_chrome.zig");
+    _ = @import("tests/fragment_columns.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
+    _ = @import("tests/paint_order.zig");
     _ = @import("tests/borders.zig");
     _ = @import("tests/page.zig");
 }

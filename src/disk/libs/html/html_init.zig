@@ -138,7 +138,86 @@ pub const LIBRARY_VERSION = 1;
 /// without a list sorted at each paint. Inline SVG's numbers written
 /// whole however long they are (a matrix of six tiny floats was
 /// dropped).
-pub const LIBRARY_REVISION = 55;
+/// 56: numeral.library 1.3 needed - the init refuses an older one:
+/// floats read and written by its NUMERALPF_SINGLE and NUMERALF_SINGLE,
+/// the same digits as before; MathML's length attributes read by
+/// numeral.library.
+/// A border of `inset`, `outset`, `groove` or `ridge` in currentcolor
+/// or a colour made from it shaded from css.library's `border_three_d`
+/// (#EEEEEE put in for currentcolor), as Chrome 158 paints it outside
+/// tables, not for outlines, column rules or animated colours; that
+/// colour turned with the sides in vertical writing, and only repainted
+/// on a restyle.
+/// Blocks that begin a formatting context of their own - flow roots,
+/// scroll containers and overflow: clip, tables, fieldsets, multi-
+/// column, flex and grid containers, buttons and fields as blocks -
+/// painted in their stacking context's phases as Chrome 158 paints
+/// them: their backgrounds and scroll bars with the blocks', their
+/// lines over all of them, their outlines with the others' over all,
+/// within their clips; flex, grid and -webkit-box items, inline blocks
+/// and floats painted whole. A table's outline round its captions, a
+/// cell's drawn. What is at a point found in Chrome's order: scroll
+/// bars and lines first - a line box from where what is on it begins to
+/// where it ends, a later block's before an earlier one's inline block
+/// -, then the floats, then the blocks' backgrounds, the later first; a
+/// scroll corner with its box's background; no resizer on ::before and
+/// ::after.
+/// Columns break what Chrome 158 breaks: floats (pushed whole where
+/// they may not break, unless at a column's top), flex containers (each
+/// row of items broken on its own, column flex boxes as blocks), grids
+/// (rows of items, rows given as lengths not grown, an item stretched
+/// over its area keeping that height unless what it holds reaches past
+/// its row) and tables (rows as units, thead and tfoot not repeated); a
+/// margin at a break cut off; a box broken before its block-end border
+/// and padding ends where its content does, those alone in the next
+/// column (a last resort, never while balancing); box-decoration-break:
+/// clone draws them on every piece. A broken box's
+/// getBoundingClientRect joins its pieces as Chrome's does, hit testing
+/// finds them in their columns, and what is positioned absolutely in
+/// columns higher than the rest is found and measured where it is
+/// painted (css-break 277 -> 531 reftests).
+/// An `<img>` whose picture cannot be had shown as Chrome 158 shows it:
+/// the icon of a broken picture (Chromium's) and its alt text - its
+/// title for want of one - in a box of their own on the line; given a
+/// size and saying nothing, a frame of that size with a light grey
+/// border and the icon, neither under 18 pixels; nothing where it names
+/// a picture and its alt is empty; naming none and saying nothing, a
+/// light grey line a pixel wide inside it; an `<input type=image>` the
+/// same, with its alt, its value or "Submit". An `<img>` monolithic in
+/// columns, whatever it shows; what a block that clones its decorations
+/// holds broken across columns between them, as Chrome 158 breaks it.
+/// An inline block's baseline its last line's where what it holds clips
+/// its overflow, the bottom of a scroll container in it where that is
+/// last, none of an orthogonal flow's, and a clamped block's that of
+/// the last line it keeps, as Blink has them.
+/// `-webkit-line-clamp` as Chrome 158 clamps, Blink's legacy line
+/// clamp: the block holding the line it clamps at, and each block it is
+/// in up to the one clamping, end there - their end padding and border
+/// kept, no margin at their end -, that line ending with the ellipsis
+/// where anything in the flow follows it, else nothing clamped; the
+/// lines and blocks after it laid out where they follow, drawn, found
+/// and measured, and scrolled to past the clamping block's end; a block
+/// in the flow laid out after it ending after its first line or block,
+/// floats and flow roots not counted (`line-clamp` still hides them as
+/// CSS Overflow 4 has it).
+/// A multi-column container's breaks sorted stably in O(n log n), and
+/// kept across its columns where the flow was pushed down alike rather
+/// than gathered again for each column; balanced columns of boxes side
+/// by side laid out again the higher where they came out in more
+/// columns than there are, as Blink stretches them; a box broken across
+/// columns laid out afresh when it is laid out again, not pushed down
+/// twice. Outlines of nested boxes drawn within their clips once each.
+/// Boxes and pictures of huge sizes laid out, painted and found without
+/// overflowing.
+/// The ellipsis a line ends with - a clamp's, `text-overflow`'s - one
+/// of the rectangles of what it is put after, as Chrome 158 measures it
+/// in NodeBox: a `<br>`'s, which has no box but that, and those of the
+/// inline elements around it with no background, border, padding,
+/// margin, outline or position of their own; a clamp's put where that
+/// ends, as Blink places it - after the `<br>` past the inline boxes
+/// ended before it, else after the last text, over an inline box's end
+/// padding -; the lines a `line-clamp` hides none of an element's box.
+pub const LIBRARY_REVISION = 56;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -148,7 +227,7 @@ pub const LIBRARY_VERSION_STRING =
 /// The base filled in.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const base = _base.htmlBase(lib);
-    if (numeral.through_library) numeral.base = @ptrCast(sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null);
+    if (numeral.through_library) numeral.base = numeral.usableBase(sys_base, sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null) orelse return null;
     const header = lib.*;
     base.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
     lib.revision = LIBRARY_REVISION;

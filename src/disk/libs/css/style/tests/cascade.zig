@@ -1961,3 +1961,397 @@ test "the legacy flex box's properties (1.28) as Chrome 158 has them: none inher
         c.freeTransitions(t.transitions);
     }
 }
+
+test "colours made from currentcolor (1.29) as Chrome 158 has them: light-dark()'s branch of currentcolor is currentcolor; via_current where currentcolor is in it, border_three_d what #EEEEEE put in for it gives; a border's colour an animation shows neither" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes same { from { border-color: currentcolor } to { border-color: currentcolor } }
+        \\@keyframes mixed { from { border-color: currentcolor } to { border-color: red } }
+        \\div { color: rgb(0 0 255); border: 4px outset }
+        \\.ld { border-color: light-dark(currentcolor, red) }
+        \\.ld2 { border-color: light-dark(red, currentcolor) }
+        \\.dark { color-scheme: dark }
+        \\.mix100 { border-color: color-mix(in srgb, currentcolor 100%, red 0%) }
+        \\.mix50 { border-color: color-mix(in srgb, currentcolor 50%, red) }
+        \\.swap { border-color: rgb(from currentcolor b g r) }
+        \\.oklch { border-color: oklch(from currentcolor l c h) }
+        \\.half { border-color: color(from currentcolor srgb r g b / 0.5) }
+        \\.plain { border-color: color-mix(in srgb, blue 50%, red) }
+        \\.text { color: light-dark(currentcolor, red) }
+        \\.same { animation: same 1s linear }
+        \\.mixed { animation: mixed 1s linear }
+        \\.tr { color: red; border: 4px outset light-dark(currentcolor, green); transition: border-color 1s }
+        \\.tr.blue { color: rgb(0 0 255) }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const Case = struct { []const u8, []const [*:0]const u8, u32, bool, bool, u32 };
+    const grey: u32 = 0xFFEEEEEE;
+    const cases = [_]Case{
+        .{ "plain currentcolor", &.{}, blue, true, false, grey },
+        .{ "light-dark, light", &.{"ld"}, blue, true, false, grey },
+        .{ "light-dark, dark", &.{ "ld", "dark" }, red, false, false, red },
+        .{ "light-dark's second, light", &.{"ld2"}, red, false, false, red },
+        .{ "light-dark's second, dark", &.{ "ld2", "dark" }, blue, true, false, grey },
+        .{ "color-mix of currentcolor alone", &.{"mix100"}, blue, false, true, grey },
+        .{ "color-mix half and half", &.{"mix50"}, purple, false, true, grey_and_red },
+        .{ "its channels the other way round", &.{"swap"}, red, false, true, grey },
+        .{ "through oklch", &.{"oklch"}, blue, false, true, grey },
+        .{ "half transparent", &.{"half"}, 0x800000FF, false, true, 0x80EEEEEE },
+        .{ "no currentcolor", &.{"plain"}, purple, false, false, purple },
+    };
+    const c = page.cascade;
+    for (cases) |case| {
+        c.restart();
+        const e = css.Element{ .name = "div", .classes = case[1].ptr, .class_count = @intCast(case[1].len), .flags = .{ .root = true } };
+        const edges = (try styleAlone(c, &e)).edges;
+        const got = edges.border_color[0];
+        if (got.argb != case[2] or got.current != case[3] or got.via_current != case[4] or (got.made != 0) != case[4] or edges.border_three_d[0] != case[5]) {
+            std.debug.print("{s}: 0x{X:0>8} current {} via_current {} made {} three_d 0x{X:0>8}\n", .{ case[0], got.argb, got.current, got.via_current, got.made, edges.border_three_d[0] });
+            return error.TestExpectedEqual;
+        }
+    }
+
+    // `color: light-dark(currentcolor, ...)` is the parent's colour.
+    c.restart();
+    const tree = [_]Node{.{ .label = "parent", .children = &.{.{ .label = "child", .style = "color: light-dark(currentcolor, red)" }} }};
+    try page.walk(&tree);
+    const text = page.style("child").text.color;
+    try testing.expect(text.argb == blue and !text.current and !text.via_current);
+
+    // Between two keyframes of currentcolor, or currentcolor and red: the
+    // colour shown, painted as it is.
+    for ([_][*:0]const u8{ "same", "mixed" }, [_]u32{ blue, purple }) |name, expected| {
+        c.restart();
+        const classes = [_][*:0]const u8{name};
+        var times = [_]f64{0.5};
+        const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+        const edges = (try styleAlone(c, &e)).edges;
+        for (edges.border_color, edges.border_three_d) |side, three_d| try testing.expect(side.argb == expected and !side.current and !side.via_current and side.made == 0 and three_d == expected);
+    }
+
+    // A change of `color` alone: currentcolor is still currentcolor, and
+    // no transition of the border's colour starts.
+    c.restart();
+    const tr_classes = [_][*:0]const u8{"tr"};
+    var t = css.Element{ .name = "p", .classes = &tr_classes, .class_count = 1, .flags = .{ .root = true } };
+    const before = try styleAlone(c, &t);
+    c.restart();
+    const blue_classes = [_][*:0]const u8{ "tr", "blue" };
+    t.classes = &blue_classes;
+    t.class_count = 2;
+    const after = try styleAlone(c, &t);
+    try testing.expect(before.edges.border_color[0].argb == red and after.edges.border_color[0].argb == blue);
+    try testing.expect(!try c.startTransitions(&t, before, after));
+    c.freeTransitions(t.transitions);
+}
+
+/// `color-mix(in srgb, #EEEEEE 50%, red)`.
+const grey_and_red: u32 = 0xFFF77777;
+
+test "colours made from currentcolor (1.29) inherited, or taken with inherit, worked out again with the element's colour as Chrome 158 works them out; two written alike one value, its number" {
+    const sheets = [_]Sheet{.{ .text =
+        \\.p { color: rgb(0 0 255); fill: color-mix(in srgb, currentcolor 50%, red); caret-color: rgb(from currentcolor b g r);
+        \\  text-shadow: 1px 1px color-mix(in srgb, currentcolor 50%, red); border: 4px outset color-mix(in srgb, currentcolor 50%, red) }
+        \\.c { color: rgb(255 128 0); border: inherit }
+        \\.same { fill: color-mix(in srgb, currentColor, red 50%) }
+        \\.q { fill: color-mix(in srgb, currentcolor 50%, red) }
+        \\.lime { color: rgb(0 255 0) }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .classes = &.{"p"}, .label = "p", .children = &.{.{ .classes = &.{"c"}, .label = "c", .children = &.{.{ .label = "g" }} }} },
+        .{ .classes = &.{"same"}, .label = "same" },
+        .{ .classes = &.{"q"}, .label = "q1", .children = &.{ .{ .label = "q1a" }, .{ .label = "q1b" } } },
+        .{ .classes = &.{ "q", "lime" }, .label = "q2", .children = &.{.{ .label = "q2a" }} },
+    };
+    try page.walk(&tree);
+    const p = page.style("p");
+    try testing.expect(p.painting.fill.colour.argb == purple and p.painting.fill.colour.via_current and p.painting.fill.colour.made != 0);
+    try testing.expectEqual(red, p.ui.caret_color.argb);
+    try testing.expectEqual(purple, p.effects.text_shadows.?[0].colour.argb);
+    try testing.expect(p.edges.border_color[0].argb == purple and p.edges.border_three_d[0] == grey_and_red);
+    // The child and its child: their own colour in them.
+    const orange_and_red: u32 = 0xFFFF4000;
+    for ([_][]const u8{ "c", "g" }) |label| {
+        const st = page.style(label);
+        try testing.expect(st.painting.fill.colour.argb == orange_and_red and st.painting.fill.colour.via_current);
+        try testing.expectEqual(p.painting.fill.colour.made, st.painting.fill.colour.made);
+        try testing.expectEqual(@as(u32, 0xFF0080FF), st.ui.caret_color.argb);
+        try testing.expectEqual(orange_and_red, st.effects.text_shadows.?[0].colour.argb);
+    }
+    // `border: inherit`: the child's colour in it, and #EEEEEE.
+    const c = page.style("c");
+    try testing.expect(c.edges.border_color[0].argb == orange_and_red and c.edges.border_color[0].via_current);
+    try testing.expectEqual(p.edges.border_color[0].made, c.edges.border_color[0].made);
+    try testing.expectEqual(grey_and_red, c.edges.border_three_d[0]);
+    // Written another way, the same computed value.
+    const same = page.style("same").painting.fill.colour;
+    try testing.expect(same.argb == 0xFF800000 and same.made == p.painting.fill.colour.made);
+    // Children of the same rules shared under one parent, not under
+    // parents of other colours: each worked out with its own.
+    try testing.expectEqual(page.style("q1a"), page.style("q1b"));
+    try testing.expect(page.style("q1a") != page.style("q2a"));
+    const q1a = page.style("q1a").painting.fill.colour;
+    const q2a = page.style("q2a").painting.fill.colour;
+    try testing.expect(q1a.argb == 0xFF800000 and q2a.argb == 0xFF808000 and q1a.made == q2a.made and q1a.made == p.painting.fill.colour.made);
+}
+
+test "colours made from currentcolor (1.29): a change of color alone starts no transition of one, as in Chrome 158; one worked out with the colour an animation shows" {
+    const sheets = [_]Sheet{.{ .text =
+        \\@keyframes recolour { from { color: red } to { color: rgb(0 0 255) } }
+        \\.tr { color: red; border: 4px outset color-mix(in srgb, currentcolor 50%, white); transition: border-color 1s }
+        \\.tr.blue { color: rgb(0 0 255) }
+        \\.anim { color: black; border: 4px outset color-mix(in srgb, currentcolor 50%, white); animation: recolour 1s linear }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+    c.restart();
+    const tr_classes = [_][*:0]const u8{"tr"};
+    var t = css.Element{ .name = "p", .classes = &tr_classes, .class_count = 1, .flags = .{ .root = true } };
+    const before = try styleAlone(c, &t);
+    c.restart();
+    const blue_classes = [_][*:0]const u8{ "tr", "blue" };
+    t.classes = &blue_classes;
+    t.class_count = 2;
+    const after = try styleAlone(c, &t);
+    try testing.expect(before.edges.border_color[0].argb == 0xFFFF8080 and after.edges.border_color[0].argb == 0xFF8080FF);
+    try testing.expect(!try c.startTransitions(&t, before, after));
+    c.freeTransitions(t.transitions);
+
+    // Halfway from red to blue, the colour is purple: the border is
+    // mixed of it, not of black.
+    c.restart();
+    const anim_classes = [_][*:0]const u8{"anim"};
+    var times = [_]f64{0.5};
+    const e = css.Element{ .name = "div", .classes = &anim_classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    const st = try styleAlone(c, &e);
+    try testing.expectEqual(purple, st.text.color.argb);
+    try testing.expect(st.edges.border_color[0].argb == 0xFFBF80BF and st.edges.border_color[0].via_current);
+}
+
+test "registered <color> properties (1.29) keep currentcolor and colours made from it as Chrome 158 computes them, an element that takes one by var() works it out with its own colour" {
+    const cases = [_][2][]const u8{
+        .{ "currentcolor", "currentcolor" },
+        .{ "light-dark(currentcolor, red)", "currentcolor" },
+        .{ "light-dark(red, currentcolor)", "rgb(255, 0, 0)" },
+        .{ "color-mix(in srgb, currentcolor 50%, red)", "color-mix(in srgb, currentcolor, rgb(255, 0, 0))" },
+        .{ "color-mix(in srgb, currentcolor 100%, red 0%)", "color-mix(in srgb, currentcolor 100%, rgb(255, 0, 0) 0%)" },
+        .{ "color-mix(in oklab, red, currentcolor 30%)", "color-mix(rgb(255, 0, 0) 70%, currentcolor 30%)" },
+        .{ "color-mix(in hsl longer hue, currentcolor 25%, red)", "color-mix(in hsl longer hue, currentcolor 25%, rgb(255, 0, 0) 75%)" },
+        .{ "color-mix(in srgb, currentcolor, transparent)", "color-mix(in srgb, currentcolor, rgba(0, 0, 0, 0))" },
+        .{ "color-mix(in srgb, color-mix(in srgb, currentcolor, red), blue)", "color-mix(in srgb, color-mix(in srgb, currentcolor, rgb(255, 0, 0)), rgb(0, 0, 255))" },
+        .{ "rgb(from currentcolor r g b)", "rgb(from currentcolor r g b)" },
+        .{ "hsl(from currentcolor h s l / 0.5)", "hsl(from currentcolor h s l / 0.5)" },
+        .{ "color(from currentcolor srgb r g b / 0.5)", "color(from currentcolor srgb r g b / 0.5)" },
+        .{ "contrast-color(currentcolor)", "contrast-color(currentcolor)" },
+        .{ "alpha(from currentcolor / 0.5)", "alpha(from currentcolor / 0.5)" },
+        .{ "color-mix(in srgb, red, blue)", "color(srgb 0.5 0 0.5)" },
+    };
+    var buffer: [512]u8 = undefined;
+    for (cases) |case| {
+        const text = std.fmt.bufPrint(&buffer,
+            \\@property --c {{ syntax: "<color>"; inherits: true; initial-value: black }}
+            \\.p {{ color: rgb(0 0 255); --c: {s} }}
+            \\.k {{ color: rgb(0 255 0); border: 4px solid var(--c) }}
+        , .{case[0]}) catch unreachable;
+        const sheets = [_]Sheet{.{ .text = text }};
+        var page = try Page.init(&sheets, .{});
+        defer page.deinit();
+        const tree = [_]Node{.{ .classes = &.{"p"}, .label = "p", .children = &.{.{ .classes = &.{"k"}, .label = "k" }} }};
+        try page.walk(&tree);
+        for ([_][]const u8{ "p", "k" }) |label| {
+            const custom = page.style(label).custom;
+            const got = std.mem.span(custom.properties.?[0].value);
+            if (!std.mem.eql(u8, got, case[1])) {
+                std.debug.print("{s} on {s}: {s}, not {s}\n", .{ case[0], label, got, case[1] });
+                return error.TestExpectedEqual;
+            }
+        }
+    }
+    // Taken by var(), worked out with the element's colour: lime.
+    const sheets = [_]Sheet{.{ .text =
+        \\@property --c { syntax: "<color>"; inherits: true; initial-value: black }
+        \\.p { color: rgb(0 0 255); --c: color-mix(in srgb, currentcolor 50%, red) }
+        \\.k { color: rgb(0 255 0); border: 4px outset var(--c) }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{.{ .classes = &.{"p"}, .label = "p", .children = &.{.{ .classes = &.{"k"}, .label = "k" }} }};
+    try page.walk(&tree);
+    const k = page.style("k").edges;
+    try testing.expect(k.border_color[0].argb == 0xFF808000 and k.border_color[0].via_current and k.border_three_d[0] == grey_and_red);
+}
+
+test "styles shared by elements worked out of the same (1.29): by their parent's style and the rules that match them, not where sibling-index(), the style attribute or a state tells them apart" {
+    const sheet = [_]Sheet{.{ .text =
+        \\p { color: rgb(0 0 255) }
+        \\p::before { content: "x" }
+        \\.s { margin-left: calc(sibling-index() * 1px) }
+        \\.h:hover { color: red }
+        \\.r { color: red }
+    }};
+    const hovered = css.ElementState{ .hover = true };
+    const tree = [_]Node{
+        .{ .label = "div", .children = &.{
+            .{ .name = "p", .label = "a" },
+            .{ .name = "p", .label = "b" },
+            .{ .name = "p", .classes = &.{"s"}, .label = "c" },
+            .{ .name = "p", .classes = &.{"s"}, .label = "d" },
+            .{ .name = "p", .style = "color: green", .label = "e" },
+            .{ .name = "p", .classes = &.{"h"}, .state = hovered, .label = "f" },
+            .{ .name = "p", .classes = &.{"h"}, .label = "g" },
+        } },
+        .{ .classes = &.{"r"}, .label = "red", .children = &.{.{ .name = "span", .label = "inside red" }} },
+        .{ .label = "plain", .children = &.{.{ .name = "span", .label = "inside plain" }} },
+    };
+    var page = try Page.init(&sheet, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    // The same rules under the same parent: one style, and one ::before.
+    try testing.expectEqual(page.style("a"), page.style("b"));
+    try testing.expectEqual(page.style("a"), page.style("g"));
+    try testing.expectEqual(page.of("a").before.?, page.of("b").before.?);
+    // sibling-index() is the element's own.
+    try testing.expectEqual(@as(f32, 3), page.style("c").edges.margin[3].value.px);
+    try testing.expectEqual(@as(f32, 4), page.style("d").edges.margin[3].value.px);
+    try expectColour(&page, "e", green);
+    try expectColour(&page, "f", red);
+    try expectColour(&page, "g", blue);
+    // Another parent's style: another style.
+    try expectColour(&page, "inside red", red);
+    try expectColour(&page, "inside plain", black);
+}
+
+test "custom properties shared with the parent's (1.29): an element that declares a few has those over its parent's, a value that is none takes the parent's off" {
+    var buffer: [2048]u8 = undefined;
+    var at: usize = 0;
+    at += (std.fmt.bufPrint(buffer[at..], "@property --n {{ syntax: \"<length>\"; inherits: false; initial-value: 5px }}\n.root {{ --n: 20px; ", .{}) catch unreachable).len;
+    for (0..40) |k| at += (std.fmt.bufPrint(buffer[at..], "--a{d}: {d}px; ", .{ k, k }) catch unreachable).len;
+    at += (std.fmt.bufPrint(buffer[at..],
+        \\}}
+        \\.one {{ --a5: green; color: var(--a5) }}
+        \\.deeper {{ --a6: 6px; color: var(--a5); margin-left: var(--a6, 1px); margin-right: var(--a7) }}
+        \\.none {{ --a5: initial; color: var(--a5, rgb(0 0 255)) }}
+        \\.many {{ --b0: 0; --b1: 1; --b2: 2; --b3: 3; --b4: 4; --b5: 5; --b6: 6; --b7: 7; --b8: 8; --b9: 9; --b10: 10; --b11: 11; --b12: 12; --b13: 13; --b14: 14; --b15: 15; --b16: 16; --b17: 17; --b18: 18; --b19: 19; --b20: 20; --b21: 21; --b22: 22; --b23: 23; --b24: 24; --b25: 25; --b26: 26; --b27: 27; --b28: 28; --b29: 29; --b30: 30; --b31: 31; --b32: 32; --a5: red; color: var(--a5) }}
+        \\.len {{ margin-left: var(--n) }}
+    , .{}) catch unreachable).len;
+    const sheet = [_]Sheet{.{ .text = buffer[0..at] }};
+    const tree = [_]Node{.{ .classes = &.{"root"}, .label = "root", .children = &.{
+        .{ .classes = &.{"one"}, .label = "one", .children = &.{
+            .{ .classes = &.{"deeper"}, .label = "deeper", .children = &.{.{ .classes = &.{"len"}, .label = "len" }} },
+            .{ .classes = &.{"none"}, .label = "none" },
+        } },
+        .{ .classes = &.{"many"}, .label = "many" },
+    } }};
+    var page = try Page.init(&sheet, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    try expectColour(&page, "one", green);
+    try expectColour(&page, "deeper", green);
+    try expectColour(&page, "none", blue);
+    try expectColour(&page, "many", red);
+    const deeper = page.style("deeper");
+    try testing.expectEqual(@as(f32, 6), deeper.edges.margin[3].value.px);
+    try testing.expectEqual(@as(f32, 7), deeper.edges.margin[1].value.px);
+    // --n does not inherit: its initial value below the root.
+    try testing.expectEqual(@as(f32, 5), page.style("len").edges.margin[3].value.px);
+    // The groups the styles keep: every property, by name, the
+    // element's own over its parent's; --n's initial value where it is
+    // not declared.
+    const expectGroup = struct {
+        fn expect(style: *const css.Style, count: usize, name: []const u8, value: ?[]const u8) !void {
+            const group = style.custom.properties.?[0..style.custom.count];
+            try testing.expectEqual(count, group.len);
+            for (group[1..], group[0 .. group.len - 1]) |one, before| try testing.expect(std.mem.lessThan(u8, std.mem.span(before.name), std.mem.span(one.name)));
+            for (group) |p| if (std.mem.eql(u8, std.mem.span(p.name), name)) {
+                return testing.expectEqualStrings(value orelse return error.TestUnexpectedResult, std.mem.span(p.value));
+            };
+            if (value != null) return error.TestExpectedEqual;
+        }
+    }.expect;
+    try expectGroup(page.style("root"), 41, "--a5", "5px");
+    try expectGroup(page.style("root"), 41, "--n", "20px");
+    try expectGroup(page.style("one"), 41, "--a5", "green");
+    try expectGroup(page.style("one"), 41, "--n", "5px");
+    try expectGroup(deeper, 41, "--a6", "6px");
+    try expectGroup(deeper, 41, "--a5", "green");
+    try expectGroup(page.style("none"), 40, "--a5", null);
+    try expectGroup(page.style("many"), 74, "--b32", "32");
+    try expectGroup(page.style("many"), 74, "--a5", "red");
+}
+
+test ":has() tried only where its argument's subject may match (1.29): by the names, ids, classes and attributes it names, in any case, and the states it tests" {
+    const sheet = [_]Sheet{.{ .text =
+        \\div:has(.y:hover) { color: red }
+        \\div:has(> [DATA-X]) { color: rgb(0 0 255) }
+        \\div:has(P.z) { color: green }
+        \\div:has(#Q) { color: purple }
+    }};
+    const hovered = css.ElementState{ .hover = true };
+    const data = [_]css.Attribute{.{ .name = "data-x", .value = "" }};
+    const tree = [_]Node{
+        .{ .label = "hovered", .children = &.{.{ .name = "span", .classes = &.{"y"}, .state = hovered }} },
+        .{ .label = "not hovered", .children = &.{.{ .name = "span", .classes = &.{"y"} }} },
+        .{ .label = "attribute", .children = &.{.{ .name = "span", .attributes = &data }} },
+        .{ .label = "name", .children = &.{.{ .children = &.{.{ .name = "p", .classes = &.{"z"} }} }} },
+        .{ .label = "id in another case", .children = &.{.{ .name = "span", .id = "q" }} },
+    };
+    var page = try Page.init(&sheet, .{});
+    defer page.deinit();
+    try page.walk(&tree);
+    try expectColour(&page, "hovered", red);
+    try expectColour(&page, "not hovered", black);
+    try expectColour(&page, "attribute", blue);
+    try expectColour(&page, "name", green);
+    try expectColour(&page, "id in another case", black);
+}
+
+test "colours made from currentcolor (1.29) kept at most 512 for a cascade, past its resets only while a transition runs: those past the most worked out as colours of their own" {
+    const MadeColours = @import("../computed.zig").MadeColours;
+    const sheets = [_]Sheet{.{ .text =
+        \\.e { color: rgb(0 0 255); border: 2px outset color-mix(in srgb, currentcolor var(--p), red); transition: border-color 1s }
+        \\.e.k { color: red }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const c = page.cascade;
+    // A script that mixes by a percentage of its own each frame.
+    var texts: [MadeColours.most + 40][24]u8 = undefined;
+    var blocks: [texts.len]*sheet_module.Declarations = undefined;
+    var made: usize = 0;
+    defer for (blocks[0..made]) |b| sheet_module.disposeDeclarations(b);
+    for (&texts, &blocks, 0..) |*text, *block, i| {
+        block.* = try sheet_module.parseDeclarations(test_memory, try std.fmt.bufPrint(text, "--p: {d}.{d:0>2}%", .{ i * 15 / 100, i * 15 % 100 }));
+        made += 1;
+    }
+    const classes = [_][*:0]const u8{"e"};
+    var last: css.Colour = undefined;
+    for (blocks) |block| {
+        c.restart();
+        const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .style = @ptrCast(block), .flags = .{ .root = true } };
+        last = (try styleAlone(c, &e)).edges.border_color[0];
+    }
+    try testing.expectEqual(@as(usize, MadeColours.most), c.kept.made.entries.len);
+    // Past the most: its colour, worked out, but no number.
+    try testing.expect(last.via_current and last.made == 0 and last.argb != blue);
+    // A reset gives them back where no transition runs...
+    c.reset(c.settings);
+    try testing.expectEqual(@as(usize, 0), c.kept.made.entries.len);
+    // ... and keeps them where one does, whose values hold their numbers.
+    var t = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .style = @ptrCast(blocks[0]), .flags = .{ .root = true } };
+    const before = try styleAlone(c, &t);
+    c.restart();
+    const both = [_][*:0]const u8{ "e", "k" };
+    t.classes = &both;
+    t.class_count = 2;
+    t.style = @ptrCast(blocks[1]);
+    const after = try styleAlone(c, &t);
+    try testing.expect(try c.startTransitions(&t, before, after));
+    c.reset(c.settings);
+    try testing.expectEqual(@as(usize, 2), c.kept.made.entries.len);
+    c.freeTransitions(t.transitions);
+    c.reset(c.settings);
+    try testing.expectEqual(@as(usize, 0), c.kept.made.entries.len);
+}

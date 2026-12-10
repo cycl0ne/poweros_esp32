@@ -785,12 +785,15 @@ const Content = struct {
                     // Flexbox 1's 8.5, CSS Grid 2's 10.8), whatever its
                     // overflow, a table's its first row's (CSS 2's
                     // 10.8.1), and a MathML box's its own (since 1.53).
+                    // The edge where it is a scroll container: `clip`
+                    // cuts off as `visible` places, as Blink has it
+                    // (`IsOverflowVisibleOrClip`, since 1.56).
                     const field_baseline = fieldBaseline(b);
                     const baseline: i32 = if (box_mod.holdsItems(b) or b.part == .wrapper or b.math != .none)
                         (if (b.first_baseline) |fb| b.margin[top] + fb else outer)
                     else if (field_baseline != null)
                         b.margin[top] + field_baseline.?
-                    else if (b.last_baseline != null and b.style.box.overflow_x == .visible and b.style.box.overflow_y == .visible and !b.flags.replaced) b.margin[top] +| b.last_baseline.? else outer;
+                    else if (b.last_baseline != null and placesAll(b.style.box.overflow_x) and placesAll(b.style.box.overflow_y) and !b.flags.replaced) b.margin[top] +| b.last_baseline.? else outer;
                     // One with none of its own, down a column whose
                     // baseline is the central one: that line through its
                     // middle, the larger half toward the over side, as
@@ -1286,6 +1289,11 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
         while (w.i < w.src.len and w.after and isSpace(w.src[w.i]) and w.src[w.i] != '\n') w.i += 1;
     }
     return @intCast(w.i);
+}
+
+/// Whether an overflow is no scroll container's: `visible` or `clip`.
+fn placesAll(o: css.Overflow) bool {
+    return o == .visible or o == .clip;
 }
 
 /// A field's baseline, whatever its overflow: its first line's - a line
@@ -2735,8 +2743,8 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     shiftRelative(&c, out);
     // Inline blocks placed in the block's border box; the boxes
     // positioned absolutely put aside where they stand.
-    const x0 = block.border[left] + block.padding[left];
-    const y0 = block.border[top] + block.padding[top];
+    const x0 = block.border[left] +| block.padding[left];
+    const y0 = block.border[top] +| block.padding[top];
     const only_out = onlyOutOfFlow(out.items, out.fragments);
     for (out.lines) |ln| {
         const frags = out.fragments[ln.first..][0..ln.count];
@@ -2744,8 +2752,8 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             const b = out.items[f.item].box;
             switch (f.kind) {
                 .atomic => {
-                    b.x = x0 + f.x;
-                    b.y = y0 + ln.top + f.y;
+                    b.x = x0 +| f.x;
+                    b.y = y0 +| ln.top +| f.y;
                 },
                 .out => if (b.out.absolutely()) {
                     // Each put about its static position by its
@@ -2952,8 +2960,8 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
         const after_mark = c.after.len;
         const fragments_mark = fragments.len;
         while (true) : (tries += 1) {
-            const top_y = inner.bfc_y + y;
-            const room = l.bfc.room(top_y, top_y + high, inner.bfc_x, inner.bfc_x + width, true);
+            const top_y = inner.bfc_y +| y;
+            const room = l.bfc.room(top_y, top_y +| high, inner.bfc_x, inner.bfc_x +| width, true);
             const available = room.width();
             const one = try breakOne(c, units, start, available, line_indent);
             if (one.float != none) {
@@ -2992,11 +3000,11 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
                 // the last taken overflowing) - and only where the block
                 // wraps its lines: one that does not overflows beside them.
                 const prior = l.bfc.asAt(floats_mark);
-                const before = prior.room(top_y, top_y + high, inner.bfc_x, inner.bfc_x + width, true);
+                const before = prior.room(top_y, top_y +| high, inner.bfc_x, inner.bfc_x +| width, true);
                 if (used > available and before.intruded and wraps(block.style)) {
                     if (prior.nextEdge(top_y)) |edge| lower = edge - inner.bfc_y;
                 } else if (ln.height > high) {
-                    const across = l.bfc.room(top_y, top_y + ln.height, inner.bfc_x, inner.bfc_x + width, true);
+                    const across = l.bfc.room(top_y, top_y +| ln.height, inner.bfc_x, inner.bfc_x +| width, true);
                     if (across.width() < available and used > across.width()) higher = ln.height;
                     // Beside a shape the room is the line's whole
                     // height's (Blink's lines again at their height).
@@ -3124,7 +3132,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     if (starts.items()[s].item == open_index) {
                         const fragment = starts.items()[s].fragment;
                         const f = &fragments.items()[fragment];
-                        f.width = x - b.margin[right] - f.x;
+                        f.width = x -| b.margin[right] -| f.x;
                         try ranges.append(m, .{ .box = fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
                         _ = starts.orderedRemove(s);
                         break;
@@ -3142,8 +3150,8 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
             },
             .atomic => {
                 const b = item.box;
-                try fragments.append(m, .{ .kind = .atomic, .item = u.item, .x = x + b.margin[left], .width = b.width, .height = b.height });
-                x += u.width;
+                try fragments.append(m, .{ .kind = .atomic, .item = u.item, .x = x +| b.margin[left], .width = b.width, .height = b.height });
+                x +|= u.width;
                 i += 1;
             },
             .line_break => i += 1,
@@ -3184,7 +3192,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     if (tab_at == end) break;
                     const w = tabOf(c, item.style, face).width(x);
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at) });
-                    x += w;
+                    x +|= w;
                     piece = tab_at + 1;
                 }
                 // What hangs after it, its spaces and tabs as they are.
@@ -3194,13 +3202,13 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     if (tab_at > piece) {
                         const w = c.widthOf(item, piece, tab_at, spacing);
                         try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .hangs = true });
-                        x += w;
+                        x +|= w;
                         hung += w;
                     }
                     if (tab_at == hang_end) break;
                     const w = tabOf(c, item.style, face).width(x);
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = tab_at, .end = tab_at + 1, .tab = true, .level = c.levelAt(tab_at), .hangs = true });
-                    x += w;
+                    x +|= w;
                     hung += w;
                     piece = tab_at + 1;
                 }
@@ -3211,7 +3219,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                     const at: u32 = @intCast(c.text.len + c.after.len);
                     try c.after.appendSlice(m, hyphen);
                     try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = units[j].hyphen, .start = at, .end = at + @as(u32, @intCast(hyphen.len)), .hyphen = true, .level = level });
-                    x += units[j].hyphen;
+                    x +|= units[j].hyphen;
                 }
                 i = j + 1;
             },
@@ -3220,7 +3228,7 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
     // The boxes the line ends inside end here, without their end side.
     for (starts.items()) |s| {
         const f = &fragments.items()[s.fragment];
-        f.width = x - f.x;
+        f.width = x -| f.x;
         f.has_end = false;
         f.right_edge = false;
         try ranges.append(m, .{ .box = s.fragment - line_first, .end = @as(u32, @intCast(fragments.len)) - line_first });
@@ -3415,19 +3423,19 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         for (ps) |*part| {
             if (part.from != p) continue;
             part.x = x;
-            if (part.left_edge) x += sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, left);
+            if (part.left_edge) x +|= sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, left);
         }
         const f = &fragments.items()[first + k];
         switch (f.kind) {
             .text => {
                 f.x = x;
-                x += f.width;
+                x +|= f.width;
             },
             .atomic => {
                 const b = items[f.item].box;
-                f.x = x + b.margin[left];
+                f.x = x +| b.margin[left];
                 // Its margin box, or no room for a ruby's annotation.
-                x += items[f.item].width;
+                x +|= items[f.item].width;
             },
             .out => f.x = x,
             .box => {},
@@ -3438,7 +3446,7 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
             q -= 1;
             const part = &ps[q];
             if (part.to != p + 1) continue;
-            if (part.right_edge) x += sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, right);
+            if (part.right_edge) x +|= sideOf(items[fragments.items()[first + sorted.items()[part.range].box].item].box, right);
             part.x_end = x;
         }
     }
@@ -3453,8 +3461,8 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
         const index = first + sorted.items()[part.range].box;
         var f = fragments.items()[index];
         const b = items[f.item].box;
-        f.x = part.x + (if (part.left_edge) b.margin[left] else 0);
-        f.width = part.x_end - (if (part.right_edge) b.margin[right] else 0) - f.x;
+        f.x = part.x +| (if (part.left_edge) b.margin[left] else 0);
+        f.width = part.x_end -| (if (part.right_edge) b.margin[right] else 0) -| f.x;
         f.left_edge = part.left_edge;
         f.right_edge = part.right_edge;
         try placed.append(m, .{ .index = index, .fragment = f });
@@ -3687,38 +3695,38 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         const v = c.verticalAt(f.item, first);
         if (f.kind == .text or f.kind == .out) continue;
         if (v.edge != .no) {
-            edge_height = @max(edge_height, v.ascent + v.descent);
+            edge_height = @max(edge_height, v.ascent +| v.descent);
             continue;
         }
-        above = @max(above, v.ascent - v.shift);
-        below = @max(below, v.descent + v.shift);
+        above = @max(above, v.ascent -| v.shift);
+        below = @max(below, v.descent +| v.shift);
     }
     ln.height = @max(above +| below, edge_height);
     if (edge_height > above +| below) {
         // A box at the top or bottom taller than the rest: the rest
         // keeps to the top.
-        below = edge_height - above;
+        below = edge_height -| above;
     }
     ln.baseline = above;
     for (frags) |*f| {
         const item = items[f.item];
         const v = c.verticalAt(f.item, first);
         var shift = v.shift;
-        if (v.edge == .top) shift = v.ascent - above;
-        if (v.edge == .bottom) shift = below - v.descent;
+        if (v.edge == .top) shift = v.ascent -| above;
+        if (v.edge == .bottom) shift = below -| v.descent;
         switch (f.kind) {
             .text => {
                 const parent = c.verticalAt(v.parent, first);
-                f.y = above + parent.shift;
+                f.y = above +| parent.shift;
             },
             .box => {
                 const b = item.box;
-                f.y = above + shift - v.font_ascent - b.padding[top] - b.border[top];
+                f.y = above +| shift -| v.font_ascent -| b.padding[top] -| b.border[top];
                 f.height = v.font_ascent +| v.font_descent +| b.padding[top] +| b.padding[bottom] +| b.border[top] +| b.border[bottom];
             },
             .atomic => {
                 const b = item.box;
-                f.y = above + shift - v.ascent + b.margin[top];
+                f.y = above +| shift -| v.ascent +| b.margin[top];
             },
             // Where a box out of the flow would have been: the line's top.
             .out => f.y = 0,
@@ -3736,14 +3744,14 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
 /// What is out of the flow stays at the line's start. Since 1.29.
 fn flipLine(items: []const Item, frags: []box_mod.Fragment, ln: *box_mod.Line) void {
     const h = ln.height;
-    ln.baseline = h - ln.baseline;
+    ln.baseline = h -| ln.baseline;
     for (frags) |*f| switch (f.kind) {
-        .text => f.y = h - f.y,
-        .box => f.y = h - f.y - f.height,
+        .text => f.y = h -| f.y,
+        .box => f.y = h -| f.y -| f.height,
         .atomic => {
             const b = items[f.item].box;
-            const outer = b.margin[top] + b.height + b.margin[bottom];
-            f.y = h - f.y - outer + 2 * b.margin[top];
+            const outer = b.margin[top] +| b.height +| b.margin[bottom];
+            f.y = h -| f.y -| outer +| 2 *| b.margin[top];
         },
         .out => {},
     };

@@ -224,7 +224,46 @@ pub const LIBRARY_VERSION = 1;
 /// (`1e+06`, `1.23457e-05`), within a float's range; an integer all its
 /// digits; a colour's as before. Numbers read and written by
 /// numeral.library, the same digits as before.
-pub const LIBRARY_REVISION = 28;
+/// 29: numeral.library 1.3 needed - the init refuses an older one:
+/// floats read and `%g`'s ties rounded by numeral.library's own
+/// NUMERALPF_SINGLE and NUMERALF_TIEEVEN, the same digits as before.
+/// Colours made from currentcolor as Chrome 158 has them: light-
+/// dark()'s branch of currentcolor is currentcolor; `Colour.made`, the
+/// cascade's own number for a computed colour function holding
+/// currentcolor (each kept once by its computed value, at most 512 for
+/// a cascade - one past them worked out once, `made` 0, an element that
+/// inherits it taking it as it is -, past the cascade's restarts, and
+/// past its resets only while a transition runs, whose values hold
+/// them), worked out again with an element's own `color` where it
+/// inherits it, takes it with `inherit` or an animation gives `color`
+/// another value; two equal numbers one computed value, and two
+/// currentcolors one, so a change of `color` alone starts no
+/// transition; `via_current` any colour made from currentcolor, and
+/// `Edges.border_three_d` each side's colour worked out with #EEEEEE
+/// for currentcolor, as Blink's `BorderSideColor` does; a border's
+/// colour an animation or transition shows a colour of its own, never
+/// painted as currentcolor; a registered `<color>` keeps currentcolor
+/// and the colours made from it as Chrome writes them (`color-mix(in
+/// srgb, currentcolor, rgb(255, 0, 0))`). The colour of a long computed
+/// value is written in the tables' memory, no longer left in the
+/// styles' until a reset.
+/// Elements styled faster, every value as before: a style worked out of
+/// the same rules, matched in the same places, and of the same
+/// parent's, root's and custom properties and container sizes as
+/// another's is that one, as Blink's matched properties cache has it
+/// (not one with a style attribute or hints, its starting style,
+/// transitions or animations, nor one that read `sibling-index()`,
+/// `sibling-count()` or a font's measures); a rule passed over by the
+/// states its subject asks and its Bloom hashes before it is read; a
+/// `:has()`'s selector tried only at an element with the names, ids,
+/// classes, attributes and states its subject compound asks. Of an
+/// element's custom properties only its own are worked out, the rest
+/// its parent's; one that declares a few over its parent's shares the
+/// rest, and its group is its parent's with those put in, so a page's
+/// thousands at the root are not copied for each element. A `filter`'s
+/// colour made from currentcolor is put in a copy, no longer written
+/// over a list another element may have.
+pub const LIBRARY_REVISION = 29;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -233,7 +272,7 @@ pub const LIBRARY_VERSION_STRING =
 
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const cb = _base.cssBase(lib);
-    if (numeral.through_library) numeral.base = @ptrCast(sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null);
+    if (numeral.through_library) numeral.base = numeral.usableBase(sys_base, sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null) orelse return null;
     const header = lib.*;
     cb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
     lib.revision = LIBRARY_REVISION;

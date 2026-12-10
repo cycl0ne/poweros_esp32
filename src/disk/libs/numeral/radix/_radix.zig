@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! What each radix from 2 to 36 needs, in both directions: how many of
 //! its digits a 32-bit limb holds and that power of it, how many digits a
-//! double needs at most, how many a text is read to, where its exponents
-//! overflow and underflow, and a quick floor(x / log2(radix)). Every
-//! table is indexed by `radix - 2`.
+//! double and a float need at most, how many a text is read to, where
+//! its exponents overflow and underflow, and a quick floor(x /
+//! log2(radix)). Every table is indexed by `radix - 2`.
 
 /// The largest radix.
 pub const max_radix = 36;
@@ -30,6 +30,12 @@ pub const limb_base = [max_radix - 1]u32{
 /// 1 + ceil(53 / log2(radix)), more than enough for a power of two.
 pub const shortest_max_digits = [max_radix - 1]u8{
     54, 35, 28, 24, 22, 20, 19, 18, 17, 17, 16, 16, 15, 15, 15, 14, 14, 14, 14, 14, 13, 13, 13, 13, 13, 13, 13, 12, 12, 12, 12, 12, 12, 12, 12,
+};
+
+/// The most digits a float needs to be read back as itself:
+/// 1 + ceil(24 / log2(radix)).
+pub const shortest_max_digits_single = [max_radix - 1]u8{
+    25, 17, 13, 12, 11, 10, 9, 9, 9, 8, 8, 8, 8, 8, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 6, 6, 6, 6, 6, 6, 6, 6,
 };
 
 /// How many significant digits a text is read to: 64 bits' worth in a
@@ -113,6 +119,15 @@ test "floor(x / log2(radix)) the quick way agrees with the slow one over its who
             const exact: i32 = @intFromFloat(@floor(@as(f64, @floatFromInt(value)) / std.math.log2(@as(f64, @floatFromInt(radix)))));
             try testing.expectEqual(exact, floorOverLog2(value, radix));
         }
+    }
+}
+
+test "the most digits a double and a float need: 1 + ceil(bits / log2(radix))" {
+    var radix: u32 = 2;
+    while (radix <= max_radix) : (radix += 1) {
+        const log2 = std.math.log2(@as(f64, @floatFromInt(radix)));
+        try testing.expectEqual(@as(u8, @intFromFloat(1 + @ceil(53 / log2))), shortest_max_digits[radix - 2]);
+        try testing.expectEqual(@as(u8, @intFromFloat(1 + @ceil(24 / log2))), shortest_max_digits_single[radix - 2]);
     }
 }
 

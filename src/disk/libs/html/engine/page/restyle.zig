@@ -679,7 +679,7 @@ pub fn paintOnly(old: *const css.Style, new: *const css.Style) bool {
         // laid out; a shape a float makes may follow the corners.
         const d = new.box.display;
         if (d.internal != .none or d.inside == .table or new.layout.shape_outside.kind != .none) return false;
-        if (!sameBut(css.Edges, old.edges, new.edges, &.{ "border_color", "radius" })) return false;
+        if (!sameBut(css.Edges, old.edges, new.edges, &.{ "border_color", "radius", "border_three_d" })) return false;
     }
     if (old.effects != new.effects) {
         const a = old.effects;

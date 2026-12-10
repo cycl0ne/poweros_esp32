@@ -540,8 +540,8 @@ pub const Builder = struct {
             parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible and
             box_mod.containmentOf(parent.?.style) == 0 and box_mod.containmentOf(style) == 0;
         var made: ?*Box = null;
-        // What an `<img>` whose picture is missing says in its place.
-        var alt_text: ?[]const u8 = null;
+        // What an `<img>` whose picture is missing shows in its place.
+        var missing: ?Missing = null;
         if (display.box == .contents or b.box_depth >= max_depth) {
             made = null;
         } else if (tag == .br) {
@@ -619,17 +619,13 @@ pub const Builder = struct {
                 box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
-                    // (15.4.2): a box of the size the page gives it
-                    // where it gives one and says nothing in its place;
-                    // else the text it says, or nothing, inline.
-                    const alt = tree.attributeValue(node, "alt");
-                    const sized = style.box.width.kind != .auto and style.box.height.kind != .auto;
-                    replaced = sized and (alt == null or b.settings.quirks);
-                    if (!replaced) {
-                        if (alt) |words| {
-                            if (words.len > 0) alt_text = words;
-                        }
-                    }
+                    // (15.4.2), as Chrome 158 renders it (`Missing`).
+                    const named = tree.attributeValue(node, "src") != null or sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) != null;
+                    // Blink's `AltText`: the `alt`, else the `title`.
+                    const says = tree.attributeValue(node, "alt") orelse tree.attributeValue(node, "title");
+                    const ms = missingOf(node, style, named, b.settings.quirks, says);
+                    replaced = !ms.fallback and ms.sized;
+                    if (ms.fallback) missing = try b.fallbackHost(box, style, ms);
                 }
             } else if (tag == .embed or tag == .object) {
                 // An `<embed>` or `<object>` of a picture shows it; an
@@ -641,8 +637,19 @@ pub const Builder = struct {
                 // A video, which is not played: its poster.
                 box.picture = try b.embeddedOf(node, "poster");
             } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
-                // An image button: its picture (`src`).
+                // An image button: its picture (`src`); where that
+                // cannot be had, the fallback content an `<img>` shows,
+                // its text its `alt`, else its `value`, else "Submit",
+                // as Chrome 158 shows it (since 1.56).
                 box.picture = try b.imageButtonOf(node);
+                if (box.picture == null) {
+                    const says = tree.attributeValue(node, "alt") orelse tree.attributeValue(node, "value") orelse fields.submit_label;
+                    const ms = missingOf(node, style, tree.attributeValue(node, "src") != null, b.settings.quirks, says);
+                    if (ms.fallback) {
+                        replaced = false;
+                        missing = try b.fallbackHost(box, style, ms);
+                    }
+                }
             }
             // An element whose `content` is a picture alone shows it in
             // place of what it holds (CSS Content 3's §1.1).
@@ -799,16 +806,124 @@ pub const Builder = struct {
             }
         }
         if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style);
-        if (alt_text) |words| {
-            // Its content, between its `::before` and its `::after`.
+        // An `<img>`'s fallback content, between its `::before` and its
+        // `::after`.
+        if (missing) |ms| try b.fallbackOf(into, node, style, ms);
+        return true;
+    }
+
+    /// The box of an `<img>` shown by its fallback content (`Missing`)
+    /// made a block of its own: inline, an atomic box, sized by what it
+    /// holds where it is not shown as a replaced element. `ms` back.
+    fn fallbackHost(b: *Builder, box: *Box, style: *const css.Style, ms: Missing) Error!Missing {
+        if (box.kind == .@"inline") {
+            box.kind = .inline_block;
+            if (!ms.frame) box.style = try b.unsized(style);
+        }
+        box.flags.flow_root = true;
+        return ms;
+    }
+
+    /// What an `<img>` whose picture cannot be had shows (`Missing`),
+    /// put into `host`, its box, as Blink's shadow tree of it holds it:
+    /// in a frame of the size the page gives it where it is shown as a
+    /// replaced element, the icon of a broken picture floated to its
+    /// start, then its text.
+    fn fallbackOf(b: *Builder, host: *Box, node: *const Node, style: *const css.Style, ms: Missing) Error!void {
+        var holder = host;
+        if (ms.frame) {
+            const frame = try b.newBox(.block, null, try b.frameStyle(style, ms.border));
+            frame.flags.flow_root = true;
+            host.append(frame);
+            holder = frame;
+        }
+        if (ms.icon) {
+            const icon_style = try b.iconStyle(style);
+            const icon = try b.newBox(.block, null, icon_style);
+            icon.flags.replaced = true;
+            icon.picture = if (b.pictures) |p| try p.find(broken_icon, null) else null;
+            placeOutOfFlow(icon, icon_style, style, true);
+            holder.append(icon);
+        }
+        if (ms.text) |words| {
             const run = try b.newBox(.text, node, style);
             run.flags.anonymous = true;
             run.pseudo = .alt;
             run.text = words;
-            run.line = b.lineOfParent();
-            try b.addRun(into, run, run.line orelse style);
+            if (holder == host) {
+                run.line = b.lineOfParent();
+                try b.addRun(host, run, run.line orelse style);
+            } else holder.append(run);
         }
-        return true;
+        if (holder != host) try b.finish(holder);
+    }
+
+    /// `style` with no `width`, `height` or `aspect-ratio`: an inline
+    /// `<img>`'s, shown by its fallback content as an element that is
+    /// not replaced (Blink's `AdjustHostStyle`).
+    fn unsized(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = style.box.*;
+        sizes.width = .{};
+        sizes.height = .{};
+        sizes.aspect_ratio = .{};
+        own.* = style.*;
+        own.box = sizes;
+        return own;
+    }
+
+    /// The style of the frame an `<img>` shown as a replaced element
+    /// without its picture holds what it shows in (Blink's
+    /// `alttext-container`): a flow root as wide and high as the page
+    /// makes the `<img>`, which cuts off what it holds; with a border and
+    /// a padding of a pixel within those, the border silver, where
+    /// `border` (`Missing.border`).
+    fn frameStyle(b: *Builder, host: *const css.Style, border: bool) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = (try b.plainStyle(host, 0)).*;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = .{
+            .display = .{ .outside = .block, .inside = .flow_root },
+            .box_sizing = if (border) .border_box else .content_box,
+            .width = host.box.width,
+            .height = host.box.height,
+            .max_width = host.box.max_width,
+            .max_height = host.box.max_height,
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+        };
+        own.box = sizes;
+        if (border) {
+            const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+            edges.* = .{};
+            const silver = css.Colour{ .argb = 0xFFC0C0C0, .c = .{ 192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0 } };
+            for (0..4) |side| {
+                edges.border_width[side] = 1;
+                edges.border_style[side] = .solid;
+                edges.border_color[side] = silver;
+                edges.padding[side] = .{ .px = 1 };
+            }
+            own.edges = edges;
+        }
+        return own;
+    }
+
+    /// The style of the icon of a broken picture an `<img>` without its
+    /// picture shows: 16 pixels square, floated to the start of the
+    /// line, as Blink's `alttext-image` is.
+    fn iconStyle(b: *Builder, host: *const css.Style) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = (try b.plainStyle(host, 0)).*;
+        const sixteen = css.Size{ .kind = .length_percentage, .value = .{ .px = 16 } };
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = .{ .display = .{ .outside = .block, .inside = .flow_root }, .width = sixteen, .height = sixteen };
+        own.box = sizes;
+        const lay = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        lay.* = own.layout.*;
+        lay.float = .inline_start;
+        own.layout = lay;
+        return own;
     }
 
     /// The style of what goes into the element entered last on the first
@@ -2508,6 +2623,95 @@ fn inList(group: *const Node) bool {
 }
 
 /// The elements whose content is not laid out as boxes.
+/// What an `<img>` whose picture cannot be had shows, as Chrome 158
+/// shows it (since 1.56; HTML's rendering, 15.4.2). One that names no
+/// picture and has no text to say is a replaced element with none - of
+/// the size the page gives it, drawn as a light grey line around its
+/// content box (`paint.zig`), nothing where it is given no size. Any
+/// other shows Blink's fallback content: a replaced element where the
+/// page gives it a size and it has no `alt` (any in quirks mode) - a
+/// frame of that size, with a silver border and the icon of a broken
+/// picture in it where neither side given in pixels is less than 18,
+/// then its text -; else, as an element that is not replaced, the icon
+/// where it says something or names a picture, then its text - its
+/// `alt`, its `title` where it has none.
+pub const Missing = struct {
+    /// Shown by its fallback content; else a replaced element without
+    /// its picture, where `sized`.
+    fallback: bool = false,
+    /// Given a width and a height, or one with an `aspect-ratio`.
+    sized: bool = false,
+    /// Shown as a replaced element: in a frame of the size it is given.
+    frame: bool = false,
+    /// The frame's border shown.
+    border: bool = false,
+    /// The icon of a broken picture shown.
+    icon: bool = false,
+    /// What it says.
+    text: ?[]const u8 = null,
+};
+
+/// What the `<img>` `node`, in `style`, shows where its picture cannot
+/// be had (`Missing`): `named` where it names a picture, `says` its text
+/// (Blink's `AltText`).
+fn missingOf(node: *const Node, style: *const css.Style, named: bool, quirks: bool, says: ?[]const u8) Missing {
+    const bx = style.box;
+    const alt = tree.attributeValue(node, "alt");
+    const both = bx.width.kind != .auto and bx.height.kind != .auto;
+    const one = bx.width.kind != .auto or bx.height.kind != .auto;
+    // A ratio given - `auto` with one too, as the `width` and `height`
+    // attributes give it.
+    const ratio = bx.aspect_ratio.width > 0 and bx.aspect_ratio.height > 0;
+    var ms = Missing{ .sized = both or (ratio and one) };
+    ms.text = if (says) |words| (if (words.len > 0) words else null) else null;
+    if (!named and ms.text == null) return ms;
+    ms.fallback = true;
+    ms.frame = ms.sized and (alt == null or alt.?.len == 0 or quirks);
+    if (ms.frame) {
+        const small = smallerThanIcon(bx.width) or smallerThanIcon(bx.height);
+        ms.border = !small;
+        ms.icon = !small;
+    } else {
+        // It shows nothing where it says nothing - where it names a
+        // picture, where its text is empty (Blink's
+        // `ImageRepresentsNothing`).
+        const src = tree.attributeValue(node, "src") orelse "";
+        ms.icon = if (src.len > 0) !(says != null and says.?.len == 0) else ms.text != null;
+    }
+    return ms;
+}
+
+/// Whether a side given in pixels is too small for the icon of a broken
+/// picture and its frame: less than 18 pixels (Blink's
+/// `ImageSmallerThanAltImage`).
+fn smallerThanIcon(size: css.Size) bool {
+    if (size.kind != .length_percentage) return false;
+    const v = size.value;
+    if (v.kind != .length or v.expression != null) return false;
+    return v.px < 18;
+}
+
+/// The icon of a broken picture Chrome 158 shows for an `<img>` without
+/// its picture, 16 pixels square: Chromium's `broken_image.png`, its
+/// pixels as Chrome draws them, read off its drawings on white and on
+/// black (artwork of The Chromium Authors, BSD-licensed: see
+/// THIRD_PARTY_NOTICES.md).
+pub const broken_icon = "data:image/png;base64," ++
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACOUlEQVR42o2S3U9S" ++
+    "YRzHn6tq/RP+G9hFbN3XXc2yzYvmuuu2WRcuZNhSkzeRBA8IF61aMMBWWBOyqbwI" ++
+    "yJsSIAgiaCWiICCQ385zCoaLGt/tc/E8z/l89zvnPESv16Nb1Gq1kBBygbRHp9Mj" ++
+    "kcrhqHz2H37iw8InWgCGYfSsdrFVMDenQzCaxdZeHdFsZxL7NZjefYTL5UIsFodG" ++
+    "o/3Mqpe4Aq1WC8/GLoLpGryJU2x/q4OmWjvj1pRwqgqDeYEroMnlcmyJZpvVLxOG" ++
+    "0cAd3kUgdYps/rfcniArh1jeGN9DIpG0kEqloC6ZnWW4AvquneJPVuGJlRDPVrFf" ++
+    "qCNfbOCw1MDe92NQl6hUarhDGfgSVTijJx1xx07Y8zI7TQXhdAWRTBXRVAHUJTMz" ++
+    "KjiDO/BsVbASKXWFK1aGP34I6hKl8gUcgR2sxctY3ih2BZ0qkm0kub+gUExj1Z+G" ++
+    "K1rGl1CRYyl0DFvwACZvCBZvBLbAj9bZH2ytezA1pcAKW+BgR7P7C7CsRTG+OI1b" ++
+    "r3joM/Ry3DfdhHLpNazeDOzrR5pzN1Emk2PZl8bqZgkvHQ48tg61xHb6DVdx13ht" ++
+    "uOnJ5fIe6hKpVMYWpGBe9+GR9WFHmXLbwBtoyps58D1f86AuEYulsDr9ENkF6Dfy" ++
+    "/yH38pvyg/l7A6O2p3BHDkBdMjkpxhPzEAbnb3SU77y90tOU+4y8Ybo3aLmOicVx" ++
+    "TIifg4hEoxgZEf6FQCBMtn8rdq0594xQiGdjY/gFxkXOFl5WHvkAAAAASUVORK5C" ++
+    "YII=";
+
 fn isReplaced(node: *const Node) bool {
     if (node.space == tree.NS_SVG) return tree.isNamed(node, tree.NS_SVG, "svg");
     return switch (tree.tagIn(node)) {

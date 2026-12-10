@@ -251,6 +251,59 @@ const function_names = [_][]const u8{
     "color", "device-cmyk", "light-dark", "color-mix", "contrast-color", "alpha",
 };
 
+/// What `currentcolor` is to a colour (1.29).
+pub const Current = enum {
+    /// Nothing: it is not in the colour, or only in a `light-dark()`
+    /// branch the scheme does not take.
+    none,
+    /// The colour is `currentcolor`: the keyword, or a `light-dark()`
+    /// whose branch for the scheme is (Chrome computes it so).
+    itself,
+    /// The colour is made from it: in `color-mix()`, a relative colour,
+    /// `contrast-color()` or `alpha()`, at any depth.
+    within,
+};
+
+/// What `currentcolor` is to the colour component value `index` is, in
+/// a dark scheme or a light one.
+pub fn currentIn(values: *const syntax.Values, index: u32, dark: bool) Current {
+    return currentAt(values, index, dark, 0);
+}
+
+/// The branch of the `light-dark()` at `index` a dark scheme or a light
+/// one takes: its first colour, or the one past the comma (1.29).
+pub fn branchOf(values: *const syntax.Values, index: u32, dark: bool) ?u32 {
+    var cursor = syntax.Cursor.of(values, syntax.inside(values, index));
+    var past_comma = false;
+    while (true) : (cursor.skip()) {
+        cursor.skipWhitespace();
+        if (cursor.done()) return null;
+        if (cursor.kind() == .comma) {
+            past_comma = true;
+        } else if (past_comma == dark) return cursor.at;
+    }
+}
+
+fn currentAt(values: *const syntax.Values, index: u32, dark: bool, depth: u8) Current {
+    const value = &values.items()[index];
+    switch (value.kind) {
+        .ident => return if (eql(values.string(value.value), "currentcolor")) .itself else .none,
+        .function => {},
+        else => return .none,
+    }
+    if (depth >= Reader.max_depth) return .none;
+    if (eql(values.string(value.value), "light-dark")) {
+        const branch = branchOf(values, index, dark) orelse return .none;
+        return currentAt(values, branch, dark, depth + 1);
+    }
+    var cursor = syntax.Cursor.of(values, syntax.inside(values, index));
+    while (true) : (cursor.skip()) {
+        cursor.skipWhitespace();
+        if (cursor.done()) return .none;
+        if (currentAt(values, cursor.at, dark, depth + 1) != .none) return .within;
+    }
+}
+
 fn eql(a: []const u8, b: []const u8) bool {
     return std.ascii.eqlIgnoreCase(a, b);
 }
@@ -1736,6 +1789,30 @@ test "what needs the cascade waits for it" {
     try testing.expectEqual(@as(u32, 0xFFFF0000), toArgb(&(try parse(test_memory, &values, 0, &dark)).?.colour));
     const current = Context{ .current = fromRgb24(0x123456, 1) };
     try testing.expectEqual(@as(u32, 0xFF123456), toArgb(&(try parse(test_memory, &values, 6, &current)).?.colour));
+}
+
+test "what currentcolor is to a colour (1.29): itself, light-dark()'s branch for the scheme, or within color-mix(), a relative colour, contrast-color() and alpha() at any depth" {
+    var values = try syntax.read(test_memory,
+        \\currentColor red light-dark(currentcolor, red) light-dark(red, currentcolor)
+        \\ color-mix(in srgb, red, color-mix(in srgb, currentcolor 10%, blue)) rgb(from currentcolor b g r)
+        \\ color-mix(in srgb, light-dark(red, currentcolor), blue) contrast-color(currentcolor)
+        \\ light-dark(light-dark(currentcolor, red), blue) rgb(0 0 0)
+    , .{});
+    defer values.deinit(test_memory);
+    const expected = [_][2]Current{
+        .{ .itself, .itself }, .{ .none, .none },     .{ .itself, .none },  .{ .none, .itself },
+        .{ .within, .within }, .{ .within, .within }, .{ .none, .within },  .{ .within, .within },
+        .{ .itself, .none },   .{ .none, .none },
+    };
+    var cursor = syntax.Cursor.of(&values, values.all());
+    for (expected) |pair| {
+        cursor.skipWhitespace();
+        try testing.expectEqual(pair[0], currentIn(&values, cursor.at, false));
+        try testing.expectEqual(pair[1], currentIn(&values, cursor.at, true));
+        cursor.skip();
+    }
+    cursor.skipWhitespace();
+    try testing.expect(cursor.done());
 }
 
 test "a colour on its own, as ParseColour reads it" {

@@ -129,6 +129,42 @@ pub fn valueOf(memory: Memory, text: []const u8) Error!Value {
     return .{ .text = text, .first = firstEdge(&values, 0, @intCast(text.len)), .last = lastEdge(&values, 0, @intCast(text.len)) };
 }
 
+/// `valueOf`, `text` read into `room`, whose memory is kept from one
+/// text to the next (`Room`).
+pub fn valueIn(memory: Memory, room: *Room, text: []const u8) Error!Value {
+    const values = try room.read(memory, text);
+    return .{ .text = text, .first = firstEdge(values, 0, @intCast(text.len)), .last = lastEdge(values, 0, @intCast(text.len)) };
+}
+
+/// Memory a text is read into, and what substitution writes, kept from
+/// one value to the next: values worked out one after another take
+/// none of their own. One for each depth of `substitute`'s callers.
+pub const Room = struct {
+    values: syntax.Values = .{ .text = "" },
+    out: List(u8) = .{},
+
+    pub fn deinit(room: *Room, memory: Memory) void {
+        room.values.deinit(memory);
+        room.out.deinit(memory);
+    }
+
+    /// `text`'s values, read over the ones before.
+    fn read(room: *Room, memory: Memory, text: []const u8) Error!*const syntax.Values {
+        room.values.text = text;
+        room.values.list.clear();
+        room.values.pool.clear();
+        syntax.readSpan(memory, &room.values, 0, text.len, .{}) catch return error.OutOfMemory;
+        return &room.values;
+    }
+
+    /// Memory given back where a text made it large: a long value, a
+    /// `data:` URL, is not kept for the next.
+    pub fn trim(room: *Room, memory: Memory) void {
+        if (room.out.room.len > 1 << 12) room.out.deinit(memory);
+        if (room.values.list.room.len > 1 << 8 or room.values.pool.room.len > 1 << 12) room.values.deinit(memory);
+    }
+};
+
 fn isBlock(kind: syntax.Kind) bool {
     return switch (kind) {
         .function, .open_paren, .open_square, .open_curly => true,
@@ -253,6 +289,21 @@ pub fn substitute(memory: Memory, text: []const u8, resolver: Resolver, out: *Li
     defer values.deinit(memory);
     var w = Writer{ .memory = memory, .out = out };
     const ok = try substituteRange(&values, values.all(), 0, @intCast(text.len), resolver, &w, depth);
+    return ok and !w.too_long;
+}
+
+/// `substitute` into `room.out`, emptied first, `text` read into
+/// `room`: a resolver that substitutes again inside takes another room.
+pub fn substituteIn(memory: Memory, room: *Room, text: []const u8, resolver: Resolver, depth: u32) Error!bool {
+    room.out.clear();
+    var w = Writer{ .memory = memory, .out = &room.out };
+    if (!mayName(text)) {
+        // Nothing to put in: the text as it is.
+        try w.bytes(text);
+        return !w.too_long;
+    }
+    const values = try room.read(memory, text);
+    const ok = try substituteRange(values, values.all(), 0, @intCast(text.len), resolver, &w, depth);
     return ok and !w.too_long;
 }
 

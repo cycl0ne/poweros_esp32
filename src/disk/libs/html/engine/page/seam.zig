@@ -572,6 +572,9 @@ pub const Fixed = struct {
     /// 64ths of a pixel; with it the font's measures are kerned ones
     /// (`Metrics.kerned`).
     kerning: i32 = 0,
+    /// An ellipsis (U+2026) twice as wide as the others, an em at the
+    /// share of half of it - as Liberation Serif's is beside its `b`.
+    wide_ellipsis: bool = false,
     /// The fonts opened and not yet closed.
     open_count: usize = 0,
 
@@ -633,6 +636,7 @@ pub const Fixed = struct {
             at += @max(1, read.length);
             if (read.char == 0xAD) continue;
             total += f.advance(face.size);
+            if (read.char == 0x2026 and f.wide_ellipsis) total += f.advance(face.size);
             if ((before == ' ' and read.char == 'A') or (before == 'A' and read.char == ' ')) total -= f.kerning;
             before = read.char;
             spaced += spacing.letter;

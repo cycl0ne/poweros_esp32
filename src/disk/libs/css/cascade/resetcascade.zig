@@ -51,6 +51,12 @@ const CSSBase = _base.CSSBase;
 /// It runs on the cascade's own stack, through exec's `StackRun`: of
 /// the caller's it takes no more than the call.
 ///
+/// The colours made from `currentcolor` are numbered from 1 again
+/// (`css.Colour.made`) where no element's transitions are left - those
+/// `StartTransitions` made and `FreeTransitions` has not given back -,
+/// whose values hold their numbers; while some are, they are kept
+/// (1.29).
+///
 /// BUGS:
 /// None known.
 ///
