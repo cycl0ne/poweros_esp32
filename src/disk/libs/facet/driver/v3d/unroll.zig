@@ -48,8 +48,12 @@ pub const Error = error{ Branches, OutOfMemory };
 /// test, whose one terminator is a break at the top level of its body,
 /// the code ahead of that break's if its header's
 /// (complex_unroll_single_terminator's lp_header, nir_opt_loop_unroll.c:
-/// 475-478; since 1.299).
-pub const Kind = enum { complex, kept_test, no_test };
+/// 475-478; since 1.299); or complex_unroll's of a do-while loop, its
+/// test the branch of its continue target back to the header or out,
+/// left out of each copy, and its break at the top level of its body,
+/// the code ahead of that break's if its header's (lp_header, :357-359;
+/// since 1.303).
+pub const Kind = enum { complex, kept_test, no_test, do_while };
 
 const none: u32 = 0xFFFF_FFFF;
 
@@ -290,7 +294,7 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
         if (test_at + 1 == blocks.items.len) return Error.Branches;
         if (operands[0] != blocks.items[test_at + 1].label and !(kind == .kept_test and laterIn(blocks.items, test_at, operands[0], continue_target))) return Error.Branches;
         const next = blocks.items[test_at + 1];
-        if (kind == .no_test and next.selection_at != none) {
+        if ((kind == .no_test or kind == .do_while) and next.selection_at != none) {
             body = next.label;
             break;
         }
@@ -358,6 +362,13 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
                 const operands = terminator.operands();
                 const targets: []const u32 = if (terminator.op == .branch) operands[0..1] else if (operands.len >= 3) operands[1..3] else return Error.Branches;
                 var own_merge: u32 = none;
+                if (kind == .do_while and b.selection_at == none and run.depth == 0 and terminator.op == .branch_conditional and
+                    ((targets[0] == header and targets[1] == merge) or (targets[0] == merge and targets[1] == header)))
+                {
+                    // A do-while loop's test, the way back: no break.
+                    back_from = index;
+                    break;
+                }
                 if (b.selection_at != none) {
                     const merge_of = instructionAt(words, b.selection_at).operands();
                     if (merge_of.len < 2 or !labels[merge_of[0]] or terminator.op != .branch_conditional) return Error.Branches;
@@ -437,7 +448,7 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
     // the test's block and one from the break's, or, of one terminator,
     // of the one value it brings; and each id of the header's code read
     // past the loop. The loop's other ids are read nowhere past it.
-    const test_label = blocks.items[test_at].label;
+    const test_label = blocks.items[if (kind == .do_while) back_from else test_at].label;
     const broken_label = blocks.items[broken_from].label;
     var leaving: std.ArrayList(Leaving) = .empty;
     reader.at = merge_at;
@@ -446,7 +457,7 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
     while (reader.next() catch return Error.Branches) |instruction| {
         if (instruction.op != .phi) break;
         const operands = instruction.operands();
-        if (kind != .complex) {
+        if (kind != .complex and kind != .do_while) {
             if (operands.len != 4 or operands[3] != broken_label) return Error.Branches;
             try leaving.append(allocator, .{ .type_id = operands[0], .broken = operands[2], .last = operands[2], .result = operands[1], .renamed = false });
             past_phis = reader.at;
@@ -460,7 +471,7 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
     // The header's code, which each copy starts with and which is put
     // once more past the last: of a loop of no test, up to the break's
     // if, the code ahead of it.
-    const header_len: usize = if (kind != .no_test) test_at + 1 else for (order.items, 0..) |index, position| {
+    const header_len: usize = if (kind != .no_test and kind != .do_while) test_at + 1 else for (order.items, 0..) |index, position| {
         if (index == selection) break position + 1;
     } else return Error.Branches;
     const end_label = blocks.items[order.items[header_len - 1]].label;
@@ -519,8 +530,12 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
     for (merges[1..]) |*each| each.* = try u.made();
 
     // The copies: `runs` of the body, then the header's code once more,
-    // its last block's way on the last copy's merge block.
-    for (0..runs + 1) |copy_index| {
+    // its last block's way on the last copy's merge block. Of a do-while
+    // loop, `runs` of the body alone, the last copy's test a branch to
+    // its merge block: limiting_term_second's, the code past the break's
+    // if all in each copy (nir_opt_loop_unroll.c:355-386).
+    const copy_count = if (kind == .do_while) runs else runs + 1;
+    for (0..copy_count) |copy_index| {
         const k: u32 = @intCast(copy_index);
         for (order.items, 0..) |index, position| {
             if (k == runs and position == header_len) break;
@@ -558,6 +573,13 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
                     .branch_conditional => {
                         if (ends) {
                             try u.put(.branch, &.{merges[runs - 1]});
+                            continue;
+                        }
+                        // A do-while loop's test, its break taken out
+                        // (move_cf_list_into_loop_term, :211-219): on to
+                        // the next copy, or out of the last.
+                        if (kind == .do_while and index == back_from) {
+                            try u.put(.branch, &.{if (k + 1 == runs) merges[k] else try u.map(k + 1, header)});
                             continue;
                         }
                         if (index == test_at and kind == .complex) {
@@ -619,8 +641,12 @@ pub fn unrolled(module: []const u32, allocator: std.mem.Allocator, header: u32, 
         // words past the loop.
         var phis: std.ArrayList(u32) = .empty;
         for (leaving.items, made, 0..) |value, result, j| {
-            const went_on = if (k == runs - 1) try u.map(runs, value.last) else inner_results[j];
-            const went_on_from = if (k == runs - 1) try u.map(runs, end_label) else merges[k + 1];
+            // A do-while loop's: what its last copy's test would have
+            // left with.
+            const last_copy = if (kind == .do_while) runs - 1 else runs;
+            const last_label = if (kind == .do_while) blocks.items[back_from].label else end_label;
+            const went_on = if (k == runs - 1) try u.map(last_copy, value.last) else inner_results[j];
+            const went_on_from = if (k == runs - 1) try u.map(last_copy, last_label) else merges[k + 1];
             try phis.appendSlice(allocator, &.{ (7 << 16) | @as(u32, @intFromEnum(spirv.Op.phi)), value.type_id, result, try u.map(k, value.broken), try u.map(k, broken_label), went_on, went_on_from });
         }
         if (k == 0) {
