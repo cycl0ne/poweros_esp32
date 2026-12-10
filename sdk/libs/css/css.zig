@@ -1524,8 +1524,10 @@ pub const Layout = extern struct {
     column_gap: Gap = .{},
     /// `display: -webkit-box` or `-webkit-inline-box`: a legacy flex
     /// box, a flex box whose direction `-webkit-box-orient` gives - a
-    /// column when vertical -, or, vertical and with `-webkit-line-clamp`,
-    /// a block (display `flow-root`) whose lines are clamped there.
+    /// column when vertical -, laid out by the `webkit_box_*` fields
+    /// below (1.28), or, vertical and with `-webkit-line-clamp`, a block
+    /// (display `flow-root`) whose lines are clamped there, which none
+    /// of them moves. Its children are not made blocks (1.28).
     webkit_box: bool = false,
     webkit_box_orient_vertical: bool = false,
 
@@ -1567,6 +1569,42 @@ pub const Layout = extern struct {
     /// absolutely that was inline-level has the static position of an
     /// inline box. Blink's `OriginalDisplay`. Since 1.8.
     display_before: Display = .{},
+
+    // --- the legacy flex box's own properties (1.28) ---
+    // A `-webkit-box` lays its children out by these alone, as Chrome
+    // 158 does: not by `flex-direction`, `flex-wrap`, `order`,
+    // `flex-grow`, `flex-shrink`, `justify-content`, `align-items` or
+    // `align-self`. None of them is inherited; `display: flex` reads
+    // none of them. Since 1.28.
+
+    /// `-webkit-box-direction: reverse`: the box's items run the other
+    /// way along it, from its end (its right in a row, its bottom in a
+    /// column, its left in a right-to-left row). Not inherited.
+    webkit_box_reverse: bool = false,
+    /// `-webkit-box-pack`: where the box's items go along it.
+    webkit_box_pack: WebkitBoxPack = .start,
+    /// `-webkit-box-align`: where the box's items go across it.
+    webkit_box_align: WebkitBoxAlign = .stretch,
+    /// An item's `-webkit-box-flex`: how much of the room left along
+    /// the box it takes, and how much it gives up where its items
+    /// overflow - both its grow and its shrink factor; a negative one
+    /// counts as 0 in the layout.
+    webkit_box_flex: f32 = 0,
+    /// An item's `-webkit-box-ordinal-group` (>= 1, at most
+    /// 4294967295): the box's items go in its order. Blink's: in the
+    /// order of the number taken as an i32, so that one of 2147483648
+    /// or more comes first.
+    webkit_box_ordinal_group: u32 = 1,
+
+    /// `-webkit-box-pack` (1.28): `start` and `end` the box's own start
+    /// and end along it - reversed with it -; `justify` the room shared
+    /// out between the items, each at the start where there is none or
+    /// one item alone.
+    pub const WebkitBoxPack = enum(u8) { start, end, center, justify };
+    /// `-webkit-box-align` (1.28): `stretch` makes an item as thick as
+    /// the box where its size across is `auto`; `baseline` lines up a
+    /// row's items' first baselines - at the start in a column.
+    pub const WebkitBoxAlign = enum(u8) { stretch, start, end, center, baseline };
 };
 
 // --- pictures and paint (1.9) --------------------------------------------------------

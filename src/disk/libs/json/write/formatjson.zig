@@ -28,8 +28,7 @@ const null_value = json.Value{ .kind = json.JSON_NULL, .document = undefined };
 ///
 /// RESULT:
 /// How long the whole text is in bytes, its NUL aside - more than fits
-/// when the buffer was too small. 0, and an empty buffer, when there was
-/// no memory to write a number in.
+/// when the buffer was too small.
 ///
 /// BEHAVIOR:
 /// What fits of the text is written, and a NUL after it whenever `size`
@@ -64,12 +63,7 @@ const null_value = json.Value{ .kind = json.JSON_NULL, .document = undefined };
 /// ```
 pub fn FormatJSON(base: *JSONBase, value: ?*const json.Value, buffer: ?[*]u8, size: usize, flags: u32) usize {
     var sink = _write.Sink{ .buffer = buffer, .size = if (buffer == null) 0 else size };
-    if (!_write.write(base, value orelse &null_value, flags, &sink)) {
-        if (buffer) |into| {
-            if (size > 0) into[0] = 0;
-        }
-        return 0;
-    }
+    _write.write(base, value orelse &null_value, flags, &sink);
     if (buffer) |into| {
         if (size > 0) into[@min(sink.total, size - 1)] = 0;
     }

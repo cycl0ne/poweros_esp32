@@ -16,6 +16,7 @@
 //! reads them as two delims written right one after the other.
 
 const std = @import("std");
+const numeral = @import("numeral");
 const utf8 = @import("sdk").utility.utf8;
 const memory_zig = @import("memory.zig");
 const Memory = memory_zig.Memory;
@@ -520,9 +521,9 @@ pub const Tokenizer = struct {
 };
 
 /// The value of a number as written ("convert a string to a number"), as near as a double
-/// comes; past the doubles' range, the largest.
+/// comes (numeral.library reads it); past the doubles' range, the largest.
 pub fn toNumber(repr: []const u8) f64 {
-    const number = std.fmt.parseFloat(f64, repr) catch return 0;
+    const number = numeral.read(repr) orelse return 0;
     if (std.math.isInf(number)) return std.math.copysign(std.math.floatMax(f64), number);
     return number;
 }

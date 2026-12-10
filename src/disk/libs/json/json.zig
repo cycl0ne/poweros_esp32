@@ -9,9 +9,9 @@
 //! text once, without recursion - the array or object being read is the
 //! one open, its parent the one to go back to - so nesting costs no
 //! stack; writing (`write/_write.zig`) walks the tree the same way.
-//! Numbers go both ways through a decimal of up to 800 digits
-//! (`number/_number.zig`): read, to the double nearest the text; written,
-//! in the fewest digits that read back as the same double.
+//! Numbers go both ways through numeral.library (`number/_number.zig`,
+//! since 1.1): read, to the double nearest the text; written, in the
+//! fewest digits that read back as the same double.
 //!
 //! The jump table is json_lvo.zig, the ROM tag, init and expunge
 //! json_init.zig, the base json_base.zig. Each call is a file under its

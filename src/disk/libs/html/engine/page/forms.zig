@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const states = @import("../states.zig");
@@ -320,8 +321,8 @@ fn sanitise(memory: Memory, node: *const Node, text: []const u8, out: *List(u8))
             if (v > r.max) v -= step;
             if (v < r.min) v += step;
         }
-        var room: [64]u8 = undefined;
-        return out.appendSlice(memory, std.fmt.bufPrint(&room, "{d}", .{v}) catch "");
+        var room: [numeral.shortest_room]u8 = undefined;
+        return out.appendSlice(memory, numeral.shortest(v, &room));
     }
     if (mem.eql(u8, t, "color")) {
         const ok = text.len == 7 and text[0] == '#' and for (text[1..]) |c| {

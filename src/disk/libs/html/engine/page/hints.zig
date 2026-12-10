@@ -550,10 +550,13 @@ fn hrHints(node: *const Node, h: *Hints) void {
     const colour = tree.attributeValue(node, "color");
     const noshade = tree.attribute(node, "noshade") != null;
     if (colour) |v| {
+        // As Chrome 158 maps it (`HTMLHRElement`; since 1.55): solid
+        // whatever its value, its border and its background - not its
+        // text - in it where it is a colour.
+        h.add("border-style", "solid", .{});
         if (legacyColour(v)) |c| {
-            h.add("color", "#{x:0>6}", .{c});
+            h.add("border-color", "#{x:0>6}", .{c});
             h.add("background-color", "#{x:0>6}", .{c});
-            h.add("border-style", "solid", .{});
         }
     } else if (noshade) {
         h.add("border-style", "solid", .{});

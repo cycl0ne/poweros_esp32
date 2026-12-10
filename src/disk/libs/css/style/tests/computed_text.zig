@@ -51,10 +51,11 @@ pub fn write(out: *Writer, style: *const css.Style, parent: ?*const css.Style, p
 /// `min-width: auto` and `min-height: auto`: CSS Sizing 3 resolves the
 /// keyword to zero for CSS 2's boxes - blocks, inlines, inline blocks,
 /// tables - and where no box is made; a flex or grid item answers
-/// `auto`, its automatic minimum size.
+/// `auto`, its automatic minimum size - not a `-webkit-box`'s child,
+/// which has none (1.28).
 fn minimumAuto(out: *Writer, style: *const css.Style, parent: ?*const css.Style) Error!Written {
     const item = if (parent) |p|
-        style.box.display.box == .normal and p.box.display.box == .normal and (p.box.display.inside == .flex or p.box.display.inside == .grid)
+        style.box.display.box == .normal and p.box.display.box == .normal and ((p.box.display.inside == .flex and !p.layout.webkit_box) or p.box.display.inside == .grid)
     else
         false;
     try out.writeAll(if (item) "auto" else "0px");
@@ -1016,6 +1017,8 @@ fn zIndex(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// `order`: all its digits, as web-platform-tests expect (Chrome 158
+/// writes it as a number, 2147483647 as 2.14748e+09).
 fn flexOrder(out: *Writer, style: *const css.Style) Error!Written {
     try integer(out, style.layout.order);
     return .written;
@@ -1242,6 +1245,18 @@ fn gridLineOf(comptime field: []const u8) Fn {
 
 fn boxOrient(out: *Writer, style: *const css.Style) Error!Written {
     try out.writeAll(if (style.layout.webkit_box_orient_vertical) "vertical" else "horizontal");
+    return .written;
+}
+
+fn boxDirection(out: *Writer, style: *const css.Style) Error!Written {
+    try out.writeAll(if (style.layout.webkit_box_reverse) "reverse" else "normal");
+    return .written;
+}
+
+/// `-webkit-box-ordinal-group`: Blink's unsigned integer, written as a
+/// number (2147483648 as 2.14748e+09).
+fn boxOrdinalGroup(out: *Writer, style: *const css.Style) Error!Written {
+    try number(out, @floatFromInt(style.layout.webkit_box_ordinal_group));
     return .written;
 }
 
@@ -2637,6 +2652,11 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "view-timeline-inset", animationList(css.ViewInset, "view_timeline_inset_count", "view_timeline_insets", "auto", viewInset) },
     .{ "timeline-scope", &timelineScope },
     .{ "-webkit-box-orient", &boxOrient },
+    .{ "-webkit-box-direction", &boxDirection },
+    .{ "-webkit-box-pack", keywordOf("layout", "webkit_box_pack") },
+    .{ "-webkit-box-align", keywordOf("layout", "webkit_box_align") },
+    .{ "-webkit-box-flex", numberOf("layout", "webkit_box_flex") },
+    .{ "-webkit-box-ordinal-group", &boxOrdinalGroup },
     .{ "text-overflow", &textOverflow },
     .{ "max-lines", &maxLines },
     .{ "block-ellipsis", &blockEllipsis },

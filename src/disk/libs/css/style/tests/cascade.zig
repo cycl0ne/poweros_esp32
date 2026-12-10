@@ -1788,3 +1788,176 @@ test "flow-start and flow-end (1.27) as Chrome 158 has them: kept apart from fle
     try testing.expectEqual(css.AlignKind.flow_start, (try styleAlone(c, &t)).layout.justify_content.kind);
     c.freeTransitions(t.transitions);
 }
+
+test "the legacy flex box's properties (1.28) as Chrome 158 has them: none inherited, a flex of any sign, an ordinal group from 1 to 4294967295, a -webkit-box's children not made blocks and without an automatic least size, flipped half way between keyframes, never transitioned" {
+    const computed_text = @import("computed_text.zig");
+    const properties = @import("../properties.zig");
+    const sheets = [_]Sheet{.{ .text =
+        \\.wb { display: -webkit-box; -webkit-box-direction: REVERSE; -webkit-box-pack: Justify; -webkit-box-align: baseline; -webkit-box-flex: -1.5; -webkit-box-ordinal-group: 4294967295 }
+        \\.wib { display: -webkit-inline-box }
+        \\.flex { display: flex }
+        \\.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+        \\.inl { display: inline }
+        \\.ib { display: inline-block }
+        \\.fl { display: inline; float: left }
+        \\.inherit { -webkit-box-direction: inherit; -webkit-box-pack: inherit; -webkit-box-flex: inherit }
+        \\.big { -webkit-box-ordinal-group: 99999999999; -webkit-box-flex: 1e39 }
+        \\.half { -webkit-box-ordinal-group: 2147483648; -webkit-box-flex: calc(1 / 3) }
+        \\.c15 { -webkit-box-ordinal-group: calc(1.5) }
+        \\.c25 { -webkit-box-ordinal-group: calc(2.5) }
+        \\.c0 { -webkit-box-ordinal-group: calc(-3); -webkit-box-flex: calc(-2) }
+        \\.bad { -webkit-box-ordinal-group: 0; -webkit-box-pack: flex-end; -webkit-box-align: normal; -webkit-box-direction: row-reverse; -webkit-box-flex: 1px }
+        \\.bad2 { -webkit-box-ordinal-group: 1.5; -webkit-box-align: last baseline }
+        \\.flip { animation: flip 1s linear }
+        \\@keyframes flip { from { -webkit-box-flex: 0; -webkit-box-ordinal-group: 1; -webkit-box-pack: start } to { -webkit-box-flex: 10; -webkit-box-ordinal-group: 11; -webkit-box-pack: end } }
+        \\.t { transition: all 1s linear allow-discrete; -webkit-box-flex: 0; -webkit-box-orient: horizontal; -webkit-box-pack: start }
+        \\.t.to { -webkit-box-flex: 10; -webkit-box-orient: vertical; -webkit-box-pack: end }
+        \\.tn { transition: -webkit-box-flex 1s linear allow-discrete, -webkit-box-direction 1s allow-discrete; -webkit-box-flex: 0 }
+        \\.tn.to { -webkit-box-flex: 10; -webkit-box-direction: reverse }
+    }};
+    var page = try Page.init(&sheets, .{});
+    defer page.deinit();
+    const tree = [_]Node{
+        .{ .label = "wb", .classes = &.{"wb"}, .children = &.{
+            .{ .label = "wb div" },
+            .{ .label = "wb inl", .classes = &.{"inl"} },
+            .{ .label = "wb ib", .classes = &.{"ib"} },
+            .{ .label = "wb fl", .classes = &.{"fl"} },
+            .{ .label = "wb inherit", .classes = &.{"inherit"} },
+        } },
+        .{ .label = "wib", .classes = &.{"wib"}, .children = &.{
+            .{ .label = "wib inl", .classes = &.{"inl"} },
+        } },
+        .{ .label = "flex", .classes = &.{"flex"}, .children = &.{
+            .{ .label = "flex inl", .classes = &.{"inl"} },
+        } },
+        .{ .label = "clamp", .classes = &.{"clamp"}, .children = &.{
+            .{ .label = "clamp inl", .classes = &.{"inl"} },
+        } },
+        .{ .label = "big", .classes = &.{"big"} },
+        .{ .label = "half", .classes = &.{"half"} },
+        .{ .label = "c15", .classes = &.{"c15"} },
+        .{ .label = "c25", .classes = &.{"c25"} },
+        .{ .label = "c0", .classes = &.{"c0"} },
+        .{ .label = "bad", .classes = &.{ "bad", "bad2" } },
+    };
+    try page.walk(&tree);
+
+    const wb = page.style("wb").layout;
+    try testing.expect(wb.webkit_box and wb.webkit_box_reverse);
+    try testing.expectEqual(css.Layout.WebkitBoxPack.justify, wb.webkit_box_pack);
+    try testing.expectEqual(css.Layout.WebkitBoxAlign.baseline, wb.webkit_box_align);
+    try testing.expectEqual(@as(f32, -1.5), wb.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 4294967295), wb.webkit_box_ordinal_group);
+    // None inherited, `-webkit-box-direction` neither.
+    const child = page.style("wb div").layout;
+    try testing.expect(!child.webkit_box_reverse);
+    try testing.expectEqual(css.Layout.WebkitBoxPack.start, child.webkit_box_pack);
+    try testing.expectEqual(css.Layout.WebkitBoxAlign.stretch, child.webkit_box_align);
+    try testing.expectEqual(@as(f32, 0), child.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 1), child.webkit_box_ordinal_group);
+    const inherit = page.style("wb inherit").layout;
+    try testing.expect(inherit.webkit_box_reverse);
+    try testing.expectEqual(css.Layout.WebkitBoxPack.justify, inherit.webkit_box_pack);
+    try testing.expectEqual(@as(f32, -1.5), inherit.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 4294967295), page.style("big").layout.webkit_box_ordinal_group);
+    try testing.expectEqual(std.math.floatMax(f32), page.style("big").layout.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 2147483648), page.style("half").layout.webkit_box_ordinal_group);
+    try testing.expectEqual(@as(u32, 2), page.style("c15").layout.webkit_box_ordinal_group);
+    try testing.expectEqual(@as(u32, 3), page.style("c25").layout.webkit_box_ordinal_group);
+    try testing.expectEqual(@as(u32, 1), page.style("c0").layout.webkit_box_ordinal_group);
+    try testing.expectEqual(@as(f32, -2), page.style("c0").layout.webkit_box_flex);
+
+    // A -webkit-box's children keep their display; a flex box's are blocks.
+    const Display = struct { label: []const u8, outside: css.DisplayOutside, inside: css.DisplayInside };
+    const displays = [_]Display{
+        .{ .label = "wb inl", .outside = .@"inline", .inside = .flow },
+        .{ .label = "wb ib", .outside = .@"inline", .inside = .flow_root },
+        .{ .label = "wb fl", .outside = .block, .inside = .flow },
+        .{ .label = "wib inl", .outside = .@"inline", .inside = .flow },
+        .{ .label = "flex inl", .outside = .block, .inside = .flow },
+        .{ .label = "clamp inl", .outside = .@"inline", .inside = .flow },
+        .{ .label = "clamp", .outside = .block, .inside = .flow_root },
+    };
+    for (displays) |d| {
+        const got = page.style(d.label).box.display;
+        testing.expect(got.outside == d.outside and got.inside == d.inside) catch |err| {
+            std.debug.print("{s}: {s} {s}\n", .{ d.label, @tagName(got.outside), @tagName(got.inside) });
+            return err;
+        };
+    }
+
+    const Case = struct { label: []const u8, parent: ?[]const u8 = null, property: []const u8, text: []const u8 };
+    const cases = [_]Case{
+        .{ .label = "wb", .property = "-webkit-box-direction", .text = "reverse" },
+        .{ .label = "wb", .property = "-webkit-box-pack", .text = "justify" },
+        .{ .label = "wb", .property = "-webkit-box-align", .text = "baseline" },
+        .{ .label = "wb", .property = "-webkit-box-flex", .text = "-1.5" },
+        .{ .label = "wb", .property = "-webkit-box-ordinal-group", .text = "4.29497e+09" },
+        .{ .label = "wb div", .property = "-webkit-box-direction", .text = "normal" },
+        .{ .label = "wb div", .property = "-webkit-box-pack", .text = "start" },
+        .{ .label = "wb div", .property = "-webkit-box-align", .text = "stretch" },
+        .{ .label = "wb div", .property = "-webkit-box-flex", .text = "0" },
+        .{ .label = "wb div", .property = "-webkit-box-ordinal-group", .text = "1" },
+        .{ .label = "big", .property = "-webkit-box-flex", .text = "3.40282e+38" },
+        .{ .label = "half", .property = "-webkit-box-ordinal-group", .text = "2.14748e+09" },
+        .{ .label = "half", .property = "-webkit-box-flex", .text = "0.333333" },
+        .{ .label = "bad", .property = "-webkit-box-ordinal-group", .text = "1" },
+        .{ .label = "bad", .property = "-webkit-box-pack", .text = "start" },
+        .{ .label = "bad", .property = "-webkit-box-align", .text = "stretch" },
+        .{ .label = "bad", .property = "-webkit-box-direction", .text = "normal" },
+        .{ .label = "bad", .property = "-webkit-box-flex", .text = "0" },
+        // No automatic least size in a -webkit-box: zero, as for a block.
+        .{ .label = "wb div", .parent = "wb", .property = "min-width", .text = "0px" },
+        .{ .label = "wb div", .parent = "wb", .property = "min-height", .text = "0px" },
+        .{ .label = "flex inl", .parent = "flex", .property = "min-width", .text = "auto" },
+    };
+    for (cases) |case| {
+        var buffer: [64]u8 = undefined;
+        var out = std.Io.Writer.fixed(&buffer);
+        const parent = if (case.parent) |p| page.style(p) else null;
+        try testing.expectEqual(computed_text.Written.written, try computed_text.write(&out, page.style(case.label), parent, properties.lookup(case.property).?));
+        testing.expectEqualStrings(case.text, out.buffered()) catch |err| {
+            std.debug.print("{s} {s}\n", .{ case.label, case.property });
+            return err;
+        };
+    }
+
+    // Keyframes: flipped half way, the number and the integer too.
+    const c = page.cascade;
+    c.restart();
+    const flip_classes = [_][*:0]const u8{"flip"};
+    var times = [_]f64{0.25};
+    const e = css.Element{ .name = "div", .classes = &flip_classes, .class_count = 1, .flags = .{ .root = true }, .animation_time_count = times.len, .animation_times = &times };
+    var at = (try styleAlone(c, &e)).layout;
+    try testing.expectEqual(@as(f32, 0), at.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 1), at.webkit_box_ordinal_group);
+    c.restart();
+    times = .{0.49};
+    at = (try styleAlone(c, &e)).layout;
+    try testing.expectEqual(@as(f32, 0), at.webkit_box_flex);
+    try testing.expectEqual(css.Layout.WebkitBoxPack.start, at.webkit_box_pack);
+    c.restart();
+    times = .{0.5};
+    at = (try styleAlone(c, &e)).layout;
+    try testing.expectEqual(@as(f32, 10), at.webkit_box_flex);
+    try testing.expectEqual(@as(u32, 11), at.webkit_box_ordinal_group);
+    try testing.expectEqual(css.Layout.WebkitBoxPack.end, at.webkit_box_pack);
+
+    // Never transitioned: not by `all`, not by name, not with
+    // `allow-discrete`.
+    for ([_][*:0]const u8{ "t", "tn" }) |name| {
+        c.restart();
+        const from_classes = [_][*:0]const u8{name};
+        var t = css.Element{ .name = "p", .classes = &from_classes, .class_count = 1, .flags = .{ .root = true } };
+        const before = try styleAlone(c, &t);
+        c.restart();
+        const to_classes = [_][*:0]const u8{ name, "to" };
+        t.classes = &to_classes;
+        t.class_count = 2;
+        const after = try styleAlone(c, &t);
+        try testing.expectEqual(@as(f32, 10), after.layout.webkit_box_flex);
+        try testing.expect(!try c.startTransitions(&t, before, after));
+        c.freeTransitions(t.transitions);
+    }
+}

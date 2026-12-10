@@ -17,6 +17,7 @@
 //! viewport's width. A `<source>`'s `media` is answered by `MatchMediaA`.
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
@@ -144,7 +145,7 @@ fn descriptor(word: []const u8, c: *Candidate, height: *bool) bool {
         },
         'x' => {
             if (c.width != null or c.density != null or height.*) return false;
-            const d = std.fmt.parseFloat(f32, number) catch return false;
+            const d = numeral.readSingle(number) orelse return false;
             if (!(d >= 0) or number[0] == '+' or std.math.isInf(d)) return false;
             c.density = d;
         },

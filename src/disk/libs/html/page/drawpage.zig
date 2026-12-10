@@ -515,8 +515,10 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         item.tile.y +|= shifts.y;
         const left = pixels(item.x);
         const top = pixels(item.y);
-        const right = pixels(item.x + item.width);
-        const bottom = pixels(item.y + item.height);
+        // Saturating, as the engine's places are: an item far down a
+        // page as long as one may be ends there.
+        const right = pixels(item.x +| item.width);
+        const bottom = pixels(item.y +| item.height);
         switch (item.kind) {
             .rect => {
                 if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
@@ -1162,8 +1164,8 @@ fn beyondCull(item: *const paint.Item, sx: i32, sy: i32, cull: graphics.Rect) bo
     const y = item.y +| sy;
     const left = pixels(x);
     const top = pixels(y);
-    const right = pixels(x + item.width);
-    const bottom = pixels(y + item.height);
+    const right = pixels(x +| item.width);
+    const bottom = pixels(y +| item.height);
     const reach: i32 = switch (item.kind) {
         .rect, .picture, .tiles, .effect => 0,
         .text => @divTrunc(bottom - top, 2) + 1,

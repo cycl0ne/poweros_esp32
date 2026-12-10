@@ -35,6 +35,7 @@ const subclass = datatypes.subclass;
 const dtc = datatypes.datatypesclass;
 const mdt = datatypes.modelclass;
 const parse = @import("parse.zig");
+const numeral = @import("numeral");
 const DosBase = sdk.interface.dos.DosBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
 const ExecBase = sdk.interface.exec.ExecBase;
@@ -46,14 +47,15 @@ const Base = gadgets.Base;
 /// The library the class is in; its ROM tag is `Library.resident_tag`.
 /// Its one call, after the standard four, is the recognise function
 /// datatypes.library asks. datatypes.library to open the pictures with,
-/// dos for the files.
+/// dos for the files, numeral.library to read the numbers with (since
+/// 1.2).
 pub const Library = gadgets.ClassLibrary(.{
     .name = "obj.datatype",
     .version = 1,
-    .revision = 1,
-    .date = "28.10.2026",
+    .revision = 2,
+    .date = "10.12.2026",
     .super = mdt.MODELDTCLASS,
-    .opens = &.{ mdt.MODEL_LIBRARY, datatypes.DATATYPESNAME, dos.DOSNAME },
+    .opens = &.{ mdt.MODEL_LIBRARY, datatypes.DATATYPESNAME, dos.DOSNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
     .dispatch = dispatch,
     .functions = &.{exec.libraries.vec(recognise)},
@@ -64,6 +66,7 @@ comptime {
 
 const opened_datatypes = 1;
 const opened_dos = 2;
+const opened_numeral = 3;
 
 comptime {
     // The vertices are handed over as they are read.
@@ -251,6 +254,9 @@ fn recognise(base: *Base, context: *datatypes.DTHookContext) callconv(.c) bool {
 fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
     const cl: *Class = @ptrCast(hook);
     const base = gadgets.baseOf(cl);
+    // The calls the reading makes through numeral.library (`numbers.zig`)
+    // go to the one the init opened.
+    if (numeral.through_library) numeral.base = @ptrCast(base.opened[opened_numeral].?);
     const ib = base.intuition_base;
     const sys = base.sys_base;
     const msg: *classusr.Msg = @ptrCast(@alignCast(message orelse return 0));

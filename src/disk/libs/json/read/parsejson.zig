@@ -54,9 +54,8 @@ const _read = @import("_read.zig");
 /// `DisposeJSONDocument`.
 ///
 /// NOTES:
-/// A number with more digits than its double holds, or an exponent
-/// beyond 22, takes the slow way: a decimal of up to 800 digits, the
-/// call's own while it reads.
+/// A number is read by numeral.library (`ParseDouble`), to the double
+/// nearest its text however many digits it has.
 ///
 /// BUGS:
 /// None known.

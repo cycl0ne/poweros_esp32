@@ -28,12 +28,15 @@
 //! browser does, without reading the page again (since 1.13) - and one
 //! to a place on another page shows that page there - and FILE with a
 //! place after a `#` too, the page shown there once it is laid out
-//! (since 1.14). Backspace goes back the
-//! way the links came, to where each page was left. A link that leads
-//! nowhere - no such file, no such page, no such place, or a kind of
-//! address this program does not go to - says so in a requester, with
-//! why. FILE may itself be
-//! an address on the web, `http://` or `https://`. A page on the web is
+//! (since 1.14). A place is found as the HTML standard finds one - an
+//! element's `id`, an `<a>`'s `name`, then the same read back from its
+//! `%`s, and `top` for the page's top -, and one the page does not have
+//! leaves the page where it is, without a word, as a browser does
+//! (since 1.15). Backspace goes back the way the links came, to where
+//! each page was left. A link that leads nowhere - no such file, no
+//! such page, or a kind of address this program does not go to - says
+//! so in a requester, with why. FILE may itself be an address on the
+//! web, `http://` or `https://`. A page on the web is
 //! fetched whole through http.library and shown from memory, and the
 //! network is opened for the first one and not before (fetch.zig); where
 //! a link leads is the SDK's `http.address`, as html.library reads it.
@@ -83,9 +86,14 @@
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
 //! new class and a new descriptor, and this program does not change. A
-//! page fetched from the web is called what the end of its address says
-//! - `README.md` - and when that names no kind of file, its class knows
-//! it by what it holds.
+//! page fetched from the web is what its server says it is (since 1.15),
+//! as a browser takes it: its media type (`Content-Type`) gives it the
+//! name its descriptor knows - GitHub's page about a `README.md`,
+//! `text/html`, is a page and not a Markdown document. Where the server
+//! says nothing - no type, `text/plain`, `application/octet-stream` - it
+//! is called what the end of its address says - a `README.md` from
+//! raw.githubusercontent.com is a Markdown document -, and when that
+//! names no kind of file, its class knows it by what it holds (kind.zig).
 //!
 //! The bars are the window object's (`WINDOWA_VertScroller`,
 //! `WINDOWA_HorizScroller`), made with the program's tags: their
@@ -117,6 +125,8 @@ const pic = datatypes.pictureclass;
 const tdc = datatypes.textclass;
 const links = sdk.http.address;
 const fetch = @import("fetch.zig");
+const kinds = @import("kind.zig");
+const places = @import("place.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -128,10 +138,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.14";
+const VERSION = "1.15";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (09.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (10.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -153,7 +163,6 @@ const MSG_NOWHERE = "%s:\n%s";
 const MSG_OK = "OK";
 const WHY_KIND = "MultiView does not go to this kind of address";
 const WHY_UNREADABLE = "the address is too long, or not written as one";
-const WHY_NO_PLACE = "there is no place of that name on the page";
 const WHY_POST_FILE = "MultiView sends a form only to an address on the web";
 
 const ID_VERT = 1;
@@ -541,11 +550,13 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
 }
 
 /// Bytes fetched from the web opened as a data type object, titled with
-/// their address until they name themselves. `file` is what they would
-/// be called as a file, the end of their address: when it says what they
-/// are - `README.md` - it decides, and otherwise what they hold does.
-fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, file: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
-    return dt.NewDTObjectA(@ptrCast(file), &[_]TagItem{
+/// their address until they name themselves. `name` is what they are
+/// called for datatypes.library to know them by (kind.zig): what their
+/// server says they are - a page, `text/html`, at `.../README.md` is
+/// `README.html` -, or where it says nothing the end of their address,
+/// or null for what they hold to decide.
+fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
+    return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
@@ -916,11 +927,21 @@ const Shown = struct {
     /// could not be.
     fn load(shown: *const Shown, where: *links.Location) ?*Object {
         if (!where.web) return makeObject(shown.dl, shown.dt, shown.session, where.name(), dtc.DTST_FILE, shown.scale);
-        const bytes = shown.session.web.fetch(shown.dl, where) orelse return null;
-        defer shown.sys.FreeVec(bytes.ptr);
+        const page = shown.session.web.fetch(shown.dl, where) orelse return null;
+        defer shown.sys.FreeVec(page.bytes.ptr);
+        return shown.fetched(page, where);
+    }
+
+    /// A page fetched from `where` opened as what its server says it is,
+    /// as a browser takes it (since 1.15): its media type decides where
+    /// it says what the page is, and the end of its address - then what
+    /// it holds - where it does not (kind.zig).
+    fn fetched(shown: *const Shown, page: fetch.Page, where: *const links.Location) ?*Object {
         var called: [dos.path_max + 1]u8 = undefined;
         const file = links.fileOf(shown.ub, where.slice(), &called);
-        return memoryObject(shown.dt, shown.session, bytes, if (file.len > 0) file.ptr else null, where.name(), shown.scale);
+        var named: [dos.path_max + 1]u8 = undefined;
+        const name = kinds.nameFor(page.kind.slice(), file, &named);
+        return memoryObject(shown.dt, shown.session, page.bytes, name, where.name(), shown.scale);
     }
 
     /// The page at `where` opened while the window waits, with the busy
@@ -1051,14 +1072,14 @@ const Shown = struct {
                 .kind => WHY_KIND,
                 .unreadable => WHY_UNREADABLE,
             }),
-            .here => |name| shown.goHere(given, window, link, name, top),
+            .here => |name| shown.goHere(given, window, name, top),
             .there => |name| {
                 // A place on the page shown, by its address - `/#faq` on
                 // `/` -: gone to there, as a browser does, not read again.
                 if (given != null and std.mem.indexOfScalar(u8, link, '#') != null and
                     std.mem.eql(u8, session.next.slice(), session.now.slice()))
                 {
-                    shown.goHere(given, window, link, name, top);
+                    shown.goHere(given, window, name, top);
                     return null;
                 }
                 // The place's name is the old object's, which goes with
@@ -1075,30 +1096,15 @@ const Shown = struct {
         return null;
     }
 
-    /// The place `name` on the page shown scrolled to, where `link` led;
-    /// said why in a requester when there is no such place, or no page.
-    fn goHere(shown: *const Shown, given: ?*Object, window: *intuition.Window, link: []const u8, name: []const u8, top: i32) void {
-        const session = shown.session;
-        // `#` and the name, as the requester shows it if there is no such
-        // place: the name is what DTM_GOTO is given.
-        var goto_name: [place_most + 2]u8 = @splat(0);
-        if (name.len > place_most) {
-            shown.tell(window, link, WHY_NO_PLACE);
-            return;
-        }
-        goto_name[0] = '#';
-        @memcpy(goto_name[1..][0..name.len], name);
-        // In an empty window there is no page to have a place.
-        const object = given orelse {
-            shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
-            return;
-        };
-        session.remember(top);
-        var goto = dtc.DtGoto{ .node_name = @ptrCast(&goto_name[1]) };
-        if (shown.dt.DoDTMethodA(object, window, null, @ptrCast(&goto)) == 0) {
-            session.back_count -= 1;
-            shown.tell(window, goto_name[0 .. name.len + 1], WHY_NO_PLACE);
-        }
+    /// The place `name` on the page shown scrolled to, as a browser goes
+    /// to one: the page as it was is remembered, for Backspace, whether
+    /// it has such a place or not, and where it has none it stays where
+    /// it is without a word (since 1.15). In an empty window there is no
+    /// page to have a place, and nothing is done.
+    fn goHere(shown: *const Shown, given: ?*Object, window: *intuition.Window, name: []const u8, top: i32) void {
+        const object = given orelse return;
+        shown.session.remember(top);
+        _ = goToPlace(shown.dt, object, window, name);
     }
 
     /// A file asked for with the file requester - in the drawer of the
@@ -1152,15 +1158,13 @@ const Shown = struct {
         }
         shown.ib.SetWindowPointerA(window, &[_]TagItem{ .{ .tag = wn.WA_BusyPointer, .data = 1 }, .{} });
         const made = made: {
-            const bytes = session.web.post(shown.dl, &session.next, form.body, form.content_type[0..form.type_length]) orelse {
+            const page = session.web.post(shown.dl, &session.next, form.body, form.content_type[0..form.type_length]) orelse {
                 shown.ib.SetWindowPointerA(window, null);
                 shown.tell(window, link, @ptrCast(&session.web.why));
                 return null;
             };
-            defer shown.sys.FreeVec(bytes.ptr);
-            var called: [dos.path_max + 1]u8 = undefined;
-            const file = links.fileOf(shown.ub, session.next.slice(), &called);
-            break :made memoryObject(shown.dt, session, bytes, if (file.len > 0) file.ptr else null, session.next.name(), shown.scale);
+            defer shown.sys.FreeVec(page.bytes.ptr);
+            break :made shown.fetched(page, &session.next);
         } orelse {
             var why: [128]u8 = @splat(0);
             shown.ib.SetWindowPointerA(window, null);
@@ -1204,15 +1208,9 @@ const Shown = struct {
         const session = shown.session;
         switch (session.arrival) {
             .none => {},
-            .place => {
-                var goto = dtc.DtGoto{ .node_name = @ptrCast(&session.arrive_place) };
-                if (shown.dt.DoDTMethodA(object, window, null, @ptrCast(&goto)) == 0) {
-                    var length: usize = 0;
-                    while (session.arrive_place[length] != 0) length += 1;
-                    session.arrival = .none;
-                    shown.tell(window, session.arrive_place[0..length], WHY_NO_PLACE);
-                }
-            },
+            // A place the page does not have leaves it at its top, as a
+            // browser does, without a word (since 1.15).
+            .place => _ = goToPlace(shown.dt, object, window, std.mem.sliceTo(&session.arrive_place, 0)),
             .top => scrollTo(shown.ib, object, window, session.arrive_top),
         }
         session.arrival = .none;
@@ -1248,6 +1246,23 @@ const Shown = struct {
         return next;
     }
 };
+
+/// The place `name` on the page `object` shows gone to, as the HTML
+/// standard finds the part of an address after its `#` (place.zig): the
+/// element the object knows by it (`DTM_GOTO`) or, where there is none
+/// and it is `top`, the page's top. False, the view left where it is,
+/// where the page has no such place.
+fn goToPlace(dt: *DataTypesBase, object: *Object, window: *intuition.Window, name: []const u8) bool {
+    if (name.len > place_most) return false;
+    var named: [place_most + 1]u8 = @splat(0);
+    @memcpy(named[0..name.len], name);
+    var goto = dtc.DtGoto{ .node_name = @ptrCast(&named) };
+    if (dt.DoDTMethodA(object, window, null, @ptrCast(&goto)) != 0) return true;
+    if (!places.isTop(name)) return false;
+    // An empty name is the page's top, with nothing on it the target.
+    var top = dtc.DtGoto{ .node_name = "" };
+    return dt.DoDTMethodA(object, window, null, @ptrCast(&top)) != 0;
+}
 
 /// A form the object sends with POST: its body, copied - the object's
 /// own is its until the next press -, and its type.

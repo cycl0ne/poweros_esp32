@@ -325,11 +325,17 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     // pictures of them (scripts/svg-compare.sh, rsvg-convert's).
     const svgcompare_vector = b.createModule(.{ .root_source_file = disk_dep.path("libs/vector/draw/draw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_vector.addImport("sdk", sdk);
+    // numeral.library's calls on numeral's own code, as svg.datatype's,
+    // css.library's and html.library's code makes them.
+    const tools_numeral = b.createModule(.{ .root_source_file = disk_dep.path("libs/numeral/numbers.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    tools_numeral.addImport("sdk", sdk);
     const svgcompare_svg = b.createModule(.{ .root_source_file = disk_dep.path("classes/datatypes/svg/draw.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_svg.addImport("sdk", sdk);
+    svgcompare_svg.addImport("numeral", tools_numeral);
     // css.library's module, which styles the files since svg.datatype 1.9.
     const svgcompare_css = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_css.addImport("sdk", sdk);
+    svgcompare_css.addImport("numeral", tools_numeral);
     const svgcompare_truetype = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetype/outlines.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     svgcompare_truetype.addImport("sdk", sdk);
     const svgcompare_shaping = b.createModule(.{ .root_source_file = disk_dep.path("libs/truetypeshaping/shaping.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
@@ -404,6 +410,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     const htmlcompare_html = b.createModule(.{ .root_source_file = disk_dep.path("libs/html/engine/engine.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     htmlcompare_html.addImport("sdk", sdk);
     htmlcompare_html.addImport("css", svgcompare_css);
+    htmlcompare_html.addImport("numeral", tools_numeral);
     const htmlcompare = b.addExecutable(.{
         .name = "htmlcompare",
         .root_module = b.createModule(.{

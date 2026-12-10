@@ -117,11 +117,11 @@ pub fn colourValue(out: *Writer, values: ?*const syntax.Values, c: *const colour
         try out.writeAll(if (has_alpha) "rgba(" else "rgb(");
         for (0..3) |i| {
             if (i > 0) try out.writeAll(", ");
-            try values_module.writeNumber(out, @round(std.math.clamp(rgb[i], 0, 1) * 255));
+            try values_module.writeColourNumber(out, @round(std.math.clamp(rgb[i], 0, 1) * 255));
         }
         if (has_alpha) {
             try out.writeAll(", ");
-            try values_module.writeNumber(out, c.alpha);
+            try values_module.writeColourNumber(out, c.alpha);
         }
         return out.writeByte(')');
     }
@@ -146,13 +146,13 @@ pub fn colourValue(out: *Writer, values: ?*const syntax.Values, c: *const colour
         if (c.none & (@as(u8, 1) << @intCast(i)) != 0) {
             try out.writeAll("none");
         } else {
-            try values_module.writeNumber(out, c.c[i]);
+            try values_module.writeColourNumber(out, c.c[i]);
             if ((c.space == .hsl or c.space == .hwb) and i > 0) try out.writeByte('%');
         }
     }
     if (has_alpha) {
         try out.writeAll(" / ");
-        if (c.none & colour.Colour.alpha_none != 0) try out.writeAll("none") else try values_module.writeNumber(out, c.alpha);
+        if (c.none & colour.Colour.alpha_none != 0) try out.writeAll("none") else try values_module.writeColourNumber(out, c.alpha);
     }
     try out.writeByte(')');
 }
@@ -270,8 +270,8 @@ const ColourWriter = struct {
                 if (!plain_one) {
                     try w.out.writeAll(" / ");
                     if (math) try w.component(cursor.at, &.{}) else switch (token.kind) {
-                        .number => try values_module.writeNumber(w.out, std.math.clamp(token.number, 0, 1)),
-                        .percentage => try values_module.writeNumber(w.out, std.math.clamp(token.number / 100, 0, 1)),
+                        .number => try values_module.writeColourNumber(w.out, std.math.clamp(token.number, 0, 1)),
+                        .percentage => try values_module.writeColourNumber(w.out, std.math.clamp(token.number / 100, 0, 1)),
                         else => try lowerCase(w.out, values.string(token.value)),
                     }
                 }
@@ -303,7 +303,7 @@ const ColourWriter = struct {
                         if (polar) number = colour.normalizeHue(number) else if (percent) number *= if (ok) 0.004 else 1.25;
                     },
                 }
-                try values_module.writeNumber(w.out, number);
+                try values_module.writeColourNumber(w.out, number);
             }
             index += 1;
             cursor.skip();
@@ -346,13 +346,13 @@ const ColourWriter = struct {
         const token = values.items()[at];
         switch (token.kind) {
             .ident => return lowerCase(w.out, values.string(token.value)),
-            .number => return values_module.writeNumber(w.out, token.number),
+            .number => return values_module.writeColourNumber(w.out, token.number),
             .percentage => {
-                try values_module.writeNumber(w.out, token.number);
+                try values_module.writeColourNumber(w.out, token.number);
                 return w.out.writeByte('%');
             },
             .dimension => {
-                try values_module.writeNumber(w.out, token.number);
+                try values_module.writeColourNumber(w.out, token.number);
                 return lowerCase(w.out, values.string(token.value));
             },
             .function => {
@@ -460,7 +460,7 @@ const ColourWriter = struct {
                 if (hsl_like and index == 0 and value.angle) number = colour.normalizeHue(number);
                 // hsl()'s saturation is never below 0.
                 if (hsl_like and index == 1 and !eql(name, "hwb")) number = @max(number, 0);
-                try values_module.writeNumber(w.out, number);
+                try values_module.writeColourNumber(w.out, number);
             } else try w.component(item, &.{});
             index += 1;
         }
@@ -470,7 +470,7 @@ const ColourWriter = struct {
             if (write_it) {
                 try w.out.writeAll(" / ");
                 if (known) |value| {
-                    try values_module.writeNumber(w.out, std.math.clamp(if (value.percent) value.number / 100 else value.number, 0, 1));
+                    try values_module.writeColourNumber(w.out, std.math.clamp(if (value.percent) value.number / 100 else value.number, 0, 1));
                 } else try w.component(item, &.{});
             }
         }
@@ -576,7 +576,7 @@ const ColourWriter = struct {
             if (!write_shares) continue;
             if (plain) {
                 try w.out.writeByte(' ');
-                try values_module.writeNumber(w.out, known_shares[i]);
+                try values_module.writeColourNumber(w.out, known_shares[i]);
                 try w.out.writeByte('%');
             } else if (shares[i]) |s| {
                 try w.out.writeByte(' ');
@@ -1016,7 +1016,7 @@ const Context = struct {
                 if (amount) return values_module.writeNumber(out, @min(token.number, 1));
                 // An integer past an i32's range is its end, as Blink keeps
                 // it (`z-index: 2147483648` is 2147483647; 1.26).
-                if (node.basic == .integer) return values_module.writeNumber(out, std.math.clamp(token.number, std.math.minInt(i32), std.math.maxInt(i32)));
+                if (node.basic == .integer) return values_module.writeInteger(out, token.number);
                 if (eql(context.function, "hue-rotate") or zero_angle) {
                     try values_module.writeNumber(out, token.number);
                     return out.writeAll("deg");
@@ -2021,4 +2021,100 @@ test "box alignment written back as Chrome 158 writes it (1.27): flow-start and 
     try expectLonghands("place-self", "flow-end", "align-self=flow-end justify-self=flow-end");
     try expectLonghands("place-self", "last baseline first baseline", "align-self=last baseline justify-self=baseline");
     try expectLonghands("place-self", "flow-start left", "align-self=flow-start justify-self=left");
+}
+
+test "the legacy flex box's properties written back as Chrome 158 writes them (1.28): keywords in lower case, a flex of any sign and a calculation, an ordinal group from 1, past an i32's range its end; -webkit-box-lines and -webkit-box-flex-group not read" {
+    try expectLonghands("-webkit-box-direction", "normal", "-webkit-box-direction=normal");
+    try expectLonghands("-webkit-box-direction", "reverse", "-webkit-box-direction=reverse");
+    try expectLonghands("-webkit-box-direction", "REVERSE", "-webkit-box-direction=reverse");
+    try expectLonghands("-webkit-box-direction", "Reverse", "-webkit-box-direction=reverse");
+    try expectLonghands("-webkit-box-direction", "row", null);
+    try expectLonghands("-webkit-box-direction", "row-reverse", null);
+    try expectLonghands("-webkit-box-direction", "reverse reverse", null);
+    try expectLonghands("-webkit-box-direction", "none", null);
+    try expectLonghands("-webkit-box-pack", "start", "-webkit-box-pack=start");
+    try expectLonghands("-webkit-box-pack", "end", "-webkit-box-pack=end");
+    try expectLonghands("-webkit-box-pack", "center", "-webkit-box-pack=center");
+    try expectLonghands("-webkit-box-pack", "justify", "-webkit-box-pack=justify");
+    try expectLonghands("-webkit-box-pack", "CENTER", "-webkit-box-pack=center");
+    try expectLonghands("-webkit-box-pack", "flex-start", null);
+    try expectLonghands("-webkit-box-pack", "flex-end", null);
+    try expectLonghands("-webkit-box-pack", "space-between", null);
+    try expectLonghands("-webkit-box-pack", "left", null);
+    try expectLonghands("-webkit-box-pack", "right", null);
+    try expectLonghands("-webkit-box-pack", "stretch", null);
+    try expectLonghands("-webkit-box-pack", "baseline", null);
+    try expectLonghands("-webkit-box-pack", "normal", null);
+    try expectLonghands("-webkit-box-pack", "justify center", null);
+    try expectLonghands("-webkit-box-align", "stretch", "-webkit-box-align=stretch");
+    try expectLonghands("-webkit-box-align", "start", "-webkit-box-align=start");
+    try expectLonghands("-webkit-box-align", "end", "-webkit-box-align=end");
+    try expectLonghands("-webkit-box-align", "center", "-webkit-box-align=center");
+    try expectLonghands("-webkit-box-align", "baseline", "-webkit-box-align=baseline");
+    try expectLonghands("-webkit-box-align", "BASELINE", "-webkit-box-align=baseline");
+    try expectLonghands("-webkit-box-align", "flex-start", null);
+    try expectLonghands("-webkit-box-align", "flex-end", null);
+    try expectLonghands("-webkit-box-align", "normal", null);
+    try expectLonghands("-webkit-box-align", "auto", null);
+    try expectLonghands("-webkit-box-align", "left", null);
+    try expectLonghands("-webkit-box-align", "top", null);
+    try expectLonghands("-webkit-box-align", "last baseline", null);
+    try expectLonghands("-webkit-box-align", "first baseline", null);
+    try expectLonghands("-webkit-box-align", "justify", null);
+    try expectLonghands("-webkit-box-flex", "0", "-webkit-box-flex=0");
+    try expectLonghands("-webkit-box-flex", "1", "-webkit-box-flex=1");
+    try expectLonghands("-webkit-box-flex", "2", "-webkit-box-flex=2");
+    try expectLonghands("-webkit-box-flex", "1000000000", "-webkit-box-flex=1e+09");
+    try expectLonghands("-webkit-box-flex", "0.5", "-webkit-box-flex=0.5");
+    try expectLonghands("-webkit-box-flex", "1.5", "-webkit-box-flex=1.5");
+    try expectLonghands("-webkit-box-flex", ".25", "-webkit-box-flex=0.25");
+    try expectLonghands("-webkit-box-flex", "-1", "-webkit-box-flex=-1");
+    try expectLonghands("-webkit-box-flex", "-0.5", "-webkit-box-flex=-0.5");
+    try expectLonghands("-webkit-box-flex", "1e3", "-webkit-box-flex=1000");
+    try expectLonghands("-webkit-box-flex", "1E2", "-webkit-box-flex=100");
+    try expectLonghands("-webkit-box-flex", "1px", null);
+    try expectLonghands("-webkit-box-flex", "1%", null);
+    try expectLonghands("-webkit-box-flex", "auto", null);
+    try expectLonghands("-webkit-box-flex", "none", null);
+    try expectLonghands("-webkit-box-flex", "calc(1 + 1)", "-webkit-box-flex=calc(2)");
+    try expectLonghands("-webkit-box-flex", "calc(-2)", "-webkit-box-flex=calc(-2)");
+    try expectLonghands("-webkit-box-flex", "calc(1/3)", "-webkit-box-flex=calc(0.333333)");
+    try expectLonghands("-webkit-box-flex", "1 1", null);
+    try expectLonghands("-webkit-box-flex", "+2", "-webkit-box-flex=2");
+    try expectLonghands("-webkit-box-flex", "3.4e38", "-webkit-box-flex=3.4e+38");
+    try expectLonghands("-webkit-box-flex", "1e39", "-webkit-box-flex=3.40282e+38");
+    try expectLonghands("-webkit-box-flex", "infinity", null);
+    try expectLonghands("-webkit-box-flex", "calc(infinity)", "-webkit-box-flex=calc(infinity)");
+    try expectLonghands("-webkit-box-flex", "calc(1 * infinity)", "-webkit-box-flex=calc(infinity)");
+    try expectLonghands("-webkit-box-ordinal-group", "0", null);
+    try expectLonghands("-webkit-box-ordinal-group", "1", "-webkit-box-ordinal-group=1");
+    try expectLonghands("-webkit-box-ordinal-group", "2", "-webkit-box-ordinal-group=2");
+    try expectLonghands("-webkit-box-ordinal-group", "100", "-webkit-box-ordinal-group=100");
+    try expectLonghands("-webkit-box-ordinal-group", "2147483647", "-webkit-box-ordinal-group=2147483647");
+    try expectLonghands("-webkit-box-ordinal-group", "2147483648", "-webkit-box-ordinal-group=2147483647");
+    try expectLonghands("-webkit-box-ordinal-group", "-1", null);
+    try expectLonghands("-webkit-box-ordinal-group", "1.5", null);
+    try expectLonghands("-webkit-box-ordinal-group", "2.0", null);
+    try expectLonghands("-webkit-box-ordinal-group", "4294967295", "-webkit-box-ordinal-group=2147483647");
+    try expectLonghands("-webkit-box-ordinal-group", "4294967296", "-webkit-box-ordinal-group=2147483647");
+    try expectLonghands("-webkit-box-ordinal-group", "99999999999", "-webkit-box-ordinal-group=2147483647");
+    try expectLonghands("-webkit-box-ordinal-group", "1e3", null);
+    try expectLonghands("-webkit-box-ordinal-group", "calc(2)", "-webkit-box-ordinal-group=calc(2)");
+    try expectLonghands("-webkit-box-ordinal-group", "calc(1 + 1)", "-webkit-box-ordinal-group=calc(2)");
+    try expectLonghands("-webkit-box-ordinal-group", "calc(0)", "-webkit-box-ordinal-group=calc(0)");
+    try expectLonghands("-webkit-box-ordinal-group", "calc(-3)", "-webkit-box-ordinal-group=calc(-3)");
+    try expectLonghands("-webkit-box-ordinal-group", "calc(1.5)", "-webkit-box-ordinal-group=calc(1.5)");
+    try expectLonghands("-webkit-box-ordinal-group", "calc(2.5)", "-webkit-box-ordinal-group=calc(2.5)");
+    try expectLonghands("-webkit-box-ordinal-group", "auto", null);
+    try expectLonghands("-webkit-box-ordinal-group", "+3", "-webkit-box-ordinal-group=3");
+    try expectLonghands("-webkit-box-ordinal-group", "1px", null);
+    try expectLonghands("-webkit-box-orient", "horizontal", "-webkit-box-orient=horizontal");
+    try expectLonghands("-webkit-box-orient", "vertical", "-webkit-box-orient=vertical");
+    try expectLonghands("-webkit-box-orient", "inline-axis", "-webkit-box-orient=inline-axis");
+    try expectLonghands("-webkit-box-orient", "block-axis", "-webkit-box-orient=block-axis");
+    try expectLonghands("-webkit-box-orient", "VERTICAL", "-webkit-box-orient=vertical");
+    try expectLonghands("-webkit-box-orient", "row", null);
+    try expectLonghands("-webkit-box-orient", "column", null);
+    try testing.expectEqual(null, properties.lookup("-webkit-box-lines"));
+    try testing.expectEqual(null, properties.lookup("-webkit-box-flex-group"));
 }

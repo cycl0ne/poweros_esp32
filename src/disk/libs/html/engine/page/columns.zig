@@ -10,15 +10,20 @@
 //! right to left where the container's direction runs so.
 //!
 //! **Where the flow breaks** (CSS Fragmentation 3's 4): between two
-//! blocks in the flow (class A), between two lines (class B); never in
-//! a box that is monolithic - a picture, a box that scrolls or clips, a
+//! blocks in the flow (class A), between two lines (class B) - inside a
+//! block that begins a formatting context too, a fieldset, one that
+//! cuts what it holds off without scrolling it (`overflow: clip`) -;
+//! never in a box that is monolithic - a picture, a box that scrolls, a
 //! table, a flex or grid container, an inline block, a float, a box of
-//! size containment - nor where a float reaches across. A break that
-//! `break-before` or `break-after` forces (`column`, `always`, `all`;
-//! from a first child's before and a last child's after too) is taken;
-//! one that they, `break-inside`, `orphans` or `widows` avoid only
-//! where there is no other. Each column holds as much of the flow as
-//! fits its height; a monolithic box higher than that overflows it.
+//! size containment, an orthogonal flow, a fieldset's rendered legend -
+//! nor where a float reaches across (as Chrome 158 breaks them; since
+//! 1.55). A break that `break-before` or `break-after` forces
+//! (`column`, `always`, `all`; from a first child's before and a last
+//! child's after too) is taken; one that they, `break-inside`,
+//! `orphans` or `widows` avoid - and one between a fieldset's rendered
+//! legend and the content below it - only where there is no other.
+//! Each column holds as much of the flow as fits its height; a
+//! monolithic box higher than that overflows it.
 //!
 //! A block's room below what it holds - where its height is more than
 //! its content's - breaks anywhere inside it.
@@ -257,6 +262,7 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
         kept.rules = l.pool.alloc(box_mod.Rule, rules.len) orelse return error.OutOfMemory;
         @memcpy(kept.rules, rules.items());
     }
+    kept.overflows = set.overflows;
     box.multicol = kept;
     // Its last line's baseline where it is shown.
     if (box.last_baseline) |b| box.last_baseline = b +| box_mod.shiftOf(kept, 0, b)[1];
@@ -270,8 +276,9 @@ fn endsBefore(_: void, a: Break, b: Break) bool {
 
 /// How far down the border box of `box`, its border box `oy` down the
 /// container's, the blocks and lines in its flow reach - past those they
-/// are in too.
-fn lowestIn(box: *const Box, oy: i32) i32 {
+/// are in too: where what a flow root the columns break holds overflows
+/// it, painted in the pieces it reaches into (`paint.zig`, since 1.55).
+pub fn lowestIn(box: *const Box, oy: i32) i32 {
     var low: i32 = std.math.minInt(i32);
     if (box.lines) |ls| {
         const cy = oy +| box.border[top] +| box.padding[top];
@@ -310,7 +317,7 @@ fn floatsIn(l: *Layout, list: *List(Floated), box: *const Box, oy: i32, avoid: b
         if (c.out.floats()) {
             var f = Floated{ .top = oy +| c.y -| c.margin[top], .bottom = oy +| c.y +| c.height +| c.margin[bottom] };
             const whole = avoid or avoidsInside(c.style.columns.break_inside);
-            const monolithic = c.flags.replaced or c.flags.clips or c.flags.multicol or c.part != .none or c.field != .none or
+            const monolithic = c.flags.replaced or c.flags.scrolls or c.flags.multicol or c.part != .none or c.field != .none or
                 box_mod.holdsItems(c) or box_mod.containOf(c) & css.CSSCN_SIZE != 0;
             if (!whole and !monolithic and c.first == null and c.lines == null) {
                 f.content = oy +| c.y +| c.border[top] +| c.padding[top];
@@ -370,6 +377,9 @@ const Set = struct {
     /// How high the content of the highest column of the set laid out
     /// last is.
     used: i32 = 0,
+    /// Whether a column is higher than the columns are: what cannot
+    /// break in it is shown past it (`box.Multicol.overflows`).
+    overflows: bool = false,
 
     /// The set of the flow from `from` to `to`, as it is now, shown from
     /// `shown` down the container's border box, in `left_room` at most
@@ -409,11 +419,11 @@ const Set = struct {
                 push(s.box, start_now, d);
                 s.shift +|= d;
             }
-            try s.column(k_col, t, next, shown);
+            try s.column(k_col, t, next, shown, h);
             t = next;
             k_col +|= 1;
         }
-        try s.column(k_col, t, oe +| s.shift, shown);
+        try s.column(k_col, t, oe +| s.shift, shown, h);
         used = @max(used, @min(h, oe +| s.shift -| t));
         s.used = used;
         if (fill == .most) h = @max(1, used);
@@ -440,10 +450,11 @@ const Set = struct {
     }
 
     /// Column `k`'s piece: the flow from `from` to `to` shown from
-    /// `shown` down.
-    fn column(s: *Set, k: u32, from: i32, to: i32, shown: i32) Error!void {
+    /// `shown` down, the columns `h` high.
+    fn column(s: *Set, k: u32, from: i32, to: i32, shown: i32, h: i32) Error!void {
         const x = s.columnLeft(k);
         const half = @divTrunc(s.shape.gap, 2);
+        if (to -| from > h) s.overflows = true;
         try s.pieces.append(s.l.memory, .{
             .top = from,
             .bottom = @max(from, to),
@@ -451,6 +462,8 @@ const Set = struct {
             .dy = shown -| from,
             .left = x -| half,
             .width = s.shape.width +| 2 *| half,
+            .height = h,
+            .step = s.columnLeft(k +| 1) -| x,
         });
     }
 };
@@ -633,6 +646,17 @@ fn cutsOf(breaks: []const Break, from: i32, to: i32, h: i32, out: ?*List(Cut), m
 /// parts the column sets. `avoid` where a box it is in avoids a break
 /// in it.
 fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool) Error!void {
+    // A fieldset's rendered legend, monolithic, at its top: a break
+    // between it and the anonymous box of its content below it avoided,
+    // taken where no other is - one higher than a column shown whole
+    // past it, the next column beginning below it -, as Chrome 158 has
+    // it (since 1.55). Its room below it (`roomOf`); what is positioned
+    // in it is broken by the columns' height alone (`Piece.height`).
+    const begins = oy +| box.border[top] +| flow.legendPush(box) +| box.padding[top];
+    if (flow.legendOf(box) != null) {
+        const at = oy +| box.border[top] +| flow.legendPush(box);
+        try list.append(l.memory, .{ .end = at, .start = at, .avoid = true });
+    }
     if (box.lines) |ls| {
         const cy = oy +| box.border[top] +| box.padding[top];
         const shown = ls.lines[0..@min(ls.lines.len, @as(usize, box.clamp_lines))];
@@ -655,7 +679,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
         }
         // Its room below its last line, or all of it where its lines
         // take no height.
-        if (!box.flags.multicol) try roomOf(l, list, box, oy, if (prev) |p| cy +| p.top +| p.height else cy, avoid);
+        if (!box.flags.multicol) try roomOf(l, list, box, oy, if (prev) |p| cy +| p.top +| p.height else begins, avoid);
         return;
     }
     var prev: ?*const Box = null;
@@ -663,6 +687,10 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
+        // A fieldset's rendered legend, monolithic, at its top: the
+        // break below it avoided (above); a break before the content
+        // below it one before the fieldset (since 1.55).
+        if (c.flags.legend) continue;
         last = c;
         if (c.flags.spanner) {
             prev = null;
@@ -682,7 +710,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, avoid: bool
     }
     // The multi-column container's own height is not yet known.
     if (box.flags.multicol) return;
-    const end = if (last) |a| oy +| a.y +| a.height else oy +| box.border[top] +| box.padding[top];
+    const end = if (last) |a| oy +| a.y +| a.height else begins;
     try roomOf(l, list, box, oy, end, avoid);
 }
 
@@ -696,11 +724,19 @@ fn roomOf(l: *Layout, list: *List(Break), box: *const Box, oy: i32, end: i32, av
 }
 
 /// A box in the flow the flow may break inside: a block not monolithic
-/// (CSS Fragmentation 3's 4.1).
-fn breakable(c: *const Box) bool {
+/// (CSS Fragmentation 3's 4.1) - one that begins a formatting context
+/// too, which is painted broken (`paint.zig`), and one that cuts what it
+/// holds off but scrolls nothing (`overflow: clip`, `contain: paint`),
+/// as Chrome 158 breaks them; not a fieldset's rendered legend (since
+/// 1.55).
+pub fn breakable(c: *const Box) bool {
     if (c.kind != .block or c.out != .none) return false;
     const f = c.flags;
-    if (f.replaced or f.clips or f.skipped or f.multicol or f.spanner or f.clamps) return false;
+    if (f.replaced or f.scrolls or f.skipped or f.multicol or f.spanner or f.clamps or f.legend) return false;
+    // An orthogonal flow, monolithic as Blink has it.
+    if (c.parent) |p| {
+        if (c.frame.vertical() != p.frame.vertical()) return false;
+    }
     if (c.part != .none or c.field != .none or box_mod.holdsItems(c)) return false;
     return box_mod.containOf(c) & css.CSSCN_SIZE == 0;
 }
@@ -724,7 +760,7 @@ fn forcesBefore(c: *const Box) bool {
     if (!breakable(c) or c.lines != null) return false;
     var child = c.first;
     while (child) |g| : (child = g.next) {
-        if (g.kind == .block and g.out == .none) return forcesBefore(g);
+        if (g.kind == .block and g.out == .none and !g.flags.legend) return forcesBefore(g);
     }
     return false;
 }
@@ -737,7 +773,7 @@ fn forcesAfter(c: *const Box) bool {
     var last: ?*const Box = null;
     var child = c.first;
     while (child) |g| : (child = g.next) {
-        if (g.kind == .block and g.out == .none) last = g;
+        if (g.kind == .block and g.out == .none and !g.flags.legend) last = g;
     }
     return if (last) |g| forcesAfter(g) else false;
 }

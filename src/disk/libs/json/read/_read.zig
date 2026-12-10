@@ -12,14 +12,12 @@
 //! copy never longer than the text - and its bytes checked as UTF-8 on the
 //! way. A `\u` escape of half a surrogate pair without its other half is
 //! read as U+FFFD. A number's grammar is checked here and its value made
-//! by `number/_number.zig`, with room for its slow way asked for only when
-//! a number needs it.
+//! by `number/_number.zig`.
 //!
 //! Where reading stops, the byte is kept, and the line and the column are
 //! counted to it only then.
 
 const sdk = @import("sdk");
-const exec = sdk.exec;
 const json = sdk.json;
 const JSONBase = @import("../json_base.zig").JSONBase;
 const _document = @import("../document/_document.zig");
@@ -38,7 +36,6 @@ pub fn read(base: *JSONBase, text: [*]const u8, length: usize, flags: u32, repor
     };
     var reader = Reader{ .base = base, .text = text, .length = length, .flags = flags, .document = document };
     const root = reader.run();
-    if (reader.decimal) |room| base.sys_base.FreeVec(room);
     const top = root orelse {
         tell(report, reader.code, text, reader.stopped);
         _document.free(base, document);
@@ -95,8 +92,6 @@ const Reader = struct {
     /// Why and where reading stopped.
     code: i32 = json.JSONERR_OK,
     stopped: usize = 0,
-    /// A number's slow way's room, made the first time it is wanted.
-    decimal: ?*_number.Decimal = null,
 
     /// Null, `code` kept at `where`.
     fn fail(reader: *Reader, code: i32, where: usize) ?*Value {
@@ -298,7 +293,7 @@ const Reader = struct {
             while (reader.isDigit(at)) at += 1;
             whole = false;
         }
-        const got = _number.toDouble(reader.text[start..at], reader, decimalRoom) orelse return reader.fail(json.JSONERR_NOMEM, start);
+        const got = _number.toDouble(reader.text[start..at]);
         const made = _document.value(reader.base, reader.document, json.JSON_NUMBER) orelse return reader.fail(json.JSONERR_NOMEM, start);
         made.number = got.number;
         if (whole) {
@@ -309,14 +304,6 @@ const Reader = struct {
         }
         reader.at = at;
         return made;
-    }
-
-    fn decimalRoom(reader: *Reader) ?*_number.Decimal {
-        if (reader.decimal == null) {
-            const memory = reader.base.sys_base.AllocVec(@sizeOf(_number.Decimal), exec.MEMF_ANY) orelse return null;
-            reader.decimal = @ptrCast(@alignCast(memory));
-        }
-        return reader.decimal;
     }
 
     const Got = struct { text: [*:0]u8, length: u32 };

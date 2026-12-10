@@ -453,6 +453,12 @@ pub const Scroll = struct {
     /// where it was scrolled to is kept from there across layouts
     /// (`Page.kept`, since 1.38).
     lead: i32 = 0,
+    /// How far what it holds was moved down for its scroll origin to be
+    /// at its bottom, a flex box's whose content starts there
+    /// (`flex.scrollFlips`, since 1.55): where it was scrolled to is
+    /// kept from there across layouts, as Chrome 158 keeps it when what
+    /// it holds grows or shrinks.
+    lead_down: i32 = 0,
     /// The part of its bars under the pointer and the one pressed
     /// (`HTMLHP_*`, `SetBarState`, since 1.49); 0 for none. Its arrows
     /// and its thumb are drawn as the one pressed is (`paint.drawBar`).
@@ -605,6 +611,10 @@ pub const Box = struct {
     /// out once more within the same before anything in it is laid out
     /// otherwise (`flow.layoutBlock`); in the layout's pool.
     laid: ?*@import("flow.zig").Laid = null,
+    /// Its least and greatest content widths as this layout found them
+    /// last, and what they were found within (`flow.intrinsic`); in the
+    /// layout's pool.
+    sizes: ?*@import("flow.zig").KeptSizes = null,
     /// Whether it, or anything in it, takes a percentage of a height or
     /// fills one (`flow.heightsFree`): found the first time it is asked.
     heights: Heights = .unknown,
@@ -657,20 +667,63 @@ pub const Box = struct {
     }
 
     /// A scroll container's scrollport: its padding box less its bars,
-    /// x, y, width and height from the top left of its border box; the
-    /// padding box for any other box.
+    /// x, y, width and height from the top left of its border box - a
+    /// fieldset's below its rendered legend, the anonymous box its
+    /// content is in, which Chrome 158 scrolls (`legendCut`; since
+    /// 1.55) -; the padding box for any other box.
     pub fn scrollport(box: *const Box) [4]i32 {
         var x = box.border[left];
+        var y = box.border[top];
         var w = box.width - box.border[left] - box.border[right];
         var h = box.height - box.border[top] - box.border[bottom];
         if (box.scroll) |s| {
             if (s.bar_left) x += s.bar_v;
             w -= s.bar_v;
             h -= s.bar_h;
+            if (legendCut(box)) |cut| switch (cut.side) {
+                top => {
+                    y +|= cut.depth;
+                    h -|= cut.depth;
+                },
+                right => w -|= cut.depth,
+                left => {
+                    x +|= cut.depth;
+                    w -|= cut.depth;
+                },
+                else => {},
+            };
         }
-        return .{ x, box.border[top], @max(0, w), @max(0, h) };
+        return .{ x, y, @max(0, w), @max(0, h) };
     }
 };
+
+/// Where a fieldset's content is cut off below its rendered legend
+/// (`Flags.legend`), as Chrome 158 puts it in an anonymous box there:
+/// the physical side its block-start border is on - the top, the right
+/// in `vertical-rl` and `sideways-rl`, the left in `vertical-lr` and
+/// `sideways-lr` - and how far past that border the legend reaches where
+/// it stands - in the middle of a border thicker than it -, its margin
+/// after it with it (`flow.legendPush`, on the sides the layout is
+/// settled on); null for a box that is no fieldset or has no rendered
+/// legend. Since 1.55.
+pub const LegendCut = struct { side: usize, depth: i32 };
+
+pub fn legendCut(box: *const Box) ?LegendCut {
+    const n = box.node orelse return null;
+    if (!tree.isHtml(n, .fieldset)) return null;
+    var c = box.first;
+    const lg = while (c) |x| : (c = x.next) {
+        if (x.flags.legend) break x;
+    } else return null;
+    const side: usize, const size: i32, const margin: i32 = switch (box.style.text.writing_mode) {
+        .horizontal_tb => .{ top, lg.height, lg.margin[bottom] },
+        .vertical_rl, .sideways_rl => .{ right, lg.width, lg.margin[left] },
+        .vertical_lr, .sideways_lr => .{ left, lg.width, lg.margin[right] },
+    };
+    const b = box.border[side];
+    const at: i32 = if (b > size) @divTrunc(b -| size, 2) else 0;
+    return .{ .side = side, .depth = @max(0, at +| size +| margin -| b) };
+}
 
 /// A font as the layout keeps it: the seam's, and its measures.
 pub const Face = struct {
@@ -699,6 +752,12 @@ pub const Multicol = struct {
     /// in a vertical frame, put back (`frame.settle`, since 1.38).
     across: bool = false,
     back: bool = false,
+    /// A column of it is higher than its columns are: what cannot break
+    /// in it - a fieldset's rendered legend - shown past it whole, the
+    /// next column beginning below it (since 1.55). What is positioned
+    /// absolutely in its flow is then broken by the columns' height
+    /// alone (`Piece.height`), as Chrome 158 breaks it.
+    overflows: bool = false,
 
     /// Where along its flow a box from (`x`, `y`) in its border box,
     /// `width` wide, begins: its top - where the flow runs across, its
@@ -735,6 +794,13 @@ pub const Piece = struct {
     dy: i32,
     left: i32,
     width: i32,
+    /// A column's: how high the columns of its set are, and how far
+    /// across the next column is shown - what is positioned absolutely
+    /// is broken by these alone where a column is higher
+    /// (`Multicol.overflows`; since 1.55). 0 for a spanner, and where
+    /// the flow runs across.
+    height: i32 = 0,
+    step: i32 = 0,
 };
 
 /// A column rule (`column-rule`) between two columns: its rectangle in
@@ -765,8 +831,8 @@ pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
     const a = if (m.across) x else y;
     const c = if (m.across) y else x;
     for (m.pieces) |p| {
-        const t = p.top + (if (m.across) p.dx else p.dy);
-        const b = p.bottom + (if (m.across) p.dx else p.dy);
+        const t = p.top +| (if (m.across) p.dx else p.dy);
+        const b = p.bottom +| (if (m.across) p.dx else p.dy);
         const far_y: i64 = if (a < t) t -| a else if (a >= b) a -| b +| 1 else 0;
         const far_x: i64 = if (c < p.left) p.left -| c else if (c >= p.left +| p.width) c -| (p.left +| p.width) +| 1 else 0;
         const far = far_x + far_y * 4;
@@ -989,6 +1055,14 @@ pub const Border = struct {
     width: i32 = 0,
     style: css.BorderStyle = .none,
     colour: u32 = 0,
+    /// Where the box it came from is in the order the borders were
+    /// collapsed in - the cells in order, then the rows, the row groups,
+    /// the columns, the column groups, the table -: of the edges as
+    /// wide and as alike that meet, those of the lowest cover the joint
+    /// (since 1.55). The edges are painted as Blink paints them: row by
+    /// row, each edge down before the edge across beside it
+    /// (`paint.collapsedBorders`).
+    order: u32 = 0,
 };
 
 /// A table box's grid as laid out, in 64ths: where each column begins

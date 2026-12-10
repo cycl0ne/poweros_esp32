@@ -17,6 +17,7 @@ const sdk = @import("sdk");
 const vector = sdk.vector;
 const css = sdk.css;
 const xml = @import("xml.zig");
+const numeral = @import("numeral");
 const Matrix = vector.Matrix;
 const Colour = vector.Colour;
 
@@ -97,51 +98,13 @@ pub const Scanner = struct {
     }
 };
 
-/// A number as SVG writes it; the digits read here, so as not to need
-/// a parser of the library's.
+/// A number as SVG writes it - a sign, digits with a point among them,
+/// an exponent -, read by numeral.library (since 1.16): the float
+/// nearest it; null past the largest float.
 fn parseFloat(text: []const u8) ?f32 {
-    var i: usize = 0;
-    var negative = false;
-    if (i < text.len and (text[i] == '+' or text[i] == '-')) {
-        negative = text[i] == '-';
-        i += 1;
-    }
-    var mantissa: f64 = 0;
-    var scale: i32 = 0;
-    while (i < text.len and isDigit(text[i])) : (i += 1) mantissa = mantissa * 10 + @as(f64, @floatFromInt(text[i] - '0'));
-    if (i < text.len and text[i] == '.') {
-        i += 1;
-        while (i < text.len and isDigit(text[i])) : (i += 1) {
-            mantissa = mantissa * 10 + @as(f64, @floatFromInt(text[i] - '0'));
-            scale -= 1;
-        }
-    }
-    if (i < text.len and (text[i] == 'e' or text[i] == 'E')) {
-        i += 1;
-        var exponent_negative = false;
-        if (i < text.len and (text[i] == '+' or text[i] == '-')) {
-            exponent_negative = text[i] == '-';
-            i += 1;
-        }
-        var exponent: i32 = 0;
-        while (i < text.len and isDigit(text[i])) : (i += 1) exponent = @min(exponent * 10 + (text[i] - '0'), 1000);
-        scale += if (exponent_negative) -exponent else exponent;
-    }
-    var value = mantissa;
-    if (scale > 0) {
-        while (scale > 0) : (scale -= 1) value *= 10;
-    } else if (scale < 0) {
-        // Divided by one power, not many: 0.1 comes out as 0.1.
-        var power: f64 = 1;
-        while (scale < 0) : (scale += 1) {
-            power *= 10;
-            if (power > 1e300) break;
-        }
-        value /= power;
-    }
-    if (value > std.math.floatMax(f32)) return null;
-    const result: f32 = @floatCast(value);
-    return if (negative) -result else result;
+    const wide = numeral.read(text) orelse return null;
+    if (@abs(wide) > std.math.floatMax(f32)) return null;
+    return numeral.single(wide, text);
 }
 
 /// Which of the viewport's sides a percentage is of.

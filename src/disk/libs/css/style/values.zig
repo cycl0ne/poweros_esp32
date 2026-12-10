@@ -11,6 +11,7 @@
 //! of, which the type's percent hint records.
 
 const std = @import("std");
+const numeral = @import("numeral");
 
 /// What a dimension is of; `percent` for a percentage.
 pub const Base = enum(u3) { length, angle, time, frequency, resolution, flex, percent };
@@ -317,12 +318,73 @@ pub const Want = struct {
     pub const percentage: Want = .{ .base = .percent };
 };
 
-/// A number as CSSOM writes it: rounded to six decimals, or from 10 up
-/// to six significant digits as browsers keep them (`73.3386`); as
-/// short as it goes, no exponent, and no sign on a zero.
-pub fn writeNumber(out: anytype, value: f64) !void {
+/// A number as Chrome 158 writes it (Blink's `String::Number`, C's
+/// `%g` of six significant digits; 1.28): rounded to six significant
+/// digits - the number's exact value, so that 99999.95, a little less,
+/// is 99999.9 -, without the zeros after them; with an exponent of at
+/// least two digits where it is below -4 or six and more (`1e+06`,
+/// `1e-05`, `1.23457e+11`); no sign on a zero. Held within a float's
+/// range, as Blink keeps numbers (`1e39` is 3.40282e+38). The digits are
+/// numeral.library's (1.28).
+pub fn writeNumber(out: anytype, value_given: f64) !void {
+    if (!std.math.isFinite(value_given)) {
+        var room: [8]u8 = undefined;
+        try out.writeAll(numeral.decimal(value_given, &room).?);
+        return;
+    }
+    const most: f64 = std.math.floatMax(f32);
+    const value = std.math.clamp(value_given, -most, most);
+    if (value == 0) {
+        try out.writeByte('0');
+        return;
+    }
+    // The digits rounded once from the value's exact ones; one just half
+    // way between two such, its seventh digit a 5 and nothing after it,
+    // to the even one, as C's `%g` takes it (1234565 is 1.23456e+06,
+    // 1234575 1.23458e+06).
+    const found = numeral.significant(value, 6);
+    const digits = found.digits[0..6];
+    const exponent = found.exponent;
+    var count: usize = 6;
+    while (count > 1 and digits[count - 1] == '0') count -= 1;
+    if (value < 0) try out.writeByte('-');
+    if (exponent < -4 or exponent >= 6) {
+        try out.writeByte(digits[0]);
+        if (count > 1) {
+            try out.writeByte('.');
+            try out.writeAll(digits[1..count]);
+        }
+        try out.print("e{c}{d:0>2}", .{ @as(u8, if (exponent < 0) '-' else '+'), @abs(exponent) });
+        return;
+    }
+    if (exponent < 0) {
+        try out.writeAll("0.");
+        for (0..@intCast(-exponent - 1)) |_| try out.writeByte('0');
+        try out.writeAll(digits[0..count]);
+        return;
+    }
+    const whole: usize = @intCast(exponent + 1);
+    for (0..whole) |i| try out.writeByte(if (i < count) digits[i] else '0');
+    if (count > whole) {
+        try out.writeByte('.');
+        try out.writeAll(digits[whole..count]);
+    }
+}
+
+/// An integer as Chrome 158 writes one written as an integer (1.28):
+/// all its digits, past an i32's range its end (`z-index: 2147483648`
+/// is 2147483647, as Blink keeps it).
+pub fn writeInteger(out: anytype, value: f64) !void {
+    const held = std.math.clamp(@round(value), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32)));
+    try out.print("{d}", .{@as(i32, @intFromFloat(held))});
+}
+
+/// A colour's number as Chrome 158 writes it in a colour - CSS Color 4's
+/// serialization, not `writeNumber`'s (1.28): rounded to six decimals,
+/// or from 10 up to six significant digits (`73.3386`); no exponent
+/// (`0.00002`), and no sign on a zero.
+pub fn writeColourNumber(out: anytype, value: f64) !void {
     var rounded = @round(value * 1e6) / 1e6;
-    // Six significant digits above 1, as browsers write them.
     if (@abs(value) >= 10 and @abs(value) < 1e6) {
         const digits: i32 = @intFromFloat(@floor(std.math.log10(@abs(value)))); // 1 for 10..99
         const scale = std.math.pow(f64, 10, @floatFromInt(5 - digits));
@@ -334,7 +396,10 @@ pub fn writeNumber(out: anytype, value: f64) !void {
         try out.print("{d}", .{@as(i64, @intFromFloat(rounded))});
         return;
     }
-    try out.print("{d}", .{rounded});
+    // In the fewest digits that read back as it, never with an exponent
+    // (numeral.library's, as Zig's `{d}` wrote them).
+    var room: [330]u8 = undefined;
+    try out.writeAll(numeral.decimal(rounded, &room).?);
 }
 
 /// A number and its unit written back.
@@ -354,15 +419,103 @@ fn expectNumber(value: f64, expected: []const u8) !void {
     try testing.expectEqualStrings(expected, writer.buffered());
 }
 
-test "numbers written as CSSOM writes them" {
-    try expectNumber(0.1 + 0.2, "0.3");
-    try expectNumber(73.33859777674, "73.3386");
-    try expectNumber(0.123456789, "0.123457");
-    try expectNumber(-0.0, "0");
-    try expectNumber(1.0 / 3.0, "0.333333");
-    try expectNumber(-2.5, "-2.5");
-    try expectNumber(1e6, "1000000");
-    try expectNumber(0.0000004, "0");
+test "numbers written as Chrome 158 writes them (1.28): six significant digits of the exact value - a half between two to the even one -, an exponent of two digits at least below 0.0001 and from a million, within a float's range, no sign on a zero; as Chrome writes the same numbers given (-webkit-box-flex, flex-grow)" {
+    const cases = [_]struct { f64, []const u8 }{
+        .{ 0, "0" },
+        .{ 1, "1" },
+        .{ 100, "100" },
+        .{ 1000, "1000" },
+        .{ 99999, "99999" },
+        .{ 100000, "100000" },
+        .{ 123456, "123456" },
+        .{ 999999, "999999" },
+        .{ 1000000, "1e+06" },
+        .{ 1234565, "1.23456e+06" },
+        .{ 1234567, "1.23457e+06" },
+        .{ 1234575, "1.23458e+06" },
+        .{ 1999999, "2e+06" },
+        .{ 1000000000, "1e+09" },
+        .{ 2147483647, "2.14748e+09" },
+        .{ 2147483648, "2.14748e+09" },
+        .{ -0.0, "0" },
+        .{ -1, "-1" },
+        .{ 0.1, "0.1" },
+        .{ 0.3, "0.3" },
+        .{ 2.5, "2.5" },
+        .{ -2.5, "-2.5" },
+        .{ 120.5, "120.5" },
+        .{ 1e6, "1e+06" },
+        .{ -1234567, "-1.23457e+06" },
+        .{ 1e7, "1e+07" },
+        .{ 1e9, "1e+09" },
+        .{ 4294967295, "4.29497e+09" },
+        .{ 123456789012, "1.23457e+11" },
+        .{ 1e21, "1e+21" },
+        .{ 1e38, "1e+38" },
+        .{ 3.4e38, "3.4e+38" },
+        .{ 3.40282e38, "3.40282e+38" },
+        .{ 3.4028234e38, "3.40282e+38" },
+        .{ 3.5e38, "3.40282e+38" },
+        .{ 1e39, "3.40282e+38" },
+        .{ -1e39, "-3.40282e+38" },
+        .{ 1e300, "3.40282e+38" },
+        .{ 0.123456789, "0.123457" },
+        .{ 0.333333333333, "0.333333" },
+        .{ 73.33859777674, "73.3386" },
+        .{ 1.2345678, "1.23457" },
+        .{ 0.01234567, "0.0123457" },
+        .{ 0.0001234567, "0.000123457" },
+        .{ 0.0001, "0.0001" },
+        .{ 0.00012345, "0.00012345" },
+        .{ 0.00001, "1e-05" },
+        .{ 0.00001234567, "1.23457e-05" },
+        .{ 1e-5, "1e-05" },
+        .{ 1e-7, "1e-07" },
+        .{ 0.0000001, "1e-07" },
+        .{ 4e-7, "4e-07" },
+        .{ -0.0000012, "-1.2e-06" },
+        .{ 1e-10, "1e-10" },
+        .{ 1e-20, "1e-20" },
+        .{ 1e-38, "1e-38" },
+        .{ 1.17549e-38, "1.17549e-38" },
+        .{ 1e-39, "1e-39" },
+        .{ 1e-45, "1e-45" },
+        .{ 1.4e-45, "1.4e-45" },
+        .{ 1e-46, "1e-46" },
+        .{ 1e-300, "1e-300" },
+        .{ 99999.95, "99999.9" },
+        .{ 99999.949, "99999.9" },
+        .{ 99999.951, "100000" },
+        .{ 999999.5, "1e+06" },
+        .{ 999999.4, "999999" },
+        .{ 0.1234565, "0.123456" },
+        .{ 0.12345650, "0.123456" },
+        .{ 1.0000005, "1" },
+        .{ 1.0000015, "1" },
+        .{ 2.0000005, "2" },
+        .{ 0.00012345650, "0.000123457" },
+        .{ 1.2345650e-5, "1.23456e-05" },
+        .{ 12345.65, "12345.6" },
+        .{ 12345.75, "12345.8" },
+        .{ 1234.565, "1234.57" },
+        .{ 0.5, "0.5" },
+        .{ 0.05, "0.05" },
+        .{ 9.999995, "10" },
+        .{ 9.9999949, "9.99999" },
+        .{ 0.000099999995, "0.0001" },
+        .{ 123456.5, "123456" },
+        .{ 0.9999995, "1" },
+        .{ 0.99999949, "0.999999" },
+        .{ 5e-324, "4.94066e-324" },
+        .{ 2.2250738585072014e-308, "2.22507e-308" },
+        .{ 1.7976931348623157e308, "3.40282e+38" },
+        .{ -1e300, "-3.40282e+38" },
+        .{ 0.00000000001234565, "1.23456e-11" },
+        .{ 1e-323, "9.88131e-324" },
+    };
+    for (cases) |c| try expectNumber(c[0], c[1]);
+    try expectNumber(std.math.floatMax(f32), "3.40282e+38");
+    try expectNumber(std.math.floatTrueMin(f64), "4.94066e-324");
 }
 
 test "units and their kinds" {

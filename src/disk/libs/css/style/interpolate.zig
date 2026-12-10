@@ -23,6 +23,8 @@
 //! the one that is shown (CSS Display 4 §5, CSS Containment 2 §4.1).
 //! `math-depth` is an integer only between two keyframes that give one,
 //! and `font-size: math` in a keyframe flips, as Blink has them (1.26).
+//! The legacy flex box's `-webkit-box-*` flip between any two keyframes,
+//! the number and the integer too, and are never transitioned (1.28).
 //!
 //! A transition keeps its two values past the cascade's styles: they are
 //! copied into its own memory (`copy`), and what is mixed of them is
@@ -522,6 +524,25 @@ pub fn animatable(property: properties.Id) bool {
     };
 }
 
+/// Whether a longhand is transitioned: one that animates, but for the
+/// legacy flex box's (1.28), which Chrome 158 never transitions - not
+/// by `all`, not by name, not with `allow-discrete`.
+pub fn transitioned(property: properties.Id) bool {
+    return animatable(property) and !legacyBox(property);
+}
+
+/// The legacy flex box's properties (1.28): `-webkit-box-orient`,
+/// `-direction`, `-pack`, `-align`, `-flex` and `-ordinal-group`, which
+/// Blink animates flipped half way between any two keyframes - the
+/// number and the integer too -, never puts over the value beneath,
+/// and never transitions.
+fn legacyBox(property: properties.Id) bool {
+    return switch (property) {
+        properties.id("-webkit-box-orient"), properties.id("-webkit-box-direction"), properties.id("-webkit-box-pack"), properties.id("-webkit-box-align"), properties.id("-webkit-box-flex"), properties.id("-webkit-box-ordinal-group") => true,
+        else => false,
+    };
+}
+
 /// The property's value in `from` put into `to`, the rest left.
 pub fn copySlot(to: *Builder, from: *Builder, property: properties.Id) void {
     const slot = computed.slotOf(property) orelse return;
@@ -556,11 +577,14 @@ pub fn mix(b: *Builder, property: properties.Id, x: Value, y: Value, p: f64, for
 /// `mix`, each field mixed by its type even where `mix` flips the
 /// property: what two keyframes that give `math-depth` an integer each
 /// are mixed by (1.26).
-pub fn mixByType(b: *Builder, property: properties.Id, x: Value, y: Value, p: f64, foreign: bool) Error!bool {
+pub fn mixByType(b: *Builder, property: properties.Id, x: Value, y: Value, p_given: f64, foreign: bool) Error!bool {
     const slot = computed.slotOf(property) orelse return false;
+    // The legacy flex box's flipped, whatever their type (1.28).
+    const flips = legacyBox(property);
+    const p: f64 = if (!flips) p_given else if (p_given < 0.5) 0 else 1;
     var smooth_all = try mixRange(slot.group, b, x.main, y.main, slot.offset, slot.size, p, foreign);
     if (slot.also) |a| smooth_all = try mixRange(a.group, b, x.also.?, y.also.?, a.offset, a.size, p, foreign) and smooth_all;
-    return smooth_all;
+    return smooth_all and !flips;
 }
 
 /// Whether the two values are the same.
@@ -576,7 +600,7 @@ pub fn same(property: properties.Id, x: Value, y: Value) bool {
 /// transition of `transition-behavior: normal` needs (CSS Transitions 2
 /// §3.1).
 pub fn smooth(property: properties.Id, x: Value, y: Value) bool {
-    if (property == math_depth) return false;
+    if (property == math_depth or legacyBox(property)) return false;
     const slot = computed.slotOf(property) orelse return false;
     if (!smoothRange(slot.group, x.main, y.main, slot.offset, slot.size)) return false;
     if (slot.also) |a| if (!smoothRange(a.group, x.also.?, y.also.?, a.offset, a.size)) return false;
@@ -809,9 +833,10 @@ fn copyRange(group: Group, k: *Keeper, from: *const anyopaque, out: []align(8) u
 /// the other -, or `accumulate` - transforms of the same functions
 /// summed function by function, a scale's factors as 1 more than their
 /// sum's excess. A value that cannot be put over its underlying value is
-/// left as it is, replacing it; so is `math-depth` (1.26).
+/// left as it is, replacing it; so is `math-depth` (1.26), and so are
+/// the legacy flex box's properties (1.28).
 pub fn compose(b: *Builder, property: properties.Id, under: Value, accumulate: bool) Error!void {
-    if (property == math_depth) return;
+    if (property == math_depth or legacyBox(property)) return;
     const slot = computed.slotOf(property) orelse return;
     try composeRange(slot.group, b, under.main, slot.offset, slot.size, accumulate);
     if (slot.also) |a| try composeRange(a.group, b, under.also.?, a.offset, a.size, accumulate);

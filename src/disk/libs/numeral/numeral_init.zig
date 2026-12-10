@@ -15,7 +15,11 @@ pub const LIBRARY_NAME = numeral.NUMERALNAME;
 pub const LIBRARY_VERSION = 1;
 // 0: numbers written and read - FormatDouble, ParseDouble.
 // 1: whole numbers of 64 bits written - FormatInteger.
-pub const LIBRARY_REVISION = 1;
+// 2: NUMERALF_SHORTEST at a power of two, whose double below is nearer
+//    than the one above, the shortest digits that read back - those
+//    above the power too (5.960464477539063e-8 for 2^-24, not
+//    5.9604644775390625e-8) - as JavaScript and Ryu write it.
+pub const LIBRARY_REVISION = 2;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

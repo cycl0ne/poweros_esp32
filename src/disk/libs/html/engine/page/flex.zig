@@ -46,11 +46,31 @@
 //! side - the largest of them where it wraps -, its greatest their
 //! greatest side by side; a column's the largest of its items'.
 //!
-//! A `-webkit-box` is a flex box that does not wrap, whose items neither
-//! grow nor shrink (`-webkit-box-flex`, which is 0), a column where its
-//! orient is vertical. In the flow's own directions: a row runs from the
-//! start side of the container's direction, a column down - writing
-//! modes wait for their row of the plan.
+//! **A `-webkit-box`** (since 1.55) is laid out by its own properties
+//! alone, as Chrome 158 (Blink's `is_webkit_box_`) lays it out: a row,
+//! or a column where its orient is vertical, reversed by
+//! `-webkit-box-direction: reverse`; it never wraps. Its items go in the
+//! order of `-webkit-box-ordinal-group` (Blink's: the number as an i32,
+//! 2147483648 and more first), grow and shrink by `-webkit-box-flex`
+//! (a negative one 0), and have no automatic least size; one whose
+//! `flex-basis` and width are `auto` is based in a row on its
+//! fit-content width, not its greatest (`flex-basis` itself counts).
+//! `-webkit-box-pack` places them along - `justify` as `space-between`
+//! -, `-webkit-box-align` across - `baseline` as `start` in a column -,
+//! neither safe; `order`, `flex-grow`, `flex-shrink`, `flex-direction`,
+//! `flex-wrap`, `justify-content`, `align-items`, `align-self` and
+//! `align-content` count for nothing; gaps and `auto` margins do. A box
+//! positioned absolutely there has its static position by the box's
+//! pack and align. A run of its inline-level children is one anonymous
+//! item (`build.zig`).
+//!
+//! A flex box's scroll origin is where its content starts, at its right
+//! or its bottom where its axes run from there (`scrollFlips`, since
+//! 1.55).
+//!
+//! In the flow's own directions: a row runs from the start side of the
+//! container's direction, a column down - writing modes wait for their
+//! row of the plan.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -94,8 +114,7 @@ const Axes = struct {
 
     fn of(st: *const css.Style, rtl: bool) Axes {
         const lay = st.layout;
-        var dir = lay.flex_direction;
-        if (lay.webkit_box) dir = if (lay.webkit_box_orient_vertical) .column else .row;
+        const dir = direction(lay);
         const horizontal = dir == .row or dir == .row_reverse;
         const reversed = dir == .row_reverse or dir == .column_reverse;
         const wraps = lay.flex_wrap != .nowrap and !lay.webkit_box;
@@ -119,6 +138,23 @@ const Axes = struct {
         return if (a.horizontal) (if (a.cross_reverse) bottom else top) else (if (a.cross_reverse) right else left);
     }
 };
+
+/// A container's flex direction: a `-webkit-box`'s by its orient and
+/// `-webkit-box-direction` (1.55), its `flex-direction` counting for
+/// nothing.
+pub fn direction(lay: *const css.Layout) css.FlexDirection {
+    if (!lay.webkit_box) return lay.flex_direction;
+    if (lay.webkit_box_orient_vertical) return if (lay.webkit_box_reverse) .column_reverse else .column;
+    return if (lay.webkit_box_reverse) .row_reverse else .row;
+}
+
+/// A `-webkit-box`'s item's place in its order (1.55): its ordinal group
+/// taken as an i32, as Blink sorts it - 4294967295 is -1 -; an
+/// anonymous item's group is 1.
+fn ordinalOrder(c: *const Box) i32 {
+    if (c.flags.anonymous) return 1;
+    return @bitCast(c.style.layout.webkit_box_ordinal_group);
+}
 
 fn opposite(side: usize) usize {
     return (side +| 2) % 4;
@@ -295,7 +331,7 @@ pub fn layout(l: *Layout, box: *Box, inner: Containing, height: ?i32, least: i32
     while (child) |c| : (child = c.next) {
         index +|= 1;
         if (c.out.absolutely() or c.kind != .block) continue;
-        const order = if (c.flags.anonymous) 0 else c.style.layout.order;
+        const order = if (st.layout.webkit_box) ordinalOrder(c) else if (c.flags.anonymous) 0 else c.style.layout.order;
         try f.items.append(l.memory, .{ .box = c, .order = order, .index = index });
     }
     std.sort.insertion(Item, f.items.items(), {}, Item.before);
@@ -346,6 +382,8 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
     it.margin_cross = .{ c.margin[cs], c.margin[ce] };
     const b = cst.box;
     const main_prop: css.Size = if (anonymous) .{} else if (axes.horizontal) b.width else b.height;
+    // A `-webkit-box`'s anonymous item flexes not (1.55).
+    if (f.box.style.layout.webkit_box) it.shrink = 0;
     if (!anonymous) {
         const margins = cst.edges.margin;
         it.auto_main = .{ margins[ms].kind == .auto, margins[me].kind == .auto };
@@ -354,7 +392,10 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
             it.grow = cst.layout.flex_grow;
             it.shrink = cst.layout.flex_shrink;
         } else {
-            it.shrink = 0;
+            // `-webkit-box-flex` both ways, a negative one none (1.55).
+            const flex = @max(0, cst.layout.webkit_box_flex);
+            it.grow = flex;
+            it.shrink = flex;
         }
         const cross_prop = if (axes.horizontal) b.height else b.width;
         const least_prop = if (axes.horizontal) b.min_height else b.min_width;
@@ -402,14 +443,15 @@ fn sizeItem(f: *Flex, it: *Item) Error!void {
             it.most = flow.specifiedSize(l, c, most_prop, f.mainBasis(), it.bp_main) orelse infinite;
         }
         if (least_prop.kind == .auto) {
-            it.least = try automaticLeast(f, it, main_prop, measured);
+            // None in a `-webkit-box` (1.55).
+            it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
         } else if (flow.needsSizes(least_prop)) {
             it.least = flow.specified(l, c, least_prop, f.mainBasis(), it.bp_main, try mainSizes(f, it, measured), f.mainSize() orelse infinite) orelse 0;
         } else {
             it.least = flow.specifiedSize(l, c, least_prop, f.mainBasis(), it.bp_main) orelse 0;
         }
     } else {
-        it.least = try automaticLeast(f, it, main_prop, measured);
+        it.least = if (f.box.style.layout.webkit_box) 0 else try automaticLeast(f, it, main_prop, measured);
     }
     // A table is no narrower than its columns let it be.
     if (c.part == .wrapper and axes.horizontal) it.least = @max(it.least, (try widths(f, it)).min);
@@ -450,16 +492,21 @@ fn measureHeight(f: *Flex, it: *Item) Error!i32 {
 
 /// What an item's content asks along the main axis, for a `flex-basis`
 /// of `content`, or of `auto` where its width or height is `auto`: in a
-/// row its greatest width (`max-content`), or that of the keyword; in a
-/// column its height laid out as wide as it is; a picture's as its
-/// ratio and its size across, or its style and its natural size, make
-/// it.
+/// row its greatest width (`max-content`) - in a `-webkit-box` for
+/// `auto` its fit-content width in the container less its margins, as
+/// Blink has it (1.55) -, or that of the keyword; in a column its
+/// height laid out as wide as it is; a picture's as its ratio and its
+/// size across, or its style and its natural size, make it.
 fn contentMain(f: *Flex, it: *Item, basis: css.Size) Error!i32 {
     const c = it.box;
     if (c.flags.replaced) return replacedMain(f, it);
     if (!f.axes.horizontal) return measureHeight(f, it);
     const s = try widths(f, it);
     if (flow.needsSizes(basis)) return flow.specified(f.l, c, basis, f.width, it.bp_main, s, f.width) orelse s.max;
+    if (f.box.style.layout.webkit_box and basis.kind == .auto) {
+        const room = @max(0, f.width -| it.margin_main[0] -| it.margin_main[1] -| it.bp_main);
+        return @min(s.max, @max(s.min, room));
+    }
     return s.max;
 }
 
@@ -591,8 +638,20 @@ fn definiteStretch(f: *const Flex, it: *const Item) ?i32 {
 const Alignment = struct { place: Place, safe: bool };
 
 /// Where an item goes across its line: its `align-self`, or its
-/// container's `align-items` for `auto` - an anonymous item's.
+/// container's `align-items` for `auto` - an anonymous item's; in a
+/// `-webkit-box` its container's `-webkit-box-align` alone, never safe,
+/// `baseline` the start in a column (1.55).
 fn alignOf(f: *const Flex, item: *const Box) Alignment {
+    if (f.box.style.layout.webkit_box) {
+        const p: Place = switch (f.box.style.layout.webkit_box_align) {
+            .stretch => .stretch,
+            .start => .start,
+            .end => .end,
+            .center => .center,
+            .baseline => if (f.axes.horizontal) .baseline else .start,
+        };
+        return .{ .place = p, .safe = false };
+    }
     var a: css.Alignment = if (item.flags.anonymous) .{ .kind = .auto } else item.style.layout.align_self;
     if (a.kind == .auto) a = f.box.style.layout.align_items;
     const axes = f.axes;
@@ -899,6 +958,21 @@ fn packOf(f: *const Flex, kind: css.AlignKind) Share {
     };
 }
 
+/// A container's `justify-content`; a `-webkit-box`'s
+/// `-webkit-box-pack` as Blink maps it (1.55): `start` and `end` the
+/// box's own along it, reversed with it, `justify` as `space-between`,
+/// none safe.
+fn justifyOf(box: *const Box) css.Alignment {
+    const lay = box.style.layout;
+    if (!lay.webkit_box) return lay.justify_content;
+    return .{ .kind = switch (lay.webkit_box_pack) {
+        .start => .flex_start,
+        .end => .flex_end,
+        .center => .center,
+        .justify => .space_between,
+    } };
+}
+
 /// A line's items put along it (§9.5): `auto` margins take what is
 /// left, else `justify-content` places them.
 fn placeAlong(f: *Flex, ln: Line, room: i32) void {
@@ -922,7 +996,7 @@ fn placeAlong(f: *Flex, ln: Line, room: i32) void {
         }
         free = 0;
     }
-    const jc = f.box.style.layout.justify_content;
+    const jc = justifyOf(f.box);
     // `safe`: where they overflow, at the container's start.
     const kind: css.AlignKind = if (free < 0 and jc.overflow == .safe) .start else jc.kind;
     var offset: i32 = switch (packOf(f, kind)) {
@@ -1126,7 +1200,7 @@ fn waitAbsolute(f: *Flex, content_main: i32, inner_cross: i32) Error!void {
     const axes = f.axes;
     const x0 = box.border[left] +| box.padding[left];
     const y0 = box.border[top] +| box.padding[top];
-    const jc = box.style.layout.justify_content;
+    const jc = justifyOf(box);
     var along = packOf(f, jc.kind);
     if (axes.main_reverse) along = flip(along);
     // Where one that overflows goes, `safe`: at the container's own
@@ -1163,6 +1237,92 @@ fn waitAbsolute(f: *Flex, content_main: i32, inner_cross: i32) Error!void {
             .safe_across = if (axes.horizontal) safe_main else safe_cross,
             .safe_down = if (axes.horizontal) safe_cross else safe_main,
         };
+    }
+}
+
+/// Whether a flex container's scroll origin is at its right and at its
+/// bottom, as Chrome 158 has it (since 1.55): where its content starts
+/// there - its main axis's start in a row, its cross axis's in a column,
+/// and the other way about down -: `row-reverse` left to right, `row`
+/// right to left, a column's `wrap-reverse` left to right; down
+/// `column-reverse` and a row's `wrap-reverse`; a reversed
+/// `-webkit-box`'s too. What it holds reaches past that side as far as
+/// one may scroll, past the other side nowhere.
+pub fn scrollFlips(box: *const Box) [2]bool {
+    const st = box.style;
+    const axes = Axes.of(st, st.text.direction == .rtl);
+    const x = if (axes.horizontal) axes.main_reverse else axes.cross_reverse;
+    const y = if (axes.horizontal) axes.cross_reverse else axes.main_reverse;
+    return .{ x, y };
+}
+
+/// How far up what a flex container `box` holds reaches, its border box
+/// at `y`, of `least`: its items' margin boxes, and the boxes in them
+/// as `flow.overflowOf` counts them; not the boxes positioned in a
+/// block outside it, which do not scroll with it (since 1.55).
+pub fn topmostInside(box: *const Box, y: i32, least: i32) i32 {
+    var most_up = least;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .text or c.kind == .line_break) continue;
+        if (c.out.absolutely() and !scrollsWith(box, c)) continue;
+        most_up = topmostOf(c, y +| c.y, most_up);
+        if (c.out == .none) most_up = @min(most_up, y +| c.y -| c.margin[top]);
+    }
+    return most_up;
+}
+
+/// How far up what `box` draws reaches, its border box at `y`: its
+/// border box, its lines and what it holds - not past a box that
+/// scrolls it or cuts it off down, nor what is fixed to the viewport.
+fn topmostOf(box: *const Box, y: i32, least: i32) i32 {
+    var most_up = @min(least, y);
+    if (box.flags.clamped or box.flags.skipped or box_mod.containOf(box) & css.CSSCN_LAYOUT != 0) return most_up;
+    if (box.flags.scrolls) return most_up;
+    if (box.flags.clips and (box_mod.containOf(box) & css.CSSCN_PAINT != 0 or box.style.box.overflow_y == .clip)) return most_up;
+    if (box.lines) |ls| {
+        const cy = y +| box.border[top] +| box.padding[top];
+        for (ls.lines) |ln| {
+            if (ln.count > 0) most_up = @min(most_up, cy +| ln.top);
+        }
+    }
+    return topmostChildren(box, y, most_up);
+}
+
+fn topmostChildren(box: *const Box, y: i32, least: i32) i32 {
+    var most_up = least;
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        switch (c.kind) {
+            .text, .line_break => {},
+            .@"inline" => most_up = topmostChildren(c, y, most_up),
+            .block, .inline_block => if (c.out != .fixed) {
+                most_up = topmostOf(c, y +| c.y, most_up);
+            },
+        }
+    }
+    return most_up;
+}
+
+/// Whether a box positioned absolutely in `container` scrolls with it:
+/// its containing block is `container` or in it.
+fn scrollsWith(container: *const Box, c: *const Box) bool {
+    var at = position.containingBlockOf(c);
+    while (at) |a| : (at = a.parent) {
+        if (a == container) return true;
+    }
+    return false;
+}
+
+/// What a flex container holds moved down by `dy`, for its scroll origin
+/// to be at its bottom (`scrollFlips`; since 1.55): its items, and the
+/// boxes positioned absolutely that scroll with it.
+pub fn moveDown(box: *Box, dy: i32) void {
+    var child = box.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind == .text or c.kind == .line_break) continue;
+        if (c.out.absolutely() and !scrollsWith(box, c)) continue;
+        c.y +|= dy;
     }
 }
 

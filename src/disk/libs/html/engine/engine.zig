@@ -68,6 +68,7 @@ test {
     _ = @import("page/counters.zig");
     _ = @import("page/wrap.zig");
     _ = @import("page/fx.zig");
+    _ = @import("page/inline_svg.zig");
     _ = @import("page/space.zig");
     _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
@@ -81,6 +82,10 @@ test {
     _ = @import("tests/flow_start.zig");
     _ = @import("tests/align_content_block.zig");
     _ = @import("tests/align_insets.zig");
+    _ = @import("tests/webkit_box.zig");
+    _ = @import("tests/fieldset_chrome.zig");
     _ = @import("tests/huge_boxes.zig");
+    _ = @import("tests/sticky_hit.zig");
+    _ = @import("tests/borders.zig");
     _ = @import("tests/page.zig");
 }

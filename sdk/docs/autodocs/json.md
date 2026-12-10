@@ -684,8 +684,7 @@ fn FormatJSON(base: *JSONBase, value: ?*const json.Value, buffer: ?[*]u8, size: 
 **RESULT**
 
 How long the whole text is in bytes, its NUL aside - more than fits
-when the buffer was too small. 0, and an empty buffer, when there was
-no memory to write a number in.
+when the buffer was too small.
 
 **BEHAVIOR**
 
@@ -1128,9 +1127,8 @@ document holds copies. The document is the caller's, given back with
 
 **NOTES**
 
-A number with more digits than its double holds, or an exponent
-beyond 22, takes the slow way: a decimal of up to 800 digits, the
-call's own while it reads.
+A number is read by numeral.library (`ParseDouble`), to the double
+nearest its text however many digits it has.
 
 **BUGS**
 
@@ -1406,8 +1404,7 @@ fn WriteJSONFile(base: *JSONBase, value: ?*const json.Value, name: [*:0]const u8
 **RESULT**
 
 True; false when the file could not be made or written, `IoErr`
-saying why, or there was no memory to write a number in
-(`ERROR_NO_FREE_STORE`).
+saying why.
 
 **BEHAVIOR**
 

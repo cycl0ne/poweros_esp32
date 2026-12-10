@@ -59,8 +59,15 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
   sheets and its pictures, read from beside the file or fetched from the
   web; its title is the window's. Dragging over its text marks it. A
   link pressed is followed, Backspace goes back, and a link to a place
-  on the page - `#faq`, or `/#faq` on the page at `/` - scrolls there. On the ESP32 boards a page is shown as
-  text, its parts one under another.
+  on the page - `#faq`, or `/#faq` on the page at `/` - scrolls there;
+  `#top` is the page's top, and a place the page does not have leaves
+  it where it is, as a browser does. On the ESP32 boards a page is
+  shown as text, its parts one under another.
+- Something fetched from the web is what its server says it is, as a
+  browser takes it: GitHub's page about a `README.md` is a web page.
+  Where the server does not say - or says only that it is text - the
+  end of the address decides, and then what it holds: a `README.md`
+  from raw.githubusercontent.com is a Markdown document.
 
 MultiView knows no formats itself. The datatypes classes in
 SYS:classes/datatypes read the files, and the descriptors in

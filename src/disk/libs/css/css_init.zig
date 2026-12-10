@@ -2,7 +2,9 @@
 //! css.library's ROM tag, its init, Open, Close and Expunge. Every
 //! opener shares the one base; the first opener opens utility.library,
 //! which the library sorts with, and the last closes it and gives back
-//! the stack the library reads on.
+//! the stack the library reads on. The init opens numeral.library, which
+//! the numbers are read and written with (`numeral`, numeral's
+//! `numbers.zig`), and the Expunge closes it.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -11,6 +13,7 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const _base = @import("css_base.zig");
 const CSSBase = _base.CSSBase;
 const css_lvo = @import("css_lvo.zig");
+const numeral = @import("numeral");
 
 pub const LIBRARY_NAME = sdk.css.CSSNAME;
 pub const LIBRARY_VERSION = 1;
@@ -206,7 +209,22 @@ pub const LIBRARY_VERSION = 1;
 /// as `baseline`, `align-content` (and `place-content`) without
 /// `last baseline`, `place-content`'s one value a baseline giving
 /// `justify-content` `start`.
-pub const LIBRARY_REVISION = 27;
+/// 28: the legacy flex box's own properties, as Chrome 158 reads them:
+/// `-webkit-box-direction`, `-webkit-box-pack`, `-webkit-box-align`,
+/// `-webkit-box-flex` and `-webkit-box-ordinal-group` at the end of
+/// `css.Layout` (`webkit_box_reverse`, `webkit_box_pack`,
+/// `webkit_box_align`, `webkit_box_flex`, `webkit_box_ordinal_group`;
+/// `css.Layout.WebkitBoxPack` and `WebkitBoxAlign`) - none inherited, a
+/// flex of any sign, an ordinal group from 1 to 4294967295, a
+/// calculation rounded and held at 1 -; flipped half way between
+/// keyframes, never transitioned, `-webkit-box-orient` too. A
+/// `-webkit-box`'s children are not made blocks, and have no automatic
+/// least size. Numbers written as Chrome 158 writes them: six
+/// significant digits, with an exponent below 0.0001 and from a million
+/// (`1e+06`, `1.23457e-05`), within a float's range; an integer all its
+/// digits; a colour's as before. Numbers read and written by
+/// numeral.library, the same digits as before.
+pub const LIBRARY_REVISION = 28;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -215,6 +233,7 @@ pub const LIBRARY_VERSION_STRING =
 
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const cb = _base.cssBase(lib);
+    if (numeral.through_library) numeral.base = @ptrCast(sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null);
     const header = lib.*;
     cb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
     lib.revision = LIBRARY_REVISION;
@@ -255,6 +274,8 @@ fn expunge(lib: *exec.Library) callconv(.c) ?*anyopaque {
     const cb = _base.cssBase(lib);
     const sys = cb.sys_base;
     const seg_list = cb.seg_list;
+    if (numeral.base) |nb| sys.CloseLibrary(nb.lib());
+    numeral.base = null;
     sys.DetachLibrary(lib);
     const start: *anyopaque = @ptrFromInt(@intFromPtr(lib) - lib.neg_size);
     sys.FreeMem(start, @as(usize, lib.neg_size) + lib.pos_size);

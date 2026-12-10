@@ -43,6 +43,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const css = @import("sdk").css;
 const tree = @import("../tree.zig");
 const states = @import("../states.zig");
@@ -164,8 +165,8 @@ fn numberSize(node: *const Node) ?u32 {
     var before: u32 = 0;
     var after: u32 = 0;
     for ([_]f64{ lo, hi, if (step > 0) step else 1 }) |v| {
-        var room: [64]u8 = undefined;
-        const text = std.fmt.bufPrint(&room, "{d}", .{v}) catch continue;
+        var room: [numeral.shortest_room]u8 = undefined;
+        const text = numeral.shortest(v, &room);
         const point = mem.indexOfScalar(u8, text, '.') orelse text.len;
         before = @max(before, @as(u32, @intCast(point)));
         after = @max(after, @as(u32, @intCast(text.len - point)));
@@ -416,7 +417,8 @@ pub fn isDisabled(node: *const Node) bool {
     return states.of(node).disabled;
 }
 
-/// HTML's rules for parsing floating-point number values; null for none.
+/// HTML's rules for parsing floating-point number values, the digits read
+/// by numeral.library; null for none.
 pub fn number(text: []const u8) ?f64 {
     const t = mem.trim(u8, text, " \t\n\r\x0C");
     if (t.len == 0) return null;
@@ -425,7 +427,7 @@ pub fn number(text: []const u8) ?f64 {
     if (t[0] == '+' or std.ascii.isAlphabetic(t[0])) return null;
     var end: usize = 0;
     while (end < t.len and (std.ascii.isDigit(t[end]) or mem.indexOfScalar(u8, "-.eE+", t[end]) != null)) : (end += 1) {}
-    const v = std.fmt.parseFloat(f64, t[0..end]) catch return null;
+    const v = numeral.read(t[0..end]) orelse return null;
     if (!std.math.isFinite(v)) return null;
     return v;
 }

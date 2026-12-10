@@ -207,3 +207,33 @@ test "fieldsets with rendered legends, blocks of align-content and boxes positio
         ,
     });
 }
+
+test "html.library 1.55's boxes of huge sizes - flex boxes and -webkit-boxes scrolled from their bottom or right, scrolling flex and grid fieldsets, columns a legend is higher than, flow roots broken across them, borders and outlines in every style, collapsed borders, column rules, sticky stacking contexts - laid out and painted without overflowing" {
+    try each(.{
+        \\<div id=probe style="display: flex; flex-flow: column-reverse wrap-reverse; overflow: auto; height: {0s}; padding: {0s}; border: {0s} solid; gap: {0s}; position: relative"><div style="height: {0s}; margin: {0s}; flex: none">x</div><div style="position: absolute; top: {0s}; height: {0s}">y</div></div><div dir=rtl style="display: flex; flex-direction: row-reverse; overflow: scroll; width: 100px"><div style="width: {0s}; margin-right: {0s}; flex: none">z</div></div>
+        ,
+        \\<div style="display: -webkit-box; -webkit-box-orient: vertical; -webkit-box-direction: reverse; -webkit-box-pack: justify; -webkit-box-align: center; overflow: auto; height: 100px; width: {0s}"><div id=probe style="-webkit-box-flex: 3; -webkit-box-ordinal-group: 4294967295; height: {0s}; margin: {0s}">x</div>text <b>bold</b><div style="-webkit-box-ordinal-group: 2147483648; width: {0s}">y</div></div><div style="display: -webkit-box; -webkit-box-direction: reverse; overflow: auto; width: 100px">a<span style="padding: {0s}">b</span><div style="width: {0s}">c</div></div>
+        ,
+        \\<fieldset id=probe style="display: flex; flex-direction: column-reverse; overflow: auto; height: 100px; border: {0s} solid; padding: {0s}"><legend style="height: {0s}; margin-bottom: {0s}">x</legend><div style="height: {0s}">y</div><div>z</div></fieldset><fieldset dir=rtl style="display: grid; overflow: scroll; grid-template-columns: {0s}; scrollbar-gutter: stable both-edges; min-width: min-content"><legend style="width: {0s}; margin-left: {0s}">l</legend>g</fieldset>
+        ,
+        \\<div style="columns: 3; column-fill: auto; height: 100px; column-gap: {0s}"><fieldset style="position: relative; margin: 0; border: {0s} solid; padding: 0"><legend style="height: {0s}"><div id=probe style="position: absolute; top: {0s}; height: {0s}; width: 100%">x</div><div style="height: 300px"></div></legend><div style="height: {0s}">c</div></fieldset><div style="display: flow-root; height: {0s}; overflow: clip; margin-top: {0s}">f<div style="height: {0s}"></div></div></div>
+        ,
+        \\<div id=probe style="border: {0s} double red; border-top-style: groove; border-right-style: ridge; border-bottom: {0s} dotted rgba(0,0,0,.5); border-left: {0s} dashed green; border-radius: {0s}; outline: {0s} inset; outline-offset: {0s}; width: {0s}; height: {0s}">x</div><div style="border: {0s} outset; width: 0; height: 0; outline: {0s} groove"></div><hr color=red style="border-width: {0s}">
+        ,
+        \\<table dir=rtl style="border-collapse: collapse; border: {0s} ridge blue"><tr><td id=probe style="border: {0s} inset red; width: {0s}">a</td><td style="border: {0s} dotted">b</td></tr><tr><td colspan=2 style="border: {0s} double; height: {0s}">c</td></tr></table><table style="border-collapse: collapse; writing-mode: vertical-rl"><tr><td style="border: {0s} groove; padding: {0s}">d</td></tr></table><table style="border-collapse: collapse"><tr><td style="border: {0s} dashed">d</td><td style="border: 3px dotted">e</td></tr></table>
+        ,
+        \\<div id=probe style="columns: 3; column-rule: {0s} ridge red; column-gap: {0s}; height: {0s}">a b c<div style="height: {0s}"></div></div><div style="columns: 2; column-rule: {0s} dotted; writing-mode: vertical-rl">x y</div><div style="columns: 2; column-rule: 3px dashed; height: {0s}">x y</div>
+        ,
+        \\<div style="overflow: auto; height: 100px"><div style="position: sticky; top: {0s}; z-index: 2"><div id=probe style="position: relative; top: {0s}; height: {0s}; z-index: 1">x</div></div><div style="height: {0s}"></div></div>
+        ,
+    });
+    // (The lines of a block below boxes as high as a page may be are
+    // painted at its saturated top, `paint.lines`.)
+    // What is positioned absolutely in columns a legend is higher than,
+    // far up inside a container far down: where it is shown, and asked
+    // where it is (`paint.spreadOver`, `Finder`).
+    try layOut(
+        \\<!DOCTYPE html><body style="margin: 0"><div style="padding-top: 1000000000px"><div style="padding-top: 1000000000px">
+        \\<div style="columns: 4; column-fill: auto; gap: 0; width: 100px; height: 100px"><fieldset style="position: relative; top: -1000000000px; margin: -1000000000px 0 0; border: none; padding: 0"><legend><div id=probe style="left: 0; top: -1000000000px; margin-top: -1000000000px; position: absolute; width: 100%; height: 120px; background: green"></div><div style="height: 280px"></div></legend></fieldset></div></div></div>
+    , 800);
+}

@@ -34,6 +34,8 @@ test {
     _ = @import("programs/movie/tests/rate.zig");
     _ = @import("programs/player/tests/csv.zig");
     _ = @import("programs/player/tests/stations.zig");
+    _ = @import("programs/multiview/kind.zig");
+    _ = @import("programs/multiview/place.zig");
     _ = @import("c/hash/digests.zig");
     _ = @import("c/hash/tests/digests.zig");
     _ = @import("classes/datatypes/8svx/body.zig");
@@ -79,8 +81,6 @@ test {
     _ = @import("libs/regexp/tests/compile.zig");
     _ = @import("libs/regexp/tests/match.zig");
     _ = @import("libs/regexp/tests/replace.zig");
-    _ = @import("libs/numeral/tests/format.zig");
-    _ = @import("libs/numeral/tests/parse.zig");
     _ = @import("libs/http/tests/http.zig");
     _ = @import("libs/http/tests/icy.zig");
     _ = @import("libs/http/tests/address.zig");

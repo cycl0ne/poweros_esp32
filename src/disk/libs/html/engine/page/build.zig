@@ -145,6 +145,9 @@ const Open = struct {
     after_line: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
+    /// A fieldset's: its rendered legend is made (`rendersLegend`; since
+    /// 1.55).
+    legend: bool = false,
     /// Style containment: how many quotes were open as it was entered,
     /// as many as are open again once it is left (CSS Contain 2's 3.3).
     quotes_kept: ?u32 = null,
@@ -494,9 +497,16 @@ pub const Builder = struct {
             try records.put(b.memory, node, .{ .order = walk_order, .style = style });
             b.record = records.get(node);
         }
-        const display = style.box.display;
+        const parent: ?*Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
+        // A fieldset's box as Chrome makes it (`fieldsetDisplay`, since
+        // 1.55); its rendered legend's blockified (`legendDisplay`).
+        const display = if (tree.isHtml(node, .fieldset))
+            fieldsetDisplay(style.box.display)
+        else if (parent != null and !parent.?.legend and rendersLegend(node, style, parent.?.into))
+            legendDisplay(style.box.display)
+        else
+            style.box.display;
         if (display.box == .none) return false;
-        const parent: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
         if (parent == null and b.root != null) return false;
         // A column holds nothing that is shown, a column group nothing
         // but columns (CSS 2's 17.2.1).
@@ -570,30 +580,24 @@ pub const Builder = struct {
                 parent.?.into.style.text.writing_mode != style.text.writing_mode) box.kind = .inline_block;
             // A fieldset's rendered legend: block-level, a flow root,
             // laid out in its fieldset's block-start border (HTML's
-            // rendering, 15.3.13; since 1.54).
-            // Its fieldset then a formatting context of its own, as
-            // Chrome has every fieldset (HTML's rendering, 15.3.13): its
-            // content below the legend, its floats its own. (One with no
-            // legend is not yet: a flow root in a multi-column flow is
-            // painted whole in the column it begins in.)
+            // rendering, 15.3.13; since 1.54) - its fieldset's first
+            // (`Open.legend`, since 1.55).
             if (parent != null and display.internal == .none and display.inside != .table and display.inside != .ruby and display.inside != .math and
-                rendersLegend(node, style, parent.?.into))
+                !parent.?.legend and rendersLegend(node, style, parent.?.into))
             {
                 if (box.kind == .@"inline" or box.kind == .inline_block) box.kind = .block;
                 box.flags.legend = true;
                 box.flags.flow_root = true;
-                parent.?.into.flags.flow_root = true;
+                parent.?.legend = true;
             }
             if (box.kind == .inline_block) box.flags.flow_root = true;
             if (box.kind == .block and establishesFlowRoot(style, parent == null, !to_viewport)) box.flags.flow_root = true;
             box.part = partOf(display);
-            // A `fieldset` of an internal table display is a flow root
-            // in the flow (HTML's rendering, 15.3.13).
-            if (tag == .fieldset and box.part != .none and box.part != .table) {
-                box.part = .none;
-                box.kind = .block;
-                box.flags.flow_root = true;
-            }
+            // A `fieldset` a formatting context of its own, as Chrome has
+            // every fieldset (HTML's rendering, 15.3.13): its content
+            // below its legend, its floats its own, beside those outside
+            // it (since 1.55).
+            if (tag == .fieldset and node.space == tree.NS_HTML) box.flags.flow_root = true;
             // A form control is laid out whole, as a replaced element is
             // placed: inline, it is an inline block; of a table's
             // display, one too (`fields.zig`).
@@ -1354,6 +1358,13 @@ pub const Builder = struct {
         }
         try b.wrapTables(box, .block);
         if (box_mod.holdsItems(box)) return b.wrapFlexText(box);
+        return b.blockChildren(box);
+    }
+
+    /// A block's children, its table's parts wrapped already: those of
+    /// inline children alone hold lines; else each run of inline ones
+    /// among blocks in an anonymous block.
+    fn blockChildren(b: *Builder, box: *Box) Error!void {
         var blocks = false;
         var inlines = false;
         var child = box.first;
@@ -1418,13 +1429,18 @@ pub const Builder = struct {
     /// container's (CSS Grid 2's 6.1): each run of text among them in an
     /// anonymous block, an item of its own, a run of white space alone
     /// dropped; its other children are blocks already, its items and
-    /// those positioned absolutely.
+    /// those positioned absolutely. A `-webkit-box`'s children are not
+    /// made blocks (css.library 1.28): a run of its inline-level ones -
+    /// text, inline boxes, inline blocks, pictures, breaks - goes in
+    /// one anonymous block, as Blink puts them (since 1.55); one that
+    /// floats or is positioned absolutely ends it.
     fn wrapFlexText(b: *Builder, box: *Box) Error!void {
+        const legacy = box.style.layout.webkit_box;
         var at = box.first;
         box.first = null;
         box.last = null;
         while (at) |c| {
-            if (c.kind == .block) {
+            if (itemAlone(c, legacy)) {
                 at = c.next;
                 box.append(c);
                 continue;
@@ -1434,16 +1450,17 @@ pub const Builder = struct {
             // White space alone is not shown, kept or not (CSS Flexbox's
             // 4, CSS Grid's 6.1).
             var only_space = isSpaceText(c);
+            var blocks = c.kind == .block;
             while (run_end.next) |n| {
-                if (n.kind == .block) break;
+                if (itemAlone(n, legacy)) break;
                 only_space = only_space and isSpaceText(n);
+                if (n.kind == .block) blocks = true;
                 run_end = n;
             }
             at = run_end.next;
             if (only_space) continue;
             const anonymous = try b.newBox(.block, null, box.style);
             anonymous.flags.anonymous = true;
-            anonymous.flags.lines = true;
             anonymous.flags.flow_root = true;
             var item: ?*Box = run_start;
             const stop = run_end.next;
@@ -1452,6 +1469,9 @@ pub const Builder = struct {
                 item = it.next;
                 anonymous.append(it);
             }
+            // A `-webkit-box`'s run of blocks and lines: each run of its
+            // inline ones among them in an anonymous block of its own.
+            if (blocks) try b.blockChildren(anonymous) else anonymous.flags.lines = true;
             box.append(anonymous);
         }
     }
@@ -2282,6 +2302,17 @@ fn mathOf(node: *const Node) box_mod.Math {
     return .row;
 }
 
+/// Whether a flex or grid container's child is an item alone, no part
+/// of a run (`wrapFlexText`): a block; in a `-webkit-box` (`legacy`)
+/// not an anonymous table its table parts make, nor a block that split
+/// an inline box - both stay in the run they are in, as Blink keeps
+/// them (since 1.55).
+fn itemAlone(c: *const Box, legacy: bool) bool {
+    if (c.kind != .block) return false;
+    if (!legacy) return true;
+    return !(c.flags.anonymous and c.part == .wrapper) and c.split_from == null;
+}
+
 /// An in-flow block-level box: one a block's children are stacked as,
 /// not a box out of the flow.
 fn inFlowBlock(box: *const Box) bool {
@@ -2323,9 +2354,12 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
     // A flex or grid container's child in the flow is an item: it floats
     // not, it lays out what it holds as a flow root, and its `z-index`
     // makes a stacking context, positioned or not (CSS Flexbox 1's 4,
-    // 4.3; CSS Grid 2's 6.1, 6.4).
+    // 4.3; CSS Grid 2's 6.1, 6.4). A `-webkit-box`'s inline-level child
+    // is none: it goes in a line of the anonymous item its run makes
+    // (since 1.55).
     const d = parent.?.box.display;
-    if (d.box == .normal and (d.inside == .flex or d.inside == .grid) and !box.out.absolutely()) {
+    const legacy_inline = parent.?.layout.webkit_box and box.kind != .block;
+    if (d.box == .normal and (d.inside == .flex or d.inside == .grid) and !box.out.absolutely() and !legacy_inline) {
         box.out = .none;
         box.flags.flow_root = true;
         if (!l.z_index_auto) box.flags.stacking = true;
@@ -2384,27 +2418,52 @@ fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) v
 
 /// Whether an element's box is its fieldset's rendered legend (HTML's
 /// rendering, 15.3.13): a `<legend>` that is a child of a `<fieldset>`
-/// whose box holds it - a block or an inline block of its own flow, not
-/// a flex box, a grid, a table or a field; through elements that make
-/// no box (`display: contents`) -, the first such legend
-/// neither floated nor positioned absolutely, `into` holding the boxes
-/// made before it (one that is a table, a ruby or MathML is none, as
-/// its builder has it). Laid out in its fieldset's block-start border,
-/// not in its flow (`flow.layOutLegend`); since 1.54.
+/// whose box holds it - a block or an inline block, a flex box or a
+/// grid too (since 1.55; `fieldsetDisplay`), not a field; through
+/// elements that make no box (`display: contents`) -, neither floated
+/// nor positioned absolutely, `into` its fieldset's box (one that is a
+/// table, a ruby or MathML is none, as its builder has it). The first
+/// such legend only (`Open.legend`). Laid out in its fieldset's
+/// block-start border, not in its flow (`flow.layOutLegend`); since
+/// 1.54.
 fn rendersLegend(node: *const Node, style: *const css.Style, into: *const Box) bool {
     if (!tree.isHtml(node, .legend)) return false;
     const up = into.node orelse return false;
     if (!tree.isHtml(up, .fieldset)) return false;
     if (into.flags.anonymous or into.flags.replaced or into.part != .none or into.field != .none) return false;
     if (into.kind != .block and into.kind != .inline_block) return false;
-    const d = into.style.box.display;
-    if ((d.inside != .flow and d.inside != .flow_root) or d.internal != .none) return false;
-    if (style.layout.float != .none or style.layout.position == .absolute or style.layout.position == .fixed) return false;
-    var c = into.first;
-    while (c) |x| : (c = x.next) {
-        if (x.flags.legend) return false;
-    }
-    return true;
+    return style.layout.float == .none and style.layout.position != .absolute and style.layout.position != .fixed;
+}
+
+/// The display a fieldset's box is made by, as Chrome 158 makes it
+/// (HTML's rendering, 15.3.13; since 1.55): a flex box or a grid as its
+/// own says - the anonymous box its content is in is that, its rendered
+/// legend no item (`flow.layOutLegend`) -; else an inline block where
+/// it is inline-level - `inline`, `inline-table`, `ruby`, the `math`
+/// Chrome computes `inline` -, else a flow root - `table`, a table's
+/// parts, `list-item` (without a marker), `ruby` blocks -; `none` and
+/// `contents` as they are.
+fn fieldsetDisplay(d: css.Display) css.Display {
+    if (d.box != .normal) return d;
+    if (d.internal == .none and (d.inside == .flex or d.inside == .grid)) return .{ .outside = d.outside, .inside = d.inside, .box = d.box };
+    const inline_level = d.internal == .none and d.outside == .@"inline";
+    return .{ .outside = if (inline_level) .@"inline" else .block, .inside = .flow_root, .box = d.box };
+}
+
+/// The display a fieldset's rendered legend's box is made by, as Chrome
+/// 158 makes it (HTML's rendering, 15.3.13; since 1.55): blockified - a
+/// table's or a ruby's part a block, an inline-level box a block-level
+/// one of the same inside (`inline` a block, `inline-block` a block, an
+/// inline table a table, an inline flex box or grid one that is a
+/// block, `ruby` a block that is a ruby) -; `none` and `contents` as
+/// they are.
+fn legendDisplay(d: css.Display) css.Display {
+    if (d.box != .normal) return d;
+    var out = d;
+    if (d.internal != .none) return .{ .outside = .block, .inside = .flow, .list_item = d.list_item, .box = d.box };
+    out.outside = .block;
+    if (out.inside == .flow_root) out.inside = .flow;
+    return out;
 }
 
 /// A block that begins a block formatting context: the root, a flow

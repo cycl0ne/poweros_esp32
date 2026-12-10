@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const ascii = std.ascii;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
@@ -622,7 +623,7 @@ pub fn writeSystem(memory: Memory, out: *List(u8), system: System) memory_mod.Er
         try writeString(memory, out, name);
         var room: [48]u8 = undefined;
         const share = if (system.font_size > 0) system.monospace_size / system.font_size * 100 else 100;
-        try out.appendSlice(memory, std.fmt.bufPrint(&room, ", monospace; font-size: {d:.2}%; }}\n", .{share}) catch unreachable);
+        try out.appendSlice(memory, numeral.bufPrint(&room, ", monospace; font-size: {d:.2}%; }}\n", .{share}).?);
     } else try out.appendSlice(memory, "monospace; }\n");
     try out.appendSlice(memory, system_spaces);
 }

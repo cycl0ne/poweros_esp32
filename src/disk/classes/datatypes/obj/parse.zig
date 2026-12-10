@@ -29,9 +29,11 @@
 //! down in facet.library: `v` is turned over on the way.
 //!
 //! Nothing here draws, allocates or opens anything: obj.datatype gives it
-//! the text and the memory.
+//! the text and the memory. The numbers are read by numeral.library (since
+//! 1.2), each the float nearest its digits.
 
 const std = @import("std");
+const numeral = @import("numeral");
 
 /// A vertex, as model.datatype takes it (`ModelVertex`).
 pub const Vertex = extern struct {
@@ -352,9 +354,20 @@ fn floats(comptime n: usize, words: *Words, missing: ?f32) Error![n]f32 {
             value.* = missing orelse return error.Malformed;
             continue;
         };
-        value.* = std.fmt.parseFloat(f32, word) catch return error.Malformed;
+        value.* = numeral.readSingle(word) orelse notANumber(word) orelse return error.Malformed;
     }
     return out;
+}
+
+/// The words beside numbers read as before 1.2, for the files that hold
+/// them - exporters write them for a value gone wrong: `nan`, and `inf`
+/// or `infinity` with a sign, in any case.
+fn notANumber(word: []const u8) ?f32 {
+    const signed = word.len > 0 and (word[0] == '-' or word[0] == '+');
+    const rest = if (signed) word[1..] else word;
+    if (std.ascii.eqlIgnoreCase(rest, "nan")) return std.math.nan(f32);
+    if (!std.ascii.eqlIgnoreCase(rest, "inf") and !std.ascii.eqlIgnoreCase(rest, "infinity")) return null;
+    return if (word[0] == '-') -std.math.inf(f32) else std.math.inf(f32);
 }
 
 /// `n` of `T` from `memory` at `at`, which moves past them.
@@ -662,6 +675,16 @@ test "a run for each material, the faces before the first a run of their own, an
     try testing.expectEqualStrings("Blue", runs[2].material);
     try testing.expectEqual(@as(u32, 3), runs[2].count);
     try testing.expectEqual([3]f32{ 1, 0, 0 }, named(got.model, 9).normal);
+}
+
+test "numbers read as before 1.2: the float nearest each, and the words nan and inf" {
+    const words = [_][]const u8{ "0", "-0", "1", "-0.5", ".5", "5.", "+2", "1e-3", "1E+3", "0.1", "16777217", "3.4028235e38", "3.4028236e38", "1e39", "1e-46", "1.401298464324817e-45", "0.30000001192092896", "nan", "-NaN", "inf", "-INF", "Infinity", "-infinity" };
+    for (words) |word| {
+        const want = try std.fmt.parseFloat(f32, word);
+        const got = numeral.readSingle(word) orelse notANumber(word) orelse return error.TestUnexpectedResult;
+        try testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+    }
+    try testing.expectEqual(@as(?f32, null), numeral.readSingle("1x") orelse notANumber("1x"));
 }
 
 test "what is not a model is refused" {

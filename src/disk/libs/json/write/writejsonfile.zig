@@ -28,8 +28,7 @@ const null_value = json.Value{ .kind = json.JSON_NULL, .document = undefined };
 ///
 /// RESULT:
 /// True; false when the file could not be made or written, `IoErr`
-/// saying why, or there was no memory to write a number in
-/// (`ERROR_NO_FREE_STORE`).
+/// saying why.
 ///
 /// BEHAVIOR:
 /// The text `FormatJSON` would make, and a line end after it, written
@@ -64,11 +63,11 @@ pub fn WriteJSONFile(base: *JSONBase, value: ?*const json.Value, name: [*:0]cons
     const dl: *DosBase = @ptrCast(dos_lib);
     const file = dl.Open(name, dos.MODE_NEWFILE) orelse return false;
     var sink = _write.Sink{ .dl = dl, .file = file };
-    const written = _write.write(base, value orelse &null_value, flags, &sink);
-    if (written) sink.byte('\n');
+    _write.write(base, value orelse &null_value, flags, &sink);
+    sink.byte('\n');
     sink.flush();
     // The reason kept across the close, which may set its own.
-    const reason = if (!written) dos.ERROR_NO_FREE_STORE else if (sink.failed) dl.IoErr() else 0;
+    const reason = if (sink.failed) dl.IoErr() else 0;
     const closed = dl.Close(file);
     if (reason != 0) {
         _ = dl.SetIoErr(reason);

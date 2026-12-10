@@ -39,6 +39,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const css = @import("sdk").css;
 const vector = @import("sdk").vector;
 const box_mod = @import("box.zig");
@@ -522,9 +523,11 @@ const Writer = struct {
     len: usize = 0,
     full: bool = false,
 
+    /// The numbers in the fewest digits that read back as them, by
+    /// numeral.library.
     fn print(w: *Writer, comptime format: []const u8, args: anytype) void {
         if (w.full) return;
-        const done = std.fmt.bufPrint(w.room[w.len..], format, args) catch {
+        const done = numeral.bufPrint(w.room[w.len..], format, args) orelse {
             w.full = true;
             return;
         };
@@ -586,5 +589,5 @@ fn svgOutline(n: *const Node, room: []u8) ?Outline {
 fn number(n: *const Node, name: []const u8) f32 {
     const text = mem.trim(u8, tree.attributeValue(n, name) orelse return 0, " \t\r\n");
     const unitless = mem.trimEnd(u8, text, "px");
-    return std.fmt.parseFloat(f32, unitless) catch 0;
+    return numeral.readSingle(unitless) orelse 0;
 }

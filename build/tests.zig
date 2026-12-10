@@ -188,10 +188,19 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     vector_mod.addImport("sdk", sdk);
     disk_test_mod.addImport("vector", vector_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vector_mod })).step);
+    // numeral.library's calls as the modules below build them in, on the
+    // host its own code: tested on its own with the library's own tests,
+    // whose files are then this module's (a file belongs to one module).
+    const numeral_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/numeral/numbers.zig"), .target = b.graph.host });
+    numeral_mod.addImport("sdk", sdk);
+    numeral_mod.addImport("host_rom", host_rom);
+    disk_test_mod.addImport("numeral", numeral_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = numeral_mod })).step);
     // css.library's reading and styling, likewise, with the path of the
     // fetched css-parsing-tests its tests check it against.
     const css_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/css/style/style.zig"), .target = b.graph.host });
     css_mod.addImport("sdk", sdk);
+    css_mod.addImport("numeral", numeral_mod);
     // The options are one module for css's tests and the disk's, which
     // compile css with them.
     const test_options_mod = test_options.createModule();
@@ -207,6 +216,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // unicode.library, which a page's layout calls, on the ROM's exec.
     html_mod.addImport("host_rom", host_rom);
     html_mod.addImport("css", css_mod);
+    html_mod.addImport("numeral", numeral_mod);
     disk_test_mod.addImport("html", html_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = html_mod })).step);
     // The heap an html.library page and a css.library cascade hold their

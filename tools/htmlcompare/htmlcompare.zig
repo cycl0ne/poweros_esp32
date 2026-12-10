@@ -1509,7 +1509,7 @@ const Fonts = struct {
         if (face.shaping) |how_shaped| {
             const glyphs = shape(face, how_shaped, text, spacing, rtl) orelse return;
             defer gpa.free(glyphs);
-            if (rtl) pen -= shapedWidth(face, glyphs, text, spacing);
+            if (rtl) pen -|= shapedWidth(face, glyphs, text, spacing);
             var total: i64 = 0;
             for (glyphs, 0..) |g, i| {
                 // Set from advances in 64ths, each glyph on the whole
@@ -1520,7 +1520,7 @@ const Fonts = struct {
                 } else {
                     f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
                 }
-                pen += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
+                pen +|= face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
             }
             return;
         }
@@ -1536,7 +1536,8 @@ const Fonts = struct {
                 starts.append(gpa, at) catch return;
                 at = @max(unicode.clusterEnd(text, at), at + 1);
             }
-            pen -= measureRead(face, text, spacing, true);
+            // Saturating, as the page's places are.
+            pen -|= measureRead(face, text, spacing, true);
             var total: i64 = 0;
             var k = starts.items.len;
             while (k > 0) {
@@ -1545,7 +1546,7 @@ const Fonts = struct {
                 var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
                 while (one.next(face)) |step| {
                     if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
-                    pen += step.advance;
+                    pen +|= step.advance;
                 }
                 total = one.total;
             }
@@ -1554,7 +1555,7 @@ const Fonts = struct {
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
             if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
-            pen += step.advance;
+            pen +|= step.advance;
         }
     }
 
@@ -2830,6 +2831,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
                 const handle = item.font orelse continue;
+                // Beyond the canvas: passed by, as DrawPage culls it - a
+                // page as long as one may be ends where the places
+                // saturate.
+                const text_reach = @divTrunc(bottom -| top, 2) +| 1;
+                if (right +| text_reach <= 0 or left -| text_reach >= @as(i32, @intCast(r.width)) or bottom +| text_reach <= 0 or top -| text_reach >= @as(i32, @intCast(r.height))) continue;
                 // A MathML operator's glyphs by their numbers, as
                 // DrawPage draws them (html.library 1.53).
                 if (item.glyphs.len > 0) {
@@ -2844,7 +2850,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 // 64ths where text is set from advances in them, each
                 // glyph on the whole pixel its place on the page rounds
                 // to.
-                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
                 // The runs of it marked, as DrawPage draws them: in their
                 // marks' ink alone, the rest in its own colour between
                 // them, as far up and down as its glyphs reach.
@@ -2898,7 +2904,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
                     continue;
                 }
-                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
                 fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {

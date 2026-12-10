@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const sdk = @import("sdk");
 const css = sdk.css;
 
@@ -126,10 +127,28 @@ pub const Out = struct {
         try o.bytes.appendSlice(o.memory, text);
     }
 
+    /// The numbers written by numeral.library: a float in the fewest
+    /// digits that read back as it, or a number of them after the point
+    /// - written into the file, which is first given room for the
+    /// longest they may be (`roomFor`): none cut off (since 1.55; a
+    /// `matrix()` of six floats near 1e-45, 48 bytes each, was dropped
+    /// whole from 96 bytes of room).
     fn print(o: *Out, comptime format: []const u8, args: anytype) Error!void {
-        var room: [96]u8 = undefined;
-        const text = std.fmt.bufPrint(&room, format, args) catch return;
-        try o.raw(text);
+        var most: usize = format.len;
+        inline for (args) |arg| most += roomFor(arg);
+        try o.bytes.reserve(o.memory, most);
+        const text = numeral.bufPrint(o.bytes.room[o.bytes.len..], format, args) orelse unreachable;
+        o.bytes.len += text.len;
+    }
+
+    /// The most bytes numeral.library's `bufPrint` writes for `arg`: a
+    /// float's every digit - a double's 327, as its own room has it -, a
+    /// text's own length, a whole number's 64.
+    fn roomFor(arg: anytype) usize {
+        const T = @TypeOf(arg);
+        if (T == f32 or T == f64) return 330;
+        if (@typeInfo(T) == .pointer) return arg.len;
+        return 64;
     }
 
     fn escaped(o: *Out, text: []const u8, attribute: bool) Error!void {
@@ -617,4 +636,16 @@ pub fn topOf(node: *const Node) *const Node {
     var at = node;
     while (at.parent) |p| at = p;
     return at;
+}
+
+test "numbers written in full however long they are (1.55): a matrix of six floats near 1e-45, 48 bytes each, kept whole, not dropped from too little room" {
+    var o = Out{ .memory = memory_mod.test_memory };
+    defer o.deinit();
+    try o.raw("x");
+    const tiny: f32 = -1e-45;
+    try o.print("matrix({d},{d},{d},{d},{d},{d})", .{ tiny, tiny, tiny, tiny, tiny, tiny });
+    const one = "-0." ++ "0" ** 44 ++ "1";
+    try std.testing.expectEqualStrings("xmatrix(" ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ "," ++ one ++ ")", o.bytes.items());
+    try o.print("{d}%", .{@as(f64, 1e-300)});
+    try std.testing.expect(std.mem.endsWith(u8, o.bytes.items(), "1%") and o.bytes.len > 300);
 }

@@ -188,8 +188,12 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
     switch (format) {
         numeral.NUMERALF_SHORTEST => {
             // Fewer and fewer digits, while they read back as the same
-            // double; the most a double needs always do.
+            // double; the most a double needs always do. At a power of
+            // two the double below lies half as far as the one above:
+            // where the nearest digits, below it, read back as that one,
+            // the digits one higher may still read back as this.
             const first_places = places;
+            const power_of_two = mantissa == 1 << 52 and bits >> 52 & 0x7FF > 1;
             var found_count: i32 = 0;
             var found_places: i32 = 0;
             var found: u64 = 0;
@@ -204,15 +208,27 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
                     if (candidate < limit) break;
                     places += 1; // once at the most
                 }
+                const all = candidate;
+                const all_count = count;
                 while (candidate % radix == 0) {
                     candidate /= radix;
                     count -= 1;
                 }
-                if (found_count != 0) {
-                    work.setU64(candidate);
-                    var back_exponent: i32 = undefined;
-                    const back = _big.mulPowRoundToDouble(&back_exponent, &work, radix_odd, radix_shift, places - count, false, .nearest_even);
-                    if (back != mantissa or back_exponent != exponent) break;
+                if (found_count != 0 and !readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift)) {
+                    if (!power_of_two) break;
+                    candidate = all + 1;
+                    count = all_count;
+                    if (candidate == limit) {
+                        // Carried into a digit more: radix^places.
+                        candidate = 1;
+                        count = 1;
+                        places += 1;
+                    }
+                    while (candidate % radix == 0) {
+                        candidate /= radix;
+                        count -= 1;
+                    }
+                    if (!readsBack(&work, candidate, places - count, mantissa, exponent, radix_odd, radix_shift)) break;
                 }
                 found_count = count;
                 found_places = places;
@@ -247,6 +263,15 @@ fn write(out: *Output, value: f64, radix: u32, digits: u32, flags: u32) void {
         },
     }
     place(out, &work, radix, radix_shift, radix_odd, places, count, format, radix_digits, flags);
+}
+
+/// Whether `digits` times radix^`power` reads back as the double
+/// mantissa * 2^(exponent - 53). `work` is used up.
+fn readsBack(work: *Big, digits: u64, power: i32, mantissa: u64, exponent: i32, radix_odd: u32, radix_shift: u5) bool {
+    work.setU64(digits);
+    var back_exponent: i32 = undefined;
+    const back = _big.mulPowRoundToDouble(&back_exponent, work, radix_odd, radix_shift, power, false, .nearest_even);
+    return back == mantissa and back_exponent == exponent;
 }
 
 /// `count` digits of `work`, `places` of them before the point, written

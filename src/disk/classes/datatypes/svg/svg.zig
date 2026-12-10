@@ -107,6 +107,7 @@ const document = @import("document.zig");
 const draw = @import("draw.zig");
 const data = @import("data.zig");
 const address = @import("address.zig");
+const numeral = @import("numeral");
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
@@ -132,10 +133,10 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 15,
-    .date = "08.12.2026",
+    .revision = 16,
+    .date = "10.12.2026",
     .super = pic.PICTUREDTCLASS,
-    .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME },
+    .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
     .dispatch = dispatch,
     .functions = &.{exec.libraries.vec(recognise)},
@@ -152,6 +153,13 @@ fn vectorBase(base: *const Base) *VectorBase {
 /// compression.library, opened by the library's init (the third).
 fn compressionBase(base: *const Base) *CompressionBase {
     return @ptrCast(base.opened[2].?);
+}
+
+/// numeral.library, opened by the library's init (the fourth), which
+/// reads the numbers (since 1.16): handed to the calls the drawing makes
+/// through it (`numbers.zig`) before each method.
+fn useNumeral(base: *const Base) void {
+    if (numeral.through_library) numeral.base = @ptrCast(base.opened[3].?);
 }
 
 /// The vector.library revision the class needs: filters, blend modes
@@ -716,6 +724,7 @@ fn recognise(base: *Base, context: *datatypes.DTHookContext) callconv(.c) bool {
 fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
     const cl: *Class = @ptrCast(hook);
     const base = gadgets.baseOf(cl);
+    useNumeral(base);
     const ib = base.intuition_base;
     const sys = base.sys_base;
     const msg: *classusr.Msg = @ptrCast(@alignCast(message orelse return 0));

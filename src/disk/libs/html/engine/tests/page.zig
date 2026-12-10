@@ -4703,6 +4703,62 @@ test "page: flex boxes nested deep, a heading for screen readers absolute in eac
     }
 }
 
+test "page: flex rows nested deep, each box's content widths found once a layout - a flex item's asked for its flex base size and its least main size, and again by each flex around it, given again from Box.sizes (GitHub's page measured its text nineteen times over): the items where they were, at another width and as again" {
+    var styler = HostStyler{};
+    var fixed = seam.Fixed{};
+    const depth = 12;
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    try markup.appendSlice(testing.allocator,
+        \\<!DOCTYPE html><style>body { margin: 0 } .r { display: flex; flex-wrap: wrap; padding-left: 2px } .t { min-width: min-content }</style>
+    );
+    for (0..depth) |k| try markup.print(testing.allocator, "<div class=r><span class=t id=t{d}>word {d} and more</span>", .{ k, k });
+    try markup.appendSlice(testing.allocator, "<p style=\"margin: 0\">the end</p>");
+    for (0..depth) |_| try markup.appendSlice(testing.allocator, "</div>");
+    const doc = (try parse.parse(memory_mod.test_memory, markup.items, .{})).doc;
+    defer doc.destroy();
+    const page = try page_mod.Page.create(memory_mod.test_memory, &doc.public, .{ .styler = styler.styler(), .fonts = fixed.fonts(), .unicode_base = unicode_tests.base() });
+    defer page.destroy();
+
+    var at_300: [depth]page_mod.Rect = undefined;
+    for ([_]u32{ 300, 200, 300 }, 0..) |width, round| {
+        const before = page.layout.sized;
+        try page.layOut(width, 100);
+        const sized = page.layout.sized - before;
+        // Each of the two boxes a level holds sized once, or twice
+        // within another measure: it was each level's boxes again for
+        // each level around them.
+        testing.expect(sized <= 4 * depth + 8) catch |e| {
+            std.debug.print("{d} wide: {d} boxes sized afresh\n", .{ width, sized });
+            return e;
+        };
+        for (0..depth) |k| {
+            var name: [8]u8 = undefined;
+            const t = page.nodeBox(tree.findId(doc.public.node, try std.fmt.bufPrint(&name, "t{d}", .{k})).?).?;
+            // Each level's item at least its padding in from the one
+            // around it.
+            try testing.expect(t.x >= @as(i32, @intCast((k + 1) * 2 * 64)) and t.width > 0);
+            if (round == 0) at_300[k] = t;
+            if (round == 2) try testing.expectEqual(at_300[k], t);
+        }
+    }
+}
+
+test "page: a scroll container sized as it is laid out keeps its margins - laid out at its widest to see whether its bar shows, it lost them: floats shrunk to fit side by side, their margins between (overflow-area-003), a block its min-content least width in from its own (fieldset-max-block-size)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .f { float: left; overflow: auto; height: 60px; padding: 10px; margin: 8px; display: flex }</style>
+        \\<div><div class=f id=a></div> <div class=f id=b><div style="width: 10px; height: 10px"></div></div></div>
+        \\<div id=s style="overflow: auto; max-height: 40px; margin: 16px; width: 100px; min-width: min-content; clear: both"><div>foo</div><div>foo</div><div>foo</div></div>
+    , 400, 200);
+    defer laid.deinit();
+    const a = try laid.rectOf("a");
+    const b = try laid.rectOf("b");
+    try testing.expectEqual([4]i32{ 8, 8, 20, 80 }, a);
+    try testing.expectEqual([4]i32{ 44, 8, 30, 80 }, b);
+    try testing.expectEqual(@as(i32, 16), (try laid.rectOf("s"))[0]);
+}
+
 test "a page painted again (html.library 1.19): what changed found from the items of the boxes given new styles - a block in an inline box faded, a stacking context drawn in the inline box's group of its own, all of it in what changed" {
     var laid: Laid = undefined;
     try laid.init(

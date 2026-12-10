@@ -54,6 +54,7 @@
 
 const std = @import("std");
 const mem = std.mem;
+const numeral = @import("numeral");
 const sdk_html = @import("sdk").html;
 const tree = @import("../tree.zig");
 const flat = @import("../flat.zig");
@@ -217,8 +218,8 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
         const lo = fields.number(tree.attributeValue(node, "min") orelse "0") orelse 0;
         var hi = fields.number(tree.attributeValue(node, "max") orelse "100") orelse 100;
         if (hi < lo) hi = lo;
-        var room: [64]u8 = undefined;
-        const text = std.fmt.bufPrint(&room, "{d}", .{lo + share * (hi - lo)}) catch return .{};
+        var room: [numeral.shortest_room]u8 = undefined;
+        const text = numeral.shortest(lo + share * (hi - lo), &room);
         try page.forms.setValue(node, text, true);
         return .{ .changed = true };
     }
@@ -880,8 +881,8 @@ fn stepRange(page: *Page, range: *const Node, up: bool) Error!bool {
     const now = fields.number(value.items()) orelse return false;
     const step_text = tree.attributeValue(range, "step") orelse "1";
     const step = if (std.ascii.eqlIgnoreCase(mem.trim(u8, step_text, " "), "any")) 1 else fields.number(step_text) orelse 1;
-    var room: [64]u8 = undefined;
-    const text = std.fmt.bufPrint(&room, "{d}", .{if (up) now + step else now - step}) catch return false;
+    var room: [numeral.shortest_room]u8 = undefined;
+    const text = numeral.shortest(if (up) now + step else now - step, &room);
     try page.forms.setValue(range, text, true);
     var after: List(u8) = .{};
     defer after.deinit(page.memory);

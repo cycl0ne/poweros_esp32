@@ -48,7 +48,9 @@ const poweros_sdk = @import("poweros_sdk");
 /// - `modbus`: modbus.library and the RS-485 line.
 /// - `commodities`: commodities.library and SYS:Commodities.
 /// - `svg`: svg.datatype, SVG files as pictures - built for every chip,
-///   on the disks of the boards that name it, and on the others' cards.
+///   on the disks of the boards that name it, and on the others' cards -,
+///   and numeral.library with it, which it writes and reads numbers with
+///   (as `3d` has it for obj.datatype).
 /// - `dev`: what somebody working on the system wants there - Git.
 /// - `tests`: C:test and SYS:Tests, and the example library and gadget
 ///   they open.
@@ -78,9 +80,11 @@ pub fn parseSets(text: []const u8) ?Sets {
 /// own under a name of its own. The kernels it runs on the AMD graphics
 /// block's compute engine, from the source `gpu_code` names, built into a
 /// code object it embeds as `gpu_code` (`poweros_sdk.addGPUCode`). And the
-/// set it is in (`Set`), which a board's disk has or has not. No two
+/// set it is in (`Set`), which a board's disk has or has not, and the
+/// sets it comes with besides (`with`): a library that modules of other
+/// sets open is on every disk that holds one of them. No two
 /// programs have one name: the load file is installed under it.
-pub const Program = struct { disk: []const u8, source: []const u8, name: []const u8, set: Set = .base, imports: []const []const u8 = &.{}, strings: ?[]const u8 = null, strings_as: []const u8 = "strings", catalog: ?[]const u8 = null, gpu_code: ?[]const u8 = null };
+pub const Program = struct { disk: []const u8, source: []const u8, name: []const u8, set: Set = .base, with: []const Set = &.{}, imports: []const []const u8 = &.{}, strings: ?[]const u8 = null, strings_as: []const u8 = "strings", catalog: ?[]const u8 = null, gpu_code: ?[]const u8 = null };
 
 /// A translation of a program's strings: its place on the disk, in
 /// LOCALE:Catalogs/<language>/, the descriptor and the translation it is
@@ -218,13 +222,18 @@ pub const catalogs = catalogsOf(&translated_strings);
 /// written once. The sound sent to a Bluetooth headphone - SBC, AVDTP's
 /// signalling and the media packets - and its volume over AVRCP are
 /// btaudio.device's, and the sound C:test/BTAudio's, which plays to a
-/// device without audio.device.
-const inner_modules = [_]struct { name: []const u8, source: []const u8 }{
+/// device without audio.device. numeral.library's calls are made the
+/// same way by every module that writes or reads numbers with it -
+/// css's, html's, json.library's, obj.datatype's, svg.datatype's -, on
+/// the machine through the library a module's library opened; an inner
+/// module may import one listed before it (`imports`).
+const inner_modules = [_]struct { name: []const u8, source: []const u8, imports: []const []const u8 = &.{} }{
     .{ .name = "install", .source = "c/install/parts.zig" },
     .{ .name = "raster", .source = "libs/facet/driver/cpu/raster/raster.zig" },
     .{ .name = "vector", .source = "libs/vector/draw/draw.zig" },
-    .{ .name = "css", .source = "libs/css/style/style.zig" },
-    .{ .name = "html", .source = "libs/html/engine/engine.zig" },
+    .{ .name = "numeral", .source = "libs/numeral/numbers.zig" },
+    .{ .name = "css", .source = "libs/css/style/style.zig", .imports = &.{"numeral"} },
+    .{ .name = "html", .source = "libs/html/engine/engine.zig", .imports = &.{"numeral"} },
     .{ .name = "heap", .source = "libs/heap/heap.zig" },
     .{ .name = "v3d", .source = "libs/facet/driver/v3d/v3d.zig" },
     .{ .name = "jpegdecode", .source = "classes/datatypes/jpeg/decode.zig" },
@@ -377,9 +386,12 @@ const modules = [_]Program{
     .{ .disk = "libs/bsdsocket.library", .source = "libs/bsdsocket/bsdsocket.zig", .name = "bsdsocket.library", .set = .net },
     .{ .disk = "libs/crypto.library", .source = "libs/crypto/crypto.zig", .name = "crypto.library", .set = .net },
     .{ .disk = "libs/compression.library", .source = "libs/compression/compression.zig", .name = "compression.library" },
-    .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui },
+    .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui, .imports = &.{"numeral"} },
     .{ .disk = "libs/regexp.library", .source = "libs/regexp/regexp.zig", .name = "regexp.library", .set = .gui, .strings = "libs/regexp/regexp.cd", .strings_as = "regexp_strings", .catalog = "sys/regexp.catalog" },
-    .{ .disk = "libs/numeral.library", .source = "libs/numeral/numeral.zig", .name = "numeral.library", .set = .gui },
+    // With json.library on the desktop's disks, and with css.library,
+    // svg.datatype and obj.datatype, which write and read their numbers
+    // with it, wherever they are.
+    .{ .disk = "libs/numeral.library", .source = "libs/numeral/numeral.zig", .name = "numeral.library", .set = .gui, .with = &.{ .svg, .@"3d" } },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },
@@ -421,8 +433,8 @@ const modules = [_]Program{
     .{ .disk = "libs/truetypeshaping.library", .source = "libs/truetypeshaping/truetypeshaping.zig", .name = "truetypeshaping.library", .set = .gui },
     .{ .disk = "libs/vector.library", .source = "libs/vector/vector.zig", .name = "vector.library", .set = .gui, .imports = &.{"vector"} },
     // Beside svg.datatype, which styles through it (E26).
-    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{ "css", "heap" } },
-    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{ "html", "heap" } },
+    .{ .disk = "libs/css.library", .source = "libs/css/css.zig", .name = "css.library", .set = .svg, .imports = &.{ "css", "heap", "numeral" } },
+    .{ .disk = "libs/html.library", .source = "libs/html/html.zig", .name = "html.library", .set = .svg, .imports = &.{ "html", "heap", "numeral" } },
     .{ .disk = "libs/asl.library", .source = "libs/asl/asl.zig", .name = "asl.library", .set = .gui },
     .{ .disk = "libs/iffparse.library", .source = "libs/iffparse/iffparse.zig", .name = "iffparse.library", .set = .gui },
     .{ .disk = "libs/commodities.library", .source = "libs/commodities/commodities.zig", .name = "commodities.library", .set = .commodities },
@@ -477,7 +489,7 @@ const modules = [_]Program{
     .{ .disk = "classes/datatypes/picture.datatype", .source = "classes/datatypes/picture/picture.zig", .name = "picture.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/animation.datatype", .source = "classes/datatypes/animation/animation.zig", .name = "animation.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/model.datatype", .source = "classes/datatypes/model/model.zig", .name = "model.datatype", .set = .@"3d" },
-    .{ .disk = "classes/datatypes/obj.datatype", .source = "classes/datatypes/obj/obj.zig", .name = "obj.datatype", .set = .@"3d" },
+    .{ .disk = "classes/datatypes/obj.datatype", .source = "classes/datatypes/obj/obj.zig", .name = "obj.datatype", .set = .@"3d", .imports = &.{"numeral"} },
     .{ .disk = "classes/datatypes/sound.datatype", .source = "classes/datatypes/sound/sound.zig", .name = "sound.datatype", .set = .media },
     .{ .disk = "classes/datatypes/audiocodec.datatype", .source = "classes/datatypes/audiocodec/audiocodec.zig", .name = "audiocodec.datatype", .set = .media },
     .{ .disk = "classes/datatypes/videocodec.datatype", .source = "classes/datatypes/videocodec/videocodec.zig", .name = "videocodec.datatype", .set = .media, .imports = &.{"filmsound"} },
@@ -489,7 +501,7 @@ const modules = [_]Program{
     .{ .disk = "classes/datatypes/gif.datatype", .source = "classes/datatypes/gif/gif.zig", .name = "gif.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/gifanim.datatype", .source = "classes/datatypes/gif/gifanim.zig", .name = "gifanim.datatype", .set = .gui },
     .{ .disk = "classes/datatypes/lottie.datatype", .source = "classes/datatypes/lottie/lottie.zig", .name = "lottie.datatype", .set = .gui },
-    .{ .disk = "classes/datatypes/svg.datatype", .source = "classes/datatypes/svg/svg.zig", .name = "svg.datatype", .set = .svg },
+    .{ .disk = "classes/datatypes/svg.datatype", .source = "classes/datatypes/svg/svg.zig", .name = "svg.datatype", .set = .svg, .imports = &.{"numeral"} },
     .{ .disk = "classes/datatypes/jpeg.datatype", .source = "classes/datatypes/jpeg/jpeg.zig", .name = "jpeg.datatype", .set = .gui, .imports = &.{"jpegdecode"} },
     .{ .disk = "classes/datatypes/webp.datatype", .source = "classes/datatypes/webp/webp.zig", .name = "webp.datatype", .set = .gui, .imports = &.{"vp8core"} },
     .{ .disk = "classes/datatypes/webpanim.datatype", .source = "classes/datatypes/webp/webpanim.zig", .name = "webpanim.datatype", .set = .gui, .imports = &.{"vp8core"} },
@@ -694,16 +706,29 @@ pub fn setOfPath(path: []const u8) Set {
 }
 
 /// Whether `path` is on a disk that holds `sets`: its own set is among
-/// them, and so is the set of every drawer it lies in. What is kept in a
-/// drawer of another set needs that set - a docklet of the network's is
-/// a class of the desktop's - and is left off with the drawer.
+/// them - or one a program comes with (`Program.with`) -, and so is the
+/// set of every drawer it lies in. What is kept in a drawer of another
+/// set needs that set - a docklet of the network's is a class of the
+/// desktop's - and is left off with the drawer.
 pub fn onDisk(sets: Sets, path: []const u8) bool {
-    if (!sets.contains(setOfPath(path))) return false;
+    if (!sets.contains(setOfPath(path)) and !comesWith(sets, path)) return false;
     var dir = std.fs.path.dirname(path);
     while (dir) |drawer| : (dir = std.fs.path.dirname(drawer)) {
         if (!sets.contains(setOfPath(drawer))) return false;
     }
     return true;
+}
+
+/// Whether the program at `path` comes with one of `sets`.
+fn comesWith(sets: Sets, path: []const u8) bool {
+    @setEvalBranchQuota(200_000);
+    for (programs) |program| {
+        if (!std.mem.eql(u8, program.disk, path)) continue;
+        for (program.with) |set| {
+            if (sets.contains(set)) return true;
+        }
+    }
+    return false;
 }
 
 /// A catalog's set: its program's, by the catalog's name
@@ -1214,6 +1239,11 @@ pub fn build(b: *std.Build) void {
     for (inner_modules) |module| {
         const made = b.createModule(.{ .root_source_file = b.path(module.source) });
         made.addImport("sdk", sdk.module("sdk"));
+        for (module.imports) |name| {
+            for (inner[0..inner_count]) |import| {
+                if (std.mem.eql(u8, import.name, name)) made.addImport(name, import.module);
+            }
+        }
         inner[inner_count] = .{ .name = module.name, .module = made };
         inner_count += 1;
     }

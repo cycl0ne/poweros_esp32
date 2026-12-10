@@ -515,8 +515,7 @@ json.library/WriteJSONFile
 
    RESULT
 	How long the whole text is in bytes, its NUL aside - more than fits
-	when the buffer was too small. 0, and an empty buffer, when there was
-	no memory to write a number in.
+	when the buffer was too small.
 
    BEHAVIOR
 	What fits of the text is written, and a NUL after it whenever `size`
@@ -856,9 +855,8 @@ json.library/WriteJSONFile
 	`DisposeJSONDocument`.
 
    NOTES
-	A number with more digits than its double holds, or an exponent
-	beyond 22, takes the slow way: a decimal of up to 800 digits, the
-	call's own while it reads.
+	A number is read by numeral.library (`ParseDouble`), to the double
+	nearest its text however many digits it has.
 
    BUGS
 	None known.
@@ -1067,8 +1065,7 @@ json.library/WriteJSONFile
 
    RESULT
 	True; false when the file could not be made or written, `IoErr`
-	saying why, or there was no memory to write a number in
-	(`ERROR_NO_FREE_STORE`).
+	saying why.
 
    BEHAVIOR
 	The text `FormatJSON` would make, and a line end after it, written

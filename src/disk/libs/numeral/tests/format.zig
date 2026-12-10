@@ -157,6 +157,50 @@ test "numbers written as ECMAScript writes them: toString, toPrecision, toFixed,
     try rig.deinit();
 }
 
+test "every power of two in the fewest digits that read back, as std's shortest digits (1.2)" {
+    var rig: Rig = .{};
+    try rig.init();
+    var room: [40]u8 = undefined;
+    var theirs: [40]u8 = undefined;
+    // 2^-1074 to 2^1023: the subnormal ones a bit each, the normal ones a
+    // mantissa of nothing but its hidden bit, whose double below is
+    // nearer than the one above.
+    var power: i32 = -1074;
+    while (power <= 1023) : (power += 1) {
+        const value = std.math.ldexp(@as(f64, 1), power);
+        const ours = try rig.format(value, 10, 0, shortest | exponent, &room);
+        const std_text = try std.fmt.bufPrint(&theirs, "{e}", .{value});
+        var want_digits: [40]u8 = undefined;
+        var got_digits: [40]u8 = undefined;
+        testing.expectEqualStrings(significand(std_text, &want_digits), significand(ours, &got_digits)) catch |failure| {
+            std.debug.print("2^{d}: {s} against {s}\n", .{ power, ours, std_text });
+            return failure;
+        };
+        try testing.expectEqual(exponentOf(std_text), exponentOf(ours));
+    }
+    try rig.deinit();
+}
+
+/// A text's digits up to its exponent, the point taken out, into `into`.
+fn significand(text: []const u8, into: *[40]u8) []const u8 {
+    var count: usize = 0;
+    for (text) |char| {
+        if (char == 'e') break;
+        if (char == '.') continue;
+        into[count] = char;
+        count += 1;
+    }
+    return into[0..count];
+}
+
+/// The exponent after a text's `e`.
+fn exponentOf(text: []const u8) i32 {
+    const at = std.mem.indexOfScalar(u8, text, 'e').?;
+    const written = text[at + 1 ..];
+    const unsigned = if (written[0] == '+') written[1..] else written;
+    return std.fmt.parseInt(i32, unsigned, 10) catch unreachable;
+}
+
 test "the text cut to the room, a NUL after it, and its whole length answered" {
     var rig: Rig = .{};
     try rig.init();

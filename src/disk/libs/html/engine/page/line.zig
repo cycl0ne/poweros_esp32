@@ -1067,11 +1067,11 @@ const Content = struct {
         var at: usize = u.start;
         while (at < word_end) {
             const next = c.l.unicode_base.ClusterEnd(text.ptr, word_end, at);
-            least.* = @max(least.*, before + c.widthOf(item, @intCast(at), @intCast(next), spacing));
+            least.* = @max(least.*, before +| c.widthOf(item, @intCast(at), @intCast(next), spacing));
             before = 0;
             at = next;
         }
-        return if (word_end == u.start) run + u.hang else u.hang;
+        return if (word_end == u.start) run +| u.hang else u.hang;
     }
 
     /// For the least width: a text unit `u`, unit `k`, its word broken
@@ -1088,13 +1088,13 @@ const Content = struct {
         var at = u.start;
         for (points.at[0..points.count], points.unit[0..points.count]) |place, unit| {
             if (unit != k) continue;
-            least.* = @max(least.*, before + c.widthOf(item, at, place, spacing) + hyphen);
+            least.* = @max(least.*, before +| c.widthOf(item, at, place, spacing) +| hyphen);
             before = 0;
             at = place;
         }
         var word_end = u.end;
         while (word_end > at and text[word_end - 1] == ' ') word_end -= 1;
-        return c.wordWidth(item, at, word_end, u.end, spacing) + u.hang;
+        return c.wordWidth(item, at, word_end, u.end, spacing) +| u.hang;
     }
 
     /// What a box's `text` begins with decides of a `ς` before it
@@ -1504,8 +1504,8 @@ fn widthAt(u: Unit, x: i32) i32 {
 /// counted, what hung before it hangs still.
 fn hangAfter(u: Unit, width: i32, before: i32) i32 {
     if (u.edge) return before;
-    if (u.tab) |t| return if (t.hangs) before + width else 0;
-    if (u.hang > 0 and u.hang == u.width) return before + u.hang;
+    if (u.tab) |t| return if (t.hangs) before +| width else 0;
+    if (u.hang > 0 and u.hang == u.width) return before +| u.hang;
     return u.hang;
 }
 
@@ -3785,16 +3785,16 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
                 // One that clears them goes below those before it.
                 if (out.box.style.layout.clear != .none) {
                     s.max = @max(s.max, line_width);
-                    line_width -= line_floats;
+                    line_width -|= line_floats;
                     line_floats = 0;
                 }
-                line_width += out.width;
-                line_floats += out.width;
+                line_width +|= out.width;
+                line_floats +|= out.width;
             }
             continue;
         }
         if (u.break_before) {
-            s.min = @max(s.min, run - run_hang + run_hyphen);
+            s.min = @max(s.min, run -| run_hang +| run_hyphen);
             run = 0;
             run_hang = 0;
         }
@@ -3818,25 +3818,25 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             // A tab as wide as its stop makes it: on a line of its own
             // run for the least width, on its line for the greatest.
             const least = if (u.tab) |t| t.width(run) else u.least;
-            run += least;
+            run +|= least;
             run_hang = hangAfter(u, least, run_hang);
         }
         const w = widthAt(u, line_width);
-        line_width += w;
+        line_width +|= w;
         line_hang = hangAfter(u, w, line_hang);
         line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
         if (u.forced) {
-            s.max = @max(s.max, line_width - line_gone);
+            s.max = @max(s.max, line_width -| line_gone);
             line_width = 0;
             line_hang = 0;
             line_gone = 0;
             line_floats = 0;
-            s.min = @max(s.min, run - run_hang);
+            s.min = @max(s.min, run -| run_hang);
             run = 0;
         }
     }
-    s.min = @max(s.min, run - run_hang);
-    s.max = @max(s.max, line_width - line_gone);
+    s.min = @max(s.min, run -| run_hang);
+    s.max = @max(s.max, line_width -| line_gone);
     s.max = @max(s.max, s.min);
     return s;
 }

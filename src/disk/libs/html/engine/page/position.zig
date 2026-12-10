@@ -40,6 +40,7 @@
 const std = @import("std");
 const css = @import("sdk").css;
 const box_mod = @import("box.zig");
+const flex = @import("flex.zig");
 const flow = @import("flow.zig");
 const frame_mod = @import("frame.zig");
 const memory_mod = @import("../memory.zig");
@@ -808,10 +809,10 @@ fn openSides(w: Waiting, frame: Frame) [2][2]bool {
     if (w.cb) |c| {
         if (c.kind == .@"inline" or !c.flags.scrolls) return .{ .{ false, false }, .{ false, false } };
         if (box_mod.isFlexContainer(c)) {
-            // Its axes as `flex.zig` takes them, `-webkit-box`'s too.
+            // Its axes as `flex.zig` takes them, `-webkit-box`'s too -
+            // reversed by `-webkit-box-direction` (1.55).
             const lay = c.style.layout;
-            var dir = lay.flex_direction;
-            if (lay.webkit_box) dir = if (lay.webkit_box_orient_vertical) .column else .row;
+            const dir = flex.direction(lay);
             const reversed = dir == .row_reverse or dir == .column_reverse;
             const wrap_reverse = lay.flex_wrap == .wrap_reverse and !lay.webkit_box;
             const column = dir == .column or dir == .column_reverse;

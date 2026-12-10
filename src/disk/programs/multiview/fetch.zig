@@ -24,6 +24,10 @@
 //! with its body and its type, and the page that answers is read as any
 //! page is; a redirect after it - 303, or 301 and 302 - asks for the
 //! page it leads to with GET, as http.library does.
+//!
+//! A page comes with what its server says it is (since 1.15): the
+//! answer's `Content-Type`, its type and subtype (kind.zig), which
+//! decides how it is shown, as a browser's does.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -32,6 +36,7 @@ const utility = sdk.utility;
 const bsd = sdk.bsdsocket;
 const http = sdk.http;
 const links = sdk.http.address;
+const kinds = @import("kind.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const SocketBase = sdk.interface.bsdsocket.SocketBase;
@@ -42,6 +47,14 @@ const page_most: usize = 16 << 20;
 /// What a page's memory starts at when its length is not known.
 const first_room: usize = 64 << 10;
 const redirects_most = 5;
+
+/// A page fetched: its bytes, in memory from `AllocVec` that is the
+/// caller's to free, and what the server said they are.
+pub const Page = struct {
+    bytes: []u8,
+    /// The answer's media type; empty where it gave none.
+    kind: kinds.Kind = .{},
+};
 
 /// The network, as far as it has been needed.
 pub const Web = struct {
@@ -103,11 +116,11 @@ pub const Web = struct {
         web.socket_lib = null;
     }
 
-    /// The page at `where`, read whole into memory from `AllocVec`, the
-    /// caller's to free; `where` then names where it came from, after
-    /// the redirects. Null, with why in `why`, when it could not be had:
-    /// no network, a server that answered with no page, Ctrl-C.
-    pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?[]u8 {
+    /// The page at `where`, read whole into memory, and what its server
+    /// says it is; `where` then names where it came from, after the
+    /// redirects. Null, with why in `why`, when it could not be had: no
+    /// network, a server that answered with no page, Ctrl-C.
+    pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
         return web.get(dl, where, "text/html, */*", &web.why, null);
@@ -115,7 +128,7 @@ pub const Web = struct {
 
     /// A form's body sent to `where` with POST, and the page that
     /// answers read as `fetch` reads one; `content_type` is the body's.
-    pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?[]u8 {
+    pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
         return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type });
@@ -125,15 +138,17 @@ pub const Web = struct {
     const Posted = struct { body: []const u8, content_type: []const u8 };
 
     /// What a page names - a style sheet, a picture - fetched as `fetch`
-    /// fetches a page, for any task; why it could not be is not kept.
+    /// fetches a page, for any task; its bytes, the caller's to free.
+    /// Why it could not be is not kept.
     pub fn fetchNamed(web: *Web, dl: *DosBase, where: *links.Location) ?[]u8 {
         var why: Why = @splat(0);
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "*/*", &why, null);
+        const page = web.get(dl, where, "*/*", &why, null) orelse return null;
+        return page.bytes;
     }
 
-    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted) ?[]u8 {
+    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted) ?Page {
         if (!web.ready(why)) return null;
         const hb: *HttpBase = @ptrCast(web.http_lib.?);
         const client = web.client.?;
@@ -186,6 +201,9 @@ pub const Web = struct {
             while (address[length] != 0) length += 1;
             _ = where.take(address[0..length]);
         }
+        // What the server says the page is, kept: the request's own copy
+        // goes with it.
+        const said = kinds.Kind.of(hb.GetHeader(request, "Content-Type"));
 
         const told = hb.GetRequestAttr(request, http.HTTP_ContentLength);
         var room: usize = if (told != http.HTTP_LENGTH_UNKNOWN and told < page_most) told + 1 else first_room;
@@ -230,11 +248,11 @@ pub const Web = struct {
             _ = say(why, "the page is empty");
             return null;
         }
-        return page[0..have];
+        return .{ .bytes = page[0..have], .kind = said };
     }
 
     /// A request that failed, said in http.library's words.
-    fn failed(web: *Web, hb: *HttpBase, code: i32, why: *Why) ?[]u8 {
+    fn failed(web: *Web, hb: *HttpBase, code: i32, why: *Why) ?Page {
         _ = hb.Fault(web.client, code, null, why, why.len);
         return null;
     }

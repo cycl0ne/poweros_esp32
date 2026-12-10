@@ -42,6 +42,17 @@
 //! file's - may have a ratio and no size, or a side alone. Its
 //! `aspect-ratio`, where not `auto`, is its ratio in place of its own.
 //!
+//! **Kept for the layout**, as Blink keeps its layout results and
+//! `MinMaxSizes`: a flex or grid item's last layout (`Box.laid`), given
+//! again where it is laid out once more within the same; and each box's
+//! least and greatest widths (`Box.sizes`), given again where they are
+//! asked for once more within the same `Layout.measure` - not inside a
+//! multi-column container's measure, a subgrid's or an orthogonal
+//! flow's, nor while a MathML box lays out its children
+//! (`Layout.math_target`), nor on a page that holds vertical boxes. Both
+//! are in the layout's pool and forgotten with what a layout leaves
+//! (`Page.forget`); a page styled again has new boxes.
+//!
 //! **A MathML box** (`Box.math`, since 1.53) lays out what it holds as
 //! `math/layout.zig` says - a row, a fraction, scripts and the rest -,
 //! from the least and greatest widths it gives too; its children each
@@ -155,6 +166,10 @@ pub const Layout = struct {
     /// How many blocks were laid out afresh, not given again from their
     /// `Laid`: what a page's layout costs, for the tests.
     fresh: u32 = 0,
+    /// How many boxes had their least and greatest content widths found
+    /// afresh, not given again from `Box.sizes` (`intrinsic`): for the
+    /// tests too.
+    sized: u32 = 0,
     /// The styles seen in vertical frames (`frame.zig`), kept as the
     /// faces are.
     frames: frame_mod.Styles = .{},
@@ -1653,7 +1668,13 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         var pushed: i32 = 0;
         if (!replaced and !box.flags.skipped) {
             if (legendOf(box)) |lg| {
-                pushed = try layOutLegend(l, box, lg, inner);
+                // In its content box whole: the scroll bars are the
+                // anonymous box's below it (since 1.55).
+                const bar_left: i32 = if (bars_left or bars.both) bars.v else 0;
+                const bar_right: i32 = if (!bars_left or bars.both) bars.v else 0;
+                var legend_cb = inner;
+                legend_cb.width = inner.width +| bar_left +| bar_right;
+                pushed = try layOutLegend(l, box, lg, legend_cb, bar_left);
                 if (inner.height) |h| inner.height = @max(0, h -| pushed);
                 legend_before = takeOut(box, lg);
                 legend = lg;
@@ -1677,20 +1698,22 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             // make it, within its least and greatest heights; a ratio's
             // height that grows with them the least it may be - but the
             // length a column's lines are broken at.
+            // A fieldset's the anonymous box below its legend, which is
+            // no item (since 1.55): the less high by what that pushes.
             const lay = st.layout;
-            const column_lines = lay.flex_wrap != .nowrap and (lay.flex_direction == .column or lay.flex_direction == .column_reverse);
+            const column_lines = lay.flex_wrap != .nowrap and !lay.webkit_box and (lay.flex_direction == .column or lay.flex_direction == .column_reverse);
             const grows = ratio_grows and !column_lines;
-            const known: ?i32 = if (grows) null else if (height) |h| @max(0, h -| bars.h) else null;
+            const known: ?i32 = if (grows) null else if (height) |h| @max(0, h -| bars.h -| pushed) else null;
             const floor = if (grows) @max(least, height.?) else least;
-            content = try flex.layout(l, box, inner, known, @max(0, floor -| bars.h), if (most) |m| @max(0, m -| bars.h) else null);
+            content = try flex.layout(l, box, inner, known, @max(0, floor -| bars.h -| pushed), if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             empty = false;
         } else if (box_mod.isGridContainer(box)) {
             // Its items, in its rows sized in the height it is given or
             // as high as they make it, within its least and greatest
-            // heights.
-            const known: ?i32 = if (ratio_grows) null else if (height) |h| @max(0, h -| bars.h) else null;
+            // heights - a fieldset's below its legend.
+            const known: ?i32 = if (ratio_grows) null else if (height) |h| @max(0, h -| bars.h -| pushed) else null;
             const floor = if (ratio_grows) @max(least, height.?) else least;
-            const made = try grid.layout(l, box, inner, known, @max(0, floor -| bars.h), if (most) |m| @max(0, m -| bars.h) else null);
+            const made = try grid.layout(l, box, inner, known, @max(0, floor -| bars.h -| pushed), if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             content = made.height;
             tracks_reach = made.reach;
             empty = false;
@@ -1802,17 +1825,38 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             reach[1] = @max(reach[1], box.padding[top] +| r[1] +| box.padding[bottom]);
         }
         const port = box.width -| box.border[left] -| box.border[right];
-        const port_h = box.height -| box.border[top] -| box.border[bottom];
+        var port_h = box.height -| box.border[top] -| box.border[bottom];
+        // A fieldset's content scrolled in the anonymous box below its
+        // legend, as Chrome 158 has it (`Box.scrollport`, since 1.55):
+        // what it holds reaches from that box's top.
+        if (pushed > 0) {
+            port_h -|= pushed;
+            reach[1] -|= pushed;
+        }
         // Its lines starting at its right: what it holds reaches as far
         // as it goes left past its scrollport, its left padding with
         // it, and past its right, where it starts, nowhere one may
         // scroll to, as Chrome has it (since 1.49). A vertical frame's
-        // `frame.scrollBack` turns it.
+        // `frame.scrollBack` turns it. A flex box's content starts
+        // where its axes do, at its right or its bottom: so from there
+        // (`flex.scrollFlips`, since 1.55).
+        const flips: [2]bool = if (box.frame != .horizontal) .{ false, false } else if (box_mod.isFlexContainer(box)) flex.scrollFlips(box) else .{ rtl, false };
         var lead_by: i32 = 0;
-        if (rtl and box.frame == .horizontal) {
+        if (flips[0]) {
             const edge = box.border[left] +| box.padding[left];
             lead_by = @max(0, edge -| leftmostInside(box, 0, edge));
             reach[0] = port +| lead_by;
+        }
+        var lead_down: i32 = 0;
+        if (flips[1]) {
+            // A fieldset's content from the top of the anonymous box
+            // below its legend, the legend not in it (since 1.55).
+            const lg = legendOf(box);
+            const before = if (lg) |g| takeOut(box, g) else null;
+            defer if (lg) |g| putBack(box, g, before);
+            const edge = box.border[top] +| pushed +| box.padding[top];
+            lead_down = @max(0, edge -| flex.topmostInside(box, 0, edge));
+            reach[1] = port_h +| lead_down;
         }
         // Taken out as they were put in, before more are added.
         bars.take(box, bars_left);
@@ -1835,6 +1879,14 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
                 frame_mod.moveContent(box, box, lead_by);
                 box.scroll.?.x = lead_by;
                 box.scroll.?.lead = lead_by;
+            }
+            if (lead_down > 0) {
+                const lg = legendOf(box);
+                const before = if (lg) |g| takeOut(box, g) else null;
+                flex.moveDown(box, lead_down);
+                if (lg) |g| putBack(box, g, before);
+                box.scroll.?.y = lead_down;
+                box.scroll.?.lead_down = lead_down;
             }
             break;
         }
@@ -2040,7 +2092,10 @@ pub fn barThickness(st: *const css.Style) i32 {
 }
 
 /// A scroll container's state, from what its content reaches (`reach`)
-/// and its bars: where it was scrolled to is the page's to give back.
+/// and its bars: where it was scrolled to is the page's to give back
+/// (`Page.restoreScrolls`) - not where a layout before this one, one
+/// that measured it, left it; at its scroll origin until then, as
+/// Chrome 158 has one never scrolled (since 1.55).
 fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css.Overflow, rtl: bool) Error!void {
     const s = box.scroll orelse blk: {
         const made = l.pool.create(box_mod.Scroll) orelse return error.OutOfMemory;
@@ -2055,7 +2110,10 @@ fn keepScroll(l: *Layout, box: *Box, bars: Bars, reach: [2]i32, overflow: [2]css
     s.bar_left = rtl;
     s.along_x = box_mod.scrollsAlong(overflow[0]);
     s.along_y = box_mod.scrollsAlong(overflow[1]);
+    s.x = 0;
+    s.y = 0;
     s.lead = 0;
+    s.lead_down = 0;
 }
 
 /// How far what a box holds reaches from the top left of its
@@ -2119,7 +2177,9 @@ fn reachOf(box: *const Box, x: i32, y: i32, reach: *[2]i32, own: bool) void {
 }
 
 /// The right and bottom edges of a box's lines and children, as they
-/// are laid out.
+/// are laid out - not a fieldset's rendered legend where the fieldset
+/// scrolls, which is out of the anonymous box it scrolls below it, as
+/// Chrome 158 has it (since 1.55).
 fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     if (box.lines) |ls| {
         const cx = x +| box.border[left] +| box.padding[left];
@@ -2132,14 +2192,19 @@ fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
             }
         }
     }
+    const scrolled = box.flags.scrolls;
     var child = box.first;
-    while (child) |c| : (child = c.next) reachChild(c, x, y, reach);
+    while (child) |c| : (child = c.next) {
+        if (scrolled and c.flags.legend) continue;
+        reachChild(c, x, y, reach);
+    }
     // A flex or a grid container's items with their margins (CSS
     // Overflow 3's 2.2, as Chrome has it; since 1.49).
     if (box_mod.holdsItems(box)) {
         child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.out != .none or c.kind == .text or c.kind == .line_break) continue;
+            if (c.flags.legend) continue;
             reach[0] = @max(reach[0], x +| c.x +| c.width +| c.margin[right]);
             reach[1] = @max(reach[1], y +| c.y +| c.height +| c.margin[bottom]);
         }
@@ -2183,6 +2248,9 @@ pub fn leftmostOf(box: *const Box, x: i32, least: i32) i32 {
     return leftmostInside(box, x, most_left);
 }
 
+/// How far left a box's lines and children reach, of `least` - not a
+/// fieldset's rendered legend where the fieldset scrolls, which is out
+/// of the anonymous box it scrolls below it (`reachInside`, since 1.55).
 fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
     var most_left = least;
     if (box.lines) |ls| {
@@ -2198,7 +2266,7 @@ fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
         switch (c.kind) {
             .text, .line_break => {},
             .@"inline" => most_left = leftmostInside(c, x, most_left),
-            .block, .inline_block => if (c.out != .fixed) {
+            .block, .inline_block => if (c.out != .fixed and !(c.flags.legend and box.flags.scrolls)) {
                 most_left = leftmostOf(c, x +| c.x, most_left);
                 // A flex or a grid container's item with its margin.
                 if (c.out == .none and box_mod.holdsItems(box)) most_left = @min(most_left, x +| c.x -| c.margin[left]);
@@ -2559,7 +2627,69 @@ pub fn layoutAtomic(l: *Layout, box: *Box, cb: Containing) Error!void {
 pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
     frame_mod.note(l, box);
     if (frame_mod.crossing(l, box)) return frame_mod.crossingSizes(l, box);
-    var s = try contentSizes(l, box);
+    // Found before in this layout, measured within the same: as they
+    // were (Blink's `MinMaxSizes` cache). A flex item's are asked for
+    // its flex base size and again for its least main size, and a flex
+    // in a flex asks for those of all it holds at each level - GitHub's
+    // flex boxes thirty deep had their text measured nineteen times over.
+    const key = keyOf(l, box) orelse return measureSizes(l, box);
+    if (box.sizes) |kept| {
+        if (std.meta.eql(kept.measure, key)) return kept.sizes;
+    }
+    const s = try measureSizes(l, box);
+    const kept = box.sizes orelse (l.pool.create(KeptSizes) orelse return s);
+    kept.* = .{ .measure = key, .sizes = s };
+    box.sizes = kept;
+    return s;
+}
+
+/// A box's content widths as `intrinsic` found them last (`Box.sizes`),
+/// and the measure they were found within (`keyOf`).
+pub const KeptSizes = struct {
+    measure: Measure,
+    sizes: Sizes,
+};
+
+/// What a box's content widths are found within (`Layout.measure`):
+/// what the percentages of heights in it are of and a height it is
+/// stretched to, which what it holds is measured within, and its own
+/// height and basis where it is the box measured (`enter`) - those of
+/// another box it does not look at. Null where they are not kept: in a
+/// multi-column container's measure, whose spanners add to `spans` as
+/// they are measured; in a subgrid's, measured in its grid's tracks; in
+/// an orthogonal flow's room (`crossing`); while a MathML box lays out
+/// its children, stretched as it asks; on a page that holds vertical
+/// boxes, seen in other frames as it is laid out.
+fn keyOf(l: *const Layout, box: *const Box) ?Measure {
+    if (l.spans != null or l.subgrid != null or l.crossing.box != null or l.vertical or l.math_target.box != null) return null;
+    var m = l.measure;
+    if (m.box != box) {
+        m.box = null;
+        m.own_basis = null;
+        m.height = null;
+    }
+    return m;
+}
+
+/// A box's least and greatest content widths found afresh (`intrinsic`).
+fn measureSizes(l: *Layout, box: *Box) Error!Sizes {
+    l.sized +%= 1;
+    // A fieldset's rendered legend apart from its content, as Chrome 158
+    // sizes them (since 1.55): the wider of the two - the legend no item
+    // of a flex box's or a grid's, in no column, beside no float, the
+    // scroll bar beside the content alone.
+    var legend: ?Sizes = null;
+    var s: Sizes = undefined;
+    const lg_box = if (!box.flags.replaced and !box_mod.widthContained(box)) legendOf(box) else null;
+    if (lg_box) |lg| {
+        const before = takeOut(box, lg);
+        s = contentSizes(l, box) catch |e| {
+            putBack(box, lg, before);
+            return e;
+        };
+        putBack(box, lg, before);
+        legend = try contributionOf(l, lg);
+    } else s = try contentSizes(l, box);
     // A scroll container's bar beside them: where it always has one, and
     // where it has one as it is laid out at its widest - what it holds
     // reaching past the height it is given (CSS Overflow 3's 3.1).
@@ -2569,13 +2699,15 @@ pub fn intrinsic(l: *Layout, box: *Box) Error!Sizes {
         const gutter = st.layout.scrollbar_gutter;
         const thickness = barThickness(st);
         var shown = o[1] == .scroll or (gutter.stable and box_mod.scrollsAlong(o[1]));
-        if (!shown and o[1] == .auto and thickness > 0 and box.part != .wrapper) shown = try barShown(l, box, s.max +| thickness);
+        const widest = if (legend) |g| @max(s.max +| thickness, g.max) else s.max +| thickness;
+        if (!shown and o[1] == .auto and thickness > 0 and box.part != .wrapper) shown = try barShown(l, box, widest);
         if (shown) {
             const bar = thickness *| @as(i32, if (gutter.both_edges and gutter.stable) 2 else 1);
             s.min +|= bar;
             s.max +|= bar;
         }
     }
+    if (legend) |g| return .{ .min = @max(s.min, g.min), .max = @max(s.max, g.max) };
     return s;
 }
 
@@ -2593,9 +2725,20 @@ fn barShown(l: *Layout, box: *Box, width: i32) Error!bool {
     if (!fixed.is(st.box.height) and !fixed.is(st.box.max_height)) return false;
     const floats_mark = l.bfc.mark();
     const waiting_mark = l.waiting.len;
+    // Its edges as the layout that measures it resolved them, kept:
+    // this one resolves them against no width and takes its inline
+    // margins away (`exact`) - its left margin was lost where its least
+    // width is its content's (a fieldset's `min-inline-size:
+    // min-content`; since 1.55).
+    const margin = box.margin;
+    const border = box.border;
+    const padding = box.padding;
     defer {
         l.bfc.reset(floats_mark);
         l.waiting.len = waiting_mark;
+        box.margin = margin;
+        box.border = border;
+        box.padding = padding;
     }
     resolveEdges(l, box, 0);
     const bp = borderPadding(box, left, right);
@@ -3015,8 +3158,11 @@ pub fn legendOf(box: *const Box) ?*Box {
 
 /// A fieldset's rendered legend laid out (HTML's rendering, 15.3.13, as
 /// Chrome 158 lays it out; html.library 1.54), `inner` the fieldset's
-/// content box: as wide as its content asks, a formatting context of
-/// its own. Across, from the fieldset's border and padding at the left:
+/// content box - its scroll bars, laid out as more of its border, not
+/// taken off it, `bar_left` wide at its left (since 1.55): they are the
+/// anonymous box's below the legend: as wide as its content asks, a
+/// formatting context of its own. Across, from the fieldset's border and
+/// padding at the left:
 /// in the middle where both its inline margins are `auto`, at the
 /// fieldset's end where its start margin alone is, at its start where
 /// its end margin alone is - none past the start -, else where its
@@ -3027,7 +3173,7 @@ pub fn legendOf(box: *const Box) ?*Box {
 /// it is positioned relatively. The answer is how far it reaches below
 /// that border, its bottom margin with it: as far down as the
 /// fieldset's content is pushed.
-fn layOutLegend(l: *Layout, box: *Box, lg: *Box, inner: Containing) Error!i32 {
+fn layOutLegend(l: *Layout, box: *Box, lg: *Box, inner: Containing, bar_left: i32) Error!i32 {
     var cb = inner;
     cb.strut = .{};
     cb.adjoining = null;
@@ -3052,7 +3198,7 @@ fn layOutLegend(l: *Layout, box: *Box, lg: *Box, inner: Containing) Error!i32 {
         .left, .webkit_left => 0,
         else => if (inner.rtl) free else 0,
     };
-    lg.x = box.border[left] +| box.padding[left] +| at +| lg.margin[left];
+    lg.x = box.border[left] -| bar_left +| box.padding[left] +| at +| lg.margin[left];
     lg.y = legendTop(box, lg);
     const pushed = legendPush(box);
     if (lg.flags.positioned and st.layout.position == .relative) {

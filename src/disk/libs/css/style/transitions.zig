@@ -99,12 +99,13 @@ pub fn free(m: Memory, transitions: ?*css.Transitions) void {
 }
 
 /// Each longhand a name of `transition-property` names, as `listed`
-/// keeps them: `all` every one that animates, a shorthand its
+/// keeps them: `all` every one that is transitioned
+/// (`interpolate.transitioned`), a shorthand its
 /// longhands, a logical property the physical one it is in the
 /// element's writing mode.
 fn mark(listed: []u16, name: ?[*:0]const u8, k: u16, style: *const css.Style, physical: *const fn (properties.Id, css.WritingMode, css.Direction) properties.Id) void {
     const text = std.mem.span(name orelse {
-        for (listed, 0..) |*l, i| if (interpolate.animatable(@intCast(i))) {
+        for (listed, 0..) |*l, i| if (interpolate.transitioned(@intCast(i))) {
             l.* = k;
         };
         return;
@@ -124,7 +125,7 @@ fn markId(listed: []u16, found: properties.Id, k: u16, style: *const css.Style, 
         return;
     }
     const at = if (p.logical != null) physical(found, style.text.writing_mode, style.text.direction) else found;
-    if (interpolate.animatable(at)) listed[at] = k;
+    if (interpolate.transitioned(at)) listed[at] = k;
 }
 
 const unlisted = std.math.maxInt(u16);

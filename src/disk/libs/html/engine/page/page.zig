@@ -229,7 +229,8 @@ pub const Page = struct {
     /// kept across layouts, each held to how far its box may be scrolled
     /// in the next (`scrollNode`) - across from its scroll origin, which
     /// is at the right of a `vertical-rl` one (`box.Scroll.lead`, since
-    /// 1.38).
+    /// 1.38), and down from it, at the bottom of a flex box whose content
+    /// starts there (`box.Scroll.lead_down`, since 1.55).
     kept: List(Kept) = .{},
     /// How far the viewport is scrolled, in 64ths: what a box `fixed` to
     /// it keeps to, and one `sticky` in it (`scrollNode` with no node).
@@ -1385,7 +1386,7 @@ pub const Page = struct {
                     const port = box.scrollport();
                     const most = s.most(port[2], port[3]);
                     s.x = if (s.along_x) std.math.clamp(k.x +| s.lead, 0, most[0]) else 0;
-                    s.y = if (s.along_y) std.math.clamp(k.y, 0, most[1]) else 0;
+                    s.y = if (s.along_y) std.math.clamp(k.y +| s.lead_down, 0, most[1]) else 0;
                     break;
                 }
             }
@@ -1435,7 +1436,7 @@ pub const Page = struct {
         if (to[0] == s.x and to[1] == s.y) return null;
         s.x = to[0];
         s.y = to[1];
-        try page.keepScroll(n, to[0] - s.lead, to[1]);
+        try page.keepScroll(n, to[0] - s.lead, to[1] - s.lead_down);
         if (page.lazy and !page.stale) page.stale = page.anyNear(null);
         if (timelines.follow(page)) page.timelines_moved = true;
         return page.drawnArea(box);
@@ -1929,8 +1930,9 @@ pub const Page = struct {
                         break;
                     },
                     .scroll => if (link.box.scroll) |s| {
-                        h.x += s.x;
-                        h.y += s.y;
+                        // Saturating, as the layout's sizes are.
+                        h.x +|= s.x;
+                        h.y +|= s.y;
                         h.scroller = link.box;
                     },
                     .fixed => {
@@ -2121,6 +2123,7 @@ fn holdsMathml(top: *const Node) bool {
 fn forgetLaid(box: *Box) void {
     box.lines = null;
     box.laid = null;
+    box.sizes = null;
     box.heights = .unknown;
     box.grid = null;
     box.scroll = null;
@@ -2339,8 +2342,9 @@ const Finder = struct {
             f.inside(box, x, y);
             if (f.found) |r| {
                 // Where it begins: its right where the flow runs right to
-                // left (since 1.38).
-                const d = box_mod.shiftOf(m, if (m.back) r.x - x +| @max(r.width, 1) - 1 else r.x - x, r.y - y);
+                // left (since 1.38). Saturating, as the layout's sizes
+                // are.
+                const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
                 const shown = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
                 f.found = if (before) |b| join(b, shown) else shown;
             } else f.found = before;
@@ -2502,8 +2506,8 @@ const Hitter = struct {
             if (h.x < a.x or h.y < a.y or h.x >= a.x +| a.width or h.y >= a.y +| a.height) return;
             if (box.flags.scrolls) {
                 if (box.scroll) |s| {
-                    h.x += s.x;
-                    h.y += s.y;
+                    h.x +|= s.x;
+                    h.y +|= s.y;
                     h.scroller = box;
                     h.part = sdk_html.HTMLHP_CONTENT;
                 }

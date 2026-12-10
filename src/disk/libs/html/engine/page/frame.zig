@@ -554,7 +554,13 @@ fn layoutCrossing(l: *Layout, b: *Box, cb: flow.Containing) Error!void {
     // Saturating, as the layout's sizes are.
     const bp_across = b.border[left] +| b.border[right] +| b.padding[left] +| b.padding[right];
     const bp_down = b.border[top] +| b.border[bottom] +| b.padding[top] +| b.padding[bottom];
-    const room = roomAlong(l, b, cb.height);
+    // A box positioned absolutely, its width `auto`: the room its
+    // containing block's height and its insets leave it, as it was
+    // measured in (`crossingSizes`; since 1.55) - none past the block's
+    // end, where Chrome 158 makes it as narrow as its content can be. A
+    // width given is a percentage of the block's height still.
+    const narrowed = l.crossing.box == b and b.style.box.width.kind == .auto;
+    const room = roomAlong(l, b, if (narrowed) l.crossing.room else cb.height);
     var in = flow.Containing{
         .width = room.width,
         .unknown_width = !room.known,
@@ -827,7 +833,8 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
 
 /// What `container` holds and scrolls moved right by `dx`: its lines'
 /// pieces, the boxes kept in its border box but those positioned in a
-/// block outside it, which do not scroll with it; a multi-column
+/// block outside it and a fieldset's rendered legend (since 1.55),
+/// which do not scroll with it; a multi-column
 /// container's pieces and rules with its flow. A horizontal box reading
 /// right to left's too (`flow.layoutBlock`, since 1.49).
 pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
@@ -853,6 +860,9 @@ pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
             .text, .line_break => {},
             .block, .inline_block => {
                 if (c.out.absolutely() and !holdsWithin(container, c)) continue;
+                // A fieldset's rendered legend, which its content
+                // scrolls below (`Box.scrollport`, since 1.55).
+                if (c.flags.legend and parent == container) continue;
                 c.x +|= dx;
             },
         }

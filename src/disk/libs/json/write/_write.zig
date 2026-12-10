@@ -17,7 +17,6 @@
 //! cannot write, are `null`.
 
 const sdk = @import("sdk");
-const exec = sdk.exec;
 const dos = sdk.dos;
 const json = sdk.json;
 const JSONBase = @import("../json_base.zig").JSONBase;
@@ -75,21 +74,16 @@ pub const Sink = struct {
     }
 };
 
-/// `top` written into `sink` as `flags` say; false when there was no
-/// memory to write a number in.
-pub fn write(base: *JSONBase, top: *const Value, flags: u32, sink: *Sink) bool {
+/// `top` written into `sink` as `flags` say.
+pub fn write(base: *JSONBase, top: *const Value, flags: u32, sink: *Sink) void {
     var writer = Writer{ .base = base, .sink = sink, .flags = flags };
-    const done = writer.tree(top);
-    if (writer.work) |room| base.sys_base.FreeVec(room);
-    return done;
+    writer.tree(top);
 }
 
 const Writer = struct {
     base: *JSONBase,
     sink: *Sink,
     flags: u32,
-    /// Where a number is worked out, made the first time one needs it.
-    work: ?*_number.Work = null,
 
     fn pretty(writer: *const Writer) bool {
         return writer.flags & json.JSONF_PRETTY != 0;
@@ -103,7 +97,7 @@ const Writer = struct {
         while (left > 0) : (left -= 1) writer.sink.put("  ");
     }
 
-    fn tree(writer: *Writer, top: *const Value) bool {
+    fn tree(writer: *Writer, top: *const Value) void {
         const sink = writer.sink;
         var value = top;
         var depth: u32 = 0;
@@ -126,13 +120,13 @@ const Writer = struct {
                     continue;
                 }
                 sink.byte(if (value.kind == json.JSON_ARRAY) ']' else '}');
-            } else if (!writer.scalar(value)) {
-                return false;
+            } else {
+                writer.scalar(value);
             }
             // On to the next value: after this one, or after each array
             // and object that ends with it.
             while (true) {
-                if (value == top) return true;
+                if (value == top) return;
                 if (value.next) |next| {
                     sink.byte(',');
                     writer.newLine(depth);
@@ -148,7 +142,7 @@ const Writer = struct {
         }
     }
 
-    fn scalar(writer: *Writer, value: *const Value) bool {
+    fn scalar(writer: *Writer, value: *const Value) void {
         const sink = writer.sink;
         switch (value.kind) {
             json.JSON_NULL => sink.put("null"),
@@ -162,20 +156,11 @@ const Writer = struct {
                     // Infinity or NaN: neither is JSON.
                     sink.put("null");
                 } else {
-                    sink.put(_number.write(value.number, &text, writer, workRoom) orelse return false);
+                    sink.put(_number.write(value.number, &text));
                 }
             },
             else => sink.put("null"),
         }
-        return true;
-    }
-
-    fn workRoom(writer: *Writer) ?*_number.Work {
-        if (writer.work == null) {
-            const memory = writer.base.sys_base.AllocVec(@sizeOf(_number.Work), exec.MEMF_ANY) orelse return null;
-            writer.work = @ptrCast(@alignCast(memory));
-        }
-        return writer.work;
     }
 
     /// `length` bytes of text as a JSON string, quotes and escapes and

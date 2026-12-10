@@ -405,6 +405,14 @@ pub const table = [_]Property{
     long("row-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
     long("column-gap", false, "normal", "normal | <length-percentage [0,∞]>"),
     long("-webkit-box-orient", false, "horizontal", "horizontal | vertical | inline-axis | block-axis"),
+    // The legacy flex box's own (1.28), as Chrome 158 reads them: none
+    // inherited, `-webkit-box-direction` neither; a flex of any sign; an
+    // ordinal group from 1 - a calculation below held at 1 -.
+    long("-webkit-box-direction", false, "normal", "normal | reverse"),
+    long("-webkit-box-pack", false, "start", "start | end | center | justify"),
+    long("-webkit-box-align", false, "stretch", "stretch | start | end | center | baseline"),
+    long("-webkit-box-flex", false, "0", "<number>"),
+    long("-webkit-box-ordinal-group", false, "1", "<integer [1,∞]>"),
     // What overflows (CSS Overflow 3 and 4, CSS Scrollbars 1): row 6.
     // `max-lines` as web-platform-tests read it, `auto || <integer>`: its
     // initial value, none, is set by `line-clamp: none` alone.

@@ -15,6 +15,7 @@
 //! code a property. A value given is worked out by the slot's handler.
 
 const std = @import("std");
+const numeral = @import("numeral");
 const css = @import("sdk").css;
 const memory_module = @import("memory.zig");
 const Memory = memory_module.Memory;
@@ -448,7 +449,8 @@ pub const Builder = struct {
     /// Alignment 3 §6.1): a box positioned absolutely does not float;
     /// one that floats or is positioned so, the root's and a flex, grid
     /// or math container's child are blocks (a math box's as Blink has
-    /// it, 1.26); a legacy flex box laid out
+    /// it, 1.26) - not a `-webkit-box`'s, whose children keep their
+    /// display as Blink keeps it (1.28) -; a legacy flex box laid out
     /// vertically with `-webkit-line-clamp`, or a `line-clamp` that
     /// clamps, is a block that clamps its lines; `justify-items: legacy`
     /// is the parent's legacy value, or normal.
@@ -464,7 +466,8 @@ pub const Builder = struct {
         if (l.webkit_box and l.webkit_box_orient_vertical and clamps) b.box.display.inside = .flow_root;
         const container = b.context.layout_parent orelse b.context.parent;
         const parent_box: ?css.Display = if (container) |p| p.box.display else null;
-        const item = if (parent_box) |d| d.box == .normal and (d.inside == .flex or d.inside == .grid or d.inside == .math) else false;
+        const legacy_parent = if (container) |p| p.layout.webkit_box else false;
+        const item = if (parent_box) |d| d.box == .normal and ((d.inside == .flex and !legacy_parent) or d.inside == .grid or d.inside == .math) else false;
         if (absolute or l.float != .none or b.context.parent == null or item) blockify(&b.box.display);
         if (l.justify_items.kind == .legacy and !l.justify_items.legacy) {
             const inherited = if (b.context.parent) |p| p.layout.justify_items else css.Alignment{};
@@ -951,6 +954,11 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "row-gap", field(.layout, "row_gap", gapInto("row_gap")) },
     .{ "column-gap", field(.layout, "column_gap", gapInto("column_gap")) },
     .{ "-webkit-box-orient", field(.layout, "webkit_box_orient_vertical", boxOrient) },
+    .{ "-webkit-box-direction", field(.layout, "webkit_box_reverse", boxDirection) },
+    .{ "-webkit-box-pack", keywordInto(.layout, "webkit_box_pack") },
+    .{ "-webkit-box-align", keywordInto(.layout, "webkit_box_align") },
+    .{ "-webkit-box-flex", field(.layout, "webkit_box_flex", boxFlex) },
+    .{ "-webkit-box-ordinal-group", field(.layout, "webkit_box_ordinal_group", boxOrdinalGroup) },
     .{ "text-overflow", fields(.layout, "text_overflow_pair", "text_overflow", textOverflow) },
     .{ "max-lines", fields(.layout, "max_lines", "max_lines_auto", maxLines) },
     .{ "block-ellipsis", field(.layout, "block_ellipsis", blockEllipsis) },
@@ -3358,7 +3366,7 @@ fn flexFactor(comptime name: []const u8) Handler {
         fn f(b: *Builder, s: Source) Error!void {
             const m = firstLeaf(s) orelse return;
             @field(b.layout, name) = if (m.node.kind == .keyword)
-                std.fmt.parseFloat(f32, m.node.text) catch 0
+                numeral.readSingle(m.node.text) orelse 0
             else
                 @floatCast(@max(0, try numberOf(b, s, m)));
         }
@@ -3433,6 +3441,32 @@ fn gapInto(comptime name: []const u8) Handler {
 fn boxOrient(b: *Builder, s: Source) Error!void {
     const word = firstKeyword(s) orelse return;
     b.layout.webkit_box_orient_vertical = std.ascii.eqlIgnoreCase(word, "vertical") or std.ascii.eqlIgnoreCase(word, "block-axis");
+}
+
+/// `-webkit-box-direction` (1.28): `reverse`.
+fn boxDirection(b: *Builder, s: Source) Error!void {
+    const word = firstKeyword(s) orelse return;
+    b.layout.webkit_box_reverse = std.ascii.eqlIgnoreCase(word, "reverse");
+}
+
+/// `-webkit-box-flex` (1.28): a number of any sign, held within a
+/// float's range (`calc(infinity)` its greatest), as Blink keeps it.
+fn boxFlex(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    const n: f64 = if (m.node.kind == .keyword) numeral.read(m.node.text) orelse 0 else try numberOf(b, s, m);
+    const most: f64 = std.math.floatMax(f32);
+    b.layout.webkit_box_flex = if (std.math.isNan(n)) 0 else @floatCast(std.math.clamp(n, -most, most));
+}
+
+/// `-webkit-box-ordinal-group` (1.28): an integer from 1 - a calculation
+/// rounded, a half up, and held at 1 - to 4294967295, as Blink keeps it
+/// (an unsigned integer: 2147483648 stays 2147483648, though it is
+/// written back as 2147483647).
+fn boxOrdinalGroup(b: *Builder, s: Source) Error!void {
+    const m = firstLeaf(s) orelse return;
+    const n: f64 = if (m.node.kind == .keyword) numeral.read(m.node.text) orelse 1 else try numberOf(b, s, m);
+    const rounded = if (std.math.isNan(n)) 1 else @floor(n + 0.5);
+    b.layout.webkit_box_ordinal_group = @intFromFloat(std.math.clamp(rounded, 1, @as(f64, std.math.maxInt(u32))));
 }
 
 fn textOverflow(b: *Builder, s: Source) Error!void {

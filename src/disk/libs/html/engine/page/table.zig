@@ -213,7 +213,15 @@ const Candidate = struct {
     colour: u32 = 0,
     /// Table 0, column group 1, column 2, row group 3, row 4, cell 5.
     rank: u8 = 0,
+    /// The box's place in the order Blink collapses them in (`orderOf`).
+    order: u32 = 0,
 };
+
+/// A box's place in the order Blink collapses the borders in, the cells
+/// first: its rank's, then its `index` among those of its rank.
+fn orderOf(rank: u8, index: usize) u32 {
+    return (@as(u32, 5 - rank) << 24) | @as(u32, @intCast(@min(index, 0xFFFFFF)));
+}
 
 /// The order of styles where two borders are as wide (CSS 2's
 /// 17.6.2.1).
@@ -242,15 +250,23 @@ fn beats(a: Candidate, b: Candidate) bool {
     return a.rank > b.rank;
 }
 
-fn candidateOf(box: *const Box, side: usize, rank: u8) Candidate {
-    if (box.flags.anonymous) return .{ .rank = rank };
+/// A box's border on side `side` as a candidate for the edge there: its
+/// `inset` as `ridge` and its `outset` as `groove`, as CSS 2's 17.6.2
+/// collapses them and Blink draws them (since 1.55).
+fn candidateOf(box: *const Box, side: usize, rank: u8, index: usize) Candidate {
+    if (box.flags.anonymous) return .{ .rank = rank, .order = orderOf(rank, index) };
     const e = box.style.edges;
-    const s = e.border_style[side];
+    const s: css.BorderStyle = switch (e.border_style[side]) {
+        .inset => .ridge,
+        .outset => .groove,
+        else => |k| k,
+    };
     return .{
         .width = if (s == .none or s == .hidden) 0 else seam.fromPx(e.border_width[side]),
         .style = s,
         .colour = colourOf(box.style, e.border_color[side]),
         .rank = rank,
+        .order = orderOf(rank, index),
     };
 }
 
@@ -258,8 +274,14 @@ fn colourOf(style: *const css.Style, c: css.Colour) u32 {
     return if (c.current) style.text.color.argb else c.argb;
 }
 
-/// The part of a collapsed border of width `w` above or left of its
-/// line, and below or right of it.
+/// The physical sides a table's columns start and end at: left and
+/// right, the other way round where it reads right to left (since 1.55).
+fn startSides(t: *const Box) [2]usize {
+    return if (t.style.text.direction == .rtl) .{ right, left } else .{ left, right };
+}
+
+/// The part of a collapsed border of width `w` before its line - above
+/// it, or on the start side of an edge down -, and after it.
 fn upper(w: i32) i32 {
     return w -| @divTrunc(w, 2);
 }
@@ -548,7 +570,10 @@ const Grid = struct {
         if (beats(c, edge.*)) edge.* = c;
     }
 
-    /// Each edge's border, of all that meet on it.
+    /// Each edge's border, of all that meet on it: the edges down a
+    /// column's inline-start side `left` of it, its right in a table
+    /// that reads right to left (since 1.55), so its cells' and its own
+    /// start sides are there.
     fn collapseBorders(g: *Grid) Error!void {
         const m = g.l.memory;
         const cols = g.columnCount();
@@ -559,14 +584,15 @@ const Grid = struct {
         @memset(g.down, .{});
         if (cols == 0 or rows == 0) return;
         const t = g.table;
+        const sides = startSides(t);
         // The table's, on its edges.
         for (0..cols) |c| {
-            take(g.acrossAt(0, @intCast(c)), candidateOf(t, top, 0));
-            take(g.acrossAt(rows, @intCast(c)), candidateOf(t, bottom, 0));
+            take(g.acrossAt(0, @intCast(c)), candidateOf(t, top, 0, 0));
+            take(g.acrossAt(rows, @intCast(c)), candidateOf(t, bottom, 0, 0));
         }
         for (0..rows) |r| {
-            take(g.downAt(@intCast(r), 0), candidateOf(t, left, 0));
-            take(g.downAt(@intCast(r), cols), candidateOf(t, right, 0));
+            take(g.downAt(@intCast(r), 0), candidateOf(t, sides[0], 0, 0));
+            take(g.downAt(@intCast(r), cols), candidateOf(t, sides[1], 0, 0));
         }
         // The column groups' and the columns'.
         var c: u32 = 0;
@@ -575,12 +601,12 @@ const Grid = struct {
             if (column.group) |group| {
                 var end = c +| 1;
                 while (end < cols and g.columns.items()[end].group == group) end +|= 1;
-                g.columnSides(group, c, end, 1);
+                g.columnSides(group, c, end, 1, c);
                 c = end;
             } else c +|= 1;
         }
         for (g.columns.items(), 0..) |column, i| {
-            if (column.box) |box| g.columnSides(box, @intCast(i), @intCast(i +| 1), 2);
+            if (column.box) |box| g.columnSides(box, @intCast(i), @intCast(i +| 1), 2, i);
         }
         // The row groups' and the rows'.
         var r: u32 = 0;
@@ -588,20 +614,20 @@ const Grid = struct {
             const group = g.rows.items()[r].group;
             var end = r +| 1;
             while (end < rows and g.rows.items()[end].group == group) end +|= 1;
-            g.rowSides(group, r, end, 3);
+            g.rowSides(group, r, end, 3, r);
             r = end;
         }
-        for (g.rows.items(), 0..) |row, i| g.rowSides(row.box, @intCast(i), @intCast(i +| 1), 4);
+        for (g.rows.items(), 0..) |row, i| g.rowSides(row.box, @intCast(i), @intCast(i +| 1), 4, i);
         // The cells'.
-        for (g.cells.items()) |s| {
+        for (g.cells.items(), 0..) |s, i| {
             const box = s.box;
             for (s.column..s.column +| s.columns) |x| {
-                take(g.acrossAt(s.row, @intCast(x)), candidateOf(box, top, 5));
-                take(g.acrossAt(s.row +| s.rows, @intCast(x)), candidateOf(box, bottom, 5));
+                take(g.acrossAt(s.row, @intCast(x)), candidateOf(box, top, 5, i));
+                take(g.acrossAt(s.row +| s.rows, @intCast(x)), candidateOf(box, bottom, 5, i));
             }
             for (s.row..s.row +| s.rows) |y| {
-                take(g.downAt(@intCast(y), s.column), candidateOf(box, left, 5));
-                take(g.downAt(@intCast(y), s.column +| s.columns), candidateOf(box, right, 5));
+                take(g.downAt(@intCast(y), s.column), candidateOf(box, sides[0], 5, i));
+                take(g.downAt(@intCast(y), s.column +| s.columns), candidateOf(box, sides[1], 5, i));
             }
         }
         // None inside a cell that spans.
@@ -613,14 +639,21 @@ const Grid = struct {
                 for (s.column +| 1..s.column +| s.columns) |x| g.downAt(@intCast(y), @intCast(x)).* = .{ .style = .hidden };
             }
         }
-        // What the table and the cells keep of them.
+        // What the table and the cells keep of them: of an edge down, the
+        // part before its line on the start side.
         var most_top: i32 = 0;
         var most_bottom: i32 = 0;
         for (0..cols) |x| {
             most_top = @max(most_top, upper(g.acrossAt(0, @intCast(x)).width));
             most_bottom = @max(most_bottom, lower(g.acrossAt(rows, @intCast(x)).width));
         }
-        t.border = .{ most_top, lower(g.downAt(0, cols).width), most_bottom, upper(g.downAt(0, 0).width) };
+        // The start and end sides the largest halves of any row, as
+        // Chrome 158 has them (since 1.55; the first row's before).
+        t.border = .{ most_top, 0, most_bottom, 0 };
+        for (0..rows) |y| {
+            t.border[sides[0]] = @max(t.border[sides[0]], upper(g.downAt(@intCast(y), 0).width));
+            t.border[sides[1]] = @max(t.border[sides[1]], lower(g.downAt(@intCast(y), cols).width));
+        }
         for (g.cells.items()) |s| {
             var b: box_mod.Sides = .{ 0, 0, 0, 0 };
             for (s.column..s.column +| s.columns) |x| {
@@ -628,35 +661,37 @@ const Grid = struct {
                 b[bottom] = @max(b[bottom], upper(g.acrossAt(s.row +| s.rows, @intCast(x)).width));
             }
             for (s.row..s.row +| s.rows) |y| {
-                b[left] = @max(b[left], lower(g.downAt(@intCast(y), s.column).width));
-                b[right] = @max(b[right], upper(g.downAt(@intCast(y), s.column +| s.columns).width));
+                b[sides[0]] = @max(b[sides[0]], lower(g.downAt(@intCast(y), s.column).width));
+                b[sides[1]] = @max(b[sides[1]], upper(g.downAt(@intCast(y), s.column +| s.columns).width));
             }
             s.box.cell.border = b;
             s.box.border = b;
         }
     }
 
-    fn columnSides(g: *Grid, box: *const Box, from: u32, to: u32, rank: u8) void {
+    fn columnSides(g: *Grid, box: *const Box, from: u32, to: u32, rank: u8, index: usize) void {
         const rows = g.rowCount();
+        const sides = startSides(g.table);
         for (from..to) |x| {
-            take(g.acrossAt(0, @intCast(x)), candidateOf(box, top, rank));
-            take(g.acrossAt(rows, @intCast(x)), candidateOf(box, bottom, rank));
+            take(g.acrossAt(0, @intCast(x)), candidateOf(box, top, rank, index));
+            take(g.acrossAt(rows, @intCast(x)), candidateOf(box, bottom, rank, index));
         }
         for (0..rows) |y| {
-            take(g.downAt(@intCast(y), from), candidateOf(box, left, rank));
-            take(g.downAt(@intCast(y), to), candidateOf(box, right, rank));
+            take(g.downAt(@intCast(y), from), candidateOf(box, sides[0], rank, index));
+            take(g.downAt(@intCast(y), to), candidateOf(box, sides[1], rank, index));
         }
     }
 
-    fn rowSides(g: *Grid, box: *const Box, from: u32, to: u32, rank: u8) void {
+    fn rowSides(g: *Grid, box: *const Box, from: u32, to: u32, rank: u8, index: usize) void {
         const cols = g.columnCount();
+        const sides = startSides(g.table);
         for (0..cols) |x| {
-            take(g.acrossAt(from, @intCast(x)), candidateOf(box, top, rank));
-            take(g.acrossAt(to, @intCast(x)), candidateOf(box, bottom, rank));
+            take(g.acrossAt(from, @intCast(x)), candidateOf(box, top, rank, index));
+            take(g.acrossAt(to, @intCast(x)), candidateOf(box, bottom, rank, index));
         }
         for (from..to) |y| {
-            take(g.downAt(@intCast(y), 0), candidateOf(box, left, rank));
-            take(g.downAt(@intCast(y), cols), candidateOf(box, right, rank));
+            take(g.downAt(@intCast(y), 0), candidateOf(box, sides[0], rank, index));
+            take(g.downAt(@intCast(y), cols), candidateOf(box, sides[1], rank, index));
         }
     }
 
@@ -1873,10 +1908,11 @@ fn keepGrid(g: *Grid) Error!void {
         kept.row_height[i] = r.height;
     }
     if (g.collapse) {
+        // Each with the order its box came in (`Border.order`).
         kept.across = pool.alloc(Border, g.across.len) orelse return error.OutOfMemory;
-        for (g.across, kept.across) |a, *k| k.* = .{ .width = if (a.style == .hidden) 0 else a.width, .style = a.style, .colour = a.colour };
+        for (g.across, kept.across) |a, *k| k.* = .{ .width = if (a.style == .hidden) 0 else a.width, .style = a.style, .colour = a.colour, .order = a.order };
         kept.down = pool.alloc(Border, g.down.len) orelse return error.OutOfMemory;
-        for (g.down, kept.down) |a, *k| k.* = .{ .width = if (a.style == .hidden) 0 else a.width, .style = a.style, .colour = a.colour };
+        for (g.down, kept.down) |a, *k| k.* = .{ .width = if (a.style == .hidden) 0 else a.width, .style = a.style, .colour = a.colour, .order = a.order };
     }
     g.table.grid = kept;
 }
