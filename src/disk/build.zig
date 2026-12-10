@@ -285,7 +285,7 @@ const tests = [_][]const u8{
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
-    "regexp",
+    "regexp",      "numeral",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -379,6 +379,7 @@ const modules = [_]Program{
     .{ .disk = "libs/compression.library", .source = "libs/compression/compression.zig", .name = "compression.library" },
     .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui },
     .{ .disk = "libs/regexp.library", .source = "libs/regexp/regexp.zig", .name = "regexp.library", .set = .gui, .strings = "libs/regexp/regexp.cd", .strings_as = "regexp_strings", .catalog = "sys/regexp.catalog" },
+    .{ .disk = "libs/numeral.library", .source = "libs/numeral/numeral.zig", .name = "numeral.library", .set = .gui },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },

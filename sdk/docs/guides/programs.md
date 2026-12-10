@@ -621,6 +621,63 @@ on the disks of the 64-bit machines, in the `gui` set; `C:Search REGEXP`
 and `C:test/RegExp` compiles and matches a pattern and prints each group
 with its time.
 
+## Numbers as text
+
+numeral.library writes a double or a whole number as text and reads a
+double from text, in any radix from 2 to 36. `FormatDouble` writes as few digits as read back as
+the same double (`NUMERALF_SHORTEST`: `0.1` for 0.1,
+`0.30000000000000004` for 0.1 + 0.2), a number of significant digits
+(`NUMERALF_PRECISION`), or a number of digits after the point
+(`NUMERALF_FRACTION`), the last two up to `NUMERAL_MAXDIGITS` (101) and
+in radix 10, a tie rounded away from zero. It answers the length the
+whole text takes and writes as much as fits, a NUL after it, so a call
+with no room asks how much is needed:
+
+```zig
+const numeral = sdk.numeral;
+const nb: *NumeralBase = @ptrCast(sys.OpenLibrary(numeral.NUMERALNAME, 1) orelse return);
+defer sys.CloseLibrary(nb.lib());
+
+var text: [32]u8 = undefined;
+_ = nb.FormatDouble(1234.5678, 10, 2, numeral.NUMERALF_FRACTION, &text, text.len); // "1234.57"
+_ = nb.FormatDouble(1e21, 10, 0, numeral.NUMERALF_SHORTEST, &text, text.len); // "1e+21"
+const length = nb.FormatDouble(-0x1p-1074, 2, 0, numeral.NUMERALF_NOEXPONENT, null, 0); // 1077
+```
+
+An exponent is written where ECMAScript's `toString`, `toPrecision`
+and `toFixed` write one; `NUMERALF_EXPONENT` always writes one and
+`NUMERALF_NOEXPONENT` never. It follows `e` in radix 10, `p` in radix 2,
+4, 8 and 16, where it is an exponent of 2, and `@` in the others.
+
+`FormatInteger` writes a whole number of 64 bits as its digits in any
+radix, the same way into the same kind of room: unsigned, or signed with
+`NUMERALIF_SIGNED`, which reads the value's bits as an `i64` - 66 bytes
+hold the longest with its NUL, 64 binary digits and a sign, and 21 every
+decimal one:
+
+```zig
+_ = nb.FormatInteger(@bitCast(@as(i64, -42)), 10, numeral.NUMERALIF_SIGNED, &text, text.len); // "-42"
+_ = nb.FormatInteger(0xFFFFFFFFFFFFFFFF, 36, 0, &text, text.len); // "3w5e11264sgsf"
+```
+
+`ParseDouble` reads the number a text starts with and says in `used`
+how many bytes it took - `12.5px` gives 12.5 and 4 -, NaN and 0 where
+the text starts with no number. With a radix of 0 it reads radix 10, or
+radix 16 after `0x`; `NUMERALPF_PREFIXES` adds `0o` and `0b`,
+`NUMERALPF_LEGACYOCTAL` reads `017` as octal, `NUMERALPF_UNDERSCORES`
+passes over a `_` between digits, and `NUMERALPF_INTEGER` stops before a
+point or an exponent. In radix 10 and the powers of two the double is
+the nearest to the exact value of every digit, however many there are.
+
+None of the calls allocates or waits, so any task, and an interrupt,
+may call them; each takes up to 1 KiB of the caller's stack, and a decimal
+number of more than 38 digits read takes 800 bytes more. numeral.library
+is on the disks of the 64-bit machines, in the `gui` set;
+`C:test/Numeral` reads a number and writes it again with the time each
+took, and `C:test/Numeral CHECK` holds the calls against known answers,
+writes 20000 numbers and reads them back, and writes whole numbers in
+every radix.
+
 ## When a check fails
 
 Programs are built ReleaseSafe, so an overflow, an index out of bounds or a
@@ -721,6 +778,14 @@ calls go deep has them run there, whatever stack its caller has. The
 bottom 16 bytes of a stack are the guard's, not the task's. A task's own
 block holds its stack below and its Task above, so a stack that runs past
 its end does not take the Task with it.
+
+An interrupt taken while a task runs is served on that task's stack: its
+registers are saved right below where the task's stack pointer stands,
+and the handlers run below them - up to about 1.3 KiB on the 64-bit
+machines and 0.8 KiB on the ESP32-S3. A stack sized to what its task's
+own code takes runs over only when an interrupt comes at the task's
+deepest moment, now and then, so a task needs that much room above the
+deepest its code goes.
 
 ### Memory written where it should not be
 

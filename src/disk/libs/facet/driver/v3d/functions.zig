@@ -82,6 +82,13 @@
 //! - **OpInBoundsAccessChain.** An OpAccessChain, as vtn reads it
 //!   (vtn_variables.c:2873-2883): NIR's in_bounds flag goes into nothing
 //!   v3d's back end reads (nir_opt_deref's, nir_deref.c:1275).
+//! - **Continues** (since 1.297). spirv_to_nir runs
+//!   nir_lower_continue_constructs on each function it has made
+//!   (spirv_to_nir.c:7522), ahead of every pass above: each continue in a
+//!   loop's body is taken out (`treeLoop`, `Continues`), and the loop is
+//!   made anew from its body's tree, its continue construct as it was
+//!   (`Emit.emitTree`). A loop with no continue, or one this does not
+//!   read, keeps its words, and the walk refuses a continue left in them.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -98,17 +105,21 @@ pub const most_depth = 8;
 pub const most_nesting = 16;
 
 const none: u32 = std.math.maxInt(u32);
-/// A selection's condition where it is the return flag, loaded.
+/// A selection's condition where it is the return flag, loaded; and
+/// where it is the continue flag of the loop its `owner` is (since 1.297).
 const flag_condition: u32 = none;
+const continue_condition: u32 = none - 1;
 /// SPIR-V's StorageClass Function, and Private.
 const function_class: u32 = 7;
 const private_class: u32 = 6;
 /// The scalars, vectors and matrices one OpCopyMemory copies, at most,
 /// and the arrays and structs it goes into, nested.
 const most_copied = 256;
+/// The blocks of a continue construct `continueEnd` takes (since 1.297).
+const most_continue_blocks = 16;
 const most_copy_depth = 8;
 
-const Kind = enum { code, branch, loop, ret, store_result, store_flag, kill, fall_clear, store_fall, jump, cases };
+const Kind = enum { code, branch, loop, ret, store_result, store_flag, kill, fall_clear, store_fall, jump, cases, store_continue };
 
 /// A node of a function's control flow, as NIR's `nir_cf_node` is one,
 /// with the jumps and the stores nir_lower_returns moves as nodes of
@@ -148,6 +159,27 @@ const Node = struct {
     /// return is in one of them (since 1.295).
     spans: []Span = &.{},
     returns: bool = false,
+    /// `loop`: read into a tree of its own, its continues taken out
+    /// (`treeLoop`, since 1.297): its body from the block its header
+    /// branches to, whether that reaches the continue target, the words
+    /// of that block's OpLabel and of the continue target's, the end of
+    /// the continue construct's words, the continue target, whether a
+    /// selection loads the loop's continue flag, and the flag's
+    /// variable, made with each copy.
+    tree: bool = false,
+    body: List = .empty,
+    body_through: bool = false,
+    body_at: u32 = 0,
+    continue_at: u32 = 0,
+    continue_end: u32 = 0,
+    continue_label: u32 = 0,
+    loaded: bool = false,
+    flag_variable: u32 = 0,
+    /// `store_continue`, and a `branch` on the continue flag: the loop.
+    owner: ?*Node = null,
+    /// `branch`: of an OpBranchConditional with no merge instruction, one
+    /// of whose ways is a jump of a loop (since 1.297).
+    mergeless: bool = false,
 };
 const List = std.ArrayList(*Node);
 
@@ -425,7 +457,17 @@ pub fn inlined(words: []const u32, allocator: std.mem.Allocator, most_ids: u32) 
         error.Malformed => return words,
         else => |other| return other,
     })) return words;
-    if (m.functions.items.len == 1 and !returnsEarly(&m, &m.functions.items[0]) and !m.rewrites) return words;
+    if (m.functions.items.len == 1 and !returnsEarly(&m, &m.functions.items[0]) and !m.rewrites) {
+        // nir_lower_continue_constructs: a loop whose continues are taken
+        // out is made anew (`treeLoop`, since 1.297); a function whose
+        // tree is not read is answered as it is, as before.
+        const entry = &m.functions.items[m.entry];
+        lower(&m, entry) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            else => return words,
+        };
+        if (!treeIn(entry.tree.items)) return words;
+    }
     // An integer of another width than 32 bits, which no device here
     // takes: `look` refuses its capability.
     if (m.wide_int) return words;
@@ -811,6 +853,7 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
             const made = try node(m, .{ .kind = .loop, .from = b.at, .to = after.at, .tail_from = tail.from, .tail_to = tail.to, .value = merge });
             made.spans = try spansOf(m, made);
             try loopSwitches(m, f, made, depth);
+            try treeLoop(m, f, made, b.*, depth);
             try list.append(m.allocator, made);
             f.splits = true;
             next = merge;
@@ -847,7 +890,25 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
                 next = operands[0];
             },
             .branch_conditional => {
-                if (operands.len < 3 or b.merge == none) return Error.Branches;
+                if (operands.len < 3) return Error.Branches;
+                if (b.merge == none) {
+                    // vtn's if of a conditional branch with no merge
+                    // instruction: a way to the loop's merge block or
+                    // continue target is that arm's jump, and the other
+                    // way the block after the if (vtn_emit_block,
+                    // vtn_structured_cfg.c:1364-1400; since 1.297).
+                    const yes = operands[1];
+                    const no = operands[2];
+                    if (!loopJump(m, yes) and !loopJump(m, no)) return Error.Branches;
+                    const made = try node(m, .{ .kind = .branch, .condition = operands[0], .mergeless = true });
+                    if (loopJump(m, yes)) try made.yes.append(m.allocator, try node(m, .{ .kind = .jump, .value = yes }));
+                    if (loopJump(m, no)) try made.no.append(m.allocator, try node(m, .{ .kind = .jump, .value = no }));
+                    try list.append(m.allocator, made);
+                    f.splits = true;
+                    if (made.yes.items.len != 0 and made.no.items.len != 0) return list;
+                    next = if (made.yes.items.len != 0) no else yes;
+                    continue;
+                }
                 const merge_instruction = m.at(b.merge).operands();
                 const merge = merge_instruction[0];
                 const after = m.blockOf(merge) orelse return Error.Branches;
@@ -859,8 +920,11 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
                 const made = try node(m, .{ .kind = .branch, .condition = operands[0], .control = merge_instruction[1] });
                 var yes_through = true;
                 var no_through = true;
-                if (yes != merge) made.yes = try armOf(m, f, yes, merge, after.at, depth + 1, &yes_through);
-                if (no != merge) made.no = try armOf(m, f, no, merge, after.at, depth + 1, &no_through);
+                // An arm's blocks may come after its merge block in the
+                // words, as spirv-opt puts an else arm that continues
+                // (since 1.297): each is read up to the list's own end.
+                if (yes != merge) made.yes = try armOf(m, f, yes, merge, stop_at, depth + 1, &yes_through);
+                if (no != merge) made.no = try armOf(m, f, no, merge, stop_at, depth + 1, &no_through);
                 try list.append(m.allocator, made);
                 f.splits = true;
                 if (!yes_through and !no_through) return list;
@@ -912,6 +976,12 @@ fn listOf(m: *Module, f: *Function, label: u32, stop: u32, stop_at: u32, depth: 
 /// takes away.
 fn isJump(m: *const Module, label: u32) bool {
     return label != none and (label == m.loop_continue or label == m.loop_break or label == m.switch_break);
+}
+
+/// Whether `label` is the merge block or the continue target of the loop
+/// whose blocks are read (since 1.297).
+fn loopJump(m: *const Module, label: u32) bool {
+    return label != none and (label == m.loop_continue or label == m.loop_break);
 }
 
 /// An arm of a selection: its list, or the jump alone where it branches
@@ -1492,6 +1562,289 @@ fn lower(m: *Module, f: *Function) Error!void {
     f.state = .lowered;
 }
 
+/// nir_lower_continue_constructs (nir_lower_continue_constructs.c:
+/// 317-372), which spirv_to_nir runs on each function vtn has made
+/// (spirv_to_nir.c:7522), ahead of every pass of vk_spirv_to_nir's: a
+/// loop's body read into a tree of its own (`listOf`, from the block its
+/// header branches to up to its continue target), and each continue in
+/// it taken out (`Continues`). Where one was, or a loop in it is so read,
+/// the loop is made anew from that tree (`Emit.emitTree`); else its words
+/// are read whole, as before 1.297. So is a loop with a return in its
+/// body, one of one block (the one loop spirv-val lets be its own
+/// continue target: a longer one's header reaches its merge block past
+/// the back edge), one whose continue construct `continueEnd` does not
+/// find, and one whose body is no tree `listOf` reads, its blocks past
+/// its merge block among them (*facet-wide*, since 1.297).
+fn treeLoop(m: *Module, f: *Function, made: *Node, header: Block, depth: u32) Error!void {
+    const loop_merge = m.at(header.merge).operands();
+    const merge = loop_merge[0];
+    const continue_label = loop_merge[1];
+    const continued = m.blockOf(continue_label) orelse return;
+    const continue_end = continueEnd(m, continued.*, m.words[header.at + 1], merge) orelse return;
+    // The block the header branches to past its test.
+    const terminator = m.at(header.end);
+    const operands = terminator.operands();
+    const first = switch (terminator.op) {
+        .branch => if (operands.len == 1) operands[0] else return,
+        .branch_conditional => if (operands.len < 3) return else if (operands[1] == merge) operands[2] else if (operands[2] == merge) operands[1] else return,
+        else => return,
+    };
+    if (first == continue_label or first == merge) return;
+    const body = m.blockOf(first) orelse return;
+    // The switches in its words, those in its loops' too, read again:
+    // their cases are none yet.
+    for (m.blocks.items) |each| {
+        if (each.at >= made.from and each.at < made.to) m.case_of[m.words[each.at + 1]] = 0;
+    }
+    const saved = [3]u32{ m.loop_continue, m.loop_break, m.switch_break };
+    m.loop_continue = continue_label;
+    m.loop_break = merge;
+    m.switch_break = none;
+    defer {
+        m.loop_continue = saved[0];
+        m.loop_break = saved[1];
+        m.switch_break = saved[2];
+    }
+    var through = false;
+    // Up to the loop's merge block: spirv-opt may put a block of the
+    // body past the continue construct, as it puts an arm that breaks.
+    var list = listOf(m, f, first, continue_label, made.to, depth, 0, &through) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => return,
+    };
+    // A return in it, which nir_lower_returns lowers once the continues
+    // are out: not yet. An OpUnreachable `loopSwitches` takes for one in
+    // a block no way reaches, as of an if both of whose arms jump, vtn
+    // does not read, nor does `listOf`.
+    if (returnsIn(list.items)) return;
+    var c = Continues{ .m = m, .loop = made, .continue_label = continue_label, .list = &list, .body = &list, .merge = merge, .header_tests = terminator.op == .branch_conditional };
+    _ = try c.lowerList(&list);
+    // The loop's test that ends the body keeps its way to the continue
+    // target (`Continues.endsBody`), and the loop its continues: one
+    // besides it, which glslc makes none of, is not taken out (since
+    // 1.298).
+    if (jumpsTo(list.items, continue_label) or (!c.lowered and !treeIn(list.items))) return;
+    made.tree = true;
+    made.returns = false;
+    made.body = list;
+    // A continue taken out where every way jumped leaves a way through.
+    made.body_through = reachesEnd(list.items);
+    made.body_at = body.at;
+    made.continue_at = continued.at;
+    made.continue_end = continue_end;
+    made.continue_label = continue_label;
+}
+
+/// The end of a loop's continue construct in the words: the blocks from
+/// its continue target on that the target reaches ahead of the way back
+/// to the header, one after another, as glslc and spirv-opt put them; a
+/// do-while loop's test there leaves to the merge block. Null where
+/// another block lies among them, one ends in a switch, or none goes back
+/// (since 1.297).
+fn continueEnd(m: *const Module, continued: Block, header: u32, merge: u32) ?u32 {
+    var reached: [most_continue_blocks]u32 = undefined;
+    reached[0] = m.words[continued.at + 1];
+    var count: usize = 1;
+    var visited: usize = 0;
+    var back = false;
+    var end = continued.at;
+    for (m.blocks.items[m.block_of[reached[0]] - 1 ..]) |each| {
+        if (std.mem.indexOfScalar(u32, reached[0..count], m.words[each.at + 1]) == null) break;
+        visited += 1;
+        // The blocks it branches to; a merge block in the construct is
+        // one an arm branches to.
+        var targets: [2]u32 = .{ none, none };
+        const terminator = m.at(each.end);
+        const operands = terminator.operands();
+        switch (terminator.op) {
+            .branch => targets[0] = operands[0],
+            .branch_conditional => {
+                if (operands.len < 3) return null;
+                targets[0] = operands[1];
+                targets[1] = operands[2];
+            },
+            .returns, .return_value, .kill, .@"unreachable" => {},
+            else => return null,
+        }
+        for (targets) |target| {
+            if (target == none or target == merge) continue;
+            if (target == header) {
+                back = true;
+                continue;
+            }
+            if (std.mem.indexOfScalar(u32, reached[0..count], target) != null) continue;
+            if (count == reached.len) return null;
+            reached[count] = target;
+            count += 1;
+        }
+        end = each.end + @as(u32, @intCast(terminator.words.len));
+    }
+    if (!back or visited != count) return null;
+    return end;
+}
+
+/// nir_simplify_loop of a loop's continues (nir_lower_continue_constructs.
+/// c:249-287): each taken out and the loop's flag set in its place, what
+/// follows the selection it ends an arm of moved into the other arm, or
+/// predicated on the flag where it ended an arm of one nested deeper
+/// (lower_jump, lower_jumps_in_if, lower_jumps_in_cf_list; :74-238). The
+/// flag is cleared at the top of each trip; where no selection loads it,
+/// nothing is made of it, as nir_lower_reg_intrinsics_to_ssa and NIR's
+/// dead code passes leave nothing of it (since 1.297).
+const Continues = struct {
+    m: *Module,
+    loop: *Node,
+    continue_label: u32,
+    /// state->cf_list.
+    list: *List,
+    /// The body's own list, the loop's merge block, and whether its
+    /// header has a test of its own.
+    body: *const List,
+    merge: u32,
+    header_tests: bool,
+    /// A continue was taken out.
+    lowered: bool = false,
+
+    /// The loop's test where spirv-opt has made the continue target the
+    /// block past it: a conditional branch of no merge instruction that
+    /// ends the body, one way the continue target and the other the
+    /// loop's merge block, of a loop whose header has no test of its own.
+    /// lower_jump deletes that continue (:74-87) and vtn's if of the
+    /// branch is what is left, so taking it out changes nothing: it is
+    /// kept as it is, the loop's test where `planLoop` finds one at -O0
+    /// too, and the words as they are (since 1.298). Past a header's test
+    /// it is a second terminator, as the walk reads vtn's if (since
+    /// 1.297).
+    fn endsBody(c: *const Continues, made: *const Node, at: usize) bool {
+        if (c.header_tests or !made.mergeless or c.list != c.body or at + 1 != c.list.items.len) return false;
+        if (made.yes.items.len != 1 or made.no.items.len != 1) return false;
+        const yes = made.yes.items[0];
+        const no = made.no.items[0];
+        if (yes.kind != .jump or no.kind != .jump) return false;
+        return (yes.value == c.continue_label and no.value == c.merge) or (yes.value == c.merge and no.value == c.continue_label);
+    }
+
+    /// lower_jumps_in_cf_list (:201-238): from the list's end back, so
+    /// that what follows a selection is lowered before it may move.
+    fn lowerList(c: *Continues, list: *List) Error!bool {
+        const parent = c.list;
+        c.list = list;
+        defer c.list = parent;
+        var progress = false;
+        var at = list.items.len;
+        while (at > 0) {
+            at -= 1;
+            if (list.items[at].kind == .branch and try c.lowerIf(list.items[at], at)) progress = true;
+        }
+        return progress;
+    }
+
+    /// lower_jump (:74-87): a continue that ends the arm goes, and the
+    /// flag is set where it was.
+    fn lowerJump(c: *Continues, arm: *List) Error!bool {
+        const items = arm.items;
+        if (items.len == 0 or items[items.len - 1].kind != .jump or items[items.len - 1].value != c.continue_label) return false;
+        items[items.len - 1] = try node(c.m, .{ .kind = .store_continue, .owner = c.loop });
+        c.lowered = true;
+        return true;
+    }
+
+    /// lower_jumps_in_if (:107-199).
+    fn lowerIf(c: *Continues, made: *Node, at: usize) Error!bool {
+        if (c.endsBody(made, at)) return false;
+        const then_jumps = endsInJump(made.yes.items);
+        const else_jumps = endsInJump(made.no.items);
+        var progress = false;
+        if (try c.lowerJump(&made.yes)) progress = true;
+        if (try c.lowerJump(&made.no)) progress = true;
+        var empty = at + 1 == c.list.items.len;
+        if (then_jumps and try c.lowerList(&made.yes)) progress = true;
+        if (else_jumps and try c.lowerList(&made.no)) progress = true;
+        if (!empty and progress) {
+            // What follows, into the arm that does not jump. Where both
+            // do, Mesa deletes it: `listOf` reads nothing past such an
+            // if, so none follows.
+            const following = c.list.items[at + 1 ..];
+            if (then_jumps) {
+                try made.no.appendSlice(c.m.allocator, following);
+            } else {
+                try made.yes.appendSlice(c.m.allocator, following);
+            }
+            c.list.shrinkRetainingCapacity(at + 1);
+            empty = true;
+        }
+        if (!then_jumps and try c.lowerList(&made.yes)) progress = true;
+        if (!else_jumps and try c.lowerList(&made.no)) progress = true;
+        if (!empty and progress) {
+            // What follows, into the else arm of an if on the flag.
+            const predicated = try node(c.m, .{ .kind = .branch, .condition = continue_condition, .owner = c.loop });
+            try predicated.no.appendSlice(c.m.allocator, c.list.items[at + 1 ..]);
+            c.list.shrinkRetainingCapacity(at + 1);
+            try c.list.append(c.m.allocator, predicated);
+            c.loop.loaded = true;
+        }
+        return progress;
+    }
+};
+
+/// What follows a selection, at the end of an arm; none after an OpKill,
+/// whose block SPIR-V ends there.
+/// Whether a way through `list` reaches its end: none where it ends in a
+/// jump, a return or a kill, or in an if neither of whose arms reaches its
+/// end. A case's if has no false arm: a loop's switch reaches its merge
+/// block, or `loopSwitch` refused it (since 1.297).
+fn reachesEnd(list: []const *Node) bool {
+    if (list.len == 0) return true;
+    const last = list[list.len - 1];
+    return switch (last.kind) {
+        .jump, .ret, .kill => false,
+        .branch => reachesEnd(last.yes.items) or reachesEnd(last.no.items),
+        else => true,
+    };
+}
+
+/// cf_list_ends_in_jump (:89-105): a jump, or a selection both of whose
+/// arms end in one. A return is NIR's jump too; an OpKill is vtn's
+/// nir_discard, an intrinsic (vtn_structured_cfg.c:1262-1276).
+fn endsInJump(list: []const *Node) bool {
+    for (list) |each| switch (each.kind) {
+        .jump, .ret => return true,
+        .branch => if (endsInJump(each.yes.items) and endsInJump(each.no.items)) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// An arm of a conditional branch with no merge instruction as it was
+/// read: nothing, or a jump alone.
+fn plainJump(list: []const *Node) bool {
+    return list.len == 0 or (list.len == 1 and list[0].kind == .jump);
+}
+
+/// Whether a jump to `label` is in the list or its arms.
+fn jumpsTo(list: []const *Node, label: u32) bool {
+    for (list) |each| switch (each.kind) {
+        .jump => if (each.value == label) return true,
+        .branch => if (jumpsTo(each.yes.items, label) or jumpsTo(each.no.items, label)) return true,
+        else => {},
+    };
+    return false;
+}
+
+/// Whether a loop read into a tree is in the list, its arms, or the
+/// trees and switches of the loops in it.
+fn treeIn(list: []const *Node) bool {
+    for (list) |each| switch (each.kind) {
+        .branch => if (treeIn(each.yes.items) or treeIn(each.no.items)) return true,
+        .loop => {
+            if (each.tree) return true;
+            for (each.switches.items) |cases| if (treeIn(cases.yes.items)) return true;
+        },
+        else => {},
+    };
+    return false;
+}
+
 // --- the words made -----------------------------------------------------------
 
 /// One function as a call to it inlines it, or the entry point.
@@ -1822,7 +2175,7 @@ const Emit = struct {
         for (list) |each| switch (each.kind) {
             .code => try e.emitCode(instance, each.from, each.to, each.value, .{}),
             .branch => try e.emitBranch(instance, each),
-            .loop => {
+            .loop => if (each.tree) try e.emitTree(instance, each) else {
                 try e.put(&e.body, .branch, &.{instance.map(e.m, e.m.words[each.from + 1])});
                 const exits = try e.m.allocator.alloc(u32, each.spans.len);
                 for (each.spans, exits) |span, *exit| exit.* = if (span.returns and span.parent != none) try e.fresh() else none;
@@ -1850,7 +2203,12 @@ const Emit = struct {
                 try e.loopReturn(instance, none, e.loop_exit[1]);
             },
             .cases => return Error.Branches,
-            .jump => try e.put(&e.body, .branch, &.{if (each.value == e.loop_exit[0]) e.loop_exit[1] else instance.map(e.m, each.value)}),
+            .jump => try e.put(&e.body, .branch, &.{e.jumpTarget(instance, each.value)}),
+            // The continue flag set, where a selection loads it (since
+            // 1.297).
+            .store_continue => if (each.owner.?.loaded) {
+                try e.put(&e.body, .store, &.{ each.owner.?.flag_variable, try e.boolConstant(true) });
+            },
             .store_result => if (instance.tmp != 0) {
                 try e.put(&e.body, .store, &.{ instance.tmp, instance.map(e.m, each.value) });
             } else {
@@ -1879,13 +2237,54 @@ const Emit = struct {
 
     fn emitBranch(e: *Emit, instance: *Instance, made: *const Node) Error!void {
         if (made.sw) |sw| return e.emitCase(instance, made, sw);
-        const condition = if (made.condition == flag_condition) loaded: {
+        if (made.mergeless and plainJump(made.yes.items) and plainJump(made.no.items)) return e.emitMergeless(instance, made);
+        const condition = if (made.condition == continue_condition) loaded: {
+            const variable = made.owner.?.flag_variable;
+            if (variable == 0) return Error.Refused;
+            const id = try e.fresh();
+            try e.put(&e.body, .load, &.{ try e.boolType(), id, variable });
+            break :loaded id;
+        } else if (made.condition == flag_condition) loaded: {
             if (e.m.bool_type == 0 or instance.flag == 0) return Error.Refused;
             const id = try e.fresh();
             try e.put(&e.body, .load, &.{ e.m.bool_type, id, instance.flag });
             break :loaded id;
         } else instance.map(e.m, made.condition);
         return e.emitIf(instance, made, condition);
+    }
+
+    /// The label a jump of a loop goes to.
+    fn jumpTarget(e: *const Emit, instance: *const Instance, label: u32) u32 {
+        return if (label == e.loop_exit[0]) e.loop_exit[1] else instance.map(e.m, label);
+    }
+
+    /// An OpBranchConditional with no merge instruction, as it was: each
+    /// way a jump of a loop or the block made after it (since 1.297).
+    fn emitMergeless(e: *Emit, instance: *const Instance, made: *const Node) Error!void {
+        const next = try e.fresh();
+        const yes = if (made.yes.items.len != 0) e.jumpTarget(instance, made.yes.items[0].value) else next;
+        const no = if (made.no.items.len != 0) e.jumpTarget(instance, made.no.items[0].value) else next;
+        try e.put(&e.body, .branch_conditional, &.{ instance.map(e.m, made.condition), yes, no });
+        if (made.yes.items.len == 0 or made.no.items.len == 0) try e.put(&e.body, .label, &.{next});
+    }
+
+    /// A loop read into its tree (since 1.297): its header's block as it
+    /// is, then its body's nodes, the continue flag cleared at their top
+    /// where a selection loads it (nir_simplify_loop, nir_lower_continue_
+    /// constructs.c:250-270), then its continue construct as it is.
+    fn emitTree(e: *Emit, instance: *Instance, made: *Node) Error!void {
+        try e.put(&e.body, .branch, &.{instance.map(e.m, e.m.words[made.from + 1])});
+        try e.emitCode(instance, made.from, made.body_at, none, .{});
+        try e.put(&e.body, .label, &.{instance.map(e.m, e.m.words[made.body_at + 1])});
+        if (made.loaded) {
+            made.flag_variable = try e.fresh();
+            try e.put(&instance.own, .variable, &.{ try e.pointerTo(try e.boolType()), made.flag_variable, function_class });
+            try e.put(&e.body, .store, &.{ made.flag_variable, try e.boolConstant(false) });
+        }
+        try e.emitList(instance, made.body.items);
+        if (made.body_through) try e.put(&e.body, .branch, &.{instance.map(e.m, made.continue_label)});
+        try e.emitCode(instance, made.continue_at, made.continue_end, none, .{});
+        try e.put(&e.body, .label, &.{instance.map(e.m, made.value)});
     }
 
     /// A case construct's if (vtn_structured_cfg.c:1716-1735). One both of
@@ -1970,7 +2369,9 @@ const Emit = struct {
 
     /// An arm of nothing, or of stores into a return flag no one loads:
     /// NIR's if has an empty list there, which SPIR-V's selection has as
-    /// no block, its way the merge block's.
+    /// no block, its way the merge block's. One of an unloaded continue
+    /// flag's store alone is a block of nothing, which NIR's passes make
+    /// the same if.
     fn silent(instance: *const Instance, list: []const *Node) bool {
         for (list) |each| {
             if (each.kind != .store_flag or instance.flag != 0) return false;
@@ -2092,7 +2493,7 @@ fn emitModule(m: *Module, most_ids: u32) Error![]const u32 {
     var e = Emit{ .m = m, .most_ids = most_ids, .next = m.bound };
     const entry = &m.functions.items[m.entry];
     if (entry.params.items.len != 0) return Error.Refused;
-    try lower(m, entry);
+    if (entry.state == .unread) try lower(m, entry);
     var main = Instance{ .function = entry, .index = m.entry, .renamed = null };
     if (entry.flag) main.flag = try e.fresh();
     entry.state = .inlining;
