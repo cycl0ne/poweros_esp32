@@ -1,0 +1,10 @@
+LOCALE:Hyphenation/en-us.patterns is hyph-utf8's American English
+hyphenation patterns and their exceptions, by Gerard D.C. Kuiken, in
+another form, from https://github.com/hyphenation/tex-hyphen at commit
+5684c0f51c0b81133db2efbe60a408b4155a3ff5, under this notice:
+
+Copyright (C) 1990, 2004, 2005 Gerard D.C. Kuiken
+
+Copying and distribution of this file, with or without modification,
+are permitted in any medium without royalty provided the copyright
+notice and this notice are preserved.

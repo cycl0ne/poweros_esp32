@@ -826,8 +826,9 @@ fn scrollBack(b: *Box, s: *box_mod.Scroll, f: Frame) void {
 /// What `container` holds and scrolls moved right by `dx`: its lines'
 /// pieces, the boxes kept in its border box but those positioned in a
 /// block outside it, which do not scroll with it; a multi-column
-/// container's pieces and rules with its flow.
-fn moveContent(container: *Box, parent: *Box, dx: i32) void {
+/// container's pieces and rules with its flow. A horizontal box reading
+/// right to left's too (`flow.layoutBlock`, since 1.49).
+pub fn moveContent(container: *Box, parent: *Box, dx: i32) void {
     if (parent == container) {
         if (container.lines) |ls| {
             for (ls.lines) |*ln| ln.x += dx;

@@ -20,7 +20,8 @@ const utf8 = sdk.utility.utf8;
 ///
 /// SINCE: 0.42, letter and word spacing since 0.58: a place lies past
 /// the spacing of the clusters before it; a text read from right to left
-/// since 0.61, a text in a column since 0.65. LVO -352.
+/// since 0.61, a text in a column since 0.65, a text set from advances
+/// in 64ths since 0.67. LVO -352.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, text direction and text
@@ -55,6 +56,13 @@ const utf8 = sdk.utility.utf8;
 ///
 /// In a font that does not shape its text every character is a cluster
 /// of its own and the place is the advances before it added up.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is laid out as `Text` draws it from where its point stands,
+/// and the place is told from the cursor - past which the point stands
+/// by its fraction (`RPTAG_TextFraction`) - in the whole pixels it is
+/// drawn at, the way the text reads: before the first character, the
+/// pixel the point rounds to.
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
@@ -113,10 +121,10 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, bytes, spacing);
+            shaped.spaceOut(line.placed, bytes, spacing, way);
             // Counted in the order the text is read.
             if (way.rtl) shaped.reverseClusters(line.placed);
-            return shaped.xOf(gb, font, rp.text_style, line.placed, bytes, offset);
+            return shaped.xOf(gb, font, rp.text_style, line.placed, bytes, offset) + way.leadRead();
         }
         if (way.column() and count != 0) {
             rp.last_error = graphics.GERR_NO_MEMORY;
@@ -126,7 +134,7 @@ pub fn TextOffsetToX(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     // Each character by itself: the advances of the ones that start
     // before the byte.
     var look = _text.lookOf(font, font, rp.text_style);
-    var pen: i32 = 0;
+    var pen: i32 = way.leadRead();
     var at: usize = 0;
     while (at < bytes.len and at < offset) {
         const found = _text.glyphOf(gb, font, _text.nextChar(gb, font, bytes, &at));

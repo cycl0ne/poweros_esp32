@@ -85,18 +85,26 @@ const min_height = 100;
 /// far as a browser's.
 const key_step = 40;
 const wheel_step = 120;
-/// A box's thumb along one of its bars, in pixels, as html.library
-/// draws it: as long against the track - what shows of the box, shorter
-/// by a resizer's corner beside a bar alone (html.library 1.44's
-/// `track_v`, `track_h`) - as what shows is against all it holds, 18
-/// pixels at least, and as far along it as the box is scrolled; how far
-/// it may go.
+/// A box's thumb along one of its bars, in pixels: where it is on its
+/// track and how far it may go - as html.library 1.49 tells it
+/// (`Scroll.thumb_v` and the others, Chrome's bars with arrow buttons at
+/// their ends) -; before, as it drew them: as long against the track -
+/// what shows of the box, shorter by a resizer's corner beside a bar
+/// alone (1.44's `track_v`, `track_h`) - as what shows is against all it
+/// holds, 18 pixels at least, and as far along it as the box is
+/// scrolled.
 const Thumb = struct { at: i32, travel: i32 };
 
-fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
+fn thumbOf(s: html.Scroll, vertical: bool, bars: bool) Thumb {
     const seen: i64 = if (vertical) s.view_height else s.view_width;
     const told: i64 = if (vertical) s.track_v else s.track_h;
     const track: i64 = if (told > 0) told else seen;
+    if (bars) {
+        const length: i64 = if (vertical) s.thumb_v else s.thumb_h;
+        if (length == 0) return .{ .at = 0, .travel = 0 };
+        const at: i64 = @as(i64, if (vertical) s.thumb_v_at else s.thumb_h_at) - @as(i64, if (vertical) s.track_v_at else s.track_h_at);
+        return .{ .at = @intCast(at), .travel = @intCast(@max(0, track - length)) };
+    }
     const whole: i64 = if (vertical) s.height else s.width;
     const most: i64 = if (vertical) s.most_y else s.most_x;
     const at: i64 = if (vertical) s.y else s.x;
@@ -105,6 +113,12 @@ fn thumbOf(s: html.Scroll, vertical: bool) Thumb {
     const travel = track - length;
     return .{ .at = @intCast(@divTrunc(travel * std.math.clamp(at, 0, most), most)), .travel = @intCast(travel) };
 }
+
+/// Chrome's bar held on an arrow or its track: a step at the press - a
+/// line, 40 pixels, for an arrow -, the next after 250 milliseconds,
+/// then one every 50.
+const repeat_first_ms = 250;
+const repeat_ms = 50;
 
 /// How many pages Backspace goes back through.
 const history_most = 8;
@@ -341,10 +355,21 @@ const View = struct {
     y: i32 = 0,
     /// The page shown has not been drawn yet: its first drawing is timed.
     fresh: bool = false,
-    /// A box's thumb held: the box, along which side, where the pointer
-    /// and the box were at the press, and how far the box goes for how
-    /// far the thumb may.
+    /// html.library 1.49's bars: arrows, the thumbs it tells,
+    /// `SetBarState`.
+    bars: bool = false,
+    /// A box's bar held: the box, the part, along which side, where the
+    /// pointer and the box were at the press, and how far the box goes
+    /// for how far the thumb may; an arrow's or a track's way, whether
+    /// the pointer is on it, when it was pressed and how many steps it
+    /// went again since.
     held: ?*const html.Node = null,
+    held_part: u32 = 0,
+    held_back: bool = false,
+    held_over: bool = false,
+    held_seconds: u32 = 0,
+    held_micros: u32 = 0,
+    held_steps: u32 = 0,
     held_vertical: bool = false,
     held_from: i32 = 0,
     held_at: i32 = 0,
@@ -576,11 +601,17 @@ const View = struct {
         return .{ .hit = hit, .x = x + v.x, .y = y + v.y };
     }
 
-    /// A click let go at (`mouse_x`, `mouse_y`) in the window: a thumb
-    /// held let go, or the link under it followed.
+    /// The button let go at (`mouse_x`, `mouse_y`): a bar's part held
+    /// let go, or the link under it followed.
     fn click(v: *View, mouse_x: i32, mouse_y: i32) void {
-        if (v.held != null) {
+        if (v.held) |held| {
             v.held = null;
+            if (v.bars) {
+                if (v.page) |p| {
+                    var damage: graphics.Rect = .{};
+                    if (v.hb.SetBarState(p, held, html.HTMLHP_CONTENT, html.HTMLBS_NONE, &damage)) v.draw();
+                }
+            }
             return;
         }
         const at = v.hitAt(mouse_x, mouse_y) orelse return;
@@ -590,10 +621,13 @@ const View = struct {
         v.follow(href);
     }
 
-    /// The button pressed at (`mouse_x`, `mouse_y`): on a box's thumb,
-    /// the thumb held; on its track, the box a page of it towards the
-    /// press, as a browser's bar goes - seven eighths of what shows.
-    fn press(v: *View, mouse_x: i32, mouse_y: i32) void {
+    /// The button pressed at (`mouse_x`, `mouse_y`) at `seconds` and
+    /// `micros`: on a box's thumb, the thumb held; on an arrow (1.49), a
+    /// line its way; on its track, the box a page of it towards the
+    /// press, as a browser's bar goes - seven eighths of what shows -;
+    /// an arrow or a track again while held (`tick`). The part held
+    /// drawn pressed.
+    fn press(v: *View, mouse_x: i32, mouse_y: i32, seconds: u32, micros: u32) void {
         v.held = null;
         const p = v.page orelse return;
         const at = v.hitAt(mouse_x, mouse_y) orelse return;
@@ -603,31 +637,97 @@ const View = struct {
         const scroller = at.hit.scroller orelse return;
         var s: html.Scroll = .{};
         if (!v.hb.NodeScroll(p, scroller, &s)) return;
-        const vertical = part == html.HTMLHP_THUMB_V or part == html.HTMLHP_TRACK_V;
-        const thumb = thumbOf(s, vertical);
+        const vertical = switch (part) {
+            html.HTMLHP_THUMB_V, html.HTMLHP_TRACK_V, html.HTMLHP_ARROW_UP, html.HTMLHP_ARROW_DOWN => true,
+            else => false,
+        };
+        const thumb = thumbOf(s, vertical, v.bars);
+        v.held = scroller;
+        v.held_part = part;
+        v.held_vertical = vertical;
+        v.held_over = true;
+        v.held_seconds = seconds;
+        v.held_micros = micros;
+        v.held_steps = 0;
+        if (v.bars and part != html.HTMLHP_TRACK_V and part != html.HTMLHP_TRACK_H) {
+            var damage: graphics.Rect = .{};
+            _ = v.hb.SetBarState(p, scroller, part, html.HTMLBS_PRESSED, &damage);
+        }
         if (part == html.HTMLHP_THUMB_V or part == html.HTMLHP_THUMB_H) {
-            v.held = scroller;
-            v.held_vertical = vertical;
             v.held_from = if (vertical) at.y else at.x;
             v.held_at = if (vertical) s.y else s.x;
             v.held_most = if (vertical) s.most_y else s.most_x;
             v.held_travel = thumb.travel;
+            v.draw();
             return;
         }
-        const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
-        const step: i32 = @max(@divTrunc(seen * 7, 8), 1);
-        const start = if (vertical) s.view_y else s.view_x;
-        const by: i32 = if ((if (vertical) at.y else at.x) < start + thumb.at) -step else step;
+        if (part == html.HTMLHP_TRACK_V or part == html.HTMLHP_TRACK_H) {
+            const start = (if (vertical) s.view_y else s.view_x) + @as(i32, @intCast(if (vertical) s.track_v_at else s.track_h_at));
+            v.held_back = (if (vertical) at.y else at.x) < start + thumb.at;
+            v.held_from = if (vertical) at.y else at.x;
+        } else {
+            v.held_back = part == html.HTMLHP_ARROW_UP or part == html.HTMLHP_ARROW_LEFT;
+        }
+        _ = v.step();
+        v.draw();
+        if (!v.bars) v.held = null;
+    }
+
+    /// The arrow or the track held gone a step its way: a line for an
+    /// arrow, a page for a track, which stops once its thumb is under the
+    /// pointer. Whether the box moved.
+    fn step(v: *View) bool {
+        const held = v.held orelse return false;
+        const p = v.page orelse return false;
+        var s: html.Scroll = .{};
+        if (!v.hb.NodeScroll(p, held, &s)) return false;
+        const vertical = v.held_vertical;
+        var by: i32 = key_step;
+        if (v.held_part == html.HTMLHP_TRACK_V or v.held_part == html.HTMLHP_TRACK_H) {
+            const seen: i32 = @intCast(if (vertical) s.view_height else s.view_width);
+            by = @max(@divTrunc(seen * 7, 8), 1);
+            if (v.bars and v.held_steps > 0) {
+                const thumb = thumbOf(s, vertical, true);
+                const start = (if (vertical) s.view_y else s.view_x) + @as(i32, @intCast(if (vertical) s.track_v_at else s.track_h_at));
+                const length: i32 = @intCast(if (vertical) s.thumb_v else s.thumb_h);
+                const before = v.held_from < start + thumb.at;
+                const after = v.held_from >= start + thumb.at + length;
+                if ((v.held_back and !before) or (!v.held_back and !after)) return false;
+            }
+        }
+        if (v.held_back) by = -by;
         var damage: graphics.Rect = .{};
-        const moved = if (vertical) v.hb.ScrollNode(p, scroller, s.x, s.y + by, &damage) else v.hb.ScrollNode(p, scroller, s.x + by, s.y, &damage);
+        return if (vertical) v.hb.ScrollNode(p, held, s.x, s.y + by, &damage) else v.hb.ScrollNode(p, held, s.x + by, s.y, &damage);
+    }
+
+    /// A tick at `seconds` and `micros` with an arrow or a track held and
+    /// the pointer on it: the steps due since the press, after 250
+    /// milliseconds one every 50, as Chrome's bar goes.
+    fn tick(v: *View, seconds: u32, micros: u32) void {
+        if (v.held == null or !v.held_over or !v.bars) return;
+        if (v.held_part == html.HTMLHP_THUMB_V or v.held_part == html.HTMLHP_THUMB_H) return;
+        const ms = (@as(i64, seconds) - v.held_seconds) * 1000 + @divTrunc(@as(i64, micros) - v.held_micros, 1000);
+        if (ms < repeat_first_ms) return;
+        const due: u32 = @intCast(@min(@divTrunc(ms - repeat_first_ms, repeat_ms) + 1, 1000));
+        var moved = false;
+        while (v.held_steps < due) : (v.held_steps += 1) {
+            if (v.step()) moved = true;
+        }
         if (moved) v.draw();
     }
 
     /// The pointer moved to (`mouse_x`, `mouse_y`) with a thumb held: the
-    /// box as far along what it holds as the thumb is along its track.
+    /// box as far along what it holds as the thumb is along its track;
+    /// with an arrow or a track held, whether it is still on it.
     fn drag(v: *View, mouse_x: i32, mouse_y: i32) void {
         const held = v.held orelse return;
         const p = v.page orelse return;
+        if (v.held_part != html.HTMLHP_THUMB_V and v.held_part != html.HTMLHP_THUMB_H) {
+            const at = v.hitAt(mouse_x, mouse_y);
+            v.held_over = at != null and at.?.hit.scroller == held and at.?.hit.part == v.held_part;
+            if (v.held_over and (v.held_part == html.HTMLHP_TRACK_V or v.held_part == html.HTMLHP_TRACK_H)) v.held_from = if (v.held_vertical) at.?.y else at.?.x;
+            return;
+        }
         if (v.held_travel <= 0) return;
         const left: i32 = @intCast(wattr(v.ib, v.window, wn.WA_BorderLeft));
         const top: i32 = @intCast(wattr(v.ib, v.window, wn.WA_BorderTop));
@@ -785,7 +885,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .{ .tag = wn.WA_SizeGadget, .data = 1 },
         .{ .tag = wn.WA_DragBar, .data = 1 },
         .{ .tag = wn.WA_Activate, .data = 1 },
-        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_CLOSEWINDOW | wn.IDCMP_NEWSIZE | wn.IDCMP_RAWKEY | wn.IDCMP_MOUSEWHEEL | wn.IDCMP_MOUSEBUTTONS | wn.IDCMP_MOUSEMOVE },
+        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_CLOSEWINDOW | wn.IDCMP_NEWSIZE | wn.IDCMP_RAWKEY | wn.IDCMP_MOUSEWHEEL | wn.IDCMP_MOUSEBUTTONS | wn.IDCMP_MOUSEMOVE | wn.IDCMP_INTUITICKS },
         // The pointer's moves told, to drag a box's thumb.
         .{ .tag = wn.WA_ReportMouse, .data = 1 },
         .{},
@@ -820,6 +920,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .layer = @ptrFromInt(wattr(ib, window, wn.WA_Layer)),
         .look = if (argv[arg_standard] != 0) html.HTMLLOOK_STANDARD else html.HTMLLOOK_SYSTEM,
         .hook = .{ .fetch = fetch, .release = release },
+        .bars = html_lib.revision >= 49 or html_lib.version > html.HTML_VERSION,
     };
     v.hook.data = v;
     defer v.close();
@@ -854,6 +955,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             const code = im.code;
             const mouse_x = im.mouse_x;
             const mouse_y = im.mouse_y;
+            const seconds = im.seconds;
+            const micros = im.micros;
             ib.ReplyIMsg(im);
             switch (class) {
                 wn.IDCMP_CLOSEWINDOW => return dos.RETURN_OK,
@@ -861,11 +964,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                 wn.IDCMP_RAWKEY => if (!v.key(code)) return dos.RETURN_OK,
                 wn.IDCMP_MOUSEWHEEL => v.wheel(mouse_x, mouse_y, wn.wheelDown(code)),
                 wn.IDCMP_MOUSEBUTTONS => switch (code) {
-                    wn.SELECTDOWN => v.press(mouse_x, mouse_y),
+                    wn.SELECTDOWN => v.press(mouse_x, mouse_y, seconds, micros),
                     wn.SELECTUP => v.click(mouse_x, mouse_y),
                     else => {},
                 },
                 wn.IDCMP_MOUSEMOVE => v.drag(mouse_x, mouse_y),
+                wn.IDCMP_INTUITICKS => v.tick(seconds, micros),
                 else => {},
             }
         }

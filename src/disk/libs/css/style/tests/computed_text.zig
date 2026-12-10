@@ -512,6 +512,21 @@ fn hyphenateCharacter(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+/// The three as `auto` or a number, the third left out where it is the
+/// second's, and then a second `auto` (1.24).
+fn hyphenateLimitChars(out: *Writer, style: *const css.Style) Error!Written {
+    const l = style.text.hyphenate_limit_chars;
+    var list = [3]u16{ l.word, l.before, l.after };
+    var n: usize = 3;
+    if (list[2] == list[1]) n = 2;
+    if (n == 2 and list[1] == 0) n = 1;
+    for (list[0..n], 0..) |v, i| {
+        if (i > 0) try out.writeByte(' ');
+        if (v == 0) try out.writeAll("auto") else try out.print("{d}", .{v});
+    }
+    return .written;
+}
+
 fn underlinePosition(out: *Writer, style: *const css.Style) Error!Written {
     const p = style.text.text_underline_position;
     var any = false;
@@ -2367,6 +2382,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "line-break", keywordOf("text", "line_break") },
     .{ "hyphens", keywordOf("text", "hyphens") },
     .{ "hyphenate-character", &hyphenateCharacter },
+    .{ "hyphenate-limit-chars", &hyphenateLimitChars },
     .{ "text-rendering", keywordOf("text", "text_rendering") },
     .{ "text-underline-position", &underlinePosition },
     .{ "text-underline-offset", &underlineOffset },

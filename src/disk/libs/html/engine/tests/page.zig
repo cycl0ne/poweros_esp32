@@ -50,6 +50,8 @@ pub const HostStyler = struct {
         .stylePseudo = stylePseudo,
         .styleOver = styleOver,
         .leave = leave,
+        .enterShadowTree = enterShadowTree,
+        .leaveShadowTree = leaveShadowTree,
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
@@ -65,13 +67,14 @@ pub const HostStyler = struct {
         return @ptrCast(@alignCast(c));
     }
 
-    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) ?*css.Sheet {
         const sheet = css_module.sheet.parse(cm, bytes, .{
             .origin = switch (origin) {
                 .user_agent => .user_agent,
                 .user => .user,
                 .author => .author,
             },
+            .tree = in_tree,
             .address = if (address) |a| mem.span(a) else null,
             .media = media,
         }) catch return null;
@@ -138,6 +141,13 @@ pub const HostStyler = struct {
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
+    }
+    fn enterShadowTree(_: *anyopaque, c: *css.Cascade) bool {
+        cascadeOf(c).enterShadow(null) catch return false;
+        return true;
+    }
+    fn leaveShadowTree(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leaveShadow();
     }
     fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
         cascadeOf(c).reset(settingsOf(settings));
@@ -276,6 +286,7 @@ const Laid = struct {
     styler: HostStyler = .{},
     fixed: seam.Fixed = .{},
     pictures: HostPictures = .{},
+    hyphenation: HostHyphenation = .{},
 
     fn init(laid: *Laid, html: []const u8, width: u32, height: u32) !void {
         try laid.initWith(html, width, height, .{});
@@ -286,11 +297,16 @@ const Laid = struct {
         dark: bool = false,
         /// The fonts' gap between lines (`seam.Fixed.gap`).
         gap: i32 = 0,
+        /// Words hyphenated as `HostHyphenation` has them.
+        hyphenation: bool = false,
+        /// A space and an `A` set closer (`seam.Fixed.kerning`).
+        kerning: i32 = 0,
     };
 
     fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with: With) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
         laid.fixed.gap = with.gap;
+        laid.fixed.kerning = with.kerning;
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
@@ -301,6 +317,7 @@ const Laid = struct {
             .system = with.system,
             .pictures = laid.pictures.pictures(),
             .paths = HostPaths.paths(),
+            .hyphenation = if (with.hyphenation) laid.hyphenation.hyphenation() else null,
         });
         errdefer laid.page.destroy();
         try laid.page.layOut(width, height);
@@ -663,6 +680,24 @@ fn lineTexts(lines: *const box_mod.Lines, buf: []u8) []const u8 {
     return buf[0..n];
 }
 
+test "a space kerned with the letters next to it, at a line's end too, as Chrome sets them" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 54px }</style>
+        \\<div>xx AAAA BB</div>
+        \\<div style="width: 53px">xx AAAA BB</div>
+        \\<div>xx <b>AAAA</b> BB</div>
+    , 400, 300, .{ .kerning = 64 });
+    defer laid.deinit();
+    var buf: [64]u8 = undefined;
+    // `xx AAAA` is 56 pixels, 54 with its space before `A` and its `A`
+    // before the space that hangs a pixel closer each.
+    try testing.expectEqualStrings("xx AAAA / BB", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("xx / AAAA / BB", lineTexts(linesOf(&laid, 1), &buf));
+    // Text in another font is set apart, kerned with none of it.
+    try testing.expectEqualStrings("xx / AAAA / BB", lineTexts(linesOf(&laid, 2), &buf));
+}
+
 test "a justified line spread at its spaces, its last line not" {
     var laid: Laid = undefined;
     try laid.init(
@@ -966,6 +1001,235 @@ test "hyphens: a line broken at a soft hyphen ends with a hyphen" {
     defer out.deinit(memory_mod.test_memory);
     try laid.page.text(.{ .node = text, .offset = 0 }, .{ .node = text, .offset = 14 }, &out);
     try testing.expectEqualStrings("aa\u{AD}bb\u{AD}cc\u{AD}dd", out.items());
+}
+
+/// The host's hyphenation for the tests: the places of a few words, as
+/// their hyphens have them, in English and German alone - a language
+/// from `en` or `de` on -, any case; at least `before` letters before a
+/// place and `after` after it.
+const HostHyphenation = struct {
+    /// The words asked about, and the limits asked last.
+    asked: u32 = 0,
+    before: u32 = 0,
+    after: u32 = 0,
+
+    const words = [_][]const u8{ "ex-am-ple", "am-ple", "hy-phen-ation", "hy-phen-at-ed", "phe-nat-ed", "a-ban-don" };
+
+    fn hyphenation(h: *HostHyphenation) seam.Hyphenation {
+        return .{ .context = h, .vtable = &.{ .hyphenate = hyphenate } };
+    }
+
+    fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        const h: *HostHyphenation = @ptrCast(@alignCast(context));
+        h.asked += 1;
+        h.before = before;
+        h.after = after;
+        @memset(points[0..word.len], 0);
+        if (!std.ascii.startsWithIgnoreCase(language, "en") and !std.ascii.startsWithIgnoreCase(language, "de")) return 0;
+        for (words) |known| {
+            var letters: [32]u8 = undefined;
+            var n: usize = 0;
+            for (known) |ch| {
+                if (ch == '-') continue;
+                letters[n] = ch;
+                n += 1;
+            }
+            if (!std.ascii.eqlIgnoreCase(letters[0..n], word)) continue;
+            var count: u32 = 0;
+            var at: usize = 0;
+            for (known, 0..) |ch, i| {
+                if (ch != '-') {
+                    at += 1;
+                    continue;
+                }
+                if (i == 0 or at < before or n - at < after) continue;
+                points[at] = 1;
+                count += 1;
+            }
+            return count;
+        }
+        return 0;
+    }
+};
+
+test "hyphens: auto breaks the word that overflows its line at its last place that fits" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><html lang=en><style>body { margin: 0 } div { hyphens: auto; width: 64px }</style>
+        \\<div style="width: 104px">aa example bb</div>
+        \\<div>aa example bb</div>
+        \\<div style="width: 56px">aa example bb</div>
+        \\<div style="width: 16px">example bb</div>
+        \\<div style="width: 48px">aaaaa example bb</div>
+        \\<div style="width: 40px">example</div>
+        \\<div>aa example</div>
+        \\<div style="width: 8px">hyphenated</div>
+        \\<div style="width: 8px">abandon</div>
+        \\<div style="width: 40px">(example), bb</div>
+        \\<div style="width: 40px">&#x201C;example&#x201D; bb</div>
+        \\<div style="width: 40px">example&#x2019;s bb</div>
+        \\<div style="width: 40px">aa Example bb</div>
+        \\<div lang=de style="width: 40px">aa Example bb</div>
+        \\<div lang=EN-gb style="width: 40px">aa example bb</div>
+        \\<div lang=fr style="width: 40px">aa example bb</div>
+        \\<div style="width: 40px"><span lang=de><span>example</span> bb</span></div>
+        \\<div style="width: 40px; hyphens: manual">aa example bb</div>
+        \\<div style="width: 40px; hyphens: none">aa ex&shy;am&shy;ple bb</div>
+        \\<div style="width: 40px">aa ex&shy;ample bb</div>
+        \\<div style="width: 40px; white-space: nowrap">example bb</div>
+        \\<div style="width: 16px; overflow-wrap: break-word">example bb</div>
+        \\<div style="width: 40px">exam<b>ple</b> bb</div>
+        \\<div style="width: 40px">aa <span style="hyphens: manual">example</span> bb</div>
+        \\<div>aa <span>example</span></div>
+        \\<div>aa<span> example</span></div>
+        \\<div style="width: 40px; text-transform: uppercase">aa example bb</div>
+        \\<div style="width: 40px; text-transform: lowercase">aa Example bb</div>
+        \\<div style="width: 40px; word-break: break-all">aa example bb</div>
+    , 400, 1400, .{ .hyphenation = true });
+    defer laid.deinit();
+    const expected = [_][]const u8{
+        // A word that fits is not broken.
+        "aa example bb",
+        // One that overflows at its last place where it fits with its
+        // hyphen.
+        "aa exam- / ple bb",
+        "aa ex- / ample / bb",
+        // Where none fits and the line has nowhere else to break: at the
+        // first, past the room.
+        "ex- / am- / ple / bb",
+        // Else on the next line, broken there.
+        "aaaaa / exam- / ple bb",
+        // The last word alone on its line, but not after another.
+        "exam- / ple",
+        "aa / example",
+        // Never fewer than three letters after a hyphen, nor than two
+        // before it; the rest of a word broken is hyphenated as a word of
+        // its own (`phe-nat-ed`, not `hy-phen-at-ed`'s places).
+        "hy- / phe- / nated",
+        "aban- / don",
+        // Punctuation and quotes read past.
+        "(ex- / am- / ple), / bb",
+        "\u{201C}ex- / am- / ple\u{201D} / bb",
+        // A word with an apostrophe has no letters the patterns know.
+        "example\u{2019}s / bb",
+        // English words with a capital are not broken, German ones are.
+        "aa / Example / bb",
+        "aa / Exam- / ple / bb",
+        "aa / exam- / ple / bb",
+        // A language with no patterns.
+        "aa / example / bb",
+        // The language of the nearest element with a `lang`.
+        "exam- / ple / bb",
+        // `manual` and `none` as they were.
+        "aa / example / bb",
+        "aa / ex\u{AD}am\u{AD}ple / bb",
+        // The part after a soft hyphen a word of its own.
+        "aa / ex\u{AD}am- / ple / bb",
+        // Text that does not wrap.
+        "example bb",
+        // Where nothing fits, a word that may break does so.
+        "ex / am / pl / e / bb",
+        // A word across inline boxes, broken inside one: not where they
+        // meet.
+        "ex- / ample / bb",
+        "aa / example / bb",
+        // The last word after an inline box's edge, as the first of its
+        // text, is broken; after a space in it, not.
+        "aa exam- / ple",
+        "aa / example",
+        // In English a capital is looked for as the text is shown.
+        "AA / EXAMPLE / BB",
+        "aa / exam- / ple / bb",
+        // Where any letter may end a line, none is hyphenated.
+        "aa ex / ample / bb",
+    };
+    var buf: [256]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // The limits are at least Chrome's patterns': two before, three after.
+    try testing.expectEqual(@as(u32, 2), laid.hyphenation.before);
+    try testing.expectEqual(@as(u32, 3), laid.hyphenation.after);
+    // The hyphen ends the line in the text's font, past its letters.
+    const broken = linesOf(&laid, 1);
+    const hyphen = broken.fragments[broken.lines[0].first + broken.lines[0].count - 1];
+    try testing.expect(hyphen.hyphen);
+    try testing.expectEqual(@as(i32, 7 * 8 * 64), hyphen.x);
+}
+
+test "hyphens: auto - the limits, the least width, and a page with no language" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { hyphens: auto; width: 8px }</style>
+        \\<div lang=en-us>example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: 8">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 2 2">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 3 2">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 2 4">example</div>
+        \\<div lang=en-us style="hyphenate-limit-chars: auto 3 4">example</div>
+        \\<div>example</div>
+        \\<div lang="">example</div>
+        \\<div lang=en style="width: min-content">aa hyphenation bb</div>
+        \\<div lang=en style="width: min-content; hyphenate-character: '=='">example</div>
+        \\<div style="width: min-content">hyphenation</div>
+    , 400, 900, .{ .hyphenation = true });
+    defer laid.deinit();
+    const expected = [_][]const u8{
+        "ex- / am- / ple",
+        "example",
+        "ex- / am- / ple",
+        "exam- / ple",
+        "ex- / ample",
+        "example",
+        // No language, nothing to hyphenate by.
+        "example",
+        "example",
+    };
+    var buf: [256]u8 = undefined;
+    for (expected, 0..) |text, index| {
+        try testing.expectEqualStrings(text, lineTexts(linesOf(&laid, index), &buf));
+    }
+    // The least width: the widest piece, its hyphen with it.
+    var sized = laid.page.root.?.first.?.first.?;
+    for (0..8) |_| sized = sized.next.?;
+    try testing.expectEqual(@as(i32, 5 * 8 * 64), sized.width);
+    try testing.expectEqual(@as(i32, 4 * 8 * 64), sized.next.?.width);
+    try testing.expectEqual(@as(i32, 11 * 8 * 64), sized.next.?.next.?.width);
+}
+
+test "hyphens: auto in the document's language, as its content-language says" {
+    const pages = [_]struct { head: []const u8, lines: []const u8 }{
+        .{ .head = "<meta http-equiv=content-language content=de>", .lines = "exam- / ple" },
+        .{ .head = "<meta http-equiv=Content-Language content=' en-GB '>", .lines = "exam- / ple" },
+        // A list of languages names none; an element's `lang`, even an
+        // empty one, comes first.
+        .{ .head = "<meta http-equiv=content-language content='de, en'>", .lines = "example" },
+        .{ .head = "<html lang=''><meta http-equiv=content-language content=de>", .lines = "example" },
+        .{ .head = "<html lang=fr><meta http-equiv=content-language content=de>", .lines = "example" },
+    };
+    var source: [512]u8 = undefined;
+    var buf: [256]u8 = undefined;
+    for (pages) |page| {
+        const html = try std.fmt.bufPrint(&source, "<!DOCTYPE html>{s}<style>body {{ margin: 0 }} div {{ hyphens: auto; width: 40px }}</style><div>example</div>", .{page.head});
+        var laid: Laid = undefined;
+        try laid.initWith(html, 400, 600, .{ .hyphenation = true });
+        defer laid.deinit();
+        try testing.expectEqualStrings(page.lines, lineTexts(linesOf(&laid, 0), &buf));
+    }
+}
+
+test "hyphens: auto with no hyphenation is manual" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><html lang=en><style>body { margin: 0 } div { hyphens: auto; width: 40px }</style>
+        \\<div>aa example bb</div>
+        \\<div>aa ex&shy;ample bb</div>
+    , 400, 600);
+    defer laid.deinit();
+    var buf: [256]u8 = undefined;
+    try testing.expectEqualStrings("aa / example / bb", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("aa / ex\u{AD}- / ample / bb", lineTexts(linesOf(&laid, 1), &buf));
+    try testing.expectEqual(@as(u32, 0), laid.hyphenation.asked);
 }
 
 test "text-wrap: balance evens a block's lines, pretty leaves no word alone at the end" {
@@ -2082,6 +2346,43 @@ fn drawnItem(laid: *Laid, text: []const u8) ?paint.Item {
     return null;
 }
 
+test "text-wrap: balance in a block a clamp cuts balances the lines the clamp keeps, as Blink does; pretty keeps them greedy" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px } div { width: 120px; line-clamp: 2 }</style>
+        \\<div style="text-wrap: balance">1 2 3 4 5 6 7 8 9 0 1 2 3456789012345678901234</div>
+        \\<div style="text-wrap: pretty">1 2 3 4 5 6 7 8 9 0 1 2 3456789012345678901234</div>
+    , 400, 300);
+    defer laid.deinit();
+    var buf: [256]u8 = undefined;
+    // Fifteen characters a line: greedy, eight numbers and four before
+    // the long word; the two lines kept balanced among themselves, the
+    // ellipsis after them not counted.
+    try testing.expectEqualStrings("1 2 3 4 5 6 / 7 8 9 0 1 2 / 3456789012345678901234", lineTexts(linesOf(&laid, 0), &buf));
+    try testing.expectEqualStrings("1 2 3 4 5 6 7 8 / 9 0 1 2 / 3456789012345678901234", lineTexts(linesOf(&laid, 1), &buf));
+}
+
+test "a line with text read from right to left painted in the order its fragments stand (paint.visualOrder); one all of left to right as it comes" {
+    const F = box_mod.Fragment;
+    var order: [paint.most_in_order]u16 = undefined;
+    // Read from right to left: the text, an inline box after it standing
+    // left of it, and the box's text; from the left, the box before what
+    // is in it, which stands where it does.
+    const rtl = [_]F{
+        .{ .kind = .text, .item = 0, .x = 160 * 64, .level = 1 },
+        .{ .kind = .box, .item = 1, .x = 140 * 64 },
+        .{ .kind = .text, .item = 2, .x = 140 * 64, .level = 1 },
+    };
+    try testing.expectEqualSlices(u16, &.{ 1, 2, 0 }, paint.visualOrder(&rtl, &order).?);
+    // All of level 0: as it comes, even where a negative margin puts
+    // something left of what comes before it.
+    const ltr = [_]F{
+        .{ .kind = .text, .item = 0, .x = 40 * 64 },
+        .{ .kind = .text, .item = 1, .x = 30 * 64 },
+    };
+    try testing.expect(paint.visualOrder(&ltr, &order) == null);
+}
+
 test "line-clamp: the lines kept, an ellipsis ending the last; the block as high as they are" {
     var laid: Laid = undefined;
     try laid.init(
@@ -2181,13 +2482,18 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expectEqual(id(doc, "one"), hit.node);
     try testing.expectEqual(@as(?*const Node, s), hit.scroller);
     try testing.expectEqual(sdk_html.HTMLHP_CONTENT, hit.part);
-    // The thumb at the top - 18 pixels, the least -, the track below
-    // it, the corner between the bars.
+    // Its vertical bar 35 pixels long, less than two buttons of 18:
+    // each half of it, 17, the thumb the pixel of track between (1.49,
+    // as Chrome's); the horizontal one's arrows at its ends, its track
+    // between; the corner between the bars.
     hit = laid.page.hit(92 * 64, 21 * 64).?;
-    try testing.expectEqual(sdk_html.HTMLHP_THUMB_V, hit.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_UP, hit.part);
     try testing.expectEqual(@as(?*const Node, s), hit.scroller);
-    try testing.expectEqual(sdk_html.HTMLHP_TRACK_V, laid.page.hit(92 * 64, 46 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_THUMB_V, laid.page.hit(92 * 64, 33 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_DOWN, laid.page.hit(92 * 64, 46 * 64).?.part);
     try testing.expectEqual(sdk_html.HTMLHP_TRACK_H, laid.page.hit(40 * 64, 60 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_LEFT, laid.page.hit(5 * 64, 60 * 64).?.part);
+    try testing.expectEqual(sdk_html.HTMLHP_ARROW_RIGHT, laid.page.hit(80 * 64, 60 * 64).?.part);
     try testing.expectEqual(sdk_html.HTMLHP_CORNER, laid.page.hit(92 * 64, 58 * 64).?.part);
     // Outside it: no scroller.
     try testing.expectEqual(@as(?*const Node, null), laid.page.hit(10 * 64, 8 * 64).?.scroller);
@@ -2217,6 +2523,31 @@ test "what is under a point: the box on top, one passed through, a scroll box's 
     try testing.expectEqual(@as(i32, (16 + 50 + 1000 - 300) * 64), viewport.most_y);
     try testing.expectEqual(id(doc, "fix"), laid.page.hit(210 * 64, 110 * 64).?.node);
     try testing.expect(laid.page.hit(210 * 64, 10 * 64).?.node != id(doc, "fix"));
+}
+
+test "a gradient sized and placed in its box snapped to whole pixels, as Blink sizes a background's tiles" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<div id=g style="margin-left: 9.4px; width: 77.2px; height: 40px; background: linear-gradient(red, blue)"></div>
+        \\<div id=h style="margin-left: 9px; width: 77.8px; height: 40px; background: linear-gradient(red, blue) no-repeat; background-size: 100% 20px"></div>
+    , 400, 300);
+    defer laid.deinit();
+    const doc = laid.doc.public.node;
+    var seen: u32 = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .effect) continue;
+        const tiles = laid.page.fx.effects.items()[item.effect].tiles;
+        // 9.4 to 86.6 is 9 to 87: the gradient 78 pixels wide from the
+        // effect's corner, 9; 9 to 86.8 the same.
+        try testing.expectEqual(@as(i32, 9 * 64), item.x);
+        try testing.expectEqual(@as(i32, 78 * 64), item.width);
+        try testing.expectEqual(@as(f32, 0), tiles.x);
+        try testing.expectEqual(@as(f32, 78), tiles.gradient.width);
+        if (item.box.node == tree.findId(doc, "h").?) try testing.expectEqual(@as(f32, 20), tiles.gradient.height);
+        seen += 1;
+    }
+    try testing.expectEqual(@as(u32, 2), seen);
 }
 
 test "backgrounds local to a scroll container's content, in its scroll, and fixed to the viewport, under its shift whatever scrolls" {
@@ -2882,7 +3213,9 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
         if (item.kind == .thumb and item.box.node == byId(&laid, "v")) try testing.expectEqual(@as(i32, 45), px(item.height));
     }
     const vs = laid.page.nodeScroll(byId(&laid, "v")).?;
-    try testing.expectEqual(@as(i32, 45), px(vs.track_v));
+    // Its track between its arrows (1.49).
+    try testing.expectEqual(@as(i32, 45 - 2 * 18), px(vs.track_v));
+    try testing.expectEqual(@as(i32, 18), px(vs.track_v_at));
     try testing.expectEqual(@as(i32, 60), px(vs.view_height));
     // Over a layer in it - a box with will-change: transform -, painted
     // after it, as Blink reorders it (wpt css-ui/resize-child-will-change-transform).
@@ -2894,6 +3227,291 @@ test "forms used: a resizer (1.43) drawn as Blink draws its own - two lines acro
         if (item.kind == .rect and item.box.node == byId(&laid, "o") and item.colour == dark and grip == null) grip = i;
     }
     try testing.expect(yellow.? < grip.?);
+}
+
+test "forms used: a button's and a colour's frame (1.47) as Chrome's theme's PaintButton draws it at whole pixels - its line along its edges, its ground within, its corners as Chrome covers them -, a list's as its sheet's border 2 pixels round, a button less than 5 pixels a ground alone" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } button, input, select { position: absolute; top: 10px; margin: 0; padding: 0 }</style>
+        \\<button id=b style="left: 10px; width: 40px; height: 20px"></button><input id=c type=color style="left: 60px; width: 40px; height: 20px"><select id=l size=2 style="left: 110px; width: 40px; height: 40px"></select><button id=t style="left: 160px; width: 4px; height: 20px"></button>
+    , 400, 300);
+    defer laid.deinit();
+    const Seen = struct { top: bool = false, line: bool = false, corner: bool = false, under: bool = false, rounds: usize = 0, rects: usize = 0 };
+    var seen: [4]Seen = @splat(.{});
+    for (laid.page.display.items()) |item| {
+        if (item.kind != .rect and item.kind != .effect) continue;
+        for ([_][]const u8{ "b", "c", "l", "t" }, 0..) |id, n| {
+            if (item.box.node != byId(&laid, id)) continue;
+            // No rounded fill (a colour's swatch is its own effect).
+            if (item.kind == .effect and laid.page.fx.effects.items()[item.effect] == .round) seen[n].rounds += 1;
+            if (item.kind != .rect) continue;
+            seen[n].rects += 1;
+            const b = laid.page.nodeBox(byId(&laid, id)).?;
+            const at = [4]i32{ px(item.x) - px(b.x), px(item.y) - px(b.y), px(item.width), px(item.height) };
+            // Its line along its top past three pixels of each corner.
+            if (item.colour == 0xFF767676 and mem.eql(i32, &at, &.{ 3, 0, 34, 1 })) seen[n].top = true;
+            if (item.colour == 0xFF767676) seen[n].line = true;
+            // The pixel after its top left one: Chrome's share of the
+            // line over its share of the ground.
+            if (mem.eql(i32, &at, &.{ 1, 0, 1, 1 })) {
+                if (n < 2 and item.colour == 0xAC767676) seen[n].corner = true;
+                if (n < 2 and item.colour == 0x21EFEFEF) seen[n].under = true;
+                if (n == 2 and item.colour == 0xD9767676) seen[n].corner = true;
+                if (n == 2 and item.colour == 0x3EFFFFFF) seen[n].under = true;
+            }
+        }
+    }
+    for (seen[0..3]) |s| {
+        try testing.expect(s.top and s.corner and s.under);
+        try testing.expectEqual(@as(usize, 0), s.rounds);
+    }
+    // The narrow one: its ground, square, no line.
+    try testing.expectEqual(@as(usize, 1), seen[3].rects);
+    try testing.expect(!seen[3].line);
+    try testing.expectEqual(@as(usize, 0), seen[3].rounds);
+}
+
+test "scroll bars (1.49) as Chrome draws its own: an arrow button at each end, 18 pixels long - 12 on a thin bar, 10 thick -, the thumb on the track between as long of it as what is seen of all, 17 at least, as far along as scrolled, found the bar across; pressed darker, a page's own colour until 1.8 to 1 apart" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div.s { overflow-y: scroll; overflow-x: hidden; width: 100px; height: 150px; float: left }</style>
+        \\<div class=s id=v><div style="height: 600px"></div></div><div class=s id=m><div style="height: 450px"></div></div>
+        \\<div class=s id=t style="scrollbar-width: thin"><div style="height: 600px"></div></div>
+        \\<div class=s id=l style="height: 300px"><div style="height: 30000px"></div></div>
+        \\<div class=s id=c style="scrollbar-color: #c00000 #ffff80"><div style="height: 600px"></div></div>
+        \\<div class=s id=d style="color-scheme: dark"><div style="height: 600px"></div></div>
+        \\<div class=s id=e><div style="height: 10px"></div></div>
+        \\<div class=s id=r style="direction: rtl; overflow: scroll; width: 120px; height: 120px"><div style="width: 400px; height: 400px"></div></div>
+    , 800, 400);
+    defer laid.deinit();
+    const page = laid.page;
+    // 150 pixels of bar: arrows of 18, a track of 114, the thumb a
+    // quarter of it, 28.5 rounded.
+    var v = page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 85), px(v.view_width));
+    try testing.expectEqual(@as(i32, 114), px(v.track_v));
+    try testing.expectEqual(@as(i32, 18), px(v.track_v_at));
+    try testing.expectEqual(@as(i32, 29), px(v.thumb_v));
+    try testing.expectEqual(@as(i32, 18), px(v.thumb_v_at));
+    try testing.expectEqual(@as(i32, 0), v.thumb_h);
+    // Scrolled half way: 38 long, 38 along (Chrome: rows 257 to 294 of
+    // its track from 219).
+    _ = try page.scrollNode(byId(&laid, "m"), 0, 150 * 64);
+    const m = page.nodeScroll(byId(&laid, "m")).?;
+    try testing.expectEqual(@as(i32, 38), px(m.thumb_v));
+    try testing.expectEqual(@as(i32, 18 + 38), px(m.thumb_v_at));
+    // Thin: 10 thick, arrows of 12, a thumb of 31.5 rounded up.
+    const t = page.nodeScroll(byId(&laid, "t")).?;
+    try testing.expectEqual(@as(i32, 90), px(t.view_width));
+    try testing.expectEqual(@as(i32, 12), px(t.track_v_at));
+    try testing.expectEqual(@as(i32, 126), px(t.track_v));
+    try testing.expectEqual(@as(i32, 32), px(t.thumb_v));
+    // A long one's no shorter than 17; nothing to scroll, none.
+    try testing.expectEqual(@as(i32, 17), px(page.nodeScroll(byId(&laid, "l")).?.thumb_v));
+    try testing.expectEqual(@as(i32, 0), page.nodeScroll(byId(&laid, "e")).?.thumb_v);
+    // Found: the arrows, the thumb the bar across, the track.
+    try testing.expectEqual(html_api.HTMLHP_ARROW_UP, page.hit(u(92), u(17)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_V, page.hit(u(85), u(30)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_V, page.hit(u(99), u(46)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(92), u(47)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_ARROW_DOWN, page.hit(u(92), u(132)).?.part);
+    // Drawn: the up arrow a triangle of rows 1, 3, 5, 7 and 9 pixels
+    // from its 6th row, each about the bar's middle; the thumb 9 across
+    // from 3 in, its ends smoothed as Chrome's.
+    const Seen = struct {
+        pixels: [150][15]u32 = @splat(@splat(0)),
+        fn fill(seen: *@This(), x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+            var y = y0;
+            while (y < y1) : (y += 1) {
+                var x = x0;
+                while (x < x1) : (x += 1) {
+                    if (x >= 0 and x < 15 and y >= 0 and y < 150) seen.pixels[@intCast(y)][@intCast(x)] = colour;
+                }
+            }
+        }
+        fn of(laid_: *Laid, id_: []const u8) !*const paint.Item {
+            for (laid_.page.display.items()) |*item| {
+                if (item.kind == .thumb and item.box.node == byId(laid_, id_) and item.vertical) return item;
+            }
+            return error.TestUnexpectedResult;
+        }
+    };
+    var seen = Seen{};
+    const bar = try Seen.of(&laid, "v");
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    const widths = [_]usize{ 1, 3, 5, 7, 9 };
+    for (widths, 6..) |w, row| {
+        var count: usize = 0;
+        for (seen.pixels[row]) |c| count += @intFromBool(c == 0xFF8B8B8B);
+        try testing.expectEqual(w, count);
+        try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[row][7]);
+    }
+    try testing.expectEqual(@as(u32, 0), seen.pixels[5][7]);
+    // The thumb: rows 18 to 46, its middle full from column 3 to 11.
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[30][3]);
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[30][11]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[30][2]);
+    try testing.expectEqual(@as(u32, 0xF88B8B8B), seen.pixels[18][7]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[18][3]);
+    try testing.expectEqual(@as(u32, 0), seen.pixels[47][7]);
+    // Pressed: the thumb #636363, drawn again where the bar is; again
+    // nothing; let go, as it was.
+    const area = page.setBarState(byId(&laid, "v"), html_api.HTMLHP_THUMB_V, html_api.HTMLBS_PRESSED).?;
+    try testing.expectEqual(@as(i32, 150), px(area.height));
+    try testing.expectEqual(@as(i32, 15), px(area.width));
+    try testing.expectEqual(@as(?page_mod.Rect, null), page.setBarState(byId(&laid, "v"), html_api.HTMLHP_THUMB_V, html_api.HTMLBS_PRESSED));
+    seen = .{};
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    try testing.expectEqual(@as(u32, 0xFF636363), seen.pixels[30][7]);
+    try testing.expectEqual(@as(u32, 0xFF8B8B8B), seen.pixels[8][7]);
+    // Under the pointer: drawn as by itself.
+    try testing.expectEqual(@as(?page_mod.Rect, null), page.setBarState(byId(&laid, "v"), html_api.HTMLHP_ARROW_UP, html_api.HTMLBS_HOVER));
+    try testing.expect(page.setBarState(byId(&laid, "v"), html_api.HTMLHP_CONTENT, html_api.HTMLBS_NONE) != null);
+    // Pressed, a pressed arrow is 7 across: rows 7 to 10 of the down
+    // arrow, 7 to 1.
+    _ = page.setBarState(byId(&laid, "v"), html_api.HTMLHP_ARROW_DOWN, html_api.HTMLBS_PRESSED);
+    seen = .{};
+    paint.drawBar(bar, 0, 0, &seen, Seen.fill);
+    var pressed_rows: usize = 0;
+    for (seen.pixels[132..150]) |row| {
+        for (row) |c| {
+            if (c == 0xFF636363) {
+                pressed_rows += 1;
+                break;
+            }
+        }
+    }
+    try testing.expectEqual(@as(usize, 4), pressed_rows);
+    try testing.expectEqual(@as(u32, 0xFF636363), seen.pixels[132 + 7][4]);
+    // A page's own colours: arrows and thumb in its thumb's, the track
+    // in its track's; pressed #D86262, as Chrome blends #C00000. The
+    // dark scheme's own.
+    const c = try Seen.of(&laid, "c");
+    try testing.expectEqual(@as(u32, 0xFFC00000), c.colour);
+    try testing.expectEqual(@as(u32, 0xFFD86262), paint.pressedColour(c.box, c.colour));
+    const d = try Seen.of(&laid, "d");
+    try testing.expectEqual(@as(u32, 0xFF9F9F9F), d.colour);
+    try testing.expectEqual(@as(u32, 0xFFD1D1D1), paint.pressedColour(d.box, d.colour));
+    var track_c = false;
+    var track_d = false;
+    for (page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == byId(&laid, "c") and item.colour == 0xFFFFFF80) track_c = true;
+        if (item.kind == .rect and item.box.node == byId(&laid, "d") and item.colour == 0xFF2C2C2C) track_d = true;
+    }
+    try testing.expect(track_c and track_d);
+    v = page.nodeScroll(byId(&laid, "v")).?;
+    try testing.expectEqual(@as(i32, 29), px(v.thumb_v));
+    // Right to left: what reaches left past its scrollport to be
+    // scrolled back to, its start at the right seen first, the thumb at
+    // the end of its track (Chrome: columns 225 to 242 of its bar from
+    // 156); its vertical bar at its left.
+    const r = page.nodeScroll(byId(&laid, "r")).?;
+    try testing.expectEqual(@as(i32, 105), px(r.view_width));
+    try testing.expectEqual(@as(i32, 400), px(r.width));
+    try testing.expectEqual(@as(i32, 295), px(r.x));
+    try testing.expectEqual(@as(i32, 295), px(r.most_x));
+    try testing.expectEqual(@as(i32, 18), px(r.track_h_at));
+    try testing.expectEqual(@as(i32, 18), px(r.thumb_h));
+    try testing.expectEqual(@as(i32, 105 - 18 - 18), px(r.thumb_h_at));
+    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(r.view_x - u(7), r.view_y + u(60)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_THUMB_H, page.hit(r.view_x + u(80), r.view_y + u(110)).?.part);
+    _ = try page.scrollNode(byId(&laid, "r"), 0, 0);
+    try testing.expectEqual(@as(i32, 0), px(page.nodeScroll(byId(&laid, "r")).?.thumb_h_at - page.nodeScroll(byId(&laid, "r")).?.track_h_at));
+}
+
+test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome has them; under pre-wrap they hang past its end, drawn, not counted; collapsible ones gone" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px }</style>
+        \\<div id=p style="white-space: pre; overflow-x: auto; scrollbar-width: none">abc   </div>
+        \\<div style="white-space: pre-wrap; text-align: right"><span id=s style="background: red">abc   </span></div>
+        \\<div style="white-space: pre-wrap; text-align: justify; text-align-last: justify">a bc   </div>
+        \\<div>abc   </div>
+    , 400, 300);
+    defer laid.deinit();
+    // Six letters' room, 48 pixels: past its 40, to be scrolled to.
+    const pre = linesOf(&laid, 0);
+    try testing.expectEqual(@as(usize, 1), pre.fragments.len);
+    try testing.expectEqualStrings("abc   ", textOf(pre, 0));
+    try testing.expectEqual(@as(i32, 48), px(pre.fragments[0].width));
+    try testing.expectEqual(@as(i32, 48), px(laid.page.nodeScroll(byId(&laid, "p")).?.width));
+    // At its right: the letters against it, the spaces past it, the
+    // span's background round both.
+    const right_ = linesOf(&laid, 1);
+    var hanging: ?box_mod.Fragment = null;
+    var letters: ?box_mod.Fragment = null;
+    var span: ?box_mod.Fragment = null;
+    for (right_.fragments) |f| {
+        if (f.kind == .box) span = f;
+        if (f.kind == .text and f.hangs) hanging = f;
+        if (f.kind == .text and !f.hangs) letters = f;
+    }
+    try testing.expectEqual(@as(i32, 16), px(letters.?.x));
+    try testing.expectEqual(@as(i32, 40), px(hanging.?.x));
+    try testing.expectEqual(@as(i32, 24), px(hanging.?.width));
+    try testing.expectEqual(@as(i32, 16), px(span.?.x));
+    try testing.expectEqual(@as(i32, 48), px(span.?.width));
+    // Right to left they hang past its left (L1 puts them at the
+    // paragraph's level): wpt's eol-spaces-bidi-002, whose text has
+    // levels; these tests' has none.
+    // Justified: the space between its words takes the room, those that
+    // hang none.
+    const justified = linesOf(&laid, 2);
+    for (justified.fragments) |f| {
+        if (f.hangs) {
+            try testing.expectEqual(@as(i32, 0), f.word_spacing);
+            try testing.expectEqual(@as(i32, 40), px(f.x));
+        } else try testing.expectEqual(@as(i32, 8), px(f.word_spacing));
+    }
+    // Collapsible: none left.
+    const normal = linesOf(&laid, 3);
+    try testing.expectEqual(@as(usize, 1), normal.fragments.len);
+    try testing.expectEqualStrings("abc", textOf(normal, 0));
+}
+
+test "scrollable overflow (1.49): a flex or grid container's items with their margins, right to left too; a sticky box whose containing block scrolls held as far as that scrolls" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .f { display: flex; overflow: auto; width: 100px; height: 50px; scrollbar-width: none }
+        \\.f > div { width: 150px; flex-shrink: 0; margin: 0 10px 0 5px }</style>
+        \\<div class=f id=l><div></div></div><div class=f id=r dir=rtl><div></div></div>
+        \\<div class=g id=g style="display: grid; grid-template-columns: 150px; overflow: auto; width: 100px; scrollbar-width: none"><div style="width: 150px; margin-right: 20px"></div></div>
+        \\<div id=s style="overflow: auto; height: 100px; scrollbar-width: none"><div id=st style="position: sticky; top: 0; height: 20px"></div><div style="height: 500px"></div></div>
+    , 400, 300);
+    defer laid.deinit();
+    const page = laid.page;
+    // 5 + 150 + 10.
+    try testing.expectEqual(@as(i32, 165), px(page.nodeScroll(byId(&laid, "l")).?.width));
+    // Mirrored: its item's left margin, 10, past 150 at its right.
+    const r = page.nodeScroll(byId(&laid, "r")).?;
+    try testing.expectEqual(@as(i32, 165), px(r.width));
+    try testing.expectEqual(@as(i32, 65), px(r.x));
+    try testing.expectEqual(@as(i32, 170), px(page.nodeScroll(byId(&laid, "g")).?.width));
+    // Scrolled 300 down: the sticky box at the top of what is seen, not
+    // stopped where the scroller's own content box ends.
+    const before = (try laid.rectOf("st"))[1];
+    _ = try page.scrollNode(byId(&laid, "s"), 0, 300 * 64);
+    try testing.expectEqual(before, (try laid.rectOf("st"))[1]);
+}
+
+test "forms used: a list (1.47) scrolling down always, as Chrome's sheet has it - no room for a bar under overflow: hidden -, its options as high as its font's ascent and descent and a pixel without one, as Blink's ListBoxDefaultItemHeight" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } select { font: 10px monospace; margin: 0; vertical-align: top }</style>
+        \\<select id=e size=2></select><div><select id=h size=2 style="overflow: hidden"><option>abc</select></div><div><select id=n size=2 style="scrollbar-width: none"><option>abc</select></div>
+    , 400, 300);
+    defer laid.deinit();
+    // Its bar's track drawn with nothing to scroll.
+    var track = false;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.colour == 0xFFFCFCFC and item.box.node == byId(&laid, "e")) track = true;
+    }
+    try testing.expect(track);
+    // Two of 8 and 2 and 1, its borders.
+    try testing.expectEqual(@as(i32, 2 * (8 + 2 + 1) + 2), (try laid.rectOf("e"))[3]);
+    // No room for a bar it cannot have (css-overflow's
+    // select-size-overflow-001).
+    try testing.expectEqual((try laid.rectOf("n"))[2], (try laid.rectOf("h"))[2]);
 }
 
 test "forms used: a select's arrow keeping 16 pixels at its end whatever its font's size (1.46), as Chrome's from 10 to 40 pixels - 4 at its start -, neither under appearance: none" {
@@ -2991,7 +3609,7 @@ test "forms used: a box resized by its resizer (1.44) as Chrome resizes it - fou
     // Beside a bar alone, the corner under it.
     const vh = page.hit(u(535), u(176)).?;
     try testing.expectEqual(html_api.HTMLHP_RESIZER, vh.part);
-    try testing.expectEqual(html_api.HTMLHP_TRACK_V, page.hit(u(535), u(160)).?.part);
+    try testing.expectEqual(html_api.HTMLHP_ARROW_DOWN, page.hit(u(535), u(160)).?.part);
     // Pressed and dragged 50 across, 30 down: a content-box textarea's
     // size less its border and padding, 3 pixels each side.
     try testing.expect(!try page.resizeNode(u(right - 3), u(bottom - 3), html_api.HTMLRS_DRAG));
@@ -5956,4 +6574,252 @@ test "ruby (row 17): a level's annotations flush over bases of other sizes; an a
     }
     try testing.expect(first != base);
     try testing.expectEqual(base, annotation);
+}
+
+// --- shadow trees from markup (row 19) -------------------------------------------------
+
+const walk_mod = @import("../walk.zig");
+
+/// The element `id` of a page, in its shadow trees too: the first in
+/// shadow-including tree order.
+fn deepId(laid: *Laid, id: []const u8) *const Node {
+    const top = laid.doc.public.node;
+    var at: ?*const Node = top;
+    while (at) |n| : (at = walk_mod.nextIncludingShadows(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        if (mem.eql(u8, tree.attributeValue(n, "id") orelse continue, id)) return n;
+    }
+    std.debug.print("no #{s}\n", .{id});
+    unreachable;
+}
+
+fn expectDeepRect(laid: *Laid, id: []const u8, expected: [4]i32) !void {
+    const r = laid.page.nodeBox(deepId(laid, id)) orelse {
+        std.debug.print("#{s}: no box\n", .{id});
+        return error.NoBox;
+    };
+    const got = [4]i32{ px(r.x), px(r.y), px(r.width), px(r.height) };
+    if (!mem.eql(i32, &got, &expected)) {
+        std.debug.print("#{s}: {any}, expected {any}\n", .{ id, got, expected });
+        return error.TestExpectedEqual;
+    }
+}
+
+/// The style the element `id` was last styled in.
+fn styleOf(laid: *Laid, id: []const u8) *const css.Style {
+    return laid.page.records.get(deepId(laid, id)).?.style;
+}
+
+fn expectInk(laid: *Laid, id: []const u8, argb: u32) !void {
+    const got = styleOf(laid, id).text.color.argb;
+    if (got != argb) {
+        std.debug.print("#{s}: colour {x}, expected {x}\n", .{ id, got, argb });
+        return error.TestExpectedEqual;
+    }
+}
+
+test "shadow trees from markup: the flat tree laid out - a shadow tree in place of its host's children, its slots filled, a fallback where none is assigned, a child assigned to no slot not shown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } div { width: 200px }</style>
+        \\<div id=h><template shadowrootmode=open><p id=top style="margin: 0">top</p><slot name=a>fallback A</slot><slot>fallback D</slot><slot name=x><b id=fb>fb</b></slot></template><span id=la slot=a>light A</span><span id=no slot=nowhere>gone</span></div>
+        \\<div id=w><template shadowrootmode=open><slot>fallback</slot></template>
+        \\  </div><div id=e><template shadowrootmode=open><slot>fallback</slot></template><!-- a comment --></div><p id=after style="margin: 0">after</p>
+    , 400, 300);
+    defer laid.deinit();
+    try expectDeepRect(&laid, "top", .{ 0, 0, 200, 16 });
+    // The slots of `display: contents`: what they show on one line.
+    try expectDeepRect(&laid, "la", .{ 0, 16, 56, 16 });
+    try expectDeepRect(&laid, "fb", .{ 136, 16, 16, 16 });
+    try expectRect(&laid, "h", .{ 0, 0, 200, 32 });
+    try testing.expect(laid.page.nodeBox(byId(&laid, "no")) == null);
+    // White space alone is assigned to the default slot, and hides its
+    // fallback (as Chrome has it); a comment is not.
+    try expectRect(&laid, "w", .{ 0, 32, 200, 0 });
+    try expectRect(&laid, "e", .{ 0, 32, 200, 16 });
+    try expectRect(&laid, "after", .{ 0, 48, 400, 16 });
+    var out: memory_mod.List(u8) = .{};
+    defer out.deinit(memory_mod.test_memory);
+    try laid.page.text(.{}, .{}, &out);
+    try testing.expectEqualStrings("top\nlight Afallback Dfb\nfallback\nafter", out.items());
+    // From a light text before a shadow tree's text to one after it.
+    try laid.page.text(.{ .node = byId(&laid, "la").first.?, .offset = 6 }, .{ .node = deepId(&laid, "fb").first.?, .offset = 1 }, &out);
+    try testing.expectEqualStrings("Afallback Df", out.items());
+}
+
+test "shadow trees from markup: each styled by its own sheets - :host, ::slotted(), ::part() -, inheriting along the flat tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } p { color: rgb(255, 0, 0); margin: 0 } #h::part(lbl) { color: rgb(0, 0, 255) } #h { color: rgb(1, 2, 3) }</style>
+        \\<div id=h><template shadowrootmode=open><style>:host { display: block; height: 50px; color: rgb(9, 9, 9) } p { color: rgb(0, 128, 0) } ::slotted(span) { color: rgb(0, 0, 255) } span { color: rgb(255, 0, 0) } div { color: rgb(4, 5, 6) }</style><p id=sp>inner</p><span id=pt part=lbl>part</span><div id=wrap><slot></slot></div><i id=si>i</i></template><span id=ls>slotted</span><em id=le>em</em></div><p id=dp>doc</p>
+    , 400, 300);
+    defer laid.deinit();
+    // The tree's own `p`, not the document's; the document's `p` not the
+    // tree's.
+    try expectInk(&laid, "sp", 0xFF008000);
+    try expectInk(&laid, "dp", 0xFFFF0000);
+    // The document's rule over `:host`'s for normal declarations; what
+    // only `:host` sets. The tree's `p` keeps its margin, which the
+    // host's top takes.
+    try expectInk(&laid, "h", 0xFF010203);
+    try expectRect(&laid, "h", .{ 0, 16, 400, 50 });
+    try expectInk(&laid, "si", 0xFF010203);
+    // `::slotted(span)`, not the tree's `span`; an element in a slot
+    // inherits from the slot, and the slot from what it is in there.
+    try expectInk(&laid, "ls", 0xFF0000FF);
+    try expectInk(&laid, "le", 0xFF040506);
+    // The document's `::part()` over the tree's own rule.
+    try expectInk(&laid, "pt", 0xFF0000FF);
+}
+
+test "shadow trees from markup: a shadow tree in a shadow tree, a slot put in a slot, a sheet of each tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .x { font-size: 8px }</style>
+        \\<div id=outer><template shadowrootmode=open><style>.x { color: rgb(0, 128, 0) } div { color: rgb(1, 1, 1) }</style><div id=inner><template shadowrootmode=open><style>::slotted(*) { font-size: 32px } div { color: rgb(2, 2, 2) }</style><div id=in>[<slot></slot>]</div></template><slot id=os></slot></div></template><b id=lb class=x>light</b></div>
+    , 400, 300);
+    defer laid.deinit();
+    // The outer tree's `.x` is not the light `b`'s; the inner tree's
+    // `::slotted()` reaches it through the slot put in its slot, over
+    // the document's `.x` (both normal: the document's wins).
+    try expectInk(&laid, "lb", 0xFF020202);
+    try testing.expectEqual(@as(f32, 8), styleOf(&laid, "lb").font.size);
+    try expectInk(&laid, "inner", 0xFF010101);
+    try expectInk(&laid, "in", 0xFF020202);
+    try expectDeepRect(&laid, "lb", .{ 8, 7, 20, 8 });
+    try testing.expectEqual(@as(u32, 2), laid.page.trees.count);
+}
+
+test "shadow trees from markup: counters and lists along the flat tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { counter-reset: c } p { counter-increment: c } p::before { content: counter(c) ". " }</style>
+        \\<div id=h><template shadowrootmode=open><style>p { counter-increment: c } p::before { content: counter(c) ": " }</style><p>s</p><slot name=b></slot><slot name=a></slot><ol start=5><slot name=li></slot></ol></template><p slot=a>a</p><p slot=b>b</p><li slot=li>one</li><li slot=li>two</li></div><p>after</p>
+    , 400, 300);
+    defer laid.deinit();
+    try expectTexts(&laid, &.{ "1: ", "2. ", "3. ", "5. ", "6. ", "4. " });
+}
+
+test "shadow trees from markup: :hover, :focus and :focus-within up the flat tree - a host has the focus of its shadow tree, but does not show it -, styled again as laid out whole" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } #h:hover { background-color: rgb(0, 255, 0) } #h:focus { color: rgb(0, 0, 255) } #h:focus-visible { outline: 3px solid red }
+        \\#h:focus-within { border-color: rgb(1, 2, 3) } #h { border: 1px solid black } #l:hover { color: rgb(255, 0, 0) }</style>
+        \\<div id=h><template shadowrootmode=open><style>slot:hover { color: rgb(0, 128, 0) } :host(:hover) { text-decoration: underline }</style><span id=sx>x</span><slot id=sl></slot><input id=f></template><b id=l>l</b><input id=lf></div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    const hover = state_bits.HTMLSTATE_HOVER;
+    // The pointer over the shadow tree's own text: the host hovered, the
+    // slot not.
+    try testing.expect(try laid.page.setState(deepId(&laid, "sx"), hover, hover));
+    try testing.expectEqual(@as(u32, 0xFF00FF00), styleOf(&laid, "h").background.color.argb);
+    try expectInk(&laid, "sl", 0xFF000000);
+    // The light `b` in the slot: it, its slot and the host hovered.
+    try testing.expect(try laid.page.setState(byId(&laid, "l"), hover, hover));
+    try expectInk(&laid, "l", 0xFFFF0000);
+    try expectInk(&laid, "sl", 0xFF008000);
+    try testing.expectEqual(@as(u32, 0xFF00FF00), styleOf(&laid, "h").background.color.argb);
+    try testing.expect(try laid.page.setState(byId(&laid, "l"), hover, 0));
+    try testing.expectEqual(@as(u32, 0), styleOf(&laid, "h").background.color.argb & 0xFF000000);
+    // The focus on a field in a slot: the host has `:focus-within`
+    // alone.
+    const focus = state_bits.HTMLSTATE_FOCUS;
+    _ = try laid.page.setState(byId(&laid, "lf"), focus, focus);
+    try expectInk(&laid, "h", 0xFF000000);
+    try testing.expectEqual(@as(u32, 0xFF010203), styleOf(&laid, "h").edges.border_color[0].argb);
+    // The focus in the shadow tree: the host has `:focus` and
+    // `:focus-within`, not `:focus-visible`.
+    _ = try laid.page.setState(deepId(&laid, "f"), focus, focus);
+    try expectInk(&laid, "h", 0xFF0000FF);
+    try testing.expectEqual(@as(u32, 0xFF010203), styleOf(&laid, "h").edges.border_color[0].argb);
+    try testing.expectEqual(css.OutlineStyle.none, styleOf(&laid, "h").effects.outline_style);
+    // As the page laid out whole with the same states.
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    whole.page.user.focus = deepId(&whole, "f");
+    // A text field shows its focus (`:focus-visible`), however given.
+    try testing.expect(laid.page.user.focus_visible);
+    whole.page.user.focus_visible = true;
+    try whole.page.layOut(400, 300);
+    try testing.expectEqual(drawnHash(whole.page), drawnHash(laid.page));
+}
+
+test "shadow trees from markup: Tab goes through each shadow tree in its host's place, a slot's elements in the slot's, a host that delegates the focus to its first field" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><a id=a href=x>a</a><input id=b tabindex=1>
+        \\<div id=h><template shadowrootmode=open><input id=s1><slot></slot><input id=s2><input id=s3 tabindex=2></template><input id=l1></div>
+        \\<div id=d><template shadowrootmode=open shadowrootdelegatesfocus><span id=dt>text</span><input id=t1><input id=t2></template></div>
+        \\<div id=e tabindex=0><template shadowrootmode=open><input id=u1></template></div>
+        \\<div id=n tabindex=-1><template shadowrootmode=open><input id=skipped></template></div><input id=z>
+    , 400, 300);
+    defer laid.deinit();
+    // As Chrome goes: `b, a, s3, s1, l1, s2, t1, t2, e, u1, z`.
+    const order = [_][]const u8{ "b", "a", "s3", "s1", "l1", "s2", "t1", "t2", "e", "u1", "z", "b" };
+    for (order) |id| {
+        _ = try laid.page.key(html_api.HTMLKEY_TAB);
+        try testing.expectEqual(deepId(&laid, id), laid.page.user.focus.?);
+    }
+    // A press on the text of a host that delegates the focus: its first
+    // field; the field it has kept, where it has one already.
+    const dt = deepId(&laid, "dt");
+    const r = laid.page.nodeBox(dt).?;
+    _ = try laid.page.activate(dt.first.?, r.x + 1, r.y + 1);
+    try testing.expectEqual(deepId(&laid, "t1"), laid.page.user.focus.?);
+    _ = try laid.page.key(html_api.HTMLKEY_TAB);
+    try testing.expectEqual(deepId(&laid, "t2"), laid.page.user.focus.?);
+    _ = try laid.page.activate(dt.first.?, r.x + 1, r.y + 1);
+    try testing.expectEqual(deepId(&laid, "t2"), laid.page.user.focus.?);
+}
+
+test "shadow trees from markup: the focus a host delegates - to the field in its tree that says autofocus, through a host in it that delegates it too, past one not shown" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><div id=d><template shadowrootmode=open shadowrootdelegatesfocus><span id=dt>text</span><input id=t1><input id=t2 autofocus></template></div>
+        \\<div id=o><template shadowrootmode=open shadowrootdelegatesfocus><span id=ot>text</span><input id=hidden style="display: none"><div id=i><template shadowrootmode=open shadowrootdelegatesfocus><input id=deep></template></div><input id=after></template></div>
+    , 400, 300);
+    defer laid.deinit();
+    for ([_][2][]const u8{ .{ "dt", "t2" }, .{ "ot", "deep" } }) |c| {
+        const n = deepId(&laid, c[0]);
+        const r = laid.page.nodeBox(n).?;
+        _ = try laid.page.activate(n.first.?, r.x + 1, r.y + 1);
+        try testing.expectEqual(deepId(&laid, c[1]), laid.page.user.focus.?);
+    }
+}
+
+test "shadow trees from markup: a host that delegates the focus through thirty hosts in each other that delegate it, none of them with a field: each searched once" {
+    var markup: std.ArrayList(u8) = .empty;
+    defer markup.deinit(testing.allocator);
+    const a = testing.allocator;
+    try markup.appendSlice(a, "<!DOCTYPE html><div id=o><template shadowrootmode=open shadowrootdelegatesfocus><span id=t>x</span>");
+    for (0..30) |_| try markup.appendSlice(a, "<div autofocus><template shadowrootmode=open shadowrootdelegatesfocus>");
+    try markup.appendSlice(a, "<p>end</p>");
+    for (0..30) |_| try markup.appendSlice(a, "</template></div>");
+    try markup.appendSlice(a, "</template></div>");
+    var laid: Laid = undefined;
+    try laid.init(markup.items, 400, 300);
+    defer laid.deinit();
+    const t = deepId(&laid, "t");
+    const r = laid.page.nodeBox(t).?;
+    _ = try laid.page.activate(t.first.?, r.x + 1, r.y + 1);
+    try testing.expect(laid.page.user.focus == null);
+}
+
+test "shadow trees from markup: an inline <svg> with a host in its <foreignObject> - the marks of :has() its own elements', past the host's shadow tree" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>rect:has(+ circle) { fill: red } circle:has(+ ellipse) { fill: blue }</style>
+        \\<svg id=i width=50 height=30><foreignObject><div><template shadowrootmode=open><b></b><i></i></template></div></foreignObject><rect width=10 height=5 /><circle r=2 /><ellipse rx=1 ry=1 /></svg>
+    , 400, 300);
+    defer laid.deinit();
+    const file = laid.pictures.fileText();
+    const rect = mem.indexOf(u8, file, "<rect").?;
+    const circle = mem.indexOf(u8, file, "<circle").?;
+    const ellipse = mem.indexOf(u8, file, "<ellipse").?;
+    if (mem.indexOf(u8, file[rect..circle], "fill:#ff0000") == null or mem.indexOf(u8, file[circle..ellipse], "fill:#0000ff") == null) {
+        std.debug.print("{s}\n", .{file});
+        return error.TestUnexpectedResult;
+    }
 }

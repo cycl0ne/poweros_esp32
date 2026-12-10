@@ -3,8 +3,8 @@
 //! `selectors.SelectorList` is (`selectors.zig` has the types):
 //! Selectors 4's grammar, and what browsers check besides it - which
 //! pseudo-classes may follow a pseudo-element, that `:has()` holds no
-//! `:has()` and no pseudo-element, that `:host()` and `::slotted()` hold
-//! one compound.
+//! `:has()` and no pseudo-element, that `:host()`, `:host-context()`
+//! and `::slotted()` hold one compound and no `:has()`.
 //!
 //! What is being read waits in the `open_` lists, and moves over to the
 //! list's own once it is finished, so each compound's simple selectors,
@@ -74,8 +74,8 @@ const Rules = struct {
     pseudo_elements: bool = true,
     /// In `:has()`, which holds no `:has()`.
     in_has: bool = false,
-    /// One compound only: in `:host()`, `::slotted()`, `::cue()` and
-    /// what they hold, and after a pseudo-element.
+    /// One compound only: in `:host()`, `:host-context()`, `::slotted()`,
+    /// `::cue()` and what they hold, and after a pseudo-element.
     compound_only: bool = false,
     /// In `:is()`, `:where()` or `:not()` after this pseudo-element:
     /// only the pseudo-classes that may follow it.
@@ -673,10 +673,12 @@ const Parser = struct {
             .active_view_transition_type => selector.names = try p.nameList(inside, false) orelse return null,
             .state => selector.names = try p.oneName(inside, false) orelse return null,
             .dir => selector.names = try p.oneName(inside, true) orelse return null,
-            .host => {
+            .host, .host_context => {
+                // One compound, and no `:has()` in it, as Blink reads
+                // them: a rule with another is dropped.
                 selector.list = try p.list(inside, .{
                     .pseudo_elements = false,
-                    .in_has = rules.in_has,
+                    .in_has = true,
                     .compound_only = true,
                 }) orelse return null;
                 if (selector.list.count != 1) return null;
@@ -695,7 +697,8 @@ const Parser = struct {
             .part => selector.names = try p.partNames(inside) orelse return null,
             .highlight => selector.names = try p.oneName(inside, false) orelse return null,
             .slotted, .cue => {
-                selector.list = try p.list(inside, .{ .pseudo_elements = false, .compound_only = true }) orelse return null;
+                // `::slotted()` holds no `:has()` in Blink.
+                selector.list = try p.list(inside, .{ .pseudo_elements = false, .compound_only = true, .in_has = which == .slotted }) orelse return null;
                 if (which == .slotted) {
                     if (selector.list.count != 1) return null;
                     spec = add(spec, p.maxSpecificity(selector.list));

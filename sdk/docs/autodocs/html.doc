@@ -40,6 +40,7 @@ html.library/ResizeNode
 html.library/RevealNode
 html.library/ScrollNode
 html.library/ScrollTarget
+html.library/SetBarState
 html.library/SetFieldValue
 html.library/SetHTMLAttribute
 html.library/SetNodeState
@@ -416,16 +417,16 @@ html.library/TargetText
 
    RESULT
 	The page, not yet laid out; null without the memory, or without
-	css.library 1.6, diskfont.library 1.17 or graphics.library 0.60.
+	css.library 1.25, diskfont.library 1.19 or graphics.library 0.61.
 
    BEHAVIOR
 	The page's style sheets are read: the system's - the HTML
 	standard's rendering rules, and those of quirks mode where the
 	document is in it -, the user's, and the page's own in the order of
-	its tree, each `<style>` and each `<link rel="stylesheet">` the hook
-	fetches, its address read against the page's address and its
-	`<base>` and kept with it: the pictures the sheet names are read
-	against it. They are styled and laid out by `LayoutPage`, which may
+	its tree - its shadow trees' in theirs, since 1.52 -, each `<style>`
+	and each `<link rel="stylesheet">` the hook fetches, its address
+	read against the page's address and its `<base>` and kept with it:
+	the pictures the sheet names are read against it. They are styled and laid out by `LayoutPage`, which may
 	be called again for another viewport.
 
 	The pictures its `<img>` elements and its backgrounds name are
@@ -457,6 +458,35 @@ html.library/TargetText
 	styled, its transitions as a style changes, and `AnimatePage` shows
 	them as the time goes on. Without timer.device it stands still at 0.
 
+	Since 1.52 the shadow trees the page gives its elements (`<template
+	shadowrootmode>`) are laid out, as Chrome lays them out: each in
+	place of its host's children - the flat tree of CSS Scoping 1 -, a
+	`<slot>` showing the host's children assigned to it - those whose
+	`slot` names it, the first slot of a name taking them, white space
+	too -, else its own, and a host's child assigned to no slot not at
+	all. Each tree is styled by its own `<style>` and `<link
+	rel="stylesheet">` sheets (css.library 1.25's `CSSA_Tree`): its
+	elements by those alone, its host by their `:host` rules and what is
+	in its slots by their `::slotted()` rules besides the host's tree's,
+	its `part`s by the outer trees' `::part()` rules; what is in a tree
+	inherits from where the flat tree puts it. Counters, quotes, the
+	first line and letter, `:hover`, `:active` and `:focus-within`
+	follow the flat tree; a host has the focus of an element in its tree
+	(`:focus`, not `:focus-visible`), Tab goes through each tree in its
+	host's place and through a slot's elements in the slot's, a host
+	whose root delegates the focus gives it to its first field; a field
+	in a tree belongs to a form of that tree alone, and an `id` in one is
+	no target of the page's address.
+
+	Since 1.51 text whose style asks for it (`hyphens: auto`) is
+	hyphenated by its language - the `lang` of the nearest element over
+	it, else the document's `<meta http-equiv="content-language">` - as
+	locale.library 1.10's `Hyphenate` finds its patterns in
+	LOCALE:Hyphenation, and as Chrome breaks it: the word that overflows
+	a line broken at its last place where a part and its hyphen fit.
+	Without locale.library 1.10, or patterns for the language, it is
+	not.
+
    CONTEXT
 	- Waits: yes: a style sheet is fetched through the hook, the
 	  libraries are opened, and `ENV:Sys/font.prefs` is read for the
@@ -468,7 +498,8 @@ html.library/TargetText
    OWNERSHIP
 	The page is the caller's until `DisposePage`, and keeps css.library,
 	diskfont.library, graphics.library, utility.library and timer.device
-	open until then, and datatypes.library from its first picture. It reads the
+	open until then, datatypes.library from its first picture, and
+	locale.library from its first word hyphenated (1.51). It reads the
 	document as it is laid out: the document must last as long as the
 	page, and must not be changed while a page call runs. The screen,
 	the hook and the user's sheet are copied or held as the call gives
@@ -728,12 +759,20 @@ html.library/TargetText
 	over light, over what it holds, a box of its own in it too; not
 	beside one scroll bar alone (not yet).
 	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-	pen, mode, font, clip, spacing, smoothing and text direction are as
-	they were after the call. A page not laid out, or whose last layout ran out of
-	memory, draws nothing.
+	pen, mode, font, clip, spacing, smoothing, text direction and
+	`RPTAG_FractionalText` are as they were after the call; its point is
+	left where the last text drawn ended. A page not laid out, or whose
+	last layout ran out of memory, draws nothing.
 
 	Every edge falls on a whole pixel as a browser puts it there, and
-	text is drawn by graphics in the fonts it was measured in.
+	text is drawn by graphics in the fonts it was measured in - since
+	1.50 on graphics.library 0.67 from its advances in 64ths
+	(`RPTAG_FractionalText`) and from where it starts on the page, the
+	cursor at the whole pixel before it and the rest the point's fraction
+	(`RPTAG_TextFraction`): each glyph at the whole pixel its place on
+	the page rounds to, as a browser draws it. A line with text read from
+	right to left is painted in the order its pieces stand, its
+	ellipsis among them, as Blink paints it in its visual order (1.50).
 
    CONTEXT
 	- Waits: no, but drawing text loads the glyphs it has not drawn
@@ -1407,6 +1446,12 @@ html.library/TargetText
 	box's element, `hit.cursor` the pointer Blink shows there
 	(`ns_resize`, `ew_resize`, `se_resize`, `sw_resize`), and
 	`ResizeNode` what a press there does.
+	Since 1.49 the bars are Chrome's own, an arrow button at each end:
+	`HTMLHP_ARROW_UP` and `HTMLHP_ARROW_DOWN` at the top and the bottom
+	of the vertical one, `HTMLHP_ARROW_LEFT` and `HTMLHP_ARROW_RIGHT` at
+	the ends of the horizontal one - 18 pixels long, 12 on a thin bar -,
+	the track between them; the thumb is found the bar across, as in
+	Chrome, though drawn thinner. `SetBarState` draws the part pressed.
 
    CONTEXT
 	- Waits: no.
@@ -2073,9 +2118,21 @@ html.library/TargetText
 	moved as the boxes it is in are scrolled. For the viewport, the size
 	it was laid out for, the page's size, and where it is scrolled to.
 	Since 1.44 `track_v` and `track_h` are how long its bars' tracks
-	are: as what is seen, but shorter by its resizer's corner beside a
-	bar alone (`HTMLHP_RESIZER`), which starts the horizontal one where
-	the corner is on the left.
+	are: in 1.44 to 1.48 as what is seen, but shorter by its resizer's
+	corner beside a bar alone (`HTMLHP_RESIZER`); since 1.49, as Chrome
+	lays its own bars out, between the arrow buttons at their ends, 18
+	pixels long - 12 on a thin bar, each half the bar where it is
+	shorter than two -, `track_v_at` and `track_h_at` where they start
+	from the top and the left of what is seen: past the button at their
+	start, and a resizer's corner on the left of a horizontal bar alone.
+	`thumb_v_at` and `thumb_v`, `thumb_h_at` and `thumb_h` (since 1.49)
+	are where its thumbs are from there and how long, as the page draws
+	them: as long of the track as what is seen is of all it holds,
+	rounded, but no shorter than 17 pixels - 11 on a thin bar - nor
+	longer than the track; as far along it as it is scrolled of the
+	most it may be, a pixel at least once it is scrolled at all. 0
+	where it has no thumb that way: all it holds is seen, or it shows no
+	bar.
 
 	A box, or a page, that starts at its right - in `vertical-rl`, or
 	read right to left - has its scroll origin at its right end (since
@@ -2096,9 +2153,11 @@ html.library/TargetText
 
    NOTES
 	What a program drawing scroll bars of its own reads - the page draws
-	a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
-	is as long, of its track (`track_v`), as `view_height` is of
-	`height`, and as far along it as `y` is of `most_y`.
+	a box's own, in its `scrollbar-color` and `scrollbar-width` -, and
+	one dragging a box's thumb: the box goes as far of `most_y` as the
+	pointer goes of the track less the thumb (`track_v - thumb_v`). The
+	viewport's bars are the program's: for it the tracks are what is
+	seen, the rest 0.
 
    BUGS
 	None known.
@@ -2936,6 +2995,76 @@ html.library/TargetText
 	    if (hb.ScrollTarget(page, px, py, 0, 48, &to)) {
 	        var damage: graphics.Rect = .{};
 	        if (hb.ScrollNode(page, to.node, to.x, to.y, &damage)) redraw(damage);
+	    }
+html.library/SetBarState                              html.library/SetBarState
+
+   NAME
+	SetBarState -- A part of the scroll bars of a box in the page given a state - under the pointer, pressed - as a program's pointer goes over them, drawn as Chrome draws its own.
+
+   SYNOPSIS
+	    fn SetBarState(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, part: u32, state: u32, damage: *graphics.Rect) bool
+
+   SINCE
+	1.49. LVO -196.
+
+   INPUTS
+	- `page`: a page `LayoutPage` laid out.
+	- `node`: the element whose box scrolls - `Hit.scroller` -; null,
+	  the viewport, whose bars a program draws itself, does nothing.
+	- `part`: the part of its bars (`HTMLHP_*`) - its thumbs, its arrow
+	  buttons, its tracks -, as `HitPage` finds it; `HTMLHP_CONTENT`
+	  with `HTMLBS_NONE` for all of them at once.
+	- `state`: `HTMLBS_NONE`, `HTMLBS_HOVER` or `HTMLBS_PRESSED`.
+	- `damage`: where what must be drawn again goes, in pixels.
+
+   RESULT
+	True where the bars look otherwise for it - a thumb or an arrow
+	pressed or let go -, `damage` the bar it is on where it is drawn now,
+	both where the one let go was on the other; false where nothing
+	drawn changed, `damage` empty.
+
+   BEHAVIOR
+	A box's bars have one part under the pointer and one pressed, as
+	Blink's `Scrollbar` keeps them: `HTMLBS_HOVER` makes `part` the one
+	under the pointer, `HTMLBS_PRESSED` the one pressed, `HTMLBS_NONE`
+	it neither. A thumb or an arrow pressed is drawn as Chrome draws it
+	held: Chrome's own grey darker (#636363 for #8B8B8B; #D1D1D1 for the
+	dark scheme's #9F9F9F), a page's own `scrollbar-color` blended
+	towards white where it is dark and towards #202124 where not, until
+	the two stand 1.8 to 1 apart in contrast. A part under the pointer
+	is drawn as it is by itself, as Chrome's own bars are; a track
+	pressed too. The states last until set again, or the page is laid
+	out again.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none taken; the caller keeps other tasks off the page.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	None.
+
+   NOTES
+	A program that scrolls a box by its bars - `HitPage` finding a
+	thumb, an arrow (`HTMLHP_ARROW_UP` and the others) or a track -
+	sets the part pressed at the press and `HTMLBS_NONE` when the button
+	is let go. Chrome's arrow scrolls a line - 40 pixels - at the press,
+	then again every 50 milliseconds from 250 on while it is held, the
+	thumb follows the pointer, a track's press goes a page: seven
+	eighths of what is seen.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`HitPage`, `NodeScroll`, `ScrollNode`, `DrawPage`
+
+   EXAMPLES
+	    var hit: html.Hit = .{};
+	    if (hb.HitPage(page, x, y, &hit) and hit.part == html.HTMLHP_ARROW_DOWN) {
+	        var damage: graphics.Rect = .{};
+	        if (hb.SetBarState(page, hit.scroller, hit.part, html.HTMLBS_PRESSED, &damage)) redraw(damage);
 	    }
 html.library/SetFieldValue                          html.library/SetFieldValue
 

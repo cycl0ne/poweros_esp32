@@ -1483,6 +1483,32 @@ fn scaleValue(out: *Writer, values: *const syntax.Values, matches: []const Match
     return true;
 }
 
+/// `hyphenate-limit-chars`: a third value the same as the second left
+/// out, as a missing third is the second; then a second `auto`, as a
+/// missing second is (1.24).
+fn limitChars(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
+    var leaves: [3]usize = undefined;
+    var n: usize = 0;
+    for (matches, 0..) |m, i| {
+        if (m.role != .leaf) continue;
+        if (n == leaves.len) return false;
+        leaves[n] = i;
+        n += 1;
+    }
+    const same = struct {
+        fn of(v: *const syntax.Values, a: Match, b: Match) bool {
+            if (a.node.kind == .keyword or b.node.kind == .keyword) return a.node.kind == .keyword and b.node.kind == .keyword;
+            if (a.is_calc or b.is_calc) return false;
+            return v.items()[a.start].number == v.items()[b.start].number;
+        }
+    };
+    if (n == 3 and same.of(values, matches[leaves[1]], matches[leaves[2]])) n = 2;
+    if (n == 2 and matches[leaves[1]].node.kind == .keyword) n = 1;
+    var context = Context{ .out = out, .memory = memory, .values = values, .store = store, .property = name };
+    for (leaves[0..n]) |i| try context.one(matches, i);
+    return true;
+}
+
 /// `translate`: a z of 0 left out, then a y of 0.
 fn translateValue(out: *Writer, memory: Memory, values: *const syntax.Values, store: *const grammar.Store, name: []const u8, matches: []const Match) Error!bool {
     var leaves: [3]usize = undefined;
@@ -1627,6 +1653,8 @@ pub fn specified(out: *Writer, memory: Memory, values: *const syntax.Values, sto
                     try lowerCase(out, list[1]);
                 }
                 return;
+            } else if (std.mem.eql(u8, name, "hyphenate-limit-chars")) {
+                if (try limitChars(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "font-feature-settings")) {
                 if (try featureSettings(out, memory, values, store, name, matches)) return;
             } else if (std.mem.eql(u8, name, "font-language-override")) {

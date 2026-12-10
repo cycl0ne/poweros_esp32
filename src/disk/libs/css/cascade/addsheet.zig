@@ -33,6 +33,13 @@ const CSSBase = _base.CSSBase;
 /// counts from the next element on; a page restyled with it is walked
 /// again after `ResetCascade`.
 ///
+/// Since 1.25 a page's sheet is of the tree its `CSSA_Tree` names: the
+/// document's, or a shadow tree's, whose elements alone it styles - its
+/// host with `:host`, the elements put in its slots with `::slotted()`,
+/// the parts of its hosts' trees with `::part()` (`EnterShadowTree`) -,
+/// its layers joining those of the page's sheets of that tree alone. The
+/// system's and the user's sheets style every tree.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.

@@ -56,6 +56,15 @@
 //! hooks render and shape at the size it was made at, and its fallbacks
 //! are faces like it, at its size.
 //!
+//! **A size answers in 64ths of a pixel when asked** (since 1.22).
+//! graphics.library 0.67 asks a hook for the measures of a text set
+//! from advances finer than a pixel (`SHAPEREQ_64THS`,
+//! `RPTAG_FractionalText`): `shapeText` then answers each advance and
+//! each offset as the outline's units times the size's scale in 64ths,
+//! not rounded to whole pixels, and says so (`SHAPEREQ_IN_64THS`). An
+//! older graphics' request has no such field, and is answered in whole
+//! pixels.
+//!
 //! **A size shapes a column as well** (since 1.20). graphics asks the
 //! hook for a stretch set upright in a column of vertical text with
 //! `TEXTDIR_TOP_TO_BOTTOM`, and the hook has truetypeshaping shape it
@@ -843,6 +852,10 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     if (answer != truetypeshaping.TTS_OK or run.count > request.room) return graphics.SHAPE_LATER;
 
     const scale = record.scale;
+    // Asked for 64ths of a pixel (since 1.22), by a graphics whose
+    // request has the field.
+    const fine = asksFine(dfb, request);
+    const unit: f32 = if (fine) 64 else 1;
     const text = request.text[0..request.length];
     // A glyph that stands for several characters, whose places between
     // them the font names, is answered with a space behind it for each
@@ -874,7 +887,7 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
         behind = shaped.cluster;
         spaces -= parts;
         const at = left + spaces;
-        const whole = pixelsOf(shaped.advance, scale);
+        const whole = pixelsOf(shaped.advance, scale, unit);
         // The spaces, the last character's first: each from the place
         // before it to its own, the last to the glyph's end.
         var part = parts;
@@ -885,8 +898,8 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
             start.* = @intCast(place);
         }
         while (part != 0) : (part -= 1) {
-            const from = pixelsOf(carets[part - 1], scale);
-            const to = if (part == parts) whole else pixelsOf(carets[part], scale);
+            const from = pixelsOf(carets[part - 1], scale, unit);
+            const to = if (part == parts) whole else pixelsOf(carets[part], scale, unit);
             request.glyphs[at + part] = .{
                 .which = 0,
                 .flags = graphics.GLYPHREQ_SPACE,
@@ -907,13 +920,23 @@ fn shapeText(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
             .which = which,
             .flags = flags,
             .cluster = shaped.cluster,
-            .advance = if (parts != 0) pixelsOf(carets[0], scale) else whole,
-            .x = pixelsOf(shaped.x_offset, scale),
-            .y = pixelsOf(shaped.y_offset, scale),
+            .advance = if (parts != 0) pixelsOf(carets[0], scale, unit) else whole,
+            .x = pixelsOf(shaped.x_offset, scale, unit),
+            .y = pixelsOf(shaped.y_offset, scale, unit),
         };
     }
     request.count = run.count + total;
+    if (fine) request.flags |= graphics.SHAPEREQ_IN_64THS;
     return graphics.SHAPE_OK;
+}
+
+/// Whether graphics asks for a text's measures in 64ths of a pixel: a
+/// graphics.library of 0.67 or later, whose request has `flags`, with
+/// `SHAPEREQ_64THS` among them.
+fn asksFine(dfb: *DiskfontBase, request: *const graphics.ShapeRequest) bool {
+    const lib = dfb.graphics_base.lib();
+    if (lib.version == 0 and lib.revision < 67) return false;
+    return request.flags & graphics.SHAPEREQ_64THS != 0;
 }
 
 /// The most places inside one glyph that are taken from a font.
@@ -945,11 +968,12 @@ fn partsOf(
     return chars - 1;
 }
 
-/// A measure in an outline's units as pixels at `scale`, rounded as
-/// truetype.library rounds a rendered glyph's advance.
-fn pixelsOf(units: i32, scale: f32) i32 {
-    const most: f32 = 32767;
-    const pixels = @floor(@as(f32, @floatFromInt(units)) * scale + 0.5);
+/// A measure in an outline's units as pixels at `scale` - or, with a
+/// `unit` of 64, as 64ths of a pixel -, rounded as truetype.library
+/// rounds a rendered glyph's advance.
+fn pixelsOf(units: i32, scale: f32, unit: f32) i32 {
+    const most: f32 = 32767 * unit;
+    const pixels = @floor(@as(f32, @floatFromInt(units)) * scale * unit + 0.5);
     return @intFromFloat(@max(-most, @min(most, pixels)));
 }
 

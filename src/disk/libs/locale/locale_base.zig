@@ -15,9 +15,14 @@
 //! next program to ask finds it at once, and goes when the library is
 //! asked to expunge.
 //!
-//! The lock guards the counts, the default and the list; it is never held
-//! over a file read, because a handler that is reading for the library
-//! may itself write a date through it (the dos calls in dos/).
+//! A set of hyphenation patterns (1.10) is read the first time a language
+//! asks for it and kept in the base, as its file is, until memory runs
+//! short while no Hyphenate is under way (`hyphenate/_hyphenate.zig`).
+//!
+//! The lock guards the counts, the default, the list and the sets; it is
+//! never held over a file read, because a handler that is reading for
+//! the library may itself write a date through it (the dos calls in
+//! dos/).
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -26,6 +31,7 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const UnicodeBase = sdk.interface.unicode.UnicodeBase;
+const hyphenation = sdk.locale.hyphenation;
 
 /// The bytes a locale keeps its strings in: a country's formats and a
 /// language's 50 words, with room to spare.
@@ -49,6 +55,10 @@ pub const Placed = extern struct {
     /// plus 1 for the first group after it, 2 for the next, ...
     place: u32,
 };
+
+/// Whether a set of hyphenation patterns was read: not yet, kept, or
+/// looked for and not there - or not one.
+pub const SetState = enum(u8) { unread, read, missing };
 
 /// A locale, with what the library keeps behind the public part.
 pub const ExtLocale = extern struct {
@@ -111,6 +121,13 @@ pub const LocaleBase = extern struct {
     default_locale: *ExtLocale,
     /// The catalogs loaded, held or not.
     catalogs: exec.List = .{},
+    /// The sets of hyphenation patterns, by their place in
+    /// `hyphenation.sets`: one whose state is `.read` points into its file,
+    /// read whole into memory of its own (1.10).
+    hyphenation: [hyphenation.sets.len]hyphenation.Patterns = undefined,
+    hyphenation_state: [hyphenation.sets.len]SetState = @splat(.unread),
+    /// The Hyphenate calls under way, each holding a set.
+    hyphenating: u32 = 0,
     /// dos's own DateToStr, StrToDate and Fault, kept when the library
     /// stood in front of them (dos/); null before.
     dos_date_to_str: ?*const anyopaque = null,

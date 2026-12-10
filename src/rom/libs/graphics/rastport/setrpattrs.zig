@@ -26,7 +26,8 @@ const draw = @import("../draw/_draw.zig");
 /// SINCE: 0.4, `RPTAG_TextDirection` since 0.42 (drawing by it since
 /// 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
 /// `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
-/// `RPTAG_TextOrientation` since 0.65. LVO -32.
+/// `RPTAG_TextOrientation` since 0.65, `RPTAG_FractionalText` and
+/// `RPTAG_TextFraction` since 0.67. LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -45,6 +46,13 @@ const draw = @import("../draw/_draw.zig");
 ///   - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
 ///     passed over) - whether the text drawn through the RastPort runs
 ///     along a line or down a column, and how its glyphs stand there.
+///   - `RPTAG_FractionalText` (`bool`) - whether its text is set from
+///     advances in 64ths of a pixel, each glyph at the whole pixel its
+///     place rounds to.
+///   - `RPTAG_TextFraction` (`i32`, 0 to 63; any other is passed over) -
+///     the 64ths of a pixel the point stands past the cursor, for text
+///     set from advances in 64ths. `RPTAG_Cursor` sets it to 0, so a
+///     fraction for a new cursor comes after it in the list.
 ///   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
 ///     buffer it draws into from then on: a board's, or plain memory.
 ///     Null is passed over.
@@ -124,6 +132,7 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
                 const at: *const graphics.Point = @ptrFromInt(item.data);
                 rp.cp_x = at.x;
                 rp.cp_y = at.y;
+                rp.text_fraction = 0;
             },
             graphics.RPTAG_Font => rp.font = @ptrFromInt(item.data),
             graphics.RPTAG_TextStyle => rp.text_style = @truncate(item.data),
@@ -135,6 +144,10 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             },
             graphics.RPTAG_LetterSpacing => rp.letter_spacing = @bitCast(@as(u32, @truncate(item.data))),
             graphics.RPTAG_WordSpacing => rp.word_spacing = @bitCast(@as(u32, @truncate(item.data))),
+            graphics.RPTAG_FractionalText => rp.fractional_text = item.data != 0,
+            graphics.RPTAG_TextFraction => {
+                if (item.data < 64) rp.text_fraction = @intCast(item.data);
+            },
             graphics.RPTAG_LinePattern => {
                 rp.line_pattern = @truncate(item.data);
                 // Begun again, so two lines drawn with the same pattern

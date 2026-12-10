@@ -95,6 +95,7 @@ const BlendBitMapPixels = @import("blit/blendbitmappixels.zig").BlendBitMapPixel
 const BlendBitMapRect = @import("blit/blendbitmaprect.zig").BlendBitMapRect;
 const TilePixelArray = @import("blit/tilepixelarray.zig").TilePixelArray;
 const TextGlyphs = @import("text/textglyphs.zig").TextGlyphs;
+const TextLength64 = @import("text/textlength64.zig").TextLength64;
 const DrawRoundBevel = @import("draw/drawroundbevel.zig").DrawRoundBevel;
 const WriteYUVPixelArray = @import("blit/writeyuvpixelarray.zig").WriteYUVPixelArray;
 const ScaleYUVPixelArray = @import("blit/scaleyuvpixelarray.zig").ScaleYUVPixelArray;
@@ -222,6 +223,7 @@ const contract_files = [_][]const u8{
     @embedFile("blit/blendbitmaprect.zig"),
     @embedFile("blit/tilepixelarray.zig"),
     @embedFile("text/textglyphs.zig"),
+    @embedFile("text/textlength64.zig"),
     @embedFile("draw/drawroundbevel.zig"),
     @embedFile("blit/blendpixelarray.zig"),
     @embedFile("blit/scalepixelarray.zig"),
@@ -467,6 +469,9 @@ fn lvoTilePixelArray(gb: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const
 fn lvoTextGlyphs(gb: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32, glyphs: ?[*]graphics.TextGlyph, room: u32) callconv(.c) u32 {
     return TextGlyphs(gb, @ptrCast(@alignCast(rp)), string, count, glyphs, room);
 }
+fn lvoTextLength64(gb: *GraphicsBase, rp: *graphics.RastPort, string: [*]const u8, count: u32) callconv(.c) i32 {
+    return TextLength64(gb, @ptrCast(@alignCast(rp)), string, count);
+}
 fn lvoWriteLUTPixelArray(gb: *GraphicsBase, rp: *graphics.RastPort, pixels: [*]const u8, pitch: u32, table: [*]const graphics.Pen, src_x: i32, src_y: i32, area: *const graphics.Rect) callconv(.c) void {
     WriteLUTPixelArray(gb, @ptrCast(@alignCast(rp)), pixels, pitch, table, src_x, src_y, area);
 }
@@ -608,6 +613,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoTilePixelArray),
     // The glyphs of a text
     vec(lvoTextGlyphs),
+    // Text in 64ths of a pixel
+    vec(lvoTextLength64),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

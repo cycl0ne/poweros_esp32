@@ -56,6 +56,8 @@ const std = @import("std");
 const mem = std.mem;
 const sdk_html = @import("sdk").html;
 const tree = @import("../tree.zig");
+const flat = @import("../flat.zig");
+const walk = @import("../walk.zig");
 const dom = @import("../dom.zig");
 const states = @import("../states.zig");
 const memory_mod = @import("../memory.zig");
@@ -102,7 +104,7 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     page.keyboard_used = false;
     var start = target;
     if (start) |s| if (s.kind != tree.ELEMENT) {
-        start = s.parent;
+        start = flat.parentOf(s);
     };
     // A select's list open: a press on one of its options chooses it,
     // one on the select closes the list, one on the list's frame does
@@ -141,7 +143,7 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     if (t.kind == .disabled) return finish(page, changed, NONE);
     // The focus: the field a label is for, else the nearest that takes
     // it, else none.
-    const focus_to: ?*const Node = if (t.labelled) t.node else if (start) |s| focusableAncestor(s) else null;
+    const focus_to: ?*const Node = if (t.labelled) t.node else if (start) |s| try focusableAncestor(page, s) else null;
     if (try setFocus(page, focus_to, false)) changed = true;
     var answer: u32 = NONE;
     switch (t.kind) {
@@ -337,7 +339,7 @@ fn finish(page: *Page, changed: bool, answer: u32) Error!u32 {
 /// summary, an option of a list -, a label's field; none.
 fn targetOf(start: *const Node) Target {
     var at: ?*const Node = start;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| : (at = flat.parentOf(a)) {
         if (a.kind != tree.ELEMENT) continue;
         if (a.space == tree.NS_SVG) {
             if (mem.eql(u8, tree.nameOf(a), "a") and tree.attribute(a, "href") != null) return .{ .kind = .link, .node = a };
@@ -451,12 +453,65 @@ fn tabIndex(node: *const Node) ?i32 {
     return std.fmt.parseInt(i32, text, 10) catch null;
 }
 
-fn focusableAncestor(start: *const Node) ?*const Node {
+/// What a press at `start` gives the focus to: the nearest element up
+/// the flat tree that takes it; a host whose shadow root delegates the
+/// focus (`shadowrootdelegatesfocus`) keeps it where it is in its tree
+/// already, else gives it to its focus delegate, as the HTML standard
+/// and Blink have it.
+fn focusableAncestor(page: *Page, start: *const Node) Error!?*const Node {
     var at: ?*const Node = start;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| : (at = flat.parentOf(a)) {
+        if (delegatesFocus(a)) {
+            if (page.user.focus) |f| if (f != a and flat.inShadowOf(a, f)) return f;
+            if (try focusDelegate(page, a)) |inner| return inner;
+        }
         if (focusable(a)) return a;
     }
     return null;
+}
+
+/// The element a host whose shadow root delegates the focus gives it to
+/// (HTML's focus delegate): the first in its shadow tree that says
+/// `autofocus`, else the first that takes the focus - a `tabindex`
+/// below 0 too, as a press gives it, a host in the tree that delegates
+/// the focus its own delegate -, shown; none.
+fn focusDelegate(page: *Page, host: *const Node) Error!?*const Node {
+    const m = page.memory;
+    // The hosts being searched, the innermost last: in each its shadow
+    // tree gone through once for `autofocus`, then once whole. A host
+    // that gave none is not searched again.
+    const Search = struct { root: *const Node, at: ?*const Node, autofocus: bool };
+    var stack: List(Search) = .{};
+    defer stack.deinit(m);
+    var none: memory_mod.PointerMap(u8) = .{};
+    defer none.deinit(m);
+    try stack.append(m, .{ .root = host.shadow.?, .at = host.shadow.?.first, .autofocus = true });
+    while (stack.len > 0) {
+        const top = &stack.items()[stack.len - 1];
+        const n = top.at orelse {
+            if (top.autofocus) {
+                top.autofocus = false;
+                top.at = top.root.first;
+                continue;
+            }
+            try none.put(m, top.root.host.?, 0);
+            _ = stack.pop();
+            continue;
+        };
+        top.at = tree.nextInTree(n, top.root);
+        if (n.kind != tree.ELEMENT) continue;
+        if (top.autofocus and tree.attribute(n, "autofocus") == null) continue;
+        if (delegatesFocus(n)) {
+            if (none.get(n) == null) try stack.append(m, .{ .root = n.shadow.?, .at = n.shadow.?.first, .autofocus = true });
+        } else if (focusable(n) and page.nodeBox(n) != null) return n;
+    }
+    return null;
+}
+
+/// A shadow host whose shadow root delegates the focus.
+fn delegatesFocus(node: *const Node) bool {
+    const shadow = node.shadow orelse return false;
+    return shadow.flags & sdk_html.HTMLNF_DELEGATES_FOCUS != 0;
 }
 
 /// The focus given to `node`, or taken away; the caret put in a text
@@ -506,30 +561,100 @@ pub fn showFocus(page: *Page) bool {
 }
 
 /// The elements Tab goes through, in order (§6.6.3's sequential
-/// navigation): those with a `tabindex` above 0 by it, then the others
-/// that take the focus in the order of the tree; none with one below 0,
-/// none without a box.
+/// navigation), as Blink goes through them: in each focus navigation
+/// scope - the document, each shadow tree, each slot in one - those
+/// with a `tabindex` above 0 by it, then the others that take the focus
+/// in the order of the flat tree, a scope in its owner's place - after
+/// the owner, where it takes the focus itself; a host whose shadow root
+/// delegates the focus never does. None with a `tabindex` below 0 - nor
+/// what a scope it owns holds -, none without a box.
 fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
-    const Ranked = struct { node: *const Node, rank: i32 };
-    var all: List(Ranked) = .{};
-    defer all.deinit(page.memory);
-    const root = page.document.node;
+    const m = page.memory;
+    const none = std.math.maxInt(u32);
+    // Each element of a scope that is gone to, or owns a scope: its
+    // scope, its rank, its place in the walk, and the scope it owns.
+    const Entry = struct { scope: u32, rank: i32, order: u32, node: *const Node, focused: bool, owns: u32 };
+    var entries: List(Entry) = .{};
+    defer entries.deinit(m);
+    // The scopes the walk is in, the innermost last, with the element
+    // that owns each (none for the document's).
+    const Open = struct { scope: u32, owner: ?*const Node };
+    var open: List(Open) = .{};
+    defer open.deinit(m);
+    try open.append(m, .{ .scope = 0, .owner = null });
+    var scopes: u32 = 1;
     const modal = page.top.topModal();
-    var at = root.first;
-    while (at) |n| : (at = tree.nextInTree(n, root)) {
-        if (!focusable(n)) continue;
-        const index = tabIndex(n) orelse 0;
-        if (index < 0) continue;
-        if (modal) |m| if (!page.top.holds(m, n)) continue;
-        if (page.nodeBox(n) == null) continue;
-        try all.append(page.memory, .{ .node = n, .rank = if (index > 0) index else std.math.maxInt(i32) });
-    }
-    std.sort.insertion(Ranked, all.items(), {}, struct {
-        fn less(_: void, a: Ranked, b: Ranked) bool {
-            return a.rank < b.rank;
+    var w = try walk.Walk.initFlat(m, page.document.node);
+    defer w.deinit();
+    while (try w.next()) |event| switch (event) {
+        .text, .enter_shadow, .leave_shadow => {},
+        .leave => |n| {
+            if (open.items()[open.len - 1].owner == n) _ = open.pop();
+        },
+        .enter => |e| {
+            const n = e.node;
+            const index = tabIndex(n);
+            const owner = delegatesFocus(n) or n.shadow != null or (tree.isHtml(n, .slot) and flat.treeHost(n) != null);
+            if (index != null and index.? < 0) {
+                // Neither it nor what a scope of its holds.
+                if (owner) w.skipChildren();
+                continue;
+            }
+            var takes = focusable(n) and !delegatesFocus(n);
+            if (takes) {
+                if (modal) |md| if (!page.top.holds(md, n)) {
+                    takes = false;
+                };
+            }
+            if (takes and page.nodeBox(n) == null) takes = false;
+            if (!takes and !owner) continue;
+            const rank: i32 = if (index != null and index.? > 0) index.? else std.math.maxInt(i32);
+            const owns: u32 = if (owner) scopes else none;
+            try entries.append(m, .{ .scope = open.items()[open.len - 1].scope, .rank = rank, .order = @intCast(entries.len), .node = n, .focused = takes, .owns = owns });
+            if (owner) {
+                try open.append(m, .{ .scope = scopes, .owner = n });
+                scopes += 1;
+            }
+        },
+    };
+    // Each scope's entries together, by rank, in the order of the walk
+    // in a rank.
+    std.mem.sort(Entry, entries.items(), {}, struct {
+        fn less(_: void, a: Entry, b: Entry) bool {
+            if (a.scope != b.scope) return a.scope < b.scope;
+            if (a.rank != b.rank) return a.rank < b.rank;
+            return a.order < b.order;
         }
     }.less);
-    for (all.items()) |r| try out.append(page.memory, r.node);
+    var starts: List(u32) = .{};
+    defer starts.deinit(m);
+    try starts.reserve(m, scopes);
+    for (0..scopes) |_| try starts.append(m, none);
+    for (entries.items(), 0..) |entry, i| {
+        if (starts.items()[entry.scope] == none) starts.items()[entry.scope] = @intCast(i);
+    }
+    // Flattened from the document's scope down, each scope at its
+    // owner's place: a stack of the scopes being gone through, each
+    // where it is.
+    const Cursor = struct { at: u32, scope: u32 };
+    var stack: List(Cursor) = .{};
+    defer stack.deinit(m);
+    if (starts.items()[0] != none) try stack.append(m, .{ .at = starts.items()[0], .scope = 0 });
+    const all = entries.items();
+    while (stack.len > 0) {
+        const top = &stack.items()[stack.len - 1];
+        if (top.at >= all.len or all[top.at].scope != top.scope) {
+            _ = stack.pop();
+            continue;
+        }
+        const entry = all[top.at];
+        top.at += 1;
+        if (entry.focused) try out.append(m, entry.node);
+        if (entry.owns != none) {
+            const first = starts.items()[entry.owns];
+            if (first != none) try stack.append(m, .{ .at = first, .scope = entry.owns });
+        }
+    }
 }
 
 fn moveFocus(page: *Page, back: bool) Error!bool {
@@ -1626,8 +1751,8 @@ fn popoverAncestor(page: *Page, node: *const Node, invoker: ?*const Node) ?usize
         i -= 1;
         const e = all[i];
         if (e.kind != .popover_auto or e.node == node) continue;
-        if (tree.isInclusiveAncestor(e.node, node)) return i;
-        if (invoker) |b| if (tree.isInclusiveAncestor(e.node, b)) return i;
+        if (flat.isInclusiveAncestor(e.node, node)) return i;
+        if (invoker) |b| if (flat.isInclusiveAncestor(e.node, b)) return i;
     }
     return null;
 }
@@ -1674,7 +1799,7 @@ fn hidePopover(page: *Page, popover: *const Node) Error!bool {
 
 fn hideOne(page: *Page, node: *const Node) Error!bool {
     const e = page.top.remove(node) orelse return false;
-    if (page.user.focus) |f| if (tree.isInclusiveAncestor(node, f)) {
+    if (page.user.focus) |f| if (flat.isInclusiveAncestor(node, f)) {
         _ = try setFocus(page, e.focus_before, true);
     };
     return true;
@@ -1700,10 +1825,10 @@ fn closeDialog(page: *Page, dialog: *const Node) Error!bool {
     if (tree.attribute(dialog, "open") == null) return false;
     dom.removeAttribute(@constCast(dialog), "open");
     if (page.top.remove(dialog)) |e| {
-        if (e.kind == .modal or (page.user.focus != null and tree.isInclusiveAncestor(dialog, page.user.focus.?))) {
+        if (e.kind == .modal or (page.user.focus != null and flat.isInclusiveAncestor(dialog, page.user.focus.?))) {
             _ = try setFocus(page, e.focus_before, true);
         }
-    } else if (page.user.focus) |f| if (tree.isInclusiveAncestor(dialog, f)) {
+    } else if (page.user.focus) |f| if (flat.isInclusiveAncestor(dialog, f)) {
         _ = try setFocus(page, null, true);
     };
     return true;
@@ -1753,7 +1878,7 @@ fn lightDismiss(page: *Page, start: ?*const Node) Error!bool {
     if (all.len > 0) {
         const e = all[all.len - 1];
         if (e.kind == .modal and closedBy(e.node, true) == .any) {
-            const inside = if (start) |s| tree.isInclusiveAncestor(e.node, s) else false;
+            const inside = if (start) |s| flat.isInclusiveAncestor(e.node, s) else false;
             if (!inside) changed = try closeDialog(page, e.node);
         }
     }
@@ -1766,7 +1891,7 @@ fn lightDismiss(page: *Page, start: ?*const Node) Error!bool {
             const e = now[i];
             if (e.kind != .popover_auto) continue;
             const named = if (invokerOf(s)) |b| namedPopover(b) == e.node else false;
-            const in_it = named or tree.isInclusiveAncestor(e.node, s) or (e.invoker != null and tree.isInclusiveAncestor(e.invoker.?, s));
+            const in_it = named or flat.isInclusiveAncestor(e.node, s) or (e.invoker != null and flat.isInclusiveAncestor(e.invoker.?, s));
             if (in_it) {
                 until = i;
                 break;
@@ -1780,7 +1905,7 @@ fn lightDismiss(page: *Page, start: ?*const Node) Error!bool {
 /// The button a press at `node` is on; none.
 fn invokerOf(node: *const Node) ?*const Node {
     var at: ?*const Node = node;
-    while (at) |a| : (at = a.parent) {
+    while (at) |a| : (at = flat.parentOf(a)) {
         if (isHtml(a, .button) or isHtml(a, .input)) return a;
     }
     return null;

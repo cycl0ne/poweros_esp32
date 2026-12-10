@@ -80,4 +80,11 @@ void CloseCatalog(?*locale.Catalog catalog)
 /// The ISO 639-1 code of a language by the name a locale gives it
 /// (`deutsch` is `de`); null for one the library does not know. Since 1.7.
 ?[*:0]const u8 LanguageCode([*:0]const u8 language)
+/// Where `word` (UTF-8, `length` bytes) may break with a hyphen in
+/// `language` (a BCP 47 tag, `de-CH`): `points[i]` set to 1 where it may
+/// before byte `i`, the others of the `length` to 0; at least `before`
+/// letters before a hyphen and `after` after it, the language's own for
+/// 0. The number of places; 0 where the language has no patterns. Since
+/// 1.10.
+u32 Hyphenate([*:0]const u8 language, [*]const u8 word, u32 length, [*]u8 points, u32 before, u32 after)
 ##end

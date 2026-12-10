@@ -160,8 +160,19 @@ pub const LIBRARY_VERSION = 1;
 /// `text-orientation`'s old `sideways-right`.
 /// 23: built for the 32-bit chips again - the heap's block taken from a
 /// class's list cast to the alignment it is cut at.
-pub const LIBRARY_REVISION = 23;
-const BUILD_DATE = "09.12.2026";
+/// 24: `hyphenate-limit-chars` (row 18), inherited, at the end of
+/// `css.Text` (`css.HyphenateLimitChars`).
+/// 25: shadow trees from markup (row 19), as Blink styles them:
+/// `CSSA_Tree` puts a page's sheet in a shadow tree, whose elements alone
+/// its rules style; `css.Element.shadow_tree` and `EnterShadowTree` with
+/// null enter that tree, its host featureless above it (`:host`,
+/// `:host()`, `:host-context()`, `:host:has()`); `flags.slotted` puts an
+/// element in its slot - the host's child to the host's tree,
+/// `::slotted()` of each slot's tree -; `::part()` with `exportparts`;
+/// each tree a context of the cascade, its layers and `@keyframes` its
+/// own, its `@font-face` and `@property` left out.
+pub const LIBRARY_REVISION = 25;
+const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

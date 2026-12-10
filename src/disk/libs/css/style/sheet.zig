@@ -288,6 +288,9 @@ pub const Namespace = selectors.Namespaces.Prefix;
 /// What a sheet is read with.
 pub const Options = struct {
     origin: Origin = .author,
+    /// The shadow tree whose sheet it is, as the caller numbers them from
+    /// 1; 0 for the document's (`CSSA_Tree`, row 19).
+    tree: u32 = 0,
     /// The address its `url()`s are read against.
     address: ?[]const u8 = null,
     /// The media it is for (`<link media>`).
@@ -300,6 +303,10 @@ pub const Options = struct {
 pub const Sheet = struct {
     declared: Declared,
     origin: Origin,
+    /// The shadow tree whose sheet it is (`Options.tree`): an author
+    /// sheet styles that tree's elements alone; 0 for the document's.
+    /// An imported sheet counts as its importer's tree.
+    tree: u32 = 0,
     address: []u8 = &.{},
     rules: List(Rule) = .{},
     layers: List(Layer) = .{},
@@ -434,7 +441,7 @@ pub const Sheet = struct {
 /// only for memory.
 pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     const sheet = m.create(Sheet) orelse return error.OutOfMemory;
-    sheet.* = .{ .declared = .{ .memory = m }, .origin = options.origin };
+    sheet.* = .{ .declared = .{ .memory = m }, .origin = options.origin, .tree = options.tree };
     errdefer {
         sheet.deinit();
         m.destroy(Sheet, sheet);

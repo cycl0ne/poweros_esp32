@@ -63,6 +63,12 @@ const _page = @import("_page.zig");
 /// box's element, `hit.cursor` the pointer Blink shows there
 /// (`ns_resize`, `ew_resize`, `se_resize`, `sw_resize`), and
 /// `ResizeNode` what a press there does.
+/// Since 1.49 the bars are Chrome's own, an arrow button at each end:
+/// `HTMLHP_ARROW_UP` and `HTMLHP_ARROW_DOWN` at the top and the bottom
+/// of the vertical one, `HTMLHP_ARROW_LEFT` and `HTMLHP_ARROW_RIGHT` at
+/// the ends of the horizontal one - 18 pixels long, 12 on a thin bar -,
+/// the track between them; the thumb is found the bar across, as in
+/// Chrome, though drawn thinner. `SetBarState` draws the part pressed.
 ///
 /// CONTEXT:
 /// - Waits: no.

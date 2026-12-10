@@ -438,6 +438,10 @@ pub fn slantOf(font: *const TextFont, style: graphics.FontStyle, line: i32) i32 
 pub const Measure = struct {
     /// How far the point moves: the advances added up.
     width: i32 = 0,
+    /// The same in 64ths of a pixel before it is rounded: for a text
+    /// laid out from advances in 64ths (`RPTAG_FractionalText`) what
+    /// they come to, else `width` times 64 (`TextLength64`).
+    exact: i32 = 0,
     /// The leftmost and one past the rightmost column the text touches,
     /// ink or paper: the paper is the advances, the ink can reach back
     /// by a negative `left` and on past the end by bold and a lean.
@@ -457,6 +461,7 @@ pub fn grow(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i32) 
     var next = m;
     const at = m.width;
     next.width = at + glyph.advance + extra;
+    next.exact = m.exact + (glyph.advance + extra) * 64;
     next.max_x = @max(next.max_x, next.width + lean);
     if (glyph.width != 0 and glyph.rows != 0) {
         const ink_left = at + glyph.left;
@@ -475,6 +480,7 @@ pub fn growBack(m: Measure, glyph: *const Glyph, extra: i32, smear: i32, lean: i
     const first = grow(.{}, glyph, extra, smear, lean);
     return .{
         .width = first.width + m.width,
+        .exact = first.exact + m.exact,
         .min_x = @min(first.min_x, m.min_x + first.width),
         .max_x = @max(first.max_x, m.max_x + first.width),
     };
@@ -500,7 +506,7 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
     if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, string[0..count], spacing);
+            shaped.spaceOut(line.placed, string[0..count], spacing, way);
             return shaped.measure(font, style, line.placed);
         }
         if (way.column()) return if (count == 0) .{} else null;
@@ -529,18 +535,25 @@ pub fn rightToLeft(rp: *const RastPort) bool {
 }
 
 /// How a RastPort's text reads and stands: `RPTAG_TextDirection` and
-/// `RPTAG_TextOrientation`.
+/// `RPTAG_TextOrientation` - and whether it is set from advances in
+/// 64ths, `RPTAG_FractionalText`.
 pub fn wayOf(rp: *const RastPort) shaped.Way {
-    return .{ .rtl = rightToLeft(rp), .orientation = shaped.Orientation.of(rp.text_orientation) orelse .horizontal };
+    return .{
+        .rtl = rightToLeft(rp),
+        .orientation = shaped.Orientation.of(rp.text_orientation) orelse .horizontal,
+        .fractional = rp.fractional_text,
+        .fraction = if (rp.fractional_text) rp.text_fraction else 0,
+    };
 }
 
 /// What `TextExtent` answers for a text in a column that takes `room`
 /// along it in `font`: `room.width` along, the line's height across,
 /// and the box the text is drawn in - the line's rows turned, along the
-/// text and its ink - from the point in the RastPort's own directions.
+/// text and its ink - from the cursor in the RastPort's own directions.
 pub fn columnExtent(font: *const TextFont, way: shaped.Way, room: Measure) graphics.TextExtent {
-    // Read from right to left, the text lies behind the point.
-    const from: i32 = if (way.rtl) -room.width else 0;
+    // Read from right to left, the text lies behind the point; set from
+    // 64ths, the point lies past the cursor by its fraction.
+    const from: i32 = (if (way.rtl) -room.width else 0) + way.lead();
     const across = way.across(font);
     const near = from + room.min_x;
     const far = from + room.max_x;

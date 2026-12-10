@@ -81,6 +81,17 @@ pub const Layout = struct {
     /// unicode.library (`page.Options.unicode_base`).
     unicode_base: *UnicodeBase,
     styler: seam.Styler,
+    /// Where a word may break with a hyphen
+    /// (`page.Options.hyphenation`); none, and `hyphens: auto` breaks as
+    /// `manual` does.
+    hyphenation: ?seam.Hyphenation = null,
+    /// The document's own language, which text with no `lang` over it
+    /// is in (`line.documentLanguage`): looked for once the boxes are
+    /// made, the document maybe changed, and kept here - `language_length`
+    /// bytes, none for 0.
+    language: [32]u8 = undefined,
+    language_length: u8 = 0,
+    language_found: bool = false,
     /// The fonts opened, one for each font group the cascade made.
     faces: PointerMap(*Face) = .{},
     face_list: memory_mod.List(*Face) = .{},
@@ -1532,6 +1543,17 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         const port = box.width - box.border[left] - box.border[right];
         const port_h = box.height - box.border[top] - box.border[bottom];
+        // Its lines starting at its right: what it holds reaches as far
+        // as it goes left past its scrollport, its left padding with
+        // it, and past its right, where it starts, nowhere one may
+        // scroll to, as Chrome has it (since 1.49). A vertical frame's
+        // `frame.scrollBack` turns it.
+        var lead_by: i32 = 0;
+        if (rtl and box.frame == .horizontal) {
+            const edge = box.border[left] + box.padding[left];
+            lead_by = @max(0, edge - leftmostInside(box, 0, edge));
+            reach[0] = port + lead_by;
+        }
         // Taken out as they were put in, before more are added.
         bars.take(box, bars_left);
         var again = false;
@@ -1545,6 +1567,15 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
         if (!again or tries >= 2) {
             try keepScroll(l, box, bars, .{ @max(reach[0], port), @max(reach[1], port_h) }, overflow, rtl);
+            // What it holds moved right as far as it reaches left, and
+            // scrolled that far: its start seen, the rest to be
+            // scrolled back to, as `frame.scrollBack` has a
+            // `vertical-rl` one.
+            if (lead_by > 0) {
+                frame_mod.moveContent(box, box, lead_by);
+                box.scroll.?.x = lead_by;
+                box.scroll.?.lead = lead_by;
+            }
             break;
         }
         l.bfc.reset(floats_mark);
@@ -1737,12 +1768,13 @@ const Bars = struct {
     }
 };
 
-/// How thick a scroll bar is (`scrollbar-width`), as Blink draws its
-/// own: 15 pixels, 11 thin.
+/// How thick a scroll bar is (`scrollbar-width`), as Chrome draws its
+/// own (Fluent's): 15 pixels, 10 thin - two thirds, rounded (since
+/// 1.49; 11 before).
 pub fn barThickness(st: *const css.Style) i32 {
     return switch (st.layout.scrollbar_width) {
         .auto => 15 * seam.unit,
-        .thin => 11 * seam.unit,
+        .thin => 10 * seam.unit,
         .none => 0,
     };
 }
@@ -1834,7 +1866,7 @@ fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
         const cy = y + box.border[top] + box.padding[top];
         for (ls.lines) |ln| {
             for (ls.fragments[ln.first..][0..ln.count]) |f| {
-                if (f.kind == .out) continue;
+                if (f.kind == .out or f.hangs) continue;
                 reach[0] = @max(reach[0], cx + f.x + f.width);
                 reach[1] = @max(reach[1], cy + ln.top + ln.height);
             }
@@ -1842,6 +1874,16 @@ fn reachInside(box: *const Box, x: i32, y: i32, reach: *[2]i32) void {
     }
     var child = box.first;
     while (child) |c| : (child = c.next) reachChild(c, x, y, reach);
+    // A flex or a grid container's items with their margins (CSS
+    // Overflow 3's 2.2, as Chrome has it; since 1.49).
+    if (box_mod.holdsItems(box)) {
+        child = box.first;
+        while (child) |c| : (child = c.next) {
+            if (c.out != .none or c.kind == .text or c.kind == .line_break) continue;
+            reach[0] = @max(reach[0], x + c.x + c.width + c.margin[right]);
+            reach[1] = @max(reach[1], y + c.y + c.height + c.margin[bottom]);
+        }
+    }
 }
 
 /// A child's reach: a box that is not inline at its place, an inline
@@ -1887,7 +1929,7 @@ fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
         const cx = x + box.border[left] + box.padding[left];
         for (ls.lines) |ln| {
             for (ls.fragments[ln.first..][0..ln.count]) |f| {
-                if (f.kind != .out) most_left = @min(most_left, cx + f.x);
+                if (f.kind != .out and !f.hangs) most_left = @min(most_left, cx + f.x);
             }
         }
     }
@@ -1898,6 +1940,8 @@ fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
             .@"inline" => most_left = leftmostInside(c, x, most_left),
             .block, .inline_block => if (c.out != .fixed) {
                 most_left = leftmostOf(c, x + c.x, most_left);
+                // A flex or a grid container's item with its margin.
+                if (c.out == .none and box_mod.holdsItems(box)) most_left = @min(most_left, x + c.x - c.margin[left]);
             },
         }
     }
@@ -2408,10 +2452,14 @@ fn ownContentSizes(l: *Layout, box: *Box) Error!Sizes {
         }
         s.max = @max(s.max, contribution.max + if (avoidsFloats(c)) floats else 0);
     }
-    // A list: its options with room for a bar; a text field of lines
-    // sized by its content too, as Blink keeps it.
+    // A list: its options with room for a bar where one may come
+    // (`overflow-y: auto`; `scroll`, HTML's sheet's since 1.47, keeps
+    // its own as any box does, and there is none to keep room for
+    // under `hidden`, as Blink's); a text field of lines sized by its
+    // content too, as Blink keeps it.
     const content_sized = box.field == .textarea and contentSized(box.style.box.width);
-    if ((box.field == .list or content_sized) and box.style.ui.field_sizing != .content) {
+    const list_bar = box.field == .list and box.style.box.overflow_y == .auto;
+    if ((list_bar or content_sized) and box.style.ui.field_sizing != .content) {
         s.min += barRoom(box.style);
         s.max += barRoom(box.style);
     }
@@ -2514,7 +2562,9 @@ fn transformed(unicode_base: *UnicodeBase, t: css.TextTransform, text: []const u
 
 /// A field's own content height: a text field of lines' `rows` lines
 /// (2 where it names none), a list's `size` options as high as its
-/// first. Null for one as high as what it holds.
+/// first - without one as Blink's `ListBoxDefaultItemHeight`, its font's
+/// ascent and descent and a pixel (since 1.47). Null for one as high as
+/// what it holds.
 fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
     const node = box.node orelse return null;
     if (box.pseudo != .none) return null;
@@ -2527,7 +2577,7 @@ fn fieldHeight(l: *Layout, box: *Box) Error!?i32 {
         },
         .list => {
             const face = try l.face(st.font);
-            const item = firstOptionHeight(box) orelse line.lineHeight(st, face);
+            const item = firstOptionHeight(box) orelse face.metrics.ascent + face.metrics.descent + seam.unit;
             return item * @as(i32, @intCast(@min(fields.displaySize(node), 4096)));
         },
         else => return null,

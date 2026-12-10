@@ -9,7 +9,9 @@
 //! system's look for documents where the program asks for it), the
 //! user's, and the page's own - each `<style>`, and each `<link
 //! rel="stylesheet">` the program's hook fetches - in the order of the
-//! tree.
+//! tree; those in a shadow tree in shadow-including tree order, each
+//! read as its tree's (`CSSA_Tree`), which it styles alone - the trees
+//! numbered from 1 as they are met (`trees`).
 //!
 //! **Its pictures**, each fetched and made once through the picture
 //! seam - an `<img>`'s as its box is made, a background's as it is
@@ -51,6 +53,7 @@ const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
 const walk = @import("../walk.zig");
+const flat = @import("../flat.zig");
 const position = @import("position.zig");
 const restyle = @import("restyle.zig");
 const animate_mod = @import("animate.zig");
@@ -119,6 +122,10 @@ pub const Options = struct {
     /// What judges a field's value by its `pattern`; none, and no
     /// `pattern` is a constraint.
     patterns: ?seam.Patterns = null,
+    /// Where a word of text in `hyphens: auto` may break with a hyphen;
+    /// none, and it breaks only where it has a soft hyphen, as in
+    /// `manual`.
+    hyphenation: ?seam.Hyphenation = null,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -132,6 +139,10 @@ pub const Page = struct {
     options: Options,
     cascade: ?*css.Cascade = null,
     sheets: List(*css.Sheet) = .{},
+    /// Its shadow trees by their roots, numbered from 1 in
+    /// shadow-including tree order as their sheets were read: what each
+    /// host is styled with (`walk.Describer.trees`).
+    trees: walk.Trees = .{},
     /// The boxes: made again when the page is styled again.
     boxes: Pool,
     /// What layout leaves: given back before each layout.
@@ -328,7 +339,7 @@ pub const Page = struct {
             .forms = forms_mod.Forms.init(memory),
         };
         page.forms.patterns = options.patterns;
-        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
+        page.layout = .{ .memory = memory, .pool = &page.results, .fonts = options.fonts, .unicode_base = options.unicode_base, .styler = options.styler, .hyphenation = options.hyphenation, .quirks = document.quirks == sdk_html.HTMLQ_QUIRKS, .abort = &page.abort };
         errdefer page.destroy();
         try page.readSheets();
         return page;
@@ -364,14 +375,16 @@ pub const Page = struct {
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
         for (page.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
         page.sheets.deinit(page.memory);
+        page.trees.deinit(page.memory);
         page.memory.destroy(Page, page);
     }
 
     /// A sheet read: `address` where it was fetched from, null for one
-    /// whose `url()`s are read against the page's address and `<base>`.
-    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) Error!void {
+    /// whose `url()`s are read against the page's address and `<base>`;
+    /// `in_tree` the shadow tree it is in, 0 for the document's.
+    fn addSheet(page: *Page, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) Error!void {
         const s = page.options.styler;
-        const sheet = s.vtable.parseSheet(s.context, bytes, origin, address, media) orelse return error.OutOfMemory;
+        const sheet = s.vtable.parseSheet(s.context, bytes, origin, address, media, in_tree) orelse return error.OutOfMemory;
         page.sheets.append(page.memory, sheet) catch |e| {
             s.vtable.disposeSheet(s.context, sheet);
             return e;
@@ -379,30 +392,35 @@ pub const Page = struct {
     }
 
     /// The system's sheets, the user's, and the page's in the order of
-    /// its tree.
+    /// its tree - those of its shadow trees too, in shadow-including tree
+    /// order, each tree numbered from 1 as it is met (`trees`).
     fn readSheets(page: *Page) Error!void {
-        try page.addSheet(look.standard, .user_agent, null, null);
-        try page.addSheet(look.svg, .user_agent, null, null);
-        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null);
+        try page.addSheet(look.standard, .user_agent, null, null, 0);
+        try page.addSheet(look.svg, .user_agent, null, null, 0);
+        if (page.document.quirks == sdk_html.HTMLQ_QUIRKS) try page.addSheet(look.quirks, .user_agent, null, null, 0);
         const top = page.document.node;
         var sheet_text: List(u8) = .{};
         defer sheet_text.deinit(page.memory);
         if (page.options.system) |system| {
             if (!look.ownLook(top)) {
                 try look.writeSystem(page.memory, &sheet_text, system);
-                try page.addSheet(sheet_text.items(), .user_agent, null, null);
+                try page.addSheet(sheet_text.items(), .user_agent, null, null, 0);
                 page.in_system_look = true;
             }
         }
-        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null);
+        if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null, 0);
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
             if (tree.isHtml(n, .base) and page.base == null) page.base = tree.attributeValue(n, "href");
         }
-        at = top.first;
-        while (at) |n| : (at = tree.nextInTree(n, top)) {
+        _ = try walk.numberTrees(page.memory, top, &page.trees);
+        var walked: ?*const Node = top.first;
+        while (walked) |n| : (walked = walk.nextIncludingShadows(n, top)) {
             if (n.kind != tree.ELEMENT) continue;
             const is_style = tree.isHtml(n, .style) or tree.isNamed(n, tree.NS_SVG, "style");
+            if (!is_style and !tree.isHtml(n, .link)) continue;
+            // The shadow tree the element is in: its sheet's.
+            const in_tree: u32 = if (flat.treeHost(n)) |host| page.trees.get(host.shadow.?).?.* else 0;
             if (is_style) {
                 if (tree.attributeValue(n, "type")) |t| {
                     if (t.len > 0 and !ascii.eqlIgnoreCase(t, "text/css")) continue;
@@ -412,16 +430,14 @@ pub const Page = struct {
                 while (child) |c| : (child = c.next) {
                     if (c.kind == tree.TEXT) try sheet_text.appendSlice(page.memory, c.text.?[0..c.length]);
                 }
-                try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"));
-            } else if (tree.isHtml(n, .link)) {
-                try page.linkSheet(n);
-            }
+                try page.addSheet(sheet_text.items(), .author, null, tree.attributeValue(n, "media"), in_tree);
+            } else try page.linkSheet(n, in_tree);
         }
     }
 
     /// A `<link rel="stylesheet">`'s sheet, through the fetch hook; one
     /// that cannot be fetched is passed over.
-    fn linkSheet(page: *Page, n: *const Node) Error!void {
+    fn linkSheet(page: *Page, n: *const Node, in_tree: u32) Error!void {
         const f = page.options.fetch orelse return;
         const rel = tree.attributeValue(n, "rel") orelse return;
         var stylesheet = false;
@@ -441,7 +457,7 @@ pub const Page = struct {
         defer f.release(f.context, bytes);
         var room: [most_address]u8 = undefined;
         const address = f.resolve(f.context, href, page.base, &room);
-        try page.addSheet(bytes, .author, if (address) |a| a.ptr else null, tree.attributeValue(n, "media"));
+        try page.addSheet(bytes, .author, if (address) |a| a.ptr else null, tree.attributeValue(n, "media"), in_tree);
     }
 
     /// Styled for a viewport `width` by `height` pixels: the cascade
@@ -482,6 +498,7 @@ pub const Page = struct {
         defer b.deinit();
         b.abort = &page.abort;
         b.describer.user = page.user;
+        b.describer.trees = &page.trees;
         b.describer.forms = &page.forms;
         b.forms = &page.forms;
         b.describer.top = &page.top;
@@ -507,8 +524,10 @@ pub const Page = struct {
         page.motions.begin();
         page.root = try b.build(page.document.node);
         // New boxes: whether one's writing mode is vertical is met again
-        // as they are laid out (`layOutRoot`).
+        // as they are laid out (`layOutRoot`), and the document's
+        // language looked for again.
         page.layout.vertical = false;
+        page.layout.language_found = false;
         page.styled_once = true;
         if (b.motion_started) page.motion_started = true;
         try page.motions.sweep(page.memory, s, page.cascade);
@@ -899,6 +918,7 @@ pub const Page = struct {
             .memory = page.memory,
             .layout = &page.layout,
             .list = &page.display,
+            .dark = page.options.settings.dark,
             .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
             .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
             .paths = page.options.paths,
@@ -1060,6 +1080,7 @@ pub const Page = struct {
             .memory = page.memory,
             .layout = &page.layout,
             .list = &page.display,
+            .dark = page.options.settings.dark,
             .pictures = &page.pictures,
             .viewport_width = w,
             .viewport_height = h,
@@ -1412,7 +1433,7 @@ pub const Page = struct {
         const most = s.most(port[2], port[3]);
         const at = page.drawnPort(box);
         const places = paint.barPlaces(box);
-        return .{
+        var out = ScrollState{
             .x = s.x,
             .y = s.y,
             .most_x = if (s.along_x) most[0] else 0,
@@ -1423,9 +1444,95 @@ pub const Page = struct {
             .height = @max(port[3], s.height),
             .view_x = if (at) |a| a[0] else 0,
             .view_y = if (at) |a| a[1] else 0,
-            .track_v = if (places.v) |v| v.height else port[3],
-            .track_h = if (places.h) |h| h.width else port[2],
+            .track_v = port[3],
+            .track_h = port[2],
         };
+        if (places.v) |v| {
+            const parts = paint.barParts(box, true, v.height, v.width);
+            const from = v.y - port[1];
+            out.track_v = parts.track;
+            out.track_v_at = from + parts.track_at;
+            if (parts.thumb > 0) {
+                out.thumb_v_at = from + parts.thumb_at;
+                out.thumb_v = parts.thumb;
+            }
+        }
+        if (places.h) |h| {
+            const parts = paint.barParts(box, false, h.width, h.height);
+            const from = h.x - port[0];
+            out.track_h = parts.track;
+            out.track_h_at = from + parts.track_at;
+            if (parts.thumb > 0) {
+                out.thumb_h_at = from + parts.thumb_at;
+                out.thumb_h = parts.thumb;
+            }
+        }
+        return out;
+    }
+
+    /// The state (`HTMLBS_*`) of `part` (`HTMLHP_*`) of the bars of
+    /// `node`'s box that scrolls (`SetBarState`): under the pointer or
+    /// pressed, one part of its bars each; `HTMLHP_CONTENT` with
+    /// `HTMLBS_NONE` none of them. The pixels on the page, in 64ths, of
+    /// the bar - or the two - whose look changed, a part pressed or let
+    /// go; null
+    /// where none did, or `node` makes no box that scrolls with bars.
+    pub fn setBarState(page: *Page, node: ?*const Node, part: u32, state: u32) ?Rect {
+        if (!page.laid) return null;
+        const n = node orelse return null;
+        const root = page.root orelse return null;
+        const box = scrollerOf(root, n) orelse return null;
+        const s = box.scroll.?;
+        const was = s.pressed;
+        if (part == sdk_html.HTMLHP_CONTENT) {
+            if (state != sdk_html.HTMLBS_NONE) return null;
+            s.hovered = 0;
+            s.pressed = 0;
+        } else {
+            switch (state) {
+                sdk_html.HTMLBS_NONE => {
+                    if (s.hovered == part) s.hovered = 0;
+                    if (s.pressed == part) s.pressed = 0;
+                },
+                sdk_html.HTMLBS_HOVER => {
+                    s.hovered = part;
+                    if (s.pressed == part) s.pressed = 0;
+                },
+                sdk_html.HTMLBS_PRESSED => s.pressed = part,
+                else => return null,
+            }
+        }
+        // Only the thumb and the arrows are drawn pressed.
+        const drawn = struct {
+            fn of(p: u32) u32 {
+                return switch (p) {
+                    sdk_html.HTMLHP_THUMB_V, sdk_html.HTMLHP_THUMB_H, sdk_html.HTMLHP_ARROW_UP, sdk_html.HTMLHP_ARROW_DOWN, sdk_html.HTMLHP_ARROW_LEFT, sdk_html.HTMLHP_ARROW_RIGHT => p,
+                    else => 0,
+                };
+            }
+        };
+        if (drawn.of(was) == drawn.of(s.pressed)) return null;
+        // The bars of the parts pressed and let go, where they are drawn
+        // now.
+        const Along = struct {
+            fn vertical(p: u32) bool {
+                return p == sdk_html.HTMLHP_THUMB_V or p == sdk_html.HTMLHP_ARROW_UP or p == sdk_html.HTMLHP_ARROW_DOWN;
+            }
+        };
+        const changed = [2]u32{ drawn.of(was), drawn.of(s.pressed) };
+        var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+        var area: ?Rect = null;
+        for (page.display.items()) |*item| {
+            if (shifts.take(item)) continue;
+            if (item.kind != .thumb or item.box != box) continue;
+            const of_it = for (changed) |c| {
+                if (c != 0 and Along.vertical(c) == item.vertical) break true;
+            } else false;
+            if (!of_it) continue;
+            const r = Rect{ .x = item.x + shifts.x, .y = item.y + shifts.y, .width = item.width, .height = item.height };
+            area = if (area) |a| join(a, r) else r;
+        }
+        return area;
     }
 
     /// Where `n` was scrolled to, kept for the layouts to come.
@@ -1687,10 +1794,10 @@ pub const Page = struct {
             var low: usize = 0;
             var high: usize = std.math.maxInt(usize);
             if (m[0].node) |first| {
-                if (first == node) low = m[0].offset else if (!tree.precedes(first, node)) continue;
+                if (first == node) low = m[0].offset else if (!flat.precedes(first, node)) continue;
             }
             if (m[1].node) |last| {
-                if (last == node) high = m[1].offset else if (!tree.precedes(node, last)) continue;
+                if (last == node) high = m[1].offset else if (!flat.precedes(node, last)) continue;
             }
             if (high <= low) continue;
             // That part of the run, in the block's text.
@@ -1817,8 +1924,10 @@ pub const Page = struct {
         var out = sdk_html.Hit{ .node = node, .place = .{ .node = h.text, .offset = h.offset }, .part = h.part };
         out.cursor = @intFromEnum(cursorAt(&h, node));
         if (h.scroller) |sb| out.scroller = elementOf(sb);
+        // The link it is in, up the flat tree: one in a shadow tree
+        // around a slot holds what is put in the slot.
         var at: ?*const Node = node;
-        while (at) |n| : (at = n.parent) {
+        while (at) |n| : (at = flat.parentOf(n)) {
             if ((tree.isHtml(n, .a) or tree.isHtml(n, .area)) and tree.attributeValue(n, "href") != null) {
                 out.link = n;
                 break;
@@ -1903,9 +2012,18 @@ pub const ScrollState = struct {
     view_x: i32,
     view_y: i32,
     /// How long its bars' tracks are: as what is seen, shorter beside a
-    /// resizer's corner (since 1.44).
+    /// resizer's corner (since 1.44); since 1.49 between its arrow
+    /// buttons.
     track_v: i32,
     track_h: i32,
+    /// Where its tracks and its thumbs start from its scrollport's top
+    /// and left, and how long the thumbs are; 0 for none (since 1.49).
+    track_v_at: i32 = 0,
+    track_h_at: i32 = 0,
+    thumb_v_at: i32 = 0,
+    thumb_v: i32 = 0,
+    thumb_h_at: i32 = 0,
+    thumb_h: i32 = 0,
 };
 
 /// A resizer held (`Page.resizing`).
@@ -2031,7 +2149,7 @@ const Revealer = struct {
     fn holds(r: *const Revealer, n: *const Node) bool {
         for (r.wanted) |w| {
             if (w) |x| {
-                if (tree.isInclusiveAncestor(n, x)) return true;
+                if (flat.isInclusiveAncestor(n, x)) return true;
             }
         }
         return false;
@@ -2105,13 +2223,14 @@ pub const Mark = struct {
     ground: u32,
 };
 
-/// Whether place `a` comes before place `b` on the page; false where
-/// either has no node, which is the page's start or end as it is given.
+/// Whether place `a` comes before place `b` on the page - in the order of
+/// the flat tree -; false where either has no node, which is the page's
+/// start or end as it is given.
 fn placeBefore(a: sdk_html.Place, b: sdk_html.Place) bool {
     const an = a.node orelse return false;
     const bn = b.node orelse return false;
     if (an == bn) return a.offset < b.offset;
-    return tree.precedes(an, bn);
+    return flat.precedes(an, bn);
 }
 
 const Finder = struct {
@@ -2254,6 +2373,16 @@ const Hitter = struct {
         return h.x >= x and h.x < x + w and h.y >= y and h.y < y + height;
     }
 
+    /// The point on a text: the element it is in, as Blink's hit has it
+    /// - its parent in the flat tree, a slot it is put in or one of
+    /// `display: contents` among them -, since 1.52.
+    fn textParent(h: *Hitter, run: *const Box) void {
+        const text_node = run.node orelse return;
+        if (text_node.kind != tree.TEXT) return;
+        const p = flat.parentOf(text_node) orelse return;
+        if (p.kind == tree.ELEMENT) h.node = p;
+    }
+
     /// A box and what is in it, its border box at (`x`, `y`): the
     /// innermost that holds the point, what it holds within its clip and
     /// scrolled as far as it is; not a box painted as a part of its own.
@@ -2322,14 +2451,26 @@ const Hitter = struct {
             h.part = if (places.resizer) sdk_html.HTMLHP_RESIZER else sdk_html.HTMLHP_CORNER;
         } else if (places.v != null and h.inside(x + places.v.?.x, y + places.v.?.y, places.v.?.width, places.v.?.height)) {
             const v = places.v.?;
+            const parts = paint.barParts(box, true, v.height, v.width);
+            const along = h.y - (y + v.y);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + v.x, .y = y + v.y, .width = v.width, .height = v.height, .vertical = true };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
+            h.part = if (along < parts.button)
+                sdk_html.HTMLHP_ARROW_UP
+            else if (along >= v.height - parts.button)
+                sdk_html.HTMLHP_ARROW_DOWN
+            else if (on_thumb) sdk_html.HTMLHP_THUMB_V else sdk_html.HTMLHP_TRACK_V;
         } else if (places.h != null and h.inside(x + places.h.?.x, y + places.h.?.y, places.h.?.width, places.h.?.height)) {
             const b = places.h.?;
+            const parts = paint.barParts(box, false, b.width, b.height);
+            const along = h.x - (x + b.x);
             const track = paint.Item{ .kind = .thumb, .box = box, .x = x + b.x, .y = y + b.y, .width = b.width, .height = b.height };
             const on_thumb = if (paint.thumbOf(&track)) |a| h.inside(a.x, a.y, a.width, a.height) else false;
-            h.part = if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
+            h.part = if (along < parts.button)
+                sdk_html.HTMLHP_ARROW_LEFT
+            else if (along >= b.width - parts.button)
+                sdk_html.HTMLHP_ARROW_RIGHT
+            else if (on_thumb) sdk_html.HTMLHP_THUMB_H else sdk_html.HTMLHP_TRACK_H;
         } else return false;
         h.scroller = box;
         return true;
@@ -2390,6 +2531,7 @@ const Hitter = struct {
                         if (h.y >= cy + ln.top and h.y < cy + ln.top + ln.height and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
+                            h.textParent(item.box);
                         }
                         break;
                     }
@@ -2480,6 +2622,7 @@ const Hitter = struct {
                         if (h.x >= cx + ln.x and h.x < cx + ln.x + ln.width and !item.box.flags.hidden) {
                             h.style = item.box.style;
                             h.on_text = true;
+                            h.textParent(item.box);
                         }
                         break;
                     }
@@ -2558,6 +2701,7 @@ const Texter = struct {
 
     fn block(t: *Texter, box: *const Box) Error!void {
         if (box.lines) |ls| {
+            const before = t.out.len;
             for (ls.items) |item| {
                 switch (item.kind) {
                     .text => try t.textItem(ls, item),
@@ -2570,7 +2714,9 @@ const Texter = struct {
                 }
             }
             while (t.out.len > 0 and t.out.items()[t.out.len - 1] == ' ') t.out.len -= 1;
-            if (box.kind == .block) try t.out.append(t.memory, '\n');
+            // A block that shows no text - white space alone, a picture -
+            // is no line of the text, as in Chrome's.
+            if (box.kind == .block and t.out.len > before) try t.out.append(t.memory, '\n');
             return;
         }
         var child = box.first;
@@ -2615,10 +2761,10 @@ const Texter = struct {
 /// `node`'s descendants put beside the parts of `node`'s inline box.
 fn splits(block: *const Box, node: *const Node) bool {
     const own = block.node orelse return false;
-    if (own == node or !tree.isInclusiveAncestor(node, own)) return false;
+    if (own == node or !flat.isInclusiveAncestor(node, own)) return false;
     const parent = block.parent orelse return false;
     const container = parent.node orelse return false;
-    return !tree.isInclusiveAncestor(node, container);
+    return !flat.isInclusiveAncestor(node, container);
 }
 
 fn join(a: Rect, b: Rect) Rect {

@@ -38,9 +38,21 @@ const _page = @import("_page.zig");
 /// moved as the boxes it is in are scrolled. For the viewport, the size
 /// it was laid out for, the page's size, and where it is scrolled to.
 /// Since 1.44 `track_v` and `track_h` are how long its bars' tracks
-/// are: as what is seen, but shorter by its resizer's corner beside a
-/// bar alone (`HTMLHP_RESIZER`), which starts the horizontal one where
-/// the corner is on the left.
+/// are: in 1.44 to 1.48 as what is seen, but shorter by its resizer's
+/// corner beside a bar alone (`HTMLHP_RESIZER`); since 1.49, as Chrome
+/// lays its own bars out, between the arrow buttons at their ends, 18
+/// pixels long - 12 on a thin bar, each half the bar where it is
+/// shorter than two -, `track_v_at` and `track_h_at` where they start
+/// from the top and the left of what is seen: past the button at their
+/// start, and a resizer's corner on the left of a horizontal bar alone.
+/// `thumb_v_at` and `thumb_v`, `thumb_h_at` and `thumb_h` (since 1.49)
+/// are where its thumbs are from there and how long, as the page draws
+/// them: as long of the track as what is seen is of all it holds,
+/// rounded, but no shorter than 17 pixels - 11 on a thin bar - nor
+/// longer than the track; as far along it as it is scrolled of the
+/// most it may be, a pixel at least once it is scrolled at all. 0
+/// where it has no thumb that way: all it holds is seen, or it shows no
+/// bar.
 ///
 /// A box, or a page, that starts at its right - in `vertical-rl`, or
 /// read right to left - has its scroll origin at its right end (since
@@ -61,9 +73,11 @@ const _page = @import("_page.zig");
 ///
 /// NOTES:
 /// What a program drawing scroll bars of its own reads - the page draws
-/// a box's own, in its `scrollbar-color` and `scrollbar-width`: a thumb
-/// is as long, of its track (`track_v`), as `view_height` is of
-/// `height`, and as far along it as `y` is of `most_y`.
+/// a box's own, in its `scrollbar-color` and `scrollbar-width` -, and
+/// one dragging a box's thumb: the box goes as far of `most_y` as the
+/// pointer goes of the track less the thumb (`track_v - thumb_v`). The
+/// viewport's bars are the program's: for it the tracks are what is
+/// seen, the rest 0.
 ///
 /// BUGS:
 /// None known.
@@ -102,6 +116,12 @@ pub fn NodeScroll(hb: *HTMLBase, page: *html.Page, node: ?*const html.Node, scro
         .view_y = @divFloor(s.view_y, unit),
         .track_v = @intCast(@max(0, @divFloor(s.track_v, unit))),
         .track_h = @intCast(@max(0, @divFloor(s.track_h, unit))),
+        .track_v_at = @intCast(@max(0, @divFloor(s.track_v_at, unit))),
+        .track_h_at = @intCast(@max(0, @divFloor(s.track_h_at, unit))),
+        .thumb_v_at = @intCast(@max(0, @divFloor(s.thumb_v_at, unit))),
+        .thumb_v = @intCast(@max(0, @divFloor(s.thumb_v, unit))),
+        .thumb_h_at = @intCast(@max(0, @divFloor(s.thumb_h_at, unit))),
+        .thumb_h = @intCast(@max(0, @divFloor(s.thumb_h, unit))),
     };
     return true;
 }

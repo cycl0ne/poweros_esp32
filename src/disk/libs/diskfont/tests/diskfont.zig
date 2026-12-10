@@ -2085,6 +2085,150 @@ test "revision 10: a size made from an outline with layout tables shapes its tex
     // above then completes; the leak check says whether all of it went.
 }
 
+test "revision 22: asked for 64ths of a pixel, a size answers its advances unrounded; graphics 0.67 sets the text from them (RPTAG_FractionalText), from the point's fraction (RPTAG_TextFraction)" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch unreachable;
+    try testing.expect(rig.dfb.lib().revision >= 22);
+    const truetype_init = @import("../../truetype/truetype_init.zig");
+    const lib = kexec.InitResident(kexec.SysBase, &truetype_init.truetype_library_tag, null) orelse return error.NoTrueType;
+    const truetype_lib: *exec.Library = @ptrCast(@alignCast(lib));
+    defer _ = rig.sysLib().RemLibrary(truetype_lib);
+    const shaping_init = @import("../../truetypeshaping/truetypeshaping_init.zig");
+    const made = kexec.InitResident(kexec.SysBase, &shaping_init.truetypeshaping_library_tag, null) orelse return error.NoShaping;
+    const shaping_lib: *exec.Library = @ptrCast(@alignCast(made));
+    defer _ = rig.sysLib().RemLibrary(shaping_lib);
+    const dfb = rig.dfb;
+    const gb = rig.graphicsLib();
+
+    // 1000 units are the size's 17 rows: 'A' before 'B', 550 units, is
+    // 9.35 pixels - 598 64ths -, and 'B', 600, 10.2 - 653.
+    try writeOutlineFamily(&rig, "tt", 0);
+    const font = dfb.OpenDiskFont(&.{ .name = "tt.font", .y_size = 17, .flags = graphics.FPF_DESIGNED }) orelse return error.NoFont;
+    defer gb.CloseFont(font);
+    const hook = font.shape.?;
+    var glyphs: [8]graphics.PlacedGlyph = undefined;
+    var request = graphics.ShapeRequest{ .text = "AB", .length = 2, .glyphs = &glyphs, .room = glyphs.len, .flags = graphics.SHAPEREQ_64THS };
+    try testing.expectEqual(graphics.SHAPE_OK, hook.entry.?(hook, font, &request));
+    try testing.expect(request.flags & graphics.SHAPEREQ_IN_64THS != 0);
+    try testing.expectEqual(@as(i32, 598), glyphs[0].advance);
+    try testing.expectEqual(@as(i32, 653), glyphs[1].advance);
+    // Not asked, in whole pixels, as before.
+    request = .{ .text = "AB", .length = 2, .glyphs = &glyphs, .room = glyphs.len };
+    try testing.expectEqual(graphics.SHAPE_OK, hook.entry.?(hook, font, &request));
+    try testing.expect(request.flags & graphics.SHAPEREQ_IN_64THS == 0);
+    try testing.expectEqual(@as(i32, 9), glyphs[0].advance);
+    try testing.expectEqual(@as(i32, 10), glyphs[1].advance);
+
+    var pixels: [16 * 16 * 2]u8 = @splat(0);
+    var surface = sdk.rtg.Surface{ .pixels = &pixels, .width = 16, .height = 16, .pitch = 32, .size_bytes = pixels.len, .format = .rgb565 };
+    const rp = gb.CreateRastPortTagList(&[_]sdk.utility.TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(font) },
+        .{},
+    }) orelse return error.NoRastPort;
+    defer gb.FreeRastPort(rp);
+    // In whole pixels: 9 + 10 + 9 + 10.
+    try testing.expectEqual(@as(i32, 38), gb.TextLength(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, 38 * 64), gb.TextLength64(rp, "ABAB", 4));
+    var fine: u32 = 7;
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_FractionalText, .data = @intFromPtr(&fine) }, .{} });
+    try testing.expectEqual(@as(u32, 0), fine);
+    // From the advances in 64ths: 598 + 653 + 598 + 653 = 2502, 39.09
+    // pixels; each glyph where its place rounds to - 0, 9.34, 19.55,
+    // 28.89.
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_FractionalText, .data = 1 }, .{} });
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_FractionalText, .data = @intFromPtr(&fine) }, .{} });
+    try testing.expectEqual(@as(u32, 1), fine);
+    try testing.expectEqual(@as(i32, 2502), gb.TextLength64(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, 39), gb.TextLength(rp, "ABAB", 4));
+    var told: [8]graphics.TextGlyph = undefined;
+    try testing.expectEqual(@as(u32, 4), gb.TextGlyphs(rp, "ABAB", 4, &told, told.len));
+    for ([_]i32{ 0, 9, 20, 29 }, told[0..4]) |x, g| try testing.expectEqual(x, g.x);
+    try testing.expectEqual(@as(i32, 20), gb.TextOffsetToX(rp, "ABAB", 4, 2));
+    try testing.expectEqual(@as(u32, 2), gb.TextXToOffset(rp, "ABAB", 4, 19));
+    // Letter spacing of a third of a pixel after each, added unrounded:
+    // 2502 + 4 * 21 = 2586, 40.4 pixels.
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 21 }, .{} });
+    try testing.expectEqual(@as(i32, 2586), gb.TextLength64(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, 40), gb.TextLength(rp, "ABAB", 4));
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 }, .{} });
+
+    // The point 40 64ths past the cursor (RPTAG_TextFraction): each glyph
+    // where its place from the cursor rounds to - 0.63, 9.97, 20.17,
+    // 29.52 -, the text from 1 to 39.72, rounded 40.
+    var whole_extent: graphics.TextExtent = .{};
+    gb.TextExtent(rp, "ABAB", 4, &whole_extent);
+    var fraction: i32 = -1;
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = 40 }, .{} });
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) }, .{} });
+    try testing.expectEqual(@as(i32, 40), fraction);
+    try testing.expectEqual(@as(u32, 4), gb.TextGlyphs(rp, "ABAB", 4, &told, told.len));
+    for ([_]i32{ 1, 10, 20, 30 }, told[0..4]) |x, g| try testing.expectEqual(x, g.x);
+    try testing.expectEqual(@as(i32, 2502), gb.TextLength64(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, 39), gb.TextLength(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, 1), gb.TextOffsetToX(rp, "ABAB", 4, 0));
+    try testing.expectEqual(@as(i32, 30), gb.TextOffsetToX(rp, "ABAB", 4, 3));
+    try testing.expectEqual(@as(u32, 1), gb.TextXToOffset(rp, "ABAB", 4, 14));
+    try testing.expectEqual(@as(u32, 2), gb.TextXToOffset(rp, "ABAB", 4, 16));
+    var fraction_extent: graphics.TextExtent = .{};
+    gb.TextExtent(rp, "ABAB", 4, &fraction_extent);
+    try testing.expectEqual(whole_extent.extent.min_x + 1, fraction_extent.extent.min_x);
+    // Drawn, the point left exactly at the end: 2542 64ths, the cursor
+    // at 39 and 46 past it; the next text goes on from there.
+    gb.Text(rp, "ABAB", 4);
+    var at = graphics.Point{};
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{
+        .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&at) },
+        .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) },
+        .{},
+    });
+    try testing.expectEqual(@as(i32, 39), at.x);
+    try testing.expectEqual(@as(i32, 46), fraction);
+    gb.Text(rp, "AB", 2);
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{
+        .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&at) },
+        .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) },
+        .{},
+    });
+    // 2542 + 1251 = 3793: 59 and 17.
+    try testing.expectEqual(@as(i32, 59), at.x);
+    try testing.expectEqual(@as(i32, 17), fraction);
+    // 64 or more is not taken; Move and RPTAG_Cursor set it to 0.
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = 64 }, .{} });
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) }, .{} });
+    try testing.expectEqual(@as(i32, 17), fraction);
+    gb.Move(rp, 3, 14);
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) }, .{} });
+    try testing.expectEqual(@as(i32, 0), fraction);
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = 5 }, .{} });
+    const origin = graphics.Point{ .x = 0, .y = 14 };
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&origin) }, .{} });
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{ .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) }, .{} });
+    try testing.expectEqual(@as(i32, 0), fraction);
+    // Read from right to left the point is the right end, the text
+    // behind it. Laid out B A B A, only one A stands before a B, kerned:
+    // 3 * 653 + 598 = 2557. From 40 64ths past the cursor, back 2557 -
+    // its left end at -39.33, rounded -39.
+    gb.SetRPAttrs(rp, &[_]sdk.utility.TagItem{
+        .{ .tag = graphics.RPTAG_TextFraction, .data = 40 },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT },
+        .{},
+    });
+    try testing.expectEqual(@as(u32, 4), gb.TextGlyphs(rp, "ABAB", 4, &told, told.len));
+    try testing.expectEqual(@as(i32, 2557), gb.TextLength64(rp, "ABAB", 4));
+    try testing.expectEqual(@as(i32, -39), told[0].x);
+    gb.Text(rp, "ABAB", 4);
+    gb.GetRPAttrs(rp, &[_]sdk.utility.TagItem{
+        .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&at) },
+        .{ .tag = graphics.RPTAG_TextFraction, .data = @intFromPtr(&fraction) },
+        .{},
+    });
+    // 40 - 2557 = -2517: -40 and 43.
+    try testing.expectEqual(@as(i32, -40), at.x);
+    try testing.expectEqual(@as(i32, 43), fraction);
+}
+
 test "revision 19: a face shaped with its features and in its language, its outline opened in its palette; found again by them as they are, its fallbacks shaped the same" {
     var rig: Rig = undefined;
     try rig.init();

@@ -20,7 +20,8 @@ const utf8 = sdk.utility.utf8;
 ///
 /// SINCE: 0.42, letter and word spacing since 0.58: a cluster's room
 /// takes in the spacing after it; a text read from right to left since
-/// 0.61, a text in a column since 0.65. LVO -356.
+/// 0.61, a text in a column since 0.65, a text set from advances in
+/// 64ths since 0.67. LVO -356.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort. Its font, text style, text direction and text
@@ -51,6 +52,12 @@ const utf8 = sdk.utility.utf8;
 ///
 /// In a font that does not shape its text every character is a cluster
 /// of its own, a mark too.
+///
+/// A text set from advances in 64ths (`RPTAG_FractionalText`, since
+/// 0.67) is laid out as `Text` draws it from where its point stands,
+/// and `x` is counted from the cursor, as `TextOffsetToX` tells a
+/// place: past it the point stands by its fraction
+/// (`RPTAG_TextFraction`).
 ///
 /// CONTEXT:
 /// - Waits: only for a font that makes glyphs or shapes its text: while
@@ -102,10 +109,10 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, bytes, spacing);
+            shaped.spaceOut(line.placed, bytes, spacing, way);
             // Counted in the order the text is read.
             if (way.rtl) shaped.reverseClusters(line.placed);
-            return shaped.offsetAt(gb, font, rp.text_style, line.placed, bytes, x);
+            return shaped.offsetAt(gb, font, rp.text_style, line.placed, bytes, x - way.leadRead());
         }
         if (way.column() and count != 0) {
             rp.last_error = graphics.GERR_NO_MEMORY;
@@ -115,7 +122,7 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     // Each character by itself: the first whose middle is right of the
     // column.
     var look = _text.lookOf(font, font, rp.text_style);
-    var pen: i32 = 0;
+    var pen: i32 = way.leadRead();
     var at: usize = 0;
     while (at < bytes.len) {
         const here = at;

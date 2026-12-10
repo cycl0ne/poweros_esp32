@@ -18,9 +18,28 @@
 //! (`enterShadow`): the selectors see nothing above it, and its top
 //! elements inherit from its host (CSS Scoping 1, SVG 2's `use`).
 //!
+//! **Shadow trees from markup** (row 19, as Blink styles them). A page's
+//! sheet is of a tree (`Sheet.tree`): its rules are filed apart, with
+//! layers of their own, and style that tree's elements alone; the user
+//! agent's and the user's style every tree. While no sheet is of a
+//! shadow tree the document's rules are filed with the user agent's, and
+//! an element is looked up once, as before row 19. The walk is the flat tree's:
+//! each open element keeps its parent in its own tree (`Level`) - an
+//! element put in a slot has the slot's host for one -, and `treeOf`
+//! makes the tree the selectors read from them, a shadow tree's host
+//! featureless at its top where the tree is the host's `shadow_tree`.
+//! An element is matched in its own tree; as a host by its shadow
+//! tree's `:host` rules; put in a slot, by the `::slotted()` rules of
+//! the slot's tree and of the slots that one is put in; as a part, by
+//! the `::part()` rules of its host's tree, and out through the hosts
+//! that export it. Each way is a context (`Matched.context`), sorted
+//! before the style attribute and the layers. The Bloom filter holds the
+//! flat tree's open elements: more than any tree's ancestors, so it
+//! passes over no rule that could match.
+//!
 //! **Each element** is cascaded as CSS Cascade 5 and 6 say: the
-//! declarations that apply sorted by origin and importance, the style
-//! attribute, layer, scope's nearness, specificity and order; for each
+//! declarations that apply sorted by origin and importance, context, the
+//! style attribute, layer, scope's nearness, specificity and order; for each
 //! property the one on top, `revert`, `revert-layer` and `revert-rule`
 //! looking further down; logical properties put on the sides the
 //! element's writing mode and direction make them; custom properties
@@ -89,6 +108,9 @@ pub const Settings = struct {
 const Occurrence = struct {
     sheet: *const Sheet,
     origin: Origin,
+    /// The tree whose sheet it is (row 19): the added sheet's
+    /// `CSSA_Tree`, an import's that of the sheet it is imported by.
+    tree: u32 = 0,
     /// Its layers' nodes in the cascade's tree, from `layer_map`.
     layer_map: u32,
     /// The node its rules outside any layer of its own are in: the
@@ -130,9 +152,50 @@ const Entry = struct {
     /// The rule is under `@starting-style`: it holds for an element
     /// styled for its starting style alone (1.17).
     starting: bool = false,
+    /// What its subject styles (row 19): the element it matches, or the
+    /// one `::slotted()` or `::part()` reaches; `pseudo` is that one's.
+    reach: selectors.Subject.Reach = .element,
 };
 
 const unstyled: u8 = 0xFF;
+
+/// The rules of one tree filed (row 19): those of a shadow tree's author
+/// sheets, or of the document's; or those of the user agent's and the
+/// user's, which every tree's elements are matched against.
+const Filed = struct {
+    tree: u32 = 0,
+    ids: Buckets = .{},
+    classes: Buckets = .{},
+    tags: Buckets = .{},
+    /// By the name of an attribute, in lower case.
+    attributes: Buckets = .{},
+    /// Those whose subject is `:root`.
+    roots: List(u32) = .{},
+    universal: List(u32) = .{},
+    /// Those whose subject may be the tree's host as its rules see it,
+    /// featureless (`:host`, `:host()`, `:host-context()`, `:scope`):
+    /// matched against the host as it is styled, besides where they are
+    /// filed above.
+    hosts: List(u32) = .{},
+    /// Those whose subject names `::slotted()`: matched against the
+    /// elements assigned to the tree's slots.
+    slotted: List(u32) = .{},
+    /// Those whose subject names `::part()`: matched against the parts
+    /// of the shadow trees of the hosts they match.
+    parts: List(u32) = .{},
+
+    fn deinit(f: *Filed, m: Memory) void {
+        f.ids.deinit(m);
+        f.classes.deinit(m);
+        f.tags.deinit(m);
+        f.attributes.deinit(m);
+        f.roots.deinit(m);
+        f.universal.deinit(m);
+        f.hosts.deinit(m);
+        f.slotted.deinit(m);
+        f.parts.deinit(m);
+    }
+};
 
 /// Lists of entries by a name: an id, a class or an element's name.
 const Buckets = struct {
@@ -208,14 +271,24 @@ const Index = struct {
     layer_map: List(u32) = .{},
     condition_answers: List(bool) = .{},
     entries: List(Entry) = .{},
-    ids: Buckets = .{},
-    classes: Buckets = .{},
-    tags: Buckets = .{},
-    /// By the name of an attribute, in lower case.
-    attributes: Buckets = .{},
-    /// Those whose subject is `:root`.
-    roots: List(u32) = .{},
-    universal: List(u32) = .{},
+    /// The rules of the user agent's and the user's sheets, which style
+    /// every tree; and the page's while none of its sheets is of a shadow
+    /// tree (`merged`), so that a page without them looks its rules up
+    /// once.
+    every: Filed = .{},
+    /// No page sheet is of a shadow tree: the document's rules are filed
+    /// in `every`, and `trees` is empty.
+    merged: bool = false,
+    /// The rules of the page's sheets by the tree they are of, in the
+    /// order of the trees' numbers (row 19).
+    trees: List(Filed) = .{},
+    /// The layers' root of each shadow tree's page sheets: each tree
+    /// orders its layers on its own (row 19). The document's, the user
+    /// agent's and the user's are the first three nodes.
+    tree_roots: List(TreeRoot) = .{},
+    /// A list asks `:host()` with a compound or `:host-context()`: the
+    /// host's own tree and the elements above it are made out for them.
+    host_args: bool = false,
     rule_count: u32 = 0,
     /// Registered custom properties by their number.
     registered: List(?Registered) = .{},
@@ -244,18 +317,49 @@ const Index = struct {
         index.layer_map.deinit(m);
         index.condition_answers.deinit(m);
         index.entries.deinit(m);
-        index.ids.deinit(m);
-        index.classes.deinit(m);
-        index.tags.deinit(m);
-        index.attributes.deinit(m);
-        index.roots.deinit(m);
-        index.universal.deinit(m);
+        index.every.deinit(m);
+        for (index.trees.items()) |*f| f.deinit(m);
+        index.trees.deinit(m);
+        index.tree_roots.deinit(m);
         index.registered.deinit(m);
         index.not_inherited.deinit(m);
         index.registry.deinit(m);
         index.* = .{};
     }
+
+    /// The rules of a tree's page sheets, where they are filed on their
+    /// own; null where it has none, and for the document's while they are
+    /// `merged`.
+    fn filedOf(index: *const Index, tree: u32) ?*const Filed {
+        const all = index.trees.items();
+        var low: usize = 0;
+        var high: usize = all.len;
+        while (low < high) {
+            const mid = (low + high) / 2;
+            if (all[mid].tree == tree) return &all[mid];
+            if (all[mid].tree < tree) low = mid + 1 else high = mid;
+        }
+        return null;
+    }
+
+    /// Where the rules of an origin's sheets of a tree are filed, made
+    /// when it is new.
+    fn filedFor(index: *Index, m: Memory, origin: Origin, tree: u32) Error!*Filed {
+        if (origin != .author or index.merged) return &index.every;
+        const all = index.trees.items();
+        var at: usize = 0;
+        while (at < all.len and all[at].tree < tree) at += 1;
+        if (at < all.len and all[at].tree == tree) return &all[at];
+        if (!index.trees.append(m, .{})) return error.OutOfMemory;
+        const grown = index.trees.items();
+        std.mem.copyBackwards(Filed, grown[at + 1 ..], grown[at .. grown.len - 1]);
+        grown[at] = .{ .tree = tree };
+        return &grown[at];
+    }
 };
+
+/// A shadow tree's root of its page sheets' layers (row 19).
+const TreeRoot = struct { tree: u32, node: u32 };
 
 /// What a state reaches where any element may be styled by it.
 const any_reach = css.CSSSE_SELF | css.CSSSE_DESCENDANTS | css.CSSSE_SIBLINGS | css.CSSSE_ANCESTORS;
@@ -274,6 +378,9 @@ const StateSite = struct {
     /// of the same element - `:is()`, `:not()`, `:where()`, the rule `&`
     /// names -: that compound, which the element must match too.
     also: ?Also = null,
+    /// Of what stands before the compound's `::part()` or `::slotted()`
+    /// (row 19): the host or the slot, which matches that alone.
+    holder: bool = false,
 };
 
 /// A compound by its list and its index among the list's compounds.
@@ -308,7 +415,25 @@ fn mayMatchCompound(list: *const selectors.SelectorList, compound: *const select
 }
 
 fn mayMatchDepth(list: *const selectors.SelectorList, compound: *const selectors.Compound, e: *const css.Element, depth: u32) bool {
-    for (list.simplesOf(compound)) |simple| switch (simple) {
+    // Before `::part()` and `::slotted()` stands another element than
+    // the one they reach (row 19): which is not told here.
+    const simples = list.simplesOf(compound);
+    if (holderOf(simples).len < simples.len) return true;
+    return mayMatchSimples(list, simples, e, depth);
+}
+
+/// What stands before a compound's `::part()` or `::slotted()` (row
+/// 19), of the host or the slot; all of it where it has neither.
+fn holderOf(simples: []const selectors.Simple) []const selectors.Simple {
+    for (simples, 0..) |simple, i| switch (simple) {
+        .pseudo_element => |pe| if (pe.element == .part or pe.element == .slotted) return simples[0..i],
+        else => {},
+    };
+    return simples;
+}
+
+fn mayMatchSimples(list: *const selectors.SelectorList, simples: []const selectors.Simple, e: *const css.Element, depth: u32) bool {
+    for (simples) |simple| switch (simple) {
         .pseudo_class => |pc| switch (pc.class) {
             .is, .where => if (depth < 8 and !mayMatchAny(list, list.listOf(pc.list), e, depth + 1)) return false,
             else => {},
@@ -682,8 +807,29 @@ const Level = struct {
     element: *element.Element,
     style: ?*const css.Style = null,
     customs: *const CustomMap = &empty_customs,
-    /// Its children left so far: the siblings before its next child.
+    /// Its children left so far: the siblings before its next child. A
+    /// shadow host's, while its shadow tree is open: the elements
+    /// assigned to the tree's slots left so far, in the order of the
+    /// host's children (row 19).
     children: List(*const element.Element) = .{},
+    /// Its parent in its own tree, as a level: the open element above,
+    /// or - assigned to a slot - the host whose child it is (row 19);
+    /// `none` at the top of a tree.
+    tree_parent: u32 = none,
+    /// The tree whose page sheets style it: a shadow tree's number, 0
+    /// for the document's (row 19).
+    tree: u32 = 0,
+    /// The level of the host of its tree as that tree's rules see it,
+    /// featureless; `none` for the document's tree, and one entered with
+    /// a host style or after an element with no shadow tree of its own
+    /// (SVG's `use`).
+    host: u32 = none,
+    /// The shadow tree it hosts (`css.Element.shadow_tree`).
+    shadow_tree: u32 = 0,
+    /// It is assigned to a slot, and its tree's parent is the slot's
+    /// host (`tree_parent`): the slot's tree styles it with
+    /// `::slotted()`.
+    slotted: bool = false,
     /// The walk's memory after the element was kept.
     mark: Stack.Mark,
     /// Its names are in the Bloom filter, to be taken out when it is
@@ -715,6 +861,45 @@ const Shadow = struct {
     /// Shadow trees entered in it that could not be opened, for
     /// `leaveShadow` to pass over.
     lost: usize = 0,
+    /// The tree whose page sheets style its elements (row 19): the
+    /// host's `shadow_tree`; else the tree of the element it was entered
+    /// after, 0 for none.
+    tree: u32 = 0,
+    /// The level of its host as its rules see it, featureless: the
+    /// element it was entered after, which hosts a shadow tree
+    /// (`css.Element.shadow_tree`); `none` for a tree entered with a
+    /// host style or after an element that hosts none.
+    host_level: u32 = none,
+};
+
+/// A tree as the selectors read it, made in the cascade's memory (row
+/// 19): the elements from its top down to an open one, its host first
+/// where it is a shadow tree's that has one, and the siblings before
+/// each.
+const TreeRoom = struct {
+    open: List(*const element.Element) = .{},
+    before: List([]const *const element.Element) = .{},
+    /// The level of each of `open`, the host's too.
+    levels: List(u32) = .{},
+    tree: element.Tree = .{ .open = &.{}, .before = &.{} },
+    host: element.Host = .{},
+
+    fn deinit(r: *TreeRoom, m: Memory) void {
+        r.open.deinit(m);
+        r.before.deinit(m);
+        r.levels.deinit(m);
+    }
+
+    /// Where the element at a level stands in it; null where it is not
+    /// in it.
+    fn depthOf(r: *const TreeRoom, level: usize) ?u32 {
+        for (r.levels.items(), 0..) |l, d| if (l == level) return @intCast(d);
+        return null;
+    }
+
+    fn last(r: *const TreeRoom) element.Place {
+        return .{ .depth = @intCast(r.tree.open.len - 1) };
+    }
 };
 
 /// What stands for an element `enter` could not keep.
@@ -764,7 +949,19 @@ const Matched = struct {
     container: bool = false,
     /// Its rule is under `@starting-style` (`Entry.starting`).
     starting: bool = false,
+    /// The context it was matched in (CSS Cascade 5 §6.1, row 19): the
+    /// element's own tree `own_context`, a tree further in more, further
+    /// out less.
+    context: u8 = own_context,
 };
+
+/// The contexts an element's rules are matched in (row 19), in the order
+/// of the trees in shadow-including tree order: the trees of the hosts
+/// whose parts it is (`::part()`) before its own, its own, the trees of
+/// the slots it is assigned to (`::slotted()`) the outer slot's first,
+/// and last the shadow tree it hosts (`:host`).
+const own_context: u8 = 64;
+const host_context: u8 = 128;
 
 const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
 const first_letter_code: u8 = @intFromEnum(css.Pseudo.first_letter) + 1;
@@ -971,6 +1168,9 @@ const Part = struct {
     /// the rule.
     layer: u32,
     rule: u32,
+    /// The tree whose sheet it is of (row 19): where `animation-name`'s
+    /// `@keyframes` are looked for.
+    tree: u32 = 0,
 };
 
 /// Classes of declarations, the weakest first (CSS Cascade 5's origins
@@ -1048,6 +1248,21 @@ pub const Cascade = struct {
     shadow_depth: usize = 0,
     /// Shadow trees entered outside any that could not be opened.
     lost_shadows: usize = 0,
+    /// Where the elements assigned to a slot are kept (row 19): they
+    /// stay their host's children after their slot is left, until the
+    /// outermost shadow tree is.
+    side: Stack,
+    /// The trees the selectors read while an element is matched: its
+    /// own and its host's, and two more for the slots and hosts
+    /// `::slotted()` and `::part()` go through (row 19).
+    rooms: [4]TreeRoom = .{ .{}, .{}, .{}, .{} },
+    /// As many empty lists as elements are open: the siblings
+    /// `:host-context()` sees each with.
+    no_siblings: List([]const *const element.Element) = .{},
+    /// The part names `::part()` is asked of, as one host after another
+    /// passes them on (`exportparts`).
+    part_names: List([]const u8) = .{},
+    part_mapped: List([]const u8) = .{},
     /// The document's root's style, which `rem` is of (CSS Values 4):
     /// the top element styled last outside a shadow tree; kept for a
     /// shadow tree walked later on its own.
@@ -1126,6 +1341,7 @@ pub const Cascade = struct {
             .font_rules = fontrules.FontRules.init(m),
             .names = .{ .memory = m },
             .stack = .{ .backing = m },
+            .side = .{ .backing = m },
         };
         c.decisions = m.alloc(Decision, properties.table.len) orelse {
             m.destroy(Cascade, c);
@@ -1156,6 +1372,11 @@ pub const Cascade = struct {
         c.levels.deinit(m);
         for (c.shadows.items()) |*s| s.roots.deinit(m);
         c.shadows.deinit(m);
+        for (&c.rooms) |*r| r.deinit(m);
+        c.no_siblings.deinit(m);
+        c.part_names.deinit(m);
+        c.part_mapped.deinit(m);
+        c.side.deinit();
         c.roots.deinit(m);
         c.open.deinit(m);
         c.before.deinit(m);
@@ -1233,7 +1454,7 @@ pub const Cascade = struct {
             // for `:nth-last-child(... of S)` among them.
             const roots = [_][]const *const element.Element{c.roots.items()};
             const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
-            c.index.registry.close(&t);
+            c.index.registry.close(&t, 0);
         }
         c.resetWalk();
     }
@@ -1252,6 +1473,7 @@ pub const Cascade = struct {
         c.scope_level = 0;
         c.roots.clear();
         c.stack.release(.{ .chunk = 0, .used = 0 });
+        c.side.release(.{ .chunk = 0, .used = 0 });
         c.bloom.clear();
     }
 
@@ -1274,19 +1496,29 @@ pub const Cascade = struct {
         c.index.deinit(m);
         // What var() names may be registered otherwise.
         c.forgetSubstitutions();
-        // The layers' roots, one per origin.
+        // The layers' roots, one per origin - and one for each shadow
+        // tree's page sheets, whose layers are their own (row 19).
         for (0..3) |_| if (!c.index.layers.append(m, .{ .parent = none, .name = "" })) return error.OutOfMemory;
-        for (c.sheets.items()) |sheet| try c.placeSheet(sheet, sheet.origin, @intFromEnum(sheet.origin), true, 0);
+        for (c.sheets.items()) |sheet| {
+            const tree_of = if (sheet.origin == .author) sheet.tree else 0;
+            try c.placeSheet(sheet, sheet.origin, try c.layerRoot(sheet.origin, tree_of), true, 0, tree_of);
+        }
         // The layers ranked: each after its children, the origin's
         // unlayered rules last.
         for (0..3) |root| rankLayers(c.index.layers.items(), @intCast(root));
+        for (c.index.tree_roots.items()) |root| rankLayers(c.index.layers.items(), root.node);
         // The rules filed, and the questions of the scopes' roots and
-        // limits numbered with theirs.
+        // limits numbered with theirs: the page's with the user agent's
+        // and the user's while none is of a shadow tree.
+        c.index.merged = for (c.index.occurrences.items()) |occurrence| {
+            if (occurrence.origin == .author and occurrence.tree != 0) break false;
+        } else true;
         for (c.index.occurrences.items(), 0..) |occurrence, o| {
             if (!occurrence.active) continue;
+            const asked: ?u32 = if (occurrence.origin == .author) occurrence.tree else null;
             for (occurrence.sheet.scopes.items()) |scope| {
-                if (scope.start) |list| try c.ask(list);
-                if (scope.end) |list| try c.ask(list);
+                if (scope.start) |list| try c.ask(list, asked);
+                if (scope.end) |list| try c.ask(list, asked);
             }
             for (occurrence.sheet.rules.items(), 0..) |*rule, r| {
                 if (!c.ruleActive(&occurrence, rule)) continue;
@@ -1294,18 +1526,30 @@ pub const Cascade = struct {
             }
         }
         // The selector lists added on their own, after the sheets'.
-        for (c.added.items()) |standalone| try c.ask(&standalone.list);
+        for (c.added.items()) |standalone| try c.ask(&standalone.list, null);
         try c.register();
         try c.readFontRules();
         c.index.built = true;
     }
 
+    /// The root of the layers of an origin's sheets, of a tree's for the
+    /// page's (row 19): made when it is new.
+    fn layerRoot(c: *Cascade, origin: Origin, tree_of: u32) Error!u32 {
+        if (origin != .author or tree_of == 0) return @intFromEnum(origin);
+        for (c.index.tree_roots.items()) |root| if (root.tree == tree_of) return root.node;
+        if (!c.index.layers.append(c.memory, .{ .parent = none, .name = "" })) return error.OutOfMemory;
+        const node: u32 = @intCast(c.index.layers.len - 1);
+        if (!c.index.tree_roots.append(c.memory, .{ .tree = tree_of, .node = node })) return error.OutOfMemory;
+        return node;
+    }
+
     /// The sheets' rules of fonts that hold read, in the order of the
-    /// sheets (1.12).
+    /// sheets (1.12); a shadow tree's are left out, as Blink leaves them
+    /// out (row 19).
     fn readFontRules(c: *Cascade) Error!void {
         c.font_rules.clear();
         for (c.index.occurrences.items()) |*occurrence| {
-            if (!occurrence.active) continue;
+            if (!occurrence.active or occurrence.tree != 0) continue;
             for (occurrence.sheet.kept.items()) |*rule| {
                 switch (rule.kind) {
                     .font_face, .font_feature_values, .font_palette_values => {},
@@ -1329,7 +1573,10 @@ pub const Cascade = struct {
         var reach: u32 = 0;
         for (c.index.state_sites.items()) |site| {
             if (site.states & bits == 0 or reach & site.reach == site.reach) continue;
-            if (!mayMatchCompound(site.list, &site.list.compounds[site.compound], given)) continue;
+            const compound = &site.list.compounds[site.compound];
+            if (site.holder) {
+                if (!mayMatchSimples(site.list, holderOf(site.list.simplesOf(compound)), given, 0)) continue;
+            } else if (!mayMatchCompound(site.list, compound, given)) continue;
             if (site.also) |a| {
                 if (!mayMatchCompound(a.list, &a.list.compounds[a.compound], given)) continue;
             }
@@ -1366,11 +1613,14 @@ pub const Cascade = struct {
     /// subject - or, for a selector in a list a compound holds (`outer`),
     /// what that compound reaches -, what it holds where a descendant or
     /// child combinator follows, its later siblings where a sibling one
-    /// does. Where elements above or before it may be styled by it
-    /// (`anywhere`) - in `:has()`, `:nth-last-child(... of S)`, `@scope`'s
-    /// roots and limits, `::slotted()` and `::cue()` -, anything. The
-    /// subject, where the list is of the element of a compound that holds
-    /// it, must match that compound too (`also`).
+    /// does. Before `::part()` and `::slotted()` stands the host or the
+    /// slot: what it holds in the flat tree, where the element they reach
+    /// is; `::slotted()`'s compound is of that element. Where elements
+    /// above or before it may be styled by it (`anywhere`) - in `:has()`,
+    /// `:nth-last-child(... of S)`, `@scope`'s roots and limits and
+    /// `::cue()` -, anything. The subject, where the list is of the
+    /// element of a compound that holds it, must match that compound too
+    /// (`also`).
     fn statesOf(c: *Cascade, list: *const selectors.SelectorList, complex: *const selectors.Complex, outer: ?u32, anywhere: bool, also: ?Also) Error!void {
         if (complex.invalid) return;
         const compounds = list.compoundsOf(complex);
@@ -1382,31 +1632,49 @@ pub const Cascade = struct {
                 .descendant, .child => css.CSSSE_DESCENDANTS,
                 else => css.CSSSE_SIBLINGS,
             };
-            var states: u64 = 0;
-            for (list.simplesOf(compound)) |simple| switch (simple) {
-                .pseudo_class => |pc| {
-                    if (stateBit(pc.class)) |bit| states |= @as(u64, 1) << bit;
-                    if (pc.list.count == 0) continue;
-                    // `:nth-child(An+B of S)` counts the earlier
-                    // siblings that match S: their states reach the later
-                    // ones; `:nth-last-child()` the later: the earlier.
-                    for (list.listOf(pc.list)) |*inner| switch (pc.class) {
-                        .has, .nth_last_child => try c.statesOf(list, inner, null, true, null),
-                        .nth_child => try c.statesOf(list, inner, reach | css.CSSSE_SIBLINGS, anywhere, null),
-                        else => try c.statesOf(list, inner, reach, anywhere, same),
-                    };
-                },
-                .pseudo_element => |pe| for (list.listOf(pe.list)) |*inner| {
-                    try c.statesOf(list, inner, null, true, null);
-                },
-                .nesting => if (list.parent) |parent| {
-                    for (parent.items()) |*inner| try c.statesOf(parent, inner, reach, anywhere, same);
-                },
-                else => {},
-            };
-            if (states == 0) continue;
-            const site = StateSite{ .list = list, .compound = at, .states = states, .reach = reach, .also = if (i + 1 == compounds.len) also else null };
-            if (!c.index.state_sites.append(c.memory, site)) return error.OutOfMemory;
+            const simples = list.simplesOf(compound);
+            // What stands before `::part()` or `::slotted()` (row 19): the
+            // host or the slot, whose flat tree holds what they reach.
+            const held = holderOf(simples).len;
+            const holder: u32 = if (anywhere) any_reach else css.CSSSE_DESCENDANTS;
+            var states: [2]u64 = .{ 0, 0 };
+            for (simples, 0..) |simple, j| {
+                const before = held < simples.len and j < held;
+                const here = if (before) holder else reach;
+                switch (simple) {
+                    .pseudo_class => |pc| {
+                        if (stateBit(pc.class)) |bit| states[@intFromBool(before)] |= @as(u64, 1) << bit;
+                        if (pc.list.count == 0) continue;
+                        // `:nth-child(An+B of S)` counts the earlier
+                        // siblings that match S: their states reach the
+                        // later ones; `:nth-last-child()` the later: the
+                        // earlier.
+                        for (list.listOf(pc.list)) |*inner| switch (pc.class) {
+                            .has, .nth_last_child => try c.statesOf(list, inner, null, true, null),
+                            // The host or an element above it (row 19):
+                            // what is in it, the host too.
+                            .host_context => try c.statesOf(list, inner, here | css.CSSSE_SELF | css.CSSSE_DESCENDANTS, anywhere, null),
+                            .nth_child => try c.statesOf(list, inner, here | css.CSSSE_SIBLINGS, anywhere, null),
+                            else => try c.statesOf(list, inner, here, anywhere, if (before) null else same),
+                        };
+                    },
+                    .pseudo_element => |pe| for (list.listOf(pe.list)) |*inner| switch (pe.element) {
+                        // Of the element in the slot, which it styles.
+                        .slotted => try c.statesOf(list, inner, reach, anywhere, null),
+                        else => try c.statesOf(list, inner, null, true, null),
+                    },
+                    .nesting => if (list.parent) |parent| {
+                        for (parent.items()) |*inner| try c.statesOf(parent, inner, here, anywhere, if (before) null else same);
+                    },
+                    else => {},
+                }
+            }
+            for (states, [2]u32{ reach, holder }, 0..) |bits, to, k| {
+                if (bits == 0) continue;
+                const subject = i + 1 == compounds.len and k == 0;
+                const site = StateSite{ .list = list, .compound = at, .states = bits, .reach = to, .also = if (subject) also else null, .holder = k == 1 };
+                if (!c.index.state_sites.append(c.memory, site)) return error.OutOfMemory;
+            }
         }
     }
 
@@ -1418,8 +1686,9 @@ pub const Cascade = struct {
         return &c.font_rules.faces.items()[index];
     }
 
-    /// A sheet placed: its imports first, then its own rules.
-    fn placeSheet(c: *Cascade, sheet: *const Sheet, origin: Origin, base_layer: u32, active: bool, depth: u32) Error!void {
+    /// A sheet placed: its imports first, then its own rules. `tree_of`
+    /// is the tree whose page sheet it is (row 19).
+    fn placeSheet(c: *Cascade, sheet: *const Sheet, origin: Origin, base_layer: u32, active: bool, depth: u32, tree_of: u32) Error!void {
         const m = c.memory;
         if (depth > sheet_module.max_import_depth) return;
         var holds = active;
@@ -1428,6 +1697,7 @@ pub const Cascade = struct {
         const occurrence = Occurrence{
             .sheet = sheet,
             .origin = origin,
+            .tree = tree_of,
             .layer_map = @intCast(c.index.layer_map.len),
             .base_layer = base_layer,
             .active = holds,
@@ -1458,7 +1728,7 @@ pub const Cascade = struct {
             const imported = import.sheet orelse continue;
             const layer = if (import.layer == none) base_layer else try c.layerNode(occurrence, import.layer);
             const import_holds = holds and (if (import.queries) |q| try c.mediaHolds(q) else true);
-            try c.placeSheet(imported, origin, layer, import_holds, depth + 1);
+            try c.placeSheet(imported, origin, layer, import_holds, depth + 1, tree_of);
         }
         while (next_layer < sheet.layers.len) : (next_layer += 1) _ = try c.layerNode(occurrence, next_layer);
         var o = occurrence;
@@ -1679,25 +1949,46 @@ pub const Cascade = struct {
     fn file(c: *Cascade, occurrence: u32, rule_index: u32, rule: *const sheet_module.Rule) Error!void {
         const m = c.memory;
         const list = rule.selectors;
-        try c.ask(list);
-        const under_container = c.underContainer(&c.index.occurrences.items()[occurrence], rule.condition);
-        const under_starting = c.under(&c.index.occurrences.items()[occurrence], rule.condition, .starting_style);
+        const o = c.index.occurrences.items()[occurrence];
+        try c.ask(list, if (o.origin == .author) o.tree else null);
+        if (selectors.asksAboutHost(list)) c.index.host_args = true;
+        const under_container = c.underContainer(&o, rule.condition);
+        const under_starting = c.under(&o, rule.condition, .starting_style);
         for (list.items(), 0..) |*complex, i| {
             if (complex.invalid) continue;
+            const subject = selectors.subjectOf(list, complex);
             const entry = Entry{
                 .occurrence = occurrence,
                 .rule = rule_index,
                 .complex = @intCast(i),
                 .specificity = complex.specificity,
-                .pseudo = pseudoCode(selectors.subjectPseudo(list, complex)),
+                .pseudo = pseudoCode(subject.pseudo),
                 .container = under_container,
                 .starting = under_starting,
+                .reach = subject.reach,
             };
             if (!c.index.entries.append(m, entry)) return error.OutOfMemory;
             const number: u32 = @intCast(c.index.entries.len - 1);
+            // Filed where its tree's are: its origin's for the user
+            // agent's and the user's, its tree's for the page's (row 19).
+            const filed = try c.index.filedFor(m, o.origin, o.tree);
+            switch (subject.reach) {
+                // Matched against the elements assigned to the tree's
+                // slots, and the parts of its hosts' trees, alone.
+                .slotted => {
+                    if (!filed.slotted.append(m, number)) return error.OutOfMemory;
+                    continue;
+                },
+                .part => {
+                    if (!filed.parts.append(m, number)) return error.OutOfMemory;
+                    continue;
+                },
+                .element => {},
+            }
+            if (selectors.mayMatchHost(list, complex) and !filed.hosts.append(m, number)) return error.OutOfMemory;
             const found = selectors.keys(list, complex);
             if (c.fileable(found)) {
-                try c.fileUnder(found, number);
+                try c.fileUnder(filed, found, number);
                 continue;
             }
             // Else under what each selector of an `:is()` of its subject
@@ -1712,12 +2003,12 @@ pub const Cascade = struct {
                         const again = for (branches[0..b]) |earlier| {
                             if (sameKeys(earlier, k)) break true;
                         } else false;
-                        if (!again) try c.fileUnder(k, number);
+                        if (!again) try c.fileUnder(filed, k, number);
                     }
                     continue;
                 }
             }
-            if (!c.index.universal.append(m, number)) return error.OutOfMemory;
+            if (!filed.universal.append(m, number)) return error.OutOfMemory;
         }
     }
 
@@ -1728,18 +2019,18 @@ pub const Cascade = struct {
     }
 
     /// The entry `number` filed under what its subject has (`fileable`).
-    fn fileUnder(c: *Cascade, found: selectors.Keys, number: u32) Error!void {
+    fn fileUnder(c: *Cascade, filed: *Filed, found: selectors.Keys, number: u32) Error!void {
         const m = c.memory;
         if (!c.settings.quirks) {
-            if (found.id) |id| return c.index.ids.add(m, id, number);
-            if (found.class) |class| return c.index.classes.add(m, class, number);
+            if (found.id) |id| return filed.ids.add(m, id, number);
+            if (found.class) |class| return filed.classes.add(m, class, number);
         }
-        if (found.tag) |tag| return c.index.tags.add(m, try c.lowerKey(&c.index.tag_keys, tag), number);
+        if (found.tag) |tag| return filed.tags.add(m, try c.lowerKey(&c.index.tag_keys, tag), number);
         if (found.root) {
-            if (!c.index.roots.append(m, number)) return error.OutOfMemory;
+            if (!filed.roots.append(m, number)) return error.OutOfMemory;
             return;
         }
-        if (found.attribute) |name| return c.index.attributes.add(m, try c.lowerKey(&c.index.attribute_keys, name), number);
+        if (found.attribute) |name| return filed.attributes.add(m, try c.lowerKey(&c.index.attribute_keys, name), number);
     }
 
     /// Whether two selectors' subjects are filed alike.
@@ -1752,11 +2043,13 @@ pub const Cascade = struct {
         return std.mem.eql(u8, a.?, b.?);
     }
 
-    /// A list's look-ahead questions numbered, if it asks any.
-    fn ask(c: *Cascade, list: *const selectors.SelectorList) Error!void {
+    /// A list's look-ahead questions numbered, if it asks any; asked of
+    /// the elements of the tree `tree_of`, null for every tree's (row
+    /// 19).
+    fn ask(c: *Cascade, list: *const selectors.SelectorList, tree_of: ?u32) Error!void {
         if (!selectors.usesLookAhead(list)) return;
         c.index.uses_look_ahead = true;
-        try c.index.registry.add(c.memory, list);
+        try c.index.registry.add(c.memory, list, tree_of);
     }
 
     /// A name a rule is filed under, in lower case, kept by the index in
@@ -1772,7 +2065,8 @@ pub const Cascade = struct {
         return key;
     }
 
-    /// The registrations of every sheet; of a name, the last one's.
+    /// The registrations of every sheet; of a name, the last one's. A
+    /// shadow tree's are left out, as Blink leaves them out (row 19).
     fn register(c: *Cascade) Error!void {
         const m = c.memory;
         c.initials.clear();
@@ -1780,6 +2074,7 @@ pub const Cascade = struct {
         c.custom_groups.clear();
         c.custom_maps.clear();
         for (c.index.occurrences.items()) |occurrence| {
+            if (occurrence.tree != 0) continue;
             for (occurrence.sheet.registrations.items()) |*r| {
                 const number = try c.names.intern(r.name);
                 while (c.index.registered.len <= number) if (!c.index.registered.append(m, null)) return error.OutOfMemory;
@@ -1801,27 +2096,90 @@ pub const Cascade = struct {
 
     // --- the walk -----------------------------------------------------------------------
 
-    /// The open elements and the siblings before each, as the selectors
-    /// read them; with `children`, the siblings of the next child of the
-    /// last open element too.
-    /// In a shadow tree, its own: the open elements from its top down.
-    fn tree(c: *Cascade, children: bool) Error!element.Tree {
+    /// The tree the open element at `level` is in as the selectors read
+    /// it, made in `room` (row 19): the elements from the tree's top down
+    /// to it - one assigned to a slot has the slot's host for its parent
+    /// -, the tree's host first, featureless, where it is a shadow tree's
+    /// that has one (`Shadow.host_level`), and the siblings before each.
+    /// A shadow tree's selectors see nothing above it (CSS Scoping 1).
+    /// With `children`, the siblings of the element's next child too.
+    /// The host's own tree is made in `host_room`, where it is given and
+    /// a list asks `:host()` with a compound or `:host-context()`.
+    fn treeOf(c: *Cascade, room: *TreeRoom, level: usize, children: bool, host_room: ?*TreeRoom) Error!*const element.Tree {
         const m = c.memory;
-        c.before.clear();
-        const shadow = if (c.depth > 0) c.shadowAt(c.depth - 1) else null;
-        const base = if (shadow) |s| s.base else 0;
-        const roots = if (shadow) |s| s.roots.items() else c.roots.items();
-        if (!c.before.append(m, roots)) return error.OutOfMemory;
-        const levels = if (children) c.depth else c.depth -| 1;
-        for (c.levels.items()[base..levels]) |*l| {
-            if (!c.before.append(m, l.children.items())) return error.OutOfMemory;
+        room.open.clear();
+        room.before.clear();
+        room.levels.clear();
+        const levels = c.levels.items();
+        // The way up from the element to its tree's top.
+        var at: u32 = @intCast(level);
+        while (true) {
+            if (!room.levels.append(m, at)) return error.OutOfMemory;
+            const up = levels[at].tree_parent;
+            if (up == none) break;
+            at = up;
         }
-        return .{
-            .open = c.open.items()[base..],
-            .before = c.before.items()[0 .. c.depth - base + @intFromBool(children)],
+        const top = at;
+        const host = levels[top].host;
+        if (host != none and !room.levels.append(m, host)) return error.OutOfMemory;
+        const path = room.levels.items();
+        std.mem.reverse(u32, path);
+        if (!room.open.reserve(m, path.len) or !room.before.reserve(m, path.len + 1)) return error.OutOfMemory;
+        for (path, 0..) |l, d| {
+            _ = room.open.append(m, levels[l].element);
+            const siblings: []const *const element.Element = if (d == 0 and host != none)
+                &.{}
+            else if (l == top)
+                c.topSiblings(top)
+            else
+                c.siblingsBefore(l);
+            _ = room.before.append(m, siblings);
+        }
+        if (children) _ = room.before.append(m, levels[level].children.items());
+        room.tree = .{
+            .open = room.open.items(),
+            .before = room.before.items(),
             .quirks = c.settings.quirks,
             .document_lang = c.settings.language,
+            .featureless_host = host != none,
         };
+        if (host != none) {
+            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            room.host = .{ .flat = c.open.items()[0 .. host + 1], .none_before = c.no_siblings.items()[0 .. host + 1] };
+            if (host_room) |own| if (c.index.host_args) {
+                room.host.tree = try c.treeOf(own, host, false, null);
+            };
+            room.tree.host = &room.host;
+        }
+        return &room.tree;
+    }
+
+    /// The siblings before the top element of a tree at level `top` left
+    /// so far: a shadow tree's top elements, the document's roots.
+    fn topSiblings(c: *Cascade, top: u32) []const *const element.Element {
+        var i = c.shadow_depth;
+        while (i > 0) {
+            i -= 1;
+            const s = &c.shadows.items()[i];
+            if (s.base == top) return s.roots.items();
+            if (s.base < top) break;
+        }
+        if (top == 0) return c.roots.items();
+        return &.{};
+    }
+
+    /// The siblings before the open element at level `l` in its tree:
+    /// its parent's children left so far; for one assigned to a slot,
+    /// those of the host's children assigned to slots that stand before
+    /// it among them (row 19).
+    fn siblingsBefore(c: *Cascade, l: u32) []const *const element.Element {
+        const levels = c.levels.items();
+        const all = levels[levels[l].tree_parent].children.items();
+        if (!levels[l].slotted) return all;
+        const index = levels[l].element.index;
+        var k: usize = 0;
+        while (k < all.len and all[k].index < index) k += 1;
+        return all[0..k];
     }
 
     /// The shadow tree the open element at `index` is in: the innermost
@@ -1836,20 +2194,68 @@ pub const Cascade = struct {
         return null;
     }
 
-    /// Where the element entered last stands in its tree: its depth
-    /// below the top of its shadow tree, or of the document.
-    fn placeOfLast(c: *Cascade) element.Place {
-        const base = if (c.shadowAt(c.depth - 1)) |s| s.base else 0;
-        return .{ .depth = @intCast(c.depth - 1 - base) };
-    }
-
     /// What the matching of the element entered last is asked with.
-    fn matchContext(c: *const Cascade, scope: ?u32, pseudo: u8) selectors.MatchContext {
+    fn matchContext(c: *const Cascade, scope: ?u32, pseudo: u8, pass: Pass) selectors.MatchContext {
         return .{
             .scope = scope,
             .pseudo = if (pseudoOf(pseudo)) |p| .{ .element = p } else null,
             .registry = if (c.index.uses_look_ahead) &c.index.registry else null,
+            .slotted = pass.slotted,
+            .part = pass.part,
         };
+    }
+
+    /// One way the element entered last is matched (row 19): in the
+    /// context `context`, as itself, as what `::slotted()` of a slot it
+    /// is assigned to reaches, or as a part `::part()` reaches.
+    const Pass = struct {
+        context: u8 = own_context,
+        slotted: ?selectors.Target = null,
+        part: ?selectors.Part = null,
+        /// The tree whose page rules it matches: those of another filed
+        /// with the user agent's (`Index.merged`) are passed over.
+        page: u32 = 0,
+        /// Whether it matches the user agent's and the user's rules.
+        base: bool = true,
+    };
+
+    /// Where the open element at level `d` stands among the trees (row
+    /// 19): one assigned to a slot of a shadow tree with a host is that
+    /// host's child in the host's tree; a shadow tree's top element is
+    /// its tree's; any other its parent's.
+    fn placeLevel(c: *Cascade, given: *const css.Element, d: usize) void {
+        const levels = c.levels.items();
+        const level = &levels[d];
+        level.tree_parent = none;
+        level.tree = 0;
+        level.host = none;
+        level.shadow_tree = given.shadow_tree;
+        level.slotted = false;
+        const shadow = c.shadowAt(d);
+        if (given.flags.slotted and d > 0 and levels[d - 1].host != none) {
+            const h = levels[d - 1].host;
+            level.tree_parent = h;
+            level.tree = levels[h].tree;
+            level.host = levels[h].host;
+            level.slotted = true;
+        } else if (shadow != null and shadow.?.base == d) {
+            level.tree = shadow.?.tree;
+            level.host = shadow.?.host_level;
+        } else if (d > 0) {
+            level.tree_parent = @intCast(d - 1);
+            level.tree = levels[d - 1].tree;
+            level.host = levels[d - 1].host;
+        }
+    }
+
+    /// The language the open element at level `d` is in where it has
+    /// none of its own: its tree's parent's, or at the top of a shadow
+    /// tree its host's; null for a tree's top.
+    fn langAbove(c: *Cascade, d: usize) ?[]const u8 {
+        const levels = c.levels.items();
+        const above = if (levels[d].tree_parent != none) levels[d].tree_parent else if (levels[d].host != none) levels[d].host else return null;
+        const e = levels[above].element;
+        return e.lang orelse e.inherited_lang;
     }
 
     /// The element reached: matched, cascaded and computed against the
@@ -1878,24 +2284,32 @@ pub const Cascade = struct {
         level.mark = c.stack.mark();
         level.container_size = .{ given.container_width, given.container_height };
         level.container_laid = given.flags.container_laid;
+        level.tree_parent = none;
+        level.tree = 0;
+        level.host = none;
+        level.shadow_tree = 0;
+        level.slotted = false;
         _ = c.open.append(m, &nobody);
         c.depth += 1;
 
         try c.build();
-        const kept = try c.keepElement(given);
+        const d = c.depth - 1;
+        c.placeLevel(given, d);
+        // One assigned to a slot stays its host's child after the slot
+        // is left: it is kept apart (`side`).
+        const kept = try keepElement(given, if (level.slotted) &c.side else &c.stack);
+        kept.inherited_lang = c.langAbove(d);
         level.element = kept;
         level.mark = c.stack.mark();
-        c.open.items()[c.depth - 1] = kept;
-        const place = c.placeOfLast();
+        c.open.items()[d] = kept;
         if (c.settings.mark_walk) {
             if (c.index.uses_look_ahead) {
-                const t = try c.tree(false);
-                try c.index.registry.enter(c.memory, &t);
+                const t = try c.treeOf(&c.rooms[0], d, false, &c.rooms[1]);
+                try c.index.registry.enter(c.memory, t, level.tree);
             }
             return null;
         }
-        const t = try c.tree(false);
-        try c.match(&t, place);
+        try c.match(d);
         c.bloom.push(kept);
         level.in_bloom = true;
         for (c.pseudo_matched.items()) |found| {
@@ -1928,10 +2342,10 @@ pub const Cascade = struct {
         // A shadow tree entered in it and not left is left first.
         while (c.shadow_depth > 0 and c.shadows.items()[c.shadow_depth - 1].base >= c.depth) c.closeShadow();
         const level = &c.levels.items()[c.depth - 1];
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
+        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead and level.element != &nobody) {
             // Its children are all known: those that are an
             // `:nth-last-child(... of S)` marked.
-            if (c.tree(true)) |t| c.index.registry.close(&t) else |_| {}
+            if (c.treeOf(&c.rooms[0], c.depth - 1, true, null)) |t| c.index.registry.close(t, level.tree) else |_| {}
         }
         if (level.in_bloom) c.bloom.pop(level.element);
         c.last_given = null;
@@ -1944,6 +2358,17 @@ pub const Cascade = struct {
         c.depth -= 1;
         // One that could not be kept is no sibling the selectors see.
         if (level.element == &nobody) return;
+        if (level.slotted) {
+            // Assigned to a slot: its host's child, among the others
+            // assigned to slots in the order of the host's children.
+            const children = &c.levels.items()[level.tree_parent].children;
+            if (!children.append(c.memory, level.element)) return;
+            const all = children.items();
+            var k = all.len - 1;
+            while (k > 0 and all[k - 1].index > level.element.index) : (k -= 1) all[k] = all[k - 1];
+            all[k] = level.element;
+            return;
+        }
         const shadow = c.shadowAt(c.depth);
         const siblings = if (shadow != null and shadow.?.base == c.depth)
             &shadow.?.roots
@@ -1957,23 +2382,34 @@ pub const Cascade = struct {
     /// A shadow tree entered: the elements entered until it is left are
     /// its, the selectors see nothing above them (CSS Scoping 1), and its
     /// top elements inherit from `host`, a style made for a host outside
-    /// the walk, or - null - from the element entered last.
+    /// the walk, or - null - from the element entered last. Entered with
+    /// null after an element that hosts a shadow tree
+    /// (`css.Element.shadow_tree`), it is that tree, styled by its page
+    /// sheets with its host featureless above it (row 19); else it is
+    /// styled by the sheets of the tree it is entered in.
     pub fn enterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
         const m = c.memory;
         // What the top elements inherit worked out first: a tree that
         // cannot be opened is passed over by `leaveShadow`.
         var style: ?*const css.Style = null;
         var customs: *const CustomMap = &empty_customs;
+        var tree_of: u32 = 0;
+        var host_level: u32 = none;
         if (host) |given| {
             style = given;
             customs = c.customsOf(given) catch |err| {
                 c.lostShadow().* += 1;
                 return err;
             };
+            if (c.depth > 0) tree_of = c.levels.items()[c.depth - 1].tree;
         } else if (c.depth > 0) {
             const level = &c.levels.items()[c.depth - 1];
             style = level.style;
             customs = level.customs;
+            if (level.shadow_tree != 0 and level.element != &nobody) {
+                tree_of = level.shadow_tree;
+                host_level = @intCast(c.depth - 1);
+            } else tree_of = level.tree;
         }
         if (c.shadow_depth == c.shadows.len) {
             if (!c.shadows.append(m, .{})) {
@@ -1988,6 +2424,8 @@ pub const Cascade = struct {
         s.customs = customs;
         s.mark = c.stack.mark();
         s.lost = 0;
+        s.tree = tree_of;
+        s.host_level = host_level;
         c.shadow_depth += 1;
     }
 
@@ -2012,18 +2450,38 @@ pub const Cascade = struct {
     fn closeShadow(c: *Cascade) void {
         const s = &c.shadows.items()[c.shadow_depth - 1];
         while (c.depth > s.base) c.leave();
+        const host: ?*Level = if (s.host_level != none) &c.levels.items()[s.host_level] else null;
         if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
             // Its top level is closed, for `:nth-last-child(... of S)`
-            // among its top elements.
-            const roots = [_][]const *const element.Element{s.roots.items()};
-            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
-            c.index.registry.close(&t);
+            // among its top elements; below its host where it has one.
+            const quirks = c.settings.quirks;
+            const lang = c.settings.language;
+            if (host) |h| {
+                const open = [_]*const element.Element{h.element};
+                const before = [_][]const *const element.Element{ &.{}, s.roots.items() };
+                const t = element.Tree{ .open = &open, .before = &before, .quirks = quirks, .document_lang = lang, .featureless_host = true };
+                c.index.registry.close(&t, s.tree);
+                // The host's children assigned to its slots are all
+                // known too: their level closed in the host's tree.
+                if (h.children.len > 0) {
+                    if (c.treeOf(&c.rooms[0], s.host_level, true, null)) |own| c.index.registry.close(own, h.tree) else |_| {}
+                }
+            } else {
+                const roots = [_][]const *const element.Element{s.roots.items()};
+                const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = quirks, .document_lang = lang };
+                c.index.registry.close(&t, s.tree);
+            }
         }
+        // The host's children assigned to its slots are none of the
+        // siblings its next children see.
+        if (host) |h| h.children.clear();
         // What its elements took given back: the selectors see them no
         // more.
         c.stack.release(s.mark);
         s.roots.clear();
         c.shadow_depth -= 1;
+        // Those assigned to slots too, once out of every shadow tree.
+        if (c.shadow_depth == 0) c.side.release(.{ .chunk = 0, .used = 0 });
     }
 
     /// A style's custom properties as a map, copied: what a shadow tree's
@@ -2052,16 +2510,16 @@ pub const Cascade = struct {
     /// `css.Element` as the selectors read it, kept in the walk's memory:
     /// its strings copied, one after another in one piece - the caller's
     /// last only the call, and `MatchSelector` may ask of any attribute.
-    fn keepElement(c: *Cascade, given: *const css.Element) Error!*element.Element {
-        const e = &(try c.stack.alloc(element.Element, 1))[0];
-        const classes = try c.stack.alloc([]const u8, given.class_count);
+    fn keepElement(given: *const css.Element, stack: *Stack) Error!*element.Element {
+        const e = &(try stack.alloc(element.Element, 1))[0];
+        const classes = try stack.alloc([]const u8, given.class_count);
         for (classes, 0..) |*class, i| class.* = std.mem.span(given.classes.?[i]);
-        const attributes = try c.stack.alloc(element.Attribute, given.attribute_count);
+        const attributes = try stack.alloc(element.Attribute, given.attribute_count);
         for (attributes, 0..) |*a, i| {
             const from = given.attributes.?[i];
             a.* = .{ .name = std.mem.span(from.name), .namespace = if (from.namespace) |ns| std.mem.span(ns) else "", .value = std.mem.span(from.value) };
         }
-        const states = try c.stack.alloc([]const u8, given.custom_state_count);
+        const states = try stack.alloc([]const u8, given.custom_state_count);
         for (states, 0..) |*s, i| s.* = std.mem.span(given.custom_states.?[i]);
         e.* = .{
             .name = std.mem.span(given.name),
@@ -2086,7 +2544,7 @@ pub const Cascade = struct {
         for (classes) |class| size += class.len;
         for (attributes) |a| size += a.name.len + a.namespace.len + a.value.len;
         for (states) |state| size += state.len;
-        var text = Text{ .room = try c.stack.alloc(u8, size) };
+        var text = Text{ .room = try stack.alloc(u8, size) };
         e.name = text.keep(e.name);
         e.namespace = text.keep(e.namespace);
         e.id = text.keep(e.id);
@@ -2113,9 +2571,14 @@ pub const Cascade = struct {
 
     // --- matching -----------------------------------------------------------------------
 
-    /// The rules the element entered last matches, its own and its
-    /// pseudo-elements'.
-    fn match(c: *Cascade, t: *const element.Tree, place: element.Place) Error!void {
+    /// The rules the element entered last, at level `d`, matches, its
+    /// own and its pseudo-elements': in its own tree; as a shadow host,
+    /// its shadow tree's `:host` rules; assigned to a slot, the
+    /// `::slotted()` rules of the slot's tree and of each slot that slot
+    /// is assigned to; a part of a shadow tree, the `::part()` rules of
+    /// the trees its host is in, and on through the hosts that export it
+    /// (row 19).
+    fn match(c: *Cascade, d: usize) Error!void {
         const m = c.memory;
         c.matched.clear();
         c.pseudo_matched.clear();
@@ -2127,21 +2590,138 @@ pub const Cascade = struct {
             @memset(c.stamps.items(), 0);
             c.stamp = 1;
         }
+        const level = c.levels.items()[d];
+        const own = try c.treeOf(&c.rooms[0], d, false, &c.rooms[1]);
+        const place = c.rooms[0].last();
+        const in_tree = Pass{ .page = level.tree };
+        try c.matchFiled(&c.index.every, own, place, in_tree);
+        if (c.index.filedOf(level.tree)) |filed| try c.matchFiled(filed, own, place, in_tree);
+        if (level.shadow_tree != 0) {
+            // A shadow host, as its shadow tree's rules see it:
+            // featureless.
+            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            const host = element.Host{ .tree = own, .flat = c.open.items()[0 .. d + 1], .none_before = c.no_siblings.items()[0 .. d + 1] };
+            const alone = [_]*const element.Element{level.element};
+            const t = c.featureless(&alone, &host);
+            const pass = Pass{ .context = host_context, .page = level.shadow_tree };
+            try c.matchList(c.index.every.hosts.items(), &t, .{ .depth = 0 }, pass);
+            if (c.index.filedOf(level.shadow_tree)) |filed| try c.matchList(filed.hosts.items(), &t, .{ .depth = 0 }, pass);
+        }
+        const target = selectors.Target{ .tree = own, .place = place };
+        if (level.slotted and !(level.host != none and isSlot(level.element))) {
+            // The slot it is assigned to, and the slot that one is, and
+            // on: each further in (CSS Scoping 1 §3.2.4). A slot of a
+            // shadow tree assigned to a slot is none of its `::slotted()`,
+            // as Blink has it; one of the document's is an element as any.
+            var at = d;
+            var j: u8 = 1;
+            while (true) : (j += 1) {
+                const slot = at - 1;
+                const slot_level = c.levels.items()[slot];
+                const t = try c.treeOf(&c.rooms[2], slot, false, &c.rooms[3]);
+                const pass = Pass{ .context = own_context + j, .slotted = target, .page = slot_level.tree };
+                try c.matchList(c.index.every.slotted.items(), t, c.rooms[2].last(), pass);
+                if (c.index.filedOf(slot_level.tree)) |filed| try c.matchList(filed.slotted.items(), t, c.rooms[2].last(), pass);
+                if (!slot_level.slotted or j == max_contexts) break;
+                at = slot;
+            }
+        }
+        if (level.host != none) try c.matchParts(d, target);
+    }
+
+    /// How many trees out or in an element's rules are looked for.
+    const max_contexts = 63;
+
+    /// A tree of a shadow host alone, as its shadow tree's rules see it.
+    fn featureless(c: *const Cascade, alone: *const [1]*const element.Element, host: *const element.Host) element.Tree {
+        const no = struct {
+            const before = [_][]const *const element.Element{&.{}};
+        };
+        return .{ .open = alone, .before = &no.before, .quirks = c.settings.quirks, .document_lang = c.settings.language, .featureless_host = true, .host = host };
+    }
+
+    /// An element's own rules matched where it is filed by them.
+    fn matchFiled(c: *Cascade, filed: *const Filed, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
         const e = place.element(t);
-        if (e.id.len > 0) if (c.index.ids.find(e.id)) |list| try c.matchList(list, t, place);
-        for (e.classes) |class| if (c.index.classes.find(class)) |list| try c.matchList(list, t, place);
-        if (lowerFind(&c.index.tags, c.index.tag_keys.items(), e.name)) |list| try c.matchList(list, t, place);
-        if (e.root) try c.matchList(c.index.roots.items(), t, place);
-        if (c.index.attributes.lists.len > 0) for (e.attributes, 0..) |a, k| {
-            const list = lowerFind(&c.index.attributes, c.index.attribute_keys.items(), a.name) orelse continue;
+        if (e.id.len > 0) if (filed.ids.find(e.id)) |list| try c.matchList(list, t, place, pass);
+        for (e.classes) |class| if (filed.classes.find(class)) |list| try c.matchList(list, t, place, pass);
+        if (lowerFind(&filed.tags, c.index.tag_keys.items(), e.name)) |list| try c.matchList(list, t, place, pass);
+        if (e.root) try c.matchList(filed.roots.items(), t, place, pass);
+        if (filed.attributes.lists.len > 0) for (e.attributes, 0..) |a, k| {
+            const list = lowerFind(&filed.attributes, c.index.attribute_keys.items(), a.name) orelse continue;
             // Two attributes of a name (in two namespaces) look it up
             // once.
             const again = for (e.attributes[0..k]) |earlier| {
                 if (std.ascii.eqlIgnoreCase(earlier.name, a.name)) break true;
             } else false;
-            if (!again) try c.matchList(list, t, place);
+            if (!again) try c.matchList(list, t, place, pass);
         };
-        try c.matchList(c.index.universal.items(), t, place);
+        try c.matchList(filed.universal.items(), t, place, pass);
+    }
+
+    /// The `::part()` rules a part of a shadow tree matches (CSS Shadow
+    /// Parts 1): by the names its `part` gives it, those of the tree its
+    /// host is in - and of its own tree, after `:host` -; then by the
+    /// names the host gives those with `exportparts`, those of the tree
+    /// out from that, and on.
+    fn matchParts(c: *Cascade, d: usize, target: selectors.Target) Error!void {
+        const m = c.memory;
+        c.part_names.clear();
+        const own = c.levels.items()[d].element;
+        if (own.attribute("part", "")) |a| {
+            var words = std.mem.tokenizeAny(u8, a.value, " \t\n\r\x0C");
+            while (words.next()) |word| if (!c.part_names.append(m, word)) return error.OutOfMemory;
+        }
+        var at = d;
+        var k: u8 = 1;
+        while (c.part_names.len > 0 and k <= max_contexts) : (k += 1) {
+            const levels = c.levels.items();
+            const h = levels[at].host;
+            if (h == none) break;
+            const part = selectors.Part{ .target = target, .names = c.part_names.items() };
+            const host_tree = try c.treeOf(&c.rooms[2], h, false, &c.rooms[3]);
+            // The tree it is in styles it as its host's part, with
+            // `:host::part()`: its host featureless.
+            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            const host = element.Host{ .tree = host_tree, .flat = c.open.items()[0 .. h + 1], .none_before = c.no_siblings.items()[0 .. h + 1] };
+            const alone = [_]*const element.Element{levels[h].element};
+            const t = c.featureless(&alone, &host);
+            const inner = Pass{ .context = own_context + 1 - k, .part = part, .page = levels[at].tree };
+            try c.matchList(c.index.every.parts.items(), &t, .{ .depth = 0 }, inner);
+            if (c.index.filedOf(levels[at].tree)) |filed| try c.matchList(filed.parts.items(), &t, .{ .depth = 0 }, inner);
+            // The tree the host is in, with `::part()` of the host.
+            const outer = Pass{ .context = own_context - k, .part = part, .page = levels[h].tree, .base = false };
+            const filed = if (c.index.merged) &c.index.every else c.index.filedOf(levels[h].tree);
+            if (filed) |f| try c.matchList(f.parts.items(), host_tree, c.rooms[2].last(), outer);
+            // The names the host passes on.
+            try c.exportParts(levels[h].element);
+            at = h;
+        }
+    }
+
+    /// `part_names` as a host's `exportparts` passes them on: each it
+    /// names, by the name it gives it (`inner: outer`); the rest not.
+    /// `*` and a pseudo-element's name pass nothing on, as in Blink.
+    fn exportParts(c: *Cascade, host: *const element.Element) Error!void {
+        const m = c.memory;
+        c.part_mapped.clear();
+        const a = host.attribute("exportparts", "") orelse {
+            c.part_names.clear();
+            return;
+        };
+        var items = std.mem.splitScalar(u8, a.value, ',');
+        while (items.next()) |item| {
+            const colon = std.mem.indexOfScalar(u8, item, ':');
+            const inner = trimSpace(if (colon) |i| item[0..i] else item);
+            const outer = if (colon) |i| trimSpace(item[i + 1 ..]) else inner;
+            if (!isPartName(inner) or !isPartName(outer)) continue;
+            for (c.part_names.items()) |name| {
+                if (!std.mem.eql(u8, name, inner)) continue;
+                if (!c.part_mapped.append(m, outer)) return error.OutOfMemory;
+                break;
+            }
+        }
+        std.mem.swap(List([]const u8), &c.part_names, &c.part_mapped);
     }
 
     /// The rules filed in `buckets` under `name` in lower case.
@@ -2157,20 +2737,29 @@ pub const Cascade = struct {
         return null;
     }
 
-    fn matchList(c: *Cascade, numbers: []const u32, t: *const element.Tree, place: element.Place) Error!void {
+    fn matchList(c: *Cascade, numbers: []const u32, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
         const m = c.memory;
+        // The document's rules and the user agent's are all those filed
+        // where the document's elements are matched: the rules of others
+        // are sorted out of those filed together (`Index.merged`).
+        const sift = pass.page != 0 or !pass.base;
         for (numbers) |number| {
             const entry = c.index.entries.items()[number];
             if (entry.pseudo == unstyled) continue;
             const occurrence = &c.index.occurrences.items()[entry.occurrence];
+            if (sift) {
+                if (occurrence.origin == .author) {
+                    if (occurrence.tree != pass.page) continue;
+                } else if (!pass.base) continue;
+            }
             const rule = &occurrence.sheet.rules.items()[entry.rule];
             const complex = &rule.selectors.items()[entry.complex];
             if (!c.bloom.mayMatch(complex)) continue;
             var proximity: u32 = std.math.maxInt(u32);
             if (rule.scope != none) {
-                proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place) orelse continue;
-            } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo))) continue;
-            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting };
+                proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place, pass) orelse continue;
+            } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo, pass))) continue;
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting, .context = pass.context };
             if (entry.pseudo == 0) {
                 const global = occurrence.first_rule + entry.rule;
                 if (c.stamps.items()[global] == c.stamp) {
@@ -2198,14 +2787,14 @@ pub const Cascade = struct {
     /// How near the root of a scope the rule's selector matches the
     /// element from, in generations: the nearest root it is in the scope
     /// of and matches from. Null when it matches from none.
-    fn scopeProximity(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, list: *const selectors.SelectorList, complex: u32, pseudo: u8, t: *const element.Tree, place: element.Place) Error!?u32 {
+    fn scopeProximity(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, list: *const selectors.SelectorList, complex: u32, pseudo: u8, t: *const element.Tree, place: element.Place, pass: Pass) Error!?u32 {
         const roots = try c.rootsFor(occurrence, scope_index, place.depth + 1);
         var root: u32 = place.depth + 1;
         while (root > 0) {
             root -= 1;
             if (!c.isRoot(occurrence, scope_index, t, root, roots, 0)) continue;
             if (!c.inScopeOf(occurrence, scope_index, t, place, root)) continue;
-            if (selectors.matchesSelector(list, complex, t, place, c.matchContext(root, pseudo))) return place.depth - root;
+            if (selectors.matchesSelector(list, complex, t, place, c.matchContext(root, pseudo, pass))) return place.depth - root;
         }
         return null;
     }
@@ -2256,7 +2845,7 @@ pub const Cascade = struct {
         const here = element.Place{ .depth = d };
         if (scope.parent == none) {
             const start = scope.start orelse return d == 0;
-            return selectors.matches(start, t, here, c.matchContext(null, 0));
+            return selectors.matches(start, t, here, c.matchContext(null, 0, .{}));
         }
         var outer: u32 = d + 1;
         while (outer > 0) {
@@ -2267,7 +2856,7 @@ pub const Cascade = struct {
                 if (d == outer) return true;
                 continue;
             };
-            if (selectors.matches(start, t, here, c.matchContext(outer, 0))) return true;
+            if (selectors.matches(start, t, here, c.matchContext(outer, 0, .{}))) return true;
         }
         return false;
     }
@@ -2276,7 +2865,7 @@ pub const Cascade = struct {
     /// below it, and not at or below a limit.
     fn inScopeOf(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, place: element.Place, root: u32) bool {
         const scope = occurrence.sheet.scopes.items()[scope_index];
-        return selectors.inScope(scope.end, t, place, root, c.matchContext(root, 0));
+        return selectors.inScope(scope.end, t, place, root, c.matchContext(root, 0, .{}));
     }
 
     /// Whether the element entered last is one a selector list read on
@@ -2287,8 +2876,8 @@ pub const Cascade = struct {
     /// `:scope` the element `scopeElement` made it, or the root.
     pub fn matchStandalone(c: *Cascade, standalone: *const Standalone) Error!bool {
         if (c.depth == 0 or c.settings.mark_walk) return false;
-        const t = try c.tree(false);
-        return selectors.matches(&standalone.list, &t, c.placeOfLast(), c.matchContext(c.standaloneScope(), 0));
+        const t = try c.treeOf(&c.rooms[0], c.depth - 1, false, &c.rooms[1]);
+        return selectors.matches(&standalone.list, t, c.rooms[0].last(), c.matchContext(c.standaloneScope(), 0, .{}));
     }
 
     /// The element entered last made `:scope` to `matchStandalone` until
@@ -2300,16 +2889,13 @@ pub const Cascade = struct {
     }
 
     /// `:scope` to `matchStandalone` as `MatchContext` takes it: the
-    /// scope's depth in the tree of the element entered last; a depth no
-    /// element is at where the scope is in another tree (a shadow tree's
-    /// selectors see nothing outside it); null for the root.
+    /// scope's depth in the tree of the element entered last (in
+    /// `rooms[0]`); a depth no element is at where the scope is in
+    /// another tree (a shadow tree's selectors see nothing outside it but
+    /// its host); null for the root.
     fn standaloneScope(c: *Cascade) ?u32 {
         if (c.scope_level == 0) return null;
-        const at = c.scope_level - 1;
-        const here = c.shadowAt(c.depth - 1);
-        if (c.shadowAt(at) != here) return std.math.maxInt(u32);
-        const base = if (here) |s| s.base else 0;
-        return @intCast(at - base);
+        return c.rooms[0].depthOf(c.scope_level - 1) orelse std.math.maxInt(u32);
     }
 
     // --- cascading ----------------------------------------------------------------------
@@ -2332,30 +2918,34 @@ pub const Cascade = struct {
                 // A block with no important declaration has nothing
                 // in its important part.
                 if (important and !rule.block.important) continue;
-                const class = classOf(occurrence.origin, important, false);
                 if (!c.parts.append(m, .{
-                    .key = makeKey(class, rank, important, found.proximity, found.specificity, global),
+                    .key = makeKey(occurrence.origin, important, false, found.context, rank, found.proximity, found.specificity, global),
                     .declared = &occurrence.sheet.declared,
                     .block = rule.block,
                     .important = important,
                     .origin = occurrence.origin,
                     .layer = layer_node,
                     .rule = global,
+                    .tree = occurrence.tree,
                 })) return error.OutOfMemory;
             }
         }
         if (given) |g| {
-            // Presentational hints: the author's, before every layer.
+            // The element's own tree's (row 19).
+            const own_tree = if (c.depth > 0) c.levels.items()[c.depth - 1].tree else 0;
+            // Presentational hints: the author's, before every context
+            // and layer.
             if (g.hints) |hints| {
                 const d: *const sheet_module.Declarations = @ptrCast(@alignCast(hints));
-                if (!c.parts.append(m, .{ .key = makeKey(.author, null, false, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = false, .origin = .author, .layer = hints_layer, .rule = hints_layer })) return error.OutOfMemory;
+                if (!c.parts.append(m, .{ .key = makeKey(.author, false, false, null, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = false, .origin = .author, .layer = hints_layer, .rule = hints_layer, .tree = own_tree })) return error.OutOfMemory;
             }
+            // The style attribute: in the element's own context, over
+            // its rules there.
             if (g.style) |style| {
                 const d: *const sheet_module.Declarations = @ptrCast(@alignCast(style));
                 for ([_]bool{ false, true }) |important| {
                     if (important and !d.block.important) continue;
-                    const class = classOf(.author, important, true);
-                    if (!c.parts.append(m, .{ .key = makeKey(class, 0, false, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = important, .origin = .author, .layer = attribute_layer, .rule = attribute_layer })) return error.OutOfMemory;
+                    if (!c.parts.append(m, .{ .key = makeKey(.author, important, true, own_context, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = important, .origin = .author, .layer = attribute_layer, .rule = attribute_layer, .tree = own_tree })) return error.OutOfMemory;
                 }
             }
         }
@@ -2371,16 +2961,26 @@ pub const Cascade = struct {
     const hints_layer: u32 = none - 1;
     const attribute_layer: u32 = none - 2;
 
-    /// Where declarations stand, as CSS Cascade 6 sorts them: class
-    /// (origin, importance, the style attribute), layer (turned over when
-    /// important), specificity, scope's nearness, order. The hints have
-    /// no rank: they are below every layer.
-    fn makeKey(class: Class, rank: ?u16, important: bool, proximity: u32, specificity: u32, order: u32) Key {
+    /// Where declarations stand, as CSS Cascade 6 sorts them: origin
+    /// and importance; context - for the page's, the tree it was matched
+    /// in (row 19): one further out stronger, one further in when
+    /// important -; the style attribute; layer (turned over when
+    /// important); specificity; scope's nearness; order. The hints have
+    /// no context nor rank: they are below every page declaration. The
+    /// style attribute's has none: its context is above every layer.
+    fn makeKey(origin: Origin, important: bool, attribute: bool, context: ?u8, rank: ?u16, proximity: u32, specificity: u32, order: u32) Key {
+        const class: u64 = switch (origin) {
+            .user_agent => if (important) 5 else 0,
+            .user => if (important) 4 else 1,
+            .author => if (important) 3 else 2,
+        };
+        // The user agent's and the user's sheets style every tree alike.
+        const strength: u64 = if (origin != .author) 0 else if (context) |n| (if (important) @as(u64, n) else 255 - @as(u64, n)) else 0;
         const layer: u64 = if (rank) |r| (if (important) 0x10000 - @as(u64, r) else @as(u64, r) + 1) else 0;
         // Nearer is stronger; outside a scope is the farthest.
         const near: u64 = if (proximity == std.math.maxInt(u32)) 0 else 0xFFFF - @as(u64, @min(proximity, 0xFFFE));
         return .{
-            .high = (@as(u64, @intFromEnum(class)) << 56) | (layer << 32) | specificity,
+            .high = (class << 60) | (strength << 52) | (@as(u64, @intFromBool(attribute)) << 51) | (layer << 34) | specificity,
             .low = (near << 32) | order,
         };
     }
@@ -2771,12 +3371,15 @@ pub const Cascade = struct {
 
     /// The `@keyframes` rule of a name (CSS Animations 1 §3): of those
     /// whose conditions hold, the one in the strongest layer, the last of
-    /// them (CSS Cascade 5 §6.4.3); names are compared as written.
-    fn keyframesOf(c: *const Cascade, name: []const u8) ?Keyframes {
+    /// them (CSS Cascade 5 §6.4.3); names are compared as written. Of the
+    /// page's sheets, those of the tree `tree_of` alone, as Blink looks
+    /// them up (row 19); null for any tree's.
+    fn keyframesOf(c: *const Cascade, name: []const u8, tree_of: ?u32) ?Keyframes {
         var best: ?Keyframes = null;
         var best_rank: u32 = 0;
         for (c.index.occurrences.items()) |*occurrence| {
             if (!occurrence.active) continue;
+            if (tree_of) |n| if (occurrence.origin == .author and occurrence.tree != n) continue;
             for (occurrence.sheet.keyframes.items()) |*rule| {
                 if (!std.mem.eql(u8, rule.name, name)) continue;
                 if (!c.conditionsHold(occurrence, rule.condition)) continue;
@@ -2815,12 +3418,16 @@ pub const Cascade = struct {
         if (set) |s| for (s.list.items()) |t| {
             t.applied = if (interpolate.valueOf(work, t.property)) |v| interpolate.same(t.property, v, t.to.value()) else false;
         };
+        // The tree of the declaration that names them: its `@keyframes`
+        // (row 19).
+        const name_id = properties.id("animation-name");
+        const tree_of: u32 = if (c.decisionOf(name_id) != null) c.partOf(name_id).tree else c.levels.items()[c.depth - 1].tree;
         if (named) for (0..a.name_count) |k| {
             const name = a.names.?[k] orelse continue;
             // One without a time has just begun.
             const time = if (k < given.animation_time_count) given.animation_times.?[k] else 0;
             if (std.math.isNan(time)) continue;
-            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            const found = c.keyframesOf(std.mem.span(name), tree_of) orelse continue;
             const timing = animations.timingOf(a, k);
             const progress = animations.progressOf(timing, time) orelse continue;
             try c.runKeyframes(b, work, found, timing, progress, customs, &animated);
@@ -2963,7 +3570,7 @@ pub const Cascade = struct {
         const a = after.animations;
         for (0..a.name_count) |k| {
             const name = a.names.?[k] orelse continue;
-            const found = c.keyframesOf(std.mem.span(name)) orelse continue;
+            const found = c.keyframesOf(std.mem.span(name), null) orelse continue;
             for (found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count]) |f| {
                 for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
             }
@@ -3651,6 +4258,28 @@ fn corner(a: u2, b: u2) usize {
     const left = a == 3 or b == 3;
     if (top) return if (left) 0 else 1;
     return if (left) 3 else 2;
+}
+
+// --- shadow trees -----------------------------------------------------------------------
+
+/// An HTML `slot`: one of a shadow tree assigned to another slot, none
+/// of that one's `::slotted()` reaches it, as in Blink (row 19).
+fn isSlot(e: *const element.Element) bool {
+    return e.html and std.mem.eql(u8, e.name, "slot");
+}
+
+fn trimSpace(text: []const u8) []const u8 {
+    return std.mem.trim(u8, text, " \t\n\r\x0C");
+}
+
+/// A name `exportparts` may give: one word, not `*` (row 19).
+fn isPartName(name: []const u8) bool {
+    if (name.len == 0 or std.mem.eql(u8, name, "*")) return false;
+    for (name) |ch| switch (ch) {
+        ' ', '\t', '\n', '\r', 0x0C, ':', ',' => return false,
+        else => {},
+    };
+    return true;
 }
 
 // --- pseudo-elements and selectors on their own ------------------------------------------

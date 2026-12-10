@@ -159,13 +159,19 @@ pub const LIBRARY_VERSION = 0;
 /// glyphs (`GLYPHREQ_TURNED_RIGHT`, `GLYPHREQ_TURNED_LEFT`) count along
 /// it. 66: what a character is, a text's clusters, a letter put
 /// together with its mark, the mirror of a bracket and how a character
-/// stands in a column asked of unicode.library. The version stays 0
-/// until there is something to demand of it.
-pub const LIBRARY_REVISION = 66;
+/// stands in a column asked of unicode.library. 67: text set from its
+/// advances in 64ths of a pixel (`RPTAG_FractionalText`): a font's hook
+/// asked for them so (`SHAPEREQ_64THS`), the advances and the spacing
+/// added up unrounded and each glyph drawn at the whole pixel its place
+/// rounds to; the 64ths the point stands past the cursor
+/// (`RPTAG_TextFraction`), drawn and measured from and left at the
+/// text's end; `TextLength64`, how far a text moves the point in 64ths.
+/// The version stays 0 until there is something to demand of it.
+pub const LIBRARY_REVISION = 67;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "08.12.2026";
+const BUILD_DATE = "09.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

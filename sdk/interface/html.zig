@@ -61,6 +61,7 @@ pub const LVO = struct {
     pub const InsertFieldText = libraries.lvo(45);
     pub const FocusNode = libraries.lvo(46);
     pub const ResizeNode = libraries.lvo(47);
+    pub const SetBarState = libraries.lvo(48);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -110,6 +111,7 @@ pub const Fn = struct {
     pub const InsertFieldText = *const fn (*HTMLBase, *html.Page, [*]const u8, usize, *graphics.Rect) callconv(.c) u32;
     pub const FocusNode = *const fn (*HTMLBase, *html.Page) callconv(.c) ?*const html.Node;
     pub const ResizeNode = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
+    pub const SetBarState = *const fn (*HTMLBase, *html.Page, ?*const html.Node, u32, u32, *graphics.Rect) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -338,5 +340,10 @@ pub const HTMLBase = opaque {
     /// A box's resizer pressed (HTMLRS_START, where HitPage finds HTMLHP_RESIZER) or dragged (HTMLRS_DRAG): the box made as large as the pointer is from the press, as Blink makes it - width and height in pixels in its style attribute -, the page laid out again; whether one was pressed or the box resized.
     pub fn ResizeNode(self: *HTMLBase, page: *html.Page, x: i32, y: i32, how: u32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.ResizeNode, Fn.ResizeNode, .{ page, x, y, how, damage });
+    }
+
+    /// The state (HTMLBS_*) of `part` (HTMLHP_*) of the bars of `node`'s box that scrolls - pressed: its thumb or arrow drawn as Chrome draws it held -; HTMLHP_CONTENT with HTMLBS_NONE takes every state from them. What must be drawn again into `damage`; false where nothing drawn changed.
+    pub fn SetBarState(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, part: u32, state: u32, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.SetBarState, Fn.SetBarState, .{ page, node, part, state, damage });
     }
 };

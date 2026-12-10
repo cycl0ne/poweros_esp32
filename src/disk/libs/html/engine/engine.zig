@@ -49,6 +49,7 @@ test {
     _ = serialize;
     _ = xml;
     _ = flat;
+    _ = walk;
     _ = text;
     _ = xmlchar;
     _ = selects;

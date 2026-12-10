@@ -332,6 +332,14 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     });
     emojigen_tests.addImport("sdk", sdk);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = emojigen_tests })).step);
+    // hyphgen's own tests: sets of patterns made and read back with the
+    // SDK's reader, and the set a language takes.
+    const hyphgen_tests = b.createModule(.{
+        .root_source_file = b.path("tools/hyphgen/hyphgen.zig"),
+        .target = b.graph.host,
+    });
+    hyphgen_tests.addImport("sdk", sdk);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = hyphgen_tests })).step);
     // svgcompare reads the modules' own code, not their calls: it is
     // compiled here so that a change to that code is seen in it.
     test_step.dependOn(&svgcompare.step);

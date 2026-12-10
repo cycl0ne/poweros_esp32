@@ -339,7 +339,7 @@ pub const standard =
     \\}
     \\select[multiple], select[size]:not([size="0"], [size="1"]) {
     \\  overflow-x: hidden;
-    \\  overflow-y: auto;
+    \\  overflow-y: scroll;
     \\  vertical-align: text-bottom;
     \\  white-space: nowrap;
     \\  user-select: none;

@@ -7,7 +7,8 @@
 //! `style` attribute and its presentational hints (`hints.zig`) as
 //! declarations, and left once what it holds is walked. Where the sheets
 //! ask about what comes after an element (`:has()`), a first walk over
-//! the whole tree answers that in each element's marks.
+//! the whole tree - the flat tree, as the second - answers that in each
+//! element's marks.
 //!
 //! **Boxes** (CSS Display 3, CSS 2's 9.2): an element gets the box its
 //! `display` makes - none for `none`, and none of its own for
@@ -53,9 +54,19 @@
 //! inline block, a picture or a forced break before it, or a block
 //! between, and there is none; nor in content that waits for counters.
 //!
+//! **Shadow trees** (CSS Scoping 1, since 1.52): the walk follows the
+//! flat tree (`walk.Walk.initFlat`). A host is entered with its tree's
+//! number (`css.Element.shadow_tree`), and once styled its tree is
+//! entered (`EnterShadowTree`) and walked in place of its children, then
+//! left before the host is; a `<slot>` - `display: contents` - holds
+//! the host's children assigned to it, each entered `slotted` in its
+//! place among them, or else its own; a child assigned to none makes no
+//! box. So counters, quotes and the first line and letter run over what
+//! is shown, and text in a slot is in the slot's style.
+//!
 //! **Not yet** (later rows of the plan): a grid is laid out as a block;
 //! a replaced element other than a picture is a box of the size its
-//! style gives; a shadow tree is not walked.
+//! style gives.
 
 const std = @import("std");
 const mem = std.mem;
@@ -288,10 +299,10 @@ pub const Builder = struct {
         if (s.vtable.usesHas(s.context, b.cascade)) {
             words = s.vtable.markWords(s.context, b.cascade);
             b.mark_words = words;
-            b.marks = b.memory.alloc(u32, walk.countElements(top) * words) orelse return error.OutOfMemory;
+            b.marks = b.memory.alloc(u32, try walk.countFlat(b.memory, top) * words) orelse return error.OutOfMemory;
             @memset(b.marks, 0);
             const marks = b.marks;
-            var w = try walk.Walk.init(b.memory, top);
+            var w = try walk.Walk.initFlat(b.memory, top);
             defer w.deinit();
             var order: usize = 0;
             while (try w.next()) |event| switch (event) {
@@ -301,6 +312,8 @@ pub const Builder = struct {
                     if (!s.vtable.mark(s.context, b.cascade, &element)) return error.OutOfMemory;
                 },
                 .leave => s.vtable.leave(s.context, b.cascade),
+                .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+                .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
                 .text => {},
             };
             // Begun again for the walk that styles; the styles of the
@@ -308,7 +321,9 @@ pub const Builder = struct {
             if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
         }
 
-        var w = try walk.Walk.init(b.memory, top);
+        // The flat tree (`walk.Walk.initFlat`): each shadow tree in place
+        // of its host's children, styled by its own sheets.
+        var w = try walk.Walk.initFlat(b.memory, top);
         defer w.deinit();
         w.with_text = true;
         var order: usize = 0;
@@ -320,12 +335,14 @@ pub const Builder = struct {
                     // No box: what it holds is not walked, and its marks
                     // are passed over.
                     w.skipChildren();
-                    order += walk.countElements(e.node) - 1;
+                    order += try walk.countFlat(b.memory, e.node) - 1;
                     s.vtable.leave(s.context, b.cascade);
                     b.entered -= 1;
                 }
             },
             .leave => try b.leave(),
+            .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+            .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
             .text => |node| try b.text(node),
         };
         b.counters.finish();
@@ -1138,12 +1155,16 @@ pub const Builder = struct {
         try styles.append(b.memory, .{ .style = style });
         var order: usize = 1;
         while (try w.next()) |event| switch (event) {
+            .enter_shadow, .leave_shadow => {},
             .enter => |e| {
                 const element_marks: ?[*]u32 = if (marks) |m| m + order * b.mark_words else null;
                 order += 1;
                 if (!inline_svg.isWritten(e.node) or !inline_svg.holdsWritten(e.node.parent.?)) {
                     w.skipChildren();
-                    order += walk.countElements(e.node) - 1;
+                    // Counted in the flat tree, as the walk of the marks
+                    // counted it: a host in a <foreignObject> holds its
+                    // shadow tree's elements.
+                    order += try walk.countFlat(b.memory, e.node) - 1;
                     continue;
                 }
                 var element: css.Element = undefined;

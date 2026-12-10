@@ -136,6 +136,15 @@ pub const RastPort = extern struct {
     /// `RPTAG_WordSpacing`).
     letter_spacing: i32,
     word_spacing: i32,
+    /// Whether text is set from its advances in 64ths of a pixel, each
+    /// glyph at the whole pixel its place rounds to
+    /// (`RPTAG_FractionalText`, since 0.67).
+    fractional_text: bool = false,
+    /// With it, the 64ths of a pixel, 0 to 63, the point stands past the
+    /// cursor along the text: right of it along a line, below it in a
+    /// column (`RPTAG_TextFraction`, since 0.67). `Move` and
+    /// `RPTAG_Cursor` set it to 0; `Text` leaves it at the text's end.
+    text_fraction: i32 = 0,
     /// The batch this RastPort has open (`BeginDraw`), and how deep it
     /// is nested. While one is open the rows written are gathered in the
     /// bitmap rather than handed to the display, and `EndDraw` hands on

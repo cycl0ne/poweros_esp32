@@ -440,6 +440,7 @@ flowchart TB
     m_html_library --> m_diskfont_library
     m_html_library --> m_dos_library
     m_html_library --> m_graphics_library
+    m_html_library --> m_locale_library
     m_html_library --> m_regexp_library
     m_html_library --> m_timer_device
     m_html_library --> m_truetype_library

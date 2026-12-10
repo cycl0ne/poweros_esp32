@@ -272,6 +272,39 @@ pub const emoji_languages = [_]EmojiLanguage{
     .{ .name = "zhongwen-fanti", .codes = &.{"zh_Hant"} },
 };
 
+/// Where scripts/fetch-hyphenation.sh put hyph-utf8's patterns, if it
+/// has.
+pub fn hyphenationDir(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const path = b.pathFromRoot("toolchain/hyphenation/5684c0f51c0b81133db2efbe60a408b4155a3ff5");
+    std.Io.Dir.cwd().access(io, b.pathJoin(&.{ path, "hyph-en-us.pat.txt" }), .{}) catch {
+        std.log.info("no hyphenation patterns (scripts/fetch-hyphenation.sh): the 64-bit disks have no LOCALE:Hyphenation", .{});
+        return null;
+    };
+    return path;
+}
+
+/// A set of hyphenation patterns on the disk - one of sdk's
+/// `locale.hyphenation.sets`, which says the rest -, whether it has a
+/// file of exceptions, and the notice it comes under
+/// (tools/hyphgen/licences).
+const HyphenationSet = struct {
+    name: []const u8,
+    exceptions: bool,
+    licence: []const u8,
+};
+
+pub const hyphenation_sets = [_]HyphenationSet{
+    .{ .name = "de-1996", .exceptions = false, .licence = "de" },
+    .{ .name = "de-1901", .exceptions = false, .licence = "de" },
+    .{ .name = "de-ch-1901", .exceptions = false, .licence = "de" },
+    .{ .name = "en-gb", .exceptions = true, .licence = "en-gb" },
+    .{ .name = "en-us", .exceptions = true, .licence = "en-us" },
+};
+
+/// The notices of the sets, each once.
+pub const hyphenation_licences = [_][]const u8{ "de", "en-gb", "en-us" };
+
 /// Where scripts/fetch-icons.sh put the pictures drawn at `size`, if it
 /// has.
 pub fn iconsDir(b: *std.Build, size: u32) ?[]const u8 {

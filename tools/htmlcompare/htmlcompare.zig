@@ -116,9 +116,10 @@
 //!   not on it is named. With `--write`, LIST is written again as what
 //!   passes now.
 //! - `htmlcompare [--wpt DIR] [--fonts DIR] [--fallback FILE] [--size
-//!   WxH] [--boxes]
+//!   WxH] [--boxes] [--lines]
 //!   [--act LIST] --draw FILE --out PNG` - a page drawn; with `--boxes`,
-//!   its boxes printed, where each is on the page and how large. With
+//!   its boxes printed, where each is on the page and how large; with
+//!   `--lines`, its lines' text, each after the `id` over it. With
 //!   `--act`, what a user does done to it first, as html.library's
 //!   `ActivateNode` and `PageKey` do it - LIST's steps by commas:
 //!   `press=ID` (a press in the middle of the element ID), `type=TEXT`
@@ -148,6 +149,11 @@
 //!   pixel that changed outside it named. With `--hover-all`, every
 //!   element of the page hovered so, the viewport scrolled to each, not
 //!   its first links.
+//!
+//! Each takes `--hyphenation DIR` too: hyph-utf8's patterns
+//! (scripts/fetch-hyphenation.sh), made into the sets locale.library
+//! reads from LOCALE:Hyphenation, which text is hyphenated by where its
+//! language asks (`hyphens: auto`); without, none is.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -173,6 +179,7 @@ const truetype = sdk.truetype;
 const graphics = sdk.graphics;
 const unicode = @import("unicode_tables");
 const utf8 = sdk.utility.utf8;
+const hyphenation = sdk.locale.hyphenation;
 const Hook = sdk.utility.Hook;
 const linux = std.os.linux;
 const posix = std.posix;
@@ -299,6 +306,8 @@ const Styler = struct {
         .stylePseudo = stylePseudo,
         .styleOver = styleOver,
         .leave = leave,
+        .enterShadowTree = enterShadowTree,
+        .leaveShadowTree = leaveShadowTree,
         .reset = reset,
         .calc = calc,
         .systemColour = systemColour,
@@ -314,13 +323,14 @@ const Styler = struct {
         return @ptrCast(@alignCast(c));
     }
 
-    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8) ?*css.Sheet {
+    fn parseSheet(_: *anyopaque, bytes: []const u8, origin: css.Origin, address: ?[*:0]const u8, media: ?[]const u8, in_tree: u32) ?*css.Sheet {
         const sheet = style_.sheet.parse(css_memory, bytes, .{
             .origin = switch (origin) {
                 .user_agent => .user_agent,
                 .user => .user,
                 .author => .author,
             },
+            .tree = in_tree,
             .address = if (address) |a| mem.span(a) else null,
             .media = media,
         }) catch return null;
@@ -387,6 +397,13 @@ const Styler = struct {
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
+    }
+    fn enterShadowTree(_: *anyopaque, c: *css.Cascade) bool {
+        cascadeOf(c).enterShadow(null) catch return false;
+        return true;
+    }
+    fn leaveShadowTree(_: *anyopaque, c: *css.Cascade) void {
+        cascadeOf(c).leaveShadow();
     }
     fn reset(_: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
         cascadeOf(c).reset(settingsOf(settings));
@@ -461,8 +478,13 @@ const Face = struct {
     em: i32,
     metrics: seam.Metrics,
     /// Advances in 64ths as the outline has them, not rounded to whole
-    /// pixels: Chrome's, for the corpus.
+    /// pixels: as graphics.library 0.67 sets text for html.library 1.50
+    /// (`RPTAG_FractionalText`), and as Chrome does.
     fractional: bool = false,
+    /// Text that shapes nothing measured as Blink measures it, for the
+    /// corpus: its advances added up exact and the sum rounded up to a
+    /// 64th once, not each advance to a 64th as graphics does.
+    snapped: bool = false,
     /// What it was opened with beyond its file and em: its look's.
     key: u64 = 0,
     /// Its text shaped - a page's own font's always, the system's where
@@ -751,8 +773,12 @@ const Fonts = struct {
     /// in, as font.prefs' FALLBACK names one on the machine: the first
     /// font of `--fallback`'s file, by no family's name; null without.
     fallback: ?*FontFile = null,
-    /// Text measured as Chrome measures it, its advances not rounded.
-    fractional: bool = false,
+    /// Text set from its advances in 64ths, as graphics.library 0.67
+    /// sets html.library 1.50's (`RPTAG_FractionalText`).
+    fractional: bool = true,
+    /// Text that shapes nothing measured as Blink measures it (the
+    /// corpus: `Face.snapped`).
+    snapped: bool = false,
     /// The cascade's hook for a font's units (`ex`, `ch` ...).
     hook: css.FontHook = .{ .function = fontHook },
     /// Room for a glyph's contours and its segments, for the largest of
@@ -780,22 +806,33 @@ const Fonts = struct {
     const Loaded = struct { key: u64, bytes: ?[]const u8 };
     const Made = struct { key: u64, face: *Face };
 
-    /// Every TrueType and OpenType file in `dir`.
+    /// Every TrueType and OpenType file in `dir`: one not read the end
+    /// of the run, said why - not a page laid out without its fonts,
+    /// each face it asks for missing.
     fn addDirectory(f: *Fonts, io: Io, dir_path: []const u8) void {
-        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |e| fatal("{s}: {t}", .{ dir_path, e });
         defer dir.close(io);
         var it = dir.iterate();
-        while (it.next(io) catch null) |entry| {
+        const had = f.files.items.len;
+        var seen: usize = 0;
+        defer if (f.files.items.len == had) fatal("{s}: no fonts among its {d} entries", .{ dir_path, seen });
+        while (it.next(io) catch |e| fatal("{s}: {t}", .{ dir_path, e })) |entry| {
+            seen += 1;
             if (entry.kind != .file) continue;
             if (!mem.endsWith(u8, entry.name, ".ttf") and !mem.endsWith(u8, entry.name, ".otf")) continue;
-            const bytes = dir.readFileAlloc(io, entry.name, gpa, .limited(32 << 20)) catch continue;
-            f.add(bytes);
+            const bytes = dir.readFileAlloc(io, entry.name, gpa, .limited(32 << 20)) catch |e| fatal("{s}/{s}: {t}", .{ dir_path, entry.name, e });
+            f.add(bytes) catch |e| fatal("{s}/{s} ({d} bytes): {t}", .{ dir_path, entry.name, bytes.len, e });
         }
     }
 
+    /// The font at `path`, where there is one: a checkout without Ahem
+    /// is read without it.
     fn addFile(f: *Fonts, io: Io, path: []const u8) void {
-        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch return;
-        f.add(bytes);
+        const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch |e| switch (e) {
+            error.FileNotFound => return,
+            else => fatal("{s}: {t}", .{ path, e }),
+        };
+        f.add(bytes) catch |e| fatal("{s} ({d} bytes): {t}", .{ path, bytes.len, e });
     }
 
     /// The fallback font: the first font of the file at `path` - of a
@@ -819,25 +856,26 @@ const Fonts = struct {
         const file = f.fallback orelse return null;
         if (face.em <= 0 or face.file == file) return null;
         for (f.faces.items) |made| {
-            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional) return made;
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped) return made;
         }
         const made = gpa.create(Face) catch return null;
-        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .key = face.key, .shaping = face.shaping };
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = face.shaping };
         f.measureFace(made);
         f.faces.append(gpa, made) catch return null;
         return made;
     }
 
-    fn add(f: *Fonts, bytes: []const u8) void {
-        const file = gpa.create(FontFile) catch return;
-        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return;
-        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse return;
+    /// A font file's first font, among the fonts the pages ask for.
+    fn add(f: *Fonts, bytes: []const u8) error{ OutOfMemory, NotAFont, Unnamed }!void {
+        const file = try gpa.create(FontFile);
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), 0, null, 0)) return error.NotAFont;
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse return error.Unnamed;
         file.full = nameOf(&file.font, truetype.TTNAME_FULL) orelse "";
         file.postscript = nameOf(&file.font, truetype.TTNAME_POSTSCRIPT) orelse "";
         file.weight = file.font.weight;
         file.stretch = file.font.stretch;
         file.italic = file.font.style & graphics.FSF_ITALIC != 0;
-        f.files.append(gpa, file) catch return;
+        try f.files.append(gpa, file);
         f.roomFor(&file.font);
     }
 
@@ -1053,7 +1091,7 @@ const Fonts = struct {
             if (face.file == file and face.em == em and face.key == key) return face;
         }
         const face = gpa.create(Face) catch return null;
-        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = key };
+        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key };
         if (shaped) face.shaping = shapingOf(&look, .system);
         face.fallback = f.fallbackOf(face);
         f.measureFace(face);
@@ -1176,6 +1214,8 @@ const Fonts = struct {
             face.metrics = opened.metrics;
             break;
         }
+        // Kerned, as a system face is not (`shapingOf`).
+        face.metrics.kerned = true;
         face.metrics.space = measure(face, " ", .{});
         face.metrics.zero = measure(face, "0", .{});
         face.metrics.ideograph = measure(face, "\u{6C34}", .{});
@@ -1242,7 +1282,7 @@ const Fonts = struct {
             };
             const face = gpa.create(Face) catch return null;
             const em: i32 = @intFromFloat(std.math.clamp(@as(f32, @floatFromInt(c.em)) * @max(rule.size_adjust, 0), @as(f32, unit), @as(f32, 1 << 24)));
-            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .key = look.key(), .shaping = shapingOf(&look, .web) };
+            face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = look.key(), .shaping = shapingOf(&look, .web) };
             // In the palette asked for, its colours replaced.
             face.font.palette = tt.colour.paletteOf(&face.font, look.palette);
             if (look.colour_count > 0) face.font.overrides = gpa.dupe(truetype.PaletteColour, look.colours[0..look.colour_count]) catch &.{};
@@ -1328,12 +1368,12 @@ const Fonts = struct {
         return true;
     }
 
-    /// `text` in `face` drawn from `x` on `baseline` - or, read from
-    /// right to left (`rtl`), with its right end at `x`: each of its runs
-    /// in its face, as DrawPage draws them.
+    /// `text` in `face` drawn from `x` - in 64ths - on `baseline` - or,
+    /// read from right to left (`rtl`), with its right end at `x`: each
+    /// of its runs in its face, as DrawPage draws them.
     fn draw(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, baseline: i32, colour: u32, spacing: seam.Spacing, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
-        var drawing = Drawing{ .fonts = f, .r = r, .pen = x * unit, .baseline = baseline, .colour = colour, .spacing = spacing, .rtl = rtl, .stroke = stroke };
+        var drawing = Drawing{ .fonts = f, .r = r, .pen = x, .baseline = baseline, .colour = colour, .spacing = spacing, .rtl = rtl, .stroke = stroke };
         eachRun(face, text, &drawing);
     }
 
@@ -1346,14 +1386,21 @@ const Fonts = struct {
     /// is read toward it. Each part in its face, as `draw` draws a
     /// line's; glyphs filled, or with `stroke` stroked, colour glyphs
     /// painted - turned with the line or standing upright, as
-    /// `measureColumn` sets them.
+    /// `measureColumn` sets them. `y` is in 64ths: where text is set
+    /// from advances in them the column's point is the whole pixel at or
+    /// above it and the rest lies past it along the line, as html.library
+    /// 1.50 hands graphics.library 0.67 a point's fraction
+    /// (`RPTAG_TextFraction`); else the pixel `y` rounds to.
     fn drawColumn(f: *Fonts, r: *Raster, face: *const Face, text: []const u8, x: i32, y: i32, colour: u32, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, stroke: ?i32) void {
         if (face.em <= 0 or text.len == 0 or colour >> 24 == 0) return;
-        var setting = Setting{ .orientation = orientationOf(orientation), .spacing = spacing, .rtl = rtl, .canvas = .{
+        const set = orientationOf(orientation);
+        const cursor = if (f.fractional) @divFloor(y, unit) else pixels(y);
+        const fraction = if (f.fractional) @mod(y, unit) else 0;
+        var setting = Setting{ .orientation = set, .spacing = spacing, .rtl = rtl, .start = if (set.upward()) -fraction else fraction, .canvas = .{
             .fonts = f,
             .r = r,
             .x = @floatFromInt(x),
-            .y = @floatFromInt(y),
+            .y = @floatFromInt(cursor),
             .colour = colour,
             .stroke = stroke,
         } };
@@ -1384,7 +1431,14 @@ const Fonts = struct {
             if (rtl) pen -= shapedWidth(face, glyphs, text, spacing);
             var total: i64 = 0;
             for (glyphs, 0..) |g, i| {
-                f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
+                // Set from advances in 64ths, each glyph on the whole
+                // pixel its place rounds to, as graphics.library 0.67
+                // draws it (`RPTAG_FractionalText`).
+                if (face.fractional) {
+                    f.paintGlyph(r, &glyph_paint, g.glyph, @floatFromInt(wholePixels(@as(i64, pen) + face.advanceOf(g.x_offset))), @floatFromInt(wholePixels(face.advanceOf(g.y_offset))));
+                } else {
+                    f.paintGlyph(r, &glyph_paint, g.glyph, @as(f32, @floatFromInt(pen)) / unit + @as(f32, @floatFromInt(g.x_offset)) * s, @as(f32, @floatFromInt(g.y_offset)) * s);
+                }
                 pen += face.advanceOf(g.advance) + spaced(face, glyphs, i, text, spacing, &total);
             }
             return;
@@ -1409,7 +1463,7 @@ const Fonts = struct {
                 const end = if (k + 1 < starts.items.len) starts.items[k + 1] else text.len;
                 var one = Walk{ .text = text[starts.items[k]..end], .spacing = spacing, .rtl = true, .total = total };
                 while (one.next(face)) |step| {
-                    if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
+                    if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
                     pen += step.advance;
                 }
                 total = one.total;
@@ -1418,9 +1472,17 @@ const Fonts = struct {
         }
         var walk = Walk{ .text = text, .spacing = spacing };
         while (walk.next(face)) |step| {
-            if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, @as(f32, @floatFromInt(pen)) / unit, 0);
+            if (step.glyph) |index| f.paintGlyph(r, &glyph_paint, index, placeOf(face, pen), 0);
             pen += step.advance;
         }
+    }
+
+    /// Where a glyph whose place is `pen` 64ths is drawn, in pixels: on
+    /// the whole pixel it rounds to where the face is set from advances
+    /// in 64ths, as graphics.library 0.67 draws it.
+    fn placeOf(face: *const Face, pen: i32) f32 {
+        if (face.fractional) return @floatFromInt(wholePixels(pen));
+        return @as(f32, @floatFromInt(pen)) / unit;
     }
 
     /// The paint text of `colour`, 0xAARRGGBB, is filled with.
@@ -1542,6 +1604,9 @@ const Setting = struct {
     canvas: ?Canvas = null,
     /// How far along the column the parts so far reach, in 64ths.
     total: i32 = 0,
+    /// Where along the line the point lies from the column's point, in
+    /// 64ths: the point's fraction past the cursor.
+    start: i32 = 0,
 
     const Canvas = struct {
         fonts: *Fonts,
@@ -1583,7 +1648,7 @@ const Piece = struct {
         const s = p.setting;
         // Where it starts along the column - or, read from right to
         // left, ends -, from the point.
-        const at = if (s.rtl) -s.total else s.total;
+        const at = s.start + (if (s.rtl) -s.total else s.total);
         if (!p.upright) {
             if (s.canvas) |c| c.fonts.drawOne(c.r, face, text, at, 0, c.colour, s.spacing, s.rtl, c.stroke, p.turn);
             s.total += measureOne(face, text, s.spacing, s.rtl);
@@ -1610,7 +1675,14 @@ const Piece = struct {
                 }
                 for (glyphs.items[from..end]) |g| {
                     if (g.glyph) |index| {
-                        const o = p.turn.?.upright(@as(f32, @floatFromInt(pen)) / unit + g.down, g.right);
+                        // Set from advances in 64ths, on the whole pixel
+                        // its place down the column rounds to, as
+                        // graphics.library 0.67 sets it.
+                        const down: f32 = if (face.fractional)
+                            @floatFromInt(wholePixels(@as(i64, pen) + @as(i64, @intFromFloat(@round(g.down * unit)))))
+                        else
+                            @as(f32, @floatFromInt(pen)) / unit + g.down;
+                        const o = p.turn.?.upright(down, g.right);
                         c.fonts.paintIn(c.r, &how, index, .{ .a = how.s, .d = -how.s, .e = o.x, .f = o.y });
                     }
                     pen += g.advance;
@@ -1802,7 +1874,8 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
     const o: seam.Orientation = @enumFromInt(item.column);
     const point = paint.columnPoint(item);
     const px = pixels(point[0]);
-    const py = pixels(point[1]);
+    // In 64ths down the column, as html.library 1.50 hands it.
+    const py = point[1];
     var spans: [16]page_mod.Mark = undefined;
     var count: usize = 0;
     for (marks, mark_at) |list, *at| {
@@ -2289,7 +2362,7 @@ fn measureOne(face: *const Face, text: []const u8, spacing: seam.Spacing, rtl: b
         return shapedWidth(face, glyphs, text, spacing);
     }
     var walk = Walk{ .text = text, .spacing = spacing, .rtl = rtl };
-    if (face.fractional) {
+    if (face.snapped) {
         // As Blink's text is measured: its advances added up as they
         // are, the sum rounded up to a 64th once (`SnappedWidth`).
         const upem: i64 = face.font.units_per_em;
@@ -2582,8 +2655,13 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         item.tile.x +|= dx;
         item.tile.y +|= dy;
         if (item.kind == .thumb) {
-            const a = paint.thumbOf(&item_in) orelse continue;
-            r.fillRect(pixels(a.x + dx), pixels(a.y + dy), pixels(a.x + dx + a.width), pixels(a.y + dy + a.height), item.colour);
+            // A bar's arrows and thumb, as DrawPage draws them.
+            const Bar = struct {
+                fn fill(raster: *Raster, x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+                    raster.fillRect(x0, y0, x1, y1, colour);
+                }
+            };
+            paint.drawBar(&item_in, pixels(item.x), pixels(item.y), r, Bar.fill);
             continue;
         }
         const left = pixels(item.x);
@@ -2598,8 +2676,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
                     continue;
                 }
-                // A run read from right to left from its right end.
-                const at_x = if (item.rtl) right else left;
+                // A run read from right to left from its right end; in
+                // 64ths where text is set from advances in them, each
+                // glyph on the whole pixel its place on the page rounds
+                // to.
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
                 // The runs of it marked, as DrawPage draws them: in their
                 // marks' ink alone, the rest in its own colour between
                 // them, as far up and down as its glyphs reach.
@@ -2653,7 +2734,8 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
                     continue;
                 }
-                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, if (item.rtl) right else left, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
+                const at_x = if (fonts.fractional) (if (item.rtl) item.x + item.width else item.x) else (if (item.rtl) right else left) * unit;
+                fonts.draw(r, @ptrCast(@alignCast(handle)), item.text, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
             },
             .picture => {
                 const handle = item.picture orelse continue;
@@ -3035,11 +3117,18 @@ const Context = struct {
     time: i32 = default_time,
     /// `--boxes`: the boxes of a page drawn printed.
     boxes: bool = false,
+    /// `--lines`: the lines of a page drawn printed, their text.
+    lines: bool = false,
     /// `--act`: what is done to a page drawn first.
     act: ?[]const u8 = null,
     /// What SVG files named as pictures are drawn with, as svg.datatype
     /// draws them (`tools/svgdraw`): the fonts of --fonts.
     svg_sources: ?svgdraw.Sources = null,
+    /// `--hyphenation`: each of the sets of patterns there are
+    /// (`sdk.locale.hyphenation.sets`), as locale.library reads it from
+    /// LOCALE:Hyphenation; null for one not made. With none, no text is
+    /// hyphenated by its language (`hyphens: auto`).
+    hyphenation: ?[hyphenation.sets.len]?hyphenation.Patterns = null,
 
     /// The file at `path`, from the top of the checkout.
     fn read(ctx: *Context, path: []const u8) ?[]u8 {
@@ -3082,6 +3171,40 @@ const Context = struct {
         const path = ctx.locate(address, base, into[0 .. into.len - 1]) orelse return null;
         into[path.len] = 0;
         return into[0..path.len :0];
+    }
+
+    /// Text hyphenated by its language as locale.library's `Hyphenate`
+    /// hyphenates it, from the sets of `--hyphenation`; null without.
+    fn hyphenationSeam(ctx: *Context) ?seam.Hyphenation {
+        if (ctx.hyphenation == null) return null;
+        return .{ .context = ctx, .vtable = &.{ .hyphenate = hyphenate } };
+    }
+
+    fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points: []u8, before: u32, after: u32) u32 {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        const name = hyphenation.setOf(language) orelse return 0;
+        const patterns = &(ctx.hyphenation.?[hyphenation.find(name) orelse return 0] orelse return 0);
+        return patterns.hyphenate(word, points, before, after);
+    }
+
+    /// The sets of patterns made from hyph-utf8's files in `dir`
+    /// (scripts/fetch-hyphenation.sh), as tools/hyphgen makes the disk's:
+    /// each with its language's fewest letters, and its exceptions where
+    /// it has a file of them.
+    fn readHyphenation(ctx: *Context, arena: std.mem.Allocator, dir: []const u8) void {
+        var made: [hyphenation.sets.len]?hyphenation.Patterns = @splat(null);
+        for (hyphenation.sets, &made) |set, *into| {
+            const pat = std.fmt.allocPrint(arena, "{s}/hyph-{s}.pat.txt", .{ dir, set.name }) catch fatal("no memory", .{});
+            const patterns = Io.Dir.cwd().readFileAlloc(ctx.io, pat, arena, .limited(16 << 20)) catch fatal("{s}: not read", .{pat});
+            var exceptions: []const u8 = "";
+            if (set.exceptions) {
+                const hyp = std.fmt.allocPrint(arena, "{s}/hyph-{s}.hyp.txt", .{ dir, set.name }) catch fatal("no memory", .{});
+                exceptions = Io.Dir.cwd().readFileAlloc(ctx.io, hyp, arena, .limited(16 << 20)) catch fatal("{s}: not read", .{hyp});
+            }
+            const bytes = hyphenation.build(arena, patterns, exceptions, set.before, set.after) catch |e| fatal("{s}: {t}", .{ pat, e });
+            into.* = hyphenation.Patterns.open(bytes) orelse fatal("{s}: not made", .{pat});
+        }
+        ctx.hyphenation = made;
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
@@ -3329,6 +3452,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     });
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -3344,6 +3468,40 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     if (ctx.boxes) {
         if (page.root) |root| dumpBox(root, root.x, root.y, 0);
     }
+    if (ctx.lines) {
+        if (page.root) |root| dumpLines(root);
+    }
+}
+
+/// `--lines`: the lines of each box laid out in lines under `b`, a line
+/// each - the `id` of the nearest element over it that has one, and
+/// the line's text, a `-` after it where it ends with a hyphen.
+fn dumpLines(b: *const html.page_box.Box) void {
+    if (b.lines) |ls| {
+        var id: []const u8 = "";
+        var at: ?*const html.page_box.Box = b;
+        find: while (at) |a| : (at = a.parent) {
+            var node = a.node;
+            while (node) |n| : (node = n.parent) {
+                if (n.kind != tree.ELEMENT) continue;
+                if (tree.attributeValue(n, "id")) |value| {
+                    id = value;
+                    break :find;
+                }
+            }
+        }
+        for (ls.lines) |line| {
+            std.debug.print("{s}\t", .{id});
+            for (ls.fragments[line.first..][0..line.count]) |f| {
+                if (f.kind != .text) continue;
+                if (f.hyphen) std.debug.print("-", .{}) else std.debug.print("{s}", .{ls.text[f.start..f.end]});
+            }
+            std.debug.print("\n", .{});
+        }
+    }
+    if (b.kind == .text) return;
+    var c = b.first;
+    while (c) |k| : (c = k.next) dumpLines(k);
 }
 
 /// `--act`'s steps done to a page.
@@ -3429,6 +3587,9 @@ const Marks = struct {
     scripted: bool = false,
     /// Its root waits for a script: `reftest-wait`.
     waits: bool = false,
+    /// A script of it ends that wait once the fonts are ready, and does
+    /// nothing else (`endsWaitForFonts`).
+    fonts_end_wait: bool = false,
     /// What its scripts say, as a check-layout test's.
     calls: Calls = .{},
     /// What its scripts scroll, where that is all they do.
@@ -3462,9 +3623,13 @@ fn marksOf(doc: *tree.Doc) Marks {
         if (n.kind != tree.ELEMENT) continue;
         const name = if (n.name) |nm| mem.span(nm) else "";
         if (ascii.eqlIgnoreCase(name, "script")) {
-            // One that does nothing but scroll is done as it is drawn.
-            const scrolls = tree.attributeValue(n, "src") == null and if (scriptText(n)) |text| m.scrolls.read(text) else false;
-            if (!scrolls) m.scripted = true;
+            // One that does nothing but scroll is done as it is drawn; one
+            // that ends the wait once the fonts are ready is done too: the
+            // page's fonts are loaded before it is drawn.
+            const own: ?[]const u8 = if (tree.attributeValue(n, "src") == null) scriptText(n) else null;
+            const fonts = if (own) |text| endsWaitForFonts(text) else false;
+            const scrolls = !fonts and if (own) |text| m.scrolls.read(text) else false;
+            if (fonts) m.fonts_end_wait = true else if (!scrolls) m.scripted = true;
             if (tree.attributeValue(n, "src")) |src| {
                 m.calls.source(src);
             } else if (scriptText(n)) |text| {
@@ -3497,9 +3662,43 @@ fn marksOf(doc: *tree.Doc) Marks {
         }
     }
     if (doc.public.root) |root| {
-        if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait");
+        if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait") and !m.fonts_end_wait;
     }
     return m;
+}
+
+/// Whether a script does nothing but end a reftest's wait once the fonts
+/// are ready: `document.fonts.ready.then(() => {
+/// document.documentElement.classList.remove("reftest-wait"); })`, as
+/// web-platform-tests write it.
+fn endsWaitForFonts(text: []const u8) bool {
+    var room: [256]u8 = undefined;
+    var n: usize = 0;
+    for (text) |c| {
+        if (ascii.isWhitespace(c)) continue;
+        if (n == room.len) return false;
+        room[n] = c;
+        n += 1;
+    }
+    const all = mem.trimEnd(u8, room[0..n], ";");
+    const open = "document.fonts.ready.then(";
+    if (!mem.startsWith(u8, all, open) or !mem.endsWith(u8, all, ")")) return false;
+    var inner = all[open.len .. all.len - 1];
+    for ([_][2][]const u8{ .{ "()=>{", "}" }, .{ "function(){", "}" }, .{ "()=>", "" } }) |wrap| {
+        if (mem.startsWith(u8, inner, wrap[0]) and mem.endsWith(u8, inner, wrap[1]) and inner.len >= wrap[0].len + wrap[1].len) {
+            inner = mem.trimEnd(u8, inner[wrap[0].len .. inner.len - wrap[1].len], ";");
+            for ([_][]const u8{
+                "document.documentElement.classList.remove(\"reftest-wait\")",
+                "document.documentElement.classList.remove('reftest-wait')",
+                "document.documentElement.className=\"\"",
+                "document.documentElement.className=''",
+            }) |ends| {
+                if (mem.eql(u8, inner, ends)) return true;
+            }
+            return false;
+        }
+    }
+    return false;
 }
 
 // --- comparing ------------------------------------------------------------------------
@@ -3607,6 +3806,16 @@ const Outcome = extern struct {
     }
 };
 
+/// Whether the file `name` is a manual test, as web-platform-tests' manifest
+/// tells one: its name's last part after a `-`, up to a `.`, is `manual`
+/// (`foo-manual.html`, `foo-manual.sub.html`; not `hyphens-manual-010.html`).
+fn isManual(name: []const u8) bool {
+    const stem = name[0 .. mem.lastIndexOfScalar(u8, name, '.') orelse name.len];
+    const dash = mem.lastIndexOfScalar(u8, stem, '-') orelse return false;
+    const flag = stem[dash + 1 ..];
+    return mem.eql(u8, flag[0 .. mem.indexOfScalar(u8, flag, '.') orelse flag.len], "manual");
+}
+
 /// The test at `path`, from the top of the checkout.
 fn runTest(ctx: *Context, path: []const u8) Outcome {
     const name = std.fs.path.basename(path);
@@ -3619,7 +3828,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
     // A page that names no reference: a check-layout test, or none.
     const checks = marks.match_count + marks.mismatch_count == 0;
     if (checks and !marks.calls.loaded) return .{};
-    if (mem.indexOf(u8, name, "-manual") != null) return .of(.skip, "manual");
+    if (isManual(name)) return .of(.skip, "manual");
     if (mem.indexOf(u8, name, ".sub.") != null) return .of(.skip, "sub");
     if (mem.indexOf(u8, name, "-print") != null or mem.indexOf(u8, path, "/print/") != null) return .of(.skip, "print");
     if (checks) {
@@ -4846,6 +5055,7 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     }) catch |e| return .of(.@"error", @errorName(e));
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -5149,6 +5359,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
     });
     defer page.destroy();
     ctx.fonts.enter(page);
@@ -5274,6 +5485,7 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
         .paths = ctx.pathSeam(),
+        .hyphenation = ctx.hyphenationSeam(),
         .clock = hostClock,
     });
     const create_ns = hostClock() - t;
@@ -5492,7 +5704,7 @@ fn heldAgainst(got: page_mod.damage_mod.Changed, whole: page_mod.damage_mod.Chan
 }
 
 fn runCorpus(ctx: *Context, arena: std.mem.Allocator, dir_path: []const u8, detail: bool) !void {
-    ctx.fonts.fractional = true;
+    ctx.fonts.snapped = true;
     const cwd = Io.Dir.cwd();
     var dir = cwd.openDir(ctx.io, dir_path, .{ .iterate = true }) catch |e| fatal("{s}: {t} - scripts/fetch-html-corpus.py fetches the corpus", .{ dir_path, e });
     defer dir.close(ctx.io);
@@ -5546,6 +5758,7 @@ pub fn main(init: std.process.Init) !void {
     var write = false;
     var fonts: ?[]const u8 = null;
     var fallback: ?[]const u8 = null;
+    var hyphenation_dir: ?[]const u8 = null;
     var files: std.ArrayList([]const u8) = .empty;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
@@ -5560,6 +5773,9 @@ pub fn main(init: std.process.Init) !void {
         } else if (mem.eql(u8, arg, "--fallback") and has_value) {
             i += 1;
             fallback = args[i];
+        } else if (mem.eql(u8, arg, "--hyphenation") and has_value) {
+            i += 1;
+            hyphenation_dir = args[i];
         } else if (mem.eql(u8, arg, "--out") and has_value) {
             i += 1;
             ctx.out = args[i];
@@ -5597,6 +5813,8 @@ pub fn main(init: std.process.Init) !void {
             hover_all = true;
         } else if (mem.eql(u8, arg, "--boxes")) {
             ctx.boxes = true;
+        } else if (mem.eql(u8, arg, "--lines")) {
+            ctx.lines = true;
         } else if (mem.eql(u8, arg, "--write")) {
             write = true;
         } else try files.append(arena, arg);
@@ -5611,6 +5829,7 @@ pub fn main(init: std.process.Init) !void {
     const ahem = try std.fs.path.join(arena, &.{ ctx.root, "fonts/Ahem.ttf" });
     ctx.fonts.addFile(io, ahem);
     if (fallback) |file| ctx.fonts.addFallback(io, file);
+    if (hyphenation_dir) |dir| ctx.readHyphenation(arena, dir);
 
     if (corpus) |dir| return runCorpus(&ctx, arena, dir, detail);
     if (draw) |file| {

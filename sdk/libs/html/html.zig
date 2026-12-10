@@ -509,8 +509,9 @@ pub const Hit = extern struct {
     /// element; null for none but the viewport. Since 1.2.
     scroller: ?*const Node = null,
     /// What of the page the point is on (`HTMLHP_*`): its content, or a
-    /// scroll bar of `scroller` - its track or its thumb -, its corner,
-    /// its resizer (since 1.44). Since 1.2.
+    /// scroll bar of `scroller` - its track or its thumb, an arrow
+    /// button (since 1.49) -, its corner, its resizer (since 1.44).
+    /// Since 1.2.
     part: u32 = HTMLHP_CONTENT,
     /// The pointer the point asks for: its `cursor`, a `css.Cursor`, with
     /// `auto` worked out - `text` over text that may be marked and in a
@@ -540,6 +541,28 @@ pub const HTMLHP_CORNER: u32 = 5;
 /// left -, as thick as the bar it has, 15 pixels square with none, over
 /// what it holds then; `ResizeNode` resizes it. Since 1.44.
 pub const HTMLHP_RESIZER: u32 = 6;
+/// `Hit.part`: the arrow button at the top of `scroller`'s vertical
+/// scroll bar - a line up a press, Chrome's 40 pixels. Since 1.49; the
+/// track before.
+pub const HTMLHP_ARROW_UP: u32 = 7;
+/// `Hit.part`: the arrow button at the bottom of its vertical bar.
+/// Since 1.49.
+pub const HTMLHP_ARROW_DOWN: u32 = 8;
+/// `Hit.part`: the arrow button at the left end of its horizontal bar.
+/// Since 1.49.
+pub const HTMLHP_ARROW_LEFT: u32 = 9;
+/// `Hit.part`: the arrow button at the right end of its horizontal bar.
+/// Since 1.49.
+pub const HTMLHP_ARROW_RIGHT: u32 = 10;
+
+/// `SetBarState`'s states of a part of a box's scroll bars (since 1.49):
+/// none - as it is drawn by itself -,
+pub const HTMLBS_NONE: u32 = 0;
+/// under the pointer - drawn as by itself, as Chrome's own bars are -,
+pub const HTMLBS_HOVER: u32 = 1;
+/// pressed: its thumb or arrow drawn darker - lighter in the dark
+/// scheme -, as Chrome draws it while the button is held on it.
+pub const HTMLBS_PRESSED: u32 = 2;
 
 /// Where a box that scrolls is scrolled to, and how far (`NodeScroll`),
 /// in pixels. Since 1.2.
@@ -561,12 +584,29 @@ pub const Scroll = extern struct {
     view_x: i32 = 0,
     view_y: i32 = 0,
     /// How long the tracks of its vertical and its horizontal bar are,
-    /// its thumb as far along as it is scrolled: as what is seen, but
-    /// beside its resizer's corner where it has one bar alone, shorter
-    /// by it - the horizontal one's start then past it where the corner
-    /// is on the left. Since 1.44; 0 before.
+    /// what its thumb moves along: since 1.49 between its arrow buttons
+    /// (`track_v_at`); as what is seen in 1.44 to 1.48, shorter by its
+    /// resizer's corner where it has one bar alone; 0 before. For a box
+    /// with no bar that way, and the viewport, as what is seen.
     track_v: u32 = 0,
     track_h: u32 = 0,
+    /// Where the tracks start, from the top and the left of what is seen
+    /// (`view_y`, `view_x`): past the arrow button at their start, and
+    /// past a resizer's corner on the left of a horizontal bar alone.
+    /// Since 1.49; 0 before, and for the viewport.
+    track_v_at: u32 = 0,
+    track_h_at: u32 = 0,
+    /// Where its thumbs are, from the top and the left of what is seen,
+    /// and how long, as html.library draws them (Chrome's rule: as long
+    /// of the track as what is seen is of all it holds, but no shorter
+    /// than 17 pixels, 11 on a thin bar, nor longer than the track; as
+    /// far along it as it is scrolled). 0 where it has no thumb that
+    /// way - all it holds is seen, it has no bar -, and for the
+    /// viewport. Since 1.49.
+    thumb_v_at: u32 = 0,
+    thumb_v: u32 = 0,
+    thumb_h_at: u32 = 0,
+    thumb_h: u32 = 0,
 };
 
 pub const HPA_Dummy = utility.TAG_USER + 0x61740;

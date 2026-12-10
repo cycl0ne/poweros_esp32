@@ -570,6 +570,598 @@ test "shadow trees (1.2): selectors that see nothing outside, inheritance from t
     try rig.close();
 }
 
+/// A sheet of the shadow tree `tree` (`CSSA_Tree`).
+fn treeSheet(cb: *CSSBase, text: []const u8, tree: u32) !*css.Sheet {
+    const tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Tree, .data = tree },
+        .{},
+    };
+    return cb.ParseSheetTagList(text.ptr, text.len, &tags) orelse error.NoSheet;
+}
+
+test "shadow trees from markup (1.25): a tree's own sheets and layers, its host featureless to them, :host() and :host-context(), the contexts' order" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\@layer b, a;
+        \\p { color: rgb(255, 0, 0) }
+        \\:host { font-size: 50px }
+        \\x-host { color: rgb(0, 0, 255); opacity: 0.5 !important }
+    ;
+    const shadow =
+        \\@import 'more.css';
+        \\p { font-size: 20px }
+        \\* { stroke-width: 9px }
+        \\:host { color: rgb(0, 128, 0); opacity: 0.25 !important; font-size: 30px; letter-spacing: 2px !important }
+        \\:host(.big) { font-size: 40px }
+        \\:host.big, :host:not(.x), div :host, x-host, :host + p, .dark :host { stroke-opacity: 0.5 }
+        \\:is(:host) { fill-opacity: 0.5 }
+        \\:host::before { content: 'h'; color: rgb(0, 0, 7) }
+        \\::before { content: 'all'; color: rgb(0, 0, 8) }
+        \\:host > p { opacity: 0.75 }
+        \\:host-context(.dark) p { color: rgb(0, 0, 1) }
+        \\:host-context(.light) p { letter-spacing: 7px }
+        \\@layer a, b;
+        \\@layer b { p { flood-opacity: 0.25 } }
+        \\@layer a { p { flood-opacity: 0.75 } }
+    ;
+    const more = "p { stop-opacity: 0.5 }";
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const shadow_sheet = try treeSheet(cb, shadow, 1);
+    // An import is of its importer's tree, whatever it says.
+    const more_sheet = cb.ParseSheetTagList(more, more.len, null).?;
+    try testing.expect(cb.ImportSheet(shadow_sheet, 0, more_sheet));
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    try testing.expect(cb.AddSheet(cascade, shadow_sheet));
+
+    const dark = [_][*:0]const u8{"dark"};
+    const big = [_][*:0]const u8{"big"};
+    const attribute = "color: rgb(9, 9, 9); letter-spacing: 5px !important";
+    const block = cb.ParseDeclarations(attribute, attribute.len).?;
+    const root = css.Element{ .name = "div", .classes = &dark, .class_count = 1, .flags = .{ .root = true } };
+    const x_host = css.Element{ .name = "x-host", .classes = &big, .class_count = 1, .style = block, .shadow_tree = 1 };
+    const p = css.Element{ .name = "p", .flags = .{ .empty = true } };
+
+    _ = cb.StyleElement(cascade, &root).?;
+    const h = cb.StyleElement(cascade, &x_host).?;
+    // The style attribute over the page's rules, in the page's context:
+    // over the tree's `:host` too, which is further in - but for what
+    // that holds important.
+    try testing.expectEqual(@as(u32, 0xFF090909), h.text.color.argb);
+    try testing.expectEqual(@as(f32, 2), h.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 0.25), h.box.opacity);
+    // `:host(.big)` over `:host`; the page's `:host` nothing.
+    try testing.expectEqual(@as(f32, 40), h.font.size);
+    // Featureless: nothing but `:host` and its kind matches it.
+    try testing.expectEqual(@as(f32, 1), h.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 1), h.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 0.5), h.painting.fill_opacity);
+    // Its pseudo-elements by `:host::before`, not by `::before` alone.
+    try testing.expectEqual(@as(u32, 0xFF000007), cb.StylePseudo(cascade, css.CSSPE_BEFORE).?.text.color.argb);
+
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const inside = cb.StyleElement(cascade, &p).?;
+    // The tree's rules, not the page's; inheriting from the host.
+    try testing.expectEqual(@as(u32, 0xFF000001), inside.text.color.argb);
+    try testing.expectEqual(@as(f32, 20), inside.font.size);
+    try testing.expectEqual(@as(f32, 0.75), inside.box.opacity);
+    try testing.expectEqual(@as(f32, 9), inside.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 2), inside.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 0.5), inside.shape.stop_opacity);
+    // Its layers its own: b after a, whatever the page's say.
+    try testing.expectEqual(@as(f32, 0.25), inside.shape.flood_opacity);
+    cb.LeaveElement(cascade);
+    // The next top element has the first before it, the host above.
+    const second = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(f32, 1), second.painting.stroke_opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+
+    // The page's p: none of the tree's rules.
+    const outside = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), outside.text.color.argb);
+    try testing.expectEqual(@as(f32, 16), outside.font.size);
+    try testing.expectEqual(@as(f32, 1), outside.box.opacity);
+    try testing.expectEqual(@as(f32, 1), outside.shape.stop_opacity);
+    try testing.expectEqual(@as(f32, 1), outside.shape.flood_opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // A tree entered after an element that hosts none is the page's, as
+    // SVG's `use` draws: the page's rules.
+    _ = cb.StyleElement(cascade, &root).?;
+    _ = cb.StyleElement(cascade, &css.Element{ .name = "use" }).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const drawn = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(u32, 0xFFFF0000), drawn.text.color.argb);
+    try testing.expectEqual(@as(f32, 1), drawn.box.opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeDeclarations(block);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeSheet(shadow_sheet);
+    try rig.close();
+}
+
+test "shadow trees from markup (1.25): ::slotted() of the slot's tree and of the slots it is put in, the element the host's child to the page's rules, inheriting from the slot" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\x-host > p { opacity: 0.5 !important; font-size: 12px }
+        \\p + p { letter-spacing: 2px }
+        \\span { color: rgb(1, 1, 1) }
+        \\x-inner { flood-opacity: 0.5 }
+    ;
+    const one =
+        \\slot { --from-slot: yes; color: rgb(0, 0, 255) }
+        \\::slotted(p) { opacity: 0.25 !important; font-size: 20px; stroke-opacity: 0.5 }
+        \\slot::slotted(.b) { stroke-width: 3px }
+        \\.wrap > slot::slotted(p) { fill-opacity: 0.5 }
+        \\:host(.big) ::slotted(p)::before { content: 'x'; color: rgb(0, 9, 0) }
+        \\span, p { stop-opacity: 0.5 }
+    ;
+    const outer =
+        \\::slotted(p) { color: rgb(0, 0, 255); stroke-opacity: 0.5 }
+    ;
+    const inner =
+        \\::slotted(p) { color: rgb(0, 255, 0); font-size: 30px; stroke-opacity: 0.25 !important }
+        \\::slotted(slot) { opacity: 0.5 }
+        \\::slotted(*) { flood-opacity: 0.25 }
+    ;
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const sheets = [_]*css.Sheet{ try treeSheet(cb, one, 1), try treeSheet(cb, outer, 2), try treeSheet(cb, inner, 3) };
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    for (sheets) |s| try testing.expect(cb.AddSheet(cascade, s));
+
+    const big = [_][*:0]const u8{"big"};
+    const wrap = [_][*:0]const u8{"wrap"};
+    const a = [_][*:0]const u8{"a"};
+    const b = [_][*:0]const u8{"b"};
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const x_host = css.Element{ .name = "x-host", .classes = &big, .class_count = 1, .shadow_tree = 1 };
+    const div = css.Element{ .name = "div", .classes = &wrap, .class_count = 1 };
+    const slot = css.Element{ .name = "slot" };
+    const pa = css.Element{ .name = "p", .classes = &a, .class_count = 1, .index = 1, .count = 2, .type_index = 1, .type_count = 2, .flags = .{ .slotted = true } };
+    const span = css.Element{ .name = "span", .flags = .{ .empty = true } };
+    const pb = css.Element{ .name = "p", .classes = &b, .class_count = 1, .index = 2, .count = 2, .type_index = 2, .type_count = 2, .flags = .{ .slotted = true, .empty = true } };
+
+    _ = cb.StyleElement(cascade, &html).?;
+    _ = cb.StyleElement(cascade, &x_host).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    _ = cb.StyleElement(cascade, &div).?;
+    _ = cb.StyleElement(cascade, &slot).?;
+    const first = cb.StyleElement(cascade, &pa).?;
+    // The page's rules see it as the host's child; the slot's tree's
+    // `::slotted()` reaches it, further in: under the page's but for
+    // what it holds important.
+    try testing.expectEqual(@as(f32, 0.25), first.box.opacity);
+    try testing.expectEqual(@as(f32, 12), first.font.size);
+    try testing.expectEqual(@as(f32, 0.5), first.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 1), first.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 0.5), first.painting.fill_opacity);
+    try testing.expectEqual(@as(f32, 0), first.text.letter_spacing.value.px);
+    // The slot's tree's own rules do not; it inherits from the slot.
+    try testing.expectEqual(@as(f32, 1), first.shape.stop_opacity);
+    try testing.expectEqual(@as(u32, 0xFF0000FF), first.text.color.argb);
+    try testing.expectEqualStrings("yes", customOf(first, "--from-slot").?);
+    const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;
+    try testing.expectEqual(@as(u32, 0xFF000900), before.text.color.argb);
+    // What it holds is the page's: no `::slotted()` reaches it.
+    const in_p = cb.StyleElement(cascade, &span).?;
+    try testing.expectEqual(@as(u32, 0xFF010101), in_p.text.color.argb);
+    try testing.expectEqual(@as(f32, 1), in_p.shape.stop_opacity);
+    try testing.expectEqual(@as(f32, 1), in_p.box.opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    // The second: the first before it among the host's children.
+    const second = cb.StyleElement(cascade, &pb).?;
+    try testing.expectEqual(@as(f32, 3), second.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 2), second.text.letter_spacing.value.px);
+    // A selector on its own sees it where the page's rules do.
+    const text = "x-host > p.a + p.b:last-child";
+    const query = cb.ParseSelector(text, text.len).?;
+    try testing.expect(cb.MatchSelector(cascade, query));
+    cb.DisposeSelector(query);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+
+    // <x-outer> [ <x-inner> [ <slot> ] <slot> ] <p>: the p put in the
+    // outer tree's slot, that slot in the inner tree's.
+    const x_outer = css.Element{ .name = "x-outer", .index = 2, .count = 2, .shadow_tree = 2 };
+    const x_inner = css.Element{ .name = "x-inner", .shadow_tree = 3 };
+    const inner_slot = css.Element{ .name = "slot" };
+    const outer_slot = css.Element{ .name = "slot", .flags = .{ .slotted = true } };
+    const p = css.Element{ .name = "p", .flags = .{ .slotted = true, .empty = true } };
+    _ = cb.StyleElement(cascade, &x_outer).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const in_outer = cb.StyleElement(cascade, &x_inner).?;
+    try testing.expectEqual(@as(f32, 1), in_outer.shape.flood_opacity);
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    _ = cb.StyleElement(cascade, &inner_slot).?;
+    const put = cb.StyleElement(cascade, &outer_slot).?;
+    // A slot put in a slot is none of its `::slotted()`.
+    try testing.expectEqual(@as(f32, 1), put.box.opacity);
+    try testing.expectEqual(@as(f32, 1), put.shape.flood_opacity);
+    const nested = cb.StyleElement(cascade, &p).?;
+    // Both trees' `::slotted()`: the outer one's first.
+    try testing.expectEqual(@as(u32, 0xFF0000FF), nested.text.color.argb);
+    try testing.expectEqual(@as(f32, 30), nested.font.size);
+    try testing.expectEqual(@as(f32, 0.25), nested.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 0.25), nested.shape.flood_opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+
+    // <x-inner> [ <slot> ] <slot>: a slot of the document's, put in the
+    // tree's slot, is an element as any to its `::slotted()`.
+    const page_host = css.Element{ .name = "x-inner", .index = 3, .count = 3, .shadow_tree = 3 };
+    const page_slot = css.Element{ .name = "slot", .flags = .{ .slotted = true } };
+    _ = cb.StyleElement(cascade, &page_host).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    _ = cb.StyleElement(cascade, &inner_slot).?;
+    const plain = cb.StyleElement(cascade, &page_slot).?;
+    try testing.expectEqual(@as(f32, 0.5), plain.box.opacity);
+    try testing.expectEqual(@as(f32, 0.25), plain.shape.flood_opacity);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(page_sheet);
+    for (sheets) |s| cb.DisposeSheet(s);
+    try rig.close();
+}
+
+test "shadow trees from markup (1.25): a page with no sheet of a shadow tree - its rules filed with the user agent's, looked up once -: its trees styled by the user agent's alone, its ::part(), its host not featureless to it" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const system = "span { stroke-opacity: 0.5 } :is(*) { stop-opacity: 0.5 }";
+    const page =
+        \\span { color: rgb(1, 1, 1) }
+        \\* { flood-opacity: 0.5 }
+        \\x-host::part(t) { opacity: 0.5 }
+        \\::slotted(*) { letter-spacing: 3px }
+        \\:scope { opacity: 0.25 }
+    ;
+    const system_tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Origin, .data = @intFromEnum(css.Origin.user_agent) },
+        .{},
+    };
+    const system_sheet = cb.ParseSheetTagList(system, system.len, &system_tags).?;
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, system_sheet));
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+
+    const t = [_]css.Attribute{.{ .name = "part", .value = "t" }};
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const x_host = css.Element{ .name = "x-host", .shadow_tree = 1 };
+    const span = css.Element{ .name = "span", .attributes = &t, .attribute_count = 1, .flags = .{ .empty = true }, .count = 2 };
+    const slot = css.Element{ .name = "slot", .index = 2, .count = 2 };
+    const p = css.Element{ .name = "p", .flags = .{ .slotted = true, .empty = true } };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    try testing.expectEqual(@as(f32, 0.25), root.box.opacity);
+    const h = cb.StyleElement(cascade, &x_host).?;
+    // The page's rules, its `:scope` not of the host.
+    try testing.expectEqual(@as(f32, 0.5), h.shape.flood_opacity);
+    try testing.expectEqual(@as(f32, 0.5), h.shape.stop_opacity);
+    try testing.expectEqual(@as(f32, 1), h.box.opacity);
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    // The user agent's rules alone, and the page's `::part()`.
+    const part = cb.StyleElement(cascade, &span).?;
+    try testing.expectEqual(@as(u32, 0xFF000000), part.text.color.argb);
+    try testing.expectEqual(@as(f32, 1), part.shape.flood_opacity);
+    try testing.expectEqual(@as(f32, 0.5), part.shape.stop_opacity);
+    try testing.expectEqual(@as(f32, 0.5), part.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 0.5), part.box.opacity);
+    cb.LeaveElement(cascade);
+    const s = cb.StyleElement(cascade, &slot).?;
+    try testing.expectEqual(@as(f32, 1), s.shape.flood_opacity);
+    // The host's child to the page's rules; none of its `::slotted()`.
+    const light = cb.StyleElement(cascade, &p).?;
+    try testing.expectEqual(@as(f32, 0.5), light.shape.flood_opacity);
+    try testing.expectEqual(@as(f32, 0), light.text.letter_spacing.value.px);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeSheet(system_sheet);
+    try rig.close();
+}
+
+test "shadow trees from markup (1.25): ::part() from outside and with :host inside, exportparts renaming level by level, what may follow it" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\x-host::part(label) { color: rgb(0, 0, 255); stroke-opacity: 0.25 !important }
+        \\::part(inner-label) { font-size: 22px }
+        \\x-host::part(label):hover { opacity: 0.5 }
+        \\x-host::part(label)::before { content: 'x'; color: rgb(1, 2, 3) }
+        \\x-host::part(raw), x-host::part(ip) { letter-spacing: 5px }
+        \\x-host::part(label) span { letter-spacing: 6px }
+    ;
+    const outer =
+        \\::part(label) { font-size: 40px }
+        \\:host::part(label) { letter-spacing: 8px; stroke-opacity: 0.75 !important; color: rgb(255, 0, 0) }
+        \\x-inner::part(ip) { color: rgb(0, 255, 0) }
+        \\:host::part(inner-label) { opacity: 0.25 }
+        \\:host::part(ip) { fill-opacity: 0.5 }
+    ;
+    const inner = "b { stroke-width: 2px }";
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const sheets = [_]*css.Sheet{ try treeSheet(cb, outer, 1), try treeSheet(cb, inner, 2) };
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    for (sheets) |s| try testing.expect(cb.AddSheet(cascade, s));
+
+    const label = [_]css.Attribute{.{ .name = "part", .value = "label" }};
+    const exports = [_]css.Attribute{.{ .name = "exportparts", .value = "ip : inner-label, raw2, *, ::before" }};
+    const ip = [_]css.Attribute{.{ .name = "part", .value = "ip" }};
+    const raw = [_]css.Attribute{.{ .name = "part", .value = " raw " }};
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const x_host = css.Element{ .name = "x-host", .shadow_tree = 1 };
+    const span = css.Element{ .name = "span", .attributes = &label, .attribute_count = 1, .flags = .{ .empty = true }, .count = 2 };
+    const hovered = css.Element{ .name = "span", .attributes = &label, .attribute_count = 1, .flags = .{ .empty = true }, .count = 2, .state = .{ .hover = true } };
+    const x_inner = css.Element{ .name = "x-inner", .attributes = &exports, .attribute_count = 1, .index = 2, .count = 2, .shadow_tree = 2 };
+    const b = css.Element{ .name = "b", .attributes = &ip, .attribute_count = 1, .flags = .{ .empty = true }, .count = 2 };
+    const i = css.Element{ .name = "i", .attributes = &raw, .attribute_count = 1, .flags = .{ .empty = true }, .index = 2, .count = 2 };
+
+    _ = cb.StyleElement(cascade, &html).?;
+    _ = cb.StyleElement(cascade, &x_host).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const part = cb.StyleElement(cascade, &span).?;
+    // The page's `::part()` further out than the tree's own
+    // `:host::part()`: over it but for what that holds important.
+    try testing.expectEqual(@as(u32, 0xFF0000FF), part.text.color.argb);
+    try testing.expectEqual(@as(f32, 0.75), part.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 8), part.text.letter_spacing.value.px);
+    // The tree's own `::part()` is not of its elements.
+    try testing.expectEqual(@as(f32, 16), part.font.size);
+    try testing.expectEqual(@as(f32, 1), part.box.opacity);
+    const before = cb.StylePseudo(cascade, css.CSSPE_BEFORE).?;
+    try testing.expectEqual(@as(u32, 0xFF010203), before.text.color.argb);
+    cb.LeaveElement(cascade);
+    // Hovered: what follows `::part()` asks the part.
+    const hover = cb.StyleElement(cascade, &hovered).?;
+    try testing.expectEqual(@as(f32, 0.5), hover.box.opacity);
+    cb.LeaveElement(cascade);
+    _ = cb.StyleElement(cascade, &x_inner).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    const exported = cb.StyleElement(cascade, &b).?;
+    // The tree it is in, its host's `x-inner::part(ip)`; the page by the
+    // name x-inner gives it, not the inner one.
+    try testing.expectEqual(@as(u32, 0xFF00FF00), exported.text.color.argb);
+    try testing.expectEqual(@as(f32, 22), exported.font.size);
+    try testing.expectEqual(@as(f32, 0), exported.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 0.25), exported.box.opacity);
+    try testing.expectEqual(@as(f32, 1), exported.painting.fill_opacity);
+    try testing.expectEqual(@as(f32, 2), exported.painting.stroke_width.px);
+    cb.LeaveElement(cascade);
+    // Not exported: nothing outside its tree's host reaches it.
+    const kept = cb.StyleElement(cascade, &i).?;
+    try testing.expectEqual(@as(f32, 0), kept.text.letter_spacing.value.px);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    // What changes with a part's state reaches it.
+    var hover_state = css.ElementState{};
+    hover_state.hover = true;
+    try testing.expect(cb.StateEffects(cascade, &span, &hover_state) & css.CSSSE_SELF != 0);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(page_sheet);
+    for (sheets) |s| cb.DisposeSheet(s);
+    try rig.close();
+}
+
+test "shadow trees from markup (1.25): a tree's @keyframes for its own rules alone, its @font-face and @property left out" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\@keyframes doc { from { opacity: 0.5 } to { opacity: 0.5 } }
+        \\@font-face { font-family: D; src: url(d.woff) }
+        \\@property --len { syntax: '<length>'; inherits: false; initial-value: 7px }
+        \\p { animation: tree 1s linear both }
+        \\em { animation: doc 1s linear both }
+    ;
+    const shadow =
+        \\@keyframes tree { from { opacity: 0.25 } to { opacity: 0.25 } }
+        \\@font-face { font-family: X; src: url(x.woff) }
+        \\@property --tree { syntax: '<length>'; inherits: false; initial-value: 3px }
+        \\i { animation: doc 1s linear both }
+        \\b { animation: tree 1s linear both }
+    ;
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const shadow_sheet = try treeSheet(cb, shadow, 1);
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    try testing.expect(cb.AddSheet(cascade, shadow_sheet));
+    try testing.expectEqualStrings("D", std.mem.span(cb.FontFace(cascade, 0).?.family));
+    try testing.expect(cb.FontFace(cascade, 1) == null);
+
+    const times = [_]f64{0.5};
+    const named = "animation: tree 1s linear both";
+    const block = cb.ParseDeclarations(named, named.len).?;
+    const html = css.Element{ .name = "html", .flags = .{ .root = true } };
+    const x_host = css.Element{ .name = "x-host", .shadow_tree = 1 };
+    const p = css.Element{ .name = "p", .animation_time_count = 1, .animation_times = &times };
+    const em = css.Element{ .name = "em", .animation_time_count = 1, .animation_times = &times };
+    const b = css.Element{ .name = "b", .animation_time_count = 1, .animation_times = &times };
+    const i = css.Element{ .name = "i", .animation_time_count = 1, .animation_times = &times };
+    const s = css.Element{ .name = "s", .style = block, .animation_time_count = 1, .animation_times = &times };
+
+    const root = cb.StyleElement(cascade, &html).?;
+    // The page's registration alone.
+    try testing.expectEqualStrings("7px", customOf(root, "--len").?);
+    try testing.expect(customOf(root, "--tree") == null);
+    // The page's rules, the page's @keyframes.
+    try testing.expectEqual(@as(f32, 1), cb.StyleElement(cascade, &p).?.box.opacity);
+    cb.LeaveElement(cascade);
+    try testing.expectEqual(@as(f32, 0.5), cb.StyleElement(cascade, &em).?.box.opacity);
+    cb.LeaveElement(cascade);
+    _ = cb.StyleElement(cascade, &x_host).?;
+    try testing.expect(cb.EnterShadowTree(cascade, null));
+    try testing.expectEqual(@as(f32, 0.25), cb.StyleElement(cascade, &b).?.box.opacity);
+    cb.LeaveElement(cascade);
+    try testing.expectEqual(@as(f32, 1), cb.StyleElement(cascade, &i).?.box.opacity);
+    cb.LeaveElement(cascade);
+    // A style attribute's: its element's tree's.
+    const own = cb.StyleElement(cascade, &s).?;
+    try testing.expectEqual(@as(f32, 0.25), own.box.opacity);
+    try testing.expect(customOf(own, "--tree") == null);
+    cb.LeaveElement(cascade);
+    cb.LeaveShadowTree(cascade);
+    cb.LeaveElement(cascade);
+    cb.LeaveElement(cascade);
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeDeclarations(block);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeSheet(shadow_sheet);
+    try rig.close();
+}
+
+test "shadow trees from markup (1.25): the walk that looks ahead through trees - :host:has() of the tree, :has() of the page over the host's children -, @scope at the host, StateEffects" {
+    const rig = try Rig.open();
+    const cb = rig.cb;
+    const page =
+        \\html:has(.x) { color: rgb(255, 0, 0) }
+        \\x-host:has(.x) { letter-spacing: 3px }
+        \\x-host:has(.light) { opacity: 0.5 }
+        \\@scope (x-host) { :scope { stroke-opacity: 0.5 } div { fill-opacity: 0.5 } }
+    ;
+    const shadow =
+        \\:host:has(.x) { color: rgb(0, 0, 255) }
+        \\:host:has(.light) { font-size: 30px }
+        \\:host:has(> div) { flood-opacity: 0.5 }
+        \\div:has(> .x) { stop-opacity: 0.5 }
+        \\@scope { :scope { stroke-width: 4px } div { letter-spacing: 2px } }
+        \\:host-context(.a:hover) div { color: rgb(0, 0, 1) }
+        \\:host(:focus) { color: rgb(0, 0, 2) }
+        \\::slotted(p:hover) { color: rgb(0, 0, 3) }
+        \\slot:focus-within { color: rgb(0, 0, 4) }
+        \\slot:active::slotted(*) { color: rgb(0, 0, 5) }
+        \\span::part(t):checked { color: rgb(0, 0, 6) }
+        \\:host(:target)::part(t) { color: rgb(0, 0, 7) }
+    ;
+    const page_sheet = cb.ParseSheetTagList(page, page.len, null).?;
+    const shadow_sheet = try treeSheet(cb, shadow, 1);
+    const cascade = cb.CreateCascadeTagList(null).?;
+    try testing.expect(cb.AddSheet(cascade, page_sheet));
+    try testing.expect(cb.AddSheet(cascade, shadow_sheet));
+    try testing.expect(cb.CascadeUsesHas(cascade));
+    const words = cb.CascadeMarkWords(cascade);
+    try testing.expect(words > 0 and words <= 8);
+
+    // <html> <x-host> [ <div> <span.x> </div> <slot> ] <p.light> </x-host>,
+    // the p put in the slot; each with its marks.
+    var marks: [6][8]u32 = @splat(@splat(0));
+    const x = [_][*:0]const u8{"x"};
+    const light = [_][*:0]const u8{"light"};
+    const nodes = [6]css.Element{
+        .{ .name = "html", .flags = .{ .root = true }, .marks = &marks[0] },
+        .{ .name = "x-host", .shadow_tree = 1, .marks = &marks[1] },
+        .{ .name = "div", .count = 2, .marks = &marks[2] },
+        .{ .name = "span", .classes = &x, .class_count = 1, .flags = .{ .empty = true }, .marks = &marks[3] },
+        .{ .name = "slot", .index = 2, .count = 2, .marks = &marks[4] },
+        .{ .name = "p", .classes = &light, .class_count = 1, .flags = .{ .slotted = true, .empty = true }, .marks = &marks[5] },
+    };
+    const Walk = struct {
+        /// The tree walked in the flat tree's order, the same way in both
+        /// walks; what `StyleElement` made of each, in the second.
+        fn run(lib: *CSSBase, c: *css.Cascade, all: *const [6]css.Element, styles: bool) ![6]?*const css.Style {
+            var got: [6]?*const css.Style = @splat(null);
+            try enter(lib, c, &all[0], styles, &got[0]);
+            try enter(lib, c, &all[1], styles, &got[1]);
+            if (!lib.EnterShadowTree(c, null)) return error.NoTree;
+            try enter(lib, c, &all[2], styles, &got[2]);
+            try enter(lib, c, &all[3], styles, &got[3]);
+            lib.LeaveElement(c);
+            lib.LeaveElement(c);
+            try enter(lib, c, &all[4], styles, &got[4]);
+            try enter(lib, c, &all[5], styles, &got[5]);
+            lib.LeaveElement(c);
+            lib.LeaveElement(c);
+            lib.LeaveShadowTree(c);
+            lib.LeaveElement(c);
+            lib.LeaveElement(c);
+            return got;
+        }
+        fn enter(lib: *CSSBase, c: *css.Cascade, e: *const css.Element, styles: bool, got: *?*const css.Style) !void {
+            if (styles) {
+                got.* = lib.StyleElement(c, e) orelse return error.NoStyle;
+            } else if (!lib.MarkElement(c, e)) return error.NoMark;
+        }
+    };
+    _ = try Walk.run(cb, cascade, &nodes, false);
+    cb.ResetCascade(cascade, null);
+    const got = try Walk.run(cb, cascade, &nodes, true);
+    // The page's `:has()` sees the host's children, not its tree.
+    try testing.expectEqual(@as(u32, 0xFF000000), got[0].?.text.color.argb);
+    try testing.expectEqual(@as(f32, 0), got[1].?.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 0.5), got[1].?.box.opacity);
+    // The tree's `:host:has()` its tree, not the host's children.
+    try testing.expectEqual(@as(u32, 0xFF0000FF), got[1].?.text.color.argb);
+    try testing.expectEqual(@as(f32, 16), got[1].?.font.size);
+    try testing.expectEqual(@as(f32, 0.5), got[1].?.shape.flood_opacity);
+    try testing.expectEqual(@as(f32, 0.5), got[2].?.shape.stop_opacity);
+    // A tree's `@scope` with no prelude is rooted at its host; the page's
+    // `@scope (x-host)` reaches the host and not into its tree.
+    try testing.expectEqual(@as(f32, 4), got[1].?.painting.stroke_width.px);
+    try testing.expectEqual(@as(f32, 2), got[2].?.text.letter_spacing.value.px);
+    try testing.expectEqual(@as(f32, 0.5), got[1].?.painting.stroke_opacity);
+    try testing.expectEqual(@as(f32, 1), got[2].?.painting.fill_opacity);
+
+    // What a state reaches, by the rules of every tree: through
+    // `:host-context()` the host and its tree, through `:host()` the
+    // host; through `::slotted()`'s compound the element in the slot,
+    // through the slot before it what the slot holds in the flat tree;
+    // through `::part()`'s compound the part, through the host before it
+    // what the host holds.
+    const a = [_][*:0]const u8{"a"};
+    const above = css.Element{ .name = "section", .classes = &a, .class_count = 1 };
+    const self = css.CSSSE_SELF;
+    const inside = css.CSSSE_DESCENDANTS;
+    try testing.expectEqual(self | inside, cb.StateEffects(cascade, &above, &.{ .hover = true }));
+    try testing.expectEqual(self, cb.StateEffects(cascade, &nodes[1], &.{ .focus = true }));
+    try testing.expectEqual(self, cb.StateEffects(cascade, &nodes[5], &.{ .hover = true }));
+    try testing.expectEqual(self, cb.StateEffects(cascade, &nodes[4], &.{ .focus_within = true }));
+    try testing.expectEqual(inside, cb.StateEffects(cascade, &nodes[4], &.{ .active = true }));
+    try testing.expectEqual(self, cb.StateEffects(cascade, &nodes[3], &.{ .checked = true }));
+    try testing.expectEqual(inside, cb.StateEffects(cascade, &nodes[1], &.{ .target = true }));
+    try testing.expectEqual(@as(u32, 0), cb.StateEffects(cascade, &nodes[2], &.{ .active = true }));
+
+    cb.DisposeCascade(cascade);
+    cb.DisposeSheet(page_sheet);
+    cb.DisposeSheet(shadow_sheet);
+    try rig.close();
+}
+
 test "the walk that looks ahead: MarkElement, CascadeMarkWords, and the marks read by the walk that styles" {
     const rig = try Rig.open();
     const cb = rig.cb;

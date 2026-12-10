@@ -53,6 +53,7 @@ const List = memory_mod.List;
 const PointerMap = memory_mod.PointerMap;
 const tree = @import("../tree.zig");
 const walk = @import("../walk.zig");
+const flat = @import("../flat.zig");
 const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const pictures_mod = @import("pictures.zig");
@@ -211,11 +212,11 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     var flips: List(Flip) = .{};
     defer flips.deinit(m);
     const now = page.user;
-    try flipped(&flips, m, was.hover, now.hover, .{}, .{ .hover = true });
-    try flipped(&flips, m, was.active, now.active, .{}, .{ .active = true });
-    try flipped(&flips, m, was.focus, now.focus, .{ .focus = true }, .{ .focus_within = true });
-    try flipped(&flips, m, if (was.focus_visible) was.focus else null, if (now.focus_visible) now.focus else null, .{ .focus_visible = true }, .{});
-    try flipped(&flips, m, was.target, now.target, .{ .target = true }, .{ .target_within = true });
+    try flipped(&flips, m, was.hover, now.hover, .{}, .{ .hover = true }, false);
+    try flipped(&flips, m, was.active, now.active, .{}, .{ .active = true }, false);
+    try flipped(&flips, m, was.focus, now.focus, .{ .focus = true }, .{ .focus_within = true }, true);
+    try flipped(&flips, m, if (was.focus_visible) was.focus else null, if (now.focus_visible) now.focus else null, .{ .focus_visible = true }, .{}, false);
+    try flipped(&flips, m, was.target, now.target, .{ .target = true }, .{ .target_within = true }, false);
     if (flips.len == 0) return .unseen;
 
     var b = builderFor(page, cascade);
@@ -227,7 +228,7 @@ pub fn restyle(page: *Page, was: walk.UserStates) Error!Outcome {
     var targets: List(*const Node) = .{};
     defer targets.deinit(m);
     for (flips.items()) |f| {
-        const element = try b.describer.describe(f.node, .{ .index = 1, .count = 1, .type_index = 1, .type_count = 1 }, null);
+        const element = try b.describer.describe(f.node, .{ .index = 1, .count = 1, .type_index = 1, .type_count = 1, .slotted = flat.isSlotted(f.node) }, null);
         const reach = effects(s.context, cascade, &element, @bitCast(f.states ^ default_states));
         if (reach & css.CSSSE_ANCESTORS != 0) return .whole;
         if (reach & css.CSSSE_SELF != 0) try mark(&flags, &targets, m, f.node, reached);
@@ -269,6 +270,7 @@ fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, page.options.unicode_base, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
     b.abort = &page.abort;
     b.describer.user = page.user;
+    b.describer.trees = &page.trees;
     b.describer.forms = &page.forms;
     b.forms = &page.forms;
     b.describer.top = &page.top;
@@ -291,8 +293,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     const cascade = page.cascade.?;
     const m = page.memory;
     for (targets.items()) |t| {
-        var at = t.parent;
-        while (at) |n| : (at = n.parent) {
+        var at = flat.parentOf(t);
+        while (at) |n| : (at = flat.parentOf(n)) {
             if (n.kind != tree.ELEMENT) break;
             if (flags.get(n)) |v| {
                 if (v.* & above != 0) break;
@@ -307,7 +309,9 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     defer changes.deinit(m);
     var levels: List(Level) = .{};
     defer levels.deinit(m);
-    var w = try walk.Walk.init(m, page.document.node);
+    // The flat tree, as the builder walked it: a shadow tree entered
+    // where its host's children are walked.
+    var w = try walk.Walk.initFlat(m, page.document.node);
     defer w.deinit();
     while (try w.next()) |event| switch (event) {
         .text => {},
@@ -315,6 +319,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             s.vtable.leave(s.context, cascade);
             _ = levels.pop();
         },
+        .enter_shadow => if (!s.vtable.enterShadowTree(s.context, cascade)) return error.OutOfMemory,
+        .leave_shadow => s.vtable.leaveShadowTree(s.context, cascade),
         .enter => |e| {
             const parent: ?*Level = if (levels.len > 0) &levels.items()[levels.len - 1] else null;
             const f: u8 = if (flags.get(e.node)) |v| v.* else 0;
@@ -488,18 +494,19 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
 
 /// The elements whose states change as the element that has one goes
 /// from `old` to `new`, added to `flips`: `own` the states of that
-/// element alone, `chain` those of the elements it is in too - those set
-/// otherwise than their defaults.
-fn flipped(flips: *List(Flip), m: Memory, old: ?*const Node, new: ?*const Node, own: css.ElementState, chain: css.ElementState) Error!void {
+/// element alone - and of the hosts of the shadow trees it is in, where
+/// `hosts` (`:focus`) -, `chain` those of the elements it is in too, up
+/// the flat tree - those set otherwise than their defaults.
+fn flipped(flips: *List(Flip), m: Memory, old: ?*const Node, new: ?*const Node, own: css.ElementState, chain: css.ElementState, hosts: bool) Error!void {
     if (old == new) return;
     const own_bits = @as(u64, @bitCast(own)) ^ default_states;
     const chain_bits = @as(u64, @bitCast(chain)) ^ default_states;
     for ([2]?*const Node{ old, new }) |from| {
         var at = from;
-        while (at) |n| : (at = n.parent) {
+        while (at) |n| : (at = flat.parentOf(n)) {
             if (n.kind != tree.ELEMENT) break;
             var bits: u64 = 0;
-            if ((n == old) != (n == new)) bits |= own_bits;
+            if (hasOwn(n, old, hosts) != hasOwn(n, new, hosts)) bits |= own_bits;
             if (holds(n, old) != holds(n, new)) bits |= chain_bits;
             if (bits == 0) continue;
             for (flips.items()) |*f| {
@@ -513,7 +520,14 @@ fn flipped(flips: *List(Flip), m: Memory, old: ?*const Node, new: ?*const Node, 
 }
 
 fn holds(n: *const Node, x: ?*const Node) bool {
-    return if (x) |y| tree.isInclusiveAncestor(n, y) else false;
+    return if (x) |y| flat.isInclusiveAncestor(n, y) else false;
+}
+
+/// Whether `n` has a state of its own where `x` has it: it is `x`, or
+/// - `hosts` - a host of a shadow tree `x` is in.
+fn hasOwn(n: *const Node, x: ?*const Node, hosts: bool) bool {
+    const y = x orelse return false;
+    return n == y or (hosts and n.shadow != null and flat.inShadowOf(n, y));
 }
 
 fn mark(flags: *PointerMap(u8), targets: *List(*const Node), m: Memory, node: *const Node, flag: u8) Error!void {
@@ -525,11 +539,23 @@ fn mark(flags: *PointerMap(u8), targets: *List(*const Node), m: Memory, node: *c
     try targets.append(m, node);
 }
 
-/// The last child of `node` that is an element reached or holds one.
+/// The last child of `node` in the flat tree that is an element reached
+/// or holds one: of its shadow root's children where it is a host, of
+/// the nodes assigned to it where it is a slot that has them.
 fn lastAbove(node: *const Node, flags: *const PointerMap(u8)) ?*const Node {
     var last: ?*const Node = null;
     var at = node.first;
+    var host: ?*const Node = null;
+    if (node.shadow) |shadow| {
+        at = shadow.first;
+    } else if (tree.isHtml(node, .slot)) {
+        if (flat.treeHost(node)) |h| if (flat.slotAssigns(h, node)) {
+            host = h;
+            at = h.first;
+        };
+    }
     while (at) |c| : (at = c.next) {
+        if (host != null and flat.assignedSlot(host.?, c) != node) continue;
         if (c.kind == tree.ELEMENT and flags.get(c) != null) last = c;
     }
     return last;

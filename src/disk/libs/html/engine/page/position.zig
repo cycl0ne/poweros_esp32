@@ -670,6 +670,15 @@ fn settleOne(l: *Layout, box: *Box) Error!void {
         .cb_width = cb.contentWidth(),
         .cb_height = cb.contentHeight(),
     };
+    // Its containing block its scroll container: what that holds as far
+    // as it scrolls, less its padding, as Chrome has it (since 1.49).
+    if (scroller != null and scroller.? == cb) {
+        if (cb.scroll) |sc| {
+            const sp = cb.scrollport();
+            s.cb_width = @max(s.cb_width, sc.width - (sp[2] - s.cb_width));
+            s.cb_height = @max(s.cb_height, sc.height - (sp[3] - s.cb_height));
+        }
+    }
     const inset = box.style.position.inset;
     s.inset[top] = insetOf(l, inset[top], port[3]);
     s.inset[bottom] = insetOf(l, inset[bottom], port[3]);
