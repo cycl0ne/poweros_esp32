@@ -613,4 +613,6 @@ are decoded. `C:test/VideoDec` feeds the chip's decoder an elementary
 stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
 `C:test/Remux FROM TO KIND` copies a film's packets into an MP4 or a
 Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
-decoded, with its tags.
+decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
+sound - a film's included - and codes it into AAC in the same two kinds
+of file ([Sound](audio.md#encoding-sound-into-aac)).

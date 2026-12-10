@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The sound modules there are: `LIBS:codecs/*.acodec`, each found by the
 //! tag in its own file (`acodec.ResidentACodec`), which says what it
-//! decodes. The library holds no list of the kinds there are: what this
-//! disk decodes is what the modules on it say, so a kind whose module was
-//! left off a board's disk is simply not there, and one dropped in is
-//! found.
+//! decodes and what it encodes. The library holds no list of the kinds
+//! there are: what this disk decodes is what the modules on it say, so a
+//! kind whose module was left off a board's disk is simply not there, and
+//! one dropped in is found.
 //!
 //! The reading is `dos.modtable`'s, shared with media.library and the
 //! same work videocodec.library does for pictures: a tag is read out of
@@ -24,14 +24,15 @@ const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
 /// The most modules kept.
 pub const max_modules = 16;
 
-/// What is looked for, and how its words are read: the kinds a bit each,
-/// then the chip or software kind, then the priority.
+/// What is looked for, and how its words are read: the kinds decoded a
+/// bit each, then the chip or software kind, then the priority, then the
+/// kinds encoded.
 pub const looking: modtable.Kind = .{
     .dir = ac.ACODEC_DIR,
     .prefix = acodec.ACODEC_PREFIX,
     .suffix = ".acodec",
     .magic = acodec.ACODEC_MAGIC,
-    .words = 3,
+    .words = 4,
 };
 
 /// The modules there are, in the base's `modules`.
@@ -62,13 +63,19 @@ pub fn priorityOf(found: *const modtable.Found) i32 {
     return @bitCast(found.word(2));
 }
 
+/// The kinds a module encodes, a bit each.
+pub fn encodesOf(found: *const modtable.Found) u32 {
+    return found.word(3);
+}
+
 /// A row for a module made from its tag, as the host tests hand them in.
-pub fn row(name: []const u8, codecs: u32, kind: u32, priority: i32) modtable.Found {
+pub fn row(name: []const u8, codecs: u32, kind: u32, priority: i32, encodes: u32) modtable.Found {
     var found: modtable.Found = .{};
     @memcpy(found.name[0..name.len], name);
     found.words[0] = codecs;
     found.words[1] = kind;
     found.words[2] = @bitCast(priority);
+    found.words[3] = encodes;
     return found;
 }
 
@@ -109,6 +116,17 @@ fn tableOf(base: *AudioCodecBase, slot: *?*anyopaque) ?*Table {
 /// Takes `modules_lock` itself, and hands back a copy, so the table may
 /// be read again while the module is opened.
 pub fn nth(base: *AudioCodecBase, codec: u32, skip: u32) ?modtable.Found {
+    return pick(base, codec, skip, codecsOf);
+}
+
+/// The `skip`-th module that encodes `codec`, in the order `nth` tries
+/// decoders; null when there is no such module.
+pub fn nthEncoder(base: *AudioCodecBase, codec: u32, skip: u32) ?modtable.Found {
+    return pick(base, codec, skip, encodesOf);
+}
+
+/// The `skip`-th module whose `kinds` word has `codec`'s bit.
+fn pick(base: *AudioCodecBase, codec: u32, skip: u32, comptime kinds: fn (*const modtable.Found) u32) ?modtable.Found {
     const sys = base.sys_base;
     sys.ObtainSemaphore(&base.modules_lock);
     defer sys.ReleaseSemaphore(&base.modules_lock);
@@ -123,7 +141,7 @@ pub fn nth(base: *AudioCodecBase, codec: u32, skip: u32) ?modtable.Found {
     while (step <= skip) : (step += 1) {
         var best: ?modtable.Found = null;
         for (table.rows()) |found| {
-            if (codecsOf(&found) & bit == 0) continue;
+            if (kinds(&found) & bit == 0) continue;
             if (taken) |last| {
                 if (!before(last, found)) continue;
             }

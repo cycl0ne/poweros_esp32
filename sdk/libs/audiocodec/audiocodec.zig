@@ -37,6 +37,16 @@
 //!
 //! The samples go to audio.device as they are: a stream of `AUDIO_S16`
 //! at the rate and channels the info gives.
+//!
+//! **Encoding** (SINCE 1.18) is the other way round. `OpenAudioEncoder`
+//! makes an encoder of a kind (`ACA_Codec`; AAC-LC so far) for samples of
+//! a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit rate
+//! (`ACA_BitRate`); `EncodeAudio` takes 16-bit samples as `DecodeAudio`
+//! hands them out, the end with them; `ReceiveAudioPacket` hands out the
+//! packets coded, each as media.library's `WriteMediaPacket` takes it;
+//! `GetAudioEncoderInfo` says what a container's track of them is - the
+//! setup its decoder wants and the frames of priming it begins with. A
+//! kind's encoder is in its module, beside its decoder.
 
 const utility = @import("../utility/utility.zig");
 
@@ -45,6 +55,10 @@ pub const AUDIOCODECNAME = "audiocodec.library";
 /// A stream being decoded: the library's own, opened by OpenAudioStream
 /// and given back with CloseAudioStream.
 pub const AudioStream = opaque {};
+
+/// Sound being encoded (SINCE 1.18): the library's own, opened by
+/// OpenAudioEncoder and given back with CloseAudioEncoder.
+pub const AudioEncoder = opaque {};
 
 // --- what a stream is -------------------------------------------------------------
 
@@ -124,6 +138,21 @@ pub const ACA_Media = ACA_Dummy + 0x07;
 /// 1.6).
 pub const ACA_MediaTrack = ACA_Dummy + 0x08;
 
+// --- OpenAudioEncoder's tags (SINCE 1.18) -----------------------------------------
+
+// `ACA_Codec` names the kind to encode into: ACODEC_AAC, the one kind a
+// module encodes so far.
+
+/// `u32`: the frames a second of the samples handed in, which the sound
+/// is coded at: 44100 by default.
+pub const ACA_Rate = ACA_Dummy + 0x09;
+/// `u32`: the channels of the samples handed in, 1 or 2: 2 by default.
+pub const ACA_Channels = ACA_Dummy + 0x0A;
+/// `u32`: the bits a second the sound is coded in, on average; 0, the
+/// default, lets the module choose by the channels and the rate - AAC's
+/// 64000 a channel.
+pub const ACA_BitRate = ACA_Dummy + 0x0B;
+
 // --- GetAudioStreamAttrs's tags ---------------------------------------------------
 
 // Each tag's data is where the answer goes. A text is the stream's own,
@@ -172,6 +201,12 @@ pub const ACA_Link = ACA_Dummy + 0x2D;
 /// stream (`GetAudioStreamAttrs(null, ...)`) as well as with one
 /// (SINCE 1.12).
 pub const ACA_Codecs = ACA_Dummy + 0x2E;
+
+/// `*u32`: which kinds of sound can be encoded on this machine, a bit per
+/// kind as `ACA_Codecs` has them: the kinds a module on the disk says it
+/// encodes. The library's own, answered with no stream as well (SINCE
+/// 1.18).
+pub const ACA_Encoders = ACA_Dummy + 0x2F;
 
 /// Where the sound modules are, as dos is given it; `acodec.ACODEC_PREFIX`
 /// is the same place as OpenLibrary is given it.
@@ -227,7 +262,9 @@ pub const ACERR_UNKNOWN: i32 = -3;
 /// channels, Opus of ambisonics or of channels with no meaning given
 /// (mapping families 2, 3 and 255). An MP4 read
 /// through a function whose index lies behind its sound, and any
-/// container without media.library.
+/// container without media.library. In encoding (SINCE 1.18): a kind no
+/// module on the disk encodes, or a rate, channels or bit rate its module
+/// does not code.
 pub const ACERR_UNSUPPORTED: i32 = -4;
 /// The source would not give its bytes.
 pub const ACERR_READ: i32 = -5;
@@ -235,6 +272,12 @@ pub const ACERR_READ: i32 = -5;
 pub const ACERR_CORRUPT: i32 = -6;
 /// SeekAudio on a stream that cannot seek: one read through ACA_ReadFunc.
 pub const ACERR_NOSEEK: i32 = -7;
+/// ReceiveAudioPacket: no packet until more samples are handed in
+/// (SINCE 1.18).
+pub const ACERR_NEED_DATA: i32 = -8;
+/// ReceiveAudioPacket: the end was handed in and every packet received
+/// (SINCE 1.18).
+pub const ACERR_END: i32 = -9;
 
 // --- what a stream is, in full ----------------------------------------------------
 
@@ -261,4 +304,31 @@ pub const AudioStreamInfo = extern struct {
     title: [64]u8 = @splat(0),
     artist: [64]u8 = @splat(0),
     album: [64]u8 = @splat(0),
+};
+
+// --- what an encoder makes (SINCE 1.18) -------------------------------------------
+
+/// What GetAudioEncoderInfo fills in: what a container's track of the
+/// sound is described with (`media.MediaTrack`).
+pub const AudioEncoderInfo = extern struct {
+    /// ACODEC_*.
+    codec: u32 = ACODEC_UNKNOWN,
+    /// Frames a second and channels a frame: the samples taken in, and
+    /// the sound coded.
+    rate: u32 = 0,
+    channels: u32 = 0,
+    /// Bits a second it is coded in, on average.
+    bitrate: u32 = 0,
+    /// The frames each packet codes: 1024 for AAC.
+    frame_size: u32 = 0,
+    /// The frames of priming the packets begin with - which a decoder
+    /// makes and does not play, the track's `delay`: 1024 for AAC.
+    delay: u32 = 0,
+    /// The largest packet, in bytes.
+    max_packet: u32 = 0,
+    /// The setup a decoder wants before the first packet - AAC's
+    /// AudioSpecificConfig - and its size: the encoder's own, good until
+    /// it is closed.
+    config: ?[*]const u8 = null,
+    config_size: u32 = 0,
 };

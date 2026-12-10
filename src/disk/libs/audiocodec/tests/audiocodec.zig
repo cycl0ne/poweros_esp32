@@ -124,7 +124,7 @@ var lent: [3 * 1024 * 1024]u8 align(16) = undefined;
 
 /// exec, utility and dos with memory lent; a process with WORK: behind
 /// it; audiocodec.library made and opened.
-const Rig = struct {
+pub const Rig = struct {
     db: *host.dos.DosBase,
     region: *exec.MemHeader = undefined,
     proc: dos.Process = .{},
@@ -135,7 +135,7 @@ const Rig = struct {
     containers: container_modules.Made = undefined,
     acb: *AudioCodecBase = undefined,
 
-    fn init(rig: *Rig) !void {
+    pub fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp() };
         rig.region = rig.sysLib().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         rig.proc.task.node.name = "test process";
@@ -163,17 +163,17 @@ const Rig = struct {
         rig.acb = @ptrCast(rig.sysLib().OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return error.NoBase);
     }
 
-    fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
+    pub fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
         return kexec.SysBase.iface();
     }
 
-    fn dosLib(rig: *Rig) *DosBase {
+    pub fn dosLib(rig: *Rig) *DosBase {
         return host.dos.testBase(rig.db);
     }
 
     /// The library closed and expunged, the disk taken down with every
     /// library, and nothing left behind.
-    fn deinit(rig: *Rig) !void {
+    pub fn deinit(rig: *Rig) !void {
         rig.sysLib().CloseLibrary(rig.acb.lib());
         _ = rig.sysLib().RemLibrary(rig.library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, ac.AUDIOCODECNAME) == null);
@@ -190,7 +190,7 @@ const Rig = struct {
     }
 
     /// A file on the disk, from pieces one after the other.
-    fn write(rig: *Rig, name: [*:0]const u8, pieces: []const []const u8) !void {
+    pub fn write(rig: *Rig, name: [*:0]const u8, pieces: []const []const u8) !void {
         const dl = rig.dosLib();
         const fh = dl.Open(name, dos.MODE_NEWFILE) orelse return error.NoFile;
         defer _ = dl.Close(fh);
@@ -321,9 +321,10 @@ fn stereo16(comptime frames: usize) [frames * 4]u8 {
 
 /// A sound module's load file, as one is on a disk: a header, one data
 /// segment, and a library tag in it with ACODEC_MAGIC and its words after
-/// the Resident. The layout is a 32-bit file's, which is what
-/// videocodec's own tag test writes.
-fn acodecFile(into: []u8, name: []const u8, id: []const u8, codecs: u32, kind: u32, priority: i32) void {
+/// the Resident - the kinds it decodes, its kind, its priority, the kinds
+/// it encodes. The layout is a 32-bit file's, which is what videocodec's
+/// own tag test writes.
+fn acodecFile(into: []u8, name: []const u8, id: []const u8, codecs: u32, kind: u32, priority: i32, encodes: u32) void {
     @memset(into, 0);
     @memcpy(into[0..4], &loadfile.MAGIC);
     std.mem.writeInt(u16, into[4..6], loadfile.VERSION, .little);
@@ -346,6 +347,7 @@ fn acodecFile(into: []u8, name: []const u8, id: []const u8, codecs: u32, kind: u
     put32(into, tag + 32, codecs);
     put32(into, tag + 36, kind);
     put32(into, tag + 40, @bitCast(priority));
+    put32(into, tag + 44, encodes);
     @memcpy(into[seg + 96 ..][0..name.len], name);
     @memcpy(into[seg + 112 ..][0..id.len], id);
 }
@@ -368,13 +370,13 @@ test "the modules of a directory, found by the tag in each file: what they decod
     // let it go, or nothing can look in the directory afterwards.
     dl.UnLock(dl.CreateDir("WORK:codecs") orelse return error.NoDirectory);
     var file: [20 + 16 + 160]u8 = undefined;
-    acodecFile(&file, "one.acodec\x00", "one.acodec 1.3 (02.11.2026)\x00", 0b110, acodec.ACMOD_SOFTWARE, -2);
+    acodecFile(&file, "one.acodec\x00", "one.acodec 1.3 (02.11.2026)\x00", 0b110, acodec.ACMOD_SOFTWARE, -2, 0);
     try rig.write("WORK:codecs/one.acodec", &.{&file});
-    acodecFile(&file, "two.acodec\x00", "two.acodec 2.0 (02.11.2026)\x00", 0b1000, acodec.ACMOD_CHIP, 5);
+    acodecFile(&file, "two.acodec\x00", "two.acodec 2.0 (02.11.2026)\x00", 0b1000, acodec.ACMOD_CHIP, 5, 0b1000);
     try rig.write("WORK:codecs/two.acodec", &.{&file});
-    acodecFile(&file, "elsewhere.acodec\x00", "elsewhere.acodec 1.0 (02.11.2026)\x00", 0b1, acodec.ACMOD_SOFTWARE, 0);
+    acodecFile(&file, "elsewhere.acodec\x00", "elsewhere.acodec 1.0 (02.11.2026)\x00", 0b1, acodec.ACMOD_SOFTWARE, 0, 0);
     try rig.write("WORK:codecs/three.acodec", &.{&file});
-    acodecFile(&file, "four.container\x00", "four.container 1.0 (02.11.2026)\x00", 0b1, acodec.ACMOD_SOFTWARE, 0);
+    acodecFile(&file, "four.container\x00", "four.container 1.0 (02.11.2026)\x00", 0b1, acodec.ACMOD_SOFTWARE, 0, 0);
     try rig.write("WORK:codecs/four.container", &.{&file});
     try rig.write("WORK:codecs/five.acodec", &.{"not a load file at all"});
 
@@ -383,7 +385,7 @@ test "the modules of a directory, found by the tag in each file: what they decod
         .prefix = "codecs/",
         .suffix = ".acodec",
         .magic = acodec.ACODEC_MAGIC,
-        .words = 3,
+        .words = sound_table.looking.words,
     };
     var table: [8]modtable.Found = @splat(.{});
     var none: [0]modtable.Found = .{};
@@ -401,6 +403,7 @@ test "the modules of a directory, found by the tag in each file: what they decod
             try testing.expectEqual(@as(u32, 0b110), sound_table.codecsOf(found));
             try testing.expectEqual(acodec.ACMOD_SOFTWARE, sound_table.kindOf(found));
             try testing.expectEqual(@as(i32, -2), sound_table.priorityOf(found));
+            try testing.expectEqual(@as(u32, 0), sound_table.encodesOf(found));
             try testing.expectEqual(@as(u8, 1), found.version);
             try testing.expectEqual(@as(u16, 3), found.revision);
         } else if (std.mem.eql(u8, name, "codecs/two.acodec")) {
@@ -408,6 +411,7 @@ test "the modules of a directory, found by the tag in each file: what they decod
             try testing.expectEqual(@as(u32, 0b1000), sound_table.codecsOf(found));
             try testing.expectEqual(acodec.ACMOD_CHIP, sound_table.kindOf(found));
             try testing.expectEqual(@as(i32, 5), sound_table.priorityOf(found));
+            try testing.expectEqual(@as(u32, 0b1000), sound_table.encodesOf(found));
             try testing.expectEqual(@as(u16, 0), found.revision);
         } else {
             std.debug.panic("a module that should not be there: {s}", .{name});
@@ -427,7 +431,7 @@ test "the modules of a directory, found by the tag in each file: what they decod
 
     // A file put in place of a module is read again: its size differs, so
     // what was known of it is not taken.
-    acodecFile(&file, "one.acodec\x00", "one.acodec 9.9 (02.11.2026)\x00", 0b1_0000, acodec.ACMOD_SOFTWARE, 7);
+    acodecFile(&file, "one.acodec\x00", "one.acodec 9.9 (02.11.2026)\x00", 0b1_0000, acodec.ACMOD_SOFTWARE, 7, 0);
     try rig.write("WORK:codecs/one.acodec", &.{ &file, "a tail, so the size differs" });
     var third: [8]modtable.Found = @splat(.{});
     try testing.expectEqual(@as(u32, 2), modtable.scan(dl, looking, &third, again[0..2]));

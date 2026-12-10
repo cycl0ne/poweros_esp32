@@ -157,6 +157,7 @@ test {
     _ = @import("libs/update/tests/update.zig");
     _ = @import("libs/icon/tests/icon.zig");
     _ = @import("libs/audiocodec/tests/audiocodec.zig");
+    _ = @import("libs/audiocodec/tests/encode.zig");
     _ = @import("libs/media/tests/media.zig");
     _ = @import("libs/videoparse/tests/videoparse.zig");
     _ = @import("libs/codecs/h264/tests/clip.zig");

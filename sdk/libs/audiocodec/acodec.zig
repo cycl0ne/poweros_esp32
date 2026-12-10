@@ -27,6 +27,17 @@
 //! **A stream's state**: `state` is the module's, null until it makes it,
 //! given back at CloseACodec with what it holds. The stream is one
 //! allocation, cleared; so is what a module makes of its state.
+//!
+//! **Encoding** (SINCE audiocodec 1.18): a module whose tag names kinds
+//! in `encodes` codes sound as well, through an `ACodecEncoder` the
+//! library makes and the module fills in (OpenACodecEncoder): what it
+//! makes of the rate, channels and bit rate asked for - the frames a
+//! packet, the priming, the largest packet, the setup a decoder wants.
+//! The library keeps the samples handed in and hands the module a
+//! packet's frames at a time (EncodeACodec); the module answers with a
+//! packet, or none yet while it looks ahead, and is called with no
+//! samples after the last until it has no more. A packet's time is its
+//! place in the run: the library counts them.
 
 const exec = @import("../exec/exec.zig");
 const dos = @import("../dos/dos.zig");
@@ -50,11 +61,13 @@ pub const ACMOD_SOFTWARE: u32 = 2;
 
 /// A sound module's ROM tag: a library's, with what it decodes after it,
 /// as a picture module's is (`vcodec.ResidentVCodec`) - the two layouts
-/// are the same, so whoever reads one reads the other.
+/// are the same up to `priority`, so whoever reads one reads the other -
+/// and what it encodes (SINCE audiocodec 1.18).
 ///
 /// audiocodec.library reads this out of the module's file without loading
-/// it, to know what the disk decodes and which module to open for a kind.
-/// A module whose file holds no such tag is not a sound module to it.
+/// it, to know what the disk decodes and encodes, and which module to open
+/// for a kind. A module whose file holds no such tag is not a sound module
+/// to it.
 pub const ResidentACodec = extern struct {
     resident: exec.Resident,
     magic: u32 = ACODEC_MAGIC,
@@ -67,6 +80,9 @@ pub const ResidentACodec = extern struct {
     /// Among the modules of a kind for one sound kind, the higher is
     /// tried first.
     priority: i32 = 0,
+    /// The kinds it encodes, a bit each as `codecs`: 0 for a module that
+    /// only decodes (SINCE audiocodec 1.18).
+    encodes: u32 = 0,
 };
 
 /// A kind's bit in `ResidentACodec.codecs`.
@@ -74,9 +90,9 @@ pub fn codecBit(codec: u32) u32 {
     return if (codec < 32) @as(u32, 1) << @intCast(codec) else 0;
 }
 
-/// `ACodecStream.layout`: which layout the stream has. Raised whenever
-/// the structures here change.
-pub const ACODEC_LAYOUT: u32 = 2;
+/// `ACodecStream.layout` and `ACodecEncoder.layout`: which layout the
+/// structures have. Raised whenever the structures here change.
+pub const ACODEC_LAYOUT: u32 = 3;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -212,4 +228,33 @@ pub const ACodecStream = extern struct {
     pcm: [ACODEC_MOST_SAMPLES]i16,
     pcm_start: usize,
     pcm_stop: usize,
+};
+
+/// The most bytes a module's setup for a decoder holds
+/// (`ACodecEncoder.config`).
+pub const ACODEC_CONFIG_BYTES = 64;
+
+/// An encoder, as the library and its module share it (SINCE audiocodec
+/// 1.18). The library fills in what is asked and opens the module; the
+/// module fills in `info` and `config`, and keeps what it codes with in
+/// `state`.
+pub const ACodecEncoder = extern struct {
+    /// ACODEC_LAYOUT.
+    layout: u32,
+    base: ACodecLibs,
+    /// What is asked: the kind (ACODEC_*), the frames a second and the
+    /// channels of the samples handed in, and the bits a second - 0 for
+    /// the module's own choice.
+    codec: u32,
+    rate: u32,
+    channels: u32,
+    bitrate: u32,
+    /// What the module makes, filled in by OpenACodecEncoder: `info.config`
+    /// points at `config`.
+    info: ac.AudioEncoderInfo,
+    config: [ACODEC_CONFIG_BYTES]u8,
+    /// The module that encodes, the library's to open and close; and what
+    /// the module made of the encoder.
+    module: ?*exec.Library,
+    state: ?*anyopaque,
 };

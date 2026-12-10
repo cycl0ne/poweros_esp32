@@ -45,6 +45,7 @@ pub const CheckStepsWith = struct {
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
     h264_dump: []const u8,
+    aac_dump: []const u8,
     posfsck: *std.Build.Step.Compile,
     regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
@@ -75,6 +76,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
     const h264_dump = with.h264_dump;
+    const aac_dump = with.aac_dump;
     const posfsck = with.posfsck;
     const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
@@ -109,6 +111,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // Where the H.264 encoder's tests write what they made: empty, and
     // they write nothing.
     test_options.addOption([]const u8, "h264_dump", h264_dump);
+    // And the AAC encoder's, which encode the directory's music.wav too.
+    test_options.addOption([]const u8, "aac_dump", aac_dump);
     // Where the fetched fonts are, for the tests that read one; empty
     // when scripts/fetch-fonts.sh has not run, and those tests skip.
     test_options.addOption([]const u8, "fonts_dir", fontsDir(b) orelse "");

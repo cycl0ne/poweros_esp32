@@ -6,8 +6,11 @@
 //!
 //! A kind's file gives `open`, `decode` and `seek`, and `openTrack` and
 //! `free` where it has them; `Module(revision, Kind, State)` makes the
-//! rest, with the stream's `state` taken as a `State`. Every opener shares
-//! the one base; a stream is its opener's.
+//! rest, with the stream's `state` taken as a `State`. A kind that encodes
+//! gives `Encoder`, `openEncoder`, `freeEncoder` and `encode` as well, the
+//! encoder's `state` taken as its `Encoder`; one that does not answers
+//! ACERR_UNSUPPORTED to an encoder. Every opener shares the one base; a
+//! stream and an encoder are their opener's.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -18,6 +21,7 @@ const media = sdk.media;
 const vec = exec.vec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const Stream = acodec.ACodecStream;
+const ACodecEncoder = acodec.ACodecEncoder;
 
 pub const Base = extern struct {
     lib: exec.Library,
@@ -85,6 +89,26 @@ pub fn Module(comptime revision: u16, comptime Kind: type, comptime State: type)
             return Kind.seek(stream, stateOf(stream), frame);
         }
 
+        const encodes = @hasDecl(Kind, "openEncoder");
+
+        fn lvoOpenACodecEncoder(_: *Base, encoder: *ACodecEncoder) callconv(.c) i32 {
+            if (encoder.layout != acodec.ACODEC_LAYOUT) return ac.ACERR_UNSUPPORTED;
+            if (!encodes) return ac.ACERR_UNSUPPORTED;
+            return Kind.openEncoder(encoder);
+        }
+        fn lvoCloseACodecEncoder(_: *Base, encoder: *ACodecEncoder) callconv(.c) void {
+            if (!encodes) return;
+            const state = encoder.state orelse return;
+            Kind.freeEncoder(encoder, @ptrCast(@alignCast(state)));
+            encoder.base.sys_base.FreeVec(state);
+            encoder.state = null;
+        }
+        fn lvoEncodeACodec(_: *Base, encoder: *ACodecEncoder, samples: ?[*]const i16, out: [*]u8, room: u32) callconv(.c) i32 {
+            if (!encodes) return ac.ACERR_UNSUPPORTED;
+            const state = encoder.state orelse return ac.ACERR_UNSUPPORTED;
+            return Kind.encode(encoder, @ptrCast(@alignCast(state)), samples, out, room);
+        }
+
         /// The jump table, in slot order: the standard vectors, then one
         /// `lvo<Name>` per `.fd` line.
         pub const vectors = [_]*const anyopaque{
@@ -97,6 +121,9 @@ pub fn Module(comptime revision: u16, comptime Kind: type, comptime State: type)
             vec(lvoCloseACodec),
             vec(lvoDecodeACodec),
             vec(lvoSeekACodec),
+            vec(lvoOpenACodecEncoder),
+            vec(lvoCloseACodecEncoder),
+            vec(lvoEncodeACodec),
         };
 
         pub const init_table = exec.InitTable{

@@ -23,6 +23,9 @@ pub const LVO = struct {
     pub const CloseACodec = libraries.lvo(6);
     pub const DecodeACodec = libraries.lvo(7);
     pub const SeekACodec = libraries.lvo(8);
+    pub const OpenACodecEncoder = libraries.lvo(9);
+    pub const CloseACodecEncoder = libraries.lvo(10);
+    pub const EncodeACodec = libraries.lvo(11);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -33,6 +36,9 @@ pub const Fn = struct {
     pub const CloseACodec = *const fn (*ACodecBase, *acodec.ACodecStream) callconv(.c) void;
     pub const DecodeACodec = *const fn (*ACodecBase, *acodec.ACodecStream, [*]i16, u32) callconv(.c) i32;
     pub const SeekACodec = *const fn (*ACodecBase, *acodec.ACodecStream, u32) callconv(.c) i32;
+    pub const OpenACodecEncoder = *const fn (*ACodecBase, *acodec.ACodecEncoder) callconv(.c) i32;
+    pub const CloseACodecEncoder = *const fn (*ACodecBase, *acodec.ACodecEncoder) callconv(.c) void;
+    pub const EncodeACodec = *const fn (*ACodecBase, *acodec.ACodecEncoder, ?[*]const i16, [*]u8, u32) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -75,5 +81,28 @@ pub const ACodecBase = opaque {
     /// ACERR_*. What it held decoded is dropped by the library.
     pub fn SeekACodec(self: *ACodecBase, stream: *acodec.ACodecStream, frame: u32) i32 {
         return libraries.call(self, LVO.SeekACodec, Fn.SeekACodec, .{ stream, frame });
+    }
+
+    /// An encoder set up for what `encoder` asks - its kind, rate, channels
+    /// and bit rate - its info and config filled in (SINCE audiocodec 1.18):
+    /// 0, or ACERR_UNSUPPORTED for what the module does not code,
+    /// ACERR_NOMEMORY.
+    pub fn OpenACodecEncoder(self: *ACodecBase, encoder: *acodec.ACodecEncoder) i32 {
+        return libraries.call(self, LVO.OpenACodecEncoder, Fn.OpenACodecEncoder, .{encoder});
+    }
+
+    /// What the module holds of the encoder given back, if it made anything:
+    /// after a failed open too.
+    pub fn CloseACodecEncoder(self: *ACodecBase, encoder: *acodec.ACodecEncoder) void {
+        return libraries.call(self, LVO.CloseACodecEncoder, Fn.CloseACodecEncoder, .{encoder});
+    }
+
+    /// A packet's frames - `info.frame_size` of them, the channels
+    /// interleaved - coded, or null after the last: the bytes of the packet
+    /// that is ready into `out`, which has room for `info.max_packet`. How
+    /// many, 0 when none is ready yet - after the last, when none is left -
+    /// ACERR_* below 0.
+    pub fn EncodeACodec(self: *ACodecBase, encoder: *acodec.ACodecEncoder, samples: ?[*]const i16, out: [*]u8, room: u32) i32 {
+        return libraries.call(self, LVO.EncodeACodec, Fn.EncodeACodec, .{ encoder, samples, out, room });
     }
 };

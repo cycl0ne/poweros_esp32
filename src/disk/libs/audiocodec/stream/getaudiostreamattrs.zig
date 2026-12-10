@@ -19,12 +19,12 @@ const _modules = @import("../modules/_modules.zig");
 ///
 /// INPUTS:
 /// - `stream`: an open stream, or null to ask only what is the library's
-///   own (`ACA_Codecs`; SINCE 1.12).
+///   own (`ACA_Codecs`, SINCE 1.12; `ACA_Encoders`, SINCE 1.18).
 /// - `tags`: what is asked, each tag's data the address its answer goes
 ///   to: `ACA_Title`, `ACA_Artist`, `ACA_Album`, `ACA_AlbumArtist`,
 ///   `ACA_Composer`, `ACA_Genre` and `ACA_Comment` a `*[*:0]const u8`;
-///   `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`
-///   and `ACA_Codecs` a `*u32`; `ACA_Picture` a
+///   `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`,
+///   `ACA_Codecs` and `ACA_Encoders` a `*u32`; `ACA_Picture` a
 ///   `*?*const ac.AudioPicture`; `ACA_ChapterList` a
 ///   `*?[*]const ac.AudioChapter`.
 ///
@@ -63,9 +63,13 @@ const _modules = @import("../modules/_modules.zig");
 /// AC-3 and E-AC-3 are one module and come together because that
 /// module's tag names both.
 ///
+/// `ACA_Encoders` (SINCE 1.18) is the same for encoding: the kinds a
+/// module on this disk says it encodes - `ACODEC_AAC` where aac.acodec 1.1
+/// or later is there - which `OpenAudioEncoder` can be asked for.
+///
 /// CONTEXT:
-/// - Waits: with `ACA_Codecs`, while `LIBS:codecs/` is looked through;
-///   otherwise no.
+/// - Waits: with `ACA_Codecs` and `ACA_Encoders`, while `LIBS:codecs/` is
+///   looked through; otherwise no.
 /// - Interrupts: no.
 /// - Locks: none.
 /// - Process: a task will do.
@@ -85,7 +89,7 @@ const _modules = @import("../modules/_modules.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `OpenAudioStream`, `GetAudioStreamInfo`
+/// `OpenAudioStream`, `GetAudioStreamInfo`, `OpenAudioEncoder`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -115,9 +119,9 @@ pub fn GetAudioStreamAttrs(base: *AudioCodecBase, stream: ?*ac.AudioStream, tags
         if (storage == 0) continue;
         // The library's own: asked of the disk, not of a stream, so it is
         // answered whether there is one or not.
-        if (item.tag == ac.ACA_Codecs) {
+        if (item.tag == ac.ACA_Codecs or item.tag == ac.ACA_Encoders) {
             const answer: *u32 = @ptrFromInt(storage);
-            answer.* = codecsHere(base);
+            answer.* = codecsHere(base, item.tag == ac.ACA_Encoders);
             answered += 1;
             continue;
         }
@@ -152,20 +156,20 @@ pub fn GetAudioStreamAttrs(base: *AudioCodecBase, stream: ?*ac.AudioStream, tags
     return answered;
 }
 
-/// Which kinds this machine decodes: a bit per ACODEC_*, set when a
-/// module on the disk says it decodes that kind. The modules are the
-/// table's (`modules/_modules.zig`), which is read from their tags and
-/// loads nothing; a kind two modules decode is in it once.
+/// Which kinds this machine decodes - or, `encoding`, encodes: a bit per
+/// ACODEC_*, set when a module on the disk says it does that kind. The
+/// modules are the table's (`modules/_modules.zig`), which is read from
+/// their tags and loads nothing; a kind two modules do is in it once.
 ///
 /// ACODEC_UNKNOWN's bit is cleared whatever a tag says: nothing decodes
 /// "not known what it is".
-fn codecsHere(base: *AudioCodecBase) u32 {
+fn codecsHere(base: *AudioCodecBase, encoding: bool) u32 {
     const sys = base.sys_base;
     sys.ObtainSemaphore(&base.modules_lock);
     defer sys.ReleaseSemaphore(&base.modules_lock);
     const table = _modules.refresh(base) orelse return 0;
     var mask: u32 = 0;
-    for (table.rows()) |*found| mask |= _modules.codecsOf(found);
+    for (table.rows()) |*found| mask |= if (encoding) _modules.encodesOf(found) else _modules.codecsOf(found);
     return mask & ~@as(u32, 1);
 }
 fn textInto(storage: usize, text: []const u8) void {

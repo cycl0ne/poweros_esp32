@@ -20,6 +20,10 @@
 //! seek from the same; the frame landed on is decoded only to fill the
 //! overlap. An ID3v2 tag in front is read for its names.
 //!
+//! **Encoding** is the encoder's own (`encode/`), which shares the
+//! decoder's tables, windows and transforms: this file only names its
+//! calls for the module.
+//!
 //! The core of AAC-LC is decoded, mono or stereo: an HE-AAC stream plays
 //! its core, at half the rate SBR would make; Main, SSR, LTP and coupling
 //! channels are refused. Noise (PNS) is drawn from FFmpeg's generator, and
@@ -43,6 +47,14 @@ const Bits = @import("bits.zig").Bits;
 
 /// Samples a channel each frame holds.
 const frame_samples = 1024;
+
+/// The encoder (encode/encoder.zig): its state, made at OpenACodecEncoder,
+/// and its calls.
+const encoder = @import("encode/encoder.zig");
+pub const Encoder = encoder.AacEncoder;
+pub const openEncoder = encoder.open;
+pub const freeEncoder = encoder.free;
+pub const encode = encoder.encode;
 
 pub const Aac = struct {
     config: config.Config,

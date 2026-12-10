@@ -31,4 +31,18 @@ i32 DecodeACodec(*acodec.ACodecStream stream, [*]i16 out, u32 frames)
 /// The stream moved so that the next frame decoded is `frame`: 0, or
 /// ACERR_*. What it held decoded is dropped by the library.
 i32 SeekACodec(*acodec.ACodecStream stream, u32 frame)
+/// An encoder set up for what `encoder` asks - its kind, rate, channels
+/// and bit rate - its info and config filled in (SINCE audiocodec 1.18):
+/// 0, or ACERR_UNSUPPORTED for what the module does not code,
+/// ACERR_NOMEMORY.
+i32 OpenACodecEncoder(*acodec.ACodecEncoder encoder)
+/// What the module holds of the encoder given back, if it made anything:
+/// after a failed open too.
+void CloseACodecEncoder(*acodec.ACodecEncoder encoder)
+/// A packet's frames - `info.frame_size` of them, the channels
+/// interleaved - coded, or null after the last: the bytes of the packet
+/// that is ready into `out`, which has room for `info.max_packet`. How
+/// many, 0 when none is ready yet - after the last, when none is left -
+/// ACERR_* below 0.
+i32 EncodeACodec(*acodec.ACodecEncoder encoder, ?[*]const i16 samples, [*]u8 out, u32 room)
 ##end
