@@ -27,8 +27,9 @@ const _notify = @import("../notify/_notify.zig");
 const _machine = @import("../machine/_machine.zig");
 const firmware = @import("../source/acpi.zig");
 
-/// Enough for dos's packets and the list of drives it gathers.
-const stack_size = 8192;
+/// dos's packets and the list of drives it gathers; as every task's, 16 KiB
+/// on the 32-bit chips, 32 KiB on the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Above the programs it is stopping drives for, so that a press is acted
 /// on while the machine is busy.
 const task_pri = 5;

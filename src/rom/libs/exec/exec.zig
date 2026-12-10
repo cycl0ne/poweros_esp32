@@ -744,12 +744,13 @@ test {
     _ = @import("library/openresource.zig");
 }
 
-var test_ram: [128 * 1024]u8 align(16) = undefined;
+var test_ram: [160 * 1024]u8 align(16) = undefined;
 var test_ram_free: usize = 0;
 
-/// exec with 96 KiB of test RAM. It claims no attribute and sits at the
-/// lowest priority, so a region a test adds itself is always picked first.
-/// Also for the tests of the other libraries.
+/// exec with 160 KiB of test RAM, 32 KiB of it the idle task's stack. It
+/// claims no attribute and sits at the lowest priority, so a region a test
+/// adds itself is always picked first. Also for the tests of the other
+/// libraries.
 pub fn setUp() !void {
     try testBoot(&.{.{
         .name = "test ram",

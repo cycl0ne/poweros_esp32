@@ -16,8 +16,8 @@ const task = @import("sense/task.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = battery.BATTERYNAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 1;
-const BUILD_DATE = "25.11.2026";
+pub const RESOURCE_REVISION = 2;
+const BUILD_DATE = "10.12.2026";
 pub const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++

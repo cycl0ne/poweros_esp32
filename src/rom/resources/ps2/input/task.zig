@@ -29,7 +29,9 @@ const port = @import("../port/_port.zig");
 const scancode = @import("../key/scancode.zig");
 const packet = @import("../pointer/packet.zig");
 
-const stack_size = 8192;
+/// The task's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on
+/// the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Above the programs it feeds, as the devices it hands to are.
 const task_pri = 10;
 pub const task_name = "ps2.resource";

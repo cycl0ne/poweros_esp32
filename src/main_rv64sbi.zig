@@ -115,8 +115,9 @@ fn takeBoard(tree: device_tree.Facts) void {
     }
 }
 
-/// Each other core's stack, which its idle task goes on running on.
-const other_stack_size = 16 * 1024;
+/// Each other core's stack, which its idle task goes on running on: as
+/// every task's, 32 KiB, room for the interrupts served on it.
+const other_stack_size = 4096 * @sizeOf(usize);
 
 /// The other cores started in turn, as many as the board says and there
 /// are harts for; the first that does not come up ends it.

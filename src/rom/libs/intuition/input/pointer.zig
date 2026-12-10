@@ -119,7 +119,9 @@ pub const Mover = extern struct {
 /// Above input.device's task and intuition's, so the pointer is where the
 /// newest event says before either goes on.
 const task_pri = 21;
-const task_stack = 8192;
+/// Its stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on the
+/// 64-bit ones.
+const task_stack = 4096 * @sizeOf(usize);
 
 /// How many ticks `WA_PointerDelay` waits.
 pub const delay_ticks = 3;

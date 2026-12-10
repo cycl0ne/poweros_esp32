@@ -21,7 +21,9 @@ const _notify = @import("../notify/_notify.zig");
 
 /// How often the battery is measured.
 const period_us: u32 = 5_000_000;
-const stack_size = 4096;
+/// The task's stack, as every task's: 16 KiB on the 32-bit chips, 32 KiB on
+/// the 64-bit ones.
+const stack_size = 4096 * @sizeOf(usize);
 /// Below every program: it measures and nothing waits for it.
 const task_pri = -5;
 const task_name = "battery.resource";

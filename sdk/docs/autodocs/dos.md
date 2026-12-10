@@ -1337,8 +1337,9 @@ fn CreateNewProc(db: *DosBase, tags: ?[*]const TagItem) ?*Process
 - `tags` - the process's description:
   NP_Entry (the TaskFn it runs; required unless NP_Seglist),
   NP_Seglist (a SegCode whose entry runs instead),
-  NP_Name (default "New Process"), NP_StackSize (default 8192, at least
-  1024), NP_Priority (default the caller's),
+  NP_Name (default "New Process"), NP_StackSize (default 16 KiB on the
+  32-bit chips, 32 KiB on the 64-bit ones, at least 1024),
+  NP_Priority (default the caller's),
   NP_ConsoleTask, NP_WindowPtr,
   NP_Input, NP_Output, NP_Error (the streams; default none) with
   NP_CloseInput, NP_CloseOutput (default true) and NP_CloseError

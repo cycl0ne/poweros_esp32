@@ -395,8 +395,8 @@ pub const LIBRARY_VERSION = 1;
 /// pointer, as with no gadget active. The text pointer a field answered
 /// as it was pressed stayed wherever the pointer went until the field
 /// was done with.
-pub const LIBRARY_REVISION = 129;
-const BUILD_DATE = "08.12.2026";
+pub const LIBRARY_REVISION = 130;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -67,8 +67,10 @@ export fn kernel_early() linksection(".iram.text") callconv(.c) void {
     flashmap.map(boards.fact(st.SYSTAG_FlashSize, 16 * 1024 * 1024));
 }
 
-/// Core 1's stack, which its idle task goes on running on.
-const cpu1_stack_size = 4096;
+/// Core 1's stack, which its idle task goes on running on: 8 KiB in
+/// internal memory, which is small - the idle loop and the interrupts
+/// served on it.
+const cpu1_stack_size = 8 * 1024;
 
 fn startCpu1(sys: *sdk.interface.exec.ExecBase) void {
     const stack = sys.AllocMem(cpu1_stack_size, exec.MEMF_INTERNAL) orelse {

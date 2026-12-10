@@ -79,8 +79,8 @@ const err = rta.errors;
 const MODULE_NAME = "rta-hda";
 const DRIVER_NAME = "hda";
 const VERSION = 1;
-const REVISION = 8;
-const BUILD_DATE = "26.11.2026";
+const REVISION = 9;
+const BUILD_DATE = "10.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -215,8 +215,9 @@ const Link = struct {
 
 /// How often the watch looks at the links, in microseconds.
 const watch_every_us = 2_000_000;
-/// The watch's stack: it reads a pin, and makes or takes off a sink.
-const watch_stack_size = 8192;
+/// The watch's stack: it reads a pin, and makes or takes off a sink. As
+/// every task's, 16 KiB on the 32-bit chips, 32 KiB on the 64-bit ones.
+const watch_stack_size = 4096 * @sizeOf(usize);
 
 /// What the sink now being made is a way out of.
 const Making = struct {

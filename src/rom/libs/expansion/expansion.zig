@@ -484,7 +484,7 @@ test "MakeDosNode: the node, its startup message and its environment in one allo
     try testing.expectEqual(@as(u32, 3583), startup.environ.?.high_cyl);
     // No handler named yet; the stack and priority a file system gets.
     try testing.expectEqual(@as(?[*:0]const u8, null), node.misc.handler.handler);
-    try testing.expectEqual(@as(u32, 16 * 1024), node.misc.handler.stack_size);
+    try testing.expectEqual(@as(u32, 4096 * @sizeOf(usize)), node.misc.handler.stack_size);
     // One allocation: FreeVec takes all of it, as FreeDosEntry would.
     kexec.FreeVec(kexec.SysBase, node);
     try tearDown(eb);

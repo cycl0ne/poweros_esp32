@@ -57,9 +57,10 @@ const BELL_RUNG: u32 = 1 << 2;
 /// What the ARM's OPEN says it is, to the firmware's logs.
 const client_id: u32 = 1;
 
-/// The task's priority and stack.
+/// The task's priority and stack, as every task's: 16 KiB on the 32-bit
+/// chips, 32 KiB on the 64-bit ones.
 const task_pri: i8 = 10;
-const task_stack: usize = 16 * 1024;
+const task_stack: usize = 4096 * @sizeOf(usize);
 /// How often the task looks without a ring, in microseconds.
 const poll_us: u64 = 100_000;
 /// How long the firmware has to say it is ready, to connect, and to give

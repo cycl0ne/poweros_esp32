@@ -459,8 +459,9 @@ fn highestAddress() usize {
     return highest;
 }
 
-/// Each other core's stack, which its idle task goes on running on.
-const other_stack_size = 16 * 1024;
+/// Each other core's stack, which its idle task goes on running on: as
+/// every task's, 32 KiB, room for the interrupts served on it.
+const other_stack_size = 4096 * @sizeOf(usize);
 
 /// How many cores the system runs on: what the board asks for, down to
 /// what the machine has - and every core it has where the board asks for

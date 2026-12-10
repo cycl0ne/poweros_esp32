@@ -24,8 +24,8 @@ const segment = @import("program/_program.zig");
 /// What the library is on exec's list as, and its version.
 pub const LIBRARY_NAME = sdk.dos.DOSNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 29;
-const BUILD_DATE = "08.12.2026";
+pub const LIBRARY_REVISION = 30;
+const BUILD_DATE = "10.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -45,10 +45,6 @@ const ram_handler_name = "ram-handler";
 /// RAW: are a terminal in a window, one window per Open; AUX: is the same
 /// terminal on a serial port.
 const con_handler_name = "con-handler";
-
-/// A console in a window opens intuition.library and draws through it, so
-/// its process wants more than the 8 KiB a handler is given by default.
-const con_stack_size = 16384;
 
 /// AUX:'s startup, which says it is a console on an exec device rather
 /// than in a window. No device name: the handler asks the machine which
@@ -122,7 +118,6 @@ fn initBase(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) call
         };
         node.misc.handler.handler = con_handler_name;
         node.misc.handler.startup = raw; // dp_Arg2: 0 a window, 1 a raw one
-        node.misc.handler.stack_size = con_stack_size;
         _ = dos_lib.AddDosEntry(node);
     }
     // The same handler on a serial port: the console of a machine whose
