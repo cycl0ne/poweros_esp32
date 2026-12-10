@@ -9977,4 +9977,99 @@ pub const LIBRARY_VERSION = 1;
 ///   in the arms of two selections, a continue beside a test that ends
 ///   the body; as since 297 and before, the rest of 298's list
 ///   (*facet-wide*); the hand-made path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 299;
+/// 300: **nir_opt_loop's merge of terminators, and a known bool's arm
+/// that holds a kept selection.** A loop whose test is followed straight
+/// away by the if of a break, or whose breaks follow one another, has
+/// them merged as nir_opt_loop merges them before any loop is unrolled,
+/// and is unrolled, kept or refused as one of the merged terminators.
+/// - The merge on the words (`merge.zig`, *facet-wide*):
+///   opt_loop_merge_terminators (nir_opt_loop.c:648-713). Two basic
+///   terminators (:604-631), the second straight after the first: its
+///   condition the ior of the two, their iand where both break on false
+///   (merge_terminators, :553-598); the first a branch to its merge
+///   block. In Mesa's order: in the first round of v3d_optimize_nir
+///   (nir_to_vir.c:2287) the body's terminators that break the same way,
+///   left to right, until a merge takes the block between out of the
+///   list the walk holds (nir_opt_loop.c:720; nir_control_flow.c:
+///   698-757), then the test into the first of them where it is still
+///   one and breaks the test's way; in each later one, once
+///   opt_if_simplification has made each else arm's break one on the
+///   inot (nir_opt_if.c:741-782), the leftmost that can be, an ior: two
+///   breaks past a test come to ior(ior(b, a), the test's inverse), a
+///   third to ior(c, that). The inverse as nir_opt_algebraic leaves the
+///   inot (nir_opt_algebraic.py:745-754, :1736; vtn_alu.c:953-985), an
+///   flt's or fge's where its operands are numbers as far as
+///   `fpClassOf` knows, else an OpLogicalNot. Not where
+///   nir_lower_vars_to_ssa makes a phi past the loop (:654-658): a
+///   variable read past it, or in it where a loop around it comes back,
+///   or an output, stored where a break may follow, or a return's flag.
+///   Between the two only what nir_opt_loop takes (:688-700) and
+///   nir_opt_peephole_select then flattens: operations,
+///   loads of inputs, FragCoord, PointCoord, Layer and PrimitiveId among
+///   them as v3dv makes them (v3dv_pipeline.c:367-373), push constants,
+///   samplers, images and variables nir_lower_vars_to_ssa takes out,
+///   stores into those; past 24 operations, counted no fewer than Mesa
+///   counts (`peepholeCount`), merged with no merge across them later.
+///   A test on true, glslc's while (true) at -O0, taken away as
+///   nir_opt_dead_cf takes it.
+/// - The walk (*facet-wide*): an operand that is the inot of a flt or an
+///   fge, or an unordered comparison, passed over in a merged test
+///   (`logicalCount`); a variable's header phi only where it is read
+///   (`phiLive`, nir_phi_builder.c:219-236); a copy's test of a known
+///   count folded in the arm's cost; a loop with a loop in it waits for
+///   it (`Loop.complex_waits`); a known bool's arm that holds a kept
+///   selection where the if was (opt_constant_if, nir_opt_dead_cf.c:
+///   72-112), refused until 300.
+/// - Found by review, each fixed with a reference: the code between run
+///   without asking whether Mesa flattens it (a storage buffer's load);
+///   the test merged first, a grouping whose count differs; only OpPhi
+///   taken for the phi past the loop; a derivative, a built-in and an
+///   interpolation taken for operations; no inverse of feq, of an
+///   equality of bools, of an inot or of an unordered comparison; a break
+///   block's OpLine refused. By a second: each pair merged in the first
+///   round, where Mesa's walk ends at the first merge whose block between
+///   holds an instruction; reads past an inner loop looked for only up to
+///   its header, a store merged into the first break's way that the
+///   outer loop's next trip read; an atan counted one; gl_FragCoord taken
+///   for a system value; an flt of numbers made an OpLogicalNot.
+/// - Corrections: to 296, glslc_break_on_stored, _o0,
+///   glslc_break_on_arm_stored_o0 and glslc_break_on_counter are merged
+///   and unrolled, glslc_break_cheap kept (8 trips, none peeled); to 297,
+///   glslc_once_kept_inner is kept, of two trips; to 298,
+///   glslc_logical_unordered is kept.
+/// - 63 references, 8 new host tests (V3D: 694), 68 mutants, 66 failing
+///   a test; four more change nothing on a module the V3D takes and
+///   stay: the first if's blocks named by its branch alone, no phi past
+///   the second, an OpCopyObject between two breaks, and a float's width
+///   (no Float64 or Float16 here). FacetBoth 1.146: "shipped merged
+///   loops".
+/// Left out:
+/// - Code between two terminators that Mesa merges and keeps the first
+///   if around (a buffer's or the workgroup's load), or across a
+///   selection a short circuit flattens: not merged (*facet-wide*).
+/// - A store into a variable nir_lower_vars_to_ssa takes out where a
+///   vector is indexed by a value: not merged (*facet-wide*).
+/// - A store ahead of every break of a loop of no test, which needs no
+///   phi: not merged (*facet-wide*).
+/// - At most 16 terminators of a loop merged, from its header on, at its
+///   top level (*facet-wide*).
+/// - The iand of two that break on false unrolled into copies nested
+///   deeper than `collapseOf` takes nir_opt_collapse_if's: refused
+///   (*facet-wide*).
+/// - A peel that turns on Floor or a conversion, which `foldable` does
+///   not read: refused (glslc_merge_equal; *facet-wide*).
+/// - An instruction between two terminators nir_opt_cse or
+///   nir_opt_copy_prop takes out, taken for one left: the walk of the
+///   list ends where Mesa's goes on (*facet-wide*).
+/// - What nir_analyze_fp_class knows past constants, converted integers,
+///   negations, absolute values and their sums and products: the inot of
+///   an flt or fge kept an OpLogicalNot (*facet-wide*).
+/// - A push constant's load in the first if, which Mesa flattens only
+///   once it is a load_uniform, in the compile's rounds: flattened at
+///   once, later merges across it in another order (*facet-wide*).
+/// - Two comparisons alike, each used once in the words, that
+///   nir_opt_cse makes one used twice: swapped here, where Mesa keeps the
+///   inot (*facet-wide*).
+/// - As since 299, the rest of its list but the merge (*facet-wide*);
+///   the hand-made path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 300;
