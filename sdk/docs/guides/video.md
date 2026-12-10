@@ -14,14 +14,15 @@ h264.vcodec H.264 in software, hevc.vcodec H.265,
 vp8.vcodec VP8, vp9.vcodec VP9 and av1.vcodec AV1 in software,
 mjpeg.vcodec Motion JPEG in software - and
 audiocodec.library decodes the sound. videoparse.library reads an H.264,
-H.265, VP9 or AV1 stream for the decoders that decode its samples. A display's video layer (rtg's `ShowVideoFrame`)
+H.265, VP9 or AV1 stream for the decoders that decode its samples, and
+writes an encoder's H.264, H.265 and AV1 headers. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
 This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
 subtitles, what decodes what, writing a film, writing a codec module,
-and reading a stream for a decoder.
+reading a stream for a decoder, and writing a stream's headers.
 
 ## Opening a film
 
@@ -507,6 +508,100 @@ shown again that one's, with the film grain the frame was stored with.
 size or format. The OBUs of operating point 0 are read. The stream
 takes ten slots beyond `VPA_Slots` - one more for the frame shown,
 held until its unit ends - and an AV1 parser some 11 KiB.
+
+## Writing a stream's headers
+
+videoparse.library writes what an encoder puts around its pictures'
+data, from the structures it reads them into: a header one of its
+readers filled in, written and read again, comes back the same.
+
+- `WriteH264Sps`, `WriteH264Pps` and `WriteH264Slice`; `WriteHevcVps`,
+  `WriteHevcSps`, `WriteHevcPps` and `WriteHevcSlice`;
+  `WriteAv1Sequence` and `WriteAv1Frame` write a header's syntax - a
+  parameter set's RBSP, a slice header, an OBU's payload.
+- `WriteNalUnit` makes an RBSP an H.264 or HEVC NAL unit - its header,
+  its emulation prevention bytes, a start code or its length before it
+  - and `WriteObu` a payload an OBU, its size in it.
+  `WriteVideoDelimiter` writes an access unit delimiter, or AV1's
+  temporal delimiter.
+- `WriteVideoConfig` makes the avcC, hvcC or av1C record an MP4 or a
+  Matroska track keeps (`MediaTrack.config`) from the stream's headers,
+  wherever they came from - these calls, or a chip's encoder.
+
+Each writes into a `vp.VideoBits`: a buffer, its size, and `bit_pos`,
+the bit the next one goes to, the most significant of a byte first. A
+byte is cleared as it is begun - the bits before `bit_pos` in it stay -
+and no byte after it is read, so a header can follow another's last bit
+and the data can follow the header in the same buffer. A call writes the
+whole header or nothing: `VPERR_OVERFLOW` when the buffer is too small,
+`overflow` set; `VPERR_CORRUPT` for a value the syntax cannot hold or a
+header its parameter sets contradict; `VPERR_UNSUPPORTED` for what the
+writers leave out. `bit_pos` stays where it was on each of them.
+
+```zig
+var rbsp: [512]u8 = undefined;
+var stream: [4096]u8 = undefined;
+var bits: vp.VideoBits = .{ .buffer = &rbsp, .size = rbsp.len };
+var out: vp.VideoBits = .{ .buffer = &stream, .size = stream.len };
+_ = vpb.WriteVideoDelimiter(&out, vp.VPCODEC_H264, 0, vp.VPNAL_START_CODE);
+if (vpb.WriteH264Sps(&bits, &sps) != vp.VPERR_OK) return;
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_SPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+bits.bit_pos = 0;
+_ = vpb.WriteH264Pps(&bits, &pps, &sps);
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_PPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+// The slice: its header, then the encoder's data in the same bits.
+bits.bit_pos = 0;
+var marks: vp.h264.H264SliceMarks = .{};
+_ = vpb.WriteH264Slice(&bits, &header, &sps, &pps, &marks);
+encodeMacroblocks(&bits); // up to rbsp_slice_trailing_bits
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_IDR, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+```
+
+**Where a header ends:** a parameter set and an AV1 sequence header end
+in their trailing bits, on a byte; an HEVC slice segment header on the
+byte its data starts on, its byte_alignment( ) written. An H.264 slice
+header and an AV1 frame header end on the bit after their last field:
+CABAC's alignment and the slice data, or a frame header OBU's trailing
+bits and a frame OBU's tile group, are the encoder's.
+
+**A unit's last byte** is never 0: an RBSP ends in the byte of its stop
+bit, or in cabac_zero_words, zero bytes in pairs, after which
+`WriteNalUnit` puts the 3 that keeps them. A payload that would end the
+unit in a single zero byte is refused.
+
+**Marks** (`vp.VideoMark`, a bit and a length) say where the fields an
+encoder settles late went: an H.264 slice's first_mb_in_slice and
+slice_qp_delta (`H264SliceMarks`); an HEVC segment's first-segment
+flag, its address, its SAO flags, slice_qp_delta and its loop filter
+flag (`HevcSliceMarks`); an AV1 frame header's parts - tile info,
+quantiser, delta and filter parameters, tx mode (`Av1FrameMarks`). A
+field the header leaves out is marked where it would be, its length 0.
+
+**Where the syntax has a choice** the writers hold to one way:
+
+- H.264: the VUI when any of its fields differs from its default,
+  without HRD parameters; a scaling list equal to its fall-back by its
+  flag alone, one equal to the default as delta -8; the PPS's last
+  fields when any of them says something. A slice says its reference
+  counts where they differ from the PPS's.
+- HEVC: one layer set and no HRD in the VPS; a slice's own short-term
+  set said in full, not predicted from the SPS's; its long-term
+  pictures said in the slice, not as entries of the SPS's list; the
+  entry points' offsets in as many bits as the largest size takes; the
+  deblocking override and the weights' flags where the slice's values
+  differ from the picture's and the defaults. `nal_type` in the header
+  says which kind of unit the segment goes in.
+- AV1: the frame size said in full, not taken from a reference
+  (frame_refs_short_signaling and found_ref 0); uniform tiles where the
+  tiles are; loop filter deltas, segmentation and global motion said
+  against `primary`, the header of the frame `primary_ref_frame` names;
+  film grain said whole (update_grain 1). A decoder model's times are
+  not written (`VPERR_UNSUPPORTED`).
+
+A stream another encoder made reads back the same through them, except
+for what the structures do not keep: HRD parameters are dropped, and a
+set predicted from another, a field said where it had its default, a
+frame size taken from a reference, come back said the writers' way.
 
 ## From the shell
 

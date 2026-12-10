@@ -196,9 +196,8 @@ pub fn sequence(payload: []const u8) Error!av1.Av1Sequence {
     if (s.seq_profile > 2) return error.Unsupported;
     s.still_picture = b.flag();
     s.reduced_still_picture_header = b.flag();
-    var buffer_delay_length: u32 = 0;
     if (s.reduced_still_picture_header) {
-        _ = b.f(5);
+        s.seq_level_idx[0] = @intCast(b.f(5));
     } else {
         s.timing_info_present_flag = b.flag();
         if (s.timing_info_present_flag) {
@@ -208,29 +207,30 @@ pub fn sequence(payload: []const u8) Error!av1.Av1Sequence {
             if (s.equal_picture_interval) s.num_ticks_per_picture = b.uvlc() +% 1;
             s.decoder_model_info_present_flag = b.flag();
             if (s.decoder_model_info_present_flag) {
-                buffer_delay_length = @intCast(b.f(5) + 1);
-                _ = b.f(32);
+                s.buffer_delay_length = @intCast(b.f(5) + 1);
+                s.num_units_in_decoding_tick = b.f(32);
                 s.buffer_removal_time_length = @intCast(b.f(5) + 1);
                 s.frame_presentation_time_length = @intCast(b.f(5) + 1);
             }
         }
-        const initial_display_delay_present = b.flag();
+        s.initial_display_delay_present_flag = b.flag();
         s.operating_points = @intCast(b.f(5) + 1);
         for (0..s.operating_points) |i| {
             s.operating_point_idc[i] = @intCast(b.f(12));
             const level = b.f(5);
             s.seq_level_idx[i] = @intCast(level);
-            if (level > 7) _ = b.f(1);
+            if (level > 7) s.seq_tier[i] = b.flag();
             if (s.decoder_model_info_present_flag) {
                 s.decoder_model_present_for_this_op[i] = b.flag();
                 if (s.decoder_model_present_for_this_op[i]) {
-                    _ = b.f(buffer_delay_length);
-                    _ = b.f(buffer_delay_length);
-                    _ = b.f(1);
+                    s.decoder_buffer_delay[i] = b.f(s.buffer_delay_length);
+                    s.encoder_buffer_delay[i] = b.f(s.buffer_delay_length);
+                    s.low_delay_mode_flag[i] = b.flag();
                 }
             }
-            if (initial_display_delay_present) {
-                if (b.flag()) _ = b.f(4);
+            if (s.initial_display_delay_present_flag) {
+                s.initial_display_delay_present_for_this_op[i] = b.flag();
+                if (s.initial_display_delay_present_for_this_op[i]) s.initial_display_delay[i] = @intCast(b.f(4) + 1);
             }
         }
     }
@@ -275,7 +275,8 @@ pub fn sequence(payload: []const u8) Error!av1.Av1Sequence {
         s.bit_depth = if (high_bitdepth) 10 else 8;
     }
     s.mono_chrome = if (s.seq_profile == 1) false else b.flag();
-    if (b.flag()) {
+    s.color_description_present_flag = b.flag();
+    if (s.color_description_present_flag) {
         s.color_primaries = @intCast(b.f(8));
         s.transfer_characteristics = @intCast(b.f(8));
         s.matrix_coefficients = @intCast(b.f(8));
@@ -708,7 +709,7 @@ pub fn frame(b: *Bits, seq: *const av1.Av1Sequence, refs: *const [8]RefState, ca
         if (h.show_existing_frame) {
             h.frame_to_show_map_idx = @intCast(b.f(3));
             if (seq.decoder_model_info_present_flag and !seq.equal_picture_interval) _ = b.f(seq.frame_presentation_time_length);
-            if (seq.frame_id_numbers_present_flag) _ = b.f(seq.frame_id_length);
+            if (seq.frame_id_numbers_present_flag) h.display_frame_id = b.f(seq.frame_id_length);
             const r = &refs[h.frame_to_show_map_idx];
             if (!r.valid) return error.Corrupt;
             h.frame_type = r.frame_type;
@@ -822,7 +823,7 @@ pub fn frame(b: *Bits, seq: *const av1.Av1Sequence, refs: *const [8]RefState, ca
         }
         for (0..7) |i| {
             if (!short_signaling) h.ref_frame_idx[i] = @intCast(b.f(3));
-            if (seq.frame_id_numbers_present_flag) _ = b.f(seq.delta_frame_id_length);
+            if (seq.frame_id_numbers_present_flag) h.delta_frame_id[i] = b.f(seq.delta_frame_id_length) + 1;
             if (!rs[h.ref_frame_idx[i]].valid) return error.Corrupt;
         }
         if (h.frame_size_override_flag and !h.error_resilient_mode) {
