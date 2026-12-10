@@ -46,6 +46,8 @@ pub const http = @import("libs/http/http.zig");
 pub const json = @import("libs/json/json.zig");
 /// Regular expressions compiled and matched against UTF-8 text.
 pub const regexp = @import("libs/regexp/regexp.zig");
+/// Numbers written as text and read back, exactly, in any radix.
+pub const numeral = @import("libs/numeral/numeral.zig");
 /// A keyboard's or a mouse's reports made into keys, moves and buttons.
 pub const hid = @import("libs/hid/hid.zig");
 /// LZ4's block format (sdk/libs/lz4).

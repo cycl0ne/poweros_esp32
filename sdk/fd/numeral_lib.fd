@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: MIT
+//! numeral.library's functions: numbers written as text and read back,
+//! exactly, in any radix from 2 to 36 (sdk.numeral).
+//! Open it with OpenLibrary("numeral.library", 1).
+##include libs/numeral/numeral as numeral
+##basetype NumeralBase
+##name numeral.library
+##bias 4
+##public
+/// `value` written as text into `into`, cut to `size` with a NUL; the length the whole takes, 0 when the arguments ask for nothing it writes.
+usize FormatDouble(f64 value, u32 radix, u32 digits, u32 flags, ?[*]u8 into, usize size)
+/// The double nearest the number `text` starts with; NaN, with 0 in `used`, when it starts with none.
+f64 ParseDouble([*]const u8 text, usize length, u32 radix, u32 flags, ?*usize used)
+##end

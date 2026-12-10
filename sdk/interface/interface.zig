@@ -74,6 +74,7 @@ pub const paintio = @import("paintio.zig");
 pub const paintfx = @import("paintfx.zig");
 pub const json = @import("json.zig");
 pub const regexp = @import("regexp.zig");
+pub const numeral = @import("numeral.zig");
 pub const bluetooth = @import("bluetooth.zig");
 pub const hid = @import("hid.zig");
 pub const btprofile = @import("btprofile.zig");
