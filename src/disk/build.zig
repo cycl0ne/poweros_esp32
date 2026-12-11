@@ -624,9 +624,10 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
 const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
-/// What only an x86-64 machine's graphics device has: the test of its
-/// video block's encoder, which no other chip's video.resource has.
-const x64_only = [_][]const u8{"videoenc"};
+/// What only the chips whose video.resource encodes have - an x86-64
+/// machine's graphics device, the BCM2711's VideoCore firmware: the test
+/// of the chip's encoder.
+const encoder_only = [_][]const u8{"videoenc"};
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -798,12 +799,12 @@ const path_sets = [_]struct { []const u8, Set }{
 /// name, or by its place on the disk where one program has two.
 pub fn builtFor(program: Program, chip: poweros_sdk.Chip) bool {
     const others = switch (chip) {
-        .esp32s3 => &(mac_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ no_3d ++ x64_only),
-        .esp32p4 => &(s3_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ x64_only),
-        .rv64sbi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ x64_only),
+        .esp32s3 => &(mac_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ no_3d ++ encoder_only),
+        .esp32p4 => &(s3_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ encoder_only),
+        .rv64sbi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ encoder_only),
         .x64uefi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ mac_only),
-        .a64psci => &(s3_only ++ esp_only ++ bcm2711_only ++ x64_only),
-        .a64v80 => &(s3_only ++ esp_only ++ bcm2712_only ++ x64_only),
+        .a64psci => &(s3_only ++ esp_only ++ bcm2711_only ++ encoder_only),
+        .a64v80 => &(s3_only ++ esp_only ++ bcm2712_only),
     };
     for (others) |name| {
         if (std.mem.eql(u8, program.name, name) or std.mem.eql(u8, program.disk, name)) return false;

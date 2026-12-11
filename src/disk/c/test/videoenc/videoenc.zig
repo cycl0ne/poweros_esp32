@@ -29,7 +29,10 @@
 //! headers are written here with videoparse.library from what
 //! GetVideoEncoderInfo says: the sequence and picture parameter sets in
 //! front of each key picture, each picture's slice header. Every picture
-//! is a reference: an IDR picture each GOP, P pictures between.
+//! is a reference: an IDR picture each GOP, P pictures between. A chip
+//! that writes its own headers (the VideoCore's firmware) is fed the
+//! pictures alone, its key pictures every GOP pictures by its own count,
+//! and its packets carry the parameter sets.
 //!
 //! What the encoder codes to is printed, then the first eight packets'
 //! sizes as its feedback gave them, then the pictures, the bytes and
@@ -61,7 +64,7 @@ const WatchdogBase = sdk.interface.watchdog.WatchdogBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "VideoEnc";
-const VERSION_STRING = "\x00$VER: VideoEnc 1.0 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: VideoEnc 1.1 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TO/A,FROM/K,WIDTH/K/N,HEIGHT/K/N,FRAMES/K/N,RATE/K/N,FORMAT/K,QP/K/N,BITRATE/K/N,CBR/S,GOP/K/N,PROFILE/K/N,LEVEL/K/N,PRESET/K/N,GRADIENT/S,WATCHDOG/K/N";
@@ -124,6 +127,8 @@ const State = struct {
     marks: h264.H264SliceMarks = .{},
     /// IDR pictures begun, for idr_pic_id.
     idr_count: u32 = 0,
+    /// The chip writes the parameter sets and slice headers itself.
+    own_headers: bool = false,
     /// What came out.
     received: u32 = 0,
     bytes: u64 = 0,
@@ -450,10 +455,24 @@ fn feed(s: *State, picture: *const video.VideoEncPicture) u32 {
 }
 
 /// A picture of `planes` and `pitches` - number `number` - fed with its
-/// headers: VDERR_OK or what stopped it.
+/// headers, or alone to a chip that writes its own: VDERR_OK or what
+/// stopped it.
 fn encodePicture(s: *State, planes: [3]?[*]const u8, pitches: [3]u32, number: u32) u32 {
     const place = number % s.info.gop;
     const key = place == 0;
+    if (s.own_headers) {
+        // The chip's own count of pictures decides its key pictures.
+        const alone: video.VideoEncPicture = .{
+            .planes = planes,
+            .pitches = pitches,
+            .time = @as(u64, number) * 1_000_000 * s.rate_den / s.rate_num,
+        };
+        if (s.watchdog) |wb| wb.FeedWatchdog();
+        const fed = feed(s, &alone);
+        if (fed != video.VDERR_OK) return fed;
+        const got = takeReady(s);
+        return if (got == video.VDERR_NEED_DATA) video.VDERR_OK else got;
+    }
     if (!makeSlice(s, place)) return video.VDERR_UNSUPPORTED;
     const picture: video.VideoEncPicture = .{
         .planes = planes,
@@ -792,11 +811,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         formatName(params.format), info.profile,        info.level,       if (info.flags & video.VEINFO_CABAC != 0) "CABAC" else "CAVLC",
         info.gop,                  info.largest_packet,
     });
-    if (info.flags & video.VEINFO_OWN_HEADERS != 0) {
-        _ = Printf(dl, "The encoder writes its own headers; this command writes them for one that does not\n", .{});
-        return dos.RETURN_WARN;
-    }
-    if (!makeHeaders(s)) {
+    s.own_headers = info.flags & video.VEINFO_OWN_HEADERS != 0;
+    if (s.own_headers) {
+        _ = Printf(dl, "The encoder writes its own headers\n", .{});
+    } else if (!makeHeaders(s)) {
         _ = Printf(dl, "The parameter sets cannot be written\n", .{});
         return dos.RETURN_FAIL;
     }

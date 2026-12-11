@@ -1,0 +1,715 @@
+// SPDX-License-Identifier: MIT
+//! chip.vcodec's encoder in host tests, on videocodec.library's rig
+//! (videocodec/tests/videocodec.zig): where the machine encodes nothing -
+//! no video.resource, or the ROM's, whose host build has no encoder -
+//! its open is refused and the writer takes h264.vcodec; over a chip a
+//! video.resource of the tests' own plays, the frames fed and the packets
+//! made, both ways the stream's headers are had - written here from
+//! what the chip says, or taken from the chip's own - and through the
+//! writer.
+//!
+//! The fake chip "codes" a picture into a few bytes: where the caller
+//! writes the headers, the slice NAL unit it was fed and two bytes after
+//! it; where it writes its own, a slice NAL unit of its own, the
+//! parameter sets in front of a key picture's. It holds two pictures at
+//! most before one is received.
+
+const std = @import("std");
+const sdk = @import("sdk");
+const exec = sdk.exec;
+const media = sdk.media;
+const rtg = sdk.rtg;
+const vc = sdk.videocodec;
+const vcodec = sdk.vcodec;
+const vp = sdk.videoparse;
+const utility = sdk.utility;
+const video = sdk.resources.video;
+const host = @import("host_rom");
+const kexec = host.exec;
+const h264sets = @import("h264sets");
+const videocodec_tests = @import("../../../videocodec/tests/videocodec.zig");
+const chip_init = @import("../chip_init.zig");
+const h264_init = @import("../../h264/h264_init.zig");
+const Rig = videocodec_tests.Rig;
+const VCodecBase = sdk.interface.vcodec.VCodecBase;
+const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+
+const testing = std.testing;
+const allocator = testing.allocator;
+
+// --- the fake chip -----------------------------------------------------------------
+
+/// The pictures the chip holds before one is received, and the packets
+/// it keeps.
+const held_pictures = 2;
+const kept_packets = 4;
+
+const Fed = struct {
+    kind: u32,
+    time: u64,
+    had_units: bool,
+    slice_bits: u32,
+    /// The first luma sample and the first chroma pair.
+    luma: u8,
+    blue: u8,
+    red: u8,
+};
+
+const Slot = struct {
+    state: enum { free, coded, lent } = .free,
+    order: u32 = 0,
+    bytes: [160]u8 = undefined,
+    length: u32 = 0,
+    coded: u32 = 0,
+    key: bool = false,
+    time: u64 = 0,
+};
+
+const Chip = struct {
+    own_headers: bool,
+    /// The widest picture it takes.
+    most_width: u32 = 1920,
+    opened: u32 = 0,
+    closed: u32 = 0,
+    params: video.VideoEncParams = .{},
+    fed: [16]Fed = undefined,
+    fed_count: u32 = 0,
+    flushes: u32 = 0,
+    /// Own headers: the next picture is a key picture - the first, the
+    /// first after the end, or one asked for here.
+    restart: bool = true,
+    force_key: bool = false,
+    /// The parameter sets it writes, in Annex B.
+    sets: [128]u8 = undefined,
+    sets_length: u32 = 0,
+    slots: [kept_packets]Slot = @splat(.{}),
+    next_order: u32 = 0,
+    handed: u32 = 0,
+
+    fn coded(chip: *const Chip) u32 {
+        var count: u32 = 0;
+        for (chip.slots) |slot| {
+            if (slot.state == .coded) count += 1;
+        }
+        return count;
+    }
+
+    fn append(slot: *Slot, bytes: []const u8) void {
+        @memcpy(slot.bytes[slot.length..][0..bytes.len], bytes);
+        slot.length += @intCast(bytes.len);
+    }
+};
+
+/// The fake resource's base: a library's header, and the chip behind it.
+const FakeVideo = extern struct {
+    lib: exec.Library,
+    chip: *Chip,
+};
+
+fn chipOf(base: *FakeVideo) *Chip {
+    return base.chip;
+}
+
+fn fakeDecCodecs(_: *FakeVideo) callconv(.c) u32 {
+    return 0;
+}
+fn fakeOpenDecoder(_: *FakeVideo, _: u32, _: ?[*]const utility.TagItem, err: ?*u32) callconv(.c) ?*video.VideoDecoder {
+    if (err) |into| into.* = video.VDERR_NO_ENGINE;
+    return null;
+}
+fn fakeCloseDecoder(_: *FakeVideo, _: ?*video.VideoDecoder) callconv(.c) void {}
+fn fakeFeedDecoder(_: *FakeVideo, _: *video.VideoDecoder, _: ?[*]const u8, _: u32, _: u64, _: u32) callconv(.c) u32 {
+    return video.VDERR_NO_ENGINE;
+}
+fn fakeDecodeFrame(_: *FakeVideo, _: *video.VideoDecoder, _: *video.VideoDecFrame) callconv(.c) u32 {
+    return video.VDERR_NO_ENGINE;
+}
+fn fakeReleaseFrame(_: *FakeVideo, _: *video.VideoDecoder, _: *video.VideoDecFrame) callconv(.c) void {}
+fn fakeDecoderInfo(_: *FakeVideo, _: *video.VideoDecoder, _: *video.VideoDecInfo) callconv(.c) u32 {
+    return video.VDERR_NO_ENGINE;
+}
+fn fakeFlushDecoder(_: *FakeVideo, _: *video.VideoDecoder) callconv(.c) void {}
+
+fn fakeEncCodecs(_: *FakeVideo, codec: u32, limits: ?*video.VideoEncLimits) callconv(.c) u32 {
+    if (codec == video.VDCODEC_H264) {
+        if (limits) |into| into.* = .{ .least_width = 16, .least_height = 16, .most_width = 1920, .most_height = 1920, .align_width = 16, .align_height = 16, .formats = 1 << video.VEFMT_NV12 | 1 << video.VEFMT_I420 };
+    }
+    return video.VDCODEC_H264;
+}
+
+fn fakeOpenEncoder(base: *FakeVideo, params: *const video.VideoEncParams, err: ?*u32) callconv(.c) ?*video.VideoEncoder {
+    const chip = chipOf(base);
+    if (params.width > chip.most_width) {
+        if (err) |into| into.* = video.VDERR_UNSUPPORTED;
+        return null;
+    }
+    chip.params = params.*;
+    chip.opened += 1;
+    if (err) |into| into.* = video.VDERR_OK;
+    return @ptrCast(chip);
+}
+
+fn fakeCloseEncoder(base: *FakeVideo, encoder: ?*video.VideoEncoder) callconv(.c) void {
+    if (encoder != null) chipOf(base).closed += 1;
+}
+
+fn fakeFeed(base: *FakeVideo, _: *video.VideoEncoder, picture: *const video.VideoEncPicture) callconv(.c) u32 {
+    const chip = chipOf(base);
+    if (chip.coded() >= held_pictures) return video.VDERR_FULL;
+    const slot = for (&chip.slots) |*one| {
+        if (one.state == .free) break one;
+    } else return video.VDERR_FULL;
+    if (chip.fed_count < chip.fed.len) {
+        chip.fed[chip.fed_count] = .{
+            .kind = picture.kind,
+            .time = picture.time,
+            .had_units = picture.units != null,
+            .slice_bits = picture.slice_bits,
+            .luma = picture.planes[0].?[0],
+            .blue = picture.planes[1].?[0],
+            .red = picture.planes[1].?[1],
+        };
+    }
+    chip.fed_count += 1;
+    slot.* = .{ .state = .coded, .order = chip.next_order, .time = picture.time };
+    chip.next_order += 1;
+    if (chip.own_headers) {
+        const key = chip.restart or chip.force_key or picture.kind == video.VEPIC_KEY;
+        chip.restart = false;
+        chip.force_key = false;
+        slot.key = key;
+        if (key) Chip.append(slot, chip.sets[0..chip.sets_length]);
+        const before = slot.length;
+        // A start code of three bytes, as a stream may have them.
+        Chip.append(slot, if (key) &[_]u8{ 0, 0, 1, 0x65, 0xB8, 0x10 } else &[_]u8{ 0, 0, 0, 1, 0x41, 0x9A, 0x02 });
+        slot.coded = slot.length - before;
+    } else {
+        slot.key = picture.kind == video.VEPIC_KEY;
+        Chip.append(slot, &[_]u8{ 0, 0, 1 });
+        const header_bytes = (picture.slice_bits + 7) / 8;
+        Chip.append(slot, picture.slice.?[0..header_bytes]);
+        Chip.append(slot, &[_]u8{ 0xAB, 0xCD });
+        slot.coded = slot.length;
+    }
+    return video.VDERR_OK;
+}
+
+fn fakeReceive(base: *FakeVideo, _: *video.VideoEncoder, packet: *video.VideoEncPacket) callconv(.c) u32 {
+    const chip = chipOf(base);
+    var oldest: ?usize = null;
+    for (chip.slots, 0..) |slot, index| {
+        if (slot.state != .coded) continue;
+        if (oldest == null or slot.order < chip.slots[oldest.?].order) oldest = index;
+    }
+    const index = oldest orelse return video.VDERR_NEED_DATA;
+    const slot = &chip.slots[index];
+    slot.state = .lent;
+    packet.* = .{
+        .data = &slot.bytes,
+        .length = slot.length,
+        .coded = slot.coded,
+        .flags = if (slot.key) video.VEPKT_KEY else 0,
+        .time = slot.time,
+        .number = chip.handed,
+        .private = @intCast(index + 1),
+    };
+    chip.handed += 1;
+    return video.VDERR_OK;
+}
+
+fn fakeRelease(base: *FakeVideo, _: *video.VideoEncoder, packet: *video.VideoEncPacket) callconv(.c) void {
+    const chip = chipOf(base);
+    if (packet.private == 0 or packet.private > kept_packets) return;
+    chip.slots[packet.private - 1].state = .free;
+    packet.data = null;
+    packet.private = 0;
+}
+
+fn fakeEncoderInfo(base: *FakeVideo, _: *video.VideoEncoder, info: *video.VideoEncInfo) callconv(.c) u32 {
+    const chip = chipOf(base);
+    const params = &chip.params;
+    info.* = .{
+        .profile = 77,
+        .level = 31,
+        .coded_width = (params.width + 15) & ~@as(u32, 15),
+        .coded_height = (params.height + 15) & ~@as(u32, 15),
+        .references = 1,
+        .gop = params.gop,
+        .largest_packet = 1000,
+        .flags = if (chip.own_headers) video.VEINFO_OWN_HEADERS else video.VEINFO_CABAC,
+        .init_qp = if (chip.own_headers) 0 else 26,
+    };
+    return video.VDERR_OK;
+}
+
+fn fakeFlush(base: *FakeVideo, _: *video.VideoEncoder) callconv(.c) void {
+    const chip = chipOf(base);
+    chip.flushes += 1;
+    if (chip.own_headers) chip.restart = true;
+}
+
+const fake_vectors = [_]*const anyopaque{
+    exec.vec(fakeDecCodecs),
+    exec.vec(fakeOpenDecoder),
+    exec.vec(fakeCloseDecoder),
+    exec.vec(fakeFeedDecoder),
+    exec.vec(fakeDecodeFrame),
+    exec.vec(fakeReleaseFrame),
+    exec.vec(fakeDecoderInfo),
+    exec.vec(fakeFlushDecoder),
+    exec.vec(fakeEncCodecs),
+    exec.vec(fakeOpenEncoder),
+    exec.vec(fakeCloseEncoder),
+    exec.vec(fakeFeed),
+    exec.vec(fakeReceive),
+    exec.vec(fakeRelease),
+    exec.vec(fakeEncoderInfo),
+    exec.vec(fakeFlush),
+};
+
+comptime {
+    const interface = sdk.interface.video;
+    const functions = .{
+        .{ fakeDecCodecs, interface.Fn.VideoDecCodecs },
+        .{ fakeOpenDecoder, interface.Fn.OpenVideoDecoder },
+        .{ fakeCloseDecoder, interface.Fn.CloseVideoDecoder },
+        .{ fakeFeedDecoder, interface.Fn.FeedVideoDecoder },
+        .{ fakeDecodeFrame, interface.Fn.DecodeVideoFrame },
+        .{ fakeReleaseFrame, interface.Fn.ReleaseVideoFrame },
+        .{ fakeDecoderInfo, interface.Fn.GetVideoDecoderInfo },
+        .{ fakeFlushDecoder, interface.Fn.FlushVideoDecoder },
+        .{ fakeEncCodecs, interface.Fn.VideoEncCodecs },
+        .{ fakeOpenEncoder, interface.Fn.OpenVideoEncoder },
+        .{ fakeCloseEncoder, interface.Fn.CloseVideoEncoder },
+        .{ fakeFeed, interface.Fn.FeedVideoEncoder },
+        .{ fakeReceive, interface.Fn.ReceiveVideoPacket },
+        .{ fakeRelease, interface.Fn.ReleaseVideoPacket },
+        .{ fakeEncoderInfo, interface.Fn.GetVideoEncoderInfo },
+        .{ fakeFlush, interface.Fn.FlushVideoEncoder },
+    };
+    for (functions) |pair| {
+        if (!exec.libraries.sameSignature(@TypeOf(&pair[0]), pair[1])) @compileError("the fake's functions are not video.resource's");
+    }
+    if (interface.LVO.FlushVideoEncoder != exec.libraries.lvo(fake_vectors.len - 1)) @compileError("the fake's table is not video.resource's");
+}
+
+/// The fake video.resource added, `chip` behind it.
+fn addFake(chip: *Chip) !*exec.Library {
+    const lib = kexec.MakeLibrary(kexec.SysBase, &fake_vectors, @sizeOf(FakeVideo), null, null) orelse return error.NoMemory;
+    const base: *FakeVideo = @fieldParentPtr("lib", lib);
+    base.chip = chip;
+    lib.node.name = video.VIDEONAME;
+    lib.node.type = .resource;
+    lib.version = 1;
+    lib.revision = 16;
+    kexec.AddResource(kexec.SysBase, lib);
+    return lib;
+}
+
+fn removeResource(lib: *exec.Library) void {
+    kexec.RemResource(kexec.SysBase, lib);
+    kexec.freeLibraryMemory(kexec.SysBase, lib);
+}
+
+/// The parameter sets a chip that writes its own writes, in Annex B: a
+/// High profile sequence of `level`, BT.709, and its picture parameter
+/// set.
+fn writeSets(rig: *Rig, chip: *Chip, level: u8) !void {
+    const sys = rig.sysLib();
+    const vpb: *VideoParseBase = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoParser);
+    defer sys.CloseLibrary(vpb.lib());
+    const sps: vp.h264.H264Sps = .{
+        .valid = true,
+        .profile_idc = 100,
+        .level_idc = level,
+        .log2_max_frame_num = 4,
+        .poc_type = 2,
+        .max_num_ref_frames = 1,
+        .frame_mbs_only = true,
+        .direct_8x8_inference = true,
+        .width_mbs = 4,
+        .height_map_units = 3,
+        .vui_present = true,
+        .video_signal_present = true,
+        .colour_description_present = true,
+        .matrix = 1,
+        .colour_primaries = 1,
+        .transfer = 1,
+    };
+    const pps: vp.h264.H264Pps = .{ .valid = true, .cabac = true };
+    var rbsp: [64]u8 = undefined;
+    var units: vp.VideoBits = .{ .buffer = &chip.sets, .size = chip.sets.len };
+    var bits: vp.VideoBits = .{ .buffer = &rbsp, .size = rbsp.len };
+    try testing.expectEqual(vp.VPERR_OK, vpb.WriteH264Sps(&bits, &sps));
+    try testing.expectEqual(vp.VPERR_OK, vpb.WriteNalUnit(&units, vp.VPCODEC_H264, vp.h264.H264_NAL_SPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE));
+    bits = .{ .buffer = &rbsp, .size = rbsp.len };
+    try testing.expectEqual(vp.VPERR_OK, vpb.WriteH264Pps(&bits, &pps, &sps));
+    try testing.expectEqual(vp.VPERR_OK, vpb.WriteNalUnit(&units, vp.VPCODEC_H264, vp.h264.H264_NAL_PPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE));
+    chip.sets_length = units.bit_pos / 8;
+}
+
+// --- pictures and helpers ----------------------------------------------------------
+
+/// A picture of the test's own memory, NV12 or I420: luma of `luma`, Cb
+/// of `blue`, Cr of `red`.
+const Picture = struct {
+    width: u32,
+    height: u32,
+    planes: []u8,
+    layout: u8,
+
+    fn make(width: u32, height: u32, layout: u8, luma: u8, blue: u8, red: u8) !Picture {
+        const planes = try allocator.alloc(u8, width * height * 3 / 2);
+        const pixels = width * height;
+        @memset(planes[0..pixels], luma);
+        if (layout == rtg.RTGYUV_NV12) {
+            var at = pixels;
+            while (at < planes.len) : (at += 2) {
+                planes[at] = blue;
+                planes[at + 1] = red;
+            }
+        } else {
+            @memset(planes[pixels..][0 .. pixels / 4], blue);
+            @memset(planes[pixels + pixels / 4 ..], red);
+        }
+        return .{ .width = width, .height = height, .planes = planes, .layout = layout };
+    }
+
+    fn free(picture: *Picture) void {
+        allocator.free(picture.planes);
+    }
+
+    fn frame(picture: *const Picture, time: i64) vc.VideoFrame {
+        const pixels = picture.width * picture.height;
+        const paired = picture.layout == rtg.RTGYUV_NV12;
+        return .{
+            .picture = .{
+                .y = picture.planes.ptr,
+                .cb = picture.planes[pixels..].ptr,
+                .cr = if (paired) null else picture.planes[pixels + pixels / 4 ..].ptr,
+                .y_pitch = picture.width,
+                .c_pitch = if (paired) picture.width else picture.width / 2,
+                .layout = picture.layout,
+            },
+            .width = picture.width,
+            .height = picture.height,
+            .time = time,
+        };
+    }
+};
+
+/// chip.vcodec opened as videocodec.library opens it.
+fn openModule(rig: *Rig) !*VCodecBase {
+    return @ptrCast(rig.sysLib().OpenLibrary(chip_init.LIBRARY_NAME, 1) orelse return error.NoModule);
+}
+
+/// A film of `count` frames written through videocodec.library's
+/// writer: which module wrote it, and what it counted.
+fn writeFilm(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32) !vc.VideoWriterInfo {
+    const vcb = rig.vcb;
+    var err: i32 = 0;
+    const film = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr(name) },
+        .{ .tag = vc.VCA_Width, .data = width },
+        .{ .tag = vc.VCA_Height, .data = height },
+        .{ .tag = vc.VCA_QP, .data = 30 },
+        .{ .tag = vc.VCA_KeyInterval, .data = 3 },
+        .{},
+    }, &err) orelse {
+        std.debug.print("OpenVideoWriter: {s}\n", .{vcb.VideoErrorText(err)});
+        return error.NoWriter;
+    };
+    var picture = try Picture.make(width, height, rtg.RTGYUV_I420, 90, 100, 150);
+    defer picture.free();
+    for (0..count) |_| {
+        const frame = picture.frame(0);
+        try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoFrame(film, &frame));
+    }
+    var info: vc.VideoWriterInfo = .{};
+    vcb.GetVideoWriterInfo(film, &info);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(film));
+    return info;
+}
+
+/// The units of a packet, each after its length in four bytes.
+fn unitsOf(packet: *const media.MediaPacket) h264sets.nal.Sized {
+    return .{ .data = packet.data.?[0..packet.size], .length_size = 4 };
+}
+
+const small: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .qp = 26, .key_interval = 3 };
+
+// --- the tests ---------------------------------------------------------------------
+
+test "chip.vcodec encodes nothing without video.resource, nor where its chip has no encoder: the writer takes h264.vcodec" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+    try testing.expectEqual(@as(u32, 8), vb.lib().revision);
+
+    // No video.resource.
+    var err: i32 = 0;
+    try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), vb.OpenVEncoder(&small, &err));
+    try testing.expectEqual(vc.VCERR_NOCODEC, err);
+    var written = try writeFilm(&rig, "WORK:none.mp4", 64, 48, 4);
+    try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+    try testing.expectEqual(vcodec.VCMOD_SOFTWARE, written.kind);
+    try testing.expectEqual(@as(u32, 4), written.packets);
+
+    // The ROM's, built for the host: its chip has no encoder.
+    const made = kexec.InitResident(kexec.SysBase, &host.video.video_resource_tag, null) orelse return error.NoResource;
+    const resource: *exec.Library = @ptrCast(@alignCast(made));
+    defer removeResource(resource);
+    try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), vb.OpenVEncoder(&small, &err));
+    try testing.expectEqual(vc.VCERR_NOCODEC, err);
+    written = try writeFilm(&rig, "WORK:rom.mp4", 64, 48, 4);
+    try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+}
+
+test "chip.vcodec over a chip whose headers it writes: the sets from what the chip says, a slice header a picture, NV12 and I420, units after their lengths, the end" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    // Settings the chip is not given.
+    var err: i32 = 0;
+    var refused = small;
+    refused.qp = 52;
+    try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), vb.OpenVEncoder(&refused, &err));
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, err);
+    refused = small;
+    refused.codec = vc.VCODEC_H265;
+    try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), vb.OpenVEncoder(&refused, &err));
+    try testing.expectEqual(vc.VCERR_NOCODEC, err);
+    try testing.expectEqual(@as(u32, 0), chip.opened);
+
+    const encoder = vb.OpenVEncoder(&small, &err) orelse return error.NoEncoder;
+    errdefer vb.CloseVEncoder(encoder);
+    try testing.expectEqual(vc.VCERR_OK, err);
+    try testing.expectEqual(@as(u32, video.VEFMT_NV12), chip.params.format);
+    try testing.expectEqual(video.VERC_CQP, chip.params.rate_control);
+    try testing.expectEqual(@as(u32, 26), chip.params.qp_i);
+    try testing.expectEqual(@as(u32, 26), chip.params.qp_p);
+    try testing.expectEqual(@as(u32, 3), chip.params.gop);
+    try testing.expectEqual(@as(u32, vcodec.VENC_PRESET_MEDIUM), chip.params.preset);
+    // Nothing fed at the open: the headers are written here.
+    try testing.expectEqual(@as(u32, 0), chip.fed_count);
+
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    try testing.expectEqual(@as(u32, 77), info.profile);
+    try testing.expectEqual(@as(u32, 31), info.level);
+    try testing.expectEqual(@as(u32, 0), info.delay);
+    // 48 rows: BT.601's.
+    try testing.expectEqual(@as(u8, 6), info.matrix);
+    try testing.expectEqual(@as(u8, 1), info.range);
+    try testing.expect(info.max_packet >= 1000);
+    // The avcC: the sequence of the size, cropped back, and CABAC.
+    const config = try h264sets.nal.AvcConfig.parse(info.config.?[0..info.config_size]);
+    try testing.expectEqual(@as(u8, 4), config.length_size);
+    try testing.expectEqual(@as(u8, 77), info.config.?[1]);
+    try testing.expectEqual(@as(u8, 31), info.config.?[3]);
+    var sets: h264sets.nal.AvcConfig.Units = .{ .data = config.data };
+    const sps_unit = (try sets.next()).?;
+    const pps_unit = (try sets.next()).?;
+    var rbsp: [256]u8 = undefined;
+    var bits = h264sets.bits.Bits.init(rbsp[0..h264sets.nal.unescape(sps_unit[1..], &rbsp)]);
+    var sps: vp.h264.H264Sps = .{};
+    _ = try h264sets.params.parseSps(&bits, &sps, .{});
+    try testing.expectEqual(@as(u32, 64), sps.croppedWidth());
+    try testing.expectEqual(@as(u32, 48), sps.croppedHeight());
+    try testing.expectEqual(@as(u8, 2), sps.poc_type);
+    try testing.expectEqual(@as(u32, 2), sps.time_scale / sps.num_units_in_tick / 25);
+    try testing.expectEqual(@as(u8, 8), pps_unit[0] & 0x1F);
+
+    var paired = try Picture.make(64, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer paired.free();
+    var planar = try Picture.make(64, 48, rtg.RTGYUV_I420, 80, 90, 100);
+    defer planar.free();
+    for (0..5) |number| {
+        const picture = if (number % 2 == 0) &paired else &planar;
+        const frame = picture.frame(@as(i64, @intCast(number)) * 40_000);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &frame));
+        const fed = chip.fed[number];
+        const key = number % 3 == 0;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, fed.kind);
+        try testing.expect(!fed.had_units);
+        try testing.expect(fed.slice_bits > 8);
+        // I420's chroma woven into pairs.
+        try testing.expectEqual(picture.planes[0], fed.luma);
+        try testing.expectEqual(@as(u8, if (number % 2 == 0) 60 else 90), fed.blue);
+        try testing.expectEqual(@as(u8, if (number % 2 == 0) 70 else 100), fed.red);
+
+        var packet: media.MediaPacket = .{};
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        try testing.expectEqual(frame.time, packet.pts);
+        try testing.expectEqual(frame.time, packet.dts);
+        try testing.expectEqual(@as(u32, 40_000), packet.duration);
+        try testing.expectEqual(@as(u32, @intCast(number)), packet.index);
+        // One unit, after its length: the slice NAL unit fed, and what the
+        // chip coded after it.
+        var units = unitsOf(&packet);
+        const unit = (try units.next()).?;
+        try testing.expectEqual(@as(?[]const u8, null), try units.next());
+        try testing.expectEqual(@as(u8, if (key) 0x65 else 0x41), unit[0]);
+        try testing.expectEqual(@as(usize, (fed.slice_bits + 7) / 8 + 2), unit.len);
+        try testing.expectEqualSlices(u8, &.{ 0xAB, 0xCD }, unit[unit.len - 2 ..]);
+        try testing.expectEqual(vc.VCERR_NEED_DATA, vb.ReceiveVEncoderPacket(encoder, &packet));
+    }
+
+    // A frame of another size, or of ten bits: refused, the film goes on.
+    var wide = try Picture.make(80, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer wide.free();
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderFrame(encoder, &wide.frame(200_000)));
+    var deep = paired.frame(200_000);
+    deep.picture.depth = 10;
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderFrame(encoder, &deep));
+
+    // The chip full: the frame is sent again once a packet is taken.
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &paired.frame(200_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &paired.frame(240_000)));
+    try testing.expectEqual(vc.VCERR_FULL, vb.SendVEncoderFrame(encoder, &paired.frame(280_000)));
+    try testing.expectEqual(@as(u32, 7), chip.fed_count);
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(@as(i64, 200_000), packet.pts);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &paired.frame(280_000)));
+    // The frame sent again is the eighth picture fed: a P picture.
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[6].kind);
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[7].kind);
+
+    // The end: the chip's stream ended, its packets out, then no more.
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, null));
+    try testing.expectEqual(@as(u32, 1), chip.flushes);
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(@as(i64, 240_000), packet.pts);
+    try testing.expectEqual(media.MPKT_KEY, packet.flags);
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(@as(i64, 280_000), packet.pts);
+    try testing.expectEqual(@as(u32, 0), packet.flags);
+    try testing.expectEqual(vc.VCERR_END, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(vc.VCERR_END, vb.SendVEncoderFrame(encoder, &paired.frame(320_000)));
+    vb.CloseVEncoder(encoder);
+    try testing.expectEqual(@as(u32, 1), chip.closed);
+}
+
+test "chip.vcodec over a chip that writes its own headers: the sets taken at the open, left out of the packets that repeat them, kept in those that do not" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = true };
+    try writeSets(&rig, &chip, 40);
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .rate_control = vcodec.VENC_RATE_AVERAGE, .bit_rate = 400_000, .preset = vcodec.VENC_PRESET_FASTEST };
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    try testing.expectEqual(video.VERC_ABR, chip.params.rate_control);
+    try testing.expectEqual(@as(u32, 400_000), chip.params.bit_rate);
+    try testing.expectEqual(@as(u32, video.VEPRESET_SPEED), chip.params.preset);
+    // Ten seconds' worth between key pictures.
+    try testing.expectEqual(@as(u32, 250), chip.params.gop);
+    // A black key picture fed at the open, the stream ended, its packet
+    // given back.
+    try testing.expectEqual(@as(u32, 1), chip.fed_count);
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[0].kind);
+    try testing.expectEqual(@as(u8, 16), chip.fed[0].luma);
+    try testing.expectEqual(@as(u8, 128), chip.fed[0].blue);
+    try testing.expectEqual(@as(u32, 1), chip.flushes);
+    for (chip.slots) |slot| try testing.expect(slot.state == .free);
+
+    // What the chip's sets say.
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    try testing.expectEqual(@as(u32, 100), info.profile);
+    try testing.expectEqual(@as(u32, 40), info.level);
+    try testing.expectEqual(@as(u8, 1), info.matrix);
+    try testing.expectEqual(@as(u8, 1), info.primaries);
+    try testing.expectEqual(@as(u8, 1), info.transfer);
+    try testing.expectEqual(@as(u8, 1), info.range);
+    try testing.expect(info.max_packet >= 1000 + chip.sets_length);
+    const config = try h264sets.nal.AvcConfig.parse(info.config.?[0..info.config_size]);
+    var sets: h264sets.nal.AvcConfig.Units = .{ .data = config.data };
+    var annexb: h264sets.nal.AnnexB = .{ .data = chip.sets[0..chip.sets_length] };
+    try testing.expectEqualSlices(u8, annexb.next().?, (try sets.next()).?);
+    try testing.expectEqualSlices(u8, annexb.next().?, (try sets.next()).?);
+
+    var picture = try Picture.make(64, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer picture.free();
+    var packet: media.MediaPacket = .{};
+    // The first frame starts the stream again: a key picture, its sets
+    // the avcC's and so left out.
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(0)));
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[1].kind);
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(media.MPKT_KEY, packet.flags);
+    try testing.expectEqual(@as(u32, 0), packet.index);
+    var units = unitsOf(&packet);
+    try testing.expectEqualSlices(u8, &.{ 0x65, 0xB8, 0x10 }, (try units.next()).?);
+    try testing.expectEqual(@as(?[]const u8, null), try units.next());
+
+    // The next the chip decides.
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(40_000)));
+    try testing.expectEqual(video.VEPIC_AUTO, chip.fed[2].kind);
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(@as(u32, 0), packet.flags);
+    units = unitsOf(&packet);
+    try testing.expectEqualSlices(u8, &.{ 0x41, 0x9A, 0x02 }, (try units.next()).?);
+
+    // A key picture whose sequence is not the avcC's: it stays, in front;
+    // the picture parameter set, the same, is left out.
+    try writeSets(&rig, &chip, 41);
+    chip.force_key = true;
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(80_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try testing.expectEqual(media.MPKT_KEY, packet.flags);
+    units = unitsOf(&packet);
+    annexb = .{ .data = chip.sets[0..chip.sets_length] };
+    try testing.expectEqualSlices(u8, annexb.next().?, (try units.next()).?);
+    try testing.expectEqualSlices(u8, &.{ 0x65, 0xB8, 0x10 }, (try units.next()).?);
+    try testing.expectEqual(@as(?[]const u8, null), try units.next());
+
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, null));
+    try testing.expectEqual(@as(u32, 2), chip.flushes);
+    try testing.expectEqual(vc.VCERR_END, vb.ReceiveVEncoderPacket(encoder, &packet));
+}
+
+test "the writer takes the chip's encoder first, and h264.vcodec for a film the chip refuses" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+
+    var written = try writeFilm(&rig, "WORK:chip.mp4", 64, 48, 5);
+    try testing.expectEqualStrings(chip_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+    try testing.expectEqual(vcodec.VCMOD_CHIP, written.kind);
+    try testing.expectEqual(@as(u32, chip_init.LIBRARY_REVISION), written.revision);
+    try testing.expectEqual(@as(u32, 77), written.profile);
+    try testing.expectEqual(@as(u32, 5), written.frames);
+    try testing.expectEqual(@as(u32, 5), written.packets);
+    try testing.expectEqual(@as(u32, 2), written.keys);
+    try testing.expectEqual(@as(u32, 1), chip.closed);
+    try testing.expectEqual(@as(u32, 1), chip.flushes);
+
+    // Wider than the chip takes: the software's.
+    chip.most_width = 32;
+    written = try writeFilm(&rig, "WORK:wide.mp4", 64, 48, 2);
+    try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+    try testing.expectEqual(@as(u32, 1), chip.opened);
+}

@@ -17,8 +17,10 @@ audiocodec.library decodes the sound. videoparse.library reads an H.264,
 H.265, VP9 or AV1 stream for the decoders that decode its samples, and
 writes an encoder's H.264, H.265 and AV1 headers. videocodec.library
 writes films as well: frames, or pictures of red, green and blue,
-encoded by a codec module - h264.vcodec H.264 in software - and put
-into an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
+encoded by a codec module - chip.vcodec H.264 on the chip's encoder
+where video.resource has one (an AMD graphics device's, the VideoCore's
+firmware on the Raspberry Pi 4B and the Compute Module 4), h264.vcodec
+H.264 in software - and put into an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
@@ -385,6 +387,26 @@ answered by every call after it and by `CloseVideoWriter`, which
 finishes the file with what it got. `GetVideoWriterInfo` says which
 module encodes, the stream's profile and level, and the frames,
 packets, key pictures and bytes written so far.
+
+The chip's encoder is tried first: chip.vcodec encodes H.264 through
+video.resource where the chip has an encoder - an AMD graphics device's
+video block on x86-64, the VideoCore's firmware on the Raspberry Pi 4B
+and the Compute Module 4 (see [Encoding on the chip](#encoding-on-the-chip)).
+Where it has none - the VisionFive 2, the Pi 5, QEMU - or the film is
+one the chip does not take (larger than it codes, a rate it does not
+hold), chip.vcodec opens no encoder, and h264.vcodec encodes the film
+in software; a program that writes films need not know which.
+chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
+pairs on the way - with a key picture every `VCA_KeyInterval` frames as
+h264.vcodec has them, and its packets are its pictures' units after
+their lengths, as the file holds them. On the AMD device it writes the
+stream's headers itself with videoparse.library from what the chip
+says it codes to - the rate and the colours in the sequence as
+h264.vcodec writes them - and the avcC from them; the VideoCore's
+firmware writes its own, so chip.vcodec codes one black picture when it
+opens and takes the avcC from that picture's parameter sets: the
+stream's profile, level and colours are what the firmware's sequence
+says. Its packets that repeat the avcC's sets leave them out.
 
 What the numbers mean is said in the stream and in the container alike,
 so a player shows the colours right: BT.709 at 720 rows and more,
@@ -835,6 +857,23 @@ feeding and receiving in turn keeps the chip busy; after
 `FlushVideoEncoder` it waits for every picture instead.
 
 ### What encodes what
+
+The VideoCore's firmware on the BCM2711 - the Raspberry Pi 4B and the
+Compute Module 4 - encodes H.264 (1.16), where the board's system tags
+list its queue (vchiq.resource): baseline, main and high - high without
+a profile asked for - CAVLC at `VEPRESET_SPEED` and with baseline,
+CABAC otherwise, levels up to 5.1, from 32 x 32 to 1920 x 1920 in whole
+macroblocks, from NV12 or I420; a quantiser for each kind of picture,
+or a bit rate from 25 kbit/s to 25 Mbit/s held on average (`VERC_ABR`)
+or picture by picture (`VERC_CBR`). It writes its own headers
+(`VEINFO_OWN_HEADERS`): a picture is fed without `slice` and `units`,
+and the sequence and picture parameter sets the firmware writes before
+each key picture come in front of that picture's units in its packet -
+`coded` is the picture's own bytes. Its packets are taken from the
+firmware as they come; `FlushVideoEncoder` hands it the end of the
+stream, and a picture fed after that starts the stream again, a key
+picture with its sets. The BCM2712 - the Pi 5, the Compute Module 5 -
+has no encoder.
 
 An AMD graphics device's video block encodes H.264 (1.15), on the queue
 its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8

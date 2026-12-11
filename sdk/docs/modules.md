@@ -377,6 +377,7 @@ flowchart TB
     m_bthid_device --> m_hid_library
     m_chip_vcodec --> m_rtg_library
     m_chip_vcodec --> m_video_resource
+    m_chip_vcodec --> m_videoparse_library
     m_clipboard_device --> m_dos_library
     m_clock_docklet --> m_dos_library
     m_commodities_library --> m_input_device
