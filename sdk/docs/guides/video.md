@@ -1093,7 +1093,8 @@ a profile asked for - CAVLC at `VEPRESET_SPEED` and with baseline,
 CABAC otherwise, levels up to 5.1, from 32 x 32 to 1920 x 1920 in whole
 macroblocks, from NV12 or I420; a quantiser for each kind of picture,
 or a bit rate from 25 kbit/s to 25 Mbit/s held on average (`VERC_ABR`)
-or picture by picture (`VERC_CBR`). It writes its own headers
+or picture by picture (`VERC_CBR`), every quantiser from 0 to 51 open
+to it. It writes its own headers
 (`VEINFO_OWN_HEADERS`): a picture is fed without `slice` and `units`,
 and the sequence and picture parameter sets the firmware writes before
 each key picture come in front of that picture's units in its packet -

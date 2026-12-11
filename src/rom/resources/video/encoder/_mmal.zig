@@ -586,6 +586,11 @@ pub const Session = struct {
                 const mode = if (params.rate_control == .average) mmal.VIDEO_RATECONTROL_VARIABLE else mmal.VIDEO_RATECONTROL_CONSTANT;
                 try session.required("the rate control", session.client.setParameter32(session.component, port, mmal.PARAMETER_RATECONTROL, mode));
                 try session.required("the bit rate", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_BIT_RATE, params.bit_rate));
+                // Every quantiser open to the rate: the firmware's own
+                // floor, 20, leaves a calm film under the rate it was
+                // given (6 of 8 Mbit/s for a 1080p one).
+                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT, 0);
+                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT, 51);
             },
         }
         const rate: mmal.Fraction = .{ .num = @intCast(params.rate_num), .den = @intCast(params.rate_den) };
@@ -2343,8 +2348,11 @@ test "open and feed: the messages to the firmware, laid out as MMAL has them" {
     const rate = fw.param(output, mmal.PARAMETER_VIDEO_FRAME_RATE).?;
     try testing.expectEqual(@as(u32, 16), rate.size);
     try testing.expectEqual([2]u32{ 25, 1 }, rate.value);
-    // A bit rate held: no QPs, and CABAC as the firmware has it.
-    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT));
+    // A bit rate held: every QP open to it, none to start from, and
+    // CABAC as the firmware has it.
+    try testing.expectEqual(@as(u32, 0), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT).?.value[0]);
+    try testing.expectEqual(@as(u32, 51), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT).?.value[0]);
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_INITIAL_QUANT));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC));
 
     // Enabled, the output's buffers handed over.
