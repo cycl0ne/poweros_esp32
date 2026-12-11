@@ -844,6 +844,9 @@ const Maker = struct {
         m.tag(30, 0, "ARTIST", "Hand");
         m.tag(0, 103, "NUMBER_OF_FRAMES", "6");
         m.tag(0, 103, "BPS", "1234");
+        // Counts left from a longer file this one was cut from.
+        m.tag(0, 104, "NUMBER_OF_FRAMES", "34333");
+        m.tag(0, 104, "NUMBER_OF_BYTES", "1428340266");
         m.end(tags);
 
         // The first cluster, its end where the next begins.
@@ -998,6 +1001,7 @@ test "Matroska by hand: lacing, header stripping, frames packed with zlib, sizes
     try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(file, 3, &track));
     try testing.expectEqual(media.MCODEC_OPUS, track.codec);
     try testing.expectEqualSlices(u8, &.{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 }, track.config.?[0..track.config_size]);
+    try testing.expectEqual(@as(u32, 0), track.packets);
     try testing.expectEqual(@as(u32, 312), track.delay);
     try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(file, 4, &track));
     try testing.expectEqual(media.MCODEC_VP9, track.codec);

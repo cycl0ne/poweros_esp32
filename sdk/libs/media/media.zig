@@ -141,7 +141,8 @@ pub const MediaTrack = extern struct {
     /// The track's number in the container, as it names it.
     id: u32 = 0,
     /// How many packets it has, 0 when that is not known: a Matroska file
-    /// says so only in the tags its muxer wrote.
+    /// says so only in the tags its muxer wrote - and is not believed
+    /// where those tags count more bytes than the file holds.
     packets: u32 = 0,
     /// The ticks a second the track counts its times in: its packets', and
     /// `delay` and `length`. A Matroska file's sound counts in its rate,
