@@ -48,6 +48,10 @@ const FakeMedia = struct {
     /// player on a process of its own does: the count of the place
     /// before it answered till then.
     late: bool = false,
+    /// A film's first picture put up a tenth of a second after it is
+    /// opened, as a player on a process of its own does: no picture
+    /// till then.
+    first_late: bool = false,
 
     const Film = struct {
         used: bool = false,
@@ -62,6 +66,8 @@ const FakeMedia = struct {
         pictures: u32 = 0,
         held: ?u32 = null,
         held_until: f64 = 0,
+        /// The clock's time its first picture is up at (`first_late`).
+        first_at: f64 = 0,
     };
 
     fn media(f: *FakeMedia) seam.Media {
@@ -85,7 +91,7 @@ const FakeMedia = struct {
         const film = for (&f.films) |*one| {
             if (!one.used) break one;
         } else return null;
-        film.* = .{ .used = true, .sound_only = sound_only, .pictures = if (sound_only) 0 else 1 };
+        film.* = .{ .used = true, .sound_only = sound_only, .pictures = if (sound_only or f.first_late) 0 else 1, .first_at = f.clock.t + 0.1 };
         info.* = if (sound_only)
             .{ .duration = 4, .sound = true }
         else
@@ -110,6 +116,7 @@ const FakeMedia = struct {
         const film = filmOf(handle);
         const length: f64 = if (film.sound_only) 4 else 10;
         const t = f.timeOf(film);
+        if (!film.sound_only and film.pictures == 0 and f.clock.t >= film.first_at) film.pictures = 1;
         if (film.playing and t >= length) {
             film.playing = false;
             film.at = length;
@@ -160,8 +167,14 @@ const Laid = struct {
     media: FakeMedia = undefined,
 
     fn init(laid: *Laid, html: []const u8, width: u32, height: u32, with_media: bool) !void {
+        return laid.initWith(html, width, height, with_media, false);
+    }
+
+    /// As `init`, a film's first picture put up after it is opened where
+    /// `first_late` says.
+    fn initWith(laid: *Laid, html: []const u8, width: u32, height: u32, with_media: bool, first_late: bool) !void {
         laid.* = .{ .doc = undefined, .page = undefined };
-        laid.media = .{ .clock = &laid.clock };
+        laid.media = .{ .clock = &laid.clock, .first_late = first_late };
         laid.doc = (try parse.parse(memory_mod.test_memory, html, .{})).doc;
         errdefer laid.doc.destroy();
         laid.page = try page_mod.Page.create(memory_mod.test_memory, &laid.doc.public, .{
@@ -370,6 +383,24 @@ test "a film moved while it stands: the picture of the new place, which its play
     try testing.expect(try laid.page.animate() > 0);
     try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
     // Up: the film drawn again, and nothing more asked for.
+    laid.clock.t = 0.12;
+    try testing.expectEqual(@as(u64, 0), try laid.page.animate());
+    try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);
+}
+
+test "a film's first picture, which its player puts up after the film is opened, drawn as it comes - not at the page's next change" {
+    var laid: Laid = undefined;
+    try laid.initWith(
+        \\<!DOCTYPE html><style>body { margin: 0 } video { display: block; width: 300px; height: 150px }</style>
+        \\<video id=f src=film.webm></video>
+    , 800, 600, true, true);
+    defer laid.deinit();
+    try testing.expectEqual(@as(u32, 0), laid.player("f").pictures);
+    // Not up yet: asked again a picture on.
+    laid.clock.t = 0.04;
+    try testing.expect(try laid.page.animate() > 0);
+    try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
+    // Up: the film drawn, and nothing more asked for.
     laid.clock.t = 0.12;
     try testing.expectEqual(@as(u64, 0), try laid.page.animate());
     try testing.expectEqual(page_mod.Redrawn.painted, laid.page.redrawn);

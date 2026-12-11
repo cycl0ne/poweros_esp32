@@ -284,7 +284,11 @@ pub const LIBRARY_VERSION = 1;
 /// against the user's languages; a page whose root is SVG's `svg` lays
 /// no ground; a page without HPA_Fetch still makes its `data:` pictures,
 /// so svg.datatype 1.18 hands a file's foreignObjects to it.
-pub const LIBRARY_REVISION = 59;
+/// 60: a film just had waits for its first picture as one moved waits
+/// for the picture of its new place, so a page laid out before the
+/// player puts it up draws it as it comes instead of showing the box
+/// empty until it is played.
+pub const LIBRARY_REVISION = 60;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
