@@ -18,6 +18,15 @@
 //! macroblock's samples follow on the byte, and the engine starts again
 //! after them (`restart`).
 //!
+//! A decision takes the interval of its bin without a branch on which
+//! one it is - a significance map's bins go either way too often for a
+//! branch to be foretold -, the context's next byte from one table
+//! (`transitions`), and renormalises by the range's leading zeros below
+//! nine bits. It runs without a safe build's checks (common.checked):
+//! its tables are indexed by a context's byte, below 128 as every byte
+//! the contexts are made and moved to is, and the range's top bits; the
+//! contexts by the standard's ctxIdx, below 1024.
+//!
 //! **The costs** are videoencode.library's (CabacBinCosts, by
 //! `VECABAC_RANGE`): a bin's bits are -log2 of its symbol's probability,
 //! the probability of the least probable symbol of a state taken as the
@@ -29,12 +38,36 @@
 
 const tables = @import("../tables.zig");
 const decoding = @import("../cabac.zig");
+const common = @import("../common.zig");
+
+const checked = common.checked;
 
 /// The contexts initialised for a slice (9.3.1.1): the decoder's own.
 pub const initContexts = decoding.initContexts;
 
 /// A bit in the units of the costs.
 pub const unit = 256;
+
+/// A context's next byte (pStateIdx and valMPS, 9.3.4.2's state
+/// transition) by its byte and the bin coded with it: after the more
+/// probable symbol the next state, up to 62; after the less probable
+/// transIdxLPS's, valMPS turned over at state 0.
+const transitions: [128][2]u8 = blk: {
+    var table: [128][2]u8 = undefined;
+    for (0..128) |byte| {
+        const state: usize = byte >> 1;
+        const most: usize = byte & 1;
+        for (0..2) |bin| {
+            if (bin == most) {
+                table[byte][bin] = @intCast((@as(usize, @min(state + 1, 62)) << 1) | most);
+            } else {
+                const next_most: usize = if (state == 0) 1 - most else most;
+                table[byte][bin] = @intCast((@as(usize, tables.trans_lps[state]) << 1) | next_most);
+            }
+        }
+    }
+    break :blk table;
+};
 
 pub const Engine = struct {
     out: []u8,
@@ -94,26 +127,20 @@ pub const Engine = struct {
         engine.at += 1;
     }
 
-    /// EncodeDecision (9.3.4.2) with the context `ctx`.
+    /// EncodeDecision (9.3.4.2) with the context `ctx`. After the more
+    /// probable symbol the range is 128 or more, so one place at most.
     pub inline fn decision(engine: *Engine, ctx: *u8, bin: u1) void {
+        @setRuntimeSafety(checked);
         engine.bins += 1;
-        const state = ctx.* >> 1;
-        const most: u1 = @intCast(ctx.* & 1);
-        const lps: u32 = tables.range_lps[state][(engine.range >> 6) & 3];
-        engine.range -= lps;
-        var shift: u5 = 0;
-        if (bin == most) {
-            ctx.* = (@as(u8, @min(state + 1, 62)) << 1) | most;
-            if (engine.range >= 256) return;
-            shift = 1;
-        } else {
-            engine.low += engine.range;
-            engine.range = lps;
-            const next_most: u8 = if (state == 0) 1 - @as(u8, most) else most;
-            ctx.* = (tables.trans_lps[state] << 1) | next_most;
-            shift = @intCast(@clz(engine.range) - 23);
-        }
-        engine.range <<= shift;
+        const byte = ctx.*;
+        const lps: u32 = tables.range_lps[byte >> 1][(engine.range >> 6) & 3];
+        const rest = engine.range - lps;
+        const least = bin != @as(u1, @truncate(byte));
+        engine.low += if (least) rest else 0;
+        const range = if (least) lps else rest;
+        ctx.* = transitions[byte][bin];
+        const shift: u5 = @intCast(@clz(range) - 23);
+        engine.range = range << shift;
         engine.low <<= shift;
         engine.queue += shift;
         if (engine.queue >= 0) engine.putByte();
@@ -182,6 +209,7 @@ pub const Coder = struct {
     ctx: [1024]u8 = undefined,
 
     pub inline fn decision(coder: *Coder, index: usize, bin: u1) void {
+        @setRuntimeSafety(checked);
         coder.engine.decision(&coder.ctx[index], bin);
     }
     pub inline fn bypass(coder: *Coder, bin: u1) void {

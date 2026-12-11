@@ -262,8 +262,11 @@ pub fn Layer(comptime Sink: type) type {
         /// the significant levels and of the last, then each level from
         /// the last back - its magnitude less one as UEG0 with a prefix to
         /// 14, in contexts by the levels of 1 and larger met so far, and
-        /// its sign.
+        /// its sign. Without a safe build's checks (common.checked): the
+        /// levels are read below their length, the 8x8 maps' tables below
+        /// 63 and the contexts' bases by `cat`, one of the 14 kinds.
         pub fn block(sink: *Sink, levels: []const i32, cat: u8, cbf_ctx: ?usize) void {
+            @setRuntimeSafety(common.checked);
             const max: u32 = @intCast(levels.len);
             var last: u32 = 0;
             var count: u32 = 0;
