@@ -29,7 +29,9 @@
 //! frame is filtered with the best; then the tile is written from the
 //! records (syntax.zig), its CDFs adapting as the decoder's do. Under an
 //! average bit rate a frame that takes more than the decoder's buffer
-//! holds is coded again, coarser (`encode`).
+//! holds is coded again, coarser, and so is a new scene's first inter
+//! frame that took far more than the rate control expected, at the
+//! qindex its own bits call for (`encode`, RateAgain).
 //!
 //! Memory is the caller's (`Env`), most of it made when the encoder is:
 //! two frames - the one being coded and its reference, which swap - the
@@ -502,14 +504,17 @@ pub const Encoder = struct {
     /// `frame` the header to write before them. The frame is then the
     /// next one's reference.
     ///
-    /// Under an average bit rate a frame that takes more bits than the
-    /// buffer holds is coded again, coarser, until it fits or is at the
-    /// coarsest qindex.
+    /// Under an average bit rate the first inter frame after a cut that
+    /// took far more bits than expected is coded once more, at the qindex
+    /// its bits call for (RateAgain), and a frame that takes more bits than
+    /// the buffer holds is coded again, coarser, until it fits or is at
+    /// the coarsest qindex.
     pub fn encode(enc: *Encoder, out: []u8) Error!Coded {
         const plan = enc.plan orelse return error.NoPicture;
         enc.plan = null;
         const framing = enc.framing[@intFromEnum(plan.kind)];
         var coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
+        if (enc.veb.RateAgain(&enc.control, coded.bytes * 8 + framing, stepOf(@intCast(enc.control.quantiser)))) coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
         while (!enc.veb.RateFits(&enc.control, coded.bytes * 8 + framing)) {
             if (!enc.veb.RateCoarser(&enc.control)) break;
             coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);

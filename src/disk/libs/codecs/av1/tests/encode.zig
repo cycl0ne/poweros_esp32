@@ -7,7 +7,8 @@
 //! encoder's reconstruction byte for byte; and the quality and the sizes
 //! are what the cases say: key frames alone, `rows.h264`'s pictures as
 //! inter frames against key frames alone, a cut coded as a key frame,
-//! and ten seconds of them at an average bit rate.
+//! ten seconds of them at an average bit rate, and a still scene, then a
+//! busy one, whose first inter frame is coded again (RateAgain).
 //!
 //! qindexes 56, 107 and 150 have the quantiser steps of H.264's QPs 22,
 //! 28 and 34 (the AC step over 8 against 0.625 times 2 to the QP over
@@ -42,6 +43,8 @@ pub const Coded = struct {
     /// encoder said of it.
     reconstructions: []Picture = &.{},
     frames: []av1.EncoderCoded = &.{},
+    /// The qindex each frame was planned at, before it was coded.
+    planned: []u8 = &.{},
     /// The temporal units' bytes, all together, in bits.
     bits: usize = 0,
     /// The least PSNR of a frame, of luma and of either chroma plane;
@@ -55,6 +58,7 @@ pub const Coded = struct {
         for (coded.reconstructions) |*frame| frame.free();
         allocator.free(coded.reconstructions);
         allocator.free(coded.frames);
+        allocator.free(coded.planned);
         coded.ivf.deinit(allocator);
     }
 };
@@ -137,12 +141,14 @@ pub fn codeWith(vpb: *VideoParseBase, sources: []const Picture, options: av1.Enc
         coded.reconstructions = &.{};
     }
     coded.frames = try allocator.alloc(av1.EncoderCoded, sources.len);
+    coded.planned = try allocator.alloc(u8, sources.len);
     const tile = try allocator.alloc(u8, enc.mostBytes());
     defer allocator.free(tile);
     var luma_total: f64 = 0;
     for (sources, 0..) |*source, index| {
         const picture = source.yuv();
         const plan = try enc.begin(&picture);
+        coded.planned[index] = plan.qindex;
         const frame = try enc.encode(tile);
         try testing.expectEqual(@as(u32, 0), frame.mismatches);
         coded.frames[index] = frame;
@@ -394,6 +400,36 @@ test "a cut is coded as a key frame, the same picture after it and half a pictur
     try decodeAll(vpb, &coded, 96, 64);
     const kinds = [_]av1.EncoderKind{ .key, .key, .inter, .inter };
     for (coded.frames, kinds) |frame, kind| try testing.expectEqual(kind, frame.kind);
+}
+
+test "a still scene, then a busy one: the busy scene's first inter frame, far dearer than the still scene taught the model, is the one coded again, coarser; decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |e| std.debug.panic("down: {}", .{e});
+    const vpb = rig.vpb;
+    var real: [24]Picture = undefined;
+    try pictures.rowsPictures(vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    const still = try pictures.madeUp(.gradient, 128, 128, 1);
+    defer still.free();
+    // A second of the gradient, then a second of the clip.
+    const moving = try sequence(&real, 25);
+    defer allocator.free(moving);
+    var frames: [50]Picture = undefined;
+    @memset(frames[0..25], still);
+    @memcpy(frames[25..], moving);
+    // A rate at which the busy scene's frames need a far coarser qindex
+    // than the still scene's.
+    const bit_rate = 40_000;
+    // Ten seconds' buffer: no frame is coded again to fit it.
+    var coded = try codeWith(vpb, &frames, .{ .width = 128, .height = 128, .gop = 250, .rate_control = .average, .bit_rate = bit_rate, .buffer_bits = 10 * bit_rate });
+    defer coded.free();
+    try decodeAll(vpb, &coded, 128, 128);
+    try testing.expectEqual(av1.EncoderKind.key, coded.frames[25].kind);
+    for (coded.frames, coded.planned, 0..) |frame, planned, index| {
+        try testing.expectEqual(index == 26, frame.qindex != planned);
+    }
+    try testing.expect(coded.frames[26].qindex >= coded.planned[26] + 24);
 }
 
 test "an average bit rate over ten seconds lands within 3%, the buffer neither dry nor full; decoded as reconstructed" {
