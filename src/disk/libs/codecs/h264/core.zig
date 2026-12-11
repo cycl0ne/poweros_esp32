@@ -59,6 +59,5 @@ test {
     _ = @import("encode/rates.zig");
     _ = @import("encode/motion.zig");
     _ = @import("encode/inter.zig");
-    _ = @import("encode/rate.zig");
     _ = @import("encode/encoder.zig");
 }

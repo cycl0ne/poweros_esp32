@@ -17,6 +17,7 @@ const headers = @import("headers.zig");
 const clip = @import("clip.zig");
 const encode = @import("encode.zig");
 const test_options = @import("test_options");
+const videoencode = @import("videoencode");
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 const Frame = encode.Frame;
 
@@ -45,16 +46,25 @@ fn waves(width: u32, height: u32, shift: [2]i32) !Frame {
     return frame;
 }
 
+/// videoencode.library laid out on the host, for as long as an encoder
+/// is.
+const HostLibrary = struct { bytes: [videoencode.host_size]u8 align(8) = undefined };
+
 /// An encoder for pictures of `options`, and the stream it makes.
 const Run = struct {
     enc: *h264.Encoder,
+    library: *HostLibrary,
     coded: encode.Coded = .{},
     made: usize = 0,
 
     fn start(options: h264.EncoderOptions, count: usize, env: h264.Env) !Run {
-        const enc = try h264.Encoder.create(env, options);
+        const library = try allocator.create(HostLibrary);
+        errdefer allocator.destroy(library);
+        var with_library = options;
+        with_library.veb = videoencode.makeOnHost(&library.bytes);
+        const enc = try h264.Encoder.create(env, with_library);
         errdefer enc.destroy();
-        var run: Run = .{ .enc = enc };
+        var run: Run = .{ .enc = enc, .library = library };
         run.coded.reconstructions = try allocator.alloc(Frame, count);
         errdefer allocator.free(run.coded.reconstructions);
         run.coded.pictures = try allocator.alloc(h264.EncoderCoded, count);
@@ -78,6 +88,7 @@ const Run = struct {
         allocator.free(run.coded.pictures);
         run.coded.stream.deinit(allocator);
         run.enc.destroy();
+        allocator.destroy(run.library);
     }
 
     /// The stream decoded: each picture as it was reconstructed.

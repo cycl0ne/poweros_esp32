@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! h264.vcodec's encoder: frames in, H.264 packets out, through the
-//! encoder built in as `h264core` (encode/encoder.zig) and the header
-//! writers of videoparse.library.
+//! encoder built in as `h264core` (encode/encoder.zig), which weighs its
+//! choices with videoencode.library, and the header writers of
+//! videoparse.library.
 //!
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
 //! options: a constant QP, a quality made a QP, or an average bit rate
@@ -68,8 +69,10 @@ const media = sdk.media;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const vp = sdk.videoparse;
+const ve = sdk.videoencode;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const h264 = @import("h264core");
 const module = @import("../module.zig");
 const Base = module.Base;
@@ -97,6 +100,7 @@ const first_packet_room = 64 * 1024;
 const Encoder = struct {
     sys: *ExecBase,
     vpb: *VideoParseBase,
+    veb: *VideoEncodeBase,
     core: *h264.Encoder,
     width: u32,
     height: u32,
@@ -212,20 +216,28 @@ fn optionsOf(params: *const vcodec.VEncParams) ?h264.EncoderOptions {
 fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.VCodecEncoder {
     if (params.codec != vc.VCODEC_H264) return failed(code, vc.VCERR_NOCODEC);
     if (!levelKnown(params.level)) return failed(code, vc.VCERR_UNSUPPORTED);
-    const options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
+    var options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
     const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
     if (lib.revision < writing_revision and lib.version == 1) {
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOCODEC);
     }
     const vpb: *VideoParseBase = @ptrCast(lib);
+    const encode_lib = sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse {
+        sys.CloseLibrary(lib);
+        return failed(code, vc.VCERR_NOCODEC);
+    };
+    const veb: *VideoEncodeBase = @ptrCast(encode_lib);
+    options.veb = veb;
     const env: h264.Env = .{ .ctx = @ptrCast(sys), .alloc = Memory.alloc, .free = Memory.free };
     const core = h264.Encoder.create(env, options) catch |failure| {
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, if (failure == error.NoMemory) vc.VCERR_NOMEMORY else vc.VCERR_UNSUPPORTED);
     };
     const memory = sys.AllocVec(@sizeOf(Encoder), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
         core.destroy();
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOMEMORY);
     };
@@ -233,6 +245,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     const rbsp = sys.AllocVec(rbsp_room, exec.MEMF_ANY) orelse {
         sys.FreeVec(memory);
         core.destroy();
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOMEMORY);
     };
@@ -241,6 +254,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     enc.* = .{
         .sys = sys,
         .vpb = vpb,
+        .veb = veb,
         .core = core,
         .width = params.width,
         .height = params.height,
@@ -340,8 +354,8 @@ fn writeHeaders(enc: *Encoder) i32 {
     };
 }
 
-/// The encoder freed, with its workers, its buffers and
-/// videoparse.library.
+/// The encoder freed, with its workers, its buffers, videoparse.library
+/// and videoencode.library.
 pub fn CloseVEncoder(_: *Base, encoder: ?*vcodec.VCodecEncoder) void {
     close(of(encoder orelse return));
 }
@@ -352,6 +366,7 @@ fn close(enc: *Encoder) void {
     // worked on goes.
     enc.team.stop();
     enc.core.destroy();
+    sys.CloseLibrary(enc.veb.lib());
     sys.CloseLibrary(enc.vpb.lib());
     sys.FreeVec(enc.rbsp);
     sys.FreeVec(enc.unit);

@@ -2,7 +2,7 @@
 //! The motion search of one partition: the vector, in quarter samples,
 //! whose prediction from the reference picture costs least - its
 //! distortion plus lambda times the bits of its difference from the
-//! predicted vector (cost.zig, rates.zig).
+//! predicted vector (rates.zig).
 //!
 //! **The reference** is read from `Reference`: its whole samples and the
 //! three half samples between them - across, down and in the middle -
@@ -13,24 +13,27 @@
 //! prediction the decoder will make, without a block's interpolation for
 //! each vector weighed.
 //!
-//! **Whole samples first.** The candidates - the predicted vector, the
+//! **The search** is videoencode.library's (MotionSearch), described
+//! here: whole samples first - the candidates, the predicted vector, the
 //! vectors of the neighbours, of the same place in the picture before,
-//! of the partition's larger shape, and zero - are each rounded to a
-//! whole sample and weighed by their SAD. From the best a hexagon of six
+//! of the partition's larger shape, and zero, are each rounded to a
+//! whole sample and weighed by their SAD; from the best a hexagon of six
 //! points two samples out is stepped while one of them is better - at
 //! most `Effort.steps` times - then the four points one sample out.
-//!
-//! **Then the half and the quarter samples**: the eight points around
-//! the best whole sample half a sample out, then the eight around the
-//! best of those a quarter out, each weighed by its SATD - or, without
-//! `Effort.sub_square`, the four beside it each time.
+//! Then the half and the quarter samples: the eight points around the
+//! best whole sample half a sample out, then the eight around the best
+//! of those a quarter out, each weighed by its SATD - or, without
+//! `Effort.sub_square`, the four beside it each time. The fractions are
+//! the lattice of the planes below (`lattice`), as `predict` makes them.
 //!
 //! A vector is kept inside `Search.least` and `Search.most`, which hold
 //! a block within a macroblock of the picture's edge and the vertical
 //! range of the stream's level.
 
+const sdk = @import("sdk");
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const inter = @import("../inter.zig");
-const cost = @import("cost.zig");
 const Rates = @import("rates.zig").Rates;
 
 /// A picture's luma plane as the decoder's interpolation reads it.
@@ -209,10 +212,22 @@ const quarters = [16]Source{
     .{ .first = .{ 2, 1, 0 }, .second = .{ 1, 0, 1 } }, // r
 };
 
-/// What a search works in: a block's samples at a quarter position.
+/// The quarter positions as the search's lattice: the planes and the
+/// offsets of `quarters`.
+const lattice: ve.VeLattice = blk: {
+    var made: ve.VeLattice = undefined;
+    for (quarters, 0..) |source, index| {
+        made[index][0] = .{ .plane = @intCast(source.first[0]), .x = source.first[1], .y = source.first[2], .used = 1 };
+        made[index][1] = if (source.second) |second| .{ .plane = @intCast(second[0]), .x = second[1], .y = second[2], .used = 1 } else .{};
+    }
+    break :blk made;
+};
+
+/// What a search works in: a block's samples at a quarter position, at
+/// the library's stride for its means and at `most` for `predict`'s.
 /// Kept by the encoder rather than on the stack.
 pub const Work = struct {
-    narrow: [most * most]u8 = undefined,
+    narrow: [ve.VEWORK_STRIDE * most]u8 = undefined,
 };
 
 /// What a search may do, by the encoder's speed.
@@ -226,6 +241,8 @@ pub const Effort = struct {
 
 /// One partition's search.
 pub const Search = struct {
+    /// What the search is made by.
+    veb: *VideoEncodeBase,
     /// The reference picture's luma.
     reference: *const Reference,
     /// The partition's samples in the picture being coded.
@@ -255,9 +272,13 @@ pub const Found = struct {
     cost: u32 = 0xFFFF_FFFF,
 };
 
-const hexagon = [6][2]i32{ .{ -2, 0 }, .{ 2, 0 }, .{ -1, -2 }, .{ 1, -2 }, .{ -1, 2 }, .{ 1, 2 } };
-const diamond = [4][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } };
-const square = [8][2]i32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
+const hexagon = [6][2]i8{ .{ -2, 0 }, .{ 2, 0 }, .{ -1, -2 }, .{ 1, -2 }, .{ -1, 2 }, .{ 1, 2 } };
+const diamond = [4][2]i8{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } };
+const square = [8][2]i8{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
+
+/// The most candidates a search starts from besides the predicted
+/// vector: inter.zig's list holds no more.
+const most_candidates = 16;
 
 /// The bounds of the vectors of a partition at (`x`, `y`), `width` by
 /// `height`, in a picture `plane_width` by `plane_height`: its block at
@@ -274,94 +295,67 @@ pub fn bounds(x: i32, y: i32, width: u32, height: u32, plane_width: i32, plane_h
 }
 
 /// The best vector of `search`, from the `candidates` (quarter samples,
-/// any number, repeats allowed).
+/// at most `most_candidates`, repeats allowed): the predicted vector
+/// first, then each candidate. The planes are read without the clamp
+/// `predict` takes: a vector within the bounds reaches no further out
+/// than the margin, and past the picture's edge every column - and
+/// every row - is the one at the edge's.
 pub fn find(search: *const Search, candidates: []const [2]i32) Found {
-    // Whole samples, by SAD.
-    var best: [2]i32 = whole(search, search.predicted);
-    var best_cost = sadCost(search, best);
-    for (candidates) |candidate| {
-        const mv = whole(search, candidate);
-        if (mv[0] == best[0] and mv[1] == best[1]) continue;
-        const value = sadCost(search, mv);
-        if (value < best_cost) {
-            best_cost = value;
-            best = mv;
-        }
-    }
-    var steps: u32 = 0;
-    while (steps < search.effort.steps) : (steps += 1) {
-        const moved = step(search, &hexagon, 4, &best, &best_cost);
-        if (!moved) break;
-    }
-    while (step(search, &diamond, 4, &best, &best_cost)) {}
-
-    // Half and quarter samples, by SATD.
-    var found: Found = .{ .mv = best, .cost = satdCost(search, best) };
-    for ([2]i32{ 2, 1 }) |distance| {
-        const centre = found.mv;
-        const around: []const [2]i32 = if (search.effort.sub_square) &square else &diamond;
-        for (around) |offset| {
-            const mv: [2]i32 = .{ centre[0] + offset[0] * distance, centre[1] + offset[1] * distance };
-            if (!inside(search, mv)) continue;
-            const value = satdCost(search, mv);
-            if (value < found.cost) found = .{ .mv = mv, .cost = value };
-        }
-    }
-    return found;
+    var starts: [1 + most_candidates][2]i32 = undefined;
+    starts[0] = search.predicted;
+    const count = @min(candidates.len, most_candidates);
+    @memcpy(starts[1..][0..count], candidates[0..count]);
+    const effort = search.effort;
+    const stages = [2]ve.VeMotionStage{
+        .{ .points = &hexagon, .count = hexagon.len, .scale = 4, .rounds = effort.steps, .flags = 0 },
+        .{ .points = &diamond, .count = diamond.len, .scale = 4, .rounds = ve.VEROUNDS_UNTIL_STILL, .flags = 0 },
+    };
+    const around: []const [2]i8 = if (effort.sub_square) &square else &diamond;
+    const fine = [2]ve.VeMotionStage{
+        .{ .points = around.ptr, .count = @intCast(around.len), .scale = 2, .rounds = 1, .flags = 0 },
+        .{ .points = around.ptr, .count = @intCast(around.len), .scale = 1, .rounds = 1, .flags = 0 },
+    };
+    const reference = search.reference;
+    var planes: [4]?[*]const u8 = undefined;
+    for (&planes, 0..) |*plane, which| plane.* = reference.at(which, search.x, search.y);
+    const rates = search.rates.vectorRates(search.predicted, search.lambda);
+    const description: ve.VeMotionSearch = .{
+        .source = search.source,
+        .source_stride = search.stride,
+        .planes = planes,
+        .plane_stride = reference.stride,
+        .starts = &starts,
+        .stages = &stages,
+        .fine_stages = &fine,
+        .lattice = &lattice,
+        .predict = null,
+        .rates = &rates,
+        .rate_hook = null,
+        .work = &search.work.narrow,
+        .width = search.width,
+        .height = search.height,
+        .unit_shift = 2,
+        .least = search.least,
+        .most = search.most,
+        .start_count = @intCast(1 + count),
+        .stage_count = stages.len,
+        .fine_count = fine.len,
+        .fine_metric = ve.VEDIST_SATD4,
+        .range = 0,
+        .weight = 16,
+        .flags = 0,
+    };
+    var found: ve.VeMotionFound = .{};
+    search.veb.MotionSearch(&description, &found);
+    return .{ .mv = found.mv, .cost = found.cost };
 }
 
 /// The distortion of the prediction of `search` at `mv` - its SATD in
 /// sixteenths, without the vector's bits: what P_Skip's prediction is
 /// weighed by against `find`'s.
 pub fn distortion(search: *const Search, mv: [2]i32) u32 {
-    return satdCost(search, mv) - mvCost(search, mv);
-}
-
-/// One round of a pattern around `best`, `scale` quarter samples a unit:
-/// whether a point of it was better, and then that point.
-fn step(search: *const Search, pattern: []const [2]i32, scale: i32, best: *[2]i32, best_cost: *u32) bool {
-    const centre = best.*;
-    var moved = false;
-    for (pattern) |offset| {
-        const mv: [2]i32 = .{ centre[0] + offset[0] * scale, centre[1] + offset[1] * scale };
-        if (!inside(search, mv)) continue;
-        const value = sadCost(search, mv);
-        if (value < best_cost.*) {
-            best_cost.* = value;
-            best.* = mv;
-            moved = true;
-        }
-    }
-    return moved;
-}
-
-fn inside(search: *const Search, mv: [2]i32) bool {
-    return mv[0] >= search.least[0] and mv[0] <= search.most[0] and mv[1] >= search.least[1] and mv[1] <= search.most[1];
-}
-
-/// `mv` rounded to the nearest whole sample within the bounds.
-fn whole(search: *const Search, mv: [2]i32) [2]i32 {
-    var rounded: [2]i32 = undefined;
-    for (0..2) |axis| {
-        const least = (search.least[axis] + 3) & ~@as(i32, 3);
-        const largest = search.most[axis] & ~@as(i32, 3);
-        rounded[axis] = @max(least, @min(largest, (mv[axis] + 2) & ~@as(i32, 3)));
-    }
-    return rounded;
-}
-
-fn mvCost(search: *const Search, mv: [2]i32) u32 {
-    return (search.lambda * search.rates.mvdBits(.{ mv[0] - search.predicted[0], mv[1] - search.predicted[1] })) >> 4;
-}
-
-fn sadCost(search: *const Search, mv: [2]i32) u32 {
-    const samples = search.reference.at(0, search.x + (mv[0] >> 2), search.y + (mv[1] >> 2));
-    return cost.sad(search.source, search.stride, samples, search.reference.stride, search.width, search.height) * 16 + mvCost(search, mv);
-}
-
-fn satdCost(search: *const Search, mv: [2]i32) u32 {
     const samples, const stride = predict(search.reference, search.work, search.x, search.y, mv, search.width, search.height);
-    return cost.satd(search.source, search.stride, samples, stride, search.width, search.height) * 16 + mvCost(search, mv);
+    return search.veb.BlockDistortion(ve.VEDIST_SATD4, search.source, search.stride, samples, stride, search.width, search.height) * 16;
 }
 
 /// The luma prediction of the block at (`x`, `y`) by `mv`, as the decoder
@@ -388,7 +382,7 @@ pub fn predict(reference: *const Reference, work: *Work, x: i32, y: i32, mv: [2]
 }
 
 /// The rounded mean of two blocks' rows, `most` samples a row out.
-inline fn meanRows(comptime lanes: usize, first: [*]const u8, second: [*]const u8, stride: usize, out: *[most * most]u8, height: u32) void {
+inline fn meanRows(comptime lanes: usize, first: [*]const u8, second: [*]const u8, stride: usize, out: [*]u8, height: u32) void {
     for (0..height) |row| {
         const one: @Vector(lanes, u8) = (first + row * stride)[0..lanes].*;
         const other: @Vector(lanes, u8) = (second + row * stride)[0..lanes].*;
@@ -403,6 +397,7 @@ inline fn meanRows(comptime lanes: usize, first: [*]const u8, second: [*]const u
 
 const std = @import("std");
 const testing = std.testing;
+const videoencode = @import("videoencode");
 
 /// A picture of smooth detail - sums of slow waves - so that every
 /// position, the half and quarter ones too, predicts differently.
@@ -474,6 +469,9 @@ test "a block moved by whole, half and quarter samples is found where the interp
     const plane: Plane = .{ .data = &picture, .stride = test_width, .width = test_width, .height = test_height };
     var work: Work = .{};
     const rates = Rates.cavlc(false);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    const veb = videoencode.makeOnHost(&library);
+    const lambda: u32 = @intFromFloat(@round(@sqrt(veb.QpLambda(20, 0.85)) * 16.0));
     // Each source is the decoder's own prediction at a vector: the search
     // must come back to it, from a predicted vector elsewhere, however
     // few steps it may take - and with the four points beside a half or
@@ -486,6 +484,7 @@ test "a block moved by whole, half and quarter samples is found where the interp
             decoderPrediction(plane, 24, 16, truth, 16, 16, &made);
             const limits = bounds(24, 16, 16, 16, test_width, test_height, 512);
             const search: Search = .{
+                .veb = veb,
                 .reference = &reference,
                 .source = &made,
                 .stride = most,
@@ -494,7 +493,7 @@ test "a block moved by whole, half and quarter samples is found where the interp
                 .width = 16,
                 .height = 16,
                 .predicted = .{ 0, 0 },
-                .lambda = cost.lambda[20],
+                .lambda = lambda,
                 .rates = &rates,
                 .least = limits.least,
                 .most = limits.most,
@@ -503,7 +502,8 @@ test "a block moved by whole, half and quarter samples is found where the interp
             };
             const found = find(&search, &.{});
             try testing.expectEqual(truth, found.mv);
-            try testing.expectEqual(mvCost(&search, truth), found.cost);
+            const bits = rates.mvdBits(.{ truth[0] - search.predicted[0], truth[1] - search.predicted[1] });
+            try testing.expectEqual((lambda * bits) >> 4, found.cost);
         }
     }
 }

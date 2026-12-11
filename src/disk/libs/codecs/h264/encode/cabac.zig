@@ -18,13 +18,14 @@
 //! macroblock's samples follow on the byte, and the engine starts again
 //! after them (`restart`).
 //!
-//! **The costs** (`entropy`): a bin's bits are -log2 of its symbol's
-//! probability, the probability of the least probable symbol of a state
-//! taken as the mean of codIRangeLPS over the four quarters of the range,
-//! each against the range's middle. In 1/256 of a bit, by the context's
-//! byte with the bin's value folded into its low bit: `entropy[ctx ^ bin]`.
-//! `Estimate` adds a macroblock's bins up so, with the contexts held
-//! still, and `Coder` codes them, the contexts moving on.
+//! **The costs** are videoencode.library's (CabacBinCosts, by
+//! `VECABAC_RANGE`): a bin's bits are -log2 of its symbol's probability,
+//! the probability of the least probable symbol of a state taken as the
+//! mean of codIRangeLPS over the four quarters of the range, each against
+//! the range's middle. In 1/256 of a bit, by the context's byte with the
+//! bin's value folded into its low bit: `costs[ctx ^ bin]`. `Estimate`
+//! adds a macroblock's bins up so, with the contexts held still, and
+//! `Coder` codes them, the contexts moving on.
 
 const tables = @import("../tables.zig");
 const decoding = @import("../cabac.zig");
@@ -32,25 +33,7 @@ const decoding = @import("../cabac.zig");
 /// The contexts initialised for a slice (9.3.1.1): the decoder's own.
 pub const initContexts = decoding.initContexts;
 
-/// The bits of a bin in 1/256 of a bit, by `context ^ bin`: an even index
-/// for the most probable symbol, an odd one for the least.
-pub const entropy: [128]u16 = blk: {
-    @setEvalBranchQuota(20_000);
-    var table: [128]u16 = undefined;
-    for (0..64) |state| {
-        var least: f64 = 0;
-        for (0..4) |quarter| {
-            const lps: f64 = @floatFromInt(tables.range_lps[state][quarter]);
-            least += lps / (288.0 + 64.0 * @as(f64, @floatFromInt(quarter)));
-        }
-        least /= 4;
-        table[2 * state] = @intFromFloat(@round(-@log2(1.0 - least) * 256.0));
-        table[2 * state + 1] = @intFromFloat(@round(-@log2(least) * 256.0));
-    }
-    break :blk table;
-};
-
-/// A bin costs this many units of `entropy` a bit.
+/// A bit in the units of the costs.
 pub const unit = 256;
 
 pub const Engine = struct {
@@ -212,10 +195,13 @@ pub const Coder = struct {
 /// The bits bins would take with contexts held still, in 1/256 of a bit.
 pub const Estimate = struct {
     ctx: *const [1024]u8,
+    /// A bin's bits by `context ^ bin`: an even index for the most
+    /// probable symbol, an odd one for the least.
+    costs: *const [128]u32,
     bits: u32 = 0,
 
     pub inline fn decision(estimate: *Estimate, index: usize, bin: u1) void {
-        estimate.bits += entropy[estimate.ctx[index] ^ bin];
+        estimate.bits += estimate.costs[estimate.ctx[index] ^ bin];
     }
     pub inline fn bypass(estimate: *Estimate, _: u1) void {
         estimate.bits += unit;
@@ -227,15 +213,12 @@ pub const Estimate = struct {
     }
 };
 
-/// The bits of a run of bins with one context held still.
-pub fn bins(ctx: u8, ones: u32, zeros: u32) u32 {
-    return ones * entropy[ctx ^ 1] + zeros * entropy[ctx];
-}
-
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const std = @import("std");
 const testing = std.testing;
+const sdk = @import("sdk");
+const videoencode = @import("videoencode");
 
 test "random bins of random contexts, bypass bins and I_PCM's restarts read back by the decoder's engine" {
     var prng = std.Random.DefaultPrng.init(0x4341_4241);
@@ -303,16 +286,23 @@ test "random bins of random contexts, bypass bins and I_PCM's restarts read back
     }
 }
 
-test "a bin's bits: about one for an even state, little for a sure one, much for its surprise" {
-    // State 0 is a probability of a half.
-    try testing.expect(entropy[0] > 200 and entropy[0] < 300);
-    try testing.expect(entropy[1] > 200 and entropy[1] < 300);
-    // State 62: the likelier value is near certain.
-    try testing.expect(entropy[62 << 1] < 10);
-    try testing.expect(entropy[(62 << 1) | 1] > 5 * unit);
-    // A context's byte with the bin folded in: MPS 1, bin 1 is the even
-    // index.
-    const ctx: u8 = (40 << 1) | 1;
-    try testing.expectEqual(entropy[40 << 1], entropy[ctx ^ 1]);
-    try testing.expectEqual(bins(ctx, 2, 1), 2 * entropy[ctx ^ 1] + entropy[ctx]);
+test "an estimate adds up its bins' costs by the context's byte with the bin folded in, the contexts held still" {
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var costs: [128]u32 = undefined;
+    videoencode.makeOnHost(&library).CabacBinCosts(sdk.videoencode.VECABAC_RANGE, unit, &costs);
+    // State 0 is a probability of a half; at state 62 the likelier value
+    // is near certain.
+    try testing.expect(costs[0] > 200 and costs[0] < 300);
+    try testing.expect(costs[62 << 1] < 10);
+    try testing.expect(costs[(62 << 1) | 1] > 5 * unit);
+    // MPS 1: a bin of 1 is the even index.
+    var ctx: [1024]u8 = @splat((40 << 1) | 1);
+    var estimate: Estimate = .{ .ctx = &ctx, .costs = &costs };
+    estimate.decision(7, 1);
+    estimate.decision(7, 1);
+    estimate.decision(7, 0);
+    estimate.bypass(1);
+    estimate.terminate(0);
+    try testing.expectEqual(2 * costs[40 << 1] + costs[(40 << 1) | 1] + unit, estimate.bits);
+    try testing.expectEqual(@as(u8, (40 << 1) | 1), ctx[7]);
 }

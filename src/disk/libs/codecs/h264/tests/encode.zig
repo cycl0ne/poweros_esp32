@@ -26,6 +26,7 @@ const h264 = @import("h264core");
 const headers = @import("headers.zig");
 const clip = @import("clip.zig");
 const test_options = @import("test_options");
+const videoencode = @import("videoencode");
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 
 const testing = std.testing;
@@ -238,7 +239,10 @@ pub fn codeOn(sources: []const Frame, options: h264.EncoderOptions, cores: ?*con
     const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
     const width = options.width;
     const height = options.height;
-    const enc = try h264.Encoder.create(env, options);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var with_library = options;
+    with_library.veb = videoencode.makeOnHost(&library);
+    const enc = try h264.Encoder.create(env, with_library);
     defer enc.destroy();
     if (cores) |given| try enc.useCores(given);
     var coded: Coded = .{};

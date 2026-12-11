@@ -15,7 +15,8 @@
 //! together. A mode the samples around the block do not allow is not
 //! weighed. The cost of each is the SATD of its residual (an 8x8 block's
 //! SA8D) plus lambda times the bits the mode itself takes (cost.zig,
-//! rates.zig).
+//! rates.zig): a block's modes are all predicted first, then measured
+//! in one call of videoencode.library's CandidateDistortions.
 //!
 //! **The reconstruction** is the decoder's own: the samples around a
 //! block gathered by ../recon.zig (`Avail`, `gather`, `chromaEdge`),
@@ -58,8 +59,10 @@ const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
 const zigzag8 = @import("../params.zig").zigzag8;
 const quant = @import("quant.zig");
-const cost = @import("cost.zig");
 const Rates = @import("rates.zig").Rates;
+const sdk = @import("sdk");
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 
 /// The decoder's sample access and edges, of 8-bit samples.
 const Samples = recon.Recon(u8);
@@ -112,10 +115,13 @@ pub const Coding = struct {
     scales: *const transform.Scales,
     levels: *Levels,
     work: *Work,
-    /// QPY of the macroblock.
+    /// QPY of the macroblock, and lambda at it in cost.zig's sixteenths.
     qp: i32,
+    lambda: u32,
     /// What the syntax of a choice costs in the slice.
     rates: *const Rates,
+    /// What the predictions are measured by.
+    veb: *VideoEncodeBase,
     /// Whether Intra_4x4 is weighed besides Intra_16x16 (and Intra_8x8):
     /// the most work of the three, and the least often taken in a P
     /// picture.
@@ -138,7 +144,7 @@ pub fn code(coding: *const Coding) u32 {
     m.kind = .i4x4;
     m.qp = coding.qp;
     m.qp_delta = qpDelta(coding.qp, d.qp);
-    const lambda = cost.lambda[@intCast(coding.qp)];
+    const lambda = coding.lambda;
     const avail = recon.Avail.of(d, m, 16);
     const place = recon.place(d, coding.store, 0, 16, 16);
     const stride = coding.source.stride[0];
@@ -148,12 +154,11 @@ pub fn code(coding: *const Coding) u32 {
     Samples.gather(16, coding.store.planes[0], &place, &avail, 0, 0, false, &edge);
     var mode16: u8 = 2;
     var cost16: u32 = not_weighed;
+    const distortions16 = predict16(coding, &edge, source, stride);
     for (0..4) |mode_index| {
         const mode: u8 = @intCast(mode_index);
         if (!allowed16(mode, &edge)) continue;
-        const pred = &coding.work.pred16[mode];
-        prediction.predictBlock(u8, 16, 16, pred, 16, mode, &edge, false, 1, 8);
-        const value = cost.satd(source, stride, pred, 16, 16, 16) * 16 + weigh(lambda, coding.rates.i16_type[mode]);
+        const value = distortions16[mode] * 16 + weigh(lambda, coding.rates.i16_type[mode]);
         if (value < cost16) {
             cost16 = value;
             mode16 = mode;
@@ -215,7 +220,7 @@ pub fn estimate16(coding: *const Coding) u32 {
     const m = coding.mb;
     m.reset();
     m.kind = .i16x16;
-    const lambda = cost.lambda[@intCast(coding.qp)];
+    const lambda = coding.lambda;
     const avail = recon.Avail.of(d, m, 16);
     const place = recon.place(d, coding.store, 0, 16, 16);
     const stride = coding.source.stride[0];
@@ -223,14 +228,29 @@ pub fn estimate16(coding: *const Coding) u32 {
     var edge: prediction.Edge(u8, 16) = .{};
     Samples.gather(16, coding.store.planes[0], &place, &avail, 0, 0, false, &edge);
     var best: u32 = not_weighed;
+    const distortions = predict16(coding, &edge, source, stride);
     for (0..4) |mode_index| {
         const mode: u8 = @intCast(mode_index);
         if (!allowed16(mode, &edge)) continue;
-        const pred = &coding.work.pred16[mode];
-        prediction.predictBlock(u8, 16, 16, pred, 16, mode, &edge, false, 1, 8);
-        best = @min(best, cost.satd(source, stride, pred, 16, 16, 16) * 16 + weigh(lambda, coding.rates.i16_type[mode]));
+        best = @min(best, distortions[mode] * 16 + weigh(lambda, coding.rates.i16_type[mode]));
     }
     return best;
+}
+
+/// Each Intra_16x16 prediction `edge` allows, into `work.pred16`, and the
+/// SATD of each against the macroblock at `source` - ~0 for one not
+/// allowed.
+fn predict16(coding: *const Coding, edge: *const prediction.Edge(u8, 16), source: [*]const u8, stride: usize) [4]u32 {
+    var allowed: u32 = 0;
+    for (0..4) |mode_index| {
+        const mode: u8 = @intCast(mode_index);
+        if (!allowed16(mode, edge)) continue;
+        prediction.predictBlock(u8, 16, 16, &coding.work.pred16[mode], 16, mode, edge, false, 1, 8);
+        allowed |= @as(u32, 1) << @intCast(mode);
+    }
+    var distortions: [4]u32 = undefined;
+    coding.veb.CandidateDistortions(ve.VEDIST_SATD4, source, stride, &coding.work.pred16[0], 16, 16 * 16, 4, allowed, 16, 16, &distortions);
+    return distortions;
 }
 
 /// The cost a choice starts from, above any it can weigh.
@@ -407,12 +427,19 @@ fn try8x8(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
         const block_source = source + by * stride + bx;
         var best: u8 = 2;
         var best_cost: u32 = not_weighed;
+        var allowed: u32 = 0;
         for (0..9) |mode_index| {
             const mode: u8 = @intCast(mode_index);
             if (!allowedNxN(mode, &edge)) continue;
-            const pred = &coding.work.pred8x8[mode];
-            prediction.predictNxN(u8, 8, pred, 8, mode, &edge, 8);
-            const value = cost.sa8d(block_source, stride, pred, 8) * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
+            prediction.predictNxN(u8, 8, &coding.work.pred8x8[mode], 8, mode, &edge, 8);
+            allowed |= @as(u32, 1) << @intCast(mode);
+        }
+        var distortions: [9]u32 = undefined;
+        coding.veb.CandidateDistortions(ve.VEDIST_SATD8, block_source, stride, &coding.work.pred8x8[0], 8, 8 * 8, 9, allowed, 8, 8, &distortions);
+        for (0..9) |mode_index| {
+            const mode: u8 = @intCast(mode_index);
+            if (allowed >> @intCast(mode) & 1 == 0) continue;
+            const value = distortions[mode] * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
             if (value < best_cost) {
                 best_cost = value;
                 best = mode;
@@ -457,12 +484,19 @@ fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
         const block_source = source + by * 4 * stride + bx * 4;
         var best: u8 = 2;
         var best_cost: u32 = not_weighed;
+        var allowed: u32 = 0;
         for (0..9) |mode_index| {
             const mode: u8 = @intCast(mode_index);
             if (!allowedNxN(mode, &edge)) continue;
-            const pred = &coding.work.pred4[mode];
-            prediction.predictNxN(u8, 4, pred, 4, mode, &edge, 8);
-            const value = cost.satd4(block_source, stride, pred, 4) * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
+            prediction.predictNxN(u8, 4, &coding.work.pred4[mode], 4, mode, &edge, 8);
+            allowed |= @as(u32, 1) << @intCast(mode);
+        }
+        var distortions: [9]u32 = undefined;
+        coding.veb.CandidateDistortions(ve.VEDIST_SATD4, block_source, stride, &coding.work.pred4[0], 4, 4 * 4, 9, allowed, 4, 4, &distortions);
+        for (0..9) |mode_index| {
+            const mode: u8 = @intCast(mode_index);
+            if (allowed >> @intCast(mode) & 1 == 0) continue;
+            const value = distortions[mode] * 16 + weigh(lambda, if (mode == predicted) coding.rates.mode_predicted else coding.rates.mode_other);
             if (value < best_cost) {
                 best_cost = value;
                 best = mode;
@@ -559,22 +593,27 @@ fn chroma(coding: *const Coding, lambda: u32) u8 {
     }
     var best: u8 = 0;
     var best_cost: u32 = not_weighed;
+    var allowed: u32 = 0;
     for (0..4) |mode_index| {
         const mode: u8 = @intCast(mode_index);
         const edge = &edges[0];
-        const allowed = switch (mode) {
+        const mode_allowed = switch (mode) {
             0 => true,
             1 => edge.has_left,
             2 => edge.has_top,
             else => edge.has_top and edge.has_left and edge.has_corner,
         };
-        if (!allowed) continue;
+        if (!mode_allowed) continue;
+        for (0..2) |plane| prediction.predictBlock(u8, 8, 8, &coding.work.pred8[mode][plane], 8, chroma_as_luma[mode], &edges[plane], true, 1, 8);
+        allowed |= @as(u32, 1) << @intCast(mode);
+    }
+    var distortions: [2][4]u32 = undefined;
+    for (0..2) |plane| coding.veb.CandidateDistortions(ve.VEDIST_SATD4, sources[plane], coding.source.stride[plane + 1], &coding.work.pred8[0][plane], 8, 2 * 8 * 8, 4, allowed, 8, 8, &distortions[plane]);
+    for (0..4) |mode_index| {
+        const mode: u8 = @intCast(mode_index);
+        if (allowed >> @intCast(mode) & 1 == 0) continue;
         var value: u32 = weigh(lambda, coding.rates.chroma_mode[mode]);
-        for (0..2) |plane| {
-            const pred = &coding.work.pred8[mode][plane];
-            prediction.predictBlock(u8, 8, 8, pred, 8, chroma_as_luma[mode], &edges[plane], true, 1, 8);
-            value += cost.satd(sources[plane], coding.source.stride[plane + 1], pred, 8, 8, 8) * 16;
-        }
+        for (0..2) |plane| value += distortions[plane][mode] * 16;
         if (value < best_cost) {
             best_cost = value;
             best = mode;

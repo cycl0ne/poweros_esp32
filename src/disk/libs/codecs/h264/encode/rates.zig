@@ -5,7 +5,8 @@
 //! is in too.
 //!
 //! Under CAVLC they are the lengths of the codes. Under CABAC they are
-//! what the bins cost (cabac.zig's `entropy`) with the contexts as the
+//! what the bins cost (videoencode.library's CabacBinCosts) with the
+//! contexts as the
 //! last slice of the kind ended them - or as a slice starts, before there
 //! was one: a picture's choices are weighed with one set of costs, made
 //! before it is coded, which does not hang on the order the macroblocks
@@ -17,6 +18,8 @@
 //! and weighed with the last slice's it would hold a picture to that
 //! slice's share of skips.
 
+const sdk = @import("sdk");
+const ve = sdk.videoencode;
 const cabac = @import("cabac.zig");
 const cost = @import("cost.zig");
 
@@ -67,22 +70,23 @@ pub const Rates = struct {
     }
 
     /// The costs of CABAC's bins in a slice of `kind` with the contexts
-    /// `ctx`.
-    pub fn ofContexts(ctx: *const [1024]u8, intra_slice: bool) Rates {
+    /// `ctx`, a bin's by `costs` (cabac.zig's `Estimate`).
+    pub fn ofContexts(ctx: *const [1024]u8, costs: *const [128]u32, intra_slice: bool) Rates {
         var rates: Rates = undefined;
         rates.cabac = true;
         const Bins = struct {
             ctx: *const [1024]u8,
+            costs: *const [128]u32,
             total: u32 = 0,
             fn add(bins: *@This(), index: usize, value: u1) void {
-                bins.total += cabac.entropy[bins.ctx[index] ^ value];
+                bins.total += bins.costs[bins.ctx[index] ^ value];
             }
             fn sixteenths(bins: *const @This()) u32 {
                 return (bins.total + cabac.unit / bit / 2) / (cabac.unit / bit);
             }
         };
         for (0..4) |mode| {
-            var bins: Bins = .{ .ctx = ctx };
+            var bins: Bins = .{ .ctx = ctx, .costs = costs };
             const st: usize = if (intra_slice) 5 else 17;
             const is: usize = @intFromBool(intra_slice);
             if (intra_slice) {
@@ -98,7 +102,7 @@ pub const Rates = struct {
             rates.i16_type[mode] = bins.sixteenths();
         }
         {
-            var bins: Bins = .{ .ctx = ctx };
+            var bins: Bins = .{ .ctx = ctx, .costs = costs };
             if (intra_slice) {
                 bins.add(3 + 1, 0);
             } else {
@@ -108,21 +112,21 @@ pub const Rates = struct {
             rates.nxn_type = bins.sixteenths() + 3 * bit;
         }
         {
-            var predicted: Bins = .{ .ctx = ctx };
+            var predicted: Bins = .{ .ctx = ctx, .costs = costs };
             predicted.add(68, 1);
             rates.mode_predicted = predicted.sixteenths();
-            var other: Bins = .{ .ctx = ctx };
+            var other: Bins = .{ .ctx = ctx, .costs = costs };
             other.add(68, 0);
             // Three bins of either value.
             for (0..3) |_| {
                 other.add(69, 0);
                 other.add(69, 1);
             }
-            other.total -= (other.total - cabac.entropy[ctx[68]]) / 2;
+            other.total -= (other.total - costs[ctx[68]]) / 2;
             rates.mode_other = other.sixteenths();
         }
         for (0..4) |mode| {
-            var bins: Bins = .{ .ctx = ctx };
+            var bins: Bins = .{ .ctx = ctx, .costs = costs };
             bins.add(64 + 1, @intFromBool(mode != 0));
             if (mode != 0) bins.add(67, @intFromBool(mode > 1));
             if (mode > 1) bins.add(67, @intFromBool(mode > 2));
@@ -136,7 +140,7 @@ pub const Rates = struct {
                 &.{ .{ 14, 0 }, .{ 15, 0 }, .{ 16, 1 }, .{ 21, 1 }, .{ 21, 1 }, .{ 21, 1 }, .{ 21, 1 } },
             };
             for (shapes, 0..) |shape, index| {
-                var bins: Bins = .{ .ctx = ctx };
+                var bins: Bins = .{ .ctx = ctx, .costs = costs };
                 for (shape) |pair| bins.add(pair[0], @intCast(pair[1]));
                 rates.p_type[index] = bins.sixteenths();
             }
@@ -145,7 +149,7 @@ pub const Rates = struct {
                 // The prefix's bins by magnitude: the first in the middle
                 // context, then 3 to 6.
                 for (0..mvd_table) |magnitude| {
-                    var bins: Bins = .{ .ctx = ctx };
+                    var bins: Bins = .{ .ctx = ctx, .costs = costs };
                     bins.add(base + 1, @intFromBool(magnitude != 0));
                     if (magnitude != 0) {
                         const prefix = @min(magnitude, 9);
@@ -159,7 +163,7 @@ pub const Rates = struct {
                     }
                     rates.mvd[comp][magnitude] = bins.sixteenths();
                 }
-                var whole: Bins = .{ .ctx = ctx };
+                var whole: Bins = .{ .ctx = ctx, .costs = costs };
                 whole.add(base + 1, 1);
                 var at: usize = base + 3;
                 for (1..9) |count| {
@@ -175,6 +179,27 @@ pub const Rates = struct {
             rates.mvd_prefix = .{ 0, 0 };
         }
         return rates;
+    }
+
+    /// What a vector costs as the motion search weighs it: lambda times
+    /// the bits of its difference from `predicted`, in sixteenths - the
+    /// table's, and past it CAVLC's se(v), whose length is that of
+    /// ue(2 * |d| - 1) either sign, or CABAC's whole prefix and its
+    /// suffix's Exp-Golomb code of order 3.
+    pub fn vectorRates(rates: *const Rates, predicted: [2]i32, lambda: u32) ve.VeVectorRates {
+        return .{
+            .tables = .{ &rates.mvd[0], &rates.mvd[1] },
+            .table_size = mvd_table,
+            .escape_base = if (rates.cabac) rates.mvd_prefix else .{ 0, 0 },
+            .escape_scale = if (rates.cabac) 1 else 2,
+            .escape_offset = if (rates.cabac) 9 else 1,
+            .escape_order = if (rates.cabac) 3 else 0,
+            .escape_unit = bit,
+            .predictors = .{ predicted, .{ 0, 0 } },
+            .predictor_count = 1,
+            .lambda = lambda,
+            .shift = 4,
+        };
     }
 
     /// The bits of a vector difference `delta`, both components.
@@ -206,6 +231,7 @@ fn expGolombBits(value: u32, order: u5) u32 {
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = @import("std").testing;
+const videoencode = @import("videoencode");
 
 test "CAVLC's rates are its codes' lengths; CABAC's grow with a vector's difference and beyond the table go on growing" {
     const cavlc_rates = Rates.cavlc(false);
@@ -214,7 +240,10 @@ test "CAVLC's rates are its codes' lengths; CABAC's grow with a vector's differe
     try testing.expectEqual(cost.seBits(200) * bit, cavlc_rates.mvdBits(.{ 200, 0 }) - cavlc_rates.mvdBits(.{ 0, 0 }) + bit);
     var ctx: [1024]u8 = undefined;
     cabac.initContexts(&ctx, false, 0, 26);
-    const cabac_rates = Rates.ofContexts(&ctx, false);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var costs: [128]u32 = undefined;
+    videoencode.makeOnHost(&library).CabacBinCosts(ve.VECABAC_RANGE, cabac.unit, &costs);
+    const cabac_rates = Rates.ofContexts(&ctx, &costs, false);
     var last: u32 = 0;
     for (0..200) |magnitude| {
         const bits = cabac_rates.mvdBits(.{ @intCast(magnitude), 0 });

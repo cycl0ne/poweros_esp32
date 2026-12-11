@@ -37,8 +37,8 @@ const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
 const common = @import("../common.zig");
 const quant = @import("quant.zig");
-const cost = @import("cost.zig");
 const motion = @import("motion.zig");
+const ve = @import("sdk").videoencode;
 const intra = @import("intra.zig");
 
 const Samples = recon.Recon(u8);
@@ -151,6 +151,7 @@ fn searchOf(coding: *const Coding, tab: *const mvpred.Tab, part: Part) motion.Se
     const height = part.h * 4;
     const limits = motion.bounds(x, y, width, height, coding.reference.width, coding.reference.height, coding.vertical);
     return .{
+        .veb = coding.shared.veb,
         .reference = coding.reference,
         .source = source.planes[0] + @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x)),
         .stride = stride,
@@ -159,7 +160,7 @@ fn searchOf(coding: *const Coding, tab: *const mvpred.Tab, part: Part) motion.Se
         .width = width,
         .height = height,
         .predicted = tab.pred(0, 0, @intCast(part.x), @intCast(part.y), @intCast(part.w), part.shape, part.index),
-        .lambda = cost.lambda[@intCast(coding.shared.qp)],
+        .lambda = coding.shared.lambda,
         .rates = coding.shared.rates,
         .least = limits.least,
         .most = limits.most,
@@ -195,7 +196,7 @@ const Candidates = struct {
 /// the vectors `extra` gives for it; the choice.
 fn searchShape(coding: *const Coding, base: *const mvpred.Tab, shape: mbm.Shape, start: *const Candidates, extra: *const [4][2]i32) Choice {
     var tab = base.*;
-    var choice: Choice = .{ .shape = shape, .cost = intra.weigh(cost.lambda[@intCast(coding.shared.qp)], coding.shared.rates.p_type[@intFromEnum(shape)]) };
+    var choice: Choice = .{ .shape = shape, .cost = intra.weigh(coding.shared.lambda, coding.shared.rates.p_type[@intFromEnum(shape)]) };
     for (0..partCount(shape)) |index| {
         const part = partOf(shape, @intCast(index));
         const search = searchOf(coding, &tab, part);
@@ -292,7 +293,8 @@ pub fn code(coding: *const Coding, choice: *const Choice, out: *mvpred.Out) void
     const stride = mb_coding.source.stride[0];
     const source = mb_coding.source.planes[0] + @as(usize, d.mb_y) * 16 * stride + @as(usize, d.mb_x) * 16;
     const quantiser = quant.Quant.inter(mb_coding.qp);
-    if (d.pps.transform_8x8 and cost.sa8dBlocks(source, stride, dst, place.row, 16, 16) < cost.satd(source, stride, dst, place.row, 16, 16)) {
+    const veb = mb_coding.veb;
+    if (d.pps.transform_8x8 and veb.BlockDistortion(ve.VEDIST_SATD8, source, stride, dst, place.row, 16, 16) < veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, dst, place.row, 16, 16)) {
         luma8x8(coding, &quantiser, source, stride, dst, place.row);
         return;
     }

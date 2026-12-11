@@ -23,7 +23,7 @@
 //! **A picture** is copied first, into planes whole macroblocks wide and
 //! high, its last column and row repeated into the rest; it may come in
 //! NV12 or I420. `begin` measures it for rate control (`measureRow`) and
-//! asks rate.zig for its QP. Each macroblock is analysed - its kind,
+//! asks videoencode.library's rate control (RatePicture) for its QP. Each macroblock is analysed - its kind,
 //! prediction and levels chosen, its samples reconstructed - in an I
 //! slice by intra.zig; in a P slice by inter.zig - its partitions and
 //! vectors chosen, P_Skip taken where it leaves nothing to code - unless
@@ -101,8 +101,9 @@ const layer = @import("layer.zig");
 const cabac = @import("cabac.zig");
 const CabacLayer = @import("cabac_layer.zig").Layer;
 const cost = @import("cost.zig");
-const rate = @import("rate.zig");
 const Rates = @import("rates.zig").Rates;
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 
 pub const Error = error{
     /// Memory ran out.
@@ -115,8 +116,17 @@ pub const Error = error{
     NoPicture,
 };
 
-/// How the QP is chosen (rate.zig).
-pub const RateControl = rate.Mode;
+/// How the QP is chosen: every macroblock at the QP given, or an
+/// average bit rate within a buffer (videoencode.library's rate
+/// control).
+pub const RateControl = enum { constant_qp, average };
+
+/// What a picture's model of bits starts from, bits times step over
+/// complexity, for I and for P pictures: a first guess, which the first
+/// picture of each kind replaces.
+const first_coeff = [2]f64{ 1.2, 1.0 };
+/// A complexity of nothing is still some bits: a floor per macroblock.
+const least_complexity: f64 = 64;
 
 /// The profile the stream keeps to, and with it how it is coded.
 pub const Profile = enum {
@@ -166,6 +176,9 @@ pub const Options = struct {
     /// most: how far the motion search looks, which partitions it tries,
     /// whether Intra_4x4 is weighed in P pictures (`presets`).
     speed: u2 = 2,
+    /// What the choices are weighed with and the QP chosen by: needed,
+    /// and open as long as the encoder is.
+    veb: ?*VideoEncodeBase = null,
 };
 
 /// What each speed does.
@@ -367,7 +380,7 @@ pub const Encoder = struct {
     /// Each row's macroblocks analysed so far, and its QP.
     row_done: []u32 = &.{},
     row_qps: []i32 = &.{},
-    /// Rows by which the QP of a row follows the bits written (rate.zig):
+    /// Rows by which the QP of a row follows the bits written (RateRow):
     /// how far the lanes may work ahead of the writing when rate control
     /// moves the QP from row to row.
     row_lag: u32 = 1,
@@ -391,7 +404,16 @@ pub const Encoder = struct {
     effort: motion.Effort = .{},
     /// What the speed asks for.
     preset: Preset = presets[2],
-    control: rate.Control,
+    /// What the choices are weighed with: the distortions, the motion
+    /// search, the rate control.
+    veb: *VideoEncodeBase,
+    control: ve.VeRateControl = undefined,
+    /// Lambda by QP in cost.zig's sixteenths, the quantiser's step by QP,
+    /// and a CABAC bin's bits by its context's byte and its value in
+    /// 1/256 of a bit (cabac.zig's `Estimate`): made once.
+    lambdas: [52]u32 = undefined,
+    steps: [52]f64 = undefined,
+    bin_costs: [128]u32 = undefined,
     /// Pictures coded since the last IDR picture, and the IDR pictures
     /// coded: the next one's idr_pic_id.
     since_idr: u32 = 0,
@@ -417,6 +439,7 @@ pub const Encoder = struct {
             options.width > 8192 or options.height > 8192 or options.qp > 51 or options.gop == 0 or
             options.rate_num == 0 or options.rate_den == 0 or options.qp_min > options.qp_max or options.qp_max > 51) return error.Unsupported;
         if (options.rate_control == .average and options.bit_rate == 0) return error.Unsupported;
+        const veb = options.veb orelse return error.Unsupported;
         const bytes = env.alloc(env.ctx, @sizeOf(Encoder), false) orelse return error.NoMemory;
         const enc: *Encoder = @ptrCast(@alignCast(bytes));
         const width_mbs = (options.width + 15) / 16;
@@ -430,18 +453,25 @@ pub const Encoder = struct {
             .width_mbs = width_mbs,
             .height_mbs = height_mbs,
             .gop = options.gop,
-            .control = rate.Control.init(.{
-                .mode = options.rate_control,
-                .qp = options.qp,
-                .bit_rate = bit_rate,
-                .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
-                .rate = pictures_per_second,
-                .gop = options.gop,
-                .qp_min = options.qp_min,
-                .qp_max = options.qp_max,
-                .rows = options.row_qp,
-            }),
+            .veb = veb,
         };
+        veb.InitRateControl(&enc.control, &.{
+            .mode = if (options.rate_control == .average) ve.VERATE_AVERAGE else ve.VERATE_CONSTANT,
+            .scale = ve.VERATE_QP,
+            .quantiser = options.qp,
+            .bit_rate = bit_rate,
+            .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
+            .rate = pictures_per_second,
+            .gop = options.gop,
+            .least = options.qp_min,
+            .most = options.qp_max,
+            .flags = if (options.row_qp) ve.VERATEF_ROWS else 0,
+            .first_coeff = first_coeff,
+            .least_complexity = least_complexity,
+        });
+        enc.lambdas = cost.lambdas(veb);
+        for (&enc.steps, 0..) |*step, qp| step.* = veb.QpStep(@floatFromInt(qp));
+        veb.CabacBinCosts(ve.VECABAC_RANGE, cabac.unit, &enc.bin_costs);
         enc.row_lag = @max(1, @min(8, height_mbs / 8));
         enc.preset = presets[options.speed];
         enc.effort = enc.preset.search;
@@ -630,11 +660,16 @@ pub const Encoder = struct {
         return &enc.stores[enc.current ^ 1];
     }
 
-    /// The buffer's state under an average bit rate (rate.zig): the
+    /// The buffer's state under an average bit rate (the rate control): the
     /// least it was left with after a picture and the most it would have
     /// held, in bits.
     pub fn bufferRange(enc: *const Encoder) [2]f64 {
         return .{ enc.control.least_fill, enc.control.most_fill };
+    }
+
+    /// Whether rate control moves the QP from row to row.
+    fn rowsFollow(enc: *const Encoder) bool {
+        return enc.control.settings.flags & ve.VERATEF_ROWS != 0;
     }
 
     /// `picture` taken to be coded next: its kind decided - an IDR
@@ -649,7 +684,7 @@ pub const Encoder = struct {
         enc.eachRow(if (kind == .idr) .measure_i else .measure_p);
         var complexity: u64 = 0;
         for (enc.row_complexity) |row_complexity| complexity += row_complexity;
-        const qp = enc.control.picture(if (kind == .idr) .i else .p, complexity, enc.width_mbs * enc.height_mbs, enc.height_mbs);
+        const qp = enc.veb.RatePicture(&enc.control, complexity, if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER, enc.width_mbs * enc.height_mbs, enc.height_mbs);
         const frame_num: u32 = if (kind == .idr) 0 else enc.frame_num;
         enc.slice = .{
             .nal_kind = if (kind == .idr) 5 else 1,
@@ -686,8 +721,8 @@ pub const Encoder = struct {
         store.uid = enc.uid;
         var all_skip = false;
         var coded = try enc.codeSlice(plan, out, header_bits, all_skip);
-        while (!enc.control.fits(coded.bits)) {
-            if (!enc.control.coarser()) {
+        while (!enc.veb.RateFits(&enc.control, coded.bits)) {
+            if (!enc.veb.RateCoarser(&enc.control)) {
                 if (plan.kind != .p or all_skip) break;
                 all_skip = true;
             }
@@ -700,7 +735,7 @@ pub const Encoder = struct {
             enc.eachRow(.fill_whole);
             enc.eachRow(.fill_half);
         }
-        enc.control.coded(coded.bits, coded.mean_step);
+        enc.veb.RateCoded(&enc.control, coded.bits, coded.mean_step);
         if (enc.pps.cabac) {
             const index = @intFromBool(plan.kind == .p);
             enc.contexts[index] = enc.coder.ctx;
@@ -770,7 +805,7 @@ pub const Encoder = struct {
             cabac.initContexts(&coder.ctx, !p_slice, enc.slice.cabac_init_idc, enc.slice.qp);
             if (!enc.contexts_known[kind_index]) enc.contexts[kind_index] = coder.ctx;
             enc.dec.last_dqp = false;
-            enc.rates = Rates.ofContexts(&enc.contexts[kind_index], !p_slice);
+            enc.rates = Rates.ofContexts(&enc.contexts[kind_index], &enc.bin_costs, !p_slice);
         } else {
             enc.rates = Rates.cavlc(!p_slice);
         }
@@ -778,9 +813,9 @@ pub const Encoder = struct {
         // after them as rate control finds it once the rows `row_lag`
         // before it are written.
         @memset(enc.row_done, 0);
-        const first_qp = enc.control.row(0, 0, 0);
+        const first_qp = enc.veb.RateRow(&enc.control, 0, 0, 0);
         @memset(enc.row_qps, first_qp);
-        pass.qp_rows = if (enc.control.settings.rows) @min(enc.height_mbs, enc.row_lag) else enc.height_mbs;
+        pass.qp_rows = if (enc.rowsFollow()) @min(enc.height_mbs, enc.row_lag) else enc.height_mbs;
 
         enc.analyseAll();
         if (pass.failed) return error.NoRoom;
@@ -969,7 +1004,9 @@ pub const Encoder = struct {
             .levels = &slot.levels,
             .work = &lane.work,
             .qp = qp,
+            .lambda = enc.lambdas[@intCast(qp)],
             .rates = &enc.rates,
+            .veb = enc.veb,
             .nxn = !pass.p_slice or (enc.preset.nxn_in_p and !enc.pps.transform_8x8),
         };
         const m = &slot.mb;
@@ -987,7 +1024,7 @@ pub const Encoder = struct {
                 .vertical = enc.vertical,
                 .hints = starts.slice(),
                 .shapes = enc.preset.shapes,
-                .split_least = if (enc.preset.split_steps == 0) 0 else @intFromFloat(@as(f64, @floatFromInt(enc.preset.split_steps)) * 16 * rate.qstep(@floatFromInt(qp))),
+                .split_least = if (enc.preset.split_steps == 0) 0 else @intFromFloat(@as(f64, @floatFromInt(enc.preset.split_steps)) * 16 * enc.steps[@intCast(qp)]),
             };
             if (pass.all_skip) {
                 inter.skip(&inter_coding, &out_motion);
@@ -1073,7 +1110,7 @@ pub const Encoder = struct {
         // The QP the macroblock's levels were scaled with; I_PCM's and
         // those without levels count at the row's.
         pass.qp_sum += @intCast(slot.qp);
-        pass.step_sum += rate.qstep(@floatFromInt(slot.qp));
+        pass.step_sum += enc.steps[@intCast(slot.qp)];
         if (d.mb_x + 1 < width) return;
 
         // A row's end.
@@ -1082,8 +1119,8 @@ pub const Encoder = struct {
         if (pass.writer.overflow or (enc.pps.cabac and enc.coder.engine.overflow)) pass.failed = true;
         pass.complexity_done += enc.row_complexity[row];
         const next = row + enc.row_lag;
-        if (enc.control.settings.rows and next < enc.height_mbs) {
-            enc.row_qps[next] = enc.control.row(row + 1, pass.complexity_done, position + framing_bits);
+        if (enc.rowsFollow() and next < enc.height_mbs) {
+            enc.row_qps[next] = enc.veb.RateRow(&enc.control, pass.complexity_done, position + framing_bits, row + 1);
             @atomicStore(u32, &pass.qp_rows, next + 1, .release);
         }
     }
@@ -1099,7 +1136,7 @@ pub const Encoder = struct {
     fn pcmWorth(enc: *Encoder, lane: *Lane, m: *const mbm.Mb, levels: *const intra.Levels, intra_slice: bool) bool {
         const d = &lane.dec;
         if (enc.pps.cabac) {
-            var estimate: cabac.Estimate = .{ .ctx = &enc.contexts[@intFromBool(!intra_slice)] };
+            var estimate: cabac.Estimate = .{ .ctx = &enc.contexts[@intFromBool(!intra_slice)], .costs = &enc.bin_costs };
             CabacLayer(cabac.Estimate).macroblock(&estimate, d, m, levels, 1, intra_slice);
             return estimate.bits >= (384 * 8 + pcm_cabac_bits) * cabac.unit;
         }
@@ -1310,7 +1347,7 @@ pub const Encoder = struct {
                     for (source[row * stride ..][0..16]) |sample| sum += sample;
                 }
                 const flat: [16 * 16]u8 = @splat(@intCast((sum + 128) >> 8));
-                var least = cost.satd(source, stride, &flat, 16, 16, 16);
+                var least = enc.veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, &flat, 16, 16, 16);
                 if (kind == .p) {
                     const x: i32 = @intCast(mb_x * 16);
                     const y: i32 = @intCast(mb_y * 16);
@@ -1319,7 +1356,7 @@ pub const Encoder = struct {
                     if (info.slice == before and info.flags & common.F_INTRA == 0) vectors[1] = .{ (info.mv[0][0][0] + 2) >> 2, (info.mv[0][0][1] + 2) >> 2 };
                     for (vectors) |vector| {
                         const samples = enc.reference.block16(x + vector[0], y + vector[1]);
-                        least = @min(least, cost.satd(source, stride, samples, enc.reference.stride, 16, 16));
+                        least = @min(least, enc.veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, samples, enc.reference.stride, 16, 16));
                     }
                 }
                 row_total += least;
@@ -1422,6 +1459,7 @@ pub const Encoder = struct {
 
 const std = @import("std");
 const testing = std.testing;
+const videoencode = @import("videoencode");
 const vp = sdk.videoparse;
 const Decoder = @import("../decoder.zig").Decoder;
 
@@ -1477,9 +1515,11 @@ test "slices of gradients, noise and edges decoded by the decoder as they were r
     defer dec.destroy();
     var uid: u32 = 1;
     var eights: u32 = 0;
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    const veb = videoencode.makeOnHost(&library);
     const Way = struct { profile: Profile, cavlc: bool = false };
     for ([_]Way{ .{ .profile = .baseline }, .{ .profile = .main }, .{ .profile = .high }, .{ .profile = .high, .cavlc = true } }) |way| for ([_]u8{ 0, 10, 22, 34, 51 }) |qp| {
-        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1, .profile = way.profile, .cavlc = way.cavlc });
+        const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = qp, .gop = 1, .profile = way.profile, .cavlc = way.cavlc, .veb = veb });
         defer enc.destroy();
         const out = try testing.allocator.alloc(u8, enc.mostBytes());
         defer testing.allocator.free(out);
