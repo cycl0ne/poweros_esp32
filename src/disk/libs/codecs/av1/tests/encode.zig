@@ -5,8 +5,9 @@
 //! header videoparse.library's writer wrote - which the library reads
 //! back and the module's decoder decodes. Each frame decoded is the
 //! encoder's reconstruction byte for byte; and the quality and the sizes
-//! are what the cases say: key frames alone, and `rows.h264`'s pictures
-//! as inter frames against key frames alone.
+//! are what the cases say: key frames alone, `rows.h264`'s pictures as
+//! inter frames against key frames alone, and ten seconds of them at an
+//! average bit rate.
 //!
 //! qindexes 56, 107 and 150 have the quantiser steps of H.264's QPs 22,
 //! 28 and 34 (the AC step over 8 against 0.625 times 2 to the QP over
@@ -141,7 +142,9 @@ pub fn codeWith(vpb: *VideoParseBase, sources: []const Picture, options: av1.Enc
         const frame = try enc.encode(tile);
         try testing.expectEqual(@as(u32, 0), frame.mismatches);
         coded.frames[index] = frame;
-        coded.bits += 8 * try temporalUnit(vpb, enc, tile[0..frame.bytes], plan.kind == .key, &coded.ivf, index);
+        const bytes = try temporalUnit(vpb, enc, tile[0..frame.bytes], plan.kind == .key, &coded.ivf, index);
+        enc.wrapped(bytes);
+        coded.bits += 8 * bytes;
         coded.reconstructions[index] = try ofFrame(enc.reconstruction(), options.width, options.height);
         made += 1;
         const luma = pictures.psnr(source, &coded.reconstructions[index], 0);
@@ -345,4 +348,49 @@ test "rows.h264's pictures as inter frames: under half key frames' bits at the s
         }
     }
     try dumpTable(&table);
+}
+
+/// `count` pictures of `real`, forward and back: a sequence that moves
+/// on without a cut.
+fn sequence(real: []const Picture, count: usize) ![]Picture {
+    const frames = try allocator.alloc(Picture, count);
+    var at: usize = 0;
+    var forward = true;
+    for (frames) |*frame| {
+        frame.* = real[at];
+        if (forward and at + 1 == real.len) forward = false;
+        if (!forward and at == 0) forward = true;
+        at = if (forward) at + 1 else at - 1;
+    }
+    return frames;
+}
+
+test "an average bit rate over ten seconds lands within 3%, the buffer neither dry nor full; decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |e| std.debug.panic("down: {}", .{e});
+    const vpb = rig.vpb;
+    var real: [24]Picture = undefined;
+    try pictures.rowsPictures(vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    const frames = try sequence(&real, 250);
+    defer allocator.free(frames);
+    const bit_rate = 120_000;
+    var coded = try codeWith(vpb, frames, .{ .width = 128, .height = 128, .gop = 50, .rate_control = .average, .bit_rate = bit_rate });
+    defer coded.free();
+    try decodeAll(vpb, &coded, 128, 128);
+    const rate = @as(f64, @floatFromInt(coded.bits)) / 10;
+    try testing.expect(@abs(rate - bit_rate) < 0.03 * bit_rate);
+    // A second's buffer, the bit rate's.
+    try testing.expect(coded.buffer_range[0] >= 0);
+    try testing.expect(coded.buffer_range[1] <= bit_rate);
+    var kinds: [2]u32 = .{ 0, 0 };
+    for (coded.frames) |frame| kinds[@intFromEnum(frame.kind)] += 1;
+    try testing.expectEqual([2]u32{ 5, 245 }, kinds);
+    if (test_options.av1_dump.len > 0) {
+        var table: std.ArrayList(u8) = .empty;
+        defer table.deinit(allocator);
+        try dump("rows-120k", &coded, &table);
+        try dumpTable(&table);
+    }
 }

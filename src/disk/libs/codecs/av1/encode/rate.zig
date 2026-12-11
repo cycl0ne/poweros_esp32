@@ -34,7 +34,8 @@
 //!
 //! A frame that takes more than the buffer holds all the same is coded
 //! again (`fits`, `coarser`), and the buffer never runs dry. Bits stop
-//! coming while it is full.
+//! coming while it is full. A frame's bits are its tile's and a guess at
+//! its headers', made right once they are written (`recount`).
 
 const tables = @import("../tables.zig");
 
@@ -224,6 +225,16 @@ pub const Control = struct {
         control.fill += control.frame_bits;
         control.most_fill = @max(control.most_fill, control.fill);
         // Bits stop coming while the buffer is full.
+        control.fill = @min(control.fill, control.settings.buffer);
+    }
+
+    /// The frame just coded took `extra` bits more than `coded` was told
+    /// (fewer where negative): spent, and out of the buffer.
+    pub fn recount(control: *Control, extra: f64) void {
+        if (control.settings.mode == .constant_q) return;
+        control.spent += extra;
+        control.fill -= extra;
+        control.least_fill = @min(control.least_fill, control.fill);
         control.fill = @min(control.fill, control.settings.buffer);
     }
 };

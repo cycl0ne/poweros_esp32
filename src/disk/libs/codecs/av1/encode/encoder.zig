@@ -132,10 +132,12 @@ pub const Coded = struct {
     mismatches: u32 = 0,
 };
 
-/// The bits a frame takes around its tile: the frame header, a frame
-/// OBU's header and size and a temporal delimiter. Rate control counts
-/// them with the tile's.
-const framing_bits = 8 * 32;
+/// The bits a frame takes around its tile, a key frame's and an inter
+/// frame's, as first guessed: the frame header, a frame OBU's header and
+/// size, a key frame's sequence header OBU. Rate control counts them with
+/// the tile's; `wrapped` says what they took, and the next frame of the
+/// kind is counted with that.
+const first_framing = [2]u32{ 8 * 32, 8 * 12 };
 
 /// The loop filter's levels and CDEF's strengths a frame is filtered
 /// with.
@@ -211,6 +213,12 @@ pub const Encoder = struct {
     control: rate.Control,
     /// Frames coded since the last key frame.
     since_key: u32 = 0,
+    /// The bits around a key frame's and an inter frame's tile, and the
+    /// last frame's kind and tile bits, until `wrapped` says how many
+    /// there were.
+    framing: [2]u32 = first_framing,
+    last_kind: Kind = .key,
+    last_tile_bits: u64 = 0,
     /// The picture `begin` took and `encode` codes.
     plan: ?Plan = null,
 
@@ -417,6 +425,16 @@ pub const Encoder = struct {
         return .{ enc.control.least_fill, enc.control.most_fill };
     }
 
+    /// The last frame's temporal unit was `bytes` long, all of it: rate
+    /// control counts the bits around its tile as they were, and the next
+    /// frame of its kind with as many.
+    pub fn wrapped(enc: *Encoder, bytes: usize) void {
+        const around = (@as(u64, bytes) * 8) -| enc.last_tile_bits;
+        const index = @intFromEnum(enc.last_kind);
+        enc.control.recount(@as(f64, @floatFromInt(around)) - @as(f64, @floatFromInt(enc.framing[index])));
+        enc.framing[index] = @intCast(@min(around, 0xFFFF_FFFF));
+    }
+
     /// `picture` taken to be coded next: its kind decided - a key frame
     /// first and every `gop` frames, an inter frame between - and its
     /// qindex. `picture` is the encoder's size, 8 bits deep, NV12 or
@@ -444,12 +462,15 @@ pub const Encoder = struct {
     pub fn encode(enc: *Encoder, out: []u8) Error!Coded {
         const plan = enc.plan orelse return error.NoPicture;
         enc.plan = null;
+        const framing = enc.framing[@intFromEnum(plan.kind)];
         var coded = try enc.codeFrame(plan.kind, @intCast(enc.control.qindex), out);
-        while (!enc.control.fits(coded.bytes * 8 + framing_bits)) {
+        while (!enc.control.fits(coded.bytes * 8 + framing)) {
             if (!enc.control.coarser()) break;
             coded = try enc.codeFrame(plan.kind, @intCast(enc.control.qindex), out);
         }
-        enc.control.coded(coded.bytes * 8 + framing_bits);
+        enc.control.coded(coded.bytes * 8 + framing);
+        enc.last_kind = plan.kind;
+        enc.last_tile_bits = coded.bytes * 8;
         // The CDFs the tile left, and the frame, for the frame after.
         enc.saved = enc.ps.c;
         enc.previous = enc.frame;
