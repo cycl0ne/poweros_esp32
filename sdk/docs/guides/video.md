@@ -487,11 +487,13 @@ writing, a row or two after the samples were made, while they are still
 in the caches. The film is the same, byte for byte, on any number of
 cores; four code it three to four times as fast as one.
 
-It takes some 13 MiB for a 720p film and 28 MiB for 1080p on one core,
-and 0.8 and 1.2 MiB more for each other core: two pictures and the
-source, the reference's half-sample planes for the motion search, what
-it keeps of each macroblock, and the buffer a slice is coded into, as
-large as the worst a slice can be.
+It takes some 12 MiB for a 720p film and 26 MiB for 1080p on one core -
+9 and 20 MiB at `VENC_PRESET_FASTEST`, which makes no half-sample
+planes -, and 0.8 and 1.2 MiB more for each other core: two pictures,
+their luma with the margins the motion search reads past its edges, and
+the source, the reference's half-sample planes where the search reads
+them, what it keeps of each macroblock, and the buffer a slice is coded
+into, as large as the worst a slice can be.
 
 hevc.vcodec encodes **H.265** in Main, with `VCA_Codec` set to
 `VCODEC_H265`: I and P pictures - a P picture predicted from the one

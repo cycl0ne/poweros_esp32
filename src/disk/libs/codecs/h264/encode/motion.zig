@@ -30,8 +30,14 @@
 //! a block within a macroblock of the picture's edge and the vertical
 //! range of the stream's level.
 //!
-//! The half samples are worked out for every picture a P picture follows,
-//! without a safe build's checks (common.checked): a band's rows one
+//! The whole samples are the picture's own luma, kept with margins round
+//! it as wide as a block may reach past its edges and as the six taps
+//! read beyond that: the encoder keeps each picture so (`place`), and
+//! makes the margins band by band as the picture's rows are final
+//! (`extend`), so a picture is never copied to be the next one's
+//! reference. The half samples are worked out for every picture a P
+//! picture follows where the search goes past the whole sample, without
+//! a safe build's checks (common.checked): a band's rows one
 //! after the other, each from end to end, so that every plane is read
 //! and written in the order of its memory; sixteen samples at a time,
 //! the six taps along a row cut from the vectors of sixteen whole samples
@@ -74,9 +80,10 @@ pub const Reference = struct {
     width: i32,
     height: i32,
 
-    /// The bytes the planes of a picture `width` by `height` take.
-    pub fn bytesFor(width: u32, height: u32) usize {
-        return 4 * (@as(usize, width) + 2 * whole_margin) * (@as(usize, height) + 2 * whole_margin);
+    /// The bytes a plane of a picture `width` by `height` takes, its
+    /// margins included.
+    pub fn planeBytes(width: u32, height: u32) usize {
+        return (@as(usize, width) + 2 * whole_margin) * (@as(usize, height) + 2 * whole_margin);
     }
 
     /// The i16s `fillHalf` works in for a picture `width` wide (a multiple
@@ -85,18 +92,34 @@ pub const Reference = struct {
         return 6 * (@as(usize, width) + 2 * margin);
     }
 
-    /// The planes of a picture `width` by `height` (multiples of 16) in
-    /// `memory`, `bytesFor` long.
-    pub fn place(memory: [*]u8, width: u32, height: u32) Reference {
+    /// The planes of a picture `width` by `height` (multiples of 16): its
+    /// whole samples in `whole`, `planeBytes` long - where a picture kept
+    /// with its margins has its luma, sample (0, 0) at `origin` and its
+    /// rows `stride` apart -, and its half samples in `halves`, three
+    /// times as long. Without `halves`, for a search of whole samples
+    /// alone, the half samples' planes are the whole samples', never read.
+    pub fn place(whole: [*]u8, halves: ?[*]u8, width: u32, height: u32) Reference {
         const stride = @as(usize, width) + 2 * whole_margin;
         const size = stride * (@as(usize, height) + 2 * whole_margin);
+        var planes: [4][*]u8 = @splat(whole);
+        if (halves) |memory| planes = .{ whole, memory, memory + size, memory + 2 * size };
         return .{
-            .planes = .{ memory, memory + size, memory + 2 * size, memory + 3 * size },
+            .planes = planes,
             .stride = stride,
             .origin = whole_margin * stride + whole_margin,
             .width = @intCast(width),
             .height = @intCast(height),
         };
+    }
+
+    /// The whole samples taken from `whole`: a picture's luma kept as
+    /// `place` places it, its margins made (`extend`). Planes that are the
+    /// whole samples' for want of half samples follow them.
+    pub fn useWhole(reference: *Reference, whole: [*]u8) void {
+        const before = reference.planes[0];
+        for (&reference.planes) |*plane| {
+            if (plane.* == before) plane.* = whole;
+        }
     }
 
     /// Sample (x, y) of plane `which`, x and y from -margin.
@@ -115,15 +138,6 @@ pub const Reference = struct {
         return reference.at(0, column, row);
     }
 
-    /// The planes made from the picture `plane`: its whole samples, the
-    /// edge's repeated past it, then the half samples by the decoder's
-    /// filter, rounded and clipped as 8-243 to 8-247 do; `rows` is
-    /// `rowsLen` long.
-    pub fn fill(reference: *const Reference, plane: Plane, rows: []i16) void {
-        for (0..reference.bands()) |band| reference.fillWhole(plane, @intCast(band));
-        for (0..reference.bands()) |band| reference.fillHalf(@intCast(band), rows);
-    }
-
     /// The bands the planes are made in, side by side if need be: a
     /// macroblock row each, the first and the last with the margin past
     /// their edge.
@@ -139,22 +153,29 @@ pub const Reference = struct {
         return .{ first, last };
     }
 
-    /// Band `band` of the whole samples, from the picture `plane`.
-    pub fn fillWhole(reference: *const Reference, plane: Plane, band: u32) void {
+    /// The margins of band `band` of `whole`, a picture's luma kept as
+    /// `place` places it, once the band's samples are final: along its
+    /// rows the edge's samples repeated past the picture's left and right
+    /// edges, and its first and last rows, so made, repeated above the
+    /// picture on the first band and below it on the last - as the
+    /// decoder takes the edge's samples for those past it.
+    pub fn extend(reference: *const Reference, whole: [*]u8, band: u32) void {
         const stride = reference.stride;
-        const columns = stride;
-        const whole_plane = reference.planes[0];
-        const first, const last = reference.bandRows(band, whole_margin);
-        for (first..last) |row| {
-            const y = @as(i32, @intCast(row)) - whole_margin;
-            const source_y: usize = @intCast(@max(0, @min(plane.height - 1, y)));
-            const from = plane.data + source_y * plane.stride;
-            const to = whole_plane + row * stride;
-            const left: u8 = from[0];
-            const right: u8 = from[@intCast(plane.width - 1)];
-            @memset(to[0..whole_margin], left);
-            @memcpy(to[whole_margin..][0..@intCast(plane.width)], from[0..@intCast(plane.width)]);
-            @memset(to[whole_margin + @as(usize, @intCast(plane.width)) .. columns], right);
+        const width: usize = @intCast(reference.width);
+        const height: usize = @intCast(reference.height);
+        const first = whole_margin + @as(usize, band) * 16;
+        for (first..first + 16) |row| {
+            const line = whole + row * stride;
+            @memset(line[0..whole_margin], line[whole_margin]);
+            @memset(line[whole_margin + width .. stride], line[whole_margin + width - 1]);
+        }
+        if (band == 0) {
+            const top = whole + whole_margin * stride;
+            for (0..whole_margin) |row| @memcpy(whole[row * stride ..][0..stride], top[0..stride]);
+        }
+        if (band + 1 == reference.bands()) {
+            const bottom = whole + (whole_margin + height - 1) * stride;
+            for (whole_margin + height..height + 2 * whole_margin) |row| @memcpy(whole[row * stride ..][0..stride], bottom[0..stride]);
         }
     }
 
@@ -525,13 +546,19 @@ fn decoderPrediction(plane: Plane, x: i32, y: i32, mv: [2]i32, width: u32, heigh
 const test_width = 64;
 const test_height = 48;
 
-/// A reference made from `picture`, in memory of the test allocator.
+/// A reference made from `picture` as the encoder makes it - the picture
+/// copied in as its whole samples, their margins made band by band, then
+/// the half samples -, in memory of the test allocator: the whole
+/// samples' plane, then the half samples'.
 fn testReference(picture: []const u8) !struct { Reference, []u8 } {
-    const memory = try testing.allocator.alloc(u8, Reference.bytesFor(test_width, test_height));
-    const reference = Reference.place(memory.ptr, test_width, test_height);
+    const size = Reference.planeBytes(test_width, test_height);
+    const memory = try testing.allocator.alloc(u8, 4 * size);
+    const reference = Reference.place(memory.ptr, memory.ptr + size, test_width, test_height);
+    for (0..test_height) |row| @memcpy((reference.planes[0] + reference.origin + row * reference.stride)[0..test_width], picture[row * test_width ..][0..test_width]);
+    for (0..reference.bands()) |band| reference.extend(reference.planes[0], @intCast(band));
     const rows = try testing.allocator.alloc(i16, Reference.rowsLen(test_width));
     defer testing.allocator.free(rows);
-    reference.fill(.{ .data = picture.ptr, .stride = test_width, .width = test_width, .height = test_height }, rows);
+    for (0..reference.bands()) |band| reference.fillHalf(@intCast(band), rows);
     return .{ reference, memory };
 }
 

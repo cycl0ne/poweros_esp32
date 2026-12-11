@@ -48,8 +48,11 @@
 //! would read it, and each macroblock's `MbInfo` is kept as the decoder
 //! keeps it. The decoder's deblocking filter runs over the reconstruction
 //! as the macroblocks are written (below), and the picture is then the
-//! decoded one and the next one's reference; its luma's half samples are
-//! worked out once for the motion search (motion.zig's `Reference`).
+//! decoded one and the next one's reference: its luma, kept with margins
+//! round it as wide as the motion search reads past its edges, is the
+//! reference's whole samples as it is, and its half samples are worked
+//! out once for the search where it reads them (motion.zig's
+//! `Reference`).
 //!
 //! **On every core.** The macroblocks are analysed on lanes (`Lane`): one
 //! on each core `useCores` offers, and the caller's. A lane takes the
@@ -68,16 +71,18 @@
 //! change, its own and those of the macroblocks left of it and above it,
 //! is then analysed. A row is so filtered a row or two behind the
 //! analysis, while its samples are still in the caches, rather than in a
-//! pass of its own over the whole picture once it is coded. A lane that
-//! must wait - for the row above, a free slot or its row's QP - writes or
-//! filters meanwhile, or sleeps. Nothing a macroblock is analysed from
-//! depends on which lane takes it or when: the stream is the same on one
-//! core as on many. Where rate control moves the QP from row to row, a
-//! row's QP follows from the bits of the rows up to `row_lag` rows before
-//! it - an eighth of the picture's rows, from one to eight - so that many
-//! rows may be analysed ahead of the writing. The complexity and the
-//! reference's planes are worked out on the lanes too, a row at a time
-//! (`eachRow`).
+//! pass of its own over the whole picture once it is coded; and once a
+//! row is filtered the one above it is final, and where the picture is
+//! the next one's reference the luma's margins beside that row are made
+//! (`makeMargins`). A lane that must wait - for the row above, a free
+//! slot or its row's QP - writes or filters meanwhile, or sleeps. Nothing
+//! a macroblock is analysed from depends on which lane takes it or when:
+//! the stream is the same on one core as on many. Where rate control
+//! moves the QP from row to row, a row's QP follows from the bits of the
+//! rows up to `row_lag` rows before it - an eighth of the picture's rows,
+//! from one to eight - so that many rows may be analysed ahead of the
+//! writing. The complexity and the reference's half samples are worked
+//! out on the lanes too, a row at a time (`eachRow`).
 //!
 //! **Speed** (`Options.speed`, `presets`) is how far the motion search
 //! looks, which partitions it searches, and whether Intra_4x4 is weighed
@@ -85,9 +90,10 @@
 //!
 //! Memory is the caller's (`Env`), all of it made when the encoder is (a
 //! lane's when `useCores` is called): two pictures' samples - the one
-//! being coded and its reference, which swap - the source, what is kept
-//! of each macroblock, the reference's planes, and each lane's work and
-//! the slots.
+//! being coded and its reference, which swap, their luma with its
+//! margins - the source, what is kept of each macroblock, the reference's
+//! half-sample planes where the search reads them, and each lane's work
+//! and the slots.
 
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
@@ -307,7 +313,7 @@ const Lane = struct {
     scratch: recon.Scratch = .{},
     search: motion.Work = .{},
     /// What the half samples of the reference are worked out in
-    /// (`motion.Reference.rowsLen`), where there are P pictures.
+    /// (`motion.Reference.rowsLen`), where they are (`halfSamples`).
     half_rows: []i16 = &.{},
     /// A macroblock written on trial with CAVLC, to weigh it against
     /// I_PCM.
@@ -333,8 +339,7 @@ const RowWork = enum {
     /// The complexity of the picture taken, for an I or a P picture.
     measure_i,
     measure_p,
-    /// The reference planes: the whole samples, then the half samples.
-    fill_whole,
+    /// The reference's half samples.
     fill_half,
 };
 
@@ -352,9 +357,11 @@ const Pass = struct {
     qp_rows: u32 = 0,
     lanes_ended: u32 = 0,
     /// The macroblocks filtered, in raster order, and whether a lane
-    /// filters.
+    /// filters; whether the picture is the next one's reference, whose
+    /// luma's margins are made as its rows are final.
     filtered: u32 = 0,
     filtering: bool = false,
+    margins: bool = false,
     /// The writer's: CAVLC's bits and run of P_Skip, what it counted.
     writer: Writer = undefined,
     skip_run: u32 = 0,
@@ -437,8 +444,11 @@ pub const Encoder = struct {
     db: deblock.Db = undefined,
     /// The macroblock being written, placed as the decoder places it.
     dec: mbm.Dec = undefined,
-    /// The reference picture's luma with its half samples, made once a
-    /// picture is coded that a P picture follows; how hard to search it.
+    /// The reference picture's luma as the search reads it - its whole
+    /// samples the picture's own luma, its half samples made once a
+    /// picture is coded that a P picture follows, where the search reads
+    /// them (`halfSamples`) -; the half samples' planes; how hard to
+    /// search it.
     reference: motion.Reference = undefined,
     reference_memory: ?[*]u8 = null,
     reference_len: usize = 0,
@@ -607,17 +617,30 @@ pub const Encoder = struct {
         const luma = @as(usize, width) * height;
         const chroma = luma / 4;
         const len = luma + 2 * chroma;
+        // A picture's luma kept with the margins the search reads past its
+        // edges: as a reference it is read where it is.
+        const padded = motion.Reference.planeBytes(width, height);
+        var halves: ?[*]u8 = null;
+        if (enc.halfSamples()) {
+            const reference_len = 3 * padded;
+            halves = env.alloc(env.ctx, reference_len, false) orelse return error.NoMemory;
+            enc.reference_memory = halves;
+            enc.reference_len = reference_len;
+        }
         for (&enc.stores) |*store| {
-            const memory = env.alloc(env.ctx, len, false) orelse return error.NoMemory;
+            const memory = env.alloc(env.ctx, padded + 2 * chroma, false) orelse return error.NoMemory;
             store.memory = memory;
-            store.memory_len = len;
-            store.planes = .{ memory, memory + luma, memory + luma + chroma };
-            store.stride = .{ width, width / 2, width / 2 };
+            store.memory_len = padded + 2 * chroma;
+            const kept = motion.Reference.place(memory, halves, width, height);
+            store.planes = .{ memory + kept.origin, memory + padded, memory + padded + chroma };
+            store.stride = .{ kept.stride, width / 2, width / 2 };
             store.width = .{ width, width / 2, width / 2 };
             store.height = .{ height, height / 2, height / 2 };
             store.fields = 3;
             store.frame_coded = true;
         }
+        // The first picture's is never read: it is an IDR picture.
+        enc.reference = motion.Reference.place(enc.stores[enc.current ^ 1].memory.?, halves, width, height);
         enc.source_memory = env.alloc(env.ctx, len, false) orelse return error.NoMemory;
         enc.source_len = len;
         const source = enc.source_memory;
@@ -632,13 +655,14 @@ pub const Encoder = struct {
         enc.row_done = env.slice(u32, enc.height_mbs) orelse return error.NoMemory;
         enc.row_qps = env.slice(i32, enc.height_mbs) orelse return error.NoMemory;
         try enc.allocateLanes(1);
-        if (enc.gop > 1) {
-            const reference_len = motion.Reference.bytesFor(width, height);
-            const memory = env.alloc(env.ctx, reference_len, false) orelse return error.NoMemory;
-            enc.reference_memory = memory;
-            enc.reference_len = reference_len;
-            enc.reference = motion.Reference.place(memory, width, height);
-        }
+    }
+
+    /// Whether the reference's half samples are made: where there are P
+    /// pictures and their search goes past the whole sample. A search of
+    /// whole samples alone reads none - every vector of its pictures is
+    /// whole, P_Skip's too: a median of whole vectors, or one of them.
+    fn halfSamples(enc: *const Encoder) bool {
+        return enc.gop > 1 and enc.effort.fine != .whole;
     }
 
     pub fn destroy(enc: *Encoder) void {
@@ -683,7 +707,7 @@ pub const Encoder = struct {
         enc.cores = null;
         enc.lanes = env.slice(Lane, count) orelse return error.NoMemory;
         for (enc.lanes) |*lane| lane.* = .{ .enc = enc };
-        if (enc.gop > 1) {
+        if (enc.halfSamples()) {
             for (enc.lanes) |*lane| lane.half_rows = env.slice(i16, motion.Reference.rowsLen(enc.width_mbs * 16)) orelse return error.NoMemory;
         }
         const total = enc.width_mbs * enc.height_mbs;
@@ -799,14 +823,12 @@ pub const Encoder = struct {
         }
         // Filtered as it was written: the picture is whole.
         store.progress = enc.height_mbs;
-        // The reference of the next picture, unless that is an IDR one.
-        const coded_since_idr = if (plan.kind == .idr) 1 else enc.since_idr + 1;
-        if (enc.reference_memory != null and coded_since_idr < enc.gop) {
-            enc.eachRow(.fill_whole);
-            // A search of whole samples alone reads no half samples: every
-            // vector of its pictures is whole, P_Skip's too - a median of
-            // whole vectors, or one of them.
-            if (enc.effort.fine != .whole) enc.eachRow(.fill_half);
+        // The reference of the next picture, unless that is an IDR one:
+        // the picture's luma as it is, its margins made as it was
+        // filtered, and the half samples worked out from it.
+        if (enc.referenceFollows(plan)) {
+            enc.reference.useWhole(store.memory.?);
+            if (enc.halfSamples()) enc.eachRow(.fill_half);
         }
         enc.veb.RateCoded(&enc.control, coded.bits, coded.mean_step);
         if (enc.pps.cabac) {
@@ -826,6 +848,13 @@ pub const Encoder = struct {
             enc.frame_num = (enc.frame_num + 1) % enc.sps.maxFrameNum();
         }
         return coded.made;
+    }
+
+    /// Whether the picture `plan` codes is the next one's reference: unless
+    /// the next one is an IDR picture.
+    fn referenceFollows(enc: *const Encoder, plan: Plan) bool {
+        const coded_since_idr = if (plan.kind == .idr) 1 else enc.since_idr + 1;
+        return coded_since_idr < enc.gop;
     }
 
     /// A picture's slice as coded once: what `encode` tells, and what
@@ -849,6 +878,7 @@ pub const Encoder = struct {
             .writer = Writer.after(out, header_bits),
             .coded = .{ .kind = plan.kind, .bytes = 0, .data_bits = 0, .qp = enc.slice.qp, .mean_qp = 0 },
             .last_xy = enc.width_mbs * enc.height_mbs - 1,
+            .margins = enc.referenceFollows(plan),
         };
         const dec: mbm.Dec = .{
             .sps = &enc.sps,
@@ -1095,8 +1125,10 @@ pub const Encoder = struct {
 
     /// The macroblocks that may be filtered (`filterable`) filtered in
     /// raster order by the decoder's deblocking filter, once at least
-    /// `least` may be, unless another lane filters: whether any were. The
-    /// last one wakes the caller's lane, which waits for it.
+    /// `least` may be, unless another lane filters: whether any were. At
+    /// a row's end the luma's margins it left final are made
+    /// (`makeMargins`). The last one wakes the caller's lane, which waits
+    /// for it.
     fn tryFilter(enc: *Encoder, least: u32) bool {
         const pass = &enc.pass;
         const width = enc.width_mbs;
@@ -1107,7 +1139,9 @@ pub const Encoder = struct {
             var xy = @atomicLoad(u32, &pass.filtered, .monotonic);
             const first = xy;
             while (enc.filterable(xy)) : (xy += 1) {
-                deblock.Deblock(u8).macroblock(&enc.db, xy % width, xy / width);
+                const row = xy / width;
+                deblock.Deblock(u8).macroblock(&enc.db, xy % width, row);
+                if (pass.margins and xy % width == width - 1) enc.makeMargins(row);
                 @atomicStore(u32, &pass.filtered, xy + 1, .release);
             }
             @atomicStore(bool, &pass.filtering, false, .release);
@@ -1120,6 +1154,15 @@ pub const Encoder = struct {
             // Round again for what was written or analysed after the look,
             // by a lane that found us filtering.
         }
+    }
+
+    /// The margins of the luma's bands that the filter of row `row` left
+    /// final: the band above it - whose last rows its top edges change -,
+    /// and on the last row its own.
+    fn makeMargins(enc: *Encoder, row: u32) void {
+        const whole = enc.stores[enc.current].memory.?;
+        if (row > 0) enc.reference.extend(whole, row - 1);
+        if (row + 1 == enc.height_mbs) enc.reference.extend(whole, row);
     }
 
     /// Macroblock `mb_x`, `mb_y` analysed by `lane` at `qp` - its kind,
@@ -1435,8 +1478,6 @@ pub const Encoder = struct {
     /// A lane's rows of `row_work`, one after the other until none are
     /// left.
     fn runRows(enc: *Encoder, lane: *const Lane) void {
-        const store = &enc.stores[enc.current];
-        const plane: motion.Plane = .{ .data = store.planes[0], .stride = store.stride[0], .width = @intCast(store.width[0]), .height = @intCast(store.height[0]) };
         while (true) {
             const row = @atomicRmw(u32, &enc.row_next, .Add, 1, .monotonic);
             if (row >= enc.height_mbs) return;
@@ -1447,7 +1488,6 @@ pub const Encoder = struct {
                     enc.row_complexity[row] = measured[0];
                     enc.row_cut[row] = .{ measured[1], measured[2] };
                 },
-                .fill_whole => enc.reference.fillWhole(plane, row),
                 .fill_half => enc.reference.fillHalf(row, lane.half_rows),
             }
         }
@@ -1616,8 +1656,10 @@ fn decodeAndCompare(enc: *Encoder, dec: *Decoder, slice_data: []const u8, uid: u
     try testing.expectEqual(@as(u32, 0), dec.slice_errors);
     const mine = enc.reconstruction();
     for (0..3) |plane| {
-        const len = mine.stride[plane] * mine.height[plane];
-        try testing.expectEqualSlices(u8, mine.planes[plane][0..len], decoded.planes[plane][0..len]);
+        const width = mine.width[plane];
+        for (0..mine.height[plane]) |row| {
+            try testing.expectEqualSlices(u8, mine.planes[plane][row * mine.stride[plane] ..][0..width], decoded.planes[plane][row * decoded.stride[plane] ..][0..width]);
+        }
     }
     dec.release();
     try dec.event(&.{ .kind = vp.VPEV_FREE, .slot = 0 });
