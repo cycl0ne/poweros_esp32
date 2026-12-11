@@ -29,14 +29,14 @@ const rows = @embedFile("rows.h264");
 var lent: [1024 * 1024]u8 align(16) = undefined;
 
 /// exec and utility up with memory lent, videoparse.library made and
-/// opened.
-const Rig = struct {
+/// opened: the encoder's tests (encode.zig) bring it up too.
+pub const Rig = struct {
     ub: *host.utility.UtilityBase = undefined,
     region: *exec.MemHeader = undefined,
     library: *exec.Library = undefined,
     vpb: *VideoParseBase = undefined,
 
-    fn up(rig: *Rig) !void {
+    pub fn up(rig: *Rig) !void {
         rig.ub = try host.utility.setUp();
         const sys = kexec.SysBase.iface();
         rig.region = sys.AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
@@ -45,7 +45,7 @@ const Rig = struct {
         rig.vpb = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoBase);
     }
 
-    fn down(rig: *Rig) !void {
+    pub fn down(rig: *Rig) !void {
         const sys = kexec.SysBase.iface();
         sys.CloseLibrary(rig.vpb.lib());
         _ = sys.RemLibrary(rig.library);
@@ -91,13 +91,13 @@ const TestCores = struct {
     }
 };
 
-const TestMemory = struct {
-    fn alloc(_: *anyopaque, len: usize, clear: bool) ?[*]u8 {
+pub const TestMemory = struct {
+    pub fn alloc(_: *anyopaque, len: usize, clear: bool) ?[*]u8 {
         const m = testing.allocator.alignedAlloc(u8, .@"16", len) catch return null;
         if (clear) @memset(m, 0);
         return m.ptr;
     }
-    fn free(_: *anyopaque, memory: [*]u8, len: usize) void {
+    pub fn free(_: *anyopaque, memory: [*]u8, len: usize) void {
         const s: []align(16) u8 = @alignCast(memory[0..len]);
         testing.allocator.free(s);
     }

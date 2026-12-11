@@ -22,6 +22,10 @@ pub const LVO = struct {
     pub const CloseContainer = libraries.lvo(5);
     pub const ReadContainerPacket = libraries.lvo(6);
     pub const SeekContainer = libraries.lvo(7);
+    pub const OpenContainerWriter = libraries.lvo(8);
+    pub const AddContainerTrack = libraries.lvo(9);
+    pub const WriteContainerPacket = libraries.lvo(10);
+    pub const CloseContainerWriter = libraries.lvo(11);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -31,6 +35,10 @@ pub const Fn = struct {
     pub const CloseContainer = *const fn (*MContainerBase, *mcontainer.MediaContainerFile) callconv(.c) void;
     pub const ReadContainerPacket = *const fn (*MContainerBase, *mcontainer.MediaContainerFile, u32, *media.MediaPacket) callconv(.c) i32;
     pub const SeekContainer = *const fn (*MContainerBase, *mcontainer.MediaContainerFile, u32, i64) callconv(.c) i32;
+    pub const OpenContainerWriter = *const fn (*MContainerBase, *mcontainer.MediaContainerWriter) callconv(.c) i32;
+    pub const AddContainerTrack = *const fn (*MContainerBase, *mcontainer.MediaContainerWriter, u32) callconv(.c) i32;
+    pub const WriteContainerPacket = *const fn (*MContainerBase, *mcontainer.MediaContainerWriter, u32, *const media.MediaPacket) callconv(.c) i32;
+    pub const CloseContainerWriter = *const fn (*MContainerBase, *mcontainer.MediaContainerWriter) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -66,5 +74,33 @@ pub const MContainerBase = opaque {
     /// 0, or MERR_*. The file can seek; `track` is one it has.
     pub fn SeekContainer(self: *MContainerBase, file: *mcontainer.MediaContainerFile, track: u32, time: i64) i32 {
         return libraries.call(self, LVO.SeekContainer, Fn.SeekContainer, .{ file, track, time });
+    }
+
+    /// A file to be written taken (SINCE media 1.13): what the module keeps of
+    /// it made, nothing written yet. 0, or MERR_* with nothing kept;
+    /// MERR_UNSUPPORTED from a module that does not write `writer.kind`.
+    pub fn OpenContainerWriter(self: *MContainerBase, writer: *mcontainer.MediaContainerWriter) i32 {
+        return libraries.call(self, LVO.OpenContainerWriter, Fn.OpenContainerWriter, .{writer});
+    }
+
+    /// Track `track` of the writer, as the library filled it in, taken before
+    /// the first packet: 0, or MERR_UNSUPPORTED for a codec the kind cannot
+    /// carry or a setup it lacks.
+    pub fn AddContainerTrack(self: *MContainerBase, writer: *mcontainer.MediaContainerWriter, track: u32) i32 {
+        return libraries.call(self, LVO.AddContainerTrack, Fn.AddContainerTrack, .{ writer, track });
+    }
+
+    /// A packet of track `track` written, or held to be written with the
+    /// others of its fragment or cluster: 0, or MERR_*. The packet's bytes
+    /// are the caller's again when it returns.
+    pub fn WriteContainerPacket(self: *MContainerBase, writer: *mcontainer.MediaContainerWriter, track: u32, packet: *const media.MediaPacket) i32 {
+        return libraries.call(self, LVO.WriteContainerPacket, Fn.WriteContainerPacket, .{ writer, track, packet });
+    }
+
+    /// The file finished - what is held written, then its index - and what
+    /// the module keeps of it given back: 0, or MERR_*. The library hands on
+    /// what is still in its buffer after it.
+    pub fn CloseContainerWriter(self: *MContainerBase, writer: *mcontainer.MediaContainerWriter) i32 {
+        return libraries.call(self, LVO.CloseContainerWriter, Fn.CloseContainerWriter, .{writer});
     }
 };

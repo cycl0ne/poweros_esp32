@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! chip.vcodec's decoder: H.264, H.265, VP9 and AV1 through the board's
-//! chip, videodec.resource, where it decodes them.
+//! chip, video.resource, where it decodes them.
 //!
 //! The chip is fed a picture at a time and asked for frames in the order
 //! they are shown; it says when it needs more (VDERR_NEED_DATA), which is
@@ -41,8 +41,8 @@ const rtg = sdk.rtg;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const utility = sdk.utility;
-const videodec = sdk.resources.videodec;
-const VideoDecBase = videodec.VideoDecBase;
+const video = sdk.resources.video;
+const VideoBase = video.VideoBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const RtgBase = sdk.interface.rtg.RtgBase;
 const module = @import("../module.zig");
@@ -71,8 +71,8 @@ const frame_mark: u32 = 0x4348_4950;
 
 const Decoder = struct {
     sys: *ExecBase,
-    vb: *VideoDecBase,
-    decoder: *videodec.VideoDecoder,
+    vb: *VideoBase,
+    decoder: *video.VideoDecoder,
     codec: u32,
     /// How many bytes each unit's length takes in the track's packets.
     length_size: u8 = 4,
@@ -102,7 +102,7 @@ const Decoder = struct {
     /// The frames lent out, by slot.
     held: u32,
     lent: [vcodec.VCODEC_MOST_HELD]bool = @splat(false),
-    frames: [vcodec.VCODEC_MOST_HELD]videodec.VideoDecFrame = @splat(.{}),
+    frames: [vcodec.VCODEC_MOST_HELD]video.VideoDecFrame = @splat(.{}),
 };
 
 fn of(decoder: *vcodec.VCodecDecoder) *Decoder {
@@ -113,8 +113,8 @@ fn of(decoder: *vcodec.VCodecDecoder) *Decoder {
 /// depth.
 pub fn GetVCodecInfo(_: *Base, decoder: *vcodec.VCodecDecoder, info: *vcodec.VCodecInfo) i32 {
     const c = of(decoder);
-    var asked: videodec.VideoDecInfo = .{};
-    if (c.vb.GetVideoDecoderInfo(c.decoder, &asked) != videodec.VDERR_OK or asked.width == 0) return vc.VCERR_NEED_DATA;
+    var asked: video.VideoDecInfo = .{};
+    if (c.vb.GetVideoDecoderInfo(c.decoder, &asked) != video.VDERR_OK or asked.width == 0) return vc.VCERR_NEED_DATA;
     info.* = .{
         .width = asked.width,
         .height = asked.height,
@@ -135,30 +135,30 @@ pub fn OpenVCodec(base: *Base, params: *const vcodec.VCodecParams, err: ?*i32) ?
 
 fn open(sys: *ExecBase, params: *const vcodec.VCodecParams, code: *i32) ?*vcodec.VCodecDecoder {
     const codec: u32 = switch (params.codec) {
-        vc.VCODEC_H264 => videodec.VDCODEC_H264,
-        vc.VCODEC_H265 => videodec.VDCODEC_H265,
-        vc.VCODEC_VP9 => videodec.VDCODEC_VP9,
-        vc.VCODEC_AV1 => videodec.VDCODEC_AV1,
+        vc.VCODEC_H264 => video.VDCODEC_H264,
+        vc.VCODEC_H265 => video.VDCODEC_H265,
+        vc.VCODEC_VP9 => video.VDCODEC_VP9,
+        vc.VCODEC_AV1 => video.VDCODEC_AV1,
         else => return failed(code, vc.VCERR_NOCODEC),
     };
     if (params.held == 0 or params.held > vcodec.VCODEC_MOST_HELD) return failed(code, vc.VCERR_UNSUPPORTED);
-    const found = sys.OpenResource(videodec.VIDEODECNAME) orelse return failed(code, vc.VCERR_NOCODEC);
-    const vb: *VideoDecBase = @ptrCast(@alignCast(found));
+    const found = sys.OpenResource(video.VIDEONAME) orelse return failed(code, vc.VCERR_NOCODEC);
+    const vb: *VideoBase = @ptrCast(@alignCast(found));
     if (vb.VideoDecCodecs() & codec == 0) return failed(code, vc.VCERR_NOCODEC);
 
     const config: []const u8 = if (params.config) |bytes| bytes[0..params.config_size] else &.{};
     // VP9 has no setup the chip is fed; AV1's is its av1C's OBUs.
     const setup: annexb.Setup = switch (codec) {
-        videodec.VDCODEC_VP9 => .{ .length_size = 4, .header_size = 0 },
-        videodec.VDCODEC_AV1 => .{ .length_size = 4, .header_size = av1Obus(config).len },
-        videodec.VDCODEC_H265 => annexb.hevcSetup(config, null) orelse return failed(code, vc.VCERR_CORRUPT),
+        video.VDCODEC_VP9 => .{ .length_size = 4, .header_size = 0 },
+        video.VDCODEC_AV1 => .{ .length_size = 4, .header_size = av1Obus(config).len },
+        video.VDCODEC_H265 => annexb.hevcSetup(config, null) orelse return failed(code, vc.VCERR_CORRUPT),
         else => annexb.avcSetup(config, null) orelse return failed(code, vc.VCERR_CORRUPT),
     };
     // A profile the chip has not: the software's, at once.
     const takes = switch (codec) {
-        videodec.VDCODEC_VP9 => true,
-        videodec.VDCODEC_AV1 => av1Takes(config),
-        else => annexb.chipTakes(codec == videodec.VDCODEC_H265, config),
+        video.VDCODEC_VP9 => true,
+        video.VDCODEC_AV1 => av1Takes(config),
+        else => annexb.chipTakes(codec == video.VDCODEC_H265, config),
     };
     if (!takes) return failed(code, vc.VCERR_UNSUPPORTED);
     const memory = sys.AllocVec(@sizeOf(Decoder), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return failed(code, vc.VCERR_NOMEMORY);
@@ -166,8 +166,8 @@ fn open(sys: *ExecBase, params: *const vcodec.VCodecParams, code: *i32) ?*vcodec
     c.* = .{ .sys = sys, .vb = vb, .decoder = undefined, .codec = codec, .length_size = setup.length_size, .height = params.height, .held = params.held };
     c.rtg_base = @ptrCast(sys.OpenLibrary(rtg.RTGNAME, rtg.RTG_VERSION));
     switch (codec) {
-        videodec.VDCODEC_H264, videodec.VDCODEC_H265 => c.colours = colour.of(sys, c.rtg_base, codec == videodec.VDCODEC_H265, config, params.height),
-        videodec.VDCODEC_AV1 => colour.readAv1(c.rtg_base, av1Obus(config), params.height, &c.colours),
+        video.VDCODEC_H264, video.VDCODEC_H265 => c.colours = colour.of(sys, c.rtg_base, codec == video.VDCODEC_H265, config, params.height),
+        video.VDCODEC_AV1 => colour.readAv1(c.rtg_base, av1Obus(config), params.height, &c.colours),
         else => {},
     }
     if (!settled(c)) c.hunt = hunt_packets;
@@ -180,18 +180,18 @@ fn open(sys: *ExecBase, params: *const vcodec.VCodecParams, code: *i32) ?*vcodec
         c.header_size = setup.header_size;
         const out = c.header.?[0..setup.header_size];
         switch (codec) {
-            videodec.VDCODEC_AV1 => sys.CopyMem(av1Obus(config).ptr, out.ptr, out.len),
-            videodec.VDCODEC_H265 => _ = annexb.hevcSetup(config, out),
+            video.VDCODEC_AV1 => sys.CopyMem(av1Obus(config).ptr, out.ptr, out.len),
+            video.VDCODEC_H265 => _ = annexb.hevcSetup(config, out),
             else => _ = annexb.avcSetup(config, out),
         }
     }
 
-    var err: u32 = videodec.VDERR_OK;
+    var err: u32 = video.VDERR_OK;
     const largest: usize = if (params.max_packet != 0) params.max_packet else stream_bytes;
     const kept = @max(stream_bytes, largest * packets_kept + c.header_size);
     c.decoder = vb.OpenVideoDecoder(codec, &[_]utility.TagItem{
-        .{ .tag = videodec.VDA_StreamSize, .data = kept },
-        .{ .tag = videodec.VDA_HeldFrames, .data = params.held },
+        .{ .tag = video.VDA_StreamSize, .data = kept },
+        .{ .tag = video.VDA_HeldFrames, .data = params.held },
         .{},
     }, &err) orelse {
         giveBack(c);
@@ -232,11 +232,11 @@ pub fn CloseVCodec(_: *Base, decoder: ?*vcodec.VCodecDecoder) void {
 pub fn SendVCodecPacket(_: *Base, decoder: *vcodec.VCodecDecoder, packet: *const vcodec.VCodecPacket) i32 {
     const c = of(decoder);
     if (c.pending != 0) return vc.VCERR_FULL;
-    if (packet.flags & vcodec.VCPKT_END != 0) return fromChip(c.vb.FeedVideoDecoder(c.decoder, null, 0, 0, videodec.VDFEED_END));
+    if (packet.flags & vcodec.VCPKT_END != 0) return fromChip(c.vb.FeedVideoDecoder(c.decoder, null, 0, 0, video.VDFEED_END));
     const data = packet.data orelse return vc.VCERR_CORRUPT;
     const units = data[0..packet.size];
-    const vp9 = c.codec == videodec.VDCODEC_VP9;
-    const as_is = vp9 or c.codec == videodec.VDCODEC_AV1;
+    const vp9 = c.codec == video.VDCODEC_VP9;
+    const as_is = vp9 or c.codec == video.VDCODEC_AV1;
     if (c.hunt != 0) lookThrough(c, units);
     const size = if (as_is) units.len else annexb.convertedSize(units, c.length_size) orelse return vc.VCERR_CORRUPT;
     const key = !vp9 and packet.flags & vcodec.VCPKT_KEY != 0;
@@ -265,7 +265,7 @@ pub fn SendVCodecPacket(_: *Base, decoder: *vcodec.VCodecDecoder, packet: *const
     c.pending_time = packet.time;
     const fed = feedPending(c);
     // No room yet: it goes in after the next frame is taken.
-    if (fed == videodec.VDERR_FULL) return vc.VCERR_OK;
+    if (fed == video.VDERR_FULL) return vc.VCERR_OK;
     return fromChip(fed);
 }
 
@@ -274,10 +274,10 @@ pub fn SendVCodecPacket(_: *Base, decoder: *vcodec.VCodecDecoder, packet: *const
 pub fn ReceiveVCodecFrame(_: *Base, decoder: *vcodec.VCodecDecoder, frame: *vc.VideoFrame) i32 {
     const c = of(decoder);
     const slot = module.freeSlot(&c.lent, c.held) orelse return vc.VCERR_BUSY;
-    var got: videodec.VideoDecFrame = .{};
+    var got: video.VideoDecFrame = .{};
     while (true) {
         switch (c.vb.DecodeVideoFrame(c.decoder, &got)) {
-            videodec.VDERR_OK => {
+            video.VDERR_OK => {
                 c.frames[slot] = got;
                 c.lent[slot] = true;
                 lend(c, frame, &got, slot);
@@ -285,19 +285,19 @@ pub fn ReceiveVCodecFrame(_: *Base, decoder: *vcodec.VCodecDecoder, frame: *vc.V
                 if (c.pending != 0) _ = feedPending(c);
                 return vc.VCERR_OK;
             },
-            videodec.VDERR_NEED_DATA => {
+            video.VDERR_NEED_DATA => {
                 if (c.pending == 0) return vc.VCERR_NEED_DATA;
                 // It found no room, and the chip needs data: it can take
                 // no more than it has. Passed over, rather than asked
                 // about forever.
                 const fed = feedPending(c);
-                if (fed == videodec.VDERR_FULL) {
+                if (fed == video.VDERR_FULL) {
                     c.pending = 0;
                     return vc.VCERR_CORRUPT;
                 }
-                if (fed != videodec.VDERR_OK) return fromChip(fed);
+                if (fed != video.VDERR_OK) return fromChip(fed);
             },
-            videodec.VDERR_END => return vc.VCERR_END,
+            video.VDERR_END => return vc.VCERR_END,
             else => |code| return fromChip(code),
         }
     }
@@ -324,7 +324,7 @@ pub fn FlushVCodec(_: *Base, decoder: *vcodec.VCodecDecoder) void {
 /// the stream's parameter sets said (`colour.zig`) and the light its SEI
 /// said - or BT.709 for a picture 720 rows high or more and BT.601
 /// below, as video is made, where they said nothing.
-fn lend(c: *const Decoder, frame: *vc.VideoFrame, got: *const videodec.VideoDecFrame, slot: u32) void {
+fn lend(c: *const Decoder, frame: *vc.VideoFrame, got: *const video.VideoDecFrame, slot: u32) void {
     const colours = c.colours;
     frame.* = .{
         .picture = .{
@@ -351,7 +351,7 @@ fn lend(c: *const Decoder, frame: *vc.VideoFrame, got: *const videodec.VideoDecF
 /// light it was mastered for. An H.264 or H.265 track's colours are its
 /// setup's or none - its parameter sets in the stream are not read.
 fn settled(c: *const Decoder) bool {
-    const headed = c.codec == videodec.VDCODEC_VP9 or c.codec == videodec.VDCODEC_AV1;
+    const headed = c.codec == video.VDCODEC_VP9 or c.codec == video.VDCODEC_AV1;
     if (headed and !c.colours.known) return false;
     return c.colours.transfer != rtg.RTGYUV_PQ or c.colours.peak != 0;
 }
@@ -363,13 +363,13 @@ fn settled(c: *const Decoder) bool {
 fn lookThrough(c: *Decoder, units: []const u8) void {
     c.hunt -= 1;
     switch (c.codec) {
-        videodec.VDCODEC_VP9 => if (colour.ofVp9(units, c.height)) |got| {
+        video.VDCODEC_VP9 => if (colour.ofVp9(units, c.height)) |got| {
             c.colours = got;
         },
-        videodec.VDCODEC_AV1 => colour.readAv1(c.rtg_base, units, c.height, &c.colours),
+        video.VDCODEC_AV1 => colour.readAv1(c.rtg_base, units, c.height, &c.colours),
         else => {
             var scratch: [colour.sei_room]u8 = undefined;
-            const peak = colour.peakOf(c.codec == videodec.VDCODEC_H265, units, c.length_size, &scratch);
+            const peak = colour.peakOf(c.codec == video.VDCODEC_H265, units, c.length_size, &scratch);
             if (peak != 0) c.colours.peak = peak;
         },
     }
@@ -378,7 +378,7 @@ fn lookThrough(c: *Decoder, units: []const u8) void {
 
 fn feedPending(c: *Decoder) u32 {
     const fed = c.vb.FeedVideoDecoder(c.decoder, c.buffer.?, @intCast(c.pending), @bitCast(c.pending_time), 0);
-    if (fed == videodec.VDERR_OK) c.pending = 0;
+    if (fed == video.VDERR_OK) c.pending = 0;
     return fed;
 }
 
@@ -410,16 +410,16 @@ const Copy = struct {
     }
 };
 
-/// A videodec.resource answer as a module's.
+/// A video.resource answer as a module's.
 fn fromChip(code: u32) i32 {
     return switch (code) {
-        videodec.VDERR_OK => vc.VCERR_OK,
-        videodec.VDERR_END => vc.VCERR_END,
-        videodec.VDERR_NO_ENGINE => vc.VCERR_NOCODEC,
-        videodec.VDERR_UNSUPPORTED => vc.VCERR_UNSUPPORTED,
-        videodec.VDERR_NO_MEMORY => vc.VCERR_NOMEMORY,
-        videodec.VDERR_BUSY => vc.VCERR_BUSY,
-        videodec.VDERR_FULL => vc.VCERR_FULL,
+        video.VDERR_OK => vc.VCERR_OK,
+        video.VDERR_END => vc.VCERR_END,
+        video.VDERR_NO_ENGINE => vc.VCERR_NOCODEC,
+        video.VDERR_UNSUPPORTED => vc.VCERR_UNSUPPORTED,
+        video.VDERR_NO_MEMORY => vc.VCERR_NOMEMORY,
+        video.VDERR_BUSY => vc.VCERR_BUSY,
+        video.VDERR_FULL => vc.VCERR_FULL,
         else => vc.VCERR_CORRUPT,
     };
 }

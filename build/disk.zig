@@ -1310,7 +1310,7 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
         }
     }
     // DEVS:firmware/wave511_dec_fw.bin - what the JH7110's video decoder
-    // runs, which videodec.resource loads, as scripts/fetch-vpu.sh fetched
+    // runs, which video.resource loads, as scripts/fetch-vpu.sh fetched
     // it - and Chips&Media's licence for it beside it. On the RISC-V 64
     // disk alone.
     if (vpuDir(b)) |dir| {

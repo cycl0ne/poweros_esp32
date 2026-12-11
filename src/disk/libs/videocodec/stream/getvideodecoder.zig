@@ -29,7 +29,7 @@ const in_codecs = "codecs/";
 ///
 /// BEHAVIOR:
 /// `kind` is what the module's tag says it is: `VCMOD_CHIP`, a chip's
-/// decoder - chip.vcodec, through videodec.resource - or
+/// decoder - chip.vcodec, through video.resource - or
 /// `VCMOD_SOFTWARE`, one that decodes on the processor. `version` and
 /// `revision` are the module's as it is loaded, and `name` its file in
 /// LIBS:codecs/, cut at 31 characters. It is the module decoding now: a

@@ -32,7 +32,7 @@ const _media = @import("_media.zig");
 /// - `tags`: where the bytes come from - one of `ACA_Name` (a file to
 ///   open), `ACA_FileHandle` (a file the program has open, read from where
 ///   it is), `ACA_Memory` with `ACA_MemorySize` (bytes the program holds,
-///   SINCE 1.18), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
+///   SINCE 1.19), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
 ///   function) or `ACA_Media` (a file media.library has open, SINCE 1.6) -
 ///   and `ACA_Codec`, the kind, when the program knows it;
 ///   `ACA_KeepPicture` keeps the picture the tags hold (SINCE 1.1);
@@ -84,9 +84,9 @@ const _media = @import("_media.zig");
 /// with `ACA_KeepPicture` - the front cover, where there are several - and
 /// passed over otherwise. A file can seek; a read function cannot.
 ///
-/// Bytes in memory (SINCE 1.18) are read as a file is: their end is looked
+/// Bytes in memory (SINCE 1.19) are read as a file is: their end is looked
 /// at for tags first, the stream can seek, and a container in them is
-/// handed to media.library as it is (`MDA_Memory`, 1.13) - with an older
+/// handed to media.library as it is (`MDA_Memory`, 1.14) - with an older
 /// media.library it is read front to back, as through a read function.
 ///
 /// CONTEXT:

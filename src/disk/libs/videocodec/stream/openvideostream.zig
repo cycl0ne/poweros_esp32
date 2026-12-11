@@ -31,7 +31,7 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// - `tags`: where the bytes come from - one of `VCA_Name` (a file to
 ///   open), `VCA_FileHandle` (a file the program has open, the film
 ///   beginning where it is), `VCA_Memory` with `VCA_MemorySize` (bytes the
-///   program holds, SINCE 1.15) or `VCA_ReadFunc` with `VCA_ReadData` (a
+///   program holds, SINCE 1.18) or `VCA_ReadFunc` with `VCA_ReadData` (a
 ///   function of the program's) - and `VCA_Sound` FALSE for the pictures
 ///   alone; `VCA_SoundTrack` and `VCA_Subtitles` choose the tracks
 ///   (SINCE 1.3); `VCA_DecodeAhead` has that many frames decoded ahead
@@ -51,13 +51,13 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// The film is opened with media.library, which finds out what it is and
 /// reads its index - an MP4's, a Matroska file's header (SINCE 1.2);
 /// bytes in memory are handed to it as they are (`MDA_Memory`, media.library
-/// 1.13), and the film is then read as a file is (SINCE 1.15). Its
+/// 1.14), and the film is then read as a file is (SINCE 1.18). Its
 /// first track of pictures - of a Matroska file the first it marks to be
 /// played - is taken, and a decoder for it found among the codec modules
 /// in LIBS:codecs/ whose tags name its codec (SINCE 1.4): a chip's before
 /// software, the higher priority first; the first that opens a decoder
 /// for the track decodes it - chip.vcodec H.264 and H.265 on the chip
-/// (videodec.resource), reading the track's parameter sets; h264.vcodec,
+/// (video.resource), reading the track's parameter sets; h264.vcodec,
 /// hevc.vcodec, vp8.vcodec, vp9.vcodec, av1.vcodec and mjpeg.vcodec in
 /// software. Its first track of sound - in a Matroska file the
 /// marked one, or `VCA_SoundTrack`'s - is opened with audiocodec.library

@@ -74,6 +74,19 @@
 //!
 //! A pointer an event carries is the parser's, valid until the next call
 //! on it.
+//!
+//! **Writing** (SINCE 1.5) goes the other way, for an encoder: the same
+//! structures the parser fills are said as bits - H.264's sequence and
+//! picture parameter sets and slice header, HEVC's video, sequence and
+//! picture parameter sets and slice segment header, AV1's sequence
+//! header and frame header - into a `VideoBits`, the caller's buffer with
+//! its bit position. A parameter set or a sequence header is written
+//! whole, its trailing bits included; a slice header or a frame header
+//! leaves the position after its last field, where the caller's own code
+//! goes on with the slice's data in the same buffer. `WriteNalUnit` and
+//! `WriteObu` then make the unit a stream carries - the header, the
+//! emulation prevention bytes, a start code or a length - and
+//! `WriteVideoConfig` the record a container keeps of the headers.
 
 const utility = @import("../utility/utility.zig");
 pub const h264 = @import("h264.zig");
@@ -344,10 +357,11 @@ pub const VPA_MaxHeight = VPA_Dummy + 0x03;
 
 pub const VPERR_OK: i32 = 0;
 pub const VPERR_NOMEMORY: i32 = -1;
-/// A codec, a profile or a size the library does not read.
+/// A codec, a profile or a size the library does not read; of a write,
+/// what the writer leaves out.
 pub const VPERR_UNSUPPORTED: i32 = -4;
 /// A unit that is not right, passed over; the next event is asked for
-/// as before.
+/// as before. Of a write: a value the syntax cannot hold.
 pub const VPERR_CORRUPT: i32 = -6;
 /// After the stream's end, once everything was said.
 pub const VPERR_END: i32 = -8;
@@ -355,3 +369,54 @@ pub const VPERR_END: i32 = -8;
 pub const VPERR_NEED_DATA: i32 = -12;
 /// A picture needs a slot and none is free: one is to be given back.
 pub const VPERR_FULL: i32 = -13;
+/// What was to be written does not fit the buffer (SINCE 1.5).
+pub const VPERR_OVERFLOW: i32 = -14;
+
+// --- writing (SINCE 1.5) ------------------------------------------------------------
+
+/// A buffer bits are written into, from its first byte's highest bit on:
+/// what the write calls take and leave, and what the caller's own code
+/// goes on writing with - a slice's data after its header, in the same
+/// buffer. It is data alone; each writer, the library's or the caller's,
+/// keeps to it.
+///
+/// The next bit goes to bit `7 - bit_pos % 8` of `buffer[bit_pos / 8]`.
+/// The byte `bit_pos` falls in holds the bits written before it and zeros
+/// after them, so that the next writer ORs its bits in; a byte after it
+/// is not read, and a writer clears it as it starts on it. A unit that
+/// carries whole bytes (`WriteNalUnit`, `WriteObu`) starts on a byte:
+/// `bit_pos` a multiple of 8.
+pub const VideoBits = extern struct {
+    /// The bytes written into, `size` of them.
+    buffer: ?[*]u8 = null,
+    size: u32 = 0,
+    /// The bits written so far.
+    bit_pos: u32 = 0,
+    /// Set by a write that did not fit (VPERR_OVERFLOW) and left so: the
+    /// caller's own code may set it the same way, and look once at the
+    /// end.
+    overflow: bool = false,
+};
+
+/// Where a field of a written header went: its first bit, counted as
+/// `VideoBits.bit_pos` counts, and how many bits it took - 0 where the
+/// header does not have it. A chip that fills a field in itself takes
+/// the header as bits to copy around the fields it fills.
+pub const VideoMark = extern struct {
+    bit: u32 = 0,
+    bits: u32 = 0,
+};
+
+/// How `WriteNalUnit` and `WriteVideoDelimiter` put a unit in the
+/// stream: after a start code of four bytes (00 00 00 01) or of three
+/// (00 00 01) - Annex B, a byte stream - or after its length in four
+/// bytes, the most significant first, as an MP4's or a Matroska track's
+/// packets hold them. None of them: the unit alone, as an avcC or hvcC
+/// holds it.
+pub const VPNAL_START_CODE: u32 = 1 << 0;
+pub const VPNAL_SHORT_START_CODE: u32 = 1 << 1;
+pub const VPNAL_LENGTH: u32 = 1 << 2;
+
+/// `WriteObu`: the OBU's extension header (temporal_id, spatial_id) is
+/// written even where both are 0.
+pub const VPOBU_EXTENSION: u32 = 1 << 0;

@@ -42,6 +42,7 @@ test {
     _ = @import("../hevc/_hevc.zig");
     _ = @import("../vp9/_vp9.zig");
     _ = @import("../av1/_av1.zig");
+    _ = @import("writer.zig");
 }
 
 /// The decoders' clips.

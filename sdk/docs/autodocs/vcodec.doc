@@ -1,12 +1,17 @@
 TABLE OF CONTENTS
 
 vcodec/CloseVCodec
+vcodec/CloseVEncoder
 vcodec/FlushVCodec
 vcodec/GetVCodecInfo
+vcodec/GetVEncoderInfo
 vcodec/OpenVCodec
+vcodec/OpenVEncoder
 vcodec/ReceiveVCodecFrame
+vcodec/ReceiveVEncoderPacket
 vcodec/ReleaseVCodecFrame
 vcodec/SendVCodecPacket
+vcodec/SendVEncoderFrame
 vcodec/CloseVCodec                                          vcodec/CloseVCodec
 
    NAME
@@ -14,6 +19,13 @@ vcodec/SendVCodecPacket
 
    SYNOPSIS
 	    void CloseVCodec(?*vcodec.VCodecDecoder decoder)
+vcodec/CloseVEncoder                                      vcodec/CloseVEncoder
+
+   NAME
+	CloseVEncoder -- The encoder closed, its memory freed with the packet it still had lent, and what it held back forgotten.
+
+   SYNOPSIS
+	    void CloseVEncoder(?*vcodec.VCodecEncoder encoder)
 vcodec/FlushVCodec                                          vcodec/FlushVCodec
 
    NAME
@@ -32,6 +44,16 @@ vcodec/SendVCodecPacket
    BEHAVIOR
 	The size is the pictures' as they are shown, cropped; the rate 0 / 0
 	when the stream does not say it. A task will do; it does not wait.
+vcodec/GetVEncoderInfo                                  vcodec/GetVEncoderInfo
+
+   NAME
+	GetVEncoderInfo -- What the stream the encoder makes says of itself, into `info` - the record a container keeps for the track among it: 0, or VCERR_NEED_DATA while it cannot say it before a frame is in.
+
+   SYNOPSIS
+	    i32 GetVEncoderInfo(*vcodec.VCodecEncoder encoder, *vcodec.VEncInfo info)
+
+   BEHAVIOR
+	A task will do; it does not wait.
 vcodec/OpenVCodec                                            vcodec/OpenVCodec
 
    NAME
@@ -43,6 +65,17 @@ vcodec/SendVCodecPacket
    BEHAVIOR
 	`params` and what it points at are the caller's for the call alone. On a
 	process: a chip's decoder may load its firmware.
+vcodec/OpenVEncoder                                        vcodec/OpenVEncoder
+
+   NAME
+	OpenVEncoder -- An encoder for a film of `params` (SINCE videocodec 1.15), or null and why in `err`: VCERR_NOCODEC when this module does not encode the codec here - it encodes nothing, the board has not its chip - VCERR_BUSY when its chip runs no more, VCERR_UNSUPPORTED for a size, a rate or a setting it does not take, VCERR_NOMEMORY.
+
+   SYNOPSIS
+	    ?*vcodec.VCodecEncoder OpenVEncoder(*const vcodec.VEncParams params, ?*i32 err)
+
+   BEHAVIOR
+	`params` is the caller's for the call alone. On a process: a chip's
+	encoder may load its firmware.
 vcodec/ReceiveVCodecFrame                            vcodec/ReceiveVCodecFrame
 
    NAME
@@ -54,6 +87,19 @@ vcodec/SendVCodecPacket
    BEHAVIOR
 	The frame's planes are the decoder's, lent until ReleaseVCodecFrame, its
 	`time` the packet's that made it, its `private` the decoder's.
+vcodec/ReceiveVEncoderPacket                      vcodec/ReceiveVEncoderPacket
+
+   NAME
+	ReceiveVEncoderPacket -- The next packet in the order packets are decoded, into `packet`: 0; VCERR_NEED_DATA when the encoder wants a frame first; VCERR_END after the last, once the end was sent.
+
+   SYNOPSIS
+	    i32 ReceiveVEncoderPacket(*vcodec.VCodecEncoder encoder, *media.MediaPacket packet)
+
+   BEHAVIOR
+	Its bytes are the encoder's, lent until the next call on the encoder;
+	its `pts` and `dts` in microseconds from the frames' times, MPKT_KEY on
+	a picture a decoder can start at, `duration` a frame's at the rate;
+	`index` counts from 0.
 vcodec/ReleaseVCodecFrame                            vcodec/ReleaseVCodecFrame
 
    NAME
@@ -73,3 +119,14 @@ vcodec/SendVCodecPacket
 	The bytes are the caller's for the call alone: the decoder copies what
 	it keeps. A packet marked VCPKT_DROP is due before what is shown, and
 	may be decoded only as far as later pictures need it.
+vcodec/SendVEncoderFrame                              vcodec/SendVEncoderFrame
+
+   NAME
+	SendVEncoderFrame -- A frame in - NV12 or I420 in 8 bits, the encoder's size, `time` when it is shown, in microseconds, rising - or the end of the film (null), after which the frames held back come out: 0; VCERR_FULL while a packet waits to be taken (ReceiveVEncoderPacket), and the frame is to be sent again; VCERR_UNSUPPORTED for a frame of another size, layout or depth; VCERR_NOMEMORY; VCERR_END after the end.
+
+   SYNOPSIS
+	    i32 SendVEncoderFrame(*vcodec.VCodecEncoder encoder, ?*const videocodec.VideoFrame frame)
+
+   BEHAVIOR
+	The frame is the caller's for the call alone: the encoder copies what it
+	keeps.

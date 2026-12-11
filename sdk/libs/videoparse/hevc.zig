@@ -15,6 +15,32 @@
 //!
 //! The video parameter set says nothing a decoder of the base layer needs
 //! and is passed over; so is everything of the layers above it.
+//!
+//! The same structures are what `WriteHevcSps`, `WriteHevcPps` and
+//! `WriteHevcSlice` write, and `HevcVps` what `WriteHevcVps` writes (SINCE
+//! 1.5): a field the stream codes is written as the structure holds it,
+//! one the syntax derives - an override, a present flag - from what the
+//! fields say. A stream is written for its base layer: one layer, each
+//! sub-layer's profile and level left to the general one, no HRD
+//! parameters.
+
+const VideoMark = @import("videoparse.zig").VideoMark;
+
+/// nal_unit_type (Table 7-1): the units an encoder writes.
+pub const HEVC_NAL_TRAIL_N: u32 = 0;
+pub const HEVC_NAL_TRAIL_R: u32 = 1;
+pub const HEVC_NAL_IDR_W_RADL: u32 = 19;
+pub const HEVC_NAL_IDR_N_LP: u32 = 20;
+pub const HEVC_NAL_CRA: u32 = 21;
+pub const HEVC_NAL_VPS: u32 = 32;
+pub const HEVC_NAL_SPS: u32 = 33;
+pub const HEVC_NAL_PPS: u32 = 34;
+pub const HEVC_NAL_AUD: u32 = 35;
+pub const HEVC_NAL_EOS: u32 = 36;
+pub const HEVC_NAL_EOB: u32 = 37;
+pub const HEVC_NAL_FILLER: u32 = 38;
+pub const HEVC_NAL_PREFIX_SEI: u32 = 39;
+pub const HEVC_NAL_SUFFIX_SEI: u32 = 40;
 
 /// The most pictures of either kind a short-term set holds (each count
 /// is bounded by sps_max_dec_pic_buffering_minus1, at most 15).
@@ -168,6 +194,69 @@ pub const HevcSps = extern struct {
     lt_used_sps: u32 = 0,
     st_rps: [64]HevcStRps = undefined,
     scaling: HevcScaling = undefined,
+    // What a sequence is written again with (SINCE 1.5).
+    /// sps_video_parameter_set_id, sps_temporal_id_nesting_flag,
+    /// sps_sub_layer_ordering_info_present_flag.
+    vps_id: u8 = 0,
+    temporal_id_nesting: bool = true,
+    sub_layer_ordering_present: bool = false,
+    /// general_profile_space and general_tier_flag; the 48 bits from
+    /// general_progressive_source_flag to general_inbld_flag, as the
+    /// stream's six bytes hold them.
+    profile_space: u8 = 0,
+    tier: bool = false,
+    constraint_flags: [6]u8 = @splat(0),
+    /// sps_scaling_list_data_present_flag: `scaling` was said, not taken
+    /// from the defaults.
+    scaling_data_present: bool = false,
+    // The rest of the VUI: vui_parameters_present_flag;
+    // aspect_ratio_info_present_flag, aspect_ratio_idc and, for 255,
+    // sar_width and sar_height; overscan_info_present_flag and
+    // overscan_appropriate_flag; video_signal_type_present_flag,
+    // video_format and colour_description_present_flag (the colours
+    // above); chroma_loc_info_present_flag and
+    // chroma_sample_loc_type_top_field and _bottom_field;
+    // neutral_chroma_indication_flag, field_seq_flag,
+    // frame_field_info_present_flag; default_display_window_flag and its
+    // four offsets; vui_poc_proportional_to_timing_flag and
+    // vui_num_ticks_poc_diff_one_minus1 + 1; bitstream_restriction_flag,
+    // tiles_fixed_structure_flag, motion_vectors_over_pic_boundaries_flag,
+    // restricted_ref_pic_lists_flag, min_spatial_segmentation_idc,
+    // max_bytes_per_pic_denom, max_bits_per_min_cu_denom,
+    // log2_max_mv_length_horizontal and _vertical. The HRD parameters are
+    // read past and not kept: a sequence is written without them.
+    vui_present: bool = false,
+    aspect_ratio_present: bool = false,
+    aspect_ratio_idc: u8 = 0,
+    sar_width: u16 = 0,
+    sar_height: u16 = 0,
+    overscan_present: bool = false,
+    overscan_appropriate: bool = false,
+    video_signal_present: bool = false,
+    video_format: u8 = 5,
+    colour_description_present: bool = false,
+    chroma_loc_present: bool = false,
+    chroma_loc_top: u8 = 0,
+    chroma_loc_bottom: u8 = 0,
+    neutral_chroma: bool = false,
+    field_seq: bool = false,
+    frame_field_info_present: bool = false,
+    default_display_window: bool = false,
+    def_disp_left: u32 = 0,
+    def_disp_right: u32 = 0,
+    def_disp_top: u32 = 0,
+    def_disp_bottom: u32 = 0,
+    poc_proportional_to_timing: bool = false,
+    num_ticks_poc_diff_one: u32 = 0,
+    restriction: bool = false,
+    tiles_fixed_structure: bool = false,
+    mv_over_pic_boundaries: bool = true,
+    restricted_ref_pic_lists: bool = false,
+    min_spatial_segmentation: u16 = 0,
+    max_bytes_per_pic_denom: u8 = 2,
+    max_bits_per_min_cu_denom: u8 = 1,
+    log2_max_mv_length_horizontal: u8 = 15,
+    log2_max_mv_length_vertical: u8 = 15,
 
     /// A profile of the second edition or later, whose streams may use
     /// the extensions: the range extensions (4) and those after them.
@@ -208,6 +297,62 @@ pub const HevcSps = extern struct {
     pub fn cropY(s: *const HevcSps) u32 {
         return s.conf_top << s.shiftH();
     }
+};
+
+/// A video parameter set (7.3.2.1), of a stream of one layer: what
+/// `WriteHevcVps` writes (SINCE 1.5). The parser passes the stream's
+/// over; the library's own tests read it into this. Each field is the
+/// standard's syntax element; the profile, tier and level are the
+/// general ones of profile_tier_level( ), as `HevcSps` holds them, and
+/// the sub-layer ordering is the highest sub-layer's.
+pub const HevcVps = extern struct {
+    valid: bool = false,
+    vps_id: u8 = 0,
+    /// vps_base_layer_internal_flag, vps_base_layer_available_flag.
+    base_layer_internal: bool = true,
+    base_layer_available: bool = true,
+    /// vps_max_layers_minus1 + 1, vps_max_sub_layers_minus1 + 1,
+    /// vps_temporal_id_nesting_flag.
+    max_layers: u8 = 1,
+    max_sub_layers: u8 = 1,
+    temporal_id_nesting: bool = true,
+    profile_space: u8 = 0,
+    tier: bool = false,
+    profile_idc: u8 = 0,
+    profile_compat: u32 = 0,
+    constraint_flags: [6]u8 = @splat(0),
+    level_idc: u8 = 0,
+    /// vps_sub_layer_ordering_info_present_flag; of the highest sub-layer
+    /// vps_max_dec_pic_buffering_minus1 + 1, vps_max_num_reorder_pics and
+    /// vps_max_latency_increase_plus1.
+    sub_layer_ordering_present: bool = false,
+    max_dec_pic_buffering: u32 = 1,
+    max_num_reorder: u32 = 0,
+    max_latency_increase_plus1: u32 = 0,
+    /// vps_max_layer_id; one layer set, the first, is written.
+    max_layer_id: u8 = 0,
+    /// vps_timing_info_present_flag, vps_num_units_in_tick, vps_time_scale,
+    /// vps_poc_proportional_to_timing_flag and
+    /// vps_num_ticks_poc_diff_one_minus1 + 1; no HRD parameters.
+    timing: bool = false,
+    num_units_in_tick: u32 = 0,
+    time_scale: u32 = 0,
+    poc_proportional_to_timing: bool = false,
+    num_ticks_poc_diff_one: u32 = 0,
+};
+
+/// Where `WriteHevcSlice` put the fields a chip's encoder fills in for
+/// each slice segment (SINCE 1.5): first_slice_segment_in_pic_flag,
+/// dependent_slice_segment_flag, slice_segment_address, the two SAO
+/// flags, slice_qp_delta and slice_loop_filter_across_slices_enabled_flag.
+pub const HevcSliceMarks = extern struct {
+    first_slice_segment_in_pic_flag: VideoMark = .{},
+    dependent_slice_segment_flag: VideoMark = .{},
+    slice_segment_address: VideoMark = .{},
+    slice_sao_luma_flag: VideoMark = .{},
+    slice_sao_chroma_flag: VideoMark = .{},
+    slice_qp_delta: VideoMark = .{},
+    slice_loop_filter_across_slices_enabled_flag: VideoMark = .{},
 };
 
 /// The most tile columns and rows a picture parameter set may say.
@@ -392,6 +537,10 @@ pub const HevcSliceHeader = extern struct {
     /// videoparse.library 1.4 on, and last, so that the fields before it
     /// stay where decoders built earlier read them.
     entry_points: ?[*]const u32 = null,
+    /// nal_unit_type of the unit the segment came in (SINCE 1.5): whether
+    /// its picture is an IRAP or IDR picture, which decides fields of
+    /// the header.
+    nal_type: u8 = 0,
 
     /// The short-term set the picture uses.
     pub fn rps(h: *const HevcSliceHeader, sps: *const HevcSps) *const HevcStRps {

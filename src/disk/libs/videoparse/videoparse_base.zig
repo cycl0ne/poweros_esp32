@@ -19,3 +19,9 @@ pub const VideoParseBase = extern struct {
 pub fn videoParseBase(lib: *exec.Library) *VideoParseBase {
     return @fieldParentPtr("lib", lib);
 }
+
+/// The library's own jump table, for a call that uses another of its
+/// calls: those go through the table like anyone's.
+pub fn iface(base: *VideoParseBase) *sdk.interface.videoparse.VideoParseBase {
+    return @ptrCast(base);
+}

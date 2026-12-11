@@ -129,7 +129,8 @@ pub fn parseSps(b: *Bits, s: *Sps, limits: Limits) Error!u8 {
             s.crop_bottom = 0;
         }
     }
-    if (b.flag()) try parseVui(b, s);
+    s.vui_present = b.flag();
+    if (s.vui_present) try parseVui(b, s);
     if (b.overrun()) return error.Corrupt;
     s.valid = true;
     return @intCast(id);
@@ -146,51 +147,72 @@ fn skipHrd(b: *Bits) Error!void {
     b.skip(20); // the four lengths of five bits
 }
 
+/// A VUI value kept in a byte: what the standard allows fits, and a
+/// stream that says more is read on, the value held at 255.
+fn small(value: u32) u8 {
+    return @intCast(@min(value, 255));
+}
+
 fn parseVui(b: *Bits, s: *Sps) Error!void {
-    if (b.flag()) { // aspect_ratio_info_present_flag
-        if (b.u(8) == 255) b.skip(32);
+    s.aspect_ratio_present = b.flag();
+    if (s.aspect_ratio_present) {
+        s.aspect_ratio_idc = @intCast(b.u(8));
+        if (s.aspect_ratio_idc == 255) {
+            s.sar_width = @intCast(b.u(16));
+            s.sar_height = @intCast(b.u(16));
+        }
     }
-    if (b.flag()) b.skip(1); // overscan
-    if (b.flag()) { // video_signal_type_present_flag
-        b.skip(3);
+    s.overscan_present = b.flag();
+    if (s.overscan_present) s.overscan_appropriate = b.flag();
+    s.video_signal_present = b.flag();
+    if (s.video_signal_present) {
+        s.video_format = @intCast(b.u(3));
         s.full_range = b.flag();
-        if (b.flag()) {
+        s.colour_description_present = b.flag();
+        if (s.colour_description_present) {
             s.colour_primaries = @intCast(b.u(8));
             s.transfer = @intCast(b.u(8));
             s.matrix = @intCast(b.u(8));
         }
     }
-    if (b.flag()) { // chroma_loc_info_present_flag
-        _ = try b.ue();
-        _ = try b.ue();
+    s.chroma_loc_present = b.flag();
+    if (s.chroma_loc_present) {
+        s.chroma_loc_top = small(try b.ue());
+        s.chroma_loc_bottom = small(try b.ue());
     }
     s.timing = b.flag();
     if (s.timing) {
         s.num_units_in_tick = b.u(32);
         s.time_scale = b.u(32);
-        b.skip(1);
+        s.fixed_frame_rate = b.flag();
     }
     const nal_hrd = b.flag();
     if (nal_hrd) try skipHrd(b);
     const vcl_hrd = b.flag();
     if (vcl_hrd) try skipHrd(b);
     if (nal_hrd or vcl_hrd) b.skip(1);
-    b.skip(1); // pic_struct_present_flag
+    s.pic_struct_present = b.flag();
     // A VUI cut short (as some encoders write) leaves the rest out.
     if (b.bitsLeft() <= 0) return;
     s.restriction = b.flag();
     if (s.restriction) {
-        b.skip(1);
-        _ = try b.ue();
-        _ = try b.ue();
-        _ = try b.ue();
-        _ = try b.ue();
+        s.mv_over_pic_boundaries = b.flag();
+        s.max_bytes_per_pic_denom = small(try b.ue());
+        s.max_bits_per_mb_denom = small(try b.ue());
+        s.log2_max_mv_length_horizontal = small(try b.ue());
+        s.log2_max_mv_length_vertical = small(try b.ue());
         s.num_reorder_frames = try b.ue();
         s.max_dec_frame_buffering = try b.ue();
         if (b.overrun() or s.num_reorder_frames > 16 or s.max_dec_frame_buffering > 16) {
+            const defaults: Sps = .{};
             s.restriction = false;
             s.num_reorder_frames = 0;
             s.max_dec_frame_buffering = 0;
+            s.mv_over_pic_boundaries = defaults.mv_over_pic_boundaries;
+            s.max_bytes_per_pic_denom = defaults.max_bytes_per_pic_denom;
+            s.max_bits_per_mb_denom = defaults.max_bits_per_mb_denom;
+            s.log2_max_mv_length_horizontal = defaults.log2_max_mv_length_horizontal;
+            s.log2_max_mv_length_vertical = defaults.log2_max_mv_length_vertical;
         }
     }
 }

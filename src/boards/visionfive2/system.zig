@@ -72,7 +72,7 @@ const jpu = [_]Tag{
 };
 
 /// The video decoder, the WAVE511, in the same power domain:
-/// videodec.resource's, on PLIC source 13.
+/// video.resource's, on PLIC source 13.
 const vdec = [_]Tag{
     .value(st.PART_Kind, st.PARTKIND_VIDEODEC),
     .value(st.PART_Chip, st.CHIP_JH7110_VDEC),

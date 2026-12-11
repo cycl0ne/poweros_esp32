@@ -6,6 +6,18 @@
 //!
 //! A position outside the reference picture takes the nearest sample on
 //! its edge.
+//!
+//! Every inter block of a picture is predicted here, by the encoder for
+//! each vector it weighs, so the functions run without a safe build's
+//! checks (common.checked). A block is at most 16 x 16 - a partition's
+//! (recon.zig) - and the windows and half-sample rows of `Work` are sized
+//! for it and the filter's reach; a block wholly inside its reference is
+//! read there, any other through `Plane.at`, which holds each position
+//! to the picture. Positions are a block's place plus a vector over 4 or
+//! 8, a vector of 32 bits (mvpred.zig), so their sums here stay far from
+//! overflowing.
+
+const checked = @import("common.zig").checked;
 
 /// A plane of a reference picture as a block sees it: a field's rows are
 /// every other row of its frame.
@@ -17,6 +29,7 @@ pub fn Plane(comptime P: type) type {
         height: i32,
 
         inline fn at(p: @This(), x: i32, y: i32) i32 {
+            @setRuntimeSafety(checked);
             const cx: usize = @intCast(if (x < 0) 0 else if (x >= p.width) p.width - 1 else x);
             const cy: usize = @intCast(if (y < 0) 0 else if (y >= p.height) p.height - 1 else y);
             return p.data[cy * p.stride + cx];
@@ -42,16 +55,20 @@ pub const Work = struct {
 };
 
 inline fn clip(v: i32, max: i32) i32 {
+    @setRuntimeSafety(checked);
     return if (v < 0) 0 else if (v > max) max else v;
 }
 
 inline fn tap6(a: i32, b: i32, c: i32, d: i32, e: i32, f: i32) i32 {
+    @setRuntimeSafety(checked);
     return a - 5 * b + 20 * c + 20 * d - 5 * e + f;
 }
 
 /// A `w` x `h` luma block at full-sample position (x, y) plus (fx, fy)
-/// quarters, into `dst`, `dst_stride` apart.
+/// quarters, into `dst`, `dst_stride` apart: `w` and `h` at most 16, the
+/// window gathered past the edge `w + 5` by `h + 5` of `win_w` squared.
 pub fn luma(comptime P: type, work: *Work, ref: Plane(P), x: i32, y: i32, fx: u32, fy: u32, w: u32, h: u32, dst: [*]u16, dst_stride: usize, max: i32) void {
+    @setRuntimeSafety(checked);
     // The samples the filter reaches: from (x - 2, y - 2), w + 5 by h + 5;
     // gathered first when some are past the edge.
     const inside = x - 2 >= 0 and y - 2 >= 0 and x + @as(i32, @intCast(w)) + 3 <= ref.width and y + @as(i32, @intCast(h)) + 3 <= ref.height;
@@ -79,7 +96,11 @@ pub fn luma(comptime P: type, work: *Work, ref: Plane(P), x: i32, y: i32, fx: u3
 /// they are put together (8-243 to 8-261). The half sample across is b,
 /// the one below it s; the one down h, the one right of it m; the middle
 /// one j, from b's unrounded values down.
+///
+/// b's rows are `h + 5` of 16 at most, 21 x 16 in `b_raw`, j reading five
+/// rows below each; h's are `h` of `w + 1` at most, 16 x 17 in `h_raw`.
 fn quarter(comptime pos: u32, comptime P: type, work: *Work, src: [*]const P, stride: usize, w: u32, h: u32, dst: [*]u16, dst_stride: usize, max: i32) void {
+    @setRuntimeSafety(checked);
     const fx = pos & 3;
     const fy = pos >> 2;
     const need_j = fx == 2 and fy != 0 or fy == 2 and fx != 0;
@@ -150,8 +171,11 @@ fn quarter(comptime pos: u32, comptime P: type, work: *Work, src: [*]const P, st
     }
 }
 
-/// A `w` x `h` chroma block at (x, y) plus (fx, fy) eighths.
+/// A `w` x `h` chroma block at (x, y) plus (fx, fy) eighths: `w` at most
+/// 8 and `h` at most 16 (4:2:2), the window past the edge `w + 1` by
+/// `h + 1` at the stride 17.
 pub fn chroma(comptime P: type, work: *Work, ref: Plane(P), x: i32, y: i32, fx: u32, fy: u32, w: u32, h: u32, dst: [*]u16, dst_stride: usize) void {
+    @setRuntimeSafety(checked);
     const weights: [4]i32 = .{
         @intCast((8 - fx) * (8 - fy)),
         @intCast(fx * (8 - fy)),
@@ -179,6 +203,7 @@ pub fn chroma(comptime P: type, work: *Work, ref: Plane(P), x: i32, y: i32, fx: 
 }
 
 fn blend(comptime kind: u2, comptime P: type, s: [*]const P, stride: usize, k: [4]i32, w: u32, h: u32, dst: [*]u16, dst_stride: usize) void {
+    @setRuntimeSafety(checked);
     for (0..h) |j| {
         const r0 = s + j * stride;
         const r1 = r0 + stride;
@@ -196,6 +221,7 @@ fn blend(comptime kind: u2, comptime P: type, s: [*]const P, stride: usize, k: [
 
 /// One list's block weighted (8.4.2.3.2) into the picture.
 pub fn weight1(comptime P: type, dst: [*]P, stride: usize, src: [*]const u16, sstride: usize, w: u32, h: u32, log_wd: u32, wt: i32, off: i32, max: i32) void {
+    @setRuntimeSafety(checked);
     // A denominator of 1 rounds nothing: 8-270's two cases in one.
     const round: i32 = (@as(i32, 1) << @intCast(log_wd)) >> 1;
     const shift: u5 = @intCast(log_wd);
@@ -208,6 +234,7 @@ pub fn weight1(comptime P: type, dst: [*]P, stride: usize, src: [*]const u16, ss
 
 /// Two lists' blocks weighted together.
 pub fn weight2(comptime P: type, dst: [*]P, stride: usize, s0: [*]const u16, s1: [*]const u16, sstride: usize, w: u32, h: u32, log_wd: u32, w0: i32, w1: i32, off: i32, max: i32) void {
+    @setRuntimeSafety(checked);
     const round: i32 = @as(i32, 1) << @intCast(log_wd);
     const shift: u5 = @intCast(log_wd + 1);
     for (0..h) |j| {
@@ -220,12 +247,14 @@ pub fn weight2(comptime P: type, dst: [*]P, stride: usize, s0: [*]const u16, s1:
 
 /// The default prediction: one block as it is, or two averaged.
 pub fn put1(comptime P: type, dst: [*]P, stride: usize, src: [*]const u16, sstride: usize, w: u32, h: u32) void {
+    @setRuntimeSafety(checked);
     for (0..h) |j| {
         for (0..w) |i| dst[j * stride + i] = @intCast(src[j * sstride + i]);
     }
 }
 
 pub fn put2(comptime P: type, dst: [*]P, stride: usize, s0: [*]const u16, s1: [*]const u16, sstride: usize, w: u32, h: u32) void {
+    @setRuntimeSafety(checked);
     for (0..h) |j| {
         for (0..w) |i| dst[j * stride + i] = @intCast((@as(u32, s0[j * sstride + i]) + s1[j * sstride + i] + 1) >> 1);
     }
@@ -297,7 +326,7 @@ fn lumaAsWritten(ref: Plane(u16), x: i32, y: i32, fx: u32, fy: u32, i: i32, j: i
     };
 }
 
-test "every quarter position as the standard writes it, inside the picture and over its edges, at 8 and 14 bits" {
+test "every quarter position as the standard writes it, inside the picture, at its edges and far past them, for every partition, at 8 and 14 bits" {
     var noise: [40 * 36]u16 = undefined;
     var seed: u32 = 12345;
     for (&noise) |*v| {
@@ -310,8 +339,10 @@ test "every quarter position as the standard writes it, inside the picture and o
         const ref: Plane(u16) = .{ .data = &picture, .stride = 40, .width = 40, .height = 36 };
         var out: [16 * 16]u16 = undefined;
         var work: Work = .{};
-        for ([_][2]i32{ .{ 10, 9 }, .{ -5, -4 }, .{ 30, 28 }, .{ -20, 40 } }) |at| {
-            for ([_][2]u32{ .{ 16, 16 }, .{ 8, 4 }, .{ 4, 8 } }) |size| {
+        // Inside, the last place inside for 16 x 16, over the edges,
+        // and vectors' worth of samples away.
+        for ([_][2]i32{ .{ 10, 9 }, .{ 22, 18 }, .{ -5, -4 }, .{ 30, 28 }, .{ -20, 40 }, .{ -3000, 2000 }, .{ 5000, -7000 } }) |at| {
+            for ([_][2]u32{ .{ 16, 16 }, .{ 16, 8 }, .{ 8, 16 }, .{ 8, 8 }, .{ 8, 4 }, .{ 4, 8 }, .{ 4, 4 } }) |size| {
                 for (0..16) |pos| {
                     const fx: u32 = @intCast(pos & 3);
                     const fy: u32 = @intCast(pos >> 2);
@@ -323,12 +354,14 @@ test "every quarter position as the standard writes it, inside the picture and o
                         }
                     }
                 }
-                // Chroma at every eighth, as 8-266 writes it.
-                for (0..64) |e| {
+                // Chroma at every eighth, as 8-266 writes it: 4:2:0's
+                // blocks and 4:2:2's, as high as luma's.
+                for (0..128) |e| {
                     const fx: u32 = @intCast(e & 7);
-                    const fy: u32 = @intCast(e >> 3);
-                    chroma(u16, &work, ref, at[0], at[1], fx, fy, size[0] / 2, size[1] / 2, &out, 16);
-                    for (0..size[1] / 2) |j| {
+                    const fy: u32 = @intCast((e >> 3) & 7);
+                    const ch = if (e < 64) size[1] / 2 else size[1];
+                    chroma(u16, &work, ref, at[0], at[1], fx, fy, size[0] / 2, ch, &out, 16);
+                    for (0..ch) |j| {
                         for (0..size[0] / 2) |i| {
                             const xx = at[0] + @as(i32, @intCast(i));
                             const yy = at[1] + @as(i32, @intCast(j));
@@ -340,5 +373,32 @@ test "every quarter position as the standard writes it, inside the picture and o
                 }
             }
         }
+    }
+}
+
+test "weighted predictions at the weights, offsets and denominators a stream can give: every sample within the depth" {
+    for ([_]u5{ 8, 14 }) |depth| {
+        const max: i32 = (@as(i32, 1) << depth) - 1;
+        const scale: u5 = depth - 8;
+        var low: [16 * 16]u16 = @splat(0);
+        var high: [16 * 16]u16 = @splat(@intCast(max));
+        var out: [16 * 16]u16 = undefined;
+        for (0..8) |log_wd| {
+            for ([_]i32{ -128, 0, 127 }) |w0| {
+                for ([_]i32{ -128, 127 }) |offset| {
+                    const off = offset << scale;
+                    weight1(u16, &out, 16, &high, 16, 16, 16, @intCast(log_wd), w0, off, max);
+                    for (out) |v| try testing.expect(v <= max);
+                    weight2(u16, &out, 16, &high, &low, 16, 16, 16, @intCast(log_wd), w0, -w0, off, max);
+                    for (out) |v| try testing.expect(v <= max);
+                    weight2(u16, &out, 16, &high, &high, 16, 16, 16, @intCast(log_wd), w0, w0, off, max);
+                    for (out) |v| try testing.expect(v <= max);
+                }
+            }
+        }
+        put2(u16, &out, 16, &high, &low, 16, 16, 16);
+        for (out) |v| try testing.expect(v <= max);
+        put1(u16, &out, 16, &high, 16, 16, 16);
+        for (out) |v| try testing.expectEqual(max, v);
     }
 }

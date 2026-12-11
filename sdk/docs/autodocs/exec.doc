@@ -8227,8 +8227,11 @@ exec.library/WaitPort
 	not missed. Nothing is reset here; that is the caller's, when it
 	wants to wait for the same thing again.
 
-	The time is kept by the system's tick, so the limit is met to within
-	one tick - 10 ms at the usual 100 Hz - and never short of it. While it
+	The limit is kept to its own time, never short of it: the task is
+	woken once it has passed, by core 0's timer, which the kernel sets for
+	the soonest limit of all waiters when that comes before the system's
+	next tick, and otherwise by the tick before it. A wait of 200 us lasts
+	200 us and the time an interrupt takes to wake the task. While it
 	waits the task holds the processor no more than in `Wait`, and the
 	task waits on `SIGF_SINGLE`, which exec uses for its own waits.
 
@@ -8241,6 +8244,14 @@ exec.library/WaitPort
    OWNERSHIP
 	Nothing is allocated. The waitables stay their owners', and none may
 	go while the call waits on it.
+
+   NOTES
+	A short limit costs an interrupt at its time on core 0, and a wait on
+	another core whose limit comes before core 0's next tick a cross-core
+	interrupt to set core 0's timer on most machines; a limit answered
+	early by a waitable may leave one interrupt that finds nothing due.
+	Before 1.54 the tick alone kept the time, so a limit was met up to a
+	tick late: a wait of 200 us took up to 10 ms.
 
    BUGS
 	None known.

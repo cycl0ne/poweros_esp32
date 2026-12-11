@@ -1881,7 +1881,7 @@ command processor's three (`gc_11_0_1_pfp.bin`, `gc_11_0_1_me.bin`,
 two pipes' (`gc_11_0_1_mes_2.bin`, `gc_11_0_1_mes1.bin`), its power
 controller's (`gc_11_0_1_imu.bin`) and its DMA engine's
 (`sdma_6_0_1.bin`); and the video decoder that films are decoded on
-(videodec.resource) needs `vcn_4_0_2.bin`. A file that is missing costs
+(video.resource) needs `vcn_4_0_2.bin`. A file that is missing costs
 only what stands on it, and the log says so: without the controller's
 the board keeps the firmware's mode and is blank instead of asleep, and
 without the graphics block's every drawing is the cores'.
@@ -2304,7 +2304,10 @@ bounds - and the picture is laid over the film by each pixel's alpha;
 the pointer is laid over the film as over the picture. Over the
 picture, the film covers it whole, the pointer too: a cursor is laid by
 the picture's pipe, under the film. While a layer is open the bands
-are made in frames. The film goes down with the pipe for a mode set
+are made in frames. A frame shown on the layer and a flip of the
+picture each wait for the update that takes them without holding up
+the other: both are taken at the same update, so a film keeps its
+pictures' times while the picture under it changes. The film goes down with the pipe for a mode set
 and the monitor's sleep and is lit again after. `C:test/Gpu VIDEO`
 checks it with a frame whose planes start part way into 256 bytes:
 the frame's black, white, red, green and blue, each against the same

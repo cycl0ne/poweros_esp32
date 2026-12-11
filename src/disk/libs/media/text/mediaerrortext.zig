@@ -58,6 +58,7 @@ pub fn MediaErrorText(_: *MediaBase, code: i32) [*:0]const u8 {
         media.MERR_NOSEEK => "it cannot move to another place",
         media.MERR_END => "the track has no more packets",
         media.MERR_NOTRACK => "there is no such track",
+        media.MERR_WRITE => "it could not be written",
         else => "unknown error",
     };
 }

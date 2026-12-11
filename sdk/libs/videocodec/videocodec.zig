@@ -4,12 +4,12 @@
 //! `sdk.interface.videocodec`.
 //!
 //! A program opens a stream on a film - a file by its name, a file it has
-//! open, bytes it holds in memory (SINCE 1.15), or bytes a function of its
+//! open, bytes it holds in memory (SINCE 1.18), or bytes a function of its
 //! own hands over - and the library
 //! opens it with media.library, takes its first track of pictures and
 //! its first of sound, and finds a decoder for each: a codec module in
 //! LIBS:codecs/ for the pictures (SINCE 1.4; `sdk.vcodec`) - chip.vcodec
-//! H.264 and H.265 on the chip (videodec.resource, where the board has
+//! H.264 and H.265 on the chip (video.resource, where the board has
 //! one), h264.vcodec H.264, vp8.vcodec VP8, vp9.vcodec VP9 and
 //! mjpeg.vcodec Motion JPEG in software - and audiocodec.library for the
 //! sound. `GetVideoStreamInfo`
@@ -52,6 +52,25 @@
 //!
 //! The tags a film carries - its title, a cover, the chapters - are
 //! media.library's, and `GetVideoStreamAttrs` answers its `MDA_*` tags.
+//!
+//! **Writing** (SINCE 1.15) is the other way round: `OpenVideoWriter`
+//! makes a film of a container kind - an MP4 by default, or Matroska -
+//! with pictures of a codec - H.264 by default - at a size, a rate and a
+//! quality or a bit rate, and finds an encoder for them among the codec
+//! modules as a player finds a decoder: a chip's first, then software.
+//! `WriteVideoFrame` takes frames as `DecodeVideoFrame` hands them out -
+//! NV12 or I420 - so a film decoded is written again without a
+//! conversion; `WriteVideoPicture` takes a picture of red, green and
+//! blue - a screen's, a drawing's - and converts it. `CloseVideoWriter`
+//! codes what the encoder held back and finishes the file. Each frame's
+//! time is counted from the rate, or taken from the frame
+//! (`VCA_FrameTimes`). A film written with sound (SINCE 1.16) is opened
+//! with its rate (`VCA_SoundRate`) and channels, and `WriteVideoSound`
+//! takes the samples as `DecodeVideoSound` hands them out: they are coded
+//! by audiocodec.library - AAC - into a second track, and the two
+//! tracks' packets go into the file by when each is decoded, so a player
+//! reading it front to back finds the sound beside the pictures of the
+//! same moment.
 
 const utility = @import("../utility/utility.zig");
 const rtg = @import("../rtg/rtg.zig");
@@ -67,7 +86,7 @@ pub const VideoStream = opaque {};
 /// Not a codec the library knows, or no pictures.
 pub const VCODEC_UNKNOWN: u32 = 0;
 /// H.264 (AVC) and H.265 (HEVC): chip.vcodec, the chip's decoder through
-/// videodec.resource; h264.vcodec and hevc.vcodec in software, for what
+/// video.resource; h264.vcodec and hevc.vcodec in software, for what
 /// the chip refuses and where there is none.
 pub const VCODEC_H264: u32 = 1;
 pub const VCODEC_H265: u32 = 2;
@@ -132,19 +151,92 @@ pub const VCA_Subtitles = VCA_Dummy + 0x07;
 pub const VCA_DecodeAhead = VCA_Dummy + 0x08;
 
 /// `[*]const u8`: the film's bytes in memory, `VCA_MemorySize` of them -
-/// a film a page fetched (SINCE 1.15). They are read where they lie, as a
-/// file is (media.library 1.13's `MDA_Memory`): the film can seek, its
+/// a film a page fetched (SINCE 1.18). They are read where they lie, as a
+/// file is (media.library 1.14's `MDA_Memory`): the film can seek, its
 /// sound is decoded, its subtitles are read and its pictures may be
 /// decoded ahead - none of which a film through `VCA_ReadFunc` has. The
 /// bytes stay the program's and are not copied: they must stay where
 /// they are, unchanged, until the stream is closed. With a media.library
-/// older than 1.13 the film does not open (VCERR_OPEN).
+/// older than 1.14 the film does not open (VCERR_OPEN).
 pub const VCA_Memory = VCA_Dummy + 0x09;
-/// `usize`: how many bytes `VCA_Memory` has (SINCE 1.15).
+/// `usize`: how many bytes `VCA_Memory` has (SINCE 1.18).
 pub const VCA_MemorySize = VCA_Dummy + 0x0A;
 
 /// The most frames `VCA_DecodeAhead` decodes ahead.
 pub const VIDEO_MOST_AHEAD: u32 = 4;
+
+// --- OpenVideoWriter's tags (SINCE 1.15) ------------------------------------------
+// Where the film goes is `VCA_Name` - a file made, closed with the
+// writer - or `VCA_FileHandle` - a file the program has open, written from
+// where it is and left open - or media.library's `MDA_WriteFunc` with
+// `MDA_WriteData`. media.library's `MDA_Kind` (MEDIA_MP4 by default) and
+// its tags of the file - `MDA_Title` to `MDA_Tracks`, the texts and
+// numbers themselves - are handed on to `OpenMediaWriter` as they are.
+
+/// `u32`: the pictures' codec, VCODEC_*; VCODEC_H264 by default.
+pub const VCA_Codec = VCA_Dummy + 0x20;
+/// `u32`: the pictures' size in pixels, each even. Both must be given.
+pub const VCA_Width = VCA_Dummy + 0x21;
+pub const VCA_Height = VCA_Dummy + 0x22;
+/// `u32`: pictures a second, as `VCA_RateNum` / `VCA_RateDen`: 25 / 1 by
+/// default; 30000 / 1001 for NTSC's.
+pub const VCA_RateNum = VCA_Dummy + 0x23;
+pub const VCA_RateDen = VCA_Dummy + 0x24;
+/// `u32`: how fine the pictures are coded - `VCA_BitRate` where it is
+/// given, else `VCA_Quality`, else `VCA_QP`. `VCA_BitRate`: bits a second
+/// on average, the decoder's buffer
+/// `VCA_BufferBits` (a second's worth by default), for a film of a size
+/// known beforehand. `VCA_Quality`: 1 to 100, 100 the best. `VCA_QP`: the
+/// codec's quantiser itself, for H.264 0 to 51, lower the finer. None of
+/// them: QP 23.
+pub const VCA_BitRate = VCA_Dummy + 0x25;
+pub const VCA_BufferBits = VCA_Dummy + 0x26;
+pub const VCA_Quality = VCA_Dummy + 0x27;
+pub const VCA_QP = VCA_Dummy + 0x28;
+/// `u32`: a key picture - one a player can start at, or seek to - every
+/// so many pictures at most; 0, the default, for the encoder's choice.
+pub const VCA_KeyInterval = VCA_Dummy + 0x29;
+/// `u32`: `vcodec.VENC_PRESET_*`, from the fastest to the slowest, which
+/// makes the smallest film for its quality; VENC_PRESET_MEDIUM by
+/// default.
+pub const VCA_Preset = VCA_Dummy + 0x2A;
+/// `u32`: the profile and the level the stream keeps to, as the codec
+/// numbers them (H.264: 66, 77, 100; 31, 40); 0, the default, for the
+/// encoder's choice.
+pub const VCA_Profile = VCA_Dummy + 0x2B;
+pub const VCA_Level = VCA_Dummy + 0x2C;
+/// `u32`: the cores the encoder may use; 0, the default, for all.
+pub const VCA_Cores = VCA_Dummy + 0x2D;
+/// Bool: each frame's `time` is when it is shown - a film converted, a
+/// recording at the pace things happened - counted from the first
+/// frame's. FALSE by default: frame n is shown at n pictures of the rate,
+/// and the frames' `time` is not read.
+pub const VCA_FrameTimes = VCA_Dummy + 0x2E;
+/// `u32`: what the frames' numbers mean, as `rtg.RtgYuv` says it - its
+/// matrix (`RTGYUV_BT601`, `RTGYUV_BT709`, `RTGYUV_BT2020`), range
+/// (`RTGYUV_LIMITED`, `RTGYUV_FULL`), primaries and curve. Written into
+/// the stream, so a player shows the colours right; by default BT.709 at
+/// 720 rows and more, BT.601 below, video's range, the curve of a
+/// television. A picture `WriteVideoPicture` is given is converted by
+/// them.
+pub const VCA_Matrix = VCA_Dummy + 0x2F;
+pub const VCA_Range = VCA_Dummy + 0x30;
+pub const VCA_Primaries = VCA_Dummy + 0x31;
+pub const VCA_Transfer = VCA_Dummy + 0x32;
+/// `u32`: the sound's frames a second (SINCE 1.16). Given, the film has
+/// sound: a second track, whose samples `WriteVideoSound` takes at this
+/// rate; without it the film is pictures alone.
+pub const VCA_SoundRate = VCA_Dummy + 0x33;
+/// `u32`: the sound's channels, 1 or 2; 2 by default (SINCE 1.16).
+pub const VCA_SoundChannels = VCA_Dummy + 0x34;
+/// `u32`: the codec the sound is coded in, audiocodec.library's
+/// `ACODEC_*` - `ACODEC_AAC`, the default, is the one kind a module
+/// encodes so far (SINCE 1.16).
+pub const VCA_SoundCodec = VCA_Dummy + 0x35;
+/// `u32`: the bits a second the sound is coded in, on average; 0, the
+/// default, for the encoder's choice - AAC's 64000 a channel (SINCE
+/// 1.16).
+pub const VCA_SoundBitRate = VCA_Dummy + 0x36;
 
 /// No track: `VCA_Subtitles` and `SelectVideoTrack` for subtitles off.
 pub const VIDEO_NO_TRACK: u32 = 0xFFFF_FFFF;
@@ -171,7 +263,7 @@ pub const VideoStreamInfo = extern struct {
     /// How many pictures it has; 0 when not known.
     frames: u32 = 0,
     /// Whether SeekVideo can move it: a file, or bytes in memory (SINCE
-    /// 1.15), read where they lie.
+    /// 1.18), read where they lie.
     seekable: u32 = 0,
     /// The sound: audiocodec's ACODEC_* - ACODEC_UNKNOWN (0) when the
     /// film has none, it was not asked for, or nothing decodes it - its
@@ -261,6 +353,45 @@ pub const VideoDecoderInfo = extern struct {
     name: [32]u8 = @splat(0),
 };
 
+// --- the writer (SINCE 1.15) -----------------------------------------------------
+
+/// A film being written: the library's own, made by OpenVideoWriter and
+/// finished with CloseVideoWriter.
+pub const VideoWriter = opaque {};
+
+/// What GetVideoWriterInfo fills in: what encodes, and what was written.
+pub const VideoWriterInfo = extern struct {
+    /// The codec module that encodes, as `VideoDecoderInfo` names one:
+    /// its kind (`vcodec.VCMOD_CHIP` or `VCMOD_SOFTWARE`), version,
+    /// revision and its file in LIBS:codecs/.
+    kind: u32 = 0,
+    version: u32 = 0,
+    revision: u32 = 0,
+    name: [32]u8 = @splat(0),
+    /// The stream: its codec (VCODEC_*), and its profile and level as the
+    /// codec numbers them.
+    codec: u32 = VCODEC_UNKNOWN,
+    profile: u32 = 0,
+    level: u32 = 0,
+    /// Frames handed in, packets written, the key pictures among them,
+    /// and the packets' bytes - the pictures' share of the file.
+    frames: u32 = 0,
+    packets: u32 = 0,
+    keys: u32 = 0,
+    bytes: u64 align(4) = 0,
+    /// The sound (SINCE 1.16): its codec, audiocodec.library's
+    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second,
+    /// its channels and the bits a second it is coded in.
+    sound_codec: u32 = 0,
+    sound_rate: u32 = 0,
+    sound_channels: u32 = 0,
+    sound_bitrate: u32 = 0,
+    /// The sound's frames handed in, its packets written and their bytes.
+    sound_frames: u64 align(4) = 0,
+    sound_packets: u32 = 0,
+    sound_bytes: u64 align(4) = 0,
+};
+
 // --- errors -----------------------------------------------------------------------
 
 pub const VCERR_OK: i32 = 0;
@@ -288,7 +419,8 @@ pub const VCERR_CORRUPT: i32 = -6;
 pub const VCERR_NOSEEK: i32 = -7;
 /// DecodeVideoFrame: every frame has been handed out. GetVideoTrack and
 /// SelectVideoTrack: past the last track; GetVideoSubtitle: nothing shows
-/// (SINCE 1.3).
+/// (SINCE 1.3). WriteVideoSound: samples after the sound's end (SINCE
+/// 1.16).
 pub const VCERR_END: i32 = -8;
 /// Nothing here decodes the pictures' codec - no module in LIBS:codecs/
 /// opens a decoder for it: MPEG-4 Part 2, a codec unknown, one whose
@@ -300,12 +432,17 @@ pub const VCERR_NOCODEC: i32 = -9;
 /// given back (DecodeVideoFrame).
 pub const VCERR_BUSY: i32 = -10;
 /// DecodeVideoSound on a stream without sound; SelectVideoTrack of sound
-/// on one opened without it (SINCE 1.3).
+/// on one opened without it (SINCE 1.3); WriteVideoSound on a writer
+/// opened without `VCA_SoundRate` (SINCE 1.16).
 pub const VCERR_NOSOUND: i32 = -11;
 /// A codec module's decoder wants a packet before it hands out another
 /// frame (ReceiveVCodecFrame). Never a program's (SINCE 1.4).
 pub const VCERR_NEED_DATA: i32 = -12;
 /// A codec module's decoder has no room for the packet yet: a frame is
-/// to be taken first, and the packet sent again (SendVCodecPacket). Never
-/// a program's (SINCE 1.4).
+/// to be taken first, and the packet sent again (SendVCodecPacket); an
+/// encoder has a packet waiting to be taken before the next frame
+/// (SendVEncoderFrame, SINCE 1.15). Never a program's (SINCE 1.4).
 pub const VCERR_FULL: i32 = -13;
+/// The film being written could not be written: the disk is full, or
+/// the file went away (SINCE 1.15).
+pub const VCERR_WRITE: i32 = -14;

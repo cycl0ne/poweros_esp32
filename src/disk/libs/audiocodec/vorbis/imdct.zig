@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT
 //! The inverse MDCT a Vorbis block's spectrum is turned into sound with,
-//! and the window its two ends are faded with.
+//! and the window its two ends are faded with; and the forward MDCT, which
+//! AAC's encoder takes a block's spectrum with.
 //!
 //! **The transform** of a block of n samples from its n/2 coefficients:
 //!
 //!   y[i] = sum over k of X[k] cos(2 pi / n (i + 1/2 + n/4)(k + 1/2))
 //!
 //! is a DCT-IV of size n/2 unfolded: its first quarter as it is, the rest
-//! mirrored and negated. The DCT-IV is made with a complex FFT of n/4:
+//! mirrored and negated. **The forward transform** is the same sum the
+//! other way round - X[k] over the n samples y[i] - so it is the unfolding
+//! turned about, a fold of the n samples into n/2, then the same DCT-IV,
+//! which is its own inverse. The DCT-IV is made with a complex FFT of n/4:
 //! the coefficients paired - X[2k] with X[n/2-1-2k] - and turned by
 //! e^(-i pi (4k+1) / 2n), transformed, turned again by e^(-2 pi i j / n);
 //! the real parts are the even outputs, the imaginary parts negated the
@@ -82,6 +86,36 @@ pub fn init(sys: *ExecBase, pool: *anyopaque, n: u32, out: *Transform) bool {
 /// `buffer[0..n]`.
 pub fn inverse(t: *const Transform, buffer: [*]f32) void {
     const n = t.n;
+    const quarter = n / 4;
+    const work = t.work;
+    dct4(t, buffer);
+
+    // Unfolded into the block.
+    const three = 3 * quarter;
+    for (0..quarter) |i| buffer[i] = work[i + quarter];
+    for (quarter..three) |i| buffer[i] = -work[three - 1 - i];
+    for (three..n) |i| buffer[i] = -work[i - three];
+}
+
+/// `samples[0..n]`, a block windowed, made its n/2 coefficients in
+/// `out[0..n/2]`: the sum `inverse` undoes, without a factor of its own.
+pub fn forward(t: *const Transform, samples: [*]const f32, out: [*]f32) void {
+    const n = t.n;
+    const half = n / 2;
+    const quarter = n / 4;
+    const three = 3 * quarter;
+    // Folded: each input of the DCT-IV the two samples the unfolding puts
+    // its output into.
+    for (0..quarter) |j| out[j] = -samples[three - 1 - j] - samples[three + j];
+    for (quarter..half) |j| out[j] = samples[j - quarter] - samples[three - 1 - j];
+    dct4(t, out);
+    @memcpy(out[0..half], t.work[0..half]);
+}
+
+/// The DCT-IV of `buffer[0..n/2]` into `t.work[0..n/2]`: the sum over k
+/// of buffer[k] cos(pi / (n/2) (j + 1/2)(k + 1/2)).
+fn dct4(t: *const Transform, buffer: [*]const f32) void {
+    const n = t.n;
     const half = n / 2;
     const quarter = n / 4;
     const work = t.work;
@@ -136,10 +170,4 @@ pub fn inverse(t: *const Transform, buffer: [*]f32) void {
         work[near] = -work[far];
         work[far] = -held;
     }
-
-    // Unfolded into the block.
-    const three = 3 * quarter;
-    for (0..quarter) |i| buffer[i] = work[i + quarter];
-    for (quarter..three) |i| buffer[i] = -work[three - 1 - i];
-    for (three..n) |i| buffer[i] = -work[i - three];
 }

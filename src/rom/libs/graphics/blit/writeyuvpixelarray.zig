@@ -68,7 +68,7 @@ const rastport = @import("../rastport/_rastport.zig");
 ///
 /// NOTES:
 /// A video decoder's frame is in memory its engine wrote: the caller
-/// makes sure the cores see it (`CachePostDMA`, which videodec.resource's
+/// makes sure the cores see it (`CachePostDMA`, which video.resource's
 /// `DecodeVideoFrame` has done) before handing it here.
 ///
 /// BUGS:

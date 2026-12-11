@@ -2,11 +2,13 @@
 //! hevc.vcodec: a codec module in LIBS:codecs/ - H.265 decoded in
 //! software, on every board: Main, Main 10, Main Still Picture and the
 //! range extensions' profiles (4:0:0 to 4:4:4, up to 16 bits), for the
-//! boards without a chip for it and the streams their chip refuses.
+//! boards without a chip for it and the streams their chip refuses; and
+//! H.265 encoded in software, Main, I and P pictures.
 //!
 //! The ROM tag is hevc/hevc_init.zig, the decoder's glue hevc/_hevc.zig,
-//! the decoder itself hevc/core.zig (built in as `hevccore`), the base,
-//! init, Expunge and jump table every module shares module.zig.
+//! the encoder's hevc/_encode.zig, the decoder and the encoder themselves
+//! hevc/core.zig (built in as `hevccore`), the base, init, Expunge and
+//! jump table every module shares module.zig.
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

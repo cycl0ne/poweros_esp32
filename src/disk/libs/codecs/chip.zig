@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! chip.vcodec: a codec module in LIBS:codecs/ - H.264, H.265 and VP9
-//! decoded by the board's chip, through videodec.resource. On a board
-//! without one, or whose chip has not the codec, it opens no decoder
-//! (VCERR_NOCODEC), and videocodec.library tries the next module.
+//! chip.vcodec: a codec module in LIBS:codecs/ - H.264, H.265, VP9 and
+//! AV1 decoded by the board's chip, and H.264 encoded by it, through
+//! video.resource. On a board without one, or whose chip has not the
+//! codec, it opens no decoder or encoder (VCERR_NOCODEC), and
+//! videocodec.library tries the next module - for encoding h264.vcodec,
+//! in software.
 //!
-//! The ROM tag is chip/chip_init.zig, the decoder chip/_chip.zig (the
-//! container's packets turned into Annex B by chip/annexb.zig), the base,
-//! init, Expunge and jump table every module shares module.zig.
+//! The ROM tag and the jump table's calls are chip/chip_init.zig, the
+//! decoder chip/_chip.zig (the container's packets turned into Annex B by
+//! chip/annexb.zig), the encoder chip/_encode.zig, the base, init,
+//! Expunge and jump table every module shares module.zig.
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

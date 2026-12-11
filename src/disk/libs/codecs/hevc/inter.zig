@@ -6,8 +6,20 @@
 //!
 //! A position outside the reference picture takes the nearest sample on
 //! its edge (8-222, 8-239).
+//!
+//! Every inter block is predicted here, by the encoder for each vector it
+//! weighs, without a safe build's checks (common.checked). A block is at
+//! most 64 x 64, a prediction block's largest: the window gathered past
+//! the edge is `w + 7` by `h + 7` of `win_w` squared, the first pass's
+//! rows `h + 7` of 64 in `tmp`, and a block wholly inside its reference
+//! is read there. A position is the block's place plus a vector over 4 or
+//! 8, the vector 16 bits (8-272), so its sums stay far from overflowing;
+//! a luma fraction is 1 to 3 when filtered, a chroma one 0 to 7, the
+//! filter tables' rows. The weights and offsets are in the ranges the
+//! slice header is checked for, and `log2wd` is at least 2 (8-262).
 
 const tables = @import("tables.zig");
+const checked = @import("common.zig").checked;
 
 /// A plane of a reference picture.
 pub fn Plane(comptime T: type) type {
@@ -18,6 +30,7 @@ pub fn Plane(comptime T: type) type {
         height: i32,
 
         inline fn at(p: @This(), x: i32, y: i32) T {
+            @setRuntimeSafety(checked);
             const cx: usize = @intCast(if (x < 0) 0 else if (x >= p.width) p.width - 1 else x);
             const cy: usize = @intCast(if (y < 0) 0 else if (y >= p.height) p.height - 1 else y);
             return p.data[cy * p.stride + cx];
@@ -40,6 +53,7 @@ pub const Work = struct {
 /// for a block at (x, y), from (x - before, y - before): where they are
 /// in the picture, or gathered into `work` when some are past the edge.
 fn window(comptime T: type, work: *Work, ref: Plane(T), x: i32, y: i32, w: u32, h: u32, comptime taps: u32) struct { src: [*]const T, stride: usize } {
+    @setRuntimeSafety(checked);
     const before: i32 = taps / 2 - 1;
     const ww = w + taps - 1;
     const wh = h + taps - 1;
@@ -86,6 +100,7 @@ pub fn Out(comptime T: type) type {
 /// The sample `i` of a row of the block, `v` at 14 bits, put as `put`
 /// says with `shift` and `max` for it: `pred` and `pic` the row's.
 inline fn emit(comptime T: type, comptime put: Put, pred: [*]i32, pic: [*]T, i: usize, v: i32, shift: u5, max: i32) void {
+    @setRuntimeSafety(checked);
     switch (put) {
         .keep => pred[i] = v,
         .uni => pic[i] = @intCast(clip((v + (@as(i32, 1) << (shift - 1))) >> shift, max)),
@@ -96,6 +111,7 @@ inline fn emit(comptime T: type, comptime put: Put, pred: [*]i32, pic: [*]T, i: 
 /// The filter at `s`, its taps `step` apart: `fixed` when it is known as
 /// the code is made - its taps then cost what their values do - else `f`.
 inline fn filtered(comptime Src: type, comptime n: usize, comptime fixed: ?[n]i8, f: [n]i8, s: [*]const Src, step: usize) i32 {
+    @setRuntimeSafety(checked);
     var sum: i32 = 0;
     inline for (0..n) |k| {
         if (fixed) |c| {
@@ -108,6 +124,7 @@ inline fn filtered(comptime Src: type, comptime n: usize, comptime fixed: ?[n]i8
 /// `h` rows of `w` samples filtered, its taps `step` apart in `src`,
 /// shifted down by `down` and put as `put` says.
 fn pass(comptime T: type, comptime Src: type, comptime n: usize, comptime put: Put, comptime fixed: ?[n]i8, f: [n]i8, src: [*]const Src, src_stride: usize, step: usize, w: u32, h: u32, down: u5, out: Out(T), shift: u5, max: i32) void {
+    @setRuntimeSafety(checked);
     for (0..h) |j| {
         const row = src + j * src_stride;
         const pred = out.pred + j * out.pred_stride;
@@ -119,6 +136,7 @@ fn pass(comptime T: type, comptime Src: type, comptime n: usize, comptime put: P
 /// `pass` with the filter of position `pos` of `filter`: a luma one made
 /// for each position, a chroma one for any.
 fn passAt(comptime T: type, comptime Src: type, comptime n: usize, comptime filter: anytype, comptime put: Put, pos: u32, src: [*]const Src, src_stride: usize, step: usize, w: u32, h: u32, down: u5, out: Out(T), shift: u5, max: i32) void {
+    @setRuntimeSafety(checked);
     if (n == 8) {
         switch (pos) {
             inline 1...filter.len - 1 => |p| pass(T, Src, n, put, filter[p], filter[p], src, src_stride, step, w, h, down, out, shift, max),
@@ -131,6 +149,7 @@ fn passAt(comptime T: type, comptime Src: type, comptime n: usize, comptime filt
 /// sample `filter` has positions for, filtered at 14 bits (8.5.3.3.3.2,
 /// 8.5.3.3.3.3) and put as `put` says.
 fn block(comptime T: type, comptime n: u32, comptime filter: anytype, comptime put: Put, work: *Work, ref: Plane(T), x: i32, y: i32, fx: u32, fy: u32, w: u32, h: u32, depth: u5, out: Out(T)) void {
+    @setRuntimeSafety(checked);
     const shift1: u5 = @min(4, depth - 8);
     const shift3: u5 = if (depth >= 12) 2 else 14 - depth;
     // What a put into the picture shifts down by (8-262, 8-264).
@@ -168,21 +187,25 @@ fn block(comptime T: type, comptime n: u32, comptime filter: anytype, comptime p
 
 /// A luma block at (x, y) plus (fx, fy) quarters.
 pub fn luma(comptime T: type, comptime put: Put, work: *Work, ref: Plane(T), x: i32, y: i32, fx: u32, fy: u32, w: u32, h: u32, depth: u5, out: Out(T)) void {
+    @setRuntimeSafety(checked);
     block(T, 8, tables.luma_filter, put, work, ref, x, y, fx, fy, w, h, depth, out);
 }
 
 /// A chroma block at (x, y) plus (fx, fy) eighths.
 pub fn chroma(comptime T: type, comptime put: Put, work: *Work, ref: Plane(T), x: i32, y: i32, fx: u32, fy: u32, w: u32, h: u32, depth: u5, out: Out(T)) void {
+    @setRuntimeSafety(checked);
     block(T, 4, tables.chroma_filter, put, work, ref, x, y, fx, fy, w, h, depth, out);
 }
 
 inline fn clip(v: i32, max: i32) i32 {
+    @setRuntimeSafety(checked);
     return if (v < 0) 0 else if (v > max) max else v;
 }
 
 /// One prediction weighted (8-275): `log2wd` is the denominator's log2
 /// plus the 14 bits' shift, `o` the offset at the sample depth.
 pub fn putWeighted(comptime T: type, src: [*]const i32, src_stride: usize, w: u32, h: u32, depth: u5, weight: i32, o: i32, log2wd: u5, dst: [*]T, dst_stride: usize) void {
+    @setRuntimeSafety(checked);
     const max: i32 = (@as(i32, 1) << depth) - 1;
     const rnd: i32 = @as(i32, 1) << (log2wd - 1);
     for (0..h) |j| {
@@ -194,6 +217,7 @@ pub fn putWeighted(comptime T: type, src: [*]const i32, src_stride: usize, w: u3
 
 /// Two predictions weighted (8-277).
 pub fn putWeightedBi(comptime T: type, a: [*]const i32, b: [*]const i32, src_stride: usize, w: u32, h: u32, depth: u5, w0: i32, w1: i32, o0: i32, o1: i32, log2wd: u5, dst: [*]T, dst_stride: usize) void {
+    @setRuntimeSafety(checked);
     const max: i32 = (@as(i32, 1) << depth) - 1;
     const sh: u5 = log2wd + 1;
     const add: i32 = (o0 + o1 + 1) << log2wd;
@@ -276,6 +300,69 @@ test "a prediction put into the picture as kept and weighted by default" {
             // Averaged with the first (8-264).
             chroma(u8, .bi, &work, ref, at[1], at[0], fy, fx, 8, 8, 8, .{ .pred = &first, .pred_stride = 8, .pic = &got, .pic_stride = 8 });
             for (0..64) |i| try testing.expectEqual(clip((first[i] + second[i] + 64) >> 7, 255), got[i]);
+        }
+    }
+}
+
+test "every block size at every fraction, inside, at the edges and far past them, put each way and weighted, at 8 and 12 bits: each sample within the depth" {
+    var prng = std.Random.DefaultPrng.init(13);
+    const rnd = prng.random();
+    var work: Work = .{};
+    var first: [64 * 64]i32 = undefined;
+    var second: [64 * 64]i32 = undefined;
+    var got: [64 * 64]u16 = undefined;
+    for ([_]u5{ 8, 12 }) |depth| {
+        const max: i32 = (@as(i32, 1) << depth) - 1;
+        var pic: [80 * 72]u16 = undefined;
+        for (&pic) |*v| v.* = @intCast(rnd.intRangeAtMost(i32, 0, max));
+        const ref: Plane(u16) = .{ .data = &pic, .stride = 80, .width = 80, .height = 72 };
+        const sizes = [_][2]u32{ .{ 64, 64 }, .{ 64, 16 }, .{ 16, 64 }, .{ 64, 48 }, .{ 48, 64 }, .{ 12, 16 }, .{ 4, 16 }, .{ 8, 4 }, .{ 4, 8 } };
+        for (sizes) |size| {
+            const w = size[0];
+            const h = size[1];
+            for ([_][2]i32{ .{ 8, 4 }, .{ 80 - @as(i32, @intCast(w)) - 4, 72 - @as(i32, @intCast(h)) - 4 }, .{ -3, -2 }, .{ 70, 60 }, .{ -4000, 3000 }, .{ 5000, -6000 } }) |at| {
+                for (0..64) |pos| {
+                    const fx: u32 = @intCast(pos & 7);
+                    const fy: u32 = @intCast(pos >> 3);
+                    const keep: Out(u16) = .{ .pred = &first, .pred_stride = 64 };
+                    const uni: Out(u16) = .{ .pred = &second, .pred_stride = 64, .pic = &got, .pic_stride = 64 };
+                    const bi: Out(u16) = .{ .pred = &first, .pred_stride = 64, .pic = &got, .pic_stride = 64 };
+                    if (fx < 4 and fy < 4) {
+                        luma(u16, .keep, &work, ref, at[0], at[1], fx, fy, w, h, depth, keep);
+                        luma(u16, .uni, &work, ref, at[0], at[1], fx, fy, w, h, depth, uni);
+                        luma(u16, .bi, &work, ref, at[1], at[0], fy, fx, w, h, depth, bi);
+                        for (0..h) |j| {
+                            for (got[j * 64 ..][0..w]) |v| try testing.expect(v <= max);
+                        }
+                    }
+                    chroma(u16, .keep, &work, ref, at[0], at[1], fx, fy, w, h, depth, keep);
+                    chroma(u16, .keep, &work, ref, at[1], at[0], fy, fx, w, h, depth, .{ .pred = &second, .pred_stride = 64 });
+                    chroma(u16, .bi, &work, ref, at[1], at[0], fy, fx, w, h, depth, bi);
+                    for (0..h) |j| {
+                        for (got[j * 64 ..][0..w]) |v| try testing.expect(v <= max);
+                    }
+                    // The weights and offsets a slice header can give,
+                    // over the denominators it can give.
+                    if (pos != 9) continue;
+                    const shift1: u5 = if (depth >= 12) 2 else 14 - depth;
+                    for (0..8) |denom| {
+                        const log2wd: u5 = @as(u5, @intCast(denom)) + shift1;
+                        const unit: i32 = @as(i32, 1) << @intCast(denom);
+                        for ([_]i32{ unit - 128, unit + 127 }) |weight| {
+                            for ([_]i32{ -((max + 1) >> 1), max >> 1 }) |offset| {
+                                putWeighted(u16, &first, 64, w, h, depth, weight, offset, log2wd, &got, 64);
+                                for (0..h) |j| {
+                                    for (got[j * 64 ..][0..w]) |v| try testing.expect(v <= max);
+                                }
+                                putWeightedBi(u16, &first, &second, 64, w, h, depth, weight, unit - 128, offset, -offset, log2wd, &got, 64);
+                                for (0..h) |j| {
+                                    for (got[j * 64 ..][0..w]) |v| try testing.expect(v <= max);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

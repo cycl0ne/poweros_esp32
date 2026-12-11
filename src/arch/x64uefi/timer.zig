@@ -7,13 +7,22 @@
 //! since there were PCs, whose port the firmware's tables name.
 //!
 //! Each core has one comparator - its local interrupt controller's timer -
-//! which serves two: the kernel's tick, one period on each time, on every
-//! core at the same moments (`tickAfter`), and on the boot core the
-//! drivers' alarms
-//! (sdk.hardware.systimer: timer.device's micro timer and VBLANK). It is
-//! always set to the soonest of them; when it fires, every alarm that is
-//! due raises its interrupt number through exec, and the tick, if it is
-//! due, runs.
+//! which serves three: the kernel's tick, one period on each time, on
+//! every core at the same moments (`tickAfter`), and on the boot core the
+//! drivers' alarms (sdk.hardware.systimer: timer.device's micro timer and
+//! VBLANK) and the soonest time limit of exec's waiters (WaitForAny),
+//! which exec tells the kernel (`wakeWaiters`). It is always set to the
+//! soonest of them; when it fires, every alarm that is due raises its
+//! interrupt number through exec, and the tick, if it is due, runs - or,
+//! if only the waiters' time is, exec wakes the waiters whose time ran
+//! out. So a time limit before the next tick is met at its own time; with
+//! nobody waiting for one the comparator is set as it was.
+//!
+//! A time limit exec tells on another core is set by the boot core, at
+//! its cross-core interrupt, when it comes before the boot core's next
+//! tick: the limit and the next tick are written and read in one order on
+//! both cores, so that one told while the boot core's tick runs is either
+//! seen by that tick or makes the other core ask (`wakeWaiters`).
 //!
 //! **The comparator is set two ways.** Where the core can be told to fire
 //! when its counter reaches a value - which is what the other two 64-bit
@@ -33,6 +42,7 @@ const mmio = hardware.mmio;
 const systimer = hardware.systimer;
 const intbits = hardware.intbits;
 const coretables = @import("coretables.zig");
+const WAIT_FOREVER = @import("sdk").exec.WAIT_FOREVER;
 
 /// The vector the tick comes in on, which is this machine's answer to the
 /// interrupt a tick is on.
@@ -63,6 +73,10 @@ pub fn layTables(bump: *coretables.Bump, count: u32) void {
 /// Another core changed an alarm: core 0 sets its comparator again at its
 /// cross-core interrupt.
 var rethink_asked: u32 = 0;
+/// The soonest time limit of exec's waiters, in the counter's units;
+/// `systimer.never` for none. Written under exec's system interrupt lock
+/// (`wakeWaiters`), read by core 0 as it sets its comparator.
+var waiters_at: u64 = systimer.never;
 
 /// Whether the core fires when its counter reaches a value written to a
 /// model register, rather than counting a number down at a rate of its own.
@@ -98,6 +112,14 @@ pub fn toUs(count: u64) u64 {
 pub fn fromUs(us: u64) u64 {
     const hz = timebase_hz;
     return us / 1_000_000 * hz + us % 1_000_000 * hz / 1_000_000;
+}
+
+/// `us` microseconds in the counter's units, rounded up: the first count
+/// `toUs` reads as `us` or more, so a time limit set by it is never met
+/// short.
+fn fromUsUp(us: u64) u64 {
+    const hz = timebase_hz;
+    return us / 1_000_000 *| hz +| (us % 1_000_000 * hz + 999_999) / 1_000_000;
 }
 
 /// The time since the machine came up, in microseconds.
@@ -161,6 +183,7 @@ pub fn init(hz: u32) void {
     systimer.rethink = &rethink;
     deadline_mode = hasDeadline();
     start();
+    exec.clock_hardware.wake = &wakeWaiters;
 }
 
 /// Another core's tick, on that core: its own comparator, at core 0's
@@ -222,11 +245,12 @@ fn measureLapicHz() u32 {
 }
 
 /// When this core's comparator fires next: the soonest of its tick and,
-/// on core 0, the alarms.
+/// on core 0, the alarms and the waiters' time limit.
 fn soonestOf(core: u32) u64 {
-    var soonest = next_tick[core];
+    var soonest = @atomicLoad(u64, &next_tick[core], .seq_cst);
     if (core == 0) {
         for (&systimer.alarms) |*alarm| soonest = @min(soonest, alarm.target);
+        soonest = @min(soonest, @atomicLoad(u64, &waiters_at, .seq_cst));
     }
     return soonest;
 }
@@ -240,7 +264,7 @@ pub fn untilComparator(core: u32, at: u64) u64 {
 }
 
 /// This core's comparator at the soonest of its tick and, on core 0, the
-/// alarms. Interrupts masked.
+/// alarms and the waiters' time limit. Interrupts masked.
 fn program(core: u32) void {
     const soonest = soonestOf(core);
     if (deadline_mode) {
@@ -265,18 +289,38 @@ fn rethink() void {
     apic.raiseCrossCore(0);
 }
 
-/// Core 0's part of its cross-core interrupt: an alarm another core set.
+/// Core 0's part of its cross-core interrupt: an alarm, or a waiter's
+/// time limit, another core set.
 pub fn rethinkIfAsked() void {
     if (@atomicRmw(u32, &rethink_asked, .Xchg, 0, .acquire) != 0) program(0);
+}
+
+/// exec's soonest time limit (`clock_hardware.wake`): `us`, the uptime in
+/// microseconds, or WAIT_FOREVER for none. Called with exec's system
+/// interrupt lock held, so this core's interrupts are masked and no other
+/// core writes the limit meanwhile. On core 0 the comparator is set again
+/// at once. On another core core 0 is asked to - by its cross-core
+/// interrupt - only when the limit moved sooner and comes before core 0's
+/// next tick: one after it is seen by that tick, as the limit is written
+/// before the next tick is read here, and the tick moves on before it
+/// reads the limit (`program`).
+fn wakeWaiters(us: u64) void {
+    const target = if (us == WAIT_FOREVER) systimer.never else fromUsUp(us);
+    const before = @atomicLoad(u64, &waiters_at, .monotonic);
+    @atomicStore(u64, &waiters_at, target, .seq_cst);
+    if (cpu.coreId() == 0) return program(0);
+    if (target >= before or target >= @atomicLoad(u64, &next_tick[0], .seq_cst)) return;
+    @atomicStore(u32, &rethink_asked, 1, .release);
+    apic.raiseCrossCore(0);
 }
 
 /// The comparator fired: on core 0 every alarm that is due marked, set one
 /// period on or parked, and its interrupt raised; the tick if it is due -
 /// one period on from where it was, so it keeps its rate, or the next on
 /// the grid (`tickAfter`) if the core fell more than a period behind -
-/// with the time slice and on
-/// core 0 the log and the waiters' time limits (WaitForAny); then the
-/// comparator set again.
+/// with the time slice and on core 0 the log and the waiters' time limits
+/// (WaitForAny), or on core 0 the waiters' time limits alone if only
+/// theirs is due; then the comparator set again.
 fn onTick(_: u6) void {
     const core = cpu.coreId();
     const at = now();
@@ -288,15 +332,18 @@ fn onTick(_: u6) void {
             apic.dispatch(@intCast(intbits.INTB_ALARM0 + n));
         }
     }
-    if (at >= next_tick[core]) {
-        next_tick[core] += period;
-        if (next_tick[core] <= at) next_tick[core] = tickAfter(at);
+    const tick_at = next_tick[core];
+    if (at >= tick_at) {
+        const next = if (tick_at + period > at) tick_at + period else tickAfter(at);
+        @atomicStore(u64, &next_tick[core], next, .seq_cst);
         ticks[core] +%= 1;
         exec.tickQuantum(exec.SysBase);
         if (core == 0) {
             exec.tickLog(exec.SysBase);
-            exec.tickWaitables(exec.SysBase);
+            exec.expireWaitables(exec.SysBase);
         }
+    } else if (core == 0 and @atomicLoad(u64, &waiters_at, .seq_cst) <= at) {
+        exec.expireWaitables(exec.SysBase);
     }
     program(core);
 }

@@ -13,7 +13,10 @@
 //! numbers a muxer counted - mkvmerge and FFmpeg write them: how many
 //! packets it has (NUMBER_OF_FRAMES), its bits a second (BPS), how long
 //! it lasts (DURATION, "01:23:45.678000000" - to its last block's end,
-//! the priming with it).
+//! the priming with it). A file cut from a longer one can keep the
+//! longer one's counts: a track said to hold more bytes
+//! (NUMBER_OF_BYTES) than the whole file has its packets counted as not
+//! known.
 //!
 //! **The chapters** are an edition's - the one marked to be played, else
 //! the first that is not hidden - each a start, maybe an end, and a name
@@ -94,7 +97,41 @@ pub fn read(file: *File, tags_body: []const u8, chapters_body: []const u8, title
         _file.copyName(&t.album, &album_title);
     }
     if (t.artist[0] == 0) _file.copyName(&t.artist, &t.album_artist);
+    staleCounts(file, tags_body);
     chapters(file, chapters_body);
+}
+
+/// The packets of a track whose tags count more bytes than the file
+/// holds taken as not known: counts left from the file it was cut from.
+fn staleCounts(file: *File, tags_body: []const u8) void {
+    if (file.size == 0) return;
+    var list = ebml.Elements{ .rest = tags_body };
+    while (list.next()) |tag| {
+        if (tag.id != ebml.Tag) continue;
+        const targets = ebml.child(tag.body, ebml.Targets) orelse continue;
+        const uid = ebml.uint(ebml.child(targets, ebml.TagTrackUID) orelse continue);
+        var simple = ebml.Elements{ .rest = tag.body };
+        while (simple.next()) |item| {
+            if (item.id != ebml.SimpleTag) continue;
+            const name = ebml.string(ebml.child(item.body, ebml.TagName) orelse continue);
+            if (!same(name, "NUMBER_OF_BYTES")) continue;
+            const text = ebml.string(ebml.child(item.body, ebml.TagString) orelse continue);
+            if (wholeNumber(text) <= file.size) continue;
+            for (file.tracks[0..file.track_count]) |*track| {
+                if (blocks.trackOf(track).uid == uid) track.info.packets = 0;
+            }
+        }
+    }
+}
+
+/// A number's digits, up to what follows them, as large as they come.
+fn wholeNumber(text: []const u8) u64 {
+    var value: u64 = 0;
+    for (text) |char| {
+        if (char < '0' or char > '9') break;
+        value = value *| 10 +| (char - '0');
+    }
+    return value;
 }
 
 fn same(name: []const u8, wanted: []const u8) bool {

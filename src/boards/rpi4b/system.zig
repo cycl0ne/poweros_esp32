@@ -204,7 +204,7 @@ const hdmi_sound = [_]Tag{
 
 /// The chip's H.265 decoder: its registers at 0xFEB0_0000 and the
 /// interrupt controller in front of them 0x1_0000 above, GIC SPI 98; its
-/// clock is the firmware's (videodec.resource).
+/// clock is the firmware's (video.resource).
 const hevc = [_]Tag{
     .value(st.PART_Kind, st.PARTKIND_VIDEODEC),
     .value(st.PART_Chip, st.CHIP_BCM2711_HEVC),

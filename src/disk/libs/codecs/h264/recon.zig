@@ -2,6 +2,13 @@
 //! A macroblock's samples: its prediction - intra from the samples
 //! around it as they were decoded, before any filtering, or inter from
 //! its reference pictures - and its residual added (8.3 to 8.5).
+//!
+//! The encoder (encode/) predicts and reconstructs with the same pieces:
+//! where a macroblock's samples are (`place`), which of those around it
+//! are there (`Avail`), the samples gathered into an edge (`gather`,
+//! `chromaEdge`), and the forward transform and the 2x2 transform of the
+//! SP and SI path (`forward4`, `hadamard2`) with its quantiser's scales
+//! (`level2`, `kindOf`).
 
 const common = @import("common.zig");
 const Store = common.Store;
@@ -41,7 +48,7 @@ pub const Rc = struct {
 };
 
 /// Where the current macroblock's samples of a plane are.
-const Place = struct {
+pub const Place = struct {
     /// Index of its top left sample, and the distance between its rows.
     origin: usize,
     row: usize,
@@ -53,7 +60,7 @@ const Place = struct {
     x0: i32,
 };
 
-fn place(d: *const Dec, s: *const Store, p: usize, mbw: u32, mbh: u32) Place {
+pub fn place(d: *const Dec, s: *const Store, p: usize, mbw: u32, mbh: u32) Place {
     const stride = s.stride[p];
     const x0: i32 = @intCast(d.mb_x * mbw);
     var y0: i32 = undefined;
@@ -85,13 +92,13 @@ fn usable(d: *const Dec, m: *const Mb, xy: ?u32) bool {
 
 /// Which of the samples around the macroblock are there, for a plane
 /// whose macroblocks are `mbh` high.
-const Avail = struct {
+pub const Avail = struct {
     top: bool = false,
     topright: bool = false,
     corner: bool = false,
     left: [16]bool = @splat(false),
 
-    fn of(d: *const Dec, m: *const Mb, mbh: u32) Avail {
+    pub fn of(d: *const Dec, m: *const Mb, mbh: u32) Avail {
         var a: Avail = .{};
         a.top = usable(d, m, if (d.owner(0, -1, mbh)) |o| o.xy else null);
         a.topright = usable(d, m, if (d.owner(1, -1, mbh)) |o| o.xy else null);
@@ -129,7 +136,7 @@ pub fn Recon(comptime P: type) type {
             return base[idx];
         }
 
-        inline fn ptr(base: [*]P, pl: *const Place, x: u32, y: u32) [*]P {
+        pub inline fn ptr(base: [*]P, pl: *const Place, x: u32, y: u32) [*]P {
             return base + pl.origin + @as(usize, y) * pl.row + x;
         }
 
@@ -257,7 +264,7 @@ pub fn Recon(comptime P: type) type {
 
         /// Whether the samples above right of 4x4 block (bx, by) are
         /// there: decoded before it (6.4.11.4).
-        fn topRight4(av: *const Avail, bx: u32, by: u32) bool {
+        pub fn topRight4(av: *const Avail, bx: u32, by: u32) bool {
             if (by == 0) return if (bx < 3) av.top else av.topright;
             if (bx == 3) return false;
             // blk_raster is its own inverse: raster index to block index.
@@ -267,7 +274,7 @@ pub fn Recon(comptime P: type) type {
         }
 
         /// The samples around an n x n block at (bx, by) of the plane.
-        fn gather(comptime n: usize, base: [*]P, pl: *const Place, av: *const Avail, bx: u32, by: u32, topright: bool, e: anytype) void {
+        pub fn gather(comptime n: usize, base: [*]P, pl: *const Place, av: *const Avail, bx: u32, by: u32, topright: bool, e: anytype) void {
             const x: i32 = @intCast(bx);
             const y: i32 = @intCast(by);
             e.has_top = by > 0 or av.top;
@@ -364,6 +371,19 @@ pub fn Recon(comptime P: type) type {
         fn predictChroma(rc: *const Rc, d: *const Dec, av: *const Avail, pl: *const Place, base: [*]P, mode: u8) void {
             const mbh = d.mbh_c;
             var e: intra.Edge(P, 16) = .{};
+            chromaEdge(d, av, pl, base, &e);
+            const dst = ptr(base, pl, 0, 0);
+            if (mbh == 8) {
+                intra.predictBlock(P, 8, 8, dst, pl.row, mode, &e, true, @intCast(d.sps.chroma_format_idc), rc.depth_c);
+            } else {
+                intra.predictBlock(P, 8, 16, dst, pl.row, mode, &e, true, @intCast(d.sps.chroma_format_idc), rc.depth_c);
+            }
+        }
+
+        /// The samples around a chroma plane's block, `d.mbh_c` high, as
+        /// its intra prediction takes them.
+        pub fn chromaEdge(d: *const Dec, av: *const Avail, pl: *const Place, base: [*]P, e: *intra.Edge(P, 16)) void {
+            const mbh = d.mbh_c;
             e.has_top = av.top;
             e.has_left = av.allLeft(0, mbh);
             e.has_corner = av.corner;
@@ -380,12 +400,6 @@ pub fn Recon(comptime P: type) type {
                 }
             }
             if (e.has_corner) e.corner = at(base, pl, -1, -1);
-            const dst = ptr(base, pl, 0, 0);
-            if (mbh == 8) {
-                intra.predictBlock(P, 8, 8, dst, pl.row, mode, &e, true, @intCast(d.sps.chroma_format_idc), rc.depth_c);
-            } else {
-                intra.predictBlock(P, 8, 16, dst, pl.row, mode, &e, true, @intCast(d.sps.chroma_format_idc), rc.depth_c);
-            }
         }
 
         // --- residual of inter macroblocks ---------------------------------
@@ -461,7 +475,7 @@ pub fn Recon(comptime P: type) type {
             const q = spQp(rc, d, m, p);
             const list = mbm.list4(d, m, p);
             var cp: [16]i32 = undefined;
-            forward4(dst, stride, &cp);
+            forward4(P, dst, stride, &cp);
             var c: [16]i32 = undefined;
             spCoefs(&cp, levelsOf(m, p, r), q, &d.scales.s4[list][@intCast(@mod(q[0], 6))], spSwitch(rc, m), 0, &c);
             spPut(dst, stride, &c, &d.scales.s4[list][@intCast(@mod(q[1], 6))], q[1], false, max);
@@ -484,7 +498,7 @@ pub fn Recon(comptime P: type) type {
             const qs6: u6 = @intCast(@divTrunc(q[1], 6));
             const sw = spSwitch(rc, m);
             var cp: [4][16]i32 = undefined;
-            for (0..4) |k| forward4(ptr(base, &pl, @intCast((k & 1) * 4), @intCast((k >> 1) * 4)), pl.row, &cp[k]);
+            for (0..4) |k| forward4(P, ptr(base, &pl, @intCast((k & 1) * 4), @intCast((k >> 1) * 4)), pl.row, &cp[k]);
             const dcp = hadamard2(.{ cp[0][0], cp[1][0], cp[2][0], cp[3][0] });
             var dcr: [4]i32 = undefined;
             for (0..4) |k| {
@@ -505,32 +519,6 @@ pub fn Recon(comptime P: type) type {
                 c[0] = @truncate(((@as(i64, f[k]) * ls_qs[0]) << qs6) >> 5);
                 spCoefs(&cp[k], levelsOf(m, p, r), q, ls_qp, sw, 1, &c);
                 spPut(ptr(base, &pl, @intCast((k & 1) * 4), @intCast((k >> 1) * 4)), pl.row, &c, ls_qs, q[1], true, max);
-            }
-        }
-
-        /// The forward core transform of the 4x4 samples at `src` (8-415).
-        fn forward4(src: [*]const P, stride: usize, out: *[16]i32) void {
-            var t: [16]i32 = undefined;
-            for (0..4) |i| {
-                const row = src + i * stride;
-                const s03 = @as(i32, row[0]) + row[3];
-                const d03 = @as(i32, row[0]) - row[3];
-                const s12 = @as(i32, row[1]) + row[2];
-                const d12 = @as(i32, row[1]) - row[2];
-                t[i * 4 + 0] = s03 + s12;
-                t[i * 4 + 1] = 2 * d03 + d12;
-                t[i * 4 + 2] = s03 - s12;
-                t[i * 4 + 3] = d03 - 2 * d12;
-            }
-            for (0..4) |j| {
-                const s03 = t[0 * 4 + j] + t[3 * 4 + j];
-                const d03 = t[0 * 4 + j] - t[3 * 4 + j];
-                const s12 = t[1 * 4 + j] + t[2 * 4 + j];
-                const d12 = t[1 * 4 + j] - t[2 * 4 + j];
-                out[0 * 4 + j] = s03 + s12;
-                out[1 * 4 + j] = 2 * d03 + d12;
-                out[2 * 4 + j] = s03 - s12;
-                out[3 * 4 + j] = d03 - 2 * d12;
             }
         }
 
@@ -713,8 +701,36 @@ pub fn Recon(comptime P: type) type {
     };
 }
 
-/// LevelScale2 (8-418, 8-419) by QS % 6 and the kind of place.
-const level2 = [6][3]i32{
+/// The forward core transform of the 4x4 values at `src` (8-415):
+/// samples for SP and SI, a residual for the encoder.
+pub fn forward4(comptime T: type, src: [*]const T, stride: usize, out: *[16]i32) void {
+    var t: [16]i32 = undefined;
+    for (0..4) |i| {
+        const row = src + i * stride;
+        const s03 = @as(i32, row[0]) + row[3];
+        const d03 = @as(i32, row[0]) - row[3];
+        const s12 = @as(i32, row[1]) + row[2];
+        const d12 = @as(i32, row[1]) - row[2];
+        t[i * 4 + 0] = s03 + s12;
+        t[i * 4 + 1] = 2 * d03 + d12;
+        t[i * 4 + 2] = s03 - s12;
+        t[i * 4 + 3] = d03 - 2 * d12;
+    }
+    for (0..4) |j| {
+        const s03 = t[0 * 4 + j] + t[3 * 4 + j];
+        const d03 = t[0 * 4 + j] - t[3 * 4 + j];
+        const s12 = t[1 * 4 + j] + t[2 * 4 + j];
+        const d12 = t[1 * 4 + j] - t[2 * 4 + j];
+        out[0 * 4 + j] = s03 + s12;
+        out[1 * 4 + j] = 2 * d03 + d12;
+        out[2 * 4 + j] = s03 - s12;
+        out[3 * 4 + j] = d03 - 2 * d12;
+    }
+}
+
+/// LevelScale2 (8-418, 8-419) by QS % 6 and the kind of place: the
+/// quantiser's scale, the encoder's as well.
+pub const level2 = [6][3]i32{
     .{ 13107, 5243, 8066 }, .{ 11916, 4660, 7490 }, .{ 10082, 4194, 6554 },
     .{ 9362, 3647, 5825 },  .{ 8192, 3355, 5243 },  .{ 7282, 2893, 4559 },
 };
@@ -723,7 +739,7 @@ const level_a = [3]i32{ 16, 25, 20 };
 
 /// The kind of place (i, j) of a 4x4 block: both even 0, both odd 1,
 /// else 2.
-fn kindOf(r: usize) usize {
+pub fn kindOf(r: usize) usize {
     const i = r >> 2;
     const j = r & 3;
     if (i & 1 == 0 and j & 1 == 0) return 0;
@@ -759,7 +775,7 @@ fn spCoefs(cp: *const [16]i32, cr: *const [16]i32, q: [2]i32, ls_qp: *const [16]
 
 /// The 2x2 transform of the chroma DCs (8-427, 8-430), by row * 2 +
 /// column.
-fn hadamard2(v: [4]i32) [4]i32 {
+pub fn hadamard2(v: [4]i32) [4]i32 {
     return .{
         v[0] + v[1] + v[2] + v[3],
         v[0] - v[1] + v[2] - v[3],

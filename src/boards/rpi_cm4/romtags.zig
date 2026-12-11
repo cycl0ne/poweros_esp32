@@ -10,9 +10,9 @@
 //! the disk's own drivers, built into the ROM as they are (as the
 //! VisionFive 2 has them for its card). And sound: rta.library, the HDMI
 //! port's sink (rta-hdmi) and audio.device, which plays through it, as
-//! the Compute Module 5 has them. And videodec.resource for the chip's
+//! the Compute Module 5 has them. And video.resource for the chip's
 //! H.265 block (CHIP_BCM2711_HEVC), and vchiq.resource, the queue to the
-//! VideoCore's firmware (CHIP_BCM2711_VCHIQ), through which videodec.resource
+//! VideoCore's firmware (CHIP_BCM2711_VCHIQ), through which video.resource
 //! decodes H.264 and jpeg.resource JPEG.
 
 const rom = @import("../../rom/modules.zig");
@@ -28,7 +28,7 @@ pub const modules = rom.core ++ rom.screen ++ rom.pipe ++ rom.motion ++ .{
     @import("../../rom/libs/rta/rta.zig"),
     @import("../../rom/libs/rta_driver/hdmi/bcm2711.zig"),
     @import("../../rom/devs/audio/audio.zig"),
-    @import("../../rom/resources/videodec/videodec.zig"),
+    @import("../../rom/resources/video/video.zig"),
     @import("../../rom/resources/vchiq/vchiq.zig"),
     @import("../../rom/resources/jpeg/jpeg.zig"),
 };

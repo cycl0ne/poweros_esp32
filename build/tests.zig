@@ -44,6 +44,10 @@ pub const CheckStepsWith = struct {
     optimize: std.builtin.OptimizeMode,
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
+    h264_dump: []const u8,
+    hevc_dump: []const u8,
+    aac_dump: []const u8,
+    av1_dump: []const u8,
     posfsck: *std.Build.Step.Compile,
     regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
@@ -73,6 +77,10 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const optimize = with.optimize;
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
+    const h264_dump = with.h264_dump;
+    const hevc_dump = with.hevc_dump;
+    const aac_dump = with.aac_dump;
+    const av1_dump = with.av1_dump;
     const posfsck = with.posfsck;
     const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
@@ -104,6 +112,15 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     check_step.dependOn(&disks.runOf(board).step);
     const test_options = b.addOptions();
     test_options.addOption(u32, "posfs_soak", posfs_soak);
+    // Where the H.264 encoder's tests write what they made: empty, and
+    // they write nothing.
+    test_options.addOption([]const u8, "h264_dump", h264_dump);
+    // The H.265 encoder's, likewise.
+    test_options.addOption([]const u8, "hevc_dump", hevc_dump);
+    // And the AAC encoder's, which encode the directory's music.wav too.
+    test_options.addOption([]const u8, "aac_dump", aac_dump);
+    // And the AV1 encoder's.
+    test_options.addOption([]const u8, "av1_dump", av1_dump);
     // Where the fetched fonts are, for the tests that read one; empty
     // when scripts/fetch-fonts.sh has not run, and those tests skip.
     test_options.addOption([]const u8, "fonts_dir", fontsDir(b) orelse "");
@@ -206,6 +223,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const test_options_mod = test_options.createModule();
     css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
+    // The H.264 and H.265 encoders' tests read `h264_dump` and
+    // `hevc_dump` from them.
+    disk_test_mod.addImport("test_options", test_options_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
     // html.library's reading, tree and writing, likewise, with the
     // fetched suites its tests check it against; its tests of QueryHTML's
@@ -235,9 +255,18 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const jpegdecode_mod = b.createModule(.{ .root_source_file = disk_dep.path("classes/datatypes/jpeg/decode.zig"), .target = b.graph.host });
     disk_test_mod.addImport("jpegdecode", jpegdecode_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = jpegdecode_mod })).step);
+    // videoencode.library laid out on the host, which the encoders'
+    // tests below encode with: tested on its own with the library's own
+    // tests, whose files are then this module's.
+    const videoencode_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/videoencode/host.zig"), .target = b.graph.host });
+    videoencode_mod.addImport("sdk", sdk);
+    videoencode_mod.addImport("host_rom", host_rom);
+    disk_test_mod.addImport("videoencode", videoencode_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = videoencode_mod })).step);
     // The H.264 decoder, h264.vcodec's, likewise.
     const h264core_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/h264/core.zig"), .target = b.graph.host });
     h264core_mod.addImport("sdk", sdk);
+    h264core_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("h264core", h264core_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = h264core_mod })).step);
     // The VP8 decoder, vp8.vcodec's, likewise.
@@ -257,11 +286,13 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The AV1 decoder, av1.vcodec's, likewise.
     const av1core_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/av1/core.zig"), .target = b.graph.host });
     av1core_mod.addImport("sdk", sdk);
+    av1core_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("av1core", av1core_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = av1core_mod })).step);
     // The H.265 decoder, hevc.vcodec's, likewise.
     const hevccore_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/hevc/core.zig"), .target = b.graph.host });
     hevccore_mod.addImport("sdk", sdk);
+    hevccore_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("hevccore", hevccore_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = hevccore_mod })).step);
     // The readers of H.264's and H.265's parameter sets and of VP9's and

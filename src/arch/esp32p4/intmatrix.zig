@@ -146,6 +146,8 @@ fn onCrossCore(_: u6) void {
     rendezvous.parkIfAsked();
     // Core 1's tick, which core 0's hands on.
     if (core == 1) @import("timer.zig").takeCore1Tick();
+    // A time limit exec told core 1, which core 0's alarm keeps.
+    if (core == 0) @import("timer.zig").waitersIfAsked();
     // Otherwise poked: the dispatcher looks again at the exit.
     if (exec.initialized) exec.crossCorePoke(exec.SysBase);
 }

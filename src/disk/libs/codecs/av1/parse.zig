@@ -450,7 +450,7 @@ pub const Parse = struct {
         if (!ps.r.finished()) ps.bad_tiles += 1;
     }
 
-    fn clearDecoded(ps: *Parse, r: u32, c: u32) void {
+    pub fn clearDecoded(ps: *Parse, r: u32, c: u32) void {
         const sb4: i32 = @intCast(ps.sb_size4);
         for (0..ps.seq.planes()) |p| {
             const ssx: u5 = if (p > 0) ps.seq.ss_x else 0;
@@ -469,7 +469,7 @@ pub const Parse = struct {
         }
     }
 
-    fn isInside(ps: *const Parse, r: i64, c: i64) bool {
+    pub fn isInside(ps: *const Parse, r: i64, c: i64) bool {
         return c >= ps.col_start and c < ps.col_end and r >= ps.row_start and r < ps.row_end;
     }
 
@@ -595,7 +595,7 @@ pub const Parse = struct {
         }
     }
 
-    fn partitionCdf(ps: *Parse, bsl: u8, ctx: u32) []const u16 {
+    pub fn partitionCdf(ps: *Parse, bsl: u8, ctx: u32) []const u16 {
         return switch (bsl) {
             2 => &ps.c.partition_w16[ctx],
             3 => &ps.c.partition_w32[ctx],
@@ -608,32 +608,11 @@ pub const Parse = struct {
 
     fn decodeBlock(ps: *Parse, r: u32, c: u32, sub: u8) Error!void {
         const out = ps.out;
-        const seq = ps.seq;
         const h = ps.h;
         const bw4: u32 = tables.num_4x4_blocks_wide[sub];
         const bh4: u32 = tables.num_4x4_blocks_high[sub];
-        ps.b = .{ .row = r, .col = c, .size = sub };
+        ps.placeBlock(r, c, sub);
         const b = &ps.b;
-        if (bh4 == 1 and seq.ss_y == 1 and (r & 1) == 0) {
-            b.has_chroma = false;
-        } else if (bw4 == 1 and seq.ss_x == 1 and (c & 1) == 0) {
-            b.has_chroma = false;
-        } else {
-            b.has_chroma = seq.planes() > 1;
-        }
-        ps.avail_u = ps.isInside(@as(i64, r) - 1, c);
-        ps.avail_l = ps.isInside(r, @as(i64, c) - 1);
-        ps.avail_u_chroma = ps.avail_u;
-        ps.avail_l_chroma = ps.avail_l;
-        if (b.has_chroma) {
-            if (seq.ss_y == 1 and bh4 == 1) ps.avail_u_chroma = ps.isInside(@as(i64, r) - 2, c);
-            if (seq.ss_x == 1 and bw4 == 1) ps.avail_l_chroma = ps.isInside(r, @as(i64, c) - 2);
-        } else {
-            ps.avail_u_chroma = false;
-            ps.avail_l_chroma = false;
-        }
-        b.avail = @as(u8, if (ps.avail_u) AVAIL_U else 0) | @as(u8, if (ps.avail_l) AVAIL_L else 0) |
-            @as(u8, if (ps.avail_u_chroma) AVAIL_U_CHROMA else 0) | @as(u8, if (ps.avail_l_chroma) AVAIL_L_CHROMA else 0);
 
         if (h.intra) try ps.intraFrameModeInfo() else try ps.interFrameModeInfo();
 
@@ -663,7 +642,38 @@ pub const Parse = struct {
         out.blocks[idx] = b.*;
     }
 
-    fn resetBlockContext(ps: *Parse, bw4: u32, bh4: u32) void {
+    /// The block of size `sub` at mi row `r` and column `c` begun: its
+    /// place, whether it has colour, and which neighbours it has, each
+    /// plane's.
+    pub fn placeBlock(ps: *Parse, r: u32, c: u32, sub: u8) void {
+        const seq = ps.seq;
+        const bw4: u32 = tables.num_4x4_blocks_wide[sub];
+        const bh4: u32 = tables.num_4x4_blocks_high[sub];
+        ps.b = .{ .row = r, .col = c, .size = sub };
+        const b = &ps.b;
+        if (bh4 == 1 and seq.ss_y == 1 and (r & 1) == 0) {
+            b.has_chroma = false;
+        } else if (bw4 == 1 and seq.ss_x == 1 and (c & 1) == 0) {
+            b.has_chroma = false;
+        } else {
+            b.has_chroma = seq.planes() > 1;
+        }
+        ps.avail_u = ps.isInside(@as(i64, r) - 1, c);
+        ps.avail_l = ps.isInside(r, @as(i64, c) - 1);
+        ps.avail_u_chroma = ps.avail_u;
+        ps.avail_l_chroma = ps.avail_l;
+        if (b.has_chroma) {
+            if (seq.ss_y == 1 and bh4 == 1) ps.avail_u_chroma = ps.isInside(@as(i64, r) - 2, c);
+            if (seq.ss_x == 1 and bw4 == 1) ps.avail_l_chroma = ps.isInside(r, @as(i64, c) - 2);
+        } else {
+            ps.avail_u_chroma = false;
+            ps.avail_l_chroma = false;
+        }
+        b.avail = @as(u8, if (ps.avail_u) AVAIL_U else 0) | @as(u8, if (ps.avail_l) AVAIL_L else 0) |
+            @as(u8, if (ps.avail_u_chroma) AVAIL_U_CHROMA else 0) | @as(u8, if (ps.avail_l_chroma) AVAIL_L_CHROMA else 0);
+    }
+
+    pub fn resetBlockContext(ps: *Parse, bw4: u32, bh4: u32) void {
         const b = &ps.b;
         const planes: u32 = if (b.has_chroma) 3 else 1;
         for (0..planes) |p| {
@@ -996,16 +1006,8 @@ pub const Parse = struct {
     fn interFrameModeInfo(ps: *Parse) Error!void {
         const b = &ps.b;
         const h = ps.h;
-        const out = ps.out;
         b.intrabc = false;
-        ps.left_ref = .{ common.INTRA_FRAME, common.NONE };
-        ps.above_ref = .{ common.INTRA_FRAME, common.NONE };
-        if (ps.avail_l) ps.left_ref = out.block(b.row, b.col - 1).ref;
-        if (ps.avail_u) ps.above_ref = out.block(b.row - 1, b.col).ref;
-        ps.left_intra = ps.left_ref[0] <= common.INTRA_FRAME;
-        ps.above_intra = ps.above_ref[0] <= common.INTRA_FRAME;
-        ps.left_single = ps.left_ref[1] <= common.INTRA_FRAME;
-        ps.above_single = ps.above_ref[1] <= common.INTRA_FRAME;
+        ps.neighbourRefs();
         b.skip = false;
         ps.interSegmentId(true);
         ps.readSkipMode();
@@ -1018,6 +1020,22 @@ pub const Parse = struct {
         ps.read_deltas = false;
         ps.readIsInter();
         if (b.is_inter) try ps.interBlockModeInfo() else try ps.intraBlockModeInfo();
+    }
+
+    /// The references of the blocks above and to the left, and whether
+    /// each is intra and single: what the contexts of an inter frame's
+    /// blocks are made of.
+    pub fn neighbourRefs(ps: *Parse) void {
+        const b = &ps.b;
+        const out = ps.out;
+        ps.left_ref = .{ common.INTRA_FRAME, common.NONE };
+        ps.above_ref = .{ common.INTRA_FRAME, common.NONE };
+        if (ps.avail_l) ps.left_ref = out.block(b.row, b.col - 1).ref;
+        if (ps.avail_u) ps.above_ref = out.block(b.row - 1, b.col).ref;
+        ps.left_intra = ps.left_ref[0] <= common.INTRA_FRAME;
+        ps.above_intra = ps.above_ref[0] <= common.INTRA_FRAME;
+        ps.left_single = ps.left_ref[1] <= common.INTRA_FRAME;
+        ps.above_single = ps.above_ref[1] <= common.INTRA_FRAME;
     }
 
     fn interSegmentId(ps: *Parse, pre_skip: bool) void {
@@ -1514,7 +1532,7 @@ pub const Parse = struct {
         return ctx;
     }
 
-    fn countRefs(ps: *const Parse, frame_type: i8) u32 {
+    pub fn countRefs(ps: *const Parse, frame_type: i8) u32 {
         var n: u32 = 0;
         if (ps.avail_u) {
             if (ps.above_ref[0] == frame_type) n += 1;
@@ -1531,10 +1549,10 @@ pub const Parse = struct {
         return if (a < b) 0 else if (a == b) 1 else 2;
     }
 
-    fn ctxCompRef(ps: *const Parse) u32 {
+    pub fn ctxCompRef(ps: *const Parse) u32 {
         return refCountCtx(ps.countRefs(common.LAST_FRAME) + ps.countRefs(common.LAST2_FRAME), ps.countRefs(common.LAST3_FRAME) + ps.countRefs(common.GOLDEN_FRAME));
     }
-    fn ctxCompRefP1(ps: *const Parse) u32 {
+    pub fn ctxCompRefP1(ps: *const Parse) u32 {
         return refCountCtx(ps.countRefs(common.LAST_FRAME), ps.countRefs(common.LAST2_FRAME));
     }
     fn ctxCompRefP2(ps: *const Parse) u32 {
@@ -1546,7 +1564,7 @@ pub const Parse = struct {
     fn ctxCompBwdrefP1(ps: *const Parse) u32 {
         return refCountCtx(ps.countRefs(common.BWDREF_FRAME), ps.countRefs(common.ALTREF2_FRAME));
     }
-    fn ctxSingleRefP1(ps: *const Parse) u32 {
+    pub fn ctxSingleRefP1(ps: *const Parse) u32 {
         const fwd = ps.countRefs(common.LAST_FRAME) + ps.countRefs(common.LAST2_FRAME) + ps.countRefs(common.LAST3_FRAME) + ps.countRefs(common.GOLDEN_FRAME);
         const bwd = ps.countRefs(common.BWDREF_FRAME) + ps.countRefs(common.ALTREF2_FRAME) + ps.countRefs(common.ALTREF_FRAME);
         return refCountCtx(fwd, bwd);
@@ -1918,7 +1936,7 @@ pub const Parse = struct {
         }
     }
 
-    fn getTxSize(ps: *const Parse, plane: u32, txsz: u8) u8 {
+    pub fn getTxSize(ps: *const Parse, plane: u32, txsz: u8) u8 {
         if (plane == 0) return txsz;
         const uv = tables.max_tx_size_rect[tables.subsampled_size[ps.b.size][ps.seq.ss_x][ps.seq.ss_y]];
         if (tables.tx_width[uv] == 64 or tables.tx_height[uv] == 64) {
@@ -1957,13 +1975,6 @@ pub const Parse = struct {
         const start_y = base_y + 4 * y;
         const ssx: u5 = if (plane > 0) seq.ss_x else 0;
         const ssy: u5 = if (plane > 0) seq.ss_y else 0;
-        const row = (start_y << ssy) >> 2;
-        const col = (start_x << ssx) >> 2;
-        const mask: u32 = if (seq.use_128x128) 31 else 15;
-        const sub_r = (row & mask) >> ssy;
-        const sub_c = (col & mask) >> ssx;
-        const step_x: u32 = tables.tx_width[txsz] >> 2;
-        const step_y: u32 = tables.tx_height[txsz] >> 2;
         const max_x = (out.mi_cols * 4) >> ssx;
         const max_y = (out.mi_rows * 4) >> ssy;
         if (start_x >= max_x or start_y >= max_y) return;
@@ -1971,12 +1982,7 @@ pub const Parse = struct {
         var keep = false;
         if (!b.is_inter) {
             keep = true;
-            const has_left = (if (plane == 0) ps.avail_l else ps.avail_l_chroma) or x > 0;
-            const has_above = (if (plane == 0) ps.avail_u else ps.avail_u_chroma) or y > 0;
-            const above_right = ps.decoded[plane][sub_r][sub_c + step_x + 1];
-            const below_left = ps.decoded[plane][sub_r + step_y + 1][sub_c];
-            t.edges = @as(u8, if (has_left) EDGE_LEFT else 0) | @as(u8, if (has_above) EDGE_ABOVE else 0) |
-                @as(u8, if (above_right) EDGE_ABOVE_RIGHT else 0) | @as(u8, if (below_left) EDGE_BELOW_LEFT else 0);
+            t.edges = ps.txbEdges(plane, start_x, start_y, txsz, x > 0, y > 0);
         }
         if (!b.skip) {
             const eob = try ps.coeffs(plane, start_x, start_y, txsz, &t);
@@ -1989,6 +1995,46 @@ pub const Parse = struct {
             out.txbs[out.ntxbs] = t;
             out.ntxbs += 1;
         }
+        ps.txbDone(plane, start_x, start_y, txsz);
+    }
+
+    /// The EDGE_* bits of an intra transform block of size `txsz` at
+    /// `start_x`, `start_y` (samples of `plane`): `inner_x`, `inner_y`
+    /// whether it is not the block's first across or down.
+    pub fn txbEdges(ps: *const Parse, plane: u32, start_x: u32, start_y: u32, txsz: u8, inner_x: bool, inner_y: bool) u8 {
+        const seq = ps.seq;
+        const ssx: u5 = if (plane > 0) seq.ss_x else 0;
+        const ssy: u5 = if (plane > 0) seq.ss_y else 0;
+        const row = (start_y << ssy) >> 2;
+        const col = (start_x << ssx) >> 2;
+        const mask: u32 = if (seq.use_128x128) 31 else 15;
+        const sub_r = (row & mask) >> ssy;
+        const sub_c = (col & mask) >> ssx;
+        const step_x: u32 = tables.tx_width[txsz] >> 2;
+        const step_y: u32 = tables.tx_height[txsz] >> 2;
+        const has_left = (if (plane == 0) ps.avail_l else ps.avail_l_chroma) or inner_x;
+        const has_above = (if (plane == 0) ps.avail_u else ps.avail_u_chroma) or inner_y;
+        const above_right = ps.decoded[plane][sub_r][sub_c + step_x + 1];
+        const below_left = ps.decoded[plane][sub_r + step_y + 1][sub_c];
+        return @as(u8, if (has_left) EDGE_LEFT else 0) | @as(u8, if (has_above) EDGE_ABOVE else 0) |
+            @as(u8, if (above_right) EDGE_ABOVE_RIGHT else 0) | @as(u8, if (below_left) EDGE_BELOW_LEFT else 0);
+    }
+
+    /// A transform block of size `txsz` at `start_x`, `start_y` (samples
+    /// of `plane`) read: its size kept for the loop filter, its 4x4s
+    /// marked decoded.
+    pub fn txbDone(ps: *Parse, plane: u32, start_x: u32, start_y: u32, txsz: u8) void {
+        const out = ps.out;
+        const seq = ps.seq;
+        const ssx: u5 = if (plane > 0) seq.ss_x else 0;
+        const ssy: u5 = if (plane > 0) seq.ss_y else 0;
+        const row = (start_y << ssy) >> 2;
+        const col = (start_x << ssx) >> 2;
+        const mask: u32 = if (seq.use_128x128) 31 else 15;
+        const sub_r = (row & mask) >> ssy;
+        const sub_c = (col & mask) >> ssx;
+        const step_x: u32 = tables.tx_width[txsz] >> 2;
+        const step_y: u32 = tables.tx_height[txsz] >> 2;
         const lf = out.lf_tx[plane];
         for (0..step_y) |i| {
             const rr = (row >> ssy) + @as(u32, @intCast(i));
@@ -2001,7 +2047,7 @@ pub const Parse = struct {
         }
     }
 
-    fn txSet(ps: *const Parse, txsz: u8) u8 {
+    pub fn txSet(ps: *const Parse, txsz: u8) u8 {
         const sqr = tables.tx_size_sqr[txsz];
         const sqr_up = tables.tx_size_sqr_up[txsz];
         if (sqr_up > common.TX_32X32) return TX_SET_DCTONLY;
@@ -2016,11 +2062,11 @@ pub const Parse = struct {
         return TX_SET_INTRA_1;
     }
 
-    fn txTypeInSet(ps: *const Parse, set: u8, tx_type: u8) bool {
+    pub fn txTypeInSet(ps: *const Parse, set: u8, tx_type: u8) bool {
         return if (ps.b.is_inter) tables.tx_type_in_set_inter[set][tx_type] == 1 else tables.tx_type_in_set_intra[set][tx_type] == 1;
     }
 
-    fn computeTxType(ps: *const Parse, plane: u32, txsz: u8, bx: u32, by: u32) u8 {
+    pub fn computeTxType(ps: *const Parse, plane: u32, txsz: u8, bx: u32, by: u32) u8 {
         const b = &ps.b;
         const out = ps.out;
         if (b.lossless or tables.tx_size_sqr_up[txsz] > common.TX_32X32) return common.DCT_DCT;
@@ -2066,7 +2112,7 @@ pub const Parse = struct {
         _ = out;
     }
 
-    fn setTxTypes(ps: *Parse, x4: u32, y4: u32, txsz: u8, t: u8) void {
+    pub fn setTxTypes(ps: *Parse, x4: u32, y4: u32, txsz: u8, t: u8) void {
         const out = ps.out;
         const w4: u32 = tables.tx_width[txsz] >> 2;
         const h4: u32 = tables.tx_height[txsz] >> 2;
@@ -2093,47 +2139,7 @@ pub const Parse = struct {
         const max_x4 = out.mi_cols >> ssx;
         const max_y4 = out.mi_rows >> ssy;
 
-        // all_zero's context.
-        var ctx: u32 = 0;
-        const w: u32 = tables.tx_width[txsz];
-        const hh: u32 = tables.tx_height[txsz];
-        const bsize = tables.subsampled_size[b.size][ssx][ssy];
-        const bw = blockWidth(bsize);
-        const bh = blockHeight(bsize);
-        if (plane == 0) {
-            var top: u32 = 0;
-            var left: u32 = 0;
-            for (0..w4) |k| {
-                if (x4 + k < max_x4) top = @max(top, ps.above_level[plane][x4 + k]);
-            }
-            for (0..h4) |k| {
-                if (y4 + k < max_y4) left = @max(left, ps.left_level[plane][y4 + k]);
-            }
-            if (bw == w and bh == hh) {
-                ctx = 0;
-            } else if (top == 0 and left == 0) {
-                ctx = 1;
-            } else if (top == 0 or left == 0) {
-                ctx = 2 + @as(u32, @intFromBool(@max(top, left) > 3));
-            } else if (@max(top, left) <= 3) {
-                ctx = 4;
-            } else if (@min(top, left) <= 3) {
-                ctx = 5;
-            } else {
-                ctx = 6;
-            }
-        } else {
-            var above: u32 = 0;
-            var left: u32 = 0;
-            for (0..w4) |i| {
-                if (x4 + i < max_x4) above |= @as(u32, ps.above_level[plane][x4 + i]) | ps.above_dc[plane][x4 + i];
-            }
-            for (0..h4) |i| {
-                if (y4 + i < max_y4) left |= @as(u32, ps.left_level[plane][y4 + i]) | ps.left_dc[plane][y4 + i];
-            }
-            ctx = @as(u32, @intFromBool(above != 0)) + @intFromBool(left != 0) + 7;
-            if (bw * bh > w * hh) ctx += 3;
-        }
+        const ctx = ps.allZeroCtx(plane, x4, y4, txsz);
 
         var eob: u32 = 0;
         var cul_level: u32 = 0;
@@ -2310,7 +2316,63 @@ pub const Parse = struct {
         }
     }
 
-    fn dcSignCtx(ps: *const Parse, plane: u32, x4: u32, y4: u32, w4: u32, h4: u32, max_x4: u32, max_y4: u32) u32 {
+    /// all_zero's context: of the transform block of size `txsz` at
+    /// `x4`, `y4` (4x4 units of `plane`), from the levels and DC signs
+    /// its neighbours left and the size of the block it is in.
+    pub fn allZeroCtx(ps: *const Parse, plane: u32, x4: u32, y4: u32, txsz: u8) u32 {
+        const b = &ps.b;
+        const seq = ps.seq;
+        const out = ps.out;
+        const w4: u32 = tables.tx_width[txsz] >> 2;
+        const h4: u32 = tables.tx_height[txsz] >> 2;
+        const ssx: u5 = if (plane > 0) seq.ss_x else 0;
+        const ssy: u5 = if (plane > 0) seq.ss_y else 0;
+        const max_x4 = out.mi_cols >> ssx;
+        const max_y4 = out.mi_rows >> ssy;
+        var ctx: u32 = 0;
+        const w: u32 = tables.tx_width[txsz];
+        const hh: u32 = tables.tx_height[txsz];
+        const bsize = tables.subsampled_size[b.size][ssx][ssy];
+        const bw = blockWidth(bsize);
+        const bh = blockHeight(bsize);
+        if (plane == 0) {
+            var top: u32 = 0;
+            var left: u32 = 0;
+            for (0..w4) |k| {
+                if (x4 + k < max_x4) top = @max(top, ps.above_level[plane][x4 + k]);
+            }
+            for (0..h4) |k| {
+                if (y4 + k < max_y4) left = @max(left, ps.left_level[plane][y4 + k]);
+            }
+            if (bw == w and bh == hh) {
+                ctx = 0;
+            } else if (top == 0 and left == 0) {
+                ctx = 1;
+            } else if (top == 0 or left == 0) {
+                ctx = 2 + @as(u32, @intFromBool(@max(top, left) > 3));
+            } else if (@max(top, left) <= 3) {
+                ctx = 4;
+            } else if (@min(top, left) <= 3) {
+                ctx = 5;
+            } else {
+                ctx = 6;
+            }
+        } else {
+            var above: u32 = 0;
+            var left: u32 = 0;
+            for (0..w4) |i| {
+                if (x4 + i < max_x4) above |= @as(u32, ps.above_level[plane][x4 + i]) | ps.above_dc[plane][x4 + i];
+            }
+            for (0..h4) |i| {
+                if (y4 + i < max_y4) left |= @as(u32, ps.left_level[plane][y4 + i]) | ps.left_dc[plane][y4 + i];
+            }
+            ctx = @as(u32, @intFromBool(above != 0)) + @intFromBool(left != 0) + 7;
+            if (bw * bh > w * hh) ctx += 3;
+        }
+        return ctx;
+    }
+
+    pub fn dcSignCtx(ps: *const Parse, plane: u32, x4: u32, y4: u32, w4: u32, h4: u32, max_x4: u32, max_y4: u32) u32 {
         var s: i32 = 0;
         for (0..w4) |k| {
             if (x4 + k < max_x4) {
@@ -2437,7 +2499,7 @@ pub const TX_SET_INTER_3 = 3;
 
 /// The columns and rows `levels` has beyond a transform block, which its
 /// contexts reach.
-const TX_PAD = 4;
+pub const TX_PAD = 4;
 
 pub const TX_CLASS_2D = 0;
 pub const TX_CLASS_HORIZ = 1;
@@ -2523,7 +2585,7 @@ pub fn findTxSize(w: u32, hh: u32) u8 {
     return t;
 }
 
-fn isDirectional(mode: u8) bool {
+pub fn isDirectional(mode: u8) bool {
     return mode >= common.V_PRED and mode <= common.D67_PRED;
 }
 
@@ -2553,7 +2615,7 @@ fn sameDir(a: i8, b: i8) bool {
     return (a >= common.BWDREF_FRAME) == (b >= common.BWDREF_FRAME);
 }
 
-fn prob(c: []const u16, i: usize) u32 {
+pub fn prob(c: []const u16, i: usize) u32 {
     return @as(u32, c[i]) - c[i - 1];
 }
 

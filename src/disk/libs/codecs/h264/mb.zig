@@ -269,13 +269,14 @@ const b_sub = [13]struct { pred: u2, shape: SubShape }{
 };
 
 /// codeNum to coded_block_pattern (table 9-4): ChromaArrayType 1 or 2,
-/// intra and inter; 0 or 3, intra and inter.
-const cbp_intra = [48]u8{
+/// intra and inter; 0 or 3, intra and inter. The encoder writes them
+/// through their inverse.
+pub const cbp_intra = [48]u8{
     47, 31, 15, 0,  23, 27, 29, 30, 7,  11, 13, 14, 39, 43, 45, 46,
     16, 3,  5,  10, 12, 19, 21, 26, 28, 35, 37, 42, 44, 1,  2,  4,
     8,  17, 18, 20, 24, 6,  9,  22, 25, 32, 33, 34, 36, 40, 38, 41,
 };
-const cbp_inter = [48]u8{
+pub const cbp_inter = [48]u8{
     0,  16, 1,  2,  4,  8,  32, 3,  5,  10, 12, 15, 47, 7,  11, 13,
     14, 6,  9,  31, 35, 37, 42, 44, 33, 34, 36, 40, 39, 43, 45, 46,
     17, 18, 20, 24, 19, 21, 26, 28, 23, 27, 29, 30, 22, 25, 38, 41,
@@ -297,20 +298,20 @@ const chroma422_dc_scan = [8]u8{ 0, 2, 1, 4, 6, 3, 5, 7 };
 
 // --- CABAC: context index offsets (table 9-34) -------------------------------
 
-const cbf_base = [14]u16{ 85, 89, 93, 97, 101, 1012, 460, 464, 468, 1016, 472, 476, 480, 1020 };
-const sig_base = [2][14]u16{
+pub const cbf_base = [14]u16{ 85, 89, 93, 97, 101, 1012, 460, 464, 468, 1016, 472, 476, 480, 1020 };
+pub const sig_base = [2][14]u16{
     .{ 105 + 0, 105 + 15, 105 + 29, 105 + 44, 105 + 47, 402, 484 + 0, 484 + 15, 484 + 29, 660, 528 + 0, 528 + 15, 528 + 29, 718 },
     .{ 277 + 0, 277 + 15, 277 + 29, 277 + 44, 277 + 47, 436, 776 + 0, 776 + 15, 776 + 29, 675, 820 + 0, 820 + 15, 820 + 29, 733 },
 };
-const last_base = [2][14]u16{
+pub const last_base = [2][14]u16{
     .{ 166 + 0, 166 + 15, 166 + 29, 166 + 44, 166 + 47, 417, 572 + 0, 572 + 15, 572 + 29, 690, 616 + 0, 616 + 15, 616 + 29, 748 },
     .{ 338 + 0, 338 + 15, 338 + 29, 338 + 44, 338 + 47, 451, 864 + 0, 864 + 15, 864 + 29, 699, 908 + 0, 908 + 15, 908 + 29, 757 },
 };
-const abs_base = [14]u16{ 227 + 0, 227 + 10, 227 + 20, 227 + 30, 227 + 39, 426, 952 + 0, 952 + 10, 952 + 20, 708, 982 + 0, 982 + 10, 982 + 20, 766 };
+pub const abs_base = [14]u16{ 227 + 0, 227 + 10, 227 + 20, 227 + 30, 227 + 39, 426, 952 + 0, 952 + 10, 952 + 20, 708, 982 + 0, 982 + 10, 982 + 20, 766 };
 
 /// Table 9-43: ctxIdxInc of significant_coeff_flag in 8x8 blocks, frame
 /// and field, and of last_significant_coeff_flag (both).
-const sig8 = [2][63]u8{
+pub const sig8 = [2][63]u8{
     .{
         0,  1,  2,  3,  4,  5,  5,  4, 4,  3,  3,  4,  4,  4,  5,  5,
         4,  4,  4,  4,  3,  3,  6,  7, 7,  7,  8,  9,  10, 9,  8,  7,
@@ -324,7 +325,7 @@ const sig8 = [2][63]u8{
         9, 10, 10, 8,  13, 13, 9,  9,  10, 10, 14, 14, 14, 14, 14,
     },
 };
-const last8 = [63]u8{
+pub const last8 = [63]u8{
     0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4,
@@ -378,7 +379,9 @@ fn nnzTop(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool)
     return n.nnz[p * 16 + last * 4 + bx];
 }
 
-fn ncOf(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool) i32 {
+/// nC of block (bx, by) of plane `p` (9.2.1): the TotalCoeff of the
+/// blocks left of it and above, the current macroblock's from `m.nnz`.
+pub fn ncOf(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool) i32 {
     const a = nnzLeft(d, m, p, bx, by, chroma);
     const b = nnzTop(d, m, p, bx, by, chroma);
     if (a != null and b != null) return (@as(i32, a.?) + b.? + 1) >> 1;
@@ -398,7 +401,7 @@ fn cbfNeighbour(d: *const Dec, m: *const Mb, side_xy: ?u32, row: u32, col: u32, 
     return @intFromBool(n.nnz[p * 16 + row * 4 + col] != 0);
 }
 
-fn cbfCtx4(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool, blk8: bool) usize {
+pub fn cbfCtx4(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool, blk8: bool) usize {
     var a: u1 = undefined;
     var b: u1 = undefined;
     if (bx > 0) {
@@ -416,7 +419,7 @@ fn cbfCtx4(d: *const Dec, m: *const Mb, p: usize, bx: u32, by: u32, chroma: bool
     return @as(usize, a) + 2 * @as(usize, b);
 }
 
-fn cbfDcCtx(d: *const Dec, m: *const Mb, bit: u3) usize {
+pub fn cbfDcCtx(d: *const Dec, m: *const Mb, bit: u3) usize {
     var inc: usize = 0;
     for ([2]?u32{ d.nb.a, d.nb.b }, [2]usize{ 1, 2 }) |nxy, w| {
         const cond: bool = if (nxy) |xy| blk: {
@@ -442,7 +445,11 @@ fn modeOf(d: *const Dec, xy: ?u32, row: u32, col: u32) ?u8 {
     return n.i_modes[row * 4 + col];
 }
 
-fn predMode(d: *const Dec, m: *const Mb, bx: u32, by: u32) u8 {
+/// The predicted Intra4x4PredMode of 4x4 block (bx, by) (8.3.1.1), from
+/// the blocks left of it and above: what prev_intra4x4_pred_mode_flag
+/// says is the mode. The macroblock's own modes before the block must be
+/// in `m.i_modes` already.
+pub fn predMode(d: *const Dec, m: *const Mb, bx: u32, by: u32) u8 {
     const a: ?u8 = if (bx > 0) m.i_modes[by * 4 + bx - 1] else if (d.nb.left[by]) |s| modeOf(d, s.xy, s.row, 3) else null;
     const b: ?u8 = if (by > 0) m.i_modes[(by - 1) * 4 + bx] else modeOf(d, d.nb.b, 3, bx);
     if (a == null or b == null) return 2;
@@ -469,14 +476,88 @@ fn isI16OrPcm(d: *const Dec, xy: ?u32) bool {
     return n.kind == .i16x16 or n.kind == .ipcm;
 }
 
+/// The ctxIdxInc of the first bin of an I slice's mb_type (9.3.3.1.1.3):
+/// the neighbours that are Intra_16x16 or I_PCM.
+pub fn intraTypeCtx(d: *const Dec) usize {
+    return @as(usize, @intFromBool(isI16OrPcm(d, d.nb.a))) + @intFromBool(isI16OrPcm(d, d.nb.b));
+}
+
+/// The ctxIdxInc of mb_skip_flag (9.3.3.1.1.1): the neighbours that are
+/// not skipped.
+pub fn skipCtx(d: *const Dec) usize {
+    var inc: usize = 0;
+    for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
+        if (nxy) |xy| {
+            if (d.info(xy).flags & common.F_SKIP == 0) inc += 1;
+        }
+    }
+    return inc;
+}
+
+/// The ctxIdxInc of intra_chroma_pred_mode's first bin (9.3.3.1.1.8):
+/// the neighbours predicting chroma other than by DC.
+pub fn chromaModeCtx(d: *const Dec) usize {
+    var inc: usize = 0;
+    for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
+        if (nxy) |xy| {
+            if (d.info(xy).chroma_mode != 0) inc += 1;
+        }
+    }
+    return inc;
+}
+
+/// The ctxIdxInc of transform_size_8x8_flag (9.3.3.1.1.10): the
+/// neighbours with 8x8 transforms.
+pub fn t8x8Ctx(d: *const Dec) usize {
+    var inc: usize = 0;
+    for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
+        if (nxy) |xy| {
+            if (d.info(xy).flags & common.F_T8X8 != 0) inc += 1;
+        }
+    }
+    return inc;
+}
+
+/// The ctxIdxInc of coded_block_pattern's bin for luma 8x8 block `b8`
+/// (9.3.3.1.1.4), the bits of the blocks before it in `cbp`.
+pub fn cbpLumaCtx(d: *const Dec, cbp: u8, b8: usize) usize {
+    const x8 = b8 & 1;
+    const y8 = b8 >> 1;
+    var cond_a: u1 = 0;
+    var cond_b: u1 = 0;
+    if (x8 == 1) {
+        cond_a = @intFromBool(cbp >> @intCast(b8 - 1) & 1 == 0);
+    } else if (d.nb.left[y8 * 2]) |s| {
+        const n = d.info(s.xy);
+        const nb8: u3 = @intCast((s.row >> 1) * 2 + 1);
+        cond_a = @intFromBool(n.cbp >> nb8 & 1 == 0);
+    }
+    if (y8 == 1) {
+        cond_b = @intFromBool(cbp >> @intCast(b8 - 2) & 1 == 0);
+    } else if (d.nb.b) |xy| {
+        const n = d.info(xy);
+        const nb8: u3 = @intCast(2 + x8);
+        cond_b = @intFromBool(n.cbp >> nb8 & 1 == 0);
+    }
+    return @as(usize, cond_a) + 2 * @as(usize, cond_b);
+}
+
+/// The ctxIdxInc of coded_block_pattern's chroma bins: the first (any
+/// chroma coded), or with `second` the second (AC coded).
+pub fn cbpChromaCtx(d: *const Dec, second: bool) usize {
+    var ca: u2 = 0;
+    var cb: u2 = 0;
+    if (d.nb.a) |xy| ca = @intCast(d.info(xy).cbp >> 4 & 3);
+    if (d.nb.b) |xy| cb = @intCast(d.info(xy).cbp >> 4 & 3);
+    if (!second) return @as(usize, @intFromBool(ca != 0)) + 2 * @as(usize, @intFromBool(cb != 0));
+    return 4 + @as(usize, @intFromBool(ca == 2)) + 2 * @as(usize, @intFromBool(cb == 2));
+}
+
 fn cabacIntraType(d: *Dec, base: usize, intra_slice: bool) u32 {
     var st = base;
     const is: usize = @intFromBool(intra_slice);
     if (intra_slice) {
-        var inc: usize = 0;
-        if (isI16OrPcm(d, d.nb.a)) inc += 1;
-        if (isI16OrPcm(d, d.nb.b)) inc += 1;
-        if (bin(d, st + inc) == 0) return 0;
+        if (bin(d, st + intraTypeCtx(d)) == 0) return 0;
         st += 2;
     } else {
         if (bin(d, st) == 0) return 0;
@@ -535,13 +616,7 @@ fn readMbTypeCabac(d: *Dec, class: MbClass) Error!MbType {
 
 /// mb_skip_flag (CABAC), with the neighbours as they are now.
 pub fn readSkipCabac(d: *Dec, b_slice: bool) bool {
-    var inc: usize = 0;
-    for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
-        if (nxy) |xy| {
-            if (d.info(xy).flags & common.F_SKIP == 0) inc += 1;
-        }
-    }
-    return bin(d, (if (b_slice) @as(usize, 24) else 11) + inc) == 1;
+    return bin(d, (if (b_slice) @as(usize, 24) else 11) + skipCtx(d)) == 1;
 }
 
 /// mb_field_decoding_flag (CABAC).
@@ -605,9 +680,16 @@ fn refCond(d: *const Dec, m: *const Mb, list: usize, x: u32, y: u32, left: bool)
     return r > 0;
 }
 
-fn readRefCabac(d: *Dec, m: *const Mb, list: usize, x: u32, y: u32) u32 {
+/// The ctxIdxInc of ref_idx's first bin for the partition at 4x4 block
+/// (x, y) (9.3.3.1.1.6).
+pub fn refCtx(d: *const Dec, m: *const Mb, list: usize, x: u32, y: u32) usize {
     var ctx: usize = @intFromBool(refCond(d, m, list, x, y, true));
     if (refCond(d, m, list, x, y, false)) ctx += 2;
+    return ctx;
+}
+
+fn readRefCabac(d: *Dec, m: *const Mb, list: usize, x: u32, y: u32) u32 {
+    var ctx = refCtx(d, m, list, x, y);
     var r: u32 = 0;
     while (bin(d, 54 + ctx) == 1) {
         r += 1;
@@ -642,11 +724,17 @@ fn absMvdOf(d: *const Dec, m: *const Mb, list: usize, x: u32, y: u32, comp: usiz
     return v;
 }
 
-fn readMvdCabac(d: *Dec, m: *const Mb, list: usize, x: u32, y: u32, comp: usize) i32 {
+/// The ctxIdxInc of mvd's first bin for the partition at 4x4 block
+/// (x, y), component `comp` (9.3.3.1.1.7): by the neighbours' absolute
+/// differences.
+pub fn mvdCtx(d: *const Dec, m: *const Mb, list: usize, x: u32, y: u32, comp: usize) usize {
     const sum = absMvdOf(d, m, list, x, y, comp, true) + absMvdOf(d, m, list, x, y, comp, false);
+    return if (sum < 3) 0 else if (sum <= 32) 1 else 2;
+}
+
+fn readMvdCabac(d: *Dec, m: *const Mb, list: usize, x: u32, y: u32, comp: usize) i32 {
     var base: usize = if (comp == 0) 40 else 47;
-    const inc: usize = if (sum < 3) 0 else if (sum <= 32) 1 else 2;
-    if (bin(d, base + inc) == 0) return 0;
+    if (bin(d, base + mvdCtx(d, m, list, x, y, comp)) == 0) return 0;
     var v: u32 = 1;
     base += 3;
     while (v < 9 and bin(d, base) == 1) {
@@ -721,13 +809,7 @@ pub fn parse(d: *Dec, m: *Mb) Error!void {
     } else {
         if (m.kind == .i4x4 and d.pps.transform_8x8) {
             const f = if (use_cabac) blk: {
-                var inc: usize = 0;
-                for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
-                    if (nxy) |xy| {
-                        if (d.info(xy).flags & common.F_T8X8 != 0) inc += 1;
-                    }
-                }
-                break :blk bin(d, 399 + inc) == 1;
+                break :blk bin(d, 399 + t8x8Ctx(d)) == 1;
             } else d.bits.flag();
             if (f) {
                 m.kind = .i8x8;
@@ -740,13 +822,7 @@ pub fn parse(d: *Dec, m: *Mb) Error!void {
         try readCbp(d, m);
         if (m.cbp & 15 != 0 and d.pps.transform_8x8 and m.kind == .inter and no_sub_below_8x8 and (!b_direct16 or d.sps.direct_8x8_inference)) {
             m.t8x8 = if (use_cabac) blk: {
-                var inc: usize = 0;
-                for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
-                    if (nxy) |xy| {
-                        if (d.info(xy).flags & common.F_T8X8 != 0) inc += 1;
-                    }
-                }
-                break :blk bin(d, 399 + inc) == 1;
+                break :blk bin(d, 399 + t8x8Ctx(d)) == 1;
             } else d.bits.flag();
         }
     }
@@ -827,14 +903,8 @@ fn mbPred(d: *Dec, m: *Mb) Error!void {
         }
         if (d.cat == 1 or d.cat == 2) {
             if (use_cabac) {
-                var inc: usize = 0;
-                for ([2]?u32{ d.nb.a, d.nb.b }) |nxy| {
-                    if (nxy) |xy| {
-                        if (d.info(xy).chroma_mode != 0) inc += 1;
-                    }
-                }
                 var v: u8 = 0;
-                if (bin(d, 64 + inc) == 1) {
+                if (bin(d, 64 + chromaModeCtx(d)) == 1) {
                     v = 1;
                     if (bin(d, 67) == 1) {
                         v = 2;
@@ -1005,35 +1075,11 @@ fn readCbp(d: *Dec, m: *Mb) Error!void {
     // Luma: a bin per 8x8 block, its context from the blocks left and above.
     var cbp: u8 = 0;
     for (0..4) |b8| {
-        const x8 = b8 & 1;
-        const y8 = b8 >> 1;
-        var cond_a: u1 = 0;
-        var cond_b: u1 = 0;
-        if (x8 == 1) {
-            cond_a = @intFromBool(cbp >> @intCast(b8 - 1) & 1 == 0);
-        } else if (d.nb.left[y8 * 2]) |s| {
-            const n = d.info(s.xy);
-            const nb8: u3 = @intCast((s.row >> 1) * 2 + 1);
-            cond_a = @intFromBool(n.cbp >> nb8 & 1 == 0);
-        }
-        if (y8 == 1) {
-            cond_b = @intFromBool(cbp >> @intCast(b8 - 2) & 1 == 0);
-        } else if (d.nb.b) |xy| {
-            const n = d.info(xy);
-            const nb8: u3 = @intCast(2 + x8);
-            cond_b = @intFromBool(n.cbp >> nb8 & 1 == 0);
-        }
-        if (bin(d, 73 + @as(usize, cond_a) + 2 * @as(usize, cond_b)) == 1) cbp |= @as(u8, 1) << @intCast(b8);
+        if (bin(d, 73 + cbpLumaCtx(d, cbp, b8)) == 1) cbp |= @as(u8, 1) << @intCast(b8);
     }
     if (d.cat == 1 or d.cat == 2) {
-        var ca: u2 = 0;
-        var cb: u2 = 0;
-        if (d.nb.a) |xy| ca = @intCast(d.info(xy).cbp >> 4 & 3);
-        if (d.nb.b) |xy| cb = @intCast(d.info(xy).cbp >> 4 & 3);
-        const inc0: usize = @as(usize, @intFromBool(ca != 0)) + 2 * @as(usize, @intFromBool(cb != 0));
-        if (bin(d, 77 + inc0) == 1) {
-            const inc1: usize = 4 + @as(usize, @intFromBool(ca == 2)) + 2 * @as(usize, @intFromBool(cb == 2));
-            cbp |= @as(u8, 1 + @as(u8, bin(d, 77 + inc1))) << 4;
+        if (bin(d, 77 + cbpChromaCtx(d, false)) == 1) {
+            cbp |= @as(u8, 1 + @as(u8, bin(d, 77 + cbpChromaCtx(d, true)))) << 4;
         }
     }
     m.cbp = cbp;
@@ -1067,13 +1113,13 @@ fn readQpDelta(d: *Dec, m: *Mb) Error!void {
 /// What a block is, for CABAC's contexts (ctxBlockCat, table 9-42), by
 /// plane: luma DC, AC, 4x4, 8x8 (Cb and Cr of 4:4:4 alike); chroma DC
 /// and AC of 4:2:0 / 4:2:2.
-const Cat = struct {
-    const dc16 = [3]u8{ 0, 6, 10 };
-    const ac = [3]u8{ 1, 7, 11 };
-    const blk4 = [3]u8{ 2, 8, 12 };
-    const blk8 = [3]u8{ 5, 9, 13 };
-    const chroma_dc: u8 = 3;
-    const chroma_ac: u8 = 4;
+pub const Cat = struct {
+    pub const dc16 = [3]u8{ 0, 6, 10 };
+    pub const ac = [3]u8{ 1, 7, 11 };
+    pub const blk4 = [3]u8{ 2, 8, 12 };
+    pub const blk8 = [3]u8{ 5, 9, 13 };
+    pub const chroma_dc: u8 = 3;
+    pub const chroma_ac: u8 = 4;
 };
 
 /// A block's levels in scan order, `levels[0 .. max]`, CABAC (7.3.5.3.3);
@@ -1179,7 +1225,8 @@ pub fn list4(d: *const Dec, m: *const Mb, p: usize) usize {
     const plane = if (d.sps.separate_colour_plane) d.hdr.colour_plane else p;
     return plane + (if (m.isIntra()) @as(usize, 0) else 3);
 }
-fn list8(d: *const Dec, m: *const Mb, p: usize) usize {
+/// Which 8x8 scaling list plane `p` of `m` takes.
+pub fn list8(d: *const Dec, m: *const Mb, p: usize) usize {
     const plane = if (d.sps.separate_colour_plane) d.hdr.colour_plane else p;
     return 2 * @as(usize, plane) + (if (m.isIntra()) @as(usize, 0) else 1);
 }

@@ -32,6 +32,7 @@ const Track = _file.Track;
 const ebml = @import("ebml.zig");
 const blocks = @import("blocks.zig");
 const tags = @import("tags.zig");
+const writer = @import("writer.zig");
 
 /// The largest element read into memory: tracks, cues, tags, chapters.
 const max_element: u64 = 16 * 1024 * 1024;
@@ -109,6 +110,11 @@ fn headAt(file: *File, at: u64) ?ebml.Head {
 
 pub const read = blocks.read;
 pub const seek = blocks.seek;
+
+pub const startWriting = writer.startWriting;
+pub const addTrack = writer.addTrack;
+pub const writePacket = writer.writePacket;
+pub const finishWriting = writer.finishWriting;
 
 /// The memory the kind holds of the file given back.
 pub fn free(file: *File) void {

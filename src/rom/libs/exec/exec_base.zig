@@ -311,6 +311,10 @@ pub const ExecBase = extern struct {
     /// The tasks in WaitForAny, by a record on each one's stack
     /// (waitable/_waitable.zig). Under Disable.
     waiting: ?*_waitable.Record = null,
+    /// The soonest time limit of `waiting` the kernel was last told of
+    /// (`Clock.wake`), the uptime in microseconds; WAIT_FOREVER for none.
+    /// Under Disable.
+    wake_us: u64 align(4) = sdk.exec.WAIT_FOREVER,
     /// The worker task on each core that ShareWork hands parts to
     /// (task/_workers.zig).
     workers: _workers.Pool = .{},

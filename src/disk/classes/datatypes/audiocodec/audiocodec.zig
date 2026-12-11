@@ -12,7 +12,7 @@
 //! **Bytes in memory** (`DTST_MEMORY`, SINCE 1.2) - a song a page fetched -
 //! are copied in `OM_NEW`, so the program's are its own again once the
 //! object is made, and the stream reads the copy as it would the file
-//! (audiocodec.library 1.18's `ACA_Memory`): it seeks, and its length is
+//! (audiocodec.library 1.19's `ACA_Memory`): it seeks, and its length is
 //! known.
 //!
 //! **Every kind the library knows is this one class.** The decoding is

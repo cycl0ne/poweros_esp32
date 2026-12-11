@@ -2,9 +2,20 @@
 //! The inverse transforms (7.13): the DCT of 4 to 64, the ADST of 4 to
 //! 16, the identity of 4 to 32 and, for lossless blocks, the
 //! Walsh-Hadamard transform of 4; rows first, then columns.
+//!
+//! The transforms run for every block the encoder reconstructs and the
+//! decoder decodes, without a safe build's checks (common.checked): a
+//! 1-D transform's values are 4 to 64 of the 64 its array holds, at
+//! places fixed as the code is made; a block's size is one of the
+//! tables' sizes, its stored coefficients at most 32 x 32, and `eob` at
+//! most that many - a symbol of the CDF the block's size picks
+//! (parse.zig) - each at a place of the block's scan below it. A sum a
+//! damaged stream makes too large goes unchecked: it spoils only the
+//! samples it ends in, which are clipped, and no index is made of it.
 
 const common = @import("common.zig");
 const tables = @import("tables.zig");
+const checked = common.checked;
 
 const SINPI_1_9 = 1321;
 const SINPI_2_9 = 2482;
@@ -24,6 +35,7 @@ fn sin128(angle: i32) i64 {
 }
 
 fn round12(x: i64) i32 {
+    @setRuntimeSafety(checked);
     return @truncate((x + 2048) >> 12);
 }
 
@@ -35,6 +47,7 @@ fn brev(comptime bits: u5, x: usize) usize {
 
 /// B(a, b, angle, flip).
 inline fn bf(t: *[64]i32, comptime a: usize, comptime b: usize, comptime angle: i32, comptime flip: bool) void {
+    @setRuntimeSafety(checked);
     const c = comptime cos128(angle);
     const s = comptime sin128(angle);
     const x = @as(i64, t[a]) * c - @as(i64, t[b]) * s;
@@ -50,6 +63,7 @@ inline fn bf(t: *[64]i32, comptime a: usize, comptime b: usize, comptime angle: 
 
 /// H(a, b, flip, r).
 inline fn hd(t: *[64]i32, comptime a0: usize, comptime b0: usize, comptime flip: bool, lo: i32, hi: i32) void {
+    @setRuntimeSafety(checked);
     const a = if (flip) b0 else a0;
     const b = if (flip) a0 else b0;
     const x = t[a];
@@ -60,6 +74,7 @@ inline fn hd(t: *[64]i32, comptime a0: usize, comptime b0: usize, comptime flip:
 
 /// The inverse DCT (7.13.2.3) of 2^n values, clamped to `r` bits.
 pub fn dct(t: *[64]i32, comptime n: u5, r: u5) void {
+    @setRuntimeSafety(checked);
     @setEvalBranchQuota(10000);
     const lo: i32 = -(@as(i32, 1) << (r - 1));
     const hi: i32 = (@as(i32, 1) << (r - 1)) - 1;
@@ -173,6 +188,7 @@ pub fn dct(t: *[64]i32, comptime n: u5, r: u5) void {
 }
 
 fn adstIn(t: *[64]i32, comptime n: u5) void {
+    @setRuntimeSafety(checked);
     const n0 = @as(usize, 1) << n;
     var copy: [16]i32 = undefined;
     @memcpy(copy[0..n0], t[0..n0]);
@@ -183,6 +199,7 @@ fn adstIn(t: *[64]i32, comptime n: u5) void {
 }
 
 fn adstOut(t: *[64]i32, comptime n: u5) void {
+    @setRuntimeSafety(checked);
     const n0 = @as(usize, 1) << n;
     var copy: [16]i32 = undefined;
     @memcpy(copy[0..n0], t[0..n0]);
@@ -197,6 +214,7 @@ fn adstOut(t: *[64]i32, comptime n: u5) void {
 }
 
 fn adst4(t: *[64]i32) void {
+    @setRuntimeSafety(checked);
     var s: [7]i64 = undefined;
     s[0] = SINPI_1_9 * @as(i64, t[0]);
     s[1] = SINPI_2_9 * @as(i64, t[0]);
@@ -225,6 +243,7 @@ fn adst4(t: *[64]i32) void {
 }
 
 fn adst8(t: *[64]i32, lo: i32, hi: i32) void {
+    @setRuntimeSafety(checked);
     adstIn(t, 3);
     inline for (0..4) |i| bf(t, 2 * i, 2 * i + 1, 60 - 16 * @as(i32, @intCast(i)), true);
     inline for (0..4) |i| hd(t, i, 4 + i, false, lo, hi);
@@ -237,6 +256,7 @@ fn adst8(t: *[64]i32, lo: i32, hi: i32) void {
 }
 
 fn adst16(t: *[64]i32, lo: i32, hi: i32) void {
+    @setRuntimeSafety(checked);
     adstIn(t, 4);
     inline for (0..8) |i| bf(t, 2 * i, 2 * i + 1, 62 - 8 * @as(i32, @intCast(i)), true);
     inline for (0..8) |i| hd(t, i, 8 + i, false, lo, hi);
@@ -258,6 +278,7 @@ fn adst16(t: *[64]i32, lo: i32, hi: i32) void {
 }
 
 fn adst(t: *[64]i32, comptime n: u5, r: u5) void {
+    @setRuntimeSafety(checked);
     const lo: i32 = -(@as(i32, 1) << (r - 1));
     const hi: i32 = (@as(i32, 1) << (r - 1)) - 1;
     switch (n) {
@@ -268,6 +289,7 @@ fn adst(t: *[64]i32, comptime n: u5, r: u5) void {
 }
 
 fn identity(t: *[64]i32, comptime n: u5) void {
+    @setRuntimeSafety(checked);
     const len = @as(usize, 1) << n;
     for (t[0..len]) |*v| {
         v.* = switch (n) {
@@ -280,6 +302,7 @@ fn identity(t: *[64]i32, comptime n: u5) void {
 }
 
 fn wht(t: *[64]i32, shift: u5) void {
+    @setRuntimeSafety(checked);
     var a = t[0] >> shift;
     var c = t[1] >> shift;
     var d = t[2] >> shift;
@@ -297,10 +320,11 @@ fn wht(t: *[64]i32, shift: u5) void {
     t[3] = d;
 }
 
-const Kind = enum { dct, adst, identity };
+pub const Kind = enum { dct, adst, identity };
 
 /// The rows' and the columns' transform of a type.
-fn kinds(tx_type: u8) [2]Kind {
+pub fn kinds(tx_type: u8) [2]Kind {
+    @setRuntimeSafety(checked);
     const row: Kind = switch (tx_type) {
         common.DCT_DCT, common.ADST_DCT, common.FLIPADST_DCT, common.H_DCT => .dct,
         common.DCT_ADST, common.ADST_ADST, common.DCT_FLIPADST, common.FLIPADST_FLIPADST, common.ADST_FLIPADST, common.FLIPADST_ADST, common.H_ADST, common.H_FLIPADST => .adst,
@@ -314,7 +338,11 @@ fn kinds(tx_type: u8) [2]Kind {
     return .{ row, col };
 }
 
-fn run(t: *[64]i32, kind: Kind, n: u5, r: u5) void {
+/// The 1D inverse transform of `kind` of 2^`n` values, clamped to `r`
+/// bits: what the encoder (encode/forward.zig) builds its forward
+/// transforms from.
+pub fn run(t: *[64]i32, kind: Kind, n: u5, r: u5) void {
+    @setRuntimeSafety(checked);
     switch (kind) {
         .dct => switch (n) {
             2 => dct(t, 2, r),
@@ -342,6 +370,7 @@ fn run(t: *[64]i32, kind: Kind, n: u5, r: u5) void {
 /// of size `txsz` and type `tx_type`, into `res` (at the stride of its
 /// width).
 pub fn inverse(res: *[64 * 64]i32, coefs: []const i32, scan: []const u16, txsz: u8, tx_type: u8, lossless: bool, bit_depth: u8) void {
+    @setRuntimeSafety(checked);
     const log2w: u5 = @intCast(tables.tx_width_log2[txsz]);
     const log2h: u5 = @intCast(tables.tx_height_log2[txsz]);
     const w = @as(usize, 1) << log2w;

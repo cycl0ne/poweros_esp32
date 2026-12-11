@@ -267,7 +267,8 @@ void ResetWaitable(*exec.Waitable waitable)
 /// Wait until one of `count` waitables (at most WAIT_MAX) is signalled, or
 /// `timeout_us` has gone by: the first one signalled, by its place in
 /// `waitables`, or WAIT_TIMEOUT. 0 only looks; WAIT_FOREVER has no limit.
-/// The time is kept to the system tick. Not from interrupts.
+/// The limit is kept to its own time by core 0's timer, never short of
+/// it (SINCE 1.54; to the system tick before). Not from interrupts.
 i32 WaitForAny([*]const *exec.Waitable waitables, u32 count, u64 timeout_us)
 // Work shared between the cores
 /// `work` done in as many as `parts` parts at once: by a worker task

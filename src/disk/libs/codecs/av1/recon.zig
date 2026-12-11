@@ -4,8 +4,33 @@
 //! transform blocks' residuals added, superblock by superblock, a row of
 //! superblocks at a time. References still being decoded on other cores
 //! are waited for, before each read, as far down as the read reaches.
+//!
+//! The intra and inter predictions and the residuals' addition run for
+//! every block the encoder weighs and the decoder decodes, without a
+//! safe build's checks (common.checked); the rest - palettes, CfL, warps,
+//! masks of wedges - keeps them. What bounds the indices:
+//!
+//! - A transform block is one of the tables' sizes, 4 to 64 a side, and
+//!   a block one of theirs, 4 to 128: `pred` and `res` hold 64 x 64, the
+//!   edges 2 x 128 and the filters' reach past them, `preds` and `mask`
+//!   128 x 128.
+//! - An intra mode is 0 to 12 and an angle's delta -3 to 3, symbols of
+//!   CDFs of those sizes (parse.zig), so an angle is 36 to 212 and each
+//!   `dr_intra_derivative` index below 90; the directional modes read
+//!   their edges from -(1 << upsampling) to 2 (w + h), the projections
+//!   meeting where the edges do. A filter mode is 0 to 4, of a block at
+//!   most 32 x 32.
+//! - An interpolation filter is 0 to 3, the frame's or a symbol of 3,
+//!   and 4 or 5 for blocks 4 wide or high: the rows of `subpel_filters`.
+//!   A reference is at most twice the frame and at least a sixteenth of
+//!   it (decoder.zig refuses others), so a scaled block's rows filtered
+//!   across are at most 2h + 7 of `mid`'s 2 x 128 + 8; an unscaled one's
+//!   taps read the reference where they all lie inside it, else a copy
+//!   of what they reach, the edge repeated, `w + 7` by `h + 7`.
+//! - A vector is 16 bits, so a position in 1/1024 stays within 32 bits.
 
 const common = @import("common.zig");
+const checked = common.checked;
 const tables = @import("tables.zig");
 const header = @import("header.zig");
 const parse = @import("parse.zig");
@@ -191,6 +216,7 @@ fn useUpsample(w: u32, h: u32, filter_type: bool, delta: i32) bool {
 
 /// The intra edge filter: `sz` samples from buf[ -1 ] on.
 fn edgeFilter(buf: *[EDGE_LEN]i32, sz: u32, strength: u32) void {
+    @setRuntimeSafety(checked);
     if (strength == 0) return;
     var edge: [2 * MAX_SB + 2]i32 = undefined;
     for (0..sz) |i| edge[i] = buf[EDGE_OFF + i - 1];
@@ -209,6 +235,7 @@ fn edgeFilter(buf: *[EDGE_LEN]i32, sz: u32, strength: u32) void {
 /// The intra edge upsample: buf[ -1 .. num_px - 1 ] to
 /// buf[ -2 .. 2 * num_px - 2 ].
 fn upsampleEdge(buf: *[EDGE_LEN]i32, num_px: u32, hi: i32) void {
+    @setRuntimeSafety(checked);
     var dup: [24]i32 = undefined;
     const o = EDGE_OFF;
     dup[0] = buf[o - 1];
@@ -222,7 +249,10 @@ fn upsampleEdge(buf: *[EDGE_LEN]i32, num_px: u32, hi: i32) void {
     }
 }
 
-fn Put(comptime P: type) type {
+/// Putting blocks together into a frame of samples of type `P`: what
+/// `Recon.row` runs for each block, and what the encoder (encode/) predicts
+/// and reconstructs its blocks with.
+pub fn Put(comptime P: type) type {
     return struct {
         const S = @This();
 
@@ -239,22 +269,27 @@ fn Put(comptime P: type) type {
         max_luma_h: u32 = 0,
 
         inline fn hi(s: *const S) i32 {
+            @setRuntimeSafety(checked);
             return (@as(i32, 1) << s.bd) - 1;
         }
 
         inline fn clip1(s: *const S, v: i32) i32 {
+            @setRuntimeSafety(checked);
             return common.clip3(0, s.hi(), v);
         }
 
         inline fn row(s: *const S, p: usize, y: usize) [*]P {
+            @setRuntimeSafety(checked);
             return s.f.plane(P, p) + y * s.f.stride[p];
         }
 
         inline fn get(s: *const S, p: usize, x: usize, y: usize) i32 {
+            @setRuntimeSafety(checked);
             return s.row(p, y)[x];
         }
 
         inline fn put(s: *const S, p: usize, x: usize, y: usize, v: i32) void {
+            @setRuntimeSafety(checked);
             s.row(p, y)[x] = @intCast(v);
         }
 
@@ -300,31 +335,39 @@ fn Put(comptime P: type) type {
                 return;
             }
             for (txbs) |*t| {
-                const p = t.plane;
-                const x = @as(u32, t.x4) * 4;
-                const y = @as(u32, t.y4) * 4;
-                const tw: u32 = tables.tx_width[t.txsz];
-                const th: u32 = tables.tx_height[t.txsz];
-                const pal = if (p == 0) b.pal_y else b.pal_uv;
-                if (pal > 0) {
-                    s.predictPalette(b, p, x, y, t.txsz);
-                } else {
-                    const cfl = p > 0 and b.uv_mode == common.UV_CFL_PRED;
-                    const mode = if (p == 0) b.y_mode else if (cfl) common.DC_PRED else b.uv_mode;
-                    s.predictIntra(b, p, x, y, t.edges & parse.EDGE_LEFT != 0, t.edges & parse.EDGE_ABOVE != 0, t.edges & parse.EDGE_ABOVE_RIGHT != 0, t.edges & parse.EDGE_BELOW_LEFT != 0, mode, @intCast(tables.tx_width_log2[t.txsz]), @intCast(tables.tx_height_log2[t.txsz]));
-                    if (cfl) s.predictCfl(p, x, y, t.txsz, if (p == 1) b.cfl_u else b.cfl_v);
-                }
-                if (p == 0) {
-                    s.max_luma_w = x + tw;
-                    s.max_luma_h = y + th;
-                }
+                s.predictTxb(b, t);
                 if (t.eob > 0) s.reconstruct(b, t);
+            }
+        }
+
+        /// An intra block's transform block predicted into the frame -
+        /// by its palette, its mode, or from the brightness - before its
+        /// residual is added.
+        pub fn predictTxb(s: *S, b: *const Block, t: *const Txb) void {
+            const p = t.plane;
+            const x = @as(u32, t.x4) * 4;
+            const y = @as(u32, t.y4) * 4;
+            const tw: u32 = tables.tx_width[t.txsz];
+            const th: u32 = tables.tx_height[t.txsz];
+            const pal = if (p == 0) b.pal_y else b.pal_uv;
+            if (pal > 0) {
+                s.predictPalette(b, p, x, y, t.txsz);
+            } else {
+                const cfl = p > 0 and b.uv_mode == common.UV_CFL_PRED;
+                const mode = if (p == 0) b.y_mode else if (cfl) common.DC_PRED else b.uv_mode;
+                s.predictIntra(b, p, x, y, t.edges & parse.EDGE_LEFT != 0, t.edges & parse.EDGE_ABOVE != 0, t.edges & parse.EDGE_ABOVE_RIGHT != 0, t.edges & parse.EDGE_BELOW_LEFT != 0, mode, @intCast(tables.tx_width_log2[t.txsz]), @intCast(tables.tx_height_log2[t.txsz]));
+                if (cfl) s.predictCfl(p, x, y, t.txsz, if (p == 1) b.cfl_u else b.cfl_v);
+            }
+            if (p == 0) {
+                s.max_luma_w = x + tw;
+                s.max_luma_h = y + th;
             }
         }
 
         // --- the residual (7.12.3) ---
 
-        fn reconstruct(s: *S, b: *const Block, t: *const Txb) void {
+        pub fn reconstruct(s: *S, b: *const Block, t: *const Txb) void {
+            @setRuntimeSafety(checked);
             const res = &s.w.res;
             const coefs = s.out.coefs[t.coef..][0..t.eob];
             itx.inverse(res, coefs, parse.getScan(t.txsz, t.tx_type), t.txsz, t.tx_type, b.lossless, s.bd);
@@ -434,6 +477,7 @@ fn Put(comptime P: type) type {
         }
 
         fn predictIntra(s: *S, b: *const Block, p: u32, x: u32, y: u32, have_left: bool, have_above: bool, have_ar: bool, have_bl: bool, mode: u8, log2w: u5, log2h: u5) void {
+            @setRuntimeSafety(checked);
             const w = @as(u32, 1) << log2w;
             const h = @as(u32, 1) << log2h;
             const max_x = ((s.out.mi_cols * 4) >> s.ssx(p)) - 1;
@@ -490,6 +534,7 @@ fn Put(comptime P: type) type {
         }
 
         fn recursive(s: *S, filter_mode: u8, w: u32, h: u32) void {
+            @setRuntimeSafety(checked);
             const pred = &s.w.pred;
             const above = &s.w.above;
             const left = &s.w.left;
@@ -525,6 +570,7 @@ fn Put(comptime P: type) type {
         }
 
         fn directional(s: *S, b: *const Block, p: u32, x: u32, y: u32, have_left: bool, have_above: bool, mode: u8, w: u32, h: u32, max_x: u32, max_y: u32) void {
+            @setRuntimeSafety(checked);
             const pred = &s.w.pred;
             const above = &s.w.above;
             const left = &s.w.left;
@@ -619,6 +665,7 @@ fn Put(comptime P: type) type {
         }
 
         fn dc(s: *S, have_left: bool, have_above: bool, log2w: u5, log2h: u5) void {
+            @setRuntimeSafety(checked);
             const pred = &s.w.pred;
             const above = &s.w.above;
             const left = &s.w.left;
@@ -651,7 +698,7 @@ fn Put(comptime P: type) type {
         /// compute_prediction for an inter block: its interintra part and
         /// each plane's prediction - by the 4x4s' own vectors for the
         /// colours of blocks smaller than 8x8.
-        fn predictInter(s: *S, b: *const Block) void {
+        pub fn predictInter(s: *S, b: *const Block) void {
             const planes: u32 = if (b.has_chroma) 3 else 1;
             for (0..planes) |pu| {
                 const p: u32 = @intCast(pu);
@@ -748,7 +795,8 @@ fn Put(comptime P: type) type {
 
         /// predict_inter: a region of `w` by `h` at x, y of plane `p`, by
         /// the vectors of the 4x4 at `cand_row`, `cand_col`.
-        fn predictRegion(s: *S, b: *const Block, p: u32, x: u32, y: u32, w: u32, h: u32, cand_row: u32, cand_col: u32) void {
+        pub fn predictRegion(s: *S, b: *const Block, p: u32, x: u32, y: u32, w: u32, h: u32, cand_row: u32, cand_col: u32) void {
+            @setRuntimeSafety(checked);
             const hd = s.h;
             const wk = s.w;
             const cand = s.blockAt(cand_row, cand_col, b);
@@ -885,6 +933,7 @@ fn Put(comptime P: type) type {
         /// at `sc`, by the filters of `cand`, into `dst` (at the stride
         /// `w`).
         fn blockInter(s: *S, p: u32, ref: *const Frame, last_x: i32, last_y: i32, sc: Scaled, w: u32, h: u32, cand: *const Block, dst: []i32, rd: Rounding, into: ?[*]P) bool {
+            @setRuntimeSafety(checked);
             const mid = &s.w.mid;
             const inter_h: u32 = @intCast(((@as(i32, @intCast(h)) - 1) * sc.step_y + (1 << 10) - 1 >> 10) + 8);
             var fx: usize = cand.filter[1];
@@ -983,6 +1032,7 @@ fn Put(comptime P: type) type {
         /// or with `into` straight into the frame there, clipped (a
         /// single prediction, which needs nothing more).
         fn blockInterInside(s: *S, at: [*]const P, stride: usize, frac_x: usize, frac_y: usize, fx: usize, fy: usize, w: u32, h: u32, dst: []i32, rd: Rounding, into: ?[*]P, into_stride: usize) void {
+            @setRuntimeSafety(checked);
             const hs = spanOf(fx, frac_x);
             const vs = spanOf(fy, frac_y);
             const hx = &tables.subpel_filters[fx][frac_x];
@@ -1018,6 +1068,7 @@ fn Put(comptime P: type) type {
         /// The rows filtered across and nothing else: the sums rounded as
         /// the two passes round them.
         fn across(s: *const S, comptime sp: Span, comptime direct: bool, at: [*]const P, stride: usize, taps: *const [8]i16, h: u32, w: u32, rd: Rounding, dst: []i32, into: [*]P, into_stride: usize) void {
+            @setRuntimeSafety(checked);
             const t = comptime tapsOf(sp);
             var k: [8]i32 = undefined;
             inline for (t.first..t.first + t.count) |i| k[i] = taps[i];
@@ -1048,6 +1099,7 @@ fn Put(comptime P: type) type {
 
         /// `rows` rows from `top` filtered across into `mid`.
         fn intoMid(s: *const S, comptime sp: Span, top: [*]const P, stride: usize, taps: *const [8]i16, rows: usize, w: u32, rd: Rounding, mid: []i32) void {
+            @setRuntimeSafety(checked);
             _ = s;
             const t = comptime tapsOf(sp);
             var k: [8]i32 = undefined;
@@ -1072,6 +1124,7 @@ fn Put(comptime P: type) type {
 
         /// `mid`'s rows filtered down, from the span's first row on.
         fn down(s: *const S, comptime sp: Span, comptime direct: bool, mid: []const i32, taps: *const [8]i16, h: u32, w: u32, rd: Rounding, dst: []i32, into: [*]P, into_stride: usize) void {
+            @setRuntimeSafety(checked);
             const t = comptime tapsOf(sp);
             var k: [8]i32 = undefined;
             inline for (t.first..t.first + t.count) |i| k[i] = taps[i];
@@ -1263,6 +1316,7 @@ fn Put(comptime P: type) type {
 }
 
 fn smooth(pred: *[64 * 64]i32, above: *const [EDGE_LEN]i32, left: *const [EDGE_LEN]i32, mode: u8, log2w: u5, log2h: u5) void {
+    @setRuntimeSafety(checked);
     const o = EDGE_OFF;
     const w = @as(u32, 1) << log2w;
     const h = @as(u32, 1) << log2h;
@@ -1283,6 +1337,7 @@ fn smooth(pred: *[64 * 64]i32, above: *const [EDGE_LEN]i32, left: *const [EDGE_L
 }
 
 fn paeth(pred: *[64 * 64]i32, above: *const [EDGE_LEN]i32, left: *const [EDGE_LEN]i32, w: u32, h: u32) void {
+    @setRuntimeSafety(checked);
     const o = EDGE_OFF;
     const tl = above[o - 1];
     for (0..h) |i| {
@@ -1302,4 +1357,224 @@ fn paeth(pred: *[64 * 64]i32, above: *const [EDGE_LEN]i32, left: *const [EDGE_LE
                 tl;
         }
     }
+}
+
+// --- tests (host: ./zig build test) -----------------------------------------
+
+const std = @import("std");
+const testing = std.testing;
+const allocator = testing.allocator;
+
+/// A frame of `width` x `height`, 4:2:0, of made-up samples of `depth`
+/// bits, its planes `alloc` square (the colour's half) as the decoder
+/// pads them.
+fn madeFrame(comptime P: type, memory: []P, width: u32, height: u32, alloc: u32, depth: u5, seed: *u32) Frame {
+    const luma = alloc * alloc;
+    const chroma = (alloc / 2) * (alloc / 2);
+    for (memory[0 .. luma + 2 * chroma]) |*v| {
+        seed.* = seed.* *% 1103515245 +% 12345;
+        v.* = @intCast((seed.* >> 8) & ((@as(u32, 1) << depth) - 1));
+    }
+    var frame: Frame = .{ .width = width, .height = height, .bit_depth = depth, .alloc_w = alloc, .alloc_h = alloc, .alloc_bytes = @sizeOf(P) };
+    frame.planes = .{ @ptrCast(memory.ptr), @ptrCast(memory.ptr + luma), @ptrCast(memory.ptr + luma + chroma) };
+    frame.stride = .{ alloc, alloc / 2, alloc / 2 };
+    return frame;
+}
+
+/// Whether the `w` x `h` samples at (x, y) of plane `p` are within the
+/// depth.
+fn withinDepth(comptime P: type, f: *const Frame, p: usize, x: u32, y: u32, w: u32, h: u32, max: i32) !void {
+    for (0..h) |i| {
+        const r = f.plane(P, p) + (y + i) * f.stride[p] + x;
+        for (r[0..w]) |v| try testing.expect(v <= max);
+    }
+}
+
+fn putEverything(comptime P: type, depth: u5) !void {
+    const max: i32 = (@as(i32, 1) << depth) - 1;
+    // Not whole superblocks, nor whole 8x8s: the frame's last 4x4s are
+    // past its edge.
+    const width = 70;
+    const height = 38;
+    const alloc = 256;
+    const frame_len = alloc * alloc * 3 / 2;
+    const memory = try allocator.alloc(P, 4 * frame_len);
+    defer allocator.free(memory);
+    const work = try allocator.create(Work);
+    defer allocator.destroy(work);
+    const master = try allocator.create([6][64][64]u8);
+    defer allocator.destroy(master);
+    initMaster(master);
+    var seed: u32 = 5;
+    var frame = madeFrame(P, memory[0..frame_len], width, height, alloc, depth, &seed);
+    // References as large, twice as large and half as large.
+    const same = madeFrame(P, memory[frame_len..][0..frame_len], width, height, alloc, depth, &seed);
+    const double = madeFrame(P, memory[2 * frame_len ..][0..frame_len], 2 * width, 2 * height, alloc, depth, &seed);
+    const half = madeFrame(P, memory[3 * frame_len ..][0..frame_len], width / 2 + 1, height / 2 + 1, alloc, depth, &seed);
+    var refs: [8]?*const Frame = @splat(null);
+    refs[1] = &same;
+    refs[2] = &double;
+    refs[3] = &half;
+
+    var seq: header.Sequence = .{ .bit_depth = depth, .enable_dual_filter = true };
+    const h: header.Frame = .{ .frame_width = width, .frame_height = height };
+    var out: parse.Out = .{ .mi_cols = 2 * ((width + 7) >> 3), .mi_rows = 2 * ((height + 7) >> 3) };
+    out.mi = try allocator.alloc(u32, out.mi_cols * out.mi_rows);
+    defer allocator.free(out.mi);
+    @memset(out.mi, 0);
+    var blocks: [1]Block = .{.{}};
+    out.blocks = &blocks;
+    var coefs: [32 * 32]i32 = undefined;
+    out.coefs = &coefs;
+    var s: Put(P) = .{ .w = work, .master = master, .seq = &seq, .h = &h, .out = &out, .f = &frame, .refs = refs, .wait = null, .bd = depth };
+    const b = &blocks[0];
+
+    // Intra: every transform size, mode, angle and filter, with and
+    // without the edges' filters, the samples around there or not.
+    const edge_sets = [_][4]bool{ .{ false, false, false, false }, .{ true, false, false, false }, .{ false, true, false, false }, .{ true, true, false, false }, .{ true, true, true, true }, .{ false, true, true, false }, .{ true, false, false, true } };
+    for (0..2) |filter_edges| {
+        seq.enable_intra_edge_filter = filter_edges == 1;
+        for (0..2) |pu| {
+            const p: u32 = @intCast(pu);
+            const sub: u5 = @intCast(pu);
+            for (0..19) |tx| {
+                const log2w: u5 = @intCast(tables.tx_width_log2[tx]);
+                const log2h: u5 = @intCast(tables.tx_height_log2[tx]);
+                const w = @as(u32, 1) << log2w;
+                const hh = @as(u32, 1) << log2h;
+                for ([_][2]u32{ .{ 0, 0 }, .{ w, hh } }) |at| {
+                    const x = at[0];
+                    const y = at[1];
+                    if (x >= (out.mi_cols * 4) >> sub or y >= (out.mi_rows * 4) >> sub) continue;
+                    for (0..13) |m| {
+                        const mode: u8 = @intCast(m);
+                        const directional = mode >= common.V_PRED and mode <= common.D67_PRED;
+                        var delta: i8 = if (directional) -3 else 0;
+                        while (delta <= (if (directional) @as(i8, 3) else 0)) : (delta += 1) {
+                            for (edge_sets) |edges| {
+                                if ((edges[0] and x == 0) or (edges[1] and y == 0)) continue;
+                                const row = (y << sub) / 4;
+                                const col = (x << sub) / 4;
+                                b.* = .{
+                                    .row = row,
+                                    .col = col,
+                                    .y_mode = mode,
+                                    .uv_mode = mode,
+                                    .angle_y = delta,
+                                    .angle_uv = delta,
+                                    .avail = (if (row > 0) @as(u8, parse.AVAIL_U | parse.AVAIL_U_CHROMA) else 0) | (if (col > 0) @as(u8, parse.AVAIL_L | parse.AVAIL_L_CHROMA) else 0),
+                                };
+                                s.predictIntra(b, p, x, y, edges[0], edges[1], edges[2], edges[3], mode, log2w, log2h);
+                                try withinDepth(P, &frame, p, x, y, w, hh, max);
+                            }
+                        }
+                    }
+                    if (p == 0 and w <= 32 and hh <= 32) {
+                        for (0..5) |filter_mode| {
+                            b.* = .{ .filter_intra = true, .filter_mode = @intCast(filter_mode) };
+                            s.predictIntra(b, p, x, y, x > 0, y > 0, false, false, common.DC_PRED, log2w, log2h);
+                            try withinDepth(P, &frame, p, x, y, w, hh, max);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Residuals: every transform size and the types it takes, one
+    // coefficient and all of them, at the limits of the dequantised
+    // values (7.12.3).
+    const most_dq: i32 = (@as(i32, 1) << (7 + depth)) - 1;
+    for (0..19) |tx| {
+        const sqr_up = tables.tx_size_sqr_up[tx];
+        for (0..16) |type_index| {
+            const tx_type: u8 = @intCast(type_index);
+            if (sqr_up == common.TX_64X64 and tx_type != common.DCT_DCT) continue;
+            if (sqr_up == common.TX_32X32 and tx_type != common.DCT_DCT and tx_type != common.IDTX) continue;
+            const count: u16 = @intCast(parse.getScan(@intCast(tx), tx_type).len);
+            for ([_]u16{ 1, count }) |eob| {
+                for (0..2) |lossless_index| {
+                    const lossless = lossless_index == 1;
+                    if (lossless and (tx != common.TX_4X4 or tx_type != common.DCT_DCT)) continue;
+                    for (coefs[0..eob], 0..) |*c, at| c.* = if (at & 1 == 0) most_dq else -most_dq - 1;
+                    b.* = .{ .lossless = lossless };
+                    const t: parse.Txb = .{ .eob = eob, .txsz = @intCast(tx), .tx_type = tx_type, .x4 = 2, .y4 = 2 };
+                    s.reconstruct(b, &t);
+                    try withinDepth(P, &frame, 0, 8, 8, tables.tx_width[tx], tables.tx_height[tx], max);
+                }
+            }
+        }
+    }
+
+    // Inter: every block size, at the frame's corner and inside it, by
+    // vectors far past every edge, from references of each size, alone,
+    // averaged, weighted by distance or by mask, with intra prediction,
+    // and overlapped.
+    const vectors = [_]common.Mv{ .{}, .{ .row = 3, .col = -5 }, .{ .row = -13000, .col = 15000 }, .{ .row = 32767, .col = -32768 } };
+    const filters = [_][2]u8{ .{ common.EIGHTTAP, common.EIGHTTAP }, .{ common.EIGHTTAP_SMOOTH, common.EIGHTTAP_SHARP }, .{ common.BILINEAR, common.EIGHTTAP_SMOOTH } };
+    const Kind = enum { alone, average, distance, diffwtd, wedge, interintra, wedge_interintra, overlapped, copy };
+    for (0..22) |size_index| {
+        const size: u8 = @intCast(size_index);
+        const w4: u32 = tables.num_4x4_blocks_wide[size];
+        const h4: u32 = tables.num_4x4_blocks_high[size];
+        const small = w4 < 2 or h4 < 2;
+        const fits_interintra = w4 >= 2 and h4 >= 2 and w4 <= 8 and h4 <= 8;
+        for ([_][2]u32{ .{ 0, 0 }, .{ 1, 1 }, .{ 2, 2 } }) |at| {
+            const has_chroma = (w4 >= 2 or at[1] & 1 == 1) and (h4 >= 2 or at[0] & 1 == 1);
+            if (at[0] == 1 and !small) continue;
+            for (vectors) |mv| {
+                for (filters) |filter| {
+                    for (std.enums.values(Kind)) |kind| {
+                        switch (kind) {
+                            .average, .distance, .diffwtd, .overlapped => if (small) continue,
+                            .wedge => if (tables.wedge_bits[size] == 0) continue,
+                            .interintra => if (!fits_interintra) continue,
+                            .wedge_interintra => if (!fits_interintra or tables.wedge_bits[size] == 0) continue,
+                            .copy => if (at[0] == 0) continue,
+                            .alone => {},
+                        }
+                        const compound = kind == .average or kind == .distance or kind == .diffwtd or kind == .wedge;
+                        const copy_mv: common.Mv = .{ .row = -8 * 8, .col = -8 * 8 };
+                        b.* = .{
+                            .row = at[0],
+                            .col = at[1],
+                            .size = size,
+                            .is_inter = true,
+                            .has_chroma = has_chroma,
+                            .intrabc = kind == .copy,
+                            .ref = if (kind == .copy) .{ common.INTRA_FRAME, common.NONE } else if (compound) .{ 1, 2 } else if (kind == .interintra or kind == .wedge_interintra) .{ 3, common.INTRA_FRAME } else .{ @intCast(1 + size % 3), common.NONE },
+                            .mv = if (kind == .copy) .{ copy_mv, copy_mv } else .{ mv, .{ .row = mv.col, .col = mv.row } },
+                            .filter = if (kind == .copy) .{ common.BILINEAR, common.BILINEAR } else filter,
+                            .compound_type = switch (kind) {
+                                .distance => common.COMPOUND_DISTANCE,
+                                .diffwtd => common.COMPOUND_DIFFWTD,
+                                .wedge, .wedge_interintra => common.COMPOUND_WEDGE,
+                                .interintra => common.COMPOUND_INTRA,
+                                else => common.COMPOUND_AVERAGE,
+                            },
+                            .interintra = kind == .interintra or kind == .wedge_interintra,
+                            .wedge_interintra = kind == .wedge_interintra,
+                            .ii_mode = @intCast(size % 4),
+                            .ii_edges = @intCast(size & 63),
+                            .wedge_index = @intCast(size % 16),
+                            .wedge_sign = @intCast(size & 1),
+                            .mask_type = @intCast(at[0] & 1),
+                            .motion_mode = if (kind == .overlapped) common.OBMC else common.SIMPLE,
+                            .avail = (if (at[0] > 0) @as(u8, parse.AVAIL_U | parse.AVAIL_U_CHROMA) else 0) | (if (at[1] > 0) @as(u8, parse.AVAIL_L | parse.AVAIL_L_CHROMA) else 0),
+                        };
+                        s.predictInter(b);
+                        const x = at[1] * 4;
+                        const y = at[0] * 4;
+                        try withinDepth(P, &frame, 0, x, y, w4 * 4, h4 * 4, max);
+                        if (has_chroma) try withinDepth(P, &frame, 1, x / 2, y / 2, @max(2, w4 * 2), @max(2, h4 * 2), max);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "intra blocks of every size, mode, angle and edge, residuals of every size and type, inter blocks of every size far past every edge, from references of other sizes: each read inside, each sample within the depth" {
+    try putEverything(u8, 8);
+    try putEverything(u16, 12);
 }

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! A codec module's functions (SINCE videocodec 1.4): what
 //! videocodec.library calls a decoder of pictures in LIBS:codecs/ with,
-//! after a module's tag in its file said it decodes the track's codec.
-//! Every module has them (sdk/libs/videocodec/vcodec.zig); the base is
-//! the module's, opened with OpenLibrary("codecs/<file>"). One task calls
-//! a decoder at a time - the one that decodes the film's pictures.
+//! after a module's tag in its file said it decodes the track's codec -
+//! and, SINCE videocodec 1.15, an encoder, after its tag said it encodes
+//! a film's codec. Every module has them (sdk/libs/videocodec/vcodec.zig);
+//! the base is the module's, opened with OpenLibrary("codecs/<file>").
+//! One task calls a decoder or an encoder at a time - the one that
+//! decodes the film's pictures, or writes them.
 ##include libs/videocodec/videocodec as videocodec
 ##include libs/videocodec/vcodec as vcodec
+##include libs/media/media as media
 ##interface
 ##basetype VCodecBase
 ##name vcodec
@@ -51,4 +54,34 @@ void ReleaseVCodecFrame(*vcodec.VCodecDecoder decoder, *videocodec.VideoFrame fr
 /// Everything sent and not yet handed out forgotten, for a seek: the
 /// next packet is a key packet, and the frames lent stay lent.
 void FlushVCodec(*vcodec.VCodecDecoder decoder)
+/// An encoder for a film of `params` (SINCE videocodec 1.15), or null and
+/// why in `err`: VCERR_NOCODEC when this module does not encode the codec
+/// here - it encodes nothing, the board has not its chip - VCERR_BUSY
+/// when its chip runs no more, VCERR_UNSUPPORTED for a size, a rate or a
+/// setting it does not take, VCERR_NOMEMORY. `params` is the caller's for
+/// the call alone. On a process: a chip's encoder may load its firmware.
+?*vcodec.VCodecEncoder OpenVEncoder(*const vcodec.VEncParams params, ?*i32 err)
+/// The encoder closed, its memory freed with the packet it still had
+/// lent, and what it held back forgotten.
+void CloseVEncoder(?*vcodec.VCodecEncoder encoder)
+/// What the stream the encoder makes says of itself, into `info` - the
+/// record a container keeps for the track among it: 0, or VCERR_NEED_DATA
+/// while it cannot say it before a frame is in. A task will do; it does
+/// not wait.
+i32 GetVEncoderInfo(*vcodec.VCodecEncoder encoder, *vcodec.VEncInfo info)
+/// A frame in - NV12 or I420 in 8 bits, the encoder's size, `time` when
+/// it is shown, in microseconds, rising - or the end of the film (null),
+/// after which the frames held back come out: 0; VCERR_FULL while a
+/// packet waits to be taken (ReceiveVEncoderPacket), and the frame is to
+/// be sent again; VCERR_UNSUPPORTED for a frame of another size, layout
+/// or depth; VCERR_NOMEMORY; VCERR_END after the end. The frame is the
+/// caller's for the call alone: the encoder copies what it keeps.
+i32 SendVEncoderFrame(*vcodec.VCodecEncoder encoder, ?*const videocodec.VideoFrame frame)
+/// The next packet in the order packets are decoded, into `packet`: 0;
+/// VCERR_NEED_DATA when the encoder wants a frame first; VCERR_END after
+/// the last, once the end was sent. Its bytes are the encoder's, lent
+/// until the next call on the encoder; its `pts` and `dts` in
+/// microseconds from the frames' times, MPKT_KEY on a picture a decoder
+/// can start at, `duration` a frame's at the rate; `index` counts from 0.
+i32 ReceiveVEncoderPacket(*vcodec.VCodecEncoder encoder, *media.MediaPacket packet)
 ##end

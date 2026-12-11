@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! aac.acodec: a sound module in LIBS:codecs/ - AAC-LC, in ADTS frames, opened by
-//! audiocodec.library for a stream.
+//! audiocodec.library for a stream; and AAC-LC encoded (SINCE 1.1).
 //!
-//! The ROM tag is aac/aac_init.zig, the kind's code aac/_aac.zig, the base,
-//! init, Expunge and jump table every module shares acodec_module.zig.
+//! The ROM tag is aac/aac_init.zig, the kind's code aac/_aac.zig, its
+//! encoder aac/encode/, the base, init, Expunge and jump table every module
+//! shares acodec_module.zig.
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

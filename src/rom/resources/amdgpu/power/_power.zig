@@ -12,7 +12,8 @@
 //! answer is read over and over for as long as one tick of the system's
 //! lasts, as the vendor's driver reads it (smu_cmn_poll_stat), so that a
 //! message the manager answers within that is answered as soon as it is;
-//! after that it is looked at once each tick.
+//! after that it is looked at every 100 us, the task giving the CPU away
+//! between two looks.
 //!
 //! One message at a time: the mailbox is the device's, and the resource
 //! is the one thing that writes it.
@@ -111,10 +112,9 @@ pub fn sendWithin(ab: *AMDGPUBase, manager: amdgpu.GPUBlock, message: u32, argum
 /// Whether the answer register reads nonzero within `most_us`: read over
 /// and over for `answer_spin_us`, then once each step.
 ///
-/// The time is the machine's clock, not the steps counted: a wait is
-/// woken by the system's tick, so a step lasts longer than it asks for -
-/// a whole tick where it begins just after one, which is why the answer
-/// is read without waiting first.
+/// The time is the machine's clock, not the steps counted: a step lasts
+/// what it asks for and the time the task takes to be woken, and the
+/// answer is read before each, the first without waiting.
 fn answered(ab: *AMDGPUBase, at: usize, most_us: u64) bool {
     const sys = ab.sys_base;
     const began = sys.UptimeUs();

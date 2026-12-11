@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
-//! videoparse.library's functions: an H.264, HEVC or VP9 stream read for
-//! a decoder - its parameter sets and slice headers or frame headers, its
-//! pictures' order counts and references, the lists each slice decodes
-//! from and the order the pictures are shown in - event by event
-//! (sdk/libs/videoparse/). Open it with OpenLibrary("videoparse.library",
-//! 1); VP9 needs 1.1.
+//! videoparse.library's functions: an H.264, HEVC, VP9 or AV1 stream read
+//! for a decoder - its parameter sets and slice headers or frame headers,
+//! its pictures' order counts and references, the lists each slice
+//! decodes from and the order the pictures are shown in - event by event
+//! (sdk/libs/videoparse/); and from 1.5 the headers of an H.264, HEVC or
+//! AV1 stream written for an encoder, from the same structures, with the
+//! NAL units, OBUs and configuration records around them. Open it with
+//! OpenLibrary("videoparse.library", 1); VP9 needs 1.1, writing 1.5.
 ##include libs/videoparse/videoparse as videoparse
 ##include libs/utility/utility as utility
 ##basetype VideoParseBase
@@ -32,4 +34,41 @@ void ReleaseVideoSlot(*videoparse.VideoParser parser, u32 slot)
 /// Everything dropped, for a seek: the next picture is a key picture; the
 /// slots the caller holds stay its to give back.
 void ResetVideoParser(*videoparse.VideoParser parser)
+/// An H.264 sequence parameter set's RBSP written at `bits`, its trailing
+/// bits with it: VPERR_OK, VPERR_CORRUPT for a value the syntax cannot
+/// hold, VPERR_OVERFLOW. Since 1.5; the same for each Write call after it.
+i32 WriteH264Sps(*videoparse.VideoBits bits, *const videoparse.h264.H264Sps sps)
+/// An H.264 picture parameter set's RBSP, with the SPS it names.
+i32 WriteH264Pps(*videoparse.VideoBits bits, *const videoparse.h264.H264Pps pps, *const videoparse.h264.H264Sps sps)
+/// An H.264 slice header, up to where the slice data goes on; where
+/// first_mb_in_slice and slice_qp_delta went into `marks`.
+i32 WriteH264Slice(*videoparse.VideoBits bits, *const videoparse.h264.H264SliceHeader header, *const videoparse.h264.H264Sps sps, *const videoparse.h264.H264Pps pps, ?*videoparse.h264.H264SliceMarks marks)
+/// An HEVC video parameter set's RBSP, of a stream of one layer.
+i32 WriteHevcVps(*videoparse.VideoBits bits, *const videoparse.hevc.HevcVps vps)
+/// An HEVC sequence parameter set's RBSP.
+i32 WriteHevcSps(*videoparse.VideoBits bits, *const videoparse.hevc.HevcSps sps)
+/// An HEVC picture parameter set's RBSP.
+i32 WriteHevcPps(*videoparse.VideoBits bits, *const videoparse.hevc.HevcPps pps)
+/// An HEVC slice segment header, up to the byte its data starts on;
+/// where the fields an encoder fills in went into `marks`.
+i32 WriteHevcSlice(*videoparse.VideoBits bits, *const videoparse.hevc.HevcSliceHeader header, *const videoparse.hevc.HevcSps sps, *const videoparse.hevc.HevcPps pps, ?*videoparse.hevc.HevcSliceMarks marks)
+/// An AV1 sequence header OBU's payload, its trailing bits with it.
+i32 WriteAv1Sequence(*videoparse.VideoBits bits, *const videoparse.av1.Av1Sequence seq)
+/// An AV1 frame's uncompressed header, said against `primary`, the
+/// header of its primary reference frame; where its parts went into
+/// `marks`. VPERR_UNSUPPORTED for timed decoder models.
+i32 WriteAv1Frame(*videoparse.VideoBits bits, *const videoparse.av1.Av1FrameHeader header, *const videoparse.av1.Av1Sequence seq, ?*const videoparse.av1.Av1FrameHeader primary, ?*videoparse.av1.Av1FrameMarks marks)
+/// An RBSP made an H.264 or HEVC NAL unit of `nal_type` - nal_ref_idc or
+/// TemporalId `level` - at `out`, on a byte: its header, its emulation
+/// prevention, and a start code or length as `flags` (VPNAL_*) say.
+i32 WriteNalUnit(*videoparse.VideoBits out, u32 codec, u32 nal_type, u32 level, ?[*]const u8 rbsp, u32 bytes, u32 flags)
+/// A payload made an AV1 OBU at `out`, on a byte: its header, with the
+/// extension where `flags` has VPOBU_EXTENSION, and its size.
+i32 WriteObu(*videoparse.VideoBits out, u32 obu_type, u32 temporal_id, u32 spatial_id, ?[*]const u8 payload, u32 bytes, u32 flags)
+/// An access unit delimiter of H.264 or HEVC, or AV1's temporal
+/// delimiter, at `out`.
+i32 WriteVideoDelimiter(*videoparse.VideoBits out, u32 codec, u32 pic_type, u32 flags)
+/// A track's avcC, hvcC or av1C at `out`, made of its headers: NAL units
+/// in Annex B, or OBUs. VPERR_NOMEMORY too.
+i32 WriteVideoConfig(*videoparse.VideoBits out, u32 codec, ?[*]const u8 headers, u32 bytes)
 ##end

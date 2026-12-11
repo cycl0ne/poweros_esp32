@@ -65,11 +65,9 @@
 //! The engine's parts are waited for by reading their registers a few to
 //! a few hundred microseconds apart, and a sink, the display controller
 //! and the power manager answer within as little. `pause` spins a wait
-//! shorter than the system's tick on the machine's clock - a task's wait
-//! is kept by the tick and lasts to the next one, however short it was
-//! asked to be - and has the task wait, giving the CPU away, for one of a
-//! tick or more. A loop of short pauses spins until what it reads for
-//! comes, or its limit does.
+//! shorter than 10 ms (`tick_us`) on the machine's clock and has the task
+//! wait, giving the CPU away, for one of 10 ms or more. A loop of short
+//! pauses spins until what it reads for comes, or its limit does.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -342,8 +340,9 @@ pub fn find(sys: *ExecBase, fb: uefi.Framebuffer) ?Engine {
 
 // --- the frames the fetcher is flipped between -------------------------------------
 
-/// The system's tick, 100 a second: a task's wait (WaitForAny) is kept by
-/// it and lasts to the next one.
+/// The shortest wait `pause` gives the CPU away for, 10 ms. A shorter one
+/// is spun: what it waits for comes within microseconds, which a task
+/// woken from a wait and run again would add to.
 const tick_us: u64 = 10_000;
 
 /// `us` microseconds let pass: spun on the machine's clock where they are

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! TaskBench: what a task costs - made, started, ended - and what handing
-//! it work costs, against ShareWork. Built against the SDK only.
+//! it work costs, against ShareWork; and how long a time limit lasts.
+//! Built against the SDK only.
 //!
-//!   TaskBench ROUNDS/N,HELD/S
+//!   TaskBench ROUNDS/N,HELD/S,WAITS/S
 //!
 //! Each test is timed as a whole and given as the time per round:
 //!
@@ -30,6 +31,14 @@
 //! how long the job took, the parts it was cut into and which of them its
 //! asker did itself; every part must be done once. ROUNDS is then how many
 //! times each pass runs, 3 if not given.
+//!
+//! **WAITS** times instead WaitForAny's time limit: ROUNDS waits (100 if
+//! not given) of 200 us, of 1 ms and of 5 ms each, on a waitable nobody
+//! signals, timed by the E-clock. Each line gives the mean, the shortest
+//! and the worst against what was asked; a wait that came back with
+//! something signalled, or more than a microsecond short of its time -
+//! the uptime it is measured by counts whole microseconds -, makes it
+//! RETURN_WARN.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -43,12 +52,13 @@ const Task = exec.Task;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "TaskBench";
-const VERSION_STRING = "\x00$VER: TaskBench 1.6 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: TaskBench 1.7 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "ROUNDS/N,HELD/S";
+const template = "ROUNDS/N,HELD/S,WAITS/S";
 const arg_rounds = 0;
 const arg_held = 1;
+const arg_waits = 2;
 const default_rounds: u32 = 1000;
 
 /// HELD's figures: how long a holder keeps its core, how long the parts of
@@ -59,6 +69,10 @@ const job_us: u64 = 32_000;
 const parts_max = 64;
 const beside_after_us: u64 = 20_000;
 const held_rounds_default: u32 = 3;
+
+/// WAITS's time limits, and its rounds of each.
+const wait_limits_us = [_]u64{ 200, 1000, 5000 };
+const waits_rounds_default: u32 = 100;
 
 /// What the maker and its tasks share.
 const Bench = struct {
@@ -339,6 +353,50 @@ fn heldPasses(run: *Run, port: *exec.MsgPort, rounds: u32) i32 {
     return result;
 }
 
+/// WAITS: `rounds` waits of each of `wait_limits_us` on a waitable nobody
+/// signals, each timed by the E-clock. RETURN_WARN where a wait came back
+/// with something signalled or short of its time.
+fn waitPasses(run: *Run, rounds: u32) i32 {
+    const sys = run.sys;
+    const dl = run.dl;
+    var never: exec.Waitable = .{};
+    const list = [_]*exec.Waitable{&never};
+    var result: i32 = dos.RETURN_OK;
+    _ = Printf(dl, "  WaitForAny on a waitable nobody signals, %u waits of each:\n", .{rounds});
+    for (wait_limits_us) |limit_us| {
+        var total: u64 = 0;
+        var shortest: u64 = ~@as(u64, 0);
+        var longest: u64 = 0;
+        var signalled: u32 = 0;
+        var count: u32 = 0;
+        while (count < rounds) : (count += 1) {
+            const began = run.now();
+            const answer = sys.WaitForAny(&list, list.len, limit_us);
+            const took = run.now() - began;
+            if (answer != exec.WAIT_TIMEOUT) signalled += 1;
+            total += took;
+            shortest = @min(shortest, took);
+            longest = @max(longest, took);
+        }
+        const mean = total / @max(count, 1);
+        _ = Printf(dl, "  %5lu us asked: mean %7lu.%lu us, shortest %7lu.%lu us, worst %7lu.%lu us\n", .{
+            limit_us,           mean / 1000,         mean / 100 % 10,
+            shortest / 1000,    shortest / 100 % 10, longest / 1000,
+            longest / 100 % 10,
+        });
+        if (signalled != 0) {
+            _ = Printf(dl, "  - %u of them answered a waitable\n", .{signalled});
+            result = dos.RETURN_WARN;
+        }
+        // The limit is counted from an uptime of whole microseconds.
+        if (shortest + 1000 < limit_us * 1000) {
+            _ = Printf(dl, "  - a wait came back short of its time\n", .{});
+            result = dos.RETURN_WARN;
+        }
+    }
+    return result;
+}
+
 /// "cores 1 to N held", in `room`.
 fn heldName(room: *[32]u8, last: u32) [*:0]const u8 {
     const head = "cores 1 to ";
@@ -376,14 +434,14 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
-    var argv: [2]usize = @splat(0);
+    var argv: [3]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
     };
     defer dl.FreeArgs(rda);
     const rounds: u32 = if (argv[arg_rounds] == 0)
-        (if (argv[arg_held] != 0) held_rounds_default else default_rounds)
+        (if (argv[arg_held] != 0) held_rounds_default else if (argv[arg_waits] != 0) waits_rounds_default else default_rounds)
     else
         @max(@as(*const u32, @ptrFromInt(argv[arg_rounds])).*, 1);
 
@@ -399,6 +457,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const port = sys.CreateMsgPort() orelse return dos.RETURN_FAIL;
     defer sys.DeleteMsgPort(port);
     if (argv[arg_held] != 0) return heldPasses(&run, port, rounds);
+    if (argv[arg_waits] != 0) return waitPasses(&run, rounds);
 
     for ([_]usize{ 8 * 1024, 32 * 1024 }) |stack| {
         var count: u32 = 0;

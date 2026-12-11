@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! MMAL: the VideoCore firmware's media components on the Raspberry Pi's
 //! BCM2711 - its H.264 and JPEG decoders ("ril.video_decode",
-//! "ril.image_decode"), its ISP ("ril.isp") - reached through
-//! vchiq.resource's "mmal" service. Each MMAL message is one VCHIQ
-//! message: a header, then what its type carries.
+//! "ril.image_decode"), its H.264 encoder ("ril.video_encode"), its ISP
+//! ("ril.isp") - reached through vchiq.resource's "mmal" service. Each
+//! MMAL message is one VCHIQ message: a header, then what its type
+//! carries.
 //!
 //! A component is made by name (COMPONENT_CREATE), its ports - control,
 //! input, output - asked about and set (PORT_INFO_GET, PORT_INFO_SET,
@@ -154,20 +155,120 @@ pub const BUFFER_FLAG_FRAME: u32 = BUFFER_FLAG_FRAME_START | BUFFER_FLAG_FRAME_E
 pub const BUFFER_FLAG_KEYFRAME: u32 = 1 << 3;
 pub const BUFFER_FLAG_DISCONTINUITY: u32 = 1 << 4;
 pub const BUFFER_FLAG_CONFIG: u32 = 1 << 5;
+/// An encoder's side information (its motion vectors), not the stream.
+pub const BUFFER_FLAG_CODECSIDEINFO: u32 = 1 << 7;
 pub const BUFFER_FLAG_CORRUPTED: u32 = 1 << 9;
 /// The firmware could not take the buffer's payload (its bulk).
 pub const BUFFER_FLAG_TRANSMISSION_FAILED: u32 = 1 << 10;
 
-/// Parameters, by group: common, camera, video.
+/// Parameters, by group: common, camera, video. A group's ids count up
+/// from its first, in the order the firmware has them.
 pub const PARAMETER_SUPPORTED_ENCODINGS: u32 = 0x0001;
 pub const PARAMETER_ZERO_COPY: u32 = 0x0004;
 pub const PARAMETER_BUFFER_REQUIREMENTS: u32 = 0x0005;
 pub const PARAMETER_NO_IMAGE_PADDING: u32 = 0x000E;
+/// The video group's first id.
+pub const PARAMETER_GROUP_VIDEO: u32 = 0x20000;
+/// An encoder's profile and level (`VideoProfile`).
+pub const PARAMETER_PROFILE: u32 = 0x20002;
+/// An encoder's pictures from one key picture to the next (a u32): 0 for
+/// the first picture alone.
+pub const PARAMETER_INTRAPERIOD: u32 = 0x20003;
+/// An encoder's rate control (a u32, VIDEO_RATECONTROL_*).
+pub const PARAMETER_RATECONTROL: u32 = 0x20004;
+/// How an encoder's output carries its NAL units (a u32,
+/// VIDEO_NALUNITFORMAT_*).
+pub const PARAMETER_NALUNITFORMAT: u32 = 0x20005;
+/// A boolean: an encoder's output buffer holds no more than one
+/// picture's bytes - a picture larger than a buffer still goes over
+/// several, the last with BUFFER_FLAG_FRAME_END.
+pub const PARAMETER_MINIMISE_FRAGMENTATION: u32 = 0x20006;
+/// A boolean: the next picture an encoder takes is coded as a key
+/// picture.
+pub const PARAMETER_VIDEO_REQUEST_I_FRAME: u32 = 0x2000B;
+/// An encoder's bit rate in bits a second (a u32), also while it runs.
+pub const PARAMETER_VIDEO_BIT_RATE: u32 = 0x2000E;
+/// Pictures a second (a `Fraction`).
+pub const PARAMETER_VIDEO_FRAME_RATE: u32 = 0x2000F;
+/// The QPs an encoder keeps to, and the one it starts with (u32s).
+pub const PARAMETER_VIDEO_ENCODE_MIN_QUANT: u32 = 0x20010;
+pub const PARAMETER_VIDEO_ENCODE_MAX_QUANT: u32 = 0x20011;
+pub const PARAMETER_EXTRA_BUFFERS: u32 = 0x20013;
+pub const PARAMETER_VIDEO_ENCODE_INITIAL_QUANT: u32 = 0x20017;
+/// The QP of an encoder's P pictures (a u32).
+pub const PARAMETER_VIDEO_ENCODE_QP_P: u32 = 0x20018;
+/// A boolean: CAVLC in place of CABAC, in the profiles that have both.
+pub const PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC: u32 = 0x2001C;
+/// A boolean: an encoder's parameter sets come as soon as its output is
+/// enabled, before any picture.
+pub const PARAMETER_VIDEO_ENCODE_HEADER_ON_OPEN: u32 = 0x20021;
+/// A boolean: an encoder writes its parameter sets again before every
+/// key picture.
+pub const PARAMETER_VIDEO_ENCODE_INLINE_HEADER: u32 = 0x2002A;
 pub const PARAMETER_VIDEO_INTERLACE_TYPE: u32 = 0x2002E;
+/// A boolean: an encoder's sequence parameter set says the frame rate
+/// (its VUI's timing).
+pub const PARAMETER_VIDEO_ENCODE_SPS_TIMING: u32 = 0x20030;
+pub const PARAMETER_VIDEO_MAX_NUM_CALLBACKS: u32 = 0x20031;
+/// A boolean: an encoder's parameter sets come in the same buffer as the
+/// picture after them, not in one of their own (BUFFER_FLAG_CONFIG).
+pub const PARAMETER_VIDEO_ENCODE_HEADERS_WITH_FRAME: u32 = 0x20036;
 pub const PARAMETER_VIDEO_VALIDATE_TIMESTAMPS: u32 = 0x20037;
 pub const PARAMETER_VIDEO_STOP_ON_PAR_COLOUR_CHANGE: u32 = 0x20038;
-pub const PARAMETER_VIDEO_MAX_NUM_CALLBACKS: u32 = 0x20031;
-pub const PARAMETER_EXTRA_BUFFERS: u32 = 0x20013;
+
+/// PARAMETER_PROFILE's value: one of VIDEO_PROFILE_* and one of
+/// VIDEO_LEVEL_*.
+pub const VideoProfile = extern struct {
+    profile: u32 = 0,
+    level: u32 = 0,
+};
+
+/// H.264's profiles among the firmware's video profiles (VideoProfile's
+/// `profile`), each by its number there.
+pub const VIDEO_PROFILE_H264_BASELINE: u32 = 25;
+pub const VIDEO_PROFILE_H264_MAIN: u32 = 26;
+pub const VIDEO_PROFILE_H264_EXTENDED: u32 = 27;
+pub const VIDEO_PROFILE_H264_HIGH: u32 = 28;
+pub const VIDEO_PROFILE_H264_HIGH10: u32 = 29;
+pub const VIDEO_PROFILE_H264_HIGH422: u32 = 30;
+pub const VIDEO_PROFILE_H264_HIGH444: u32 = 31;
+pub const VIDEO_PROFILE_H264_CONSTRAINED_BASELINE: u32 = 32;
+
+/// H.264's levels among the firmware's video levels (VideoProfile's
+/// `level`): 1, 1b, 1.1 ... 5.1.
+pub const VIDEO_LEVEL_H264_1: u32 = 17;
+pub const VIDEO_LEVEL_H264_1b: u32 = 18;
+pub const VIDEO_LEVEL_H264_11: u32 = 19;
+pub const VIDEO_LEVEL_H264_12: u32 = 20;
+pub const VIDEO_LEVEL_H264_13: u32 = 21;
+pub const VIDEO_LEVEL_H264_2: u32 = 22;
+pub const VIDEO_LEVEL_H264_21: u32 = 23;
+pub const VIDEO_LEVEL_H264_22: u32 = 24;
+pub const VIDEO_LEVEL_H264_3: u32 = 25;
+pub const VIDEO_LEVEL_H264_31: u32 = 26;
+pub const VIDEO_LEVEL_H264_32: u32 = 27;
+pub const VIDEO_LEVEL_H264_4: u32 = 28;
+pub const VIDEO_LEVEL_H264_41: u32 = 29;
+pub const VIDEO_LEVEL_H264_42: u32 = 30;
+pub const VIDEO_LEVEL_H264_5: u32 = 31;
+pub const VIDEO_LEVEL_H264_51: u32 = 32;
+
+/// PARAMETER_RATECONTROL's values: the firmware's own choice, a variable
+/// bit rate around the one set, a constant one; the two that may drop
+/// pictures to keep to it.
+pub const VIDEO_RATECONTROL_DEFAULT: u32 = 0;
+pub const VIDEO_RATECONTROL_VARIABLE: u32 = 1;
+pub const VIDEO_RATECONTROL_CONSTANT: u32 = 2;
+pub const VIDEO_RATECONTROL_VARIABLE_SKIP_FRAMES: u32 = 3;
+pub const VIDEO_RATECONTROL_CONSTANT_SKIP_FRAMES: u32 = 4;
+
+/// PARAMETER_NALUNITFORMAT's values: each unit after a start code (Annex
+/// B), a unit a buffer, or each after its length in 1, 2 or 4 bytes.
+pub const VIDEO_NALUNITFORMAT_STARTCODES: u32 = 1;
+pub const VIDEO_NALUNITFORMAT_NALUNITPERBUFFER: u32 = 2;
+pub const VIDEO_NALUNITFORMAT_ONEBYTEINTERLEAVELENGTH: u32 = 4;
+pub const VIDEO_NALUNITFORMAT_TWOBYTEINTERLEAVELENGTH: u32 = 8;
+pub const VIDEO_NALUNITFORMAT_FOURBYTEINTERLEAVELENGTH: u32 = 16;
 
 /// The bytes a buffer's bulk moves for `length` bytes of payload: a
 /// whole number of words, both ways. The firmware's end of the bulk is
@@ -430,6 +531,7 @@ comptime {
     std.debug.assert(@sizeOf(BufferMessage) == 296);
     std.debug.assert(@sizeOf(EventToHost) == 24 + 280);
     std.debug.assert(@sizeOf(FormatChanged) == 224);
+    std.debug.assert(@sizeOf(VideoProfile) == 8);
 }
 
 // --- the client -------------------------------------------------------------
