@@ -25,9 +25,13 @@
 //! are refused.
 //!
 //! **The preset** is the encoder's speed one to one (encode/encoder.zig,
-//! `presets`): how far the motion search looks and which partitions it
-//! tries. FASTEST takes some 4 to 6% more bits than MEDIUM in High for
-//! half again its speed; SLOWEST some 1% fewer for two thirds of it.
+//! `presets`): how far and how finely the motion search looks, which
+//! partitions it tries, which intra predictions it weighs in P pictures.
+//! FASTEST is for recording as it happens - whole samples alone, a P
+//! picture's intra macroblocks Intra_16x16 and its inter ones' residual
+//! in 4x4 transforms -: some 45% more bits than MEDIUM in High for twice
+//! its speed. FAST some 5% more for a third again its speed; SLOWEST
+//! some 1% fewer for two thirds to three quarters of it.
 //!
 //! **The cores** are lanes the encoder analyses its macroblocks on
 //! (`Encoder.useCores`): the caller's, and a worker task on each other

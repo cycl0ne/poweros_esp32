@@ -320,13 +320,8 @@ pub const Effort = struct {
     /// The points around the best half and quarter sample weighed: the
     /// eight around it, or the four beside it.
     sub_square: bool = true,
-    /// How many times the hexagon may move, two samples each - or, without
-    /// `hexagon`, the diamond, one sample each.
+    /// How many times the hexagon may move, two samples each.
     steps: u32 = 24,
-    /// The whole samples searched by the hexagon of two samples, then the
-    /// diamond of one until it stays; or by the diamond alone, `steps`
-    /// times at most.
-    hexagon: bool = true,
     /// How fine the vectors go: to the quarter sample, the half, or whole
     /// samples alone.
     fine: Fine = .quarter,
@@ -402,14 +397,10 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
     const count = @min(candidates.len, most_candidates);
     @memcpy(starts[1..][0..count], candidates[0..count]);
     const effort = search.effort;
-    const stages_hexagon = [2]ve.VeMotionStage{
+    const stages = [2]ve.VeMotionStage{
         .{ .points = &hexagon, .count = hexagon.len, .scale = 4, .rounds = effort.steps, .flags = 0 },
         .{ .points = &diamond, .count = diamond.len, .scale = 4, .rounds = ve.VEROUNDS_UNTIL_STILL, .flags = 0 },
     };
-    const stages_diamond = [1]ve.VeMotionStage{
-        .{ .points = &diamond, .count = diamond.len, .scale = 4, .rounds = effort.steps, .flags = 0 },
-    };
-    const stages: []const ve.VeMotionStage = if (effort.hexagon) &stages_hexagon else &stages_diamond;
     const around: []const [2]i8 = if (effort.sub_square) &square else &diamond;
     // Whole samples alone are weighed again by the fine metric all the
     // same, with no points around them: the costs a search answers are
@@ -434,7 +425,7 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
         .planes = planes,
         .plane_stride = reference.stride,
         .starts = &starts,
-        .stages = stages.ptr,
+        .stages = &stages,
         .fine_stages = fine.ptr,
         .lattice = &lattice,
         .predict = null,
@@ -447,7 +438,7 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
         .least = search.least,
         .most = search.most,
         .start_count = @intCast(1 + count),
-        .stage_count = @intCast(stages.len),
+        .stage_count = stages.len,
         .fine_count = @intCast(fine.len),
         .fine_metric = ve.VEDIST_SATD4,
         .range = 0,

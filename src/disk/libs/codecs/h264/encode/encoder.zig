@@ -173,8 +173,9 @@ pub const Options = struct {
     /// work for some tenth more bits.
     cavlc: bool = false,
     /// How much work a picture is worth, from 0, the least, to 3, the
-    /// most: how far the motion search looks, which partitions it tries,
-    /// whether Intra_4x4 is weighed in P pictures (`presets`).
+    /// most: how far and how finely the motion search looks, which
+    /// partitions it tries, which intra predictions are weighed in P
+    /// pictures (`presets`).
     speed: u2 = 2,
     /// What the choices are weighed with and the QP chosen by: needed,
     /// and open as long as the encoder is.
@@ -192,33 +193,39 @@ pub const Preset = struct {
     /// Intra_8x8 is weighed, Intra_4x4 in a P picture costs more work
     /// than it saves bits.
     nxn_in_p: bool,
-    /// Intra_8x8 weighed in P pictures, and 8x8 transforms for inter
-    /// macroblocks, where the picture has 8x8 transforms.
+    /// Intra_8x8 weighed in P pictures where the picture has 8x8
+    /// transforms.
     eight_in_p: bool = true,
+    /// 8x8 transforms weighed for an inter macroblock's residual where
+    /// the picture has them.
     inter_8x8: bool = true,
-    /// P_Skip tried before the search: where it leaves nothing to code,
-    /// nothing is searched.
-    skip_first: SkipFirst = .never,
-    /// The deblocking filter: off, the reconstruction is the next
-    /// picture's reference as it is.
-    deblock: bool = true,
 };
 
-/// When P_Skip is tried before the search.
-pub const SkipFirst = enum { never, beside_skip, always };
-
-/// Speed 0, the least work: the whole macroblock alone, searched a few
-/// steps out, then at the half and quarter samples beside the best
-/// rather than all around it; Intra_4x4 left to I pictures. 1: the 8x8
-/// blocks too where the whole is predicted poorly, and the halves where
-/// those are worth it; a farther search; Intra_4x4 in P pictures. 2: the
-/// 8x8 blocks tried more readily, farther still. 3: the 8x8 blocks and
-/// the halves everywhere, the farthest search. Each goes to the quarter
-/// sample: without, a stream takes about an eighth more bits for the
-/// same picture.
+/// Speed 0, for recording as it happens: the whole macroblock alone,
+/// searched a few steps out in whole samples only - the half-sample
+/// planes are then not made at all -, an intra macroblock in a P picture
+/// Intra_16x16 alone, and an inter one's residual in 4x4 transforms
+/// alone. 1: the same search, then at the half and quarter samples
+/// beside the best rather than all around it, Intra_8x8 and 8x8
+/// transforms weighed in P pictures that have them. 2: the 8x8 blocks
+/// too where the whole is predicted poorly, and the halves where those
+/// are worth it; a farther search, all around the best half and quarter
+/// sample; Intra_4x4 in P pictures without 8x8 transforms. 3: the 8x8
+/// blocks and the halves everywhere, the farthest search.
+///
+/// What speed 0 leaves out was weighed by its bits for the same picture
+/// against the time it saves on a Compute Module 5 (High, 1080p, three
+/// cores): the half and quarter samples 28% more bits for 26% of the
+/// time, most of it the half-sample planes, whose making is bound by the
+/// memory's speed however many cores make them; Intra_8x8 in P pictures
+/// 6% for 7%; 8x8 transforms of inter macroblocks 2% for 4%. Kept: the
+/// deblocking filter - without, a third more bits for 14% -, P_Skip
+/// weighed after the search - tried first, 8% more bits for nothing -,
+/// and the hexagon before the diamond - without, 4% more bits for under
+/// 1%.
 pub const presets = [4]Preset{
+    .{ .search = .{ .steps = 8, .sub_square = false, .fine = .whole }, .shapes = .whole, .split_steps = 0, .nxn_in_p = false, .eight_in_p = false, .inter_8x8 = false },
     .{ .search = .{ .steps = 8, .sub_square = false }, .shapes = .whole, .split_steps = 0, .nxn_in_p = false },
-    .{ .search = .{ .steps = 16 }, .shapes = .all, .split_steps = 64, .nxn_in_p = true },
     .{ .search = .{ .steps = 24 }, .shapes = .all, .split_steps = 32, .nxn_in_p = true },
     .{ .search = .{ .steps = 32 }, .shapes = .every, .split_steps = 0, .nxn_in_p = true },
 };
@@ -527,8 +534,6 @@ pub const Encoder = struct {
         sps.max_num_ref_frames = 1;
         sps.frame_mbs_only = true;
         sps.direct_8x8_inference = true;
-        // Without the deblocking filter each slice says so.
-        enc.pps.deblocking_control = !presets[options.speed].deblock;
         sps.width_mbs = enc.width_mbs;
         sps.height_map_units = enc.height_mbs;
         sps.crop_right = (enc.width_mbs * 16 - enc.width) / 2;
@@ -726,7 +731,6 @@ pub const Encoder = struct {
             .cabac_init_idc = 0,
             .qp = qp,
             .qs = 26,
-            .disable_deblocking = if (enc.pps.deblocking_control and !enc.preset.deblock) 1 else 0,
         };
         const plan: Plan = .{ .kind = kind, .qp = qp, .frame_num = frame_num };
         enc.plan = plan;
@@ -1064,7 +1068,7 @@ pub const Encoder = struct {
                 inter.skip(&inter_coding, &out_motion);
                 skipped = true;
             } else {
-                skipped = codeP(&inter_coding, &out_motion, enc.skipFirst(d));
+                skipped = codeP(&inter_coding, &out_motion);
             }
         } else {
             _ = intra.code(&coding, null);
@@ -1230,15 +1234,10 @@ pub const Encoder = struct {
     /// the best partitions, which are P_Skip after all when they leave
     /// nothing to code at its vector. Whether it is P_Skip; an inter
     /// macroblock's motion in `out`.
-    fn codeP(coding: *const inter.Coding, out: *mvpred.Out, skip_first: bool) bool {
+    fn codeP(coding: *const inter.Coding, out: *mvpred.Out) bool {
         const skip_mv = inter.skipVector(coding);
-        if (skip_first) {
-            const at_skip = inter.wholeAt(skip_mv);
-            inter.code(coding, &at_skip, out);
-            if (inter.becomeSkip(coding, &at_skip, skip_mv)) return true;
-        }
         const decision = inter.choose(coding, skip_mv);
-        if (!skip_first and decision.skip_cost <= decision.whole.cost) {
+        if (decision.skip_cost <= decision.whole.cost) {
             const at_skip = inter.wholeAt(skip_mv);
             inter.code(coding, &at_skip, out);
             if (inter.becomeSkip(coding, &at_skip, skip_mv)) return true;
@@ -1250,32 +1249,6 @@ pub const Encoder = struct {
         }
         inter.code(coding, &decision.best, out);
         return inter.becomeSkip(coding, &decision.best, skip_mv);
-    }
-
-    /// Whether P_Skip is tried first for the macroblock `d` is placed on:
-    /// always, never, or where a macroblock left, above, above left or
-    /// above right of it is P_Skip.
-    fn skipFirst(enc: *const Encoder, d: *const mbm.Dec) bool {
-        switch (enc.preset.skip_first) {
-            .never => return false,
-            .always => return true,
-            .beside_skip => {
-                const width = enc.width_mbs;
-                const x = d.mb_x;
-                const y = d.mb_y;
-                const places = [4]?u32{
-                    if (x > 0) d.xy - 1 else null,
-                    if (y > 0) d.xy - width else null,
-                    if (x > 0 and y > 0) d.xy - width - 1 else null,
-                    if (x + 1 < width and y > 0) d.xy - width + 1 else null,
-                };
-                for (places) |place| {
-                    const info = &enc.infos[place orelse continue];
-                    if (info.slice == enc.slice_id and info.flags & common.F_SKIP != 0) return true;
-                }
-                return false;
-            },
-        }
     }
 
     /// Vectors to start the search of macroblock `xy` from: those the
@@ -1479,7 +1452,7 @@ pub const Encoder = struct {
 
     /// The decoder's deblocking filter over the reconstruction.
     fn filter(enc: *Encoder) void {
-        if (enc.slice.disable_deblocking != 1) enc.eachRow(.filter);
+        enc.eachRow(.filter);
         enc.stores[enc.current].progress = enc.height_mbs;
     }
 
