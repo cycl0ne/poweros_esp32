@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: MIT
-//! The H.265 encoder: pictures in, each coded as an IDR picture of one
-//! slice segment of CABAC, its RBSP out; and the picture a decoder makes
-//! of it kept, filtered.
+//! The H.265 encoder: pictures in, each coded as one slice segment of
+//! CABAC - an IDR picture every `gop` pictures, P pictures predicted from
+//! the picture before between them - its RBSP out; and the picture a
+//! decoder makes of it kept, filtered, as the next one's reference.
 //!
 //! **What the stream says** is in `vps`, `sps`, `pps` and `slice`, the
 //! structures videoparse.library reads and writes: Main profile, 4:2:0
 //! at 8 bits, frames, CTUs of 32x32 with coding units down to 8x8 and
 //! transform blocks from 32x32 to 4x4 one split below their unit, SAO
-//! and the deblocking filter on, flat scaling, one slice a picture. The
-//! coded size is the picture's rounded up to 8, the rest cut off by the
-//! conformance window. `begin` takes a picture and says how it is coded
-//! in `slice`; whoever writes the stream (stream.zig) writes the slice
-//! segment header (and, before an IDR picture, the parameter sets) from
-//! it; `encode` takes the buffer with the header's bits in it - the
-//! header ends on a byte - and writes the slice data after them, its
-//! trailing bits last.
+//! and the deblocking filter on, one reference picture, no temporal
+//! vector prediction, flat scaling, one slice a picture. The coded size
+//! is the picture's rounded up to 8, the rest cut off by the conformance
+//! window. `begin` takes a picture and decides how it is coded - its
+//! kind, its QP, its order count - and says it in `slice`; whoever writes
+//! the stream (stream.zig) writes the slice segment header (and, before
+//! an IDR picture, the parameter sets) from it; `encode` takes the
+//! buffer with the header's bits in it - the header ends on a byte - and
+//! writes the slice data after them, its trailing bits last.
 //!
 //! **32x32 CTUs**: a 64x64 CTU saves a few per cent at high resolutions,
 //! where large flat areas are common, but every quadtree decision then
@@ -31,12 +33,19 @@
 //! with are the ones the third writes them with, for the SAO's contexts
 //! are its own.
 //!
-//! **The QP** is constant: every CTU is coded at the QP asked for.
+//! **The QP**: under constant QP every CTU is coded at it. Under an
+//! average bit rate (rate.zig) the picture parameter set allows a
+//! cu_qp_delta in each CTU: a picture that takes more than the decoder's
+//! buffer holds is coded again coarser without a new slice header, and
+//! with `row_qp` each CTU row may move from the picture's QP. A coding
+//! unit before the first that sends levels keeps the QP predicted for
+//! its CTU, as the decoder takes it.
 //!
 //! Memory is the caller's (`Env`), all of it made with the encoder: two
-//! pictures - the one being coded and the last one, which swap - the
-//! source, the decoder's records of a picture, and the coding units and
-//! levels of a picture.
+//! pictures - the one being coded and its reference, which swap - the
+//! source, the decoder's records of a picture, the coding units and
+//! levels of a picture, and for P pictures the reference's planes for the
+//! motion search.
 
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
@@ -52,8 +61,10 @@ const transform = @import("../transform.zig");
 const syntax = @import("syntax.zig");
 const encabac = @import("cabac.zig");
 const analyse = @import("analyse.zig");
+const motion = @import("motion.zig");
 const sao = @import("sao.zig");
 const cost = @import("cost.zig");
+const rate = @import("rate.zig");
 
 pub const Error = error{
     /// Memory ran out.
@@ -66,6 +77,7 @@ pub const Error = error{
     NoPicture,
 };
 
+pub const RateControl = rate.Mode;
 pub const Preset = analyse.Preset;
 
 /// What an encoder is made for.
@@ -73,11 +85,22 @@ pub const Options = struct {
     /// The picture's size as shown, each even (4:2:0), at most 8192.
     width: u32,
     height: u32,
-    /// The QP, 0 to 51.
+    /// Constant QP's QP, 0 to 51; the first picture's under `average`.
     qp: u8 = 26,
+    /// An IDR picture every `gop` pictures: 1 makes every picture one.
+    gop: u32 = 250,
     /// Pictures a second, `rate_num / rate_den`.
     rate_num: u32 = 25,
     rate_den: u32 = 1,
+    rate_control: RateControl = .constant_qp,
+    /// Under `average`: bits a second, and the decoder's buffer in bits
+    /// - 0 for a second's worth.
+    bit_rate: u32 = 0,
+    buffer_bits: u32 = 0,
+    qp_min: u8 = 10,
+    qp_max: u8 = 51,
+    /// Whether `average` moves the QP from one CTU row to the next.
+    row_qp: bool = false,
     /// How hard the decisions look (analyse.zig).
     preset: Preset = .medium,
 };
@@ -85,6 +108,8 @@ pub const Options = struct {
 pub const Kind = enum {
     /// An IDR picture: an I slice, the decoder starts anew.
     idr,
+    /// A P slice predicted from the picture before.
+    p,
 };
 
 /// What `begin` decided for a picture, as `slice` says it too.
@@ -92,7 +117,7 @@ pub const Plan = struct {
     kind: Kind,
     /// The slice's QP.
     qp: i32,
-    /// PicOrderCntVal: 0, an IDR picture's.
+    /// PicOrderCntVal: 0 at an IDR picture, one more each picture.
     poc: u32,
 };
 
@@ -103,12 +128,18 @@ pub const Coded = struct {
     bytes: usize,
     /// The bits of its slice data, without the header's.
     data_bits: usize,
-    /// The slice's QP.
+    /// The slice's QP, and the mean of its CTUs' as they were coded.
     qp: i32,
-    /// Its coding units.
+    mean_qp: f64,
+    /// Its coding units by kind.
     intra: u32 = 0,
+    inter: u32 = 0,
+    skipped: u32 = 0,
 };
 
+/// The bits a slice's NAL unit takes around its RBSP in a byte stream:
+/// a start code of four bytes and the two of the NAL unit header.
+const framing_bits = 48;
 /// Room for the slice segment header in front of the data.
 const header_room = 64;
 /// log2 of the CTU, and of the least coding unit.
@@ -123,10 +154,11 @@ pub const Encoder = struct {
     slice: hevc.HevcSliceHeader = .{},
     width: u32,
     height: u32,
-    qp: i32,
+    gop: u32,
     preset: Preset,
     stores: [2]Store = .{ .{}, .{} },
     current: u1 = 0,
+    coded_any: bool = false,
     uid: u32 = 0,
     source_memory: [*]u8 = undefined,
     source_len: usize = 0,
@@ -136,27 +168,49 @@ pub const Encoder = struct {
     st: ctu.State = .{},
     scales: transform.Scales = undefined,
     lists: picture.Lists = .{},
-    /// The coding units and levels of the picture, and its CTUs' SAO.
+    /// The coding units and levels of the picture, its CTUs' SAO and
+    /// CuQpDeltaVal, and its rows' complexity.
     units: []syntax.Cu = &.{},
     levels: []i16 = &.{},
     saos: []syntax.Sao = &.{},
+    ctu_deltas: []i32 = &.{},
+    row_complexity: []u64 = &.{},
     work: ?*analyse.Work = null,
+    reference: motion.Reference = .{},
+    reference_memory: ?[*]u8 = null,
+    reference_len: usize = 0,
+    control: rate.Control,
+    since_idr: u32 = 0,
+    poc: u32 = 0,
     plan: ?Plan = null,
 
     /// An encoder for pictures of `options`' size, in memory `env`
     /// gives.
     pub fn create(env: Env, options: Options) Error!*Encoder {
         if (options.width == 0 or options.height == 0 or options.width & 1 != 0 or options.height & 1 != 0 or
-            options.width > 8192 or options.height > 8192 or options.qp > 51 or
-            options.rate_num == 0 or options.rate_den == 0) return error.Unsupported;
+            options.width > 8192 or options.height > 8192 or options.qp > 51 or options.gop == 0 or
+            options.rate_num == 0 or options.rate_den == 0 or options.qp_min > options.qp_max or options.qp_max > 51) return error.Unsupported;
+        if (options.rate_control == .average and options.bit_rate == 0) return error.Unsupported;
         const bytes = env.alloc(env.ctx, @sizeOf(Encoder), false) orelse return error.NoMemory;
         const enc: *Encoder = @ptrCast(@alignCast(bytes));
+        const bit_rate: f64 = @floatFromInt(options.bit_rate);
         enc.* = .{
             .env = env,
             .width = options.width,
             .height = options.height,
-            .qp = options.qp,
+            .gop = options.gop,
             .preset = options.preset,
+            .control = rate.Control.init(.{
+                .mode = options.rate_control,
+                .qp = options.qp,
+                .bit_rate = bit_rate,
+                .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
+                .rate = @as(f64, @floatFromInt(options.rate_num)) / @as(f64, @floatFromInt(options.rate_den)),
+                .gop = options.gop,
+                .qp_min = options.qp_min,
+                .qp_max = options.qp_max,
+                .rows = options.row_qp,
+            }),
         };
         enc.describe(options);
         enc.scales.init(null);
@@ -171,8 +225,10 @@ pub const Encoder = struct {
     fn describe(enc: *Encoder, options: Options) void {
         const coded_width = (enc.width + 7) & ~@as(u32, 7);
         const coded_height = (enc.height + 7) & ~@as(u32, 7);
+        const average = options.rate_control == .average;
+        const buffer: u64 = if (options.buffer_bits != 0) options.buffer_bits else options.bit_rate;
         const samples_per_second = @as(u64, coded_width) * coded_height * options.rate_num / options.rate_den;
-        const level = levelOf(@as(u64, coded_width) * coded_height, coded_width, coded_height, samples_per_second, 0, 0);
+        const level = levelOf(@as(u64, coded_width) * coded_height, coded_width, coded_height, samples_per_second, if (average) options.bit_rate else 0, if (average) buffer else 0);
         const sps = &enc.sps;
         sps.* = .{
             .valid = true,
@@ -186,7 +242,7 @@ pub const Encoder = struct {
             .conf_right = (coded_width - enc.width) / 2,
             .conf_bottom = (coded_height - enc.height) / 2,
             .log2_max_poc_lsb = 8,
-            .max_dec_pic_buffering = 1,
+            .max_dec_pic_buffering = 2,
             .log2_min_cb = log2_min_cb,
             .log2_ctb = log2_ctb,
             .log2_min_tb = 2,
@@ -205,13 +261,14 @@ pub const Encoder = struct {
             .profile_compat = 0x6,
             .constraint_flags = .{ 0x90, 0, 0, 0, 0, 0 },
             .level_idc = level,
-            .max_dec_pic_buffering = 1,
+            .max_dec_pic_buffering = 2,
             .timing = true,
             .num_units_in_tick = options.rate_den,
             .time_scale = options.rate_num,
         };
         enc.pps = .{
             .valid = true,
+            .cu_qp_delta_enabled = average,
             .num_ref_idx_default = .{ 1, 1 },
             .init_qp = 26,
         };
@@ -284,10 +341,18 @@ pub const Encoder = struct {
         enc.units = env.slice(syntax.Cu, (luma >> 6) + 1) orelse return error.NoMemory;
         enc.levels = env.slice(i16, len + 4096) orelse return error.NoMemory;
         enc.saos = env.slice(syntax.Sao, ctbs) orelse return error.NoMemory;
+        enc.ctu_deltas = env.slice(i32, ctbs) orelse return error.NoMemory;
+        enc.row_complexity = env.slice(u64, enc.sps.heightCtbs()) orelse return error.NoMemory;
         const work_bytes = env.alloc(env.ctx, @sizeOf(analyse.Work), false) orelse return error.NoMemory;
         const work: *analyse.Work = @ptrCast(@alignCast(work_bytes));
         work.* = .{};
         enc.work = work;
+        if (enc.gop > 1) {
+            enc.reference_len = motion.Reference.bytes(width, height);
+            const memory = env.alloc(env.ctx, enc.reference_len, false) orelse return error.NoMemory;
+            enc.reference_memory = memory;
+            enc.reference.place(memory, width, height);
+        }
     }
 
     pub fn destroy(enc: *Encoder) void {
@@ -301,7 +366,10 @@ pub const Encoder = struct {
         env.freeSlice(syntax.Cu, enc.units);
         env.freeSlice(i16, enc.levels);
         env.freeSlice(syntax.Sao, enc.saos);
+        env.freeSlice(i32, enc.ctu_deltas);
+        env.freeSlice(u64, enc.row_complexity);
         if (enc.work) |work| env.free(env.ctx, @ptrCast(work), @sizeOf(analyse.Work));
+        if (enc.reference_memory) |memory| env.free(env.ctx, memory, enc.reference_len);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
     }
 
@@ -318,31 +386,50 @@ pub const Encoder = struct {
         return &enc.stores[enc.current ^ 1];
     }
 
-    /// `picture` taken to be coded next, as an IDR picture at the QP: said
-    /// in `slice`. `picture` is the encoder's size, 8 bits deep, NV12 or
-    /// I420; it is copied.
+    /// The buffer's least and most under an average bit rate, in bits.
+    pub fn bufferRange(enc: *const Encoder) [2]f64 {
+        return .{ enc.control.least_fill, enc.control.most_fill };
+    }
+
+    /// `picture` taken to be coded next: its kind - an IDR picture first
+    /// and every `gop` pictures, a P picture between - its QP and its
+    /// order count decided and said in `slice`. `picture` is the
+    /// encoder's size, 8 bits deep, NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, frame: *const rtg.RtgYuv) Error!Plan {
         if (frame.depth != 8) return error.Unsupported;
         if (frame.layout != rtg.RTGYUV_NV12 and frame.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(frame);
+        const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
+        const complexity = enc.measure(kind);
+        const areas = ((enc.sps.width + 15) / 16) * ((enc.sps.height + 15) / 16);
+        const qp = enc.control.picture(if (kind == .idr) .i else .p, complexity, areas, enc.sps.heightCtbs());
+        const poc: u32 = if (kind == .idr) 0 else enc.poc;
         enc.slice = .{
-            .nal_type = @intCast(hevc.HEVC_NAL_IDR_N_LP),
+            .nal_type = @intCast(if (kind == .idr) hevc.HEVC_NAL_IDR_N_LP else hevc.HEVC_NAL_TRAIL_R),
             .first_slice_in_pic = true,
-            .slice_type = .i,
+            .slice_type = if (kind == .idr) .i else .p,
+            .poc_lsb = poc & 0xFF,
             .sao_luma = true,
             .sao_chroma = true,
-            .num_ref_idx = .{ 0, 0 },
+            .num_ref_idx = if (kind == .idr) .{ 0, 0 } else .{ 1, 0 },
             .max_num_merge_cand = 5,
-            .qp = enc.qp,
+            .qp = qp,
         };
-        const plan: Plan = .{ .kind = .idr, .qp = enc.qp, .poc = 0 };
+        if (kind == .p) {
+            enc.slice.st_rps = .{ .num_negative = 1, .used_s0 = 1 };
+            enc.slice.st_rps.delta_s0[0] = -1;
+        }
+        const plan: Plan = .{ .kind = kind, .qp = qp, .poc = poc };
         enc.plan = plan;
         return plan;
     }
 
     /// The picture `begin` took coded as `slice` says: `out` holds the
     /// slice segment header's first `header_bits` bits, a whole number of
-    /// bytes, and the slice data follows them.
+    /// bytes, and the slice data follows them. The picture is then the
+    /// next one's reference. Under an average bit rate a picture larger
+    /// than the buffer holds is coded again, coarser, until it fits or is
+    /// at the coarsest QP.
     pub fn encode(enc: *Encoder, out: []u8, header_bits: usize) Error!Coded {
         const plan = enc.plan orelse return error.NoPicture;
         enc.plan = null;
@@ -350,17 +437,39 @@ pub const Encoder = struct {
         enc.uid += 1;
         enc.stores[enc.current].uid = enc.uid;
         enc.stores[enc.current].poc = @intCast(plan.poc);
-        const made = try enc.codePicture(plan, out, header_bits);
+        if (plan.kind == .p) enc.reference.make(&enc.stores[enc.current ^ 1], &enc.st.iw);
+        var attempt = try enc.codePicture(plan, out, header_bits);
+        while (!enc.control.fits(attempt.bits)) {
+            if (!enc.control.coarser()) break;
+            attempt = try enc.codePicture(plan, out, header_bits);
+        }
+        enc.control.coded(attempt.bits, attempt.mean_step);
         enc.current ^= 1;
-        return made;
+        enc.coded_any = true;
+        if (plan.kind == .idr) {
+            enc.since_idr = 1;
+            enc.poc = 1;
+        } else {
+            enc.since_idr += 1;
+            enc.poc += 1;
+        }
+        return attempt.made;
     }
 
-    /// The picture coded into `out` after `header_bits`.
-    fn codePicture(enc: *Encoder, plan: Plan, out: []u8, header_bits: usize) Error!Coded {
+    const Attempt = struct { made: Coded, bits: u64, mean_step: f64 };
+
+    /// The picture coded once into `out` after `header_bits`.
+    fn codePicture(enc: *Encoder, plan: Plan, out: []u8, header_bits: usize) Error!Attempt {
         const store = &enc.stores[enc.current];
         const sps = &enc.sps;
         const info = &enc.info;
+        const p_slice = plan.kind == .p;
         enc.lists = .{};
+        if (p_slice) {
+            const reference = &enc.stores[enc.current ^ 1];
+            enc.lists.refs[0][0] = .{ .store = reference, .poc = reference.poc, .id = enc.current ^ 1 };
+            enc.lists.count = .{ 1, 0 };
+        }
         info.begin(&enc.pps);
         info.slices[0] = .{ .addr = 0, .deblock = true, .sao_luma = enc.slice.sao_luma, .sao_chroma = enc.slice.sao_chroma };
         info.num_slices = 1;
@@ -382,18 +491,51 @@ pub const Encoder = struct {
         var analysis: analyse.Analysis = .{
             .st = st,
             .source = enc.source,
+            .reference = if (p_slice) &enc.reference else null,
             .units = enc.units,
             .levels = enc.levels,
             .qp = plan.qp,
-            .lambda = cost.lambda(plan.qp, false),
-            .rough = cost.lambdaRough(plan.qp, false),
+            .lambda = 0,
+            .rough = 0,
             .preset = enc.preset,
             .work = enc.work.?,
+            .p_slice = p_slice,
         };
         cabac.initContexts(&analysis.ctx, enc.slice.initType(), enc.slice.qp);
         const ctbs = sps.widthCtbs() * sps.heightCtbs();
         const wctb = sps.widthCtbs();
-        for (0..ctbs) |index| analysis.codeCtu(@intCast(index));
+        var qp_prev: i32 = enc.slice.qp;
+        var qp_sum: i64 = 0;
+        var step_sum: f64 = 0;
+        var complexity_done: u64 = 0;
+        var row_qp: i32 = enc.control.qp;
+        var row_ctx: cabac.Contexts = analysis.ctx;
+        var bits_so_far: u64 = 0;
+        var row_units: usize = 0;
+        for (0..ctbs) |index| {
+            const rs: u32 = @intCast(index);
+            if (rs % wctb == 0) {
+                const row = rs / wctb;
+                if (row > 0 and enc.control.settings.rows) {
+                    // The row before, counted with the contexts the slice
+                    // will code it with.
+                    bits_so_far += enc.estimateRow(row - 1, &row_ctx, &row_units);
+                }
+                row_qp = enc.control.row(row, complexity_done, bits_so_far + framing_bits);
+                complexity_done += enc.row_complexity[row];
+            }
+            const qp: i32 = if (enc.pps.cu_qp_delta_enabled) row_qp else enc.slice.qp;
+            analysis.qp = qp;
+            analysis.delta = qp - qp_prev;
+            analysis.lambda = cost.lambda(qp, p_slice);
+            analysis.rough = cost.lambdaRough(qp, p_slice);
+            enc.ctu_deltas[rs] = analysis.delta;
+            const first_unit = analysis.unit_count;
+            analysis.codeCtu(rs);
+            if (enc.pps.cu_qp_delta_enabled) qp_prev = enc.settleQp(enc.units[first_unit..analysis.unit_count], qp_prev, qp);
+            qp_sum += qp;
+            step_sum += rate.qstep(@floatFromInt(qp));
+        }
         enc.filterPicture();
 
         // The slice data.
@@ -405,6 +547,7 @@ pub const Encoder = struct {
         for (0..ctbs) |index| {
             const rs: u32 = @intCast(index);
             if (enc.slice.sao_luma or enc.slice.sao_chroma) writer.sao(rs, &enc.saos[rs]);
+            writer.delta = enc.ctu_deltas[rs];
             writer.quadtree((rs % wctb) << log2_ctb, (rs / wctb) << log2_ctb, log2_ctb, 0, enc.units[0..analysis.unit_count], &unit_index);
             coder.terminate(@intFromBool(index + 1 == ctbs));
         }
@@ -415,9 +558,47 @@ pub const Encoder = struct {
             .bytes = len,
             .data_bits = len * 8 - header_bits,
             .qp = plan.qp,
+            .mean_qp = @as(f64, @floatFromInt(qp_sum)) / @as(f64, @floatFromInt(ctbs)),
         };
-        made.intra = @intCast(analysis.unit_count);
-        return made;
+        for (enc.units[0..analysis.unit_count]) |unit| {
+            switch (unit.kind) {
+                .intra => made.intra += 1,
+                .inter => made.inter += 1,
+                .skip => made.skipped += 1,
+            }
+        }
+        return .{ .made = made, .bits = len * 8 + framing_bits, .mean_step = step_sum / @as(f64, @floatFromInt(ctbs)) };
+    }
+
+    /// The QP of the coding units of a CTU coded at `qp` with qPY_PRED
+    /// `predicted`: those before the first that sends levels keep the
+    /// prediction, as the decoder derives them. The CTU's last QpY, the
+    /// next one's prediction.
+    fn settleQp(enc: *Encoder, units: []const syntax.Cu, predicted: i32, qp: i32) i32 {
+        for (units) |*unit| {
+            if (unit.coded()) return qp;
+            const n = @as(u32, 1) << unit.log2;
+            var y = unit.y;
+            while (y < unit.y + n) : (y += 8) {
+                for (enc.info.cus[(y >> 3) * enc.info.w8 + (unit.x >> 3) ..][0 .. n >> 3]) |*record| record.qp = @intCast(predicted);
+            }
+        }
+        return predicted;
+    }
+
+    /// The bits of the coding units of CTU row `row` as the slice will
+    /// code them, from the contexts `ctx` (moved on past the row) and
+    /// the unit `index` (likewise).
+    fn estimateRow(enc: *Encoder, row: u32, ctx: *cabac.Contexts, index: *usize) u64 {
+        var estimate: encabac.Estimate = .{};
+        var writer = syntax.Writer(encabac.Estimate){ .sink = &estimate, .ctx = ctx, .st = &enc.st, .levels = enc.levels };
+        const wctb = enc.sps.widthCtbs();
+        for (0..wctb) |rx| {
+            const rs: u32 = row * wctb + @as(u32, @intCast(rx));
+            writer.delta = enc.ctu_deltas[rs];
+            writer.quadtree(@as(u32, @intCast(rx)) << log2_ctb, row << log2_ctb, log2_ctb, 0, enc.units, index);
+        }
+        return estimate.bits / encabac.one_bit;
     }
 
     /// The picture's loop filters: every CTB row deblocked, the SAO
@@ -433,9 +614,41 @@ pub const Encoder = struct {
             .source = enc.source.planes,
             .source_stride = enc.source.stride,
         };
-        sao.decide(&planes, enc.sps.width, enc.sps.height, &enc.info, enc.saos, cost.lambda(enc.slice.qp, false), enc.slice.sao_luma, enc.slice.sao_chroma);
+        const qp = enc.slice.qp;
+        sao.decide(&planes, enc.sps.width, enc.sps.height, &enc.info, enc.saos, cost.lambda(qp, enc.slice.slice_type != .i), enc.slice.sao_luma, enc.slice.sao_chroma);
         for (0..rows) |row| Loop.saoBand(&enc.filter, @intCast(row));
         store.progress = enc.sps.height;
+    }
+
+    /// The SATD of a simple prediction of each 16x16 area - its mean, or
+    /// for a P picture the reference unmoved when that is less - by CTU
+    /// rows into `row_complexity`; their sum.
+    fn measure(enc: *Encoder, kind: Kind) u64 {
+        const stride = enc.source.stride[0];
+        const reference = &enc.stores[enc.current ^ 1];
+        const width = enc.sps.width;
+        const height = enc.sps.height;
+        @memset(enc.row_complexity, 0);
+        var total: u64 = 0;
+        var y: u32 = 0;
+        while (y < height) : (y += 16) {
+            const h: u32 = @min(16, height - y);
+            var x: u32 = 0;
+            while (x < width) : (x += 16) {
+                const w: u32 = @min(16, width - x);
+                const source = enc.source.planes[0] + y * stride + x;
+                var sum: u32 = 0;
+                for (0..h) |row| {
+                    for (source[row * stride ..][0..w]) |sample| sum += sample;
+                }
+                const flat: [16 * 16]u8 = @splat(@intCast(sum / (w * h)));
+                var least = cost.satd(source, stride, &flat, 16, w, h);
+                if (kind == .p) least = @min(least, cost.satd(source, stride, reference.planes[0] + y * reference.stride[0] + x, reference.stride[0], w, h));
+                enc.row_complexity[y >> log2_ctb] += least;
+                total += least;
+            }
+        }
+        return total;
     }
 
     /// The picture copied into the source, its last column and row
@@ -495,7 +708,7 @@ const TestMemory = struct {
     }
 };
 
-test "a picture not of whole units, coded twice, comes back near its source" {
+test "a picture not of whole units, coded as an IDR and a P picture, comes back near its source" {
     const width = 46;
     const height = 30;
     var luma: [width * height]u8 = undefined;
@@ -515,9 +728,9 @@ test "a picture not of whole units, coded twice, comes back near its source" {
     try testing.expectEqual(@as(u32, 1), enc.sps.conf_right);
     const out = try testing.allocator.alloc(u8, enc.mostBytes());
     defer testing.allocator.free(out);
-    for (0..2) |_| {
+    for ([_]Kind{ .idr, .p }) |kind| {
         const plan = try enc.begin(&frame);
-        try testing.expectEqual(Kind.idr, plan.kind);
+        try testing.expectEqual(kind, plan.kind);
         // No slice segment header: the data from the first byte.
         const made = try enc.encode(out, 0);
         try testing.expect(made.bytes > 0);

@@ -59,6 +59,8 @@ pub const Coded = struct {
     psnr_luma: f64 = 99,
     psnr_chroma: f64 = 99,
     mean_psnr_luma: f64 = 0,
+    /// The rate control buffer's range (`Encoder.bufferRange`).
+    buffer_range: [2]f64 = .{ 0, 0 },
 
     pub fn free(coded: *Coded) void {
         for (coded.reconstructions) |*frame| frame.free();
@@ -107,6 +109,7 @@ pub fn codeWith(vpb: *VideoParseBase, sources: []const Frame, options: hevc.Enco
         coded.psnr_chroma = @min(coded.psnr_chroma, psnr(source, &coded.reconstructions[index], 1), psnr(source, &coded.reconstructions[index], 2));
     }
     coded.mean_psnr_luma = luma_total / @as(f64, @floatFromInt(sources.len));
+    coded.buffer_range = enc.bufferRange();
     return coded;
 }
 
@@ -173,7 +176,7 @@ const Case = struct {
 fn check(vpb: *VideoParseBase, case: *const Case, table: *std.ArrayList(u8)) !void {
     var last_bits: usize = std.math.maxInt(usize);
     for ([_]u8{ 22, 28, 34 }) |qp| {
-        var coded = try codeWith(vpb, case.frames, .{ .width = case.frames[0].width, .height = case.frames[0].height, .qp = qp });
+        var coded = try codeWith(vpb, case.frames, .{ .width = case.frames[0].width, .height = case.frames[0].height, .qp = qp, .gop = 1 });
         defer coded.free();
         try decodeAll(vpb, &coded, case.frames[0].width, case.frames[0].height);
         if (qp == 22) {
@@ -208,8 +211,10 @@ pub fn dump(name: []const u8, coded: *const Coded, table: *std.ArrayList(u8)) !v
     try directory.writeFile(io, .{ .sub_path = picture_path, .data = samples.items });
     const first = &coded.reconstructions[0];
     const count = coded.reconstructions.len;
-    const line = try std.fmt.allocPrint(allocator, "{s} {d}x{d} pictures {d}: {d} bits a picture, PSNR luma {d:.2} (mean) {d:.2} chroma {d:.2} (least)\n", .{
-        name,                     first.width,          first.height,    count,
+    var p_count: usize = 0;
+    for (coded.pictures) |picture| p_count += @intFromBool(picture.kind == .p);
+    const line = try std.fmt.allocPrint(allocator, "{s} {d}x{d} pictures {d} (P {d}): {d} bits a picture, PSNR luma {d:.2} (mean) {d:.2} chroma {d:.2} (least)\n", .{
+        name,                     first.width,          first.height,    count,             p_count,
         coded.slice_bits / count, coded.mean_psnr_luma, coded.psnr_luma, coded.psnr_chroma,
     });
     defer allocator.free(line);
