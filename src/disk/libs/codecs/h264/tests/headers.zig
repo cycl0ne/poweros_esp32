@@ -7,8 +7,8 @@
 //! without a VUI, CAVLC or CABAC, the 8x8 transform or not, flat scaling
 //! lists, slices of an IDR picture's I slices or P slices of one
 //! reference picture without list modifications and with the sliding
-//! window's marking, the order counts of type 2, no deblocking control -
-//! from the `H264Sps`, `H264Pps` and `H264SliceHeader` it says them
+//! window's marking, the order counts of type 2, the deblocking filter
+//! on or switched off by each slice - from the `H264Sps`, `H264Pps` and `H264SliceHeader` it says them
 //! with; and each RBSP as a NAL unit in Annex B form, its emulation
 //! prevention bytes put in (7.4.1).
 
@@ -87,7 +87,7 @@ pub fn picture(writer: *Writer, pps: *const syntax.H264Pps) void {
 /// stream of `sps` and `pps`.
 pub fn slice(writer: *Writer, sps: *const syntax.H264Sps, pps: *const syntax.H264Pps, header: *const syntax.H264SliceHeader) void {
     std.debug.assert((header.idr and header.kind == .i) or (!header.idr and header.kind == .p));
-    std.debug.assert(!pps.deblocking_control and !pps.weighted_pred and !pps.redundant_pic_cnt_present);
+    std.debug.assert(!pps.weighted_pred and !pps.redundant_pic_cnt_present);
     std.debug.assert(header.list_op_count[0] == 0 and !header.adaptive_marking and header.nal_ref_idc != 0);
     writer.ue(header.first_mb);
     writer.ue(@as(u32, @intFromEnum(header.kind)) + (if (header.all_same) @as(u32, 5) else 0));
@@ -113,6 +113,13 @@ pub fn slice(writer: *Writer, sps: *const syntax.H264Sps, pps: *const syntax.H26
     }
     if (pps.cabac and header.kind != .i) writer.ue(header.cabac_init_idc);
     writer.se(header.qp - pps.init_qp);
+    if (pps.deblocking_control) {
+        writer.ue(header.disable_deblocking);
+        if (header.disable_deblocking != 1) {
+            writer.se(@divTrunc(@as(i32, header.alpha_offset), 2));
+            writer.se(@divTrunc(@as(i32, header.beta_offset), 2));
+        }
+    }
 }
 
 /// A NAL unit in Annex B form: a start code, its header byte, and the

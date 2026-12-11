@@ -31,14 +31,17 @@
 //! range of the stream's level.
 //!
 //! The half samples are worked out for every picture a P picture follows,
-//! without a safe build's checks (common.checked): a strip of sixteen
-//! columns at a time down a band's rows, each row's whole samples read as
-//! two vectors of sixteen that the six taps along it are cut from - the
-//! machine's own extract of a window where it has one, NEON's EXT and
-//! SSSE3's PALIGNR - and b's unrounded values of the six rows j is
-//! filtered down from kept from one row to the next. The bands and strips
-//! are inside the planes (`bandRows`, `fillHalf`); b's and h's unrounded
-//! values lie within -2550 and 10710, 16 bits, j's within 32.
+//! without a safe build's checks (common.checked): a band's rows one
+//! after the other, each from end to end, so that every plane is read
+//! and written in the order of its memory; sixteen samples at a time,
+//! the six taps along a row cut from the vectors of sixteen whole samples
+//! before, at and after them - the machine's own extract of a window
+//! where it has one, NEON's EXT and SSSE3's PALIGNR -, each vector loaded
+//! once and carried to the next sixteen. b's unrounded values
+//! of the six rows j is filtered down from are kept from one row to the
+//! next in the caller's `rowsLen` i16s. The bands and rows are inside the
+//! planes (`bandRows`, `fillHalf`); b's and h's unrounded values lie
+//! within -2550 and 10710, 16 bits, j's within 32.
 
 const sdk = @import("sdk");
 const checked = @import("../common.zig").checked;
@@ -76,6 +79,12 @@ pub const Reference = struct {
         return 4 * (@as(usize, width) + 2 * whole_margin) * (@as(usize, height) + 2 * whole_margin);
     }
 
+    /// The i16s `fillHalf` works in for a picture `width` wide (a multiple
+    /// of 16): b's unrounded values of six rows of the half-sample planes.
+    pub fn rowsLen(width: u32) usize {
+        return 6 * (@as(usize, width) + 2 * margin);
+    }
+
     /// The planes of a picture `width` by `height` (multiples of 16) in
     /// `memory`, `bytesFor` long.
     pub fn place(memory: [*]u8, width: u32, height: u32) Reference {
@@ -108,10 +117,11 @@ pub const Reference = struct {
 
     /// The planes made from the picture `plane`: its whole samples, the
     /// edge's repeated past it, then the half samples by the decoder's
-    /// filter, rounded and clipped as 8-243 to 8-247 do.
-    pub fn fill(reference: *const Reference, plane: Plane) void {
+    /// filter, rounded and clipped as 8-243 to 8-247 do; `rows` is
+    /// `rowsLen` long.
+    pub fn fill(reference: *const Reference, plane: Plane, rows: []i16) void {
         for (0..reference.bands()) |band| reference.fillWhole(plane, @intCast(band));
-        for (0..reference.bands()) |band| reference.fillHalf(@intCast(band));
+        for (0..reference.bands()) |band| reference.fillHalf(@intCast(band), rows);
     }
 
     /// The bands the planes are made in, side by side if need be: a
@@ -149,48 +159,79 @@ pub const Reference = struct {
     }
 
     /// Band `band` of the half samples, from -margin to the picture's
-    /// width plus margin: a strip sixteen samples wide at a time, down the
-    /// band's rows, b's unrounded values of the six rows j is filtered
-    /// from carried from one row to the next. Once the whole samples of
-    /// the bands next to it are there.
-    pub fn fillHalf(reference: *const Reference, band: u32) void {
-        // Unchecked: the strips and rows are inside the planes - from
-        // `margin` left of the picture to as far right, `bandRows`' rows,
-        // the taps three more each way, inside `whole_margin` -, the
-        // values inside their lanes (the file's header).
+    /// width plus margin: its rows one after the other, each from end to
+    /// end, b's unrounded values of the six rows j is filtered from kept
+    /// in `rows` (`rowsLen` long), a row's at its number modulo 6. Once
+    /// the whole samples of the bands next to it are there.
+    pub fn fillHalf(reference: *const Reference, band: u32, rows: []i16) void {
+        // Unchecked: the rows are inside the planes - from `margin` left
+        // of the picture to as far right, `bandRows`' rows, the taps three
+        // more each way, inside `whole_margin`; the loads along a row
+        // reach sixteen samples past its ends, into the rows beside it,
+        // which are in the plane too -, the values inside their lanes
+        // (the file's header).
         @setRuntimeSafety(checked);
         const stride = reference.stride;
         const whole_plane = reference.planes[0];
         const first_column: usize = whole_margin - margin;
         const span = @as(usize, @intCast(reference.width)) + 2 * margin;
         const first, const last = reference.bandRows(band, margin);
-        var column = first_column;
-        while (column < first_column + span) : (column += 16) {
-            const strip = whole_plane + column;
-            // b unrounded for the rows from two above the band's first to
-            // two below it; each row adds the one three below it.
-            var raws: [6]@Vector(16, i16) = undefined;
-            for (0..5) |above| raws[above + 1] = acrossRaw(strip + (first - 2 + above) * stride);
-            for (first..last) |row| {
-                inline for (0..5) |tap| raws[tap] = raws[tap + 1];
-                raws[5] = acrossRaw(strip + (row + 3) * stride);
-                const at_whole = strip + row * stride;
+        // b unrounded for the rows from two above the band's first to two
+        // below it; each row adds the one three below it.
+        for (first - 2..first + 3) |row| acrossRow(whole_plane + row * stride + first_column, span, rows[(row % 6) * span ..].ptr);
+        for (first..last) |row| {
+            acrossRow(whole_plane + (row + 3) * stride + first_column, span, rows[((row + 3) % 6) * span ..].ptr);
+            var raw_rows: [6][*]const i16 = undefined;
+            inline for (0..6) |tap| raw_rows[tap] = rows[((row - 2 + tap) % 6) * span ..].ptr;
+            const at_row = row * stride + first_column;
+            var column: usize = 0;
+            while (column < span) : (column += 16) {
+                const at_whole = whole_plane + at_row + column;
+                var raws: [6]@Vector(16, i16) = undefined;
+                inline for (0..6) |tap| raws[tap] = raw_rows[tap][column..][0..16].*;
                 // b: six taps along the row.
-                (reference.planes[1] + row * stride + column)[0..16].* = round5(raws[2]);
+                (reference.planes[1] + at_row + column)[0..16].* = round5(raws[2]);
                 // h: six taps down the column.
                 const down_raw = tap6(i16, load16(at_whole - 2 * stride), load16(at_whole - stride), load16(at_whole), load16(at_whole + stride), load16(at_whole + 2 * stride), load16(at_whole + 3 * stride));
-                (reference.planes[2] + row * stride + column)[0..16].* = round5(down_raw);
+                (reference.planes[2] + at_row + column)[0..16].* = round5(down_raw);
                 // j: six taps down b's unrounded values.
                 var wide: [6]@Vector(16, i32) = undefined;
                 inline for (0..6) |tap| wide[tap] = raws[tap];
                 const middle = tap6(i32, wide[0], wide[1], wide[2], wide[3], wide[4], wide[5]);
                 const rounded = (middle + @as(@Vector(16, i32), @splat(512))) >> @splat(10);
                 const middle_samples: @Vector(16, u8) = @intCast(@max(@as(@Vector(16, i32), @splat(0)), @min(@as(@Vector(16, i32), @splat(255)), rounded)));
-                (reference.planes[3] + row * stride + column)[0..16].* = middle_samples;
+                (reference.planes[3] + at_row + column)[0..16].* = middle_samples;
             }
         }
     }
 };
+
+/// b's unrounded values of the `span` samples from `at` (a multiple of
+/// 16) into `out`: six taps along the row, from two left of each to three
+/// right. Every vector of sixteen is loaded once - the one after the last
+/// too, of which three samples count - and serves its own sixteen and
+/// those beside it.
+inline fn acrossRow(at: [*]const u8, span: usize, out: [*]i16) void {
+    @setRuntimeSafety(checked);
+    var before = loadWhole(at - 16);
+    var current = loadWhole(at);
+    var column: usize = 0;
+    while (column < span) : (column += 16) {
+        const after = loadWhole(at + column + 16);
+        out[column..][0..16].* = tap6(i16, window(before, current, after, -2), window(before, current, after, -1), window(before, current, after, 0), window(before, current, after, 1), window(before, current, after, 2), window(before, current, after, 3));
+        before = current;
+        current = after;
+    }
+}
+
+/// Sixteen samples from `at` in one load: the compiler otherwise takes a
+/// load the windows use only part of in this round apart into narrower
+/// ones, byte by byte, and puts the vector together again for the next.
+inline fn loadWhole(at: [*]const u8) @Vector(16, u8) {
+    @setRuntimeSafety(checked);
+    const whole: *align(1) const volatile @Vector(16, u8) = @ptrCast(at);
+    return whole.*;
+}
 
 inline fn load16(samples: [*]const u8) @Vector(16, i16) {
     @setRuntimeSafety(checked);
@@ -198,30 +239,24 @@ inline fn load16(samples: [*]const u8) @Vector(16, i16) {
     return @intCast(bytes);
 }
 
-/// The sixteen samples `shift` (-8 to 8) right of the middle of `low` and
-/// `high`, two rows of sixteen side by side: a window cut from two loads,
-/// which the machine does in one instruction, where six loads of windows
-/// that overlap are taken apart into bytes.
-inline fn window(low: @Vector(16, u8), high: @Vector(16, u8), comptime shift: i32) @Vector(16, i16) {
+/// The sixteen samples `shift` (-16 to 16) right of the start of
+/// `current`, `before` the sixteen left of it and `after` those right:
+/// cut from one of the two pairs, which the machine does in one
+/// instruction.
+inline fn window(before: @Vector(16, u8), current: @Vector(16, u8), after: @Vector(16, u8), comptime shift: i32) @Vector(16, i16) {
     @setRuntimeSafety(checked);
     const mask = comptime blk: {
         var made: [16]i32 = undefined;
         for (0..16) |lane| {
-            const index = 8 + shift + @as(i32, @intCast(lane));
+            // Places in the pair: 0 to 15 its first vector, ~0 to ~15 its
+            // second.
+            const index = (if (shift < 0) 16 else 0) + shift + @as(i32, @intCast(lane));
             made[lane] = if (index < 16) index else ~(index - 16);
         }
         break :blk made;
     };
-    return @intCast(@shuffle(u8, low, high, mask));
-}
-
-/// b's unrounded values of the sixteen samples from `at`: six taps
-/// along the row, from two left of each to three right.
-inline fn acrossRaw(at: [*]const u8) @Vector(16, i16) {
-    @setRuntimeSafety(checked);
-    const low: @Vector(16, u8) = (at - 8)[0..16].*;
-    const high: @Vector(16, u8) = (at + 8)[0..16].*;
-    return tap6(i16, window(low, high, -2), window(low, high, -1), window(low, high, 0), window(low, high, 1), window(low, high, 2), window(low, high, 3));
+    const merged = if (shift < 0) @shuffle(u8, before, current, mask) else @shuffle(u8, current, after, mask);
+    return @intCast(merged);
 }
 
 /// The six-tap filter of 8-241 on vectors.
@@ -285,9 +320,20 @@ pub const Effort = struct {
     /// The points around the best half and quarter sample weighed: the
     /// eight around it, or the four beside it.
     sub_square: bool = true,
-    /// How many times the hexagon may move, two samples each.
+    /// How many times the hexagon may move, two samples each - or, without
+    /// `hexagon`, the diamond, one sample each.
     steps: u32 = 24,
+    /// The whole samples searched by the hexagon of two samples, then the
+    /// diamond of one until it stays; or by the diamond alone, `steps`
+    /// times at most.
+    hexagon: bool = true,
+    /// How fine the vectors go: to the quarter sample, the half, or whole
+    /// samples alone.
+    fine: Fine = .quarter,
 };
+
+/// The finest vectors a search goes to.
+pub const Fine = enum { whole, half, quarter };
 
 /// One partition's search.
 pub const Search = struct {
@@ -356,14 +402,27 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
     const count = @min(candidates.len, most_candidates);
     @memcpy(starts[1..][0..count], candidates[0..count]);
     const effort = search.effort;
-    const stages = [2]ve.VeMotionStage{
+    const stages_hexagon = [2]ve.VeMotionStage{
         .{ .points = &hexagon, .count = hexagon.len, .scale = 4, .rounds = effort.steps, .flags = 0 },
         .{ .points = &diamond, .count = diamond.len, .scale = 4, .rounds = ve.VEROUNDS_UNTIL_STILL, .flags = 0 },
     };
+    const stages_diamond = [1]ve.VeMotionStage{
+        .{ .points = &diamond, .count = diamond.len, .scale = 4, .rounds = effort.steps, .flags = 0 },
+    };
+    const stages: []const ve.VeMotionStage = if (effort.hexagon) &stages_hexagon else &stages_diamond;
     const around: []const [2]i8 = if (effort.sub_square) &square else &diamond;
-    const fine = [2]ve.VeMotionStage{
+    // Whole samples alone are weighed again by the fine metric all the
+    // same, with no points around them: the costs a search answers are
+    // SATDs whatever it searched.
+    const fine_all = [2]ve.VeMotionStage{
         .{ .points = around.ptr, .count = @intCast(around.len), .scale = 2, .rounds = 1, .flags = 0 },
         .{ .points = around.ptr, .count = @intCast(around.len), .scale = 1, .rounds = 1, .flags = 0 },
+    };
+    const fine_none = [1]ve.VeMotionStage{.{ .points = around.ptr, .count = 0, .scale = 1, .rounds = 1, .flags = 0 }};
+    const fine: []const ve.VeMotionStage = switch (effort.fine) {
+        .whole => &fine_none,
+        .half => fine_all[0..1],
+        .quarter => &fine_all,
     };
     const reference = search.reference;
     var planes: [4]?[*]const u8 = undefined;
@@ -375,8 +434,8 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
         .planes = planes,
         .plane_stride = reference.stride,
         .starts = &starts,
-        .stages = &stages,
-        .fine_stages = &fine,
+        .stages = stages.ptr,
+        .fine_stages = fine.ptr,
         .lattice = &lattice,
         .predict = null,
         .rates = &rates,
@@ -388,8 +447,8 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
         .least = search.least,
         .most = search.most,
         .start_count = @intCast(1 + count),
-        .stage_count = stages.len,
-        .fine_count = fine.len,
+        .stage_count = @intCast(stages.len),
+        .fine_count = @intCast(fine.len),
         .fine_metric = ve.VEDIST_SATD4,
         .range = 0,
         .weight = 16,
@@ -479,7 +538,9 @@ const test_height = 48;
 fn testReference(picture: []const u8) !struct { Reference, []u8 } {
     const memory = try testing.allocator.alloc(u8, Reference.bytesFor(test_width, test_height));
     const reference = Reference.place(memory.ptr, test_width, test_height);
-    reference.fill(.{ .data = picture.ptr, .stride = test_width, .width = test_width, .height = test_height });
+    const rows = try testing.allocator.alloc(i16, Reference.rowsLen(test_width));
+    defer testing.allocator.free(rows);
+    reference.fill(.{ .data = picture.ptr, .stride = test_width, .width = test_width, .height = test_height }, rows);
     return .{ reference, memory };
 }
 
@@ -491,20 +552,21 @@ test "the reference's planes predict every quarter position as the decoder does,
     const plane: Plane = .{ .data = &picture, .stride = test_width, .width = test_width, .height = test_height };
     var work: Work = .{};
     var expected: [most * most]u8 = undefined;
-    // Blocks of each width at places inside, up to 16 samples past each
-    // edge with a quarter sample more, and further out than the margin,
-    // where P_Skip's vector may point.
+    // Blocks of each partition's size at places inside, up to 16 samples
+    // past each edge with a quarter sample more, and further out than the
+    // margin, where P_Skip's vector may point.
     const places = [_][2]i32{ .{ 24, 16 }, .{ -16, -16 }, .{ 56, 40 }, .{ -3, 30 }, .{ 40, -9 }, .{ 63, 47 }, .{ -100, 7 }, .{ 13, -77 }, .{ 300, 21 }, .{ 30, 250 }, .{ -41, 90 } };
+    const sizes = [_][2]u32{ .{ 16, 16 }, .{ 16, 8 }, .{ 8, 16 }, .{ 8, 8 }, .{ 8, 4 }, .{ 4, 8 }, .{ 4, 4 } };
     for (places) |place| {
-        for ([_]u32{ 16, 8, 4 }) |size| {
+        for (sizes) |size| {
             for (0..16) |position| {
                 const mv: [2]i32 = .{ @intCast(position & 3), @intCast(position >> 2) };
                 const x = place[0];
                 const y = place[1];
-                decoderPrediction(plane, x, y, mv, size, size, &expected);
-                const made, const stride = predict(&reference, &work, x, y, mv, size, size);
-                for (0..size) |row| {
-                    for (0..size) |column| try testing.expectEqual(expected[row * most + column], made[row * stride + column]);
+                decoderPrediction(plane, x, y, mv, size[0], size[1], &expected);
+                const made, const stride = predict(&reference, &work, x, y, mv, size[0], size[1]);
+                for (0..size[1]) |row| {
+                    for (0..size[0]) |column| try testing.expectEqual(expected[row * most + column], made[row * stride + column]);
                 }
             }
         }

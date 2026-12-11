@@ -192,7 +192,20 @@ pub const Preset = struct {
     /// Intra_8x8 is weighed, Intra_4x4 in a P picture costs more work
     /// than it saves bits.
     nxn_in_p: bool,
+    /// Intra_8x8 weighed in P pictures, and 8x8 transforms for inter
+    /// macroblocks, where the picture has 8x8 transforms.
+    eight_in_p: bool = true,
+    inter_8x8: bool = true,
+    /// P_Skip tried before the search: where it leaves nothing to code,
+    /// nothing is searched.
+    skip_first: SkipFirst = .never,
+    /// The deblocking filter: off, the reconstruction is the next
+    /// picture's reference as it is.
+    deblock: bool = true,
 };
+
+/// When P_Skip is tried before the search.
+pub const SkipFirst = enum { never, beside_skip, always };
 
 /// Speed 0, the least work: the whole macroblock alone, searched a few
 /// steps out, then at the half and quarter samples beside the best
@@ -271,6 +284,9 @@ const Lane = struct {
     work: intra.Work = .{},
     scratch: recon.Scratch = .{},
     search: motion.Work = .{},
+    /// What the half samples of the reference are worked out in
+    /// (`motion.Reference.rowsLen`), where there are P pictures.
+    half_rows: []i16 = &.{},
     /// A macroblock written on trial with CAVLC, to weigh it against
     /// I_PCM.
     trial: [trial_room]u8 = undefined,
@@ -511,6 +527,8 @@ pub const Encoder = struct {
         sps.max_num_ref_frames = 1;
         sps.frame_mbs_only = true;
         sps.direct_8x8_inference = true;
+        // Without the deblocking filter each slice says so.
+        enc.pps.deblocking_control = !presets[options.speed].deblock;
         sps.width_mbs = enc.width_mbs;
         sps.height_map_units = enc.height_mbs;
         sps.crop_right = (enc.width_mbs * 16 - enc.width) / 2;
@@ -612,7 +630,7 @@ pub const Encoder = struct {
         env.freeSlice(u32, enc.row_done);
         env.freeSlice(i32, enc.row_qps);
         env.freeSlice(i8, enc.qps);
-        env.freeSlice(Lane, enc.lanes);
+        enc.freeLanes();
         env.freeSlice(Slot, enc.slots);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
     }
@@ -636,15 +654,25 @@ pub const Encoder = struct {
     /// `count` lanes, and slots for them.
     fn allocateLanes(enc: *Encoder, count: u32) Error!void {
         const env = enc.env;
-        env.freeSlice(Lane, enc.lanes);
+        enc.freeLanes();
         env.freeSlice(Slot, enc.slots);
-        enc.lanes = &.{};
         enc.slots = &.{};
         enc.cores = null;
         enc.lanes = env.slice(Lane, count) orelse return error.NoMemory;
         for (enc.lanes) |*lane| lane.* = .{ .enc = enc };
+        if (enc.gop > 1) {
+            for (enc.lanes) |*lane| lane.half_rows = env.slice(i16, motion.Reference.rowsLen(enc.width_mbs * 16)) orelse return error.NoMemory;
+        }
         const total = enc.width_mbs * enc.height_mbs;
         enc.slots = env.slice(Slot, @min(total, (count + 1) * enc.width_mbs)) orelse return error.NoMemory;
+    }
+
+    /// The lanes freed, and what each works in.
+    fn freeLanes(enc: *Encoder) void {
+        const env = enc.env;
+        for (enc.lanes) |*lane| env.freeSlice(i16, lane.half_rows);
+        env.freeSlice(Lane, enc.lanes);
+        enc.lanes = &.{};
     }
 
     /// The bytes `encode` needs in `out` at most, the slice header's
@@ -698,6 +726,7 @@ pub const Encoder = struct {
             .cabac_init_idc = 0,
             .qp = qp,
             .qs = 26,
+            .disable_deblocking = if (enc.pps.deblocking_control and !enc.preset.deblock) 1 else 0,
         };
         const plan: Plan = .{ .kind = kind, .qp = qp, .frame_num = frame_num };
         enc.plan = plan;
@@ -733,7 +762,10 @@ pub const Encoder = struct {
         const coded_since_idr = if (plan.kind == .idr) 1 else enc.since_idr + 1;
         if (enc.reference_memory != null and coded_since_idr < enc.gop) {
             enc.eachRow(.fill_whole);
-            enc.eachRow(.fill_half);
+            // A search of whole samples alone reads no half samples: every
+            // vector of its pictures is whole, P_Skip's too - a median of
+            // whole vectors, or one of them.
+            if (enc.effort.fine != .whole) enc.eachRow(.fill_half);
         }
         enc.veb.RateCoded(&enc.control, coded.bits, coded.mean_step);
         if (enc.pps.cabac) {
@@ -1008,6 +1040,7 @@ pub const Encoder = struct {
             .rates = &enc.rates,
             .veb = enc.veb,
             .nxn = !pass.p_slice or (enc.preset.nxn_in_p and !enc.pps.transform_8x8),
+            .eight = !pass.p_slice or enc.preset.eight_in_p,
         };
         const m = &slot.mb;
         var out_motion: mvpred.Out = .{};
@@ -1025,15 +1058,16 @@ pub const Encoder = struct {
                 .hints = starts.slice(),
                 .shapes = enc.preset.shapes,
                 .split_least = if (enc.preset.split_steps == 0) 0 else @intFromFloat(@as(f64, @floatFromInt(enc.preset.split_steps)) * 16 * enc.steps[@intCast(qp)]),
+                .eight = enc.preset.inter_8x8,
             };
             if (pass.all_skip) {
                 inter.skip(&inter_coding, &out_motion);
                 skipped = true;
             } else {
-                skipped = codeP(&inter_coding, &out_motion);
+                skipped = codeP(&inter_coding, &out_motion, enc.skipFirst(d));
             }
         } else {
-            _ = intra.code(&coding);
+            _ = intra.code(&coding, null);
         }
         if (!skipped and enc.pcmWorth(lane, m, &slot.levels, !pass.p_slice)) intra.pcm(&coding);
         slot.skipped = skipped;
@@ -1196,20 +1230,52 @@ pub const Encoder = struct {
     /// the best partitions, which are P_Skip after all when they leave
     /// nothing to code at its vector. Whether it is P_Skip; an inter
     /// macroblock's motion in `out`.
-    fn codeP(coding: *const inter.Coding, out: *mvpred.Out) bool {
+    fn codeP(coding: *const inter.Coding, out: *mvpred.Out, skip_first: bool) bool {
         const skip_mv = inter.skipVector(coding);
+        if (skip_first) {
+            const at_skip = inter.wholeAt(skip_mv);
+            inter.code(coding, &at_skip, out);
+            if (inter.becomeSkip(coding, &at_skip, skip_mv)) return true;
+        }
         const decision = inter.choose(coding, skip_mv);
-        if (decision.skip_cost <= decision.whole.cost) {
+        if (!skip_first and decision.skip_cost <= decision.whole.cost) {
             const at_skip = inter.wholeAt(skip_mv);
             inter.code(coding, &at_skip, out);
             if (inter.becomeSkip(coding, &at_skip, skip_mv)) return true;
         }
         const best = decision.best.cost;
-        if (intra.estimate16(coding.shared) < best + best / 8) {
-            if (intra.code(coding.shared) < best) return false;
+        const estimate = intra.estimate16(coding.shared);
+        if (estimate.cost < best + best / 8) {
+            if (intra.code(coding.shared, &estimate) < best) return false;
         }
         inter.code(coding, &decision.best, out);
         return inter.becomeSkip(coding, &decision.best, skip_mv);
+    }
+
+    /// Whether P_Skip is tried first for the macroblock `d` is placed on:
+    /// always, never, or where a macroblock left, above, above left or
+    /// above right of it is P_Skip.
+    fn skipFirst(enc: *const Encoder, d: *const mbm.Dec) bool {
+        switch (enc.preset.skip_first) {
+            .never => return false,
+            .always => return true,
+            .beside_skip => {
+                const width = enc.width_mbs;
+                const x = d.mb_x;
+                const y = d.mb_y;
+                const places = [4]?u32{
+                    if (x > 0) d.xy - 1 else null,
+                    if (y > 0) d.xy - width else null,
+                    if (x > 0 and y > 0) d.xy - width - 1 else null,
+                    if (x + 1 < width and y > 0) d.xy - width + 1 else null,
+                };
+                for (places) |place| {
+                    const info = &enc.infos[place orelse continue];
+                    if (info.slice == enc.slice_id and info.flags & common.F_SKIP != 0) return true;
+                }
+                return false;
+            },
+        }
     }
 
     /// Vectors to start the search of macroblock `xy` from: those the
@@ -1305,7 +1371,7 @@ pub const Encoder = struct {
                 .measure_i => enc.row_complexity[row] = enc.measureRow(row, .idr),
                 .measure_p => enc.row_complexity[row] = enc.measureRow(row, .p),
                 .fill_whole => enc.reference.fillWhole(plane, row),
-                .fill_half => enc.reference.fillHalf(row),
+                .fill_half => enc.reference.fillHalf(row, lane.half_rows),
                 .filter => {
                     const width = enc.width_mbs;
                     for (0..width) |column| {
@@ -1413,7 +1479,7 @@ pub const Encoder = struct {
 
     /// The decoder's deblocking filter over the reconstruction.
     fn filter(enc: *Encoder) void {
-        enc.eachRow(.filter);
+        if (enc.slice.disable_deblocking != 1) enc.eachRow(.filter);
         enc.stores[enc.current].progress = enc.height_mbs;
     }
 

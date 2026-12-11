@@ -18,8 +18,10 @@
 //!
 //! **The coding** (`code`). The macroblock's types and vector differences
 //! are put into the decoder's `Mb`, its motion derived by the decoder's
-//! `mvpred.derive` and predicted by the decoder's `Recon.mb`, into the
-//! picture; the residual is then coded against that prediction, as an
+//! `mvpred.derive` and predicted into the picture as the decoder predicts
+//! it (`predict`): luma from the reference's planes the search reads,
+//! which hold every quarter position as the decoder's filter puts it,
+//! chroma by the decoder's own filter; the residual is then coded against that prediction, as an
 //! intra macroblock's is against its own, with the inter quantiser and
 //! the levels not worth their bits dropped (quant.zig's `score`): an 8x8
 //! block's when its four blocks score less than `keep_8x8`, all of luma
@@ -40,6 +42,8 @@ const quant = @import("quant.zig");
 const motion = @import("motion.zig");
 const ve = @import("sdk").videoencode;
 const intra = @import("intra.zig");
+const filter = @import("../inter.zig");
+const checked = common.checked;
 
 const Samples = recon.Recon(u8);
 
@@ -70,6 +74,9 @@ pub const Coding = struct {
     /// searched (0: they always are): where one vector predicts it well,
     /// the bits of four seldom pay.
     split_least: u32 = 0,
+    /// Whether 8x8 transforms are weighed for its residual where the
+    /// picture has them.
+    eight: bool = true,
 };
 
 /// The partitions `choose` searches: the whole macroblock alone; its
@@ -286,7 +293,7 @@ pub fn code(coding: *const Coding, choice: *const Choice, out: *mvpred.Out) void
     }
     mvpred.derive(coding.ctx, d, m, out) catch unreachable;
     // The prediction, into the picture: the macroblock has no levels yet.
-    Samples.mb(coding.rc, d, m, out);
+    predict(coding, out);
 
     const place = recon.place(d, mb_coding.store, 0, 16, 16);
     const dst = Samples.ptr(mb_coding.store.planes[0], &place, 0, 0);
@@ -294,7 +301,7 @@ pub fn code(coding: *const Coding, choice: *const Choice, out: *mvpred.Out) void
     const source = mb_coding.source.planes[0] + @as(usize, d.mb_y) * 16 * stride + @as(usize, d.mb_x) * 16;
     const quantiser = quant.Quant.inter(mb_coding.qp);
     const veb = mb_coding.veb;
-    if (d.pps.transform_8x8 and veb.BlockDistortion(ve.VEDIST_SATD8, source, stride, dst, place.row, 16, 16) < veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, dst, place.row, 16, 16)) {
+    if (d.pps.transform_8x8 and coding.eight and veb.BlockDistortion(ve.VEDIST_SATD8, source, stride, dst, place.row, 16, 16) < veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, dst, place.row, 16, 16)) {
         luma8x8(coding, &quantiser, source, stride, dst, place.row);
         return;
     }
@@ -398,7 +405,68 @@ pub fn skip(coding: *const Coding, out: *mvpred.Out) void {
     m.qp = d.qp;
     m.qp_delta = 0;
     mvpred.derive(coding.ctx, d, m, out) catch unreachable;
-    Samples.mb(coding.rc, d, m, out);
+    predict(coding, out);
+}
+
+/// The prediction of the macroblock moved as `motion_field` says - list
+/// 0's first picture, no weighting - into the picture, as the decoder's
+/// `Recon.mb` makes it: the largest blocks of one vector, the whole, each
+/// 8x8 block or each 4x4 one; luma from the reference's planes
+/// (`motion.predict`), chroma by the decoder's filter.
+fn predict(coding: *const Coding, motion_field: *const mvpred.Out) void {
+    @setRuntimeSafety(checked);
+    const cells = &motion_field.mv[0];
+    var whole = true;
+    for (cells[1..]) |cell| whole = whole and cell[0] == cells[0][0] and cell[1] == cells[0][1];
+    if (whole) return predictBlock(coding, cells[0], 0, 0, 4, 4);
+    for (0..4) |b8| {
+        const x: u32 = @intCast((b8 & 1) * 2);
+        const y: u32 = @intCast((b8 >> 1) * 2);
+        const first = cells[y * 4 + x];
+        var same = true;
+        for ([3]u32{ 1, 4, 5 }) |offset| {
+            const cell = cells[y * 4 + x + offset];
+            same = same and cell[0] == first[0] and cell[1] == first[1];
+        }
+        if (same) {
+            predictBlock(coding, first, x, y, 2, 2);
+        } else {
+            for ([4]u32{ 0, 1, 4, 5 }) |offset| {
+                const cell_index = y * 4 + x + offset;
+                predictBlock(coding, cells[cell_index], cell_index & 3, cell_index >> 2, 1, 1);
+            }
+        }
+    }
+}
+
+/// The prediction of the 4x4 blocks (`x`, `y`) to (`x + w`, `y + h`) of
+/// the macroblock, moved by `mv`, into the picture.
+fn predictBlock(coding: *const Coding, mv: [2]i32, x: u32, y: u32, w: u32, h: u32) void {
+    @setRuntimeSafety(checked);
+    const mb_coding = coding.shared;
+    const d = mb_coding.dec;
+    const store = mb_coding.store;
+    const left: i32 = @intCast(16 * d.mb_x + 4 * x);
+    const top: i32 = @intCast(16 * d.mb_y + 4 * y);
+    const luma_place = recon.place(d, store, 0, 16, 16);
+    const luma = Samples.ptr(store.planes[0], &luma_place, x * 4, y * 4);
+    const samples, const stride = motion.predict(coding.reference, coding.search, left, top, mv, w * 4, h * 4);
+    for (0..h * 4) |row| @memcpy(luma[row * luma_place.row ..][0 .. w * 4], samples[row * stride ..][0 .. w * 4]);
+    // Chroma: an eighth of a sample's vector, half the block.
+    const reference = coding.ctx.lists[0][0].store.?;
+    const scratch = coding.rc.scratch;
+    for (1..3) |plane_index| {
+        const plane: filter.Plane(u8) = .{
+            .data = reference.planes[plane_index],
+            .stride = reference.stride[plane_index],
+            .width = @intCast(reference.width[plane_index]),
+            .height = @intCast(reference.height[plane_index]),
+        };
+        const buffer = &scratch.pred[0][plane_index];
+        filter.chroma(u8, &scratch.inter, plane, @divTrunc(left, 2) + (mv[0] >> 3), @divTrunc(top, 2) + (mv[1] >> 3), @intCast(mv[0] & 7), @intCast(mv[1] & 7), w * 2, h * 2, buffer, 16);
+        const chroma_place = recon.place(d, store, plane_index, 8, d.mbh_c);
+        filter.put1(u8, Samples.ptr(store.planes[plane_index], &chroma_place, x * 2, y * 2), chroma_place.row, buffer, 16, w * 2, h * 2);
+    }
 }
 
 /// Whether the macroblock just coded as `choice` is P_Skip: no levels,

@@ -126,6 +126,8 @@ pub const Coding = struct {
     /// the most work of the three, and the least often taken in a P
     /// picture.
     nxn: bool = true,
+    /// Whether Intra_8x8 is weighed where the picture has 8x8 transforms.
+    eight: bool = true,
 };
 
 /// Lambda times a cost of rates.zig's, in cost.zig's sixteenths.
@@ -136,7 +138,9 @@ pub inline fn weigh(lambda: u32, rate: u32) u32 {
 
 /// The macroblock at `coding.dec`'s place coded and reconstructed; the
 /// cost of its luma prediction as chosen, in cost.zig's sixteenths.
-pub fn code(coding: *const Coding) u32 {
+/// `estimate`, when given, is `estimate16`'s of the same macroblock just
+/// before: its Intra_16x16 predictions are not made again.
+pub fn code(coding: *const Coding, estimate: ?*const Estimate) u32 {
     @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
@@ -154,7 +158,7 @@ pub fn code(coding: *const Coding) u32 {
     Samples.gather(16, coding.store.planes[0], &place, &avail, 0, 0, false, &edge);
     var mode16: u8 = 2;
     var cost16: u32 = not_weighed;
-    const distortions16 = predict16(coding, &edge, source, stride);
+    const distortions16 = if (estimate) |made| made.distortions else predict16(coding, &edge, source, stride);
     for (0..4) |mode_index| {
         const mode: u8 = @intCast(mode_index);
         if (!allowed16(mode, &edge)) continue;
@@ -168,7 +172,7 @@ pub fn code(coding: *const Coding) u32 {
     var taken: common.Kind = .i16x16;
     var modes8: [4]u8 = undefined;
     var counts8: [4]u32 = undefined;
-    if (d.pps.transform_8x8) {
+    if (d.pps.transform_8x8 and coding.eight) {
         const cost8 = try8x8(coding, &avail, &place, source, lambda, best, &modes8, &counts8);
         if (cost8 < best) {
             best = cost8;
@@ -210,11 +214,19 @@ pub fn code(coding: *const Coding) u32 {
     return best;
 }
 
+/// What `estimate16` found: the cost of the best Intra_16x16 prediction
+/// of the macroblock, and the SATD of each - the predictions themselves
+/// in `Work.pred16`, which `code` then takes as they are.
+pub const Estimate = struct {
+    cost: u32,
+    distortions: [4]u32,
+};
+
 /// The cost of the best Intra_16x16 prediction of the macroblock at
 /// `coding.dec`'s place, in cost.zig's sixteenths, its mb_type's bits
 /// included: what tells a P picture whether intra coding is worth
 /// trying. Nothing is coded.
-pub fn estimate16(coding: *const Coding) u32 {
+pub fn estimate16(coding: *const Coding) Estimate {
     @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
@@ -234,7 +246,7 @@ pub fn estimate16(coding: *const Coding) u32 {
         if (!allowed16(mode, &edge)) continue;
         best = @min(best, distortions[mode] * 16 + weigh(lambda, coding.rates.i16_type[mode]));
     }
-    return best;
+    return .{ .cost = best, .distortions = distortions };
 }
 
 /// Each Intra_16x16 prediction `edge` allows, into `work.pred16`, and the
