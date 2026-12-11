@@ -1100,8 +1100,14 @@ each key picture come in front of that picture's units in its packet -
 `coded` is the picture's own bytes. Its packets are taken from the
 firmware as they come; `FlushVideoEncoder` hands it the end of the
 stream, and a picture fed after that starts the stream again, a key
-picture with its sets. The BCM2712 - the Pi 5, the Compute Module 5 -
-has no encoder.
+picture with its sets. The firmware codes in the VideoCore's own memory
+(`gpu_mem` in config.txt): two input buffers of a picture each, three
+output buffers and the pictures it codes from - under 30 MiB at 1080p,
+and its decoder's some 42 MiB beside it while a film decoded on the
+chip is encoded on it. The Raspberry Pi 4B's config.txt gives it 128
+MiB, which holds both; an encoder the firmware has no room for is
+refused (`VDERR_NO_ENGINE`), and h264.vcodec encodes in software. The
+BCM2712 - the Pi 5, the Compute Module 5 - has no encoder.
 
 An AMD graphics device's video block encodes H.264 (1.15), on the queue
 its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8

@@ -43,6 +43,15 @@ core_freq_min=500
 # monitor's preferred mode, no border.
 disable_overscan=1
 
+# The VideoCore's own memory: 128 MiB of the first gigabyte. Its
+# firmware codes H.264 there - its own copy of every buffer of its
+# decoder's and its encoder's ports, and the pictures they code from:
+# some 42 MiB to decode 1080p, under 30 to encode it. Without this
+# setting it has 76 MiB, of which the picture it lights and its own
+# code leave 48: one of the two at a time, and a film decoded and
+# encoded on the chip at once has its encoder refused.
+gpu_mem=128
+
 # The cores up to 1.8 GHz where the board's chip takes it - its C0
 # stepping, from the board's revision 1.4 on - with the supply raised to
 # match; a board before stays at 1.5 GHz. Without it the firmware lets
