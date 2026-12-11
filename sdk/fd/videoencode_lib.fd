@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: MIT
+//! videoencode.library's functions: what a video encoder weighs its
+//! choices with - a block's distortion, lambda and the quantiser's step
+//! of a QP, rate control for a bit rate, the motion search, and what a
+//! CABAC bin costs (sdk/libs/videoencode/).
+//! Open it with OpenLibrary("videoencode.library", 1).
+##include libs/videoencode/videoencode as videoencode
+##basetype VideoEncodeBase
+##name videoencode.library
+##bias 4
+##public
+/// The distortion of the `width` x `height` block at `source` against `prediction` by `metric` (VEDIST_*, VEDISTF_*).
+u32 BlockDistortion(u32 metric, [*]const u8 source, usize source_stride, [*]const u8 prediction, usize prediction_stride, u32 width, u32 height)
+/// The distortions of `count` predictions laid out `prediction_step` bytes apart, those whose bit is set in `mask`, into `results`; the others ~0.
+void CandidateDistortions(u32 metric, [*]const u8 source, usize source_stride, [*]const u8 predictions, usize prediction_stride, usize prediction_step, u32 count, u32 mask, u32 width, u32 height, [*]u32 results)
+/// The sum of squared differences of a `width` x `height` block.
+u64 BlockSse([*]const u8 source, usize source_stride, [*]const u8 prediction, usize prediction_stride, u32 width, u32 height)
+/// `weight * 2^((qp - 12) / 3)`: what a bit costs at a QP.
+f64 QpLambda(f64 qp, f64 weight)
+/// The quantiser's step of a QP, `2^((qp - 4) / 6)`.
+f64 QpStep(f64 qp)
+/// `control` set up from `settings`.
+void InitRateControl(*videoencode.VeRateControl control, *const videoencode.VeRateSettings settings)
+/// The quantiser of a picture of `kind` and `complexity`, `units` units in `rows` rows.
+i32 RatePicture(*videoencode.VeRateControl control, u64 complexity, u32 kind, u32 units, u32 rows)
+/// The quantiser of the next row, after `done` rows of `complexity_done` took `bits`.
+i32 RateRow(*videoencode.VeRateControl control, u64 complexity_done, u64 bits, u32 done)
+/// Whether the buffer holds a picture of `bits` when it is due.
+bool RateFits(*const videoencode.VeRateControl control, u64 bits)
+/// The picture's quantiser made coarser to code it again; false at the coarsest.
+bool RateCoarser(*videoencode.VeRateControl control)
+/// The picture coded in `bits`, its units' steps' mean `mean_step`: the model learns, the buffer follows.
+void RateCoded(*videoencode.VeRateControl control, u64 bits, f64 mean_step)
+/// The picture just coded took `extra` bits more than RateCoded was told.
+void RateRecount(*videoencode.VeRateControl control, f64 extra)
+/// The index of the step nearest `wanted` in a table of `count` steps, each `divisor` times the step.
+u32 StepIndex([*]const u16 steps, u32 count, u32 divisor, f64 wanted)
+/// One block's motion search: its best vector, and its cost, into `found`.
+void MotionSearch(*const videoencode.VeMotionSearch search, *videoencode.VeMotionFound found)
+/// What a CABAC bin costs by `context ^ bin` - an even index the most probable symbol, an odd one the least - by `model` (VECABAC_*), `one_bit` to a bit.
+void CabacBinCosts(u32 model, u32 one_bit, *[128]u32 costs)
+##end

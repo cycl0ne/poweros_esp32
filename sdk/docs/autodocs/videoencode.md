@@ -1,0 +1,1066 @@
+# videoencode.library
+
+videoencode.library's functions: what a video encoder weighs its
+choices with - a block's distortion, lambda and the quantiser's step
+of a QP, rate control for a bit rate, the motion search, and what a
+CABAC bin costs (sdk/libs/videoencode/).
+Open it with OpenLibrary("videoencode.library", 1).
+
+Generated from the source by `./zig build autodoc`.
+
+## Index
+
+- [BlockDistortion](#blockdistortion) - Measures how far a prediction is from the block it predicts.
+- [BlockSse](#blocksse) - Adds up the squared differences of two blocks.
+- [CabacBinCosts](#cabacbincosts) - Fills a table of the bits a bin costs in each of a context's states.
+- [CandidateDistortions](#candidatedistortions) - Measures one block against a set of candidate predictions.
+- [InitRateControl](#initratecontrol) - Sets up the control that chooses each picture's quantiser.
+- [MotionSearch](#motionsearch) - Searches the vector that predicts a block for the least cost.
+- [QpLambda](#qplambda) - The multiplier that turns bits into distortion at a QP.
+- [QpStep](#qpstep) - The quantiser's step of a QP.
+- [RateCoarser](#ratecoarser) - Makes the picture's quantiser coarser for another try.
+- [RateCoded](#ratecoded) - Tells the control what the picture took.
+- [RateFits](#ratefits) - Tells whether the buffer holds a picture of so many bits.
+- [RatePicture](#ratepicture) - Chooses the quantiser of a picture about to be coded.
+- [RateRecount](#raterecount) - Counts bits a picture took beyond what RateCoded was told.
+- [RateRow](#raterow) - Chooses the quantiser of the next row of a picture being coded.
+- [StepIndex](#stepindex) - Finds the quantiser whose step is nearest the one wanted.
+
+## BlockDistortion
+
+Measures how far a prediction is from the block it predicts.
+
+**SYNOPSIS**
+
+```zig
+fn BlockDistortion(base: *VideoEncodeBase, metric: u32, source: [*]const u8, source_stride: usize, prediction: [*]const u8, prediction_stride: usize, width: u32, height: u32) u32
+```
+
+**SINCE**
+
+1.0. LVO -20.
+
+**INPUTS**
+
+- `metric` - `VEDIST_SAD`, `VEDIST_SATD4`, `VEDIST_SATD8` or
+  `VEDIST_SATD`, with `VEDISTF_HALVED` or not.
+- `source`, `source_stride` - the block's first sample in the picture
+  being coded, and the bytes from one row to the next.
+- `prediction`, `prediction_stride` - the prediction's, likewise.
+- `width`, `height` - the block's size in samples: multiples of 4 for
+  the SATDs, of 8 for `VEDIST_SATD8`; any for `VEDIST_SAD`.
+
+**RESULT**
+
+The distortion; ~0 for a metric not listed.
+
+**BEHAVIOR**
+
+`VEDIST_SAD` adds up the absolute differences of the samples. The
+SATDs cut the block's differences into 4x4 or 8x8 parts, take each
+part's 2-D Hadamard transform, and add up the magnitudes of its
+coefficients: a 4x4 part's sum halved, an 8x8 part's a quarter, each
+rounded to the nearest - and with `VEDISTF_HALVED` halved once more,
+a 4x4's a quarter and an 8x8's an eighth. That keeps them near the
+SAD of a residual of detail; on a smooth one they are less, as the
+transform takes it in fewer coefficients - closer to the bits it will
+take. `VEDIST_SATD` takes 8x8 parts where the block's width and height
+are both multiples of 8, else 4x4 ones.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it touches nothing but the two blocks.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The blocks stay the caller's; nothing is kept.
+
+**NOTES**
+
+A width or height that is not a multiple of the parts measures the
+last part whole, past the block: the samples there must be there to
+read. A part's coefficients are at most 16320 apart, so any 8-bit
+samples are measured exactly.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CandidateDistortions`, `BlockSse`, `MotionSearch`
+
+**EXAMPLES**
+
+```zig
+const sad = veb.BlockDistortion(videoencode.VEDIST_SAD, source, stride, pred, 16, 16, 16);
+const satd = veb.BlockDistortion(videoencode.VEDIST_SATD4, source, stride, pred, 16, 16, 16);
+```
+
+## BlockSse
+
+Adds up the squared differences of two blocks.
+
+**SYNOPSIS**
+
+```zig
+fn BlockSse(base: *VideoEncodeBase, source: [*]const u8, source_stride: usize, prediction: [*]const u8, prediction_stride: usize, width: u32, height: u32) u64
+```
+
+**SINCE**
+
+1.0. LVO -28.
+
+**INPUTS**
+
+- `source`, `source_stride` - the block in the picture being coded.
+- `prediction`, `prediction_stride` - what it is held against: a
+  prediction, a reconstruction, a filtered picture.
+- `width`, `height` - the block's size in samples, any; a row at most
+  66051 samples.
+
+**RESULT**
+
+The sum of the squares of the samples' differences.
+
+**BEHAVIOR**
+
+Each row's squares are added up in 32 bits and the rows' sums in 64,
+so a whole picture's is measured as well as a block's.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it touches nothing but the two blocks.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The blocks stay the caller's; nothing is kept.
+
+**NOTES**
+
+It returns 64 bits: on the 32-bit chips in two registers.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`BlockDistortion`
+
+**EXAMPLES**
+
+```zig
+const squared = veb.BlockSse(source, stride, reconstructed, store_stride, 32, 32);
+const j = @as(f64, @floatFromInt(squared)) + lambda * bits;
+```
+
+## CabacBinCosts
+
+Fills a table of the bits a bin costs in each of a context's states.
+
+**SYNOPSIS**
+
+```zig
+fn CabacBinCosts(base: *VideoEncodeBase, model: u32, one_bit: u32, costs: *[128]u32) void
+```
+
+**SINCE**
+
+1.0. LVO -76.
+
+**INPUTS**
+
+- `model` - `VECABAC_RANGE` or `VECABAC_IDEAL`: where a state's
+  probability comes from.
+- `one_bit` - the table's units to a bit: 256 for 1/256 of a bit.
+- `costs` - the table to fill.
+
+**RESULT**
+
+`costs[context ^ bin]`, for a context's byte - its state times two
+plus its most probable symbol - and a bin's value: an even index is
+the most probable symbol's cost in its state, the odd one after it
+the least probable's. A model not listed leaves the table as it was.
+
+**BEHAVIOR**
+
+A bin's cost is -log2 of its symbol's probability, times `one_bit`,
+rounded. Under `VECABAC_RANGE` the least probable symbol's probability
+in a state is the mean, over the four quarters of the coder's range,
+of its range (rangeTabLPS) against the quarter's middle (288 + 64 *
+quarter). Under `VECABAC_IDEAL` it is the probability the state
+machine was made from: 0.5 * a^state, a = (0.01875 / 0.5)^(1/63).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The table is the caller's; nothing is kept.
+
+**NOTES**
+
+Made once, when an encoder is made: 64 states' logarithms.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`QpLambda`
+
+**EXAMPLES**
+
+```zig
+var costs: [128]u32 = undefined;
+veb.CabacBinCosts(videoencode.VECABAC_IDEAL, 1 << 15, &costs);
+bits += costs[ctx[index] ^ bin];
+```
+
+## CandidateDistortions
+
+Measures one block against a set of candidate predictions.
+
+**SYNOPSIS**
+
+```zig
+fn CandidateDistortions(base: *VideoEncodeBase, metric: u32, source: [*]const u8, source_stride: usize, predictions: [*]const u8, prediction_stride: usize, prediction_step: usize, count: u32, mask: u32, width: u32, height: u32, results: [*]u32) void
+```
+
+**SINCE**
+
+1.0. LVO -24.
+
+**INPUTS**
+
+- `metric` - as BlockDistortion's.
+- `source`, `source_stride` - the block in the picture being coded.
+- `predictions` - the first candidate's first sample; candidate n's
+  is `prediction_step * n` bytes on, each `prediction_stride` a row.
+- `count` - the candidates, at most 32.
+- `mask` - bit n set for candidate n to be measured.
+- `width`, `height` - as BlockDistortion's.
+- `results` - room for `count` distortions.
+
+**RESULT**
+
+`results[n]` is candidate n's distortion where its bit is set in
+`mask`, else ~0.
+
+**BEHAVIOR**
+
+Each candidate is measured as BlockDistortion measures it, in turn:
+the predictions of a block's modes made side by side, in one array,
+cost one call instead of one each.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes - it touches nothing but the blocks and `results`.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Everything stays the caller's; nothing is kept.
+
+**NOTES**
+
+A candidate whose bit is clear is not read at all: its samples need
+not be made.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`BlockDistortion`
+
+**EXAMPLES**
+
+```zig
+// Nine 4x4 predictions, 16 bytes each, the allowed ones in `allowed`.
+var satds: [9]u32 = undefined;
+veb.CandidateDistortions(videoencode.VEDIST_SATD4, source, stride, &pred4[0], 4, 16, 9, allowed, 4, 4, &satds);
+```
+
+## InitRateControl
+
+Sets up the control that chooses each picture's quantiser.
+
+**SYNOPSIS**
+
+```zig
+fn InitRateControl(base: *VideoEncodeBase, control: *VeRateControl, settings: *const VeRateSettings) void
+```
+
+**SINCE**
+
+1.0. LVO -40.
+
+**INPUTS**
+
+- `control` - the caller's memory for the control's state.
+- `settings` - what it works with, copied: the mode, the quantiser's
+  scale, the bit rate, the buffer, the pictures a second and between
+  key pictures, the quantisers allowed, the model's first
+  coefficients and least complexity, and for `VERATE_TABLE` the table
+  of steps.
+
+**RESULT**
+
+Nothing; `control` is ready for RatePicture.
+
+**BEHAVIOR**
+
+**A constant quantiser** (`VERATE_CONSTANT`) codes every picture at
+`settings.quantiser`.
+
+**An average bit rate** (`VERATE_AVERAGE`) aims at `bit_rate` bits a
+second over the stream, through a decoder's buffer of `buffer` bits:
+filled at the bit rate, a picture's bits taken out of it when the
+picture is due. It must never run dry - a picture's bits not all there
+when it is due - and should never be full while bits are still
+coming. It starts nine tenths full.
+
+**The model.** A picture of kind k (key or inter) takes
+`coeff[k] * complexity / step` bits: `complexity` is what the encoder
+measured of the picture before coding it - the SATD of its cheapest
+simple prediction - plus `least_complexity` for each of its units,
+`step` its quantiser's step, and `coeff[k]` is learned from each
+picture of the kind coded, a running mean, starting from
+`first_coeff[k]`.
+
+**The quantiser's scale.** Under `VERATE_QP` the quantiser is a QP,
+its step `2^((QP - 4) / 6)`: a picture's QP is chosen as a real number
+and rounded, an inter picture's moves at most 3 QPs from the last
+one's, and RateCoarser adds 4. Under `VERATE_TABLE` it is an index into
+`steps`, each `step_divisor` times its step: the step is chosen as a
+real number and the index of the nearest taken, an inter picture's
+moves at most a factor of the square root of 2 from the last one's,
+and RateCoarser takes a step half again as coarse.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+`control` is the caller's and stays so; the library keeps no pointer
+to it. `settings.steps` must stay as long as the control is used.
+
+**NOTES**
+
+The calls to come: RatePicture before a picture is coded, RateRow
+after each row of it with `VERATEF_ROWS`, RateFits and RateCoarser
+when it is coded again, RateCoded after it, RateRecount when its bits
+turn out other than told.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
+`RateRecount`, `QpStep`
+
+**EXAMPLES**
+
+```zig
+var control: videoencode.VeRateControl = undefined;
+veb.InitRateControl(&control, &.{
+    .mode = videoencode.VERATE_AVERAGE,
+    .bit_rate = 2_000_000,
+    .buffer = 2_000_000,
+    .rate = 25,
+    .first_coeff = .{ 1.2, 1.0 },
+    .least_complexity = 64,
+    .quantiser = 26,
+    .least = 10,
+    .most = 51,
+});
+```
+
+## MotionSearch
+
+Searches the vector that predicts a block for the least cost.
+
+**SYNOPSIS**
+
+```zig
+fn MotionSearch(base: *VideoEncodeBase, search: *const VeMotionSearch, found: *VeMotionFound) void
+```
+
+**SINCE**
+
+1.0. LVO -72.
+
+**INPUTS**
+
+- `search` - the block, the reference, the starts, the stages, the
+  bounds, how the fractions are predicted and what a vector costs
+  (`VeMotionSearch`).
+- `found` - where the vector found goes, and its cost.
+
+**RESULT**
+
+`found.mv`, the vector in `1 << unit_shift` to a sample, and - where
+the rates are tables - `found.cost`: its distortion by the fine
+metric (by SAD without fine stages) times `weight` plus its rate.
+
+**BEHAVIOR**
+
+**The cost** of a vector is its distortion times `weight` plus its
+rate: `(lambda * bits) >> shift` by `rates`, the bits those of its
+difference from the nearer predictor; or the real number `rate_hook`
+answers, the costs then real numbers too. A vector is better only
+when it costs strictly less, so of those that cost the same the one
+weighed first stays.
+
+**The starts.** Each is rounded to the nearest whole sample. The
+first is the best so far, whatever it costs; each other is passed
+over where it is the best so far already, and weighed, by SAD, where
+not. A start beyond the bounds is moved to the nearest whole sample
+inside them - or passed over with `VEMF_SKIP_OUTSIDE`, the first
+excepted.
+
+**The whole-sample stages**, in order: each round weighs the stage's
+points around the best so far, `scale` vector units a unit, by SAD -
+those inside the bounds, and with `VEMSF_RANGE` within `range` of the
+vector the stages began from - and the round is repeated while it
+finds a better one, `rounds` times at most.
+
+**The fine stages** begin with the best whole sample weighed again by
+`fine_metric`, then go as the whole-sample ones, by `fine_metric`. A
+fraction's prediction is the lattice's point, or the rounded mean of
+two of them, at the vector's whole sample (`lattice`, quarter samples,
+the means made in `work`); with `VEMSF_EXACT` a position between the
+half samples is the `predict` hook's instead, and without a lattice
+every one is. With `VEMSF_CONFIRM` a stage that moved has its new
+best weighed again through the hook, and goes back where that costs
+no less than where it moved from. `VEMSF_UNBOUNDED` weighs points
+beyond the bounds too, as the hook allows.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes, its hooks too.
+- Locks: none needed: everything is the caller's.
+- Process: a task will do; the hooks run on the caller's stack.
+
+**OWNERSHIP**
+
+Everything stays the caller's; nothing is kept. The hooks' samples
+need last only until the next call of the hook.
+
+**NOTES**
+
+The reference's planes reach past the picture's edge as far as the
+bounds let a block go, the fractions' second point and the hook's
+filters included: the search reads them without a check.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`BlockDistortion`, `QpLambda`
+
+**EXAMPLES**
+
+```zig
+// A hexagon of two samples while it moves, then the diamond of one,
+// then the eight half and the eight quarter samples around the best.
+const hexagon = [_][2]i8{ .{ -2, 0 }, .{ 2, 0 }, .{ -1, -2 }, .{ 1, -2 }, .{ -1, 2 }, .{ 1, 2 } };
+const diamond = [_][2]i8{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } };
+const square = [_][2]i8{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
+const stages = [_]videoencode.VeMotionStage{
+    .{ .points = &hexagon, .count = 6, .scale = 4, .rounds = 16, .flags = 0 },
+    .{ .points = &diamond, .count = 4, .scale = 4, .rounds = videoencode.VEROUNDS_UNTIL_STILL, .flags = 0 },
+};
+const fine = [_]videoencode.VeMotionStage{
+    .{ .points = &square, .count = 8, .scale = 2, .rounds = 1, .flags = 0 },
+    .{ .points = &square, .count = 8, .scale = 1, .rounds = 1, .flags = 0 },
+};
+var found: videoencode.VeMotionFound = .{};
+veb.MotionSearch(&.{ ...the block, &stages, &fine... }, &found);
+```
+
+## QpLambda
+
+The multiplier that turns bits into distortion at a QP.
+
+**SYNOPSIS**
+
+```zig
+fn QpLambda(base: *VideoEncodeBase, qp: f64, weight: f64) f64
+```
+
+**SINCE**
+
+1.0. LVO -32.
+
+**INPUTS**
+
+- `qp` - the QP, on the scale whose step doubles every 6.
+- `weight` - the codec's own factor.
+
+**RESULT**
+
+`weight * 2^((qp - 12) / 3)`.
+
+**BEHAVIOR**
+
+Lambda grows with the square of the quantiser's step: a bit is worth
+more of the picture's detail the coarser it is quantised. The result
+is lambda for distortions measured as squared errors; for sums of
+differences - a SATD - its square root serves.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+The weight is the codec's choice: 0.85 is the usual one for H.264's
+mode decision, 0.57 for H.265's.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`QpStep`
+
+**EXAMPLES**
+
+```zig
+// A table in sixteenths for costs measured as SATDs.
+for (&table, 0..) |*entry, qp| {
+    const lambda = veb.QpLambda(@floatFromInt(qp), 0.85);
+    entry.* = @max(1, @as(u32, @intFromFloat(@round(@sqrt(lambda) * 16.0))));
+}
+```
+
+## QpStep
+
+The quantiser's step of a QP.
+
+**SYNOPSIS**
+
+```zig
+fn QpStep(base: *VideoEncodeBase, qp: f64) f64
+```
+
+**SINCE**
+
+1.0. LVO -36.
+
+**INPUTS**
+
+- `qp` - the QP, whole or not.
+
+**RESULT**
+
+`2^((qp - 4) / 6)`: 1 at QP 4, doubling every 6.
+
+**BEHAVIOR**
+
+The step H.264's and H.265's quantisers divide a coefficient by, in
+the scale of the samples. A rate control under `VERATE_QP` works in
+it, and a picture's mean step - what RateCoded learns from - is the
+mean of its units' steps.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`QpLambda`, `RateCoded`
+
+**EXAMPLES**
+
+```zig
+step_sum += veb.QpStep(@floatFromInt(unit_qp));
+```
+
+## RateCoarser
+
+Makes the picture's quantiser coarser for another try.
+
+**SYNOPSIS**
+
+```zig
+fn RateCoarser(base: *VideoEncodeBase, control: *VeRateControl) bool
+```
+
+**SINCE**
+
+1.0. LVO -56.
+
+**INPUTS**
+
+- `control` - after RatePicture for the picture.
+
+**RESULT**
+
+True with `control.quantiser` coarser; false under a constant
+quantiser or where it is `settings.most` already.
+
+**BEHAVIOR**
+
+Under `VERATE_QP` the QP goes 4 up; under `VERATE_TABLE` to the index
+of the step nearest half again the step it had, one up at the least.
+Either is held to `settings.most`. The next row's quantiser and the
+bits the picture is expected to take follow it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RateFits`, `RatePicture`
+
+**EXAMPLES**
+
+```zig
+while (!veb.RateFits(&enc.control, coded.bits)) {
+    if (!veb.RateCoarser(&enc.control)) break;
+    coded = try enc.codePicture(enc.control.quantiser);
+}
+```
+
+## RateCoded
+
+Tells the control what the picture took.
+
+**SYNOPSIS**
+
+```zig
+fn RateCoded(base: *VideoEncodeBase, control: *VeRateControl, bits: u64, mean_step: f64) void
+```
+
+**SINCE**
+
+1.0. LVO -60.
+
+**INPUTS**
+
+- `control` - after RatePicture for the picture.
+- `bits` - the picture's bits as coded.
+- `mean_step` - under `VERATE_QP` the mean of its units' steps
+  (QpStep of each unit's QP), as rows may have moved them; under
+  `VERATE_TABLE` not read: the picture's index gives the step.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The model's coefficient of the picture's kind becomes the mean of
+the one before and `bits * step / complexity` - the first picture of
+a kind's alone. An inter picture's quantiser is what the next one
+moves from. The buffer gives up the picture's bits and takes a
+picture's worth of the bit rate; it keeps the least it was left with
+and the most it would have held, and stops filling while it is full:
+a full buffer is no fault, only bits the stream could have used.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+Under a constant quantiser nothing changes.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RatePicture`, `RateRecount`, `QpStep`
+
+**EXAMPLES**
+
+```zig
+veb.RateCoded(&enc.control, coded.bits, step_sum / @as(f64, @floatFromInt(units)));
+```
+
+## RateFits
+
+Tells whether the buffer holds a picture of so many bits.
+
+**SYNOPSIS**
+
+```zig
+fn RateFits(base: *VideoEncodeBase, control: *const VeRateControl, bits: u64) bool
+```
+
+**SINCE**
+
+1.0. LVO -52.
+
+**INPUTS**
+
+- `control` - after RatePicture for the picture.
+- `bits` - the picture's bits as coded, all that the decoder's buffer
+  gives up for it.
+
+**RESULT**
+
+True under a constant quantiser, and where `bits` are no more than
+the buffer holds when the picture is due; false where the buffer
+would run dry.
+
+**BEHAVIOR**
+
+A picture that does not fit is coded again, coarser (RateCoarser),
+until it fits or its quantiser is the coarsest: then it is taken as
+it is.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RateCoarser`, `RateCoded`
+
+**EXAMPLES**
+
+```zig
+while (!veb.RateFits(&enc.control, coded.bits)) {
+    if (!veb.RateCoarser(&enc.control)) break;
+    coded = try enc.codePicture(enc.control.quantiser);
+}
+```
+
+## RatePicture
+
+Chooses the quantiser of a picture about to be coded.
+
+**SYNOPSIS**
+
+```zig
+fn RatePicture(base: *VideoEncodeBase, control: *VeRateControl, complexity: u64, kind: u32, units: u32, rows: u32) i32
+```
+
+**SINCE**
+
+1.0. LVO -44.
+
+**INPUTS**
+
+- `control` - from InitRateControl.
+- `complexity` - what the encoder measured of the picture: the SATD
+  of its cheapest simple prediction.
+- `kind` - `VERATE_KEY` or `VERATE_INTER`.
+- `units` - the units `least_complexity` counts: 16x16 areas, 8x8
+  blocks, as the codec chose.
+- `rows` - the rows RateRow is asked after.
+
+**RESULT**
+
+The picture's quantiser - a QP, or an index into the table of steps -
+also in `control.quantiser` and `control.row_quantiser`.
+
+**BEHAVIOR**
+
+Under a constant quantiser it is `settings.quantiser`. Under an
+average bit rate the step inter pictures are coded at follows from
+one interval's budget: `gop` pictures' bits, the key picture's at a
+step the square root of 2 finer (three QPs: its picture is the
+reference of all the others) and the inter pictures' at that step.
+The inter pictures' complexity is a running mean, so that the step
+follows a stretch of the film rather than each picture, and a
+picture's own complexity moves it as far as its weight of 0.4 says: a
+busy picture takes more bits and a coarser step both. Then:
+- what was spent beyond the bit rate so far is made up over the next
+  two seconds, the step scaled by up to two either way;
+- an inter picture's quantiser moves at most three QPs, or a factor
+  of the square root of 2, from the last one's;
+- the buffer comes first: no picture is expected to leave less than a
+  tenth of it, and none so little that it would be full;
+- the quantiser is held within `settings.least` and `settings.most`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+The bits a picture is expected to take at its quantiser are kept in
+`control.expected`, which RateRow holds a picture's rows against.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`InitRateControl`, `RateRow`, `RateCoded`
+
+**EXAMPLES**
+
+```zig
+const qp = veb.RatePicture(&enc.control, complexity, videoencode.VERATE_INTER, mbs, mb_rows);
+```
+
+## RateRecount
+
+Counts bits a picture took beyond what RateCoded was told.
+
+**SYNOPSIS**
+
+```zig
+fn RateRecount(base: *VideoEncodeBase, control: *VeRateControl, extra: f64) void
+```
+
+**SINCE**
+
+1.0. LVO -64.
+
+**INPUTS**
+
+- `control` - after RateCoded for the picture.
+- `extra` - the bits it took beyond those told; fewer where negative.
+
+**RESULT**
+
+Nothing.
+
+**BEHAVIOR**
+
+The bits are spent, and out of the buffer: its least is kept, and it
+holds no more than its size. The model is not taught again.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+For an encoder that learns what its headers and containers took only
+once they are written. Under a constant quantiser nothing changes.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RateCoded`
+
+**EXAMPLES**
+
+```zig
+veb.RateRecount(&enc.control, @as(f64, @floatFromInt(around)) - guessed);
+```
+
+## RateRow
+
+Chooses the quantiser of the next row of a picture being coded.
+
+**SYNOPSIS**
+
+```zig
+fn RateRow(base: *VideoEncodeBase, control: *VeRateControl, complexity_done: u64, bits: u64, done: u32) i32
+```
+
+**SINCE**
+
+1.0. LVO -48.
+
+**INPUTS**
+
+- `control` - after RatePicture for the picture.
+- `complexity_done` - the complexity of the rows done, as RatePicture's
+  `complexity` counts it.
+- `bits` - the bits the rows done took.
+- `done` - how many rows are done.
+
+**RESULT**
+
+The next row's quantiser, also in `control.row_quantiser`.
+
+**BEHAVIOR**
+
+Under a constant quantiser, without `VERATEF_ROWS`, or before any row
+is done, it stays the picture's. Otherwise the bits so far are held
+against the picture's expected bits in proportion to the complexity
+of its rows so far - unless they are under a tenth of it, too little
+to tell by: the rest of the picture is coded a QP coarser when it is
+on its way to a quarter more, two when past what the buffer holds,
+a QP finer when to a quarter less - within three QPs finer and six
+coarser than the picture's, and `settings.least` and `settings.most`.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the control is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+The steps are whole QPs: it serves `VERATE_QP`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RatePicture`, `RateCoded`
+
+**EXAMPLES**
+
+```zig
+row_qp = veb.RateRow(&enc.control, complexity_done, bits_so_far, row);
+```
+
+## StepIndex
+
+Finds the quantiser whose step is nearest the one wanted.
+
+**SYNOPSIS**
+
+```zig
+fn StepIndex(base: *VideoEncodeBase, steps: [*]const u16, count: u32, divisor: u32, wanted: f64) u32
+```
+
+**SINCE**
+
+1.0. LVO -68.
+
+**INPUTS**
+
+- `steps` - the steps by index, `count` of them (1 at least), each
+  `divisor` times its step.
+- `wanted` - the step wanted, above 0.
+
+**RESULT**
+
+The index whose step is nearest `wanted` by their ratio - the lowest
+of those as near.
+
+**BEHAVIOR**
+
+Near by ratio, as a step's worth is: twice and half a step are as far
+from it. The table need not be in order. It is the index a rate
+control under `VERATE_TABLE` takes for a step.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The table stays the caller's; nothing is kept.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`InitRateControl`, `QpStep`
+
+**EXAMPLES**
+
+```zig
+// The qindex whose AC step is H.264's at `qp`.
+const wanted = 0.625 * @exp2(@as(f64, @floatFromInt(qp)) / 6.0);
+const qindex = veb.StepIndex(&tables.ac_qlookup[0], 256, 8, wanted);
+```

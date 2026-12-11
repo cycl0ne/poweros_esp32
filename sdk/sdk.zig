@@ -92,6 +92,10 @@ pub const videocodec = @import("libs/videocodec/videocodec.zig");
 /// slice headers, order counts, references and the order their pictures
 /// are shown in - through videoparse.library.
 pub const videoparse = @import("libs/videoparse/videoparse.zig");
+/// What a video encoder weighs its choices with - distortion, lambda,
+/// rate control, the motion search, CABAC bin costs - through
+/// videoencode.library.
+pub const videoencode = @import("libs/videoencode/videoencode.zig");
 /// A codec module's structures: a decoder of pictures in LIBS:codecs/,
 /// which videocodec.library chooses for a film.
 pub const vcodec = @import("libs/videocodec/vcodec.zig");

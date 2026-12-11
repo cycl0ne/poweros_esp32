@@ -255,9 +255,18 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const jpegdecode_mod = b.createModule(.{ .root_source_file = disk_dep.path("classes/datatypes/jpeg/decode.zig"), .target = b.graph.host });
     disk_test_mod.addImport("jpegdecode", jpegdecode_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = jpegdecode_mod })).step);
+    // videoencode.library laid out on the host, which the encoders'
+    // tests below encode with: tested on its own with the library's own
+    // tests, whose files are then this module's.
+    const videoencode_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/videoencode/host.zig"), .target = b.graph.host });
+    videoencode_mod.addImport("sdk", sdk);
+    videoencode_mod.addImport("host_rom", host_rom);
+    disk_test_mod.addImport("videoencode", videoencode_mod);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = videoencode_mod })).step);
     // The H.264 decoder, h264.vcodec's, likewise.
     const h264core_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/h264/core.zig"), .target = b.graph.host });
     h264core_mod.addImport("sdk", sdk);
+    h264core_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("h264core", h264core_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = h264core_mod })).step);
     // The VP8 decoder, vp8.vcodec's, likewise.
@@ -276,11 +285,13 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // The AV1 decoder, av1.vcodec's, likewise.
     const av1core_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/av1/core.zig"), .target = b.graph.host });
     av1core_mod.addImport("sdk", sdk);
+    av1core_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("av1core", av1core_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = av1core_mod })).step);
     // The H.265 decoder, hevc.vcodec's, likewise.
     const hevccore_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/hevc/core.zig"), .target = b.graph.host });
     hevccore_mod.addImport("sdk", sdk);
+    hevccore_mod.addImport("videoencode", videoencode_mod);
     disk_test_mod.addImport("hevccore", hevccore_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = hevccore_mod })).step);
     // The readers of H.264's and H.265's parameter sets and of VP9's and

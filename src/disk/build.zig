@@ -413,6 +413,7 @@ const modules = [_]Program{
     .{ .disk = "libs/codecs/dts.acodec", .source = "libs/audiocodec/dts.zig", .name = "dts.acodec", .set = .media },
     .{ .disk = "libs/media.library", .source = "libs/media/media.zig", .name = "media.library", .set = .media },
     .{ .disk = "libs/videoparse.library", .source = "libs/videoparse/videoparse.zig", .name = "videoparse.library", .set = .media, .imports = &.{ "h264sets", "hevcsets", "vp9header", "av1header" } },
+    .{ .disk = "libs/videoencode.library", .source = "libs/videoencode/videoencode.zig", .name = "videoencode.library", .set = .media },
     .{ .disk = "libs/codecs/mp4.container", .source = "libs/media/mp4.zig", .name = "mp4.container", .set = .media },
     .{ .disk = "libs/codecs/mkv.container", .source = "libs/media/mkv.zig", .name = "mkv.container", .set = .media },
     .{ .disk = "libs/videocodec.library", .source = "libs/videocodec/videocodec.zig", .name = "videocodec.library", .set = .media },

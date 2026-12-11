@@ -15,7 +15,8 @@ vp8.vcodec VP8, vp9.vcodec VP9 and av1.vcodec AV1 in software,
 mjpeg.vcodec Motion JPEG in software - and
 audiocodec.library decodes the sound. videoparse.library reads an H.264,
 H.265, VP9 or AV1 stream for the decoders that decode its samples, and
-writes an encoder's H.264, H.265 and AV1 headers. videocodec.library
+writes an encoder's H.264, H.265 and AV1 headers; videoencode.library
+holds what the software encoders weigh their choices with. videocodec.library
 writes films as well: frames, or pictures of red, green and blue,
 encoded by a codec module - chip.vcodec H.264 on the chip's encoder
 where video.resource has one (an AMD graphics device's, the VideoCore's
@@ -29,7 +30,7 @@ This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
 subtitles, what decodes what, writing a film's packets, encoding a
 film, writing a codec module, reading a stream for a decoder, writing a
-stream's headers, and encoding on the chip.
+stream's headers, what the encoders share, and encoding on the chip.
 
 ## Opening a film
 
@@ -879,6 +880,75 @@ A stream another encoder made reads back the same through them, except
 for what the structures do not keep: HRD parameters are dropped, and a
 set predicted from another, a field said where it had its default, a
 frame size taken from a reference, come back said the writers' way.
+
+## What the encoders share
+
+**videoencode.library** (`sdk.interface.videoencode`,
+[md](../autodocs/videoencode.md), its structures and numbers in
+`sdk.videoencode`) is what an encoder in software weighs its choices
+with, whatever the codec: h264.vcodec, hevc.vcodec and av1.vcodec open
+it in `OpenVEncoder`, beside videoparse.library, and close it with the
+encoder. Its calls are coarse - a whole search, a whole set of
+candidates, a picture's quantiser - so a call is worth what it costs
+to make.
+
+- **Distortion.** `BlockDistortion` measures a prediction against the
+  block it predicts: the sum of absolute differences (`VEDIST_SAD`), or
+  the magnitudes of the 2-D Hadamard transform of the differences in
+  4x4 parts (`VEDIST_SATD4`), in 8x8 parts (`VEDIST_SATD8`), or in 8x8
+  ones where the block takes them (`VEDIST_SATD`), a part's sum halved
+  once more with `VEDISTF_HALVED`. `CandidateDistortions` measures up to
+  32 predictions of one block laid out side by side - an intra block's
+  modes - in one call, those its mask leaves out ~0; `BlockSse` gives
+  the sum of squared differences, in 64 bits.
+- **Lambda and the step.** `QpLambda(qp, weight)` is
+  `weight * 2^((qp - 12) / 3)`, what a bit costs against the distortion
+  at a QP; `QpStep(qp)` the quantiser's step there, `2^((qp - 4) / 6)`.
+  `StepIndex` finds the step nearest a wanted one in a table of steps,
+  as AV1's quantiser indices are.
+- **Rate control.** A `VeRateControl` is the caller's memory, set up by
+  `InitRateControl` from a `VeRateSettings`: a quantiser kept for every
+  picture, or an average bit rate through a decoder's buffer, its
+  quantisers QPs (`VERATE_QP`) or indices into a table of steps
+  (`VERATE_TABLE`). `RatePicture` chooses a picture's quantiser from its
+  complexity - a model of bits times step over complexity, learned
+  picture by picture - and the buffer; `RateRow` moves it from row to
+  row (`VERATEF_ROWS`); `RateFits` says whether the buffer holds the
+  picture as coded and `RateCoarser` makes it coarser to code it again;
+  `RateCoded` tells the model what the picture took, `RateRecount` what
+  was written beside it later.
+- **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
+  block and the reference's planes, the vectors to start from, stages
+  of points weighed round the best so far - a hexagon, a diamond, a
+  square, at any scale, a number of rounds or until nothing moves - by
+  SAD on whole samples, then fine stages by a metric of the caller's on
+  the fractions. Where the fractions are the mean of two planes of the
+  reference (`VeLattice`, H.264's quarter samples), the library makes
+  them; where the codec's own filter makes them, a `predict` hook does,
+  and VEMSF_EXACT, VEMSF_CONFIRM say which positions are weighed that
+  way. A vector's bits come from tables (`VeVectorRates`: by magnitude,
+  an Exp-Golomb code past them, from the nearer of two predictors) or
+  from a `rate_hook`. The vector found and its cost come back in a
+  `VeMotionFound`.
+- **CABAC.** `CabacBinCosts` fills a table of what a bin costs by
+  `context ^ bin` in the caller's units - from the coder's own range
+  table (`VECABAC_RANGE`), or from the probabilities the state machine
+  was made from (`VECABAC_IDEAL`) - so an estimate of a choice's bits
+  is a table lookup a bin.
+
+```zig
+const veb: *VideoEncodeBase = @ptrCast(sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse return);
+defer sys.CloseLibrary(veb.lib());
+var results: [9]u32 = undefined;
+// Nine 4x4 predictions, 16 bytes apart: each against the block.
+veb.CandidateDistortions(ve.VEDIST_SATD4, source, stride, &predictions, 4, 16, 9, allowed, 4, 4, &results);
+```
+
+The sums are exact for 8-bit samples - a part's Hadamard coefficients
+fit 16 bits, a block of up to 4096 x 2048 samples 32 - and the same on
+every machine: the vectors are the machine's own where it has them,
+plain arithmetic where not, and a search or a rate control given the
+same numbers makes the same choices.
 
 ## Encoding on the chip
 
