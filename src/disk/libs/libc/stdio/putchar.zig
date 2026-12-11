@@ -14,7 +14,7 @@ const fputc = @import("fputc.zig").fputc;
 /// fn putchar(base: *LibCBase, byte: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -340.
+/// SINCE: 1.0. LVO -452.
 ///
 /// INPUTS:
 /// - `byte`: the byte, as an `int`; its low 8 bits are written.

@@ -14,7 +14,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn malloc(base: *LibCBase, size: usize) ?*anyopaque
 /// ```
 ///
-/// SINCE: 1.0. LVO -32.
+/// SINCE: 1.0. LVO -56.
 ///
 /// INPUTS:
 /// - `size`: how many bytes; 0 gets a block of no bytes, with an address

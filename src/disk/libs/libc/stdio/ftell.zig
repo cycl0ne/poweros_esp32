@@ -16,7 +16,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn ftell(base: *LibCBase, stream: *libc.FILE) c_long
 /// ```
 ///
-/// SINCE: 1.0. LVO -200.
+/// SINCE: 1.0. LVO -412.
 ///
 /// INPUTS:
 /// - `stream`: the stream.

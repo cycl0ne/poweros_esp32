@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! fopen: a file opened as a stream, by a mode of "r", "w" or "a", with
-//! "+" and "b".
+//! "+", "b" and "x".
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -9,29 +9,30 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 const _stream = @import("_stream.zig");
 const _heap = @import("../memory/_heap.zig");
 const _errno = @import("../context/_errno.zig");
+const _path = @import("../posix/_path.zig");
 
-/// A file opened as a stream, by a mode of "r", "w" or "a", with "+"
-/// and "b"; null, errno saying why.
+/// A file opened as a stream, by a mode of "r", "w" or "a", with "+",
+/// "b" and "x"; null, errno saying why.
 ///
 /// SYNOPSIS:
 /// ```zig
 /// fn fopen(base: *LibCBase, name: [*:0]const u8, mode: [*:0]const u8) ?*libc.FILE
 /// ```
 ///
-/// SINCE: 1.0. LVO -156.
+/// SINCE: 1.0. LVO -368.
 ///
 /// INPUTS:
 /// - `name`: the file, as dos.library names one (`Work:dir/file`); a
 ///   name without a device is in the process's current directory.
 /// - `mode`: "r", "w" or "a", and after it "+", "b", both in either
-///   order, or neither.
+///   order, or neither; with "w", an "x" among them or not.
 ///
 /// RESULT:
 /// The stream. Null with errno EINVAL for a mode that is none of these,
 /// ENOMEM when there is no memory for the stream, and otherwise what
 /// dos's `Open` failed with: ENOENT for a file that is not there, EISDIR
 /// for a directory, EBUSY for a file another has for itself, ENODEV for
-/// a device nobody knows.
+/// a device nobody knows. With "x", EEXIST for a name that is there.
 ///
 /// BEHAVIOR:
 /// - "r": a file that is there, to be read from its start (dos's
@@ -46,6 +47,9 @@ const _errno = @import("../context/_errno.zig");
 ///   moved, and still writes at its end.
 /// - "b" changes nothing: a stream gives and takes the file's bytes as
 ///   they are, a text stream too.
+/// - "x" (C11), with "w" alone: the file must not be there - a file, a
+///   directory or anything else of that name makes the call fail with
+///   EEXIST and is left as it is. "rx" and "ax" are no modes (EINVAL).
 ///
 /// A stream that may not be read refuses every read, and one that may
 /// not be written every write: 0 or EOF, its error mark set, errno
@@ -74,7 +78,10 @@ const _errno = @import("../context/_errno.zig");
 ///   `fclose`. `setvbuf` changes it.
 ///
 /// BUGS:
-/// - C11's "x" (fail when the file is there) is not known: EINVAL.
+/// - "x" looks for the name and then makes the file, in two calls of
+///   dos's (`Lock`, `Open`): a file another task makes between the two
+///   is emptied, where C wants the call to fail. dos has no one call
+///   that makes a file only when there is none.
 /// - An appending stream looks for the file's end when a write follows
 ///   anything but a write. What another stream adds to the same file
 ///   between two writes of this one is written over.
@@ -92,8 +99,12 @@ pub fn fopen(base: *LibCBase, name: [*:0]const u8, mode: [*:0]const u8) callconv
         return null;
     };
     const stream: *_stream.Stream = @ptrCast(@alignCast(block));
-    const handle = base.dos.Open(name, way.open) orelse {
-        _errno.set(base, _stream.dosError(base));
+    var translated: _path.Buffer = undefined;
+    const dos_name = _path.toDos(base, name, &translated) orelse {
+        _heap.release(base, block);
+        return null;
+    };
+    const handle = openBy(base, dos_name, way) orelse {
         _heap.release(base, block);
         return null;
     };
@@ -103,12 +114,32 @@ pub fn fopen(base: *LibCBase, name: [*:0]const u8, mode: [*:0]const u8) callconv
     return _stream.fileOf(stream);
 }
 
-/// What a mode asks for: dos's way of opening, and the stream's flags.
-const Way = struct { open: i32, flags: u32 };
+/// What a mode asks for: dos's way of opening, the stream's flags, and
+/// whether the file must not be there ("x").
+pub const Way = struct { open: i32, flags: u32, exclusive: bool = false };
+
+/// The file `name` opened as `way` asks. Null with errno: EEXIST for a
+/// name that is there when it must not be, else what dos's `Open` failed
+/// with.
+pub fn openBy(base: *LibCBase, name: [*:0]const u8, way: Way) ?*dos.FileHandle {
+    if (way.exclusive) {
+        // A file another has for itself cannot be locked, and is there.
+        const lock = base.dos.Lock(name, dos.SHARED_LOCK);
+        if (lock != null or base.dos.IoErr() == dos.ERROR_OBJECT_IN_USE) {
+            base.dos.UnLock(lock);
+            _errno.set(base, libc.EEXIST);
+            return null;
+        }
+    }
+    return base.dos.Open(name, way.open) orelse {
+        _errno.set(base, _stream.dosError(base));
+        return null;
+    };
+}
 
 /// A mode string read: its first letter, then "+" and "b" at most once
-/// each. Null for anything else.
-fn wayOf(mode: [*:0]const u8) ?Way {
+/// each, and with "w" an "x" at most once. Null for anything else.
+pub fn wayOf(mode: [*:0]const u8) ?Way {
     var way: Way = switch (mode[0]) {
         'r' => .{ .open = dos.MODE_OLDFILE, .flags = _stream.F_READ },
         'w' => .{ .open = dos.MODE_NEWFILE, .flags = _stream.F_WRITE },
@@ -127,6 +158,10 @@ fn wayOf(mode: [*:0]const u8) ?Way {
             'b' => {
                 if (binary) return null;
                 binary = true;
+            },
+            'x' => {
+                if (way.exclusive or mode[0] != 'w') return null;
+                way.exclusive = true;
             },
             else => return null,
         }

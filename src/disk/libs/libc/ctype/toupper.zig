@@ -11,7 +11,7 @@ const _class = @import("_class.zig");
 /// fn toupper(base: *LibCBase, character: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -288.
+/// SINCE: 1.0. LVO -280.
 ///
 /// INPUTS:
 /// - `character`: a byte's value, 0 to 255, or `EOF`.

@@ -20,7 +20,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strstr(base: *LibCBase, text: [*:0]const u8, part: [*:0]const u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -96.
+/// SINCE: 1.0. LVO -128.
 ///
 /// INPUTS:
 /// - `text`: the string looked through.
@@ -100,7 +100,7 @@ fn maximalSuffix(part: []const u8, comptime reversed: bool) Suffix {
 
 /// The first place `part` stands in `text`; null for none. `part` has
 /// two bytes at least and `text` is no shorter than it.
-fn find(text: []const u8, part: []const u8) ?usize {
+pub fn find(text: []const u8, part: []const u8) ?usize {
     const ordered = maximalSuffix(part, false);
     const turned = maximalSuffix(part, true);
     // Where the part is cut: `left` bytes before the cut.

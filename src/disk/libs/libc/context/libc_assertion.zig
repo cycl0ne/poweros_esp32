@@ -13,7 +13,7 @@ const _stream = @import("../stdio/_stream.zig");
 /// fn libc_assertion(base: *LibCBase, expression: [*:0]const u8, file: [*:0]const u8, line: c_uint, function: ?[*:0]const u8) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -368.
+/// SINCE: 1.0. LVO -44.
 ///
 /// INPUTS:
 /// - `expression`: the expression that was false, as the source has it.

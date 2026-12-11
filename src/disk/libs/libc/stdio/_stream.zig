@@ -150,6 +150,17 @@ pub fn closeStandard(base: *LibCBase, stream: *Stream) bool {
         return false;
     };
     var written = true;
+    if (stream.flags & F_OWNED != 0) {
+        // A file `freopen` put under the stream: the library's to close.
+        if (!base.dos.Close(handle)) {
+            _errno.set(base, dosError(base));
+            written = false;
+        }
+        stream.handle = null;
+        stream.pushed_count = 0;
+        stream.flags &= ~(F_OWNED | F_BUFFER_SET | F_AT_END | F_CONSOLE);
+        return written;
+    }
     if (stream.flags & F_WRITE != 0 and !base.dos.Flush(handle)) {
         _errno.set(base, dosError(base));
         written = false;
@@ -283,6 +294,7 @@ pub fn seekError(base: *LibCBase) c_int {
 /// sets its error mark and errno. A stream whose end mark is set gives
 /// what is pushed back and no more, until the mark is cleared.
 pub fn read(base: *LibCBase, stream: *Stream, dest: [*]u8, want: usize) usize {
+    @import("../signal/_signal.zig").poll(base); // 1.1: Ctrl-C is SIGINT, looked for before a read
     const handle = readHandle(base, stream) orelse return 0;
     var got: usize = 0;
     while (got < want and stream.pushed_count > 0) : (got += 1) {
@@ -324,6 +336,7 @@ pub fn readByte(base: *LibCBase, stream: *Stream) c_int {
 /// stream that holds nothing back the bytes are with the handler when
 /// the call is back, or the call has failed and answers 0.
 pub fn write(base: *LibCBase, stream: *Stream, bytes: [*]const u8, length: usize) usize {
+    @import("../signal/_signal.zig").poll(base); // 1.1: Ctrl-C is SIGINT, looked for before a write
     if (length == 0) return 0;
     const handle = writeHandle(base, stream) orelse return 0;
     const seeks = stream.flags & F_CONSOLE == 0;

@@ -15,7 +15,7 @@ const strerror = @import("../string/strerror.zig").strerror;
 /// fn perror(base: *LibCBase, text: ?[*:0]const u8) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -352.
+/// SINCE: 1.0. LVO -464.
 ///
 /// INPUTS:
 /// - `text`: what to say in front - what the program was doing - or

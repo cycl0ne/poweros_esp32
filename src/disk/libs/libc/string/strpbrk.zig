@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strpbrk(base: *LibCBase, text: [*:0]const u8, set: [*:0]const u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -108.
+/// SINCE: 1.0. LVO -140.
 ///
 /// INPUTS:
 /// - `text`: the string.

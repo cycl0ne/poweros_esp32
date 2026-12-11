@@ -6,6 +6,7 @@ const libc = sdk.libc;
 const LibCBase = @import("../libc_base.zig").LibCBase;
 const _stream = @import("_stream.zig");
 const _errno = @import("../context/_errno.zig");
+const _path = @import("../posix/_path.zig");
 
 /// A file given another name; 0, or -1 with errno.
 ///
@@ -14,7 +15,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn rename(base: *LibCBase, from: [*:0]const u8, to: [*:0]const u8) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -224.
+/// SINCE: 1.0. LVO -436.
 ///
 /// INPUTS:
 /// - `from`: the file or directory, as dos.library names one.
@@ -47,7 +48,11 @@ const _errno = @import("../context/_errno.zig");
 /// SEE ALSO:
 /// `remove`
 pub fn rename(base: *LibCBase, from: [*:0]const u8, to: [*:0]const u8) callconv(.c) c_int {
-    if (base.dos.Rename(from, to)) return 0;
+    var from_buffer: _path.Buffer = undefined;
+    var to_buffer: _path.Buffer = undefined;
+    const from_name = _path.toDos(base, from, &from_buffer) orelse return -1;
+    const to_name = _path.toDos(base, to, &to_buffer) orelse return -1;
+    if (base.dos.Rename(from_name, to_name)) return 0;
     _errno.set(base, _stream.dosError(base));
     return -1;
 }

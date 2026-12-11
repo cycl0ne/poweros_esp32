@@ -45,12 +45,61 @@ What 1.0 left open:
 - No process without any handle was tried, only one with `>NIL:`.
 - On x86-64 C is built with hidden visibility, because `elf2seg` takes
   no GOT relocation: it could take the ones the linker has relaxed.
-- Not there, and not declared: `freopen`, `tmpfile`, `tmpnam`, `setbuf`,
+- Since done with 1.1: `freopen`, `tmpfile`, `tmpnam`, `setbuf`,
   `fgetpos`, `fsetpos`, `system`, the multibyte calls.
-- The `.fd` holds the calls in the order they were written, the
-  character classes behind the streams. They are sorted by area when 1.3
-  is done (decided 11.12.2026), not before: sorting renumbers every LVO,
-  and until then each stage adds its calls at the end.
+
+**1.1, 1.2 and 1.3 are written** (11.12.2026): 452 calls, the library
+is 1.3.
+
+- **1.1**: `math.h` whole, in three precisions (158 calls; errors
+  through `errno`, no `fenv.h`); `time.h` and `sys/time.h` with the zone
+  from `TZ` or `ENV:Sys/timezone`; `locale.h` ("C"); `signal.h` (Ctrl-C
+  is `SIGINT`, looked for before a stream reads or writes and in
+  `nanosleep`; the start hands the library its way out,
+  `libc_way_out`); the `scanf` family; `wchar.h`, `wctype.h` and the
+  multibyte calls, UTF-8 always, classes through unicode.library;
+  what 1.0 left out of `stdio.h`, `stdlib.h`, `string.h`, and
+  `strings.h`; `poweros-cc` (`sdk/tools/cc`, `zig build cc` in the SDK).
+- **1.2**: a table of descriptors for each opener (`posix/_fd.zig`
+  says how streams and descriptors share a handle); `unistd.h`,
+  `fcntl.h` with record locks on dos's `LockRecord`, `sys/stat.h`,
+  `dirent.h`, `utime.h`, `pwd.h`; POSIX's paths, switched on by
+  `int __posix_paths = 1;` (`posix/_path.zig`, which every call that
+  takes a name goes through).
+- **1.3**: sockets as descriptors on bsdsocket.library, opened at an
+  opener's first socket call; `netdb.h`, `arpa/inet.h`, `select`,
+  `poll`, `ioctl`.
+- The `.fd` is sorted by area since 1.3, and `sdk.libc.REVISION` is the
+  revision a program's stubs are made for: the start refuses an older
+  library.
+- Tests: 135 host tests; C programs `cmath`, `ctime`, `csignal`,
+  `cscanf`, `cwchar`, `cextra`, `cparts`, `cposix`, `cpaths`, `chttp`
+  beside 1.0's. The plain `virt` and `virt64` steps have no network
+  card: `chttp` reaches the host (10.0.2.2) on `virt-display
+  -Dvirt-ui=none`, `virt64-display -Dvirt-ui=none` and `q35`.
+
+What 1.1 to 1.3 left open:
+
+- The "done when" of 1.1 and 1.2: Lua and SQLite built and run against
+  the merged library (each stage was checked by compiling them against
+  stand-ins for the other stages' headers).
+- A `struct` handed by value through the table went wrong on AArch64
+  (`inet_ntoa`'s `struct in_addr`), cause not found: `inet_ntoa` is a
+  wrapper in `variadic.c` that hands the library the number. No other
+  call takes one; `div` and `ldiv` answer one and are tested.
+- `inet_pton`, `inet_ntop`, `inet_addr`, `inet_ntoa` go through
+  bsdsocket.library and need it on the disk, though no network.
+- Stream sockets are tested in QEMU alone (`chttp`): the host rig does
+  not run the stack's task. Not tested at all: names resolved over DNS,
+  IPv6 sockets, how long a timeout lasts.
+- `sleep` and `usleep` wait on dos's tick and are not broken off by
+  Ctrl-C as `nanosleep` is.
+- Not there: the wide `printf` and `scanf` families, `wcsftime`,
+  `strptime`, `%m` and `%N$` in `scanf`, `fenv.h`, `tgmath.h`, a
+  database of time zones, `sigaction`, `popen`, `getrusage`, `mmap`
+  (SQLite's WAL), `environ`, a true `long double`, `clock` as
+  processor time.
+- `poweros-a64v80-cc` is linked but was not run.
 
 ## The three parts
 

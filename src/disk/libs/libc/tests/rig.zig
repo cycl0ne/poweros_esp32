@@ -31,10 +31,17 @@ const Disk = struct {
     }
 };
 
+/// Memory lent to exec for the test, beside the 128 KiB every host test
+/// has: the library's table, an opener's heap and the network stack do
+/// not all fit in those.
+var lent: [256 * 1024]u8 align(16) = undefined;
+
 /// exec, utility and dos, a process with WORK: behind it, and
 /// libc.library made and opened.
 pub const Rig = struct {
     db: *host.dos.DosBase,
+    /// `lent`, as exec has it.
+    region: *exec.MemHeader = undefined,
     proc: dos.Process = .{},
     saved: ?*kexec.Task = null,
     library: *exec.Library = undefined,
@@ -46,6 +53,7 @@ pub const Rig = struct {
 
     pub fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp() };
+        rig.region = kexec.SysBase.iface().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
         rig.proc.task.node.name = "test process";
         host.dos_process.initMsgPort(&rig.proc);
         rig.saved = kexec.SysBase.cpu().this_task;
@@ -80,6 +88,9 @@ pub const Rig = struct {
         Disk.disk.deinit();
         kexec.SysBase.cpu().this_task = rig.saved.?;
         try host.dos.testTearDown(rig.db);
+        // Nothing of the lent memory is still held.
+        try testing.expectEqual(@intFromPtr(rig.region.upper) - @intFromPtr(rig.region.lower), rig.region.free);
+        kexec.SysBase.iface().Remove(&rig.region.node);
         kexec.deinit();
     }
 };

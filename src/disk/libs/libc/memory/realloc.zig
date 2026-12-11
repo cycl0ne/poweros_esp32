@@ -14,7 +14,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn realloc(base: *LibCBase, block: ?*anyopaque, size: usize) ?*anyopaque
 /// ```
 ///
-/// SINCE: 1.0. LVO -40.
+/// SINCE: 1.0. LVO -64.
 ///
 /// INPUTS:
 /// - `block`: a block of `malloc`, `calloc` or `realloc`; null makes a

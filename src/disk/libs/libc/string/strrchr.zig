@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strrchr(base: *LibCBase, text: [*:0]const u8, byte: c_int) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -92.
+/// SINCE: 1.0. LVO -124.
 ///
 /// INPUTS:
 /// - `text`: the string.

@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn fgetc(base: *LibCBase, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -176.
+/// SINCE: 1.0. LVO -388.
 ///
 /// INPUTS:
 /// - `stream`: a stream that may be read.

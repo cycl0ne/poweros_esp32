@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn fputc(base: *LibCBase, byte: c_int, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -184.
+/// SINCE: 1.0. LVO -396.
 ///
 /// INPUTS:
 /// - `byte`: the byte, of which the low 8 bits are written.

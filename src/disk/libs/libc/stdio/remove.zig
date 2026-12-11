@@ -6,6 +6,7 @@ const libc = sdk.libc;
 const LibCBase = @import("../libc_base.zig").LibCBase;
 const _stream = @import("_stream.zig");
 const _errno = @import("../context/_errno.zig");
+const _path = @import("../posix/_path.zig");
 
 /// A file deleted; 0, or -1 with errno.
 ///
@@ -14,7 +15,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn remove(base: *LibCBase, name: [*:0]const u8) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -220.
+/// SINCE: 1.0. LVO -432.
 ///
 /// INPUTS:
 /// - `name`: the file, as dos.library names one.
@@ -41,7 +42,9 @@ const _errno = @import("../context/_errno.zig");
 /// SEE ALSO:
 /// `rename`, `fclose`
 pub fn remove(base: *LibCBase, name: [*:0]const u8) callconv(.c) c_int {
-    if (base.dos.DeleteFile(name)) return 0;
+    var translated: _path.Buffer = undefined;
+    const dos_name = _path.toDos(base, name, &translated) orelse return -1;
+    if (base.dos.DeleteFile(dos_name)) return 0;
     _errno.set(base, _stream.dosError(base));
     return -1;
 }

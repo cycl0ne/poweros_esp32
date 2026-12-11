@@ -1,0 +1,264 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# poweros-cc: the C compiler for PowerOS as a Makefile wants one.
+#
+#     make CC=poweros-rv64-cc AR=poweros-ar RANLIB=poweros-ranlib
+#
+# It takes the lines a `cc` takes - -c, -o, -I, -D, -O2, objects and .a
+# archives - and has Zig's C compiler do the work (`zig cc`), told what a
+# program for PowerOS needs: the chip, the SDK's headers, code that can be
+# loaded anywhere. A line that links makes the load file dos's LoadSeg
+# reads, as `addCProgram` (sdk/build.zig) makes one: linked with the SDK's
+# start and the C names of libc.library (libpoweros_c.a), by the SDK's
+# linker script, with the linker's relocations kept, and turned into the
+# load file by elf2seg. `-o lua` is then the program itself: copy it to
+# the disk and run it.
+#
+# The chip is in the name it is called by, or in POWEROS_CHIP:
+#
+#     poweros-rv64-cc    POWEROS_CHIP=rv64sbi    RISC-V 64 (QEMU virt, JH7110)
+#     poweros-a64-cc     POWEROS_CHIP=a64psci    AArch64 (QEMU virt, CM5)
+#     poweros-a64v80-cc  POWEROS_CHIP=a64v80     AArch64, ARMv8.0 cores (CM4)
+#     poweros-x64-cc     POWEROS_CHIP=x64uefi    x86-64 (QEMU q35, a PC)
+#
+# Called as ...-ar and ...-ranlib it is `zig ar` and `zig ranlib`, which
+# need no chip.
+#
+# No C library is linked into a program - every call is libc.library's -
+# so -lc and -lm (and -ldl, -lpthread, -lrt, -lutil) are taken and
+# dropped. So is what a linker of another system is told: -Wl,..., -s,
+# -static, -rdynamic, -pie. And so is what the chip settles, whatever a
+# Makefile thinks: -fPIC, -fPIE and their kin (a load file is placed
+# anywhere, each chip in its own way), -flto (the linker would build the
+# code without knowing that way) and -fstack-protector (its failure is a
+# C library's call). There are no shared objects: -shared is refused.
+# The sources are C and assembly (.c, .i, .s, .S); every other file on a
+# line that links is an object or an archive.
+#
+# It is installed, with what it needs, by the SDK's build:
+#
+#     cd sdk && zig build cc          (into sdk/zig-out; -p <prefix> elsewhere)
+#
+#     <prefix>/bin/poweros-cc, poweros-<chip>-cc, poweros-ar, poweros-ranlib
+#     <prefix>/bin/elf2seg
+#     <prefix>/include/                   the C headers
+#     <prefix>/lib/poweros/<chip>/        libpoweros_c.a, program.ld
+#     <prefix>/lib/poweros/zig            where the Zig that built them is
+#
+# Zig is POWEROS_ZIG, else the one that file names, else `zig` on the PATH.
+# POWEROS_KEEP_ELF=1 keeps the linked ELF file beside the program
+# (<program>.elf), for a disassembler.
+
+self=$0
+while [ -L "$self" ]; do
+    target=$(readlink "$self")
+    case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+    esac
+done
+bin=$(cd "$(dirname "$self")" && pwd)
+prefix=$(dirname "$bin")
+name=$(basename "$0")
+# What says the chip: the name it was called by, else the name that one
+# is a link to (`ln -s .../poweros-rv64-cc cc`).
+case $name in
+poweros-*) ;;
+*) name=$(basename "$self") ;;
+esac
+
+fail() {
+    echo "$name: $*" >&2
+    exit 1
+}
+
+# $1 as one word of a line for `eval`, in $q.
+quote() {
+    case $1 in
+    *\'*) q=$(printf '%s' "$1" | sed "s/'/'\\\\''/g") ;;
+    *) q=$1 ;;
+    esac
+    q="'$q'"
+}
+
+zig=${POWEROS_ZIG:-}
+if [ -z "$zig" ] && [ -r "$prefix/lib/poweros/zig" ]; then
+    zig=$(cat "$prefix/lib/poweros/zig")
+    [ -x "$zig" ] || zig=
+fi
+[ -n "$zig" ] || zig=zig
+
+case $name in
+*-ar) exec "$zig" ar "$@" ;;
+*-ranlib) exec "$zig" ranlib "$@" ;;
+esac
+
+chip=${POWEROS_CHIP:-}
+case $name in
+poweros-rv64-*) chip=rv64sbi ;;
+poweros-a64-*) chip=a64psci ;;
+poweros-a64v80-*) chip=a64v80 ;;
+poweros-x64-*) chip=x64uefi ;;
+esac
+# What the SDK's build tells the compiler for each chip (sdk/build.zig:
+# the target queries, addLoadFile, cFlags): `machine` is said to the
+# compiler and to the linker, `hidden` to the compiler alone.
+hidden=
+case $chip in
+rv64sbi | rv64 | riscv64)
+    chip=rv64sbi
+    machine="-target riscv64-freestanding-none -mcpu=sifive_u74+m+a+f+d+c+zicsr+zifencei-relax -mcmodel=medany"
+    ;;
+a64psci | a64 | aarch64 | arm64)
+    chip=a64psci
+    machine="-target aarch64-freestanding-none -mcpu=cortex_a76 -mcmodel=small"
+    ;;
+a64v80)
+    machine="-target aarch64-freestanding-none -mcpu=cortex_a72-aes-sha2 -mcmodel=small"
+    ;;
+x64uefi | x64 | x86_64 | amd64)
+    chip=x64uefi
+    # Placed anywhere and nothing kept below the stack pointer; and every
+    # name hidden, so that none is reached through a table the load file
+    # cannot name to the loader.
+    machine="-target x86_64-freestanding-none -mcpu=x86_64_v2 -mcmodel=small -fPIC -mno-red-zone"
+    hidden="-fvisibility=hidden -Xclang -fapply-global-visibility-to-externs"
+    ;;
+"") fail "no chip: call it as poweros-rv64-cc, poweros-a64-cc, poweros-a64v80-cc or poweros-x64-cc, or set POWEROS_CHIP to rv64sbi, a64psci, a64v80 or x64uefi" ;;
+*) fail "POWEROS_CHIP=$chip is no chip C programs are built for: rv64sbi, a64psci, a64v80 or x64uefi" ;;
+esac
+lib=$prefix/lib/poweros/$chip
+# C that is not ours is not held to what the compiler can prove undefined;
+# no stack protector (it wants a C library's help), no unwind tables, and
+# a section for each function, so the linker drops what is not called.
+flags="$machine $hidden -fno-sanitize=undefined -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections"
+# The SDK's headers: behind the folders the line names, as a system's
+# are, and in front of the compiler's own, whose limits.h the SDK's adds
+# to. (-isystem would put them behind the compiler's.)
+quote "$prefix/include"
+headers="-I $q"
+
+# The line, read once. Each list is a line for `eval`.
+link=1    # whether the line links
+each=     # -c or -S: one output for each source
+inputs=0  # how many files it names
+output=   # -o
+all=      # every argument kept: the line, when it does not link
+cflags=   # what a source is compiled with
+linked=   # what is linked, in the order given: objects, archives, -L, -l
+sources=  # the sources of a line that links
+count=0
+next=
+for arg in "$@"; do
+    quote "$arg"
+    if [ -n "$next" ]; then
+        case $next in
+        output) output=$arg ;;
+        compile)
+            all="$all $q"
+            cflags="$cflags $q"
+            ;;
+        link)
+            all="$all $q"
+            linked="$linked $q"
+            ;;
+        esac
+        next=
+        continue
+    fi
+    case $arg in
+    -c | -S)
+        link=0
+        each=$arg
+        all="$all $q"
+        ;;
+    -E | -M | -MM | -fsyntax-only)
+        link=0
+        all="$all $q"
+        ;;
+    -o) next=output ;;
+    -o?*) output=${arg#-o} ;;
+    -lc | -lm | -ldl | -lpthread | -lrt | -lutil) ;;
+    -Wl,* | -s | -static | -rdynamic | -pie | -no-pie | -pthread) ;;
+    -fPIC | -fpic | -fPIE | -fpie | -fno-PIC | -fno-pic | -fno-PIE | -fno-pie) ;;
+    -flto | -flto=* | -fno-lto | -ffat-lto-objects | -fuse-linker-plugin) ;;
+    -fstack-protector | -fstack-protector-*) ;;
+    -Xlinker | -z) next=dropped ;;
+    -shared) fail "-shared: PowerOS has no shared objects; a library is a .a archive, or one of the system's" ;;
+    -L | -l)
+        next=link
+        all="$all $q"
+        linked="$linked $q"
+        ;;
+    -L?* | -l?*)
+        all="$all $q"
+        linked="$linked $q"
+        ;;
+    -I | -D | -U | -include | -isystem | -iquote | -idirafter | -x | -MF | -MT | -MQ | -Xclang | --param)
+        next=compile
+        all="$all $q"
+        cflags="$cflags $q"
+        ;;
+    -?*)
+        all="$all $q"
+        cflags="$cflags $q"
+        ;;
+    *.c | *.i | *.s | *.S)
+        inputs=$((inputs + 1))
+        count=$((count + 1))
+        all="$all $q"
+        sources="$sources $q"
+        linked="$linked \"\$objects/$count.o\""
+        ;;
+    *)
+        inputs=$((inputs + 1))
+        all="$all $q"
+        linked="$linked $q"
+        ;;
+    esac
+done
+
+# Several sources into an object each: Zig's compiler would make one
+# object of them all, so each is a line of its own.
+if [ -n "$each" ] && [ "$count" -gt 1 ] && [ -z "$output" ]; then
+    eval "set -- $sources"
+    for source in "$@"; do
+        eval "\"\$zig\" cc $flags $cflags $headers $each \"\$source\"" || exit 1
+    done
+    exit 0
+fi
+
+# Nothing to link: files compiled, or a question (--version, -v).
+if [ "$link" -eq 0 ] || [ "$inputs" -eq 0 ]; then
+    if [ -n "$output" ]; then
+        quote "$output"
+        all="$all -o $q"
+    fi
+    eval "exec \"\$zig\" cc $flags $all $headers"
+fi
+
+[ -r "$lib/libpoweros_c.a" ] || fail "$lib/libpoweros_c.a is not there: run 'zig build cc' in the SDK"
+[ -x "$bin/elf2seg" ] || fail "$bin/elf2seg is not there: run 'zig build cc' in the SDK"
+[ -n "$output" ] || output=a.out
+
+# The line's sources into objects of their own, which go with the line.
+objects=$(mktemp -d "${TMPDIR:-/tmp}/poweros-cc.XXXXXX") || exit 1
+trap 'rm -rf "$objects"' EXIT
+trap 'exit 130' HUP INT TERM
+eval "set -- $sources"
+count=0
+for source in "$@"; do
+    count=$((count + 1))
+    eval "\"\$zig\" cc $flags $cflags $headers -c \"\$source\" -o \"\$objects/$count.o\"" || exit 1
+done
+
+# Linked by Zig itself, which keeps the relocations when asked to; its
+# cache goes with the objects, not into the folder of whoever called.
+elf=$output.elf
+eval "\"\$zig\" build-exe $machine -OReleaseSafe -fentry=_program_entry --emit-relocs --gc-sections -T \"\$lib/program.ld\" --cache-dir \"\$objects/cache\" \"-femit-bin=\$elf\" $linked \"\$lib/libpoweros_c.a\"" || exit 1
+"$bin/elf2seg" "$elf" "$output"
+status=$?
+rm -f "$elf.o"
+[ -n "${POWEROS_KEEP_ELF:-}" ] || rm -f "$elf"
+exit $status

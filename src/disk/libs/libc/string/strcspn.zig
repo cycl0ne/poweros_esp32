@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strcspn(base: *LibCBase, text: [*:0]const u8, set: [*:0]const u8) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -104.
+/// SINCE: 1.0. LVO -136.
 ///
 /// INPUTS:
 /// - `text`: the string.

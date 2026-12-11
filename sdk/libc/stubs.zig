@@ -131,9 +131,56 @@ const second_names = [_][2][]const u8{
     .{ "strtol", "strtoimax" },
     .{ "strtoul", "strtoull" },
     .{ "strtoul", "strtoumax" },
+    // 1.1, math.h: `ldexp` is `scalbn` where a number's base is 2, the
+    // `long long` roundings are the `long` ones, `nearbyint` is `rint`
+    // where no call raises a floating-point exception, and
+    // `nexttowardl`'s two arguments are of one type, as `nextafterl`'s.
+    .{ "scalbn", "ldexp" },
+    .{ "scalbnf", "ldexpf" },
+    .{ "scalbnl", "ldexpl" },
+    .{ "lrint", "llrint" },
+    .{ "lrintf", "llrintf" },
+    .{ "lrintl", "llrintl" },
+    .{ "lround", "llround" },
+    .{ "lroundf", "llroundf" },
+    .{ "lroundl", "llroundl" },
+    .{ "rint", "nearbyint" },
+    .{ "rintf", "nearbyintf" },
+    .{ "rintl", "nearbyintl" },
+    .{ "nextafterl", "nexttowardl" },
+    // POSIX's files (1.2): one user, one date, links followed.
+    .{ "getuid", "geteuid" },
+    .{ "getuid", "getgid" },
+    .{ "getuid", "getegid" },
+    .{ "fsync", "fdatasync" },
+    .{ "stat", "lstat" },
+    .{ "chown", "lchown" },
+    // Sockets (1.3): the same turn of the bytes both ways.
+    .{ "htonl", "ntohl" },
+    .{ "htons", "ntohs" },
+    // 1.1: a stream has no lock to leave out, off_t is a long, and BSD's
+    // names for two of C's.
+    .{ "fgetc", "getc_unlocked" },
+    .{ "fputc", "putc_unlocked" },
+    .{ "getchar", "getchar_unlocked" },
+    .{ "putchar", "putchar_unlocked" },
+    .{ "fseek", "fseeko" },
+    .{ "ftell", "ftello" },
+    .{ "strchr", "index" },
+    .{ "strrchr", "rindex" },
+    // 1.1, the wide ones: one locale, and long long as wide as long.
+    .{ "wcscmp", "wcscoll" },
+    .{ "fgetwc", "getwc" },
+    .{ "fputwc", "putwc" },
+    .{ "wcstol", "wcstoll" },
+    .{ "wcstol", "wcstoimax" },
+    .{ "wcstoul", "wcstoull" },
+    .{ "wcstoul", "wcstoumax" },
 };
 
 comptime {
+    // A stub for every call: more loops than the compiler grants unasked.
+    @setEvalBranchQuota(1_000_000);
     for (@typeInfo(interface.LVO).@"struct".decls) |call| {
         @export(&Stub(call.name).call, .{ .name = cName(call.name) });
     }

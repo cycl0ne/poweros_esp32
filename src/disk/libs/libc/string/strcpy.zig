@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strcpy(base: *LibCBase, to: [*]u8, from: [*:0]const u8) [*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -64.
+/// SINCE: 1.0. LVO -96.
 ///
 /// INPUTS:
 /// - `to`: where the copy goes: room for the string's bytes and its NUL.

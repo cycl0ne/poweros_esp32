@@ -11,7 +11,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strncmp(base: *LibCBase, a: [*]const u8, b: [*]const u8, count: usize) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -84.
+/// SINCE: 1.0. LVO -116.
 ///
 /// INPUTS:
 /// - `a`: the first string, or `count` bytes with no NUL.

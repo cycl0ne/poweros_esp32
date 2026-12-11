@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn memcmp(base: *LibCBase, a: ?*const anyopaque, b: ?*const anyopaque, length: usize) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -52.
+/// SINCE: 1.0. LVO -84.
 ///
 /// INPUTS:
 /// - `a`: the first block; null is allowed with a `length` of 0 alone.

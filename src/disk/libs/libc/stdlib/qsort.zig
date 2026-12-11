@@ -19,7 +19,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn qsort(base: *LibCBase, items: ?*anyopaque, count: usize, size: usize, compare: libc.CompareFn) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -136.
+/// SINCE: 1.0. LVO -296.
 ///
 /// INPUTS:
 /// - `items`: the first item of the array; null is allowed with a

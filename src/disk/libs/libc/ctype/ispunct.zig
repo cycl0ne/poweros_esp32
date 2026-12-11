@@ -13,7 +13,7 @@ const _class = @import("_class.zig");
 /// fn ispunct(base: *LibCBase, character: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -268.
+/// SINCE: 1.0. LVO -260.
 ///
 /// INPUTS:
 /// - `character`: a byte's value, 0 to 255, or `EOF`.

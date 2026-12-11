@@ -23,11 +23,17 @@
 //! last one a double has are zeros handed over as padding. `%a` reads
 //! the bits themselves. Nothing here allocates, and nothing calls
 //! itself.
+//!
+//! **Wide characters** (`%lc`, `%ls`; 1.1) go out as their UTF-8. A
+//! width and a precision count bytes, as C has it, and a precision
+//! never cuts a character in two. A number that is no character stops
+//! the walk and marks the sink `illegal`.
 
 const std = @import("std");
 const sdk = @import("sdk");
 const libc = sdk.libc;
 const Decimal = @import("_decimal.zig").Decimal;
+const _wide = @import("../wchar/_wide.zig");
 
 /// Where a format's text goes, and how long it is.
 pub const Sink = struct {
@@ -43,13 +49,16 @@ pub const Sink = struct {
     overflow: bool = false,
     /// The sink could not take bytes: set by its own functions.
     failed: bool = false,
+    /// A wide character to be written is none (1.1): what came after
+    /// was dropped.
+    illegal: bool = false,
 
     /// The longest text there is: what an `int` can say.
     pub const limit: usize = std.math.maxInt(c_int);
 
     /// Whether `more` bytes may still go in; counts them when they may.
     fn admit(sink: *Sink, more: usize) bool {
-        if (sink.overflow or sink.failed) return false;
+        if (sink.overflow or sink.failed or sink.illegal) return false;
         if (more > limit - sink.count) {
             sink.overflow = true;
             return false;
@@ -76,7 +85,7 @@ pub const Sink = struct {
 
     /// Whether nothing more will be taken.
     pub fn stopped(sink: *const Sink) bool {
-        return sink.overflow or sink.failed;
+        return sink.overflow or sink.failed or sink.illegal;
     }
 };
 
@@ -194,11 +203,21 @@ pub fn format(sink: *Sink, text: [*:0]const u8, arguments: *libc.Arguments) void
             'o' => whole(sink, spec, unsignedOf(arguments, spec.length), "", 8, false),
             'x' => whole(sink, spec, unsignedOf(arguments, spec.length), "", 16, false),
             'X' => whole(sink, spec, unsignedOf(arguments, spec.length), "", 16, true),
-            'c' => {
+            'c' => if (spec.length == .long) {
+                var bytes: [4]u8 = undefined;
+                const length = _wide.encode(@truncate(next(arguments, libc.ARG_INT).unsigned), &bytes);
+                if (length == 0) {
+                    sink.illegal = true;
+                    return;
+                }
+                field(sink, spec, "", 0, bytes[0..length], false);
+            } else {
                 const one = [1]u8{@truncate(next(arguments, libc.ARG_INT).unsigned)};
                 field(sink, spec, "", 0, &one, false);
             },
-            's' => {
+            's' => if (spec.length == .long) {
+                wideString(sink, spec, @ptrCast(@alignCast(next(arguments, libc.ARG_POINTER).pointer)));
+            } else {
                 const pointer: ?[*]const u8 = @ptrCast(next(arguments, libc.ARG_POINTER).pointer);
                 const string: [*]const u8 = pointer orelse "(null)";
                 const most = spec.precision orelse std.math.maxInt(usize);
@@ -294,6 +313,31 @@ fn field(sink: *Sink, spec: Spec, prefix: []const u8, zeros: usize, body: []cons
     if (!spec.left and zero_pad) sink.fill('0', pad);
     sink.fill('0', zeros);
     sink.text(body);
+    if (spec.left) sink.fill(' ', pad);
+}
+
+/// `%ls`: a wide string's field, each character as its UTF-8 - as many
+/// whole characters as the precision's bytes hold. A null string is
+/// written `(null)`.
+fn wideString(sink: *Sink, spec: Spec, pointer: ?[*:0]const libc.wchar_t) void {
+    const string = pointer orelse return field(sink, spec, "", 0, "(null)"[0..@min(6, spec.precision orelse 6)], false);
+    const most = spec.precision orelse std.math.maxInt(usize);
+    var bytes: [4]u8 = undefined;
+    // How many characters go out, and how many bytes they are.
+    var count: usize = 0;
+    var length: usize = 0;
+    while (length < most and string[count] != 0) : (count += 1) {
+        const one = _wide.encode(string[count], &bytes);
+        if (one == 0) {
+            sink.illegal = true;
+            return;
+        }
+        if (one > most - length) break;
+        length += one;
+    }
+    const pad = spec.width -| length;
+    if (!spec.left) sink.fill(' ', pad);
+    for (string[0..count]) |character| sink.text(bytes[0.._wide.encode(character, &bytes)]);
     if (spec.left) sink.fill(' ', pad);
 }
 

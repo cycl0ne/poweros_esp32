@@ -17,7 +17,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn libc_print_buffer(base: *LibCBase, buffer: ?[*]u8, size: usize, format: [*:0]const u8, arguments: *libc.Arguments) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -232.
+/// SINCE: 1.0. LVO -444.
 ///
 /// INPUTS:
 /// - `buffer`: where the text goes; it may be null when `size` is 0,
@@ -32,7 +32,9 @@ const _errno = @import("../context/_errno.zig");
 /// How many bytes the whole text has, the NUL not counted, whether they
 /// fitted or not: a text was cut when the answer is `size` or more. -1
 /// with errno EOVERFLOW for a text longer than INT_MAX bytes; `buffer`
-/// then holds its beginning.
+/// then holds its beginning. -1 with errno EILSEQ when `%lc` or `%ls`
+/// is handed a number that is no character (1.1); `buffer` then holds
+/// what stands before that directive.
 ///
 /// BEHAVIOR:
 /// C's `vsnprintf`. At most `size` - 1 bytes of the text are written
@@ -61,7 +63,11 @@ const _errno = @import("../context/_errno.zig");
 ///   is asked as ARG_DOUBLE, with `L` as ARG_LONG_DOUBLE.
 /// - conversions: `d` `i` a signed number in decimal; `u` `o` `x` `X`
 ///   an unsigned one in decimal, octal and hexadecimal; `c` a byte
-///   (ARG_INT); `s` a string (ARG_POINTER), null written `(null)`; `p`
+///   (ARG_INT); `s` a string (ARG_POINTER), null written `(null)`;
+///   with `l`, from 1.1, `c` a wide character (a `wint_t`, ARG_INT)
+///   and `s` a wide string (ARG_POINTER), written as UTF-8 - width and
+///   precision count its bytes, and the precision cuts between two
+///   characters, never inside one; `p`
 ///   a pointer (ARG_POINTER) as `0x` and hexadecimal digits, null
 ///   written `(nil)`; `n` stores the bytes so far where its argument
 ///   points (ARG_POINTER), in the type the length names, and writes
@@ -92,10 +98,9 @@ const _errno = @import("../context/_errno.zig");
 ///   floating-point number, and no memory beyond it.
 ///
 /// BUGS:
-/// - `%lc` and `%ls` take a byte and a string of bytes, as `%c` and
-///   `%s` do: wide characters are not there yet.
-/// - A `long double` is printed from the double it was handed over as,
-///   and `%La` in a double's shape.
+/// A `long double` is printed from the double it was handed over as,
+/// and `%La` in a double's shape. (Until 1.1 `%lc` and `%ls` took a
+/// byte and a string of bytes, as `%c` and `%s` do.)
 ///
 /// SEE ALSO:
 /// `libc_print_stream`
@@ -104,6 +109,10 @@ pub fn libc_print_buffer(base: *LibCBase, buffer: ?[*]u8, size: usize, format: [
     _format.format(&into.sink, format, arguments);
     if (buffer) |out| {
         if (size > 0) out[into.used] = 0;
+    }
+    if (into.sink.illegal) {
+        _errno.set(base, libc.EILSEQ);
+        return -1;
     }
     if (into.sink.overflow) {
         _errno.set(base, libc.EOVERFLOW);

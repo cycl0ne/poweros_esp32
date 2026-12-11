@@ -172,3 +172,171 @@ int vsnprintf(char *restrict buffer, size_t size, const char *restrict format, v
     va_end(list);
     return count;
 }
+
+/*
+ * The scanf family (libc.library 1.1), by the same means: the library
+ * reads, and asks for each directive's argument - a pointer, always -
+ * through `next`.
+ */
+int __libc_scan_stream(FILE *stream, const char *format, struct __libc_arguments *arguments);
+int __libc_scan_buffer(const char *text, const char *format, struct __libc_arguments *arguments);
+
+static int scan_stream(FILE *stream, const char *format, va_list *list)
+{
+    struct __libc_arguments arguments = { next, list };
+
+    return __libc_scan_stream(stream, format, &arguments);
+}
+
+static int scan_buffer(const char *text, const char *format, va_list *list)
+{
+    struct __libc_arguments arguments = { next, list };
+
+    return __libc_scan_buffer(text, format, &arguments);
+}
+
+int scanf(const char *restrict format, ...)
+{
+    va_list list;
+    int count;
+
+    va_start(list, format);
+    count = scan_stream(stdin, format, &list);
+    va_end(list);
+    return count;
+}
+
+int fscanf(FILE *restrict stream, const char *restrict format, ...)
+{
+    va_list list;
+    int count;
+
+    va_start(list, format);
+    count = scan_stream(stream, format, &list);
+    va_end(list);
+    return count;
+}
+
+int sscanf(const char *restrict text, const char *restrict format, ...)
+{
+    va_list list;
+    int count;
+
+    va_start(list, format);
+    count = scan_buffer(text, format, &list);
+    va_end(list);
+    return count;
+}
+
+int vscanf(const char *restrict format, va_list arguments)
+{
+    va_list list;
+    int count;
+
+    va_copy(list, arguments);
+    count = scan_stream(stdin, format, &list);
+    va_end(list);
+    return count;
+}
+
+int vfscanf(FILE *restrict stream, const char *restrict format, va_list arguments)
+{
+    va_list list;
+    int count;
+
+    va_copy(list, arguments);
+    count = scan_stream(stream, format, &list);
+    va_end(list);
+    return count;
+}
+
+int vsscanf(const char *restrict text, const char *restrict format, va_list arguments)
+{
+    va_list list;
+    int count;
+
+    va_copy(list, arguments);
+    count = scan_buffer(text, format, &list);
+    va_end(list);
+    return count;
+}
+
+/*
+ * open and fcntl (fcntl.h): the two of POSIX's file calls that take
+ * `...`. libc.library's libc_open and libc_fcntl take what was behind it
+ * as one argument.
+ */
+#include <fcntl.h>
+
+int __libc_open(const char *path, int flags, mode_t mode);
+int __libc_fcntl(int fd, int command, unsigned long argument);
+
+/* The mode is there when O_CREAT asks for a file to be made. */
+int open(const char *path, int flags, ...)
+{
+    mode_t mode = 0;
+
+    if (flags & O_CREAT) {
+        va_list list;
+
+        va_start(list, flags);
+        mode = va_arg(list, mode_t);
+        va_end(list);
+    }
+    return __libc_open(path, flags, mode);
+}
+
+/* A struct flock's address for the lock commands, an int for the ones
+ * that set something, nothing for the rest. */
+int fcntl(int fd, int command, ...)
+{
+    unsigned long argument = 0;
+    va_list list;
+
+    va_start(list, command);
+    switch (command) {
+    case F_GETLK:
+    case F_SETLK:
+    case F_SETLKW:
+        argument = (unsigned long)va_arg(list, void *);
+        break;
+    case F_DUPFD:
+    case F_DUPFD_CLOEXEC:
+    case F_SETFD:
+    case F_SETFL:
+        argument = (unsigned long)(long)va_arg(list, int);
+        break;
+    default:
+        break;
+    }
+    va_end(list);
+    return __libc_fcntl(fd, command, argument);
+}
+
+/* sys/ioctl.h: every request this library knows takes one pointer. */
+#include <sys/ioctl.h>
+
+int __libc_ioctl(int fd, unsigned long request, void *argument);
+
+int ioctl(int fd, unsigned long request, ...)
+{
+    void *argument;
+    va_list list;
+
+    va_start(list, request);
+    argument = va_arg(list, void *);
+    va_end(list);
+    return __libc_ioctl(fd, request, argument);
+}
+
+/* arpa/inet.h: inet_ntoa() takes a struct by value, and how a struct
+ * travels in a call is the C compiler's to know. The library takes the
+ * number in it. */
+#include <arpa/inet.h>
+
+char *__libc_inet_ntoa(in_addr_t address);
+
+char *inet_ntoa(struct in_addr address)
+{
+    return __libc_inet_ntoa(address.s_addr);
+}

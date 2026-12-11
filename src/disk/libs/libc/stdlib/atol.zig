@@ -11,7 +11,7 @@ const strtol = @import("strtol.zig").strtol;
 /// fn atol(base: *LibCBase, text: [*:0]const u8) c_long
 /// ```
 ///
-/// SINCE: 1.0. LVO -312.
+/// SINCE: 1.0. LVO -336.
 ///
 /// INPUTS:
 /// - `text`: the string: white space, a sign or none, digits.

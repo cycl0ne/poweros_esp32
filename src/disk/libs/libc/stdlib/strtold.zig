@@ -11,7 +11,7 @@ const strtod = @import("strtod.zig").strtod;
 /// fn strtold(base: *LibCBase, text: [*:0]const u8, end: ?*?[*:0]u8) c_longdouble
 /// ```
 ///
-/// SINCE: 1.0. LVO -324.
+/// SINCE: 1.0. LVO -348.
 ///
 /// INPUTS:
 /// - `text`: the string, as `strtod` reads one.

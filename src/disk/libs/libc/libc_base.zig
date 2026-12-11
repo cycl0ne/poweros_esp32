@@ -12,6 +12,9 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const _heap = @import("memory/_heap.zig");
 const _stream = @import("stdio/_stream.zig");
+const _time = @import("time/_time.zig");
+const _signal = @import("signal/_signal.zig");
+const _fd = @import("posix/_fd.zig");
 
 /// The library itself: on exec's list, opened by nobody directly.
 pub const RootBase = extern struct {
@@ -49,6 +52,18 @@ pub const LibCBase = extern struct {
     /// The streams open, the standard three among them:
     /// `stdio/_stream.zig`'s.
     streams: _stream.Streams = .{},
+    /// The zone, the clocks' device and library, and what `gmtime` and
+    /// `asctime` answer the address of: `time/_time.zig`'s.
+    time: _time.State = .{},
+    /// What each signal does, and the program's way out:
+    /// `signal/_signal.zig`'s.
+    signals: _signal.State = .{},
+    /// The descriptors open, and what POSIX's files keep for the opener:
+    /// `posix/_fd.zig`'s.
+    posix: _fd.Posix = .{},
+    /// What 1.1's wide characters, temporary files, `setenv` and
+    /// `at_quick_exit` keep: `context/_more.zig`'s.
+    more: @import("context/_more.zig").State = .{},
 };
 
 pub fn rootBase(lib: *exec.Library) *RootBase {

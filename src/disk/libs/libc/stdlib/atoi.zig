@@ -11,7 +11,7 @@ const strtol = @import("strtol.zig").strtol;
 /// fn atoi(base: *LibCBase, text: [*:0]const u8) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -308.
+/// SINCE: 1.0. LVO -332.
 ///
 /// INPUTS:
 /// - `text`: the string: white space, a sign or none, digits.

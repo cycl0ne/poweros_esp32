@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn memchr(base: *LibCBase, block: ?*const anyopaque, byte: c_int, length: usize) ?*anyopaque
 /// ```
 ///
-/// SINCE: 1.0. LVO -48.
+/// SINCE: 1.0. LVO -80.
 ///
 /// INPUTS:
 /// - `block`: the bytes to look through; null finds nothing.

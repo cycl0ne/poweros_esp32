@@ -15,7 +15,7 @@ const _number = @import("_number.zig");
 /// fn strtol(base: *LibCBase, text: [*:0]const u8, end: ?*?[*:0]u8, radix: c_int) c_long
 /// ```
 ///
-/// SINCE: 1.0. LVO -124.
+/// SINCE: 1.0. LVO -284.
 ///
 /// INPUTS:
 /// - `text`: the string: white space, a `+` or a `-`, and digits.

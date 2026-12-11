@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn srand(base: *LibCBase, seed: c_uint) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -148.
+/// SINCE: 1.0. LVO -308.
 ///
 /// INPUTS:
 /// - `seed`: where the sequence begins; any number, 0 too.

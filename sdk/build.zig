@@ -260,6 +260,29 @@ pub fn build(b: *std.Build) void {
         check.addFileArg(b.path(interface));
         test_step.dependOn(&check.step);
     }
+
+    // poweros-cc, the C compiler a Makefile is handed (tools/cc), and
+    // what it finds beside itself: the headers, elf2seg, and for each
+    // chip the SDK's start and the C names as an archive, with the
+    // chip's linker script.
+    const cc_step = b.step("cc", "Install poweros-cc, the C compiler for Makefiles, with its headers and each chip's start");
+    for ([_][]const u8{ "poweros-cc", "poweros-rv64-cc", "poweros-a64-cc", "poweros-a64v80-cc", "poweros-x64-cc", "poweros-ar", "poweros-ranlib" }) |name| {
+        cc_step.dependOn(&b.addInstallBinFile(b.path("tools/cc/poweros-cc"), name).step);
+    }
+    cc_step.dependOn(&b.addInstallArtifact(elf2seg, .{}).step);
+    cc_step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("include"), .install_dir = .prefix, .install_subdir = "include" }).step);
+    // The Zig that built the archives is the one that links with them.
+    cc_step.dependOn(&b.addInstallFileWithDir(b.addWriteFiles().add("zig", b.graph.zig_exe), .{ .custom = "lib/poweros" }, "zig").step);
+    for ([_]Chip{ .rv64sbi, .a64psci, .a64v80, .x64uefi }) |chip| {
+        const folder: std.Build.InstallDir = .{ .custom = b.fmt("lib/poweros/{s}", .{@tagName(chip)}) };
+        cc_step.dependOn(&b.addInstallArtifact(addCStart(b, sdk, chip), .{ .dest_dir = .{ .override = folder } }).step);
+        cc_step.dependOn(&b.addInstallFileWithDir(b.path(switch (chip) {
+            .rv64sbi => "program_rv64sbi.ld",
+            .a64psci, .a64v80 => "program_a64psci.ld",
+            .x64uefi => "program_x64uefi.ld",
+            else => unreachable,
+        }), folder, "program.ld").step);
+    }
 }
 
 /// A program's strings, from its catalog descriptor (`.cd`), as the module
@@ -544,4 +567,66 @@ fn addLoadFile(b: *std.Build, dep: *std.Build.Dependency, program: Program, c_st
     const convert = b.addRunArtifact(dep.artifact("elf2seg"));
     convert.addArtifactArg(exe);
     return convert.addOutputFileArg(b.fmt("{s}.seg", .{program.name}));
+}
+
+/// What `poweros-cc` links every C program with (`libpoweros_c.a`): the
+/// SDK's start and the C names of libc.library, built for `chip` as
+/// `addLoadFile` builds them into a C program of the tree's - the same
+/// roots, the same code model, the same C of the SDK's own. Keep the two
+/// alike.
+fn addCStart(b: *std.Build, sdk: *std.Build.Module, chip: Chip) *std.Build.Step.Compile {
+    const target = b.resolveTargetQuery(programTargetQuery(chip));
+    const optimize: std.builtin.OptimizeMode = .ReleaseSafe;
+    const code_model: std.builtin.CodeModel = switch (chip) {
+        .rv64sbi => .medany,
+        else => .small,
+    };
+    const red_zone: ?bool = if (chip == .x64uefi) false else null;
+    const pic: ?bool = if (chip == .x64uefi) true else null;
+    const own = b.createModule(.{
+        .root_source_file = b.path("libc/start.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    own.addImport("sdk", sdk);
+    const module = b.createModule(.{
+        .root_source_file = b.path("program.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    module.addImport("sdk", sdk);
+    module.addImport("program", own);
+    module.sanitize_c = .off;
+    module.stack_protector = false;
+    module.addIncludePath(b.path("include"));
+    const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ cFlags(chip), &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
+    module.addCSourceFile(.{ .file = b.path("libc/variadic.c"), .flags = sdk_flags });
+    module.addCSourceFile(.{ .file = b.path("libc/start.c"), .flags = sdk_flags });
+    const crt = b.createModule(.{
+        .root_source_file = b.path("libc/crt.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    crt.addImport("sdk", sdk);
+    own.addImport("crt", crt);
+    const library = b.addLibrary(.{ .linkage = .static, .name = "poweros_c", .root_module = module });
+    // A section for each function, so the linker keeps of the C names
+    // only the ones a program calls.
+    library.link_function_sections = true;
+    return library;
 }

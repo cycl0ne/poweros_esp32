@@ -12,7 +12,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strxfrm(base: *LibCBase, to: ?[*]u8, from: [*:0]const u8, count: usize) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -332.
+/// SINCE: 1.0. LVO -160.
 ///
 /// INPUTS:
 /// - `to`: where the new string goes; may be null when `count` is 0.

@@ -455,7 +455,10 @@ flowchart TB
     m_intelnet_device --> m_pci_library
     m_intelnet_device --> m_timer_device
     m_json_library --> m_dos_library
+    m_libc_library --> m_bsdsocket_library
     m_libc_library --> m_dos_library
+    m_libc_library --> m_timer_device
+    m_libc_library --> m_unicode_library
     m_locale_library --> m_dos_library
     m_locale_library --> m_unicode_library
     m_media_library --> m_compression_library

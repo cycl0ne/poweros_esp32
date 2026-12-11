@@ -14,7 +14,7 @@ const fseek = @import("fseek.zig").fseek;
 /// fn rewind(base: *LibCBase, stream: *libc.FILE) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -348.
+/// SINCE: 1.0. LVO -460.
 ///
 /// INPUTS:
 /// - `stream`: the stream.

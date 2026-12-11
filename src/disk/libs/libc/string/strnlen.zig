@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strnlen(base: *LibCBase, text: [*]const u8, most: usize) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -60.
+/// SINCE: 1.0. LVO -92.
 ///
 /// INPUTS:
 /// - `text`: the bytes, with a NUL among the first `most` or without.

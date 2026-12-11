@@ -14,7 +14,7 @@ const _stream = @import("_stream.zig");
 /// fn fwrite(base: *LibCBase, items: ?*const anyopaque, size: usize, count: usize, stream: *libc.FILE) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -172.
+/// SINCE: 1.0. LVO -384.
 ///
 /// INPUTS:
 /// - `items`: the bytes: `count` times `size` of them. Null writes

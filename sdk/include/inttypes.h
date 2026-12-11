@@ -10,12 +10,17 @@
  * imaxabs and imaxdiv are libc.library's strtol, strtoul, labs and ldiv
  * under a second name.
  *
- * There is no scanf yet, and so no SCN macro.
+ * scanf's letters (SCN..., 1.1) are printf's: the compiler's macro for
+ * a type names the length that type has - "hhd", "hd", "d", "ld" -, and
+ * scanf reads its lengths as printf does. wcstoimax and wcstoumax are
+ * the library's wcstol and wcstoul under a second name.
  */
 #ifndef _INTTYPES_H
 #define _INTTYPES_H
 
 #include <stdint.h>
+#define __need_wchar_t
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +32,8 @@ intmax_t imaxabs(intmax_t n);
 imaxdiv_t imaxdiv(intmax_t numerator, intmax_t denominator);
 intmax_t strtoimax(const char *__restrict text, char **__restrict end, int radix);
 uintmax_t strtoumax(const char *__restrict text, char **__restrict end, int radix);
+intmax_t wcstoimax(const wchar_t *__restrict text, wchar_t **__restrict end, int radix);
+uintmax_t wcstoumax(const wchar_t *__restrict text, wchar_t **__restrict end, int radix);
 
 #ifdef __cplusplus
 }
@@ -120,5 +127,76 @@ uintmax_t strtoumax(const char *__restrict text, char **__restrict end, int radi
 #define PRIuPTR     __UINTPTR_FMTu__
 #define PRIxPTR     __UINTPTR_FMTx__
 #define PRIXPTR     __UINTPTR_FMTX__
+
+#define SCNd8       __INT8_FMTd__
+#define SCNi8       __INT8_FMTi__
+#define SCNo8       __UINT8_FMTo__
+#define SCNu8       __UINT8_FMTu__
+#define SCNx8       __UINT8_FMTx__
+#define SCNd16      __INT16_FMTd__
+#define SCNi16      __INT16_FMTi__
+#define SCNo16      __UINT16_FMTo__
+#define SCNu16      __UINT16_FMTu__
+#define SCNx16      __UINT16_FMTx__
+#define SCNd32      __INT32_FMTd__
+#define SCNi32      __INT32_FMTi__
+#define SCNo32      __UINT32_FMTo__
+#define SCNu32      __UINT32_FMTu__
+#define SCNx32      __UINT32_FMTx__
+#define SCNd64      __INT64_FMTd__
+#define SCNi64      __INT64_FMTi__
+#define SCNo64      __UINT64_FMTo__
+#define SCNu64      __UINT64_FMTu__
+#define SCNx64      __UINT64_FMTx__
+#define SCNdLEAST8  __INT_LEAST8_FMTd__
+#define SCNiLEAST8  __INT_LEAST8_FMTi__
+#define SCNoLEAST8  __UINT_LEAST8_FMTo__
+#define SCNuLEAST8  __UINT_LEAST8_FMTu__
+#define SCNxLEAST8  __UINT_LEAST8_FMTx__
+#define SCNdLEAST16 __INT_LEAST16_FMTd__
+#define SCNiLEAST16 __INT_LEAST16_FMTi__
+#define SCNoLEAST16 __UINT_LEAST16_FMTo__
+#define SCNuLEAST16 __UINT_LEAST16_FMTu__
+#define SCNxLEAST16 __UINT_LEAST16_FMTx__
+#define SCNdLEAST32 __INT_LEAST32_FMTd__
+#define SCNiLEAST32 __INT_LEAST32_FMTi__
+#define SCNoLEAST32 __UINT_LEAST32_FMTo__
+#define SCNuLEAST32 __UINT_LEAST32_FMTu__
+#define SCNxLEAST32 __UINT_LEAST32_FMTx__
+#define SCNdLEAST64 __INT_LEAST64_FMTd__
+#define SCNiLEAST64 __INT_LEAST64_FMTi__
+#define SCNoLEAST64 __UINT_LEAST64_FMTo__
+#define SCNuLEAST64 __UINT_LEAST64_FMTu__
+#define SCNxLEAST64 __UINT_LEAST64_FMTx__
+#define SCNdFAST8   __INT_FAST8_FMTd__
+#define SCNiFAST8   __INT_FAST8_FMTi__
+#define SCNoFAST8   __UINT_FAST8_FMTo__
+#define SCNuFAST8   __UINT_FAST8_FMTu__
+#define SCNxFAST8   __UINT_FAST8_FMTx__
+#define SCNdFAST16  __INT_FAST16_FMTd__
+#define SCNiFAST16  __INT_FAST16_FMTi__
+#define SCNoFAST16  __UINT_FAST16_FMTo__
+#define SCNuFAST16  __UINT_FAST16_FMTu__
+#define SCNxFAST16  __UINT_FAST16_FMTx__
+#define SCNdFAST32  __INT_FAST32_FMTd__
+#define SCNiFAST32  __INT_FAST32_FMTi__
+#define SCNoFAST32  __UINT_FAST32_FMTo__
+#define SCNuFAST32  __UINT_FAST32_FMTu__
+#define SCNxFAST32  __UINT_FAST32_FMTx__
+#define SCNdFAST64  __INT_FAST64_FMTd__
+#define SCNiFAST64  __INT_FAST64_FMTi__
+#define SCNoFAST64  __UINT_FAST64_FMTo__
+#define SCNuFAST64  __UINT_FAST64_FMTu__
+#define SCNxFAST64  __UINT_FAST64_FMTx__
+#define SCNdMAX     __INTMAX_FMTd__
+#define SCNiMAX     __INTMAX_FMTi__
+#define SCNoMAX     __UINTMAX_FMTo__
+#define SCNuMAX     __UINTMAX_FMTu__
+#define SCNxMAX     __UINTMAX_FMTx__
+#define SCNdPTR     __INTPTR_FMTd__
+#define SCNiPTR     __INTPTR_FMTi__
+#define SCNoPTR     __UINTPTR_FMTo__
+#define SCNuPTR     __UINTPTR_FMTu__
+#define SCNxPTR     __UINTPTR_FMTx__
 
 #endif /* _INTTYPES_H */

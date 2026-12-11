@@ -12,7 +12,7 @@ const strtok_r = @import("strtok_r.zig").strtok_r;
 /// fn strtok(base: *LibCBase, text: ?[*:0]u8, separators: [*:0]const u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -328.
+/// SINCE: 1.0. LVO -156.
 ///
 /// INPUTS:
 /// - `text`: the string to cut, for its first token; null to go on with

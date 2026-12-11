@@ -15,7 +15,7 @@ const _stream = @import("_stream.zig");
 /// fn fgets(base: *LibCBase, buffer: [*]u8, size: c_int, stream: *libc.FILE) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -180.
+/// SINCE: 1.0. LVO -392.
 ///
 /// INPUTS:
 /// - `buffer`: where the line goes.

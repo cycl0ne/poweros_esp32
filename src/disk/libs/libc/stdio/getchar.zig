@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn getchar(base: *LibCBase) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -344.
+/// SINCE: 1.0. LVO -456.
 ///
 /// INPUTS:
 /// None.

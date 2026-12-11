@@ -11,7 +11,7 @@ const _heap = @import("_heap.zig");
 /// fn free(base: *LibCBase, block: ?*anyopaque) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -44.
+/// SINCE: 1.0. LVO -68.
 ///
 /// INPUTS:
 /// - `block`: a block of `malloc`, `calloc`, `realloc` or `strdup`, of

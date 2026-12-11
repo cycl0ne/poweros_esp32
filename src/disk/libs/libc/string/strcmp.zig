@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strcmp(base: *LibCBase, a: [*:0]const u8, b: [*:0]const u8) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -80.
+/// SINCE: 1.0. LVO -112.
 ///
 /// INPUTS:
 /// - `a`: the first string.

@@ -12,7 +12,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strncpy(base: *LibCBase, to: [*]u8, from: [*:0]const u8, count: usize) [*]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -68.
+/// SINCE: 1.0. LVO -100.
 ///
 /// INPUTS:
 /// - `to`: where the copy goes: room for `count` bytes.

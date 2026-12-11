@@ -74,8 +74,18 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return libc.EXIT_FAILURE;
     };
     defer sys.CloseLibrary(lib);
+    // The stubs jump through the table this SDK has: an older library
+    // has fewer calls, and others behind the same places.
+    if (lib.version == 1 and lib.revision < libc.REVISION) {
+        sdk.exec.kprintf(sys, "a C program built for %s 1.%ld cannot run on 1.%ld\n", .{ libc.LIBCNAME, @as(usize, libc.REVISION), @as(usize, lib.revision) });
+        return libc.EXIT_FAILURE;
+    }
     const base: *stubs.LibCBase = @ptrCast(lib);
     stubs.use(base);
+    // The way out, for a signal's default action (libc.library 1.1).
+    base.libc_way_out(&_Exit);
+    // POSIX's paths, for a program that defines `__posix_paths` (1.2).
+    if (posixPaths()) _ = base.libc_posix_paths(1);
 
     run.argv = base.libc_arguments(args, len, &run.argc) orelse {
         base.libc_complain("no memory for the arguments");
@@ -95,6 +105,12 @@ fn stackSize() u32 {
     const named = @extern(*const c_ulong, .{ .name = "__stack_size", .visibility = .hidden, .relocation = .pcrel }).*;
     if (named == 0) return libc.stack_default;
     return @intCast(@min(named, 0xFFFF_FFFF));
+}
+
+/// Whether the program defines `int __posix_paths` as not 0: `start.c`
+/// has the 0 of a program that says nothing.
+fn posixPaths() bool {
+    return @extern(*const c_int, .{ .name = "__posix_paths", .visibility = .hidden, .relocation = .pcrel }).* != 0;
 }
 
 /// What `NewStackRun` runs: on the new stack, and returning from it
@@ -131,6 +147,9 @@ export fn _Exit(code: c_int) callconv(.c) noreturn {
 /// `stdlib.h`: ends the program at once as one that failed, with a line
 /// on the standard error stream.
 export fn abort() callconv(.c) noreturn {
+    // SIGABRT first: its default action is this very end, and does not
+    // come back. A handler that does come back changes nothing.
+    _ = stubs.base.raise(libc.SIGABRT);
     stubs.base.libc_complain("aborted");
     _Exit(libc.EXIT_FAILURE);
 }
@@ -141,4 +160,13 @@ export fn abort() callconv(.c) noreturn {
 export fn __assert_fail(expression: [*:0]const u8, file: [*:0]const u8, line: c_uint, function: ?[*:0]const u8) callconv(.c) noreturn {
     stubs.base.libc_assertion(expression, file, line, function);
     _Exit(libc.EXIT_FAILURE);
+}
+
+/// `stdlib.h`: ends the program with `code` for the shell, the handlers
+/// of `at_quick_exit` called first, last registered first
+/// (`libc_quick_exit_handlers`), and none of `atexit`'s. The streams are
+/// written out all the same, as `_Exit` has it.
+export fn quick_exit(code: c_int) callconv(.c) noreturn {
+    stubs.base.libc_quick_exit_handlers();
+    _Exit(code);
 }

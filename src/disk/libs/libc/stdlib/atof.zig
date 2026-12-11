@@ -11,7 +11,7 @@ const strtod = @import("strtod.zig").strtod;
 /// fn atof(base: *LibCBase, text: [*:0]const u8) f64
 /// ```
 ///
-/// SINCE: 1.0. LVO -316.
+/// SINCE: 1.0. LVO -340.
 ///
 /// INPUTS:
 /// - `text`: the string, as `strtod` reads one.

@@ -14,7 +14,7 @@ const _stream = @import("_stream.zig");
 /// fn fflush(base: *LibCBase, stream: ?*libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -164.
+/// SINCE: 1.0. LVO -376.
 ///
 /// INPUTS:
 /// - `stream`: the stream; null for every stream the opener has, the

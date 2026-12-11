@@ -156,6 +156,10 @@ comptime {
 fn checkAlignment(comptime Namespace: type, comptime depth: u32) void {
     if (depth > 4) return;
     for (@typeInfo(Namespace).@"struct".decls) |d| {
+        // libc.library's structures are C's own (`struct stat`, `struct
+        // flock`), laid out as a C compiler lays them out, and the
+        // library is on the 64-bit machines alone: not the chip's.
+        if (depth == 0 and @import("std").mem.eql(u8, d.name, "libc")) continue;
         const value = @field(Namespace, d.name);
         if (@TypeOf(value) != type) continue;
         switch (@typeInfo(value)) {

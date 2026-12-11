@@ -12,7 +12,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn strerror(base: *LibCBase, code: c_int) [*:0]const u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -120.
+/// SINCE: 1.0. LVO -152.
 ///
 /// INPUTS:
 /// - `code`: an errno value, one of `E*`, or 0.

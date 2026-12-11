@@ -13,7 +13,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strtok_r(base: *LibCBase, text: ?[*:0]u8, separators: [*:0]const u8, state: *?[*:0]u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -112.
+/// SINCE: 1.0. LVO -144.
 ///
 /// INPUTS:
 /// - `text`: the string to cut, on the first call; null on every call

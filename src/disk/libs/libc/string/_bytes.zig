@@ -38,3 +38,9 @@ pub const Set = struct {
         return set.bits[byte >> 3] & (@as(u8, 1) << @intCast(byte & 7)) != 0;
     }
 };
+
+/// A byte with ASCII's capitals made small letters, as `tolower` in the
+/// "C" locale makes them; any other byte as it is.
+pub fn lowerOf(byte: u8) u8 {
+    return if (byte >= 'A' and byte <= 'Z') byte + ('a' - 'A') else byte;
+}

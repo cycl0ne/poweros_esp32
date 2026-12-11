@@ -15,7 +15,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn ungetc(base: *LibCBase, byte: c_int, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -192.
+/// SINCE: 1.0. LVO -404.
 ///
 /// INPUTS:
 /// - `byte`: the byte, of which the low 8 bits are kept; EOF pushes

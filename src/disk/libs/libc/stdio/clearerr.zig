@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn clearerr(base: *LibCBase, stream: *libc.FILE) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -212.
+/// SINCE: 1.0. LVO -424.
 ///
 /// INPUTS:
 /// - `stream`: the stream.

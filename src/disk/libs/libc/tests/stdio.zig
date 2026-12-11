@@ -559,8 +559,9 @@ test "libc: a format asks a long double as one, takes a NUL byte and a null stri
     // %#g of a number that rounds up into the next power of ten keeps
     // its zeros, as C says; glibc prints "1.e+06" here.
     try expectText(lb, "1.00000e+06 1.00000", "%#g %#g", &.{ dbl(999999.9999999998), dbl(0.9999999999999999) });
-    // `l` before a byte or a string changes nothing, for now.
-    try expectText(lb, "A hello", "%lc %ls", &.{ int('A'), str("hello") });
+    // `l` before a byte or a string asks a wide character and a wide
+    // string, from 1.1 (tests/wchar.zig has the rest of them).
+    try expectText(lb, "A hello", "%lc %ls", &.{ int('A'), at(@constCast(&[_:0]libc.wchar_t{ 'h', 'e', 'l', 'l', 'o' })) });
     // A NUL is a byte of the text like any other.
     {
         var list = List{ .args = &.{int(0)} };
@@ -949,7 +950,7 @@ test "libc: a stream opened with \"+\" is read and written, and a mode that is n
     try testing.expect(lb.fopen("NOWHERE:file", "w") == null);
     try testing.expect(takeErrno(lb) != 0);
 
-    const refused = [_][*:0]const u8{ "", "x", "rw", "r++", "rbb", "wx", "+r", "br", "R", "r ", "a+bx", "w+b+" };
+    const refused = [_][*:0]const u8{ "", "x", "rw", "r++", "rbb", "rx", "wxx", "+r", "br", "R", "r ", "a+bx", "w+b+" };
     for (refused) |mode| {
         try testing.expect(lb.fopen("WORK:both", mode) == null);
         try testing.expectEqual(libc.EINVAL, takeErrno(lb));
@@ -1016,14 +1017,11 @@ test "libc: fseek and ftell agree with what was written, read ahead and pushed b
     try testing.expectEqual(@as(c_long, 100), lb.ftell(f));
     try testing.expectEqual(@as(c_int, 0), lb.fseek(f, -100, libc.SEEK_CUR));
     try testing.expectEqual(@as(c_long, 0), lb.ftell(f));
-    // No place past the end or before the start, and no fourth way:
-    // the stream stays where it is.
+    // No place before the start, and no fourth way: the stream stays
+    // where it is. (A place past the end: tests/stdio_more.zig, since
+    // 1.1 grows the file of a stream that may be written.)
     _ = takeErrno(lb);
-    try testing.expectEqual(@as(c_int, -1), lb.fseek(f, 101, libc.SEEK_SET));
-    try testing.expectEqual(libc.EINVAL, takeErrno(lb));
     try testing.expectEqual(@as(c_int, -1), lb.fseek(f, -1, libc.SEEK_SET));
-    try testing.expectEqual(libc.EINVAL, takeErrno(lb));
-    try testing.expectEqual(@as(c_int, -1), lb.fseek(f, 1, libc.SEEK_END));
     try testing.expectEqual(libc.EINVAL, takeErrno(lb));
     try testing.expectEqual(@as(c_int, -1), lb.fseek(f, 0, 7));
     try testing.expectEqual(libc.EINVAL, takeErrno(lb));

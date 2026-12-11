@@ -17,7 +17,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn libc_print_stream(base: *LibCBase, stream: *libc.FILE, format: [*:0]const u8, arguments: *libc.Arguments) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -228.
+/// SINCE: 1.0. LVO -440.
 ///
 /// INPUTS:
 /// - `stream`: a stream that may be written.
@@ -32,7 +32,10 @@ const _errno = @import("../context/_errno.zig");
 /// mark set and errno saying why: EBADF for a stream that may not be
 /// written or has no handle - no argument is asked for then -,
 /// otherwise what dos failed with. -1 with errno EOVERFLOW for a text
-/// longer than INT_MAX bytes, of which the beginning was written.
+/// longer than INT_MAX bytes, of which the beginning was written. -1
+/// with errno EILSEQ when `%lc` or `%ls` is handed a number that is no
+/// character (1.1); what stands before that directive was written, and
+/// the stream's error mark is not set.
 ///
 /// BEHAVIOR:
 /// C's `vfprintf`. The text is what `libc_print_buffer` makes of the
@@ -53,8 +56,9 @@ const _errno = @import("../context/_errno.zig");
 /// floating-point number, and no memory beyond it.
 ///
 /// BUGS:
-/// Those of `libc_print_buffer`: `%lc` and `%ls` are `%c` and `%s`, and
-/// a `long double` is printed as the double it was handed over as.
+/// That of `libc_print_buffer`: a `long double` is printed as the
+/// double it was handed over as. (Until 1.1 `%lc` and `%ls` were `%c`
+/// and `%s`.)
 ///
 /// SEE ALSO:
 /// `libc_print_buffer`, `fwrite`, `fflush`
@@ -65,6 +69,10 @@ pub fn libc_print_stream(base: *LibCBase, stream: *libc.FILE, format: [*:0]const
     _format.format(&out.sink, format, arguments);
     out.flush();
     if (out.sink.failed) return -1;
+    if (out.sink.illegal) {
+        _errno.set(base, libc.EILSEQ);
+        return -1;
+    }
     if (out.sink.overflow) {
         _errno.set(base, libc.EOVERFLOW);
         return -1;

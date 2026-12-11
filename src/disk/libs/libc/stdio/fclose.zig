@@ -6,6 +6,8 @@ const libc = sdk.libc;
 const LibCBase = @import("../libc_base.zig").LibCBase;
 const _stream = @import("_stream.zig");
 const _errno = @import("../context/_errno.zig");
+const _fd = @import("../posix/_fd.zig");
+const _temporary = @import("_temporary.zig");
 
 /// A stream written out and closed; 0, or EOF when the last write
 /// failed.
@@ -15,7 +17,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn fclose(base: *LibCBase, stream: ?*libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -160.
+/// SINCE: 1.0. LVO -372.
 ///
 /// INPUTS:
 /// - `stream`: a stream of `fopen`, or one of the opener's standard
@@ -30,12 +32,14 @@ const _errno = @import("../context/_errno.zig");
 /// BEHAVIOR:
 /// A stream of `fopen` is taken off the opener's list, its file closed
 /// by dos's `Close`, which writes the waiting bytes out first, and its
-/// memory freed. Bytes pushed back and read ahead are dropped.
+/// memory freed. Bytes pushed back and read ahead are dropped. The file
+/// of a stream `tmpfile` made is deleted once it is closed.
 ///
 /// A standard stream is written out and has no handle from then on, so
 /// that every later call on it fails with EBADF. Its handle is the
 /// process's and stays open; if `setvbuf` changed how it buffers, it
-/// buffers as before again.
+/// buffers as before again. A file `freopen` put under a standard
+/// stream is the library's own, and is closed.
 ///
 /// CONTEXT:
 /// - Waits: yes: for the file's handler.
@@ -61,6 +65,12 @@ pub fn fclose(base: *LibCBase, stream: ?*libc.FILE) callconv(.c) c_int {
         return libc.EOF;
     };
     const one = _stream.of(file);
+    const temporary = _temporary.take(base, one);
+    if (_fd.streamCloses(base, one)) |done| {
+        if (temporary) |entry| _temporary.remove(base, entry);
+        return if (done) 0 else libc.EOF;
+    }
     const closed = if (_stream.isStandard(base, one)) _stream.closeStandard(base, one) else _stream.closeOpened(base, one);
+    if (temporary) |entry| _temporary.remove(base, entry);
     return if (closed) 0 else libc.EOF;
 }

@@ -67,10 +67,39 @@ pub fn alloc(base: *LibCBase, size: usize) ?[*]u8 {
     return block;
 }
 
-/// A block of `alloc` given back.
+/// A block of `alloc` or `allocAligned` given back.
 pub fn release(base: *LibCBase, block: [*]u8) void {
     const header = headerOf(block).*;
+    if (header.raw & aligned_mark != 0) {
+        base.sys_base.FreePooled(base.heap.pool, @ptrFromInt(header.raw & ~aligned_mark), lengthOf(block).*);
+        return;
+    }
     base.sys_base.FreePooled(base.heap.pool, @ptrFromInt(header.raw), header.size + overhead);
+}
+
+/// Set in `Header.raw` of a block of `allocAligned`: the pool's block is
+/// as long as the word in front of the header says, not `size` and
+/// `overhead`. The pool's own blocks begin at even addresses.
+const aligned_mark: usize = 1;
+
+/// Where a block of `allocAligned` keeps its pool block's length.
+fn lengthOf(block: [*]u8) *usize {
+    return @ptrFromInt(@intFromPtr(block) - @sizeOf(Header) - @sizeOf(usize));
+}
+
+/// `size` bytes at an address that is a multiple of `to`, a power of
+/// two; null when there are none, or the two are too large to ask for.
+/// The block is one of the heap's like any other: `release` and `resize`
+/// take it, and a block `resize` moves is aligned to `alignment` alone.
+pub fn allocAligned(base: *LibCBase, size: usize, to: usize) ?[*]u8 {
+    if (to <= alignment) return alloc(base, size);
+    const front = @sizeOf(Header) + @sizeOf(usize);
+    const length = std.math.add(usize, size, front + to) catch return null;
+    const raw = base.sys_base.AllocPooled(base.heap.pool, length) orelse return null;
+    const block: [*]u8 = @ptrFromInt(std.mem.alignForward(usize, @intFromPtr(raw) + front, to));
+    headerOf(block).* = .{ .raw = @intFromPtr(raw) | aligned_mark, .size = size };
+    lengthOf(block).* = length;
+    return block;
 }
 
 /// How many bytes a block was asked with.

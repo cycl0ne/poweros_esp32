@@ -11,7 +11,7 @@ const _class = @import("_class.zig");
 /// fn iscntrl(base: *LibCBase, character: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -248.
+/// SINCE: 1.0. LVO -240.
 ///
 /// INPUTS:
 /// - `character`: a byte's value, 0 to 255, or `EOF`.

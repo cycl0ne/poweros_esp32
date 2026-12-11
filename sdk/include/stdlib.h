@@ -22,13 +22,30 @@
  * A program that wants more stack than 256 KiB for main defines
  * `unsigned long __stack_size` with the size in bytes.
  *
- * Not here yet: system, the multibyte calls (mblen, mbstowcs ...),
- * quick_exit and aligned_alloc. The numbers are sdk/libs/libc/libc.zig's.
+ * From libc.library 1.1:
+ * - system runs a command line by dos's shell and answers its return
+ *   code; system(NULL) is 1.
+ * - setenv, unsetenv and putenv change the program's own variables -
+ *   the ones the shell's `Set` makes, which a command started by system
+ *   is handed -, and getenv follows them. What a program changed is put
+ *   back when it ends: it runs on its shell's process, and is not to
+ *   leave its variables there. Names know no case, as dos has it.
+ *   putenv copies its string.
+ * - The multibyte calls read and write UTF-8, the one encoding there
+ *   is: MB_CUR_MAX is 4 (wchar.h has the rest of them).
+ * - aligned_alloc's and posix_memalign's blocks are free's and
+ *   realloc's like any other.
+ * - quick_exit is the program's start, as exit is: at_quick_exit takes
+ *   32 functions, which it has called last first, and none of atexit's;
+ *   the streams are written out all the same, as _Exit has it.
+ *
+ * The numbers are sdk/libs/libc/libc.zig's.
  */
 #ifndef _STDLIB_H
 #define _STDLIB_H
 
 #define __need_size_t
+#define __need_wchar_t
 #define __need_NULL
 #include <stddef.h>
 
@@ -38,6 +55,9 @@ extern "C" {
 
 #define EXIT_SUCCESS    0
 #define EXIT_FAILURE    20
+
+/* The most bytes a multibyte character takes: UTF-8's 4. */
+#define MB_CUR_MAX      ((size_t)4)
 
 #define RAND_MAX        0x7FFFFFFF
 
@@ -81,6 +101,31 @@ int atexit(void (*handler)(void));
 __attribute__((__noreturn__)) void exit(int code);
 __attribute__((__noreturn__)) void _Exit(int code);
 __attribute__((__noreturn__)) void abort(void);
+
+/* libc.library 1.1. */
+int system(const char *command);
+int setenv(const char *name, const char *value, int overwrite);
+int unsetenv(const char *name);
+int putenv(char *text);
+
+void *aligned_alloc(size_t alignment, size_t size);
+int posix_memalign(void **block, size_t alignment, size_t size);
+
+int at_quick_exit(void (*handler)(void));
+__attribute__((__noreturn__)) void quick_exit(int code);
+
+int mblen(const char *text, size_t most);
+int mbtowc(wchar_t *__restrict to, const char *__restrict text, size_t most);
+int wctomb(char *to, wchar_t character);
+size_t mbstowcs(wchar_t *__restrict to, const char *__restrict from, size_t count);
+size_t wcstombs(char *__restrict to, const wchar_t *__restrict from, size_t count);
+
+/* POSIX (libc.library 1.2): a file made and opened under a name made
+ * from a template that ends in "XXXXXX", and the whole name of a file
+ * that is there - in `resolved`, PATH_MAX bytes, or in a block of
+ * malloc's for null. */
+int mkstemp(char *name_template);
+char *realpath(const char *__restrict path, char *__restrict resolved);
 
 #ifdef __cplusplus
 }

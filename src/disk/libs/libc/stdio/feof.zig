@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn feof(base: *LibCBase, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -204.
+/// SINCE: 1.0. LVO -416.
 ///
 /// INPUTS:
 /// - `stream`: the stream.

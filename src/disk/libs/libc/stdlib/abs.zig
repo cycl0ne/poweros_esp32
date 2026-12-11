@@ -10,7 +10,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn abs(base: *LibCBase, number: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -292.
+/// SINCE: 1.0. LVO -316.
 ///
 /// INPUTS:
 /// - `number`: the number.

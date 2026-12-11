@@ -15,7 +15,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strdup(base: *LibCBase, text: [*:0]const u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -116.
+/// SINCE: 1.0. LVO -148.
 ///
 /// INPUTS:
 /// - `text`: the string to copy.

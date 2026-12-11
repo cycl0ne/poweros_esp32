@@ -11,7 +11,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn libc_exit_handlers(base: *LibCBase) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -360.
+/// SINCE: 1.0. LVO -36.
 ///
 /// INPUTS:
 /// None.

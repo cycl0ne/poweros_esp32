@@ -14,7 +14,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn bsearch(base: *LibCBase, key: *const anyopaque, items: ?*const anyopaque, count: usize, size: usize, compare: libc.CompareFn) ?*anyopaque
 /// ```
 ///
-/// SINCE: 1.0. LVO -140.
+/// SINCE: 1.0. LVO -300.
 ///
 /// INPUTS:
 /// - `key`: what is looked for. It need not be an item: `compare` is all

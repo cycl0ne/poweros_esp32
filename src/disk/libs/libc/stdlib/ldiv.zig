@@ -12,7 +12,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn ldiv(base: *LibCBase, numerator: c_long, denominator: c_long) libc.ldiv_t
 /// ```
 ///
-/// SINCE: 1.0. LVO -304.
+/// SINCE: 1.0. LVO -328.
 ///
 /// INPUTS:
 /// - `numerator`: the number divided.

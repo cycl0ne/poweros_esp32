@@ -14,7 +14,7 @@ const _stream = @import("_stream.zig");
 /// fn fputs(base: *LibCBase, text: [*:0]const u8, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -188.
+/// SINCE: 1.0. LVO -400.
 ///
 /// INPUTS:
 /// - `text`: the string.

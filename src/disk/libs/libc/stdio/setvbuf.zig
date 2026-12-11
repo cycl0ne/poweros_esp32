@@ -18,7 +18,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn setvbuf(base: *LibCBase, stream: *libc.FILE, buffer: ?[*]u8, mode: c_int, size: usize) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -216.
+/// SINCE: 1.0. LVO -428.
 ///
 /// INPUTS:
 /// - `stream`: the stream, before anything was read from it or written

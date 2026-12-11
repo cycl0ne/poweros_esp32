@@ -13,7 +13,7 @@ const _class = @import("_class.zig");
 /// fn isprint(base: *LibCBase, character: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -264.
+/// SINCE: 1.0. LVO -256.
 ///
 /// INPUTS:
 /// - `character`: a byte's value, 0 to 255, or `EOF`.

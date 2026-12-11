@@ -11,4 +11,15 @@ test {
     _ = @import("tests/string.zig");
     _ = @import("tests/stdlib.zig");
     _ = @import("tests/stdio.zig");
+    _ = @import("tests/math.zig");
+    _ = @import("tests/time.zig");
+    _ = @import("tests/signal.zig");
+    _ = @import("tests/posix.zig");
+    _ = @import("tests/socket.zig");
+    _ = @import("tests/string_more.zig");
+    _ = @import("tests/stdio_more.zig");
+    _ = @import("tests/stdlib_more.zig");
+    _ = @import("tests/wchar.zig");
+    _ = @import("tests/scan.zig");
+    _ = @import("tests/together.zig");
 }

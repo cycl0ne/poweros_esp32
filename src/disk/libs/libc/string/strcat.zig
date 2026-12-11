@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strcat(base: *LibCBase, to: [*:0]u8, from: [*:0]const u8) [*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -72.
+/// SINCE: 1.0. LVO -104.
 ///
 /// INPUTS:
 /// - `to`: the string added to, in a buffer with room for both strings

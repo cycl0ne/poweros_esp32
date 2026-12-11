@@ -176,6 +176,13 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const libc_test_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/libc/tests.zig"), .target = b.graph.host });
     libc_test_mod.addImport("sdk", sdk);
     libc_test_mod.addImport("host_rom", host_rom);
+    // bsdsocket.library, which libc.library's sockets stand on: their
+    // tests make the stack from its ROM tag and talk over its loopback
+    // interface. A module of its own, since a file belongs to one.
+    const libc_bsdsocket_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/bsdsocket/bsdsocket_init.zig"), .target = b.graph.host });
+    libc_bsdsocket_mod.addImport("sdk", sdk);
+    libc_bsdsocket_mod.addImport("host_rom", host_rom);
+    libc_test_mod.addImport("bsdsocket_library", libc_bsdsocket_mod);
     const run_libc_tests = b.addRunArtifact(b.addTest(.{ .root_module = libc_test_mod }));
     b.step("test-libc", "Run libc.library's host tests alone").dependOn(&run_libc_tests.step);
     test_step.dependOn(&run_libc_tests.step);

@@ -23,7 +23,7 @@ const _number = @import("_number.zig");
 /// fn strtod(base: *LibCBase, text: [*:0]const u8, end: ?*?[*:0]u8) f64
 /// ```
 ///
-/// SINCE: 1.0. LVO -132.
+/// SINCE: 1.0. LVO -292.
 ///
 /// INPUTS:
 /// - `text`: the string: white space, a `+` or a `-`, and a number in

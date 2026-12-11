@@ -12,7 +12,7 @@ const LibCBase = @import("../libc_base.zig").LibCBase;
 /// fn atexit(base: *LibCBase, handler: libc.ExitFn) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -356.
+/// SINCE: 1.0. LVO -32.
 ///
 /// INPUTS:
 /// - `handler`: the function.

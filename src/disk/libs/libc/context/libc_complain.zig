@@ -13,7 +13,7 @@ const _stream = @import("../stdio/_stream.zig");
 /// fn libc_complain(base: *LibCBase, text: [*:0]const u8) void
 /// ```
 ///
-/// SINCE: 1.0. LVO -364.
+/// SINCE: 1.0. LVO -40.
 ///
 /// INPUTS:
 /// - `text`: what to say, without a newline.

@@ -13,7 +13,7 @@ const _stream = @import("_stream.zig");
 /// fn ferror(base: *LibCBase, stream: *libc.FILE) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -208.
+/// SINCE: 1.0. LVO -420.
 ///
 /// INPUTS:
 /// - `stream`: the stream.

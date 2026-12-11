@@ -15,7 +15,7 @@ const _errno = @import("../context/_errno.zig");
 /// fn calloc(base: *LibCBase, count: usize, size: usize) ?*anyopaque
 /// ```
 ///
-/// SINCE: 1.0. LVO -36.
+/// SINCE: 1.0. LVO -60.
 ///
 /// INPUTS:
 /// - `count`: how many items.

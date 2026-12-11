@@ -14,7 +14,7 @@ const _stream = @import("_stream.zig");
 /// fn puts(base: *LibCBase, text: [*:0]const u8) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -336.
+/// SINCE: 1.0. LVO -448.
 ///
 /// INPUTS:
 /// - `text`: the string.

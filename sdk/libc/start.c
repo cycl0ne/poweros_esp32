@@ -25,6 +25,14 @@
 
 __attribute__((__weak__)) unsigned long __stack_size = 0;
 
+/* POSIX's paths: a program that wants "/Work/dir/file", "/tmp" and
+ * "/dev/null" instead of PowerOS's own paths defines
+ *
+ *     int __posix_paths = 1;
+ *
+ * in any of its files (unistd.h says what that changes). */
+__attribute__((__weak__)) int __posix_paths = 0;
+
 int __libc_catch(jmp_buf leave, void (*code)(void))
 {
     if (setjmp(leave) != 0) return 1;

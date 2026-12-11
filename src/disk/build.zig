@@ -368,6 +368,27 @@ pub const c_programs = [_]CProgram{
     .{ .disk = "c/test/cstdio", .sources = &.{"c/test/cstdio/cstdio.c"}, .name = "cstdio" },
     // Every kind of argument through `...` and a va_list.
     .{ .disk = "c/test/cprintf", .sources = &.{"c/test/cprintf/cprintf.c"}, .name = "cprintf" },
+    // libc.library 1.1: math.h in its three forms; time.h, sys/time.h and
+    // locale.h; signal.h, a way of ending in each run.
+    .{ .disk = "c/test/cmath", .sources = &.{"c/test/cmath/cmath.c"}, .name = "cmath" },
+    .{ .disk = "c/test/ctime", .sources = &.{"c/test/ctime/ctime.c"}, .name = "ctime" },
+    .{ .disk = "c/test/csignal", .sources = &.{"c/test/csignal/csignal.c"}, .name = "csignal" },
+    // POSIX's files (libc.library 1.2): descriptors, stat, directories,
+    // links, record locks, and POSIX's paths - switched on by a call,
+    // and by a program that defines __posix_paths.
+    .{ .disk = "c/test/cposix", .sources = &.{"c/test/cposix/cposix.c"}, .name = "cposix" },
+    .{ .disk = "c/test/cpaths", .sources = &.{"c/test/cpaths/cpaths.c"}, .name = "cpaths" },
+    // Sockets (libc.library 1.3): the loopback interface, and a small
+    // HTTP/1.0 client for a server named on its command line.
+    .{ .disk = "c/test/chttp", .sources = &.{"c/test/chttp/chttp.c"}, .name = "chttp" },
+    // libc.library 1.1: the scanf family, wide characters, and what 1.0
+    // left out of string.h, stdio.h and stdlib.h.
+    .{ .disk = "c/test/cscanf", .sources = &.{"c/test/cscanf/cscanf.c"}, .name = "cscanf" },
+    .{ .disk = "c/test/cwchar", .sources = &.{"c/test/cwchar/cwchar.c"}, .name = "cwchar" },
+    .{ .disk = "c/test/cextra", .sources = &.{"c/test/cextra/cextra.c"}, .name = "cextra" },
+    // A program in several files; its Makefile builds the same with
+    // poweros-cc (sdk/tools/cc).
+    .{ .disk = "c/test/cparts", .sources = &.{ "c/test/cparts/main.c", "c/test/cparts/words.c", "c/test/cparts/numbers.c" }, .name = "cparts" },
 };
 
 const inner_tests = [_]Program{

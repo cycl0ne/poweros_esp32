@@ -26,7 +26,7 @@ const margin = 4;
 /// fn getenv(base: *LibCBase, name: [*:0]const u8) ?[*:0]u8
 /// ```
 ///
-/// SINCE: 1.0. LVO -152.
+/// SINCE: 1.0. LVO -312.
 ///
 /// INPUTS:
 /// - `name`: the variable's name, as dos has it: capitals and small
@@ -48,7 +48,10 @@ const margin = 4;
 /// gets a new copy with twice the room or more, and the old one stays
 /// on the heap as it is: asking for one name again and again takes no
 /// more memory than a few times its longest value. A variable that has
-/// gone since answers null, and its copy stays as it was.
+/// gone since answers null, and its copy stays as it was. So does one
+/// the opener took away with `unsetenv`, also when ENV: has a file of
+/// that name; what `setenv` set is the process's local variable, and is
+/// answered as any is.
 ///
 /// CONTEXT:
 /// - Waits: yes, for a variable in ENV: (the file system's packets);
@@ -71,8 +74,11 @@ const margin = 4;
 /// simply not there.
 ///
 /// SEE ALSO:
-/// `strdup`
+/// `setenv`, `unsetenv`, `strdup`
 pub fn getenv(base: *LibCBase, name: [*:0]const u8) callconv(.c) ?[*:0]u8 {
+    // What the opener took away with `unsetenv` is not there for it,
+    // whatever ENV: holds.
+    if (_environment.isUnset(base, std.mem.span(name))) return null;
     var first: [first_size]u8 = undefined;
     var buffer: [*]u8 = &first;
     var size: usize = first.len;

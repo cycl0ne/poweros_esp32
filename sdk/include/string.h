@@ -14,6 +14,11 @@
  *
  * Text is bytes. Where a call would have to know what a character is, it
  * is UTF-8.
+ *
+ * From libc.library 1.1, POSIX's and BSD's: strndup, stpcpy, stpncpy,
+ * memccpy, memmem, strcasestr, strsep, strlcpy, strlcat and strerror_r,
+ * which is POSIX's - it answers an int, 0 or an errno code - and not
+ * GNU's. strings.h is included for strcasecmp and its kin.
  */
 #ifndef _STRING_H
 #define _STRING_H
@@ -57,8 +62,22 @@ char *strtok_r(char *__restrict text, const char *__restrict separators, char **
 
 char *strerror(int code);
 
+/* libc.library 1.1. */
+char *strndup(const char *text, size_t most);
+char *stpcpy(char *__restrict to, const char *__restrict from);
+char *stpncpy(char *__restrict to, const char *__restrict from, size_t count);
+void *memccpy(void *__restrict to, const void *__restrict from, int byte, size_t length);
+void *memmem(const void *block, size_t length, const void *part, size_t part_length);
+char *strcasestr(const char *text, const char *part);
+char *strsep(char **__restrict text, const char *__restrict separators);
+size_t strlcpy(char *__restrict to, const char *__restrict from, size_t size);
+size_t strlcat(char *__restrict to, const char *__restrict from, size_t size);
+int strerror_r(int code, char *buffer, size_t size);
+
 #ifdef __cplusplus
 }
 #endif
+
+#include <strings.h>
 
 #endif /* _STRING_H */

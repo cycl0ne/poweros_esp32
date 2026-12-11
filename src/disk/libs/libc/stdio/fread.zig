@@ -14,7 +14,7 @@ const _stream = @import("_stream.zig");
 /// fn fread(base: *LibCBase, items: ?*anyopaque, size: usize, count: usize, stream: *libc.FILE) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -168.
+/// SINCE: 1.0. LVO -380.
 ///
 /// INPUTS:
 /// - `items`: where the bytes go: room for `count` times `size` of

@@ -11,7 +11,7 @@ const _bytes = @import("_bytes.zig");
 /// fn strlen(base: *LibCBase, text: [*:0]const u8) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -56.
+/// SINCE: 1.0. LVO -88.
 ///
 /// INPUTS:
 /// - `text`: the string.

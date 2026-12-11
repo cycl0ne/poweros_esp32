@@ -11,7 +11,7 @@ const _class = @import("_class.zig");
 /// fn isspace(base: *LibCBase, character: c_int) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -272.
+/// SINCE: 1.0. LVO -264.
 ///
 /// INPUTS:
 /// - `character`: a byte's value, 0 to 255, or `EOF`.

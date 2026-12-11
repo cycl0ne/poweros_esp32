@@ -28,7 +28,7 @@ comptime {
 /// fn rand(base: *LibCBase) c_int
 /// ```
 ///
-/// SINCE: 1.0. LVO -144.
+/// SINCE: 1.0. LVO -304.
 ///
 /// RESULT:
 /// A number from 0 to `RAND_MAX`, 2147483647, each as likely as any
