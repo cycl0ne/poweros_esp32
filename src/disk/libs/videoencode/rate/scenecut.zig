@@ -68,9 +68,26 @@ const _rate = @import("_rate.zig");
 /// BUGS:
 /// A picture lit very differently all over from the last - a flash, a
 /// fade of a few pictures - may be taken for a cut: the means leave the
-/// light out, the reference does not. The made-up pictures of the tests,
-/// 24 levels of 255 brighter than the last, came out at 1.0 and 1.7
-/// times; at 4 levels brighter at 0.57 and 0.57.
+/// light out, the reference does not. Measured with flashes put into
+/// the 1080p film and a 720p clip: a white picture, with no detail, is
+/// no cut; a picture whose every sample is lit half the way to white is
+/// one (1.0, 9.7 and 6.7 times); one 60 levels brighter came out at
+/// 0.980 and 0.982, 3.5 and 2.9 times, one 30 levels brighter at 0.91
+/// and 0.90 - neither a cut. A flash picture taken for a cut is coded as
+/// a key picture: that it is a moment of other light and not a new
+/// scene shows only in the pictures after it, which an encoder that
+/// codes each picture as it comes has not seen.
+///
+/// The picture after a flash, the old scene back, is a cut too - after
+/// the white and the halfway ones and after one of those 60 levels
+/// brighter, at 0.995 to 1.0 and 3.4 to 10.4 times - though against the
+/// picture before the flash it is none (0.06 to 0.97). It is coded as a
+/// key picture all the same: the flash, its only reference, predicts it
+/// no better than its own areas do, and coded as an inter picture it
+/// took as many bits or more for a picture no better - within 0.1 dB
+/// in H.265 and AV1, 0.13 to 0.32 dB worse in H.264 at FASTEST, whose
+/// inter pictures code intra macroblocks with fewer modes. The picture
+/// before the flash, as a second reference, would predict it.
 ///
 /// SEE ALSO:
 /// `PictureCut`, `RatePicture`, `InitRateControl`

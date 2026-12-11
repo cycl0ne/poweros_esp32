@@ -3,13 +3,16 @@
 //! QpStep and StepIndex, every call made through the jump table: the
 //! control held against the same model written out plainly, in a QP's
 //! scale and in a table's, picture by picture over long runs of random
-//! pictures, cuts among them - every quantiser, every row's, every
-//! answer of RateFits and RateCoarser, and the state's real numbers bit
-//! for bit -; after a cut, a busy scene's first inter picture not held
-//! to a still scene's quantiser; SceneCut at its bounds and on what
-//! cuts, busy pictures, still noise and still pictures measure;
+//! pictures, cuts among them and pictures far dearer than expected -
+//! every quantiser, every row's, every answer of RateAgain, RateFits
+//! and RateCoarser, and the state's real numbers bit for bit -; after a
+//! cut, a busy scene's first inter picture not held to a still scene's
+//! quantiser, and coded again where it took ten times its bits, kept
+//! where it took 1.8 times, once only; SceneCut at its bounds and on
+//! what cuts, busy pictures, still noise and still pictures measure;
 //! PictureCut on made-up pictures - another scene, the same one moved,
-//! lit a little brighter or under new noise, noise alone, flat ones;
+//! lit a little brighter or under new noise, noise alone, flat ones, a
+//! white flash and one lit half the way to white;
 //! lambda and the step against their formulas as the encoders' tables
 //! had them at compile time; and a table's nearest step against a
 //! search of every step.
@@ -30,6 +33,7 @@ const complexity_weight: f64 = 0.4;
 const learn: f64 = 0.5;
 const blur: f64 = 0.2;
 const first_share: f64 = 0.3;
+const again_factor: f64 = 2;
 
 fn qstep(qp: f64) f64 {
     return @exp2((qp - 4) / 6);
@@ -73,6 +77,7 @@ const QpModel = struct {
     rows: u32 = 0,
     mbs: u32 = 0,
     row_qp: i32 = 0,
+    after_cut: bool = false,
 
     fn start(model: *QpModel) void {
         model.row_qp = model.qp;
@@ -97,11 +102,16 @@ const QpModel = struct {
         if (kind == ve.VERATE_CUT) {
             model.measured_p = false;
             model.have_p = false;
+            model.after_cut = true;
         }
         if (inter) {
             model.complexity_p = if (model.measured_p) model.complexity_p * (1 - blur) + model.complexity * blur else model.complexity;
             model.measured_p = true;
         }
+        return model.choose(inter);
+    }
+
+    fn choose(model: *QpModel, inter: bool) i32 {
         const gop: f64 = @floatFromInt(@max(1, model.gop));
         const complexity_i = if (!inter) model.complexity else model.complexity_p / first_share;
         const complexity_p = if (model.measured_p) model.complexity_p else model.complexity * first_share;
@@ -150,6 +160,23 @@ const QpModel = struct {
         return model.row_qp;
     }
 
+    fn again(model: *QpModel, bits: u64, mean_step: f64) bool {
+        if (!model.average or model.kind != ve.VERATE_INTER or !model.after_cut) return false;
+        model.after_cut = false;
+        const taken: f64 = @floatFromInt(bits);
+        if (taken <= again_factor * model.expected or taken <= model.picture_bits) return false;
+        model.coeff[1] = taken * mean_step / model.complexity;
+        model.learned[1] = true;
+        const qp = model.qp;
+        const row_qp = model.row_qp;
+        const expected = model.expected;
+        if (model.choose(true) > qp) return true;
+        model.qp = qp;
+        model.row_qp = row_qp;
+        model.expected = expected;
+        return false;
+    }
+
     fn fits(model: *const QpModel, bits: u64) bool {
         return !model.average or @as(f64, @floatFromInt(bits)) <= model.fill;
     }
@@ -172,6 +199,7 @@ const QpModel = struct {
         if (index == 1) {
             model.last_qp_p = qpOf(mean_step);
             model.have_p = true;
+            model.after_cut = false;
         }
         model.spent += taken;
         model.wanted += model.picture_bits;
@@ -209,6 +237,8 @@ const TableModel = struct {
     wanted: f64 = 0,
     kind: u32 = 0,
     complexity: f64 = 0,
+    expected: f64 = 0,
+    after_cut: bool = false,
 
     fn step(model: *const TableModel, qindex: i32) f64 {
         const q = model.table[@intCast(@max(0, @min(255, qindex)))];
@@ -246,11 +276,16 @@ const TableModel = struct {
         if (kind == ve.VERATE_CUT) {
             model.measured_inter = false;
             model.have_inter = false;
+            model.after_cut = true;
         }
         if (inter) {
             model.complexity_inter = if (model.measured_inter) model.complexity_inter * (1 - blur) + model.complexity * blur else model.complexity;
             model.measured_inter = true;
         }
+        return model.choose(inter);
+    }
+
+    fn choose(model: *TableModel, inter: bool) i32 {
         const gop: f64 = @floatFromInt(@max(1, model.gop));
         const complexity_key = if (!inter) model.complexity else model.complexity_inter / first_share;
         const complexity_inter = if (model.measured_inter) model.complexity_inter else model.complexity * first_share;
@@ -271,7 +306,23 @@ const TableModel = struct {
         if (bits > most_bits) wanted = coeff * model.complexity / @max(most_bits, model.frame_bits * 0.1);
         if (bits < least_bits) wanted = @min(wanted, coeff * model.complexity / least_bits);
         model.qindex = @max(model.qindex_min, @min(model.qindex_max, model.qindexOf(wanted)));
+        model.expected = coeff * model.complexity / model.step(model.qindex);
         return model.qindex;
+    }
+
+    fn again(model: *TableModel, bits: u64) bool {
+        if (!model.average or model.kind != ve.VERATE_INTER or !model.after_cut) return false;
+        model.after_cut = false;
+        const taken: f64 = @floatFromInt(bits);
+        if (taken <= again_factor * model.expected or taken <= model.frame_bits) return false;
+        model.coeff[1] = taken * model.step(model.qindex) / model.complexity;
+        model.learned[1] = true;
+        const qindex = model.qindex;
+        const expected = model.expected;
+        if (model.choose(true) > qindex) return true;
+        model.qindex = qindex;
+        model.expected = expected;
+        return false;
     }
 
     fn fits(model: *const TableModel, bits: u64) bool {
@@ -282,6 +333,7 @@ const TableModel = struct {
         if (!model.average or model.qindex >= model.qindex_max) return false;
         const next = @max(model.qindex + 1, model.qindexOf(model.step(model.qindex) * 1.5));
         model.qindex = @min(model.qindex_max, next);
+        model.expected = model.coeff[@intFromBool(model.kind == ve.VERATE_INTER)] * model.complexity / model.step(model.qindex);
         return true;
     }
 
@@ -296,6 +348,7 @@ const TableModel = struct {
         if (index == 1) {
             model.last_step_inter = frame_step;
             model.have_inter = true;
+            model.after_cut = false;
         }
         model.spent += taken;
         model.wanted += model.frame_bits;
@@ -383,6 +436,20 @@ test "in a QP's scale the control is the model, picture by picture and row by ro
                 bits_so_far += @intCast(random.within(0, @intFromFloat(@min(4e9, model.expected / 9 + 10))));
             }
             var bits: u64 = bits_so_far;
+            var mean_step = step_sum / @as(f64, @floatFromInt(mb_rows));
+            // One picture in four far dearer than its rows said: after a
+            // cut, coded again where it took much more than expected.
+            if (random.within(0, 3) == 0) bits = bits * 4 + @as(u64, @intFromFloat(model.picture_bits));
+            const recode = model.again(bits, mean_step);
+            try testing.expectEqual(recode, rig.veb.RateAgain(&control, bits, mean_step));
+            try testing.expectEqual(model.qp, control.quantiser);
+            try testing.expectEqual(model.row_qp, control.row_quantiser);
+            try expectSame(model.expected, control.expected);
+            try expectSame(model.coeff[1], control.coeff[1]);
+            if (recode) {
+                bits = @intCast(random.within(0, @intFromFloat(@min(4e9, 2 * model.expected + 10))));
+                mean_step = rig.veb.QpStep(@floatFromInt(model.qp));
+            }
             while (!model.fits(bits)) {
                 try testing.expect(!rig.veb.RateFits(&control, bits));
                 const again = model.coarser();
@@ -394,7 +461,6 @@ test "in a QP's scale the control is the model, picture by picture and row by ro
                 bits = bits * 2 / 3;
             }
             try testing.expectEqual(model.fits(bits), rig.veb.RateFits(&control, bits));
-            const mean_step = step_sum / @as(f64, @floatFromInt(mb_rows));
             model.coded(bits, mean_step);
             rig.veb.RateCoded(&control, bits, mean_step);
             try expectSame(model.fill, control.fill);
@@ -414,6 +480,7 @@ test "in a table's scale the control is the model, frame by frame, its recounts 
     try rig.init();
     const table = stepTable();
     var random: Random = .{ .seed = 0xBEEF };
+    var recoded: u32 = 0;
     for (0..12) |run| {
         const average = run % 4 != 3;
         const bit_rate: f64 = @floatFromInt(random.within(50, 4000) * 1000);
@@ -444,12 +511,23 @@ test "in a table's scale the control is the model, frame by frame, its recounts 
             const complexity: u64 = @intCast(random.within(0, 5_000_000));
             const qindex = model.frame(kind, complexity, 1584);
             try testing.expectEqual(qindex, rig.veb.RatePicture(&control, complexity, kind, 1584, 0));
+            try expectSame(model.expected, control.expected);
             var bits: u64 = @intCast(random.within(0, @intFromFloat(@min(4e9, 3 * bit_rate / 30 + 100))));
+            const recode = model.again(bits);
+            try testing.expectEqual(recode, rig.veb.RateAgain(&control, bits, 0));
+            try testing.expectEqual(model.qindex, control.quantiser);
+            try expectSame(model.expected, control.expected);
+            try expectSame(model.coeff[1], control.coeff[1]);
+            if (recode) {
+                recoded += 1;
+                bits = @intCast(random.within(0, @intFromFloat(@min(4e9, 2 * model.expected + 10))));
+            }
             while (!model.fits(bits)) {
                 try testing.expect(!rig.veb.RateFits(&control, bits));
                 const again = model.coarser();
                 try testing.expectEqual(again, rig.veb.RateCoarser(&control));
                 try testing.expectEqual(model.qindex, control.quantiser);
+                try expectSame(model.expected, control.expected);
                 if (!again) break;
                 bits = bits * 3 / 4;
             }
@@ -467,6 +545,7 @@ test "in a table's scale the control is the model, frame by frame, its recounts 
             try expectSame(model.spent, control.spent);
         }
     }
+    try testing.expect(recoded > 0);
     try rig.deinit();
 }
 
@@ -515,6 +594,83 @@ test "after a cut a busy scene's first inter picture is not held to a still scen
     // the budget says after a cut.
     try testing.expectEqual(@as(i32, 13), quantisers[0]);
     try testing.expect(quantisers[1] > 20);
+    try rig.deinit();
+}
+
+/// A control after a still scene - a key picture, then fifty inter
+/// pictures of little detail, each coded at the bits it was expected to
+/// take, the QP at the least - and the new scene's first picture, of
+/// `kind`, coded as expected; then its first inter picture of
+/// `complexity` planned. Its quantiser.
+fn afterStillScene(rig: *Rig, control: *ve.VeRateControl, mode: u32, kind: u32, complexity: u64) i32 {
+    rig.veb.InitRateControl(control, &.{
+        .mode = mode,
+        .scale = ve.VERATE_QP,
+        .bit_rate = 1_000_000,
+        .buffer = 10_000_000,
+        .rate = 25,
+        .gop = 1000,
+        .quantiser = 26,
+        .least = 10,
+        .most = 51,
+        .flags = 0,
+        .first_coeff = .{ 1.0, 1.0 },
+        .least_complexity = 0,
+    });
+    var picture_kind: u32 = ve.VERATE_KEY;
+    for (0..51) |index| {
+        _ = rig.veb.RatePicture(control, if (index == 0) 2_000_000 else 20_000, picture_kind, 396, 18);
+        rig.veb.RateCoded(control, @intFromFloat(control.expected), rig.veb.QpStep(@floatFromInt(control.quantiser)));
+        picture_kind = ve.VERATE_INTER;
+    }
+    _ = rig.veb.RatePicture(control, 2_000_000, kind, 396, 18);
+    rig.veb.RateCoded(control, @intFromFloat(control.expected), rig.veb.QpStep(@floatFromInt(control.quantiser)));
+    return rig.veb.RatePicture(control, complexity, ve.VERATE_INTER, 396, 18);
+}
+
+test "RateAgain: a new scene's first inter picture ten times dearer than expected is coded again at its own quantiser; 1.8 times is kept, and only once" {
+    var rig: Rig = .{};
+    try rig.init();
+    var control: ve.VeRateControl = undefined;
+    // Ten times what was expected: the coefficient its bits show, a
+    // quantiser near 6 * log2(10) coarser; asked again, kept.
+    const first = afterStillScene(&rig, &control, ve.VERATE_AVERAGE, ve.VERATE_CUT, 2_000_000);
+    const expected = control.expected;
+    const step = rig.veb.QpStep(@floatFromInt(first));
+    const coeff = control.coeff[1];
+    try testing.expect(control.after_cut);
+    try testing.expect(rig.veb.RateAgain(&control, @intFromFloat(10 * expected), step));
+    try testing.expect(!control.after_cut);
+    try testing.expectApproxEqRel(10 * coeff, control.coeff[1], 1e-4);
+    try testing.expect(control.quantiser >= first + 18 and control.quantiser <= first + 22);
+    try testing.expectEqual(control.quantiser, control.row_quantiser);
+    try expectSame(control.coeff[1] * control.complexity / rig.veb.QpStep(@floatFromInt(control.quantiser)), control.expected);
+    const again = control.quantiser;
+    try testing.expect(!rig.veb.RateAgain(&control, @intFromFloat(10 * control.expected), rig.veb.QpStep(@floatFromInt(again))));
+    try testing.expectEqual(again, control.quantiser);
+    // Coded, the next inter picture is no cut's first.
+    rig.veb.RateCoded(&control, @intFromFloat(control.expected), rig.veb.QpStep(@floatFromInt(again)));
+    _ = rig.veb.RatePicture(&control, 2_000_000, ve.VERATE_INTER, 396, 18);
+    try testing.expect(!rig.veb.RateAgain(&control, @intFromFloat(10 * control.expected), rig.veb.QpStep(@floatFromInt(control.quantiser))));
+
+    // 1.8 times what was expected is kept as it is.
+    _ = afterStillScene(&rig, &control, ve.VERATE_AVERAGE, ve.VERATE_CUT, 2_000_000);
+    const kept = control.quantiser;
+    try testing.expect(!rig.veb.RateAgain(&control, @intFromFloat(1.8 * control.expected), rig.veb.QpStep(@floatFromInt(kept))));
+    try testing.expectEqual(kept, control.quantiser);
+    try expectSame(coeff, control.coeff[1]);
+    // So is one dearer than expected but within its share of the bit
+    // rate: a still new scene.
+    _ = afterStillScene(&rig, &control, ve.VERATE_AVERAGE, ve.VERATE_CUT, 2_000);
+    try testing.expect(10 * control.expected < control.picture_bits);
+    try testing.expect(!rig.veb.RateAgain(&control, @intFromFloat(10 * control.expected), rig.veb.QpStep(@floatFromInt(control.quantiser))));
+    // A key picture that is no cut, and a constant quantiser: nothing is
+    // coded again.
+    _ = afterStillScene(&rig, &control, ve.VERATE_AVERAGE, ve.VERATE_KEY, 2_000_000);
+    try testing.expect(!rig.veb.RateAgain(&control, @intFromFloat(10 * control.expected), rig.veb.QpStep(@floatFromInt(control.quantiser))));
+    _ = afterStillScene(&rig, &control, ve.VERATE_CONSTANT, ve.VERATE_CUT, 2_000_000);
+    try testing.expect(!rig.veb.RateAgain(&control, 1_000_000_000, 1));
+    try testing.expectEqual(@as(i32, 26), control.quantiser);
     try rig.deinit();
 }
 
@@ -597,6 +753,27 @@ test "PictureCut: a new scene is a cut; the same scene moved, brightened a littl
     madeUp(&after, size, 1, 6, 0, 0, 2, &random);
     try testing.expect(!veb.PictureCut(&after, size, &before, size, size, 15));
     try testing.expect(veb.PictureCut(&after, size, &before, size, 16, 16));
+    try rig.deinit();
+}
+
+test "PictureCut and a flash: a white picture is no cut, the scene after it one - but none after the picture before the flash; the scene lit half the way to white is one" {
+    var rig: Rig = .{};
+    try rig.init();
+    const veb = rig.veb;
+    const size = 128;
+    var random: Random = .{ .seed = 0xF1A54 };
+    var scene: [size * size]u8 = undefined;
+    var flash: [size * size]u8 = undefined;
+    var back: [size * size]u8 = undefined;
+    madeUp(&scene, size, 0, 6, 0, 0, 2, &random);
+    madeUp(&back, size, 0, 6, 0, 0, 2, &random);
+    @memset(&flash, 235);
+    try testing.expect(!veb.PictureCut(&flash, size, &scene, size, size, size));
+    try testing.expect(veb.PictureCut(&back, size, &flash, size, size, size));
+    try testing.expect(!veb.PictureCut(&back, size, &scene, size, size, size));
+    for (&flash, scene) |*sample, lit| sample.* = lit + (255 - lit) / 2;
+    try testing.expect(veb.PictureCut(&flash, size, &scene, size, size, size));
+    try testing.expect(veb.PictureCut(&back, size, &flash, size, size, size));
     try rig.deinit();
 }
 

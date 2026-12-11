@@ -57,7 +57,9 @@ const _rate = @import("_rate.zig");
 /// still scene's fine quantiser, three QPs a picture, the busy pictures
 /// after a cut would take the buffer in a few pictures and starve those
 /// after them. The coefficients the model learned are kept: they say
-/// what a picture's complexity costs, whatever its scene.
+/// what a picture's complexity costs, whatever its scene; the encoder
+/// may weigh the first inter picture after the cut once more as it is
+/// coded (`RateAgain`).
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -76,7 +78,7 @@ const _rate = @import("_rate.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `InitRateControl`, `RateRow`, `RateCoded`, `SceneCut`
+/// `InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `SceneCut`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -99,45 +101,11 @@ pub fn RatePicture(_: *VideoEncodeBase, control: *ve.VeRateControl, complexity: 
         // step of those after it, nor to how far it may move.
         control.measured_inter = false;
         control.have_inter = false;
+        control.after_cut = true;
     }
     if (inter) {
         control.complexity_inter = if (control.measured_inter) control.complexity_inter * (1 - _rate.blur) + control.complexity * _rate.blur else control.complexity;
         control.measured_inter = true;
     }
-    // The interval's budget gives the inter pictures' step.
-    const gop: f64 = @floatFromInt(@max(1, settings.gop));
-    const complexity_key = if (!inter) control.complexity else control.complexity_inter / _rate.first_inter_share;
-    const complexity_inter = if (control.measured_inter) control.complexity_inter else control.complexity * _rate.first_inter_share;
-    const gop_bits = gop * control.picture_bits;
-    var step = (control.coeff[0] * complexity_key * _rate.key_ratio + (gop - 1) * control.coeff[1] * complexity_inter) / gop_bits;
-    if (!inter) {
-        step /= _rate.key_ratio;
-    } else {
-        step *= _rate.pow(control.complexity / complexity_inter, _rate.complexity_weight);
-    }
-    // What was spent beyond the rate, made up over two seconds.
-    const over = (control.spent - control.wanted) / (2 * settings.bit_rate);
-    step *= @max(0.5, @min(2.0, 1 + over));
-    // The buffer: neither dry nor full.
-    const coeff = control.coeff[@intFromBool(inter)];
-    const most_bits = control.fill - 0.1 * settings.buffer;
-    const least_bits = control.fill + control.picture_bits - 0.95 * settings.buffer;
-    if (settings.scale == ve.VERATE_TABLE) {
-        if (inter and control.have_inter) step = @max(control.last_inter / _rate.most_change_factor, @min(control.last_inter * _rate.most_change_factor, step));
-        const bits = coeff * control.complexity / step;
-        if (bits > most_bits) step = coeff * control.complexity / @max(most_bits, control.picture_bits * 0.1);
-        if (bits < least_bits) step = @min(step, coeff * control.complexity / least_bits);
-        const index = _rate.tableIndex(settings.steps.?, settings.step_count, settings.step_divisor, step);
-        control.quantiser = @max(settings.least, @min(settings.most, index));
-    } else {
-        var qp = _rate.qpOf(step);
-        if (inter and control.have_inter) qp = @max(control.last_inter - _rate.most_change_qp, @min(control.last_inter + _rate.most_change_qp, qp));
-        const bits = coeff * control.complexity / _rate.qstep(qp);
-        if (bits > most_bits) qp = _rate.qpOf(coeff * control.complexity / @max(most_bits, control.picture_bits * 0.1));
-        if (bits < least_bits) qp = @min(qp, _rate.qpOf(coeff * control.complexity / least_bits));
-        control.quantiser = @intFromFloat(@round(@max(@as(f64, @floatFromInt(settings.least)), @min(@as(f64, @floatFromInt(settings.most)), qp))));
-    }
-    control.row_quantiser = control.quantiser;
-    control.expected = coeff * control.complexity / _rate.stepOf(settings, control.quantiser);
-    return control.quantiser;
+    return _rate.plan(control, inter);
 }

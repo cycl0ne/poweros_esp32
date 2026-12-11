@@ -962,6 +962,9 @@ to make.
   picture by picture - and the buffer; `RateRow` moves it from row to
   row (`VERATEF_ROWS`); `RateFits` says whether the buffer holds the
   picture as coded and `RateCoarser` makes it coarser to code it again;
+  `RateAgain` says whether a new scene's first inter picture, which took
+  more than twice what the model expected, is coded once more at the
+  quantiser its own bits call for (hevc.vcodec and av1.vcodec ask it);
   `RateCoded` tells the model what the picture took, `RateRecount` what
   was written beside it later.
 - **Scene cuts.** `SceneCut` says whether a picture starts a new scene
@@ -980,9 +983,40 @@ to make.
   busy scene after a still one is so coded at the quantiser its own
   pictures need: held to the still scene's, three QPs a picture, its
   first pictures would empty the buffer and starve those after them.
+  What a complexity costs in an inter picture was learned on the still
+  scene, though, whose pictures are mostly skipped - in H.265 nine
+  tenths of the film's first scene, a thirteenth of what the busy
+  scene's inter pictures cost; in H.264 a third, a fourth -: the busy
+  scene's first inter picture took 3.8 to 13 times what was expected and
+  the pictures after it were starved all the same. hevc.vcodec and
+  av1.vcodec code the first inter picture after a cut that takes more
+  than twice what was expected, and more than a picture's share of the
+  rate, again at the quantiser its own bits call for (`RateAgain`);
+  the first inter
+  pictures after the film's next three cuts took 0.1 to 1.4 times, after
+  its last - a busy scene after a quieter one - 1.9 to 2.5. On the
+  1080p film at 6 Mbit/s the ten pictures after its first cut keep 40.0
+  dB and more in H.265 at FASTEST and 40.1 at MEDIUM where they fell to
+  33.4 and 34.5, after its last 41.5 and 41.1 where they fell to 32.2
+  and 39.1, and AV1's after its last 41.7 and 42.6 where they fell to
+  29.2 and 30.0; H.265 and AV1 code the film 0.1 to 0.2 dB better at
+  the same rate. h264.vcodec does not ask it: a still scene teaches its
+  model a fourth of what a busy one costs, and coded again its pictures
+  after the film's cuts gained 0.7 dB at worst and lost 2.7 dB after
+  another cut, 5.6 dB after a flash (`RateAgain`'s BUGS).
   Under a constant quantiser a cut costs about what it would as an
   inter picture - its areas are coded intra either way - and gives a
-  player a place to start.
+  player a place to start. A flash - a picture or two lit very
+  differently - may be taken for a cut, and the picture after it, the
+  old scene back, mostly is one: both are coded as key pictures
+  (SceneCut's BUGS give the figures). That a picture is a flash and no new scene
+  shows only in the pictures after it, which an encoder that codes each
+  picture as it comes has not seen; and the picture after a flash,
+  predicted from the flash alone, costs as much coded as an inter
+  picture. `PictureCut` takes 0.63 ms a 720p picture and 1.4 ms a 1080p
+  one on one core of a Ryzen 9 9950X: 0.27 and 0.17% of a picture's
+  encode in H.265 at `VENC_PRESET_FASTEST` (233 and 809 ms), 0.1% in
+  AV1 (650 and 1220 ms).
 - **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
   block and the reference's planes, the vectors to start from, stages
   of points weighed round the best so far - a hexagon, a diamond, a

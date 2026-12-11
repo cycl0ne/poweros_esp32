@@ -46,9 +46,12 @@ const VideoEncodeBase = base_file.VideoEncodeBase;
 ///
 /// NOTES:
 /// It costs two 16x16 SATDs an area, some sixteen thousand on a 1080p
-/// picture, and runs on the caller's core. An encoder that measures its
-/// pictures this way already - by 16x16 areas and `VEDIST_SATD4` -
-/// hands its own sums to SceneCut instead.
+/// picture, and runs on the caller's core: on one core of a Ryzen 9
+/// 9950X 0.63 ms a 720p picture and 1.4 ms a 1080p one, a quarter of a
+/// percent of a picture's encode in H.265 at `VENC_PRESET_FASTEST` or
+/// less, a tenth of one in AV1. An encoder that measures its pictures
+/// this way already - by 16x16 areas and `VEDIST_SATD4` - hands its own
+/// sums to SceneCut instead.
 ///
 /// BUGS:
 /// None known.

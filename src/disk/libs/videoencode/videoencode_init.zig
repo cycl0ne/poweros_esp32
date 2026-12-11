@@ -19,7 +19,9 @@ pub const LIBRARY_VERSION = 1;
 // 1: SceneCut and PictureCut, whether a picture starts a new scene;
 //    RatePicture's VERATE_CUT, after which the inter pictures start
 //    afresh.
-pub const LIBRARY_REVISION = 1;
+// 2: RateAgain, a new scene's first inter picture coded again at its
+//    own quantiser where it took more than twice what was expected.
+pub const LIBRARY_REVISION = 2;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

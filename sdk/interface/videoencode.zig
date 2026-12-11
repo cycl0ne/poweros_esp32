@@ -33,6 +33,7 @@ pub const LVO = struct {
     pub const CabacBinCosts = libraries.lvo(18);
     pub const SceneCut = libraries.lvo(19);
     pub const PictureCut = libraries.lvo(20);
+    pub const RateAgain = libraries.lvo(21);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -55,6 +56,7 @@ pub const Fn = struct {
     pub const CabacBinCosts = *const fn (*VideoEncodeBase, u32, u32, *[128]u32) callconv(.c) void;
     pub const SceneCut = *const fn (*VideoEncodeBase, u64, u64, u64) callconv(.c) bool;
     pub const PictureCut = *const fn (*VideoEncodeBase, [*]const u8, usize, [*]const u8, usize, u32, u32) callconv(.c) bool;
+    pub const RateAgain = *const fn (*VideoEncodeBase, *videoencode.VeRateControl, u64, f64) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -148,5 +150,10 @@ pub const VideoEncodeBase = opaque {
     /// Whether the `width` x `height` brightness at `source` starts a new scene after the picture at `reference`, by SceneCut, measured over its 16x16 areas.
     pub fn PictureCut(self: *VideoEncodeBase, source: [*]const u8, source_stride: usize, reference: [*]const u8, reference_stride: usize, width: u32, height: u32) bool {
         return libraries.call(self, LVO.PictureCut, Fn.PictureCut, .{ source, source_stride, reference, reference_stride, width, height });
+    }
+
+    /// Whether the picture just coded in `bits`, its units' steps' mean `mean_step`, is coded again at the quantiser it sets: the first inter picture after a cut that took far more than expected.
+    pub fn RateAgain(self: *VideoEncodeBase, control: *videoencode.VeRateControl, bits: u64, mean_step: f64) bool {
+        return libraries.call(self, LVO.RateAgain, Fn.RateAgain, .{ control, bits, mean_step });
     }
 };

@@ -29,7 +29,9 @@
 //! predicts hardly better than its own areas' means do, and lies further
 //! from than noise would: the encoder codes it as a key picture and
 //! tells the rate control `VERATE_CUT`, which starts the new scene's
-//! inter pictures afresh.
+//! inter pictures afresh. The first of them that takes far more than it
+//! was expected to may be coded again at the quantiser its own bits call
+//! for (`RateAgain`).
 //!
 //! **The motion search** (`MotionSearch`) finds a block's vector into a
 //! reference picture: whole samples first by SAD, from the starting
@@ -162,6 +164,9 @@ pub const VeRateControl = extern struct {
     learned: [2]bool,
     measured_inter: bool,
     have_inter: bool,
+    /// A cut was planned and no inter picture has been coded since: the
+    /// next inter picture is the new scene's first (`RateAgain`).
+    after_cut: bool,
 };
 
 // --- the motion search ------------------------------------------------------

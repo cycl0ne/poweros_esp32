@@ -115,6 +115,7 @@ pub fn InitRateControl(_: *VideoEncodeBase, control: *ve.VeRateControl, settings
         .learned = .{ false, false },
         .measured_inter = false,
         .have_inter = false,
+        .after_cut = false,
     };
     if (settings.mode == ve.VERATE_AVERAGE) {
         control.picture_bits = settings.bit_rate / settings.rate;

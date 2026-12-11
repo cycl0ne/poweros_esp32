@@ -29,6 +29,7 @@ const MotionSearch = @import("motion/motionsearch.zig").MotionSearch;
 const CabacBinCosts = @import("cabac/cabacbincosts.zig").CabacBinCosts;
 const SceneCut = @import("rate/scenecut.zig").SceneCut;
 const PictureCut = @import("rate/picturecut.zig").PictureCut;
+const RateAgain = @import("rate/rateagain.zig").RateAgain;
 
 /// videoencode.library's interface, as the SDK generates it from
 /// sdk/fd/videoencode_lib.fd.
@@ -70,6 +71,7 @@ const contract_files = [_][]const u8{
     @embedFile("cabac/cabacbincosts.zig"),
     @embedFile("rate/scenecut.zig"),
     @embedFile("rate/picturecut.zig"),
+    @embedFile("rate/rateagain.zig"),
 };
 
 fn lvoBlockDistortion(base: *VideoEncodeBase, metric: u32, source: [*]const u8, source_stride: usize, prediction: [*]const u8, prediction_stride: usize, width: u32, height: u32) callconv(.c) u32 {
@@ -123,6 +125,9 @@ fn lvoSceneCut(base: *VideoEncodeBase, key_complexity: u64, inter_complexity: u6
 fn lvoPictureCut(base: *VideoEncodeBase, source: [*]const u8, source_stride: usize, reference: [*]const u8, reference_stride: usize, width: u32, height: u32) callconv(.c) bool {
     return PictureCut(base, source, source_stride, reference, reference_stride, width, height);
 }
+fn lvoRateAgain(base: *VideoEncodeBase, control: *ve.VeRateControl, bits: u64, mean_step: f64) callconv(.c) bool {
+    return RateAgain(base, control, bits, mean_step);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -148,6 +153,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCabacBinCosts),
     vec(lvoSceneCut),
     vec(lvoPictureCut),
+    vec(lvoRateAgain),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

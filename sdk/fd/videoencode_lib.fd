@@ -43,4 +43,6 @@ void CabacBinCosts(u32 model, u32 one_bit, *[128]u32 costs)
 bool SceneCut(u64 key_complexity, u64 inter_complexity, u64 difference)
 /// Whether the `width` x `height` brightness at `source` starts a new scene after the picture at `reference`, by SceneCut, measured over its 16x16 areas.
 bool PictureCut([*]const u8 source, usize source_stride, [*]const u8 reference, usize reference_stride, u32 width, u32 height)
+/// Whether the picture just coded in `bits`, its units' steps' mean `mean_step`, is coded again at the quantiser it sets: the first inter picture after a cut that took far more than expected.
+bool RateAgain(*videoencode.VeRateControl control, u64 bits, f64 mean_step)
 ##end

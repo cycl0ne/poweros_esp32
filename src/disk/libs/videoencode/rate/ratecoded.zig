@@ -70,6 +70,7 @@ pub fn RateCoded(_: *VideoEncodeBase, control: *ve.VeRateControl, bits: u64, mea
     if (inter) {
         control.last_inter = if (settings.scale == ve.VERATE_TABLE) step else _rate.qpOf(step);
         control.have_inter = true;
+        control.after_cut = false;
     }
     control.spent += taken;
     control.wanted += control.picture_bits;
