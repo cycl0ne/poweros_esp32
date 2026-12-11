@@ -63,7 +63,7 @@ const rdargs = dos.rdargs;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "FilmDT";
-const VERSION_STRING = "\x00$VER: FilmDT 1.1 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: FilmDT 1.2 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,SECONDS/K/N,PUBSCREEN/K,MEMORY/S,VOLUME/K/N";
@@ -395,7 +395,7 @@ fn fromMemory(sys: *ExecBase, dl: *DosBase, ib: *IntuitionBase, dt: *DataTypesBa
         return dos.RETURN_ERROR;
     };
     defer dt.DisposeDTObject(film);
-    _ = Printf(dl, MSG_READ, .{ dl.FilePart(file), size });
+    _ = Printf(dl, MSG_READ, .{ dl.FilePart(file), @as(u64, size) });
     if (volume) |percent| _ = dt.SetDTAttrsA(film, null, null, &[_]TagItem{ .{ .tag = vdt.VDTA_Volume, .data = percent }, .{} });
     describe(dl, dt, film, dl.FilePart(file));
 
