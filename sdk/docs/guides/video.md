@@ -973,14 +973,20 @@ once the video block has been started.
 `C:Convert FROM TO` writes a film again - any film videocodec.library
 opens - its pictures as H.264 and its sound as AAC beside them, into an
 MP4, or a Matroska file with `KIND MKV` or a TO whose name ends in
-`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from
-1 to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP
-23 without any. `CODEC H265` or `AV1` asks for another codec, as far as
-a module on the disk encodes it. `SOUNDRATE` is the sound's bit rate in
-kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the sound
-keeps its rate and two of its channels, the first two of a film that
-has more. `SIZE 640x360` makes the pictures that big, a side given as 0
-worked out from the other: each picture is scaled smooth by
+`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1
+to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP 23
+without any. `CODEC H265` or `AV1` asks for another codec, as far as a
+module on the disk encodes it. `PRESET` is how much work a picture is
+worth - `FASTEST`, `FAST`, `MEDIUM` (the default) or `SLOWEST`, or 0 to
+3 -, the slower the smaller the film for its quality (`VCA_Preset`);
+`PROFILE` the profile the stream keeps to - `BASELINE`, `MAIN` or `HIGH`
+for H.264, `MAIN` for H.265 and AV1 -, the encoder's choice without
+(H.264's is High); `CORES` how many of the machine's cores the encoder
+works on, all of them without or with 0. `SOUNDRATE` is the sound's bit
+rate in kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the
+sound keeps its rate and two of its channels, the first two of a film
+that has more. `SIZE 640x360` makes the pictures that big, a side given
+as 0 worked out from the other: each picture is scaled smooth by
 graphics.library (`ScaleYUVPixelArray`) into a picture of red, green and
 blue, which the writer converts back - the way a picture of more than 8
 bits goes too. `FRAMES` stops after so many pictures, the sound with
@@ -991,6 +997,7 @@ Ctrl-C stops it with a film that plays to where it got.
 
 ```
 1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 RATE=2000 SIZE=1280x0
+1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 PROFILE=BASELINE PRESET=FASTEST
 ```
 
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and

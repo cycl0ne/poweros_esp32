@@ -3,15 +3,21 @@
 //! AAC beside them, into an MP4 or a Matroska file - by
 //! videocodec.library's writer. Built against the SDK only.
 //!
-//!   Convert FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S
+//!   Convert FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S
 //!
 //! FROM is any film videocodec.library opens. KIND is MP4 or MKV -
 //! without it, TO's name says: .mkv makes a Matroska file, any other an
 //! MP4. CODEC is H264 (the default), H265 or AV1, as far as a module on
 //! the disk encodes it. How fine: RATE an average bit rate in kbit/s,
 //! QUALITY from 1 to 100, or QP a quantiser kept for every picture (0 to
-//! 51) - the first of these given; none, QP 23. SOUNDRATE is the sound's
-//! bit rate in kbit/s (the encoder's choice without: 64 a channel);
+//! 51) - the first of these given; none, QP 23. PRESET is how much work
+//! a picture is worth - FASTEST, FAST, MEDIUM or SLOWEST, or 0 to 3 -
+//! the slower the smaller the film for its quality; the encoder's
+//! MEDIUM without. PROFILE is the profile the stream keeps to: BASELINE,
+//! MAIN or HIGH for H.264, MAIN for H.265 and AV1; the encoder's choice
+//! without. CORES is how many of the machine's cores the encoder works
+//! on; 0, or none given, for all of them. SOUNDRATE is the sound's bit
+//! rate in kbit/s (the encoder's choice without: 64 a channel);
 //! NOSOUND leaves the sound out. SIZE, as 1280x720, makes the pictures
 //! that big - a side given as 0 is worked out from the other, keeping
 //! the film's shape, and both are taken down to even numbers. FRAMES
@@ -51,10 +57,10 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Convert";
-const VERSION_STRING = "\x00$VER: Convert 1.1 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Convert 1.2 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S";
+const template = "FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S";
 const arg_from = 0;
 const arg_to = 1;
 const arg_kind = 2;
@@ -62,12 +68,15 @@ const arg_codec = 3;
 const arg_rate = 4;
 const arg_quality = 5;
 const arg_qp = 6;
-const arg_soundrate = 7;
-const arg_nosound = 8;
-const arg_size = 9;
-const arg_frames = 10;
-const arg_quiet = 11;
-const arg_count = 12;
+const arg_preset = 7;
+const arg_profile = 8;
+const arg_cores = 9;
+const arg_soundrate = 10;
+const arg_nosound = 11;
+const arg_size = 12;
+const arg_frames = 13;
+const arg_quiet = 14;
+const arg_count = 15;
 
 /// videocodec.library's revision that writes a film's sound.
 const sound_revision = 16;
@@ -141,6 +150,35 @@ fn levelOf(codec: u32, level: u32) [2]u32 {
     };
 }
 
+/// The preset PRESET names, by its name or its number; null for one that
+/// is none.
+fn presetOf(text: []const u8) ?u32 {
+    const names = [_][]const u8{ "fastest", "fast", "medium", "slowest" };
+    for (names, 0..) |name, preset| {
+        if (sameWord(text, name)) return @intCast(preset);
+    }
+    if (text.len == 1 and text[0] >= '0' and text[0] <= '3') return text[0] - '0';
+    return null;
+}
+
+/// The profile PROFILE names, as `codec` numbers it: H.264's Baseline,
+/// Main and High; H.265's and AV1's Main, AV1's being its profile 0.
+/// Null for one the codec has not.
+fn profileOf(text: []const u8, codec: u32) ?u32 {
+    const main = sameWord(text, "main");
+    switch (codec) {
+        vc.VCODEC_H264 => {
+            if (sameWord(text, "baseline")) return 66;
+            if (main) return 77;
+            if (sameWord(text, "high")) return 100;
+        },
+        vc.VCODEC_H265 => if (main) return 1,
+        vc.VCODEC_AV1 => if (main) return 0,
+        else => {},
+    }
+    return null;
+}
+
 /// SIZE's two sides, 0 for one worked out from the other; null for a
 /// SIZE that is none.
 fn sizeOf(text: []const u8) ?[2]u32 {
@@ -166,9 +204,10 @@ fn number(argv: []const usize, at: usize) ?u32 {
     return @bitCast(@as(*const i32, @ptrFromInt(argv[at])).*);
 }
 
-/// The writer's tags, one after another.
+/// The writer's tags, one after another: room for all Convert gives, and
+/// the end after them.
 const TagList = struct {
-    items: [20]TagItem = @splat(.{}),
+    items: [24]TagItem = @splat(.{}),
     count: usize = 0,
 
     fn add(list: *TagList, tag: u32, data: usize) void {
@@ -184,6 +223,11 @@ const Settings = struct {
     rate: ?u32,
     quality: ?u32,
     qp: ?u32,
+    /// VENC_PRESET_*, the profile as the codec numbers it, the cores; each
+    /// the encoder's choice where not given.
+    preset: ?u32,
+    profile: ?u32,
+    cores: ?u32,
     sound_kbits: ?u32,
     sound: bool,
     /// SIZE's sides, 0 where not given.
@@ -444,6 +488,9 @@ fn openWriter(job: *Job, first: *const vc.VideoFrame) bool {
     } else if (settings.qp) |qp| {
         tags.add(vc.VCA_QP, qp);
     }
+    if (settings.preset) |preset| tags.add(vc.VCA_Preset, preset);
+    if (settings.profile) |profile| tags.add(vc.VCA_Profile, profile);
+    if (settings.cores) |cores| tags.add(vc.VCA_Cores, cores);
     if (takenAsItIs(job, first)) {
         tags.add(vc.VCA_Matrix, first.picture.matrix);
         tags.add(vc.VCA_Range, first.picture.range);
@@ -610,6 +657,9 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
         .rate = number(argv, arg_rate),
         .quality = number(argv, arg_quality),
         .qp = number(argv, arg_qp),
+        .preset = null,
+        .profile = null,
+        .cores = number(argv, arg_cores),
         .sound_kbits = number(argv, arg_soundrate),
         .sound = argv[arg_nosound] == 0,
         .size = .{ 0, 0 },
@@ -623,6 +673,26 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
     if (settings.codec == vc.VCODEC_UNKNOWN) {
         _ = Printf(dl, "CODEC is H264, H265 or AV1\n", .{});
         return false;
+    }
+    if (argv[arg_preset] != 0) {
+        const text: [*:0]const u8 = @ptrFromInt(argv[arg_preset]);
+        settings.preset = presetOf(span(text)) orelse {
+            _ = Printf(dl, "PRESET is FASTEST, FAST, MEDIUM or SLOWEST, or 0 to 3\n", .{});
+            return false;
+        };
+    }
+    if (argv[arg_profile] != 0) {
+        const text: [*:0]const u8 = @ptrFromInt(argv[arg_profile]);
+        settings.profile = profileOf(span(text), settings.codec) orelse {
+            _ = Printf(dl, "PROFILE is BASELINE, MAIN or HIGH for H.264, MAIN for H.265 and AV1\n", .{});
+            return false;
+        };
+    }
+    if (settings.cores) |cores| {
+        if (@as(i32, @bitCast(cores)) < 0) {
+            _ = Printf(dl, "CORES is how many cores, 0 for all of them\n", .{});
+            return false;
+        }
     }
     if (argv[arg_size] != 0) {
         const text: [*:0]const u8 = @ptrFromInt(argv[arg_size]);
