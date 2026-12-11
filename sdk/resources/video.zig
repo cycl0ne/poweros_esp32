@@ -292,7 +292,10 @@ pub const VideoEncoder = opaque {};
 /// from `least_width` x `least_height` up to `most_width` x
 /// `most_height`, coded at a size rounded up to `align_width` x
 /// `align_height` (the parameter set crops it back), in the formats
-/// `formats` has a bit for (`1 << VEFMT_*`).
+/// `formats` has a bit for (`1 << VEFMT_*`). Given to VideoEncCodecs,
+/// `formats` names the formats the most size is wanted for - 0 for all
+/// of them -, as the size a session takes of the chip's memory depends
+/// on the format.
 pub const VideoEncLimits = extern struct {
     least_width: u32 = 0,
     least_height: u32 = 0,

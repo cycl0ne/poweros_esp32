@@ -1021,7 +1021,12 @@ same order. `VideoEncCodecs` says which codecs the chip encodes - a
 `VDCODEC_*` bit each, none on a machine whose chip has no encoder - and,
 for one of them, what its encoder takes (`VideoEncLimits`): the least
 and the most size, the size it rounds a picture up to, the picture
-formats (`1 << VEFMT_*`).
+formats (`1 << VEFMT_*`). The most size is as far as the chip's memory
+holds a session of it, for the formats the limits' `formats` names
+when they are given - 0 for all of them: on an AMD graphics device it
+is shrunk, width and height in proportion, until the largest piece of
+the device's memory free holds the pictures, packets and reconstructed
+pictures a session takes (1.23).
 
 ```zig
 const vb: *video.VideoBase = @ptrCast(sys.OpenResource(video.VIDEONAME) orelse return);
@@ -1202,8 +1207,12 @@ picture of made colour bars in 1.2 ms (`VEPRESET_SPEED`) to 4.5 ms
 (`VEPRESET_QUALITY`), a 4K one in 3.8 to 17 ms, and a film's 1080p
 pictures in 4.6 ms against H.265's 1.8 and H.264's 2.6 (`C:test/VidEnc
 ... MEMORY`); at 8 Mbit/s that film comes out at PSNR 48.3 against
-H.265's 47.5 and H.264's 46.4 on the same chip and settings. 8192 x
-4352 takes more of the device's memory than there is room for.
+H.265's 47.5 and H.264's 46.4 on the same chip and settings. At 8192
+x 4352 a session takes 307 MiB of the device's memory from NV12 and
+511 from P010, of the 384 MiB a Radeon 780M's 512 have to hand out
+and less as decoders and screens take theirs: `VideoEncCodecs` says
+the size that fits at the time it is asked, for the formats asked
+about - 7040 x 3728 for P010 with all 384 MiB free.
 
 ## From the shell
 
