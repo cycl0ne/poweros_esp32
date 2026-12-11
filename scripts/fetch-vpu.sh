@@ -5,7 +5,7 @@
 # Chips&Media's licence for it, each at a pinned commit and checked
 # against its sha256. Nothing of it is committed: it lands in
 # toolchain/wave511, which the build looks for; without it the RISC-V 64
-# disk has no DEVS:firmware/ and videodec.resource opens no decoder.
+# disk has no DEVS:firmware/ and video.resource opens no decoder.
 set -eu
 
 firmware="https://raw.githubusercontent.com/starfive-tech/buildroot/8c06ed2f3e5811f27537b9613891f0111364d2d1/package/starfive/wave511/wave511_dec_fw.bin"

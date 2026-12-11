@@ -15,7 +15,9 @@
 //! module is opened by "codecs/<file>"; when an older one of that name is
 //! in memory than its file now holds, the old one is asked to go first,
 //! so the file's is loaded. The first whose OpenVCodec takes the track
-//! decodes it; the others are closed again, to be expunged.
+//! decodes it; the others are closed again, to be expunged. A film's
+//! writer chooses its encoder the same way, among the modules whose tag
+//! says they encode the codec (SINCE 1.15; writer/).
 //!
 //! **Decoding.** A frame is asked for, and while the decoder wants data
 //! the track's next packet is sent - marked VCPKT_DROP when it is due
@@ -61,6 +63,8 @@ pub const Module = struct {
     codecs: u32 = 0,
     kind: u32 = 0,
     priority: i32 = 0,
+    /// The codecs it encodes, a bit each.
+    encodes: u32 = 0,
 };
 
 /// The modules there are, in the base's `modules`.
@@ -104,7 +108,7 @@ pub const Decoder = struct {
 pub fn open(s: *Stream) i32 {
     const d = &s.decoder;
     d.* = .{};
-    d.count = choose(s.base, s.codec, &d.candidates);
+    d.count = choose(s.base, s.codec, &d.candidates, false);
     return openFrom(s, 0);
 }
 
@@ -274,9 +278,10 @@ fn another(s: *Stream) bool {
 
 // --- the modules there are -----------------------------------------------------
 
-/// The modules that decode `codec` into `out`, in the order they are
-/// tried: how many. On a process: LIBS:codecs/ is read.
-fn choose(base: *VideoCodecBase, codec: u32, out: *[max_modules]Module) u32 {
+/// The modules that decode `codec` - that encode it, with `encoding` -
+/// into `out`, in the order they are tried: how many. On a process:
+/// LIBS:codecs/ is read.
+pub fn choose(base: *VideoCodecBase, codec: u32, out: *[max_modules]Module, encoding: bool) u32 {
     const sys = base.sys_base;
     sys.ObtainSemaphore(&base.modules_lock);
     defer sys.ReleaseSemaphore(&base.modules_lock);
@@ -284,7 +289,8 @@ fn choose(base: *VideoCodecBase, codec: u32, out: *[max_modules]Module) u32 {
     const bit = vcodec.codecBit(codec);
     var count: u32 = 0;
     for (table.list[0..table.count]) |module| {
-        if (module.codecs & bit == 0) continue;
+        const offered = if (encoding) module.encodes else module.codecs;
+        if (offered & bit == 0) continue;
         // Most to be tried first: few of them, so a plain insertion sort.
         var at = count;
         while (at > 0 and before(module, out[at - 1])) : (at -= 1) out[at] = out[at - 1];
@@ -446,6 +452,9 @@ pub fn readTag(source: loadfile.Source, module: *Module, file_name: []const u8) 
     module.codecs = loadfile.readWord(source, found, tag.after + 4) orelse return false;
     module.kind = loadfile.readWord(source, found, tag.after + 8) orelse return false;
     module.priority = @bitCast(loadfile.readWord(source, found, tag.after + 12) orelse return false);
+    // What it encodes: a module whose tag is older than the word has it
+    // encode nothing.
+    module.encodes = loadfile.readWord(source, found, tag.after + 16) orelse 0;
     module.version = tag.version;
     module.revision = tag.revision;
     return true;
@@ -458,7 +467,7 @@ fn lower(c: u8) u8 {
 /// The module opened by its name; when an older one of that name is in
 /// memory than its file holds, that one asked to go first - it goes at
 /// this close, unless another film has it - and the file's opened.
-fn openModule(sys: *ExecBase, module: *const Module) ?*exec.Library {
+pub fn openModule(sys: *ExecBase, module: *const Module) ?*exec.Library {
     const name: [*:0]const u8 = @ptrCast(&module.name);
     const lib = sys.OpenLibrary(name, module.version) orelse return null;
     const older = lib.version < module.version or (lib.version == module.version and lib.revision < module.revision);

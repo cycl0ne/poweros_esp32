@@ -21,10 +21,11 @@
 //! expected to stay asleep in for at least twice its latency, the rule the
 //! firmware's own residencies follow where it gives them. What is expected
 //! is the shorter of the time to the core's next tick or, on the boot core,
-//! its next alarm, and the core's recent sleeps: an average in which the
-//! last counts a quarter. A sleep lasts from the moment the core is put to
-//! rest to the interrupt that ends it, which the trap entry notes (`woke`):
-//! what comes after, which another task may have had, is not the sleep's.
+//! its next alarm or the soonest time limit of exec's waiters, and the
+//! core's recent sleeps: an average in which the last counts a quarter. A
+//! sleep lasts from the moment the core is put to rest to the interrupt
+//! that ends it, which the trap entry notes (`woke`): what comes after,
+//! which another task may have had, is not the sleep's.
 //!
 //! **Entering one** is done with the core's interrupts masked, which is how
 //! the idle task runs: the halt with `sti; hlt`, the others as they are -

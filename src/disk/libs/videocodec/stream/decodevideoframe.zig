@@ -56,7 +56,7 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// - Interrupts: no.
 /// - Locks: no spinlock may be held.
 /// - Process: a process for a file; a task will do with VCA_Memory (SINCE
-///   1.15) and VCA_ReadFunc, or when the pictures are decoded ahead.
+///   1.18) and VCA_ReadFunc, or when the pictures are decoded ahead.
 ///
 /// OWNERSHIP:
 /// The frame's planes are the decoder's, lent until ReleaseVideoFrame

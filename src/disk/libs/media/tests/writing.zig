@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: MIT
+//! media.library's host tests of writing: films copied packet by packet
+//! into an MP4 and a Matroska file and read back - the tracks, their
+//! setups, every packet's bytes, flags and times the same - seeks in what
+//! was written, a file cut off, a file written through a function, and
+//! what a writer refuses.
+//!
+//! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
+//! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
+//! B-frames, a key frame every ten, timescale 12800; mono AAC at 44.1 kHz.
+//! `hevc_opus.mkv` is 0.8 s of H.265 (two B-frames, a key frame every
+//! ten) and mono Opus at 48 kHz in Matroska; `av1_flac.mp4` 0.8 s of AV1
+//! and mono FLAC at 22.05 kHz in an MP4 - each made by ffmpeg.
+//!
+//! With MEDIA_WRITE_DIR set, the copies are left there too, for ffprobe
+//! to read; with MEDIA_REMUX_IN - films of the host, their paths apart by
+//! commas - and MEDIA_REMUX_OUT, each is copied into an MP4 and a
+//! Matroska file there, named after it.
+
+const std = @import("std");
+const sdk = @import("sdk");
+const exec = sdk.exec;
+const dos = sdk.dos;
+const media = sdk.media;
+const utility = sdk.utility;
+const host = @import("host_rom");
+const kexec = host.exec;
+const rigs = @import("media.zig");
+const container_modules = @import("modules.zig");
+
+const testing = std.testing;
+const MediaBase = sdk.interface.media.MediaBase;
+const Rig = rigs.Rig;
+
+const frag_mp4 = @embedFile("frag.mp4");
+const hevc_opus_mkv = @embedFile("hevc_opus.mkv");
+const av1_flac_mp4 = @embedFile("av1_flac.mp4");
+
+const none = ~@as(u32, 0);
+
+/// frag.mp4's pictures as ffprobe has them: size, and when each is shown
+/// in ticks of 1/12800 s; each decoded 512 ticks after the one before.
+const frag_sizes = [_]u32{ 1279, 72, 12, 12, 100, 14, 12, 95, 14, 12, 652, 70, 12, 12, 81, 14, 13, 44, 14, 12 };
+const frag_shown = [_]i64{ 1024, 2560, 1536, 2048, 4096, 3072, 3584, 5632, 4608, 5120, 6144, 7680, 6656, 7168, 9216, 8192, 8704, 10752, 9728, 10240 };
+
+/// For each track of a film, its number in the copy - `none` where the
+/// kind refused it.
+const Copied = struct {
+    into: [16]u32 = @splat(none),
+    tracks: u32 = 0,
+};
+
+/// A writer to a file on the disk, of `kind`, with the film's tags.
+fn writerTo(mb: *MediaBase, name: [*:0]const u8, kind: u32, title: [*:0]const u8) ?*media.MediaWriter {
+    var err: i32 = -1;
+    const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr(name) },
+        .{ .tag = media.MDA_Kind, .data = kind },
+        .{ .tag = media.MDA_Title, .data = @intFromPtr(title) },
+        .{ .tag = media.MDA_Artist, .data = @intFromPtr("The Testers") },
+        .{ .tag = media.MDA_Album, .data = @intFromPtr("Small Films") },
+        .{ .tag = media.MDA_Year, .data = 2026 },
+        .{},
+    }, &err);
+    if (writer != null) testing.expectEqual(media.MERR_OK, err) catch return null;
+    return writer;
+}
+
+/// Every track of `film` the writer takes added, then every packet of
+/// them written, the tracks side by side in the order they are decoded;
+/// the writer closed.
+fn copyInto(mb: *MediaBase, film: *media.MediaFile, writer: *media.MediaWriter) !Copied {
+    var copied: Copied = .{};
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(film, &info);
+    for (0..info.tracks) |n| {
+        var track: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, @intCast(n), &track));
+        const into = mb.AddMediaTrack(writer, &track);
+        if (into == media.MERR_UNSUPPORTED) continue;
+        try testing.expect(into >= 0);
+        copied.into[n] = @intCast(into);
+        copied.tracks += 1;
+    }
+    var held: [16]media.MediaPacket = undefined;
+    var has: [16]bool = @splat(false);
+    for (0..info.tracks) |n| {
+        if (copied.into[n] == none) continue;
+        has[n] = mb.ReadMediaPacket(film, @intCast(n), &held[n]) == media.MERR_OK;
+    }
+    while (true) {
+        var next: ?usize = null;
+        for (0..info.tracks) |n| {
+            if (!has[n]) continue;
+            if (next == null or held[n].dts < held[next.?].dts) next = n;
+        }
+        const n = next orelse break;
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, copied.into[n], &held[n]));
+        has[n] = mb.ReadMediaPacket(film, @intCast(n), &held[n]) == media.MERR_OK;
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    return copied;
+}
+
+/// A film on the disk copied into a file of `kind`.
+fn copyFile(mb: *MediaBase, from: [*:0]const u8, to: [*:0]const u8, kind: u32) !Copied {
+    var err: i32 = -1;
+    const film = rigs.openFile(mb, from, &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(film);
+    const writer = writerTo(mb, to, kind, "Trip") orelse return error.NoWriter;
+    return copyInto(mb, film, writer);
+}
+
+/// How alike two films' times must be: to the microsecond; to the tick
+/// of the copy's track, which turned the times into its ticks; to the
+/// millisecond Matroska counts in.
+const Times = enum { same, ticks, milliseconds };
+
+/// The copy's tracks what the film's are - kind, codec, setup, size or
+/// rate - and every packet of each: its bytes and flags, and when it is
+/// shown as `times` says; when it is decoded too where `decoded`.
+fn expectAlike(mb: *MediaBase, film: *media.MediaFile, copy: *media.MediaFile, copied: Copied, times: Times, decoded: bool) !void {
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(film, &info);
+    var copy_info: media.MediaInfo = .{};
+    mb.GetMediaInfo(copy, &copy_info);
+    try testing.expectEqual(copied.tracks, copy_info.tracks);
+    for (0..info.tracks) |n| {
+        const into = copied.into[n];
+        if (into == none) continue;
+        var was: media.MediaTrack = .{};
+        var now: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, @intCast(n), &was));
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, into, &now));
+        try testing.expectEqual(was.kind, now.kind);
+        try testing.expectEqual(was.codec, now.codec);
+        try testing.expectEqual(was.config_size, now.config_size);
+        if (was.config_size != 0) try testing.expectEqualSlices(u8, was.config.?[0..was.config_size], now.config.?[0..now.config_size]);
+        try testing.expectEqual(was.width, now.width);
+        try testing.expectEqual(was.height, now.height);
+        try testing.expectEqual(was.rate, now.rate);
+        try testing.expectEqual(was.channels, now.channels);
+        try testing.expectEqualStrings(rigs.textOf(&was.language), rigs.textOf(&now.language));
+        if (was.kind == media.MTRACK_AUDIO and was.timescale == now.timescale) try testing.expectEqual(was.delay, now.delay);
+        const slack: i64 = switch (times) {
+            .same => 0,
+            .ticks => @divFloor(1_000_000 + now.timescale - 1, now.timescale),
+            .milliseconds => 1000,
+        };
+        const ordered = copy_info.kind == media.MEDIA_MP4;
+        var a: media.MediaPacket = .{};
+        var b: media.MediaPacket = .{};
+        var count: u32 = 0;
+        var last_dts: i64 = std.math.minInt(i64);
+        while (mb.ReadMediaPacket(film, @intCast(n), &a) == media.MERR_OK) : (count += 1) {
+            try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, into, &b));
+            try testing.expectEqual(a.size, b.size);
+            try testing.expectEqualSlices(u8, a.data.?[0..a.size], b.data.?[0..b.size]);
+            try testing.expectEqual(a.flags, b.flags);
+            try testing.expect(@abs(a.pts - b.pts) <= @as(u64, @intCast(slack)));
+            if (decoded) try testing.expect(@abs(a.dts - b.dts) <= @as(u64, @intCast(slack)));
+            // An MP4's packets decoded in order, and none after it is
+            // shown; a Matroska file keeps only when each is shown.
+            if (ordered) {
+                try testing.expect(b.dts >= last_dts);
+                try testing.expect(b.dts <= b.pts);
+            }
+            last_dts = b.dts;
+        }
+        try testing.expect(count > 0);
+        try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(copy, into, &b));
+    }
+}
+
+/// Two files on the disk compared as `expectAlike` does.
+fn expectFilesAlike(mb: *MediaBase, from: [*:0]const u8, to: [*:0]const u8, copied: Copied, times: Times, decoded: bool) !void {
+    var err: i32 = -1;
+    const film = rigs.openFile(mb, from, &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(film);
+    const copy = rigs.openFile(mb, to, &err) orelse return error.NoCopy;
+    defer mb.CloseMedia(copy);
+    try testing.expectEqual(media.MERR_OK, err);
+    try expectAlike(mb, film, copy, copied, times, decoded);
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(copy, &info);
+    try testing.expectEqualStrings("Trip", rigs.textOf(&info.title));
+    try testing.expectEqualStrings("The Testers", rigs.textOf(&info.artist));
+    try testing.expectEqualStrings("Small Films", rigs.textOf(&info.album));
+}
+
+/// A file on the disk read whole into `into`.
+fn readBack(rig: *Rig, name: [*:0]const u8, into: []u8) ![]u8 {
+    const dl = rig.dosLib();
+    const fh = dl.Open(name, dos.MODE_OLDFILE) orelse return error.NoFile;
+    defer _ = dl.Close(fh);
+    const got = dl.Read(fh, into.ptr, @intCast(into.len));
+    try testing.expect(got > 0 and got < into.len);
+    return into[0..@intCast(got)];
+}
+
+/// What MEDIA_WRITE_DIR asks: a file written on the disk left on the
+/// host for ffprobe.
+fn leave(rig: *Rig, name: [*:0]const u8, host_name: []const u8) !void {
+    const dir = std.testing.environ.getPosix("MEDIA_WRITE_DIR") orelse return;
+    const bytes = try readBack(rig, name, &scratch);
+    var path: [512]u8 = undefined;
+    const full = try std.fmt.bufPrint(&path, "{s}/{s}", .{ dir, host_name });
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = full, .data = bytes });
+}
+
+var scratch: [1024 * 1024]u8 = undefined;
+
+/// Bytes written by a function, into memory of the test's own: a place
+/// to which nothing goes back. `fail_after` makes it refuse past so many.
+const Sink = struct {
+    bytes: []u8,
+    length: usize = 0,
+    fail_after: usize = std.math.maxInt(usize),
+
+    fn write(data: ?*anyopaque, buffer: [*]const u8, length: u32) callconv(.c) i32 {
+        const sink: *Sink = @ptrCast(@alignCast(data.?));
+        if (sink.length + length > sink.fail_after or sink.length + length > sink.bytes.len) return -1;
+        @memcpy(sink.bytes[sink.length..][0..length], buffer[0..length]);
+        sink.length += length;
+        return @intCast(length);
+    }
+
+    fn writer(sink: *Sink, mb: *MediaBase, kind: u32, err: *i32) ?*media.MediaWriter {
+        return mb.OpenMediaWriter(&[_]utility.TagItem{
+            .{ .tag = media.MDA_WriteFunc, .data = @intFromPtr(&Sink.write) },
+            .{ .tag = media.MDA_WriteData, .data = @intFromPtr(sink) },
+            .{ .tag = media.MDA_Kind, .data = kind },
+            .{ .tag = media.MDA_Title, .data = @intFromPtr("Trip") },
+            .{ .tag = media.MDA_Artist, .data = @intFromPtr("The Testers") },
+            .{ .tag = media.MDA_Album, .data = @intFromPtr("Small Films") },
+            .{},
+        }, err);
+    }
+};
+
+var sink_bytes: [256 * 1024]u8 = undefined;
+
+// --- the tests --------------------------------------------------------------------
+
+test "an MP4 written from an MP4: its tracks, setups, tags and every packet as they were; seeks in its fragments" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mp4", rigs.film_mp4);
+    const copied = try copyFile(mb, "WORK:film.mp4", "WORK:copy.mp4", media.MEDIA_MP4);
+    // The chapters' text track is not written into an MP4.
+    try leave(&rig, "WORK:copy.mp4", "film-copy.mp4");
+    try testing.expectEqual(@as(u32, 2), copied.tracks);
+    try expectFilesAlike(mb, "WORK:film.mp4", "WORK:copy.mp4", copied, .same, true);
+
+    var err: i32 = -1;
+    const copy = rigs.openFile(mb, "WORK:copy.mp4", &err) orelse return error.NoCopy;
+    defer mb.CloseMedia(copy);
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(copy, &info);
+    try testing.expectEqual(media.MEDIA_MP4, info.kind);
+    try testing.expectEqual(@as(u64, 800_000), info.duration);
+    var year: u32 = 0;
+    _ = mb.GetMediaAttrs(copy, &[_]utility.TagItem{ .{ .tag = media.MDA_Year, .data = @intFromPtr(&year) }, .{} });
+    try testing.expectEqual(@as(u32, 2026), year);
+
+    // Where presenting starts, and how long, as the film says.
+    var picture: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 0, &picture));
+    try testing.expectEqual(@as(u32, 12800), picture.timescale);
+    try testing.expectEqual(@as(u32, 1024), picture.delay);
+    try testing.expectEqual(@as(u64, 10240), picture.length);
+    try testing.expectEqual(@as(u32, 20), picture.packets);
+    try testing.expectEqual(@as(u32, 25_000), picture.frame_rate);
+    var sound: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 1, &sound));
+    try testing.expectEqual(@as(u32, 1024), sound.delay);
+    try testing.expectEqual(@as(u64, 35280), sound.length);
+    try testing.expectEqual(@as(u32, 36), sound.packets);
+
+    // Seeks: half a second in is picture 10's key frame, shown at 0.4 s;
+    // the sound at 0 is its second packet, past the priming; the end.
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 0, 500_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 0, &packet));
+    try testing.expectEqual(@as(u32, 10), packet.index);
+    try testing.expectEqual(@as(i64, 400_000), packet.pts);
+    try testing.expectEqual(@as(u32, 652), packet.size);
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 0, 300_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 0, &packet));
+    try testing.expectEqual(@as(u32, 0), packet.index);
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 1, 0));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 1, &packet));
+    try testing.expectEqual(@as(u32, 1), packet.index);
+    try testing.expectEqual(@as(i64, 0), packet.pts);
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 1, 10_000_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 1, &packet));
+    try testing.expectEqual(@as(u32, 35), packet.index);
+    try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(copy, 1, &packet));
+}
+
+test "a Matroska file written from an MP4: every packet as it was, its times to the millisecond, as ffmpeg's own copy has them; seeks at its cues" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mp4", rigs.film_mp4);
+    try rig.write("WORK:film.mkv", rigs.film_mkv);
+    const copied = try copyFile(mb, "WORK:film.mp4", "WORK:copy.mkv", media.MEDIA_MKV);
+    try leave(&rig, "WORK:copy.mkv", "film-copy.mkv");
+    try testing.expectEqual(@as(u32, 2), copied.tracks);
+    try expectFilesAlike(mb, "WORK:film.mp4", "WORK:copy.mkv", copied, .milliseconds, false);
+    // ffmpeg's copy of the same film: the same packets, the times within
+    // its millisecond - ffmpeg rounds the sound's time and its priming
+    // each on its own, this the time they make together.
+    try expectFilesAlike(mb, "WORK:film.mkv", "WORK:copy.mkv", .{ .into = [2]u32{ 0, 1 } ++ [_]u32{none} ** 14, .tracks = 2 }, .milliseconds, true);
+
+    var err: i32 = -1;
+    const copy = rigs.openFile(mb, "WORK:copy.mkv", &err) orelse return error.NoCopy;
+    defer mb.CloseMedia(copy);
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(copy, &info);
+    try testing.expectEqual(media.MEDIA_MKV, info.kind);
+    // The segment lasts to the sound's last block's end, its priming with
+    // it - ffmpeg's own copy says 823 ms - and the sound presents 0.8 s.
+    try testing.expect(info.duration >= 822_000 and info.duration <= 824_000);
+    var sound: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 1, &sound));
+    try testing.expectEqual(@as(u32, 1024), sound.delay);
+    try testing.expect(sound.duration >= 799_000 and sound.duration <= 801_000);
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 0, 500_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 0, &packet));
+    try testing.expect(packet.flags & media.MPKT_KEY != 0);
+    try testing.expectEqual(@as(i64, 400_000), packet.pts);
+    try testing.expectEqual(@as(u32, 652), packet.size);
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 1, 400_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 1, &packet));
+    try testing.expect(packet.pts <= 400_000 and packet.pts + packet.duration > 400_000);
+}
+
+test "Matroska written from Matroska, and an MP4 from Matroska: decode times of its own for pictures that keep only when each is shown" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mkv", rigs.film_mkv);
+    const again = try copyFile(mb, "WORK:film.mkv", "WORK:again.mkv", media.MEDIA_MKV);
+    try leave(&rig, "WORK:again.mkv", "film-mkv-copy.mkv");
+    try expectFilesAlike(mb, "WORK:film.mkv", "WORK:again.mkv", again, .same, true);
+    const copied = try copyFile(mb, "WORK:film.mkv", "WORK:copy.mp4", media.MEDIA_MP4);
+    try leave(&rig, "WORK:copy.mp4", "film-mkv-copy.mp4");
+    try expectFilesAlike(mb, "WORK:film.mkv", "WORK:copy.mp4", copied, .ticks, false);
+
+    var err: i32 = -1;
+    const copy = rigs.openFile(mb, "WORK:copy.mp4", &err) orelse return error.NoCopy;
+    defer mb.CloseMedia(copy);
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(copy, 0, 500_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(copy, 0, &packet));
+    try testing.expectEqual(@as(i64, 400_000), packet.pts);
+    try testing.expectEqual(@as(u32, 652), packet.size);
+}
+
+test "H.265 with Opus, and AV1 with FLAC: each into both kinds, setups and packets as they were" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:hevc.mkv", hevc_opus_mkv);
+    try rig.write("WORK:av1.mp4", av1_flac_mp4);
+    const cases = [_]struct { from: [*:0]const u8, to: [*:0]const u8, kind: u32, times: Times, decoded: bool, left: []const u8 }{
+        .{ .from = "WORK:hevc.mkv", .to = "WORK:hevc.mp4", .kind = media.MEDIA_MP4, .times = .ticks, .decoded = false, .left = "hevc-opus.mp4" },
+        .{ .from = "WORK:hevc.mkv", .to = "WORK:hevc2.mkv", .kind = media.MEDIA_MKV, .times = .same, .decoded = true, .left = "hevc-opus.mkv" },
+        .{ .from = "WORK:av1.mp4", .to = "WORK:av1.mkv", .kind = media.MEDIA_MKV, .times = .milliseconds, .decoded = false, .left = "av1-flac.mkv" },
+        .{ .from = "WORK:av1.mp4", .to = "WORK:av1b.mp4", .kind = media.MEDIA_MP4, .times = .same, .decoded = true, .left = "av1-flac.mp4" },
+    };
+    for (cases) |case| {
+        const copied = try copyFile(mb, case.from, case.to, case.kind);
+        try leave(&rig, case.to, case.left);
+        try testing.expectEqual(@as(u32, 2), copied.tracks);
+        try expectFilesAlike(mb, case.from, case.to, copied, case.times, case.decoded);
+        try testing.expect(rig.dosLib().DeleteFile(case.to));
+    }
+
+    // The Opus setup in Matroska is its OpusHead again, which ffmpeg's
+    // own file has: the copy's sound is the film's.
+    var err: i32 = -1;
+    const film = rigs.openFile(mb, "WORK:hevc.mkv", &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(film);
+    var sound: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 1, &sound));
+    try testing.expectEqual(media.MCODEC_OPUS, sound.codec);
+    try testing.expectEqual(@as(u32, 48000), sound.rate);
+}
+
+test "an MP4 in fragments as ffmpeg writes it: every packet as ffprobe has it, seeks by the fragments, copied into both kinds" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:frag.mp4", frag_mp4);
+    var err: i32 = -1;
+    {
+        const film = rigs.openFile(mb, "WORK:frag.mp4", &err) orelse return error.NoFilm;
+        defer mb.CloseMedia(film);
+        try testing.expectEqual(media.MERR_OK, err);
+        var info: media.MediaInfo = .{};
+        mb.GetMediaInfo(film, &info);
+        try testing.expectEqual(@as(u32, 2), info.tracks);
+        var picture: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 0, &picture));
+        try testing.expectEqual(media.MCODEC_H264, picture.codec);
+        try testing.expectEqual(@as(u32, 20), picture.packets);
+        try testing.expectEqual(@as(u32, 1279), picture.max_packet);
+        try testing.expectEqual(@as(u32, 25_000), picture.frame_rate);
+        var sound: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 1, &sound));
+        try testing.expectEqual(media.MCODEC_AAC, sound.codec);
+        try testing.expectEqual(@as(u32, 36), sound.packets);
+
+        var packet: media.MediaPacket = .{};
+        for (frag_sizes, frag_shown, 0..) |size, shown, n| {
+            try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 0, &packet));
+            try testing.expectEqual(size, packet.size);
+            try testing.expectEqual(@as(u32, @intCast(n)), packet.index);
+            try testing.expectEqual(n % 10 == 0, packet.flags & media.MPKT_KEY != 0);
+            try testing.expectEqual(@divFloor(shown * 1_000_000, 12800), packet.pts);
+            try testing.expectEqual(@divFloor(@as(i64, @intCast(n)) * 512 * 1_000_000, 12800), packet.dts);
+        }
+        try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(film, 0, &packet));
+        var count: u32 = 0;
+        while (mb.ReadMediaPacket(film, 1, &packet) == media.MERR_OK) count += 1;
+        try testing.expectEqual(@as(u32, 36), count);
+
+        // Seeks: by the fragments' list, to their key frames.
+        try testing.expectEqual(media.MERR_OK, mb.SeekMedia(film, 0, 500_000));
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 0, &packet));
+        try testing.expectEqual(@as(u32, 10), packet.index);
+        try testing.expectEqual(@as(u32, 652), packet.size);
+        try testing.expectEqual(media.MERR_OK, mb.SeekMedia(film, 0, 350_000));
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 0, &packet));
+        try testing.expectEqual(@as(u32, 0), packet.index);
+        try testing.expectEqual(media.MERR_OK, mb.SeekMedia(film, 1, 500_000));
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 1, &packet));
+        try testing.expect(packet.pts <= 500_000 and packet.pts + packet.duration > 500_000);
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 1, &packet));
+        try testing.expect(packet.pts > 500_000);
+    }
+    const copied = try copyFile(mb, "WORK:frag.mp4", "WORK:copy.mp4", media.MEDIA_MP4);
+    try leave(&rig, "WORK:copy.mp4", "frag-copy.mp4");
+    try expectFilesAlike(mb, "WORK:frag.mp4", "WORK:copy.mp4", copied, .same, true);
+    const into_mkv = try copyFile(mb, "WORK:frag.mp4", "WORK:copy.mkv", media.MEDIA_MKV);
+    try leave(&rig, "WORK:copy.mkv", "frag-copy.mkv");
+    try expectFilesAlike(mb, "WORK:frag.mp4", "WORK:copy.mkv", into_mkv, .milliseconds, false);
+}
+
+test "written through a function, which cannot go back: read again whole, and cut off - every fragment and cluster before the cut read" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mp4", rigs.film_mp4);
+    for ([_]u32{ media.MEDIA_MP4, media.MEDIA_MKV }) |kind| {
+        var sink = Sink{ .bytes = &sink_bytes };
+        var err: i32 = -1;
+        const copied = copy: {
+            const film = rigs.openFile(mb, "WORK:film.mp4", &err) orelse return error.NoFilm;
+            defer mb.CloseMedia(film);
+            const writer = sink.writer(mb, kind, &err) orelse return error.NoWriter;
+            break :copy try copyInto(mb, film, writer);
+        };
+        try rig.write("WORK:streamed", sink.bytes[0..sink.length]);
+        try expectFilesAlike(mb, "WORK:film.mp4", "WORK:streamed", copied, if (kind == media.MEDIA_MP4) .same else .milliseconds, kind == media.MEDIA_MP4);
+
+        // Three quarters of it: what lies before the cut is read, the
+        // same as the film's, up to it.
+        try rig.write("WORK:cut", sink.bytes[0 .. sink.length * 3 / 4]);
+        const film = rigs.openFile(mb, "WORK:film.mp4", &err) orelse return error.NoFilm;
+        defer mb.CloseMedia(film);
+        const cut = rigs.openFile(mb, "WORK:cut", &err) orelse return error.NoCut;
+        defer mb.CloseMedia(cut);
+        try testing.expectEqual(media.MERR_OK, err);
+        var a: media.MediaPacket = .{};
+        var b: media.MediaPacket = .{};
+        var counts: [2]u32 = .{ 0, 0 };
+        for (&counts, 0..) |*count, track| {
+            while (mb.ReadMediaPacket(cut, @intCast(track), &b) == media.MERR_OK) : (count.* += 1) {
+                try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, @intCast(track), &a));
+                try testing.expectEqualSlices(u8, a.data.?[0..a.size], b.data.?[0..b.size]);
+            }
+        }
+        // The first fragment or cluster whole, not all of the rest.
+        try testing.expect(counts[0] >= 10);
+        try testing.expect(counts[0] + counts[1] < 20 + 36);
+    }
+}
+
+test "what a writer refuses: no place, no kind, no module, a track it cannot carry, a track late, a write that fails" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const dl = rig.dosLib();
+    var err: i32 = -1;
+    try testing.expect(mb.OpenMediaWriter(&[_]utility.TagItem{ .{ .tag = media.MDA_Kind, .data = media.MEDIA_MP4 }, .{} }, &err) == null);
+    try testing.expectEqual(media.MERR_OPEN, err);
+    try testing.expect(writerTo(mb, "WORK:unknown", media.MEDIA_UNKNOWN, "x") == null);
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(null));
+    try testing.expectEqualStrings("it could not be written", std.mem.span(mb.MediaErrorText(media.MERR_WRITE)));
+
+    // No module that writes Matroska: refused, and the file made for it
+    // gone again.
+    container_modules.hide(media.MEDIA_MKV);
+    try testing.expect(mb.OpenMediaWriter(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:none.mkv") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+        .{},
+    }, &err) == null);
+    try testing.expectEqual(media.MERR_UNSUPPORTED, err);
+    try testing.expect(dl.Lock("WORK:none.mkv", dos.SHARED_LOCK) == null);
+    container_modules.showAll();
+
+    // A module that reads MP4 and writes nothing is not asked to write.
+    try container_modules.addRefuser(kexec);
+    const writer = writerTo(mb, "WORK:late.mp4", media.MEDIA_MP4, "Late") orelse return error.NoWriter;
+    try testing.expectEqual(@as(u32, 0), container_modules.refused());
+    container_modules.dropRefuser(rig.sysLib());
+
+    const config = [_]u8{ 0x12, 0x08 };
+    var text: media.MediaTrack = .{ .kind = media.MTRACK_TEXT, .codec = media.MCODEC_SRT };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &text));
+    var bare: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_H264, .width = 64, .height = 48 };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &bare));
+    var sound: media.MediaTrack = .{ .kind = media.MTRACK_AUDIO, .codec = media.MCODEC_AAC, .rate = 44100, .channels = 1, .config = &config, .config_size = config.len };
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &sound));
+    const frame = [_]u8{ 0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C };
+    const packet = media.MediaPacket{ .data = &frame, .size = frame.len, .flags = media.MPKT_KEY, .duration = 23_219 };
+    try testing.expectEqual(media.MERR_NOTRACK, mb.WriteMediaPacket(writer, 3, &packet));
+    try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &sound));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    {
+        const late = rigs.openFile(mb, "WORK:late.mp4", &err) orelse return error.NoFile;
+        defer mb.CloseMedia(late);
+        var info: media.MediaInfo = .{};
+        mb.GetMediaInfo(late, &info);
+        try testing.expectEqual(@as(u32, 1), info.tracks);
+        try testing.expectEqualStrings("Late", rigs.textOf(&info.title));
+        var read: media.MediaPacket = .{};
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(late, 0, &read));
+        try testing.expectEqualSlices(u8, &frame, read.data.?[0..read.size]);
+        try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(late, 0, &read));
+    }
+
+    // A Matroska file of tracks and no packet: its head alone, read.
+    const empty = writerTo(mb, "WORK:empty.mkv", media.MEDIA_MKV, "Empty") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(empty, &sound));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(empty));
+    {
+        const read_back = rigs.openFile(mb, "WORK:empty.mkv", &err) orelse return error.NoFile;
+        defer mb.CloseMedia(read_back);
+        var info: media.MediaInfo = .{};
+        mb.GetMediaInfo(read_back, &info);
+        try testing.expectEqual(@as(u32, 1), info.tracks);
+        var read: media.MediaPacket = .{};
+        try testing.expect(mb.ReadMediaPacket(read_back, 0, &read) != media.MERR_OK);
+    }
+
+    // A function that stops taking bytes: the error kept and answered.
+    var sink = Sink{ .bytes = &sink_bytes, .fail_after = 100 };
+    const failing = sink.writer(mb, media.MEDIA_MKV, &err) orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(failing, &sound));
+    var answer: i32 = media.MERR_OK;
+    for (0..20000) |_| {
+        answer = mb.WriteMediaPacket(failing, 0, &packet);
+        if (answer != media.MERR_OK) break;
+    }
+    try testing.expectEqual(media.MERR_WRITE, answer);
+    try testing.expectEqual(media.MERR_WRITE, mb.WriteMediaPacket(failing, 0, &packet));
+    try testing.expectEqual(media.MERR_WRITE, mb.CloseMediaWriter(failing));
+}
+
+/// More memory for a film of the host's, lent only when one is asked
+/// for.
+var more: [64 * 1024 * 1024]u8 align(16) = undefined;
+
+test "films of the host's copied into both kinds, with MEDIA_REMUX_IN and MEDIA_REMUX_OUT" {
+    const list = std.testing.environ.getPosix("MEDIA_REMUX_IN") orelse return;
+    const out = std.testing.environ.getPosix("MEDIA_REMUX_OUT") orelse return;
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const region = rig.sysLib().AddMemList(more.len, exec.MEMF_ANY, 0, &more, "more").?;
+    defer rig.sysLib().Remove(&region.node);
+    const mb = rig.mb;
+    const dl = rig.dosLib();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const room = try arena.allocator().alloc(u8, 32 << 20);
+    var paths = std.mem.splitScalar(u8, list, ',');
+    while (paths.next()) |in| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(testing.io, in, arena.allocator(), .limited(24 << 20));
+        try rig.write("WORK:in", bytes);
+        const name = std.fs.path.basename(in);
+        for ([_]u32{ media.MEDIA_MP4, media.MEDIA_MKV }) |kind| {
+            const to: [*:0]const u8 = if (kind == media.MEDIA_MP4) "WORK:out.mp4" else "WORK:out.mkv";
+            _ = try copyFile(mb, "WORK:in", to, kind);
+            const fh = dl.Open(to, dos.MODE_OLDFILE) orelse return error.NoFile;
+            const got = dl.Read(fh, room.ptr, @intCast(room.len));
+            _ = dl.Close(fh);
+            var path: [512]u8 = undefined;
+            const full = try std.fmt.bufPrint(&path, "{s}/{s}.{s}", .{ out, name, if (kind == media.MEDIA_MP4) "mp4" else "mkv" });
+            try std.Io.Dir.cwd().writeFile(testing.io, .{ .sub_path = full, .data = room[0..@intCast(got)] });
+            try testing.expect(dl.DeleteFile(to));
+        }
+        try testing.expect(dl.DeleteFile("WORK:in"));
+    }
+}

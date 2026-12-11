@@ -1,8 +1,10 @@
 //! audiocodec.library's functions: sound decoded from what it is coded
 //! in - WAV, MP3, FLAC, Ogg Vorbis - into 16-bit samples, a piece at a
-//! time. Open it with OpenLibrary("audiocodec.library", 1); the
-//! structures are in sdk.audiocodec.
+//! time; and 16-bit samples coded into packets - AAC (SINCE 1.18). Open
+//! it with OpenLibrary("audiocodec.library", 1); the structures are in
+//! sdk.audiocodec.
 ##include libs/audiocodec/audiocodec as audiocodec
+##include libs/media/media as media
 ##include libs/utility/utility as utility
 ##basetype AudioCodecBase
 ##name audiocodec.library
@@ -28,4 +30,21 @@ u32 IdentifyAudio([*]const u8 bytes, u32 length)
 /// were answered. ACA_Codecs is the library's own and is answered with no
 /// stream (null) as well as with one.
 u32 GetAudioStreamAttrs(?*audiocodec.AudioStream stream, ?[*]const utility.TagItem tags)
+/// An encoder of sound: its kind, rate, channels and bit rate from `tags`
+/// (ACA_*), its module the one whose tag says it encodes the kind. Null,
+/// and why in `err` (ACERR_*), when it failed.
+?*audiocodec.AudioEncoder OpenAudioEncoder(?[*]const utility.TagItem tags, ?*i32 err)
+/// The encoder closed and freed, with what it held.
+void CloseAudioEncoder(?*audiocodec.AudioEncoder encoder)
+/// What the encoder makes: its kind, rate, channels and bit rate, the
+/// frames a packet and of priming, the largest packet, the setup a
+/// decoder wants.
+void GetAudioEncoderInfo(*audiocodec.AudioEncoder encoder, *audiocodec.AudioEncoderInfo info)
+/// Up to `frames` frames of 16-bit samples, the channels interleaved,
+/// handed in, or the end (null): how many it took - fewer while packets
+/// wait to be received - or ACERR_* below 0.
+i32 EncodeAudio(*audiocodec.AudioEncoder encoder, ?[*]const i16 samples, u32 frames)
+/// The next packet into `packet`, as WriteMediaPacket takes it: 0;
+/// ACERR_NEED_DATA when it wants samples first; ACERR_END after the last.
+i32 ReceiveAudioPacket(*audiocodec.AudioEncoder encoder, *media.MediaPacket packet)
 ##end

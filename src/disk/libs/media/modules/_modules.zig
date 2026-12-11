@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! The container modules there are: `LIBS:codecs/*.container`, each found
 //! by the tag in its own file (`mcontainer.ResidentMContainer`), which
-//! says which kinds of container it reads. The library holds no list of
-//! the kinds there are: what this disk reads is what the modules on it
-//! say, so a kind whose module was left off a board's disk is not there,
-//! and one dropped in is found.
+//! says which kinds of container it reads and which it writes. The library
+//! holds no list of the kinds there are: what this disk reads and writes
+//! is what the modules on it say, so a kind whose module was left off a
+//! board's disk is not there, and one dropped in is found.
 //!
 //! The reading is `dos.modtable`'s, shared with audiocodec.library and the
 //! same work videocodec.library does for pictures: a tag is read out of
@@ -24,15 +24,15 @@ const MediaBase = @import("../media_base.zig").MediaBase;
 /// The most modules kept.
 pub const max_modules = 8;
 
-/// What is looked for, and how its words are read: the kinds a bit each,
-/// then the priority. A container has no chip kind: it is read, never
-/// decoded.
+/// What is looked for, and how its words are read: the kinds it reads a
+/// bit each, the priority, the kinds it writes. A container has no chip
+/// kind: it is read, never decoded.
 pub const looking: modtable.Kind = .{
     .dir = mcontainer.MCONTAINER_DIR,
     .prefix = mcontainer.MCONTAINER_PREFIX,
     .suffix = ".container",
     .magic = mcontainer.MCONTAINER_MAGIC,
-    .words = 2,
+    .words = 3,
 };
 
 /// The modules there are, in the base's `modules`.
@@ -57,12 +57,18 @@ pub fn priorityOf(found: *const modtable.Found) i32 {
     return @bitCast(found.word(1));
 }
 
+/// The kinds a module writes, a bit each.
+pub fn writesOf(found: *const modtable.Found) u32 {
+    return found.word(2);
+}
+
 /// A row for a module made from its tag, as the host tests hand them in.
-pub fn row(name: []const u8, kinds: u32, priority: i32) modtable.Found {
+pub fn row(name: []const u8, kinds: u32, priority: i32, writes: u32) modtable.Found {
     var found: modtable.Found = .{};
     @memcpy(found.name[0..name.len], name);
     found.words[0] = kinds;
     found.words[1] = @bitCast(priority);
+    found.words[2] = writes;
     return found;
 }
 
@@ -92,12 +98,12 @@ fn tableOf(base: *MediaBase, slot: *?*anyopaque) ?*Table {
     return table;
 }
 
-/// The `skip`-th module that reads `kind`, in the order they are tried -
-/// the higher priority first, then by name - or null when there is no
-/// such module.
+/// The `skip`-th module that reads `kind` - that writes it, with
+/// `writing` - in the order they are tried - the higher priority first,
+/// then by name - or null when there is no such module.
 ///
 /// Takes `modules_lock` itself, and hands back a copy.
-pub fn nth(base: *MediaBase, kind: u32, skip: u32) ?modtable.Found {
+pub fn nth(base: *MediaBase, kind: u32, skip: u32, writing: bool) ?modtable.Found {
     const sys = base.sys_base;
     sys.ObtainSemaphore(&base.modules_lock);
     defer sys.ReleaseSemaphore(&base.modules_lock);
@@ -109,7 +115,8 @@ pub fn nth(base: *MediaBase, kind: u32, skip: u32) ?modtable.Found {
     while (step <= skip) : (step += 1) {
         var best: ?modtable.Found = null;
         for (table.rows()) |found| {
-            if (kindsOf(&found) & bit == 0) continue;
+            const offered = if (writing) writesOf(&found) else kindsOf(&found);
+            if (offered & bit == 0) continue;
             if (taken) |last| {
                 if (!before(last, found)) continue;
             }

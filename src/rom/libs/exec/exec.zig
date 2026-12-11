@@ -105,8 +105,10 @@ pub const DebugHardware = @import("debug/_debug.zig").DebugHardware;
 /// The chip's part of the ROM debugger, which the kernel installs.
 pub const debug_hardware = &@import("debug/_debug.zig").debug_hardware;
 pub const tickLog = _log.tickLog;
-/// From core 0's tick: the waiters of WaitForAny whose time has run out.
-pub const tickWaitables = @import("waitable/_waitable.zig").tickWaitables;
+/// From core 0's tick, and from the kernel's timer at the soonest time
+/// limit it was told (`clock_hardware.wake`): the waiters of WaitForAny
+/// whose time has run out.
+pub const expireWaitables = @import("waitable/_waitable.zig").expireWaitables;
 /// The log's clock, microseconds since the boot; the kernel sets it.
 pub const log_clock = &_log.clock;
 /// The machine's clock, which the kernel's root sets before exec is made
@@ -3795,6 +3797,96 @@ test "waitables: SignalWaitable, ResetWaitable, WaitForAny's answers, a waiter w
     RemTask(SysBase, waiter);
     try testing.expect(SysBase.waiting == null);
     SignalWaitable(SysBase, &one);
+    try expectNoLeaks();
+}
+
+test "waitables: the kernel told the soonest time limit as waiters come and go and their time runs out" {
+    try setUp();
+    defer deinit();
+    const _waitable = @import("waitable/_waitable.zig");
+    const _time = @import("time/_time.zig");
+    const FOREVER = sdk.exec.WAIT_FOREVER;
+    const SINGLE = sdk.exec.tasks.SIGF_SINGLE;
+    const Told = struct {
+        var times: u32 = 0;
+        var last: u64 = 0;
+        var uptime: u64 = 0;
+        fn wake(us: u64) void {
+            times += 1;
+            last = us;
+        }
+        fn now() u64 {
+            return uptime;
+        }
+    };
+    const clock_before = _time.clock;
+    defer _time.clock = clock_before;
+    _time.clock.wake = &Told.wake;
+    _time.clock.uptimeUs = &Told.now;
+    Told.times = 0;
+    Told.uptime = 0;
+    try testing.expectEqual(FOREVER, SysBase.wake_us);
+
+    // Each sooner limit told as it comes; a later one, or none, is not.
+    const boot = SysBase.cpu().this_task;
+    var never: sdk.exec.Waitable = .{};
+    const list = [_]*sdk.exec.Waitable{&never};
+    var first = _waitable.Record{ .task = boot, .waitables = &list, .count = 1, .deadline = 5000 };
+    var sooner = _waitable.Record{ .task = boot, .waitables = &list, .count = 1, .deadline = 3000 };
+    var unlimited = _waitable.Record{ .task = boot, .waitables = &list, .count = 1, .deadline = FOREVER };
+    var between = _waitable.Record{ .task = boot, .waitables = &list, .count = 1, .deadline = 4000 };
+    _waitable.enlist(SysBase, &first);
+    try testing.expectEqual(@as(u32, 1), Told.times);
+    try testing.expectEqual(@as(u64, 5000), Told.last);
+    _waitable.enlist(SysBase, &sooner);
+    try testing.expectEqual(@as(u32, 2), Told.times);
+    try testing.expectEqual(@as(u64, 3000), Told.last);
+    _waitable.enlist(SysBase, &unlimited);
+    _waitable.enlist(SysBase, &between);
+    try testing.expectEqual(@as(u32, 2), Told.times);
+
+    // A waiter gone that was not the soonest changes nothing; the
+    // soonest's gone tells the next.
+    _waitable.delist(SysBase, &between);
+    try testing.expectEqual(@as(u32, 2), Told.times);
+    _waitable.delist(SysBase, &sooner);
+    try testing.expectEqual(@as(u32, 3), Told.times);
+    try testing.expectEqual(@as(u64, 5000), Told.last);
+    try testing.expectEqual(@as(u64, 5000), SysBase.wake_us);
+
+    // Before its time nothing runs out, and the limit is told again, for
+    // a kernel that sets its timer only for one before its next tick; at
+    // its time it runs out, the task is woken, and none is left to tell.
+    Told.uptime = 4999;
+    expireWaitables(SysBase);
+    try testing.expect(!first.timed_out);
+    try testing.expectEqual(@as(u32, 4), Told.times);
+    try testing.expectEqual(@as(u64, 5000), Told.last);
+    Told.uptime = 5000;
+    expireWaitables(SysBase);
+    try testing.expect(first.timed_out);
+    try testing.expect(SetSignal(SysBase, 0, SINGLE) & SINGLE != 0);
+    try testing.expectEqual(@as(u32, 5), Told.times);
+    try testing.expectEqual(FOREVER, Told.last);
+    // With no limit left nothing more is told: not from the tick, not as
+    // the rest go.
+    Told.uptime = 6000;
+    expireWaitables(SysBase);
+    _waitable.delist(SysBase, &first);
+    _waitable.delist(SysBase, &unlimited);
+    try testing.expect(SysBase.waiting == null);
+    expireWaitables(SysBase);
+    try testing.expectEqual(@as(u32, 5), Told.times);
+
+    // A task removed while it waits takes its limit with it.
+    var last = _waitable.Record{ .task = boot, .waitables = &list, .count = 1, .deadline = 7000 };
+    _waitable.enlist(SysBase, &last);
+    try testing.expectEqual(@as(u64, 7000), Told.last);
+    _waitable.withdraw(SysBase, boot);
+    try testing.expect(SysBase.waiting == null);
+    try testing.expectEqual(@as(u32, 7), Told.times);
+    try testing.expectEqual(FOREVER, Told.last);
+    try testing.expectEqual(FOREVER, SysBase.wake_us);
     try expectNoLeaks();
 }
 

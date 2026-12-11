@@ -19,7 +19,8 @@ const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
 ///
 /// RESULT:
 /// A sentence for a person, never null: "unknown error" for a code the
-/// library does not have.
+/// library does not have. ACERR_NEED_DATA and ACERR_END have theirs
+/// SINCE 1.18.
 ///
 /// BEHAVIOR:
 /// None beyond the result.
@@ -40,7 +41,8 @@ const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `OpenAudioStream`, `DecodeAudio`, `SeekAudio`
+/// `OpenAudioStream`, `DecodeAudio`, `SeekAudio`, `OpenAudioEncoder`,
+/// `ReceiveAudioPacket`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -56,6 +58,8 @@ pub fn AudioErrorText(_: *AudioCodecBase, code: i32) [*:0]const u8 {
         ac.ACERR_READ => "it could not be read",
         ac.ACERR_CORRUPT => "it is damaged",
         ac.ACERR_NOSEEK => "it cannot move to another place",
+        ac.ACERR_NEED_DATA => "more sound is needed first",
+        ac.ACERR_END => "the last packet was handed out",
         else => "unknown error",
     };
 }

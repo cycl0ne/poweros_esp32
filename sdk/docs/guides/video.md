@@ -7,21 +7,31 @@ are shown and with the time each is due, the sound as 16-bit samples for
 audio.device. Underneath, media.library reads the container (MP4,
 QuickTime's MOV and Matroska's MKV) and hands out each track's packets,
 a codec module in `LIBS:codecs/` decodes the pictures - chip.vcodec
-H.264 and H.265 on the chip's decoder (videodec.resource: the WAVE511
+H.264 and H.265 on the chip's decoder (video.resource: the WAVE511
 on the VisionFive 2, and an AMD graphics device's video decoder, which
 takes VP9 and AV1 too),
 h264.vcodec H.264 in software, hevc.vcodec H.265,
 vp8.vcodec VP8, vp9.vcodec VP9 and av1.vcodec AV1 in software,
 mjpeg.vcodec Motion JPEG in software - and
 audiocodec.library decodes the sound. videoparse.library reads an H.264,
-H.265, VP9 or AV1 stream for the decoders that decode its samples. A display's video layer (rtg's `ShowVideoFrame`)
+H.265, VP9 or AV1 stream for the decoders that decode its samples, and
+writes an encoder's H.264, H.265 and AV1 headers; videoencode.library
+holds what the software encoders weigh their choices with. videocodec.library
+writes films as well: frames, or pictures of red, green and blue,
+encoded by a codec module - chip.vcodec H.264 on the chip's encoder
+where video.resource has one (an AMD graphics device's, which codes
+H.265 and AV1 too, the VideoCore's firmware on the Raspberry Pi 4B and
+the Compute Module 4), h264.vcodec
+H.264, hevc.vcodec H.265 and av1.vcodec AV1 in software - and put into
+an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
 This guide is opening a film, its pictures, showing them on a video
 layer, its sound, keeping them together, moving in it, its tracks and
-subtitles, what decodes what, writing a codec module, and reading a
-stream for a decoder.
+subtitles, what decodes what, writing a film's packets, encoding a
+film, writing a codec module, reading a stream for a decoder, writing a
+stream's headers, what the encoders share, and encoding on the chip.
 
 ## Opening a film
 
@@ -246,7 +256,7 @@ colour, a pixel half covered or more is the subtitle's.
 
 | Pictures | Decoded by | On the VisionFive 2 |
 |---|---|---|
-| H.264 (baseline, main, high), 8-bit; H.265 (main, and main 10 shown in 8 bits); on an AMD graphics device VP9 too (profile 0, and profile 2's 10 bits shown in 8) and AV1 (main: 8 bits, and 10 shown in 8, film grain) | chip.vcodec: the chip, videodec.resource | 1080p about 145 frames a second, 720p about 300; on a Radeon 780M 1080p about 600 (H.264, H.265 and AV1), 720p H.264 about 900, 4K H.265 in 10 bits about 160, 4K AV1 in 10 bits 130 to 165, 1080p VP9 about 550, in 10 bits about 340 |
+| H.264 (baseline, main, high), 8-bit; H.265 (main, and main 10 shown in 8 bits); on an AMD graphics device VP9 too (profile 0, and profile 2's 10 bits shown in 8) and AV1 (main: 8 bits, and 10 shown in 8, film grain) | chip.vcodec: the chip, video.resource | 1080p about 145 frames a second, 720p about 300; on a Radeon 780M 1080p about 600 (H.264, H.265 and AV1), 720p H.264 about 900, 4K H.265 in 10 bits about 160, 4K AV1 in 10 bits 130 to 165, 1080p VP9 about 550, in 10 bits about 340 |
 | H.264, every profile but SVC's and MVC's: up to 4:4:4 and 14 bits, fields, shown in 8 bits; what the chip refuses, and every H.264 where there is no chip | h264.vcodec: software, a worker task on each core, a picture each | 720p High 10 about 32 frames a second, 10 on one core; 1080p High about 20, 720p about 52 |
 | H.265: Main, Main 10, Main Still Picture and the range extensions' profiles - grey to 4:4:4, up to 16 bits - shown in 8 bits; the base layer of a stream in layers; what the chip refuses, and every H.265 where there is no chip | hevc.vcodec: software, a worker task on each core, a picture each | 1080p about 25 frames a second, 720p about 55, 1080p 4:2:2 in 10 bits about 17 |
 | VP8, every version (WebM, Matroska) | vp8.vcodec: software, a worker task on each core, a frame each | 720p about 84 frames a second, 1080p about 34; 27 and 11 on one core |
@@ -267,6 +277,348 @@ file MP3, FLAC and Vorbis too ([Matroska](audio.md#matroska)); another
 codec leaves the film without sound. Subtitles (1.3): SubRip,
 SubStation Alpha (ASS and SSA), MP4's timed text and PGS, read by the
 library.
+
+## Writing a film
+
+```zig
+const mb: *MediaBase = @ptrCast(sys.OpenLibrary(media.MEDIANAME, 1) orelse return);
+var err: i32 = 0;
+const copy = mb.OpenMediaWriter(&[_]TagItem{
+    .{ .tag = media.MDA_Name, .data = @intFromPtr("RAM:trip.mkv") },
+    .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+    .{ .tag = media.MDA_Title, .data = @intFromPtr("Trip") },
+    .{},
+}, &err) orelse return;
+var track: media.MediaTrack = .{};
+_ = mb.GetMediaTrack(film, 0, &track);
+const pictures = mb.AddMediaTrack(copy, &track);
+var packet: media.MediaPacket = .{};
+while (pictures >= 0 and mb.ReadMediaPacket(film, 0, &packet) == media.MERR_OK) {
+    if (mb.WriteMediaPacket(copy, @intCast(pictures), &packet) != media.MERR_OK) break;
+}
+const done = mb.CloseMediaWriter(copy);
+```
+
+media.library writes MP4 and Matroska files too (1.13), packets that
+are already coded: `OpenMediaWriter` takes where the bytes go - a file
+to make (`MDA_Name`), one the program has open (`MDA_FileHandle`) or a
+function of its own (`MDA_WriteFunc` with `MDA_WriteData`) - the kind
+(`MDA_Kind`, `MEDIA_MP4` without it) and the tags, the same as
+`GetMediaAttrs` hands out, the texts and numbers themselves.
+`AddMediaTrack` takes a track as `GetMediaTrack` describes one, its
+setup in the form it is handed out (the avcC, hvcC or av1C record, the
+AudioSpecificConfig, Opus's dOps, FLAC's metadata blocks), and answers
+its number in the file; `WriteMediaPacket` takes the packets as
+`ReadMediaPacket` hands them out - each track's in the order they are
+decoded, the tracks side by side by when they are decoded - and
+`CloseMediaWriter` finishes the file. A track copied from a file a
+reader opened is written as it was: read back, its packets have the
+same bytes, key flags and times.
+
+An **MP4** is written in fragments: a head that describes the tracks
+and holds no packet, then a fragment at each key picture of the first
+track of pictures - every two seconds in a file of sound alone - each
+its own index (`moof`) and its packets (`mdat`), then the fragments'
+index (`mfra`). A file cut off keeps every fragment before the cut. An
+MP4 carries H.264, H.265, AV1 and Motion JPEG, AAC, MP3, Opus, FLAC and
+ALAC; its times are each track's ticks, so a track copied from an MP4
+keeps its very ticks and its edit. Pictures from a Matroska file, which
+keeps only when each is shown, are given decode times of their own in
+the order they are shown, and an edit that starts them as far later as
+the deepest waits for its turn. media.library reads MP4s in fragments
+as well - its own, and ffmpeg's `-movflags +frag_keyframe+empty_moov` -
+walking every fragment when the file is opened for each track's length
+and the list a seek looks in; it reads them where they lie, not through
+a read function.
+
+A **Matroska** file counts in milliseconds, a sound's priming as its
+track's CodecDelay; its clusters begin at the key pictures, which its
+cues name at the end, and its DocType is `webm` for a film of VP8, VP9
+or AV1 with Opus or Vorbis. Where the file can go back, the sizes of its
+segment and its clusters, its length and where its cues lie are put in
+at the end; through a write function, which cannot, they are left as
+not known, which a reader of a recording takes.
+
+## Encoding a film
+
+```zig
+var err: i32 = 0;
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("RAM:clip.mp4") },
+    .{ .tag = vc.VCA_Width, .data = 1280 },
+    .{ .tag = vc.VCA_Height, .data = 720 },
+    .{ .tag = vc.VCA_RateNum, .data = 30 },
+    .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+    .{},
+}, &err) orelse return;
+var frame: vc.VideoFrame = .{};
+while (vcb.DecodeVideoFrame(film, &frame) == vc.VCERR_OK) {
+    const written = vcb.WriteVideoFrame(copy, &frame);
+    vcb.ReleaseVideoFrame(film, &frame);
+    if (written != vc.VCERR_OK) break;
+}
+const done = vcb.CloseVideoWriter(copy);
+```
+
+videocodec.library writes films too (1.15). `OpenVideoWriter` takes
+where the film goes - `VCA_Name`, `VCA_FileHandle`, or media.library's
+`MDA_WriteFunc` with `MDA_WriteData` - its size (`VCA_Width`,
+`VCA_Height`, both needed), its rate (`VCA_RateNum` / `VCA_RateDen`, 25
+a second without), the codec (`VCA_Codec`, H.264 without), and how fine:
+an average bit rate (`VCA_BitRate`, with `VCA_BufferBits` for the
+buffer a player holds, a second's worth without), a quality from 1 to
+100 (`VCA_Quality`), or a quantiser kept for every picture (`VCA_QP`, 0
+to 51, 23 without any of them) - the first of these the tags have.
+`VCA_KeyInterval` puts a key picture at least every so many frames -
+every ten seconds without, 250 frames at most -, and h264.vcodec,
+hevc.vcodec and av1.vcodec put one where the scene changes too
+(`SceneCut`, below), counting the interval from it; the key pictures
+are where an MP4's fragments and a Matroska file's clusters start.
+media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska - and its tags of
+the file, `MDA_Title` and the rest, are handed on to `OpenMediaWriter`
+as they are.
+
+`WriteVideoFrame` takes a frame as `DecodeVideoFrame` hands one out -
+NV12 or I420 in 8 bits, the film's size - and `WriteVideoPicture` a
+picture of red, green and blue, an `rtg.Surface` (a buffer's head, so a
+bitmap is handed over as it is) in `rgba32`, `bgra32`, `rgb24`,
+`bgr24`, `rgb565`, `argb1555` or `gray8`, converted to NV12 by the
+library on every core. Frame n is shown at n frames of the rate;
+`VCA_FrameTimes` takes each frame's own time instead, counted from the
+first one's, and refuses one that does not rise (`VCERR_CORRUPT`). A
+frame refused - another size, a layout the encoder does not take - is
+answered at its call and the film goes on; what breaks the film - a
+file that cannot be written (`VCERR_WRITE`), an encoder that fails - is
+answered by every call after it and by `CloseVideoWriter`, which
+finishes the file with what it got. `GetVideoWriterInfo` says which
+module encodes, the stream's profile and level, and the frames,
+packets, key pictures and bytes written so far; the level is the
+number the stream carries, which each codec counts its own way, and
+`VideoLevelName(codec, level)` says it as the codec names it ("4.1",
+"1b").
+
+The chip's encoder is tried first: chip.vcodec encodes through
+video.resource where the chip has an encoder - an AMD graphics device's
+video block on x86-64 H.264, H.265 and AV1, the VideoCore's firmware
+on the Raspberry Pi 4B and the Compute Module 4 H.264 (see
+[Encoding on the chip](#encoding-on-the-chip)). Where it has none - the
+VisionFive 2, the Pi 5, QEMU - or the film is one the chip does not
+take (larger than it codes, a rate it does not hold), chip.vcodec opens
+no encoder, and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
+in software; a program that writes films need not know which.
+chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
+pairs on the way - with a key picture every `VCA_KeyInterval` frames,
+and its packets are its pictures' units after their lengths, as the
+file holds them. On the AMD device it writes the stream's headers
+itself with videoparse.library from what the chip says it codes to -
+the rate and the colours in the sequence as h264.vcodec, hevc.vcodec
+and av1.vcodec write them - and the avcC, the hvcC or the av1C from
+them, AV1's packets its OBUs as the chip wrote them, the sequence
+header before each key frame; the VideoCore's
+firmware writes its own, so chip.vcodec codes one black picture when it
+opens and takes the avcC from that picture's parameter sets: the
+stream's profile, level and colours are what the firmware's sequence
+says. Its packets that repeat the avcC's sets leave them out.
+
+What the numbers mean is said in the stream and in the container alike,
+so a player shows the colours right: BT.709 at 720 rows and more,
+BT.601 below, video's range, unless `VCA_Matrix`, `VCA_Range`,
+`VCA_Primaries` and `VCA_Transfer` (rtg's `RTGYUV_*` numbers) say
+otherwise - a frame's numbers are taken to mean what the writer was
+opened with, and a picture of red, green and blue is converted by them,
+its colour placed where H.264 places it unless a stream says otherwise:
+beside the left pixel of each pair, between its two rows.
+
+h264.vcodec encodes **H.264** in software: I and P pictures, a
+reference each, a slice a picture, quarter-sample motion, and nothing
+held back, so a frame's packet is written before `WriteVideoFrame`
+returns and its times are the frame's. Its stream carries the rate (VUI
+timing) and the colours; its SPS and PPS are the track's avcC, in no
+packet. The level is the lowest the size, rate and bit rate fit, or
+`VCA_Level`'s where that is higher.
+
+`VCA_Profile` is the profile, as H.264 numbers them:
+
+| `VCA_Profile` | Written | Coded with | High's film, for the same picture |
+|---|---|---|---|
+| 66 (Baseline), 88 (Extended) | Constrained Baseline | CAVLC, 4x4 transforms | some 12% smaller |
+| 77 (Main) | Main | CABAC | 1 to 3% smaller, 4 to 6% at `VENC_PRESET_FAST`, under 1% at `VENC_PRESET_FASTEST` |
+| 0, 100 (High), 110, 122, 244 | High | CABAC, 8x8 transforms besides 4x4, Intra_8x8 | |
+
+0, the default, is High: its films are the smallest, and every decoder
+made to play films takes it. Baseline is for a decoder that takes
+nothing more. The profiles whose decoders take High's streams - High 10,
+High 4:2:2, High 4:4:4 Predictive - are written as High, Extended as
+Constrained Baseline, which it contains; any other number is refused
+(`VCERR_UNSUPPORTED`). `GetVideoWriterInfo` says the profile written.
+
+`VCA_Preset` is how much work a picture is worth: how far and how
+finely the motion search looks, which of a macroblock's partitions it
+tries, and which intra predictions and transforms a P picture weighs.
+`VENC_PRESET_FASTEST` is for recording as it happens: its search stops
+at the whole sample, which spares the reference's half-sample planes -
+on a machine whose memory is slow for its cores, a part of each
+picture's time that more cores do not shorten -, and a P picture's
+intra macroblocks are Intra_16x16, its inter ones' residual 4x4
+transforms. The other presets go to the quarter sample.
+
+| `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p | 1080p on a Compute Module 5, one core / three |
+|---|---|---|---|---|---|
+| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out, whole samples | +22 to 76% (+22 to 71%) | 89 / 317 | 42 / 155 | 12.7 / 27.0 |
+| `VENC_PRESET_FAST` | the same, to the quarter sample | +2 to 8% (+4 to 17%) | 69 / 243 | 30 / 111 | 8.2 / 16.9 |
+| `VENC_PRESET_MEDIUM`, the default | 8x8 blocks and halves where the whole is predicted poorly, 24 steps | | 44 / 154 | 20 / 75 | 5.4 / 12.4 |
+| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.1 to 1.1% (-0.5 to 1.3%) | 29 / 103 | 12 / 47 | 3.7 / 9.1 |
+
+The bits are those of five film clips at 720p and 1080p, at QP 22, 28
+and 34, for the same picture quality (Bjontegaard rate); the pictures a
+second those of a film in High at QP 28 on a Ryzen 9 9950X, the module
+built as the system builds it (ReleaseSafe, x86-64-v2), the best of six
+runs, and on the Compute Module 5 those of another at 6 Mbit/s,
+`C:test/VidEnc` with `MEMORY` timing the encoder alone, the best of
+two.
+
+`VCA_Cores` is how many cores it codes on, 0 - the default - for all
+the machine runs: a frame is coded in `WriteVideoFrame` on lanes - the
+caller's, and a worker task on each other core a step below the
+caller's priority - each taking the next row of macroblocks once the row
+above is two macroblocks ahead, while whichever lane is free writes the
+stream in order behind them and runs the deblocking filter behind the
+writing, a row or two after the samples were made, while they are still
+in the caches. The film is the same, byte for byte, on any number of
+cores; four code it three to four times as fast as one.
+
+It takes some 12 MiB for a 720p film and 26 MiB for 1080p on one core -
+9 and 20 MiB at `VENC_PRESET_FASTEST`, which makes no half-sample
+planes -, and 0.8 and 1.2 MiB more for each other core: two pictures,
+their luma with the margins the motion search reads past its edges, and
+the source, the reference's half-sample planes where the search reads
+them, what it keeps of each macroblock, and the buffer a slice is coded
+into, as large as the worst a slice can be.
+
+hevc.vcodec encodes **H.265** in Main, with `VCA_Codec` set to
+`VCODEC_H265`: I and P pictures - a P picture predicted from the one
+before it, an IDR picture at each key picture - one slice segment a
+picture, CABAC, CTUs of 32 x 32 down to coding units of 8 x 8, the
+deblocking filter and SAO, quarter-sample motion, and nothing held
+back. Its stream carries the rate (VUI timing) and the colours; its
+VPS, SPS and PPS are the track's hvcC, in no packet - `hvc1` in an MP4,
+`V_MPEGH/ISO/HEVC` in Matroska. It takes about 36 MiB for a 1080p film,
+17 MiB for 720p. Its films are a quarter to a half smaller than
+h264.vcodec 1.9's Constrained Baseline at the same PSNR; one core of a
+Ryzen 9 9950X codes 3.6 pictures of 720p a second at
+`VENC_PRESET_FASTEST` and `VENC_PRESET_FAST`, 2.1 at
+`VENC_PRESET_MEDIUM` and 1.0 at `VENC_PRESET_SLOWEST`. The level is
+the lowest the size, rate and bit rate fit, or `VCA_Level`'s - as
+general_level_idc numbers it, thirty times the level - where that is
+higher. `VCA_Preset` says how hard it looks: `VENC_PRESET_FASTEST` and
+`VENC_PRESET_FAST` its fast decisions - no unit cut in halves for its
+motion -, `VENC_PRESET_MEDIUM` its medium ones (without the tag), and
+`VENC_PRESET_SLOWEST` its slow ones - intra coding weighed in every
+unit, every quarter-sample position predicted exactly. `VCA_Profile` is
+0 or 1, Main; another is refused. It codes on one core, the caller's,
+whatever `VCA_Cores` says.
+
+av1.vcodec encodes **AV1** in Main, 4:2:0 in 8 bits: key frames and
+inter frames from the frame before, one tile, 64x64 superblocks split
+down to 8x8, intra modes with chroma from luma, motion to an eighth of a
+sample, the loop filter and CDEF tried on every frame, and nothing held
+back. A packet is a temporal unit as MP4 and Matroska keep it - the
+sequence header before a key frame, then the frame - and the sequence
+header is the track's av1C too; it carries the rate (its timing info)
+and the colours. `VCA_QP` is H.264's scale for AV1 as well: the qindex
+whose quantiser step is that QP's (22 is qindex 56, 28 is 107), so a QP
+asks for the same quality of either codec - in AV1 in 10 to 60 % fewer
+bytes, by the films it was measured on. `VCA_Preset` chooses how hard
+it searches: on one core of a Ryzen 9 9950X a 720p frame takes about
+0.46 s at `VENC_PRESET_FAST` and below, 1.05 s at `VENC_PRESET_MEDIUM`
+and 6.3 s at `VENC_PRESET_SLOWEST`. It codes on one
+core, and takes about 19 MiB for a 720p film. The level is the lowest
+the size, rate and bit rate fit, or `VCA_Level`'s (AV1's
+seq_level_idx) where that is higher.
+
+### Without an encoder on the chip
+
+On a machine whose chip encodes nothing, every film is coded in
+software, and the speeds are the cores'. A Compute Module 5 - four
+Cortex-A76 cores - encodes 1080p in H.264 High at 27.0 pictures a
+second on three cores at `VENC_PRESET_FASTEST` and 28.1 on four, at
+`VENC_PRESET_MEDIUM` 12.4 and 14.2 - the encoder alone; converting a
+film decodes it as well. Its memory moves some 2.4 GB a second however
+many cores ask for it, so what only moves samples - the source copied
+in, the reference's planes made - takes as long on three cores as on
+one: 13 ms of each 1080p picture at `VENC_PRESET_FAST` and slower, 4 at
+the fastest preset, which makes no half-sample planes. The deblocking
+filter, which reads each picture and writes it back, is bound by it
+too once three cores share it: 3.4 ms of a 1080p picture on three, 4.4
+on one. H.265 and AV1 at 720p and the fastest preset make about two
+pictures a second each.
+There a recording is made at `VENC_PRESET_FASTEST`, in H.264 - 1080p at
+25 pictures a second takes three of the four cores -; a film is
+converted at its full size off line, as a job that runs while nothing
+waits for it, and H.265 and AV1 are for files that are kept.
+
+### With sound
+
+```zig
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("RAM:clip.mp4") },
+    .{ .tag = vc.VCA_Width, .data = info.width },
+    .{ .tag = vc.VCA_Height, .data = info.height },
+    .{ .tag = vc.VCA_RateNum, .data = info.rate_num },
+    .{ .tag = vc.VCA_RateDen, .data = info.rate_den },
+    .{ .tag = vc.VCA_FrameTimes, .data = 1 },
+    .{ .tag = vc.VCA_SoundRate, .data = info.sound_rate },
+    .{ .tag = vc.VCA_SoundChannels, .data = info.sound_channels },
+    .{},
+}, &err) orelse return;
+const frame_us: i64 = @intCast(@as(u64, info.rate_den) * 1_000_000 / info.rate_num);
+var heard: u64 = 0; // frames of sound handed over
+while (vcb.DecodeVideoFrame(film, &frame) == vc.VCERR_OK) {
+    const ends: u64 = @intCast(@divFloor((frame.time + frame_us) * info.sound_rate, 1_000_000));
+    _ = vcb.WriteVideoFrame(copy, &frame);
+    vcb.ReleaseVideoFrame(film, &frame);
+    while (heard < ends) { // the sound up to this frame's end
+        const got = vcb.DecodeVideoSound(film, samples.ptr, @intCast(@min(ends - heard, 1024)));
+        if (got <= 0) break;
+        _ = vcb.WriteVideoSound(copy, samples.ptr, @intCast(got));
+        heard += @intCast(got);
+    }
+}
+// the rest of the sound, then its end
+_ = vcb.WriteVideoSound(copy, null, 0);
+const done = vcb.CloseVideoWriter(copy);
+```
+
+`VCA_SoundRate` gives the film a sound track (1.16): its channels
+(`VCA_SoundChannels`, two without), its codec (`VCA_SoundCodec`,
+audiocodec.library's `ACODEC_AAC` - the one there is an encoder for;
+another is `VCERR_UNSUPPORTED`) and its bit rate (`VCA_SoundBitRate`,
+the encoder's choice without - 64 kbit/s a channel for AAC). The writer
+opens audiocodec.library's encoder and adds a second track: the
+encoder's AudioSpecificConfig as its setup, the encoder's priming as
+its delay, which the track's edit leaves out. `WriteVideoSound` takes
+16-bit samples, the channels interleaved, as `DecodeVideoSound` hands
+them out, any number at a time, and null for the end; `CloseVideoWriter`
+ends a sound that was not ended. A film opened without sound answers it
+`VCERR_NOSOUND`; samples after the end, `VCERR_END`.
+
+The sound is one stream from the film's start: its first frame is heard
+when the first picture is shown - so a film whose pictures begin late
+leaves the sound before them out. Its packets and the pictures' go into
+the file in the order they are decoded: a track's packets wait for the
+other's while that one may still bring an earlier one, **up to a second
+of their own**, and then go all the same. A second is what a program
+feeding both tracks by the clock never comes near - AAC holds back
+43 ms at 48000 Hz, a frame of pictures one - and it bounds what waits:
+a second of 8 Mbit/s pictures is a megabyte, a copy of each packet in
+memory of the writer's own. A program that hands the sound over after
+each frame, up to its end, gets a file whose tracks never run apart by
+more than a packet. The sound's length is kept to the frame: its last
+packet, filled up with silence, says how much of it is played - a
+Matroska file's block with its padding, an MP4's edit with its length
+where the file can go back (mp4.container 1.6). `GetVideoWriterInfo`
+says the sound's codec, rate, channels and bit rate, and the frames,
+packets and bytes of it written so far.
 
 ## Codec modules
 
@@ -323,7 +675,26 @@ A packet's bytes are videocodec's for the call alone. Its frames are
 `VideoFrame`s as a program gets them - 8-bit 4:2:0, each plane and row
 on 16 bytes, where a display's video layer reads them and out of the
 caches - its own memory, lent until `ReleaseVCodecFrame`, with
-`private` its own. `FlushVCodec` is a seek. src/disk/libs/codecs/ has
+`private` its own. `FlushVCodec` is a seek.
+
+A module that encodes (1.15) says so in its tag's `encodes`, a bit for
+each codec, and has five calls more: `OpenVEncoder` takes a
+`VEncParams` - the codec, size, rate, how fine, the key interval, the
+preset, profile and level, the cores, what the numbers mean in H.273's
+numbering - and answers `VCERR_NOCODEC` for a codec it does not encode,
+`VCERR_UNSUPPORTED` for a setting it does not take; `GetVEncoderInfo`
+gives the record a container keeps (the avcC, the hvcC), the profile,
+level, largest packet and the frames held back (`delay`);
+`SendVEncoderFrame` takes a frame - null for the end - and answers
+`VCERR_FULL` while a packet waits to be taken; `ReceiveVEncoderPacket`
+hands the packets out as `media.MediaPacket`s in the order they are
+decoded, with their times, `VCERR_NEED_DATA` when it wants a frame and
+`VCERR_END` after the end; `CloseVEncoder`. A module that does not
+encode answers `VCERR_NOCODEC` to all of them. OpenVideoWriter tries
+the modules whose tag says they encode the codec as a film's decoders
+are tried: a chip's first, then by priority.
+
+src/disk/libs/codecs/ has
 chip.vcodec, h264.vcodec, hevc.vcodec, vp8.vcodec, vp9.vcodec,
 av1.vcodec and mjpeg.vcodec, and
 module.zig the base, init, Expunge and jump table every module there
@@ -333,7 +704,11 @@ media.library's containers are modules the same way (1.5):
 `mp4.container` and `mkv.container` in `LIBS:codecs/`, with the calls of
 `sdk.interface.mcontainer` ([md](../autodocs/mcontainer.md)) and the file
 they share, `sdk.mcontainer`; the kind names the file, and without its
-module a file is refused, `MERR_UNSUPPORTED`. audiocodec.library's kinds
+module a file is refused, `MERR_UNSUPPORTED`. A module that writes a
+kind says so in its tag's `writes` and has `OpenContainerWriter`,
+`AddContainerTrack`, `WriteContainerPacket` and `CloseContainerWriter`
+(1.13): the library keeps where the bytes go and a buffer before it, the
+module lays out the file. audiocodec.library's kinds
 are `.acodec` modules there ([Sound](audio.md)).
 
 ## Reading a stream
@@ -443,7 +818,401 @@ size or format. The OBUs of operating point 0 are read. The stream
 takes ten slots beyond `VPA_Slots` - one more for the frame shown,
 held until its unit ends - and an AV1 parser some 11 KiB.
 
+## Writing a stream's headers
+
+videoparse.library writes what an encoder puts around its pictures'
+data, from the structures it reads them into: a header one of its
+readers filled in, written and read again, comes back the same.
+
+- `WriteH264Sps`, `WriteH264Pps` and `WriteH264Slice`; `WriteHevcVps`,
+  `WriteHevcSps`, `WriteHevcPps` and `WriteHevcSlice`;
+  `WriteAv1Sequence` and `WriteAv1Frame` write a header's syntax - a
+  parameter set's RBSP, a slice header, an OBU's payload.
+- `WriteNalUnit` makes an RBSP an H.264 or HEVC NAL unit - its header,
+  its emulation prevention bytes, a start code or its length before it
+  - and `WriteObu` a payload an OBU, its size in it.
+  `WriteVideoDelimiter` writes an access unit delimiter, or AV1's
+  temporal delimiter.
+- `WriteVideoConfig` makes the avcC, hvcC or av1C record an MP4 or a
+  Matroska track keeps (`MediaTrack.config`) from the stream's headers,
+  wherever they came from - these calls, or a chip's encoder.
+
+Each writes into a `vp.VideoBits`: a buffer, its size, and `bit_pos`,
+the bit the next one goes to, the most significant of a byte first. A
+byte is cleared as it is begun - the bits before `bit_pos` in it stay -
+and no byte after it is read, so a header can follow another's last bit
+and the data can follow the header in the same buffer. A call writes the
+whole header or nothing: `VPERR_OVERFLOW` when the buffer is too small,
+`overflow` set; `VPERR_CORRUPT` for a value the syntax cannot hold or a
+header its parameter sets contradict; `VPERR_UNSUPPORTED` for what the
+writers leave out. `bit_pos` stays where it was on each of them.
+
+```zig
+var rbsp: [512]u8 = undefined;
+var stream: [4096]u8 = undefined;
+var bits: vp.VideoBits = .{ .buffer = &rbsp, .size = rbsp.len };
+var out: vp.VideoBits = .{ .buffer = &stream, .size = stream.len };
+_ = vpb.WriteVideoDelimiter(&out, vp.VPCODEC_H264, 0, vp.VPNAL_START_CODE);
+if (vpb.WriteH264Sps(&bits, &sps) != vp.VPERR_OK) return;
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_SPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+bits.bit_pos = 0;
+_ = vpb.WriteH264Pps(&bits, &pps, &sps);
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_PPS, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+// The slice: its header, then the encoder's data in the same bits.
+bits.bit_pos = 0;
+var marks: vp.h264.H264SliceMarks = .{};
+_ = vpb.WriteH264Slice(&bits, &header, &sps, &pps, &marks);
+encodeMacroblocks(&bits); // up to rbsp_slice_trailing_bits
+_ = vpb.WriteNalUnit(&out, vp.VPCODEC_H264, vp.h264.H264_NAL_IDR, 3, &rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE);
+```
+
+**Where a header ends:** a parameter set and an AV1 sequence header end
+in their trailing bits, on a byte; an HEVC slice segment header on the
+byte its data starts on, its byte_alignment( ) written. An H.264 slice
+header and an AV1 frame header end on the bit after their last field:
+CABAC's alignment and the slice data, or a frame header OBU's trailing
+bits and a frame OBU's tile group, are the encoder's.
+
+**A unit's last byte** is never 0: an RBSP ends in the byte of its stop
+bit, or in cabac_zero_words, zero bytes in pairs, after which
+`WriteNalUnit` puts the 3 that keeps them. A payload that would end the
+unit in a single zero byte is refused.
+
+**Marks** (`vp.VideoMark`, a bit and a length) say where the fields an
+encoder settles late went: an H.264 slice's first_mb_in_slice and
+slice_qp_delta (`H264SliceMarks`); an HEVC segment's first-segment
+flag, its address, its SAO flags, slice_qp_delta and its loop filter
+flag (`HevcSliceMarks`); an AV1 frame header's parts - tile info,
+quantiser, delta and filter parameters, tx mode (`Av1FrameMarks`). A
+field the header leaves out is marked where it would be, its length 0.
+
+**Where the syntax has a choice** the writers hold to one way:
+
+- H.264: the VUI when any of its fields differs from its default,
+  without HRD parameters; a scaling list equal to its fall-back by its
+  flag alone, one equal to the default as delta -8; the PPS's last
+  fields when any of them says something. A slice says its reference
+  counts where they differ from the PPS's.
+- HEVC: one layer set and no HRD in the VPS; a slice's own short-term
+  set said in full, not predicted from the SPS's; its long-term
+  pictures said in the slice, not as entries of the SPS's list; the
+  entry points' offsets in as many bits as the largest size takes; the
+  deblocking override and the weights' flags where the slice's values
+  differ from the picture's and the defaults. `nal_type` in the header
+  says which kind of unit the segment goes in.
+- AV1: the frame size said in full, not taken from a reference
+  (frame_refs_short_signaling and found_ref 0); uniform tiles where the
+  tiles are; loop filter deltas, segmentation and global motion said
+  against `primary`, the header of the frame `primary_ref_frame` names;
+  film grain said whole (update_grain 1). A decoder model's times are
+  not written (`VPERR_UNSUPPORTED`).
+
+A stream another encoder made reads back the same through them, except
+for what the structures do not keep: HRD parameters are dropped, and a
+set predicted from another, a field said where it had its default, a
+frame size taken from a reference, come back said the writers' way.
+
+## What the encoders share
+
+**videoencode.library** (`sdk.interface.videoencode`,
+[md](../autodocs/videoencode.md), its structures and numbers in
+`sdk.videoencode`) is what an encoder in software weighs its choices
+with, whatever the codec: h264.vcodec, hevc.vcodec and av1.vcodec open
+it in `OpenVEncoder`, beside videoparse.library, and close it with the
+encoder. Its calls are coarse - a whole search, a whole set of
+candidates, a picture's quantiser - so a call is worth what it costs
+to make.
+
+- **Distortion.** `BlockDistortion` measures a prediction against the
+  block it predicts: the sum of absolute differences (`VEDIST_SAD`), or
+  the magnitudes of the 2-D Hadamard transform of the differences in
+  4x4 parts (`VEDIST_SATD4`), in 8x8 parts (`VEDIST_SATD8`), or in 8x8
+  ones where the block takes them (`VEDIST_SATD`), a part's sum halved
+  once more with `VEDISTF_HALVED`. `CandidateDistortions` measures up to
+  32 predictions of one block laid out side by side - an intra block's
+  modes - in one call, those its mask leaves out ~0; `BlockSse` gives
+  the sum of squared differences, in 64 bits.
+- **Lambda and the step.** `QpLambda(qp, weight)` is
+  `weight * 2^((qp - 12) / 3)`, what a bit costs against the distortion
+  at a QP; `QpStep(qp)` the quantiser's step there, `2^((qp - 4) / 6)`.
+  `StepIndex` finds the step nearest a wanted one in a table of steps,
+  as AV1's quantiser indices are.
+- **Rate control.** A `VeRateControl` is the caller's memory, set up by
+  `InitRateControl` from a `VeRateSettings`: a quantiser kept for every
+  picture, or an average bit rate through a decoder's buffer, its
+  quantisers QPs (`VERATE_QP`) or indices into a table of steps
+  (`VERATE_TABLE`). `RatePicture` chooses a picture's quantiser from its
+  complexity - a model of bits times step over complexity, learned
+  picture by picture - and the buffer; `RateRow` moves it from row to
+  row (`VERATEF_ROWS`); `RateFits` says whether the buffer holds the
+  picture as coded and `RateCoarser` makes it coarser to code it again;
+  `RateCoded` tells the model what the picture took, `RateRecount` what
+  was written beside it later.
+- **Scene cuts.** `SceneCut` says whether a picture starts a new scene
+  from three sums an encoder measures of it over 16x16 areas by
+  `VEDIST_SATD4` - against each area's own mean, against the reference,
+  and the less of the two -: a cut is a picture the reference predicts
+  hardly better than the means do (the less at least 0.985 of the
+  means') and lies further from than noise would (twice the means' or
+  more). `PictureCut` measures the sums itself from the picture's and
+  the reference's brightness, for an encoder whose own measure is
+  another (hevc.vcodec and av1.vcodec); h264.vcodec hands over its own,
+  measured on its lanes. The encoder codes a cut as a key picture and
+  gives `RatePicture` `VERATE_CUT`: the inter pictures' running
+  complexity, and the bound on how far their quantiser moves, start
+  afresh with the new scene, and what a complexity costs is kept. A
+  busy scene after a still one is so coded at the quantiser its own
+  pictures need: held to the still scene's, three QPs a picture, its
+  first pictures would empty the buffer and starve those after them.
+  Under a constant quantiser a cut costs about what it would as an
+  inter picture - its areas are coded intra either way - and gives a
+  player a place to start.
+- **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
+  block and the reference's planes, the vectors to start from, stages
+  of points weighed round the best so far - a hexagon, a diamond, a
+  square, at any scale, a number of rounds or until nothing moves - by
+  SAD on whole samples, then fine stages by a metric of the caller's on
+  the fractions. Where the fractions are the mean of two planes of the
+  reference (`VeLattice`, H.264's quarter samples), the library makes
+  them; where the codec's own filter makes them, a `predict` hook does,
+  and VEMSF_EXACT, VEMSF_CONFIRM say which positions are weighed that
+  way. A vector's bits come from tables (`VeVectorRates`: by magnitude,
+  an Exp-Golomb code past them, from the nearer of two predictors) or
+  from a `rate_hook`. The vector found and its cost come back in a
+  `VeMotionFound`.
+- **CABAC.** `CabacBinCosts` fills a table of what a bin costs by
+  `context ^ bin` in the caller's units - from the coder's own range
+  table (`VECABAC_RANGE`), or from the probabilities the state machine
+  was made from (`VECABAC_IDEAL`) - so an estimate of a choice's bits
+  is a table lookup a bin.
+
+```zig
+const veb: *VideoEncodeBase = @ptrCast(sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse return);
+defer sys.CloseLibrary(veb.lib());
+var results: [9]u32 = undefined;
+// Nine 4x4 predictions, 16 bytes apart: each against the block.
+veb.CandidateDistortions(ve.VEDIST_SATD4, source, stride, &predictions, 4, 16, 9, allowed, 4, 4, &results);
+```
+
+The sums are exact for 8-bit samples - a part's Hadamard coefficients
+fit 16 bits, a block of up to 4096 x 2048 samples 32 - and the same on
+every machine: the vectors are the machine's own where it has them,
+plain arithmetic where not, and a search or a rate control given the
+same numbers makes the same choices.
+
+## Encoding on the chip
+
+video.resource drives the chip's encoder as it drives its decoder
+(1.14): pictures fed one at a time, their packets handed out in the
+same order. `VideoEncCodecs` says which codecs the chip encodes - a
+`VDCODEC_*` bit each, none on a machine whose chip has no encoder - and,
+for one of them, what its encoder takes (`VideoEncLimits`): the least
+and the most size, the size it rounds a picture up to, the picture
+formats (`1 << VEFMT_*`).
+
+```zig
+const vb: *video.VideoBase = @ptrCast(sys.OpenResource(video.VIDEONAME) orelse return);
+const params: video.VideoEncParams = .{
+    .width = 1920, .height = 1080, .rate_num = 30,
+    .rate_control = video.VERC_ABR, .bit_rate = 8_000_000,
+};
+var err: u32 = 0;
+const enc = vb.OpenVideoEncoder(&params, &err) orelse return; // err: why
+defer vb.CloseVideoEncoder(enc);
+var info: video.VideoEncInfo = .{};
+_ = vb.GetVideoEncoderInfo(enc, &info);
+// ... the SPS and PPS written from `info` into `units`
+var packet: video.VideoEncPacket = .{};
+for (pictures) |*picture| {
+    while (vb.FeedVideoEncoder(enc, picture) == video.VDERR_FULL) take(vb, enc, &packet);
+    take(vb, enc, &packet);
+}
+vb.FlushVideoEncoder(enc);
+while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
+    write(packet.data.?[0..packet.length]);
+    vb.ReleaseVideoPacket(enc, &packet);
+}
+```
+
+`OpenVideoEncoder` takes the codec, the size, the frame rate, the
+pictures' format (`VEFMT_NV12`, `VEFMT_I420`, `VEFMT_BGRA32`,
+`VEFMT_P010`, ...), the
+way bits are spent - a quantiser for each kind of picture (`VERC_CQP`),
+an average bit rate (`VERC_ABR`) or a constant one (`VERC_CBR`) - the
+pictures from one key picture to the next (`gop`, two seconds' worth
+without it), the profile and level wished for and the preset, from
+speed to quality. Parameters the chip does not take are refused with
+`VDERR_UNSUPPORTED`, a chip that would not wake or whose firmware's
+encoder is too old with `VDERR_NO_ENGINE`.
+
+`GetVideoEncoderInfo` says what the encoder codes to: the profile and
+level, the size coded - a multiple of the chip's block - the samples'
+bits, whether the chip writes the headers itself (`VEINFO_OWN_HEADERS`)
+and, where it does not, what the headers must say: CABAC or not, the
+PPS's initial quantiser and chroma offset, the deblocking; for H.265
+the sizes of its coding blocks and transforms, and the tools it codes
+with (`VEINFO_SAO`, `VEINFO_AMP`, ...); for AV1 the sequence's profile,
+level, frame size and bits. A stream's headers say exactly that, or a
+decoder reads it wrong.
+
+**A picture** (`VideoEncPicture`) is its planes and their pitches, its
+time - which comes back with its packet - and its kind: a key picture,
+not one, or as the GOP falls (`VEPIC_*`). Where the chip does not write
+the headers, the caller writes them with videoparse.library: `slice`
+holds the slice's NAL unit up to its data - the unit's header, then
+`WriteH264Slice`'s or `WriteHevcSlice`'s bits in the same `VideoBits`,
+with their marks (`VideoEncMarks`) - and the chip fills in the fields
+it settles itself (H.264's first_mb_in_slice and slice_qp_delta),
+adds emulation prevention and the start code, and codes the data after
+them. `units` are whole NAL units in Annex B form
+- the parameter sets for a key picture, an access unit delimiter - put
+in front of the picture's slice in its packet. An AV1 frame is fed the
+same way: `slice` holds the frame OBU's header byte, then
+`WriteAv1Frame`'s bits with their marks, and the chip writes the OBU's
+size, the parts the marks name and the tile group; `units` are whole
+OBUs - a temporal delimiter, the sequence header. Everything a picture
+points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
+chip holds as many pictures as it takes, and a packet received makes
+room.
+
+**A packet** (`VideoEncPacket`) is the picture's units in Annex B form,
+ready for a `.h264` file or, through `WriteVideoConfig` and
+media.library, an MP4: `coded` of its `length` bytes are the chip's,
+`VEPKT_KEY` marks a key picture, `number` counts the pictures fed. It is
+lent until `ReleaseVideoPacket`. `ReceiveVideoPacket` answers
+`VDERR_NEED_DATA` while the chip is still at the next picture, so that
+feeding and receiving in turn keeps the chip busy; after
+`FlushVideoEncoder` it waits for every picture instead.
+
+### What encodes what
+
+The VideoCore's firmware on the BCM2711 - the Raspberry Pi 4B and the
+Compute Module 4 - encodes H.264 (1.16), where the board's system tags
+list its queue (vchiq.resource): baseline, main and high - high without
+a profile asked for - CAVLC at `VEPRESET_SPEED` and with baseline,
+CABAC otherwise, levels up to 5.1, from 32 x 32 to 1920 x 1920 in whole
+macroblocks, from NV12 or I420; a quantiser for each kind of picture,
+or a bit rate from 25 kbit/s to 25 Mbit/s held on average (`VERC_ABR`)
+or picture by picture (`VERC_CBR`). It writes its own headers
+(`VEINFO_OWN_HEADERS`): a picture is fed without `slice` and `units`,
+and the sequence and picture parameter sets the firmware writes before
+each key picture come in front of that picture's units in its packet -
+`coded` is the picture's own bytes. Its packets are taken from the
+firmware as they come; `FlushVideoEncoder` hands it the end of the
+stream, and a picture fed after that starts the stream again, a key
+picture with its sets. The BCM2712 - the Pi 5, the Compute Module 5 -
+has no encoder.
+
+An AMD graphics device's video block encodes H.264 (1.15), on the queue
+its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8
+transforms), levels up to 5.2, from 128 x 128 to 4096 x 2304 in whole
+macroblocks. It takes NV12, I420 - interleaved on the way in - and
+32-bit RGB (`VEFMT_BGRA32`, `VEFMT_RGBA32`), which its converter turns
+into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set. It codes
+one slice a picture, I and P pictures - a P picture refers to the last
+picture that is a reference, an IDR picture starts over - and no B
+pictures. Without a level asked for, the lowest one that holds the
+size, the frame rate and the rate is chosen; an average rate keeps to a
+peak twice it unless `peak_rate` says otherwise, both with a second's
+worth of buffer unless `buffer_bits` does. Two pictures are on the
+chip at a time: the next is copied in while the last is coded.
+
+It writes no headers. `GetVideoEncoderInfo` says what they must hold:
+the profile and level, one reference frame, `pic_init_qp_minus26` 0,
+no chroma offset, deblocking on with no offsets, `cabac_init_idc` 0,
+`num_ref_idx_l0_default_active_minus1` 0; the SPS crops the coded size
+back to the pictures'. The slice header is the caller's but for the two
+fields the chip fills in: the unit's header and `slice_type` say what
+the picture is - IDR, I or P, a reference or not - which `VEPIC_KEY` and
+`VEPIC_NOT_KEY` must agree with (`VDERR_CORRUPT` otherwise), and the
+frame number and order count go in as the SPS has them. Its firmware's
+encoder must speak interface 1.1 or later: with older firmware
+`OpenVideoEncoder` answers `VDERR_NO_ENGINE`, and `VideoEncCodecs` 0
+once the video block has been started.
+
+It encodes H.265 too (1.17): Main from NV12, I420 or 32-bit RGB, Main
+10 from P010 (`VEFMT_P010`: NV12's planes in 16 bits a sample, each
+sample at the top), levels up to 6.1, from 130 x 128 to 4096 x 2304 -
+64 columns at a time across, 16 rows down. One slice segment a picture,
+I and P pictures as for H.264, coding blocks of 8 x 8 to 64 x 64 in
+CTBs of 64 x 64, transforms of 4 x 4 to 32 x 32, the deblocking filter,
+and SAO at every preset but `VEPRESET_SPEED`; where a rate is kept to,
+each coding unit has a QP of its own (`VEINFO_CU_QP_DELTA`). Its
+headers are the caller's as well: the VPS, SPS and PPS as
+`GetVideoEncoderInfo` says - the blocks, the transforms and their
+depths, AMP, SAO, strong intra smoothing, transform skip and the
+QP's step per coding unit as its flags have them, `init_qp_minus26` 0,
+one reference active, temporal motion vectors, PCM and scaling lists
+off - and each picture's slice segment header, written by
+`WriteHevcSlice` with its byte_alignment( ), whose first slice flag,
+segment address, SAO flags, slice_qp_delta and filter across slices the
+chip fills in. An IDR unit is a key picture; every unit but TRAIL_N is
+a reference. On a Radeon 780M it codes a 1080p picture of made colour
+bars in 1.4 ms (`VEPRESET_SPEED`) to 1.7 ms (with SAO), H.264's 1.4, and
+a 4K one in 4.7 to 6.1 ms, 7.9 from P010 with the pictures made 10-bit
+on one core on the way; a film is coded as fast as its pictures are
+decoded.
+
+And it encodes AV1 (1.18): Main, 8 bits from NV12, I420 or 32-bit RGB
+and 10 bits from P010, levels up to 6.1, from 128 x 128 to 8192 x 4352
+- 64 columns at a time across, 16 rows down, but two rows more where
+the height is a multiple of 8 alone (1080 is coded as 1082) - in one
+tile column up to 4096 across and two past it. One frame OBU a picture:
+key frames, and inter frames each referring to the frame before it and
+starting from that frame's CDFs (from the default ones where it is
+error resilient); 64 x 64 superblocks, CDEF, the deblocking filter;
+quantisers are qindexes, from 8 - one below 8 is coded at 8 - to 255.
+The sequence header is the caller's: the profile, level, frame size and
+bits `GetVideoEncoderInfo` says, CDEF on, the tools the chip does not
+code off - filter intra, the intra edge filter, inter-intra, masked and
+distance-weighted compound, warped motion, the dual filter, motion
+vectors from references, superres, loop restoration, screen content
+tools - order hints as the caller likes; and each frame's OBU header
+byte and uncompressed header, written by `WriteAv1Frame` with the frame
+size coded and the pictures' as its render size, whose parts the marks
+name - the precision of motion vectors, the interpolation filter, the
+tiles, the quantisers and their deltas, the loop filter, CDEF and the
+transform mode - the chip writes, with the OBU's size and the tile
+group. A frame with `disable_cdf_update`, an intra-only frame, one not
+shown or shown again is refused. On a Radeon 780M it codes a 1080p
+picture of made colour bars in 1.2 ms (`VEPRESET_SPEED`) to 4.5 ms
+(`VEPRESET_QUALITY`), a 4K one in 3.8 to 17 ms, and a film's 1080p
+pictures in 4.6 ms against H.265's 1.8 and H.264's 2.6 (`C:test/VidEnc
+... MEMORY`); at 8 Mbit/s that film comes out at PSNR 48.3 against
+H.265's 47.5 and H.264's 46.4 on the same chip and settings. 8192 x
+4352 takes more of the device's memory than there is room for.
+
 ## From the shell
+
+`C:Convert FROM TO` writes a film again - any film videocodec.library
+opens - its pictures as H.264 and its sound as AAC beside them, into an
+MP4, or a Matroska file with `KIND MKV` or a TO whose name ends in
+`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1
+to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP 23
+without any. `CODEC H265` or `AV1` asks for another codec, as far as a
+module on the disk encodes it. `PRESET` is how much work a picture is
+worth - `FASTEST`, `FAST`, `MEDIUM` (the default) or `SLOWEST`, or 0 to
+3 -, the slower the smaller the film for its quality (`VCA_Preset`);
+`PROFILE` the profile the stream keeps to - `BASELINE`, `MAIN` or `HIGH`
+for H.264, `MAIN` for H.265 and AV1 -, the encoder's choice without
+(H.264's is High); `CORES` how many of the machine's cores the encoder
+works on, all of them without or with 0. `SOUNDRATE` is the sound's bit
+rate in kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the
+sound keeps its rate and two of its channels, the first two of a film
+that has more. `SIZE 640x360` makes the pictures that big, a side given
+as 0 worked out from the other: each picture is scaled smooth by
+graphics.library (`ScaleYUVPixelArray`) into a picture of red, green and
+blue, which the writer converts back - the way a picture of more than 8
+bits goes too. `FRAMES` stops after so many pictures, the sound with
+them. While it works it says, twice a second, the pictures written, how
+far into the film they reach, the pictures a second and the time left,
+and at the end what it wrote; `QUIET` says nothing but what goes wrong.
+Ctrl-C stops it with a film that plays to where it got.
+
+```
+1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 RATE=2000 SIZE=1280x0
+1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 PROFILE=BASELINE PRESET=FASTEST
+```
 
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and
 plays nothing, and says how fast: `FRAME n TO file` writes a frame's
@@ -451,3 +1220,39 @@ planes to compare with ffmpeg's, `SEEK s` moves to a second at the end
 (with `TO` and no `FRAME`, the frame it lands on is written), `TOGETHER` decodes the sound on a process of its own while the pictures
 are decoded. `C:test/VideoDec` feeds the chip's decoder an elementary
 stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
+`C:test/Remux FROM TO KIND` copies a film's packets into an MP4 or a
+Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
+decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
+sound - a film's included - and codes it into AAC in the same two kinds
+of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
+TO` decodes a film and writes its pictures again as H.264, or as H.265
+or AV1 with `CODEC H265` or `AV1` - `RATE` an average bit rate in
+kbit/s, or `QP` a quantiser, `KEY` a key picture every so many frames,
+`FRAMES` so many and no more, `KIND MP4` or `MKV`, and `PRESET`,
+`PROFILE` and `CORES` as `Convert` takes them - and says the frames,
+bytes and bit rate written, how long the encoder took, the frames a
+second and the milliseconds a frame that is, and the module that
+encoded them, with the stream's profile and level. `MEMORY` decodes the
+pictures into memory first - `FRAMES` of them, 100 without - and then
+encodes them with the machine to itself, so that the time is the
+encoder's alone.
+
+`C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
+H.264 file in Annex B form, or H.265 with `CODEC H265`, or AV1's OBUs
+with `CODEC AV1`, each temporal unit after a temporal delimiter (what
+`ffmpeg -f obu` reads): colour bars
+moving across, or a ramp (`GRADIENT`), `WIDTH` x `HEIGHT` at `RATE` a
+second, `FRAMES` of them, laid out as `FORMAT` says (NV12, I420, BGRA,
+RGBA, or P010 - their samples moved to the top of 16 bits, which H.265
+codes as Main 10 and AV1 in 10 bits) - or a film's pictures as
+videocodec.library decodes them (`FROM film`), 10-bit ones as P010.
+`QP n` - for AV1 a qindex, 8 to 255 -
+codes every picture at one quantiser, `BITRATE kbit/s` at an average
+rate (`CBR` a constant one); `GOP`, `PROFILE`, `LEVEL` and `PRESET` go
+to `OpenVideoEncoder` as they are. It writes the headers with
+videoparse.library from what `GetVideoEncoderInfo` says, and prints
+the first packets' sizes, the pictures a second, the bit rate and the
+key pictures' and the others' sizes. `WATCHDOG ms` arms the watchdog
+around it. On a machine without an encoder it says so and writes
+nothing. `ffprobe` and `ffmpeg -xerror -i file -f null -` check the
+file on the PC.

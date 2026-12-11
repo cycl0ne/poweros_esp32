@@ -6,7 +6,8 @@
 //! pictures, and once of a few.
 //!
 //! The video parameter set says nothing a decoder of the base layer
-//! needs, and is passed over; so is everything of the layers above it.
+//! needs, and the parser passes it over; `parseVps` reads it for what
+//! writes a stream again. Everything of the layers above is passed over.
 //! The screen content extensions are refused, and the 3D one of a
 //! sequence.
 
@@ -20,6 +21,7 @@ pub const StRps = syntax.HevcStRps;
 pub const ScalingList = syntax.HevcScaling;
 pub const Sps = syntax.HevcSps;
 pub const Pps = syntax.HevcPps;
+pub const Vps = syntax.HevcVps;
 pub const max_rps = syntax.max_rps;
 pub const max_tile_columns = syntax.max_tile_columns;
 pub const max_tile_rows = syntax.max_tile_rows;
@@ -34,16 +36,19 @@ pub const Limits = struct {
 
 // --- the parts ---------------------------------------------------------------
 
-/// profile_tier_level( 1, maxNumSubLayersMinus1 ) (7.3.3): the general
-/// profile and level kept, the rest passed over.
-fn profileTierLevel(b: *Bits, s: *Sps, max_sub_layers_minus1: u32) void {
+/// profile_tier_level( 1, maxNumSubLayersMinus1 ) (7.3.3) into `s`, an
+/// `Sps` or a `Vps`: the general profile, tier and level kept, the
+/// sub-layers' passed over.
+fn profileTierLevel(b: *Bits, s: anytype, max_sub_layers_minus1: u32) void {
     // profile_space, tier, profile_idc
     const first = b.u(8);
+    s.profile_space = @intCast(first >> 6);
+    s.tier = first & 0x20 != 0;
     s.profile_idc = @intCast(first & 31);
     s.profile_compat = @bitReverse(b.u(32));
     // progressive, interlaced, non_packed, frame_only, then 43 bits of
-    // constraints and one more.
-    b.skip(4 + 43 + 1);
+    // constraints and one more: six bytes.
+    for (&s.constraint_flags) |*byte| byte.* = @intCast(b.u(8));
     s.level_idc = @intCast(b.u(8));
     var profile_present: u32 = 0;
     var level_present: u32 = 0;
@@ -240,54 +245,124 @@ fn hrdParameters(b: *Bits, common: bool, max_sub_layers_minus1: u32) Error!void 
     }
 }
 
-/// vui_parameters( ) (E.2.1): the colours and the timing kept.
+/// A VUI value kept in a byte: what the standard allows fits, and a
+/// stream that says more is read on, the value held at 255.
+fn small(value: u32) u8 {
+    return @intCast(@min(value, 255));
+}
+
+/// vui_parameters( ) (E.2.1): everything but the HRD parameters kept.
 fn vuiParameters(b: *Bits, s: *Sps, max_sub_layers_minus1: u32) Error!void {
-    if (b.flag()) {
-        // aspect_ratio_idc, EXTENDED_SAR's size
-        if (b.u(8) == 255) b.skip(32);
+    s.aspect_ratio_present = b.flag();
+    if (s.aspect_ratio_present) {
+        s.aspect_ratio_idc = @intCast(b.u(8));
+        if (s.aspect_ratio_idc == 255) {
+            s.sar_width = @intCast(b.u(16));
+            s.sar_height = @intCast(b.u(16));
+        }
     }
-    if (b.flag()) b.skip(1);
-    if (b.flag()) {
-        b.skip(3);
+    s.overscan_present = b.flag();
+    if (s.overscan_present) s.overscan_appropriate = b.flag();
+    s.video_signal_present = b.flag();
+    if (s.video_signal_present) {
+        s.video_format = @intCast(b.u(3));
         s.full_range = b.flag();
-        if (b.flag()) {
+        s.colour_description_present = b.flag();
+        if (s.colour_description_present) {
             s.colour_primaries = @intCast(b.u(8));
             s.transfer = @intCast(b.u(8));
             s.matrix = @intCast(b.u(8));
         }
     }
-    if (b.flag()) {
-        _ = try b.ue();
-        _ = try b.ue();
+    s.chroma_loc_present = b.flag();
+    if (s.chroma_loc_present) {
+        s.chroma_loc_top = small(try b.ue());
+        s.chroma_loc_bottom = small(try b.ue());
     }
-    // neutral_chroma_indication, field_seq, frame_field_info_present
-    b.skip(3);
-    if (b.flag()) {
-        for (0..4) |_| _ = try b.ue();
+    s.neutral_chroma = b.flag();
+    s.field_seq = b.flag();
+    s.frame_field_info_present = b.flag();
+    s.default_display_window = b.flag();
+    if (s.default_display_window) {
+        s.def_disp_left = try b.ue();
+        s.def_disp_right = try b.ue();
+        s.def_disp_top = try b.ue();
+        s.def_disp_bottom = try b.ue();
     }
     if (b.flag()) {
         s.num_units_in_tick = b.u(32);
         s.time_scale = b.u(32);
         s.timing = true;
-        if (b.flag()) _ = try b.ue();
+        s.poc_proportional_to_timing = b.flag();
+        if (s.poc_proportional_to_timing) s.num_ticks_poc_diff_one = try b.ue() +% 1;
         if (b.flag()) try hrdParameters(b, true, max_sub_layers_minus1);
     }
-    if (b.flag()) {
-        b.skip(3);
-        for (0..5) |_| _ = try b.ue();
+    s.restriction = b.flag();
+    if (s.restriction) {
+        s.tiles_fixed_structure = b.flag();
+        s.mv_over_pic_boundaries = b.flag();
+        s.restricted_ref_pic_lists = b.flag();
+        s.min_spatial_segmentation = @intCast(@min(try b.ue(), 4095));
+        s.max_bytes_per_pic_denom = small(try b.ue());
+        s.max_bits_per_min_cu_denom = small(try b.ue());
+        s.log2_max_mv_length_horizontal = small(try b.ue());
+        s.log2_max_mv_length_vertical = small(try b.ue());
     }
 }
 
 // --- the sets ----------------------------------------------------------------
 
+/// A video parameter set (7.3.2.1) into `v`: what a stream of one layer
+/// says in it, the layer sets past the first and the HRD parameters read
+/// past. A decoder needs none of it; what writes a stream again does.
+pub fn parseVps(b: *Bits, v: *Vps) Error!void {
+    v.* = .{};
+    v.vps_id = @intCast(b.u(4));
+    v.base_layer_internal = b.flag();
+    v.base_layer_available = b.flag();
+    v.max_layers = @intCast(b.u(6) + 1);
+    const max_sub_layers_minus1 = b.u(3);
+    if (max_sub_layers_minus1 > 6) return error.Corrupt;
+    v.max_sub_layers = @intCast(max_sub_layers_minus1 + 1);
+    v.temporal_id_nesting = b.flag();
+    b.skip(16); // vps_reserved_0xffff_16bits
+    profileTierLevel(b, v, max_sub_layers_minus1);
+    v.sub_layer_ordering_present = b.flag();
+    var i: u32 = if (v.sub_layer_ordering_present) 0 else max_sub_layers_minus1;
+    while (i <= max_sub_layers_minus1) : (i += 1) {
+        v.max_dec_pic_buffering = try b.ueMax(15) + 1;
+        v.max_num_reorder = try b.ueMax(v.max_dec_pic_buffering - 1);
+        v.max_latency_increase_plus1 = try b.ue();
+    }
+    v.max_layer_id = @intCast(b.u(6));
+    const sets_minus1 = try b.ueMax(1023);
+    b.skip(@as(usize, sets_minus1) * (@as(usize, v.max_layer_id) + 1));
+    v.timing = b.flag();
+    if (v.timing) {
+        v.num_units_in_tick = b.u(32);
+        v.time_scale = b.u(32);
+        v.poc_proportional_to_timing = b.flag();
+        if (v.poc_proportional_to_timing) v.num_ticks_poc_diff_one = try b.ue() +% 1;
+        const hrds = try b.ueMax(sets_minus1 + 1);
+        for (0..hrds) |k| {
+            _ = try b.ue(); // hrd_layer_set_idx
+            const common = if (k > 0) b.flag() else true;
+            try hrdParameters(b, common, max_sub_layers_minus1);
+        }
+    }
+    // vps_extension_flag and what follows: of the layers above.
+    if (b.overrun()) return error.Corrupt;
+    v.valid = true;
+}
+
 /// A sequence parameter set (7.3.2.2.1) into `s`; its id.
 pub fn parseSps(b: *Bits, s: *Sps, limits: Limits) Error!u8 {
     s.* = .{};
-    b.skip(4); // sps_video_parameter_set_id
+    s.vps_id = @intCast(b.u(4));
     const max_sub_layers_minus1 = b.u(3);
     if (max_sub_layers_minus1 > 6) return error.Corrupt;
     s.max_sub_layers = @intCast(max_sub_layers_minus1 + 1);
-    b.skip(1);
+    s.temporal_id_nesting = b.flag();
     profileTierLevel(b, s, max_sub_layers_minus1);
     const id = try b.ueMax(15);
     s.sps_id = @intCast(id);
@@ -311,6 +386,7 @@ pub fn parseSps(b: *Bits, s: *Sps, limits: Limits) Error!u8 {
     s.bit_depth_chroma = @intCast(depth_c + 8);
     s.log2_max_poc_lsb = @intCast(try b.ueMax(12) + 4);
     const ordering_all = b.flag();
+    s.sub_layer_ordering_present = ordering_all;
     var i: u32 = if (ordering_all) 0 else max_sub_layers_minus1;
     while (i <= max_sub_layers_minus1) : (i += 1) {
         s.max_dec_pic_buffering = try b.ueMax(15) + 1;
@@ -334,7 +410,8 @@ pub fn parseSps(b: *Bits, s: *Sps, limits: Limits) Error!u8 {
     s.scaling_enabled = b.flag();
     if (s.scaling_enabled) {
         s.scaling = ScalingList.default();
-        if (b.flag()) try scalingListData(b, &s.scaling);
+        s.scaling_data_present = b.flag();
+        if (s.scaling_data_present) try scalingListData(b, &s.scaling);
     }
     s.amp = b.flag();
     s.sao = b.flag();
@@ -363,7 +440,8 @@ pub fn parseSps(b: *Bits, s: *Sps, limits: Limits) Error!u8 {
     }
     s.temporal_mvp = b.flag();
     s.strong_intra_smoothing = b.flag();
-    if (b.flag()) try vuiParameters(b, s, max_sub_layers_minus1);
+    s.vui_present = b.flag();
+    if (s.vui_present) try vuiParameters(b, s, max_sub_layers_minus1);
     // Streams of the first edition may carry anything after
     // sps_extension_flag; only a profile with the extensions reads them.
     if (b.flag() and s.extensionProfile()) {

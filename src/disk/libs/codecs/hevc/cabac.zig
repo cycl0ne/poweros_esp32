@@ -11,7 +11,7 @@
 //! several bytes at once.
 
 /// rangeTabLps (Table 9-52), by pStateIdx and qRangeIdx.
-const range_lps: [64][4]u8 = .{
+pub const range_lps: [64][4]u8 = .{
     .{ 128, 176, 208, 240 }, .{ 128, 167, 197, 227 }, .{ 128, 158, 187, 216 }, .{ 123, 150, 178, 205 },
     .{ 116, 142, 169, 195 }, .{ 111, 135, 160, 185 }, .{ 105, 128, 152, 175 }, .{ 100, 122, 144, 166 },
     .{ 95, 116, 137, 158 },  .{ 90, 110, 130, 150 },  .{ 85, 104, 123, 142 },  .{ 81, 99, 117, 135 },
@@ -38,8 +38,9 @@ const trans_lps: [64]u8 = .{
     33, 33, 34, 34, 35, 35, 35, 36, 36, 36, 37, 37, 37, 38, 38, 63,
 };
 
-/// A context byte after its most probable symbol, and after its least.
-const after_mps: [128]u8 = blk: {
+/// A context byte after its most probable symbol, and after its least:
+/// what the encoder (encode/cabac.zig) moves its contexts by as well.
+pub const after_mps: [128]u8 = blk: {
     var t: [128]u8 = undefined;
     for (0..128) |c| {
         const up: usize = if ((c >> 1) + 1 > 62) 62 else (c >> 1) + 1;
@@ -47,7 +48,7 @@ const after_mps: [128]u8 = blk: {
     }
     break :blk t;
 };
-const after_lps: [128]u8 = blk: {
+pub const after_lps: [128]u8 = blk: {
     var t: [128]u8 = undefined;
     for (0..128) |c| {
         const state = c >> 1;

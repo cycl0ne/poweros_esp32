@@ -4,7 +4,7 @@
 //! tables and a cursor, or a walk through the clusters - and its tags.
 //!
 //! **The source** is a file the library opened, one the program has open,
-//! the program's bytes in memory (SINCE 1.13), or the program's read
+//! the program's bytes in memory (SINCE 1.14), or the program's read
 //! function. A file is read where its bytes lie - a seek and a read - by
 //! whichever task reads a track; the semaphore lets one at a time at it
 //! (`readAt`). Bytes in memory are read where they lie too, copied out of

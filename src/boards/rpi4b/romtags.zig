@@ -8,9 +8,9 @@
 //! at cold start, FAT's handler for its boot partition and
 //! posfs-handler for its volumes. And sound: rta.library, the HDMI
 //! port's sink (rta-hdmi) and audio.device, which plays through it. And
-//! videodec.resource for the chip's H.265 block (CHIP_BCM2711_HEVC), and
+//! video.resource for the chip's H.265 block (CHIP_BCM2711_HEVC), and
 //! vchiq.resource, the queue to the VideoCore's firmware
-//! (CHIP_BCM2711_VCHIQ), through which videodec.resource decodes H.264
+//! (CHIP_BCM2711_VCHIQ), through which video.resource decodes H.264
 //! and jpeg.resource JPEG. The chip is the Compute Module 4's, and so are
 //! the drivers.
 
@@ -27,7 +27,7 @@ pub const modules = rom.core ++ rom.screen ++ rom.pipe ++ rom.motion ++ .{
     @import("../../rom/libs/rta/rta.zig"),
     @import("../../rom/libs/rta_driver/hdmi/bcm2711.zig"),
     @import("../../rom/devs/audio/audio.zig"),
-    @import("../../rom/resources/videodec/videodec.zig"),
+    @import("../../rom/resources/video/video.zig"),
     @import("../../rom/resources/vchiq/vchiq.zig"),
     @import("../../rom/resources/jpeg/jpeg.zig"),
 };

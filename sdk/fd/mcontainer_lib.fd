@@ -27,4 +27,20 @@ i32 ReadContainerPacket(*mcontainer.MediaContainerFile file, u32 track, *media.M
 /// The track moved to the key packet at or before `time`, in microseconds:
 /// 0, or MERR_*. The file can seek; `track` is one it has.
 i32 SeekContainer(*mcontainer.MediaContainerFile file, u32 track, i64 time)
+/// A file to be written taken (SINCE media 1.13): what the module keeps of
+/// it made, nothing written yet. 0, or MERR_* with nothing kept;
+/// MERR_UNSUPPORTED from a module that does not write `writer.kind`.
+i32 OpenContainerWriter(*mcontainer.MediaContainerWriter writer)
+/// Track `track` of the writer, as the library filled it in, taken before
+/// the first packet: 0, or MERR_UNSUPPORTED for a codec the kind cannot
+/// carry or a setup it lacks.
+i32 AddContainerTrack(*mcontainer.MediaContainerWriter writer, u32 track)
+/// A packet of track `track` written, or held to be written with the
+/// others of its fragment or cluster: 0, or MERR_*. The packet's bytes
+/// are the caller's again when it returns.
+i32 WriteContainerPacket(*mcontainer.MediaContainerWriter writer, u32 track, *const media.MediaPacket packet)
+/// The file finished - what is held written, then its index - and what
+/// the module keeps of it given back: 0, or MERR_*. The library hands on
+/// what is still in its buffer after it.
+i32 CloseContainerWriter(*mcontainer.MediaContainerWriter writer)
 ##end

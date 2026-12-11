@@ -12,6 +12,23 @@
 //! specification's syntax element or variable in snake_case; where the
 //! stream codes a value less one or two (`_minus_1`), the field holds
 //! the value.
+//!
+//! The same structures are what `WriteAv1Sequence` and `WriteAv1Frame`
+//! write (SINCE 1.5): a field the stream codes is written as the
+//! structure holds it, one the syntax derives - a present flag, an
+//! update - from what the fields say.
+
+const VideoMark = @import("videoparse.zig").VideoMark;
+
+/// obu_type (6.2.2).
+pub const OBU_SEQUENCE_HEADER: u32 = 1;
+pub const OBU_TEMPORAL_DELIMITER: u32 = 2;
+pub const OBU_FRAME_HEADER: u32 = 3;
+pub const OBU_TILE_GROUP: u32 = 4;
+pub const OBU_METADATA: u32 = 5;
+pub const OBU_FRAME: u32 = 6;
+pub const OBU_REDUNDANT_FRAME_HEADER: u32 = 7;
+pub const OBU_PADDING: u32 = 15;
 
 /// frame_type.
 pub const KEY_FRAME: u8 = 0;
@@ -152,6 +169,45 @@ pub const Av1Sequence = extern struct {
     chroma_sample_position: u8 = 0,
     separate_uv_delta_q: bool = false,
     film_grain_params_present: bool = false,
+    // What a sequence header is written again with (SINCE 1.5).
+    /// seq_tier of each operating point (read where its level is above
+    /// 7).
+    seq_tier: [32]bool = @splat(false),
+    /// initial_display_delay_present_flag, and each operating point's
+    /// initial_display_delay_present_for_this_op and
+    /// initial_display_delay_minus_1 + 1.
+    initial_display_delay_present_flag: bool = false,
+    initial_display_delay_present_for_this_op: [32]bool = @splat(false),
+    initial_display_delay: [32]u8 = @splat(0),
+    /// decoder_model_info: buffer_delay_length_minus_1 + 1 and
+    /// num_units_in_decoding_tick; each operating point's
+    /// decoder_buffer_delay, encoder_buffer_delay and low_delay_mode_flag.
+    buffer_delay_length: u8 = 0,
+    num_units_in_decoding_tick: u32 = 0,
+    decoder_buffer_delay: [32]u32 = @splat(0),
+    encoder_buffer_delay: [32]u32 = @splat(0),
+    low_delay_mode_flag: [32]bool = @splat(false),
+    /// color_description_present_flag: the three descriptions were said,
+    /// not taken as unspecified.
+    color_description_present_flag: bool = false,
+};
+
+/// Where `WriteAv1Frame` put the parts of a frame header a chip's encoder
+/// writes itself (SINCE 1.5): allow_high_precision_mv, the interpolation
+/// filter (read_interpolation_filter), tile_info, quantization_params,
+/// delta_q_params, delta_lf_params, loop_filter_params, cdef_params and
+/// the tx mode (read_tx_mode) - each the bits the part took, 0 where the
+/// frame has none of it.
+pub const Av1FrameMarks = extern struct {
+    allow_high_precision_mv: VideoMark = .{},
+    interpolation_filter: VideoMark = .{},
+    tile_info: VideoMark = .{},
+    quantization_params: VideoMark = .{},
+    delta_q_params: VideoMark = .{},
+    delta_lf_params: VideoMark = .{},
+    loop_filter_params: VideoMark = .{},
+    cdef_params: VideoMark = .{},
+    tx_mode: VideoMark = .{},
 };
 
 /// The film grain's parameters (5.9.30), `apply_grain` false where none
@@ -331,6 +387,13 @@ pub const Av1FrameHeader = extern struct {
     gm_type: [8]u8 = @splat(IDENTITY),
     gm_params: [8][6]i32 = @splat(.{ 0, 0, 1 << WARPEDMODEL_PREC_BITS, 0, 0, 1 << WARPEDMODEL_PREC_BITS }),
     film_grain: Av1FilmGrain = .{},
+    // The frame ids a header says where the sequence has them (SINCE 1.5).
+    /// display_frame_id: the id of the frame a header shows again.
+    display_frame_id: u32 = 0,
+    /// DeltaFrameId of each reference, LAST_FRAME to ALTREF_FRAME:
+    /// delta_frame_id_minus_1 + 1, how far `current_frame_id` is past the
+    /// id of the frame the reference names.
+    delta_frame_id: [7]u32 = @splat(0),
 };
 
 /// The default CDFs (the specification's Default_*_Cdf tables), each a

@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! MemBench: how fast exec's AllocVec and FreeVec are, and how that holds
-//! up when the memory is cut up. Built against the SDK only.
+//! up when the memory is cut up; and how fast the memory itself is read,
+//! written and copied, on one core and on several at once. Built against
+//! the SDK only.
 //!
-//!   MemBench TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N
+//!   MemBench TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N,LARGEST/K/N,MS/K/N,CORES/K/N,DMA/S,
+//!            SPREAD/K/N,APART/K/N
 //!
 //!   MemBench                   every test
 //!   MemBench TEST stream       the streams only
 //!   MemBench STREAM 64         ... of 64 MiB each
 //!   MemBench TEST crowd CROWD 100000
+//!   MemBench TEST bandwidth    the memory's speed
+//!   MemBench TEST latency      how long one load waits
+//!   MemBench TEST bandwidth LARGEST 16 MS 50 CORES 2 DMA
+//!   MemBench TEST bandwidth SPREAD 4 APART 1024
 //!
-//! Each test is timed as a whole and given as the time per call:
+//! Each test of the allocator is timed as a whole and given as the time
+//! per call:
 //!
 //! - **small**: ROUNDS (100000) pairs, a block of 16 to 256 bytes taken
 //!   and given back at once.
@@ -42,8 +50,56 @@
 //!
 //! The sizes are each power of two as likely as the next. A stream is cut
 //! to a quarter of the largest free block. What MemBench measures is time
-//! only: how many chunks each call walked needs counters in exec. Ctrl-C
-//! stops it, and what it took is given back.
+//! only: how many chunks each call walked needs counters in exec.
+//!
+//! **bandwidth** (since 1.2) is the memory's speed, in GB/s (10^9 bytes a
+//! second), through buffers from 64 KiB - inside a core's caches - up to
+//! LARGEST MiB (256), four times larger each, which is far past them: on
+//! one core, then on 2, 3 and 4 at once, then on twice as many each time
+//! up to every core the machine has, or CORES. Each core has buffers of
+//! its own, two of the size, taken from MEMF_ANY - or MEMF_DMA with DMA -
+//! and filled first; a size there is no memory for on as many cores as
+//! asked is measured on as many as got it, and the sizes stop where not
+//! one core gets it. Four ways through them, each a row:
+//!
+//! - **read**: the buffer loaded 64 bytes at a time into four vector
+//!   registers, folded together so nothing is left out.
+//! - **write**: the buffer stored 64 bytes at a time from vector registers.
+//! - **copy**: exec's `CopyMem`, which is what a program's `@memcpy` calls.
+//! - **vcopy**: a copy loop of the compiler's own, 64 bytes at a time
+//!   through vector registers: what a copy can do on the core.
+//!
+//! A copy counts the bytes copied, each of which is read once and written
+//! once. The cores run a measurement at once (`ShareWork`): each walks its
+//! buffers a MiB at a time, round and round, until MS milliseconds (200)
+//! have passed since they all began, and counts the bytes it moved in its
+//! own time. A row gives, for each number of cores, the mean of one core's
+//! speed and, after the slash, all of them together - the bytes every
+//! core moved over the time from the first one's start to the last one's
+//! end. A `*` marks a measurement the cores did not all run at once: fewer
+//! of them than asked were free, or one began late. Above each size's rows
+//! is where its buffers are - the lowest address and past the highest -
+//! and how many cores got them.
+//!
+//! With SPREAD, each buffer is spread over that many places APART MiB
+//! (1024) from each other, a page at each in turn - its first page at the
+//! first place, its second at the second, and so on round - which is
+//! what the memory's banks see of a buffer whose pages are dealt out over
+//! the whole of the RAM. Its addresses jump at every page, which a core's
+//! prefetching does not follow, so one core reads and writes it slower
+//! than a buffer in one piece: the figures say more of several cores
+//! than of one. They are all in one block, which has to be that much
+//! larger: every core's pieces side by side at each place.
+//!
+//! **latency** (since 1.2) is how long a load takes that has to wait for
+//! the one before it - which says where it was answered, a cache or the
+//! memory - through a buffer of each of `bandwidth`'s sizes, on one core:
+//! every 64-byte line of the buffer holds the address of the next, in an
+//! order chosen at random that goes through each line once before it comes
+//! back, and the chain is followed for MS milliseconds.
+//!
+//! Ctrl-C stops MemBench between two measurements, and what it took is
+//! given back.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -56,16 +112,22 @@ const TimerBase = sdk.interface.timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MemBench";
-const VERSION_STRING = "\x00$VER: MemBench 1.1 (06.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: MemBench 1.2 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N";
+const template = "TEST/K,STREAM/K/N,ROUNDS/K/N,CROWD/K/N,LARGEST/K/N,MS/K/N,CORES/K/N,DMA/S,SPREAD/K/N,APART/K/N";
 const arg_test = 0;
 const arg_stream = 1;
 const arg_rounds = 2;
 const arg_crowd = 3;
+const arg_largest = 4;
+const arg_ms = 5;
+const arg_cores = 6;
+const arg_dma = 7;
+const arg_spread = 8;
+const arg_apart = 9;
 
-const Test = enum { small, held, mixed, large, stream, crowd, cores };
+const Test = enum { small, held, mixed, large, stream, crowd, cores, bandwidth, latency };
 
 const default_stream_mib: u32 = 200;
 const default_rounds: u32 = 100_000;
@@ -85,6 +147,15 @@ const default_crowd: u32 = 50_000;
 const crowd_pairs = 2000;
 /// The blocks each core keeps in `cores`.
 const lane_blocks = 256;
+/// `bandwidth`'s smallest buffer, its largest unless LARGEST says
+/// otherwise (MiB), and how long a measurement runs unless MS does.
+const smallest_buffer = 64 * 1024;
+const default_largest_mib: u32 = 256;
+const default_window_ms: u32 = 200;
+/// How far apart SPREAD's places are unless APART says (MiB), and the
+/// most places.
+const default_apart_mib: u32 = 1024;
+const most_places: u32 = 64;
 
 const Run = struct {
     sys: *ExecBase,
@@ -141,7 +212,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
 
-    var argv: [4]usize = @splat(0);
+    var argv: [10]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -153,7 +224,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         only = for (std.enums.values(Test)) |candidate| {
             if (std.ascii.eqlIgnoreCase(name, @tagName(candidate))) break candidate;
         } else {
-            _ = Printf(dl, "%s: no test %s: small, held, mixed, large, stream, crowd or cores\n", .{ COMMAND_NAME, name.ptr });
+            _ = Printf(dl, "%s: no test %s: small, held, mixed, large, stream, crowd, cores, bandwidth or latency\n", .{ COMMAND_NAME, name.ptr });
             return dos.RETURN_ERROR;
         };
     }
@@ -161,6 +232,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const crowd_blocks = @max(number(argv[arg_crowd], default_crowd), 2);
     const largest = sys.AvailMem(exec.MEMF_ANY | exec.MEMF_LARGEST);
     const stream_bytes = @min(@as(usize, number(argv[arg_stream], default_stream_mib)) << 20, largest / 4);
+    const machine_cores = sys.CoreCount();
+    const gauging = Gauging{
+        .largest = mebibytes(argv[arg_largest], default_largest_mib),
+        .window_us = @as(u64, @max(number(argv[arg_ms], default_window_ms), 1)) * 1000,
+        .most_cores = @max(@min(number(argv[arg_cores], machine_cores), machine_cores), 1),
+        .requirements = if (argv[arg_dma] != 0) exec.MEMF_DMA else exec.MEMF_ANY,
+        .places = @max(@min(number(argv[arg_spread], 1), most_places), 1),
+        .apart = mebibytes(argv[arg_apart], default_apart_mib),
+    };
 
     var clock: timer.TimeRequest = .{};
     if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &clock.node, 0) != 0) return dos.RETURN_FAIL;
@@ -178,6 +258,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             .stream => streams(&run, stream_bytes / stream_data),
             .crowd => crowd(&run, crowd_blocks),
             .cores => cores(&run, rounds),
+            .bandwidth => bandwidth(&run, gauging),
+            .latency => latency(&run, gauging),
         };
         if (result != dos.RETURN_OK) return result;
         if (run.broken) return dos.RETURN_WARN;
@@ -446,6 +528,476 @@ fn lane(data: ?*anyopaque, part: u32, parts: u32) callconv(.c) void {
     }
 }
 
+// --- bandwidth ----------------------------------------------------------------------------
+
+/// What `bandwidth` is asked to do.
+const Gauging = struct {
+    /// The largest buffer, in bytes.
+    largest: usize,
+    /// How long a measurement runs.
+    window_us: u64,
+    /// The most cores a measurement runs on.
+    most_cores: u32,
+    /// Where the buffers come from.
+    requirements: u32,
+    /// How many places each buffer is spread over, and how far apart they
+    /// are.
+    places: u32,
+    apart: usize,
+};
+
+/// The four ways through the buffers, a row each.
+const Way = enum { read, write, copy, vcopy };
+
+/// The registers the loops move the bytes through: 16 bytes, a vector
+/// register where the core has them.
+const Lane = @Vector(4, u32);
+const lane_bytes = @sizeOf(Lane);
+/// What a loop moves in one turn.
+const turn_bytes = 4 * lane_bytes;
+/// What a part moves between two looks at the clock.
+const step_bytes = 1024 * 1024;
+/// How long the first part waits for the others to be ready.
+const gather_limit_us = 100_000;
+/// How far past a core's source buffer its destination starts: not a
+/// multiple of 4 KiB, so that a copy's loads and stores do not fall on
+/// the same place in their pages.
+const buffer_gap = 1024 + 64;
+/// The buffers' alignment: a cache line on every machine.
+const buffer_align = 64;
+/// What of a buffer spread over several places is in one before the next
+/// comes: a page.
+const spread_piece = 4096;
+
+/// One core's buffers: the block they are in, and the two inside it -
+/// each in one piece, or spread over `places` places `apart` bytes from
+/// each other, `piece` bytes of it in each.
+const Buffers = struct {
+    memory: ?*anyopaque = null,
+    source: [*]u8 = undefined,
+    dest: [*]u8 = undefined,
+    places: usize = 1,
+    apart: usize = 0,
+    piece: usize = 0,
+
+    /// Where byte `offset` of a buffer is, from its first place's start;
+    /// and how many bytes from there on are next to each other.
+    fn place(pair: Buffers, offset: usize, bytes: usize) struct { at: usize, run: usize } {
+        if (pair.places == 1) return .{ .at = offset, .run = bytes - offset };
+        const index = offset / spread_piece;
+        return .{
+            .at = index % pair.places * pair.apart + index / pair.places * spread_piece + offset % spread_piece,
+            .run = spread_piece - offset % spread_piece,
+        };
+    }
+};
+
+/// What a part answers: the bytes it moved, and when it began and ended.
+const Moved = struct {
+    bytes: u64 = 0,
+    began_us: u64 = 0,
+    ended_us: u64 = 0,
+    /// What its reads folded to, kept so that they are done.
+    folded: u32 = 0,
+};
+
+/// What each core's part of a measurement is given.
+const Gauge = struct {
+    sys: *ExecBase,
+    way: Way,
+    /// The size of each buffer.
+    bytes: usize,
+    window_us: u64,
+    /// Each core's buffers.
+    buffers: []Buffers,
+    /// Each part's answer.
+    moved: []Moved,
+    /// How many parts are ready; the first part's go, and when it gave it.
+    ready: u32 = 0,
+    go: u32 = 0,
+    go_us: u64 = 0,
+};
+
+/// One measurement's figures, in hundredths of a GB/s.
+const Rate = struct {
+    /// The mean of each core's own.
+    each: u64,
+    /// All of them together.
+    together: u64,
+    /// Fewer parts than asked, or one began late.
+    apart: bool,
+};
+
+fn bandwidth(run: *Run, gauging: Gauging) i32 {
+    const most = gauging.most_cores;
+    _ = Printf(run.dl, "bandwidth: GB/s on 1 to %u cores at once, a core's own / all together, %lu ms each, buffers from %s\n", .{
+        most,
+        gauging.window_us / 1000,
+        @as([*:0]const u8, if (gauging.requirements & exec.MEMF_DMA != 0) "MEMF_DMA" else "MEMF_ANY"),
+    });
+    if (gauging.places > 1) {
+        _ = Printf(run.dl, "each spread over %u places %zu MiB apart, a page in each in turn\n", .{ gauging.places, gauging.apart >> 20 });
+    }
+    const buffers_memory = run.sys.AllocVec(most * @sizeOf(Buffers), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return noMemory(run, most * @sizeOf(Buffers));
+    defer run.give(buffers_memory);
+    const buffers = @as([*]Buffers, @ptrCast(@alignCast(buffers_memory)))[0..most];
+    const moved_memory = run.sys.AllocVec(most * @sizeOf(Moved), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return noMemory(run, most * @sizeOf(Moved));
+    defer run.give(moved_memory);
+    const moved = @as([*]Moved, @ptrCast(@alignCast(moved_memory)))[0..most];
+
+    // A column for each number of cores.
+    _ = Printf(run.dl, "%14s", .{@as([*:0]const u8, "")});
+    var count: u32 = 1;
+    while (count != 0) : (count = nextCount(count, most)) {
+        if (count == 1) {
+            _ = Printf(run.dl, "%9s ", .{@as([*:0]const u8, "1 core")});
+        } else {
+            _ = Printf(run.dl, "%10u cores ", .{count});
+        }
+    }
+    _ = run.dl.PutStr("\n");
+
+    var any_apart = false;
+    var bytes: usize = smallest_buffer;
+    while (bytes <= gauging.largest and !run.broken) : (bytes *= 4) {
+        const got = if (gauging.places == 1)
+            takeBuffers(run, buffers, bytes, gauging.requirements)
+        else
+            takeSpread(run, buffers, bytes, gauging);
+        defer for (buffers[0..got]) |*pair| {
+            run.give(pair.memory);
+            pair.memory = null;
+        };
+        const mib = bytes >= 1 << 20;
+        if (got == 0) {
+            _ = Printf(run.dl, "%5zu %s: no memory for its buffers%s\n", .{
+                if (mib) bytes >> 20 else bytes >> 10,
+                @as([*:0]const u8, if (mib) "MiB" else "KiB"),
+                @as([*:0]const u8, if (gauging.places > 1) ", or no room for them at a place" else ""),
+            });
+            break;
+        }
+        var lowest: usize = ~@as(usize, 0);
+        var highest: usize = 0;
+        for (buffers[0..got]) |pair| {
+            lowest = @min(lowest, @intFromPtr(pair.source));
+            highest = @max(highest, @intFromPtr(pair.dest) + (pair.places - 1) * pair.apart + pair.piece);
+        }
+        _ = Printf(run.dl, "%5zu %s at 0x%lx-0x%lx, %zu %s\n", .{
+            if (mib) bytes >> 20 else bytes >> 10,
+            @as([*:0]const u8, if (mib) "MiB" else "KiB"),
+            @as(u64, lowest),
+            @as(u64, highest),
+            got,
+            @as([*:0]const u8, if (got == 1) "core's" else "cores'"),
+        });
+        var gauge = Gauge{ .sys = run.sys, .way = .read, .bytes = bytes, .window_us = gauging.window_us, .buffers = buffers[0..got], .moved = moved };
+        for (std.enums.values(Way)) |way| {
+            _ = Printf(run.dl, "    %-10s", .{@tagName(way).ptr});
+            gauge.way = way;
+            count = 1;
+            while (count != 0 and count <= got and !run.stopped(0)) : (count = nextCount(count, most)) {
+                const rate = measure(run, &gauge, count);
+                if (rate.apart) any_apart = true;
+                const sign: [*:0]const u8 = if (rate.apart) "*" else " ";
+                if (count == 1) {
+                    _ = Printf(run.dl, "%6lu.%02lu%s", .{ rate.each / 100, rate.each % 100, sign });
+                } else {
+                    _ = Printf(run.dl, "  %3lu.%02lu/%4lu.%02lu%s", .{ rate.each / 100, rate.each % 100, rate.together / 100, rate.together % 100, sign });
+                }
+            }
+            _ = run.dl.PutStr("\n");
+            if (run.broken) break;
+        }
+    }
+    if (any_apart) _ = run.dl.PutStr("* not all at once: fewer cores were free than asked, or one began late\n");
+    return dos.RETURN_OK;
+}
+
+/// The number of cores after `count`: one more up to 4, then twice as
+/// many, then `most`; 0 past it.
+fn nextCount(count: u32, most: u32) u32 {
+    if (count >= most) return 0;
+    if (count < 4) return count + 1;
+    return @min(count * 2, most);
+}
+
+/// Each core's buffers of `bytes` taken and filled, for as many cores as
+/// there is memory for: how many that is.
+fn takeBuffers(run: *Run, buffers: []Buffers, bytes: usize, requirements: u32) usize {
+    for (buffers, 0..) |*pair, index| {
+        const memory = run.sys.AllocVec(2 * bytes + buffer_gap + buffer_align, requirements) orelse return index;
+        const source = (@intFromPtr(memory) + buffer_align - 1) & ~@as(usize, buffer_align - 1);
+        pair.* = .{
+            .memory = memory,
+            .source = @ptrFromInt(source),
+            .dest = @ptrFromInt(source + bytes + buffer_gap),
+            .piece = bytes,
+        };
+        run.sys.SetMem(pair.source, 0x5A, bytes);
+        run.sys.SetMem(pair.dest, 0, bytes);
+    }
+    return buffers.len;
+}
+
+/// Each core's buffers of `bytes` spread over the places `gauging` asks
+/// for, a page in each in turn: one block for them all, every core's
+/// pieces side by side at each place. As many cores as there is memory
+/// for, and room at a place: how many that is.
+fn takeSpread(run: *Run, buffers: []Buffers, bytes: usize, gauging: Gauging) usize {
+    const places: usize = gauging.places;
+    const piece = (bytes / spread_piece + places - 1) / places * spread_piece;
+    // A core's room at each place: its two pieces, apart as `takeBuffers`
+    // keeps them.
+    const room = (2 * piece + 2 * buffer_gap + buffer_align - 1) & ~@as(usize, buffer_align - 1);
+    var count = @min(buffers.len, gauging.apart / room);
+    while (count > 0) : (count -= 1) {
+        const total = @as(u64, places - 1) * gauging.apart + @as(u64, count) * room + buffer_align;
+        if (total > std.math.maxInt(usize)) continue;
+        const memory = run.sys.AllocVec(@intCast(total), gauging.requirements) orelse continue;
+        const base = (@intFromPtr(memory) + buffer_align - 1) & ~@as(usize, buffer_align - 1);
+        for (buffers[0..count], 0..) |*pair, index| {
+            const source = base + index * room;
+            pair.* = .{
+                .memory = if (index == 0) memory else null,
+                .source = @ptrFromInt(source),
+                .dest = @ptrFromInt(source + piece + buffer_gap),
+                .places = places,
+                .apart = gauging.apart,
+                .piece = piece,
+            };
+            for (0..places) |at| {
+                run.sys.SetMem(pair.source + at * gauging.apart, 0x5A, piece);
+                run.sys.SetMem(pair.dest + at * gauging.apart, 0, piece);
+            }
+        }
+        return count;
+    }
+    return 0;
+}
+
+/// One measurement on `count` cores at once.
+fn measure(run: *Run, gauge: *Gauge, count: u32) Rate {
+    gauge.ready = 0;
+    gauge.go = 0;
+    gauge.go_us = 0;
+    for (gauge.moved[0..count]) |*part| part.* = .{};
+    const parts = run.sys.ShareWork(gaugePart, gauge, count);
+    var first: u64 = ~@as(u64, 0);
+    var last: u64 = 0;
+    var total: u64 = 0;
+    var each: u64 = 0;
+    var late = false;
+    for (gauge.moved[0..parts]) |part| {
+        first = @min(first, part.began_us);
+        last = @max(last, part.ended_us);
+        total += part.bytes;
+        each += part.bytes / (@max(part.ended_us - part.began_us, 1) * 10);
+        if (part.began_us > gauge.go_us + gauge.window_us / 20) late = true;
+    }
+    return .{
+        .each = each / parts,
+        .together = total / (@max(last -| first, 1) * 10),
+        .apart = parts != count or late,
+    };
+}
+
+/// One core's part of a measurement: a step through its buffers, which
+/// brings them into the caches that hold them; ready; and once every part
+/// is - or the first has waited long enough - steps until the window has
+/// passed.
+fn gaugePart(data: ?*anyopaque, part: u32, parts: u32) callconv(.c) void {
+    const gauge: *Gauge = @ptrCast(@alignCast(data.?));
+    const sys = gauge.sys;
+    const pair = gauge.buffers[part];
+    var at: usize = 0;
+    var folded = step(gauge, pair, &at);
+    _ = @atomicRmw(u32, &gauge.ready, .Add, 1, .acq_rel);
+    if (part == 0) {
+        const waited = sys.UptimeUs();
+        while (@atomicLoad(u32, &gauge.ready, .acquire) < parts and sys.UptimeUs() - waited < gather_limit_us) {}
+        gauge.go_us = sys.UptimeUs();
+        @atomicStore(u32, &gauge.go, 1, .release);
+    } else {
+        while (@atomicLoad(u32, &gauge.go, .acquire) == 0) {}
+    }
+    const until = gauge.go_us + gauge.window_us;
+    const began = sys.UptimeUs();
+    var bytes: u64 = 0;
+    var now = began;
+    while (true) {
+        folded ^= step(gauge, pair, &at);
+        bytes += step_bytes;
+        now = sys.UptimeUs();
+        if (now >= until) break;
+    }
+    gauge.moved[part] = .{ .bytes = bytes, .began_us = began, .ended_us = now, .folded = folded };
+}
+
+/// `step_bytes` moved the gauge's way through `pair`, from `at` on and
+/// round from the buffer's start again; `at` left where it ended. What
+/// the reads folded to.
+fn step(gauge: *Gauge, pair: Buffers, at: *usize) u32 {
+    var left: usize = step_bytes;
+    var folded: u32 = 0;
+    while (left != 0) {
+        const offset = at.*;
+        const where = pair.place(offset, gauge.bytes);
+        const length = @min(left, where.run);
+        switch (gauge.way) {
+            .read => folded ^= readLoop(pair.source + where.at, length),
+            .write => writeLoop(pair.dest + where.at, length),
+            .copy => gauge.sys.CopyMem(pair.source + where.at, pair.dest + where.at, length),
+            .vcopy => copyLoop(pair.dest + where.at, pair.source + where.at, length),
+        }
+        at.* = if (offset + length == gauge.bytes) 0 else offset + length;
+        left -= length;
+    }
+    return folded;
+}
+
+/// `length` bytes from `from` on loaded - a multiple of `turn_bytes` -
+/// and what they fold to.
+noinline fn readLoop(from: [*]const u8, length: usize) u32 {
+    @setRuntimeSafety(false);
+    const lanes: [*]const Lane = @ptrCast(@alignCast(from));
+    var first: Lane = @splat(0);
+    var second: Lane = @splat(0);
+    var third: Lane = @splat(0);
+    var fourth: Lane = @splat(0);
+    var index: usize = 0;
+    const count = length / lane_bytes;
+    while (index < count) : (index += 4) {
+        first ^= lanes[index];
+        second ^= lanes[index + 1];
+        third ^= lanes[index + 2];
+        fourth ^= lanes[index + 3];
+    }
+    return @reduce(.Xor, first ^ second ^ third ^ fourth);
+}
+
+/// `length` bytes from `to` on stored, a multiple of `turn_bytes`.
+noinline fn writeLoop(to: [*]u8, length: usize) void {
+    @setRuntimeSafety(false);
+    const lanes: [*]Lane = @ptrCast(@alignCast(to));
+    const value: Lane = .{ 0x5A5A_5A5A, 0xA5A5_A5A5, 0x0F0F_0F0F, 0xF0F0_F0F0 };
+    var index: usize = 0;
+    const count = length / lane_bytes;
+    while (index < count) : (index += 4) {
+        // A loop that only stores would be taken for a memset, and made a
+        // call to it.
+        barrier();
+        lanes[index] = value;
+        lanes[index + 1] = value;
+        lanes[index + 2] = value;
+        lanes[index + 3] = value;
+    }
+}
+
+/// `length` bytes copied from `from` to `to`, a multiple of `turn_bytes`.
+noinline fn copyLoop(to: [*]u8, from: [*]const u8, length: usize) void {
+    @setRuntimeSafety(false);
+    const source: [*]const Lane = @ptrCast(@alignCast(from));
+    const dest: [*]Lane = @ptrCast(@alignCast(to));
+    var index: usize = 0;
+    const count = length / lane_bytes;
+    while (index < count) : (index += 4) {
+        // As in writeLoop: a copy loop would become a call to memcpy.
+        barrier();
+        const first = source[index];
+        const second = source[index + 1];
+        const third = source[index + 2];
+        const fourth = source[index + 3];
+        dest[index] = first;
+        dest[index + 1] = second;
+        dest[index + 2] = third;
+        dest[index + 3] = fourth;
+    }
+}
+
+/// Nothing, which the compiler has to take for a write to memory.
+inline fn barrier() void {
+    asm volatile ("" ::: .{ .memory = true });
+}
+
+comptime {
+    // Every length a loop is handed is whole turns: the buffers and the
+    // step are multiples of one.
+    if (smallest_buffer % turn_bytes != 0 or step_bytes % turn_bytes != 0) @compileError("a buffer or a step is not whole turns");
+}
+
+// --- latency ------------------------------------------------------------------------------
+
+/// The distance between two links of the chain: a cache line.
+const link_bytes = 64;
+/// How many links are followed between two looks at the clock.
+const links_per_look = 65536;
+
+fn latency(run: *Run, gauging: Gauging) i32 {
+    _ = Printf(run.dl, "latency: ns for a load that waits for the one before, in a random order, %lu ms each, from %s\n", .{
+        gauging.window_us / 1000,
+        @as([*:0]const u8, if (gauging.requirements & exec.MEMF_DMA != 0) "MEMF_DMA" else "MEMF_ANY"),
+    });
+    var bytes: usize = smallest_buffer;
+    while (bytes <= gauging.largest and !run.stopped(0)) : (bytes *= 4) {
+        const mib = bytes >= 1 << 20;
+        const size = if (mib) bytes >> 20 else bytes >> 10;
+        const unit: [*:0]const u8 = if (mib) "MiB" else "KiB";
+        const links = bytes / link_bytes;
+        const memory = run.sys.AllocVec(bytes + buffer_align, gauging.requirements) orelse {
+            _ = Printf(run.dl, "%5zu %s: no memory for it\n", .{ size, unit });
+            break;
+        };
+        defer run.give(memory);
+        const order_memory = run.sys.AllocVec(links * @sizeOf(u32), exec.MEMF_ANY) orelse {
+            _ = Printf(run.dl, "%5zu %s: no memory for its order\n", .{ size, unit });
+            break;
+        };
+        defer run.give(order_memory);
+        const base = (@intFromPtr(memory) + buffer_align - 1) & ~@as(usize, buffer_align - 1);
+        const order = @as([*]u32, @ptrCast(@alignCast(order_memory)))[0..links];
+        // One cycle through every link (Sattolo's shuffle): link `index`
+        // goes on to link `order[index]`.
+        for (order, 0..) |*slot, index| slot.* = @intCast(index);
+        var index = links - 1;
+        while (index > 0) : (index -= 1) {
+            const other: usize = @intCast(run.next() % index);
+            std.mem.swap(u32, &order[index], &order[other]);
+        }
+        for (order, 0..) |next_link, link| {
+            const at: *usize = @ptrFromInt(base + link * link_bytes);
+            at.* = base + @as(usize, next_link) * link_bytes;
+        }
+        // Once round, so that what a cache can hold is there.
+        var at = chase(base, links);
+        const started = run.sys.UptimeUs();
+        var followed: u64 = 0;
+        var now = started;
+        while (now - started < gauging.window_us) {
+            at = chase(at, links_per_look);
+            followed += links_per_look;
+            now = run.sys.UptimeUs();
+        }
+        // Where the chain ended is kept, so that it is followed.
+        var kept: usize = 0;
+        @as(*volatile usize, &kept).* = at;
+        // In hundredths of a nanosecond.
+        const each = (now - started) * 100_000 / followed;
+        _ = Printf(run.dl, "%5zu %s %6lu.%02lu ns\n", .{ size, unit, each / 100, each % 100 });
+    }
+    return dos.RETURN_OK;
+}
+
+/// Where the chain is after `count` links from `from` on: each load's
+/// address the one before it read.
+noinline fn chase(from: usize, count: usize) usize {
+    @setRuntimeSafety(false);
+    var at = from;
+    var left = count;
+    while (left != 0) : (left -= 1) at = @as(*const usize, @ptrFromInt(at)).*;
+    return at;
+}
+
 // --- the rest -----------------------------------------------------------------------------
 
 fn nextOf(random: *u64) u64 {
@@ -487,6 +1039,13 @@ fn giveTable(run: *Run, table: []?*anyopaque) void {
 fn number(arg: usize, default: u32) u32 {
     if (arg == 0) return default;
     return @bitCast(@as(*const i32, @ptrFromInt(arg)).*);
+}
+
+/// A number of MiB in bytes: from 1 MiB to 64 GiB, and no more than a
+/// quarter of the address space, so that a few of them add up.
+fn mebibytes(arg: usize, default: u32) usize {
+    const mib: u64 = @max(@min(number(arg, default), 1 << 16), 1);
+    return @intCast(@min(mib << 20, std.math.maxInt(usize) / 4));
 }
 
 fn noMemory(run: *Run, bytes: usize) i32 {

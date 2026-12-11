@@ -3,7 +3,7 @@
 //! samples, on the disk in LIBS:.
 //!
 //! A program opens a stream (OpenAudioStream) on a file, a file it has
-//! open, bytes it holds in memory (SINCE 1.18), or a function of its own
+//! open, bytes it holds in memory (SINCE 1.19), or a function of its own
 //! that hands the bytes over; the library
 //! finds out what the sound is by its first bytes, reads ahead of the
 //! decoder in its own buffer, and hands the samples out as the program
@@ -28,10 +28,15 @@
 //! so a kind is replaced without the library and a machine loads only the
 //! ones it plays.
 //!
+//! **Encoding** goes the other way (`encode/`): an encoder takes 16-bit
+//! samples and hands out packets, each as media.library writes one, coded
+//! by the module whose tag says it encodes the kind - AAC-LC in
+//! aac.acodec.
+//!
 //! The jump table is audiocodec_lvo.zig, the ROM tag, init and expunge
 //! audiocodec_init.zig, the base audiocodec_base.zig. Each call is a file
 //! under its area: `stream/` (opening, decoding, seeking, closing),
-//! `identify/`, `text/`.
+//! `encode/`, `identify/`, `text/`.
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

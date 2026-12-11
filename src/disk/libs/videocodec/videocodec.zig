@@ -8,7 +8,7 @@
 //! pictures and the first of sound. The pictures go to a decoder by their
 //! codec: a codec module from LIBS:codecs/ (SINCE 1.4; `codec/`), a
 //! library of its own whose tag says what it decodes - chip.vcodec for
-//! H.264 and H.265 on the chip, through videodec.resource, mjpeg.vcodec
+//! H.264 and H.265 on the chip, through video.resource, mjpeg.vcodec
 //! for Motion JPEG in software - a chip's tried before software, and the
 //! next taking over from one that refuses. The sound is an audiocodec.library
 //! stream on the same file (`ACA_Media`), so the two halves are read and

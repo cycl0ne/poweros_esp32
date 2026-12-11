@@ -7,7 +7,7 @@
 //! picture or a piece of sound each, with the time it is due. A program
 //! opens the file (`OpenMedia`) - by its name, a file it has open, bytes
 //! a function of its own hands over, or bytes it holds in memory (SINCE
-//! 1.13) - and the library finds out
+//! 1.14) - and the library finds out
 //! what it is by its first bytes: MP4 (and QuickTime's MOV, which it
 //! comes from; `.mp4`, `.m4a`, `.m4v`, `.mov`), or Matroska (and WebM,
 //! which is Matroska with fewer codecs; `.mkv`, `.mka`, `.webm`; SINCE
@@ -30,6 +30,18 @@
 //!
 //! The tags a song carries - its title, its artist, its cover - are given
 //! by `GetMediaAttrs`, as audiocodec.library gives a sound file's.
+//!
+//! **Writing** (SINCE 1.13) is the other way round: `OpenMediaWriter`
+//! makes a file of a kind - MP4 or Matroska - on a name, a file the
+//! program has open or a function of its own that takes the bytes;
+//! `AddMediaTrack` adds each track, described as `GetMediaTrack`
+//! describes one - its codec, its setup, its size or its rate - before
+//! the first packet; `WriteMediaPacket` writes the tracks' packets, coded,
+//! with their times; `CloseMediaWriter` finishes the file. A track and its
+//! packets as a reader hands them out are what a writer takes, so a film
+//! is copied into another kind without decoding. An MP4 is written in
+//! fragments: a file cut off - a recording stopped by a full disk or a
+//! lost power - keeps every fragment written before.
 const utility = @import("../utility/utility.zig");
 
 pub const MEDIANAME = "media.library";
@@ -37,6 +49,10 @@ pub const MEDIANAME = "media.library";
 /// A container file opened: the library's own, opened by `OpenMedia` and
 /// given back with `CloseMedia`.
 pub const MediaFile = opaque {};
+
+/// A container file being written: the library's own, made by
+/// `OpenMediaWriter` and finished with `CloseMediaWriter` (SINCE 1.13).
+pub const MediaWriter = opaque {};
 
 // --- what a file is ---------------------------------------------------------------
 
@@ -126,7 +142,8 @@ pub const MediaTrack = extern struct {
     /// The track's number in the container, as it names it.
     id: u32 = 0,
     /// How many packets it has, 0 when that is not known: a Matroska file
-    /// says so only in the tags its muxer wrote.
+    /// says so only in the tags its muxer wrote - and is not believed
+    /// where those tags count more bytes than the file holds.
     packets: u32 = 0,
     /// The ticks a second the track counts its times in: its packets', and
     /// `delay` and `length`. A Matroska file's sound counts in its rate,
@@ -238,7 +255,7 @@ pub const MediaInfo = extern struct {
     /// How long it lasts, in microseconds: its longest track.
     duration: u64 align(4) = 0,
     /// Whether SeekMedia can move its tracks: a file, or bytes in memory
-    /// (SINCE 1.13), read where they lie.
+    /// (SINCE 1.14), read where they lie.
     seekable: u32 = 0,
     /// The first track of pictures and of sound, as GetMediaTrack numbers
     /// them - in a Matroska file the first the file marks as one to play
@@ -273,20 +290,32 @@ pub const MDA_Kind = MDA_Dummy + 0x05;
 /// Bool: the picture the tags hold - a cover - is kept, for
 /// `MDA_Picture`. Without it a picture is passed over.
 pub const MDA_KeepPicture = MDA_Dummy + 0x06;
+/// `WriteFn`, for OpenMediaWriter: a function of the program's that takes
+/// the bytes written, for a file that is not one (SINCE 1.13). Nothing
+/// written through it is gone back to: a Matroska file says its length,
+/// its clusters' sizes and where its cues are only where it can go back,
+/// and is written without them - as a recording sent over a line is.
+pub const MDA_WriteFunc = MDA_Dummy + 0x07;
+/// What `MDA_WriteFunc` is given each time.
+pub const MDA_WriteData = MDA_Dummy + 0x08;
 /// `[*]const u8`: the file's bytes in memory, `MDA_MemorySize` of them -
-/// a film a page fetched (SINCE 1.13). They are read where they lie, as a
+/// a film a page fetched (SINCE 1.14). They are read where they lie, as a
 /// file's are: every track can seek, and two tracks are read at once - a
 /// film's sound with its pictures - which bytes through `MDA_ReadFunc`
 /// cannot be. The bytes stay the program's and are not copied: they must
 /// stay where they are, unchanged, until the file is closed.
-pub const MDA_Memory = MDA_Dummy + 0x07;
-/// `usize`: how many bytes `MDA_Memory` has (SINCE 1.13).
-pub const MDA_MemorySize = MDA_Dummy + 0x08;
+pub const MDA_Memory = MDA_Dummy + 0x09;
+/// `usize`: how many bytes `MDA_Memory` has (SINCE 1.14).
+pub const MDA_MemorySize = MDA_Dummy + 0x0A;
 
 // --- GetMediaAttrs's tags ---------------------------------------------------------
 // Each tag's data is where the answer goes. A text is the file's own,
 // NUL-terminated, UTF-8 - cut where a character starts - and empty when
 // the tags do not say; it is good until the file is closed.
+//
+// OpenMediaWriter takes the same tags the other way round: a text's data
+// is the text, `[*:0]const u8`, and a number's the number, `u32` - each
+// written into the file's tags (SINCE 1.13).
 
 /// `*[*:0]const u8`: the title, the artist, the album at full length, the
 /// album's own artist, the composer, the genre by its name, a comment.
@@ -339,6 +368,11 @@ pub const MediaPicture = extern struct {
 /// end, below 0 when it cannot read. Fewer than asked are fine.
 pub const ReadFn = *const fn (data: ?*anyopaque, buffer: [*]u8, length: u32) callconv(.c) i32;
 
+/// `length` bytes from `buffer` taken, in the order they are written: how
+/// many it took - fewer are handed it again - and 0 or below when it
+/// cannot take them, which ends the writing with MERR_WRITE (SINCE 1.13).
+pub const WriteFn = *const fn (data: ?*anyopaque, buffer: [*]const u8, length: u32) callconv(.c) i32;
+
 // --- errors -----------------------------------------------------------------------
 
 pub const MERR_OK: i32 = 0;
@@ -348,10 +382,11 @@ pub const MERR_NOMEMORY: i32 = -1;
 pub const MERR_OPEN: i32 = -2;
 /// Not a container the library knows.
 pub const MERR_UNKNOWN: i32 = -3;
-/// A container it knows, in a form it does not read: an MP4 in fragments,
-/// one whose index lies behind its packets read through a function, a
-/// track encrypted - or, in a Matroska file, compressed other than by the
-/// bytes each packet begins with left out.
+/// A container it knows, in a form it does not read: an MP4 whose index
+/// lies behind its packets read through a function, a track encrypted -
+/// or, in a Matroska file, compressed other than by the bytes each packet
+/// begins with left out. In writing: a codec the kind cannot carry, or a
+/// track added after the first packet (SINCE 1.13).
 pub const MERR_UNSUPPORTED: i32 = -4;
 /// The source would not give its bytes.
 pub const MERR_READ: i32 = -5;
@@ -364,3 +399,6 @@ pub const MERR_NOSEEK: i32 = -7;
 pub const MERR_END: i32 = -8;
 /// No track of that number.
 pub const MERR_NOTRACK: i32 = -9;
+/// The file could not be written: the disk full, a write refused (SINCE
+/// 1.13).
+pub const MERR_WRITE: i32 = -10;

@@ -37,7 +37,7 @@ pub fn make(kexec: anytype, made: *Made) !void {
         const library = kexec.InitResident(kexec.SysBase, &entry.tag.resident, null) orelse return error.NoLibrary;
         lib.* = @ptrCast(@alignCast(library));
         lib.*.node.name = entry.name;
-        row.* = container_table.row(nameOf(entry.name), entry.tag.kinds, entry.tag.priority);
+        row.* = container_table.row(nameOf(entry.name), entry.tag.kinds, entry.tag.priority, entry.tag.writes);
     }
     container_table.test_modules = &rows;
 }
@@ -73,7 +73,7 @@ pub fn addRefuser(kexec: anytype) !void {
     lib.node.name = refuser_name;
     refuser_lib = lib;
     refuser.asked = 0;
-    more[0] = container_table.row(refuser_name, tag.kinds, tag.priority);
+    more[0] = container_table.row(refuser_name, tag.kinds, tag.priority, tag.writes);
     for (rows, more[1..]) |row, *into| into.* = row;
     container_table.test_modules = &more;
 }

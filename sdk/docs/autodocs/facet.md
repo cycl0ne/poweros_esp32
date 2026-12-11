@@ -10824,7 +10824,8 @@ fn WaitForFences(base: *FacetBase, device: *facet.Device, count: u32, fences: [*
   WAIT_MAX (32).
 - `wait_all` - true to wait for all, false for any one.
 - `timeout` - nanoseconds at most, rounded up to microseconds and kept
-  to the system tick; 0 only looks; WAIT_FOREVER_NS has no limit.
+  to its own time, as exec's WaitForAny keeps it; 0 only looks;
+  WAIT_FOREVER_NS has no limit.
 
 **RESULT**
 

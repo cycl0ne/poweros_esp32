@@ -53,6 +53,7 @@ pub fn parse(b: *Bits, h: *Header, points: *[max_entry_points]u32, unit: nal.Hea
         h.* = .{};
         h.slice_addr = address;
     }
+    h.nal_type = unit.kind;
     h.first_slice_in_pic = first;
     h.no_output_of_prior_pics = no_output;
     h.pps_id = pps_id;

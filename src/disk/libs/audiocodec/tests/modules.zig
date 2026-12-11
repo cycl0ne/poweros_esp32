@@ -53,7 +53,7 @@ pub fn make(kexec: anytype, made: *Made) !void {
         const library = kexec.InitResident(kexec.SysBase, &entry.tag.resident, null) orelse return error.NoLibrary;
         lib.* = @ptrCast(@alignCast(library));
         lib.*.node.name = entry.name;
-        row.* = sound_table.row(nameOf(entry.name), entry.tag.codecs, entry.tag.kind, entry.tag.priority);
+        row.* = sound_table.row(nameOf(entry.name), entry.tag.codecs, entry.tag.kind, entry.tag.priority, entry.tag.encodes);
     }
     sound_table.test_modules = &rows;
 }
@@ -91,7 +91,7 @@ pub fn addRefuser(kexec: anytype) !void {
     lib.node.name = refuser_name;
     refuser_lib = lib;
     refuser.asked = 0;
-    more[0] = sound_table.row(refuser_name, tag.codecs, tag.kind, tag.priority);
+    more[0] = sound_table.row(refuser_name, tag.codecs, tag.kind, tag.priority, tag.encodes);
     for (rows, more[1..]) |row, *into| into.* = row;
     sound_table.test_modules = &more;
 }

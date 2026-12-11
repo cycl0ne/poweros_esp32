@@ -3,7 +3,7 @@
 //! decoder, what it is, and its kind's own state.
 //!
 //! **The source** is a file the stream opened, one the program has open,
-//! the program's bytes in memory (SINCE 1.18), or the program's read
+//! the program's bytes in memory (SINCE 1.19), or the program's read
 //! function. A file and bytes in memory can seek, and their streams do; a
 //! read function's is read once, front to back. Bytes in memory are read
 //! as a file is, from where `in` ends (`position` + `stop`): copied out of
@@ -191,7 +191,7 @@ fn readSource(stream: *Stream, at: u64, into: []u8) isize {
 }
 
 /// Whether the source can be read anywhere: a file, or bytes in memory
-/// (SINCE 1.18). A read function's is read once, front to back.
+/// (SINCE 1.19). A read function's is read once, front to back.
 pub fn seekable(stream: *const Stream) bool {
     return stream.file != null or stream.memory != null;
 }
@@ -288,7 +288,7 @@ pub fn skip(stream: *Stream, count: u64) void {
 /// last 128 bytes, an APE tag before it or at the very end - reading
 /// stops where they begin. The ID3v1 tag's names go into the info, for
 /// tags at the front to replace. The file is left at its start. Bytes in
-/// memory (SINCE 1.18) are looked at the same way.
+/// memory (SINCE 1.19) are looked at the same way.
 pub fn scanTail(stream: *Stream) void {
     var end: u64 = 0;
     if (stream.memory != null) {

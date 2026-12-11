@@ -274,7 +274,7 @@ const commands = [_][]const u8{
     "makelink",      "posfs",       "binddrivers", "pciinfo",       "record",
     "audio",         "temperature", "hash",        "break",         "status",
     "cpuclock",      "install",     "update",      "reboot",        "shutdown",
-    "bluetooth",     "acpi",        "pubscreen",   "search",
+    "bluetooth",     "acpi",        "pubscreen",   "search",        "convert",
 };
 const tests = [_][]const u8{
     "hello",       "echoargs",    "gfx",         "anim",         "intuition",
@@ -294,7 +294,8 @@ const tests = [_][]const u8{
     "axes",        "bands",       "vchiq",       "expunge",      "dtwrite",
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
-    "regexp",      "numeral",
+    "regexp",      "numeral",     "remux",       "aacenc",       "videnc",
+    "videoenc",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -412,6 +413,7 @@ const modules = [_]Program{
     .{ .disk = "libs/codecs/dts.acodec", .source = "libs/audiocodec/dts.zig", .name = "dts.acodec", .set = .media },
     .{ .disk = "libs/media.library", .source = "libs/media/media.zig", .name = "media.library", .set = .media },
     .{ .disk = "libs/videoparse.library", .source = "libs/videoparse/videoparse.zig", .name = "videoparse.library", .set = .media, .imports = &.{ "h264sets", "hevcsets", "vp9header", "av1header" } },
+    .{ .disk = "libs/videoencode.library", .source = "libs/videoencode/videoencode.zig", .name = "videoencode.library", .set = .media },
     .{ .disk = "libs/codecs/mp4.container", .source = "libs/media/mp4.zig", .name = "mp4.container", .set = .media },
     .{ .disk = "libs/codecs/mkv.container", .source = "libs/media/mkv.zig", .name = "mkv.container", .set = .media },
     .{ .disk = "libs/videocodec.library", .source = "libs/videocodec/videocodec.zig", .name = "videocodec.library", .set = .media },
@@ -609,7 +611,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// states, DTS's module with its large tables, and the video codecs
 /// in software: the ESP32s have neither the room for them on their flash
 /// disks nor the speed, and the 64-bit machines' disks are RAM.
-/// chip.vcodec goes with them: it drives videodec.resource, which no
+/// chip.vcodec goes with them: it drives video.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there. css.library is
 /// built for every chip, as svg.datatype is, which styles through it
@@ -623,6 +625,10 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
 const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+/// What only the chips whose video.resource encodes have - an x86-64
+/// machine's graphics device, the BCM2711's VideoCore firmware: the test
+/// of the chip's encoder.
+const encoder_only = [_][]const u8{"videoenc"};
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -794,11 +800,11 @@ const path_sets = [_]struct { []const u8, Set }{
 /// name, or by its place on the disk where one program has two.
 pub fn builtFor(program: Program, chip: poweros_sdk.Chip) bool {
     const others = switch (chip) {
-        .esp32s3 => &(mac_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ no_3d),
-        .esp32p4 => &(s3_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only),
-        .rv64sbi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only),
+        .esp32s3 => &(mac_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ no_3d ++ encoder_only),
+        .esp32p4 => &(s3_only ++ rv64_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ encoder_only),
+        .rv64sbi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ encoder_only),
         .x64uefi => &(s3_only ++ esp_only ++ bcm2712_only ++ rpi_only ++ bcm2711_only ++ mac_only),
-        .a64psci => &(s3_only ++ esp_only ++ bcm2711_only),
+        .a64psci => &(s3_only ++ esp_only ++ bcm2711_only ++ encoder_only),
         .a64v80 => &(s3_only ++ esp_only ++ bcm2712_only),
     };
     for (others) |name| {
@@ -846,6 +852,7 @@ const command_sets = [_]struct { []const u8, Set }{
     .{ "posfs", .storage },
     .{ "binddrivers", .storage },
     .{ "record", .media },
+    .{ "convert", .media },
     .{ "hash", .net },
     .{ "install", .storage },
     .{ "update", .storage },

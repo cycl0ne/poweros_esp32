@@ -6,6 +6,16 @@
 //!
 //! Coefficients are in raster order, y * 4 + x (y * 8 + x), as the
 //! inverse scans put them.
+//!
+//! The scaling and the inverse transforms run for every block the encoder
+//! reconstructs and the decoder decodes, without a safe build's checks
+//! (common.checked): their blocks are arrays of a size fixed as the code
+//! is made, walked by loops of that size, and the QP that picks a shift
+//! is 0 to 51 + 6 * (depth - 8) by its derivation (8-283). A coefficient
+//! a stream makes too large for 32 bits changes only the sample it ends
+//! in, which is clipped to the depth before it is written.
+
+const checked = @import("common.zig").checked;
 
 pub const field4 = [16]u8{ 0, 4, 1, 8, 12, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15 };
 pub const field8 = [64]u8{
@@ -29,7 +39,9 @@ fn norm4At(m: usize, r: usize) u32 {
     return norm4[m][2];
 }
 
-fn norm8At(m: usize, r: usize) u32 {
+/// normAdjust8x8 (8-318) of QP % 6 `m` at raster place `r`: the
+/// encoder's quantiser takes it too.
+pub fn norm8At(m: usize, r: usize) u32 {
     const j = r & 7;
     const i = r >> 3;
     if (i % 4 == 0 and j % 4 == 0) return norm8[m][0];
@@ -59,6 +71,7 @@ pub const Scales = struct {
 /// A 4x4 block's coefficients scaled (8.5.12.1); the DC left as it is
 /// when it came from a DC transform.
 pub fn scale4(c: *[16]i32, ls: *const [16]u32, qp: i32, skip_dc: bool) void {
+    @setRuntimeSafety(checked);
     const q6: i32 = @divTrunc(qp, 6);
     const first: usize = @intFromBool(skip_dc);
     if (qp >= 24) {
@@ -77,6 +90,7 @@ pub fn scale4(c: *[16]i32, ls: *const [16]u32, qp: i32, skip_dc: bool) void {
 
 /// An 8x8 block's coefficients scaled (8.5.13.1).
 pub fn scale8(c: *[64]i32, ls: *const [64]u32, qp: i32) void {
+    @setRuntimeSafety(checked);
     const q6: i32 = @divTrunc(qp, 6);
     if (qp >= 36) {
         const shift: u5 = @intCast(q6 - 6);
@@ -95,6 +109,7 @@ pub fn scale8(c: *[64]i32, ls: *const [64]u32, qp: i32) void {
 /// Intra_16x16's DC (8.5.10): the 4x4 Hadamard of the sixteen DCs
 /// (raster by block), scaled; each into `out[k]` (raster by block too).
 pub fn lumaDc(dc: *const [16]i32, out: *[16]i32, ls00: u32, qp: i32) void {
+    @setRuntimeSafety(checked);
     var t: [16]i32 = undefined;
     for (0..4) |i| {
         const a = dc[i * 4 + 0];
@@ -125,6 +140,7 @@ pub fn lumaDc(dc: *const [16]i32, out: *[16]i32, ls00: u32, qp: i32) void {
 
 /// 4:2:0 chroma DC (8.5.11.1, 8.5.11.2): the 2x2 transform, scaled.
 pub fn chromaDc420(dc: *[4]i32, ls00: u32, qp: i32) void {
+    @setRuntimeSafety(checked);
     const a = dc[0] + dc[1];
     const b = dc[0] - dc[1];
     const cc = dc[2] + dc[3];
@@ -138,6 +154,7 @@ pub fn chromaDc420(dc: *[4]i32, ls00: u32, qp: i32) void {
 /// 4:2:2 chroma DC: the 2x4 transform (four rows of two), scaled with
 /// QP'c + 3.
 pub fn chromaDc422(dc: *[8]i32, ls00_of: *const [6]u32, qp: i32) void {
+    @setRuntimeSafety(checked);
     // dc is raster: row r (0..3), column c (0..1) at r * 2 + c.
     var t: [8]i32 = undefined;
     for (0..2) |cidx| {
@@ -165,11 +182,13 @@ pub fn chromaDc422(dc: *[8]i32, ls00_of: *const [6]u32, qp: i32) void {
 }
 
 inline fn clip(comptime P: type, v: i32, max: i32) P {
+    @setRuntimeSafety(checked);
     return @intCast(if (v < 0) 0 else if (v > max) max else v);
 }
 
 /// The inverse 4x4 transform of `c`, added to the prediction at `dst`.
 pub fn idct4Add(comptime P: type, dst: [*]P, stride: usize, c: *const [16]i32, max: i32) void {
+    @setRuntimeSafety(checked);
     var t: [16]i32 = undefined;
     for (0..4) |i| {
         const d0 = c[i * 4 + 0];
@@ -204,6 +223,7 @@ pub fn idct4Add(comptime P: type, dst: [*]P, stride: usize, c: *const [16]i32, m
 
 /// A block with only its DC: every sample moved by the same amount.
 pub fn dcAdd(comptime P: type, dst: [*]P, stride: usize, size: usize, dc: i32, max: i32) void {
+    @setRuntimeSafety(checked);
     const v = (dc + 32) >> 6;
     for (0..size) |i| {
         for (0..size) |j| {
@@ -215,6 +235,7 @@ pub fn dcAdd(comptime P: type, dst: [*]P, stride: usize, size: usize, dc: i32, m
 
 /// The inverse 8x8 transform of `c`, added to the prediction at `dst`.
 pub fn idct8Add(comptime P: type, dst: [*]P, stride: usize, c: *const [64]i32, max: i32) void {
+    @setRuntimeSafety(checked);
     var t: [64]i32 = undefined;
     for (0..8) |i| {
         idct8Row(c[i * 8 ..][0..8], t[i * 8 ..][0..8], 1);
@@ -232,6 +253,7 @@ pub fn idct8Add(comptime P: type, dst: [*]P, stride: usize, c: *const [64]i32, m
 }
 
 fn idct8Row(d: *const [8]i32, out: *[8]i32, comptime _: u32) void {
+    @setRuntimeSafety(checked);
     const a0 = d[0] + d[4];
     const a1 = -d[3] + d[5] - d[7] - (d[7] >> 1);
     const a2 = d[0] - d[4];
@@ -298,4 +320,51 @@ test "a DC alone through the 4x4 transform moves every sample by (dc + 32) >> 6"
     var px8: [64]u8 = @splat(10);
     idct8Add(u8, &px8, 8, &c8, 255);
     for (px8) |p| try testing.expectEqual(@as(u8, 17), p);
+}
+
+test "every QP of 8 and 14 bits: a level at each place, of either sign, scaled and transformed onto a block comes back within the depth" {
+    var flat_m4: [6][16]u8 = undefined;
+    var flat_m8: [6][64]u8 = undefined;
+    for (&flat_m4) |*m| m.* = @splat(16);
+    for (&flat_m8) |*m| m.* = @splat(16);
+    var scales: Scales = .{};
+    scales.init(&flat_m4, &flat_m8);
+    for ([_]u5{ 8, 14 }) |depth| {
+        const max: i32 = (@as(i32, 1) << depth) - 1;
+        const offset: i32 = 6 * (@as(i32, depth) - 8);
+        var qp: i32 = 0;
+        while (qp <= 51 + offset) : (qp += 1) {
+            const rem: usize = @intCast(@mod(qp, 6));
+            for ([_]i32{ -64, 64 }) |level| {
+                for (0..16) |place| {
+                    var c: [16]i32 = @splat(0);
+                    c[place] = level;
+                    scale4(&c, &scales.s4[0][rem], qp, place != 0 and place & 1 == 0);
+                    var px: [16]u16 = @splat(@intCast(max >> 1));
+                    idct4Add(u16, &px, 4, &c, max);
+                    for (px) |v| try testing.expect(v <= max);
+                    var dc: [16]i32 = @splat(0);
+                    dc[place] = level;
+                    var out: [16]i32 = undefined;
+                    lumaDc(&dc, &out, scales.s4[0][rem][0], qp);
+                    dcAdd(u16, &px, 4, 4, out[place], max);
+                    for (px) |v| try testing.expect(v <= max);
+                }
+                for (0..64) |place| {
+                    var c: [64]i32 = @splat(0);
+                    c[place] = level;
+                    scale8(&c, &scales.s8[0][rem], qp);
+                    var px: [64]u16 = @splat(@intCast(max >> 1));
+                    idct8Add(u16, &px, 8, &c, max);
+                    for (px) |v| try testing.expect(v <= max);
+                }
+                var dc4: [4]i32 = .{ level, -level, level, 0 };
+                chromaDc420(&dc4, scales.s4[1][rem][0], qp);
+                var dc8: [8]i32 = .{ level, -level, level, 0, 0, level, -level, 0 };
+                var ls00: [6]u32 = undefined;
+                for (&ls00, 0..) |*entry, m| entry.* = scales.s4[1][m][0];
+                chromaDc422(&dc8, &ls00, qp);
+            }
+        }
+    }
 }

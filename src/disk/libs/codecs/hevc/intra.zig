@@ -8,8 +8,16 @@
 //! the order the substitution goes in (8.4.4.2.2): line[ 2N - 1 - y ] is
 //! p[ -1 ][ y ], line[ 2N ] is p[ -1 ][ -1 ] and line[ 2N + 1 + x ] is
 //! p[ x ][ -1 ].
+//!
+//! Every intra block is predicted here, by the encoder for each mode it
+//! weighs, without a safe build's checks (common.checked). A block is 4
+//! to 32 square (`log2` 2 to 5), its line 4N + 1 of `Line`'s 129; a mode
+//! is 0 to 34, as the decoder derives it (ctu.zig: a candidate, or 5 bits
+//! moved past the three candidates; chroma's of Table 8-2 or 8-3) and
+//! the encoder chooses it; `depth` is 8 to 16.
 
 const tables = @import("tables.zig");
+const checked = @import("common.zig").checked;
 
 /// The neighbours of the largest block.
 pub const Line = [4 * 32 + 1]i32;
@@ -20,6 +28,7 @@ pub const missing: i32 = -1;
 /// The missing neighbours of a block of 1 << `log2` filled from those
 /// next to them (8.4.4.2.2).
 pub fn substitute(line: *Line, log2: u3, depth: u5) void {
+    @setRuntimeSafety(checked);
     const len = (@as(usize, 4) << log2) + 1;
     var first: ?usize = null;
     for (line[0..len], 0..) |v, i| {
@@ -41,6 +50,7 @@ pub fn substitute(line: *Line, log2: u3, depth: u5) void {
 /// The neighbours smoothed for `mode` (8.4.4.2.3): `strong` allows the
 /// bilinear filter of a 32x32 luma block.
 pub fn smooth(line: *Line, log2: u3, mode: u8, strong: bool, depth: u5) void {
+    @setRuntimeSafety(checked);
     if (mode == 1 or log2 == 2) return;
     const m: i32 = mode;
     const dist = @min(@abs(m - 26), @abs(m - 10));
@@ -80,7 +90,15 @@ pub fn smooth(line: *Line, log2: u3, mode: u8, strong: bool, depth: u5) void {
 /// An N x N block (N = 1 << `log2`) predicted by `mode` from `line` into
 /// `dst`: `edges` for the luma filters along the block's edges (8-48 to
 /// 8-50, 8-60, 8-68) - `boundary` keeps those of the angles off.
+///
+/// An angle's reference runs from refs[32 + last] to refs[32 + 2N], last
+/// = N * angle / 32 >= -N; a sample reads refs[32 + i + idx + 1] and the
+/// one after it, i below N and idx = (j + 1) * angle / 32 within -N and
+/// N, the one after only when the angle is not a whole step - when
+/// |angle| < 32 and idx < N. The projection of the other side, k, stays
+/// within 0 and N - 1 (the inverse angles of Table 8-6 undo the angle).
 pub fn predict(comptime T: type, line: *const Line, log2: u3, mode: u8, edges: bool, boundary: bool, depth: u5, dst: [*]T, stride: usize) void {
+    @setRuntimeSafety(checked);
     const n: usize = @as(usize, 1) << log2;
     const n2 = 2 * n;
     const left = line[0..n2];
@@ -159,6 +177,7 @@ pub fn predict(comptime T: type, line: *const Line, log2: u3, mode: u8, edges: b
 }
 
 inline fn clip(v: i32, max: i32) i32 {
+    @setRuntimeSafety(checked);
     return if (v < 0) 0 else if (v > max) max else v;
 }
 
@@ -240,4 +259,42 @@ test "substitution and smoothing" {
     try testing.expectEqual(@as(i32, 0), line[0]);
     try testing.expectEqual(@as(i32, 40), line[10]);
     try testing.expectEqual(@as(i32, 128), line[32]);
+}
+
+test "every mode of every size, its neighbours there or not, smoothed or not, with and without the edge filters, at 8 and 16 bits: each sample within the depth" {
+    var prng = std.Random.DefaultPrng.init(35);
+    const rnd = prng.random();
+    for ([_]u5{ 8, 16 }) |depth| {
+        const max: i32 = (@as(i32, 1) << depth) - 1;
+        for (2..6) |l| {
+            const log2: u3 = @intCast(l);
+            const n: usize = @as(usize, 1) << log2;
+            const len = 4 * n + 1;
+            // All there, none, every other one, and only the last.
+            for (0..4) |there| {
+                for (0..35) |m| {
+                    const mode: u8 = @intCast(m);
+                    for (0..8) |flags| {
+                        var line: Line = undefined;
+                        for (line[0..len], 0..) |*v, i| {
+                            const kept = switch (there) {
+                                0 => true,
+                                1 => false,
+                                2 => i & 1 == 0,
+                                else => i == len - 1,
+                            };
+                            v.* = if (kept) rnd.intRangeAtMost(i32, 0, max) else missing;
+                        }
+                        substitute(&line, log2, depth);
+                        smooth(&line, log2, mode, flags & 1 != 0, depth);
+                        var out: [32 * 32]u16 = undefined;
+                        predict(u16, &line, log2, mode, flags & 2 != 0, flags & 4 != 0, depth, &out, n);
+                        for (0..n) |y| {
+                            for (out[y * n ..][0..n]) |v| try testing.expect(v <= max);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

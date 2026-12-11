@@ -552,6 +552,33 @@ computing task signal after signal from another task - from another core
 where there is one - and checks that its exception code ran once for each
 and that the task went on as it was.
 
+**A waitable** (`exec.Waitable`) is what a task waits on with others, or
+with a time limit: `SignalWaitable` sets it and wakes every task waiting
+on it - from an interrupt too -, and it stays set until `ResetWaitable`,
+so one signalled before the wait is not missed. `WaitForAny` waits for
+the first of up to `WAIT_MAX` of them, or for a time in microseconds,
+and answers which one it was, or `WAIT_TIMEOUT`:
+
+```zig
+sys.ResetWaitable(&job.done);
+startJob(&job);
+if (sys.WaitForAny(&.{&job.done}, 1, 200) == exec.WAIT_TIMEOUT) {
+    // not in 200 us: look at the hardware, then wait again
+}
+```
+
+The time limit is kept to its own time and never met short (since exec
+1.54): core 0's timer is set for the soonest limit of all waiters when it
+comes before the system's next tick, so a wait of 200 us lasts 200 us and
+the few microseconds an interrupt takes to wake the task, not a tick of
+10 ms. That costs one interrupt on core 0 at the limit's time; a short
+wait made on another core costs a cross-core interrupt besides on most
+machines, where core 0 alone sets its timer, and one answered early by
+its waitable may leave an interrupt that finds nothing due. A wait with
+no limit (`WAIT_FOREVER`) costs nothing of the kind. `C:test/TaskBench
+WAITS` times waits of 200 us, 1 ms and 5 ms on a waitable nobody signals,
+and says the mean, the shortest and the worst of each.
+
 ## Messages and ports
 
 A message is a structure that starts with an `exec.Message`, sent to a
@@ -799,6 +826,7 @@ the rules exec checks and the lock order are in
 | `LockExecList`, `UnlockExecList` | exec's own lists, read under their lock |
 | `SetTaskAffinity`, `CoreTask`, `ReadCoreTimes`, `CoreCount` | tasks and cores: [Several cores](programs.md#several-cores) |
 | `ShareWork`, `PostWork` | a job in parts on every core, a job beside its poster: [Work on more cores](cores.md) |
+| `SignalWaitable`, `ResetWaitable`, `WaitForAny` | waiting for the first of several things, or for a time limit kept to its own time: [Signals](#signals) |
 | `SetTaskEndMsg`, `AddTaskEndHook`, `RemTaskEndHook` | told when a task has ended; a library letting go of what it holds for a task - run before the task's private memory is freed, after its semaphores are let go |
 | `NewStackRun`, `StackRun` | a function run on a bigger stack, and back: one made for the call, or one the caller keeps for calls it makes often (1.49) |
 | `RawDoFmt`, `RawPutFmt`, `RawPutChar` | formatting, and the raw serial port and the system log - formatted text there a whole line at a time, or one character; `sdk.exec.kprintf` is `RawPutFmt` with its values |

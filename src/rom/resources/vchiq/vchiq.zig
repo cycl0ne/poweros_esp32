@@ -2,7 +2,7 @@
 //! vchiq.resource: the message queue the VideoCore's firmware keeps with
 //! the ARM on the BCM2711 (the Compute Module 4), through which its
 //! services are reached - MMAL, whose components decode H.264 and JPEG in
-//! the chip's hardware (videodec.resource and jpeg.resource use it).
+//! the chip's hardware (video.resource and jpeg.resource use it).
 //!
 //! The queue lives in a block of memory the kernel keeps in the first
 //! GiB and maps without caches (PART_SharedMemory): both sides write

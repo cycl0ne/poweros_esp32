@@ -3,7 +3,10 @@
 //! the crystal's 40 MHz through a divider of 2.5 - and three alarms
 //! (targets) that compare against a unit, once or at a period. The same
 //! block, register for register, as the ESP32-S3's. Its clock and reset
-//! are HP_SYS_CLKRST's (`system`); the ROM leaves it counting.
+//! are HP_SYS_CLKRST's (`system`); the ROM leaves it counting. The kernel
+//! reads unit 0 for the time and runs alarm 2, once, for its tick and the
+//! soonest time limit of exec's waiters (src/arch/esp32p4/timer.zig);
+//! timer.device runs alarms 0 and 1.
 //!
 //! Names and numbers, and `readUnit0`, which is the register handshake
 //! that reading a unit takes. All `inline`.
@@ -18,6 +21,8 @@ pub const CONF: usize = map.SYSTIMER + 0x00;
 pub const UNIT0_OP: usize = map.SYSTIMER + 0x04;
 pub const TARGET0_HI: usize = map.SYSTIMER + 0x1C;
 pub const TARGET0_LO: usize = map.SYSTIMER + 0x20;
+pub const TARGET2_HI: usize = map.SYSTIMER + 0x2C;
+pub const TARGET2_LO: usize = map.SYSTIMER + 0x30;
 pub const TARGET0_CONF: usize = map.SYSTIMER + 0x34;
 pub const TARGET1_CONF: usize = map.SYSTIMER + 0x38;
 pub const TARGET2_CONF: usize = map.SYSTIMER + 0x3C;

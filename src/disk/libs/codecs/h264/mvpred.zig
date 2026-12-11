@@ -8,6 +8,11 @@
 //! frame macroblock sees a field neighbour's vertical component doubled
 //! and its index halved, a field macroblock a frame neighbour's the other
 //! way round (8.4.1.3.1).
+//!
+//! The encoder (encode/) predicts the vectors of the partitions it tries
+//! with the same table (`Tab`): the neighbours' motion gathered once
+//! (`neighbourTab`), each partition's vector predicted (`pred`) and,
+//! once chosen, put in (`fill`) for the partitions after it.
 
 const common = @import("common.zig");
 const MbInfo = common.MbInfo;
@@ -45,7 +50,7 @@ pub const Ctx = struct {
 
 /// A neighbouring 4x4 block's motion for one list: ref -2 when it is not
 /// there, -1 when it does not use the list.
-const Cell = struct { ref: i32 = -2, mv: [2]i32 = .{ 0, 0 } };
+pub const Cell = struct { ref: i32 = -2, mv: [2]i32 = .{ 0, 0 } };
 
 /// The reference picture of an index in the current macroblock's terms:
 /// a field macroblock of a frame indexes the fields of the frame list,
@@ -105,7 +110,7 @@ inline fn median(a: i32, b: i32, c: i32) i32 {
 
 /// The motion of the current macroblock as it is derived, with its
 /// neighbours'.
-const Tab = struct {
+pub const Tab = struct {
     left: [2][4]Cell = @splat(@splat(.{})),
     top: [2][4]Cell = @splat(@splat(.{})),
     c: [2]Cell = @splat(.{}),
@@ -115,7 +120,9 @@ const Tab = struct {
     dleft: [2][4]Cell = @splat(@splat(.{})),
     cur: [2][16]Cell = @splat(@splat(.{})),
 
-    fn get(t: *const Tab, list: usize, x: i32, y: i32) Cell {
+    /// The motion of 4x4 block (x, y) of the current macroblock, or of a
+    /// neighbour's block where x or y is -1 (or x 4 above).
+    pub fn get(t: *const Tab, list: usize, x: i32, y: i32) Cell {
         if (y < 0) {
             if (x < 0) return t.d[list];
             if (x >= 4) return t.c[list];
@@ -132,7 +139,7 @@ const Tab = struct {
     }
 
     /// mvpLX of a partition at (x, y), `w` blocks wide (8.4.1.3).
-    fn pred(t: *const Tab, list: usize, ref: i32, x: i32, y: i32, w: i32, shape: mbm.Shape, part: u32) [2]i32 {
+    pub fn pred(t: *const Tab, list: usize, ref: i32, x: i32, y: i32, w: i32, shape: mbm.Shape, part: u32) [2]i32 {
         const a = t.get(list, x - 1, y);
         var b = t.get(list, x, y - 1);
         var c = t.get(list, x + w, y - 1);
@@ -164,7 +171,8 @@ const Tab = struct {
         return .{ median(a.mv[0], b.mv[0], c.mv[0]), median(a.mv[1], b.mv[1], c.mv[1]) };
     }
 
-    fn fill(t: *Tab, list: usize, x: u32, y: u32, w: u32, h: u32, cell: Cell) void {
+    /// The blocks of a partition given their motion.
+    pub fn fill(t: *Tab, list: usize, x: u32, y: u32, w: u32, h: u32, cell: Cell) void {
         for (y..y + h) |yy| {
             for (x..x + w) |xx| t.cur[list][yy * 4 + xx] = cell;
         }
@@ -191,7 +199,9 @@ fn cellOf(d: *const Dec, xy: u32, row: u32, col: u32, list: usize) Cell {
     return .{ .ref = r, .mv = mv };
 }
 
-fn neighbourTab(d: *const Dec, t: *Tab) void {
+/// The neighbours' motion put into `t`, as the current macroblock sees
+/// it.
+pub fn neighbourTab(d: *const Dec, t: *Tab) void {
     for (0..2) |list| {
         for (0..4) |y| {
             if (d.nb.left[y]) |s| t.left[list][y] = cellOf(d, s.xy, s.row, 3, list);

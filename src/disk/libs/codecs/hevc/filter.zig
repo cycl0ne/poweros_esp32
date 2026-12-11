@@ -91,7 +91,10 @@ pub fn Loop(comptime T: type) type {
 
         // --- deblocking ----------------------------------------------------
 
-        fn deblockRow(f: *Filter, r: u32) void {
+        /// CTB row `r` deblocked: its vertical edges, then its horizontal
+        /// ones, the top edge of the row among them. The encoder runs it
+        /// over every row before it chooses the SAO.
+        pub fn deblockRow(f: *Filter, r: u32) void {
             const sps = f.sps;
             const info = f.info;
             const y0 = r << info.log2_ctb;
@@ -304,7 +307,7 @@ pub fn Loop(comptime T: type) type {
         /// The SAO of band `k` once CTB row `k` is deblocked: from
         /// `band_lag` luma lines above the row to as many above its end, or
         /// to the picture's end - part of the CTBs of row k - 1 and of row k.
-        fn saoBand(f: *Filter, k: u32) void {
+        pub fn saoBand(f: *Filter, k: u32) void {
             const sps = f.sps;
             if (!sps.sao) return;
             const info = f.info;

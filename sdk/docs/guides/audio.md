@@ -13,8 +13,8 @@ input in the form the program asks for.
 
 This guide is a stream first, then writing to it as it plays, what the
 board has, the master volume, an output's equalizer, sound decoded from a file
-(audiocodec.library), the outputs and ways in underneath (rta.library),
-and recording.
+and coded into AAC (audiocodec.library), the outputs and ways in
+underneath (rta.library), and recording.
 
 ## A stream
 
@@ -799,6 +799,83 @@ out as its window's own: `SYS:Commodities/MediaKeys`, which
 S:Startup-Sequence starts, sends it play, pause, stop, previous, next,
 rewind and fast forward from whatever window is active, and turns the
 volume and mute of the output played through itself.
+
+## Encoding: sound into AAC
+
+audiocodec.library codes sound too (1.18): 16-bit samples in, packets
+out, each as media.library's `WriteMediaPacket` takes it - so a program
+that records, or converts a file, writes an `.m4a` or a film's sound
+track with the two libraries; videocodec.library's writer does the same
+for the sound of a film it encodes (`WriteVideoSound`,
+[Video](video.md#with-sound)). The kind is AAC-LC, coded by
+`aac.acodec` (1.1) beside its decoder, in one or two channels at any of
+AAC's rates from 7350 to 96000 Hz. Which kinds this machine can code is
+`ACA_Encoders`, asked of `GetAudioStreamAttrs` with no stream; a module
+says in its tag what it encodes, as it says what it decodes.
+
+```zig
+var err: i32 = 0;
+const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_AAC },
+    .{ .tag = ac.ACA_Rate, .data = 48000 },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    .{ .tag = ac.ACA_BitRate, .data = 128000 }, // 0: the module's choice, 64000 a channel
+    .{},
+}, &err) orelse return;
+defer acb.CloseAudioEncoder(encoder);
+var info: ac.AudioEncoderInfo = .{};
+acb.GetAudioEncoderInfo(encoder, &info);
+// a media.MediaTrack of MCODEC_AAC from info: rate, channels, bitrate,
+// max_packet, delay (the priming), config and config_size
+var packet: media.MediaPacket = .{};
+var at: u32 = 0;
+while (at < frames) {
+    const took = acb.EncodeAudio(encoder, samples + at * 2, frames - at);
+    if (took < 0) break;
+    at += @intCast(took);
+    while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK)
+        _ = mb.WriteMediaPacket(writer, track, &packet);
+}
+_ = acb.EncodeAudio(encoder, null, 0); // the end
+while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK)
+    _ = mb.WriteMediaPacket(writer, track, &packet);
+```
+
+`EncodeAudio` takes samples as `DecodeAudio` hands them out, until it
+holds a packet's 1024 frames; `ReceiveAudioPacket` codes them and hands
+out the packet that is ready, `ACERR_NEED_DATA` when it wants more and
+`ACERR_END` after the last. The end - `EncodeAudio` with null - lets the
+last frames be coded, filled up with silence. The packets begin with
+1024 frames of priming, which the track's `delay` says and a decoder
+makes and leaves out; given the track's `length` as well, an MP4's edit
+holds the sound to the sample, and audiocodec.library's own decoder
+gives back exactly the frames that went in. Each packet's times are
+filled in, the priming's below 0, and the last one's `padding_ns` says
+how much of it is the silence it was filled with - which a Matroska file
+keeps.
+
+The encoder looks at what it codes. Each frame is windowed and
+transformed as a decoder undoes it; a frame where an attack comes is
+cut into eight short windows, as is one where the sound stops dead, so
+the noise of its coding does not spread in front of the attack or
+after the stop. A model of hearing says how much noise
+each band of the spectrum hides - from the band's energy, how tonal it
+is, what spreads onto it from the bands around it, and the threshold of
+hearing, and held to more in the low bands, where a bass's or a voice's
+few partials mask little - and the bands are quantised to let as much
+of it through as the bits allow, the same margin under it in every
+band. Each band of a
+pair goes as left and right or as middle and side, whichever costs
+less. The bit rate is an average: a frame takes more bits where it is
+hard and fewer where it is easy, held by a reservoir of the bits the
+decoder's buffer holds, and the bits a frame cannot use are padded, so
+a file comes out at its bit rate. A packet holds at most 6144 bits a
+channel, as every decoder's buffer takes.
+
+An encoder takes about 140 KiB; one core of a current desktop machine
+codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM TO
+BITRATE` codes any file the library decodes into an MP4, or a Matroska
+file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went.
 
 ## Keeping a picture in step
 

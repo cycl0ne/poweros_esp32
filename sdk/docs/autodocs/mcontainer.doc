@@ -1,9 +1,20 @@
 TABLE OF CONTENTS
 
+mcontainer/AddContainerTrack
 mcontainer/CloseContainer
+mcontainer/CloseContainerWriter
 mcontainer/OpenContainer
+mcontainer/OpenContainerWriter
 mcontainer/ReadContainerPacket
 mcontainer/SeekContainer
+mcontainer/WriteContainerPacket
+mcontainer/AddContainerTrack                      mcontainer/AddContainerTrack
+
+   NAME
+	AddContainerTrack -- Track `track` of the writer, as the library filled it in, taken before the first packet: 0, or MERR_UNSUPPORTED for a codec the kind cannot carry or a setup it lacks.
+
+   SYNOPSIS
+	    i32 AddContainerTrack(*mcontainer.MediaContainerWriter writer, u32 track)
 mcontainer/CloseContainer                            mcontainer/CloseContainer
 
    NAME
@@ -14,6 +25,16 @@ mcontainer/SeekContainer
 
    BEHAVIOR
 	The file and its tracks' buffers stay the library's.
+mcontainer/CloseContainerWriter                mcontainer/CloseContainerWriter
+
+   NAME
+	CloseContainerWriter -- The file finished - what is held written, then its index - and what the module keeps of it given back: 0, or MERR_*.
+
+   SYNOPSIS
+	    i32 CloseContainerWriter(*mcontainer.MediaContainerWriter writer)
+
+   BEHAVIOR
+	The library hands on what is still in its buffer after it.
 mcontainer/OpenContainer                              mcontainer/OpenContainer
 
    NAME
@@ -25,6 +46,17 @@ mcontainer/SeekContainer
    BEHAVIOR
 	With `check`, MERR_UNKNOWN when the bytes are not its kind's. On what
 	opened the file, which it reads.
+mcontainer/OpenContainerWriter                  mcontainer/OpenContainerWriter
+
+   NAME
+	OpenContainerWriter -- A file to be written taken (SINCE media 1.13): what the module keeps of it made, nothing written yet.
+
+   SYNOPSIS
+	    i32 OpenContainerWriter(*mcontainer.MediaContainerWriter writer)
+
+   BEHAVIOR
+	0, or MERR_* with nothing kept; MERR_UNSUPPORTED from a module that does
+	not write `writer.kind`.
 mcontainer/ReadContainerPacket                  mcontainer/ReadContainerPacket
 
    NAME
@@ -46,3 +78,13 @@ mcontainer/SeekContainer
 
    BEHAVIOR
 	The file can seek; `track` is one it has.
+mcontainer/WriteContainerPacket                mcontainer/WriteContainerPacket
+
+   NAME
+	WriteContainerPacket -- A packet of track `track` written, or held to be written with the others of its fragment or cluster: 0, or MERR_*.
+
+   SYNOPSIS
+	    i32 WriteContainerPacket(*mcontainer.MediaContainerWriter writer, u32 track, *const media.MediaPacket packet)
+
+   BEHAVIOR
+	The packet's bytes are the caller's again when it returns.

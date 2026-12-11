@@ -105,7 +105,9 @@ pub const Reader = struct {
     }
 };
 
-fn adapt(cdf: anytype, s: u32) void {
+/// The CDF adapted to symbol `s` having been coded: the decoder's, and
+/// the encoder's (encode/), which adapts alike.
+pub fn adapt(cdf: anytype, s: u32) void {
     const N = @typeInfo(@TypeOf(cdf.*)).array.len - 1;
     const count = cdf[N];
     const log2n: u4 = comptime if (N >= 4) 2 else if (N >= 2) 1 else 0;

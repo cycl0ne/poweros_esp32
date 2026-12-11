@@ -26,7 +26,7 @@
 //! **Where it comes from**: a file (`DTST_FILE`), read as it is played and
 //! never held whole; or bytes in memory (`DTST_MEMORY`, SINCE 1.3) - a
 //! film a page fetched - which the object copies in `OM_NEW` and plays
-//! from with its sound, as from a file (videocodec.library 1.15's
+//! from with its sound, as from a file (videocodec.library 1.18's
 //! `VCA_Memory`): the program's bytes are its own again once the object
 //! is made.
 //!

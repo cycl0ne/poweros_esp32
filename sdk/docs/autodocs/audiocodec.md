@@ -2,20 +2,26 @@
 
 audiocodec.library's functions: sound decoded from what it is coded
 in - WAV, MP3, FLAC, Ogg Vorbis - into 16-bit samples, a piece at a
-time. Open it with OpenLibrary("audiocodec.library", 1); the
-structures are in sdk.audiocodec.
+time; and 16-bit samples coded into packets - AAC (SINCE 1.18). Open
+it with OpenLibrary("audiocodec.library", 1); the structures are in
+sdk.audiocodec.
 
 Generated from the source by `./zig build autodoc`.
 
 ## Index
 
 - [AudioErrorText](#audioerrortext) - Says what an error code means.
+- [CloseAudioEncoder](#closeaudioencoder) - Closes an encoder.
 - [CloseAudioStream](#closeaudiostream) - Closes a stream.
 - [DecodeAudio](#decodeaudio) - Decodes the next frames of a stream.
+- [EncodeAudio](#encodeaudio) - Hands samples to an encoder, or the end of them.
+- [GetAudioEncoderInfo](#getaudioencoderinfo) - Says what an encoder makes.
 - [GetAudioStreamAttrs](#getaudiostreamattrs) - Says what a stream's tags say, each answer where its tag points.
 - [GetAudioStreamInfo](#getaudiostreaminfo) - Says what a stream is.
 - [IdentifyAudio](#identifyaudio) - Says what some sound is.
+- [OpenAudioEncoder](#openaudioencoder) - Opens an encoder of sound.
 - [OpenAudioStream](#openaudiostream) - Opens a stream on sound.
+- [ReceiveAudioPacket](#receiveaudiopacket) - Hands out the next packet an encoder coded.
 - [SeekAudio](#seekaudio) - Moves a stream to a frame.
 
 ## AudioErrorText
@@ -39,7 +45,8 @@ fn AudioErrorText(base: *AudioCodecBase, code: i32) [*:0]const u8
 **RESULT**
 
 A sentence for a person, never null: "unknown error" for a code the
-library does not have.
+library does not have. ACERR_NEED_DATA and ACERR_END have theirs
+SINCE 1.18.
 
 **BEHAVIOR**
 
@@ -66,12 +73,71 @@ None known.
 
 **SEE ALSO**
 
-`OpenAudioStream`, `DecodeAudio`, `SeekAudio`
+`OpenAudioStream`, `DecodeAudio`, `SeekAudio`, `OpenAudioEncoder`,
+`ReceiveAudioPacket`
 
 **EXAMPLES**
 
 ```zig
 _ = Printf(dl, "%s\n", .{acb.AudioErrorText(err)});
+```
+
+## CloseAudioEncoder
+
+Closes an encoder.
+
+**SYNOPSIS**
+
+```zig
+fn CloseAudioEncoder(base: *AudioCodecBase, encoder: ?*ac.AudioEncoder) void
+```
+
+**SINCE**
+
+1.18. LVO -56.
+
+**INPUTS**
+
+- `encoder`: what OpenAudioEncoder made, or null.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+What the module made is given back, the module closed and the encoder
+freed - whether the end was handed in or not: samples not yet coded
+are dropped.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a task will do: the one that has the encoder.
+
+**OWNERSHIP**
+
+The encoder is gone after the call, and with it the last packet's
+bytes and the config `GetAudioEncoderInfo` pointed to.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenAudioEncoder`
+
+**EXAMPLES**
+
+```zig
+acb.CloseAudioEncoder(encoder);
 ```
 
 ## CloseAudioStream
@@ -221,6 +287,158 @@ const got = acb.DecodeAudio(stream, &samples, 4096);
 if (got <= 0) return; // the end, or an error
 ```
 
+## EncodeAudio
+
+Hands samples to an encoder, or the end of them.
+
+**SYNOPSIS**
+
+```zig
+fn EncodeAudio(base: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*]const i16, frames: u32) i32
+```
+
+**SINCE**
+
+1.18. LVO -64.
+
+**INPUTS**
+
+- `encoder`: an open encoder.
+- `samples`: 16-bit samples, the channels interleaved - as
+  `DecodeAudio` hands them out - or null for the end of the sound.
+- `frames`: how many frames `samples` holds.
+
+**RESULT**
+
+How many frames it took: all of them, or fewer - 0 too - when it holds
+a packet's frames that `ReceiveAudioPacket` has not coded yet; the
+rest are handed in again after it. 0 for the end, and for samples
+after it.
+
+**BEHAVIOR**
+
+The samples are gathered until they make a packet's frames
+(`AudioEncoderInfo.frame_size`), which are coded when the next packet
+is asked for. The end lets the last frames be coded, filled up with
+silence to a whole packet, and the packets the module held back to
+look ahead: `ReceiveAudioPacket` hands them out until ACERR_END.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none.
+- Process: a task will do: the one that has the encoder.
+
+**OWNERSHIP**
+
+The samples are copied: they are the caller's again when the call
+returns.
+
+**NOTES**
+
+Any number of frames at a time will do; a packet's worth is the most
+taken before the packets are received.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`
+
+**EXAMPLES**
+
+```zig
+var at: u32 = 0;
+while (at < frames) {
+    const took = acb.EncodeAudio(encoder, samples + at * channels, frames - at);
+    if (took < 0) break;
+    at += @intCast(took);
+    var packet: media.MediaPacket = .{};
+    while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK) {
+        _ = mb.WriteMediaPacket(writer, track, &packet);
+    }
+}
+```
+
+## GetAudioEncoderInfo
+
+Says what an encoder makes.
+
+**SYNOPSIS**
+
+```zig
+fn GetAudioEncoderInfo(base: *AudioCodecBase, encoder: *ac.AudioEncoder, info: *ac.AudioEncoderInfo) void
+```
+
+**SINCE**
+
+1.18. LVO -60.
+
+**INPUTS**
+
+- `encoder`: an open encoder.
+- `info`: where it goes.
+
+**RESULT**
+
+None; `info` is filled in.
+
+**BEHAVIOR**
+
+The kind, rate and channels, the bit rate the module codes at - the
+one asked for, held to what it can do, or its own choice - the frames
+each packet codes, the frames of priming the packets begin with, the
+largest packet, and the setup a decoder of the kind wants before the
+first packet: AAC's AudioSpecificConfig, two bytes. It is what a
+container's track of the packets is described with: `delay` is the
+track's priming, `config` its decoder's setup.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+`config` points into the encoder, good until `CloseAudioEncoder`.
+
+**NOTES**
+
+It does not change while the encoder is open: it is known before the
+first sample is handed in.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenAudioEncoder`, `ReceiveAudioPacket`
+
+**EXAMPLES**
+
+```zig
+var info: ac.AudioEncoderInfo = .{};
+acb.GetAudioEncoderInfo(encoder, &info);
+var track: media.MediaTrack = .{
+    .kind = media.MTRACK_AUDIO,
+    .codec = media.MCODEC_AAC,
+    .timescale = info.rate,
+    .rate = info.rate,
+    .channels = info.channels,
+    .bitrate = info.bitrate,
+    .max_packet = info.max_packet,
+    .delay = info.delay,
+    .config = info.config,
+    .config_size = info.config_size,
+};
+```
+
 ## GetAudioStreamAttrs
 
 Says what a stream's tags say, each answer where its tag points.
@@ -238,12 +456,12 @@ fn GetAudioStreamAttrs(base: *AudioCodecBase, stream: ?*ac.AudioStream, tags: ?[
 **INPUTS**
 
 - `stream`: an open stream, or null to ask only what is the library's
-  own (`ACA_Codecs`; SINCE 1.12).
+  own (`ACA_Codecs`, SINCE 1.12; `ACA_Encoders`, SINCE 1.18).
 - `tags`: what is asked, each tag's data the address its answer goes
   to: `ACA_Title`, `ACA_Artist`, `ACA_Album`, `ACA_AlbumArtist`,
   `ACA_Composer`, `ACA_Genre` and `ACA_Comment` a `*[*:0]const u8`;
-  `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`
-  and `ACA_Codecs` a `*u32`; `ACA_Picture` a
+  `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`,
+  `ACA_Codecs` and `ACA_Encoders` a `*u32`; `ACA_Picture` a
   `*?*const ac.AudioPicture`; `ACA_ChapterList` a
   `*?[*]const ac.AudioChapter`.
 
@@ -284,10 +502,14 @@ changed, its tag read again. A kind two modules decode is in it once;
 AC-3 and E-AC-3 are one module and come together because that
 module's tag names both.
 
+`ACA_Encoders` (SINCE 1.18) is the same for encoding: the kinds a
+module on this disk says it encodes - `ACODEC_AAC` where aac.acodec 1.1
+or later is there - which `OpenAudioEncoder` can be asked for.
+
 **CONTEXT**
 
-- Waits: with `ACA_Codecs`, while `LIBS:codecs/` is looked through;
-  otherwise no.
+- Waits: with `ACA_Codecs` and `ACA_Encoders`, while `LIBS:codecs/` is
+  looked through; otherwise no.
 - Interrupts: no.
 - Locks: none.
 - Process: a task will do.
@@ -311,7 +533,7 @@ None known.
 
 **SEE ALSO**
 
-`OpenAudioStream`, `GetAudioStreamInfo`
+`OpenAudioStream`, `GetAudioStreamInfo`, `OpenAudioEncoder`
 
 **EXAMPLES**
 
@@ -490,6 +712,92 @@ None known.
 if (acb.IdentifyAudio(&head, got) == ac.ACODEC_UNKNOWN) return;
 ```
 
+## OpenAudioEncoder
+
+Opens an encoder of sound.
+
+**SYNOPSIS**
+
+```zig
+fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.AudioEncoder
+```
+
+**SINCE**
+
+1.18. LVO -52.
+
+**INPUTS**
+
+- `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC`;
+  `ACA_Rate` and `ACA_Channels`, what the samples handed in are -
+  44100 and 2 when not given; `ACA_BitRate`, the bits a second it is
+  coded in on average, 0 or not given for the module's choice.
+- `err`: where to say why it failed (ACERR_*), or null.
+
+**RESULT**
+
+The encoder, ready for samples; or null, with `err` set:
+ACERR_UNSUPPORTED when no module on the disk encodes the kind, or none
+codes that rate or that many channels; ACERR_NOMEMORY.
+
+**BEHAVIOR**
+
+A kind's encoder is in its module in LIBS:codecs/, beside its decoder:
+the module is the one whose ROM tag says it encodes the kind, read out
+of its file with nothing loaded, as a decoder's is found
+(`ACA_Encoders`). Where several do, each is tried in the order the
+decoders are, until one opens; the error answered is the first that
+was not plain ACERR_UNSUPPORTED.
+
+AAC is coded as AAC-LC by aac.acodec: one or two channels at 8000,
+11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000,
+88200 or 96000 frames a second - 7350 as well. A bit rate is held to
+8000 bits a second a channel at the least, and at the most to what a
+packet may hold, 6144 bits a channel; the module's choice is 64000 a
+channel. Each packet codes 1024 frames and the packets begin with
+1024 of priming. What is said of the sound is in `GetAudioEncoderInfo`.
+
+**CONTEXT**
+
+- Waits: yes: `LIBS:codecs/` is looked through, and the module loaded.
+- Interrupts: no.
+- Locks: no spinlock may be held.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The encoder is the caller's, given back with `CloseAudioEncoder`. It
+may be handed to another task; two never use it at once.
+
+**NOTES**
+
+An AAC encoder takes about 140 KiB: the tables of its transforms and
+model, three packets' samples of each channel, what each band costs in
+each codebook, and a packet.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CloseAudioEncoder`, `EncodeAudio`, `ReceiveAudioPacket`,
+`GetAudioEncoderInfo`, `GetAudioStreamAttrs`
+
+**EXAMPLES**
+
+```zig
+var err: i32 = 0;
+const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_AAC },
+    .{ .tag = ac.ACA_Rate, .data = 48000 },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    .{ .tag = ac.ACA_BitRate, .data = 128000 },
+    .{},
+}, &err) orelse return;
+defer acb.CloseAudioEncoder(encoder);
+```
+
 ## OpenAudioStream
 
 Opens a stream on sound.
@@ -509,7 +817,7 @@ fn OpenAudioStream(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: 
 - `tags`: where the bytes come from - one of `ACA_Name` (a file to
   open), `ACA_FileHandle` (a file the program has open, read from where
   it is), `ACA_Memory` with `ACA_MemorySize` (bytes the program holds,
-  SINCE 1.18), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
+  SINCE 1.19), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
   function) or `ACA_Media` (a file media.library has open, SINCE 1.6) -
   and `ACA_Codec`, the kind, when the program knows it;
   `ACA_KeepPicture` keeps the picture the tags hold (SINCE 1.1);
@@ -563,9 +871,9 @@ frame, however large; its picture is read into memory of its own only
 with `ACA_KeepPicture` - the front cover, where there are several - and
 passed over otherwise. A file can seek; a read function cannot.
 
-Bytes in memory (SINCE 1.18) are read as a file is: their end is looked
+Bytes in memory (SINCE 1.19) are read as a file is: their end is looked
 at for tags first, the stream can seek, and a container in them is
-handed to media.library as it is (`MDA_Memory`, 1.13) - with an older
+handed to media.library as it is (`MDA_Memory`, 1.14) - with an older
 media.library it is read front to back, as through a read function.
 
 **CONTEXT**
@@ -644,6 +952,80 @@ const stream = acb.OpenAudioStream(&[_]utility.TagItem{
     .{},
 }, &err) orelse return;
 defer acb.CloseAudioStream(stream);
+```
+
+## ReceiveAudioPacket
+
+Hands out the next packet an encoder coded.
+
+**SYNOPSIS**
+
+```zig
+fn ReceiveAudioPacket(base: *AudioCodecBase, encoder: *ac.AudioEncoder, packet: *media.MediaPacket) i32
+```
+
+**SINCE**
+
+1.18. LVO -68.
+
+**INPUTS**
+
+- `encoder`: an open encoder.
+- `packet`: where the packet goes.
+
+**RESULT**
+
+ACERR_OK with `packet` filled in; ACERR_NEED_DATA when it wants more
+samples first; ACERR_END when the end was handed in and every packet
+handed out; ACERR_NOMEMORY or another ACERR_* from the module.
+
+**BEHAVIOR**
+
+The frames gathered are coded when a packet is asked for. A module
+may hold samples back to look ahead - aac.acodec codes a packet once
+the next packet's frames are in, for the attacks there - so the first
+packets come some samples late and the end brings the rest.
+
+The packet is as `WriteMediaPacket` takes it: its bytes and size,
+`MPKT_KEY` - every packet of sound is one a decoder can start at -
+`pts` and `dts` in microseconds from the first sample, below 0 for
+the priming, `duration`, `index` counted from 0, `ticks` - the frame
+it begins at, counted from the first packet's - and on the last
+packet `padding_ns`, the silence at its end it was filled up with.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none.
+- Process: a task will do: the one that has the encoder.
+
+**OWNERSHIP**
+
+The bytes are the encoder's, good until the next `ReceiveAudioPacket`
+or `CloseAudioEncoder`.
+
+**NOTES**
+
+Coding takes the time: a packet of AAC in stereo at 48 kHz, 21 ms of
+sound, takes about 0.15 ms of a current desktop machine's core.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`EncodeAudio`, `GetAudioEncoderInfo`, `WriteMediaPacket`
+
+**EXAMPLES**
+
+```zig
+_ = acb.EncodeAudio(encoder, null, 0);
+var packet: media.MediaPacket = .{};
+while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK) {
+    _ = mb.WriteMediaPacket(writer, track, &packet);
+}
 ```
 
 ## SeekAudio

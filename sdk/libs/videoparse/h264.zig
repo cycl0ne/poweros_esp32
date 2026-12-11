@@ -9,6 +9,24 @@
 //! with `VPEV_SLICE`. They are the library's, read only, valid until the
 //! next call on the parser. The scaling lists are resolved - the
 //! fall-backs and the defaults applied - and in raster order.
+//!
+//! The same structures are what `WriteH264Sps`, `WriteH264Pps` and
+//! `WriteH264Slice` write (SINCE 1.5): a field the stream codes is
+//! written as the structure holds it, one the syntax derives - an
+//! override, a present flag - from what the fields say.
+
+const VideoMark = @import("videoparse.zig").VideoMark;
+
+/// nal_unit_type (Table 7-1): the units an encoder writes.
+pub const H264_NAL_SLICE: u32 = 1;
+pub const H264_NAL_IDR: u32 = 5;
+pub const H264_NAL_SEI: u32 = 6;
+pub const H264_NAL_SPS: u32 = 7;
+pub const H264_NAL_PPS: u32 = 8;
+pub const H264_NAL_AUD: u32 = 9;
+pub const H264_NAL_END_OF_SEQUENCE: u32 = 10;
+pub const H264_NAL_END_OF_STREAM: u32 = 11;
+pub const H264_NAL_FILLER: u32 = 12;
 
 /// The scan orders the lists are coded in: where the j-th coded value
 /// goes in raster order, 4x4 and 8x8 (8.5.6, frame scan).
@@ -86,6 +104,38 @@ pub const H264Sps = extern struct {
     max_dec_frame_buffering: u32 = 0,
     scaling: H264Scaling = .{},
     offset_for_ref_frame: [255]i32 = @splat(0),
+    // The rest of the VUI (SINCE 1.5), so that a sequence is written again
+    // as it came: vui_parameters_present_flag; aspect_ratio_info_present_flag,
+    // aspect_ratio_idc and, for 255 (Extended_SAR), sar_width and sar_height;
+    // overscan_info_present_flag and overscan_appropriate_flag;
+    // video_signal_type_present_flag, video_format and
+    // colour_description_present_flag (the colours above);
+    // chroma_loc_info_present_flag and chroma_sample_loc_type_top_field and
+    // _bottom_field; fixed_frame_rate_flag and pic_struct_present_flag; and
+    // of the bitstream restriction motion_vectors_over_pic_boundaries_flag,
+    // max_bytes_per_pic_denom, max_bits_per_mb_denom and
+    // log2_max_mv_length_horizontal and _vertical. The HRD parameters are
+    // read past and not kept: a sequence is written without them.
+    vui_present: bool = false,
+    aspect_ratio_present: bool = false,
+    aspect_ratio_idc: u8 = 0,
+    sar_width: u16 = 0,
+    sar_height: u16 = 0,
+    overscan_present: bool = false,
+    overscan_appropriate: bool = false,
+    video_signal_present: bool = false,
+    video_format: u8 = 5,
+    colour_description_present: bool = false,
+    chroma_loc_present: bool = false,
+    chroma_loc_top: u8 = 0,
+    chroma_loc_bottom: u8 = 0,
+    fixed_frame_rate: bool = false,
+    pic_struct_present: bool = false,
+    mv_over_pic_boundaries: bool = true,
+    max_bytes_per_pic_denom: u8 = 2,
+    max_bits_per_mb_denom: u8 = 1,
+    log2_max_mv_length_horizontal: u8 = 15,
+    log2_max_mv_length_vertical: u8 = 15,
 
     /// ChromaArrayType: 0 with separate colour planes.
     pub fn chromaArrayType(s: *const H264Sps) u2 {
@@ -188,6 +238,14 @@ pub const H264Pps = extern struct {
     /// The lists the picture uses: its own, or the sequence's, or the
     /// flat 16 where neither has any.
     scaling: H264Scaling = .{},
+};
+
+/// Where `WriteH264Slice` put the fields a chip's encoder fills in for
+/// each slice (SINCE 1.5): first_mb_in_slice and slice_qp_delta, each
+/// ue(v) or se(v) and so of a length that goes with its value.
+pub const H264SliceMarks = extern struct {
+    first_mb_in_slice: VideoMark = .{},
+    slice_qp_delta: VideoMark = .{},
 };
 
 /// slice_type, modulo 5.

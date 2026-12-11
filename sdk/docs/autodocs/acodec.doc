@@ -1,8 +1,11 @@
 TABLE OF CONTENTS
 
 acodec/CloseACodec
+acodec/CloseACodecEncoder
 acodec/DecodeACodec
+acodec/EncodeACodec
 acodec/OpenACodec
+acodec/OpenACodecEncoder
 acodec/OpenACodecTrack
 acodec/SeekACodec
 acodec/CloseACodec                                          acodec/CloseACodec
@@ -15,6 +18,13 @@ acodec/SeekACodec
 
    BEHAVIOR
 	The stream, its file and its tags stay the library's.
+acodec/CloseACodecEncoder                            acodec/CloseACodecEncoder
+
+   NAME
+	CloseACodecEncoder -- What the module holds of the encoder given back, if it made anything: after a failed open too.
+
+   SYNOPSIS
+	    void CloseACodecEncoder(*acodec.ACodecEncoder encoder)
 acodec/DecodeACodec                                        acodec/DecodeACodec
 
    NAME
@@ -22,6 +32,17 @@ acodec/SeekACodec
 
    SYNOPSIS
 	    i32 DecodeACodec(*acodec.ACodecStream stream, [*]i16 out, u32 frames)
+acodec/EncodeACodec                                        acodec/EncodeACodec
+
+   NAME
+	EncodeACodec -- A packet's frames - `info.frame_size` of them, the channels interleaved - coded, or null after the last: the bytes of the packet that is ready into `out`, which has room for `info.max_packet`.
+
+   SYNOPSIS
+	    i32 EncodeACodec(*acodec.ACodecEncoder encoder, ?[*]const i16 samples, [*]u8 out, u32 room)
+
+   BEHAVIOR
+	How many, 0 when none is ready yet - after the last, when none is left -
+	ACERR_* below 0.
 acodec/OpenACodec                                            acodec/OpenACodec
 
    NAME
@@ -32,6 +53,13 @@ acodec/SeekACodec
 
    BEHAVIOR
 	On what opened the stream, which it reads.
+acodec/OpenACodecEncoder                              acodec/OpenACodecEncoder
+
+   NAME
+	OpenACodecEncoder -- An encoder set up for what `encoder` asks - its kind, rate, channels and bit rate - its info and config filled in (SINCE audiocodec 1.18): 0, or ACERR_UNSUPPORTED for what the module does not code, ACERR_NOMEMORY.
+
+   SYNOPSIS
+	    i32 OpenACodecEncoder(*acodec.ACodecEncoder encoder)
 acodec/OpenACodecTrack                                  acodec/OpenACodecTrack
 
    NAME

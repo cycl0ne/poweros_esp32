@@ -36,6 +36,25 @@
 //! - below 4 GiB on the 64-bit machines where there is room there - and
 //! written out of the caches. A frame's `private` is the module's;
 //! `number` is videocodec's.
+//!
+//! **Encoding** (SINCE videocodec 1.15). A module's tag says in
+//! `encodes` which codecs it encodes as well; videocodec.library's writer
+//! tries those modules as the player tries decoders - a chip's first,
+//! then software - and the first whose `OpenVEncoder` takes the film's
+//! codec, size, rate and settings (`VEncParams`) encodes it. Frames go in
+//! with `SendVEncoderFrame` - NV12 or I420 in 8 bits, each frame saying
+//! which, its `time` when it is shown - and coded packets come out of
+//! `ReceiveVEncoderPacket` in the order they are decoded, as
+//! media.library's `MediaPacket`s, ready for `WriteMediaPacket`: an
+//! H.264 or H.265 packet holds its units each after its length in four
+//! bytes, as an MP4's or a Matroska track's packets do. `GetVEncoderInfo`
+//! gives the record a container keeps for the track (an avcC), and what
+//! the stream says of itself. A frame sent while a packet waits to be
+//! taken is refused (`VCERR_FULL`), and a packet asked for before its
+//! frame is in answers `VCERR_NEED_DATA`, as the decoder's pair does, so
+//! an encoder that holds frames back - B pictures, a chip's queue - is
+//! driven the same way. A module that encodes nothing answers
+//! `OpenVEncoder` with `VCERR_NOCODEC`.
 
 const exec = @import("../exec/exec.zig");
 const videocodec = @import("videocodec.zig");
@@ -54,7 +73,8 @@ pub const VCMOD_SOFTWARE: u32 = 2;
 /// The most frames a decoder is asked to lend at once.
 pub const VCODEC_MOST_HELD: u32 = 8;
 
-/// A codec module's ROM tag: a library's, with what it decodes after it.
+/// A codec module's ROM tag: a library's, with what it decodes and
+/// encodes after it.
 pub const ResidentVCodec = extern struct {
     resident: exec.Resident,
     magic: u32 = VCODEC_MAGIC,
@@ -64,6 +84,9 @@ pub const ResidentVCodec = extern struct {
     kind: u32,
     /// Among the modules of a kind for a codec, the higher is tried first.
     priority: i32 = 0,
+    /// The codecs it encodes, a bit each (SINCE videocodec 1.15): none
+    /// for a module that only decodes.
+    encodes: u32 = 0,
 };
 
 /// A codec's bit in `ResidentVCodec.codecs`.
@@ -126,4 +149,91 @@ pub const VCodecInfo = extern struct {
     rate_den: u32 = 0,
     /// The bits of a sample in the stream (the frames have 8).
     depth: u32 = 0,
+};
+
+// --- encoding (SINCE videocodec 1.15) -------------------------------------------
+
+/// An encoder a module opened: the module's own.
+pub const VCodecEncoder = opaque {};
+
+/// `VEncParams.rate_control`: every picture coded at `qp`.
+pub const VENC_RATE_QP: u32 = 0;
+/// `VEncParams.rate_control`: `bit_rate` bits a second on average, the
+/// decoder's buffer `buffer_bits` - a film of a size known beforehand.
+pub const VENC_RATE_AVERAGE: u32 = 1;
+/// `VEncParams.rate_control`: a quality from 1 to 100, 100 the best -
+/// what the module makes of it is its own, a size not known beforehand.
+pub const VENC_RATE_QUALITY: u32 = 2;
+
+/// `VEncParams.preset`: from the fastest (0) to the slowest, which
+/// makes the smallest film for its quality (3).
+pub const VENC_PRESET_FASTEST: u32 = 0;
+pub const VENC_PRESET_FAST: u32 = 1;
+pub const VENC_PRESET_MEDIUM: u32 = 2;
+pub const VENC_PRESET_SLOWEST: u32 = 3;
+
+/// What `OpenVEncoder` is given: the film to encode.
+pub const VEncParams = extern struct {
+    /// VCODEC_*.
+    codec: u32,
+    /// The pictures' size in pixels; for 4:2:0 each even.
+    width: u32,
+    height: u32,
+    /// Pictures a second, as `rate_num` / `rate_den`: what a bit rate is
+    /// spread over, and what the stream says its rate is.
+    rate_num: u32 = 25,
+    rate_den: u32 = 1,
+    /// VENC_RATE_*, and what it takes: `qp` - for H.264 0 to 51, lower
+    /// the finer -, `quality`, or `bit_rate` and `buffer_bits` (0 for a
+    /// second's worth of the rate).
+    rate_control: u32 = VENC_RATE_QP,
+    qp: u32 = 23,
+    quality: u32 = 0,
+    bit_rate: u32 = 0,
+    buffer_bits: u32 = 0,
+    /// A key picture - one a decoder can start at - every `key_interval`
+    /// pictures at most; 0 for the module's own choice.
+    key_interval: u32 = 0,
+    /// VENC_PRESET_*.
+    preset: u32 = VENC_PRESET_MEDIUM,
+    /// The profile and the level the stream is to keep to, as the codec
+    /// numbers them (H.264's profile_idc and level_idc: 100 and 41); 0
+    /// for the module's own choice. A module codes in that profile or in
+    /// one it contains; the level written is the stream's own where it
+    /// needs a higher one.
+    profile: u32 = 0,
+    level: u32 = 0,
+    /// The cores it may encode on: 0 for all of them.
+    cores: u32 = 0,
+    /// What the frames' numbers mean, in the numbering the streams use
+    /// (ITU-T H.273) as `media.MediaTrack` has it - 2, unspecified, for
+    /// the module's choice by the size: BT.709 at 720 rows and more,
+    /// BT.601 below. `range` 0 or 1 for video's range, 2 for the whole
+    /// byte.
+    matrix: u8 = 2,
+    transfer: u8 = 2,
+    primaries: u8 = 2,
+    range: u8 = 0,
+};
+
+/// What `GetVEncoderInfo` says of the stream an encoder makes.
+pub const VEncInfo = extern struct {
+    /// The record a container keeps for the track - an avcC, hvcC or
+    /// av1C, `MediaTrack.config` - the encoder's own, good until it is
+    /// closed.
+    config: ?[*]const u8 = null,
+    config_size: u32 = 0,
+    /// The profile and level the stream says, as the codec numbers them.
+    profile: u32 = 0,
+    level: u32 = 0,
+    /// The largest packet it hands out, in bytes.
+    max_packet: u32 = 0,
+    /// How many frames go in before the first packet comes out: 0 for an
+    /// encoder that holds none back.
+    delay: u32 = 0,
+    /// What the stream says its numbers mean (H.273), as `VEncParams`.
+    matrix: u8 = 2,
+    transfer: u8 = 2,
+    primaries: u8 = 2,
+    range: u8 = 0,
 };

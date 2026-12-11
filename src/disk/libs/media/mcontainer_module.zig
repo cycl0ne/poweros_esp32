@@ -6,8 +6,11 @@
 //! function.
 //!
 //! A kind's file gives `open`, `read` and `seek`, and `free` where it has
-//! it; `Module(revision, Kind)` makes the rest. Every opener shares the one
-//! base; a file is its opener's.
+//! it; one that writes its kind gives `startWriting`, `addTrack`,
+//! `writePacket` and `finishWriting` as well - a module without them
+//! answers MERR_UNSUPPORTED to a writer. `Module(revision, Kind)` makes the
+//! rest. Every opener shares the one base; a file is its opener's, and so
+//! is a file being written.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -16,6 +19,7 @@ const mcontainer = sdk.mcontainer;
 const vec = exec.vec;
 const ExecBase = sdk.interface.exec.ExecBase;
 const File = mcontainer.MediaContainerFile;
+const Writer = mcontainer.MediaContainerWriter;
 
 pub const Base = extern struct {
     lib: exec.Library,
@@ -74,6 +78,37 @@ pub fn Module(comptime revision: u16, comptime Kind: type) type {
             return Kind.seek(file, &file.tracks[track], time);
         }
 
+        const writes = @hasDecl(Kind, "startWriting");
+
+        /// The kind's state made; refused, nothing is kept of it.
+        fn lvoOpenContainerWriter(_: *Base, writer: *Writer) callconv(.c) i32 {
+            if (!writes or writer.layout != mcontainer.MCONTAINER_LAYOUT) return media.MERR_UNSUPPORTED;
+            const result = Kind.startWriting(writer);
+            if (result != media.MERR_OK) {
+                if (writer.state) |state| writer.base.sys_base.FreeVec(state);
+                writer.state = null;
+            }
+            return result;
+        }
+        fn lvoAddContainerTrack(_: *Base, writer: *Writer, track: u32) callconv(.c) i32 {
+            if (!writes) return media.MERR_UNSUPPORTED;
+            return Kind.addTrack(writer, track);
+        }
+        fn lvoWriteContainerPacket(_: *Base, writer: *Writer, track: u32, packet: *const media.MediaPacket) callconv(.c) i32 {
+            if (!writes) return media.MERR_UNSUPPORTED;
+            return Kind.writePacket(writer, track, packet);
+        }
+        /// The file finished and the kind's state given back with what it
+        /// holds, whether the finishing went well or not.
+        fn lvoCloseContainerWriter(_: *Base, writer: *Writer) callconv(.c) i32 {
+            if (!writes) return media.MERR_UNSUPPORTED;
+            const state = writer.state orelse return writer.failed;
+            const result = Kind.finishWriting(writer);
+            writer.base.sys_base.FreeVec(state);
+            writer.state = null;
+            return result;
+        }
+
         /// The jump table, in slot order: the standard vectors, then one
         /// `lvo<Name>` per `.fd` line.
         pub const vectors = [_]*const anyopaque{
@@ -85,6 +120,10 @@ pub fn Module(comptime revision: u16, comptime Kind: type) type {
             vec(lvoCloseContainer),
             vec(lvoReadContainerPacket),
             vec(lvoSeekContainer),
+            vec(lvoOpenContainerWriter),
+            vec(lvoAddContainerTrack),
+            vec(lvoWriteContainerPacket),
+            vec(lvoCloseContainerWriter),
         };
 
         pub const init_table = exec.InitTable{

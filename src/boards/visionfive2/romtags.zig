@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The ROM tags the VisionFive 2 carries beyond the ones every image has:
 //! the display driver for its HDMI port, dma.resource for the chip's DMA
-//! controller, jpeg.resource for its JPEG codec, videodec.resource for its
+//! controller, jpeg.resource for its JPEG codec, video.resource for its
 //! video decoder, thermal.resource for its temperature sensor,
 //! battclock.resource for its RTC, which keeps the date over a reset, and
 //! the card slot as a disk the machine can start
@@ -29,7 +29,7 @@ pub const modules = rom.core ++ rom.screen ++ rom.pipe ++ rom.motion ++ .{
     @import("../../rom/libs/rtg_driver/jh7110board/jh7110board.zig"),
     @import("../../rom/resources/dma/dma.zig"),
     @import("../../rom/resources/jpeg/jpeg.zig"),
-    @import("../../rom/resources/videodec/videodec.zig"),
+    @import("../../rom/resources/video/video.zig"),
     @import("../../rom/resources/thermal/thermal.zig"),
     @import("../../rom/resources/battclock/battclock.zig"),
     @import("../../disk/devs/sdcard/sdcard.zig"),

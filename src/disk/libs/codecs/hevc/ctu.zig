@@ -8,6 +8,13 @@
 //!
 //! The arithmetic decoding runs through the substreams of tiles and
 //! wavefront rows one after another; the entry points are not needed.
+//!
+//! The encoder (encode/) reconstructs its pictures through the same
+//! functions - a coding unit's records filled in (`fillCu`, `fillModes`,
+//! `markTu`, `strengths`), its intra and inter prediction
+//! (`predictIntra`, `motion`), its residual scaled, transformed and added
+//! (`reconstruct`, `addResidual`) - so that it holds the picture a
+//! decoder makes of its stream.
 
 const bits = @import("bits.zig");
 const Error = bits.Error;
@@ -26,7 +33,7 @@ const MvField = picture.MvField;
 const Part = mvpred.Part;
 
 /// A coding unit as it is decoded.
-const Cu = struct {
+pub const Cu = struct {
     x: u32,
     y: u32,
     log2: u3,
@@ -49,7 +56,7 @@ const Cu = struct {
 };
 
 /// The coefficients of a block as they were parsed.
-const Res = struct {
+pub const Res = struct {
     ts: bool = false,
     rdpcm: bool = false,
     rdpcm_dir: u1 = 0,
@@ -116,7 +123,7 @@ inline fn clip3(lo: i32, hi: i32, v: i32) i32 {
 /// sigCtx (9.3.4.2.5) of the coefficients of a 4x4 sub-block of a larger
 /// block, by their place in its scan: by the coded sub-blocks right of and
 /// below it (bit 0 and 1) and by the scan.
-const sig_by_place: [4][3][16]u8 = blk: {
+pub const sig_by_place: [4][3][16]u8 = blk: {
     var t: [4][3][16]u8 = undefined;
     for (0..4) |prev| {
         for (0..3) |scan| {
@@ -138,7 +145,7 @@ const sig_by_place: [4][3][16]u8 = blk: {
 
 /// sigCtx of the coefficients of a 4x4 block by their place in its scan
 /// (ctxIdxMap).
-const sig_4x4: [3][16]u8 = blk: {
+pub const sig_4x4: [3][16]u8 = blk: {
     var t: [3][16]u8 = undefined;
     for (0..3) |scan| {
         for (0..16) |k| {
@@ -252,7 +259,7 @@ pub fn Decode(comptime T: type) type {
 
         /// CTB `rs`'s last line of each component kept for the intra
         /// prediction of the CTB below, before the filters change it.
-        fn keepLastLine(st: *State, rs: u32) void {
+        pub fn keepLastLine(st: *State, rs: u32) void {
             const info = st.info;
             const s = st.store;
             const size = @as(u32, 1) << info.log2_ctb;
@@ -428,7 +435,7 @@ pub fn Decode(comptime T: type) type {
             return @mod(st.qp_pred + delta + 52 + 2 * off, 52 + off) - off;
         }
 
-        fn fillCu(st: *State, x0: u32, y0: u32, n: u32, v: picture.Cu) void {
+        pub fn fillCu(st: *State, x0: u32, y0: u32, n: u32, v: picture.Cu) void {
             const info = st.info;
             var y = y0;
             while (y < y0 + n) : (y += 8) {
@@ -437,7 +444,7 @@ pub fn Decode(comptime T: type) type {
             }
         }
 
-        fn fillModes(st: *State, x0: u32, y0: u32, w: u32, h: u32, v: u8) void {
+        pub fn fillModes(st: *State, x0: u32, y0: u32, w: u32, h: u32, v: u8) void {
             const info = st.info;
             var y = y0;
             while (y < y0 + h) : (y += 4) @memset(info.modes[info.at4(x0, y)..][0 .. w >> 2], v);
@@ -574,7 +581,7 @@ pub fn Decode(comptime T: type) type {
         // --- intra modes -------------------------------------------------
 
         /// candModeList of the block at (x, y) (8.4.2).
-        fn mpm(st: *State, x: u32, y: u32) [3]u8 {
+        pub fn mpm(st: *State, x: u32, y: u32) [3]u8 {
             const info = st.info;
             const xi: i32 = @intCast(x);
             const yi: i32 = @intCast(y);
@@ -683,7 +690,7 @@ pub fn Decode(comptime T: type) type {
 
         // --- prediction units --------------------------------------------
 
-        fn mvContext(st: *const State) mvpred.Ctx {
+        pub fn mvContext(st: *const State) mvpred.Ctx {
             const h = st.hdr;
             return .{
                 .info = st.info,
@@ -834,7 +841,7 @@ pub fn Decode(comptime T: type) type {
         }
 
         /// The samples of a prediction block from its references (8.5.3.3).
-        fn motion(st: *State, f: MvField, x: u32, y: u32, w: u32, hh: u32) void {
+        pub fn motion(st: *State, f: MvField, x: u32, y: u32, w: u32, hh: u32) void {
             const sps = st.sps;
             const pps = st.pps;
             const h = st.hdr;
@@ -980,7 +987,7 @@ pub fn Decode(comptime T: type) type {
         }
 
         /// The edges of a transform block marked for the deblocking.
-        fn markTu(st: *State, cu: *const Cu, x0: u32, y0: u32, n: u32) void {
+        pub fn markTu(st: *State, cu: *const Cu, x0: u32, y0: u32, n: u32) void {
             const c0 = (x0 - cu.x) >> 2;
             const v0 = (y0 - cu.y) >> 2;
             const k = n >> 2;
@@ -1097,7 +1104,22 @@ pub fn Decode(comptime T: type) type {
 
         /// The block of component `c` at (xt, yt) of its plane predicted by
         /// `mode` (8.4.4.2).
-        fn predictIntra(st: *State, cu: *const Cu, c: usize, xt: u32, yt: u32, log2: u3, mode: u8) void {
+        pub fn predictIntra(st: *State, cu: *const Cu, c: usize, xt: u32, yt: u32, log2: u3, mode: u8) void {
+            intraLine(st, c, xt, yt, log2);
+            const sps = st.sps;
+            const depth: u5 = @intCast(if (c == 0) sps.bit_depth_luma else sps.bit_depth_chroma);
+            const stride = st.store.stride[c];
+            const p = plane(st, c);
+            if (!sps.intra_smoothing_disabled and (c == 0 or sps.chromaArrayType() == 3))
+                intra.smooth(&st.line, log2, mode, sps.strong_intra_smoothing and c == 0, depth);
+            intra.predict(T, &st.line, log2, mode, c == 0, sps.implicit_rdpcm and cu.bypass, depth, p + yt * stride + xt, stride);
+        }
+
+        /// The neighbours of the block of component `c` at (xt, yt) of its
+        /// plane gathered into `st.line`, those not available filled in
+        /// from the others (8.4.4.2.1, 8.4.4.2.2): what every mode of the
+        /// block predicts from, before the smoothing.
+        pub fn intraLine(st: *State, c: usize, xt: u32, yt: u32, log2: u3) void {
             const sps = st.sps;
             const pps = st.pps;
             const info = st.info;
@@ -1158,9 +1180,6 @@ pub fn Decode(comptime T: type) type {
                 }
             }
             intra.substitute(line, log2, depth);
-            if (!sps.intra_smoothing_disabled and (c == 0 or sps.chromaArrayType() == 3))
-                intra.smooth(line, log2, mode, sps.strong_intra_smoothing and c == 0, depth);
-            intra.predict(T, line, log2, mode, c == 0, sps.implicit_rdpcm and cu.bypass, depth, p + yt * stride + xt, stride);
         }
 
         // --- residuals ---------------------------------------------------
@@ -1185,6 +1204,14 @@ pub fn Decode(comptime T: type) type {
                 // rY << BitDepthC takes more than 32 bits at 16.
                 for (st.res[0..nn], st.res_y[0..nn]) |*v, y| v.* += @intCast((scale * ((@as(i64, y) << depth) >> dy)) >> 3);
             }
+            addResidual(st, c, xt, yt, log2);
+        }
+
+        /// The residual in `st.res` added to the block of component `c` at
+        /// (xt, yt) of its plane, each sample clipped to its depth.
+        pub fn addResidual(st: *State, c: usize, xt: u32, yt: u32, log2: u3) void {
+            const n: usize = @as(usize, 1) << log2;
+            const depth: u5 = @intCast(if (c == 0) st.sps.bit_depth_luma else st.sps.bit_depth_chroma);
             const stride = st.store.stride[c];
             const dst = plane(st, c) + yt * stride + xt;
             const max: i32 = (@as(i32, 1) << depth) - 1;
@@ -1434,7 +1461,7 @@ pub fn Decode(comptime T: type) type {
 
         /// The residual (8.6.2) of the parsed coefficients into `st.res`,
         /// and the coefficients cleared again.
-        fn reconstruct(st: *State, cu: *const Cu, r: *const Res, log2: u3, c: usize, mode: u8, depth: u5) void {
+        pub fn reconstruct(st: *State, cu: *const Cu, r: *const Res, log2: u3, c: usize, mode: u8, depth: u5) void {
             const sps = st.sps;
             const n: usize = @as(usize, 1) << log2;
             const nn = n * n;
@@ -1492,7 +1519,7 @@ pub fn Decode(comptime T: type) type {
         }
 
         /// Qp′Y, Qp′Cb or Qp′Cr of the coding unit (8.6.1).
-        fn chromaOrLumaQp(st: *const State, c: usize) i32 {
+        pub fn chromaOrLumaQp(st: *const State, c: usize) i32 {
             const sps = st.sps;
             if (c == 0) return st.qp_y + 6 * @as(i32, sps.bit_depth_luma - 8);
             const off_c: i32 = 6 * @as(i32, sps.bit_depth_chroma - 8);
@@ -1509,7 +1536,7 @@ pub fn Decode(comptime T: type) type {
         /// bS (8.7.2.4) of the edges on the 8x8 grid of a coding unit: its
         /// left and top edges where they are filtered, and the edges of its
         /// transform and prediction blocks inside it.
-        fn strengths(st: *State, cu: *const Cu) void {
+        pub fn strengths(st: *State, cu: *const Cu) void {
             const info = st.info;
             const pps = st.pps;
             const h = st.hdr;

@@ -21,6 +21,11 @@ const SeekAudio = @import("stream/seekaudio.zig").SeekAudio;
 const IdentifyAudio = @import("identify/identifyaudio.zig").IdentifyAudio;
 const AudioErrorText = @import("text/audioerrortext.zig").AudioErrorText;
 const GetAudioStreamAttrs = @import("stream/getaudiostreamattrs.zig").GetAudioStreamAttrs;
+const OpenAudioEncoder = @import("encode/openaudioencoder.zig").OpenAudioEncoder;
+const CloseAudioEncoder = @import("encode/closeaudioencoder.zig").CloseAudioEncoder;
+const GetAudioEncoderInfo = @import("encode/getaudioencoderinfo.zig").GetAudioEncoderInfo;
+const EncodeAudio = @import("encode/encodeaudio.zig").EncodeAudio;
+const ReceiveAudioPacket = @import("encode/receiveaudiopacket.zig").ReceiveAudioPacket;
 
 /// audiocodec.library's interface, as the SDK generates it from
 /// sdk/fd/audiocodec_lib.fd.
@@ -53,6 +58,11 @@ const contract_files = [_][]const u8{
     @embedFile("identify/identifyaudio.zig"),
     @embedFile("text/audioerrortext.zig"),
     @embedFile("stream/getaudiostreamattrs.zig"),
+    @embedFile("encode/openaudioencoder.zig"),
+    @embedFile("encode/closeaudioencoder.zig"),
+    @embedFile("encode/getaudioencoderinfo.zig"),
+    @embedFile("encode/encodeaudio.zig"),
+    @embedFile("encode/receiveaudiopacket.zig"),
 };
 
 fn lvoOpenAudioStream(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*ac.AudioStream {
@@ -79,6 +89,21 @@ fn lvoAudioErrorText(base: *AudioCodecBase, code: i32) callconv(.c) [*:0]const u
 fn lvoGetAudioStreamAttrs(base: *AudioCodecBase, stream: ?*ac.AudioStream, tags: ?[*]const utility.TagItem) callconv(.c) u32 {
     return GetAudioStreamAttrs(base, stream, tags);
 }
+fn lvoOpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*ac.AudioEncoder {
+    return OpenAudioEncoder(base, tags, err);
+}
+fn lvoCloseAudioEncoder(base: *AudioCodecBase, encoder: ?*ac.AudioEncoder) callconv(.c) void {
+    return CloseAudioEncoder(base, encoder);
+}
+fn lvoGetAudioEncoderInfo(base: *AudioCodecBase, encoder: *ac.AudioEncoder, info: *ac.AudioEncoderInfo) callconv(.c) void {
+    return GetAudioEncoderInfo(base, encoder, info);
+}
+fn lvoEncodeAudio(base: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*]const i16, frames: u32) callconv(.c) i32 {
+    return EncodeAudio(base, encoder, samples, frames);
+}
+fn lvoReceiveAudioPacket(base: *AudioCodecBase, encoder: *ac.AudioEncoder, packet: *sdk.media.MediaPacket) callconv(.c) i32 {
+    return ReceiveAudioPacket(base, encoder, packet);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -95,6 +120,11 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoIdentifyAudio),
     vec(lvoAudioErrorText),
     vec(lvoGetAudioStreamAttrs),
+    vec(lvoOpenAudioEncoder),
+    vec(lvoCloseAudioEncoder),
+    vec(lvoGetAudioEncoderInfo),
+    vec(lvoEncodeAudio),
+    vec(lvoReceiveAudioPacket),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
