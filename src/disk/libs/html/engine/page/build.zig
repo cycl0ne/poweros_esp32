@@ -53,6 +53,17 @@
 //! in quirks mode); else its `alt` text, as an element that is not
 //! replaced - inline, its `::before` and `::after` made -; else nothing.
 //!
+//! **An inline `<svg>`** is a replaced element whose picture is what it
+//! holds, styled in the page's cascade and written out as an SVG file
+//! (`inline_svg.zig`). A `<foreignObject>` it draws (since 1.59) gets a
+//! box, the svg box's child - a block that is a flow root and a stacking
+//! context whatever its style says (`Foreign`) -, and what it holds is
+//! made into boxes in that as anywhere, styled under the SVG elements it
+//! is in; an element of SVG's but an `<svg>` there makes none, as Chrome
+//! 158 has it, nor in an XML file does a child of it that is not
+//! XHTML's. The svg box draws its graphics in stretches between them
+//! (`Box.svg_items`).
+//!
 //! **The first line and the first letter** (CSS Pseudo 4), as Blink
 //! has them. A block container's `::first-line` applies to its first
 //! formatted line: its own first line, or that of the first block in it
@@ -164,6 +175,11 @@ pub const Kept = struct {
 /// contents` - as Blink's parser puts elements deeper than 512 beside
 /// each other rather than inside -, so laying out never goes deeper.
 pub const max_depth = 256;
+
+/// A `<foreignObject>` in this many others - an `<svg>` in each - holds
+/// no boxes (since 1.59): the walk that makes them goes no deeper on its
+/// stack, about 4 KB more for each.
+pub const max_foreign_depth = 2;
 
 /// An element the walk is in.
 const Open = struct {
@@ -341,6 +357,9 @@ pub const Builder = struct {
     kept_nodes: PointerMap(Kept) = .{},
     gathered: usize = 0,
     ahead: bool = false,
+    /// How many `<foreignObject>`s what is walked now is in (`foreignOf`,
+    /// since 1.59).
+    foreign_depth: u32 = 0,
 
     pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, unicode_base: *UnicodeBase, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
         return .{
@@ -731,7 +750,11 @@ pub const Builder = struct {
             try records.put(b.memory, node, .{ .order = walk_order, .style = style });
             b.record = records.get(node);
         }
-        const parent: ?*Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
+        // The element it is in, by its place in the list: what an
+        // `<svg>`'s foreignObjects hold is walked into the list as the
+        // svg's box is made, which may move it (`inlineSvgOf`).
+        const parent_at: ?usize = if (b.open.len > 0) b.open.len - 1 else null;
+        var parent: ?*Open = if (parent_at) |at| &b.open.items()[at] else null;
         // A fieldset's box as Chrome makes it (`fieldsetDisplay`, since
         // 1.55); its rendered legend's blockified (`legendDisplay`).
         const display = if (tree.isHtml(node, .fieldset))
@@ -742,6 +765,14 @@ pub const Builder = struct {
             style.box.display;
         if (display.box == .none) return false;
         if (parent == null and b.root != null) return false;
+        // An element of SVG's but an `<svg>` met here - in what a
+        // `<foreignObject>` holds, or in an element of another namespace
+        // in an XML document - makes no box, nor does what it holds, as
+        // Chrome 158 has it (Blink's `LayoutSVGForeignObject::
+        // IsChildAllowed`, `SVGElement::LayoutObjectIsNeeded`; since
+        // 1.59): an XML file's `<div>` in a foreignObject without XHTML's
+        // namespace is SVG's.
+        if (node.space == tree.NS_SVG and !tree.isNamed(node, tree.NS_SVG, "svg")) return false;
         // A column holds nothing that is shown, a column group nothing
         // but columns (CSS 2's 17.2.1).
         if (parent) |p| {
@@ -849,9 +880,14 @@ pub const Builder = struct {
             if (fields.drawnCheck(box.field, style)) box.style = try b.checkStyle(style);
             var replaced = isReplaced(node) and (box.field == .none or fields.isReplaced(box.field));
             if (replaced and node.space == tree.NS_SVG) {
-                // An `<svg>`: what it holds styled and drawn as a picture.
-                box.picture = try b.inlineSvgOf(node, style, marks);
-                if (b.record) |r| r.svg = true;
+                // An `<svg>`: what it holds styled and drawn as a picture,
+                // its drawn foreignObjects boxes of its own (since 1.59).
+                box.picture = try b.inlineSvgOf(node, style, marks, walk_order, box, depth);
+                parent = if (parent_at) |at| &b.open.items()[at] else null;
+                if (b.record) |r| {
+                    r.svg = true;
+                    r.foreign = box.first != null;
+                }
             } else if (tag == .img) {
                 box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
@@ -1241,7 +1277,9 @@ pub const Builder = struct {
         opened.own_line = own_line != null;
         opened.own_letter = s.vtable.styleOver(s.context, b.cascade, .first_letter, 0, opened.style) != null;
         const outer: ?usize = if (b.open.len > 0) b.containerAt(b.open.len - 1) else null;
-        if (box.kind == .block and box.part == .none and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
+        // A `<foreignObject>`'s first line is its own: it is in an
+        // `<svg>`, a picture on the line of the block it is in.
+        if (box.kind == .block and box.part == .none and box.foreign == null and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
         var chain: [max_depth]usize = undefined;
         var n: usize = 0;
         if (opened.continues) {
@@ -1577,14 +1615,22 @@ pub const Builder = struct {
 
     /// An `<svg>`'s picture: what it holds styled in the page's cascade
     /// while it is the element entered, written out as an SVG file
-    /// (`inline_svg.zig`) and made from its `data:` address; null without
-    /// the picture seam, or where the picture cannot be made.
-    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
-        const p = b.pictures orelse return null;
+    /// (`inline_svg.Svg`) and made from its `data:` address; null without
+    /// the picture seam, or where the picture cannot be made. `marks` are
+    /// its marks for `:has()`, `order` its place in the walk, `depth` how
+    /// deep it is among the elements.
+    ///
+    /// A `<foreignObject>` it draws (since 1.59) gets a box of its own, a
+    /// child of `into`, the svg's box, and what it holds is made into
+    /// boxes in that by the walk that makes any element's
+    /// (`foreignOf`); the file is written with it empty, and the svg's
+    /// box draws the stretches of its graphics between them
+    /// (`Box.svg_items`). Without `into` - a restyle's - none is made:
+    /// null where it draws one, and the page is laid out again whole.
+    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32, order: u32, into: ?*Box, depth: u32) Error!?*const pictures_mod.Picture {
         const s = b.styler;
-        var out = inline_svg.Out{ .memory = b.memory };
-        defer out.deinit();
-        try out.open(node, style, null, true);
+        var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages);
+        defer svg.deinit();
         var w = try walk.Walk.initUnder(b.memory, node);
         defer w.deinit();
         w.with_text = true;
@@ -1596,18 +1642,23 @@ pub const Builder = struct {
             styles.deinit(b.memory);
         }
         try styles.append(b.memory, .{ .style = style });
-        var order: usize = 1;
+        // The boxes of the foreignObjects it draws, in the order met.
+        var foreigns: List(*Box) = .{};
+        defer foreigns.deinit(b.memory);
+        // Each element's place in the walk from the root's.
+        var at: usize = 1;
         while (try w.next()) |event| switch (event) {
             .enter_shadow, .leave_shadow => {},
             .enter => |e| {
-                const element_marks: ?[*]u32 = if (marks) |m| m + order * b.mark_words else null;
-                order += 1;
-                if (!inline_svg.isWritten(e.node) or !inline_svg.holdsWritten(e.node.parent.?)) {
+                const element_marks: ?[*]u32 = if (marks) |m| m + at * b.mark_words else null;
+                const here = at;
+                at += 1;
+                if (!svg.admits(e.node)) {
                     w.skipChildren();
                     // Counted in the flat tree, as the walk of the marks
                     // counted it: a host in a <foreignObject> holds its
                     // shadow tree's elements.
-                    order += try walk.countFlat(b.memory, e.node) - 1;
+                    at += try walk.countFlat(b.memory, e.node) - 1;
                     continue;
                 }
                 var element: css.Element = undefined;
@@ -1617,21 +1668,217 @@ pub const Builder = struct {
                     b.drop(st);
                     return err;
                 };
-                try out.open(e.node, st.style, styles.items()[styles.len - 2].style, false);
+                if (try svg.enter(e.node, st.style, styles.items()[styles.len - 2].style) == .written) continue;
+                // A foreignObject it draws: what it holds is walked by the
+                // walk that makes boxes, not by this one, and left there.
+                const svg_box = into orelse {
+                    // A restyle's: what was entered left again.
+                    for (styles.items()[1..]) |_| {
+                        s.vtable.leave(s.context, b.cascade);
+                        b.entered -= 1;
+                    }
+                    return null;
+                };
+                w.skipChildren();
+                at += try walk.countFlat(b.memory, e.node) - 1;
+                const fo = try b.foreignOf(e.node, st, svg_box, svg.ancestors(), element_marks, order +| @as(u32, @intCast(here)), depth +| @as(u32, @intCast(styles.len - 1)));
+                try foreigns.append(b.memory, fo);
+                b.drop(styles.pop().?);
+                try svg.leave(e.node);
             },
             .leave => |n| {
                 s.vtable.leave(s.context, b.cascade);
                 b.entered -= 1;
                 b.drop(styles.pop().?);
-                try out.close(n);
+                try svg.leave(n);
             },
-            .text => |n| if (inline_svg.holdsWritten(n.parent.?)) try out.characters(n),
+            .text => |n| try svg.text(n),
         };
-        try out.referenced(inline_svg.topOf(node));
-        try out.close(node);
-        const address = try out.address();
-        defer b.memory.free(u8, address);
-        return p.find(address, null);
+        // The svg's record again: what its foreignObjects hold put theirs.
+        if (foreigns.len > 0) b.record = if (b.records) |r| r.get(node) else null;
+        return b.svgDone(&svg, into, foreigns.items());
+    }
+
+    /// An `<svg>`'s file finished as its walk (`inlineSvgOf`) leaves it
+    /// (`svg`): its picture, and the items of `into`, its box, where it
+    /// draws `foreigns`. Apart from the walk, whose frame is on the
+    /// stack again for an svg in a foreignObject.
+    noinline fn svgDone(b: *Builder, svg: *inline_svg.Svg, into: ?*Box, foreigns: []const *Box) Error!?*const pictures_mod.Picture {
+        const written = try svg.finish();
+        if (into) |box| {
+            if (written.items.len > 0) box.svg_items = try b.svgItemsOf(written.items, foreigns);
+        }
+        const p = b.pictures orelse return null;
+        return p.find(written.whole, null);
+    }
+
+    /// What an `<svg>` that draws foreignObjects draws (`Box.svg_items`,
+    /// since 1.59), from what its file's walk gave (`items`): each
+    /// stretch of its graphics a picture made from its `data:` address -
+    /// left out where none can be made -, each foreignObject its box of
+    /// `foreigns`, by the order they were met in.
+    fn svgItemsOf(b: *Builder, items: []const inline_svg.Svg.Item, foreigns: []const *Box) Error![]const box_mod.SvgItem {
+        const out = b.pool.alloc(box_mod.SvgItem, items.len) orelse return error.OutOfMemory;
+        var n: usize = 0;
+        for (items) |item| {
+            out[n] = switch (item) {
+                .slice => |address| blk: {
+                    const p = b.pictures orelse continue;
+                    break :blk .{ .slice = (try p.find(address, null)) orelse continue };
+                },
+                .foreign => |k| if (k < foreigns.len) .{ .foreign = foreigns[k] } else continue,
+                .open => |st| .{ .open = st },
+                .close => .close,
+            };
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    /// A `<foreignObject>` an `<svg>` draws (SVG 2's 13.4, since 1.59),
+    /// styled `st` and the element the cascade entered last, `svg` the
+    /// svg's box and `chain` the SVG elements between them
+    /// (`inline_svg.Svg.ancestors`), as Chrome 158 lays one out: its box
+    /// a block that is a flow root and a stacking context whatever its
+    /// style says (`foreignStyle`), the svg box's child, what it holds
+    /// made into boxes in it by the walk that makes any element's - its
+    /// place in the walk `order`, its marks `marks`, `depth` deep among
+    /// the elements -, styled in the page's cascade under the SVG
+    /// elements it is in, which they inherit from and selectors reach
+    /// across. Then left, in the cascade too. One in
+    /// `max_foreign_depth` others holds no boxes.
+    noinline fn foreignOf(b: *Builder, node: *const Node, st: Styled, svg: *Box, chain: []const box_mod.SvgAncestor, marks: ?[*]u32, order: u32, depth: u32) Error!*Box {
+        const s = b.styler;
+        const style = st.style;
+        const own = try b.foreignStyle(style, svg.style, chain);
+        const box = try b.newBox(.block, node, own);
+        layerFlags(box, own, false, true);
+        box.flags.flow_root = true;
+        box.flags.stacking = true;
+        box.flags.hidden = style.text.visibility != .visible;
+        box.flags.multicol = box_mod.multicolOf(own, .block);
+        // `content-visibility: hidden` skips what it holds (CSS Contain
+        // 2's 4).
+        box.flags.skipped = style.containment.content_visibility == .hidden and box_mod.containOf(box) & css.CSSCN_PAINT != 0;
+        const kept = b.pool.alloc(box_mod.SvgAncestor, chain.len) orelse return error.OutOfMemory;
+        @memcpy(kept, chain);
+        const f = b.pool.create(box_mod.Foreign) orelse return error.OutOfMemory;
+        f.* = .{ .svg = svg, .chain = kept };
+        box.foreign = f;
+        svg.append(box);
+
+        // Entered as an element with a box of its own is, what it holds
+        // in a first line and a first letter of its own: none of the
+        // block the svg is on goes into it. Its record as an element's
+        // with a box, its style its own.
+        if (b.records) |records| try records.put(b.memory, node, .{ .order = order, .style = style });
+        b.record = null;
+        try b.counters.apply(style.generated, depth, false);
+        const quotes_kept: ?u32 = if (box_mod.containmentOf(style) & css.CSSCN_STYLE != 0) b.quote_depth else null;
+        if (quotes_kept != null) try b.counters.contain(depth);
+        var opened = Open{ .node = node, .style = own, .box = box, .into = box, .depth = depth, .quotes_kept = quotes_kept, .loose = st.loose };
+        const above: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
+        opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse if (above) |a| a.selection else null;
+        opened.target_text = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style) orelse if (above) |a| a.target_text else null;
+        try b.firstsOf(&opened, box);
+        // No `::first-letter` for an element of SVG's (Blink's
+        // `Element::CanGeneratePseudoElement`).
+        opened.own_letter = false;
+        opened.letter = false;
+        b.box_depth += 1;
+        const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
+        const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
+        opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
+        try b.open.append(b.memory, opened);
+        if (before) |pseudo| try b.generate(box, node, pseudo, before_line, .before, depth);
+
+        // The search for the first letter of the block the svg is on is
+        // none of its: kept aside.
+        const letter_state = b.letter_state;
+        const punctuation = b.punctuation;
+        b.letter_state = .not_started;
+        b.punctuation = null;
+        defer {
+            b.letter_state = letter_state;
+            b.punctuation = punctuation;
+        }
+        if (b.foreign_depth < max_foreign_depth) {
+            b.foreign_depth += 1;
+            defer b.foreign_depth -= 1;
+            // The flat tree from it, as the walk that makes the page's
+            // boxes walks it: what it holds counted in its places.
+            var w = try walk.Walk.initFlat(b.memory, node);
+            defer w.deinit();
+            w.with_text = true;
+            var at = order;
+            while (try w.next()) |event| switch (event) {
+                .enter => |e| {
+                    if (e.node == node) continue;
+                    at +|= 1;
+                    const element_marks: ?[*]u32 = if (marks) |m| m + (at - order) * b.mark_words else null;
+                    if (!try b.enter(e.node, e.place, element_marks, at)) {
+                        // No box: what it holds is not walked.
+                        w.skipChildren();
+                        at +|= @intCast(try walk.countFlat(b.memory, e.node) - 1);
+                        s.vtable.leave(s.context, b.cascade);
+                        b.entered -= 1;
+                    }
+                },
+                .leave => |n| if (n != node) try b.leave(),
+                .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+                .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
+                .text => |n| try b.text(n),
+            };
+        }
+        try b.leave();
+        return box;
+    }
+
+    /// A drawn `<foreignObject>`'s style as its box is laid out and drawn
+    /// (since 1.59), as Chrome 158 lays it out: its own `style`, but a
+    /// block that is a flow root whatever its `display` - a flex box's or
+    /// a grid's children stacked as blocks -, neither positioned nor
+    /// floated whatever its `position` and `float`, no size container
+    /// whatever its `container-type`; and with the lines
+    /// the `text-decoration` of its `<svg>` (`svg`) and of the SVG
+    /// elements between (`chain`) draws, which Blink hands down from an
+    /// SVG element to what it holds - in the colour, style and thickness
+    /// of the innermost of them where it names none of its own.
+    fn foreignStyle(b: *Builder, style: *const css.Style, svg: *const css.Style, chain: []const box_mod.SvgAncestor) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = style.*;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = style.box.*;
+        sizes.display = .{ .outside = .block, .inside = .flow_root };
+        var named = decorates(sizes.text_decoration_line);
+        var k: usize = chain.len + 1;
+        while (k > 0) {
+            k -= 1;
+            const from = if (k == 0) svg.box else chain[k - 1].style.box;
+            if (!decorates(from.text_decoration_line)) continue;
+            sizes.text_decoration_line = @bitCast(@as(u8, @bitCast(sizes.text_decoration_line)) | @as(u8, @bitCast(from.text_decoration_line)));
+            if (named) continue;
+            sizes.text_decoration_style = from.text_decoration_style;
+            sizes.text_decoration_color = from.text_decoration_color;
+            sizes.text_decoration_thickness = from.text_decoration_thickness;
+            named = true;
+        }
+        own.box = sizes;
+        const lay = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        lay.* = style.layout.*;
+        lay.position = .static;
+        lay.float = .none;
+        own.layout = lay;
+        // No size container, as no element in an `<svg>` is one (the
+        // web-platform-tests' svg-foreignobject-no-size-container).
+        if (style.containment.container_type != .normal) {
+            const c = b.pool.create(css.Containment) orelse return error.OutOfMemory;
+            c.* = style.containment.*;
+            c.container_type = .normal;
+            own.containment = c;
+        }
+        return own;
     }
 
     /// An `<embed>`'s or `<object>`'s picture, from the attribute `name`
@@ -2991,6 +3238,11 @@ pub fn holdsAtLeast(top: *const Node, least: usize) bool {
         if (count >= least) return true;
     }
     return false;
+}
+
+/// Whether `text-decoration-line` draws a line: under, over or through.
+fn decorates(lines: css.DecorationLine) bool {
+    return lines.underline or lines.overline or lines.line_through;
 }
 
 fn isReplaced(node: *const Node) bool {

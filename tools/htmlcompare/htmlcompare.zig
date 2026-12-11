@@ -1033,6 +1033,8 @@ const Fonts = struct {
     /// faces made of them are kept by.
     page: ?*page_mod.Page = null,
     generation: u32 = 0,
+    /// How many pages were entered: the next one's `generation`.
+    pages: u32 = 0,
     /// The fonts' files the pages fetched, by their addresses: unpacked,
     /// or null for one that could not be had.
     loaded: std.ArrayList(Loaded) = .empty,
@@ -1373,7 +1375,15 @@ const Fonts = struct {
     /// The page whose fonts are opened from now on.
     fn enter(f: *Fonts, page: ?*page_mod.Page) void {
         f.page = page;
-        f.generation +%= 1;
+        f.pages +%= 1;
+        f.generation = f.pages;
+    }
+
+    /// Back to `page`, of `generation`, once a page drawn inside it - a
+    /// `foreignObject`'s - is done: its faces still its own.
+    fn back(f: *Fonts, page: ?*page_mod.Page, generation: u32) void {
+        f.page = page;
+        f.generation = generation;
     }
 
     fn open(context: *anyopaque, font: *const css.Font, metrics: *seam.Metrics) ?*anyopaque {
@@ -1721,7 +1731,11 @@ const Fonts = struct {
         const written = mem.span(address);
         const from: ?[]const u8 = if (base) |b| mem.span(b) else null;
         var room: [most_path]u8 = undefined;
-        const resolved: []const u8 = if (ascii.startsWithIgnoreCase(written, "data:")) written else ctx.locate(written, from, &room) orelse return null;
+        const data = ascii.startsWithIgnoreCase(written, "data:");
+        // A picture's page reads only `data:` addresses, a file another
+        // page read before too.
+        if (!data and ctx.data_only) return null;
+        const resolved: []const u8 = if (data) written else ctx.locate(written, from, &room) orelse return null;
         const key = std.hash.Wyhash.hash(0, resolved);
         for (f.loaded.items) |l| {
             if (l.key == key) return l.bytes;
@@ -3886,6 +3900,9 @@ const Context = struct {
     /// What SVG files named as pictures are drawn with, as svg.datatype
     /// draws them (`tools/svgdraw`): the fonts of --fonts.
     svg_sources: ?svgdraw.Sources = null,
+    /// A picture's page being made (`drawForeign`): it reads only `data:`
+    /// addresses, as a page's picture does.
+    data_only: bool = false,
     /// `--hyphenation`: each of the sets of patterns there are
     /// (`sdk.locale.hyphenation.sets`), as locale.library reads it from
     /// LOCALE:Hyphenation; null for one not made. With none, no text is
@@ -3918,6 +3935,7 @@ const Context = struct {
     fn fetch(context: *anyopaque, address: []const u8, base: ?[]const u8) ?[]const u8 {
         const ctx: *Context = @ptrCast(@alignCast(context));
         if (dataBytes(address)) |bytes| return bytes;
+        if (ctx.data_only) return null;
         var room: [most_path]u8 = undefined;
         const path = ctx.locate(address, base, &room) orelse return null;
         return ctx.read(path);
@@ -3990,6 +4008,7 @@ const Context = struct {
         var directory: []const u8 = ctx.root;
         var dir_room: [most_path * 2]u8 = undefined;
         const bytes = dataBytes(address) orelse blk: {
+            if (ctx.data_only) return null;
             var room: [most_path]u8 = undefined;
             const path = ctx.locate(address, base, &room) orelse return null;
             directory = std.fmt.bufPrint(&dir_room, "{s}{s}", .{ ctx.root, dirOf(path) }) catch ctx.root;
@@ -4049,6 +4068,76 @@ const Context = struct {
             return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
         }
         return null;
+    }
+
+    /// What draws an SVG picture whose `foreignObject` holds something,
+    /// as svg.datatype 1.18 has html.library draw it (`drawForeign`).
+    fn foreignHook(ctx: *Context) svgdraw.Foreign {
+        return .{ .context = ctx, .draw = drawForeign };
+    }
+
+    /// `text`, an SVG file, drawn as svg.datatype 1.18 has html.library
+    /// draw one whose `foreignObject` holds something: read as XML, its
+    /// root `svg` made `width` by `height` - `view` its `viewBox` where it
+    /// has none -, its links taken off, laid out as a page of that size
+    /// reading only `data:` addresses, in the standard's look, and drawn
+    /// over nothing; R, G, B, A straight, or null where it is not.
+    fn drawForeign(context: *anyopaque, into: std.mem.Allocator, text: []const u8, width: u32, height: u32, view: ?vector.Rect) ?[]u8 {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        const parsed = parse.parse(page_memory, text, .{ .xml = true }) catch return null;
+        const doc = parsed.doc;
+        defer doc.destroy();
+        const root = doc.public.root orelse return null;
+        if (root.space != tree.NS_SVG or !mem.eql(u8, tree.nameOf(root), "svg")) return null;
+        if (!html.dom.setAttribute(doc, root, "width", "100%") or !html.dom.setAttribute(doc, root, "height", "100%")) return null;
+        if (view) |v| {
+            var room: [96]u8 = undefined;
+            const box = svgdraw.foreign.viewBoxText(v.x, v.y, v.width, v.height, &room) orelse return null;
+            if (!html.dom.setAttribute(doc, root, "viewBox", box)) return null;
+        }
+        if (!svgdraw.foreign.unlink(root, doc, unlinkOne)) return null;
+        // What the page it is a picture of was reading, kept: the picture's
+        // page reads only `data:` addresses, its own pictures from the top.
+        const was_data_only = ctx.data_only;
+        ctx.data_only = true;
+        defer ctx.data_only = was_data_only;
+        const sources = &ctx.svg_sources.?;
+        const was_directory = sources.directory;
+        const was_image = sources.as_image;
+        defer {
+            sources.directory = was_directory;
+            sources.as_image = was_image;
+        }
+        var styler = Styler{};
+        const page = page_mod.Page.create(page_memory, &doc.public, .{
+            .styler = styler.styler(),
+            .fonts = ctx.fonts.fonts(),
+            .unicode_base = ctx.unicode_base,
+            .settings = .{ .font_hook = &ctx.fonts.hook, .workers = styling_workers },
+            .fetch = ctx.fetcher(),
+            .pictures = ctx.pictureSeam(),
+            .paths = ctx.pathSeam(),
+            .hyphenation = ctx.hyphenationSeam(),
+        }) catch return null;
+        defer page.destroy();
+        const outer = ctx.fonts.page;
+        const outer_generation = ctx.fonts.generation;
+        ctx.fonts.enter(page);
+        defer ctx.fonts.back(outer, outer_generation);
+        page.layOut(width, height) catch return null;
+        var r = Raster.init(width, height) catch return null;
+        defer r.deinit();
+        @memset(r.pens, 0);
+        drawList(&r, &ctx.fonts, page.display.items(), &page.fx, page.view, .{ page.target_marks.items(), page.marks.items() });
+        const rgba = into.alloc(u8, r.pens.len * 4) catch return null;
+        for (r.pens, 0..) |p, at| rgba[at * 4 ..][0..4].* = .{ @truncate(p >> 16), @truncate(p >> 8), @truncate(p), @truncate(p >> 24) };
+        return rgba;
+    }
+
+    fn unlinkOne(doc: *tree.Doc, element: *Node, name: [*:0]const u8, value: ?[*:0]const u8) bool {
+        if (value) |v| return html.dom.setAttribute(doc, element, mem.span(name), mem.span(v));
+        html.dom.removeAttribute(element, mem.span(name));
+        return true;
     }
 
     /// A picture read kept where a page's picture is; null for one of no
@@ -6373,7 +6462,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         if (mem.endsWith(u8, c.display, "grid")) near.grid += 1;
         if (mem.eql(u8, c.display, "table")) near.tables += 1;
         var ours = [4]f64{ 0, 0, 0, 0 };
-        if (page.nodeBox(n)) |r| {
+        if (page.nodeSeenBox(n)) |r| {
             for (&ours, [4]i32{ r.x, r.y, r.width, r.height }) |*o, v| o.* = @as(f64, @floatFromInt(v)) / unit;
         }
         const has_box = c.box[2] > 0 or c.box[3] > 0 or ours[2] > 0 or ours[3] > 0;
@@ -6542,7 +6631,7 @@ fn hoverLinks(ctx: *Context, page: *page_mod.Page, document: *const html.tree.Do
         if (n.kind != tree.ELEMENT) continue;
         if (!hover_all and (tree.tagIn(n) != .a or tree.attributeValue(n, "href") == null)) continue;
         // Every element: the viewport scrolled to it, its pixels drawn.
-        if (hover_all) if (page.nodeBox(n)) |r| {
+        if (hover_all) if (page.nodeSeenBox(n)) |r| {
             _ = try page.scrollNode(null, 0, @max(0, r.y - 100 * 64) & ~@as(i32, 63));
         };
         const t = hostClock();
@@ -6824,7 +6913,7 @@ pub fn main(init: std.process.Init) !void {
         } else try files.append(arena, arg);
     }
     // An SVG picture's generic families as the page's: Liberation's.
-    ctx.svg_sources = .{ .io = io, .unicode_base = ctx.unicode_base, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" } };
+    ctx.svg_sources = .{ .io = io, .unicode_base = ctx.unicode_base, .fonts = fonts, .generic_families = &.{ "Liberation Serif", "Liberation Sans", "Liberation Mono", "Liberation Sans", "Liberation Sans" }, .foreign = ctx.foreignHook() };
     if (summary) |list| {
         if (files.items.len != 1) fatal("usage: htmlcompare --summary LIST <directory of reports> [--write]", .{});
         return summarize(io, arena, list, files.items[0], write);

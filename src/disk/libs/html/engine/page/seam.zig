@@ -613,6 +613,9 @@ pub const Settings = struct {
     /// one, a large page's elements are handed over first and styled
     /// ahead on the others (`Styler.VTable.gather`, since 1.57).
     workers: u32 = 1,
+    /// The user's languages, by commas, most wanted first: what SVG's
+    /// `systemLanguage` is held against (since 1.59).
+    languages: []const u8 = "en",
 };
 
 /// What tells a page's time, in seconds, for its animations and

@@ -1493,8 +1493,17 @@ pub const Link = struct {
     box: *const Box,
     /// `round`: within the rounded box of the effects' group `effect`,
     /// its places from `area`'s corner - a box's rounded corners cutting
-    /// off what it holds (since 1.4).
-    kind: enum(u8) { clip, scroll, fixed, sticky, round },
+    /// off what it holds (since 1.4). `transform`: through the transform
+    /// of the effects' group `effect` - its matrix, the plane it is seen
+    /// as, its place in a 3D rendering context -, which lays down what
+    /// it holds from `area`'s corner, a whole pixel: what is in it is
+    /// found where it is laid out, not where it is drawn (since 1.59;
+    /// never opened in the list, where the group is). `shape`: within
+    /// the polygon the effects' group `effect` is cut to (its
+    /// `clip_path`), its corners from `area`'s corner - a nested
+    /// `<svg>`'s viewport turned, cutting a `<foreignObject>` off (since
+    /// 1.59).
+    kind: enum(u8) { clip, scroll, fixed, sticky, round, transform, shape },
     area: Area = .{ .x = 0, .y = 0, .width = 0, .height = 0 },
     effect: u32 = 0,
 };
@@ -1887,6 +1896,168 @@ pub const Placed = struct {
     turned_away: bool = false,
 };
 
+/// What places a box's transform (`placedOf`): the layout its lengths
+/// are worked out in, the paths it is moved along, the viewport - as the
+/// painter has them (`Painter.placer`), and as what finds where a box
+/// is drawn (`Page.nodeSeenBox`) and what is at a point have them (since
+/// 1.59).
+pub const Placer = struct {
+    layout: *flow.Layout,
+    /// None, and boxes are moved along a ray alone.
+    paths: ?seam.Paths = null,
+    /// In 64ths.
+    viewport_width: i32 = 0,
+    viewport_height: i32 = 0,
+
+    /// Where a box's transform puts what it draws: a 2D transform, or
+    /// where it has depth the 3 by 3 one its plane is seen through - a
+    /// transform with depth that sees it with none (no perspective) is a
+    /// 2D one -, and whether it is turned away with
+    /// `backface-visibility: hidden`. None for none.
+    pub fn placedOf(p: Placer, box: *const Box) Placed {
+        // A drawn `<foreignObject>`'s is where it is in its `<svg>`,
+        // its own transform in that (`box_mod.Foreign.matrix`), never
+        // its style's (since 1.59).
+        if (box.foreign) |f| return .{ .matrix = if (f.matrix.isIdentity()) null else f.matrix };
+        // A ruby's annotation, an inline block only as it is laid out,
+        // is not transformable (CSS Transforms 1's 3: not atomic), since
+        // 1.39.
+        if (box.flags.ruby_annotation or box.flags.ruby_inter) return .{};
+        const m = p.depthOf(box, false) orelse return .{ .matrix = p.transformOf(box) };
+        // One that cannot be undone - `scale3d(2, 2, 0)` - is not drawn
+        // (CSS Transforms 1's 6).
+        const turned_away = (box.style.effects.backface_visibility == .hidden and m.backFacing()) or @abs(m.determinant()) < 1e-12;
+        if (m.affine()) |a| return .{ .matrix = if (a.isIdentity()) null else a, .turned_away = turned_away };
+        return .{ .seen = m.flat(), .turned_away = turned_away };
+    }
+
+    /// A box's transform where it has depth (CSS Transforms 2, since
+    /// html.library 1.21) as a 4 by 4 matrix, in pixels from its border
+    /// box's corner - as `transformOf`'s, with its `translate`'s,
+    /// `rotate`'s and `scale`'s depth, the functions of three dimensions,
+    /// `transform-origin`'s depth, and the perspective of the box it is
+    /// in about that box's `perspective-origin` -; null where it has
+    /// none, and `transformOf` takes all of it - but `always`: a box of a
+    /// 3D rendering context, the perspective given its planes whether it
+    /// turns or not.
+    pub fn depthOf(p: Placer, box: *const Box, always: bool) ?space.Mat4 {
+        const st = box.style;
+        if (box.part == .table) return if (always) space.Mat4{} else null;
+        if (!always and !hasDepth(st)) return null;
+        const b = st.box;
+        const e = st.effects;
+        var w = box.width;
+        var h = box.height;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
+            bx = box.border[left] + box.padding[left];
+            by = box.border[top] + box.padding[top];
+            w = @max(0, w - bx - box.border[right] - box.padding[right]);
+            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
+        }
+        const ox: f64 = toPx(bx + p.layout.length(b.transform_origin.x, w));
+        const oy: f64 = toPx(by + p.layout.length(b.transform_origin.y, h));
+        const oz: f64 = b.transform_origin.z;
+        var m = space.Mat4.translate(ox, oy, oz);
+        if (!e.translate.none) m = m.then(space.Mat4.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h)), e.translate.z));
+        if (!e.rotate.none) m = m.then(space.Mat4.rotate(e.rotate.axis[0], e.rotate.axis[1], e.rotate.axis[2], e.rotate.angle));
+        if (!e.scale.none) m = m.then(space.Mat4.scale(e.scale.factors[0], e.scale.factors[1], e.scale.factors[2]));
+        if (motion.offsetOf(p.layout, p.paths, box, .{ @floatCast(ox), @floatCast(oy) }, .{ p.viewport_width, p.viewport_height })) |offset| {
+            m = m.then(space.Mat4.translate(-ox, -oy, -oz)).then(space.Mat4.fromAffine(offset)).then(space.Mat4.translate(ox, oy, oz));
+        }
+        if (b.transforms) |list| {
+            for (list[0..b.transform_count]) |t| {
+                const v = t.values;
+                const f: space.Mat4 = switch (t.kind) {
+                    .matrix => space.Mat4.fromAffine(.{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] }),
+                    .translate => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), 0),
+                    .scale => space.Mat4.scale(v[0], v[1], 1),
+                    .rotate => space.Mat4.rotate(0, 0, 1, v[0]),
+                    .skew => space.Mat4.skew(v[0], v[1]),
+                    .matrix3d => space.Mat4.fromColumns(v),
+                    .translate3d => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), v[0]),
+                    .scale3d => space.Mat4.scale(v[0], v[1], v[2]),
+                    .rotate3d => space.Mat4.rotate(v[0], v[1], v[2], v[3]),
+                    .perspective => space.Mat4.perspective(v[0]),
+                    _ => space.Mat4{},
+                };
+                m = m.then(f);
+            }
+        }
+        m = m.then(space.Mat4.translate(-ox, -oy, -oz));
+        // The perspective of its element's parent (CSS Transforms 2's
+        // perspective matrix), about its origin there, from this box's
+        // corner.
+        if (holderOf(box)) |held| {
+            const parent = held.box;
+            const pe = parent.style.effects;
+            if (!pe.perspective.none) {
+                const px: f64 = toPx(p.layout.length(pe.perspective_origin.x, parent.width) - held.x);
+                const py: f64 = toPx(p.layout.length(pe.perspective_origin.y, parent.height) - held.y);
+                m = space.Mat4.translate(px, py, 0).then(space.Mat4.perspective(pe.perspective.length)).then(space.Mat4.translate(-px, -py, 0)).then(m);
+            }
+        }
+        return m;
+    }
+
+    /// A box's transform (CSS Transforms 1 and 2), in pixels from its
+    /// border box's corner: `translate`, `rotate` and `scale`, its offset
+    /// transform (`motion`), then `transform`'s functions, about its
+    /// `transform-origin`, in the box
+    /// its `transform-box` names - for an HTML box its content box for
+    /// `content-box` and `fill-box`, else its border box -, whose size
+    /// its percentages are of. Null for none, or one that leaves it
+    /// where it is. Only what is flat is taken: a rotation about another
+    /// axis than z is none.
+    pub fn transformOf(p: Placer, box: *const Box) ?vector.Matrix {
+        const b = box.style.box;
+        const e = box.style.effects;
+        // A table's transform is its wrapper's, not its table box's.
+        if (box.part == .table) return null;
+        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and e.offset_path.kind == .none) return null;
+        var w = box.width;
+        var h = box.height;
+        var bx: i32 = 0;
+        var by: i32 = 0;
+        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
+            bx = box.border[left] + box.padding[left];
+            by = box.border[top] + box.padding[top];
+            w = @max(0, w - bx - box.border[right] - box.padding[right]);
+            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
+        }
+        const ox = toPx(bx + p.layout.length(b.transform_origin.x, w));
+        const oy = toPx(by + p.layout.length(b.transform_origin.y, h));
+        var m = vector.Matrix.translate(ox, oy);
+        if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
+        if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
+            m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
+        }
+        if (!e.scale.none) m = m.then(vector.Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
+        if (motion.offsetOf(p.layout, p.paths, box, .{ ox, oy }, .{ p.viewport_width, p.viewport_height })) |offset| {
+            m = m.then(vector.Matrix.translate(-ox, -oy)).then(offset).then(vector.Matrix.translate(ox, oy));
+        }
+        if (b.transforms) |list| {
+            for (list[0..b.transform_count]) |t| {
+                const v = t.values;
+                const f: vector.Matrix = switch (t.kind) {
+                    .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
+                    .translate => vector.Matrix.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h))),
+                    .scale => vector.Matrix.scale(v[0], v[1]),
+                    .rotate => vector.Matrix.rotate(v[0]),
+                    .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
+                    // Those with depth are `depthOf`'s.
+                    else => .{},
+                };
+                m = m.then(f);
+            }
+        }
+        m = m.then(vector.Matrix.translate(-ox, -oy));
+        if (m.isIdentity()) return null;
+        return m;
+    }
+};
+
 /// A box's part in a 3D rendering context (CSS Transforms 2's 3D
 /// rendering context, since html.library 1.21).
 pub const DepthRole = enum {
@@ -2131,6 +2302,12 @@ pub const Painter = struct {
     /// further out than the context (since 1.55) - what is in a sticky
     /// header with a `z-index`, found where the header is held.
     context_links: List(Link) = .{},
+    /// The chain of the layer being painted whole - one that makes no
+    /// stacking context, its chain not among `context_links` -: what a
+    /// part painted as one inside it is found within, besides those and
+    /// the links open (`open_links`) - a drawn `<foreignObject>` (since
+    /// 1.59).
+    layer_chain: []const Link = &.{},
     /// What its effects need beyond an item: rounded boxes, gradients,
     /// shadows, groups. None, and it paints none of them - a box with
     /// rounded corners square, a gradient not at all.
@@ -3223,22 +3400,24 @@ pub const Painter = struct {
     /// A stacking context opened as a group, where it is one: less
     /// opaque, transformed - not an inline box's parts (`inline`), which
     /// no transform moves -, filtered, blended, filtering what is under
-    /// it, or isolated. Whether it is.
-    fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool) Error!bool {
-        const store = p.fx orelse return false;
+    /// it, or isolated. Its place in the effects where it is; null.
+    /// Placed as `given` says where it says - a drawn `<foreignObject>`,
+    /// where its `<svg>` puts it (since 1.59) -, else by its transform.
+    fn openGroup(p: *Painter, box: *const Box, x: i32, y: i32, @"inline": bool, given: ?Placed) Error!?u32 {
+        const store = p.fx orelse return null;
         const st = box.style;
         const opacity = if (box.parent == null and p.root_faded) 1 else std.math.clamp(st.box.opacity, 0, 1);
         // A box of a 3D rendering context, or one that holds one: its
         // transform its place there, drawn unturned, laid down with the
         // context's other planes in order (drawpage's `Depth`).
-        const role: DepthRole = if (@"inline") .none else depthRole(box);
-        const placed = if (@"inline") Placed{} else if (role != .none) Placed{} else p.placedOf(box);
+        const role: DepthRole = if (@"inline" or given != null) .none else depthRole(box);
+        const placed = if (given) |g| g else if (@"inline") Placed{} else if (role != .none) Placed{} else p.placedOf(box);
         const matrix = placed.matrix;
         var space_at: u32 = 0;
         if (role != .none) {
             // With the perspective of the box it is in, a turn of its
             // own or none: the context's planes are seen through it.
-            const m = p.depthOf(box, true).?;
+            const m = p.placer().depthOf(box, true).?;
             try store.spaces.append(p.memory, .{ .m = m.m, .root = role == .root, .hidden_back = st.effects.backface_visibility == .hidden });
             space_at = @intCast(store.spaces.len);
         }
@@ -3248,7 +3427,7 @@ pub const Painter = struct {
         const blend = blendOf(st.box.mix_blend_mode);
         const clip_path = try p.clipPathOf(store, box, x, y);
         const masks = try p.masksOf(store, box, x, y);
-        if (opacity >= 1 and matrix == null and placed.seen == null and !placed.turned_away and space_at == 0 and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return false;
+        if (opacity >= 1 and matrix == null and placed.seen == null and !placed.turned_away and space_at == 0 and filters[1] == 0 and backdrop[1] == 0 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate and clip_path == null and masks[1] == 0 and !backdropRoot(st)) return null;
         // What is under it filtered within its border box.
         var shape: ?fx_mod.Round = null;
         if (backdrop[1] > 0) {
@@ -3267,7 +3446,22 @@ pub const Painter = struct {
             .height = box.height,
             .effect = index,
         });
-        return true;
+        return index;
+    }
+
+    /// What is in a stacking context opened as the effects' group
+    /// `index`, its border box at (`x`, `y`), found through its
+    /// transform, where it has one: a `transform` link onto the chains
+    /// of the stacking contexts being painted (since 1.59; before, what
+    /// a transform moved was found where it was laid out).
+    fn turnLink(p: *Painter, box: *const Box, x: i32, y: i32, index: u32) Error!void {
+        if (p.units == null or p.coverage != null) return;
+        const g = switch (p.fx.?.effects.items()[index]) {
+            .group => |it| it,
+            else => return,
+        };
+        if (g.matrix == null and g.seen == null and g.space == 0 and !g.turned_away) return;
+        try p.context_links.append(p.memory, .{ .box = box, .kind = .transform, .area = .{ .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height }, .effect = index });
     }
 
     /// What a block's own group does as its style is now (`fx.Group.own`):
@@ -3277,92 +3471,14 @@ pub const Painter = struct {
         return .{ .opacity = std.math.clamp(box.style.box.opacity, 0, 1), .matrix = placed.matrix, .seen = placed.seen, .turned_away = placed.turned_away };
     }
 
-    /// Where a box's transform puts what it draws: a 2D transform, or
-    /// where it has depth the 3 by 3 one its plane is seen through - a
-    /// transform with depth that sees it with none (no perspective) is a
-    /// 2D one -, and whether it is turned away with
-    /// `backface-visibility: hidden`. None for none.
-    pub fn placedOf(p: *Painter, box: *const Box) Placed {
-        // A ruby's annotation, an inline block only as it is laid out,
-        // is not transformable (CSS Transforms 1's 3: not atomic), since
-        // 1.39.
-        if (box.flags.ruby_annotation or box.flags.ruby_inter) return .{};
-        const m = p.depthOf(box, false) orelse return .{ .matrix = p.transformOf(box) };
-        // One that cannot be undone - `scale3d(2, 2, 0)` - is not drawn
-        // (CSS Transforms 1's 6).
-        const turned_away = (box.style.effects.backface_visibility == .hidden and m.backFacing()) or @abs(m.determinant()) < 1e-12;
-        if (m.affine()) |a| return .{ .matrix = if (a.isIdentity()) null else a, .turned_away = turned_away };
-        return .{ .seen = m.flat(), .turned_away = turned_away };
+    /// What places its boxes' transforms (`Placer`).
+    pub fn placer(p: *const Painter) Placer {
+        return .{ .layout = p.layout, .paths = p.paths, .viewport_width = p.viewport_width, .viewport_height = p.viewport_height };
     }
 
-    /// A box's transform where it has depth (CSS Transforms 2, since
-    /// html.library 1.21) as a 4 by 4 matrix, in pixels from its border
-    /// box's corner - as `transformOf`'s, with its `translate`'s,
-    /// `rotate`'s and `scale`'s depth, the functions of three dimensions,
-    /// `transform-origin`'s depth, and the perspective of the box it is
-    /// in about that box's `perspective-origin` -; null where it has
-    /// none, and `transformOf` takes all of it - but `always`: a box of a
-    /// 3D rendering context, the perspective given its planes whether it
-    /// turns or not.
-    fn depthOf(p: *Painter, box: *const Box, always: bool) ?space.Mat4 {
-        const st = box.style;
-        if (box.part == .table) return if (always) space.Mat4{} else null;
-        if (!always and !hasDepth(st)) return null;
-        const b = st.box;
-        const e = st.effects;
-        var w = box.width;
-        var h = box.height;
-        var bx: i32 = 0;
-        var by: i32 = 0;
-        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
-            bx = box.border[left] + box.padding[left];
-            by = box.border[top] + box.padding[top];
-            w = @max(0, w - bx - box.border[right] - box.padding[right]);
-            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
-        }
-        const ox: f64 = toPx(bx + p.layout.length(b.transform_origin.x, w));
-        const oy: f64 = toPx(by + p.layout.length(b.transform_origin.y, h));
-        const oz: f64 = b.transform_origin.z;
-        var m = space.Mat4.translate(ox, oy, oz);
-        if (!e.translate.none) m = m.then(space.Mat4.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h)), e.translate.z));
-        if (!e.rotate.none) m = m.then(space.Mat4.rotate(e.rotate.axis[0], e.rotate.axis[1], e.rotate.axis[2], e.rotate.angle));
-        if (!e.scale.none) m = m.then(space.Mat4.scale(e.scale.factors[0], e.scale.factors[1], e.scale.factors[2]));
-        if (motion.offsetOf(p.layout, p.paths, box, .{ @floatCast(ox), @floatCast(oy) }, .{ p.viewport_width, p.viewport_height })) |offset| {
-            m = m.then(space.Mat4.translate(-ox, -oy, -oz)).then(space.Mat4.fromAffine(offset)).then(space.Mat4.translate(ox, oy, oz));
-        }
-        if (b.transforms) |list| {
-            for (list[0..b.transform_count]) |t| {
-                const v = t.values;
-                const f: space.Mat4 = switch (t.kind) {
-                    .matrix => space.Mat4.fromAffine(.{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] }),
-                    .translate => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), 0),
-                    .scale => space.Mat4.scale(v[0], v[1], 1),
-                    .rotate => space.Mat4.rotate(0, 0, 1, v[0]),
-                    .skew => space.Mat4.skew(v[0], v[1]),
-                    .matrix3d => space.Mat4.fromColumns(v),
-                    .translate3d => space.Mat4.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h)), v[0]),
-                    .scale3d => space.Mat4.scale(v[0], v[1], v[2]),
-                    .rotate3d => space.Mat4.rotate(v[0], v[1], v[2], v[3]),
-                    .perspective => space.Mat4.perspective(v[0]),
-                    _ => space.Mat4{},
-                };
-                m = m.then(f);
-            }
-        }
-        m = m.then(space.Mat4.translate(-ox, -oy, -oz));
-        // The perspective of its element's parent (CSS Transforms 2's
-        // perspective matrix), about its origin there, from this box's
-        // corner.
-        if (holderOf(box)) |held| {
-            const parent = held.box;
-            const pe = parent.style.effects;
-            if (!pe.perspective.none) {
-                const px: f64 = toPx(p.layout.length(pe.perspective_origin.x, parent.width) - held.x);
-                const py: f64 = toPx(p.layout.length(pe.perspective_origin.y, parent.height) - held.y);
-                m = space.Mat4.translate(px, py, 0).then(space.Mat4.perspective(pe.perspective.length)).then(space.Mat4.translate(-px, -py, 0)).then(m);
-            }
-        }
-        return m;
+    /// Where a box's transform puts what it draws (`Placer.placedOf`).
+    pub fn placedOf(p: *Painter, box: *const Box) Placed {
+        return p.placer().placedOf(box);
     }
 
     /// A block put out of inline boxes (CSS 2's 9.2.1.1) seen through
@@ -3608,65 +3724,12 @@ pub const Painter = struct {
         return true;
     }
 
-    /// A box's transform (CSS Transforms 1 and 2), in pixels from its
-    /// border box's corner: `translate`, `rotate` and `scale`, its offset
-    /// transform (`motion`), then `transform`'s functions, about its
-    /// `transform-origin`, in the box
-    /// its `transform-box` names - for an HTML box its content box for
-    /// `content-box` and `fill-box`, else its border box -, whose size
-    /// its percentages are of. Null for none, or one that leaves it
-    /// where it is. Only what is flat is taken: a rotation about another
-    /// axis than z is none.
-    fn transformOf(p: *Painter, box: *const Box) ?vector.Matrix {
-        const b = box.style.box;
-        const e = box.style.effects;
-        // A table's transform is its wrapper's, not its table box's.
-        if (box.part == .table) return null;
-        if (b.transform_count == 0 and e.translate.none and e.rotate.none and e.scale.none and e.offset_path.kind == .none) return null;
-        var w = box.width;
-        var h = box.height;
-        var bx: i32 = 0;
-        var by: i32 = 0;
-        if (e.transform_box == .content_box or e.transform_box == .fill_box) {
-            bx = box.border[left] + box.padding[left];
-            by = box.border[top] + box.padding[top];
-            w = @max(0, w - bx - box.border[right] - box.padding[right]);
-            h = @max(0, h - by - box.border[bottom] - box.padding[bottom]);
-        }
-        const ox = toPx(bx + p.layout.length(b.transform_origin.x, w));
-        const oy = toPx(by + p.layout.length(b.transform_origin.y, h));
-        var m = vector.Matrix.translate(ox, oy);
-        if (!e.translate.none) m = m.then(vector.Matrix.translate(toPx(p.layout.length(e.translate.x, w)), toPx(p.layout.length(e.translate.y, h))));
-        if (!e.rotate.none and e.rotate.axis[0] == 0 and e.rotate.axis[1] == 0 and e.rotate.axis[2] != 0) {
-            m = m.then(vector.Matrix.rotate(if (e.rotate.axis[2] < 0) -e.rotate.angle else e.rotate.angle));
-        }
-        if (!e.scale.none) m = m.then(vector.Matrix.scale(e.scale.factors[0], e.scale.factors[1]));
-        if (motion.offsetOf(p.layout, p.paths, box, .{ ox, oy }, .{ p.viewport_width, p.viewport_height })) |offset| {
-            m = m.then(vector.Matrix.translate(-ox, -oy)).then(offset).then(vector.Matrix.translate(ox, oy));
-        }
-        if (b.transforms) |list| {
-            for (list[0..b.transform_count]) |t| {
-                const v = t.values;
-                const f: vector.Matrix = switch (t.kind) {
-                    .matrix => .{ .a = v[0], .b = v[1], .c = v[2], .d = v[3], .e = v[4], .f = v[5] },
-                    .translate => vector.Matrix.translate(toPx(p.layout.length(t.x, w)), toPx(p.layout.length(t.y, h))),
-                    .scale => vector.Matrix.scale(v[0], v[1]),
-                    .rotate => vector.Matrix.rotate(v[0]),
-                    .skew => .{ .c = @tan(v[0] * std.math.pi / 180), .b = @tan(v[1] * std.math.pi / 180) },
-                    // Those with depth are `depthOf`'s.
-                    else => .{},
-                };
-                m = m.then(f);
-            }
-        }
-        m = m.then(vector.Matrix.translate(-ox, -oy));
-        if (m.isIdentity()) return null;
-        return m;
-    }
-
     /// The page: the canvas `width` by `height` - `ground` under the
     /// root's background, the `Canvas` of its scheme -, then the root's
-    /// content.
+    /// content. A page whose root element is SVG's `<svg>` - an SVG
+    /// picture's, as svg.datatype hands one to html.library - lays no
+    /// ground: what it leaves undrawn stays as it was, the root's own
+    /// background drawn still (since 1.59).
     pub fn page(p: *Painter, root: *const Box, width: i32, height: i32, ground: u32) Error!void {
         // The body's background, where the root's is transparent and has
         // no picture (CSS Backgrounds 3 §2.11.2), as if it were the
@@ -3680,7 +3743,8 @@ pub const Painter = struct {
         }
         p.canvas_from = from;
         const canvas_start = p.list.len;
-        try p.rect(root, 0, 0, width, height, ground);
+        const clear = if (root.node) |n| tree.isNamed(n, tree.NS_SVG, "svg") else false;
+        if (!clear) try p.rect(root, 0, 0, width, height, ground);
         // The root element group (Compositing 1's §3.3) starts here: the
         // root's background in it, the canvas's own ground not.
         const mark = p.list.len;
@@ -3697,10 +3761,15 @@ pub const Painter = struct {
         const own = Area{ .x = root.x, .y = root.y, .width = root.width, .height = root.height };
         try p.background(root, from.style, own, all_sides, own, .{ .x = 0, .y = 0, .width = width, .height = height });
         p.canvas_items = .{ canvas_start, p.list.len };
-        try p.unit(root, root.x, root.y, null, &.{});
         // Its transform and filter over what is on the canvas, not the
-        // canvas's background.
-        const grouped = try p.openGroup(root, root.x, root.y, false);
+        // canvas's background; it and what is in it found through its
+        // transform.
+        const around = p.context_links.len;
+        defer p.context_links.len = around;
+        const group = try p.openGroup(root, root.x, root.y, false, null);
+        const grouped = group != null;
+        if (group) |index| try p.turnLink(root, root.x, root.y, index);
+        try p.unit(root, root.x, root.y, null, &.{});
         try p.context(root, root.x, root.y, null);
         if (grouped) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
         if (p.root_faded) try p.add(.{ .kind = .ungroup, .box = root, .x = 0, .y = 0 });
@@ -4676,6 +4745,9 @@ pub const Painter = struct {
         var child = box.first;
         while (child) |c| : (child = c.next) {
             if (c.kind == .text or c.kind == .line_break or c.flags.clamped) continue;
+            // A drawn `<foreignObject>` is painted where its `<svg>` draws
+            // it (`svgItems`), nowhere else (since 1.59).
+            if (c.foreign != null) continue;
             if (c.out.floats() or (c.flags.clips and !c.flags.flow_root)) try p.markFloating(box);
             const inline_ = c.kind == .@"inline";
             const cx = if (inline_) ox else ox +| c.x;
@@ -4812,16 +4884,25 @@ pub const Painter = struct {
         const n = @min(chain.len, most_links);
         @memcpy(kept[0..n], chain[0..n]);
         for (kept[0..n]) |link| try p.openLink(link);
-        try p.unit(l.box, l.x, l.y, l.lines_of, kept[0..n]);
+        if (!l.box.flags.stacking) try p.unit(l.box, l.x, l.y, l.lines_of, kept[0..n]);
+        // Its chain kept for what is found as a part of its own in it:
+        // among the stacking contexts' for one, else beside them.
+        const was_chain = p.layer_chain;
+        defer p.layer_chain = was_chain;
+        p.layer_chain = if (l.box.flags.stacking) &.{} else kept[0..n];
         if (l.box.flags.stacking) {
-            // What is in it is found within its chain as well.
+            // What is in it is found within its chain as well - and it
+            // and what is in it through its transform.
             const around = p.context_links.len;
             try p.context_links.appendSlice(p.memory, kept[0..n]);
             defer p.context_links.len = around;
             const wrapped = try p.openSplitGroups(l.box, l.x, l.y);
             const mark = p.list.len;
             const before = p.blending();
-            const grouped = try p.openGroup(l.box, l.x, l.y, l.lines_of != null);
+            const group = try p.openGroup(l.box, l.x, l.y, l.lines_of != null, null);
+            const grouped = group != null;
+            if (group) |index| try p.turnLink(l.box, l.x, l.y, index);
+            try p.unit(l.box, l.x, l.y, l.lines_of, &.{});
             const own = p.blending();
             try p.context(l.box, l.x, l.y, l.lines_of);
             if (grouped) try p.add(.{ .kind = .ungroup, .box = l.box, .x = 0, .y = 0 });
@@ -4958,7 +5039,8 @@ pub const Painter = struct {
             .scroll => try p.add(.{ .kind = .scroll, .box = link.box, .x = 0, .y = 0 }),
             .fixed => try p.add(.{ .kind = .fixed, .box = link.box, .x = 0, .y = 0 }),
             .sticky => try p.add(.{ .kind = .sticky, .box = link.box, .x = 0, .y = 0 }),
-            .round => try p.add(.{ .kind = .group, .box = link.box, .x = link.area.x, .y = link.area.y, .width = link.area.width, .height = link.area.height, .effect = link.effect }),
+            .round, .shape => try p.add(.{ .kind = .group, .box = link.box, .x = link.area.x, .y = link.area.y, .width = link.area.width, .height = link.area.height, .effect = link.effect }),
+            .transform => {},
         }
     }
 
@@ -4966,7 +5048,8 @@ pub const Painter = struct {
         switch (link.kind) {
             .clip => try p.popClip(link.box),
             .scroll, .fixed, .sticky => try p.add(.{ .kind = .unshift, .box = link.box, .x = 0, .y = 0 }),
-            .round => try p.add(.{ .kind = .ungroup, .box = link.box, .x = 0, .y = 0 }),
+            .round, .shape => try p.add(.{ .kind = .ungroup, .box = link.box, .x = 0, .y = 0 }),
+            .transform => {},
         }
     }
 
@@ -5441,12 +5524,225 @@ pub const Painter = struct {
     /// 3 §5.3).
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.field != .none) return p.fieldWidget(box, x, y);
+        // An `<svg>` that holds drawn `<foreignObject>`s: those whether
+        // it is hidden or not, each as its own `visibility` says.
+        if (box.svg_items.len > 0) return p.svgItems(box, x, y);
         if (box.flags.hidden) return;
         if (box.node) |node| if (media_mod.isMedia(node)) if (p.media) |ms| if (ms.of(node)) |player| {
             return p.mediaContent(box, node, player, x, y);
         };
         const shown = box.picture orelse return p.unshown(box, x, y);
         return p.pictureIn(box, shown, x, y);
+    }
+
+    /// The most groups of an `<svg>`'s elements in each other
+    /// (`box_mod.SvgItem.open`) drawn as groups; past them, as none.
+    const most_svg_groups = 32;
+
+    /// What an `<svg>` that holds drawn `<foreignObject>`s draws, its
+    /// border box at (`x`, `y`), one after the other in SVG's order
+    /// (`Box.svg_items`, since 1.59), as Chrome 158 paints them: each
+    /// stretch of its graphics where and as its picture is drawn
+    /// (`pictureIn`) - not where the svg is hidden -, each
+    /// foreignObject over what is before it (`foreignOf`), and around
+    /// them the group effects of the elements that hold them -
+    /// `opacity`, `mix-blend-mode`, `isolation` -, each a group as a
+    /// box's is: laid down as one, what blends in it blending with what
+    /// it holds alone.
+    fn svgItems(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
+        // The groups open, the innermost last: how far blending had come
+        // in each as it was opened, null where none was.
+        var open: [most_svg_groups]?u32 = undefined;
+        var depth: usize = 0;
+        var past: usize = 0;
+        for (box.svg_items) |item| switch (item) {
+            .slice => |shown| if (!box.flags.hidden) try p.pictureIn(box, shown, x, y),
+            .foreign => |fo| try p.foreignOf(box, fo, x, y),
+            .open => |st| {
+                if (depth == most_svg_groups) {
+                    past += 1;
+                    continue;
+                }
+                open[depth] = try p.openSvgGroup(box, st, x, y);
+                depth += 1;
+            },
+            .close => {
+                if (past > 0) {
+                    past -= 1;
+                } else if (depth > 0) {
+                    depth -= 1;
+                    try p.closeSvgGroup(box, open[depth]);
+                }
+            },
+        };
+        while (depth > 0) {
+            depth -= 1;
+            try p.closeSvgGroup(box, open[depth]);
+        }
+    }
+
+    /// A group of an `<svg>`'s element - its style `st` - around what
+    /// the svg draws of it (`SvgItem.open`), opened where it does
+    /// something: less opaque, blended, isolated. How far blending has
+    /// come within it, where it was opened; null.
+    fn openSvgGroup(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!?u32 {
+        if (p.coverage != null) return null;
+        const store = p.fx orelse return null;
+        const opacity = std.math.clamp(st.box.opacity, 0, 1);
+        const blend = blendOf(st.box.mix_blend_mode);
+        if (opacity >= 1 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate) return null;
+        if (blend != vector.BLEND_NORMAL) {
+            store.backdrops = true;
+            store.blending += 1;
+        }
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .blend = blend } });
+        try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        return store.blending;
+    }
+
+    /// A group `openSvgGroup` opened, ended: what blends in it has
+    /// blended with what it holds alone.
+    fn closeSvgGroup(p: *Painter, box: *const Box, own: ?u32) Error!void {
+        const was = own orelse return;
+        try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+        p.fx.?.blending = was;
+    }
+
+    /// The most nested `<svg>` viewports a drawn `<foreignObject>` is cut
+    /// off at; past them, at no more.
+    const most_foreign_clips = 16;
+
+    /// A drawn `<foreignObject>` `fo` of an `<svg>` - the svg's border
+    /// box at (`x`, `y`) - where SVG's order has it (`svgItems`, since
+    /// 1.59), as Chrome 158 paints one: as one stacking context, all it
+    /// holds with it whatever its `z-index`; at the svg's content box's
+    /// corner and from there through its matrix (`Foreign.matrix`) - a
+    /// matrix that moves it alone at the place it moves it to, its edges
+    /// on whole pixels as an HTML box's are; any other on a layer laid
+    /// down through it, not snapped -; within the svg's content box
+    /// unless the svg's `overflow` lets what it holds show past it,
+    /// within each nested `<svg>` viewport that cuts it off
+    /// (`Foreign.clips`, a turned one as a polygon), and within its own
+    /// box as its `overflow` says (`context`). Its group its own
+    /// style's - opacity, filter, blend, clip path, mask - and the
+    /// matrix. What is in it found at a point within all of those,
+    /// through the matrix (`Link.transform`).
+    fn foreignOf(p: *Painter, svg: *const Box, fo: *const Box, x: i32, y: i32) Error!void {
+        const f = fo.foreign orelse return;
+        // A background clipped to the text shows through a box's own
+        // text, not what an svg draws.
+        if (p.coverage != null) return;
+        const cx = x +| fo.x;
+        const cy = y +| fo.y;
+        const m = f.matrix;
+        const moves = m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1;
+        const at = if (moves) [2]i32{ cx +| unitsOf(m.e), cy +| unitsOf(m.f) } else [2]i32{ cx, cy };
+        // Found within the links open where it is painted, and those of
+        // the layer painted whole it is in.
+        const around = p.context_links.len;
+        defer p.context_links.len = around;
+        try p.context_links.appendSlice(p.memory, p.layer_chain);
+        try p.context_links.appendSlice(p.memory, p.open_links.items());
+        var opened: [most_foreign_clips + 2]Link = undefined;
+        var n: usize = 0;
+        // The svg's content box, where its `overflow` cuts off what it
+        // holds - rounded where its corners are.
+        const o = box_mod.usedOverflow(svg.style.box.overflow_x, svg.style.box.overflow_y);
+        if (o[0] != .visible or o[1] != .visible) {
+            const far = std.math.maxInt(i32) / 4;
+            var a = Area{ .x = cx, .y = cy, .width = svg.contentWidth(), .height = svg.contentHeight() };
+            if (o[0] == .visible) {
+                a.x = -far;
+                a.width = 2 * far;
+            }
+            if (o[1] == .visible) {
+                a.y = -far;
+                a.height = 2 * far;
+            }
+            opened[n] = .{ .box = svg, .kind = .clip, .area = a };
+            n += 1;
+            if (try p.roundedClip(svg, x, y, .content_box)) |link| {
+                opened[n] = link;
+                n += 1;
+            }
+        }
+        for (f.clips[0..@min(f.clips.len, most_foreign_clips)]) |c| {
+            if (try p.viewportLink(svg, c, cx, cy)) |link| {
+                opened[n] = link;
+                n += 1;
+            }
+        }
+        for (opened[0..n]) |link| try p.openLink(link);
+        try p.context_links.appendSlice(p.memory, opened[0..n]);
+        // Its matrix from its group's corner, a whole pixel, not its
+        // own: moved by the fraction between.
+        var placed = Placed{};
+        if (!moves) {
+            const dx = toPx(cx -| fx_mod.pixels(cx) *| seam.unit);
+            const dy = toPx(cy -| fx_mod.pixels(cy) *| seam.unit);
+            placed.matrix = vector.Matrix.translate(dx, dy).then(m).then(vector.Matrix.translate(-dx, -dy));
+        }
+        const mark = p.list.len;
+        const before = p.blending();
+        const group = try p.openGroup(fo, at[0], at[1], false, placed);
+        if (group) |index| try p.turnLink(fo, at[0], at[1], index);
+        try p.unit(fo, at[0], at[1], null, &.{});
+        const own = p.blending();
+        {
+            const was_chain = p.layer_chain;
+            defer p.layer_chain = was_chain;
+            p.layer_chain = &.{};
+            try p.context(fo, at[0], at[1], null);
+        }
+        // Its own group bounds what blends within it.
+        if (group != null) {
+            try p.add(.{ .kind = .ungroup, .box = fo, .x = 0, .y = 0 });
+            p.fx.?.blending = own;
+        } else try p.isolate(fo, at[0], at[1], mark, before, before);
+        var k = n;
+        while (k > 0) {
+            k -= 1;
+            try p.closeLink(opened[k]);
+        }
+    }
+
+    /// A nested `<svg>`'s viewport that cuts a drawn `<foreignObject>`
+    /// off (`box_mod.SvgClip`), the outer svg's content box at (`cx`,
+    /// `cy`), as a link: a clip where its matrix keeps it square to the
+    /// page - turned by quarters, or not at all -, else the polygon of
+    /// its turned corners the effects' group it opens is cut to, from
+    /// that group's corner (`shape`); null for that without effects.
+    fn viewportLink(p: *Painter, svg: *const Box, c: box_mod.SvgClip, cx: i32, cy: i32) Error!?Link {
+        const m = c.matrix;
+        const r = c.rect;
+        const corners = [4][2]f32{ .{ r[0], r[1] }, .{ r[0] + r[2], r[1] }, .{ r[0] + r[2], r[1] + r[3] }, .{ r[0], r[1] + r[3] } };
+        var turned: [4][2]f32 = undefined;
+        var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
+        var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
+        for (corners, &turned) |q, *t| {
+            const a = m.apply(.{ .x = q[0], .y = q[1] });
+            t.* = .{ a.x, a.y };
+            lo = .{ @min(lo[0], a.x), @min(lo[1], a.y) };
+            hi = .{ @max(hi[0], a.x), @max(hi[1], a.y) };
+        }
+        if ((m.b == 0 and m.c == 0) or (m.a == 0 and m.d == 0)) {
+            const x0 = cx +| unitsOf(lo[0]);
+            const y0 = cy +| unitsOf(lo[1]);
+            return .{ .box = svg, .kind = .clip, .area = .{ .x = x0, .y = y0, .width = @max(0, (cx +| unitsOf(hi[0])) -| x0), .height = @max(0, (cy +| unitsOf(hi[1])) -| y0) } };
+        }
+        const store = p.fx orelse return null;
+        const gx = fx_mod.pixels(cx) *| seam.unit;
+        const gy = fx_mod.pixels(cy) *| seam.unit;
+        const ox = toPx(cx -| gx);
+        const oy = toPx(cy -| gy);
+        const start: u32 = @intCast(store.points.len);
+        for (turned) |t| try store.points.append(p.memory, .{ t[0] + ox, t[1] + oy });
+        const index = try store.add(p.memory, .{ .group = .{ .clip_path = .{
+            .kind = .polygon,
+            .points = .{ start, 4 },
+            .bounds = .{ lo[0] + ox, lo[1] + oy, hi[0] - lo[0], hi[1] - lo[1] },
+        } } });
+        return .{ .box = svg, .kind = .shape, .area = .{ .x = gx, .y = gy, .width = svg.width, .height = svg.height }, .effect = index };
     }
 
     /// A replaced box's picture `shown` in its content box, as
@@ -7524,6 +7820,11 @@ fn underTransform(box: *const Box) bool {
 }
 
 /// `v`, in 64ths, at the nearest whole pixel, the half up.
+/// Pixels in 64ths, the nearest, held within 32 bits (since 1.59).
+fn unitsOf(px: f32) i32 {
+    return seam.clampUnits(@round(@as(f64, px) * seam.unit));
+}
+
 fn snapped(v: i32) i32 {
     return @divFloor(v + seam.unit / 2, seam.unit) * seam.unit;
 }
@@ -7871,7 +8172,6 @@ fn bodyOf(root: *const Box) ?*const Box {
     }
     return null;
 }
-
 
 /// A pen made `a` as opaque again (0 to 1).
 fn fadedPen(pen: u32, a: f32) u32 {

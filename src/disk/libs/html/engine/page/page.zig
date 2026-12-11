@@ -48,6 +48,7 @@ const build_mod = @import("build.zig");
 const flow = @import("flow.zig");
 const paint = @import("paint.zig");
 const fx_mod = @import("fx.zig");
+const space_mod = @import("space.zig");
 const forms_mod = @import("forms.zig");
 const submit_mod = @import("submit.zig");
 const top_mod = @import("top.zig");
@@ -1039,6 +1040,9 @@ pub const Page = struct {
         const boxes = page.restyled_own.items();
         for (boxes) |b| {
             if (b == root or b == page.canvas_from or b.kind == .@"inline") return false;
+            // A drawn `<foreignObject>` is painted again: its group's
+            // transform is where it is in its `<svg>` (since 1.59).
+            if (b.foreign != null) return false;
             // One in a 3D rendering context is painted again: the
             // context's planes are put in order as they are painted.
             if (paint.depthRole(b) != .none) return false;
@@ -2077,6 +2081,20 @@ pub const Page = struct {
                     // Found within its clip's square; its corners not
                     // yet.
                     .round => {},
+                    // Taken back through a transform to where what it
+                    // holds is laid out (since 1.59).
+                    .transform => {
+                        const back = page.unturned(link, h.x, h.y) orelse {
+                            shut = true;
+                            break;
+                        };
+                        h.x = back[0];
+                        h.y = back[1];
+                    },
+                    .shape => if (!page.inShape(link, h.x, h.y)) {
+                        shut = true;
+                        break;
+                    },
                 }
             }
             if (shut) continue;
@@ -2128,21 +2146,87 @@ pub const Page = struct {
         out.len = keep;
     }
 
-    /// Where `node` is on the page, as a browser's `getBoundingClientRect`
-    /// has it: a block's or an inline block's border box; for an inline
-    /// box, every part of it on every line joined, with the blocks that
-    /// split it in between, and the ellipsis a line ends with where that
-    /// is put after something in it (`markedFor`, since 1.56) - a
-    /// `<br>`'s that alone; null where it makes no box.
+    /// Where `node` is on the page as it is laid out: a block's or an
+    /// inline block's border box; for an inline box, every part of it on
+    /// every line joined, with the blocks that split it in between, and
+    /// the ellipsis a line ends with where that is put after something in
+    /// it (`markedFor`, since 1.56) - a `<br>`'s that alone; null where it
+    /// makes no box. No transform moves it: what scrolling, snapping, a
+    /// view timeline and the page's own fields work from. Where it is
+    /// drawn is `nodeSeenBox`'s.
     pub fn nodeBox(page: *const Page, node: *const Node) ?Rect {
+        return page.nodeBoxAs(node, false);
+    }
+
+    /// Where `node` is on the page as `nodeBox` has it, but as a
+    /// browser's `getBoundingClientRect` has it: each box through the
+    /// transforms of the boxes it is in and its own - a drawn
+    /// `<foreignObject>`'s matrix among them -, the box round where they
+    /// put it - a box turned 30 degrees the box round its turned corners,
+    /// as Chrome 158 has it (since 1.59; `NodeBox`).
+    pub fn nodeSeenBox(page: *const Page, node: *const Node) ?Rect {
+        return page.nodeBoxAs(node, true);
+    }
+
+    fn nodeBoxAs(page: *const Page, node: *const Node, turned: bool) ?Rect {
         if (!page.laid) return null;
         const root = page.root orelse return null;
         // The ellipsis a line ends with measured as painting measures it,
         // in the layout's faces, which that opens where it has not yet
         // (`Finder.endMark`).
         var f = Finder{ .node = node, .layout = @constCast(&page.layout), .br = tree.isHtml(node, .br) };
+        if (turned) f.placer = page.placer();
         f.visit(root, root.x, root.y);
         return f.found;
+    }
+
+    /// What places the page's boxes' transforms as its painter does.
+    fn placer(page: *const Page) paint.Placer {
+        const v = page.viewport orelse [2]u32{ 0, 0 };
+        return .{
+            .layout = @constCast(&page.layout),
+            .paths = page.options.paths,
+            .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
+            .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
+        };
+    }
+
+    /// Where a point - (`x`, `y`) where the group of a `transform` link
+    /// is drawn - is in what the group holds, as that is laid out: taken
+    /// back through its matrix, the plane it is seen as, or its place in
+    /// a 3D rendering context seen flat. Null where nothing of it is
+    /// there: turned away, flattened to a line, the point not on its
+    /// plane in front of the eye (since 1.59).
+    fn unturned(page: *const Page, link: paint.Link, x: i32, y: i32) ?[2]i32 {
+        const g = switch (page.fx.effects.items()[link.effect]) {
+            .group => |it| it,
+            else => return .{ x, y },
+        };
+        if (g.turned_away) return null;
+        const turn: vector.Projective = if (g.space != 0)
+            (space_mod.Mat4{ .m = page.fx.spaces.items()[g.space - 1].m }).flat()
+        else if (g.seen) |seen|
+            seen
+        else if (g.matrix) |m|
+            vector.Projective.fromMatrix(m)
+        else
+            return .{ x, y };
+        const at = seenBack(turn, toPx(x -| link.area.x), toPx(y -| link.area.y)) orelse return null;
+        return .{ link.area.x +| toUnits(at[0]), link.area.y +| toUnits(at[1]) };
+    }
+
+    /// Whether a point - (`x`, `y`) where the group of a `shape` link is
+    /// drawn - is in the polygon the group is cut to, as it is filled
+    /// (since 1.59).
+    fn inShape(page: *const Page, link: paint.Link, x: i32, y: i32) bool {
+        const g = switch (page.fx.effects.items()[link.effect]) {
+            .group => |it| it,
+            else => return true,
+        };
+        const c = g.clip_path orelse return true;
+        if (c.kind != .polygon) return true;
+        const points = page.fx.points.items()[c.points[0]..][0..c.points[1]];
+        return inPolygon(points, toPx(x -| link.area.x), toPx(y -| link.area.y), c.evenodd);
     }
 };
 
@@ -2457,9 +2541,58 @@ const Finder = struct {
     /// whether the node is a `<br>`, which has no box but that.
     layout: ?*flow.Layout = null,
     br: bool = false,
+    /// What places the boxes' transforms, as the page is painted; none,
+    /// and a box is found where it is laid out (`Page.nodeBox`).
+    placer: ?paint.Placer = null,
+    /// The transforms of the boxes the walk is in, as one: from where
+    /// what is in them is laid out to where it is drawn, in pixels; none
+    /// for none (since 1.59).
+    turn: ?vector.Projective = null,
 
     fn add(f: *Finder, r: Rect) void {
-        f.found = if (f.found) |g| join(g, r) else r;
+        const shown = f.seen(r);
+        f.found = if (f.found) |g| join(g, shown) else shown;
+    }
+
+    /// Where a rectangle laid out in the boxes the walk is in is drawn
+    /// (`turn`): the box round its corners as they are drawn - those in
+    /// front of the eye. Not in the frames of the walk's calls in calls,
+    /// one for each box a box is in.
+    noinline fn seen(f: *const Finder, r: Rect) Rect {
+        const t = f.turn orelse return r;
+        var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
+        var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
+        const xs = [2]f32{ toPx(r.x), toPx(r.x +| r.width) };
+        const ys = [2]f32{ toPx(r.y), toPx(r.y +| r.height) };
+        for (xs) |px| for (ys) |py| {
+            const at = t.apply(.{ .x = px, .y = py }) orelse continue;
+            lo = .{ @min(lo[0], at.x), @min(lo[1], at.y) };
+            hi = .{ @max(hi[0], at.x), @max(hi[1], at.y) };
+        };
+        if (lo[0] > hi[0]) return r;
+        const x0 = toUnits(lo[0]);
+        const y0 = toUnits(lo[1]);
+        return .{ .x = x0, .y = y0, .width = toUnits(hi[0]) -| x0, .height = toUnits(hi[1]) -| y0 };
+    }
+
+    /// A box's transform, its border box at (`x`, `y`), as the page is
+    /// painted with it - about that corner -: its own (`paint.Placer.
+    /// placedOf`), a drawn `<foreignObject>`'s place in its `<svg>`, or
+    /// in a 3D rendering context its plane seen flat; null for none.
+    /// Only a stacking context has one, and not an inline box.
+    fn turnOf(f: *const Finder, box: *const Box, x: i32, y: i32) ?vector.Projective {
+        const placer = f.placer orelse return null;
+        if (box.kind == .@"inline" or !box.flags.stacking) return null;
+        const t: vector.Projective = if (box.foreign == null and paint.depthRole(box) != .none)
+            (placer.depthOf(box, true) orelse return null).flat()
+        else turn: {
+            const placed = placer.placedOf(box);
+            if (placed.seen) |seen_as| break :turn seen_as;
+            break :turn vector.Projective.fromMatrix(placed.matrix orelse return null);
+        };
+        const bx = toPx(x);
+        const by = toPx(y);
+        return vector.Projective.fromMatrix(vector.Matrix.translate(bx, by)).then(t).then(vector.Projective.fromMatrix(vector.Matrix.translate(-bx, -by)));
     }
 
     /// The ellipsis line `index` of `block` ends with, the block's
@@ -2473,10 +2606,22 @@ const Finder = struct {
         f.add(.{ .x = cx +| m.x, .y = cy +| m.y, .width = m.width, .height = m.height });
     }
 
+    /// `turn` through `box`'s transform (`turnOf`), where it has one:
+    /// apart from `visit`, which is called once for each box a box is
+    /// in, for its frame to stay small.
+    noinline fn enterTurn(f: *Finder, box: *const Box, x: i32, y: i32) void {
+        if (f.placer == null) return;
+        if (f.turnOf(box, x, y)) |t| f.turn = if (f.turn) |w| w.then(t) else t;
+    }
+
     fn visit(f: *Finder, box: *const Box, x: i32, y: i32) void {
         if (f.done) return;
+        // Through its transform, it and what is in it.
+        const was = f.turn;
+        defer f.turn = was;
+        f.enterTurn(box, x, y);
         if (box.pseudo == .none and !box.flags.anonymous and box.node == f.node and (box.kind == .block or box.kind == .inline_block)) {
-            f.found = .{ .x = x, .y = y, .width = box.width, .height = box.height };
+            f.found = f.seen(.{ .x = x, .y = y, .width = box.width, .height = box.height });
             f.done = true;
             f.abs = box.out.absolutely();
             return;
@@ -3350,6 +3495,54 @@ fn spreadShown(m: *const box_mod.Multicol, r: Rect, y: i32) ?Rect {
         if (e >= b) break;
     }
     return out;
+}
+
+/// 64ths in pixels.
+fn toPx(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / seam.unit;
+}
+
+/// Pixels in 64ths, the nearest, held within 32 bits.
+fn toUnits(px: f32) i32 {
+    return seam.clampUnits(@round(@as(f64, px) * seam.unit));
+}
+
+/// Where a point (`px`, `py`), in pixels, seen through `turn` is on the
+/// plane it is seen of; null where nothing of it is seen there - the
+/// plane flattened to a line, or the point behind the eye (since 1.59).
+fn seenBack(turn: vector.Projective, px: f32, py: f32) ?[2]f32 {
+    const back = turn.invert() orelse return null;
+    const m = back.m;
+    const w = m[6] * px + m[7] * py + m[8];
+    if (w == 0 or w != w) return null;
+    const lx = (m[0] * px + m[1] * py + m[2]) / w;
+    const ly = (m[3] * px + m[4] * py + m[5]) / w;
+    // Seen there in front of the eye.
+    _ = turn.apply(.{ .x = lx, .y = ly }) orelse return null;
+    return .{ lx, ly };
+}
+
+/// Whether a point is in a polygon, filled by the nonzero rule or the
+/// even-odd one (since 1.59).
+fn inPolygon(points: []const [2]f32, x: f32, y: f32, evenodd: bool) bool {
+    if (points.len < 3) return false;
+    var winding: i32 = 0;
+    var crossed: u32 = 0;
+    var from = points[points.len - 1];
+    for (points) |to| {
+        defer from = to;
+        const side = (to[0] - from[0]) * (y - from[1]) - (x - from[0]) * (to[1] - from[1]);
+        if (from[1] <= y) {
+            if (to[1] > y and side > 0) {
+                winding += 1;
+                crossed += 1;
+            }
+        } else if (to[1] <= y and side < 0) {
+            winding -= 1;
+            crossed += 1;
+        }
+    }
+    return if (evenodd) crossed % 2 == 1 else winding != 0;
 }
 
 fn join(a: Rect, b: Rect) Rect {

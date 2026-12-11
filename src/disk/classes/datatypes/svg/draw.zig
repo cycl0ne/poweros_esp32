@@ -189,7 +189,17 @@
 //! **Conditions** (since 1.7): an element with `requiredExtensions` -
 //! none is had - or with a `systemLanguage` that names none of the
 //! user's languages is not drawn; in a `switch` the first element whose
-//! conditions hold is.
+//! conditions hold is. Since 1.18 XHTML's and MathML's namespaces are
+//! had, as Chrome has them, where a `foreignObject`'s content is drawn -
+//! html.library 1.59 there to draw it (`ext.DrawsForeign`) -, a list of
+//! nothing but those two (`extensionsNamed`); without it, none is, and a
+//! `switch`'s fallback is drawn.
+//!
+//! **`foreignObject`** (since 1.18) draws nothing here: a file whose
+//! drawn `foreignObject` holds something is drawn whole by html.library
+//! where it is there (`svg.zig`), and the files html.library hands back
+//! to be drawn hold them empty. One is chosen by a `switch` as any
+//! element that draws is.
 //!
 //! **Not drawn** where they are, nor anything in them: `defs`, and the
 //! elements drawn only where they are named - gradients, `symbol`,
@@ -203,9 +213,10 @@
 //! library itself on the machine, its module straight on the host; `cb`
 //! the same of css.library's.
 //! `ext` is what the picture reads besides: fonts by their families and
-//! their glyphs, the pictures of `data:` addresses, and the memory for
-//! a glyph the work block is too short for (`Without` has none of
-//! them).
+//! their glyphs, the pictures of `data:` addresses, the memory for
+//! a glyph the work block is too short for, and - since 1.18 - whether
+//! a `foreignObject`'s content is drawn (`DrawsForeign`), which
+//! `requiredExtensions` asks (`Without` has none of them).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -216,6 +227,10 @@ pub const data = @import("data.zig");
 /// An `image`'s address of a file: for an `ext` to find it.
 pub const address = @import("address.zig");
 pub const entity = @import("entity.zig");
+/// What a file whose `foreignObject` holds something is drawn by
+/// html.library with (since 1.18): for the datatype, and the host's
+/// tools, which do the same.
+pub const foreign = @import("foreign.zig");
 const values = @import("values.zig");
 /// The styles of the elements, worked out by css.library (since 1.9).
 pub const styles = @import("styles.zig");
@@ -383,7 +398,11 @@ fn meet(box: vector.Rect, other: vector.Rect) ?vector.Rect {
 }
 
 /// An `ext` of no fonts and no pictures: text and images are not drawn.
+/// A `foreignObject`'s content is not, unless `foreign` says so (since
+/// 1.18), as the tests have it.
 pub const Without = struct {
+    foreign: bool = false,
+
     pub fn OpenFace(_: *Without, _: [*:0]const u8, _: *const Want) ?*sdk.diskfont.OutlineFont {
         return null;
     }
@@ -405,6 +424,9 @@ pub const Without = struct {
     }
     pub fn UserLanguage(_: *Without, index: u32) ?[*:0]const u8 {
         return if (index == 0) "en" else null;
+    }
+    pub fn DrawsForeign(w: *Without) bool {
+        return w.foreign;
     }
     pub fn ShapeText(_: *Without, _: *sdk.truetype.Outline, _: []const u8, _: u32, _: u32, _: ?[*]const tts.Feature, _: *tts.ShapedRun) i32 {
         return tts.TTSERR_NOMEM;
@@ -1338,11 +1360,14 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             _ = p.vb.FillPath(p.canvas, p.path, &Matrix{}, &paint, vector.RULE_NONZERO);
         }
 
-        /// Whether `node`'s conditions hold: it asks for no extension -
-        /// none is had - and a `systemLanguage` names one of the user's
-        /// languages, or one of its dialects (`en` is `en-US`'s).
+        /// Whether `node`'s conditions hold: the extensions it asks for
+        /// are had (`extensionsHad`), and a `systemLanguage` names one of
+        /// the user's languages, or one of its dialects (`en` is
+        /// `en-US`'s).
         fn conditionsHold(p: *P, node: u32) bool {
-            if (p.doc.get(node, .requiredExtensions) != null) return false;
+            if (p.doc.get(node, .requiredExtensions)) |list| {
+                if (!extensionsNamed(list) or !p.ext.DrawsForeign()) return false;
+            }
             const list = p.doc.get(node, .systemLanguage) orelse return true;
             var tags = std.mem.tokenizeAny(u8, list, ",");
             while (tags.next()) |one| {
@@ -3908,8 +3933,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 return if (p.vb.PathBounds(p.path, &m, &box)) box else null;
             }
             if (tag == .text) return p.textBounds(node, delta, m, style, viewport);
-            if (tag == .image) {
-                // Its place, as a picture of its shape, unknown here, has it.
+            if (tag == .image or tag == .foreignObject) {
+                // Its place, as a picture of its shape, unknown here, has
+                // it - a `foreignObject`'s its box (since 1.18), as
+                // Chrome's `getBBox` has it.
                 const w = p.optionalLength(node, .width, .x, viewport) orelse return null;
                 const h = p.optionalLength(node, .height, .y, viewport) orelse return null;
                 if (!(w > 0) or !(h > 0)) return null;
@@ -3942,11 +3969,20 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             var all: ?vector.Rect = null;
             var child = first;
             while (child != none) : (child = if (single) none else p.doc.nodes[child].next) {
+                // What is not drawn, its conditions failing, has no place
+                // (since 1.18); a `switch`'s is its first child that
+                // could be drawn and holds them, as `drawFrom` chooses it -
+                // one not shown too, which then has none.
+                if (!p.conditionsHold(child)) continue;
+                const child_tag = p.doc.nodes[child].tag;
+                const chosen = tag == .@"switch" and drawable(child_tag);
                 const child_style = p.styleOf(child, inside, style);
-                if (!child_style.shown) continue;
+                if (!child_style.shown) {
+                    if (chosen) break;
+                    continue;
+                }
                 var at = content.then(p.ownTransform(child, inside, inner));
                 var child_inner = inner;
-                const child_tag = p.doc.nodes[child].tag;
                 if (child_tag == .symbol) {
                     if (!single) continue;
                     const view = p.viewportOf(child, node, inner) orelse continue;
@@ -3962,7 +3998,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                     continue;
                 }
                 all = unite(all, p.boundsIn(child, inside, at, &child_style, child_inner, depth + 1));
-                if (tag == .@"switch" and drawable(child_tag)) break;
+                if (chosen) break;
             }
             return all;
         }
@@ -5099,10 +5135,47 @@ fn alignmentShift(run: *const Run, which: Baseline) f32 {
     };
 }
 
-/// What can be drawn: what a `switch` chooses among.
+/// What can be drawn: what a `switch` chooses among - a `foreignObject`
+/// too (since 1.18), which draws nothing itself.
 fn drawable(tag: Tag) bool {
     return switch (tag) {
-        .g, .a, .@"switch", .svg, .path, .rect, .circle, .ellipse, .line, .polyline, .polygon, .use, .image, .text => true,
+        .g, .a, .@"switch", .svg, .path, .rect, .circle, .ellipse, .line, .polyline, .polygon, .use, .image, .text, .foreignObject => true,
         else => false,
     };
+}
+
+/// XHTML's and MathML's namespaces: the extensions a `requiredExtensions`
+/// may ask for, as Chrome has them.
+pub const xhtml_namespace = "http://www.w3.org/1999/xhtml";
+pub const mathml_namespace = "http://www.w3.org/1998/Math/MathML";
+
+/// Whether a `requiredExtensions` names only extensions there may be
+/// (since 1.18), as Chrome reads one: a list split at white space, at
+/// least one name in it, each XHTML's or MathML's namespace exactly.
+/// They are had where `ext.DrawsForeign` says so.
+pub fn extensionsNamed(list: []const u8) bool {
+    var names = std.mem.tokenizeAny(u8, list, " \t\r\n\x0c");
+    var any = false;
+    while (names.next()) |name| {
+        if (!std.mem.eql(u8, name, xhtml_namespace) and !std.mem.eql(u8, name, mathml_namespace)) return false;
+        any = true;
+    }
+    return any;
+}
+
+/// The `viewBox` a file's root is given where html.library draws it as a
+/// page (since 1.18; `svg.zig`), its root `width` and `height` made the
+/// page's: the box a root without one is scaled from, so the page is
+/// drawn as `intrinsic` - `boxed` false - or `intrinsicIn` would draw the
+/// file. Null where it has one, and where a root without one is drawn a
+/// unit a pixel.
+pub fn pageView(doc: *const Document, boxed: bool) ?vector.Rect {
+    if (doc.get(0, .viewBox) != null) return null;
+    if (boxed) {
+        const n = natural(doc);
+        if (n.width == null or n.height == null) return null;
+        return .{ .width = n.width.?, .height = n.height.? };
+    }
+    const own = intrinsic(doc);
+    return .{ .width = own.width, .height = own.height };
 }

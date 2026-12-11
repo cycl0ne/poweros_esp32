@@ -22,6 +22,31 @@
 //! - a `<use>` of a sprite's `<symbol>`, a gradient of another `<svg>` -
 //! is copied into a `<defs>` at the end, with what it holds, its
 //! attributes as they are (`Out.referenced`).
+//!
+//! **foreignObjects** (since 1.59; `Svg`). Each is written empty; one
+//! that is drawn - as Chrome 158 draws one: a part of the rendered tree,
+//! its conditions and those of what it is in holding - has its content
+//! laid out by the page as boxes of their own, placed by `svg_space`. A
+//! `<switch>` whose choice holds one - or is one svg.datatype would pass
+//! over, as an unknown element of SVG's: a `<math>` the HTML parser put
+//! there - is decided here and written as a `<g>` with that choice
+//! alone. An svg that draws one is drawn as SVG
+//! paints, in document order: the stretches of its graphics between its
+//! foreignObjects as slices - the file again with the graphics of the
+//! other stretches not displayed -, each foreignObject between them, and
+//! the opacity, blending and isolation of a group around one drawn by the
+//! page around them, taken out of the slices. Without one, the file is
+//! written as before 1.59, but for those switches. A foreignObject's `width`, `height` and
+//! `text-overflow` attributes are hints, as an outermost `<svg>`'s width
+//! and height are (`hintsOf`).
+//!
+//! Not yet: a graphic blended (`mix-blend-mode`) in a slice blends with
+//! what that slice draws alone, a slice being a picture of its own; a
+//! group's clip, mask and filter (`clip-path`, `mask`, `filter`) are
+//! drawn in each slice of what it holds apart, and do not reach the
+//! foreignObjects in it; past `Svg.max_slices` slices, all the graphics
+//! are drawn first and the foreignObjects after them, out of SVG's
+//! order.
 
 const std = @import("std");
 const mem = std.mem;
@@ -31,6 +56,7 @@ const css = sdk.css;
 
 const tree = @import("../tree.zig");
 const memory_mod = @import("../memory.zig");
+const box_mod = @import("box.zig");
 
 const Node = tree.Node;
 const Memory = memory_mod.Memory;
@@ -39,7 +65,8 @@ const List = memory_mod.List;
 
 /// The presentation attributes SVG 1.1 and 2 have, which svg.datatype
 /// reads (`styles.zig`'s `hint_names`): each the property it is a hint
-/// of, by the same name.
+/// of, by the same name. `pointer-events` too (since 1.59), which only
+/// the page reads, where it finds what a point hits.
 const presentation = [_][]const u8{
     "fill",                        "fill-opacity",        "fill-rule",               "stroke",
     "stroke-width",                "stroke-opacity",      "stroke-linecap",          "stroke-linejoin",
@@ -55,7 +82,7 @@ const presentation = [_][]const u8{
     "alignment-baseline",          "baseline-shift",      "writing-mode",            "text-rendering",
     "font-variant",                "font-stretch",        "font-variation-settings", "font-optical-sizing",
     "kerning",                     "direction",           "unicode-bidi",            "text-orientation",
-    "glyph-orientation-vertical",  "transform-origin",
+    "glyph-orientation-vertical",  "transform-origin",    "pointer-events",
 };
 
 pub const max_hints = 24;
@@ -63,9 +90,13 @@ pub const max_hints = 24;
 /// The hints an SVG element's presentation attributes give the cascade
 /// - `xml:space` as `white-space` -, as many as `into` holds; the
 /// outermost `<svg>`'s `width` and `height` too, as Blink maps them onto
-/// its box's.
+/// its box's - one straight in a `<foreignObject>` is outermost too
+/// (since 1.59) -, and a `<foreignObject>`'s `width`, `height` and
+/// `text-overflow` (since 1.59), as Blink maps them: its `x` and `y`
+/// are its attributes alone.
 pub fn hintsOf(node: *const Node, into: *[max_hints]css.Hint) usize {
-    const outer = tree.isNamed(node, tree.NS_SVG, "svg") and (node.parent == null or node.parent.?.space != tree.NS_SVG);
+    const outer = tree.isNamed(node, tree.NS_SVG, "svg") and (node.parent == null or node.parent.?.space != tree.NS_SVG or tree.isNamed(node.parent.?, tree.NS_SVG, "foreignObject"));
+    const foreign = tree.isNamed(node, tree.NS_SVG, "foreignObject");
     var n: usize = 0;
     for (tree.attributesOf(node)) |*a| {
         if (n == into.len) break;
@@ -78,7 +109,9 @@ pub fn hintsOf(node: *const Node, into: *[max_hints]css.Hint) usize {
             continue;
         }
         if (a.space != tree.NS_NONE) continue;
-        if (outer and (mem.eql(u8, name, "width") or mem.eql(u8, name, "height"))) {
+        if ((outer or foreign) and (mem.eql(u8, name, "width") or mem.eql(u8, name, "height")) or
+            foreign and mem.eql(u8, name, "text-overflow"))
+        {
             into[n] = .{ .name = a.name, .value = a.value, .length = a.length };
             n += 1;
             continue;
@@ -116,6 +149,9 @@ pub const Out = struct {
     /// slices of the page's attributes.
     ids: List([]const u8) = .{},
     named: List([]const u8) = .{},
+    /// Where the last start tag's `style` attribute ends, before its
+    /// closing quote; 0 where it has none (since 1.59).
+    style_end: usize = 0,
 
     pub fn deinit(o: *Out) void {
         o.bytes.deinit(o.memory);
@@ -172,7 +208,16 @@ pub const Out = struct {
     /// effects and the namespaces' declarations, and its computed
     /// properties (`style` null: its attributes alone, `style` too).
     pub fn open(o: *Out, node: *const Node, style: ?*const css.Style, parent: ?*const css.Style, root: bool) Error!void {
-        const name = tree.nameOf(node);
+        return o.openAs(node, tree.nameOf(node), style, parent, root, false);
+    }
+
+    /// The same, the element named `name` - a `<switch>` decided here
+    /// written as a `<g>` (`Svg`) -, its conditional processing
+    /// attributes left out where `chosen` (since 1.59). Where its
+    /// `style` attribute's closing quote is written is kept in
+    /// `style_end`.
+    fn openAs(o: *Out, node: *const Node, name: []const u8, style: ?*const css.Style, parent: ?*const css.Style, root: bool, chosen: bool) Error!void {
+        o.style_end = 0;
         try o.raw("<");
         try o.raw(name);
         if (root) try o.raw(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
@@ -183,6 +228,7 @@ pub const Out = struct {
                 tree.NS_NONE => {
                     if (style != null and mem.eql(u8, local, "style")) continue;
                     if (root and isEffect(local)) continue;
+                    if (chosen and isConditional(local)) continue;
                     try o.raw(" ");
                     try o.raw(local);
                 },
@@ -214,7 +260,12 @@ pub const Out = struct {
             }
             const before = o.bytes.len;
             try o.declarations(node, s, parent, root);
-            if (o.bytes.len == before and own == null) o.bytes.len = mark else try o.raw("\"");
+            if (o.bytes.len == before and own == null) {
+                o.bytes.len = mark;
+            } else {
+                o.style_end = o.bytes.len;
+                try o.raw("\"");
+            }
         }
         try o.raw(">");
     }
@@ -318,13 +369,7 @@ pub const Out = struct {
 
     /// The file as a `data:` address, in base64; the caller frees it.
     pub fn address(o: *Out) Error![]u8 {
-        const head = "data:image/svg+xml;base64,";
-        const encoder = std.base64.standard.Encoder;
-        const body = o.bytes.items();
-        const out = o.memory.alloc(u8, head.len + encoder.calcSize(body.len)) orelse return error.OutOfMemory;
-        @memcpy(out[0..head.len], head);
-        _ = encoder.encode(out[head.len..], body);
-        return out;
+        return addressOf(o.memory, o.bytes.items());
     }
 
     // --- the properties ----------------------------------------------------
@@ -549,6 +594,505 @@ pub const Out = struct {
         if (f.style.kind == .oblique and f.style.angle_given) try o.print(" {d}deg", .{f.style.angle});
     }
 };
+
+/// One inline `<svg>` written out as the builder walks what it holds
+/// (since 1.59), its drawn `<foreignObject>`s found on the way and what
+/// it draws around them cut into slices.
+///
+/// The walk: `init` with the root; for each element under it `admits`,
+/// before it is styled - false: neither it nor what it holds is styled
+/// or written, and the walk passes over it -; the element styled,
+/// `enter`; when the walk leaves it, `leave`; its text `text`. `enter`
+/// gives `.foreign` for a drawn foreignObject: the builder makes its box
+/// and the boxes of what it holds, which this walk passes over, then
+/// calls `leave` for it. `finish` at the end.
+///
+/// **Which foreignObjects are drawn**, as Chrome 158 draws them: those
+/// that are a part of the rendered tree - each element they are in an
+/// `<svg>`, `<g>`, `<a>` or `<switch>`, none of them nor they `display:
+/// none` (`display: contents` on the foreignObject too), the
+/// conditional processing attributes of each holding (`conditionsHold`)
+/// -, and in a `<switch>` its first child of SVG's that holds them,
+/// whatever its `display`. One in a `<defs>`, `<symbol>`, `<pattern>`,
+/// `<mask>`, `<clipPath>`, `<marker>`, `<text>`, a shape, `<title>`,
+/// `<desc>`, `<metadata>` or `<view>` is not, and what a `<use>` draws
+/// of one draws nothing of it. A `<switch>` whose choice holds one, or
+/// is no element svg.datatype draws (`isGraphic`, a foreignObject) -
+/// which it would pass over for the next -, is decided here, not by
+/// svg.datatype: written as a `<g>` with that child alone, its
+/// conditional processing attributes left out. Every
+/// foreignObject is written empty.
+///
+/// **Slices.** Where it has drawn foreignObjects, the svg is drawn as
+/// SVG paints, in document order: each foreignObject one item between
+/// the graphics before and after it (`Written.items`). The graphics of
+/// a stretch of document order between two foreignObjects - or before
+/// the first, after the last, or where a group around one begins or
+/// ends - are a slice: the whole file with each graphic of the other
+/// stretches wrapped in a `<g style="display:none">` (wrapping, not
+/// hiding the graphic itself, keeps a `<use>` of it drawing); a stretch
+/// without graphics has none. An element that holds a foreignObject and
+/// is less opaque, blended or isolated is drawn as a group by the page
+/// (`.open`, `.close`) around what it holds, and has its `opacity`,
+/// `mix-blend-mode` and `isolation` undone in the slices. Past
+/// `max_slices` slices, all graphics are one slice - the whole file -
+/// drawn first, the foreignObjects after it in their groups.
+pub const Svg = struct {
+    out: Out,
+    root: *const Node,
+    /// The user's languages (`init`).
+    languages: []const u8,
+    /// The elements open, the root first.
+    frames: List(Frame) = .{},
+    /// The SVG elements open but the root, as `ancestors` gives them.
+    chain: List(box_mod.SvgAncestor) = .{},
+    /// The root and every element written straight into a group drawn,
+    /// in document order.
+    records: List(Record) = .{},
+    /// How many foreignObjects `enter` gave `.foreign` for.
+    foreigns: u32 = 0,
+    whole: ?[]u8 = null,
+    slices: List([]u8) = .{},
+    items: List(Item) = .{},
+
+    /// The most slices an svg is cut into: past it, all its graphics
+    /// are drawn first, its foreignObjects after them.
+    pub const max_slices = 8;
+
+    pub const Entered = enum {
+        /// Written; what it holds is walked.
+        written,
+        /// A drawn foreignObject: written empty; what it holds is the
+        /// builder's (`ancestors`).
+        foreign,
+    };
+
+    /// What `finish` gives: the walk's, given back with `deinit`.
+    pub const Written = struct {
+        /// The whole file as a `data:` address: every graphic drawn,
+        /// every foreignObject empty - the svg box's `picture`.
+        whole: []u8,
+        /// What the svg draws, in order (`box.SvgItem`), where it has
+        /// drawn foreignObjects; empty where it has none.
+        items: []const Item = &.{},
+    };
+
+    pub const Item = union(enum) {
+        /// A stretch of the graphics as a `data:` address: the file with
+        /// the graphics of the other stretches not drawn. `whole` itself
+        /// past `max_slices`.
+        slice: []u8,
+        /// The foreignObject `enter` gave `.foreign` for this many times
+        /// before it, counted from 0.
+        foreign: u32,
+        /// An element that holds foreignObjects, as `enter` was given
+        /// its style: what follows, up to the `close` that matches it,
+        /// drawn as one group of its opacity, `mix-blend-mode` and
+        /// `isolation`.
+        open: *const css.Style,
+        close,
+    };
+
+    const none = std.math.maxInt(u32);
+
+    const Frame = struct {
+        node: *const Node,
+        /// What it holds may be drawn: it is a group drawn
+        /// (`isGroup`), in one.
+        group: bool = false,
+        /// A drawn foreignObject.
+        foreign: bool = false,
+        /// A `<switch>` drawn: its child drawn, the first of SVG's whose
+        /// conditions hold, or null; decided here where that holds a
+        /// foreignObject or is none svg.datatype draws, and written as
+        /// a `<g>`.
+        switching: bool = false,
+        chosen: ?*const Node = null,
+        decided: bool = false,
+        /// Its record, or `none`.
+        record: u32 = none,
+    };
+
+    const Record = struct {
+        style: *const css.Style,
+        /// The record of the group it is in; `none` for the root's.
+        parent: u32,
+        /// Its bytes in the file, and where its `style` attribute ends.
+        start: usize,
+        end: usize = 0,
+        style_end: usize,
+        /// A graphic, which a slice of another stretch wraps.
+        graphic: bool,
+        /// A group less opaque, blended or isolated.
+        effects: bool,
+        /// It holds a drawn foreignObject.
+        holds: bool = false,
+        /// The foreignObject's number, or `none`.
+        foreign: u32 = none,
+        /// The slice it is drawn in, or `none`.
+        stretch: u32 = none,
+    };
+
+    /// `root`, styled `style`, begun. `languages`: the user's, by
+    /// commas, most wanted first, which `systemLanguage` is held
+    /// against (`seam.Settings.languages`).
+    pub fn init(memory: Memory, root: *const Node, style: *const css.Style, languages: []const u8) Error!Svg {
+        var s = Svg{ .out = .{ .memory = memory }, .root = root, .languages = languages };
+        errdefer s.deinit();
+        try s.out.open(root, style, null, true);
+        try s.records.append(memory, .{ .style = style, .parent = none, .start = 0, .style_end = 0, .graphic = false, .effects = false });
+        // A root whose conditions do not hold draws nothing.
+        try s.frames.append(memory, .{ .node = root, .group = conditionsHold(root, languages), .record = 0 });
+        return s;
+    }
+
+    pub fn deinit(s: *Svg) void {
+        const memory = s.out.memory;
+        if (s.whole) |w| memory.free(u8, w);
+        for (s.slices.items()) |one| memory.free(u8, one);
+        s.slices.deinit(memory);
+        s.items.deinit(memory);
+        s.records.deinit(memory);
+        s.chain.deinit(memory);
+        s.frames.deinit(memory);
+        s.out.deinit();
+    }
+
+    fn top(s: *const Svg) Frame {
+        return s.frames.items()[s.frames.len - 1];
+    }
+
+    /// Whether `node`, an element in the element entered last, is
+    /// styled and written: one of SVG's but a `<style>`, not in a
+    /// foreignObject, and in a `<switch>` decided here its choice.
+    pub fn admits(s: *Svg, node: *const Node) bool {
+        if (!isWritten(node) or !holdsWritten(node.parent.?)) return false;
+        const up = s.top();
+        return !up.decided or up.node != node.parent or node == up.chosen;
+    }
+
+    /// An element `admits` let in, styled `style` in its parent's
+    /// `parent`: `.foreign` where it is a foreignObject drawn.
+    pub fn enter(s: *Svg, node: *const Node, style: *const css.Style, parent: *const css.Style) Error!Entered {
+        const memory = s.out.memory;
+        const up = s.top();
+        const display = style.box.display.box;
+        // In a group drawn, its conditions holding - a switch's choice
+        // alone in a switch -, not `display: none`.
+        const in_group = up.group and up.node == node.parent;
+        const holds = if (up.switching) node == up.chosen else conditionsHold(node, s.languages);
+        const drawn = in_group and holds and display != .none;
+        var frame = Frame{ .node = node };
+        frame.foreign = drawn and display != .contents and tree.isNamed(node, tree.NS_SVG, "foreignObject");
+        frame.group = drawn and isGroup(node);
+        if (frame.group and tree.isNamed(node, tree.NS_SVG, "switch")) {
+            frame.switching = true;
+            frame.chosen = choiceOf(node, s.languages);
+            // svg.datatype chooses as Chrome does but for an element it
+            // does not draw - a `<math>`, a `<title>` -, which Chrome
+            // chooses and draws nothing of.
+            frame.decided = if (frame.chosen) |c| holdsForeign(c) or !isGraphic(c) else false;
+        }
+        const start = s.out.bytes.len;
+        try s.out.openAs(node, if (frame.decided) "g" else tree.nameOf(node), style, parent, false, up.decided);
+        if (in_group) {
+            frame.record = @intCast(s.records.len);
+            try s.records.append(memory, .{
+                .style = style,
+                .parent = up.record,
+                .start = start,
+                .style_end = s.out.style_end,
+                .graphic = isGraphic(node),
+                .effects = frame.group and hasEffects(style),
+                .foreign = if (frame.foreign) s.foreigns else none,
+            });
+        }
+        try s.frames.append(memory, frame);
+        try s.chain.append(memory, .{ .node = node, .style = style });
+        if (!frame.foreign) return .written;
+        s.foreigns += 1;
+        // Each group it is in holds it.
+        const records = s.records.items();
+        var at = up.record;
+        while (at != none and !records[at].holds) : (at = records[at].parent) records[at].holds = true;
+        return .foreign;
+    }
+
+    pub fn leave(s: *Svg, node: *const Node) Error!void {
+        const frame = s.frames.pop().?;
+        _ = s.chain.pop();
+        if (frame.decided) try s.out.raw("</g>") else try s.out.close(node);
+        if (frame.record != none) s.records.items()[frame.record].end = s.out.bytes.len;
+    }
+
+    pub fn text(s: *Svg, node: *const Node) Error!void {
+        if (holdsWritten(node.parent.?)) try s.out.characters(node);
+    }
+
+    /// The SVG elements open between the root and the foreignObject
+    /// `enter` gave `.foreign` for last, outermost first, each with the
+    /// style `enter` was given: good until the next `enter` or `leave`.
+    pub fn ancestors(s: *Svg) []const box_mod.SvgAncestor {
+        const all = s.chain.items();
+        return if (s.top().foreign) all[0 .. all.len - 1] else all;
+    }
+
+    /// The file finished: what it names outside the root copied in, and
+    /// where it has drawn foreignObjects, its slices.
+    pub fn finish(s: *Svg) Error!Written {
+        try s.out.referenced(topOf(s.root));
+        try s.out.close(s.root);
+        s.whole = try s.out.address();
+        if (s.foreigns > 0) try s.cut();
+        return .{ .whole = s.whole.?, .items = s.items.items() };
+    }
+
+    /// What is drawn in order, before its slices are made.
+    const Step = union(enum) { slice: u32, foreign: u32, open: *const css.Style, close };
+
+    /// The items: the graphics given their stretches, the groups that
+    /// hold foreignObjects opened and closed around what they hold.
+    fn cut(s: *Svg) Error!void {
+        const memory = s.out.memory;
+        var steps: List(Step) = .{};
+        defer steps.deinit(memory);
+        var count = try s.plan(&steps, true);
+        if (count > max_slices) {
+            // All in one, the foreignObjects after it.
+            steps.clear();
+            count = try s.plan(&steps, false);
+            try s.items.append(memory, .{ .slice = s.whole.? });
+        } else {
+            var j: u32 = 0;
+            while (j < count) : (j += 1) {
+                const one = try s.sliceOf(j);
+                s.slices.append(memory, one) catch |err| {
+                    memory.free(u8, one);
+                    return err;
+                };
+            }
+        }
+        for (steps.items()) |step| try s.items.append(memory, switch (step) {
+            .slice => |j| .{ .slice = s.slices.items()[j] },
+            .foreign => |i| .{ .foreign = i },
+            .open => |style| .{ .open = style },
+            .close => .close,
+        });
+    }
+
+    /// The steps, `sliced` with the stretches of graphics between them;
+    /// how many stretches have graphics.
+    fn plan(s: *Svg, steps: *List(Step), sliced: bool) Error!u32 {
+        const memory = s.out.memory;
+        const records = s.records.items();
+        // The groups open that hold foreignObjects, the root first.
+        var open: List(u32) = .{};
+        defer open.deinit(memory);
+        try open.append(memory, 0);
+        var count: u32 = 0;
+        var graphics = false;
+        for (records[1..], 1..) |*r, i| {
+            // What a graphic holds is drawn with it.
+            if (!records[r.parent].holds) continue;
+            while (open.last().? != r.parent) {
+                const done = open.pop().?;
+                if (!records[done].effects) continue;
+                try s.endStretch(steps, &count, &graphics);
+                try steps.append(memory, .close);
+            }
+            if (r.foreign != none) {
+                try s.endStretch(steps, &count, &graphics);
+                try steps.append(memory, .{ .foreign = r.foreign });
+            } else if (r.holds) {
+                if (r.effects) {
+                    try s.endStretch(steps, &count, &graphics);
+                    try steps.append(memory, .{ .open = r.style });
+                }
+                try open.append(memory, @intCast(i));
+            } else if (r.graphic and sliced) {
+                r.stretch = count;
+                graphics = true;
+            }
+        }
+        while (open.len > 1) {
+            const done = open.pop().?;
+            if (!records[done].effects) continue;
+            try s.endStretch(steps, &count, &graphics);
+            try steps.append(memory, .close);
+        }
+        try s.endStretch(steps, &count, &graphics);
+        return count;
+    }
+
+    fn endStretch(s: *Svg, steps: *List(Step), count: *u32, graphics: *bool) Error!void {
+        if (!graphics.*) return;
+        try steps.append(s.out.memory, .{ .slice = count.* });
+        count.* += 1;
+        graphics.* = false;
+    }
+
+    /// Slice `j` as a `data:` address: the file with the graphics of the
+    /// other stretches wrapped in a group not displayed, and the groups
+    /// the page draws given none of their effects.
+    fn sliceOf(s: *Svg, j: u32) Error![]u8 {
+        const memory = s.out.memory;
+        const whole = s.out.bytes.items();
+        var bytes: List(u8) = .{};
+        defer bytes.deinit(memory);
+        try bytes.reserve(memory, whole.len + whole.len / 4);
+        var from: usize = 0;
+        for (s.records.items()[1..]) |r| {
+            if (r.holds and r.effects) {
+                // Its effects are in its style attribute, always written
+                // where it has any.
+                if (r.style_end == 0) continue;
+                try bytes.appendSlice(memory, whole[from..r.style_end]);
+                from = r.style_end;
+                const box = r.style.box;
+                if (box.opacity != 1) try bytes.appendSlice(memory, ";opacity:1!important");
+                if (box.mix_blend_mode != .normal) try bytes.appendSlice(memory, ";mix-blend-mode:normal!important");
+                if (box.isolation != .auto) try bytes.appendSlice(memory, ";isolation:auto!important");
+            } else if (r.stretch != none and r.stretch != j) {
+                try bytes.appendSlice(memory, whole[from..r.start]);
+                try bytes.appendSlice(memory, "<g style=\"display:none\">");
+                try bytes.appendSlice(memory, whole[r.start..r.end]);
+                try bytes.appendSlice(memory, "</g>");
+                from = r.end;
+            }
+        }
+        try bytes.appendSlice(memory, whole[from..]);
+        return addressOf(memory, bytes.items());
+    }
+};
+
+/// Bytes as a `data:` address of an SVG file, in base64; the caller
+/// frees it.
+fn addressOf(memory: Memory, body: []const u8) Error![]u8 {
+    const head = "data:image/svg+xml;base64,";
+    const encoder = std.base64.standard.Encoder;
+    const out = memory.alloc(u8, head.len + encoder.calcSize(body.len)) orelse return error.OutOfMemory;
+    @memcpy(out[0..head.len], head);
+    _ = encoder.encode(out[head.len..], body);
+    return out;
+}
+
+/// The elements a foreignObject in them is drawn in, as in a group:
+/// `<svg>`, `<g>`, `<a>`, `<switch>`.
+fn isGroup(node: *const Node) bool {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_SVG) return false;
+    const name = tree.nameOf(node);
+    for ([_][]const u8{ "svg", "g", "a", "switch" }) |one| {
+        if (mem.eql(u8, name, one)) return true;
+    }
+    return false;
+}
+
+/// The elements svg.datatype draws by themselves, where they are: the
+/// shapes, `<text>`, `<image>`, `<use>` and the groups.
+fn isGraphic(node: *const Node) bool {
+    if (isGroup(node)) return true;
+    const name = tree.nameOf(node);
+    for ([_][]const u8{ "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "image", "use" }) |one| {
+        if (mem.eql(u8, name, one)) return true;
+    }
+    return false;
+}
+
+/// Whether a group is drawn as one by the page where it holds a
+/// foreignObject: less opaque, blended or isolated.
+fn hasEffects(style: *const css.Style) bool {
+    const b = style.box;
+    return b.opacity != 1 or b.mix_blend_mode != .normal or b.isolation != .auto;
+}
+
+/// Whether `node` is a foreignObject, or a group that holds one in its
+/// groups.
+fn holdsForeign(node: *const Node) bool {
+    if (tree.isNamed(node, tree.NS_SVG, "foreignObject")) return true;
+    if (!isGroup(node)) return false;
+    var at = node.first;
+    while (at) |n| {
+        if (tree.isNamed(n, tree.NS_SVG, "foreignObject")) return true;
+        if (isGroup(n) and n.first != null) {
+            at = n.first;
+            continue;
+        }
+        // The next: a sibling, or one of a group's above.
+        var up: *const Node = n;
+        at = null;
+        while (up != node) : (up = up.parent.?) {
+            if (up.next) |next| {
+                at = next;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/// A `<switch>`'s child drawn, as Chrome 158 chooses it: its first child
+/// of SVG's whose conditions hold, whatever its `display` and whether
+/// or not it is one that draws; text and elements of other namespaces
+/// passed over. Null where none.
+pub fn choiceOf(node: *const Node, languages: []const u8) ?*const Node {
+    var at = node.first;
+    while (at) |n| : (at = n.next) {
+        if (n.kind != tree.ELEMENT or n.space != tree.NS_SVG) continue;
+        if (conditionsHold(n, languages)) return n;
+    }
+    return null;
+}
+
+/// The namespaces `requiredExtensions` may name as Chrome 158 has them:
+/// XHTML's and MathML's.
+const extensions = [_][]const u8{ "http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML" };
+
+const space_characters = " \t\n\r\x0C";
+
+/// Whether an element's conditional processing attributes hold (SVG 2's
+/// 5.7, as Chrome 158 has them): `requiredExtensions` none, or a list
+/// of XHTML's and MathML's namespaces - their addresses exactly -, an
+/// empty one not; `systemLanguage` none, or a list by commas of which a
+/// language's primary subtag is one of `languages`', in any case, an
+/// empty one not; `requiredFeatures` whatever it says (since 1.59).
+pub fn conditionsHold(node: *const Node, languages: []const u8) bool {
+    if (tree.attributeValue(node, "requiredExtensions")) |list| {
+        var words = mem.tokenizeAny(u8, list, space_characters);
+        var any = false;
+        while (words.next()) |word| {
+            if (!mem.eql(u8, word, extensions[0]) and !mem.eql(u8, word, extensions[1])) return false;
+            any = true;
+        }
+        if (!any) return false;
+    }
+    const list = tree.attributeValue(node, "systemLanguage") orelse return true;
+    var tags = mem.splitScalar(u8, list, ',');
+    while (tags.next()) |tag| {
+        if (speaks(languages, mem.trim(u8, tag, space_characters))) return true;
+    }
+    return false;
+}
+
+/// Whether one of `languages` - by commas - has `tag`'s primary subtag.
+fn speaks(languages: []const u8, tag: []const u8) bool {
+    const wanted = primarySubtag(tag);
+    if (wanted.len == 0) return false;
+    var own = mem.splitScalar(u8, languages, ',');
+    while (own.next()) |one| {
+        if (std.ascii.eqlIgnoreCase(primarySubtag(mem.trim(u8, one, space_characters)), wanted)) return true;
+    }
+    return false;
+}
+
+fn primarySubtag(tag: []const u8) []const u8 {
+    return tag[0 .. mem.indexOfScalar(u8, tag, '-') orelse tag.len];
+}
+
+/// The conditional processing attributes, left out of a `<switch>`'s
+/// choice that is written in a `<g>`.
+fn isConditional(name: []const u8) bool {
+    return mem.eql(u8, name, "requiredExtensions") or mem.eql(u8, name, "systemLanguage") or mem.eql(u8, name, "requiredFeatures");
+}
 
 /// The most elements outside the subtree copied in for its references.
 pub const max_referenced = 64;

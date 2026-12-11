@@ -47,7 +47,9 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # 21, video and sound in a page: webvtt's parsing tests (data: cue
 # text and whole files, src/disk/libs/html/engine/tests/webvtt.zig) and
 # its reftests of cues over a film, with the films of /media/ and the
-# scripts of /common/ they load.
+# scripts of /common/ they load. Row 22, SVG's foreignObject laid out:
+# svg/extensibility's reftests, and the two files of svg/render's
+# reftests that blend into a foreignObject.
 paths="
 /LICENSE.md
 /css/support/
@@ -145,6 +147,9 @@ paths="
 /webvtt/
 /media/
 /common/
+/svg/extensibility/
+/svg/render/reftests/blending-svg-foreign-object.html
+/svg/render/reftests/blending-svg-foreign-object-ref.html
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)

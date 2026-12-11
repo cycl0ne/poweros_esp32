@@ -615,7 +615,9 @@ pub const HPA_Dummy = utility.TAG_USER + 0x61740;
 pub const HPA_Screen = HPA_Dummy + 1;
 /// `*const FetchHook`: how what the page names is fetched. Without it,
 /// nothing is: a picture is then shown as one that cannot be had, by
-/// its `alt` text.
+/// its `alt` text. A `data:` address's picture, which holds its bytes,
+/// is made without it all the same (since 1.59) - an inline `svg`'s
+/// drawing among them.
 pub const HPA_Fetch = HPA_Dummy + 2;
 /// `[*:0]const u8`: a style sheet of the user's, in CSS, between the
 /// system's and the page's: what the user wants every page to have.

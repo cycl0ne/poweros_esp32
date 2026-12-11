@@ -42,6 +42,15 @@ const pixels = _page.pixels;
 /// `line-clamp` hides are none. The edges fall on whole pixels as a
 /// browser puts them when it draws.
 ///
+/// Since 1.59 a box a transform moves - its own or one of a box it is
+/// in: `transform`, `translate`, `rotate`, `scale`, a `perspective` it
+/// is seen through - is where it is drawn: the box round its turned
+/// corners, as Chrome's `getBoundingClientRect` has it. So is what a
+/// `<foreignObject>` holds, and the foreignObject: through its
+/// `<svg>`'s `viewBox` and `preserveAspectRatio`, the nested `<svg>`s
+/// and the transforms of the elements it is in - `transform="rotate(30)"`
+/// on a `<g>` turns its box as `rotate(30deg)` would.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
@@ -70,7 +79,7 @@ const pixels = _page.pixels;
 pub fn NodeBox(hb: *HTMLBase, page: *html.Page, node: *const html.Node, box: *graphics.Rect) bool {
     _ = hb;
     const h = _page.heldOf(page);
-    const r = h.page.nodeBox(node) orelse return false;
+    const r = h.page.nodeSeenBox(node) orelse return false;
     box.* = .{
         .min_x = pixels(r.x),
         .min_y = pixels(r.y),

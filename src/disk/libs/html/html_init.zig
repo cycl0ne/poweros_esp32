@@ -274,7 +274,17 @@ pub const LIBRARY_VERSION = 1;
 /// css.library 1.31's StyleCue and by the file's own; `<track
 /// default>`; a video's width and height attributes its size; an
 /// overline above the text's top as Blink draws it.
-pub const LIBRARY_REVISION = 58;
+/// 59: SVG's `<foreignObject>` laid out and drawn as Chrome does it:
+/// its HTML and MathML a block flow root of its width and height in
+/// user units, placed through its svg's viewBox, preserveAspectRatio,
+/// transforms and nested viewports, painted in document order between
+/// the svg's graphics with their opacity and blending, hit and measured
+/// (NodeBox, as getBoundingClientRect) through those transforms and CSS
+/// ones; `switch` with requiredExtensions and systemLanguage held
+/// against the user's languages; a page whose root is SVG's `svg` lays
+/// no ground; a page without HPA_Fetch still makes its `data:` pictures,
+/// so svg.datatype 1.18 hands a file's foreignObjects to it.
+pub const LIBRARY_REVISION = 59;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

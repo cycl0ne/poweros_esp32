@@ -58,7 +58,10 @@ const Held = _page.Held;
 /// The pictures its `<img>` elements and its backgrounds name are
 /// fetched through the same hook as `LayoutPage` first lays them out or
 /// paints them, made pictures by datatypes.library - any kind it reads,
-/// from the bytes -, and kept with the page until `DisposePage`.
+/// from the bytes -, and kept with the page until `DisposePage`. A
+/// `data:` address's picture is read without the hook, and since 1.59
+/// made on a page that has none too, an inline `svg`'s drawing among
+/// them.
 ///
 /// Since 1.58, made with `HPA_Media`, the page plays the films and
 /// sounds its `<video>` and `<audio>` elements name - `src`, else the
@@ -89,7 +92,12 @@ const Held = _page.Held;
 /// gives no background, it is drawn on the `Canvas` colour of its
 /// root's scheme, as a browser draws it: white on a page that names no
 /// scheme, the palette's dark `Canvas` on one that allows a dark scheme
-/// (`color-scheme: light dark`) for a user who prefers it.
+/// (`color-scheme: light dark`) for a user who prefers it. Since 1.59 a
+/// page whose root element is SVG's `<svg>` - an SVG file read with
+/// `HTMLA_XML`, as svg.datatype 1.18 draws one whose `<foreignObject>`s
+/// hold something - has no canvas of its own: `DrawPage` leaves what
+/// it does not draw as the RastPort holds it, the root's own background
+/// drawn still.
 ///
 /// The page has a time, from timer.device's E-clock, in seconds since
 /// it was made: its CSS animations begin as their elements are first
@@ -225,6 +233,9 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .reduced_motion = h.reduced_motion,
             // Styled on every core (since 1.57).
             .workers = _page.workers(h),
+            // What SVG's `systemLanguage` is matched against (since
+            // 1.59).
+            .languages = _page.languages(h),
         },
         .user_sheet = h.user_sheet,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,

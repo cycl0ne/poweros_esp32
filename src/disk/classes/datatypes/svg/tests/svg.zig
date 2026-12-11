@@ -21,6 +21,9 @@ const document = @import("../document.zig");
 const drawing = @import("../draw.zig");
 const data = @import("../data.zig");
 const entity = @import("../entity.zig");
+const foreign = @import("../foreign.zig");
+const html = sdk.html;
+const engine = @import("html");
 const truetype = sdk.truetype;
 const css = sdk.css;
 const tts = sdk.truetypeshaping;
@@ -42,6 +45,7 @@ test {
     _ = @import("../loops.zig");
     _ = data;
     _ = @import("../address.zig");
+    _ = foreign;
     _ = document;
     _ = drawing;
 }
@@ -494,6 +498,147 @@ test "a nested svg clips what it draws to its viewport, unless its overflow is v
     try rig.close();
 }
 
+test "requiredExtensions: XHTML's and MathML's namespaces had where a foreignObject's content is drawn, as Chrome has them (1.18)" {
+    const XH = drawing.xhtml_namespace;
+    const MM = drawing.mathml_namespace;
+    // Chrome 158's cases (t08): every name one of the two, at least one.
+    const cases = [_]struct { list: []const u8, named: bool }{
+        .{ .list = XH, .named = true },
+        .{ .list = MM, .named = true },
+        .{ .list = XH ++ " " ++ MM, .named = true },
+        .{ .list = "  " ++ XH ++ "  ", .named = true },
+        .{ .list = "\t" ++ XH ++ "\n", .named = true },
+        .{ .list = "http://example.com/unknown", .named = false },
+        .{ .list = "", .named = false },
+        .{ .list = " ", .named = false },
+        .{ .list = XH ++ " http://example.com/x", .named = false },
+        .{ .list = "HTTP://WWW.W3.ORG/1999/XHTML", .named = false },
+        .{ .list = "http://www.w3.org/2000/svg", .named = false },
+        .{ .list = XH ++ "," ++ MM, .named = false },
+    };
+    for (cases) |case| try testing.expectEqual(case.named, drawing.extensionsNamed(case.list));
+
+    const rig = try Rig.open();
+    var pens: [40 * 10]Pen = undefined;
+    // A switch whose first child asks for XHTML: the foreignObject where
+    // its content is drawn - nothing drawn here -, the fallback without
+    // (D2a). Outside a switch the same: a rect asking for MathML drawn
+    // where they are had, one asking for another never; one asking for
+    // nothing always.
+    const file =
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="40" height="10">
+        \\  <switch><foreignObject width="10" height="10" requiredExtensions="http://www.w3.org/1999/xhtml"/><rect width="10" height="10" fill="#f00"/></switch>
+        \\  <rect x="10" width="10" height="10" fill="#00f" requiredExtensions="http://www.w3.org/1998/Math/MathML"/>
+        \\  <rect x="20" width="10" height="10" fill="#0f0" requiredExtensions="http://example.com/x"/>
+        \\  <rect x="30" width="10" height="10" fill="#fff" requiredExtensions=" "/>
+        \\</svg>
+    ;
+    var without = drawing.Without{};
+    try rig.drawWith(&without, file, 40, 10, &pens);
+    try testing.expectEqual(@as(Pen, 0xFFFF0000), pens[5 * 40 + 5]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 15]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 25]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 35]);
+    var with = drawing.Without{ .foreign = true };
+    try rig.drawWith(&with, file, 40, 10, &pens);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 5]);
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), pens[5 * 40 + 15]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 25]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 35]);
+    try rig.close();
+}
+
+test "a foreignObject is a switch's choice, drawing nothing, one not shown too; its box a group's, a switch's the child it chooses (1.18)" {
+    const rig = try Rig.open();
+    var pens: [40 * 10]Pen = undefined;
+    try rig.draw(
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="40" height="10">
+        \\  <switch><rect width="10" height="10" fill="#00f" requiredExtensions="http://example.com/x"/><foreignObject width="10" height="10"><p xmlns="http://www.w3.org/1999/xhtml">x</p></foreignObject><rect width="10" height="10" fill="#f00"/></switch>
+        \\  <switch>text<foreignObject width="10" height="10" style="display:none"/><rect x="10" width="10" height="10" fill="#f00"/></switch>
+        \\  <switch><title>t</title><rect x="20" width="10" height="10" fill="#0f0"/><foreignObject/></switch>
+        \\</svg>
+    , 40, 10, &pens);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 5]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 15]);
+    try testing.expectEqual(@as(Pen, 0xFF00FF00), pens[5 * 40 + 25]);
+    var tall: [40 * 20]Pen = undefined;
+    // A group's box, which a clip in its units is of: a foreignObject's
+    // place counts (0..40: the left half 0..20 shown); a switch's child
+    // whose conditions fail does not (20..40: 20..30 shown), nor one
+    // after its choice.
+    try rig.draw(
+        \\<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+        \\  <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>
+        \\  <g clip-path="url(#half)"><foreignObject width="40" height="10"/><rect width="20" height="10" fill="#00f"/></g>
+        \\  <g clip-path="url(#half)"><switch><rect width="40" height="10" requiredExtensions="http://example.com/x"/><rect x="20" y="10" width="20" height="10" fill="#f00"/><rect width="40" height="20"/></switch></g>
+        \\</svg>
+    , 40, 20, &tall);
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), tall[5 * 40 + 15]);
+    try testing.expectEqual(@as(Pen, 0xFFFF0000), tall[15 * 40 + 25]);
+    try testing.expectEqual(@as(Pen, 0), tall[15 * 40 + 35]);
+    try rig.close();
+}
+
+test "foreign: which html.library draws a foreignObject's content, a task's pages two deep, a viewBox as text, a picture's links taken off (1.18)" {
+    try testing.expect(!foreign.usable(1, 58));
+    try testing.expect(foreign.usable(1, 59));
+    try testing.expect(foreign.usable(1, 60));
+    try testing.expect(foreign.usable(2, 0));
+    try testing.expect(!foreign.usable(0, 99));
+
+    var depths: foreign.Depths = .{};
+    var tasks: [foreign.Depths.max_tasks + 1]u8 = undefined;
+    const a: *anyopaque = &tasks[0];
+    try testing.expect(depths.enter(a));
+    try testing.expect(depths.enter(a));
+    try testing.expect(!depths.enter(a));
+    depths.leave(a);
+    try testing.expect(depths.enter(a));
+    depths.leave(a);
+    depths.leave(a);
+    try testing.expect(depths.tasks[0] == null);
+    // Every slot another task's: one more makes none, until one leaves.
+    for (&tasks) |*t| {
+        if (t != &tasks[tasks.len - 1]) try testing.expect(depths.enter(t));
+    }
+    try testing.expect(!depths.enter(&tasks[tasks.len - 1]));
+    depths.leave(&tasks[3]);
+    try testing.expect(depths.enter(&tasks[tasks.len - 1]));
+
+    var room: [32]u8 = undefined;
+    try testing.expectEqualStrings("0 0 300 150", foreign.viewBoxText(0, 0, 300, 150, &room).?);
+    try testing.expectEqualStrings("-1.5 0 0.25 100", foreign.viewBoxText(-1.5, 0, 0.25, 100, &room).?);
+    var small: [8]u8 = undefined;
+    try testing.expect(foreign.viewBoxText(0, 0, 300, 150, &small) == null);
+
+    const parsed = try engine.parse.parse(engine.memory.test_memory,
+        \\<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+        \\  <a href="#x" id="one"><text>t</text></a>
+        \\  <a xlink:href="#y" href="#z" id="two"/>
+        \\  <g><foreignObject><p xmlns="http://www.w3.org/1999/xhtml"><a href="https://example.com/" id="three">l</a></p></foreignObject></g>
+        \\  <rect href="#keep" id="rect"/>
+        \\  <foo:a xmlns:foo="http://example.com/" href="#other" id="other"/>
+        \\</svg>
+    , .{ .xml = true });
+    const doc = parsed.doc;
+    defer doc.destroy();
+    const Set = struct {
+        fn set(d: *engine.tree.Doc, element: *html.Node, name: [*:0]const u8, value: ?[*:0]const u8) bool {
+            if (value) |v| return engine.dom.setAttribute(d, element, std.mem.span(name), std.mem.span(v));
+            engine.dom.removeAttribute(element, std.mem.span(name));
+            return true;
+        }
+    };
+    try testing.expect(foreign.unlink(doc.public.root.?, doc, Set.set));
+    for ([_][]const u8{ "one", "two", "three" }) |id| {
+        const node = engine.tree.findId(doc.public.node, id).?;
+        for (engine.tree.attributesOf(node)) |attribute| try testing.expect(!std.mem.eql(u8, std.mem.span(attribute.name), "href"));
+        try testing.expectEqualStrings(id, engine.tree.attributeValue(node, "id").?);
+    }
+    try testing.expectEqualStrings("#keep", engine.tree.attributeValue(engine.tree.findId(doc.public.node, "rect").?, "href").?);
+    try testing.expectEqualStrings("#other", engine.tree.attributeValue(engine.tree.findId(doc.public.node, "other").?, "href").?);
+}
+
 /// Fonts and pictures for the tests: truetype.library and
 /// truetypeshaping.library made from their ROM tags, with
 /// utility.library, which truetype's init opens; truetype's test font
@@ -523,6 +668,8 @@ const Sources = struct {
     /// often room was given, and how much of it is still out.
     tight: bool = false,
     no_room: bool = false,
+    /// A `foreignObject`'s content drawn: html.library there (1.18).
+    foreign: bool = false,
     rooms: u32 = 0,
     rooms_out: u32 = 0,
     /// How 'A', 'B' and 'C' are drawn in colour: the steps of 'A''s
@@ -611,6 +758,9 @@ const Sources = struct {
     }
     pub fn GlyphIndex(s: *Sources, outline: *truetype.Outline, code: u32) u32 {
         return s.tb.GlyphIndex(outline, code);
+    }
+    pub fn DrawsForeign(s: *Sources) bool {
+        return s.foreign;
     }
     /// German, then English.
     pub fn UserLanguage(_: *Sources, index: u32) ?[*:0]const u8 {

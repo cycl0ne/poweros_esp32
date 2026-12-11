@@ -7,6 +7,12 @@
 //! them (`tools/pictures`). Shared by svgcompare, which compares such
 //! drawings with another renderer's, and htmlcompare, whose pages name
 //! SVG files as pictures.
+//!
+//! A file whose `foreignObject` holds something is drawn by the hook a
+//! program gives (`Foreign`), as svg.datatype 1.18 hands one to
+//! html.library: htmlcompare's draws it as a page with its own engine;
+//! svgcompare gives none, and such a file is drawn here, a
+//! `foreignObject` drawing nothing.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -145,6 +151,29 @@ pub const DirectCss = struct {
 /// `svg.draw` to call as it calls the library.
 pub const Direct = @import("vectordirect").Direct(memory);
 
+/// What draws a file whose `foreignObject` holds something, as
+/// svg.datatype 1.18 has html.library draw it: `draw` is handed the
+/// file's text, the size of the picture in pixels and the `viewBox` its
+/// root is given where it has none (`svg.pageView`), and answers the
+/// picture's pixels, R, G, B, A straight, `width` by `height`, in
+/// memory of `gpa`'s - laid out as a page of that size from the file
+/// read as XML, its root `svg` filling it, its links taken off, nothing
+/// but `data:` addresses read, drawn over nothing -, or null where it
+/// cannot, and the file is drawn here.
+pub const Foreign = struct {
+    context: *anyopaque,
+    draw: *const fn (context: *anyopaque, gpa: std.mem.Allocator, text: []const u8, width: u32, height: u32, view: ?vector.Rect) ?[]u8,
+};
+
+/// What svg.datatype 1.18 edits a file's tree with before its page is
+/// laid out - its root's `viewBox` as text, its links taken off -, for
+/// a program's `Foreign` to do the same.
+pub const foreign = svg.foreign;
+
+/// How many of the pages `Foreign` draws a thread makes inside one
+/// another: as svg.datatype counts a task's (`svg.foreign.max_depth`).
+threadlocal var pages_deep: u32 = 0;
+
 /// Fonts and pictures for `svg.draw`, as svg.datatype has them from
 /// diskfont.library, truetype.library, truetypeshaping.library and
 /// datatypes.library: the faces of Liberation's files, read by
@@ -167,6 +196,9 @@ pub const Sources = struct {
     /// monospace, cursive, fantasy -: resvg's tests' unless a program
     /// gives its own (htmlcompare: Liberation's, as its pages').
     generic_families: []const []const u8 = &generics,
+    /// What draws a file whose `foreignObject` holds something; none,
+    /// and it is drawn here (svgcompare's).
+    foreign: ?Foreign = null,
     opened: std.ArrayList(Opened) = .empty,
     files: ?[]const FontFile = null,
 
@@ -401,6 +433,11 @@ pub const Sources = struct {
     /// English, as the tests are drawn for.
     pub fn UserLanguage(_: *Sources, index: u32) ?[*:0]const u8 {
         return if (index == 0) "en" else null;
+    }
+    /// Whether a `foreignObject`'s content is drawn - `requiredExtensions`
+    /// asks -: where the program gives what draws it.
+    pub fn DrawsForeign(s: *Sources) bool {
+        return s.foreign != null;
     }
 
     /// A block's length is kept in the 16 bytes before it.
@@ -666,10 +703,17 @@ fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u
     }
     defer if (text.ptr != file_text.ptr) gpa.free(text);
     const counts = document.count(text) orelse return null;
+    // A file the program's hook may draw, kept as it is for it: reading
+    // it here undoes its references in place.
+    const page_text: ?[]u8 = if (counts.foreign and sources.foreign != null) try gpa.dupe(u8, text) else null;
+    defer if (page_text) |kept| gpa.free(kept);
     const bytes = document.bytesFor(counts);
     const block = try gpa.alignedAlloc(u8, .@"8", @max(bytes, 8));
     defer gpa.free(block);
     const doc = document.build(text, counts, block[0..bytes], document.host_sorter);
+    if (page_text) |kept| {
+        if (pageOf(gpa, sources.foreign.?, &doc, kept, width, height, box != null)) |picture| return picture;
+    }
     const pens = try gpa.alloc(sdk.graphics.Pen, @as(usize, width) * height);
     defer gpa.free(pens);
     @memset(pens, 0);
@@ -691,6 +735,22 @@ fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u
         rgba[i * 4 + 1] = @truncate(pen >> 8);
         rgba[i * 4 + 2] = @truncate(pen);
         rgba[i * 4 + 3] = @truncate(pen >> 24);
+    }
+    return .{ .width = width, .height = height, .rgba = rgba };
+}
+
+/// `text`, whose `doc` was read from a copy, drawn by `hook` `width` by
+/// `height`; null where it is not, or this thread makes
+/// `svg.foreign.max_depth` such pages already, or the file draws nothing.
+fn pageOf(gpa: std.mem.Allocator, hook: Foreign, doc: *const document.Document, text: []const u8, width: u32, height: u32, boxed: bool) ?Picture {
+    const size = if (boxed) svg.intrinsicIn(doc, @floatFromInt(width), @floatFromInt(height)) else svg.intrinsic(doc);
+    if (size.empty or pages_deep >= svg.foreign.max_depth) return null;
+    pages_deep += 1;
+    defer pages_deep -= 1;
+    const rgba = hook.draw(hook.context, gpa, text, width, height, svg.pageView(doc, boxed)) orelse return null;
+    if (rgba.len != @as(usize, width) * height * 4) {
+        gpa.free(rgba);
+        return null;
     }
     return .{ .width = width, .height = height, .rgba = rgba };
 }

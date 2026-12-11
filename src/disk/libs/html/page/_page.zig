@@ -251,10 +251,14 @@ pub const Held = struct {
     patterns: [most_patterns]Pattern = @splat(.{}),
     patterns_next: u32 = 0,
     /// locale.library, opened for the first word to be hyphenated by its
-    /// language; null before, and where it cannot be (1.51). Opened
-    /// under `lazy`.
+    /// language (1.51) - since 1.59 as the page is made, for the user's
+    /// languages, where they are asked for (`languages`) -; null before,
+    /// and where it cannot be. Opened under `lazy`.
     lb: ?*LocaleBase = null,
     lb_tried: bool = false,
+    /// The user's languages, by commas, as `languages` found them
+    /// (since 1.59).
+    languages: [most_languages]u8 = undefined,
     /// Held a moment while what a drawing makes the first time it needs
     /// it is made - vector.library opened, a picture turned (1.23):
     /// several tasks may draw the page at once.
@@ -2048,9 +2052,11 @@ pub const Picture = struct {
 };
 
 /// The picture seam: a picture the page names fetched through the
-/// program's hook and made by datatypes.library; none without a hook.
+/// program's hook and made by datatypes.library. Without a hook a
+/// `data:` address's is still made (since 1.59) - an inline `svg`'s
+/// drawing, which the page names so, among them -, as `fetch` reads one
+/// without asking it; any other is not had.
 pub fn pictures(h: *Held) ?seam.Pictures {
-    if (h.fetch == null) return null;
     return .{ .context = h, .vtable = &pictures_vtable };
 }
 
@@ -2171,8 +2177,43 @@ fn hyphenate(context: *anyopaque, language: []const u8, word: []const u8, points
     return lb.Hyphenate(tag[0..language.len :0].ptr, word.ptr, @intCast(word.len), points.ptr, before, after);
 }
 
-/// locale.library, opened the first time a word is hyphenated: one
-/// before `LOCALE_REVISION` closed again, as none.
+/// The room for the user's languages, by commas: ten codes of a few
+/// letters each.
+const most_languages = 64;
+
+/// The user's languages, most wanted first, by commas, which SVG's
+/// `systemLanguage` is held against (`seam.Settings.languages`, since
+/// 1.59): the ISO 639-1 codes of locale.library's preferred languages
+/// - its own language's where it prefers none -, as svg.datatype's
+/// `UserLanguage` reads them; English alone where locale.library is not
+/// there. Kept in `h`.
+pub fn languages(h: *Held) []const u8 {
+    const lb = localeOf(h) orelse return "en";
+    const loc = lb.OpenLocale(null) orelse return "en";
+    defer lb.CloseLocale(loc);
+    var n: usize = 0;
+    for (loc.pref_languages) |entry| {
+        const name = entry orelse break;
+        n = addLanguage(&h.languages, n, lb.LanguageCode(name));
+    }
+    if (n == 0) n = addLanguage(&h.languages, n, lb.LanguageCode(loc.language_name));
+    return if (n == 0) "en" else h.languages[0..n];
+}
+
+/// `code` put after the `n` bytes of `room`, a comma between; how many
+/// it holds then. One that does not fit, or none, is left out.
+fn addLanguage(room: *[most_languages]u8, n: usize, code: ?[*:0]const u8) usize {
+    const text = mem.span(code orelse return n);
+    const comma: usize = @intFromBool(n > 0);
+    if (text.len == 0 or n + comma + text.len > room.len) return n;
+    if (comma == 1) room[n] = ',';
+    @memcpy(room[n + comma ..][0..text.len], text);
+    return n + comma + text.len;
+}
+
+/// locale.library, opened the first time a word is hyphenated or the
+/// user's languages are asked for: one before `LOCALE_REVISION` closed
+/// again, as none.
 fn localeOf(h: *Held) ?*LocaleBase {
     if (@atomicLoad(bool, &h.lb_tried, .acquire)) return h.lb;
     const sys = h.hb.sys_base;

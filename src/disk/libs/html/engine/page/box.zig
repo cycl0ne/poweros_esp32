@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
 const pictures = @import("pictures.zig");
@@ -628,6 +629,14 @@ pub const Box = struct {
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.
     multicol: ?*Multicol = null,
+    /// A drawn `<foreignObject>`'s box (since 1.59): where it is in the
+    /// `<svg>` it is drawn in (`Foreign`); null for any other box.
+    foreign: ?*Foreign = null,
+    /// An `<svg>`'s replaced box that holds drawn `<foreignObject>`s
+    /// (since 1.59): what it draws, in SVG's order (`SvgItem`) - in
+    /// place of `picture`, which is its whole file then, its natural
+    /// size. Empty for any other box.
+    svg_items: []const SvgItem = &.{},
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
@@ -701,6 +710,76 @@ pub const Box = struct {
         }
         return .{ x, y, @max(0, w), @max(0, h) };
     }
+};
+
+/// A drawn `<foreignObject>` (SVG 2's 13.4, since 1.59), as Chrome 158
+/// draws one: its box a block box, a flow root, a stacking context and
+/// the containing block of what is positioned absolutely or fixed in
+/// it, laid out as a block flow whatever its `display`, its border box
+/// its `width` by `height` in user units whatever its `box-sizing`, its
+/// `position`, `float` and margins of no effect. It is a child of the
+/// replaced box of the `<svg>` it is drawn in (`svg`), the only kind of
+/// child such a box has, placed at that box's content box's corner and
+/// drawn from there through `matrix`; its `transform` is in `matrix`,
+/// not had again from its style. Its box's style is the element's, but
+/// for what it is laid out as - a flow root, static, not floated, no
+/// size container - and the `text-decoration` lines of its svg and of
+/// the SVG elements between, which Chrome draws on what it holds
+/// (`build.foreignStyle`); the element's record keeps the element's own.
+pub const Foreign = struct {
+    /// The `<svg>` element's replaced box it is drawn in, its parent.
+    svg: *Box,
+    /// The SVG elements between that `<svg>` and the `<foreignObject>`,
+    /// outermost first, as they were styled: what places it
+    /// (`svg_space.place`). In the builder's pool.
+    chain: []const SvgAncestor = &.{},
+    /// From its own space - CSS pixels, its border box's top left corner
+    /// at 0, 0, as its content is laid out - to the svg's content box, in
+    /// pixels from that box's top left corner: the svg's `viewBox` and
+    /// `preserveAspectRatio`, each nested `<svg>`'s viewport, the
+    /// transforms of the elements it is in and its own, then its `x`
+    /// and `y`. Set as it is laid out.
+    matrix: vector.Matrix = .{},
+    /// The viewports past its own border box that cut it off - each
+    /// nested `<svg>`'s whose `overflow` is not visible -, outermost
+    /// first; not the outer svg's content box, which its box's style
+    /// cuts off. Set as it is laid out, in the layout's pool.
+    clips: []const SvgClip = &.{},
+};
+
+/// An SVG element a `<foreignObject>` is in, as it was styled.
+pub const SvgAncestor = struct {
+    node: *const Node,
+    style: *const css.Style,
+};
+
+/// A rectangle a drawn `<foreignObject>` is cut off at: `rect` - x, y,
+/// width, height - in its own coordinates, put into the svg's content
+/// box, in pixels from its top left corner, by `matrix`.
+pub const SvgClip = struct {
+    matrix: vector.Matrix,
+    rect: [4]f32,
+};
+
+/// What an `<svg>` that holds drawn `<foreignObject>`s draws, one after
+/// the other (since 1.59): stretches of its graphics, its
+/// foreignObjects' boxes between them, and around those of them an
+/// element of it holds, that element's group effects.
+pub const SvgItem = union(enum) {
+    /// The SVG file with only the graphics of one stretch of its
+    /// document order drawn - between two foreignObjects, or before the
+    /// first or after the last of them, or where a group of `open`
+    /// begins or ends -, drawn as the svg's picture is, in its content
+    /// box; a stretch that draws nothing has none.
+    slice: *const pictures.Picture,
+    /// A drawn `<foreignObject>`'s box, one of the svg's children.
+    foreign: *Box,
+    /// An SVG element that holds a foreignObject, and is less opaque,
+    /// blended (`mix-blend-mode`) or isolated: what follows up to its
+    /// `close` drawn as one group with those, as a box's is; the
+    /// element's own style. The slices have none of those three for it.
+    open: *const css.Style,
+    close,
 };
 
 /// Where a fieldset's content is cut off below its rendered legend

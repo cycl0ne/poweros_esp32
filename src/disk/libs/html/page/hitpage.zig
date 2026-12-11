@@ -69,6 +69,15 @@ const _page = @import("_page.zig");
 /// the ends of the horizontal one - 18 pixels long, 12 on a thin bar -,
 /// the track between them; the thumb is found the bar across, as in
 /// Chrome, though drawn thinner. `SetBarState` draws the part pressed.
+/// Since 1.59 a box a transform moves - `transform`, `translate`,
+/// `rotate`, `scale`, a `perspective`, its own or one it is in - is
+/// found where it is drawn: within its turned corners, not where it was
+/// laid out, a point inside the box round its corners but outside them
+/// on what is beneath; `hit.place` where the point is on its turned
+/// lines. So is what a `<foreignObject>` holds, through what places it
+/// in its `<svg>` and within what cuts it off there; the
+/// foreignObject's own area, where it holds nothing, is the
+/// foreignObject, and what an `<svg>` draws of its own the `<svg>`.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -88,7 +97,12 @@ const _page = @import("_page.zig");
 /// scrolled as far as it goes.
 ///
 /// BUGS:
-/// None known.
+/// What an `<svg>` draws after a `<foreignObject>`, over it, does not
+/// hide what the foreignObject holds from the pointer: a point there
+/// finds that, where Chrome finds the graphic (since 1.59). What
+/// spills out of a foreignObject past an `<svg>` of `overflow:
+/// visible` is found as far as it is drawn; Chrome finds it only
+/// within the svg's box and its foreignObjects' own.
 ///
 /// SEE ALSO:
 /// `PageText`, `NodeBox`, `ScrollNode`, `NodeScroll`

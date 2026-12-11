@@ -456,7 +456,10 @@ html.library/TargetText
 	The pictures its `<img>` elements and its backgrounds name are
 	fetched through the same hook as `LayoutPage` first lays them out or
 	paints them, made pictures by datatypes.library - any kind it reads,
-	from the bytes -, and kept with the page until `DisposePage`.
+	from the bytes -, and kept with the page until `DisposePage`. A
+	`data:` address's picture is read without the hook, and since 1.59
+	made on a page that has none too, an inline `svg`'s drawing among
+	them.
 
 	Since 1.58, made with `HPA_Media`, the page plays the films and
 	sounds its `<video>` and `<audio>` elements name - `src`, else the
@@ -487,7 +490,12 @@ html.library/TargetText
 	gives no background, it is drawn on the `Canvas` colour of its
 	root's scheme, as a browser draws it: white on a page that names no
 	scheme, the palette's dark `Canvas` on one that allows a dark scheme
-	(`color-scheme: light dark`) for a user who prefers it.
+	(`color-scheme: light dark`) for a user who prefers it. Since 1.59 a
+	page whose root element is SVG's `<svg>` - an SVG file read with
+	`HTMLA_XML`, as svg.datatype 1.18 draws one whose `<foreignObject>`s
+	hold something - has no canvas of its own: `DrawPage` leaves what
+	it does not draw as the RastPort holds it, the root's own background
+	drawn still.
 
 	The page has a time, from timer.device's E-clock, in seconds since
 	it was made: its CSS animations begin as their elements are first
@@ -804,6 +812,19 @@ html.library/TargetText
 	right - bottom left where its vertical bar is on the left -, dark
 	over light, over what it holds, a box of its own in it too; not
 	beside one scroll bar alone (not yet).
+	Since 1.59 an inline `<svg>`'s `<foreignObject>`s are drawn where
+	SVG's order has them, between the stretches of its graphics, each as
+	one stacking context - what is in it, whatever its `z-index`, drawn
+	with it - through the svg's `viewBox` and `preserveAspectRatio`, the
+	nested `<svg>`s' viewports and the transforms it is in and has; cut
+	off at its own box where its `overflow` says, at each nested
+	viewport that does, and at the svg's content box; the SVG groups
+	(`<g>`, a nested `<svg>`) around them less opaque, blended or
+	isolated laid down as one with them, as Chrome 158 draws them. And
+	a page whose root element is SVG's `<svg>` - an SVG file read with
+	`HTMLA_XML`, as svg.datatype 1.18 hands one over to draw its
+	`<foreignObject>`s - lays no canvas under the root's background:
+	what it leaves undrawn stays as the RastPort holds it.
 	Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 	pen, mode, font, clip, spacing, smoothing, text direction,
 	`RPTAG_FractionalText` and `RPTAG_InkOverflow` are as they were after
@@ -842,10 +863,20 @@ html.library/TargetText
 
    NOTES
 	The canvas covers the page and the whole viewport: a program that
-	draws the area below a short page gets the page's canvas there.
+	draws the area below a short page gets the page's canvas there - but
+	for a page whose root element is SVG's `<svg>`, which has none of
+	its own (since 1.59).
 
    BUGS
-	None known.
+	What a `<foreignObject>` holds is not cut by a `clip-path`, masked
+	by a `mask` nor filtered by a `filter` that name an SVG element by
+	`url()` - its own or those of the SVG elements it is in -, where
+	Chrome does all three; its own CSS filter functions and basic shape
+	do (since 1.59).
+	What a transform scales up - an `<svg>`'s `viewBox` its
+	`<foreignObject>` is enlarged by, CSS's `scale()` - is drawn at its
+	own size and then scaled, its text softer than Chrome's, which
+	draws it at the size it is shown.
 
    SEE ALSO
 	`LayoutPage`, `PageSize`, graphics.library/`Text`,
@@ -1499,6 +1530,15 @@ html.library/TargetText
 	the ends of the horizontal one - 18 pixels long, 12 on a thin bar -,
 	the track between them; the thumb is found the bar across, as in
 	Chrome, though drawn thinner. `SetBarState` draws the part pressed.
+	Since 1.59 a box a transform moves - `transform`, `translate`,
+	`rotate`, `scale`, a `perspective`, its own or one it is in - is
+	found where it is drawn: within its turned corners, not where it was
+	laid out, a point inside the box round its corners but outside them
+	on what is beneath; `hit.place` where the point is on its turned
+	lines. So is what a `<foreignObject>` holds, through what places it
+	in its `<svg>` and within what cuts it off there; the
+	foreignObject's own area, where it holds nothing, is the
+	foreignObject, and what an `<svg>` draws of its own the `<svg>`.
 
    CONTEXT
 	- Waits: no.
@@ -1518,7 +1558,12 @@ html.library/TargetText
 	scrolled as far as it goes.
 
    BUGS
-	None known.
+	What an `<svg>` draws after a `<foreignObject>`, over it, does not
+	hide what the foreignObject holds from the pointer: a point there
+	finds that, where Chrome finds the graphic (since 1.59). What
+	spills out of a foreignObject past an `<svg>` of `overflow:
+	visible` is found as far as it is drawn; Chrome finds it only
+	within the svg's box and its foreignObjects' own.
 
    SEE ALSO
 	`PageText`, `NodeBox`, `ScrollNode`, `NodeScroll`
@@ -2116,6 +2161,15 @@ html.library/TargetText
 	ellipsis's box, and none elsewhere (since 1.56). Lines a
 	`line-clamp` hides are none. The edges fall on whole pixels as a
 	browser puts them when it draws.
+
+	Since 1.59 a box a transform moves - its own or one of a box it is
+	in: `transform`, `translate`, `rotate`, `scale`, a `perspective` it
+	is seen through - is where it is drawn: the box round its turned
+	corners, as Chrome's `getBoundingClientRect` has it. So is what a
+	`<foreignObject>` holds, and the foreignObject: through its
+	`<svg>`'s `viewBox` and `preserveAspectRatio`, the nested `<svg>`s
+	and the transforms of the elements it is in - `transform="rotate(30)"`
+	on a `<g>` turns its box as `rotate(30deg)` would.
 
    CONTEXT
 	- Waits: no.

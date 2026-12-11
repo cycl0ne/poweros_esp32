@@ -34,10 +34,13 @@ const Node = tree.Node;
 
 /// The rules for an `<svg>`'s elements in every page, from SVG 2's sheet
 /// (its appendix): each but an `<svg>` turned about its own 0 0, and an
-/// `<svg>` in another's too.
+/// `<svg>` in another's too; an `<svg>` that is not the root, a symbol,
+/// a picture, a marker, a pattern and a `<foreignObject>` cut off at
+/// their viewports, as Blink's `svg.css` has them (since 1.59).
 pub const svg =
     \\@namespace "http://www.w3.org/2000/svg";
     \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
+    \\svg:not(:root), symbol, image, marker, pattern, foreignObject { overflow: hidden }
 ;
 
 /// The rules for MathML's elements in every page (since 1.53): MathML

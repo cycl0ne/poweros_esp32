@@ -42,6 +42,14 @@
 //! file's - may have a ratio and no size, or a side alone. Its
 //! `aspect-ratio`, where not `auto`, is its ratio in place of its own.
 //!
+//! **A drawn `<foreignObject>`** (since 1.59), a child of its `<svg>`'s
+//! replaced box, is laid out once the page is placed, its svg's size
+//! known (`layOutForeigns`): its border box its `width` by `height` in
+//! user units, a flow root at the svg's content box's corner, what it
+//! holds in its own frame; the svg's viewBox and the transforms that
+//! draw it elsewhere are its matrix (`svg_space.place`), which layout
+//! never sees. What it holds reaches nowhere past its svg.
+//!
 //! **Kept for the layout**, as Blink keeps its layout results and
 //! `MinMaxSizes`: a flex or grid item's last layout (`Box.laid`), given
 //! again where it is laid out once more within the same; and each box's
@@ -86,6 +94,7 @@ const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const columns = @import("columns.zig");
 const frame_mod = @import("frame.zig");
 const math_layout = @import("math/layout.zig");
+const svg_space = @import("svg_space.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -199,6 +208,10 @@ pub const Layout = struct {
     /// (`math/layout.zig`, since 1.53).
     math_target: math_layout.Stretch = .{},
     math_italic: math_layout.Italic = .{},
+    /// The `<svg>`s laid out that hold drawn `<foreignObject>`s, whose
+    /// boxes are laid out once all is placed (`layOutForeigns`, since
+    /// 1.59) - an svg laid out more than once maybe in it more than once.
+    foreigns: memory_mod.List(*Box) = .{},
 
     pub const Crossing = struct {
         box: ?*const Box = null,
@@ -216,6 +229,7 @@ pub const Layout = struct {
         l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
+        l.foreigns.deinit(l.memory);
     }
 
     /// Stopped where the program asked (`AbortLayout`): before each
@@ -1195,6 +1209,7 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     defer outside.deinit(l.memory);
     l.bfc = &outside;
     l.waiting.clear();
+    l.foreigns.clear();
     l.root = root;
     l.lead = 0;
     l.met_vertical = false;
@@ -1226,6 +1241,9 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
         l.viewport_height = height;
         try placeRoot(l, root, width, height);
     }
+    // The foreignObjects the `<svg>`s draw, now that their sizes are
+    // known.
+    try layOutForeigns(l);
     // A page whose start is at its right begins where what it draws
     // reaches leftwards.
     frame_mod.lead(l, root, principal);
@@ -1265,6 +1283,89 @@ fn placeRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     // The boxes positioned in the initial containing block, or in the
     // viewport.
     try position.layOutAtRoot(l, root);
+}
+
+/// The `<foreignObject>`s drawn by the `<svg>`s laid out (`foreigns`),
+/// each laid out once all is placed and put onto the physical frame,
+/// its svg's size known (since 1.59): those in an svg in one as they are
+/// met, its svg put among them as that one is laid out. Not in the
+/// frame of every page's layout: what places them is large.
+noinline fn layOutForeigns(l: *Layout) Error!void {
+    if (l.foreigns.len == 0) return;
+    var done: PointerMap(bool) = .{};
+    defer done.deinit(l.memory);
+    var i: usize = 0;
+    while (i < l.foreigns.len) : (i += 1) {
+        const svg = l.foreigns.items()[i];
+        if (done.get(svg) != null) continue;
+        try done.put(l.memory, svg, true);
+        var at = svg.first;
+        while (at) |fo| : (at = fo.next) {
+            if (fo.foreign != null) try layOutForeign(l, svg, fo);
+        }
+    }
+}
+
+/// A drawn `<foreignObject>`, a box of `svg`'s (`Box.foreign`), laid out
+/// as Chrome 158 lays one out (since 1.59): placed in its svg's viewport
+/// as SVG places it (`svg_space.place`) - its `width` and `height` in
+/// user units its border box's, whatever its `box-sizing`, the matrix
+/// that draws it and the viewports that cut it off kept for its
+/// painting -, and laid out at that size as a block that is a flow root,
+/// its margins, least and greatest sizes of no effect, what it holds in
+/// its own frame where its writing mode is vertical. It is at the
+/// corner of its svg's content box: what draws it elsewhere is its
+/// matrix, which layout never sees.
+fn layOutForeign(l: *Layout, svg: *Box, fo: *Box) Error!void {
+    const f = fo.foreign.?;
+    const cx = svg.border[left] +| svg.padding[left];
+    const cy = svg.border[top] +| svg.padding[top];
+    const content = [2]f32{
+        pxOf(@max(0, svg.width -| cx -| svg.border[right] -| svg.padding[right])),
+        pxOf(@max(0, svg.height -| cy -| svg.border[bottom] -| svg.padding[bottom])),
+    };
+    var clips: [svg_space.max_clips]box_mod.SvgClip = undefined;
+    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, &clips);
+    f.matrix = placed.matrix;
+    f.clips = &.{};
+    if (placed.clip_count > 0) {
+        const kept = l.pool.alloc(box_mod.SvgClip, placed.clip_count) orelse return error.OutOfMemory;
+        @memcpy(kept, clips[0..placed.clip_count]);
+        f.clips = kept;
+    }
+    // Its size as a float is a layout unit: the fraction below a 64th
+    // dropped, as Blink's `LayoutUnit` takes it.
+    const w = @max(0, seam.fromPx(placed.width));
+    const h = @max(0, seam.fromPx(placed.height));
+    resolveEdges(l, fo, w);
+    const bp_across = borderPadding(fo, left, right);
+    const bp_down = borderPadding(fo, top, bottom);
+    const cb = Containing{
+        .width = @max(w, bp_across),
+        .height = h,
+        .exact = true,
+        .forced_height = @max(0, h -| bp_down),
+        .percent_basis = w,
+        .rtl = fo.style.text.direction == .rtl,
+    };
+    if (l.vertical) {
+        // Its own frame, the page's whatever: what it holds is in its
+        // own space, as its svg draws it.
+        try frame_mod.enter(l, fo, .horizontal);
+        errdefer frame_mod.restore(l, fo);
+        _ = try layoutBlock(l, fo, cb);
+        try frame_mod.settleRoot(l, fo, .horizontal, fo.width, fo.height);
+    } else {
+        _ = try layoutBlock(l, fo, cb);
+    }
+    fo.x = cx;
+    fo.y = cy;
+    fo.margin = .{ 0, 0, 0, 0 };
+}
+
+/// A length in 64ths in CSS pixels.
+fn pxOf(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(seam.unit));
 }
 
 /// A block laid out in `cb`: its edges, width, children and height. Its
@@ -1543,6 +1644,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (cb.room) |room| _ = avoid(box, cb, room, size[0], false, bp);
         box.width = size[0] +| bp;
         height = size[1];
+        // An `<svg>` that draws foreignObjects: their boxes laid out once
+        // all is placed.
+        if (box.first != null and l.foreigns.last() != box) try l.foreigns.append(l.memory, box);
         // A flex item's, as its container sizes it: as high as its ratio
         // makes it at that width, where its style gives no height.
         if (cb.exact) {
@@ -1596,8 +1700,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
     }
     const bp_given = borderPadding(box, top, bottom);
-    // A replaced box's size is held in already.
-    const unsized = anonymous or replaced or cell or cb.unsized;
+    // A replaced box's size is held in already; a foreignObject's is its
+    // own, its least and greatest of no effect (since 1.59).
+    const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null;
     const least: i32 = if (unsized) 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
     const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
 
@@ -2406,6 +2511,9 @@ fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
         return;
     }
     if (c.out == .fixed) return;
+    // What a foreignObject holds is drawn in its svg, a picture, which
+    // holds what it draws (since 1.59).
+    if (c.foreign != null) return;
     reachOf(c, x +| c.x, y +| c.y, reach, false);
 }
 
@@ -2451,7 +2559,7 @@ fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
         switch (c.kind) {
             .text, .line_break => {},
             .@"inline" => most_left = leftmostInside(c, x, most_left),
-            .block, .inline_block => if (c.out != .fixed and !(c.flags.legend and box.flags.scrolls)) {
+            .block, .inline_block => if (c.out != .fixed and c.foreign == null and !(c.flags.legend and box.flags.scrolls)) {
                 most_left = leftmostOf(c, x +| c.x, most_left);
                 // A flex or a grid container's item with its margin.
                 if (c.out == .none and box_mod.holdsItems(box)) most_left = @min(most_left, x +| c.x -| c.margin[left]);
@@ -2682,8 +2790,9 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         // A scroll container's last baseline its bottom margin edge,
         // as Blink makes an inline block's baseline of one in it
         // (`UseBlockEndMarginEdgeForInlineBlockBaseline`; since 1.56) -
-        // none of an orthogonal flow's.
-        if (c.field == .none and c.frame.vertical() == parent.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y))) {
+        // none of an orthogonal flow's, nor of a picture, which scrolls
+        // nothing: an `<svg>` whose overflow is `hidden` (since 1.59).
+        if (c.field == .none and !c.flags.replaced and c.frame.vertical() == parent.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y))) {
             parent.last_baseline = c.y +| c.height +| c.margin[bottom];
         } else if (c.last_baseline) |b| parent.last_baseline = c.y +| b;
         // Moved where it is positioned relatively, after all is placed -

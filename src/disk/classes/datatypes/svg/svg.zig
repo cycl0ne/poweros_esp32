@@ -73,6 +73,33 @@
 //! `translate3d()` ...) draws by its part across and down, as a browser
 //! flattens one in an SVG picture: before, it drew as none.
 //!
+//! **`foreignObject`** (since 1.18): a file whose `foreignObject`, in
+//! the tree that is drawn, holds something - an element, or text - is
+//! drawn by html.library 1.59 where it is there (the 64-bit machines'
+//! disks): read as XML (`HTMLA_XML`), its root `svg` made as large as
+//! the picture - its `width` and `height` 100%, a `viewBox` written where
+//! it has none, so the root fills it as the picture's own drawing would
+//! (`draw.pageView`) -, every `a`'s `href` taken away - a picture's
+//! links are text, as Chrome draws them -, laid out as a page of the
+//! picture's size - its `@media` asks that - and drawn onto the
+//! picture's pens, which keep what it draws over nothing clear (a page
+//! whose root is `svg` lays no ground; graphics.library 0.63's
+//! `PIXMAPF_ALPHA`). The page fetches nothing, as a page's picture
+//! reads nothing: only `data:` addresses are read. Its natural size and
+//! ratio are the file's, as before. The page's root is laid out as a
+//! page's inline `svg` is: its graphics come back to be drawn here, in
+//! files whose `foreignObject`s are empty. That runs on a stack of its
+//! own (`page_stack`), and a task makes such pages no more than
+//! `foreign.max_depth` inside one another - a picture in a
+//! `foreignObject`'s content in a picture's -; past it, without
+//! html.library, a picture drawn smaller for memory, or where the page
+//! cannot be made, the file is drawn as before, a `foreignObject`
+//! drawing nothing. `requiredExtensions` asks for XHTML's and MathML's
+//! namespaces, which are had where html.library 1.59 opens
+//! (`Sources.DrawsForeign`). Such a file drawn at a wanted size
+//! (`PDTA_WantedWidth`) of another shape than its own is fitted as its
+//! `preserveAspectRatio` says, where the file drawn here is stretched.
+//!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
 //! says it holds - one that holds more is not an SVG file.
@@ -107,7 +134,10 @@ const document = @import("document.zig");
 const draw = @import("draw.zig");
 const data = @import("data.zig");
 const address = @import("address.zig");
+const foreign = @import("foreign.zig");
 const numeral = @import("numeral");
+const html = sdk.html;
+const rtg = sdk.rtg;
 const DosBase = sdk.interface.dos.DosBase;
 const ExecBase = sdk.interface.exec.ExecBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
@@ -121,6 +151,7 @@ const TrueTypeShapingBase = sdk.interface.truetypeshaping.TrueTypeShapingBase;
 const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
 const LocaleBase = sdk.interface.locale.LocaleBase;
 const DataTypesBase = sdk.interface.datatypes.DataTypesBase;
+const HTMLBase = sdk.interface.html.HTMLBase;
 const Class = classes.Class;
 const Object = classes.Object;
 const TagItem = utility.TagItem;
@@ -133,8 +164,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 17,
-    .date = "10.12.2026",
+    .revision = 18,
+    .date = "11.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
@@ -183,6 +214,19 @@ const unicode_revision = 8;
 /// SVG 1.1's values (1.2: E22 to E25); `translate`, `rotate`, `scale`
 /// and `transform-box` (1.9's `css.Effects`).
 const css_revision = 9;
+
+/// graphics.library's surfaces that keep their alpha (`PIXMAPF_ALPHA`,
+/// 0.63), which a page is drawn onto the picture's pens through.
+const alpha_revision = 63;
+/// The stack a picture's page is read, laid out and drawn on (since
+/// 1.18), as html.datatype lays a page out: its boxes are laid out by
+/// calls in calls, as deep as its elements are in each other - far
+/// deeper than a program's 32 KiB under datatypes.library's calls.
+/// Made for the page (`NewStackRun`) and given back after it.
+const page_stack = 512 * 1024;
+/// The pages of pictures each task makes inside one another (since
+/// 1.18): the library's, for every task.
+var depths: foreign.Depths = .{};
 
 /// How much of a file recognise reads to find its first element.
 const recognise_most = 16 << 10;
@@ -306,6 +350,17 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
         }
     }
     const counts = document.count(bytes) orelse return datatypes.DTERROR_INVALID_DATA;
+    // A file html.library may draw, kept as it is for it to read (since
+    // 1.18): reading it here undoes its references in place.
+    var page_text: ?[]u8 = null;
+    defer if (page_text) |text| sys.FreeVec(text.ptr);
+    if (counts.foreign and subclass.roomFor(sys, bytes.len)) {
+        if (sys.AllocVec(@max(bytes.len, 1), exec.MEMF_ANY)) |memory| {
+            const text = @as([*]u8, @ptrCast(memory))[0..bytes.len];
+            @memcpy(text, bytes);
+            page_text = text;
+        }
+    }
     const doc_bytes = document.bytesFor(counts);
     const block_memory = sys.AllocVec(@max(doc_bytes, 8), exec.MEMF_ANY) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
     defer sys.FreeVec(block_memory);
@@ -355,7 +410,13 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     // Its media queries see the size it is drawn at, before any shrink
     // for memory.
     const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark };
-    if (!intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
+    // One whose `foreignObject` holds something drawn by html.library,
+    // at the size it is (since 1.18); else, or where it cannot be, here.
+    const paged = if (page_text) |text|
+        by == 1 and !intrinsic.empty and drawPage(base, text, pens, width, height, draw.pageView(&doc, box != null), wanted.dark)
+    else
+        false;
+    if (!paged and !intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
 
     const header = pic.BitMapHeader{
         .width = @intCast(width),
@@ -387,6 +448,97 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     return 0;
 }
 
+/// `text`, an SVG file whose `foreignObject` holds something, drawn by
+/// html.library onto `pens`, `width` by `height`, as the file's picture
+/// (since 1.18): its root filling them, `view` its `viewBox` where it
+/// has none (`draw.pageView`), on a screen of a dark ground where
+/// `dark`. False where it is not - no html.library 1.59, no
+/// graphics.library 0.63, this task making `foreign.max_depth` pages
+/// already, no memory, no page -, the pens then clear.
+fn drawPage(base: *Base, text: []const u8, pens: [*]Pen, width: u32, height: u32, view: ?vector.Rect, dark: bool) bool {
+    const sys = base.sys_base;
+    const gb = base.graphics_base;
+    const graphics_lib = gb.lib();
+    if (graphics_lib.version == 0 and graphics_lib.revision < alpha_revision) return false;
+    const me = sys.FindTask(null) orelse return false;
+    if (!depths.enter(me)) return false;
+    defer depths.leave(me);
+    const html_lib = sys.OpenLibrary(html.HTMLNAME, html.HTML_VERSION) orelse return false;
+    defer sys.CloseLibrary(html_lib);
+    if (!foreign.usable(html_lib.version, html_lib.revision)) return false;
+    // The pens as a surface that keeps its alpha: what the page draws
+    // over nothing stays clear, and a pen is 0xAARRGGBB as vector.library
+    // leaves it (`bgra32`).
+    var surface = rtg.Surface{
+        .pixels = @ptrCast(pens),
+        .width = width,
+        .height = height,
+        .pitch = width * @sizeOf(Pen),
+        .size_bytes = @as(usize, width) * height * @sizeOf(Pen),
+        .format = .bgra32,
+        .flags = rtg.bitmaps.PIXMAPF_ALPHA,
+    };
+    const rp = gb.CreateRastPortTagList(&[_]TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) }, .{} }) orelse return false;
+    defer gb.FreeRastPort(rp);
+    var job = PageJob{ .hb = @ptrCast(html_lib), .text = text, .rp = rp, .width = width, .height = height, .view = view, .dark = dark };
+    if (sys.NewStackRun(&pageOn, &job, page_stack) == 1) return true;
+    @memset(pens[0 .. @as(usize, width) * height], 0);
+    return false;
+}
+
+/// What `pageOn` is handed on the page's stack.
+const PageJob = struct {
+    hb: *HTMLBase,
+    text: []const u8,
+    rp: *graphics.RastPort,
+    width: u32,
+    height: u32,
+    view: ?vector.Rect,
+    dark: bool,
+
+    /// The page read, its root made the picture's, laid out and drawn;
+    /// false where it is not.
+    fn run(job: *const PageJob) bool {
+        const hb = job.hb;
+        const document_tags = [_]TagItem{ .{ .tag = html.HTMLA_XML, .data = 1 }, .{} };
+        const parsed = hb.ParseHTMLTagList(job.text.ptr, job.text.len, &document_tags) orelse return false;
+        defer hb.DisposeHTMLDocument(parsed);
+        const root = parsed.root orelse return false;
+        const name = root.name orelse return false;
+        if (root.space != html.HTMLNS_SVG or !std.mem.eql(u8, std.mem.span(name), "svg")) return false;
+        if (!hb.SetHTMLAttribute(root, "width", "100%") or !hb.SetHTMLAttribute(root, "height", "100%")) return false;
+        if (job.view) |v| {
+            var room: [96]u8 = undefined;
+            const box = foreign.viewBoxText(v.x, v.y, v.width, v.height, &room) orelse return false;
+            if (!hb.SetHTMLAttribute(root, "viewBox", box.ptr)) return false;
+        }
+        if (!foreign.unlink(root, hb, setAttribute)) return false;
+        // The standard's look, which a picture's style is written for; a
+        // dark screen's ground for `prefers-color-scheme`.
+        const screen = html.Screen{ .ground = 0xFF00_0000 };
+        const page_tags = [_]TagItem{
+            .{ .tag = html.HPA_Look, .data = html.HTMLLOOK_STANDARD },
+            .{ .tag = if (job.dark) html.HPA_Screen else utility.TAG_IGNORE, .data = @intFromPtr(&screen) },
+            .{},
+        };
+        const page = hb.CreatePageTagList(parsed, &page_tags) orelse return false;
+        defer hb.DisposePage(page);
+        if (hb.LayoutPage(page, job.width, job.height) != html.HTML_OK) return false;
+        const area = graphics.Rect{ .max_x = @intCast(job.width), .max_y = @intCast(job.height) };
+        hb.DrawPage(page, job.rp, 0, 0, &area);
+        return true;
+    }
+
+    fn setAttribute(hb: *HTMLBase, element: *html.Node, name: [*:0]const u8, value: ?[*:0]const u8) bool {
+        return hb.SetHTMLAttribute(element, name, value);
+    }
+};
+
+fn pageOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *const PageJob = @ptrCast(@alignCast(arg.?));
+    return @intFromBool(job.run());
+}
+
 /// Where text's fonts and an `image`'s pictures come from: the libraries
 /// opened for one picture, each null when it is not there or too old.
 /// Text needs its three together: diskfont.library, which gives the
@@ -408,6 +560,10 @@ const Sources = struct {
     /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
     /// alone.
     as_image: bool = false,
+    /// html.library 1.59, opened the first time `DrawsForeign` asks
+    /// (since 1.18): null where it is not there, or older.
+    html_lib: ?*exec.Library = null,
+    html_asked: bool = false,
 
     fn open(base: *Base, dl: *DosBase, directory: ?*dos.FileLock) Sources {
         const sys = base.sys_base;
@@ -429,6 +585,7 @@ const Sources = struct {
         if (s.tb) |l| sys.CloseLibrary(l.lib());
         if (s.dt) |l| sys.CloseLibrary(l.lib());
         if (s.unicode_base) |l| sys.CloseLibrary(l.lib());
+        if (s.html_lib) |l| sys.CloseLibrary(l);
         if (s.lb) |lb| {
             lb.CloseLocale(s.loc);
             sys.CloseLibrary(lb.lib());
@@ -490,6 +647,20 @@ const Sources = struct {
         if (index >= loc.pref_languages.len) return null;
         const name = loc.pref_languages[index] orelse return if (index == 0) lb.LanguageCode(loc.language_name) orelse "en" else null;
         return lb.LanguageCode(name) orelse "";
+    }
+    /// Whether a `foreignObject`'s content is drawn (since 1.18): where
+    /// html.library 1.59 opens, which draws a file whose
+    /// `foreignObject` holds something and decides the conditions of the
+    /// files it hands back - `requiredExtensions` asks it.
+    pub fn DrawsForeign(s: *Sources) bool {
+        if (!s.html_asked) {
+            s.html_asked = true;
+            const sys = s.base.sys_base;
+            if (sys.OpenLibrary(html.HTMLNAME, html.HTML_VERSION)) |lib| {
+                if (foreign.usable(lib.version, lib.revision)) s.html_lib = lib else sys.CloseLibrary(lib);
+            }
+        }
+        return s.html_lib != null;
     }
     /// A stretch of text shaped by its font, read in `direction`.
     pub fn ShapeText(s: *Sources, outline: *truetype.Outline, text: []const u8, direction: u32, language: u32, features: ?[*]const tts.Feature, run: *tts.ShapedRun) i32 {

@@ -167,8 +167,11 @@ fn holdsAbsolute(b: *const Box) bool {
 /// inside it: a transform - `translate`, `rotate`, `scale` and an
 /// offset path too -, a `perspective` or `transform-style: preserve-3d`
 /// (CSS Transforms 2's 9, 10), a filter, `will-change` naming one, layout
-/// or paint containment (CSS Contain 2's 3.2, 3.4).
+/// or paint containment (CSS Contain 2's 3.2, 3.4); a drawn
+/// `<foreignObject>`, as Chrome 158 has it (since 1.59) - of those
+/// positioned absolutely too, though it is not positioned.
 pub fn holdsFixed(b: *const Box) bool {
+    if (b.foreign != null) return true;
     const e = b.style.effects;
     return b.style.box.transform_count > 0 or !e.translate.none or !e.rotate.none or !e.scale.none or
         b.kind != .@"inline" and (!e.perspective.none or e.transform_style == .preserve_3d) or

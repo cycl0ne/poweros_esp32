@@ -181,6 +181,19 @@ comptime {
 /// right - bottom left where its vertical bar is on the left -, dark
 /// over light, over what it holds, a box of its own in it too; not
 /// beside one scroll bar alone (not yet).
+/// Since 1.59 an inline `<svg>`'s `<foreignObject>`s are drawn where
+/// SVG's order has them, between the stretches of its graphics, each as
+/// one stacking context - what is in it, whatever its `z-index`, drawn
+/// with it - through the svg's `viewBox` and `preserveAspectRatio`, the
+/// nested `<svg>`s' viewports and the transforms it is in and has; cut
+/// off at its own box where its `overflow` says, at each nested
+/// viewport that does, and at the svg's content box; the SVG groups
+/// (`<g>`, a nested `<svg>`) around them less opaque, blended or
+/// isolated laid down as one with them, as Chrome 158 draws them. And
+/// a page whose root element is SVG's `<svg>` - an SVG file read with
+/// `HTMLA_XML`, as svg.datatype 1.18 hands one over to draw its
+/// `<foreignObject>`s - lays no canvas under the root's background:
+/// what it leaves undrawn stays as the RastPort holds it.
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
 /// pen, mode, font, clip, spacing, smoothing, text direction,
 /// `RPTAG_FractionalText` and `RPTAG_InkOverflow` are as they were after
@@ -219,10 +232,20 @@ comptime {
 ///
 /// NOTES:
 /// The canvas covers the page and the whole viewport: a program that
-/// draws the area below a short page gets the page's canvas there.
+/// draws the area below a short page gets the page's canvas there - but
+/// for a page whose root element is SVG's `<svg>`, which has none of
+/// its own (since 1.59).
 ///
 /// BUGS:
-/// None known.
+/// What a `<foreignObject>` holds is not cut by a `clip-path`, masked
+/// by a `mask` nor filtered by a `filter` that name an SVG element by
+/// `url()` - its own or those of the SVG elements it is in -, where
+/// Chrome does all three; its own CSS filter functions and basic shape
+/// do (since 1.59).
+/// What a transform scales up - an `<svg>`'s `viewBox` its
+/// `<foreignObject>` is enlarged by, CSS's `scale()` - is drawn at its
+/// own size and then scaled, its text softer than Chrome's, which
+/// draws it at the size it is shown.
 ///
 /// SEE ALSO:
 /// `LayoutPage`, `PageSize`, graphics.library/`Text`,

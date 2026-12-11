@@ -101,6 +101,9 @@ pub const Record = struct {
     line: bool = false,
     /// An `<svg>` drawn as a picture of what it holds.
     svg: bool = false,
+    /// One that draws `<foreignObject>`s, whose boxes it holds (since
+    /// 1.59): anything in it styled again lays the page out again whole.
+    foreign: bool = false,
 };
 
 pub const Records = PointerMap(Record);
@@ -452,9 +455,12 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             }
             const descend = within or own_changed or f & above != 0;
             if (rec.svg) {
-                // What it holds is drawn as a picture: made again.
+                // What it holds is drawn as a picture: made again - but
+                // where it draws foreignObjects, whose boxes it holds, the
+                // page laid out again whole (since 1.59).
                 if (descend) {
-                    change.picture = try b.inlineSvgOf(e.node, style, marks) orelse return .whole;
+                    if (rec.foreign) return .whole;
+                    change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0) orelse return .whole;
                     changed = true;
                 }
                 s.vtable.leave(s.context, cascade);

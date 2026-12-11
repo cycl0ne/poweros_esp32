@@ -75,6 +75,7 @@ test {
     _ = @import("page/wrap.zig");
     _ = @import("page/fx.zig");
     _ = @import("page/inline_svg.zig");
+    _ = @import("page/svg_space.zig");
     _ = @import("page/space.zig");
     _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
@@ -102,5 +103,8 @@ test {
     _ = @import("tests/paint_order.zig");
     _ = @import("tests/borders.zig");
     _ = @import("tests/style_ahead.zig");
+    _ = @import("tests/svg_space.zig");
+    _ = @import("tests/foreign_layout.zig");
+    _ = @import("tests/foreign_paint.zig");
     _ = @import("tests/page.zig");
 }
