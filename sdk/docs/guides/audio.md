@@ -12,9 +12,9 @@ the other round: the **recording**, read from the codec's microphone
 input in the form the program asks for.
 
 This guide is a stream first, then writing to it as it plays, what the
-board has, the master volume, an output's equalizer, sound decoded from a file
-and coded into AAC (audiocodec.library), the outputs and ways in
-underneath (rta.library), and recording.
+board has, the master volume, an output's equalizer, sound decoded from a file,
+coded into AAC and converted from one rate to another (audiocodec.library),
+the outputs and ways in underneath (rta.library), and recording.
 
 ## A stream
 
@@ -876,6 +876,75 @@ An encoder takes about 140 KiB; one core of a current desktop machine
 codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM TO
 BITRATE` codes any file the library decodes into an MP4, or a Matroska
 file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went.
+
+## Converting rates
+
+A resampler (audiocodec.library 1.20) takes frames at one rate and
+makes them at another - 44.1 kHz music for an encoder that codes at 48,
+a microphone's 48 kHz for one that codes speech at 16 - any rate from
+1000 to 768000 Hz into any other, 1 to 8 channels, in 16-bit, 32-bit or
+float samples, the form in and the form out each its own. The mixer and
+the recording unit draw a line between two frames, which is fine to
+listen to but lets what lies above the lower rate's half fold back into
+the sound, where an encoder spends bits on it; the resampler filters it
+out first.
+
+```zig
+var err: i32 = 0;
+const resampler = acb.OpenResampler(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Rate, .data = 44100 },
+    .{ .tag = ac.ACA_ToRate, .data = 48000 },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    // ACA_Form, ACA_ToForm: ACFORM_S16 unless given; ACA_Quality: ACRS_GOOD
+    .{},
+}, &err) orelse return;
+defer acb.CloseResampler(resampler);
+var out: [2 * 4096]i16 = undefined;
+var at: u32 = 0;
+while (at < count) {
+    var frames: u32 = count - at; // in: how many; out: how many were taken
+    const made = acb.Resample(resampler, &samples[at * 2], &frames, &out, out.len / 2);
+    at += frames;
+    use(out[0 .. made * 2]);
+}
+while (true) { // the end: the last frames, weighed against silence after them
+    var frames: u32 = 0;
+    const made = acb.Resample(resampler, null, &frames, &out, out.len / 2);
+    if (made == 0) break;
+    use(out[0 .. made * 2]);
+}
+```
+
+Each frame out is made by a low-pass filter over the frames in around
+its moment - a sinc under a Kaiser window, its weights computed when the
+resampler is opened - and the filter is as long before the moment as
+after it, so nothing moves in time: frame 0 out is frame 0 in, `rate`
+frames in make `to_rate` out (rounded up), and an encoder adds nothing
+to its priming for the conversion. What it does hold back is its
+latency (`GetResamplerInfo`): a frame out is made once the frames after
+its moment that it weighs have come, so the frames out lag behind the
+frames in by half the filter - 72 frames, 1.6 ms, at 44.1 into 48 kHz.
+The end lets those last frames out; after it the resampler starts a new
+sound. The frames out are the same to the bit however the sound is
+handed in, a frame a call or all of it at once.
+
+The quality (`ACA_Quality`) says how flat the passband is, as a share of
+the lower rate's half, and how far down everything is from that half on
+- so that going down nothing folds back into the band, and going up no
+image of the sound is left above it:
+
+| Quality | Flat to | Within | From the half on | 44.1 into 48 kHz, stereo |
+|---|---|---|---|---|
+| `ACRS_FAST` | 0.80 | 0.003 dB | 70 dB down | 0.85 ms a second, 20 KiB |
+| `ACRS_GOOD` | 0.90 | 0.0001 dB | 100 dB down | 1.07 ms a second, 99 KiB |
+| `ACRS_BEST` | 0.95 | 0.0001 dB | 120 dB down | 2.01 ms a second, 220 KiB |
+
+The times are one core of a Ryzen 9 9950X; at `ACRS_GOOD` a full-scale
+tone between 22050 and 24000 Hz, in floats, taken from 48 kHz down to
+44.1 comes out in 16 bits as silence, and a sweep taken from 44.1 to
+48 kHz is the same sweep at 48 kHz to within -123 dB. A tone in 16 bits
+brings the noise of its own rounding, spread over the whole band, and
+what of it lies in the passband is kept.
 
 ## Keeping a picture in step
 

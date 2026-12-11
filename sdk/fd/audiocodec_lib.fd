@@ -1,7 +1,8 @@
 //! audiocodec.library's functions: sound decoded from what it is coded
 //! in - WAV, MP3, FLAC, Ogg Vorbis - into 16-bit samples, a piece at a
-//! time; and 16-bit samples coded into packets - AAC (SINCE 1.18). Open
-//! it with OpenLibrary("audiocodec.library", 1); the structures are in
+//! time; 16-bit samples coded into packets - AAC (SINCE 1.18); and
+//! sound converted from one rate to another (SINCE 1.20). Open it with
+//! OpenLibrary("audiocodec.library", 1); the structures are in
 //! sdk.audiocodec.
 ##include libs/audiocodec/audiocodec as audiocodec
 ##include libs/media/media as media
@@ -47,4 +48,16 @@ i32 EncodeAudio(*audiocodec.AudioEncoder encoder, ?[*]const i16 samples, u32 fra
 /// The next packet into `packet`, as WriteMediaPacket takes it: 0;
 /// ACERR_NEED_DATA when it wants samples first; ACERR_END after the last.
 i32 ReceiveAudioPacket(*audiocodec.AudioEncoder encoder, *media.MediaPacket packet)
+/// A converter of sound from one rate to another: the rates, channels,
+/// forms and quality from `tags` (ACA_*). Null, and why in `err`
+/// (ACERR_*), when it failed.
+?*audiocodec.Resampler OpenResampler(?[*]const utility.TagItem tags, ?*i32 err)
+/// The resampler closed and freed, with the frames it held.
+void CloseResampler(?*audiocodec.Resampler resampler)
+/// Up to `frames` frames from `samples`, or the end (null), into as many
+/// frames out as `room` holds: how many were made; `frames` how many
+/// were taken.
+u32 Resample(*audiocodec.Resampler resampler, ?*const anyopaque samples, *u32 frames, *anyopaque out, u32 room)
+/// What the resampler converts: its rates, forms, band and latency.
+void GetResamplerInfo(*audiocodec.Resampler resampler, *audiocodec.ResamplerInfo info)
 ##end

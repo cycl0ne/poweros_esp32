@@ -48,6 +48,15 @@
 //! `GetAudioEncoderInfo` says what a container's track of them is - the
 //! setup its decoder wants and the frames of priming it begins with. A
 //! kind's encoder is in its module, beside its decoder.
+//!
+//! **Converting rates** (SINCE 1.20): `OpenResampler` makes a converter
+//! from one rate to another (`ACA_Rate`, `ACA_ToRate`) for frames of 1 to
+//! 8 channels in 16-bit, 32-bit or float samples (`ACA_Form`,
+//! `ACA_ToForm`) at a quality (`ACA_Quality`); `Resample` takes frames at
+//! the one rate and makes them at the other, a block of any size at a
+//! time, and lets the last out at the end; `GetResamplerInfo` says its
+//! band and how far its frames out lag behind the frames in. Frame 0 out
+//! is frame 0 in: the conversion shifts nothing in time.
 
 const utility = @import("../utility/utility.zig");
 
@@ -165,6 +174,21 @@ pub const ACA_Channels = ACA_Dummy + 0x0A;
 /// default, lets the module choose by the channels and the rate - AAC's
 /// 64000 a channel.
 pub const ACA_BitRate = ACA_Dummy + 0x0B;
+
+// --- OpenResampler's tags (SINCE 1.20) --------------------------------------------
+
+// `ACA_Rate` is the rate the samples come in at and has no default here;
+// `ACA_Channels` how many channels a frame has, 1 to 8, 2 by default.
+
+/// `u32`: the frames a second the samples go out at. No default.
+pub const ACA_ToRate = ACA_Dummy + 0x0E;
+/// `u32`: the form the samples come in (ACFORM_*): ACFORM_S16 by default.
+pub const ACA_Form = ACA_Dummy + 0x0F;
+/// `u32`: the form the samples go out in (ACFORM_*): `ACA_Form`'s by
+/// default.
+pub const ACA_ToForm = ACA_Dummy + 0x10;
+/// `u32`: how closely the sound is kept (ACRS_*): ACRS_GOOD by default.
+pub const ACA_Quality = ACA_Dummy + 0x11;
 
 // --- GetAudioStreamAttrs's tags ---------------------------------------------------
 
@@ -292,6 +316,29 @@ pub const ACERR_NEED_DATA: i32 = -8;
 /// (SINCE 1.18).
 pub const ACERR_END: i32 = -9;
 
+// --- converting rates (SINCE 1.20) ------------------------------------------------
+
+/// A converter of sound from one rate to another: the library's own,
+/// opened by OpenResampler and given back with CloseResampler.
+pub const Resampler = opaque {};
+
+/// A sample's form in memory, signed ones in the machine's own byte
+/// order: 16 bits, as `DecodeAudio` hands them out and `EncodeAudio`
+/// takes them; 32 bits; a 32-bit float, full scale at 1.0. The first
+/// two have audio.device's numbers (`AUDIO_S16`, `AUDIO_S32`), so a
+/// stream's form is handed on as it is.
+pub const ACFORM_S16: u32 = 2;
+pub const ACFORM_S32: u32 = 3;
+pub const ACFORM_F32: u32 = 4;
+
+/// `ACA_Quality`: how closely the sound is kept - the passband flat to
+/// 0.8, 0.9 or 0.95 of the lower rate's half, and everything above that
+/// half at least 70, 100 or 120 dB down - and what it costs in time and
+/// memory, which grows with each.
+pub const ACRS_FAST: u32 = 0;
+pub const ACRS_GOOD: u32 = 1;
+pub const ACRS_BEST: u32 = 2;
+
 // --- what a stream is, in full ----------------------------------------------------
 
 /// What GetAudioStreamInfo fills in.
@@ -345,4 +392,35 @@ pub const AudioEncoderInfo = extern struct {
     /// it is closed.
     config: ?[*]const u8 = null,
     config_size: u32 = 0,
+};
+
+/// What GetResamplerInfo fills in (SINCE 1.20).
+pub const ResamplerInfo = extern struct {
+    /// Frames a second in and out, channels a frame, and the forms in
+    /// and out (ACFORM_*).
+    rate: u32 = 0,
+    to_rate: u32 = 0,
+    channels: u32 = 0,
+    form: u32 = 0,
+    to_form: u32 = 0,
+    /// ACRS_*.
+    quality: u32 = 0,
+    /// Frequencies in Hz: up to `passband` the sound keeps its level;
+    /// from `stopband` on it is `attenuation` dB down at least. 0 for
+    /// equal rates, which are a copy.
+    passband: u32 = 0,
+    stopband: u32 = 0,
+    attenuation: u32 = 0,
+    /// The frames in each frame out is made from.
+    taps: u32 = 0,
+    /// The frames in held back: a frame out is made once this many have
+    /// come after its moment, so this is how far the frames out lag
+    /// behind the frames handed in. Not a delay in the sound: frame 0 out
+    /// is frame 0 in.
+    latency: u32 = 0,
+    /// The bytes the resampler takes.
+    memory: u32 = 0,
+    /// Frames taken in and made since the open, or since the last end.
+    frames_in: u64 align(4) = 0,
+    frames_out: u64 align(4) = 0,
 };

@@ -33,10 +33,16 @@
 //! by the module whose tag says it encodes the kind - AAC-LC in
 //! aac.acodec.
 //!
+//! **Converting rates** (`resample/`): a resampler takes frames at one
+//! rate and makes them at another, a block at a time, through a
+//! low-pass filter that keeps the sound from folding back into its band
+//! - for an encoder that codes at a rate of its own, and for anything
+//! recorded at the rate its way in runs at.
+//!
 //! The jump table is audiocodec_lvo.zig, the ROM tag, init and expunge
 //! audiocodec_init.zig, the base audiocodec_base.zig. Each call is a file
 //! under its area: `stream/` (opening, decoding, seeking, closing),
-//! `encode/`, `identify/`, `text/`.
+//! `encode/`, `resample/`, `identify/`, `text/`.
 
 const sdk = @import("sdk");
 const ExecBase = sdk.interface.exec.ExecBase;

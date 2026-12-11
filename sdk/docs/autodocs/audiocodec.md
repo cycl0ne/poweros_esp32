@@ -2,8 +2,9 @@
 
 audiocodec.library's functions: sound decoded from what it is coded
 in - WAV, MP3, FLAC, Ogg Vorbis - into 16-bit samples, a piece at a
-time; and 16-bit samples coded into packets - AAC (SINCE 1.18). Open
-it with OpenLibrary("audiocodec.library", 1); the structures are in
+time; 16-bit samples coded into packets - AAC (SINCE 1.18); and
+sound converted from one rate to another (SINCE 1.20). Open it with
+OpenLibrary("audiocodec.library", 1); the structures are in
 sdk.audiocodec.
 
 Generated from the source by `./zig build autodoc`.
@@ -13,15 +14,19 @@ Generated from the source by `./zig build autodoc`.
 - [AudioErrorText](#audioerrortext) - Says what an error code means.
 - [CloseAudioEncoder](#closeaudioencoder) - Closes an encoder.
 - [CloseAudioStream](#closeaudiostream) - Closes a stream.
+- [CloseResampler](#closeresampler) - Closes a resampler.
 - [DecodeAudio](#decodeaudio) - Decodes the next frames of a stream.
 - [EncodeAudio](#encodeaudio) - Hands samples to an encoder, or the end of them.
 - [GetAudioEncoderInfo](#getaudioencoderinfo) - Says what an encoder makes.
 - [GetAudioStreamAttrs](#getaudiostreamattrs) - Says what a stream's tags say, each answer where its tag points.
 - [GetAudioStreamInfo](#getaudiostreaminfo) - Says what a stream is.
+- [GetResamplerInfo](#getresamplerinfo) - Says what a resampler converts and how.
 - [IdentifyAudio](#identifyaudio) - Says what some sound is.
 - [OpenAudioEncoder](#openaudioencoder) - Opens an encoder of sound.
 - [OpenAudioStream](#openaudiostream) - Opens a stream on sound.
+- [OpenResampler](#openresampler) - Opens a converter of sound from one rate to another.
 - [ReceiveAudioPacket](#receiveaudiopacket) - Hands out the next packet an encoder coded.
+- [Resample](#resample) - Converts frames from one rate to the other, a block at a time.
 - [SeekAudio](#seekaudio) - Moves a stream to a frame.
 
 ## AudioErrorText
@@ -195,6 +200,63 @@ None known.
 
 ```zig
 acb.CloseAudioStream(stream);
+```
+
+## CloseResampler
+
+Closes a resampler.
+
+**SYNOPSIS**
+
+```zig
+fn CloseResampler(base: *AudioCodecBase, resampler: ?*ac.Resampler) void
+```
+
+**SINCE**
+
+1.20. LVO -76.
+
+**INPUTS**
+
+- `resampler`: what OpenResampler made, or null.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The resampler's memory is freed - its weights and the frames it held,
+whether the end was handed in or not: frames taken and not yet made
+into frames out are dropped.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a task will do: the one that has the resampler.
+
+**OWNERSHIP**
+
+The resampler is gone after the call.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenResampler`
+
+**EXAMPLES**
+
+```zig
+acb.CloseResampler(resampler);
 ```
 
 ## DecodeAudio
@@ -625,6 +687,75 @@ acb.GetAudioStreamInfo(stream, &info);
 // a stream of AUDIO_S16 for audio.device at info.rate, info.channels
 ```
 
+## GetResamplerInfo
+
+Says what a resampler converts and how.
+
+**SYNOPSIS**
+
+```zig
+fn GetResamplerInfo(base: *AudioCodecBase, resampler: *ac.Resampler, info: *ac.ResamplerInfo) void
+```
+
+**SINCE**
+
+1.20. LVO -84.
+
+**INPUTS**
+
+- `resampler`: an open resampler.
+- `info`: where to put it.
+
+**RESULT**
+
+None: `info` is filled in.
+
+**BEHAVIOR**
+
+The rates, channels, forms and quality it was opened with; its band -
+flat to `passband` Hz, `attenuation` dB down from `stopband` Hz on,
+the lower rate's half; the frames in each frame out is made from
+(`taps`); its `latency`, the frames in a frame out waits for after
+its moment; its memory; and the frames taken and made since it was
+opened, or since the last end was let out. Equal rates are a copy:
+no band, no taps, no latency.
+
+What the sound is made of does not move: frame 0 out is frame 0 in,
+and `latency` is how far behind the frames handed in the frames out
+come, which a program that plays or records as it goes waits for -
+not a delay in the sound.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a task will do: the one that has the resampler.
+
+**OWNERSHIP**
+
+Nothing is allocated.
+
+**NOTES**
+
+44.1 kHz into 48 kHz at ACRS_GOOD: flat to 19845 Hz, 100 dB down from
+22050 Hz, 144 taps, a latency of 72 frames in (1.6 ms).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenResampler`, `Resample`
+
+**EXAMPLES**
+
+```zig
+var info: ac.ResamplerInfo = .{};
+acb.GetResamplerInfo(resampler, &info);
+```
+
 ## IdentifyAudio
 
 Says what some sound is.
@@ -954,6 +1085,108 @@ const stream = acb.OpenAudioStream(&[_]utility.TagItem{
 defer acb.CloseAudioStream(stream);
 ```
 
+## OpenResampler
+
+Opens a converter of sound from one rate to another.
+
+**SYNOPSIS**
+
+```zig
+fn OpenResampler(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.Resampler
+```
+
+**SINCE**
+
+1.20. LVO -72.
+
+**INPUTS**
+
+- `tags`: `ACA_Rate` and `ACA_ToRate`, the frames a second in and
+  out, each from 1000 to 768000 - neither has a default;
+  `ACA_Channels`, 1 to 8, 2 when not given; `ACA_Form` and
+  `ACA_ToForm`, the forms in and out (ACFORM_S16, ACFORM_S32,
+  ACFORM_F32), 16 bits in when not given and out as in;
+  `ACA_Quality`, ACRS_FAST, ACRS_GOOD or ACRS_BEST, ACRS_GOOD when not
+  given.
+- `err`: where to say why it failed (ACERR_*), or null.
+
+**RESULT**
+
+The resampler, ready for the sound's first frames; or null, with `err`
+set: ACERR_UNSUPPORTED for a rate or a channel count out of range, a
+form or quality it does not know, a rate missing; ACERR_NOMEMORY.
+
+**BEHAVIOR**
+
+A frame out is made from the frames in around its moment by a
+low-pass filter - a sinc under a Kaiser window, as long before the
+moment as after it - so the sound is not shifted: frame 0 out is
+frame 0 in (`Resample`). The quality says how flat the passband is
+kept, as a share of the lower rate's half, and how far down
+everything is from that half on, so that nothing folds back into the
+sound going down and no image of it is left above going up:
+
+| Quality    | Flat to | Within    | From the half on |
+|------------|---------|-----------|------------------|
+| ACRS_FAST  | 0.80    | 0.003 dB  | 70 dB down       |
+| ACRS_GOOD  | 0.90    | 0.0001 dB | 100 dB down      |
+| ACRS_BEST  | 0.95    | 0.0001 dB | 120 dB down      |
+
+44.1 kHz into 48 kHz at ACRS_GOOD is flat to 19845 Hz and 100 dB down
+from 22050 Hz on. The filter weighs as many frames in as its band
+needs at the lower rate - 144 at ACRS_GOOD going up, more going down,
+where the frames come faster: 160 for 48 kHz into 44.1, 416 for 48
+into 16. Its weights are computed here, once: a row for each moment
+between two frames in that a frame out falls on - `to_rate` / the
+rates' greatest common divisor of them, 160 for 44.1 into 48 - and
+where that is more than the quality keeps (64, 256, 1024), that many
+rows and a frame between two of them made from both. Equal rates are
+a copy from one form into the other.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+The resampler is the caller's, given back with `CloseResampler`. It
+may be handed to another task; two never use it at once.
+
+**NOTES**
+
+What it takes for 44.1 kHz into 48 kHz in stereo: 20 KiB at
+ACRS_FAST, 99 KiB at ACRS_GOOD, 220 KiB at ACRS_BEST, and as long as
+0.11, 0.78 and 1.88 ms to compute its weights on one core of a
+Ryzen 9 9950X (built ReleaseSafe for x86-64-v2). A ratio of more rows
+than the quality keeps takes the most: 44.1 into 47.999 kHz 153 KiB
+at ACRS_GOOD, 1.3 MiB at ACRS_BEST. The weights are computed in
+double precision, which the 32-bit chips work in software: not
+measured there.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`Resample`, `GetResamplerInfo`, `CloseResampler`, `OpenAudioEncoder`
+
+**EXAMPLES**
+
+```zig
+var err: i32 = 0;
+const resampler = acb.OpenResampler(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Rate, .data = 44100 },
+    .{ .tag = ac.ACA_ToRate, .data = 48000 },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    .{},
+}, &err) orelse return;
+defer acb.CloseResampler(resampler);
+```
+
 ## ReceiveAudioPacket
 
 Hands out the next packet an encoder coded.
@@ -1025,6 +1258,114 @@ _ = acb.EncodeAudio(encoder, null, 0);
 var packet: media.MediaPacket = .{};
 while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK) {
     _ = mb.WriteMediaPacket(writer, track, &packet);
+}
+```
+
+## Resample
+
+Converts frames from one rate to the other, a block at a time.
+
+**SYNOPSIS**
+
+```zig
+fn Resample(base: *AudioCodecBase, resampler: *ac.Resampler, samples: ?*const anyopaque, frames: *u32, out: *anyopaque, room: u32) u32
+```
+
+**SINCE**
+
+1.20. LVO -80.
+
+**INPUTS**
+
+- `resampler`: an open resampler.
+- `samples`: frames in, the channels interleaved, in the form
+  `ACA_Form` said; or null for the end of the sound.
+- `frames`: going in, how many frames `samples` holds; coming out, how
+  many of them were taken. 0 coming out for the end.
+- `out`: where the frames out go, the channels interleaved, in the
+  form `ACA_ToForm` said.
+- `room`: how many frames `out` holds.
+
+**RESULT**
+
+How many frames were made into `out`: 0 to `room`.
+
+**BEHAVIOR**
+
+Frame n out is the sound at the moment n * rate / to_rate frames in -
+frame 0 out is frame 0 in - so the sound comes out where it went in,
+and an encoder adds nothing to its priming for it. A frame out is
+made once the frames in after its moment that it weighs are in - its
+`latency` (`GetResamplerInfo`), half the filter - so the frames out
+lag behind the frames handed in by that many, and the first call
+makes fewer than the frames it takes would.
+
+Frames in are taken until a frame out is ready that `room` has no
+space for: a call that takes `frames` frames makes at most
+`frames * to_rate / rate + 1` of them, rounded down before the 1 is
+added, so with that much room every frame is taken - unless an
+earlier call ran out of room, whose frames come out first. A call
+short of room takes fewer, and the rest are handed in again.
+
+The end (`samples` null) lets the last frames out, the sound weighed
+against silence after it: at most `latency * to_rate / rate + 1`
+frames, over as many calls with null as the room takes, until a call
+makes none. `rate` frames in make `to_rate` frames out in all, rounded
+up. Once the last is out, the resampler starts a new sound with the
+next frames handed in; frames handed in while the end is still coming
+out are not taken.
+
+The frames out do not depend on how the sound was handed in: one
+frame a call or all at once, they are the same to the bit.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a task will do: the one that has the resampler.
+
+**OWNERSHIP**
+
+The samples are copied: they are the caller's again when the call
+returns.
+
+**NOTES**
+
+44.1 kHz into 48 kHz in 16-bit stereo takes 0.85 ms a second of
+sound at ACRS_FAST, 1.07 ms at ACRS_GOOD, 2.01 ms at ACRS_BEST - and
+48 into 44.1 kHz 1.03 ms at ACRS_GOOD, 22.05 into 48 kHz 1.68 ms,
+whose frames out fall between rows of weights - on one core of a
+Ryzen 9 9950X, built ReleaseSafe for x86-64-v2: about 930 times as
+fast as the sound plays at ACRS_GOOD.
+
+A sample out in a signed form is rounded to the nearest and held to
+what the form holds: a sound at full scale may overshoot it by the
+filter's ripple. Floats are handed out as they are, without dither.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`OpenResampler`, `GetResamplerInfo`, `EncodeAudio`
+
+**EXAMPLES**
+
+```zig
+var at: u32 = 0;
+while (at < count) {
+    var frames: u32 = count - at;
+    const made = acb.Resample(resampler, &samples[at * 2], &frames, &out, out.len / 2);
+    at += frames;
+    use(out[0 .. made * 2]);
+}
+while (true) {
+    var frames: u32 = 0;
+    const made = acb.Resample(resampler, null, &frames, &out, out.len / 2);
+    if (made == 0) break;
+    use(out[0 .. made * 2]);
 }
 ```
 
