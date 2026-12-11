@@ -35,8 +35,8 @@ const _encode = @import("_encode.zig");
 /// silence to a whole packet, and the packets the module held back to
 /// look ahead: `ReceiveAudioPacket` hands them out until ACERR_END.
 ///
-/// For a kind coded at a rate of its own (`AudioEncoderInfo.rate`) the
-/// samples are converted to it on their way in (SINCE 1.21),
+/// For a kind coded at a rate of its own (`AudioEncoderInfo.rate`, Opus's
+/// 48000) the samples are converted to it on their way in (SINCE 1.21),
 /// by the library's resampler at ACRS_GOOD: a packet's frames are frames
 /// at that rate, so the frames taken make more or fewer of them - 44100
 /// make 48000 - and the end lets the resampler's last frames out too.

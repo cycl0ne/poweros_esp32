@@ -24,13 +24,14 @@ const _encode = @import("_encode.zig");
 ///
 /// BEHAVIOR:
 /// The kind; the rate it is coded at - the samples', or for a kind with a
-/// rate of its own the one they are converted to (SINCE 1.21), at which
-/// the frames, the priming and the packets' times are counted -; the
-/// channels, the bit rate the module codes at - the
+/// rate of its own, Opus's 48000, the one they are converted to (SINCE
+/// 1.21), at which the frames, the priming and the packets' times are
+/// counted -; the channels, the bit rate the module codes at - the
 /// one asked for, held to what it can do, or its own choice - the frames
 /// each packet codes, the frames of priming the packets begin with, the
 /// largest packet, and the setup a decoder of the kind wants before the
-/// first packet: AAC's AudioSpecificConfig, two bytes. It is what a
+/// first packet: AAC's AudioSpecificConfig, two bytes; Opus's `dOps`
+/// box, 11 bytes, its pre-skip the priming (SINCE 1.21). It is what a
 /// container's track of the packets is described with: `delay` is the
 /// track's priming, `config` its decoder's setup.
 ///

@@ -992,8 +992,8 @@ to write to, when the file would not be made, or media.library 1.13 -
 or for sound audiocodec.library 1.18 - could not be opened;
 VCERR_UNSUPPORTED without a size, for a size or setting no encoder
 takes, a container that cannot carry the codec, or a sound no module
-encodes - a codec other than AAC, a rate or channels AAC is not coded
-at; VCERR_NOCODEC when no codec module encodes the codec here;
+encodes - a codec other than AAC and Opus, a rate or channels its
+encoder does not take; VCERR_NOCODEC when no codec module encodes the codec here;
 VCERR_BUSY when the chip's encoders are all in use and no other module
 takes the film; VCERR_WRITE, VCERR_NOMEMORY.
 

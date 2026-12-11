@@ -40,7 +40,7 @@
 //! at the rate and channels the info gives.
 //!
 //! **Encoding** (SINCE 1.18) is the other way round. `OpenAudioEncoder`
-//! makes an encoder of a kind (`ACA_Codec`; AAC-LC so far) for
+//! makes an encoder of a kind (`ACA_Codec`: AAC-LC, Opus SINCE 1.21) for
 //! samples of a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit
 //! rate (`ACA_BitRate`) - and, where the kind has a choice, the rate
 //! control, a packet's duration, the effort and what the sound is
@@ -50,8 +50,8 @@
 //! `GetAudioEncoderInfo` says what a container's track of them is - the
 //! setup its decoder wants and the frames of priming it begins with. A
 //! kind's encoder is in its module, beside its decoder; one that codes at
-//! a rate of its own gets the samples converted to it on their way in
-//! (SINCE 1.21).
+//! a rate of its own - Opus at 48 kHz - gets the samples converted to it
+//! on their way in (SINCE 1.21).
 //!
 //! **Converting rates** (SINCE 1.20): `OpenResampler` makes a converter
 //! from one rate to another (`ACA_Rate`, `ACA_ToRate`) for frames of 1 to
@@ -166,19 +166,19 @@ pub const ACA_MemorySize = ACA_Dummy + 0x0D;
 
 // --- OpenAudioEncoder's tags (SINCE 1.18) -----------------------------------------
 
-// `ACA_Codec` names the kind to encode into: ACODEC_AAC, the one kind a
-// module encodes so far.
+// `ACA_Codec` names the kind to encode into: ACODEC_AAC or ACODEC_OPUS
+// (SINCE 1.21).
 
 /// `u32`: the frames a second of the samples handed in: 44100 by
-/// default. A kind coded at a rate of its own has the samples converted
-/// to it by the library's resampler at ACRS_GOOD (SINCE 1.21); the rest
-/// are coded at it.
+/// default, 48000 for Opus (SINCE 1.21). AAC is coded at that rate; Opus
+/// at 48000, the samples converted to it from another rate by the
+/// library's resampler at ACRS_GOOD.
 pub const ACA_Rate = ACA_Dummy + 0x09;
 /// `u32`: the channels of the samples handed in, 1 or 2: 2 by default.
 pub const ACA_Channels = ACA_Dummy + 0x0A;
 /// `u32`: the bits a second the sound is coded in, on average; 0, the
 /// default, lets the module choose by the channels and the rate - AAC's
-/// 64000 a channel.
+/// 64000 a channel, Opus's 48000 a channel and 60 bits a packet.
 pub const ACA_BitRate = ACA_Dummy + 0x0B;
 /// `u32`: how the bits follow the sound, where the kind has a choice
 /// (SINCE 1.21): `ACRATE_VBR`, the default, `ACRATE_CVBR` or
@@ -186,12 +186,13 @@ pub const ACA_BitRate = ACA_Dummy + 0x0B;
 /// reservoir.
 pub const ACA_RateControl = ACA_Dummy + 0x12;
 /// `u32`: the time a packet codes, in microseconds, where the kind has a
-/// choice (SINCE 1.21); 0, the default, the module's. A kind that has
-/// none passes over it.
+/// choice (SINCE 1.21); 0, the default, the module's - Opus 2500, 5000,
+/// 10000, 20000 (its default), 40000 or 60000. A kind that has none
+/// passes over it.
 pub const ACA_FrameDuration = ACA_Dummy + 0x13;
 /// `i32`: how much the encoder tries for the quality, from 0 (the least,
 /// the fastest) to 10, where the kind has a choice (SINCE 1.21); -1, the
-/// default, the module's.
+/// default, the module's - Opus 9.
 pub const ACA_Complexity = ACA_Dummy + 0x14;
 /// `u32`: what the sound is, where the kind tunes for it (SINCE 1.21):
 /// `ACAPP_AUDIO`, the default - music and any sound - `ACAPP_VOICE` or
@@ -214,7 +215,8 @@ pub const ACAPP_AUDIO: u32 = 0;
 /// narrower band and one channel kept up to higher rates, for the bits
 /// to go to the voice.
 pub const ACAPP_VOICE: u32 = 1;
-/// `ACA_Application`: the least delay the kind has.
+/// `ACA_Application`: the least delay the kind has - Opus's 2.5 ms
+/// look-ahead and no more.
 pub const ACAPP_LOWDELAY: u32 = 2;
 
 // --- OpenResampler's tags (SINCE 1.20) --------------------------------------------
@@ -418,22 +420,27 @@ pub const AudioEncoderInfo = extern struct {
     codec: u32 = ACODEC_UNKNOWN,
     /// Frames a second and channels a frame of the sound coded: the
     /// samples' own, or the rate a kind codes at that they are converted
-    /// to (SINCE 1.21), at which `frame_size`, `delay` and the packets'
-    /// times are counted.
+    /// to - Opus's 48000 (SINCE 1.21) - at which `frame_size`, `delay`
+    /// and the packets' times are counted.
     rate: u32 = 0,
     channels: u32 = 0,
     /// Bits a second it is coded in, on average.
     bitrate: u32 = 0,
-    /// The frames each packet codes: 1024 for AAC.
+    /// The frames each packet codes: 1024 for AAC; for Opus 48 a
+    /// millisecond of `ACA_FrameDuration`, 960 by default.
     frame_size: u32 = 0,
     /// The frames of priming the packets begin with - which a decoder
-    /// makes and does not play, the track's `delay`: 1024 for AAC.
+    /// makes and does not play, the track's `delay`: 1024 for AAC; for
+    /// Opus the pre-skip, 312 (120 for `ACAPP_LOWDELAY`).
     delay: u32 = 0,
     /// The largest packet, in bytes.
     max_packet: u32 = 0,
     /// The setup a decoder wants before the first packet - AAC's
-    /// AudioSpecificConfig - and its size: the encoder's own, good until
-    /// it is closed.
+    /// AudioSpecificConfig, Opus's `dOps` box (its version 0, the
+    /// channels, the pre-skip and 48000 big-endian, no gain, mapping
+    /// family 0: 11 bytes, which media.library's writers turn into a
+    /// Matroska file's OpusHead) - and its size: the encoder's own, good
+    /// until it is closed.
     config: ?[*]const u8 = null,
     config_size: u32 = 0,
 };

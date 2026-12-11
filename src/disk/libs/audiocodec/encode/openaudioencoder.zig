@@ -19,13 +19,13 @@ const Encoder = _encode.Encoder;
 /// fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.AudioEncoder
 /// ```
 ///
-/// SINCE: 1.18 (the tags of how it is coded, and a module's own rate,
-/// 1.21). LVO -52.
+/// SINCE: 1.18 (Opus and the tags of how it is coded 1.21). LVO -52.
 ///
 /// INPUTS:
-/// - `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC`;
-///   `ACA_Rate` and `ACA_Channels`, what the samples handed in are -
-///   44100 and 2 when not given; `ACA_BitRate`, the bits a second it is
+/// - `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC` or
+///   `ACODEC_OPUS`; `ACA_Rate` and `ACA_Channels`, what the samples
+///   handed in are - 2 channels when not given, and 48000 frames a second
+///   for Opus, 44100 for the rest; `ACA_BitRate`, the bits a second it is
 ///   coded in on average, 0 or not given for the module's choice. Where
 ///   the kind has a choice: `ACA_RateControl` (`ACRATE_VBR`, the
 ///   default, `ACRATE_CVBR`, `ACRATE_CBR`), `ACA_FrameDuration` (the
@@ -60,6 +60,34 @@ const Encoder = _encode.Encoder;
 /// 1024 of priming. It has no choices: the bits follow the sound from a
 /// reservoir, and the other tags are passed over.
 ///
+/// Opus is coded by opus.acodec, in its transform mode (CELT) over the
+/// whole band: one or two channels at 48000 frames a second, the rate
+/// Opus codes at. Samples at another rate are converted to it on their
+/// way in (SINCE 1.21), by the library's resampler at ACRS_GOOD
+/// (`OpenResampler`), which shifts nothing in time: what the encoder
+/// says - a packet's frames, the pre-skip, the packets' times - is at
+/// 48000. A packet codes 2.5,
+/// 5, 10 or 20 ms (20 when not given), or 40 or 60 as 20 ms frames
+/// gathered into one packet. The bit rate is held to 6000 bits a second
+/// at the least - 32 bits a packet at 2.5 ms and 5 ms - and to what a
+/// packet holds, 1275 bytes a frame; the module's choice is 60 bits a
+/// packet and 48000 bits a second a channel. At low rates the band is
+/// narrowed (below some 12 kbit/s of a 20 ms stream's worth) and two
+/// channels are coded as one (below 17 kbit/s), as the sound loses least.
+/// `ACRATE_CVBR` holds a packet to twice the average, less what the
+/// packets before it spent above the average; `ACRATE_CBR` makes every
+/// packet the same size, the gathered ones padded to it. The complexity
+/// is 9 when not given: from 1 attacks are found and coded in short
+/// blocks, from 2 each band's resolution in time is chosen, from 3 how
+/// widely its pulses are spread, from 4 the energies are coded two ways
+/// and the cheaper kept, from 5 the pitch is
+/// filtered, from 8 the bands of a frame of short blocks are measured in
+/// a long transform too and the stereo angle is chosen by trying it.
+/// `ACAPP_VOICE` leaves out what is below 60 Hz and keeps the narrower
+/// band and one channel up to higher rates; `ACAPP_LOWDELAY` looks 2.5
+/// ms ahead in place of 6.5. The packets begin with that look-ahead,
+/// Opus's pre-skip: 312 frames, 120 for `ACAPP_LOWDELAY`.
+///
 /// What is said of the sound is in `GetAudioEncoderInfo`.
 ///
 /// CONTEXT:
@@ -75,9 +103,11 @@ const Encoder = _encode.Encoder;
 /// NOTES:
 /// An AAC encoder takes about 140 KiB: the tables of its transforms and
 /// model, three packets' samples of each channel, what each band costs in
-/// each codebook, and a packet. A kind coded at a rate of its own takes
-/// the resampler's memory as well, 99 KiB for 44.1 into 48 kHz in
-/// stereo.
+/// each codebook, and a packet. An Opus encoder takes about 140 KiB too:
+/// 125 for its state - the samples kept for the look-ahead and the pitch
+/// filter, the room its transform, pitch search and band coding work in
+/// - and up to 15 for a 60 ms packet's samples and the packet; from
+/// another rate the resampler's as well, 99 KiB for 44.1 kHz in stereo.
 ///
 /// BUGS:
 /// None known.
@@ -102,7 +132,8 @@ pub fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, 
     const sys = base.sys_base;
     const ub = base.utility_base;
     const codec: u32 = @truncate(ub.GetTagData(ac.ACA_Codec, ac.ACODEC_UNKNOWN, tags));
-    const rate: u32 = @truncate(ub.GetTagData(ac.ACA_Rate, 44100, tags));
+    // Opus codes at 48 kHz: that, unless the sound is converted to it.
+    const rate: u32 = @truncate(ub.GetTagData(ac.ACA_Rate, if (codec == ac.ACODEC_OPUS) 48000 else 44100, tags));
     const channels: u32 = @truncate(ub.GetTagData(ac.ACA_Channels, 2, tags));
     const bitrate: u32 = @truncate(ub.GetTagData(ac.ACA_BitRate, 0, tags));
     const rate_control: u32 = @truncate(ub.GetTagData(ac.ACA_RateControl, ac.ACRATE_VBR, tags));

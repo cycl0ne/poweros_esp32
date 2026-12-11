@@ -1114,7 +1114,7 @@ test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
     // A codec no module encodes, a rate AAC is not coded at, three
     // channels: no file left behind.
     const refused = [_][2]utility.TagItem{
-        .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_OPUS }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
+        .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_MP3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
         .{ .{ .tag = vc.VCA_SoundRate, .data = 12345 }, .{} },
         .{ .{ .tag = vc.VCA_SoundChannels, .data = 3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
         .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_WAV }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
@@ -1166,6 +1166,26 @@ test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
     try testing.expectEqual(@as(u32, 64000), info.sound_bitrate);
     try testing.expectEqual(@as(u64, 64), info.sound_frames);
     try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(quiet));
+
+    // Opus from 44.1 kHz: coded at its 48000 frames a second, which the
+    // writer says, the frames handed in counted as they came.
+    const opus = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:opus.mkv") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_OPUS },
+        .{ .tag = vc.VCA_SoundRate, .data = 44100 },
+        .{ .tag = vc.VCA_SoundChannels, .data = 1 },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(opus, &samples, 64));
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(opus, null, 0));
+    vcb.GetVideoWriterInfo(opus, &info);
+    try testing.expectEqual(ac.ACODEC_OPUS, info.sound_codec);
+    try testing.expectEqual(@as(u32, 48000), info.sound_rate);
+    try testing.expectEqual(@as(u64, 64), info.sound_frames);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(opus));
 }
 
 test "sound handed in after every picture: the pictures held a second of their own at the most, the film still in sync" {

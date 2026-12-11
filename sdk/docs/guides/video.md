@@ -604,12 +604,15 @@ const done = vcb.CloseVideoWriter(copy);
 
 `VCA_SoundRate` gives the film a sound track (1.16): its channels
 (`VCA_SoundChannels`, two without), its codec (`VCA_SoundCodec`,
-audiocodec.library's `ACODEC_AAC` - the one there is an encoder for;
-another is `VCERR_UNSUPPORTED`) and its bit rate (`VCA_SoundBitRate`,
-the encoder's choice without - 64 kbit/s a channel for AAC). The writer
-opens audiocodec.library's encoder and adds a second track: the
-encoder's AudioSpecificConfig as its setup, the encoder's priming as
-its delay, which the track's edit leaves out. `WriteVideoSound` takes
+audiocodec.library's `ACODEC_AAC`, or `ACODEC_OPUS` from
+audiocodec.library 1.21 - the ones there are encoders for; another is
+`VCERR_UNSUPPORTED`; Opus is coded at 48 kHz, the sound converted to it
+from another rate) and its bit rate (`VCA_SoundBitRate`,
+the encoder's choice without - 64 kbit/s a channel for AAC, 48 and 3
+more for Opus). The writer opens audiocodec.library's encoder and adds
+a second track: the encoder's setup (AAC's AudioSpecificConfig, Opus's
+dOps) as its setup, the encoder's priming as its delay, which the
+track's edit leaves out. `WriteVideoSound` takes
 16-bit samples, the channels interleaved, as `DecodeVideoSound` hands
 them out, any number at a time, and null for the end; `CloseVideoWriter`
 ends a sound that was not ended. A film opened without sound answers it
@@ -1256,7 +1259,7 @@ stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
 Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
 decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
 sound - a film's included - and codes it into AAC in the same two kinds
-of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
+of file ([Sound](audio.md#encoding-sound-into-aac-and-opus)). `C:test/VidEnc FROM
 TO` decodes a film and writes its pictures again as H.264, or as H.265
 or AV1 with `CODEC H265` or `AV1` - `RATE` an average bit rate in
 kbit/s, or `QP` a quantiser, `KEY` a key picture every so many frames,

@@ -50,7 +50,8 @@ const _encode = @import("_encode.zig");
 ///
 /// NOTES:
 /// Coding takes the time: a packet of AAC in stereo at 48 kHz, 21 ms of
-/// sound, takes about 0.15 ms of a current desktop machine's core.
+/// sound, takes about 0.15 ms of a current desktop machine's core; one
+/// of Opus, 20 ms, about 0.1 ms.
 ///
 /// BUGS:
 /// None known.

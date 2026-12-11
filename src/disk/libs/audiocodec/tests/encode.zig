@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The AAC encoder's host tests: the forward transform held against its
+//! The AAC encoder's host tests, and the helpers the Opus encoder's
+//! (`opus_encode.zig`) share: the forward transform held against its
 //! definition and the inverse; then signals made here - a sine, a sweep,
 //! white noise, silence, clicks, two channels apart - encoded through
 //! audiocodec.library into an MP4 by media.library, and decoded again by
@@ -102,17 +103,17 @@ test "the forward MDCT is its sum, and the inverse after it gives the signal bac
 }
 
 /// A sample of white noise in -1 to 1.
-fn noise(seed: *u32) f32 {
+pub fn noise(seed: *u32) f32 {
     seed.* = seed.* *% 1664525 +% 1013904223;
     return @as(f32, @floatFromInt(@as(i32, @bitCast(seed.*)))) / 2147483648.0;
 }
 
 // --- the signals ------------------------------------------------------------------
 
-const Signal = enum { sine, sweep, noise, silence, clicks, stereo };
+pub const Signal = enum { sine, sweep, noise, silence, clicks, stereo };
 
 /// `frames` frames of `signal` in `channels` channels at `rate`.
-fn make(signal: Signal, rate: u32, channels: u32, frames: usize) ![]i16 {
+pub fn make(signal: Signal, rate: u32, channels: u32, frames: usize) ![]i16 {
     const samples = try allocator.alloc(i16, frames * channels);
     const hertz: f64 = @floatFromInt(rate);
     var seed: u32 = 0x00AA_C0DE;
@@ -156,7 +157,7 @@ fn make(signal: Signal, rate: u32, channels: u32, frames: usize) ![]i16 {
 // --- coding and decoding ----------------------------------------------------------
 
 /// What a file's coding came to.
-const Coded = struct {
+pub const Coded = struct {
     packets: u32 = 0,
     bytes: u64 = 0,
     largest: u32 = 0,
@@ -164,21 +165,28 @@ const Coded = struct {
     info: ac.AudioEncoderInfo = .{},
 };
 
-/// `samples` coded into an MP4 at `name` on the rig's disk - a Matroska
-/// file when the name ends in `.mka` - handed in in pieces of `piece`
-/// frames.
+/// `samples` coded as AAC into an MP4 at `name` on the rig's disk - a
+/// Matroska file when the name ends in `.mka` - handed in in pieces of
+/// `piece` frames.
 fn encodeFile(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, rate: u32, channels: u32, bitrate: u32, piece: u32) !Coded {
-    const acb = rig.acb;
-    const mb: *MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
-    defer rig.sysLib().CloseLibrary(mb.lib());
-    var err: i32 = 0;
-    const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+    return encodeFileWith(rig, name, samples, &[_]utility.TagItem{
         .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_AAC },
         .{ .tag = ac.ACA_Rate, .data = rate },
         .{ .tag = ac.ACA_Channels, .data = channels },
         .{ .tag = ac.ACA_BitRate, .data = bitrate },
         .{},
-    }, &err) orelse {
+    }, piece);
+}
+
+/// `samples` coded by the encoder `tags` open into a file at `name`, as
+/// `encodeFile` codes them: every packet's time and number checked on the
+/// way.
+pub fn encodeFileWith(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, tags: []const utility.TagItem, piece: u32) !Coded {
+    const acb = rig.acb;
+    const mb: *MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
+    defer rig.sysLib().CloseLibrary(mb.lib());
+    var err: i32 = 0;
+    const encoder = acb.OpenAudioEncoder(tags.ptr, &err) orelse {
         std.debug.print("OpenAudioEncoder: {d}\n", .{err});
         return error.NoEncoder;
     };
@@ -193,17 +201,24 @@ fn encodeFile(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, rate: 
         .{ .tag = media.MDA_Kind, .data = if (std.mem.endsWith(u8, std.mem.span(name), ".mka")) media.MEDIA_MKV else media.MEDIA_MP4 },
         .{},
     }, &opened) orelse return error.NoWriter;
+    const channels = info.channels;
     const frames = samples.len / channels;
+    // The sound's length at the rate it is coded at: the samples' own
+    // (`ACA_Rate`), or the one they are converted to, rounded up.
+    const rate_in: u64 = for (tags) |tag| {
+        if (tag.tag == ac.ACA_Rate) break tag.data;
+    } else info.rate;
+    const length = (@as(u64, frames) * info.rate + rate_in - 1) / rate_in;
     const track: media.MediaTrack = .{
         .kind = media.MTRACK_AUDIO,
-        .codec = media.MCODEC_AAC,
+        .codec = if (info.codec == ac.ACODEC_OPUS) media.MCODEC_OPUS else media.MCODEC_AAC,
         .timescale = info.rate,
         .rate = info.rate,
         .channels = info.channels,
         .bitrate = info.bitrate,
         .max_packet = info.max_packet,
         .delay = info.delay,
-        .length = frames,
+        .length = length,
         .config = info.config,
         .config_size = info.config_size,
     };
@@ -239,15 +254,24 @@ fn encodeFile(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, rate: 
     try testing.expectEqual(ac.ACERR_END, acb.ReceiveAudioPacket(encoder, &packet));
     try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
 
-    const own = _encode.encoderOf(encoder);
-    const state: *aac_encoder.AacEncoder = @ptrCast(@alignCast(own.coder.state.?));
-    coded.miscounted = state.miscounted;
+    if (info.codec == ac.ACODEC_AAC) {
+        const own = _encode.encoderOf(encoder);
+        const state: *aac_encoder.AacEncoder = @ptrCast(@alignCast(own.coder.state.?));
+        coded.miscounted = state.miscounted;
+    }
     return coded;
 }
 
 /// The file at `name` says it lasts as long as its sound, to the
 /// millisecond: what is presented, not the frames priming and padding add.
-fn expectDuration(rig: *suite.Rig, name: [*:0]const u8, frames: usize, rate: u32) !void {
+pub fn expectDuration(rig: *suite.Rig, name: [*:0]const u8, frames: usize, rate: u32) !void {
+    const duration = try durationOf(rig, name);
+    const wanted: u64 = @as(u64, frames) * 1_000_000 / rate;
+    try testing.expect(duration + 1000 >= wanted and duration <= wanted + 1000);
+}
+
+/// How long media.library says the file at `name` lasts, in microseconds.
+pub fn durationOf(rig: *suite.Rig, name: [*:0]const u8) !u64 {
     const mb: *MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
     defer rig.sysLib().CloseLibrary(mb.lib());
     var err: i32 = 0;
@@ -258,13 +282,17 @@ fn expectDuration(rig: *suite.Rig, name: [*:0]const u8, frames: usize, rate: u32
     defer mb.CloseMedia(file);
     var info: media.MediaInfo = .{};
     mb.GetMediaInfo(file, &info);
-    const wanted: u64 = @as(u64, frames) * 1_000_000 / rate;
-    try testing.expect(info.duration + 1000 >= wanted and info.duration <= wanted + 1000);
+    return info.duration;
 }
 
 /// The file at `name` decoded by the library: every frame, into memory of
 /// the test's.
 fn decodeFile(rig: *suite.Rig, name: [*:0]const u8, channels: u32) ![]i16 {
+    return decodeFileOf(rig, name, ac.ACODEC_AAC, channels);
+}
+
+/// The same, of a file whose sound is `codec`.
+pub fn decodeFileOf(rig: *suite.Rig, name: [*:0]const u8, codec: u32, channels: u32) ![]i16 {
     const acb = rig.acb;
     var err: i32 = 0;
     const stream = acb.OpenAudioStream(&[_]utility.TagItem{
@@ -277,7 +305,7 @@ fn decodeFile(rig: *suite.Rig, name: [*:0]const u8, channels: u32) ![]i16 {
     defer acb.CloseAudioStream(stream);
     var info: ac.AudioStreamInfo = .{};
     acb.GetAudioStreamInfo(stream, &info);
-    try testing.expectEqual(ac.ACODEC_AAC, info.codec);
+    try testing.expectEqual(codec, info.codec);
     try testing.expectEqual(channels, info.channels);
     var decoded: std.ArrayList(i16) = .empty;
     errdefer decoded.deinit(allocator);
@@ -292,7 +320,7 @@ fn decodeFile(rig: *suite.Rig, name: [*:0]const u8, channels: u32) ![]i16 {
 }
 
 /// The signal over the noise the coding added, in dB, over every sample.
-fn snr(original: []const i16, decoded: []const i16) f64 {
+pub fn snr(original: []const i16, decoded: []const i16) f64 {
     var signal: f64 = 0;
     var error_power: f64 = 0;
     for (original, decoded) |want, got| {
@@ -307,7 +335,7 @@ fn snr(original: []const i16, decoded: []const i16) f64 {
 
 /// The shift of `decoded` against `original` within 200 frames that
 /// matches it best, on the first channel.
-fn lag(original: []const i16, decoded: []const i16, channels: usize) i32 {
+pub fn lag(original: []const i16, decoded: []const i16, channels: usize) i32 {
     var best: f64 = -std.math.inf(f64);
     var best_lag: i32 = 0;
     const frames = original.len / channels;
@@ -398,7 +426,7 @@ fn dump(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, decoded: []c
 }
 
 /// A file of the rig's disk, whole.
-fn readDisk(rig: *suite.Rig, name: [*:0]const u8) ![]u8 {
+pub fn readDisk(rig: *suite.Rig, name: [*:0]const u8) ![]u8 {
     const dl = rig.dosLib();
     const handle = dl.Open(name, dos.MODE_OLDFILE) orelse return error.NoFile;
     defer _ = dl.Close(handle);
@@ -460,7 +488,7 @@ test "what is encoded: the kinds the modules say, and what an AAC encoder refuse
         .{ .tag = ac.ACA_Encoders, .data = @intFromPtr(&kinds) },
         .{},
     }));
-    try testing.expectEqual(@as(u32, 1) << @intCast(ac.ACODEC_AAC), kinds);
+    try testing.expectEqual(@as(u32, 1) << @intCast(ac.ACODEC_AAC) | @as(u32, 1) << @intCast(ac.ACODEC_OPUS), kinds);
 
     // A kind no module encodes, channels and rates AAC's module does not
     // code: refused, and nothing left behind.

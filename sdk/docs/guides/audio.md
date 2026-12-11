@@ -800,18 +800,20 @@ S:Startup-Sequence starts, sends it play, pause, stop, previous, next,
 rewind and fast forward from whatever window is active, and turns the
 volume and mute of the output played through itself.
 
-## Encoding: sound into AAC
+## Encoding: sound into AAC and Opus
 
 audiocodec.library codes sound too (1.18): 16-bit samples in, packets
 out, each as media.library's `WriteMediaPacket` takes it - so a program
 that records, or converts a file, writes an `.m4a` or a film's sound
 track with the two libraries; videocodec.library's writer does the same
 for the sound of a film it encodes (`WriteVideoSound`,
-[Video](video.md#with-sound)). The kind is AAC-LC, coded by
+[Video](video.md#with-sound)). The kinds are AAC-LC, coded by
 `aac.acodec` (1.1) beside its decoder, in one or two channels at any of
-AAC's rates from 7350 to 96000 Hz. Which kinds this machine can code is
-`ACA_Encoders`, asked of `GetAudioStreamAttrs` with no stream; a module
-says in its tag what it encodes, as it says what it decodes.
+AAC's rates from 7350 to 96000 Hz, and Opus (1.20), coded by
+`opus.acodec` (1.3) in one or two channels at 48 kHz. Which kinds this
+machine can code is `ACA_Encoders`, asked of `GetAudioStreamAttrs` with
+no stream; a module says in its tag what it encodes, as it says what it
+decodes.
 
 ```zig
 var err: i32 = 0;
@@ -842,17 +844,20 @@ while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK)
 ```
 
 `EncodeAudio` takes samples as `DecodeAudio` hands them out, until it
-holds a packet's 1024 frames; `ReceiveAudioPacket` codes them and hands
-out the packet that is ready, `ACERR_NEED_DATA` when it wants more and
-`ACERR_END` after the last. The end - `EncodeAudio` with null - lets the
-last frames be coded, filled up with silence. The packets begin with
-1024 frames of priming, which the track's `delay` says and a decoder
-makes and leaves out; given the track's `length` as well, an MP4's edit
-holds the sound to the sample, and audiocodec.library's own decoder
-gives back exactly the frames that went in. Each packet's times are
-filled in, the priming's below 0, and the last one's `padding_ns` says
-how much of it is the silence it was filled with - which a Matroska file
-keeps.
+holds a packet's frames - AAC's 1024, Opus's 960 at its 20 ms;
+`ReceiveAudioPacket` codes them and hands out the packet that is ready,
+`ACERR_NEED_DATA` when it wants more and `ACERR_END` after the last.
+The end - `EncodeAudio` with null - lets the last frames be coded,
+filled up with silence. The packets begin with frames of priming - AAC's
+1024, Opus's pre-skip of 312 - which the track's `delay` says and a
+decoder makes and leaves out; given the track's `length` as well, an
+MP4's edit holds the sound to the sample, and audiocodec.library's own
+decoder gives back exactly the frames that went in. Each packet's times
+are filled in, the priming's below 0, and the last one's `padding_ns`
+says how much of it is the silence it was filled with - which a
+Matroska file keeps.
+
+### AAC
 
 The encoder looks at what it codes. Each frame is windowed and
 transformed as a decoder undoes it; a frame where an attack comes is
@@ -877,6 +882,80 @@ codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM 
 BITRATE` codes any file the library decodes into an MP4, or a Matroska
 file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went.
 
+### Opus
+
+An Opus encoder is asked for with `ACODEC_OPUS`. It codes at 48 kHz,
+which is the rate it is opened at when `ACA_Rate` is not given; a sound
+at another rate is converted to it on its way in (audiocodec.library
+1.21), by the library's resampler at `ACRS_GOOD` ([Converting
+rates](#converting-rates)), which moves nothing in time: 44100 frames
+handed in make 48000, and what the encoder says - the frames a packet
+codes, the pre-skip, the packets' times - is at 48 kHz. How it codes
+is asked with tags of its own, each with a default:
+
+```zig
+const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_OPUS },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    .{ .tag = ac.ACA_BitRate, .data = 96000 }, // 0: 48000 a channel and 60 bits a packet
+    .{ .tag = ac.ACA_FrameDuration, .data = 20000 }, // 2500, 5000, 10000, 20000, 40000, 60000 us
+    .{ .tag = ac.ACA_RateControl, .data = ac.ACRATE_VBR }, // ACRATE_CVBR, ACRATE_CBR
+    .{ .tag = ac.ACA_Complexity, .data = 9 }, // 0 to 10; -1 the module's, 9
+    .{ .tag = ac.ACA_Application, .data = ac.ACAPP_AUDIO }, // ACAPP_VOICE, ACAPP_LOWDELAY
+    .{},
+}, &err) orelse return;
+```
+
+Every frame is CELT, Opus's transform mode, which plays on every
+decoder: the sound is lifted in the highs (pre-emphasis), cut into
+frames of 2.5 to 20 ms on windows that overlap by 2.5 ms, and
+transformed; a frame where an attack comes is coded as short blocks,
+two to eight, so its noise does not spread in front of it. Each band's
+energy is coded first, coarsely - predicted from the frame before and
+the band below, or from the band below alone, whichever is cheaper -
+then finer with the bits the band is given, and the bits left over
+refine it further. The bits each band gets follow from the frame's size
+by a rule the decoder knows; the encoder moves them with a boost where
+a band stands out from its neighbours and a trim towards the lows or
+the highs, and chooses how finely each band is resolved in time. Each
+band's shape is a vector of pulses (PVQ), spread wider for noise than
+for tones.
+A pitched sound has its period filtered out before it is coded and put
+back after it is decoded, so the bits go to what the pitch does not
+say. Two channels are coded as middle and side, as left and right where
+they have little in common, and above a band the rate decides as one
+channel, each side at its own energy. Short blocks that come out silent
+are filled with noise at their energy rather than left as holes.
+
+The bit rate is an average. With `ACRATE_VBR` each frame takes the bits
+its sound needs - more at an attack and where bands stand out, less
+where two channels are much alike - and the average is held to the
+rate;
+`ACRATE_CVBR` holds a packet to twice the average, less what the
+packets before it spent above it; `ACRATE_CBR` gives every packet the
+same bytes. At low rates the band is narrowed - below some 12 kbit/s
+for 20 ms frames - two channels are drawn together and below 17 kbit/s
+coded as one. 40 and 60 ms packets are two or three 20 ms frames in one
+packet, which saves a byte or two of each; at a constant rate the
+packet is padded to its size. `ACAPP_VOICE` leaves out what is below 60 Hz
+and keeps the narrower band and one channel up to higher rates;
+`ACAPP_LOWDELAY` looks 2.5 ms ahead in place of 6.5, its pre-skip 120
+frames. The complexity trades time for quality: from 1 attacks are
+found, from 2 each band's resolution in time is chosen, from 3 its
+spreading, from 4 the energies are coded both ways, from 5 the pitch is
+filtered, from 8 the bands of short blocks are measured in a long
+transform too and the stereo angle is chosen by trying it.
+
+The packets' setup is a `dOps` box - the channels, the pre-skip and the
+rate - as an MP4 keeps it; media.library's Matroska writer makes the
+file's OpusHead of it. ffmpeg decodes what it writes, packet for
+packet, and its decoder's samples are within about a fiftieth of a
+16-bit step of the library's own. An encoder takes about 140 KiB - 125
+for its state, the rest for a packet's samples and the packet - and,
+converting 44.1 kHz stereo, the resampler's 99 KiB besides; one core
+of a current desktop machine codes stereo at 48 kHz some 150 to 200
+times as fast as it plays.
+
 ## Converting rates
 
 A resampler (audiocodec.library 1.20) takes frames at one rate and
@@ -887,7 +966,9 @@ float samples, the form in and the form out each its own. The mixer and
 the recording unit draw a line between two frames, which is fine to
 listen to but lets what lies above the lower rate's half fold back into
 the sound, where an encoder spends bits on it; the resampler filters it
-out first.
+out first. An encoder that codes at a rate of its own - Opus at 48 kHz -
+has one put in front of it by `OpenAudioEncoder` (1.21): a program
+hands it the sound at the rate it has.
 
 ```zig
 var err: i32 = 0;

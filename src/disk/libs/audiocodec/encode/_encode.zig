@@ -3,7 +3,7 @@
 //! its next packet, and the packet last coded.
 //!
 //! **The module** codes a packet's frames at a time - `frame_size` of
-//! them, AAC's 1024 - and may hold some back to look ahead, so a packet
+//! them, AAC's 1024, Opus's 960 - and may hold some back to look ahead, so a packet
 //! comes out some packets after its samples went in. It is handed whole
 //! packets' worth only (`EncodeACodec`): the last, short one filled up
 //! with silence, then null until it has nothing left.
@@ -15,7 +15,7 @@
 //! turned round: samples in, packets out, until the end.
 //!
 //! **A rate of its own**: a module that codes at a rate other than the
-//! one asked for says it in `info.rate`, and the
+//! one asked for - Opus at 48 kHz - says it in `info.rate`, and the
 //! samples are converted to it on their way into `chunk` by the
 //! library's resampler (`OpenResampler`, ACRS_GOOD), which shifts nothing
 //! in time. The end lets the resampler's last frames out before the last

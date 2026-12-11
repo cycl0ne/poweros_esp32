@@ -29,6 +29,13 @@
 //! **A container's track** brings the head as an MP4's `dOps` (media.library
 //! makes a Matroska file's OpusHead one): the pre-skip is the track's delay
 //! there, an edit or CodecDelay, and a seek moves the track 160 ms early.
+//!
+//! **Encoding** (SINCE 1.3) is `encode/`: CELT frames of 2.5 to 20 ms in
+//! one or two channels at 48 kHz (`encode/celt.zig`), made packets with
+//! their TOC by `encode/encoder.zig`, whose `dOps` is the head a
+//! container keeps. The encoder shares with the decoder what both sides
+//! of the bitstream do alike - the range coder, the transform, the bands'
+//! allocation and their coding, the pitch search and the comb filter.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -42,6 +49,14 @@ const link = @import("../ogg/link.zig");
 const comments = @import("../vorbis/comments.zig");
 const setup = @import("../vorbis/setup.zig");
 const decoder = @import("decoder.zig");
+
+/// The encoder (encode/encoder.zig): its state, made at OpenACodecEncoder,
+/// and its calls.
+const encoder = @import("encode/encoder.zig");
+pub const Encoder = encoder.OpusEncoder;
+pub const openEncoder = encoder.open;
+pub const freeEncoder = encoder.free;
+pub const encode = encoder.encode;
 
 const max_frames = decoder.max_frame_size;
 /// The most streams a packet is decoded in: family 1's eight channels
