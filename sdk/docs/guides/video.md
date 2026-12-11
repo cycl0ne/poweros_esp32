@@ -403,8 +403,9 @@ video block on x86-64 H.264, H.265 and AV1, the VideoCore's firmware
 on the Raspberry Pi 4B and the Compute Module 4 H.264 (see
 [Encoding on the chip](#encoding-on-the-chip)). Where it has none - the
 VisionFive 2, the Pi 5, QEMU - or the film is one the chip does not
-take (larger than it codes, a rate it does not hold), chip.vcodec opens
-no encoder, and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
+take (larger than it codes, a rate it does not hold, a profile it does
+not code - baseline on the VideoCore), chip.vcodec opens no encoder,
+and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
 in software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
 pairs on the way - with a key picture every `VCA_KeyInterval` frames,
@@ -1088,14 +1089,15 @@ feeding and receiving in turn keeps the chip busy; after
 
 The VideoCore's firmware on the BCM2711 - the Raspberry Pi 4B and the
 Compute Module 4 - encodes H.264 (1.16), where the board's system tags
-list its queue (vchiq.resource): baseline, main and high - high without
-a profile asked for - CAVLC at `VEPRESET_SPEED` and with baseline,
-CABAC otherwise, levels up to 5.1, from 32 x 32 to 1920 x 1920 in whole
-macroblocks, from NV12 or I420; a quantiser for each kind of picture,
-or a bit rate from 25 kbit/s to 25 Mbit/s held on average (`VERC_ABR`)
-or picture by picture (`VERC_CBR`), every quantiser from 0 to 51 open
-to it. It writes its own headers
-(`VEINFO_OWN_HEADERS`): a picture is fed without `slice` and `units`,
+list its queue (vchiq.resource): main and high - high without a
+profile asked for - always with CABAC, at every preset; baseline is
+refused (`VDERR_UNSUPPORTED`), and chip.vcodec leaves a baseline film
+to h264.vcodec. It codes levels up to 5.1, from 32 x 32 to 1920 x 1920
+in whole macroblocks, from NV12 or I420; a quantiser for each kind of
+picture, or a bit rate from 25 kbit/s to 25 Mbit/s held on average
+(`VERC_ABR`) or picture by picture (`VERC_CBR`), every quantiser from 0
+to 51 open to it. It writes its own headers (`VEINFO_OWN_HEADERS`): a
+picture is fed without `slice` and `units`,
 and the sequence and picture parameter sets the firmware writes before
 each key picture come in front of that picture's units in its packet -
 `coded` is the picture's own bytes. Its packets are taken from the
@@ -1109,7 +1111,8 @@ chip is encoded on it. The Raspberry Pi 4B's config.txt gives it 128
 MiB, which holds both; an encoder the firmware has no room for is
 refused (`VDERR_NO_ENGINE`), and h264.vcodec encodes in software.
 There `C:Convert` writes a 1080p film again at 41 pictures a second,
-its pictures decoded and encoded on the chip at once. The BCM2712 - the Pi 5, the Compute Module 5 - has no encoder.
+its pictures decoded and encoded on the chip at once. The BCM2712 -
+the Pi 5, the Compute Module 5 - has no encoder.
 
 An AMD graphics device's video block encodes H.264 (1.15), on the queue
 its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8

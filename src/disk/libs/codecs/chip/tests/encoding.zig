@@ -71,6 +71,8 @@ const Chip = struct {
     codecs: u32 = video.VDCODEC_H264,
     /// The widest picture it takes.
     most_width: u32 = 1920,
+    /// A profile it does not code - the VideoCore's Baseline - or 0.
+    refused_profile: u32 = 0,
     opened: u32 = 0,
     closed: u32 = 0,
     params: video.VideoEncParams = .{},
@@ -142,7 +144,7 @@ fn fakeEncCodecs(base: *FakeVideo, codec: u32, limits: ?*video.VideoEncLimits) c
 
 fn fakeOpenEncoder(base: *FakeVideo, params: *const video.VideoEncParams, err: ?*u32) callconv(.c) ?*video.VideoEncoder {
     const chip = chipOf(base);
-    if (params.width > chip.most_width) {
+    if (params.width > chip.most_width or (chip.refused_profile != 0 and params.profile == chip.refused_profile)) {
         if (err) |into| into.* = video.VDERR_UNSUPPORTED;
         return null;
     }
@@ -444,6 +446,11 @@ fn openModule(rig: *Rig) !*VCodecBase {
 /// A film of `count` frames written through videocodec.library's
 /// writer: which module wrote it, and what it counted.
 fn writeFilm(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32) !vc.VideoWriterInfo {
+    return writeFilmIn(rig, name, width, height, count, 0);
+}
+
+/// The same, asked for `profile` (0: the module's choice).
+fn writeFilmIn(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32, profile: u32) !vc.VideoWriterInfo {
     const vcb = rig.vcb;
     var err: i32 = 0;
     const film = vcb.OpenVideoWriter(&[_]utility.TagItem{
@@ -452,6 +459,7 @@ fn writeFilm(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32
         .{ .tag = vc.VCA_Height, .data = height },
         .{ .tag = vc.VCA_QP, .data = 30 },
         .{ .tag = vc.VCA_KeyInterval, .data = 3 },
+        .{ .tag = vc.VCA_Profile, .data = profile },
         .{},
     }, &err) orelse {
         std.debug.print("OpenVideoWriter: {s}\n", .{vcb.VideoErrorText(err)});
@@ -744,6 +752,15 @@ test "the writer takes the chip's encoder first, and h264.vcodec for a film the 
     try testing.expectEqual(@as(u32, 2), written.keys);
     try testing.expectEqual(@as(u32, 1), chip.closed);
     try testing.expectEqual(@as(u32, 1), chip.flushes);
+
+    // A profile the chip does not code - the VideoCore's Baseline: the
+    // software's, in that profile.
+    chip.refused_profile = 66;
+    written = try writeFilmIn(&rig, "WORK:baseline.mp4", 64, 48, 2, 66);
+    try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+    try testing.expectEqual(@as(u32, 66), written.profile);
+    try testing.expectEqual(@as(u32, 1), chip.opened);
+    chip.refused_profile = 0;
 
     // Wider than the chip takes: the software's.
     chip.most_width = 32;

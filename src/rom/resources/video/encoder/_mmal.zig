@@ -17,7 +17,8 @@
 //! pitch of whole 32 pixels (64 for I420, so that its colour rows are of
 //! whole 32 bytes), the planes whole macroblocks high, the picture its
 //! crop. Its output gives H.264 in Annex B form, each unit after a start
-//! code: profile and level, the rate control - a fixed QP, or a bit rate
+//! code, Main or High and always CABAC (Baseline is refused, see
+//! `mmalProfile`): profile and level, the rate control - a fixed QP, or a bit rate
 //! held on average or picture by picture - the frame rate, the pictures
 //! from one key picture to the next; the parameter sets in a buffer of
 //! their own (BUFFER_FLAG_CONFIG), again before every key picture, the
@@ -214,14 +215,12 @@ pub const Params = struct {
     /// Pictures from one key picture to the next: 0 for the first picture
     /// alone.
     gop: u32 = 60,
-    /// H.264's profile_idc: 66 (Baseline), 77 (Main), 100 (High); 0 for
-    /// High.
+    /// H.264's profile_idc: 77 (Main) or 100 (High); 0 for High.
     profile: u32 = 0,
     /// H.264's level_idc - 10 for 1, 9 for 1b, 11 for 1.1 ... 51 for 5.1;
     /// 0 for the lowest the size, the rate and the bit rate fit.
     level: u32 = 0,
-    /// 0 to 3, fastest to best: 0 writes CAVLC in Main and High, the rest
-    /// the firmware's CABAC.
+    /// 0 to 3, fastest to best; every one CABAC.
     preset: u32 = 1,
     /// None is taken yet.
     flags: u32 = 0,
@@ -606,7 +605,11 @@ pub const Session = struct {
             session.log("the parameter sets come once", .{});
         }
         session.option(port, mmal.PARAMETER_VIDEO_ENCODE_SPS_TIMING, 1);
-        if (params.preset == 0 and session.profile_idc != 66) session.option(port, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC, 1);
+        // CABAC at every preset, never VIDEO_ENCODE_H264_DISABLE_CABAC:
+        // the firmware's CAVLC writes a broken key picture of a picture
+        // with sharp edges - colour bars at 1080p - and then stops, with
+        // every input buffer held, and its encoder makes nothing more
+        // until the chip is started again.
     }
 
     /// A parameter the stream is right without: asked for, a refusal
@@ -1437,11 +1440,13 @@ fn choose(params: *const Params) Error!Choice {
     return .{ .profile = profile, .level = level.idc };
 }
 
-/// The firmware's profile for H.264's `profile_idc`; null for one it does
-/// not write.
+/// The firmware's profile for H.264's `profile_idc`; null for one it is
+/// not asked to write. Baseline (66) is one: its CAVLC is what the
+/// firmware writes broken (see `setStream`), so a Baseline stream is
+/// refused here and coded elsewhere - in software, by the caller's
+/// choice of module.
 fn mmalProfile(profile_idc: u32) ?u32 {
     return switch (profile_idc) {
-        66 => mmal.VIDEO_PROFILE_H264_BASELINE,
         77 => mmal.VIDEO_PROFILE_H264_MAIN,
         100 => mmal.VIDEO_PROFILE_H264_HIGH,
         else => null,
@@ -1757,6 +1762,7 @@ test "refused before the firmware is asked: codec, size, rate, QP, profile, leve
         .{ .width = 640, .height = 480, .rate_control = .constant, .bit_rate = 26_000_000 },
         .{ .width = 640, .height = 480, .rate_control = .constant_qp, .qp_p = 52 },
         .{ .width = 640, .height = 480, .profile = 88 },
+        .{ .width = 640, .height = 480, .profile = 66 },
         .{ .width = 640, .height = 480, .level = 7 },
     };
     for (&refused) |*params| try testing.expectError(error.Unsupported, choose(params));
@@ -2538,7 +2544,7 @@ test "a firmware that takes I420 alone: NV12 parted into its planes, the pitch a
     try rig.down();
 }
 
-test "a fixed QP: the QPs set, no bit rate, CAVLC at the fastest preset" {
+test "a fixed QP: the QPs set, no bit rate, CABAC at the fastest preset too" {
     var fw: Firmware = undefined;
     var rig = try Rig.up(&fw, true);
     defer kexec.deinit();
@@ -2557,7 +2563,7 @@ test "a fixed QP: the QPs set, no bit rate, CAVLC at the fastest preset" {
     try testing.expectEqual(@as(u32, 25), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_QP_P).?.value[0]);
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_RATECONTROL));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_BIT_RATE));
-    try testing.expectEqual(@as(u32, 1), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC).?.value[0]);
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC));
     try testing.expectEqual(mmal.VIDEO_PROFILE_H264_MAIN, word(&fw.profile_message, 40));
     close(session);
     try testing.expectEqual(@as(u32, 0), fw.errors);
