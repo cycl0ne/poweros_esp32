@@ -482,8 +482,10 @@ the machine runs: a frame is coded in `WriteVideoFrame` on lanes - the
 caller's, and a worker task on each other core a step below the
 caller's priority - each taking the next row of macroblocks once the row
 above is two macroblocks ahead, while whichever lane is free writes the
-stream in order behind them. The film is the same, byte for byte, on any
-number of cores; four code it three to four times as fast as one.
+stream in order behind them and runs the deblocking filter behind the
+writing, a row or two after the samples were made, while they are still
+in the caches. The film is the same, byte for byte, on any number of
+cores; four code it three to four times as fast as one.
 
 It takes some 13 MiB for a 720p film and 28 MiB for 1080p on one core,
 and 0.8 and 1.2 MiB more for each other core: two pictures and the
