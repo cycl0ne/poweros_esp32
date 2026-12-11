@@ -37,7 +37,11 @@
 //! and the firmware with it, which sends nothing more on the service
 //! until the bulk of a buffer it gave back is taken. So an output buffer
 //! is taken as it comes, while an answer is waited for too (the client's
-//! `on_buffer`), and none is let go of without its bytes.
+//! `on_buffer`), and none is let go of without its bytes. The firmware
+//! pairs its bulks with ours in the order its messages came
+//! (`codec/_mmal.zig`): every buffer after a waiting one that brings
+//! bytes waits behind it - the end of the stream's eight among them, and
+//! an input buffer's, should one come back with a length.
 //!
 //! **A seek** (`flush`) drops the frames waiting to be handed out and
 //! those still to come: the input is drained, every frame that comes
@@ -64,6 +68,7 @@ const vp = sdk.videoparse;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 const base = @import("../video_base.zig");
 const VideoBase = base.VideoBase;
+const firmware = @import("../codec/_mmal.zig");
 
 /// The input buffers, and the bytes each takes.
 const in_count = 3;
@@ -73,7 +78,8 @@ const out_least = 3;
 /// The frames here beyond those the caller holds.
 const frames_spare = 3;
 const most_frames = 20;
-/// Output buffers that came while no frame was free.
+/// Buffers given back whose bytes wait: the first for a frame to be
+/// free, the rest behind it.
 const most_pending = 8;
 /// How long the component is waited for: a buffer back, the last frame.
 const wait_us: u64 = 3_000_000;
@@ -190,16 +196,24 @@ pub const MmalSession = struct {
         s.c.on_buffer = &bufferDuringCall;
         s.c.on_buffer_context = s;
         var reply: mmal.ComponentCreateReply = undefined;
-        if (s.c.create("ril.video_decode", 0, &reply) != vchiq.VCHIQERR_OK or reply.status != mmal.STATUS_SUCCESS) {
-            s.log("the firmware made no ril.video_decode", .{});
+        const created = s.c.create("ril.video_decode", 0, &reply);
+        if (created != vchiq.VCHIQERR_OK) {
+            s.log("the firmware did not answer for ril.video_decode (%u)", .{created});
+            return types.VDERR_NO_ENGINE;
+        }
+        if (reply.status != mmal.STATUS_SUCCESS) {
+            s.log("the firmware made no ril.video_decode: %u, %s", .{ reply.status, firmware.statusName(reply.status) });
             return types.VDERR_NO_ENGINE;
         }
         s.component = reply.component_handle;
         s.made = true;
         const h = s.component;
-        if (s.c.portInfo(h, mmal.PORT_CONTROL, 0, &s.control) != mmal.STATUS_SUCCESS or
-            s.c.portInfo(h, mmal.PORT_INPUT, 0, &s.input) != mmal.STATUS_SUCCESS or
-            s.c.portInfo(h, mmal.PORT_OUTPUT, 0, &s.output) != mmal.STATUS_SUCCESS) return s.broken("its ports");
+        const control = s.c.portInfo(h, mmal.PORT_CONTROL, 0, &s.control);
+        if (control != mmal.STATUS_SUCCESS) return s.broken("its control port", control);
+        const input = s.c.portInfo(h, mmal.PORT_INPUT, 0, &s.input);
+        if (input != mmal.STATUS_SUCCESS) return s.broken("its input", input);
+        const output = s.c.portInfo(h, mmal.PORT_OUTPUT, 0, &s.output);
+        if (output != mmal.STATUS_SUCCESS) return s.broken("its output", output);
         _ = s.c.setParameter32(h, s.control.port_handle, mmal.PARAMETER_VIDEO_STOP_ON_PAR_COLOUR_CHANGE, 1);
         _ = s.c.setParameter32(h, s.output.port_handle, mmal.PARAMETER_VIDEO_VALIDATE_TIMESTAMPS, 0);
         s.input.format.type = mmal.ES_TYPE_VIDEO;
@@ -209,13 +223,18 @@ pub const MmalSession = struct {
         s.input.es = .{};
         s.input.port.buffer_num = in_count;
         s.input.port.buffer_size = in_bytes;
-        if (s.c.setPort(&s.input) != mmal.STATUS_SUCCESS) return s.broken("its input");
+        const input_format = s.c.setPort(&s.input);
+        if (input_format != mmal.STATUS_SUCCESS) return s.broken("its input's format", input_format);
         s.output.format.encoding = mmal.ENCODING_NV12;
-        if (s.c.setPort(&s.output) != mmal.STATUS_SUCCESS) return s.broken("its output");
-        if (s.c.component(mmal.MSG_COMPONENT_ENABLE, h) != mmal.STATUS_SUCCESS) return s.broken("enabled");
-        if (s.c.portAction(&s.output, mmal.ACTION_ENABLE) != mmal.STATUS_SUCCESS) return s.broken("its output enabled");
+        const output_format = s.c.setPort(&s.output);
+        if (output_format != mmal.STATUS_SUCCESS) return s.broken("its output's format", output_format);
+        const enabled = s.c.component(mmal.MSG_COMPONENT_ENABLE, h);
+        if (enabled != mmal.STATUS_SUCCESS) return s.broken("enabled", enabled);
+        const output_on = s.c.portAction(&s.output, mmal.ACTION_ENABLE);
+        if (output_on != mmal.STATUS_SUCCESS) return s.broken("its output enabled", output_on);
         s.out_enabled = true;
-        if (s.c.portAction(&s.input, mmal.ACTION_ENABLE) != mmal.STATUS_SUCCESS) return s.broken("its input enabled");
+        const input_on = s.c.portAction(&s.input, mmal.ACTION_ENABLE);
+        if (input_on != mmal.STATUS_SUCCESS) return s.broken("its input enabled", input_on);
         for (&s.in_slots) |*slot| {
             const memory = sys_base.AllocMem(in_bytes + 64, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return types.VDERR_NO_MEMORY;
             slot.memory = memory;
@@ -224,8 +243,10 @@ pub const MmalSession = struct {
         return types.VDERR_OK;
     }
 
-    fn broken(s: *MmalSession, what: [*:0]const u8) u32 {
-        s.log("ril.video_decode refused %s", .{what});
+    /// A step the component refused, said with its status: no engine to
+    /// decode with here.
+    fn broken(s: *MmalSession, what: [*:0]const u8, status: u32) u32 {
+        s.log("ril.video_decode refused %s: %u, %s", .{ what, status, firmware.statusName(status) });
         return types.VDERR_NO_ENGINE;
     }
 
@@ -593,19 +614,84 @@ pub const MmalSession = struct {
         if (m.as(mmal.BufferMessage)) |b| s.bufferBack(b);
     }
 
-    /// A buffer the component handed back: an input buffer free once its
-    /// bulk is read too, an output buffer's frame taken.
+    /// A buffer the component handed back, dealt with in the order the
+    /// buffers came: one that brings bytes, and every output buffer, waits
+    /// behind those whose bytes wait (`codec/_mmal.zig`) - the frames are
+    /// shown in the order they came.
     fn bufferBack(s: *MmalSession, b: *const mmal.BufferMessage) void {
+        if (s.pending_count > 0 and (firmware.bulkOf(b) != 0 or b.drvbuf.port_handle == s.output.port_handle)) return s.hold(b);
+        if (!s.dealWith(b)) s.hold(b);
+    }
+
+    /// A buffer handed back dealt with: false when it is an output buffer
+    /// whose bytes wait for a frame to be free.
+    fn dealWith(s: *MmalSession, b: *const mmal.BufferMessage) bool {
         if (b.drvbuf.port_handle == s.input.port_handle) {
-            const n = b.drvbuf.client_context;
-            if (n >= 1 and n <= in_count) s.in_slots[n - 1].with_vpu = false;
-            if (b.buffer.flags & mmal.BUFFER_FLAG_TRANSMISSION_FAILED != 0) {
-                s.log("the firmware could not take a picture's bytes", .{});
-                s.fail(types.VDERR_NO_ENGINE);
-            }
-        } else if (b.drvbuf.port_handle == s.output.port_handle) {
-            s.outputBack(b);
+            s.inputBack(b);
+            return true;
         }
+        if (b.drvbuf.port_handle == s.output.port_handle) return s.outputBack(b);
+        s.dropBytes(b);
+        return true;
+    }
+
+    /// A buffer kept until its bytes can be taken, behind those kept
+    /// before it.
+    fn hold(s: *MmalSession, b: *const mmal.BufferMessage) void {
+        if (s.pending_count == most_pending) {
+            s.log("too many frames came at once", .{});
+            // The bytes of those kept, then its, taken and dropped in the
+            // order they came: the firmware waits for them.
+            for (s.pending[0..s.pending_count]) |*kept| s.dropBytes(kept);
+            s.pending_count = 0;
+            s.dropBytes(b);
+            return s.fail(types.VDERR_CORRUPT);
+        }
+        s.pending[s.pending_count] = b.*;
+        s.pending_count += 1;
+    }
+
+    /// An input buffer back: free once the firmware read its bulk too. One
+    /// given back with a length brings its bytes back after it, which are
+    /// taken into its own block.
+    fn inputBack(s: *MmalSession, b: *const mmal.BufferMessage) void {
+        const n = b.drvbuf.client_context;
+        const known = n >= 1 and n <= in_count;
+        const bytes = firmware.bulkOf(b);
+        if (bytes != 0) {
+            if (known and bytes <= in_bytes) {
+                if (!s.receiveBulk(s.in_slots[n - 1].data, bytes)) {
+                    s.log("an input buffer's bytes did not come back", .{});
+                    s.fail(types.VDERR_NO_ENGINE);
+                }
+            } else s.dropBytes(b);
+        }
+        if (known) s.in_slots[n - 1].with_vpu = false;
+        if (b.buffer.flags & mmal.BUFFER_FLAG_TRANSMISSION_FAILED != 0) {
+            s.log("the firmware could not take a picture's bytes", .{});
+            s.fail(types.VDERR_NO_ENGINE);
+        }
+    }
+
+    /// The bytes after a buffer `size` long taken into `into`, waited for:
+    /// false when they did not come.
+    fn receiveBulk(s: *MmalSession, into: *anyopaque, size: u32) bool {
+        s.rx_bulk = .{ .data = into, .size = size, .direction = vchiq.VCHIQBULK_RECEIVE };
+        const queued = s.vq.QueueBulk(s.c.service, &s.rx_bulk);
+        return queued == vchiq.VCHIQERR_OK and s.vq.WaitBulk(&s.rx_bulk, bulk_us) == vchiq.VCHIQERR_OK;
+    }
+
+    /// The bytes after a buffer that are not a frame's taken and dropped:
+    /// the firmware waits for them.
+    fn dropBytes(s: *MmalSession, b: *const mmal.BufferMessage) void {
+        const size = firmware.bulkOf(b);
+        if (size == 0) return;
+        const memory = s.sys().AllocMem(size + 64, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse {
+            s.log("no memory to take %u bytes the firmware sent", .{size});
+            return s.fail(types.VDERR_NO_MEMORY);
+        };
+        defer s.sys().FreeMem(memory, size + 64);
+        if (!s.receiveBulk(@ptrFromInt((@intFromPtr(memory) + 63) & ~@as(usize, 63)), size)) s.fail(types.VDERR_NO_ENGINE);
     }
 
     fn event(s: *MmalSession, e: *const mmal.EventToHost) void {
@@ -639,15 +725,17 @@ pub const MmalSession = struct {
         s.output.es = changed.es;
         s.output.port.buffer_num = @max(changed.buffer_num_min, out_least);
         s.output.port.buffer_size = @max(changed.buffer_size_min, changed.buffer_size_recommended);
-        if (s.c.setPort(&s.output) != mmal.STATUS_SUCCESS) {
-            s.log("its output did not take the stream's format", .{});
+        const format = s.c.setPort(&s.output);
+        if (format != mmal.STATUS_SUCCESS) {
+            s.log("its output did not take the stream's format: %u, %s", .{ format, firmware.statusName(format) });
             return s.fail(types.VDERR_UNSUPPORTED);
         }
         const es = s.output.es;
         s.log("%ux%u (shown %dx%d), %u buffers of %u bytes", .{ es.width, es.height, es.crop.width, es.crop.height, s.output.port.buffer_num, s.output.port.buffer_size });
         if (!s.makeFrames(s.output.port.buffer_size)) return s.fail(types.VDERR_NO_MEMORY);
-        if (s.c.portAction(&s.output, mmal.ACTION_ENABLE) != mmal.STATUS_SUCCESS) {
-            s.log("its output was not enabled", .{});
+        const output_on = s.c.portAction(&s.output, mmal.ACTION_ENABLE);
+        if (output_on != mmal.STATUS_SUCCESS) {
+            s.log("its output was not enabled: %u, %s", .{ output_on, firmware.statusName(output_on) });
             return s.fail(types.VDERR_NO_ENGINE);
         }
         s.out_enabled = true;
@@ -671,45 +759,41 @@ pub const MmalSession = struct {
         if (s.c.send(&m) != vchiq.VCHIQERR_OK) s.fail(types.VDERR_NO_ENGINE);
     }
 
-    /// An output buffer back: its frame's bytes received, or kept until a
-    /// frame is free; the buffer handed back, unless it is of an earlier
-    /// round.
-    fn outputBack(s: *MmalSession, b: *const mmal.BufferMessage) void {
+    /// An output buffer back: its frame's bytes received - false when no
+    /// frame is free for them, and it is to wait; the buffer handed back,
+    /// unless it is of an earlier round.
+    fn outputBack(s: *MmalSession, b: *const mmal.BufferMessage) bool {
         if (b.h.status != 0) s.log("an output buffer came back with status %u", .{b.h.status});
         if (b.buffer.length == 0 or b.buffer.cmd != 0) {
-            if (b.buffer.flags & mmal.BUFFER_FLAG_EOS != 0) {
+            if (b.buffer.cmd == 0 and b.buffer.flags & mmal.BUFFER_FLAG_EOS != 0) {
                 // Its eight bytes come as a bulk all the same.
                 const line: *anyopaque = @ptrFromInt((@intFromPtr(&s.scratch) + 63) & ~@as(usize, 63));
-                s.rx_bulk = .{ .data = line, .size = 8, .direction = vchiq.VCHIQBULK_RECEIVE };
-                if (s.vq.QueueBulk(s.c.service, &s.rx_bulk) != vchiq.VCHIQERR_OK or s.vq.WaitBulk(&s.rx_bulk, bulk_us) != vchiq.VCHIQERR_OK) {
+                if (!s.receiveBulk(line, 8)) {
                     s.log("the end of stream's bytes did not come", .{});
-                    return s.fail(types.VDERR_NO_ENGINE);
+                    s.fail(types.VDERR_NO_ENGINE);
+                    return true;
                 }
                 s.ended = true;
-            } else if (b.drvbuf.client_context >> 8 == s.generation and s.out_count > 0) {
-                s.giveOutput(b.drvbuf.client_context);
+            } else {
+                // An event's bytes, should it bring any, are not a frame.
+                s.dropBytes(b);
+                if (b.drvbuf.client_context >> 8 == s.generation and s.out_count > 0) s.giveOutput(b.drvbuf.client_context);
             }
-            return;
+            return true;
         }
-        if (s.pending_count > 0 or s.freeFrame() == null) {
-            if (s.pending_count == most_pending) {
-                s.log("too many frames came at once", .{});
-                return s.fail(types.VDERR_CORRUPT);
-            }
-            s.pending[s.pending_count] = b.*;
-            s.pending_count += 1;
-            return;
-        }
+        if (s.freeFrame() == null) return false;
         s.receive(b);
+        return true;
     }
 
+    /// The buffers whose bytes wait dealt with in the order they came, as
+    /// frames are free.
     fn drainPending(s: *MmalSession) void {
         while (s.pending_count > 0 and s.failed == types.VDERR_OK) {
-            if (s.freeFrame() == null) return;
             const b = s.pending[0];
+            if (!s.dealWith(&b)) return;
             std.mem.copyForwards(mmal.BufferMessage, s.pending[0 .. s.pending_count - 1], s.pending[1..s.pending_count]);
             s.pending_count -= 1;
-            s.receive(&b);
         }
     }
 
@@ -722,13 +806,9 @@ pub const MmalSession = struct {
         if (b.payload_in_message != 0) {
             const n = @min(b.payload_in_message, mmal.short_data);
             @memcpy(f.data[0..n], b.short_data[0..n]);
-        } else {
-            s.rx_bulk = .{ .data = f.data, .size = length, .direction = vchiq.VCHIQBULK_RECEIVE };
-            const queued = s.vq.QueueBulk(s.c.service, &s.rx_bulk);
-            if (queued != vchiq.VCHIQERR_OK or s.vq.WaitBulk(&s.rx_bulk, bulk_us) != vchiq.VCHIQERR_OK) {
-                s.log("a frame's bytes did not come (%u)", .{queued});
-                return s.fail(types.VDERR_NO_ENGINE);
-            }
+        } else if (!s.receiveBulk(f.data, length)) {
+            s.log("a frame's bytes did not come", .{});
+            return s.fail(types.VDERR_NO_ENGINE);
         }
         const current = b.drvbuf.client_context >> 8 == s.generation;
         if (current) {

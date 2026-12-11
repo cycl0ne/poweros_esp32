@@ -78,6 +78,7 @@ test {
     _ = @import("codec/_wave511.zig");
     _ = @import("codec/_vcn.zig");
     _ = @import("codec/_bcm2711.zig");
+    _ = @import("codec/_mmal.zig");
     _ = @import("decoder/_decoder.zig");
     _ = @import("decoder/_session.zig");
     _ = @import("decoder/_mmal.zig");

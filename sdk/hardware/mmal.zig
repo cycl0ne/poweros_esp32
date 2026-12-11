@@ -18,23 +18,27 @@
 //! bytes travel apart from its message, as a bulk transfer on the
 //! service: after a BUFFER_FROM_HOST of an input buffer the ARM puts out
 //! a bulk of its bytes (VCHIQBULK_TRANSMIT); after a BUFFER_TO_HOST of
-//! an output buffer with data, a bulk with room for them, its length to
-//! 4 (VCHIQBULK_RECEIVE). A buffer of up to 128 bytes may travel in its
-//! message instead (`payload_in_message`). The firmware keeps its own
-//! copy of every buffer a port has (`buffer_num` of `buffer_size`) in
-//! the VideoCore's memory.
+//! a buffer that holds bytes - an output buffer the component wrote, an
+//! input buffer it gave back with a length - a bulk with room for them,
+//! its length to 4 (VCHIQBULK_RECEIVE), and after an empty one that ends
+//! the stream (BUFFER_FLAG_EOS), one of 8 bytes. A buffer of up to 128
+//! bytes may travel in its message instead (`payload_in_message`). The
+//! firmware pairs its bulks with the ARM's in the order both were put
+//! out. It keeps its own copy of every buffer a port has (`buffer_num`
+//! of `buffer_size`) in the VideoCore's memory, made when the port is
+//! enabled: a port it has no room for is refused (STATUS_ENOMEM).
 //!
 //! Every request but BUFFER_FROM_HOST is answered, the answer carrying
 //! the request's type and `context`: `Client.call` sends one and waits
 //! for its answer, keeping the buffers and events that come meanwhile for
 //! `Client.next`.
 //!
-//! **An output buffer's bulk holds the service up**: once the firmware
-//! has sent a BUFFER_TO_HOST whose bytes come as a bulk, it sends nothing
-//! more on the service - no answer, no buffer - until the ARM has put out
-//! that bulk. A client whose output buffers carry bytes takes them as
-//! they come, while it waits for an answer too (`Client.on_buffer`), and
-//! never lets go of such a message without taking its bytes.
+//! **A buffer's bulk holds the service up**: once the firmware has sent
+//! a BUFFER_TO_HOST whose bytes come as a bulk, it sends nothing more on
+//! the service - no answer, no buffer - until the ARM has put out that
+//! bulk. A client takes them as they come, while it waits for an answer
+//! too (`Client.on_buffer`), in the order the messages came, and never
+//! lets go of such a message without taking its bytes.
 //!
 //! The messages, their numbers and their layout are the Raspberry Pi's
 //! MMAL as Linux's driver speaks it (drivers/staging/vc04_services/
