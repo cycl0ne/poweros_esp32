@@ -27,6 +27,7 @@ const av1 = @import("av1core");
 const clip = @import("../../h264/tests/clip.zig");
 const pictures = @import("../../h264/tests/encode.zig");
 const test_options = @import("test_options");
+const videoencode = @import("videoencode");
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 
 const testing = std.testing;
@@ -120,7 +121,10 @@ pub fn ofFrame(frame: *const av1.Frame, width: u32, height: u32) !Picture {
 pub fn codeWith(vpb: *VideoParseBase, sources: []const Picture, options: av1.EncoderOptions) !Coded {
     var ctx: u8 = 0;
     const env: av1.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
-    const enc = try av1.Encoder.create(env, options);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var with_library = options;
+    with_library.veb = videoencode.makeOnHost(&library);
+    const enc = try av1.Encoder.create(env, with_library);
     defer enc.destroy();
     var coded: Coded = .{};
     errdefer coded.free();

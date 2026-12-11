@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! av1.vcodec's encoder: frames in, AV1 packets out, through the encoder
-//! built in as `av1core` (encode/encoder.zig) and the header writers of
+//! built in as `av1core` (encode/encoder.zig), which weighs its choices
+//! with videoencode.library, and the header writers of
 //! videoparse.library.
 //!
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
@@ -44,8 +45,10 @@ const media = sdk.media;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const vp = sdk.videoparse;
+const ve = sdk.videoencode;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const av1 = @import("av1core");
 const module = @import("../module.zig");
 const Base = module.Base;
@@ -81,6 +84,7 @@ fn levelKnown(level: u32) bool {
 const Encoder = struct {
     sys: *ExecBase,
     vpb: *VideoParseBase,
+    veb: *VideoEncodeBase,
     core: *av1.Encoder,
     width: u32,
     height: u32,
@@ -132,9 +136,9 @@ fn failed(code: *i32, why: i32) ?*vcodec.VCodecEncoder {
     return null;
 }
 
-/// The encoder's options for the settings: null for a setting it does
-/// not take.
-fn optionsOf(params: *const vcodec.VEncParams) ?av1.EncoderOptions {
+/// The encoder's options for the settings, a QP made a qindex by `veb`:
+/// null for a setting it does not take.
+fn optionsOf(veb: *VideoEncodeBase, params: *const vcodec.VEncParams) ?av1.EncoderOptions {
     var options: av1.EncoderOptions = .{
         .width = params.width,
         .height = params.height,
@@ -153,12 +157,12 @@ fn optionsOf(params: *const vcodec.VEncParams) ?av1.EncoderOptions {
     switch (params.rate_control) {
         vcodec.VENC_RATE_QP => {
             if (params.qp > 51) return null;
-            options.qindex = av1.qindexOfQp(params.qp);
+            options.qindex = av1.qindexOfQp(veb, params.qp);
         },
         vcodec.VENC_RATE_QUALITY => {
             if (params.quality == 0 or params.quality > 100) return null;
             // 100 is QP 12, 1 is QP 51, as h264.vcodec has it.
-            options.qindex = av1.qindexOfQp(51 - (params.quality * 39 + 50) / 100);
+            options.qindex = av1.qindexOfQp(veb, 51 - (params.quality * 39 + 50) / 100);
         },
         vcodec.VENC_RATE_AVERAGE => {
             if (params.bit_rate == 0) return null;
@@ -168,6 +172,7 @@ fn optionsOf(params: *const vcodec.VEncParams) ?av1.EncoderOptions {
         },
         else => return null,
     }
+    options.veb = veb;
     return options;
 }
 
@@ -175,16 +180,26 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     if (params.codec != vc.VCODEC_AV1) return failed(code, vc.VCERR_NOCODEC);
     // Main is coded, which High and Professional contain.
     if (params.profile > 2 or !levelKnown(params.level)) return failed(code, vc.VCERR_UNSUPPORTED);
-    const options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
-    const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
+    const encode_lib = sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
+    const veb: *VideoEncodeBase = @ptrCast(encode_lib);
+    const options = optionsOf(veb, params) orelse {
+        sys.CloseLibrary(encode_lib);
+        return failed(code, vc.VCERR_UNSUPPORTED);
+    };
+    const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse {
+        sys.CloseLibrary(encode_lib);
+        return failed(code, vc.VCERR_NOCODEC);
+    };
     if (lib.revision < writing_revision and lib.version == 1) {
         sys.CloseLibrary(lib);
+        sys.CloseLibrary(encode_lib);
         return failed(code, vc.VCERR_NOCODEC);
     }
     const vpb: *VideoParseBase = @ptrCast(lib);
     const env: av1.Env = .{ .ctx = @ptrCast(sys), .alloc = Memory.alloc, .free = Memory.free };
     const core = av1.Encoder.create(env, options) catch |failure| {
         sys.CloseLibrary(lib);
+        sys.CloseLibrary(encode_lib);
         return failed(code, if (failure == error.NoMemory) vc.VCERR_NOMEMORY else vc.VCERR_UNSUPPORTED);
     };
     const tile_room = core.mostBytes();
@@ -198,6 +213,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         sys.FreeVec(memory);
         core.destroy();
         sys.CloseLibrary(lib);
+        sys.CloseLibrary(encode_lib);
         return failed(code, vc.VCERR_NOMEMORY);
     }
     const enc: *Encoder = @ptrCast(@alignCast(memory));
@@ -205,6 +221,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     enc.* = .{
         .sys = sys,
         .vpb = vpb,
+        .veb = veb,
         .core = core,
         .width = params.width,
         .height = params.height,
@@ -278,7 +295,8 @@ fn writeHeaders(enc: *Encoder) i32 {
     };
 }
 
-/// The encoder freed, with its buffers and videoparse.library.
+/// The encoder freed, with its buffers, videoparse.library and
+/// videoencode.library.
 pub fn CloseVEncoder(_: *Base, encoder: ?*vcodec.VCodecEncoder) void {
     close(of(encoder orelse return));
 }
@@ -287,6 +305,7 @@ fn close(enc: *Encoder) void {
     const sys = enc.sys;
     enc.core.destroy();
     sys.CloseLibrary(enc.vpb.lib());
+    sys.CloseLibrary(enc.veb.lib());
     sys.FreeVec(enc.payload);
     sys.FreeVec(enc.unit);
     sys.FreeVec(enc);

@@ -20,7 +20,7 @@
 //! **A picture** is copied first, into planes whole superblocks wide and
 //! high, its last column and row repeated into the rest; it may come in
 //! NV12 or I420. `begin` measures it for rate control (`measure`) and
-//! asks rate.zig for its qindex. The frame is then coded in three passes,
+//! asks videoencode.library's rate control (RatePicture) for its qindex. The frame is then coded in three passes,
 //! through the decoder's own records (search.zig): each superblock is
 //! chosen and put together into the frame in decoding order; the loop
 //! filter's level and CDEF's strengths are chosen by filtering the frame
@@ -50,10 +50,11 @@ const forward = @import("forward.zig");
 const cost = @import("cost.zig");
 const coeffs = @import("coeffs.zig");
 const motion = @import("motion.zig");
-const rate = @import("rate.zig");
 const search_mod = @import("search.zig");
 const syntax = @import("syntax.zig");
 const Writer = @import("symbol.zig").Writer;
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const Env = common.Env;
 const Frame = common.Frame;
 const Cdfs = cdf.Cdfs;
@@ -69,16 +70,31 @@ pub const Error = error{
     NoPicture,
 };
 
-/// How the qindex is chosen (rate.zig).
-pub const RateControl = rate.Mode;
+/// How the qindex is chosen: every frame at the qindex given, or an
+/// average bit rate within a buffer (videoencode.library's rate
+/// control, the qindex an index into the AC quantiser's steps).
+pub const RateControl = enum { constant_q, average };
+
+/// What a frame's model of bits starts from, bits times step over
+/// complexity, for key and for inter frames: a first guess, which the
+/// first frame of each kind replaces.
+const first_coeff = [2]f64{ 1.0, 0.8 };
+/// A complexity of nothing is still some bits: a floor per 8x8.
+const least_complexity: f64 = 16;
+
+/// The quantiser's step of a qindex in samples: its AC quantiser over 8
+/// (a level is about 8 times an orthonormal coefficient over it).
+fn stepOf(qindex: u8) f64 {
+    return @as(f64, @floatFromInt(tables.ac_qlookup[0][qindex])) / 8.0;
+}
 
 /// The qindex whose quantiser step is H.264's at `qp`, 0 to 51: 0.625
-/// times 2 to the QP over 6 against the AC step over 8 (rate.zig's
-/// `step`). QP 22 is qindex 56, 28 is 107, 34 is 150; a QP asks for the
-/// same quality of either codec.
-pub fn qindexOfQp(qp: u32) u8 {
+/// times 2 to the QP over 6 against the AC step over 8 (`stepOf`), the
+/// nearest found by `veb`'s StepIndex. QP 22 is qindex 56, 28 is 107,
+/// 34 is 150; a QP asks for the same quality of either codec.
+pub fn qindexOfQp(veb: *VideoEncodeBase, qp: u32) u8 {
     const wanted = 0.625 * @exp2(@as(f64, @floatFromInt(@min(qp, 51))) / 6.0);
-    return @intCast(rate.qindexOf(wanted));
+    return @intCast(veb.StepIndex(&tables.ac_qlookup[0], tables.ac_qlookup[0].len, 8, wanted));
 }
 
 /// How hard the encoder tries: the search's settings and the filters'
@@ -109,6 +125,9 @@ pub const Options = struct {
     qindex_min: u8 = 20,
     qindex_max: u8 = 255,
     preset: Preset = .medium,
+    /// What the choices are weighed with and the qindex chosen by:
+    /// needed, and open as long as the encoder is.
+    veb: ?*VideoEncodeBase = null,
 };
 
 /// The kind of a coded frame.
@@ -219,7 +238,10 @@ pub const Encoder = struct {
     bases: forward.Bases = undefined,
     lv: coeffs.Levels = undefined,
     search: search_mod.Search = undefined,
-    control: rate.Control,
+    /// What the choices are weighed with: the distortions, the motion
+    /// search, the rate control.
+    veb: *VideoEncodeBase,
+    control: ve.VeRateControl = undefined,
     /// Frames coded since the last key frame.
     since_key: u32 = 0,
     /// The bits around a key frame's and an inter frame's tile, and the
@@ -238,6 +260,7 @@ pub const Encoder = struct {
             options.width > 8192 or options.height > 8192 or options.qindex == 0 or options.gop == 0 or
             options.rate_num == 0 or options.rate_den == 0 or options.qindex_min == 0 or options.qindex_min > options.qindex_max) return error.Unsupported;
         if (options.rate_control == .average and options.bit_rate == 0) return error.Unsupported;
+        const veb = options.veb orelse return error.Unsupported;
         const enc = env.create(Encoder) orelse return error.NoMemory;
         const frames_per_second = @as(f64, @floatFromInt(options.rate_num)) / @as(f64, @floatFromInt(options.rate_den));
         const bit_rate: f64 = @floatFromInt(options.bit_rate);
@@ -251,20 +274,27 @@ pub const Encoder = struct {
             .mi_rows = 2 * ((options.height + 7) >> 3),
             .gop = options.gop,
             .preset = options.preset,
-            .control = rate.Control.init(.{
-                .mode = options.rate_control,
-                .qindex = options.qindex,
-                .bit_rate = bit_rate,
-                .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
-                .rate = frames_per_second,
-                .gop = options.gop,
-                .qindex_min = options.qindex_min,
-                .qindex_max = options.qindex_max,
-            }),
+            .veb = veb,
         };
+        veb.InitRateControl(&enc.control, &.{
+            .mode = if (options.rate_control == .average) ve.VERATE_AVERAGE else ve.VERATE_CONSTANT,
+            .scale = ve.VERATE_TABLE,
+            .steps = &tables.ac_qlookup[0],
+            .step_count = tables.ac_qlookup[0].len,
+            .step_divisor = 8,
+            .quantiser = options.qindex,
+            .bit_rate = bit_rate,
+            .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
+            .rate = frames_per_second,
+            .gop = options.gop,
+            .least = options.qindex_min,
+            .most = options.qindex_max,
+            .first_coeff = first_coeff,
+            .least_complexity = least_complexity,
+        });
         enc.ps = parse.Parse.init(env);
         enc.bases.make();
-        enc.search.init(env, &enc.ps, &enc.levels, &enc.drl, &enc.bases, settingsOf(options.preset));
+        enc.search.init(env, veb, &enc.ps, &enc.levels, &enc.drl, &enc.bases, settingsOf(options.preset));
         enc.describe(options);
         enc.allocate() catch |failure| {
             enc.destroy();
@@ -427,9 +457,9 @@ pub const Encoder = struct {
         return &enc.previous;
     }
 
-    /// The buffer's state under an average bit rate (rate.zig): the
-    /// least it was left with after a frame and the most it would have
-    /// held, in bits.
+    /// The buffer's state under an average bit rate (the rate control):
+    /// the least it was left with after a frame and the most it would
+    /// have held, in bits.
     pub fn bufferRange(enc: *const Encoder) [2]f64 {
         return .{ enc.control.least_fill, enc.control.most_fill };
     }
@@ -440,7 +470,7 @@ pub const Encoder = struct {
     pub fn wrapped(enc: *Encoder, bytes: usize) void {
         const around = (@as(u64, bytes) * 8) -| enc.last_tile_bits;
         const index = @intFromEnum(enc.last_kind);
-        enc.control.recount(@as(f64, @floatFromInt(around)) - @as(f64, @floatFromInt(enc.framing[index])));
+        enc.veb.RateRecount(&enc.control, @as(f64, @floatFromInt(around)) - @as(f64, @floatFromInt(enc.framing[index])));
         enc.framing[index] = @intCast(@min(around, 0xFFFF_FFFF));
     }
 
@@ -455,7 +485,8 @@ pub const Encoder = struct {
         const kind: Kind = if (!enc.coded_any or enc.since_key >= enc.gop) .key else .inter;
         const complexity = enc.measure(kind);
         const blocks = (enc.padded_w / 8) * (enc.padded_h / 8);
-        const qindex = enc.control.frame(if (kind == .key) .key else .inter, complexity, blocks);
+        // One row: no row moves the qindex.
+        const qindex = enc.veb.RatePicture(&enc.control, complexity, if (kind == .key) ve.VERATE_KEY else ve.VERATE_INTER, blocks, 1);
         const plan: Plan = .{ .kind = kind, .qindex = @intCast(qindex) };
         enc.plan = plan;
         return plan;
@@ -472,12 +503,12 @@ pub const Encoder = struct {
         const plan = enc.plan orelse return error.NoPicture;
         enc.plan = null;
         const framing = enc.framing[@intFromEnum(plan.kind)];
-        var coded = try enc.codeFrame(plan.kind, @intCast(enc.control.qindex), out);
-        while (!enc.control.fits(coded.bytes * 8 + framing)) {
-            if (!enc.control.coarser()) break;
-            coded = try enc.codeFrame(plan.kind, @intCast(enc.control.qindex), out);
+        var coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
+        while (!enc.veb.RateFits(&enc.control, coded.bytes * 8 + framing)) {
+            if (!enc.veb.RateCoarser(&enc.control)) break;
+            coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
         }
-        enc.control.coded(coded.bytes * 8 + framing);
+        enc.veb.RateCoded(&enc.control, coded.bytes * 8 + framing, stepOf(@intCast(enc.control.quantiser)));
         enc.last_kind = plan.kind;
         enc.last_tile_bits = coded.bytes * 8;
         // The CDFs the tile left, and the frame, for the frame after.
@@ -647,7 +678,7 @@ pub const Encoder = struct {
     /// at it - each the one that leaves the frame nearest the picture.
     fn chooseFilters(enc: *Encoder, cur: *Frame, kind: Kind) Filters {
         @memcpy(enc.unfiltered, cur.memory);
-        const delta = rate.step(enc.h.base_q_idx);
+        const delta = stepOf(enc.h.base_q_idx);
         const guess: i32 = @intFromFloat(@round(delta * 0.6 + 4.0 - (if (kind == .key) @as(f64, 2) else 0)));
         const fixed: Strength = strengths[@min(strengths.len - 1, enc.h.base_q_idx / 40)];
         var best: Filters = .{ .level = clampLevel(guess), .cdef = fixed };
@@ -721,7 +752,7 @@ pub const Encoder = struct {
         var total: u64 = 0;
         for (0..3) |p| {
             const sh: u5 = if (p > 0) 1 else 0;
-            total += cost.sse(enc.source.planes[p], enc.source.stride[p], cur.planes[p], cur.stride[p], (enc.width + sh) >> sh, (enc.height + sh) >> sh);
+            total += enc.veb.BlockSse(enc.source.planes[p], enc.source.stride[p], cur.planes[p], cur.stride[p], (enc.width + sh) >> sh, (enc.height + sh) >> sh);
         }
         return total;
     }
@@ -745,8 +776,9 @@ pub const Encoder = struct {
                     for (at[row * stride ..][0..8]) |sample| sum += sample;
                 }
                 const flat: [64]u8 = @splat(@intCast((sum + 32) >> 6));
-                var least = cost.satd(at, stride, &flat, 8, 8, 8);
-                if (kind == .inter) least = @min(least, cost.satd(at, stride, ref.planes[0] + y * ref.stride[0] + x, ref.stride[0], 8, 8));
+                const metric = cost.satdMetric(8, 8);
+                var least = enc.veb.BlockDistortion(metric, at, stride, &flat, 8, 8, 8);
+                if (kind == .inter) least = @min(least, enc.veb.BlockDistortion(metric, at, stride, ref.planes[0] + y * ref.stride[0] + x, ref.stride[0], 8, 8));
                 total += least;
             }
         }
@@ -795,6 +827,7 @@ pub const Encoder = struct {
 
 const std = @import("std");
 const testing = std.testing;
+const videoencode = @import("videoencode");
 
 const TestMemory = struct {
     fn alloc(_: *anyopaque, len: usize, clear: bool) ?[*]u8 {
@@ -920,7 +953,10 @@ fn testPsnr(picture: *const TestPicture, f: *const Frame, p: usize) f64 {
 fn roundTrip(options: Options, count: u32, motion_step: [2]f32) ![2]f64 {
     var ctx: u8 = 0;
     const env: Env = .{ .ctx = &ctx, .alloc = TestMemory.alloc, .free = TestMemory.free };
-    const enc = try Encoder.create(env, options);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var with_library = options;
+    with_library.veb = videoencode.makeOnHost(&library);
+    const enc = try Encoder.create(env, with_library);
     defer enc.destroy();
     const tile = try testing.allocator.alloc(u8, enc.mostBytes());
     defer testing.allocator.free(tile);
@@ -985,11 +1021,19 @@ test "the smallest frames and ones not whole superblocks, moving fast as inter f
 }
 
 test "a QP is the qindex of H.264's step at it" {
-    try testing.expectEqual(@as(u8, 0), qindexOfQp(0));
-    try testing.expectEqual(@as(u8, 56), qindexOfQp(22));
-    try testing.expectEqual(@as(u8, 107), qindexOfQp(28));
-    try testing.expectEqual(@as(u8, 150), qindexOfQp(34));
-    try testing.expectEqual(@as(u8, 254), qindexOfQp(51));
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    const veb = videoencode.makeOnHost(&library);
+    try testing.expectEqual(@as(u8, 0), qindexOfQp(veb, 0));
+    try testing.expectEqual(@as(u8, 56), qindexOfQp(veb, 22));
+    try testing.expectEqual(@as(u8, 107), qindexOfQp(veb, 28));
+    try testing.expectEqual(@as(u8, 150), qindexOfQp(veb, 34));
+    try testing.expectEqual(@as(u8, 254), qindexOfQp(veb, 51));
     var qp: u32 = 1;
-    while (qp <= 51) : (qp += 1) try testing.expect(qindexOfQp(qp) >= qindexOfQp(qp - 1));
+    while (qp <= 51) : (qp += 1) try testing.expect(qindexOfQp(veb, qp) >= qindexOfQp(veb, qp - 1));
+    // Each step finds its own qindex again.
+    var qindex: u8 = 1;
+    while (qindex < 255) : (qindex += 1) {
+        try testing.expect(stepOf(qindex + 1) >= stepOf(qindex));
+        try testing.expectApproxEqRel(stepOf(qindex), stepOf(@intCast(veb.StepIndex(&tables.ac_qlookup[0], 256, 8, stepOf(qindex)))), 1e-9);
+    }
 }

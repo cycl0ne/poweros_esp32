@@ -35,7 +35,6 @@ test {
     _ = @import("encode/forward.zig");
     _ = @import("encode/cost.zig");
     _ = @import("encode/coeffs.zig");
-    _ = @import("encode/rate.zig");
     _ = @import("encode/motion.zig");
     _ = @import("encode/encoder.zig");
 }

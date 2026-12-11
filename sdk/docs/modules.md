@@ -354,6 +354,7 @@ flowchart TB
     m_asl_library --> m_rtg_library
     m_audiocodec_library --> m_dos_library
     m_audiocodec_library --> m_media_library
+    m_av1_vcodec --> m_videoencode_library
     m_av1_vcodec --> m_videoparse_library
     m_battery_docklet --> m_battery_resource
     m_bluetooth_device --> m_bluetooth_library

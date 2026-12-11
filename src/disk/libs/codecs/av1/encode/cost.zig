@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! What coding costs: the bits a symbol takes at its CDF's odds, in
-//! 256ths of a bit; the squared, absolute and Hadamard-transformed
-//! differences of a block and its prediction; and a sink that counts
-//! bits where the writer would write them (`Bits`), so that the same
-//! code both writes a part of the syntax and tells what it costs.
+//! 256ths of a bit; which of videoencode.library's Hadamard-transformed
+//! differences of a block and its prediction the search weighs
+//! (`satdMetric`); and a sink that counts bits where the writer would
+//! write them (`Bits`), so that the same code both writes a part of the
+//! syntax and tells what it costs.
 
+const ve = @import("sdk").videoencode;
 const cdf = @import("../cdf.zig");
 
 /// The bits of a probability of i / 4096, in 256ths: -log2(i / 4096).
@@ -53,113 +55,12 @@ pub const Bits = struct {
     }
 };
 
-/// The squared differences of a `w` by `h` block of `a` and `b`.
-pub fn sse(a: [*]const u8, a_stride: usize, b: [*]const u8, b_stride: usize, w: usize, h: usize) u64 {
-    var sum: u64 = 0;
-    for (0..h) |i| {
-        const ra = a[i * a_stride ..][0..w];
-        const rb = b[i * b_stride ..][0..w];
-        var row: u32 = 0;
-        for (ra, rb) |x, y| {
-            const d = @as(i32, x) - y;
-            row += @intCast(d * d);
-        }
-        sum += row;
-    }
-    return sum;
-}
-
-/// The absolute differences of a `w` by `h` block of `a` and `b`.
-pub fn sad(a: [*]const u8, a_stride: usize, b: [*]const u8, b_stride: usize, w: usize, h: usize) u32 {
-    var sum: u32 = 0;
-    for (0..h) |i| {
-        const ra = a[i * a_stride ..][0..w];
-        const rb = b[i * b_stride ..][0..w];
-        for (ra, rb) |x, y| sum += @abs(@as(i32, x) - y);
-    }
-    return sum;
-}
-
-/// The differences of a `w` by `h` block of `a` and `b` through the
-/// Hadamard transform, 8x8 at a time (4x4 where the block is narrower),
-/// scaled to the absolute differences' size for noise.
-pub fn satd(a: [*]const u8, a_stride: usize, b: [*]const u8, b_stride: usize, w: usize, h: usize) u32 {
-    var sum: u32 = 0;
-    if (w >= 8 and h >= 8) {
-        var y: usize = 0;
-        while (y < h) : (y += 8) {
-            var x: usize = 0;
-            while (x < w) : (x += 8) sum += hadamard8(a + y * a_stride + x, a_stride, b + y * b_stride + x, b_stride);
-        }
-        return sum;
-    }
-    var y: usize = 0;
-    while (y < h) : (y += 4) {
-        var x: usize = 0;
-        while (x < w) : (x += 4) sum += hadamard4(a + y * a_stride + x, a_stride, b + y * b_stride + x, b_stride);
-    }
-    return sum;
-}
-
-fn hadamard4(a: [*]const u8, a_stride: usize, b: [*]const u8, b_stride: usize) u32 {
-    var d: [4][4]i32 = undefined;
-    for (0..4) |i| {
-        for (0..4) |j| d[i][j] = @as(i32, a[i * a_stride + j]) - b[i * b_stride + j];
-    }
-    for (&d) |*r| butterfly4(r);
-    var sum: u32 = 0;
-    for (0..4) |j| {
-        var col: [4]i32 = .{ d[0][j], d[1][j], d[2][j], d[3][j] };
-        butterfly4(&col);
-        for (col) |v| sum += @abs(v);
-    }
-    return (sum + 2) >> 2;
-}
-
-fn butterfly4(v: *[4]i32) void {
-    const s0 = v[0] + v[1];
-    const d0 = v[0] - v[1];
-    const s1 = v[2] + v[3];
-    const d1 = v[2] - v[3];
-    v.* = .{ s0 + s1, d0 + d1, s0 - s1, d0 - d1 };
-}
-
-fn hadamard8(a: [*]const u8, a_stride: usize, b: [*]const u8, b_stride: usize) u32 {
-    var d: [8][8]i32 = undefined;
-    for (0..8) |i| {
-        for (0..8) |j| d[i][j] = @as(i32, a[i * a_stride + j]) - b[i * b_stride + j];
-    }
-    for (&d) |*r| butterfly8(r);
-    var sum: u32 = 0;
-    for (0..8) |j| {
-        var col: [8]i32 = undefined;
-        for (0..8) |i| col[i] = d[i][j];
-        butterfly8(&col);
-        for (col) |v| sum += @abs(v);
-    }
-    return (sum + 4) >> 3;
-}
-
-fn butterfly8(v: *[8]i32) void {
-    var t: [8]i32 = undefined;
-    for (0..4) |i| {
-        t[i] = v[2 * i] + v[2 * i + 1];
-        t[i + 4] = v[2 * i] - v[2 * i + 1];
-    }
-    for (0..2) |i| {
-        v[i] = t[2 * i] + t[2 * i + 1];
-        v[i + 2] = t[2 * i] - t[2 * i + 1];
-        v[i + 4] = t[4 + 2 * i] + t[4 + 2 * i + 1];
-        v[i + 6] = t[4 + 2 * i] - t[4 + 2 * i + 1];
-    }
-    t = v.*;
-    for (0..2) |half| {
-        const o = half * 4;
-        v[o] = t[o] + t[o + 1];
-        v[o + 1] = t[o] - t[o + 1];
-        v[o + 2] = t[o + 2] + t[o + 3];
-        v[o + 3] = t[o + 2] - t[o + 3];
-    }
+/// The differences of a `w` by `h` block and its prediction through the
+/// Hadamard transform, 8x8 at a time (4x4 where the block is narrower or
+/// lower than 8), scaled to the absolute differences' size for noise: an
+/// 8x8's sum an eighth, a 4x4's a quarter, each rounded.
+pub fn satdMetric(w: u32, h: u32) u32 {
+    return (if (w >= 8 and h >= 8) ve.VEDIST_SATD8 else ve.VEDIST_SATD4) | ve.VEDISTF_HALVED;
 }
 
 /// A vector component's difference (not 0, in eighths) as read_mv_component
@@ -208,6 +109,7 @@ fn codeMvComponent(sink: anytype, m: *cdf.MvCdfs, comp: usize, diff: i32, high_p
 // --- tests (host: ./zig build test) -----------------------------------------
 
 const testing = @import("std").testing;
+const videoencode = @import("videoencode");
 
 test "a symbol's bits follow its odds; Hadamard differences are absolute ones' size for flat noise" {
     const even = [3]u16{ 16384, 32768, 0 };
@@ -223,9 +125,13 @@ test "a symbol's bits follow its odds; Hadamard differences are absolute ones' s
         x.* = @intCast(100 + (state >> 16) % 50);
         y.* = 120;
     }
-    const absolute = sad(&a, 8, &b, 8, 8, 8);
-    const hadamard = satd(&a, 8, &b, 8, 8, 8);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    const veb = videoencode.makeOnHost(&library);
+    const absolute = veb.BlockDistortion(ve.VEDIST_SAD, &a, 8, &b, 8, 8, 8);
+    const hadamard = veb.BlockDistortion(satdMetric(8, 8), &a, 8, &b, 8, 8, 8);
     try testing.expect(hadamard * 2 > absolute and hadamard < absolute * 2);
+    const quarters = veb.BlockDistortion(satdMetric(4, 8), &a, 8, &b, 8, 4, 8) + veb.BlockDistortion(satdMetric(4, 8), a[4..].ptr, 8, b[4..].ptr, 8, 4, 8);
+    try testing.expect(quarters * 2 > absolute and quarters < absolute * 2);
     // A whole vector's parts give the magnitude back.
     for ([_]i32{ 1, -2, 7, 16, 17, -100, 1023, 2048, -16383 }) |diff| {
         const parts = mvParts(diff);

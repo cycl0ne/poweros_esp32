@@ -44,7 +44,8 @@
 //! **Inter blocks** predict from LAST_FRAME: NEARESTMV, NEARMV with each
 //! candidate the stack has, GLOBALMV and NEWMV with a vector the motion
 //! search found (motion.zig) and refined to quarter or eighth samples by
-//! the decoder's own interpolation. In an inter frame an intra block is
+//! the decoder's own interpolation, which the search reaches through a
+//! hook (`predictAt`). In an inter frame an intra block is
 //! tried too, as the settings say: always, or where the inter block
 //! leaves a residual.
 
@@ -58,6 +59,10 @@ const forward = @import("forward.zig");
 const cost = @import("cost.zig");
 const coeffs = @import("coeffs.zig");
 const motion = @import("motion.zig");
+const sdk = @import("sdk");
+const ve = sdk.videoencode;
+const utility = sdk.utility;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const Env = common.Env;
 const Error = common.Error;
 const Block = parse.Block;
@@ -183,6 +188,8 @@ const Candidate = struct { mode: u8, idx: u8, mv: Mv, bits: u32 };
 pub const Search = struct {
     // What the frame's search works with: set by `begin`.
     env: Env,
+    /// What the distortions are measured by and the motion searched by.
+    veb: *VideoEncodeBase,
     ps: *parse.Parse,
     put: Put,
     source: Source,
@@ -204,7 +211,7 @@ pub const Search = struct {
     width: u32 = 0,
     height: u32 = 0,
     /// The reference's brightness with its edge around it, for the
-    /// motion search.
+    /// motion search: there in an inter frame.
     reference: ?*const motion.Padded = null,
 
     // Working memory.
@@ -224,11 +231,12 @@ pub const Search = struct {
     /// The last block's: whether it was a skip block.
     last_skip: bool = false,
 
-    /// The search set up for an encoder's life: the reading's context it
-    /// works in, the levels and ref_mv_idx kept beside the records, the
-    /// transform's bases and how hard it tries.
-    pub fn init(s: *Search, env: Env, ps: *parse.Parse, levels: *[]i32, drl: *[]u8, bases: *const forward.Bases, settings: Settings) void {
+    /// The search set up for an encoder's life: what it measures with, the
+    /// reading's context it works in, the levels and ref_mv_idx kept
+    /// beside the records, the transform's bases and how hard it tries.
+    pub fn init(s: *Search, env: Env, veb: *VideoEncodeBase, ps: *parse.Parse, levels: *[]i32, drl: *[]u8, bases: *const forward.Bases, settings: Settings) void {
         s.env = env;
+        s.veb = veb;
         s.ps = ps;
         s.levels = levels;
         s.drl = drl;
@@ -921,7 +929,7 @@ pub const Search = struct {
         const h = parse.blockHeight(b.size);
         const preds: u32 = if (st.num_found <= 1) 1 else @min(3, st.num_found);
 
-        var starts: [10][2]i32 = undefined;
+        var starts: [motion.most_starts][2]i32 = undefined;
         var n: usize = 0;
         starts[n] = .{ 0, 0 };
         n += 1;
@@ -932,39 +940,29 @@ pub const Search = struct {
         starts[n] = whole(s.parent_mv[depth]);
         n += 1;
         const pred = st.stack[0][0];
-        const Coster = struct {
-            search: *Search,
-            pred: Mv,
-            pub fn bits(c: @This(), row: i32, col: i32) u32 {
-                return c.search.mvBits(c.pred, .{ .row = @intCast(row * 8), .col = @intCast(col * 8) });
-            }
-        };
-        const coster: Coster = .{ .search = s, .pred = pred };
-        var mv: Mv = .{};
-        if (s.reference) |ref| {
-            const src = s.source.planes[0] + y * s.source.stride[0] + x;
-            const found = motion.search(ref, src, s.source.stride[0], @intCast(x), @intCast(y), w, h, starts[0..n], coster, s.sad_lambda, s.settings.range);
-            mv = .{ .row = @intCast(found[0] * 8), .col = @intCast(found[1] * 8) };
-        }
-
-        // The fractions, by the decoder's own interpolation.
+        // The fractions by the decoder's own interpolation, the block
+        // written into the records at each vector as it is predicted.
         b.y_mode = common.NEWMV;
-        var best_j = s.subpelCost(index, mv, pred);
-        var step: i32 = 4;
-        while (step >= s.settings.finest) {
-            if (step == 1 and !s.high_precision) break;
-            const centre = mv;
-            for ([_][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 }, .{ -1, -1 }, .{ -1, 1 }, .{ 1, -1 }, .{ 1, 1 } }) |d| {
-                const cand: Mv = .{ .row = @intCast(@as(i32, centre.row) + d[0] * step), .col = @intCast(@as(i32, centre.col) + d[1] * step) };
-                const j = s.subpelCost(index, cand, pred);
-                if (j < best_j) {
-                    best_j = j;
-                    mv = cand;
-                }
-            }
-            if (step == 1) break;
-            step = @divExact(step, 2);
-        }
+        var at: Vectors = .{ .search = s, .index = index, .pred = pred };
+        var rate: utility.Hook = .{ .entry = Vectors.rate, .data = &at };
+        var predict: utility.Hook = .{ .entry = Vectors.predictAt, .data = &at };
+        const area = s.lumaArea(x, y, w, h);
+        const searched: motion.Block = .{
+            .source = s.source.planes[0] + y * s.source.stride[0] + x,
+            .source_stride = s.source.stride[0],
+            .x = @intCast(x),
+            .y = @intCast(y),
+            .w = w,
+            .h = h,
+            .rate = &rate,
+            .predict = &predict,
+            .metric = cost.satdMetric(area[0], area[1]),
+            .finest = s.settings.finest,
+            .high_precision = s.high_precision,
+        };
+        // An inter block is an inter frame's, which has its reference.
+        const found = motion.search(s.veb, s.reference.?, &searched, starts[0..n], s.settings.range);
+        const mv: Mv = .{ .row = @intCast(found[0]), .col = @intCast(found[1]) };
 
         // The predictor that codes it in the fewest bits.
         var best: Candidate = .{ .mode = common.NEWMV, .idx = 0, .mv = mv, .bits = 0xFFFF_FFFF };
@@ -975,22 +973,51 @@ pub const Search = struct {
         return best;
     }
 
-    /// A vector's cost for the fractional search: the brightness's SATD
-    /// at it and its bits from `pred`.
-    fn subpelCost(s: *Search, index: u32, mv: Mv, pred: Mv) f64 {
-        const ps = s.ps;
-        const b = &ps.b;
-        const x = b.col * 4;
-        const y = b.row * 4;
-        const w = parse.blockWidth(b.size);
-        const h = parse.blockHeight(b.size);
-        if (@abs(@as(i32, mv.row)) >= (1 << 14) - 8 or @abs(@as(i32, mv.col)) >= (1 << 14) - 8) return huge;
-        b.mv[0] = mv;
-        ps.out.blocks[index] = b.*;
-        s.put.predictRegion(b, 0, x, y, w, h, b.row, b.col);
-        const difference = s.satd(0, x, y, w, h);
-        return @as(f64, @floatFromInt(difference)) + s.sad_lambda * @as(f64, @floatFromInt(s.mvBits(pred, mv))) / 256.0;
-    }
+    /// What NEWMV's motion search weighs a vector by, through its hooks:
+    /// the block `index` of the records predicted at it, and its bits
+    /// from `pred`.
+    const Vectors = struct {
+        search: *Search,
+        index: u32,
+        pred: Mv,
+
+        /// The `rate_hook`: lambda's root times the vector's bits.
+        fn rate(hook: *utility.Hook, _: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+            const vectors: *const Vectors = @ptrCast(@alignCast(hook.data.?));
+            const vector_cost: *ve.VeVectorCost = @ptrCast(@alignCast(message.?));
+            const s = vectors.search;
+            const mv: Mv = .{ .row = @intCast(vector_cost.mv[1]), .col = @intCast(vector_cost.mv[0]) };
+            vector_cost.cost = s.sad_lambda * @as(f64, @floatFromInt(s.mvBits(vectors.pred, mv))) / 256.0;
+            return 1;
+        }
+
+        /// The `predict` hook: the brightness predicted at the vector by
+        /// the decoder, into the frame, the block recorded with it; the
+        /// part within the frame weighed. A vector a decoder cannot code
+        /// is not predicted.
+        fn predictAt(hook: *utility.Hook, _: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {
+            const vectors: *const Vectors = @ptrCast(@alignCast(hook.data.?));
+            const prediction: *ve.VePrediction = @ptrCast(@alignCast(message.?));
+            if (@abs(prediction.mv[1]) >= (1 << 14) - 8 or @abs(prediction.mv[0]) >= (1 << 14) - 8) return 0;
+            const s = vectors.search;
+            const ps = s.ps;
+            const b = &ps.b;
+            const x = b.col * 4;
+            const y = b.row * 4;
+            const w = parse.blockWidth(b.size);
+            const h = parse.blockHeight(b.size);
+            b.mv[0] = .{ .row = @intCast(prediction.mv[1]), .col = @intCast(prediction.mv[0]) };
+            ps.out.blocks[vectors.index] = b.*;
+            s.put.predictRegion(b, 0, x, y, w, h, b.row, b.col);
+            const area = s.lumaArea(x, y, w, h);
+            const f = s.put.f;
+            prediction.samples = f.planes[0] + y * f.stride[0] + x;
+            prediction.stride = f.stride[0];
+            prediction.width = area[0];
+            prediction.height = area[1];
+            return 1;
+        }
+    };
 
     // --- transform blocks ---------------------------------------------------
 
@@ -1105,7 +1132,7 @@ pub const Search = struct {
         const x = @as(u32, t.x4) * 4;
         const y = @as(u32, t.y4) * 4;
         const f = s.put.f;
-        return @floatFromInt(cost.sse(s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], w, h));
+        return @floatFromInt(s.veb.BlockSse(s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], w, h));
     }
 
     /// Transform block `t` of plane `p` recorded with the levels `q` at
@@ -1163,7 +1190,7 @@ pub const Search = struct {
             if (x >= visible_w or y >= visible_h) continue;
             const w = @min(parse.blockWidth(b.size) >> sh, visible_w - x);
             const h = @min(parse.blockHeight(b.size) >> sh, visible_h - y);
-            total += cost.sse(s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], w, h);
+            total += s.veb.BlockSse(s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], w, h);
         }
         return @floatFromInt(total);
     }
@@ -1180,7 +1207,18 @@ pub const Search = struct {
         const cw = @min(w, area_w - x);
         const ch = @min(h, area_h - y);
         const f = s.put.f;
-        return cost.satd(s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], cw, ch);
+        return s.veb.BlockDistortion(cost.satdMetric(cw, ch), s.source.planes[p] + y * s.source.stride[p] + x, s.source.stride[p], f.planes[p] + y * f.stride[p] + x, f.stride[p], cw, ch);
+    }
+
+    /// The part of a `w` by `h` area of the brightness at `x`, `y`
+    /// within the frame, as `satd` weighs it: its width and height, 0
+    /// where it lies outside.
+    fn lumaArea(s: *const Search, x: u32, y: u32, w: u32, h: u32) [2]u32 {
+        const out = s.ps.out;
+        const area_w = out.mi_cols * 4;
+        const area_h = out.mi_rows * 4;
+        if (x >= area_w or y >= area_h) return .{ 0, 0 };
+        return .{ @min(w, area_w - x), @min(h, area_h - y) };
     }
 
     fn skipBits(s: *const Search, skip: bool) u32 {
