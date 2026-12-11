@@ -7,6 +7,8 @@
 //! encoder's reconstruction byte for byte; and the quality and the sizes
 //! are what the cases say: key frames alone, `rows.h264`'s pictures as
 //! inter frames against key frames alone, a cut coded as a key frame,
+//! broad stripes panned fast at 1920 samples across coded as inter
+//! frames and another picture after them as a key frame,
 //! ten seconds of them at an average bit rate, and a still scene, then a
 //! busy one, whose first inter frame is coded again (RateAgain).
 //!
@@ -399,6 +401,44 @@ test "a cut is coded as a key frame, the same picture after it and half a pictur
     defer coded.free();
     try decodeAll(vpb, &coded, 96, 64);
     const kinds = [_]av1.EncoderKind{ .key, .key, .inter, .inter };
+    for (coded.frames, kinds) |frame, kind| try testing.expectEqual(kind, frame.kind);
+}
+
+/// `frame`'s brightness broad stripes across, 64 samples apart, moved
+/// `pan` samples left, over waves down; `scene` 1 another picture: slow
+/// waves, without the stripes. Its colour grey.
+fn striped(frame: *Picture, pan: f64, scene: u32) void {
+    const width = frame.widthOf(0);
+    for (0..frame.heightOf(0)) |y| {
+        for (0..width) |x| {
+            const across = @as(f64, @floatFromInt(x)) + pan;
+            const down: f64 = @floatFromInt(y);
+            const wave = if (scene == 0)
+                60 * @sin(across * 2 * std.math.pi / 64) + 20 * @sin(down / 9)
+            else
+                70 * @sin(down / 37 + across / 151) + 25 * @cos(across / 53);
+            frame.planes[0][y * width + x] = @intFromFloat(@round(128 + wave));
+        }
+    }
+    @memset(frame.planes[1], 128);
+    @memset(frame.planes[2], 128);
+}
+
+test "broad stripes panned a quarter of their spacing a frame at 1920 samples across are inter frames, another picture after them a key frame; decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |e| std.debug.panic("down: {}", .{e});
+    const vpb = rig.vpb;
+    var made: [4]Picture = undefined;
+    for (&made, 0..) |*picture, index| {
+        picture.* = try Picture.make(1920, 64);
+        striped(picture, @floatFromInt(16 * index), if (index == 3) 1 else 0);
+    }
+    defer for (&made) |*picture| picture.free();
+    var coded = try codeWith(vpb, &made, .{ .width = 1920, .height = 64, .qindex = 107 });
+    defer coded.free();
+    try decodeAll(vpb, &coded, 1920, 64);
+    const kinds = [_]av1.EncoderKind{ .key, .inter, .inter, .key };
     for (coded.frames, kinds) |frame, kind| try testing.expectEqual(kind, frame.kind);
 }
 

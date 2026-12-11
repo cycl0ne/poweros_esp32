@@ -246,6 +246,11 @@ pub const Encoder = struct {
     /// search, the rate control.
     veb: *VideoEncodeBase,
     control: ve.VeRateControl = undefined,
+    /// Each frame's brightness reduced, the one before kept, for the
+    /// scene cuts (MeasureCut), and the memory of the two: none where
+    /// every frame is a key frame.
+    cuts: ve.VeCutMeasure = .{},
+    cut_planes: []u8 = &.{},
     /// Frames coded since the last key frame.
     since_key: u32 = 0,
     /// The bits around a key frame's and an inter frame's tile, and the
@@ -426,6 +431,10 @@ pub const Encoder = struct {
         };
         try enc.reference.make(env, enc.width, enc.height);
         enc.rc.prepare(env) catch return error.NoMemory;
+        if (enc.gop > 1) {
+            enc.cut_planes = env.slice(u8, enc.veb.InitCutMeasure(&enc.cuts, enc.width, enc.height)) orelse return error.NoMemory;
+            if (enc.cut_planes.len != 0) enc.cuts.planes = enc.cut_planes.ptr;
+        }
     }
 
     pub fn destroy(enc: *Encoder) void {
@@ -433,6 +442,7 @@ pub const Encoder = struct {
         for (&enc.frames) |*f| env.freeSlice(u8, f.memory);
         env.freeSlice(u8, enc.unfiltered);
         env.freeSlice(u8, enc.source_memory);
+        env.freeSlice(u8, enc.cut_planes);
         enc.reference.free(env);
         enc.ps.deinit();
         enc.out.free(env);
@@ -479,16 +489,17 @@ pub const Encoder = struct {
     }
 
     /// `picture` taken to be coded next: its kind decided - a key frame
-    /// first, where the scene changes (PictureCut) and `gop` frames after
-    /// the last, an inter frame between - and its qindex. `picture` is
+    /// first, where the scene changes (MeasureCut, on its brightness
+    /// reduced) and `gop` frames after the last, an inter frame between -
+    /// and its qindex. `picture` is
     /// the encoder's size, 8 bits deep, NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
         if (picture.depth != 8) return error.Unsupported;
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
         const due = !enc.coded_any or enc.since_key >= enc.gop;
-        const reference = &enc.frames[enc.current ^ 1];
-        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.width, enc.height);
+        const cut = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
+        enc.veb.KeepCutPicture(&enc.cuts);
         const kind: Kind = if (due or cut) .key else .inter;
         const complexity = enc.measure(kind);
         const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .key) ve.VERATE_KEY else ve.VERATE_INTER;
