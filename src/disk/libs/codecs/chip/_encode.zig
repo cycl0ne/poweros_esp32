@@ -21,7 +21,7 @@
 //!
 //! **Where the scene changes** a picture is coded as a key picture too,
 //! as the software's modules code it, and the interval is counted from
-//! it: videoencode.library's PictureCut is asked of each picture's
+//! it: videoencode.library's MeasureCut is asked of each picture's
 //! brightness against the one before it, both reduced to some 480
 //! samples across (cut.zig), unless a key picture is due anyway. Without
 //! videoencode.library no cut is looked for.
@@ -115,10 +115,10 @@ const Base = module.Base;
 
 /// video.resource's first revision with the encoding calls,
 /// videoparse.library's first that writes headers, and
-/// videoencode.library's first that measures a scene cut.
+/// videoencode.library's first with the cut measure.
 const encoding_revision = 14;
 const writing_revision = 5;
-const cut_revision = 1;
+const cut_revision = 3;
 
 /// The parameter sets as units in Annex B, and the avcC made of them: an
 /// SPS with its VUI and a PPS take less than a hundred bytes.

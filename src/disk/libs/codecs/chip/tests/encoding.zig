@@ -37,10 +37,6 @@ const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 const testing = std.testing;
 const allocator = testing.allocator;
 
-test {
-    _ = @import("../cut.zig");
-}
-
 // --- the fake chip -----------------------------------------------------------------
 
 /// The pictures the chip holds before one is received, and the packets
@@ -545,7 +541,7 @@ test "chip.vcodec encodes nothing without video.resource, nor where its chip has
     const sys = rig.sysLib();
     const vb = try openModule(&rig);
     defer sys.CloseLibrary(vb.lib());
-    try testing.expectEqual(@as(u32, 11), vb.lib().revision);
+    try testing.expectEqual(@as(u32, 12), vb.lib().revision);
 
     // No video.resource.
     var err: i32 = 0;
