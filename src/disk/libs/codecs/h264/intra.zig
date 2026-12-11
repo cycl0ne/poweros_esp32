@@ -5,6 +5,14 @@
 //!
 //! The caller gathers the neighbouring samples into an `Edge`, saying
 //! which are there; the functions here only predict, into `dst`.
+//!
+//! Every block of a picture is predicted here, by the encoder many times
+//! over, so the functions run without a safe build's checks
+//! (common.checked): each reads its `Edge` at places that its block size,
+//! fixed as the code is made, keeps inside the edge's arrays for any
+//! mode a stream gives, and writes the block where the caller placed it.
+
+const checked = @import("common.zig").checked;
 
 /// The samples around an N x N block: p[-1, -1], p[x, -1] for x up to
 /// 2N - 1 (or N - 1 for 16x16 and chroma), p[-1, y] for y up to N - 1.
@@ -27,6 +35,7 @@ pub fn Edge(comptime P: type, comptime N: usize) type {
         /// The ones to the right above copied from the last above, where
         /// they are not there (8.3.1.2, 8.3.2.2).
         pub fn fillTopRight(e: *Self) void {
+            @setRuntimeSafety(checked);
             if (e.has_top and !e.has_topright) {
                 for (N..2 * N) |x| e.top[x] = e.top[N - 1];
             }
@@ -39,19 +48,29 @@ pub fn Edge(comptime P: type, comptime N: usize) type {
 }
 
 inline fn clip(v: i32, max: i32) i32 {
+    @setRuntimeSafety(checked);
     return if (v < 0) 0 else if (v > max) max else v;
 }
 
 /// Intra_4x4 and Intra_8x8's modes over `e`'s samples (already filtered
 /// for 8x8), into an N x N block.
+///
+/// Each mode reads p(x, -1) for x from -1 to 2N - 1 and p(-1, y) for y
+/// from -1 to N - 1, x and y of the block below N (8-46 to 8-77): mode 3
+/// at most x + y + 2 = 2N - 1, its last sample apart; mode 7 x + y / 2 +
+/// 2 <= 3N / 2 + 1; mode 8 y + x / 2 + 2 <= N - 1 below its z of 2N - 3;
+/// modes 4 to 6 their differences, down to -1. `depth` is at least 8.
 pub fn predictNxN(comptime P: type, comptime N: usize, dst: [*]P, stride: usize, mode: u8, e: *const Edge(P, N), depth: u5) void {
+    @setRuntimeSafety(checked);
     const n: i32 = @intCast(N);
     // p(x, -1) for x >= -1 and p(-1, y) for y >= -1.
     const T = struct {
         fn top(ed: *const Edge(P, N), x: i32) i32 {
+            @setRuntimeSafety(checked);
             return if (x < 0) ed.corner else ed.top[@intCast(x)];
         }
         fn left(ed: *const Edge(P, N), y: i32) i32 {
+            @setRuntimeSafety(checked);
             return if (y < 0) ed.corner else ed.left[@intCast(y)];
         }
     };
@@ -120,6 +139,7 @@ pub fn predictNxN(comptime P: type, comptime N: usize, dst: [*]P, stride: usize,
 
 /// Intra_8x8's reference samples filtered (8.3.2.2.1), in place.
 pub fn filter8x8(comptime P: type, e: *Edge(P, 8)) void {
+    @setRuntimeSafety(checked);
     var top: [16]i32 = undefined;
     var left: [8]i32 = undefined;
     var corner = e.corner;
@@ -149,8 +169,14 @@ pub fn filter8x8(comptime P: type, e: *Edge(P, 8)) void {
 
 /// Intra_16x16 (8.3.3) and chroma (8.3.4) with its block of `w` x `h`:
 /// vertical, horizontal, DC and plane, with chroma's DC per 4x4 block.
-/// `mode` is the luma numbering (0 V, 1 H, 2 DC, 3 plane).
+/// `mode` is the luma numbering (0 V, 1 H, 2 DC, 3 plane); another
+/// predicts nothing.
+///
+/// W and H are at most 16, the edge's left samples and half its top
+/// ones; plane reads p(x, -1) from 2 + xcf - (3 + xcf) = -1 to 4 + xcf +
+/// 3 + xcf <= 15, and the same down.
 pub fn predictBlock(comptime P: type, comptime W: usize, comptime H: usize, dst: [*]P, stride: usize, mode: u8, e: *const Edge(P, 16), chroma: bool, chroma_format: u2, depth: u5) void {
+    @setRuntimeSafety(checked);
     const max: i32 = (@as(i32, 1) << depth) - 1;
     switch (mode) {
         0 => for (0..H) |y| {
@@ -207,9 +233,11 @@ pub fn predictBlock(comptime P: type, comptime W: usize, comptime H: usize, dst:
             const ycf: i32 = if (chroma and chroma_format != 1) 4 else if (chroma) 0 else 4;
             const T = struct {
                 fn top(ed: *const Edge(P, 16), x: i32) i32 {
+                    @setRuntimeSafety(checked);
                     return if (x < 0) ed.corner else ed.top[@intCast(x)];
                 }
                 fn left(ed: *const Edge(P, 16), y: i32) i32 {
+                    @setRuntimeSafety(checked);
                     return if (y < 0) ed.corner else ed.left[@intCast(y)];
                 }
             };
@@ -262,4 +290,57 @@ test "4x4 DC and vertical; 16x16 plane of a flat edge is flat" {
     var big: [256]u8 = undefined;
     predictBlock(u8, 16, 16, &big, 16, 3, &e16, false, 1, 8);
     for (big) |p| try testing.expectEqual(@as(u8, 80), p);
+}
+
+/// Samples of `depth` bits, each different, as an edge's.
+fn noise(seed: *u32, depth: u5) i32 {
+    seed.* = seed.* *% 1103515245 +% 12345;
+    return @intCast((seed.* >> 8) & ((@as(u32, 1) << depth) - 1));
+}
+
+fn fillEdge(comptime P: type, comptime N: usize, e: *Edge(P, N), seed: *u32, depth: u5, there: u4) void {
+    e.corner = noise(seed, depth);
+    for (&e.top) |*v| v.* = noise(seed, depth);
+    for (&e.left) |*v| v.* = noise(seed, depth);
+    e.has_top = there & 1 != 0;
+    e.has_left = there & 2 != 0;
+    e.has_corner = there & 4 != 0;
+    e.has_topright = there & 8 != 0;
+    e.left4 = @truncate(there *% 5);
+}
+
+test "every mode of every block over every edge there is or not, at 8 and 14 bits: each read inside the edge, each sample within the depth" {
+    var seed: u32 = 7;
+    inline for (.{ u8, u16 }) |P| {
+        const depths: []const u5 = if (P == u8) &.{8} else &.{ 8, 14 };
+        for (depths) |depth| {
+            const max: i32 = (@as(i32, 1) << depth) - 1;
+            for (0..16) |there_index| {
+                const there: u4 = @intCast(there_index);
+                inline for (.{ 4, 8 }) |n| {
+                    var e: Edge(P, n) = .{};
+                    fillEdge(P, n, &e, &seed, depth, there);
+                    e.fillTopRight();
+                    if (n == 8) filter8x8(P, &e);
+                    // Modes 0 to 8, and one past them, which predicts the
+                    // middle value.
+                    for (0..10) |mode| {
+                        var out: [n * n]P = @splat(0);
+                        predictNxN(P, n, &out, n, @intCast(mode), &e, depth);
+                        for (out) |v| try testing.expect(v <= max);
+                    }
+                }
+                var e16: Edge(P, 16) = .{};
+                fillEdge(P, 16, &e16, &seed, depth, there);
+                for (0..5) |mode| {
+                    var out: [16 * 16]P = @splat(0);
+                    predictBlock(P, 16, 16, &out, 16, @intCast(mode), &e16, false, 1, depth);
+                    predictBlock(P, 8, 8, &out, 16, @intCast(mode), &e16, true, 1, depth);
+                    predictBlock(P, 8, 16, &out, 16, @intCast(mode), &e16, true, 2, depth);
+                    predictBlock(P, 16, 16, &out, 16, @intCast(mode), &e16, true, 3, depth);
+                    for (out) |v| try testing.expect(v <= max);
+                }
+            }
+        }
+    }
 }

@@ -2,6 +2,16 @@
 //! What the parts of the decoder share: a picture's store, what is kept
 //! of each macroblock, a reference picture, and the block orders.
 
+/// Whether the loops of every sample and every block - prediction, the
+/// transforms, the quantiser, the filter - run with the checks of a safe
+/// build: on in the host tests, which run each such loop over the sizes,
+/// modes and vectors that bound its indices, and off in the module, where
+/// the checks cost the encoder about a third of its time. Each loop that
+/// takes them off (`@setRuntimeSafety(checked)`) says what keeps its
+/// indices in bounds; what the decoder reads from a stream reaches none
+/// of those indices unchecked.
+pub const checked = @import("builtin").is_test;
+
 /// Memory, from whoever runs the decoder: `alloc` gives `len` bytes on
 /// 16, cleared when `clear`; null when there is none.
 pub const Env = struct {

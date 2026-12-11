@@ -10,8 +10,19 @@
 //! from the two macroblocks and 4x4 blocks it crosses (8.7.2.1). Without
 //! macroblock pairs the lines of a block share it, and every plane's
 //! lines take their luma block's: it is worked out once a block.
+//!
+//! Every edge of every picture is filtered here, without a safe build's
+//! checks (common.checked). A macroblock's place is below the picture's
+//! width and rows, and a neighbour's is one `owner` found inside the
+//! picture; a 4x4 block's index is below 16, its 8x8 block's below 4, a
+//! strength's row or column below 4 (a plane's 16 or 8 samples at one or
+//! two to a luma sample); a strength is 0 to 4, and a line is filtered
+//! for one of 1 to 4, `tc0` taking 1 to 3; the threshold indices are
+//! clipped to 0 to 51, and `depth` is 8 to 14 (the sequence parameter
+//! set's range).
 
 const common = @import("common.zig");
+const checked = common.checked;
 const MbInfo = common.MbInfo;
 const Store = common.Store;
 const tables = @import("tables.zig");
@@ -48,6 +59,7 @@ const Owner = struct { xy: u32, row: u32 };
 /// Whether an edge with macroblock `xy` is filtered: decoded in this
 /// picture, and in the same slice when the slice says so.
 fn usable(db: *const Db, cur: *const Cur, xy: u32) bool {
+    @setRuntimeSafety(checked);
     const n = &db.infos[xy];
     if (n.slice < db.first_slice) return false;
     if (cur.info.filter == 2 and n.slice != cur.info.slice) return false;
@@ -57,6 +69,7 @@ fn usable(db: *const Db, cur: *const Cur, xy: u32) bool {
 /// The macroblock holding the sample `dx` macroblocks across and on row
 /// `y` of the current one (-1 above), in a plane `mbh` high; its row.
 fn owner(db: *const Db, cur: *const Cur, dx: i32, y: i32, mbh: u32) ?Owner {
+    @setRuntimeSafety(checked);
     const nx = @as(i32, @intCast(cur.mb_x)) + dx;
     if (nx < 0 or nx >= @as(i32, @intCast(db.width))) return null;
     const ux: u32 = @intCast(nx);
@@ -98,25 +111,30 @@ fn owner(db: *const Db, cur: *const Cur, dx: i32, y: i32, mbh: u32) ?Owner {
 }
 
 inline fn blkOf(x: u32, y: u32) u32 {
+    @setRuntimeSafety(checked);
     return (y >> 2) * 4 + (x >> 2);
 }
 
 fn isField(db: *const Db, n: *const MbInfo) bool {
+    @setRuntimeSafety(checked);
     return db.field_pic or n.flags & common.F_FIELD != 0;
 }
 
 fn intraLike(n: *const MbInfo) bool {
+    @setRuntimeSafety(checked);
     return n.flags & (common.F_INTRA | common.F_SWITCH) != 0;
 }
 
 /// Whether the 4x4 luma block (or with 8x8 transforms its 8x8 block) has
 /// non-zero coefficients.
 fn coded(n: *const MbInfo, blk: u32) bool {
+    @setRuntimeSafety(checked);
     if (n.flags & common.F_T8X8 != 0) return n.nz8 >> @intCast((blk >> 3) * 2 + ((blk & 3) >> 1)) & 1 != 0;
     return n.nnz[blk] != 0;
 }
 
 inline fn far(a: i32, b: i32, limit: i32) bool {
+    @setRuntimeSafety(checked);
     return @abs(a - b) >= limit;
 }
 
@@ -124,6 +142,7 @@ inline fn far(a: i32, b: i32, limit: i32) bool {
 /// pictures, another number of vectors, or vectors a sample apart (or
 /// `limit` quarters vertically).
 fn motionDiffers(p: *const MbInfo, pb: u32, q: *const MbInfo, qb: u32, limit: i32) bool {
+    @setRuntimeSafety(checked);
     const p8 = (pb >> 3) * 2 + ((pb & 3) >> 1);
     const q8 = (qb >> 3) * 2 + ((qb & 3) >> 1);
     const pr = [2]u32{ p.ref_id[0][p8], p.ref_id[1][p8] };
@@ -132,6 +151,7 @@ fn motionDiffers(p: *const MbInfo, pb: u32, q: *const MbInfo, qb: u32, limit: i3
     const qm = &q.mv;
     const M = struct {
         fn apart(a: [2]i16, b: [2]i16, lim: i32) bool {
+            @setRuntimeSafety(checked);
             return far(a[0], b[0], 4) or far(a[1], b[1], lim);
         }
     };
@@ -145,6 +165,7 @@ fn motionDiffers(p: *const MbInfo, pb: u32, q: *const MbInfo, qb: u32, limit: i3
 
 /// bS of the line through 4x4 block `qb` of `q` and `pb` of `p`.
 fn strength(db: *const Db, q: *const MbInfo, qb: u32, p: *const MbInfo, pb: u32, mb_edge: bool, vertical: bool) u8 {
+    @setRuntimeSafety(checked);
     if (intraLike(p) or intraLike(q)) {
         if (mb_edge) {
             if (!isField(db, p) and !isField(db, q)) return 4;
@@ -170,6 +191,7 @@ const Strengths = struct {
 };
 
 fn strengths(db: *const Db, cur: *const Cur) Strengths {
+    @setRuntimeSafety(checked);
     const q = cur.info;
     var st: Strengths = .{
         .left = if (owner(db, cur, -1, 0, 16)) |o| o.xy else null,
@@ -193,6 +215,7 @@ fn strengths(db: *const Db, cur: *const Cur) Strengths {
 }
 
 inline fn clip3(lo: i32, hi: i32, v: i32) i32 {
+    @setRuntimeSafety(checked);
     return if (v < lo) lo else if (v > hi) hi else v;
 }
 
@@ -207,6 +230,7 @@ pub fn Deblock(comptime P: type) type {
         };
 
         fn limits(cur: *const MbInfo, qp_p: i32, qp_q: i32, depth: u5) Limits {
+            @setRuntimeSafety(checked);
             const av = (qp_p + qp_q + 1) >> 1;
             const ia: usize = @intCast(clip3(0, 51, av + cur.alpha_off));
             const ib: usize = @intCast(clip3(0, 51, av + cur.beta_off));
@@ -221,6 +245,7 @@ pub fn Deblock(comptime P: type) type {
 
         /// One line across an edge: q0 at `q0`, the samples `d` apart.
         fn line(s: [*]P, q0: usize, d: usize, bs: u8, lim: Limits, chroma_style: bool, max: i32) void {
+            @setRuntimeSafety(checked);
             const alpha = lim.alpha;
             const beta = lim.beta;
             const p0: i32 = s[q0 - d];
@@ -290,11 +315,13 @@ pub fn Deblock(comptime P: type) type {
         };
 
         fn qpOf(n: *const MbInfo, p: usize) i32 {
+            @setRuntimeSafety(checked);
             return if (p == 0) n.qp else n.qpc[p - 1];
         }
 
         /// The whole picture, macroblock by macroblock.
         pub fn picture(db: *const Db) void {
+            @setRuntimeSafety(checked);
             const w = db.width;
             if (db.field_pic) {
                 const par: u32 = @intFromBool(db.bottom);
@@ -319,6 +346,7 @@ pub fn Deblock(comptime P: type) type {
         /// macroblock pairs, each once the row below it was decoded: its
         /// intra prediction takes this one's samples unfiltered.
         pub fn rows(db: *const Db, from: u32, to: u32) void {
+            @setRuntimeSafety(checked);
             for (from..to) |y| {
                 for (0..db.width) |x| macroblock(db, @intCast(x), @intCast(y));
             }
@@ -329,6 +357,7 @@ pub fn Deblock(comptime P: type) type {
         /// share no samples may be filtered side by side: one once the
         /// macroblock above and the one above right of it are.
         pub fn macroblock(db: *const Db, mb_x: u32, mb_y: u32) void {
+            @setRuntimeSafety(checked);
             const xy = mb_y * db.width + mb_x;
             const info = &db.infos[xy];
             if (info.slice < db.first_slice or info.filter == 1) return;
@@ -382,6 +411,7 @@ pub fn Deblock(comptime P: type) type {
         /// A vertical edge whose strengths are known, as Strengths has
         /// them.
         fn verticalKnown(db: *const Db, cur: *const Cur, pl: *const Plane, xe: u32, st: *const Strengths) void {
+            @setRuntimeSafety(checked);
             const bs = &st.v[(xe * pl.sw) >> 2];
             if (@as(u32, @bitCast(bs.*)) == 0) return;
             const q = cur.info;
@@ -397,6 +427,7 @@ pub fn Deblock(comptime P: type) type {
 
         /// A horizontal edge whose strengths are known.
         fn horizontalKnown(db: *const Db, cur: *const Cur, pl: *const Plane, ye: u32, st: *const Strengths) void {
+            @setRuntimeSafety(checked);
             const bs = &st.h[(ye * pl.sh) >> 2];
             if (@as(u32, @bitCast(bs.*)) == 0) return;
             const q = cur.info;
@@ -412,6 +443,7 @@ pub fn Deblock(comptime P: type) type {
         }
 
         fn vertical(db: *const Db, cur: *const Cur, pl: *const Plane, xe: u32) void {
+            @setRuntimeSafety(checked);
             const q = cur.info;
             const qqp = qpOf(q, pl.p);
             var last_xy: u32 = cur.xy;
@@ -442,6 +474,7 @@ pub fn Deblock(comptime P: type) type {
         }
 
         fn horizontal(db: *const Db, cur: *const Cur, pl: *const Plane, ye: u32) void {
+            @setRuntimeSafety(checked);
             const q = cur.info;
             const qqp = qpOf(q, pl.p);
             const w = db.width;
@@ -517,4 +550,83 @@ test "an intra edge between two flat halves is smoothed, a coded inter one a lit
     infos[1].nnz[0] = 1;
     Deblock(u8).picture(&db);
     try testing.expect(y[15] > 100 and y[15] < 104);
+}
+
+fn deblockEverything(comptime P: type, depth: u5) !void {
+    const width = 3;
+    const rows = 4;
+    const max: i32 = (@as(i32, 1) << depth) - 1;
+    var seed: u32 = 99;
+    const R = struct {
+        fn next(at: *u32, below: u32) u32 {
+            at.* = at.* *% 1103515245 +% 12345;
+            return (at.* >> 8) % below;
+        }
+    };
+    var luma: [48 * 64]P = undefined;
+    var cb: [48 * 64]P = undefined;
+    var cr: [48 * 64]P = undefined;
+    var infos: [width * rows]MbInfo = undefined;
+    // Frames, either field of a picture of fields, and macroblock pairs;
+    // without colour, 4:2:0, 4:2:2 and 4:4:4.
+    for (0..4) |structure| {
+        for (0..4) |cat_index| {
+            const cat: u2 = @intCast(cat_index);
+            for (0..3) |round| {
+                for ([_]*[48 * 64]P{ &luma, &cb, &cr }) |plane| {
+                    for (plane) |*v| v.* = @intCast(R.next(&seed, @intCast(max + 1)));
+                }
+                for (&infos, 0..) |*info, xy| {
+                    // A pair's macroblocks are both field or both frame.
+                    const pair = (xy / width) / 2 * width + xy % width;
+                    var pair_seed: u32 = @intCast(pair * 7 + round);
+                    const field = R.next(&pair_seed, 2) == 1;
+                    info.* = .{
+                        .slice = 1 + R.next(&seed, 2),
+                        .flags = (if (field) common.F_FIELD else 0) |
+                            (if (R.next(&seed, 3) == 0) common.F_INTRA else 0) |
+                            (if (R.next(&seed, 2) == 0) common.F_T8X8 else 0),
+                        .qp = @intCast(R.next(&seed, 52)),
+                        .qpc = .{ @intCast(R.next(&seed, 52)), @intCast(R.next(&seed, 52)) },
+                        .nz8 = @intCast(R.next(&seed, 1 << 12)),
+                        .filter = @intCast(R.next(&seed, 3)),
+                        .alpha_off = @as(i8, @intCast(R.next(&seed, 25))) - 12,
+                        .beta_off = @as(i8, @intCast(R.next(&seed, 25))) - 12,
+                    };
+                    for (&info.nnz) |*count| count.* = @intCast(R.next(&seed, 2));
+                    for (0..2) |list| {
+                        for (&info.ref_id[list]) |*id| id.* = R.next(&seed, 3);
+                        for (&info.mv[list]) |*mv| mv.* = .{ @as(i16, @intCast(R.next(&seed, 17))) - 8, @as(i16, @intCast(R.next(&seed, 17))) - 8 };
+                    }
+                }
+                var store: Store = .{};
+                store.planes = .{ @ptrCast(&luma), @ptrCast(&cb), @ptrCast(&cr) };
+                const chroma_width: usize = if (cat == 3) 48 else 24;
+                store.stride = .{ 48, chroma_width, chroma_width };
+                const db: Db = .{
+                    .store = &store,
+                    .infos = &infos,
+                    .width = width,
+                    .rows = rows,
+                    .mbaff = structure == 3,
+                    .field_pic = structure == 1 or structure == 2,
+                    .bottom = structure == 2,
+                    .first_slice = 1,
+                    .cat = cat,
+                    .mbh_c = if (cat == 1) 8 else 16,
+                    .depth_y = depth,
+                    .depth_c = depth,
+                };
+                if (structure == 0 and round == 0) Deblock(P).rows(&db, 0, rows) else Deblock(P).picture(&db);
+                for ([_]*[48 * 64]P{ &luma, &cb, &cr }) |plane| {
+                    for (plane) |v| try testing.expect(v <= max);
+                }
+            }
+        }
+    }
+}
+
+test "frames, fields and macroblock pairs of every colour format, every strength, QP and offset, at 8 and 14 bits: each read inside the picture" {
+    try deblockEverything(u8, 8);
+    try deblockEverything(u16, 14);
 }

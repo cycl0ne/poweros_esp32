@@ -451,14 +451,14 @@ sample.
 
 | `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p |
 |---|---|---|---|---|
-| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out | +4 to 6% (+6 to 10%) | 88 / 307 | 39 / 143 |
-| `VENC_PRESET_FAST` | 8x8 blocks and halves where the whole is predicted poorly, 16 steps | +0.2 to 0.4% (+0.4 to 0.5%) | 69 / 245 | 32 / 120 |
-| `VENC_PRESET_MEDIUM`, the default | the same more readily, 24 steps | | 57 / 204 | 26 / 101 |
-| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.8 to 1.0% (-0.6 to 1.0%) | 39 / 142 | 17 / 65 |
+| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out | +4 to 6% (+6 to 10%) | 105 / 365 | 47 / 173 |
+| `VENC_PRESET_FAST` | 8x8 blocks and halves where the whole is predicted poorly, 16 steps | +0.2 to 0.4% (+0.4 to 0.5%) | 79 / 279 | 37 / 140 |
+| `VENC_PRESET_MEDIUM`, the default | the same more readily, 24 steps | | 64 / 231 | 30 / 116 |
+| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.8 to 1.0% (-0.6 to 1.0%) | 42 / 152 | 18 / 70 |
 
 The bits are those of two film clips at 720p, at QP 22, 28 and 34, for
 the same picture quality (Bjontegaard rate); the pictures a second those
-of a film in High at QP 28 on a Ryzen 9 9950X.
+of a film in High at QP 28 on x86-64, a Ryzen 9 9950X.
 
 `VCA_Cores` is how many cores it codes on, 0 - the default - for all
 the machine runs: a frame is coded in `WriteVideoFrame` on lanes - the

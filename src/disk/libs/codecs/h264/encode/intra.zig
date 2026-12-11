@@ -40,8 +40,16 @@
 //! A macroblock whose layer would take as many bits as its samples do is
 //! sent as I_PCM instead (`pcm`): its samples as they are, which also
 //! keeps every macroblock within the 3200 bits the levels allow (A.3.1).
+//!
+//! Each macroblock of a picture is weighed here, without a safe build's
+//! checks (common.checked): a block, an 8x8 block, a mode and a plane are
+//! loop counters below 16, 4, 9 (4 for Intra_16x16 and chroma) and 2,
+//! the sizes of the arrays they index; a block's samples are at its
+//! place inside the macroblock, the macroblock's inside the picture's
+//! padded planes; and the QP is 0 to 51.
 
 const common = @import("../common.zig");
+const checked = common.checked;
 const Store = common.Store;
 const mbm = @import("../mb.zig");
 const recon = @import("../recon.zig");
@@ -116,12 +124,14 @@ pub const Coding = struct {
 
 /// Lambda times a cost of rates.zig's, in cost.zig's sixteenths.
 pub inline fn weigh(lambda: u32, rate: u32) u32 {
+    @setRuntimeSafety(checked);
     return (lambda * rate) >> 4;
 }
 
 /// The macroblock at `coding.dec`'s place coded and reconstructed; the
 /// cost of its luma prediction as chosen, in cost.zig's sixteenths.
 pub fn code(coding: *const Coding) u32 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     m.reset();
@@ -200,6 +210,7 @@ pub fn code(coding: *const Coding) u32 {
 /// included: what tells a P picture whether intra coding is worth
 /// trying. Nothing is coded.
 pub fn estimate16(coding: *const Coding) u32 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     m.reset();
@@ -228,12 +239,14 @@ const not_weighed: u32 = 0xFFFF_FFFF;
 /// The mb_qp_delta that takes the QP from `before` to `qp`: within
 /// -26 to 25, the decoder adding it modulo 52 (7.4.5).
 pub fn qpDelta(qp: i32, before: i32) i32 {
+    @setRuntimeSafety(checked);
     return @mod(qp - before + 26, 52) - 26;
 }
 
 /// The macroblock at `coding.dec`'s place as I_PCM: reconstructed as its
 /// source, recorded as the decoder records one.
 pub fn pcm(coding: *const Coding) void {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     m.reset();
@@ -254,6 +267,7 @@ pub fn pcm(coding: *const Coding) void {
 
 /// Whether Intra_16x16's `mode` may be used with the samples `edge` has.
 fn allowed16(mode: u8, edge: *const prediction.Edge(u8, 16)) bool {
+    @setRuntimeSafety(checked);
     return switch (mode) {
         0 => edge.has_top,
         1 => edge.has_left,
@@ -267,6 +281,7 @@ fn allowed16(mode: u8, edge: *const prediction.Edge(u8, 16)) bool {
 /// diagonals down left and vertical left, the ones left for horizontal
 /// and horizontal up, all three for the rest but DC.
 fn allowedNxN(mode: u8, edge: anytype) bool {
+    @setRuntimeSafety(checked);
     return switch (mode) {
         0, 3, 7 => edge.has_top,
         1, 8 => edge.has_left,
@@ -278,6 +293,7 @@ fn allowedNxN(mode: u8, edge: anytype) bool {
 /// A 4x4 block of the residual of `source` against `pred`, through the
 /// core transform.
 pub fn forward(source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, coefs: *[16]i32) void {
+    @setRuntimeSafety(checked);
     var residual: [16]i32 = undefined;
     for (0..4) |row| {
         for (0..4) |column| {
@@ -291,6 +307,7 @@ pub fn forward(source: [*]const u8, source_stride: usize, pred: [*]const u8, pre
 /// 8x8 transform and quantised into `levels` (scan order); how many are
 /// not 0.
 pub fn quantise8x8(quantiser: *const quant.Quant, source: [*]const u8, source_stride: usize, pred: [*]const u8, pred_stride: usize, levels: *[64]i32) u32 {
+    @setRuntimeSafety(checked);
     var residual: [64]i32 = undefined;
     for (0..8) |row| {
         for (0..8) |column| {
@@ -305,6 +322,7 @@ pub fn quantise8x8(quantiser: *const quant.Quant, source: [*]const u8, source_st
 /// An 8x8 block's `levels` (scan order) scaled and inverse transformed
 /// onto the prediction at `dst`, as the decoder does it.
 pub fn reconstruct8x8(levels: *const [64]i32, scale: *const [64]u32, qp: i32, dst: [*]u8, row: usize) void {
+    @setRuntimeSafety(checked);
     var scaled: [64]i32 = @splat(0);
     for (0..64) |at| scaled[zigzag8[at]] = levels[at];
     transform.scale8(&scaled, scale, qp);
@@ -317,6 +335,7 @@ pub fn reconstruct8x8(levels: *const [64]i32, scale: *const [64]u32, qp: i32, ds
 /// the k-th of them every fourth level from k on, and each counts its
 /// own. Its bit of the decoder's `nz8` with them.
 pub fn spread8x8(coding: *const Coding, b8: usize, count: u32) void {
+    @setRuntimeSafety(checked);
     const m = coding.mb;
     const bit = @as(u16, 1) << @intCast(b8);
     if (count != 0) m.nz8 |= bit else m.nz8 &= ~bit;
@@ -342,11 +361,13 @@ pub fn spread8x8(coding: *const Coding, b8: usize, count: u32) void {
 /// 8x8 block `b8`'s Intra_8x8 mode, on its four 4x4 blocks as the
 /// decoder keeps it.
 fn setModes8(m: *mbm.Mb, b8: usize, mode: u8) void {
+    @setRuntimeSafety(checked);
     const first = (b8 >> 1) * 8 + (b8 & 1) * 2;
     for ([4]usize{ 0, 1, 4, 5 }) |offset| m.i_modes[first + offset] = mode;
 }
 
 fn copyBlock(from: [*]const u8, from_stride: usize, to: [*]u8, to_stride: usize, width: usize, height: usize) void {
+    @setRuntimeSafety(checked);
     for (0..height) |row| @memcpy(to[row * to_stride ..][0..width], from[row * from_stride ..][0..width]);
 }
 
@@ -355,6 +376,7 @@ fn copyBlock(from: [*]const u8, from_stride: usize, to: [*]u8, to_stride: usize,
 /// cost so far reaches `limit`; the cost. Each block's mode in `modes`,
 /// its count of levels in `counts`.
 fn try8x8(coding: *const Coding, avail: *const recon.Avail, place: *const recon.Place, source: [*]const u8, lambda: u32, limit: u32, modes: *[4]u8, counts: *[4]u32) u32 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     m.kind = .i8x8;
@@ -413,6 +435,7 @@ fn try8x8(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
 /// Intra_4x4 tried: each block's mode chosen and the block reconstructed
 /// in place, until the cost so far reaches `limit`; the cost.
 fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.Place, source: [*]const u8, lambda: u32, limit: u32) u32 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     m.kind = .i4x4;
@@ -468,6 +491,7 @@ fn try4x4(coding: *const Coding, avail: *const recon.Avail, place: *const recon.
 /// the trial of Intra_4x4 left, the DCs and the AC quantised, the blocks
 /// reconstructed.
 fn code16(coding: *const Coding, place: *const recon.Place, source: [*]const u8, mode: u8) void {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     const stride = coding.source.stride[0];
@@ -520,6 +544,7 @@ const chroma_as_luma = [4]u8{ 2, 1, 0, 3 };
 /// Chroma: its mode chosen over Cb and Cr together, each plane's DCs and
 /// AC quantised and its blocks reconstructed; CodedBlockPatternChroma.
 fn chroma(coding: *const Coding, lambda: u32) u8 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     const avail = recon.Avail.of(d, m, d.mbh_c);
@@ -569,6 +594,7 @@ fn chroma(coding: *const Coding, lambda: u32) u8 {
 /// finds it not worth keeping - and its blocks reconstructed;
 /// CodedBlockPatternChroma.
 pub fn chromaResidual(coding: *const Coding) u8 {
+    @setRuntimeSafety(checked);
     const d = coding.dec;
     const m = coding.mb;
     const inter = m.kind == .inter;

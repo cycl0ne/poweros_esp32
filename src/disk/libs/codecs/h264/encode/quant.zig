@@ -20,8 +20,17 @@
 //! are kept (`score`): a few scattered levels of 1 left by a good
 //! prediction cost more bits than the detail they bring back, so the
 //! encoder drops them a block, an 8x8 block or a macroblock at a time.
+//!
+//! The transforms and the quantiser run for every block the encoder
+//! weighs, without a safe build's checks (common.checked): their blocks
+//! are arrays of 4, 16 and 64, walked by loops of those sizes and the
+//! scans' places within them; `first` is 0 or 1; the QP is 0 to 51, so a
+//! shift is 15 to 23 (30 for an 8x8 block); and a residual of 8-bit
+//! samples keeps every product inside its integers, as `block4` and
+//! `block8` say.
 
 const recon = @import("../recon.zig");
+const checked = @import("../common.zig").checked;
 const transform = @import("../transform.zig");
 const zigzag4 = @import("../params.zig").zigzag4;
 const zigzag8 = @import("../params.zig").zigzag8;
@@ -82,6 +91,7 @@ const run_score = [16]u8{ 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
 /// once a level is larger than 1, otherwise the worth of each level of 1
 /// by the zeros before it, at most `keep_score`.
 pub fn score(levels: []const i32) u32 {
+    @setRuntimeSafety(checked);
     var total: u32 = 0;
     var run: usize = 0;
     for (levels) |value| {
@@ -106,6 +116,7 @@ pub const keep_chroma_ac: u32 = 7;
 /// A coefficient times `scale`, shifted down by `shift` past the dead
 /// zone `offset`, its sign kept; no larger than CAVLC writes.
 inline fn level(coef: i32, scale: i32, offset: u64, shift: u6) i32 {
+    @setRuntimeSafety(checked);
     const magnitude: u64 = (@as(u64, @abs(coef)) * @as(u64, @intCast(scale)) + offset) >> shift;
     const kept: i32 = @intCast(@min(magnitude, most_level));
     return if (coef < 0) -kept else kept;
@@ -142,6 +153,7 @@ const scan_mask4: @Vector(16, i32) = blk: {
 /// CAVLC writes: `level` on a vector, in integers wide enough for the
 /// largest product (`Wide`).
 inline fn levelsOf(comptime lanes: usize, comptime Wide: type, values: @Vector(lanes, i32), scales: @Vector(lanes, Wide), offset: Wide, shift: u6) @Vector(lanes, i32) {
+    @setRuntimeSafety(checked);
     const magnitudes: @Vector(lanes, Wide) = @intCast(@abs(values));
     const shifted = (magnitudes * scales + @as(@Vector(lanes, Wide), @splat(offset))) >> @splat(@intCast(shift));
     const kept: @Vector(lanes, i32) = @intCast(@min(shifted, @as(@Vector(lanes, Wide), @splat(most_level))));
@@ -154,6 +166,7 @@ inline fn levelsOf(comptime lanes: usize, comptime Wide: type, values: @Vector(l
 /// coefficient of a residual of 8-bit samples is under 2^14 and a scale
 /// under 2^14, so the products fit 32 bits.
 pub fn block4(quantiser: *const Quant, coefs: *const [16]i32, first: usize, out: []i32) u32 {
+    @setRuntimeSafety(checked);
     const raster: @Vector(16, i32) = coefs.*;
     const scanned = @shuffle(i32, raster, undefined, scan_mask4);
     const made: [16]i32 = levelsOf(16, u32, scanned, quantiser.scan4.*, @intCast(quantiser.offset), quantiser.shift);
@@ -191,6 +204,7 @@ pub const level8: [6][64]i32 = blk: {
 /// One line of the forward 8x8 transform: the integer transform whose
 /// inverse is 8.5.13's, eight times its rows, so that nothing is rounded.
 inline fn line8(values: [8]i32) [8]i32 {
+    @setRuntimeSafety(checked);
     const sum07 = values[0] + values[7];
     const sum16 = values[1] + values[6];
     const sum25 = values[2] + values[5];
@@ -218,6 +232,7 @@ inline fn line8(values: [8]i32) [8]i32 {
 /// The forward 8x8 transform of a residual (raster, eight wide), rows
 /// then columns, into `out` (raster).
 pub fn forward8(residual: *const [64]i32, out: *[64]i32) void {
+    @setRuntimeSafety(checked);
     var rows: [64]i32 = undefined;
     for (0..8) |row| rows[row * 8 ..][0..8].* = line8(residual[row * 8 ..][0..8].*);
     for (0..8) |column| {
@@ -231,6 +246,7 @@ pub fn forward8(residual: *const [64]i32, out: *[64]i32) void {
 /// An 8x8 block's coefficients (raster, `forward8`'s) as levels in scan
 /// order into `levels`; how many are not 0.
 pub fn block8(quantiser: *const Quant, coefs: *const [64]i32, out: *[64]i32) u32 {
+    @setRuntimeSafety(checked);
     var scanned: [64]i32 = undefined;
     for (0..64) |at| scanned[at] = coefs[zigzag8[at]];
     var count: u32 = 0;
@@ -250,6 +266,7 @@ pub fn block8(quantiser: *const Quant, coefs: *const [64]i32, out: *[64]i32) u32
 /// transform, halved, and quantised into `levels` in scan order; how
 /// many are not 0.
 pub fn lumaDc(quantiser: *const Quant, dcs: *const [16]i32, levels: *[16]i32) u32 {
+    @setRuntimeSafety(checked);
     var rows: [16]i32 = undefined;
     for (0..4) |row| {
         const a = dcs[row * 4 + 0];
@@ -285,6 +302,7 @@ pub fn lumaDc(quantiser: *const Quant, dcs: *const [16]i32, levels: *[16]i32) u3
 /// transform and quantised into `levels`, in the same order; how many
 /// are not 0.
 pub fn chromaDc(quantiser: *const Quant, dcs: [4]i32, levels: *[4]i32) u32 {
+    @setRuntimeSafety(checked);
     const out = recon.hadamard2(dcs);
     var count: u32 = 0;
     for (0..4) |at| {
@@ -423,4 +441,32 @@ test "the DC transforms: sixteen equal DCs leave one level, four equal chroma DC
     var chroma: [4]i32 = undefined;
     try testing.expectEqual(@as(u32, 1), chromaDc(&quantiser, .{ -640, -640, -640, -640 }, &chroma));
     try testing.expect(chroma[0] < 0);
+}
+
+test "residuals of 8-bit samples at their largest, in every sign pattern of a row, through each transform and quantiser at QP 0 and 51" {
+    for (0..256) |pattern| {
+        var residual4: [16]i32 = undefined;
+        var residual8: [64]i32 = undefined;
+        for (&residual4, 0..) |*value, at| value.* = if ((pattern >> @intCast(at & 7)) & 1 != 0) 255 else -255;
+        for (&residual8, 0..) |*value, at| value.* = if ((pattern >> @intCast(at & 7)) & 1 != 0 and at & 8 == 0) 255 else -255;
+        var coefs4: [16]i32 = undefined;
+        recon.forward4(i32, &residual4, 4, &coefs4);
+        var coefs8: [64]i32 = undefined;
+        forward8(&residual8, &coefs8);
+        for ([_]i32{ 0, 51 }) |qp| {
+            for ([_]Quant{ Quant.intra(qp), Quant.inter(qp) }) |quantiser| {
+                var levels4: [16]i32 = undefined;
+                _ = block4(&quantiser, &coefs4, 0, &levels4);
+                _ = score(&levels4);
+                var levels8: [64]i32 = undefined;
+                _ = block8(&quantiser, &coefs8, &levels8);
+                const dcs: [16]i32 = @splat(coefs4[0]);
+                var dc_levels: [16]i32 = undefined;
+                _ = lumaDc(&quantiser, &dcs, &dc_levels);
+                var chroma_levels: [4]i32 = undefined;
+                _ = chromaDc(&quantiser, .{ coefs4[0], -coefs4[0], coefs4[0], coefs4[0] }, &chroma_levels);
+                for (levels4 ++ levels8 ++ dc_levels ++ chroma_levels) |value| try testing.expect(@abs(value) <= most_level);
+            }
+        }
+    }
 }

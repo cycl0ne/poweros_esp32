@@ -377,3 +377,34 @@ test "a GOP: an IDR picture every gop pictures, frame_num counting from each and
         try encode.dump("rows-gop20-qp30", &coded, &table);
     }
 }
+
+test "the smallest pictures and ones not whole macroblocks, moving fast as P pictures, at every speed and in each profile: decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    // A macroblock cut to 2 x 2, one cut to 18 x 10, and a picture of
+    // three by four macroblocks cut on both sides.
+    for ([_][2]u32{ .{ 2, 2 }, .{ 18, 10 }, .{ 46, 58 } }) |size| {
+        const width = size[0];
+        const height = size[1];
+        var frames: [4]Frame = undefined;
+        var made: usize = 0;
+        defer for (frames[0..made]) |*frame| frame.free();
+        // Some 13 and 9 samples a picture: further than the smaller
+        // pictures are wide, so that the vectors point past their edges.
+        for (&frames, 0..) |*frame, index| {
+            const step: i32 = @intCast(index);
+            frame.* = try waves(width, height, .{ 53 * step, -37 * step });
+            made += 1;
+        }
+        for (0..4) |speed| {
+            for ([_]h264.EncoderProfile{ .baseline, .high }) |profile| {
+                var run = try Run.start(.{ .width = width, .height = height, .qp = 24, .profile = profile, .speed = @intCast(speed) }, frames.len, testEnv(&ctx));
+                defer run.stop();
+                for (&frames) |*frame| _ = try run.add(frame);
+                try run.check(rig.vpb, width, height);
+            }
+        }
+    }
+}
