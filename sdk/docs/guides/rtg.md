@@ -2304,7 +2304,10 @@ bounds - and the picture is laid over the film by each pixel's alpha;
 the pointer is laid over the film as over the picture. Over the
 picture, the film covers it whole, the pointer too: a cursor is laid by
 the picture's pipe, under the film. While a layer is open the bands
-are made in frames. The film goes down with the pipe for a mode set
+are made in frames. A frame shown on the layer and a flip of the
+picture each wait for the update that takes them without holding up
+the other: both are taken at the same update, so a film keeps its
+pictures' times while the picture under it changes. The film goes down with the pipe for a mode set
 and the monitor's sleep and is lit again after. `C:test/Gpu VIDEO`
 checks it with a frame whose planes start part way into 256 bytes:
 the frame's black, white, red, green and blue, each against the same

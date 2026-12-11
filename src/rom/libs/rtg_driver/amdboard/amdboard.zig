@@ -336,8 +336,8 @@ const engine_code = @embedFile("gpu_code");
 const MODULE_NAME = "rtg-amd";
 const DRIVER_NAME = "amd";
 const VERSION = 1;
-const REVISION = 52;
-const BUILD_DATE = "02.12.2026";
+const REVISION = 53;
+const BUILD_DATE = "11.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -391,7 +391,9 @@ const Device = struct {
     /// transaction to its last.
     ddc_lock: exec.SignalSemaphore = .{},
     /// The lock a flip, a pipe taken down and up, and the clocks take, one
-    /// at a time, whichever board asks.
+    /// at a time, whichever board asks. A flip and a film's frame let go
+    /// of it while they wait for the update that takes them
+    /// (`untilTaken`), so that neither costs the other a frame.
     pipe_lock: exec.SignalSemaphore = .{},
     /// The display's clocks as what its pipes read asks (`raiseTo`,
     /// `lowerDue`): what they are worked out from, read once, under
@@ -411,6 +413,10 @@ const Device = struct {
     marks: hub.Marks = @splat(0),
     rewrite_due: bool = false,
     lower_due: bool = false,
+    /// Counts the clocks' raises, so that a wait without `pipe_lock`
+    /// (`untilTaken`) knows whether the change it waited out is still
+    /// the last.
+    raises: u32 = 0,
     setting_mode: bool = false,
     notify_due: bool = false,
     fit_refused: bool = false,
@@ -1105,11 +1111,14 @@ fn flipOp(board: *rtg.RtgBoard, frame: *rtg.RtgBitMap) callconv(.c) i32 {
 /// flip at the pipe's next update, between two frames, and says when it
 /// has: that frame is waited for and the flip looked at - then, and
 /// after each of two frames more, since one made just as the pipe's
-/// update came is taken at the next. Taken: `RTGFLIP_TAKEN`, and the
-/// frame read until now may be written. Not taken: the flips are given
-/// up (`giveUpFlipping`) and RTGERR_IO is answered, upon which the
-/// library asks for the frames again and is handed the firmware's
-/// framebuffer twice. A board lit from cold has no framebuffer to go back
+/// update came is taken at the next (`untilTaken`, without `pipe_lock`,
+/// so that a film's frame or another board's flip made meanwhile is
+/// taken at the same update). Taken: `RTGFLIP_TAKEN`, and the
+/// frame read until now may be written; also where the display went to
+/// sleep meanwhile, which reads the frame once it wakes. Not taken: the
+/// flips are given up (`giveUpFlipping`) and RTGERR_IO is answered,
+/// upon which the library asks for the frames again and is handed the
+/// firmware's framebuffer twice. A board lit from cold has no framebuffer to go back
 /// to: it answers RTGERR_IO and flips on, and the library makes its next
 /// picture whole.
 ///
@@ -1127,19 +1136,43 @@ fn flipAmd(screen: *Screen, frame: *const rtg.RtgBitMap) i32 {
     }
     if (!scanFrom(screen, frame)) return err.RTGERR_NOT_SUPPORTED;
     screen.updates +%= 1;
-    pace(screen, 1);
-    const found = screen.dcn;
-    var looks: u32 = 0;
-    while (!dcn.flipTaken(found, screen.flip_wanted)) : (looks += 1) {
-        if (looks == 2) {
-            if (!screen.own_pipe) giveUpFlipping(screen);
-            return err.RTGERR_IO;
+    const Flip = struct {
+        engine: dcn.Engine,
+        address: u64,
+        fn taken(flip: @This()) bool {
+            return dcn.flipTaken(flip.engine, flip.address);
         }
-        pace(screen, 1);
+    };
+    const raises = screen.device.raises;
+    if (!untilTaken(screen, Flip{ .engine = screen.dcn, .address = screen.flip_wanted }) and !screen.asleep) {
+        if (!screen.own_pipe) giveUpFlipping(screen);
+        return err.RTGERR_IO;
     }
-    // Bands the flip left: the clocks lowered for what is left.
-    lowerDue(screen, true);
+    // Bands the flip left: the clocks lowered for what is left - a frame
+    // waited for first where they were raised again meanwhile.
+    lowerDue(screen, screen.device.raises == raises);
     return rtg.boards.RTGFLIP_TAKEN;
+}
+
+/// The pipe's next update waited for, and up to two more, until `look`
+/// says what was set for it has been taken: false where it has not been
+/// after the third. Called holding `pipe_lock`, which is let go of while
+/// it waits and held again before it returns, so that what else the
+/// pipe shows - a film's frame, the board's own frames, another board's
+/// - is set for the same update instead of the one after it; whatever
+/// held the lock meanwhile may have changed what the caller set, and the
+/// caller looks at it again - and at the clocks: where they were raised
+/// meanwhile (`raises`), the update waited for may not have taken the
+/// change they were raised for. A display that sleeps meanwhile sends no
+/// updates: each wait then lasts its time (`WaitVBlank`).
+fn untilTaken(screen: *Screen, look: anytype) bool {
+    screen.sys.ReleaseSemaphore(&screen.device.pipe_lock);
+    defer screen.sys.ObtainSemaphore(&screen.device.pipe_lock);
+    for (0..3) |_| {
+        pace(screen, 1);
+        if (look.taken()) return true;
+    }
+    return false;
 }
 
 /// The AMD display's flips given up, once one was not taken: the fetcher
@@ -2291,6 +2324,7 @@ fn raiseTo(screen: *Screen, fitted: Fitted, next: [pipe_count]?Reading) void {
     }
     screen.device.rewrite_due = true;
     screen.device.lower_due = true;
+    screen.device.raises +%= 1;
     const engine = screen.dcn;
     const kept = &screen.device.fitted.?;
     const asked = clocks.askedOf(&kept.demand, kept.pipes[0..kept.count]);
@@ -2682,9 +2716,10 @@ fn filmScales(read: i32, shown: i32) bool {
 /// taken down, where the frame cannot be scaled into its place, the
 /// engine's page table cannot map its planes, no pipe is free or the hub
 /// gives the plane no buffer. With `wait`, returns once the pipe has
-/// taken the frame, so that the one before is no longer read. Holding
-/// `pipe_lock`; nothing while the pipe is asleep, which took the plane
-/// down: the frame is kept for waking.
+/// taken the frame, so that the one before is no longer read - waited
+/// for without `pipe_lock` (`untilTaken`). Holding `pipe_lock`; nothing
+/// while the pipe is asleep, which took the plane down: the frame is
+/// kept for waking.
 fn showFilm(screen: *Screen, wait: bool) i32 {
     const engine = screen.dcn;
     if (screen.film == null) return err.RTGERR_OK;
@@ -2801,16 +2836,23 @@ fn showFilm(screen: *Screen, wait: bool) i32 {
         return err.RTGERR_OK;
     }
     // Taken at the pipe's next update, as a flip.
-    pace(screen, 1);
-    var looks: u32 = 0;
-    while (!plane.taken(engine, index)) : (looks += 1) {
-        if (looks == 2) {
-            dropFilm(screen);
-            return err.RTGERR_IO;
+    const Frame = struct {
+        engine: dcn.Engine,
+        index: u32,
+        fn taken(frame: @This()) bool {
+            return plane.taken(frame.engine, frame.index);
         }
-        pace(screen, 1);
+    };
+    const raises = screen.device.raises;
+    const taken = untilTaken(screen, Frame{ .engine = engine, .index = index });
+    // Taken down meanwhile - the display asleep, the pipe given to
+    // another board: the frame is not read, and is kept for waking.
+    if (screen.film_pipe != index) return err.RTGERR_OK;
+    if (!taken) {
+        dropFilm(screen);
+        return err.RTGERR_IO;
     }
-    lowerDue(screen, true);
+    lowerDue(screen, screen.device.raises == raises);
     return err.RTGERR_OK;
 }
 
