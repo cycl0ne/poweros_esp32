@@ -40,10 +40,11 @@
 //! complexity the SATD of a simple prediction measured before the
 //! picture is coded (`measure`) - the picture parameter set allows a
 //! cu_qp_delta in each CTU: a picture that takes more than the decoder's
-//! buffer holds is coded again coarser without a new slice header, and
-//! with `row_qp` each CTU row may move from the picture's QP. A coding
-//! unit before the first that sends levels keeps the QP predicted for
-//! its CTU, as the decoder takes it.
+//! buffer holds is coded again coarser without a new slice header, as is
+//! a new scene's first P picture that took far more than the rate
+//! control expected (RateAgain), and with `row_qp` each CTU row may move
+//! from the picture's QP. A coding unit before the first that sends
+//! levels keeps the QP predicted for its CTU, as the decoder takes it.
 //!
 //! Memory is the caller's (`Env`), all of it made with the encoder: two
 //! pictures - the one being coded and its reference, which swap - the
@@ -467,7 +468,9 @@ pub const Encoder = struct {
     /// The picture `begin` took coded as `slice` says: `out` holds the
     /// slice segment header's first `header_bits` bits, a whole number of
     /// bytes, and the slice data follows them. The picture is then the
-    /// next one's reference. Under an average bit rate a picture larger
+    /// next one's reference. Under an average bit rate the first P picture
+    /// after a cut that took far more bits than expected is coded once
+    /// more, at the QP its bits call for (RateAgain), and a picture larger
     /// than the buffer holds is coded again, coarser, until it fits or is
     /// at the coarsest QP.
     pub fn encode(enc: *Encoder, out: []u8, header_bits: usize) Error!Coded {
@@ -479,6 +482,7 @@ pub const Encoder = struct {
         enc.stores[enc.current].poc = @intCast(plan.poc);
         if (plan.kind == .p) enc.reference.make(&enc.stores[enc.current ^ 1], &enc.st.iw);
         var attempt = try enc.codePicture(plan, out, header_bits);
+        if (enc.veb.RateAgain(&enc.control, attempt.bits, attempt.mean_step)) attempt = try enc.codePicture(plan, out, header_bits);
         while (!enc.veb.RateFits(&enc.control, attempt.bits)) {
             if (!enc.veb.RateCoarser(&enc.control)) break;
             attempt = try enc.codePicture(plan, out, header_bits);
