@@ -111,19 +111,52 @@ pub const EXIT_SUCCESS: c_int = 0;
 /// (`__stack_size`), in bytes.
 pub const stack_default: usize = 256 * 1024;
 
-// errno's values, numbered as most systems number them.
+// What POSIX's calls count and name things in, as `sys/types.h` and
+// `bits/time.h` say it to C.
+/// A size, or -1.
+pub const ssize_t = isize;
+/// A place in a file, or a file's length.
+pub const off_t = i64;
+/// A file's kind and protection bits.
+pub const mode_t = c_uint;
+pub const pid_t = c_int;
+pub const uid_t = c_uint;
+pub const gid_t = c_uint;
+pub const dev_t = c_ulong;
+pub const ino_t = c_ulong;
+pub const nlink_t = c_ulong;
+pub const blksize_t = c_long;
+pub const blkcnt_t = c_long;
+pub const useconds_t = c_uint;
+pub const clockid_t = c_int;
+/// Seconds from 1.1.1970, 00:00 UTC.
+pub const time_t = c_long;
+/// Microseconds: `CLOCKS_PER_SEC` of them make a second.
+pub const clock_t = c_long;
+pub const suseconds_t = c_long;
+pub const CLOCKS_PER_SEC: clock_t = 1_000_000;
+/// Seconds and the billionths of the one begun.
+pub const timespec = extern struct { tv_sec: time_t = 0, tv_nsec: c_long = 0 };
+/// Seconds and the millionths of the one begun.
+pub const timeval = extern struct { tv_sec: time_t = 0, tv_usec: suseconds_t = 0 };
+
+// errno's values, numbered as most systems number them. EWOULDBLOCK is
+// EAGAIN and ENOTSUP is EOPNOTSUPP: the header has the second names.
 pub const EPERM: c_int = 1;
 pub const ENOENT: c_int = 2;
+pub const ESRCH: c_int = 3;
 pub const EINTR: c_int = 4;
 pub const EIO: c_int = 5;
 pub const ENXIO: c_int = 6;
 pub const E2BIG: c_int = 7;
 pub const ENOEXEC: c_int = 8;
 pub const EBADF: c_int = 9;
+pub const ECHILD: c_int = 10;
 pub const EAGAIN: c_int = 11;
 pub const ENOMEM: c_int = 12;
 pub const EACCES: c_int = 13;
 pub const EFAULT: c_int = 14;
+pub const ENOTBLK: c_int = 15;
 pub const EBUSY: c_int = 16;
 pub const EEXIST: c_int = 17;
 pub const EXDEV: c_int = 18;
@@ -134,6 +167,7 @@ pub const EINVAL: c_int = 22;
 pub const ENFILE: c_int = 23;
 pub const EMFILE: c_int = 24;
 pub const ENOTTY: c_int = 25;
+pub const ETXTBSY: c_int = 26;
 pub const EFBIG: c_int = 27;
 pub const ENOSPC: c_int = 28;
 pub const ESPIPE: c_int = 29;
@@ -144,9 +178,41 @@ pub const EDOM: c_int = 33;
 pub const ERANGE: c_int = 34;
 pub const EDEADLK: c_int = 35;
 pub const ENAMETOOLONG: c_int = 36;
+pub const ENOLCK: c_int = 37;
 pub const ENOSYS: c_int = 38;
 pub const ENOTEMPTY: c_int = 39;
 pub const ELOOP: c_int = 40;
+pub const EPROTO: c_int = 71;
+pub const EBADMSG: c_int = 74;
 pub const EOVERFLOW: c_int = 75;
 pub const EILSEQ: c_int = 84;
+pub const ENOTSOCK: c_int = 88;
+pub const EDESTADDRREQ: c_int = 89;
+pub const EMSGSIZE: c_int = 90;
+pub const EPROTOTYPE: c_int = 91;
+pub const ENOPROTOOPT: c_int = 92;
+pub const EPROTONOSUPPORT: c_int = 93;
+pub const ESOCKTNOSUPPORT: c_int = 94;
+pub const EOPNOTSUPP: c_int = 95;
+pub const EPFNOSUPPORT: c_int = 96;
+pub const EAFNOSUPPORT: c_int = 97;
+pub const EADDRINUSE: c_int = 98;
+pub const EADDRNOTAVAIL: c_int = 99;
+pub const ENETDOWN: c_int = 100;
+pub const ENETUNREACH: c_int = 101;
+pub const ENETRESET: c_int = 102;
+pub const ECONNABORTED: c_int = 103;
+pub const ECONNRESET: c_int = 104;
+pub const ENOBUFS: c_int = 105;
+pub const EISCONN: c_int = 106;
+pub const ENOTCONN: c_int = 107;
+pub const ESHUTDOWN: c_int = 108;
 pub const ETIMEDOUT: c_int = 110;
+pub const ECONNREFUSED: c_int = 111;
+pub const EHOSTDOWN: c_int = 112;
+pub const EHOSTUNREACH: c_int = 113;
+pub const EALREADY: c_int = 114;
+pub const EINPROGRESS: c_int = 115;
+pub const ESTALE: c_int = 116;
+pub const EDQUOT: c_int = 122;
+pub const ECANCELED: c_int = 125;

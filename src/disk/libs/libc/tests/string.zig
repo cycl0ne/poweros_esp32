@@ -384,12 +384,12 @@ test "libc: strerror has a text of its own for every errno value, and one for al
     try testing.expectEqualStrings("Result out of range", std.mem.span(lb.strerror(libc.ERANGE)));
     const unknown = lb.strerror(-1);
     try testing.expectEqualStrings("Unknown error", std.mem.span(unknown));
-    try testing.expectEqual(unknown, lb.strerror(3));
+    try testing.expectEqual(unknown, lb.strerror(41));
     try testing.expectEqual(unknown, lb.strerror(9999));
     try testing.expectEqual(unknown, lb.strerror(std.math.minInt(c_int)));
 
     // Every E* of the SDK, whatever is added to it.
-    var texts: [64][*:0]const u8 = undefined;
+    var texts: [128][*:0]const u8 = undefined;
     var count: usize = 0;
     inline for (@typeInfo(libc).@"struct".decls) |decl| {
         const is_errno = comptime decl.name[0] == 'E' and !std.mem.eql(u8, decl.name, "EOF") and
@@ -408,7 +408,7 @@ test "libc: strerror has a text of its own for every errno value, and one for al
             count += 1;
         }
     }
-    try testing.expectEqual(@as(usize, 38), count);
+    try testing.expectEqual(@as(usize, 74), count);
     // errno is not what strerror reports through.
     lb.libc_errno().* = libc.EIO;
     _ = lb.strerror(libc.ENOENT);
