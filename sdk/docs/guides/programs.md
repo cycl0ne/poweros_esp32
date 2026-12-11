@@ -1289,6 +1289,12 @@ where the machine has it, as `AllocGPUMemory` gives it, or in the
 device's memory window - with its `device` address, mapping nothing;
 in the window it first flushes the device's host data path, which the
 CPU's writes there pass, so what the CPU wrote is the kernel's.
+`AvailGPUMemory` says how much of the device's own memory
+`AllocGPUMemory` has free - in all, or the largest piece
+(`GPUAVAIL_LARGEST`), which holds any pieces whose pages add up to it,
+one after the other - and how much it hands out of, free or not
+(`GPUAVAIL_TOTAL`): what lies between the bottom and the top 64 MiB,
+which are the firmware's, 384 MiB of a Radeon 780M's 512.
 
 ```zig
 const ab: *AMDGPUBase = @ptrCast(sys.OpenResource(amdgpu.AMDGPUNAME) orelse return error.NoDevice);
