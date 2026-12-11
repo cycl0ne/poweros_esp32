@@ -21,6 +21,7 @@
 
 const picture = @import("../picture.zig");
 const syntax = @import("syntax.zig");
+const checked = @import("../common.zig").checked;
 
 /// The largest offset of 8-bit samples.
 const most_offset: i32 = 7;
@@ -117,7 +118,14 @@ pub fn decide(planes: *const Planes, width: u32, height: u32, info: *picture.Inf
 
 /// The statistics of component `c` of the CTB at (x0, y0) of its plane,
 /// `size` square, in a plane of `width` x `height`.
+///
+/// It runs over every sample of the picture, without a safe build's
+/// checks (common.checked): the samples are the CTB's, cut to the plane,
+/// and a neighbour is read only inside it; a sample of 8 bits is in band
+/// `value >> 3` below 32, and its edge category 2 plus two signs is 0 to
+/// 4.
 fn gather(planes: *const Planes, c: usize, x0: u32, y0: u32, size: u32, width: u32, height: u32, stats: *Stats) void {
+    @setRuntimeSafety(checked);
     const stride = planes.picture_stride[c];
     const pic = planes.picture[c];
     const source = planes.source[c];
@@ -154,6 +162,7 @@ fn gather(planes: *const Planes, c: usize, x0: u32, y0: u32, size: u32, width: u
 }
 
 inline fn sign(value: i32) i32 {
+    @setRuntimeSafety(checked);
     return @as(i32, @intFromBool(value > 0)) - @intFromBool(value < 0);
 }
 

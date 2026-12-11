@@ -17,8 +17,14 @@
 //! inter one - an inter block's residual is noise more often, and a level
 //! saved is worth more there than the error it leaves. Without scaling
 //! lists, so every coefficient of a block has the same step.
+//!
+//! Both run for every block the encoder weighs, without a safe build's
+//! checks (common.checked): a block is 4 to 32 square (`log2` 2 to 5),
+//! its slices N x N, and the QP 0 to 51, so the quantiser's shift is 16
+//! to 28 at 8 bits.
 
 const tables = @import("../tables.zig");
+const checked = @import("../common.zig").checked;
 
 /// The rounding of a level, in 512ths of a step.
 pub const dead_zone_intra: u32 = 171;
@@ -33,8 +39,10 @@ const quant_scale: [6]i64 = blk: {
 };
 
 /// One forward pass of N = 1 << `log2` points over the N samples of
-/// `source`, `stride` apart, into `out`: the DST when `dst`.
+/// `source`, `stride` apart, into `out`: the DST when `dst`. The folded
+/// halves are N / 2 of 16, a row's weights `dct[row * 32 / N]`, below 32.
 inline fn pass(source: [*]const i32, stride: usize, log2: u3, dst: bool, out: *[32]i32) void {
+    @setRuntimeSafety(checked);
     if (dst) {
         for (0..4) |row| {
             var sum: i32 = 0;
@@ -67,6 +75,7 @@ inline fn pass(source: [*]const i32, stride: usize, log2: u3, dst: bool, out: *[
 /// `coeff`, by vertical frequency times N plus horizontal: the DST when
 /// `dst` (a 4x4 intra luma block), else the DCT. `depth` is the samples'.
 pub fn forward(residual: []const i32, log2: u3, dst: bool, depth: u5, coeff: []i32, work: *[32 * 32]i32) void {
+    @setRuntimeSafety(checked);
     const n: usize = @as(usize, 1) << log2;
     const first: u5 = @as(u5, log2) + depth - 9;
     const second: u5 = @as(u5, log2) + 6;
@@ -99,6 +108,7 @@ pub const Levels = struct {
 /// The N x N coefficients `coeff` quantised at `qp` (Qp'Y or Qp'C) into
 /// `levels`, rounded by `dead_zone` 512ths of a step.
 pub fn quantize(coeff: []const i32, log2: u3, qp: i32, depth: u5, dead_zone: u32, levels: []i32) Levels {
+    @setRuntimeSafety(checked);
     const n: usize = @as(usize, 1) << log2;
     // 14 bits of the scale, the QP's octaves, and the transform's own
     // shift (15 - depth - log2).
@@ -227,4 +237,30 @@ test "the dead zone: an intra block's coefficient is a level of 1 from two third
     coeff[0] = -at_dead;
     _ = quantize(&coeff, 2, 4, 8, dead_zone_intra, &levels);
     try testing.expectEqual(@as(i32, -1), levels[0]);
+}
+
+test "residuals of 8-bit samples at their largest, in every sign pattern of a row, through every size and kind at every QP, with either dead zone" {
+    var residual: [1024]i32 = undefined;
+    var coeff: [1024]i32 = undefined;
+    var levels: [1024]i32 = undefined;
+    var work: [1024]i32 = undefined;
+    for (2..6) |size| {
+        const log2: u3 = @intCast(size);
+        const n: usize = @as(usize, 1) << log2;
+        for (0..16) |pattern| {
+            for (residual[0 .. n * n], 0..) |*sample, at| sample.* = if ((pattern >> @intCast(at % 4)) & 1 != 0) 255 else -255;
+            for (0..2) |kind| {
+                const dst = kind == 1;
+                if (dst and log2 != 2) continue;
+                forward(residual[0 .. n * n], log2, dst, 8, coeff[0 .. n * n], &work);
+                for (0..52) |qp| {
+                    for ([_]u32{ dead_zone_intra, dead_zone_inter }) |dead_zone| {
+                        const made = quantize(coeff[0 .. n * n], log2, @intCast(qp), 8, dead_zone, levels[0 .. n * n]);
+                        try testing.expect(made.max_x < n and made.max_y < n);
+                        for (levels[0 .. n * n]) |level| try testing.expect(@abs(level) <= 32767);
+                    }
+                }
+            }
+        }
+    }
 }

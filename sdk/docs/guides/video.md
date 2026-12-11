@@ -483,8 +483,8 @@ back. Its stream carries the rate (VUI timing) and the colours; its
 VPS, SPS and PPS are the track's hvcC, in no packet - `hvc1` in an MP4,
 `V_MPEGH/ISO/HEVC` in Matroska. It takes about 36 MiB for a 1080p film,
 17 MiB for 720p. Its films are a quarter to a half smaller than
-h264.vcodec 1.9's Constrained Baseline at the same PSNR, coded some two
-and a half times slower at the medium preset. The level is the lowest
+h264.vcodec 1.9's Constrained Baseline at the same PSNR, coded some 1.9
+times slower at the medium preset, on one core of an x86-64 machine. The level is the lowest
 the size, rate and bit rate fit, or `VCA_Level`'s - as
 general_level_idc numbers it, thirty times the level - where that is
 higher. `VCA_Preset` says how hard it looks: `VENC_PRESET_FASTEST` and
