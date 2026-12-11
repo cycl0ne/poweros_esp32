@@ -16,6 +16,12 @@
 //! that brings bytes behind it. One that brings none is dealt with at
 //! once. A bulk left untaken holds the firmware up for good: it sends
 //! nothing more on the service, and its component is not freed.
+//!
+//! **An event** (EVENT_TO_HOST) carries up to 256 bytes in its message,
+//! and a longer one is to bring the rest in a bulk after it. The one
+//! such event seen - a packet the encoder's firmware gave back as an
+//! event (`encoder/_mmal.zig`) - had no bulk among the buffers' after
+//! it: theirs paired as before. No bulk is taken for an event here.
 
 const sdk = @import("sdk");
 const mmal = sdk.hardware.mmal;

@@ -49,6 +49,17 @@
 //! give one back with a length: the firmware pairs its bulks with ours
 //! in the order its messages came (`codec/_mmal.zig`).
 //!
+//! **An output buffer's context** - the round of buffers and the
+//! buffer's number - is never 0. With a buffer of context 0 among them
+//! the firmware gave some packets back as events (EVENT_TO_HOST, cmd 0,
+//! the packet's length) in place of the buffer, at 1080p one picture in
+//! a few hundred, and its service stopped answering once the component
+//! was destroyed: no other component was made until the chip was
+//! started again. An event of cmd 0 is such a packet: lost to the
+//! stream, which fails with it. One over 256 bytes owes a bulk
+//! (`codec/_mmal.zig`), which the firmware did not send in its place
+//! among the buffers' after it, and which is not taken here.
+//!
 //! **The firmware's memory** holds a copy of every buffer a port has,
 //! besides the pictures it codes from: two input buffers - a picture is
 //! copied in while the one before is coded, and a third is no faster -
@@ -820,7 +831,13 @@ pub const Session = struct {
                 session.log("the component failed (%u)", .{readWord(message.data[0..4])});
                 session.fail(error.Failed);
             },
-            else => {},
+            0 => {
+                // A packet's bytes in place of an output buffer's: the
+                // packet is lost, and the stream with it.
+                session.log("a packet of %u bytes came as an event (port %u), not in a buffer: lost", .{ message.length, message.port_type });
+                session.fail(error.Failed);
+            },
+            else => session.log("event %x of %u bytes on port %u passed over", .{ message.cmd, message.length, message.port_type }),
         }
     }
 
@@ -1002,11 +1019,13 @@ pub const Session = struct {
         return queued == vchiq.VCHIQERR_OK and session.vq.WaitBulk(&session.rx_bulk, bulk_us) == vchiq.VCHIQERR_OK;
     }
 
-    /// Every output buffer of this round handed to the component.
+    /// Every output buffer of this round handed to the component, its
+    /// context the round and its number counted from 1: never 0 (see
+    /// the file's header).
     fn handOutputs(session: *Session) void {
         session.out_count = session.output.port.buffer_num;
-        var number: u32 = 0;
-        while (number < session.out_count) : (number += 1) session.giveOutput((session.generation & 0xFF_FFFF) << 8 | number);
+        var number: u32 = 1;
+        while (number <= session.out_count) : (number += 1) session.giveOutput((session.generation & 0xFF_FFFF) << 8 | number);
     }
 
     fn giveOutput(session: *Session, context: u32) void {
@@ -1774,6 +1793,9 @@ pub const Firmware = struct {
     /// It gives input buffers back with their length, their bytes after
     /// them - an empty end's eight - as the firmware may.
     inputs_with_bytes: bool = false,
+    /// The picture whose packet it gives back as an event (cmd 0, no
+    /// bulk), in place of an output buffer, as the firmware did.
+    event_at: ?u32 = null,
     ports: [4]mmal.PortInfo = undefined,
     /// What it was sent.
     create: [@sizeOf(mmal.ComponentCreate)]u8 = undefined,
@@ -2007,6 +2029,12 @@ pub const Firmware = struct {
                 fw.emit(out);
                 at += length;
             }
+        } else if (fw.event_at == number) {
+            var event: mmal.EventToHost = std.mem.zeroes(mmal.EventToHost);
+            event.h = .{ .type = mmal.MSG_EVENT_TO_HOST };
+            event.port_type = mmal.PORT_OUTPUT;
+            event.length = other_bytes;
+            fw.push(std.mem.asBytes(&event));
         } else {
             var out: Out = .{ .flags = mmal.BUFFER_FLAG_FRAME_END, .pts = message.buffer.pts, .length = other_bytes };
             for (out.bytes[0..other_bytes], 0..) |*byte, offset| byte.* = @truncate(0x80 + offset + number);
@@ -2597,6 +2625,35 @@ test "input buffers given back with their bytes: taken into their own blocks, be
     while (try receive(session, &packet)) release(session, &packet);
     try testing.expect(session.ended);
     for (session.in_slots[0..session.in_count]) |*slot| try testing.expect(!slot.with_vpu);
+    close(session);
+    try testing.expectEqual(@as(u32, 0), fw.errors);
+    try rig.down();
+}
+
+test "output buffers numbered from 1; a packet given back as an event fails the stream" {
+    var fw: Firmware = undefined;
+    var rig = try Rig.up(&fw, true);
+    defer kexec.deinit();
+    fw.event_at = 2;
+    const session = try open(rig.vb, &small);
+    try testing.expect(fw.held_count > 0);
+    for (fw.held[0..fw.held_count]) |context| try testing.expect(context & 0xFF != 0);
+    const source = Source.make();
+    var packet: Packet = .{};
+    var failed: ?Error = null;
+    for (0..4) |number| {
+        feed(session, &source.picture(number * 40_000, .auto)) catch |why| {
+            failed = why;
+            break;
+        };
+        while (receive(session, &packet) catch |why| {
+            failed = why;
+            break;
+        }) release(session, &packet);
+        if (failed != null) break;
+    }
+    try testing.expectEqual(@as(?Error, error.Failed), failed);
+    try testing.expectEqual(@as(u32, 3), fw.pictures);
     close(session);
     try testing.expectEqual(@as(u32, 0), fw.errors);
     try rig.down();

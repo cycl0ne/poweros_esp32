@@ -22,8 +22,10 @@
 //! input buffer it gave back with a length - a bulk with room for them,
 //! its length to 4 (VCHIQBULK_RECEIVE), and after an empty one that ends
 //! the stream (BUFFER_FLAG_EOS), one of 8 bytes. A buffer of up to 128
-//! bytes may travel in its message instead (`payload_in_message`). The
-//! firmware pairs its bulks with the ARM's in the order both were put
+//! bytes may travel in its message instead (`payload_in_message`). An
+//! event (EVENT_TO_HOST) carries up to `event_bytes` in its message, and
+//! a longer one is to bring the rest in a bulk after it. The firmware
+//! pairs its bulks with the ARM's in the order both were put
 //! out. It keeps its own copy of every buffer a port has (`buffer_num`
 //! of `buffer_size`) in the VideoCore's memory, made when the port is
 //! enabled: a port it has no room for is refused (STATUS_ENOMEM).
