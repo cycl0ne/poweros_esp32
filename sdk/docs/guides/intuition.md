@@ -804,6 +804,14 @@ const volume = ib.NewObjectTagList(null, sl.SLIDER_CLASS, &[_]TagItem{
 A connection that is already passing something on passes nothing more,
 so two objects that are each other's target stop after one round.
 
+A press beside a slider's knob takes the knob there: its middle goes
+under the pointer, and the press holds it, so a drag goes on from that
+place. The target hears the new level at once, as it hears a drag's
+(`OPUF_INTERIM`; a window object's program sees it with
+`IEQUALIFIER_REPEAT`), and letting go reports the level as a drag's end
+does. A seek bar can take a picture or a sound while the press is held
+and move there when it is let go.
+
 An `icclass` object (`classusr.ICCLASS`) is a connection on its own: it
 passes what it is told to its `ICA_TARGET` through its `ICA_MAP`. A
 `modelclass` object is a connection with members (`OM_ADDMEMBER`, an

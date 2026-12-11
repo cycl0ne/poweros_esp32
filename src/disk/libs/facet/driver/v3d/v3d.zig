@@ -37,6 +37,7 @@ test {
     _ = @import("invariance.zig");
     _ = @import("unroll.zig");
     _ = @import("merge.zig");
+    _ = @import("wrapper.zig");
     _ = cl;
     _ = csd;
     _ = frame;

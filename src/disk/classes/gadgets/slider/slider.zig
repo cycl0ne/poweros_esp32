@@ -16,9 +16,11 @@
 //! - the knob let go, or a press beside it that moved it a level - the
 //! knob is put exactly on its level, the level is the code of the window's
 //! `IDCMP_GADGETUP`, and the target hears it. While the knob moves, every
-//! level it reaches is shown and told. A press beside the knob moves the
-//! prop gadget's pot a knob's length, which may be many levels; only the
-//! one level it ends on is shown and told, never the length's.
+//! level it reaches is shown and told. A press beside the knob takes the
+//! knob there: it is put with its middle under the pointer, and the press
+//! is handed on as one on the knob, so it holds the knob and a drag goes
+//! on from there. The level it lands on is shown and told at once, as a
+//! drag's are; letting go ends it as a drag ends.
 
 const sdk = @import("sdk");
 const utility = sdk.utility;
@@ -44,8 +46,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = sl.SLIDER_CLASS,
     .version = 1,
-    .revision = 3,
-    .date = "29.10.2026",
+    .revision = 4,
+    .date = "10.12.2026",
     .super = classusr.GADGETCLASS,
     .Instance = Data,
     .dispatch = dispatch,
@@ -138,15 +140,58 @@ fn clamp(own: *Data) void {
 
 /// The prop gadget's knob put on the level, drawn at once in a window.
 fn putKnob(base: *gadgets.Base, own: *const Data, gi: ?*classusr.GadgetInfo) void {
+    putPot(base, own, potFor(own, own.level), gi);
+}
+
+/// The prop gadget's knob put at `pot`, as long as the levels make it,
+/// drawn at once in a window.
+fn putPot(base: *gadgets.Base, own: *const Data, pot: u32, gi: ?*classusr.GadgetInfo) void {
     const body_tag: utility.Tag = if (own.vertical != 0) pg.PGA_VertBody else pg.PGA_HorizBody;
     const pot_tag: utility.Tag = if (own.vertical != 0) pg.PGA_VertPot else pg.PGA_HorizPot;
     const tags = [_]TagItem{
         .{ .tag = body_tag, .data = bodyFor(own, levels(own)) },
-        .{ .tag = pot_tag, .data = potFor(own, own.level) },
+        .{ .tag = pot_tag, .data = pot },
         .{},
     };
     var set = classusr.OpSet{ .method_id = classusr.OM_SET, .attr_list = &tags, .gadget_info = gi };
     _ = base.intuition_base.SendMessage(own.inner.?, @ptrCast(&set));
+}
+
+/// Where the knob on its level is along a prop gadget `along` pixels
+/// long - its first pixel and its length, as propgclass draws a
+/// borderless one.
+const Span = struct { start: i32, length: i32 };
+
+fn knobSpan(own: *const Data, along: i32) Span {
+    const least = if (own.vertical != 0) pg.KNOBVMIN else pg.KNOBHMIN;
+    const body: i64 = bodyFor(own, levels(own));
+    const length: i32 = @intCast(@min(@max(least, @divTrunc(@as(i64, along) * body, @as(i64, pg.MAXBODY))), along));
+    const pot: i64 = potFor(own, own.level);
+    return .{ .start = @intCast(@divTrunc(@as(i64, along - length) * pot, @as(i64, pg.MAXPOT))), .length = length };
+}
+
+/// A press, as the prop gadget at `at` is to see it: held inside the prop
+/// gadget's box, and on the knob. A press beside the knob first puts the
+/// knob with its middle under the pointer - at the ends, as far as it
+/// goes - and the level nearest that place is the slider's: the press
+/// then takes hold of the knob where it was pressed, and a drag goes on
+/// from there.
+fn pressOnKnob(base: *gadgets.Base, own: *Data, in: *const gc.GpInput, at: gc.Box) gc.GpInput {
+    var given = in.*;
+    if (at.width <= 0 or at.height <= 0) return given;
+    const x = @max(0, @min(in.mouse.x - at.left, at.width - 1));
+    const y = @max(0, @min(in.mouse.y - at.top, at.height - 1));
+    given.mouse = .{ .x = at.left + x, .y = at.top + y };
+    const along_length = if (own.vertical != 0) at.height else at.width;
+    const along = if (own.vertical != 0) y else x;
+    const knob = knobSpan(own, along_length);
+    if (along >= knob.start and along < knob.start + knob.length) return given;
+    const room = along_length - knob.length;
+    const start = @max(0, @min(along - @divTrunc(knob.length, 2), room));
+    const pot: u32 = if (room > 0) @intCast(@divTrunc(@as(i64, start) * pg.MAXPOT, @as(i64, room))) else 0;
+    own.level = levelAt(own, pot);
+    putPot(base, own, pot, in.gadget_info);
+    return given;
 }
 
 /// The attributes among `tags`: whether the level or range changed.
@@ -512,17 +557,14 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             const at = placeInner(base, own, o.?, in.gadget_info);
             const pressed = msg.method_id == gc.GM_GOACTIVE;
             own.pressing = @intFromBool(pressed);
-            const result = support.handOnInput(ib, own.inner.?, in, at);
+            const given = if (pressed and in.event != null) pressOnKnob(base, own, in, at) else in.*;
+            const result = support.handOnInput(ib, own.inner.?, &given, at);
             own.pressing = 0;
-            if (pressed) {
-                // A press beside the knob, done as it is pressed: one level
-                // that way, however far the knob's own length took it -
-                // and that level is the one shown and told.
-                if (own.level - was > 1 or was - own.level > 1) own.level = if (own.level > was) was + 1 else was - 1;
-                if (own.level != was) {
-                    redrawDisplay(base, own, o.?, in.gadget_info);
-                    tell(base, own, o.?, in.gadget_info, 0);
-                }
+            // A press that moved the knob: the level shown and told once,
+            // as a drag's is while the knob is held.
+            if (pressed and own.level != was) {
+                redrawDisplay(base, own, o.?, in.gadget_info);
+                tell(base, own, o.?, in.gadget_info, if (result & gc.GMR_VERIFY == 0) classusr.OPUF_INTERIM else 0);
             }
             if (result & gc.GMR_VERIFY != 0) {
                 // Done: the knob on its level, which is the code.

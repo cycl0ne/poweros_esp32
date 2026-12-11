@@ -1131,10 +1131,147 @@ pub fn merged(module: []const u32, allocator: std.mem.Allocator, most_ids: u32) 
     return words;
 }
 
+/// The module's words with the terminator whose branch is in the block
+/// labelled `label` taken out of the loop whose merge block is labelled
+/// `merge`, as process_loops deletes each of a known trip count but the
+/// limiting one, where its arm that goes on is empty
+/// (nir_opt_loop_unroll.c:1026-1058; since 1.302): the if goes, its
+/// condition left unused (nir_cf_node_remove, :1051). Of the test, a
+/// branch of no selection, the branch becomes one to the way that goes
+/// on; of an if, its OpSelectionMerge goes too, and its break where that
+/// is a block of its own. The pair of each phi in the merge block of the
+/// way that went is taken out (nir_control_flow.c:453, :477-479). An if
+/// whose break arm holds code, or whose way on is no empty arm:
+/// `Error.Branches`. A do-while loop's test, whose other way is back to
+/// the header, becomes the branch back (since 1.303; refused before,
+/// which took the loop's header as well).
+pub fn deleted(module: []const u32, allocator: std.mem.Allocator, merge: u32, label: u32) Error![]const u32 {
+    const words = module;
+    var scan = scanned(allocator, words) catch |err| switch (err) {
+        error.Unread => return Error.Branches,
+        else => |other| return other,
+    };
+    if (label >= scan.block_of.len or scan.block_of[label] == none) return Error.Branches;
+    if (merge >= scan.block_of.len or scan.block_of[merge] == none) return Error.Branches;
+    const b = scan.blocks.items[scan.block_of[label]];
+    if (b.terminator_at == none) return Error.Branches;
+    const branch = at(words, b.terminator_at);
+    if (branch.op != .branch_conditional or branch.operands().len < 3) return Error.Branches;
+    const ways = branch.operands()[1..3];
+    if (ways[0] == ways[1]) return Error.Branches;
+    // The way that leaves, the block it leaves from, and the way on.
+    var from_block = label;
+    var break_block: usize = none;
+    var on: u32 = none;
+    var edits: std.ArrayList(Edit) = .empty;
+    const selection = b.merge_at != none and at(words, b.merge_at).op == .selection_merge;
+    if (selection) {
+        const terminator = basicIf(words, &scan, scan.block_of[label], merge) orelse return Error.Branches;
+        on = if (terminator.on_true) ways[1] else ways[0];
+        if (terminator.break_block != none) {
+            break_block = terminator.break_block;
+            from_block = scan.blocks.items[break_block].label;
+        }
+    } else {
+        // The test: one way the merge block, the other no way back.
+        const k: usize = if (ways[0] == merge) 0 else if (ways[1] == merge) 1 else return Error.Branches;
+        on = ways[1 - k];
+    }
+    const jump = try allocator.alloc(u32, 2);
+    jump[0] = (@as(u32, 2) << 16) | @as(u32, @intFromEnum(spirv.Op.branch));
+    jump[1] = on;
+    const branch_from = if (selection) b.merge_at else b.terminator_at;
+    try edits.append(allocator, .{ .from = branch_from, .to = b.terminator_at + @as(u32, @intCast(branch.words.len)), .with = jump });
+    if (break_block != none) {
+        const gone = scan.blocks.items[break_block];
+        try edits.append(allocator, .{ .from = gone.at, .to = gone.end, .with = &.{} });
+    }
+    // Each phi of the merge block, the pair of the way that went out.
+    const merge_block = scan.blocks.items[scan.block_of[merge]];
+    var named: u32 = 0;
+    var cursor = merge_block.body;
+    while (cursor < merge_block.terminator_at) {
+        const each = at(words, cursor);
+        const size: u32 = @intCast(each.words.len);
+        if (each.op == .phi) {
+            const operands = each.operands();
+            if (operands.len < 4 or operands.len % 2 != 0) return Error.Branches;
+            var kept: std.ArrayList(u32) = .empty;
+            try kept.appendSlice(allocator, operands[0..2]);
+            var pair: usize = 2;
+            while (pair + 1 < operands.len) : (pair += 2) {
+                if (operands[pair + 1] == from_block) {
+                    named += 1;
+                    continue;
+                }
+                try kept.appendSlice(allocator, operands[pair .. pair + 2]);
+            }
+            if (kept.items.len == operands.len) {
+                cursor += size;
+                continue;
+            }
+            if (kept.items.len < 4) return Error.Branches;
+            const made = try allocator.alloc(u32, kept.items.len + 1);
+            made[0] = (@as(u32, @intCast(made.len)) << 16) | @as(u32, @intFromEnum(spirv.Op.phi));
+            @memcpy(made[1..], kept.items);
+            try edits.append(allocator, .{ .from = cursor, .to = cursor + size, .with = made });
+        } else if (each.op != .line and each.op != .no_line and each.op != .nop) break;
+        cursor += size;
+    }
+    // A break block no other branch goes to: its label named by its
+    // OpLabel, the branch, and the phis.
+    if (break_block != none and scan.uses[from_block] != 2 + named) return Error.Branches;
+    std.mem.sort(Edit, edits.items, {}, struct {
+        fn less(_: void, x: Edit, y: Edit) bool {
+            return x.from < y.from or (x.from == y.from and x.to < y.to);
+        }
+    }.less);
+    var out: std.ArrayList(u32) = .empty;
+    var from: u32 = 0;
+    for (edits.items) |edit| {
+        if (edit.from < from) return Error.Branches;
+        try out.appendSlice(allocator, words[from..edit.from]);
+        try out.appendSlice(allocator, edit.with);
+        from = edit.to;
+    }
+    try out.appendSlice(allocator, words[from..]);
+    return out.items;
+}
+
 const testing = std.testing;
 const reference = @import("glslc_reference.zig");
 
 const test_most_ids = 4096;
+
+test "process_loops' deletion of a terminator on the words: the header's test, its pair taken out of the phi past the loop; an if of a break alone, its block too; a do-while's test, whose other way is back to the header, made the branch back (since 1.302; the do-while's refused until 1.303)" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    // glslc_break_limits: the header %16 and its test, the merge block
+    // %18 and its phi of the test's way and the break's, the break's if
+    // in %17, its break the block %38.
+    const words = &reference.glslc_break_limits;
+    const no_test = try deleted(words, allocator, 18, 16);
+    try testing.expectEqual(@as(usize, 1), try countOf(no_test, .branch_conditional));
+    try testing.expectEqual(@as(usize, 1), try countOf(no_test, .loop_merge));
+    // The branch two words shorter, the phi's pair two.
+    try testing.expectEqual(words.len - 4, no_test.len);
+    const no_break = try deleted(words, allocator, 18, 17);
+    try testing.expectEqual(@as(usize, 1), try countOf(no_break, .branch_conditional));
+    try testing.expectEqual(@as(usize, 0), try countOf(no_break, .selection_merge));
+    // The OpSelectionMerge and the branch five words shorter, the break's
+    // block four, the phi's pair two.
+    try testing.expectEqual(words.len - 11, no_break.len);
+    // glslc_three_do_while: its test in its continue target %19, its
+    // other way the header %16, the merge block's one phi of three
+    // pairs: the branch back two words shorter, the phi's pair two.
+    const three = &reference.glslc_three_do_while;
+    const no_while = try deleted(three, allocator, 18, 19);
+    try testing.expectEqual(try countOf(three, .branch_conditional) - 1, try countOf(no_while, .branch_conditional));
+    try testing.expectEqual(@as(usize, 1), try countOf(no_while, .loop_merge));
+    try testing.expectEqual(three.len - 4, no_while.len);
+    try testing.expect(try madeOnce(allocator, no_while));
+}
 
 /// How many instructions of `op` the module `words` holds.
 fn countOf(words: []const u32, op: spirv.Op) !usize {
