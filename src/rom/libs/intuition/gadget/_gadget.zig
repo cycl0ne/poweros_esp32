@@ -704,6 +704,16 @@ pub fn innermost(ib: *IntuitionBase, o: *Object) *Object {
     return at;
 }
 
+/// The gadget the pointer is over when its hit test has just found `o`:
+/// `o`, or the member of a group in it under the point. While a member
+/// has the input it is not always the one `innermost` names: a group
+/// keeps the member with the input whatever its hit test finds.
+pub fn innermostUnder(ib: *IntuitionBase, o: *Object) *Object {
+    var at = o;
+    while (groupgclass.memberUnder(ib, at)) |member| at = member;
+    return at;
+}
+
 /// A gadget told the room it is measured against has changed: when the
 /// window opened with it, when it was added, and when the window is
 /// resized under it.
@@ -787,10 +797,10 @@ pub fn hitList(ib: *IntuitionBase, w: *Window, first: ?*Object, x: i32, y: i32) 
 /// The wheel turned at `x`, `y` in the window: `GM_WHEEL` to the gadget
 /// of the window's own whose box holds the point, the first on the list.
 /// Only the box decides, with no `GM_HITTEST`: a group's hit test marks the
-/// member it finds as the one with the input, which a turn of the wheel
-/// must not change under a gadget that has it. A gadget whose value the
-/// turn changed is reported as a press let go is (`IDCMP_GADGETUP`), when
-/// it asked to be. Whether a gadget took it.
+/// member it finds as the one a press goes to - and the one hovered -,
+/// which a turn of the wheel has no business changing. A gadget whose
+/// value the turn changed is reported as a press let go is
+/// (`IDCMP_GADGETUP`), when it asked to be. Whether a gadget took it.
 pub fn wheelAt(ib: *IntuitionBase, w: *Window, x: i32, y: i32, across: i32, down: i32, qualifier: u32) bool {
     var next = w.gadgets;
     while (next) |o| : (next = gadgetOf(ib, o).next) {

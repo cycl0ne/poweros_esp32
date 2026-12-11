@@ -6572,6 +6572,153 @@ test "a group's hit test names the member under the point, and one over none for
     try tearDown(ib);
 }
 
+test "a group: the member typed into keeps the keys while the pointer hovers the others (1.131)" {
+    const ib = try setUp();
+    defer kexec.deinit();
+    const wn = intuition.windows;
+    const gc = intuition.gadgetclass;
+    const ie = sdk.devices.inputevent;
+    const it = ib.iface();
+    const display = try Display.up(ib);
+    const told_class = toldClass(ib);
+    const hover_class = it.MakeClass(null, classusr.GADGETCLASS, null, @sizeOf(HoverSeen)).?;
+    hover_class.dispatcher.entry = &hoverDispatch;
+    hover_class.user_data = @intFromPtr(ib);
+
+    // A line of text over two gadgets, in one group, as a program's
+    // layout puts an address line over a page: one told of the pointer's
+    // moves over it, one that counts the times it is taken up and put
+    // down.
+    const group = it.NewObjectTagList(null, classusr.GROUPGCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 2 },
+        .{ .tag = gc.GA_Top, .data = 14 },
+        .{},
+    }).?;
+    const field = it.NewObjectTagList(null, classusr.STRGCLASS, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 0 },
+        .{ .tag = gc.GA_Top, .data = 0 },
+        .{ .tag = gc.GA_Width, .data = 50 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.GA_ID, .data = 7 },
+        .{ .tag = gc.GA_RelVerify, .data = 1 },
+        .{ .tag = gc.STRINGA_MaxChars, .data = 16 },
+        .{ .tag = gc.STRINGA_TextVal, .data = @intFromPtr("ac") },
+        .{},
+    }).?;
+    const page = it.NewObjectTagList(hover_class, null, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 0 },
+        .{ .tag = gc.GA_Top, .data = 12 },
+        .{ .tag = gc.GA_Width, .data = 30 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{ .tag = gc.GA_HoverMoves, .data = 1 },
+        .{},
+    }).?;
+    const other = it.NewObjectTagList(told_class, null, &[_]TagItem{
+        .{ .tag = gc.GA_Left, .data = 40 },
+        .{ .tag = gc.GA_Top, .data = 12 },
+        .{ .tag = gc.GA_Width, .data = 10 },
+        .{ .tag = gc.GA_Height, .data = 10 },
+        .{},
+    }).?;
+    for ([_]*Object{ field, page, other }) |member| {
+        var add = classusr.OpMember{ .method_id = classusr.OM_ADDMEMBER, .object = member };
+        try testing.expect(it.SendMessage(group, @ptrCast(&add)) != 0);
+    }
+    const w = it.OpenWindowTagList(&[_]TagItem{
+        .{ .tag = wn.WA_Left, .data = 0 },
+        .{ .tag = wn.WA_Top, .data = 0 },
+        .{ .tag = wn.WA_Width, .data = 60 },
+        .{ .tag = wn.WA_Height, .data = 40 },
+        .{ .tag = wn.WA_Gadgets, .data = @intFromPtr(group) },
+        .{ .tag = wn.WA_Activate, .data = 1 },
+        .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_GADGETUP | wn.IDCMP_RAWKEY },
+        .{},
+    }).?;
+    const buffer: [*:0]const u8 = @ptrFromInt(getAttr(ib, field, gc.STRINGA_Buffer));
+    const seen = intuition.instData(HoverSeen, hover_class, page);
+    const counted = intuition.instData(Told, told_class, other);
+
+    // Pressed through the group, past its end: the line has the keys.
+    @import("input/pointer.zig").mouseSeen(ib);
+    click(ib, 46, 18);
+    rawKey(ib, 0x27); // k
+    try testing.expectEqualStrings("ack", std.mem.span(buffer));
+
+    // The pointer over the page: the page is hovered and told of the
+    // moves, the line keeps the keys and its focus - the group's hit test
+    // found the page and handed it nothing - and a tick between changes
+    // nothing either.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 10, 30);
+    try testing.expectEqual(@as(u32, 1), seen.moves);
+    try testing.expect(gadgetclass.gadgetOf(ib, page).flags & gc.GFLG_HOVERED != 0);
+    try testing.expect(gadgetclass.gadgetOf(ib, field).flags & gc.GFLG_FOCUSED != 0);
+    try testing.expectEqual(@as(?*Object, field), groupgclass.activeMember(ib, group));
+    try testing.expectEqual(@as(?*Object, page), groupgclass.memberUnder(ib, group));
+    tickEvent(ib);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 12, 31);
+    try testing.expectEqual(@as(u32, 2), seen.moves);
+    rawKey(ib, 0x37); // m
+    try testing.expectEqualStrings("ackm", std.mem.span(buffer));
+
+    // Over the other gadget and over none of them: the page told it was
+    // left, the other never taken up nor put down.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 45, 30);
+    try testing.expectEqual(@as(u32, 1), seen.leaves);
+    try testing.expectEqual(@as(?*Object, other), groupgclass.memberUnder(ib, group));
+    tickEvent(ib);
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 36, 30);
+    try testing.expectEqual(@as(?*Object, null), groupgclass.memberUnder(ib, group));
+    tickEvent(ib);
+
+    // The keys that edit and move work as they do with the pointer on the
+    // line: Left twice, a character, Backspace, Delete, Home, End.
+    rawKey(ib, 0x4F);
+    rawKey(ib, 0x4F);
+    rawKey(ib, 0x21); // s
+    try testing.expectEqualStrings("acskm", std.mem.span(buffer));
+    rawKey(ib, 0x41);
+    try testing.expectEqualStrings("ackm", std.mem.span(buffer));
+    rawKey(ib, 0x46);
+    try testing.expectEqualStrings("acm", std.mem.span(buffer));
+    rawKey(ib, 0x70);
+    rawKey(ib, 0x32); // x
+    rawKey(ib, 0x71);
+    rawKey(ib, 0x22); // d
+    try testing.expectEqualStrings("xacmd", std.mem.span(buffer));
+    try testing.expectEqual(@as(u32, 0), counted.active);
+    try testing.expectEqual(@as(u32, 0), counted.inactive);
+
+    // Return: the line is let go of, in its own name, and the window
+    // heard none of the keys but Return let go, after the line was done.
+    rawKey(ib, 0x44);
+    var got: [4]intuition.IntuiMessage = undefined;
+    try testing.expectEqual(@as(usize, 2), drainMessages(ib, w, &got));
+    try testing.expectEqual(wn.IDCMP_GADGETUP, got[0].class);
+    try testing.expectEqual(@as(?*anyopaque, @ptrCast(field)), got[0].iaddress);
+    try testing.expectEqual(wn.IDCMP_RAWKEY, got[1].class);
+    try testing.expectEqual(@as(u32, 0x44 | ie.IECODE_UP_PREFIX), got[1].code);
+    try testing.expectEqual(@as(?*Object, null), ib.input.active);
+    try testing.expectEqual(@as(u32, 0), gadgetclass.gadgetOf(ib, field).flags & gc.GFLG_FOCUSED);
+    try testing.expectEqual(@as(u32, 0), counted.inactive);
+
+    // With nothing holding the input, the member under the pointer is the
+    // one a press goes to again.
+    pointerEvent(ib, ie.IECODE_NOBUTTON, 45, 31);
+    try testing.expectEqual(@as(?*Object, other), groupgclass.activeMember(ib, group));
+    click(ib, 45, 31);
+    try testing.expectEqual(@as(u32, 1), counted.active);
+    try testing.expectEqual(@as(u32, 1), counted.inactive);
+
+    const screen: *intuition.Screen = @ptrFromInt(windowAttr(ib, w, wn.WA_Screen));
+    it.CloseWindow(w);
+    try testing.expect(it.CloseScreen(screen));
+    it.DisposeObject(group); // its members go with it
+    try testing.expect(it.FreeClass(told_class));
+    try testing.expect(it.FreeClass(hover_class));
+    display.down(ib);
+    try tearDown(ib);
+}
+
 /// Where a gadget is, as its own attributes say.
 fn boxOf(ib: *IntuitionBase, o: *Object) _gadget.Box {
     const gc = intuition.gadgetclass;

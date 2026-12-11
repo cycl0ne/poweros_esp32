@@ -325,6 +325,7 @@ fn replaceChild(ib: *IntuitionBase, cl: *Class, o: *Object, record: *Child, new:
     sys.Insert(@ptrCast(&group.members), @ptrCast(&classes.objectHeader(new).node), @ptrCast(&classes.objectHeader(old).node));
     sys.Remove(@ptrCast(&classes.objectHeader(old).node));
     if (group.active == old) group.active = null;
+    if (group.under == old) group.under = null;
     record.object = new;
     p.replaced = record;
     p.was_left = at.left;
