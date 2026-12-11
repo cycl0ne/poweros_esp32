@@ -1106,8 +1106,9 @@ output buffers and the pictures it codes from - under 30 MiB at 1080p,
 and its decoder's some 42 MiB beside it while a film decoded on the
 chip is encoded on it. The Raspberry Pi 4B's config.txt gives it 128
 MiB, which holds both; an encoder the firmware has no room for is
-refused (`VDERR_NO_ENGINE`), and h264.vcodec encodes in software. The
-BCM2712 - the Pi 5, the Compute Module 5 - has no encoder.
+refused (`VDERR_NO_ENGINE`), and h264.vcodec encodes in software.
+There `C:Convert` writes a 1080p film again at 41 pictures a second,
+its pictures decoded and encoded on the chip at once. The BCM2712 - the Pi 5, the Compute Module 5 - has no encoder.
 
 An AMD graphics device's video block encodes H.264 (1.15), on the queue
 its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8
