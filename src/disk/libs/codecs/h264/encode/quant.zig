@@ -33,6 +33,9 @@ pub const Quant = struct {
     scale: *const [3]i32,
     /// An 8x8 block's scale of QP % 6 by place (raster).
     scale8: *const [64]i32,
+    /// The same in scan order, for whole blocks at a time.
+    scan4: *const [16]u32,
+    scan8: *const [64]u32,
     shift: u6,
     /// What is added before the shift: a third of a step.
     offset: u64,
@@ -43,6 +46,8 @@ pub const Quant = struct {
         return .{
             .scale = &recon.level2[@intCast(@mod(qp, 6))],
             .scale8 = &level8[@intCast(@mod(qp, 6))],
+            .scan4 = &scan_scale4[@intCast(@mod(qp, 6))],
+            .scan8 = &scan_scale8[@intCast(@mod(qp, 6))],
             .shift = shift,
             .offset = (@as(u64, 1) << shift) / 3,
         };
@@ -56,6 +61,8 @@ pub const Quant = struct {
         return .{
             .scale = &recon.level2[@intCast(@mod(qp, 6))],
             .scale8 = &level8[@intCast(@mod(qp, 6))],
+            .scan4 = &scan_scale4[@intCast(@mod(qp, 6))],
+            .scan8 = &scan_scale8[@intCast(@mod(qp, 6))],
             .shift = shift,
             .offset = (@as(u64, 1) << shift) / 6,
         };
@@ -104,18 +111,55 @@ inline fn level(coef: i32, scale: i32, offset: u64, shift: u6) i32 {
     return if (coef < 0) -kept else kept;
 }
 
+/// LevelScale2 by QP % 6 in the 4x4 scan's order.
+const scan_scale4: [6][16]u32 = blk: {
+    var table: [6][16]u32 = undefined;
+    for (0..6) |rem| {
+        for (0..16) |at| table[rem][at] = recon.level2[rem][recon.kindOf(zigzag4[at])];
+    }
+    break :blk table;
+};
+
+/// `level8` in the 8x8 scan's order.
+const scan_scale8: [6][64]u32 = blk: {
+    @setEvalBranchQuota(10000);
+    var table: [6][64]u32 = undefined;
+    for (0..6) |rem| {
+        for (0..64) |at| table[rem][at] = level8[rem][zigzag8[at]];
+    }
+    break :blk table;
+};
+
+/// The 4x4 scan as a shuffle of a block's raster order.
+const scan_mask4: @Vector(16, i32) = blk: {
+    var mask: [16]i32 = undefined;
+    for (0..16) |at| mask[at] = zigzag4[at];
+    break :blk mask;
+};
+
+/// Levels of `values` (scan order) scaled by `scales`, shifted down by
+/// `shift` past the dead zone `offset`, their signs kept, no larger than
+/// CAVLC writes: `level` on a vector, in integers wide enough for the
+/// largest product (`Wide`).
+inline fn levelsOf(comptime lanes: usize, comptime Wide: type, values: @Vector(lanes, i32), scales: @Vector(lanes, Wide), offset: Wide, shift: u6) @Vector(lanes, i32) {
+    const magnitudes: @Vector(lanes, Wide) = @intCast(@abs(values));
+    const shifted = (magnitudes * scales + @as(@Vector(lanes, Wide), @splat(offset))) >> @splat(@intCast(shift));
+    const kept: @Vector(lanes, i32) = @intCast(@min(shifted, @as(@Vector(lanes, Wide), @splat(most_level))));
+    return @select(i32, values < @as(@Vector(lanes, i32), @splat(0)), -kept, kept);
+}
+
 /// A 4x4 block's coefficients (raster) as levels in scan order, from scan
 /// place `first` on - 0 for a whole block, 1 for the AC of a block whose
-/// DC goes on its own - into `levels[0 ..]`; how many are not 0.
-pub fn block4(quantiser: *const Quant, coefs: *const [16]i32, first: usize, levels: []i32) u32 {
-    var count: u32 = 0;
-    for (first..16, 0..) |at, slot| {
-        const place = zigzag4[at];
-        const value = level(coefs[place], quantiser.scale[recon.kindOf(place)], quantiser.offset, quantiser.shift);
-        levels[slot] = value;
-        count += @intFromBool(value != 0);
-    }
-    return count;
+/// DC goes on its own - into `levels[0 ..]`; how many are not 0. A
+/// coefficient of a residual of 8-bit samples is under 2^14 and a scale
+/// under 2^14, so the products fit 32 bits.
+pub fn block4(quantiser: *const Quant, coefs: *const [16]i32, first: usize, out: []i32) u32 {
+    const raster: @Vector(16, i32) = coefs.*;
+    const scanned = @shuffle(i32, raster, undefined, scan_mask4);
+    const made: [16]i32 = levelsOf(16, u32, scanned, quantiser.scan4.*, @intCast(quantiser.offset), quantiser.shift);
+    @memcpy(out[0 .. 16 - first], made[first..]);
+    const nonzero: @Vector(16, u1) = @intFromBool(@as(@Vector(16, i32), made) != @as(@Vector(16, i32), @splat(0)));
+    return @reduce(.Add, @as(@Vector(16, u32), @intCast(nonzero))) - @intFromBool(first == 1 and made[0] != 0);
 }
 
 /// The squared length of the forward 8x8 transform's row `row`: 512 for
@@ -186,13 +230,18 @@ pub fn forward8(residual: *const [64]i32, out: *[64]i32) void {
 
 /// An 8x8 block's coefficients (raster, `forward8`'s) as levels in scan
 /// order into `levels`; how many are not 0.
-pub fn block8(quantiser: *const Quant, coefs: *const [64]i32, levels: *[64]i32) u32 {
+pub fn block8(quantiser: *const Quant, coefs: *const [64]i32, out: *[64]i32) u32 {
+    var scanned: [64]i32 = undefined;
+    for (0..64) |at| scanned[at] = coefs[zigzag8[at]];
     var count: u32 = 0;
-    for (0..64) |at| {
-        const place = zigzag8[at];
-        const value = level(coefs[place], quantiser.scale8[place], quantiser.offset << 7, quantiser.shift + 7);
-        levels[at] = value;
-        count += @intFromBool(value != 0);
+    inline for (0..4) |part| {
+        const values: @Vector(16, i32) = scanned[part * 16 ..][0..16].*;
+        const narrow: @Vector(16, u32) = quantiser.scan8[part * 16 ..][0..16].*;
+        const scales: @Vector(16, u64) = @intCast(narrow);
+        const made = levelsOf(16, u64, values, scales, quantiser.offset << 7, quantiser.shift + 7);
+        out[part * 16 ..][0..16].* = made;
+        const nonzero: @Vector(16, u1) = @intFromBool(made != @as(@Vector(16, i32), @splat(0)));
+        count += @reduce(.Add, @as(@Vector(16, u32), @intCast(nonzero)));
     }
     return count;
 }
@@ -323,6 +372,46 @@ test "an 8x8 residual through the forward transform, the quantiser, the decoder'
     forward8(&level_residual, &coefs);
     var levels: [64]i32 = undefined;
     try testing.expectEqual(@as(u32, 1), block8(&Quant.intra(10), &coefs, &levels));
+}
+
+test "a block's levels at once are each coefficient's level by its place, at every QP, intra and inter" {
+    var random = @import("std").Random.DefaultPrng.init(0x4c45_5645);
+    const draw = random.random();
+    for (0..52) |qp_index| {
+        const qp: i32 = @intCast(qp_index);
+        for ([_]Quant{ Quant.intra(qp), Quant.inter(qp) }) |quantiser| {
+            for (0..40) |_| {
+                // The largest a 4x4 block's coefficient gets is 36 * 255,
+                // an 8x8 block's 64 * 255; small ones are the most common.
+                var coefs4: [16]i32 = undefined;
+                for (&coefs4) |*coef| coef.* = if (draw.boolean()) draw.intRangeAtMost(i32, -9180, 9180) else draw.intRangeAtMost(i32, -40, 40);
+                for ([_]usize{ 0, 1 }) |first| {
+                    var made: [16]i32 = undefined;
+                    const count = block4(&quantiser, &coefs4, first, &made);
+                    var expected_count: u32 = 0;
+                    for (first..16, 0..) |at, slot| {
+                        const place = zigzag4[at];
+                        const expected = level(coefs4[place], quantiser.scale[recon.kindOf(place)], quantiser.offset, quantiser.shift);
+                        try testing.expectEqual(expected, made[slot]);
+                        expected_count += @intFromBool(expected != 0);
+                    }
+                    try testing.expectEqual(expected_count, count);
+                }
+                var coefs8: [64]i32 = undefined;
+                for (&coefs8) |*coef| coef.* = if (draw.boolean()) draw.intRangeAtMost(i32, -16320, 16320) else draw.intRangeAtMost(i32, -40, 40);
+                var made8: [64]i32 = undefined;
+                const count8 = block8(&quantiser, &coefs8, &made8);
+                var expected_count8: u32 = 0;
+                for (0..64) |at| {
+                    const place = zigzag8[at];
+                    const expected = level(coefs8[place], quantiser.scale8[place], quantiser.offset << 7, quantiser.shift + 7);
+                    try testing.expectEqual(expected, made8[at]);
+                    expected_count8 += @intFromBool(expected != 0);
+                }
+                try testing.expectEqual(expected_count8, count8);
+            }
+        }
+    }
 }
 
 test "the DC transforms: sixteen equal DCs leave one level, four equal chroma DCs one" {

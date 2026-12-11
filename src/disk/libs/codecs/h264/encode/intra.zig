@@ -108,6 +108,10 @@ pub const Coding = struct {
     qp: i32,
     /// What the syntax of a choice costs in the slice.
     rates: *const Rates,
+    /// Whether Intra_4x4 is weighed besides Intra_16x16 (and Intra_8x8):
+    /// the most work of the three, and the least often taken in a P
+    /// picture.
+    nxn: bool = true,
 };
 
 /// Lambda times a cost of rates.zig's, in cost.zig's sixteenths.
@@ -157,7 +161,7 @@ pub fn code(coding: *const Coding) u32 {
             copyBlock(Samples.ptr(coding.store.planes[0], &place, 0, 0), place.row, &coding.work.aside, 16, 16, 16);
         }
     }
-    const cost4 = try4x4(coding, &avail, &place, source, lambda, best);
+    const cost4 = if (coding.nxn) try4x4(coding, &avail, &place, source, lambda, best) else 0xFFFF_FFFF;
     if (cost4 < best) {
         best = cost4;
         taken = .i4x4;

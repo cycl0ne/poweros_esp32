@@ -2,50 +2,232 @@
 //! The motion search of one partition: the vector, in quarter samples,
 //! whose prediction from the reference picture costs least - its
 //! distortion plus lambda times the bits of its difference from the
-//! predicted vector (cost.zig).
+//! predicted vector (cost.zig, rates.zig).
+//!
+//! **The reference** is read from `Reference`: its whole samples and the
+//! three half samples between them - across, down and in the middle -
+//! worked out once for the whole picture by the decoder's six-tap filter
+//! (8.4.2.2.1), past each edge as far as a block may reach, where the
+//! decoder takes the edge's samples. A quarter sample is the mean of two
+//! of them, as the decoder makes it; so the prediction weighed is the
+//! prediction the decoder will make, without a block's interpolation for
+//! each vector weighed.
 //!
 //! **Whole samples first.** The candidates - the predicted vector, the
 //! vectors of the neighbours, of the same place in the picture before,
 //! of the partition's larger shape, and zero - are each rounded to a
-//! whole sample and weighed by their SAD; from the best a hexagon of six
-//! points two samples out is stepped while one of them is better, then
-//! the four points one sample out.
+//! whole sample and weighed by their SAD. From the best a hexagon of six
+//! points two samples out is stepped while one of them is better - at
+//! most `Effort.steps` times - then the four points one sample out.
 //!
 //! **Then the half and the quarter samples**: the eight points around
 //! the best whole sample half a sample out, then the eight around the
-//! best of those a quarter out, each weighed by its SATD. Their samples
-//! are made by the decoder's own interpolation (../inter.zig), so the
-//! prediction weighed is the prediction the decoder will make.
+//! best of those a quarter out, each weighed by its SATD - or, without
+//! `Effort.sub_square`, the four beside it each time.
 //!
 //! A vector is kept inside `Search.least` and `Search.most`, which hold
 //! a block within a macroblock of the picture's edge and the vertical
-//! range of the stream's level; samples past the edge are the edge's, as
-//! the decoder takes them.
+//! range of the stream's level.
 
 const inter = @import("../inter.zig");
 const cost = @import("cost.zig");
 const Rates = @import("rates.zig").Rates;
 
-/// A reference picture's plane as the search reads it.
+/// A picture's luma plane as the decoder's interpolation reads it.
 pub const Plane = inter.Plane(u8);
 
 /// The largest partition: 16 by 16.
 const most = 16;
 
-/// What a search works in: the samples of a block past the edge, the
-/// interpolated samples and the interpolation's own work. Kept by the
-/// encoder rather than on the stack.
+/// How far the half samples reach past each edge, in samples: a block
+/// may lie 16 past the edge (`bounds`), its quarter samples one more.
+pub const margin = 24;
+/// How far the whole samples reach: three more, for the filter's taps.
+const whole_margin = 32;
+
+/// A reference picture's luma as the search reads it: four planes - the
+/// whole samples G, and the half samples across (b, between x and x + 1),
+/// down (h, between y and y + 1) and in the middle (j) - each sample
+/// (x, y) of the picture at `origin + y * stride + x`, the planes
+/// reaching `margin` (the whole samples `whole_margin`) past every edge.
+pub const Reference = struct {
+    planes: [4][*]u8,
+    stride: usize,
+    origin: usize,
+    width: i32,
+    height: i32,
+
+    /// The bytes the planes of a picture `width` by `height` take.
+    pub fn bytesFor(width: u32, height: u32) usize {
+        return 4 * (@as(usize, width) + 2 * whole_margin) * (@as(usize, height) + 2 * whole_margin);
+    }
+
+    /// The planes of a picture `width` by `height` (multiples of 16) in
+    /// `memory`, `bytesFor` long.
+    pub fn place(memory: [*]u8, width: u32, height: u32) Reference {
+        const stride = @as(usize, width) + 2 * whole_margin;
+        const size = stride * (@as(usize, height) + 2 * whole_margin);
+        return .{
+            .planes = .{ memory, memory + size, memory + 2 * size, memory + 3 * size },
+            .stride = stride,
+            .origin = whole_margin * stride + whole_margin,
+            .width = @intCast(width),
+            .height = @intCast(height),
+        };
+    }
+
+    /// Sample (x, y) of plane `which`, x and y from -margin.
+    pub inline fn at(reference: *const Reference, which: usize, x: i32, y: i32) [*]const u8 {
+        const offset: isize = @as(isize, y) * @as(isize, @intCast(reference.stride)) + x;
+        return reference.planes[which] + @as(usize, @intCast(@as(isize, @intCast(reference.origin)) + offset));
+    }
+
+    /// The whole samples of the 16x16 block at (`x`, `y`), anywhere: a
+    /// block further out than the margin has the samples of one at its
+    /// edge, which are the picture's edge samples all the same.
+    pub fn block16(reference: *const Reference, x: i32, y: i32) [*]const u8 {
+        const reach = whole_margin - 16;
+        const column = @max(-whole_margin, @min(reference.width + reach, x));
+        const row = @max(-whole_margin, @min(reference.height + reach, y));
+        return reference.at(0, column, row);
+    }
+
+    /// The planes made from the picture `plane`: its whole samples, the
+    /// edge's repeated past it, then the half samples by the decoder's
+    /// filter, rounded and clipped as 8-243 to 8-247 do.
+    pub fn fill(reference: *const Reference, plane: Plane) void {
+        for (0..reference.bands()) |band| reference.fillWhole(plane, @intCast(band));
+        for (0..reference.bands()) |band| reference.fillHalf(@intCast(band));
+    }
+
+    /// The bands the planes are made in, side by side if need be: a
+    /// macroblock row each, the first and the last with the margin past
+    /// their edge.
+    pub fn bands(reference: *const Reference) u32 {
+        return @intCast(@divExact(reference.height, 16));
+    }
+
+    /// The rows of the planes in band `band`, from `margin_rows` above
+    /// the picture to as many below.
+    fn bandRows(reference: *const Reference, band: u32, margin_rows: usize) struct { usize, usize } {
+        const first: usize = if (band == 0) whole_margin - margin_rows else whole_margin + @as(usize, band) * 16;
+        const last: usize = if (band + 1 == reference.bands()) whole_margin + @as(usize, @intCast(reference.height)) + margin_rows else whole_margin + @as(usize, band + 1) * 16;
+        return .{ first, last };
+    }
+
+    /// Band `band` of the whole samples, from the picture `plane`.
+    pub fn fillWhole(reference: *const Reference, plane: Plane, band: u32) void {
+        const stride = reference.stride;
+        const columns = stride;
+        const whole_plane = reference.planes[0];
+        const first, const last = reference.bandRows(band, whole_margin);
+        for (first..last) |row| {
+            const y = @as(i32, @intCast(row)) - whole_margin;
+            const source_y: usize = @intCast(@max(0, @min(plane.height - 1, y)));
+            const from = plane.data + source_y * plane.stride;
+            const to = whole_plane + row * stride;
+            const left: u8 = from[0];
+            const right: u8 = from[@intCast(plane.width - 1)];
+            @memset(to[0..whole_margin], left);
+            @memcpy(to[whole_margin..][0..@intCast(plane.width)], from[0..@intCast(plane.width)]);
+            @memset(to[whole_margin + @as(usize, @intCast(plane.width)) .. columns], right);
+        }
+    }
+
+    /// Band `band` of the half samples, from -margin to the picture's
+    /// width plus margin, sixteen at a time: once the whole samples of the
+    /// bands next to it are there.
+    pub fn fillHalf(reference: *const Reference, band: u32) void {
+        const stride = reference.stride;
+        const whole_plane = reference.planes[0];
+        const first_column: usize = whole_margin - margin;
+        const span = @as(usize, @intCast(reference.width)) + 2 * margin;
+        const first, const last = reference.bandRows(band, margin);
+        for (first..last) |row| {
+            var column = first_column;
+            while (column < first_column + span) : (column += 16) {
+                const at_whole = whole_plane + row * stride + column;
+                // b: six taps along the row.
+                const across_raw = tap6(i16, load16(at_whole - 2), load16(at_whole - 1), load16(at_whole), load16(at_whole + 1), load16(at_whole + 2), load16(at_whole + 3));
+                (reference.planes[1] + row * stride + column)[0..16].* = round5(across_raw);
+                // h: six taps down the column.
+                const down_raw = tap6(i16, load16(at_whole - 2 * stride), load16(at_whole - stride), load16(at_whole), load16(at_whole + stride), load16(at_whole + 2 * stride), load16(at_whole + 3 * stride));
+                (reference.planes[2] + row * stride + column)[0..16].* = round5(down_raw);
+                // j: six taps down b's unrounded values.
+                var raws: [6]@Vector(16, i32) = undefined;
+                inline for (0..6) |tap| {
+                    const above = at_whole - 2 * stride + tap * stride;
+                    raws[tap] = @intCast(tap6(i16, load16(above - 2), load16(above - 1), load16(above), load16(above + 1), load16(above + 2), load16(above + 3)));
+                }
+                const middle = tap6(i32, raws[0], raws[1], raws[2], raws[3], raws[4], raws[5]);
+                const rounded = (middle + @as(@Vector(16, i32), @splat(512))) >> @splat(10);
+                const middle_samples: @Vector(16, u8) = @intCast(@max(@as(@Vector(16, i32), @splat(0)), @min(@as(@Vector(16, i32), @splat(255)), rounded)));
+                (reference.planes[3] + row * stride + column)[0..16].* = middle_samples;
+            }
+        }
+    }
+};
+
+inline fn load16(samples: [*]const u8) @Vector(16, i16) {
+    const bytes: @Vector(16, u8) = samples[0..16].*;
+    return @intCast(bytes);
+}
+
+/// The six-tap filter of 8-241 on vectors.
+inline fn tap6(comptime T: type, a: @Vector(16, T), b: @Vector(16, T), c: @Vector(16, T), d: @Vector(16, T), e: @Vector(16, T), f: @Vector(16, T)) @Vector(16, T) {
+    const five: @Vector(16, T) = @splat(5);
+    const twenty: @Vector(16, T) = @splat(20);
+    return a - five * (b + e) + twenty * (c + d) + f;
+}
+
+/// A half sample from its unrounded value: (raw + 16) >> 5, clipped.
+inline fn round5(raw: @Vector(16, i16)) @Vector(16, u8) {
+    const shifted = (raw + @as(@Vector(16, i16), @splat(16))) >> @splat(5);
+    return @intCast(@max(@as(@Vector(16, i16), @splat(0)), @min(@as(@Vector(16, i16), @splat(255)), shifted)));
+}
+
+/// The planes and offsets, in whole samples, of the one or two half or
+/// whole samples whose mean is the sample at each quarter position
+/// (fy * 4 + fx), as 8-250 to 8-261 make it: G 0, b 1, h 2, j 3.
+const Source = struct { first: [3]i8, second: ?[3]i8 = null };
+const quarters = [16]Source{
+    .{ .first = .{ 0, 0, 0 } }, // G
+    .{ .first = .{ 0, 0, 0 }, .second = .{ 1, 0, 0 } }, // a
+    .{ .first = .{ 1, 0, 0 } }, // b
+    .{ .first = .{ 1, 0, 0 }, .second = .{ 0, 1, 0 } }, // c
+    .{ .first = .{ 0, 0, 0 }, .second = .{ 2, 0, 0 } }, // d
+    .{ .first = .{ 1, 0, 0 }, .second = .{ 2, 0, 0 } }, // e
+    .{ .first = .{ 1, 0, 0 }, .second = .{ 3, 0, 0 } }, // f
+    .{ .first = .{ 1, 0, 0 }, .second = .{ 2, 1, 0 } }, // g
+    .{ .first = .{ 2, 0, 0 } }, // h
+    .{ .first = .{ 2, 0, 0 }, .second = .{ 3, 0, 0 } }, // i
+    .{ .first = .{ 3, 0, 0 } }, // j
+    .{ .first = .{ 3, 0, 0 }, .second = .{ 2, 1, 0 } }, // k
+    .{ .first = .{ 0, 0, 1 }, .second = .{ 2, 0, 0 } }, // n
+    .{ .first = .{ 2, 0, 0 }, .second = .{ 1, 0, 1 } }, // p
+    .{ .first = .{ 3, 0, 0 }, .second = .{ 1, 0, 1 } }, // q
+    .{ .first = .{ 2, 1, 0 }, .second = .{ 1, 0, 1 } }, // r
+};
+
+/// What a search works in: a block's samples at a quarter position.
+/// Kept by the encoder rather than on the stack.
 pub const Work = struct {
-    window: [most * most]u8 = undefined,
-    wide: [most * most]u16 = undefined,
     narrow: [most * most]u8 = undefined,
-    filter: inter.Work = .{},
+};
+
+/// What a search may do, by the encoder's speed.
+pub const Effort = struct {
+    /// The points around the best half and quarter sample weighed: the
+    /// eight around it, or the four beside it.
+    sub_square: bool = true,
+    /// How many times the hexagon may move, two samples each.
+    steps: u32 = 24,
 };
 
 /// One partition's search.
 pub const Search = struct {
     /// The reference picture's luma.
-    plane: Plane,
+    reference: *const Reference,
     /// The partition's samples in the picture being coded.
     source: [*]const u8,
     stride: usize,
@@ -62,6 +244,7 @@ pub const Search = struct {
     /// The vectors allowed, in quarter samples, both ends included.
     least: [2]i32,
     most: [2]i32,
+    effort: *const Effort,
     work: *Work,
 };
 
@@ -71,10 +254,6 @@ pub const Found = struct {
     mv: [2]i32 = .{ 0, 0 },
     cost: u32 = 0xFFFF_FFFF,
 };
-
-/// How many times the hexagon may move, two samples each: a vector more
-/// than this far from the best candidate is not found.
-const most_steps = 24;
 
 const hexagon = [6][2]i32{ .{ -2, 0 }, .{ 2, 0 }, .{ -1, -2 }, .{ 1, -2 }, .{ -1, 2 }, .{ 1, 2 } };
 const diamond = [4][2]i32{ .{ -1, 0 }, .{ 1, 0 }, .{ 0, -1 }, .{ 0, 1 } };
@@ -110,7 +289,7 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
         }
     }
     var steps: u32 = 0;
-    while (steps < most_steps) : (steps += 1) {
+    while (steps < search.effort.steps) : (steps += 1) {
         const moved = step(search, &hexagon, 4, &best, &best_cost);
         if (!moved) break;
     }
@@ -118,9 +297,10 @@ pub fn find(search: *const Search, candidates: []const [2]i32) Found {
 
     // Half and quarter samples, by SATD.
     var found: Found = .{ .mv = best, .cost = satdCost(search, best) };
-    for ([_]i32{ 2, 1 }) |distance| {
+    for ([2]i32{ 2, 1 }) |distance| {
         const centre = found.mv;
-        for (square) |offset| {
+        const around: []const [2]i32 = if (search.effort.sub_square) &square else &diamond;
+        for (around) |offset| {
             const mv: [2]i32 = .{ centre[0] + offset[0] * distance, centre[1] + offset[1] * distance };
             if (!inside(search, mv)) continue;
             const value = satdCost(search, mv);
@@ -174,40 +354,49 @@ fn mvCost(search: *const Search, mv: [2]i32) u32 {
     return (search.lambda * search.rates.mvdBits(.{ mv[0] - search.predicted[0], mv[1] - search.predicted[1] })) >> 4;
 }
 
-/// The samples of the block at whole sample (x, y): in place, or
-/// gathered when some are past the edge.
-pub fn block(plane: Plane, x: i32, y: i32, width: u32, height: u32, window: *[most * most]u8) struct { [*]const u8, usize } {
-    if (x >= 0 and y >= 0 and x + @as(i32, @intCast(width)) <= plane.width and y + @as(i32, @intCast(height)) <= plane.height) {
-        return .{ plane.data + @as(usize, @intCast(y)) * plane.stride + @as(usize, @intCast(x)), plane.stride };
-    }
-    for (0..height) |row| {
-        const at_y: usize = @intCast(@max(0, @min(plane.height - 1, y + @as(i32, @intCast(row)))));
-        for (0..width) |column| {
-            const at_x: usize = @intCast(@max(0, @min(plane.width - 1, x + @as(i32, @intCast(column)))));
-            window[row * most + column] = plane.data[at_y * plane.stride + at_x];
-        }
-    }
-    return .{ window, most };
-}
-
 fn sadCost(search: *const Search, mv: [2]i32) u32 {
-    const samples, const stride = block(search.plane, search.x + (mv[0] >> 2), search.y + (mv[1] >> 2), search.width, search.height, &search.work.window);
-    return cost.sad(search.source, search.stride, samples, stride, search.width, search.height) * 16 + mvCost(search, mv);
+    const samples = search.reference.at(0, search.x + (mv[0] >> 2), search.y + (mv[1] >> 2));
+    return cost.sad(search.source, search.stride, samples, search.reference.stride, search.width, search.height) * 16 + mvCost(search, mv);
 }
 
 fn satdCost(search: *const Search, mv: [2]i32) u32 {
-    const samples = predict(search.plane, search.work, search.x, search.y, mv, search.width, search.height);
-    return cost.satd(search.source, search.stride, samples, most, search.width, search.height) * 16 + mvCost(search, mv);
+    const samples, const stride = predict(search.reference, search.work, search.x, search.y, mv, search.width, search.height);
+    return cost.satd(search.source, search.stride, samples, stride, search.width, search.height) * 16 + mvCost(search, mv);
 }
 
 /// The luma prediction of the block at (`x`, `y`) by `mv`, as the decoder
-/// makes it, `most` samples a row.
-pub fn predict(plane: Plane, work: *Work, x: i32, y: i32, mv: [2]i32, width: u32, height: u32) [*]const u8 {
-    inter.luma(u8, &work.filter, plane, x + (mv[0] >> 2), y + (mv[1] >> 2), @intCast(mv[0] & 3), @intCast(mv[1] & 3), width, height, &work.wide, most, 255);
-    for (0..height) |row| {
-        for (0..width) |column| work.narrow[row * most + column] = @intCast(work.wide[row * most + column]);
+/// makes it: in a plane of `reference` where the position is a whole or
+/// half sample, else in `work`, the mean of two; and its stride. The
+/// vector may point anywhere - P_Skip's is nobody's choice: a block
+/// further out than the margin is predicted from one at its edge, whose
+/// every sample, its filter's taps too, lies past the picture's edge
+/// all the same.
+pub fn predict(reference: *const Reference, work: *Work, x: i32, y: i32, mv: [2]i32, width: u32, height: u32) struct { [*]const u8, usize } {
+    const source = quarters[@intCast((mv[1] & 3) * 4 + (mv[0] & 3))];
+    const at_x = @max(-margin, @min(reference.width + 2, x + (mv[0] >> 2)));
+    const at_y = @max(-margin, @min(reference.height + 2, y + (mv[1] >> 2)));
+    const first = reference.at(@intCast(source.first[0]), at_x + source.first[1], at_y + source.first[2]);
+    const second_place = source.second orelse return .{ first, reference.stride };
+    const second = reference.at(@intCast(second_place[0]), at_x + second_place[1], at_y + second_place[2]);
+    const stride = reference.stride;
+    switch (width) {
+        16 => meanRows(16, first, second, stride, &work.narrow, height),
+        8 => meanRows(8, first, second, stride, &work.narrow, height),
+        else => meanRows(4, first, second, stride, &work.narrow, height),
     }
-    return &work.narrow;
+    return .{ &work.narrow, most };
+}
+
+/// The rounded mean of two blocks' rows, `most` samples a row out.
+inline fn meanRows(comptime lanes: usize, first: [*]const u8, second: [*]const u8, stride: usize, out: *[most * most]u8, height: u32) void {
+    for (0..height) |row| {
+        const one: @Vector(lanes, u8) = (first + row * stride)[0..lanes].*;
+        const other: @Vector(lanes, u8) = (second + row * stride)[0..lanes].*;
+        const wide_one: @Vector(lanes, u16) = @intCast(one);
+        const wide_other: @Vector(lanes, u16) = @intCast(other);
+        const mean: @Vector(lanes, u8) = @intCast((wide_one + wide_other + @as(@Vector(lanes, u16), @splat(1))) >> @splat(1));
+        out[row * most ..][0..lanes].* = mean;
+    }
 }
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -228,39 +417,94 @@ fn texture(samples: []u8, width: usize, height: usize, shift_x: f64, shift_y: f6
     }
 }
 
+/// The decoder's own prediction of a block, into `out` (`most` a row).
+fn decoderPrediction(plane: Plane, x: i32, y: i32, mv: [2]i32, width: u32, height: u32, out: *[most * most]u8) void {
+    var filter: inter.Work = .{};
+    var wide: [most * most]u16 = undefined;
+    inter.luma(u8, &filter, plane, x + (mv[0] >> 2), y + (mv[1] >> 2), @intCast(mv[0] & 3), @intCast(mv[1] & 3), width, height, &wide, most, 255);
+    for (0..height) |row| {
+        for (0..width) |column| out[row * most + column] = @intCast(wide[row * most + column]);
+    }
+}
+
+const test_width = 64;
+const test_height = 48;
+
+/// A reference made from `picture`, in memory of the test allocator.
+fn testReference(picture: []const u8) !struct { Reference, []u8 } {
+    const memory = try testing.allocator.alloc(u8, Reference.bytesFor(test_width, test_height));
+    const reference = Reference.place(memory.ptr, test_width, test_height);
+    reference.fill(.{ .data = picture.ptr, .stride = test_width, .width = test_width, .height = test_height });
+    return .{ reference, memory };
+}
+
+test "the reference's planes predict every quarter position as the decoder does, inside the picture, past its edges and far out" {
+    var picture: [test_width * test_height]u8 = undefined;
+    texture(&picture, test_width, test_height, 0, 0);
+    const reference, const memory = try testReference(&picture);
+    defer testing.allocator.free(memory);
+    const plane: Plane = .{ .data = &picture, .stride = test_width, .width = test_width, .height = test_height };
+    var work: Work = .{};
+    var expected: [most * most]u8 = undefined;
+    // Blocks of each width at places inside, up to 16 samples past each
+    // edge with a quarter sample more, and further out than the margin,
+    // where P_Skip's vector may point.
+    const places = [_][2]i32{ .{ 24, 16 }, .{ -16, -16 }, .{ 56, 40 }, .{ -3, 30 }, .{ 40, -9 }, .{ 63, 47 }, .{ -100, 7 }, .{ 13, -77 }, .{ 300, 21 }, .{ 30, 250 }, .{ -41, 90 } };
+    for (places) |place| {
+        for ([_]u32{ 16, 8, 4 }) |size| {
+            for (0..16) |position| {
+                const mv: [2]i32 = .{ @intCast(position & 3), @intCast(position >> 2) };
+                const x = place[0];
+                const y = place[1];
+                decoderPrediction(plane, x, y, mv, size, size, &expected);
+                const made, const stride = predict(&reference, &work, x, y, mv, size, size);
+                for (0..size) |row| {
+                    for (0..size) |column| try testing.expectEqual(expected[row * most + column], made[row * stride + column]);
+                }
+            }
+        }
+    }
+}
+
 test "a block moved by whole, half and quarter samples is found where the interpolation puts it" {
-    const width = 64;
-    const height = 64;
-    var reference: [width * height]u8 = undefined;
-    texture(&reference, width, height, 0, 0);
-    const plane: Plane = .{ .data = &reference, .stride = width, .width = width, .height = height };
+    var picture: [test_width * test_height]u8 = undefined;
+    texture(&picture, test_width, test_height, 0, 0);
+    const reference, const memory = try testReference(&picture);
+    defer testing.allocator.free(memory);
+    const plane: Plane = .{ .data = &picture, .stride = test_width, .width = test_width, .height = test_height };
     var work: Work = .{};
     const rates = Rates.cavlc(false);
     // Each source is the decoder's own prediction at a vector: the search
-    // must come back to it, from a predicted vector elsewhere.
-    for ([_][2]i32{ .{ 0, 0 }, .{ 12, -8 }, .{ 6, 2 }, .{ -5, 7 }, .{ 25, 19 }, .{ -30, -3 } }) |truth| {
-        var source: [16 * 16]u8 = undefined;
-        const made = predict(plane, &work, 24, 24, truth, 16, 16);
-        for (0..16) |row| @memcpy(source[row * 16 ..][0..16], made[row * most ..][0..16]);
-        const limits = bounds(24, 24, 16, 16, width, height, 512);
-        const search: Search = .{
-            .plane = plane,
-            .source = &source,
-            .stride = 16,
-            .x = 24,
-            .y = 24,
-            .width = 16,
-            .height = 16,
-            .predicted = .{ 0, 0 },
-            .lambda = cost.lambda[20],
-            .rates = &rates,
-            .least = limits.least,
-            .most = limits.most,
-            .work = &work,
-        };
-        const found = find(&search, &.{});
-        try testing.expectEqual(truth, found.mv);
-        try testing.expectEqual(mvCost(&search, truth), found.cost);
+    // must come back to it, from a predicted vector elsewhere, however
+    // few steps it may take - and with the four points beside a half or
+    // quarter sample, wherever those lead: off a whole sample in one
+    // direction.
+    for ([_]Effort{ .{}, .{ .steps = 8 }, .{ .steps = 8, .sub_square = false } }) |effort| {
+        for ([_][2]i32{ .{ 0, 0 }, .{ 12, -8 }, .{ 6, 2 }, .{ -5, 7 }, .{ 25, 19 }, .{ -30, -3 }, .{ 14, -8 }, .{ -4, 21 } }) |truth| {
+            if (!effort.sub_square and truth[0] & 3 != 0 and truth[1] & 3 != 0) continue;
+            var made: [most * most]u8 = undefined;
+            decoderPrediction(plane, 24, 16, truth, 16, 16, &made);
+            const limits = bounds(24, 16, 16, 16, test_width, test_height, 512);
+            const search: Search = .{
+                .reference = &reference,
+                .source = &made,
+                .stride = most,
+                .x = 24,
+                .y = 16,
+                .width = 16,
+                .height = 16,
+                .predicted = .{ 0, 0 },
+                .lambda = cost.lambda[20],
+                .rates = &rates,
+                .least = limits.least,
+                .most = limits.most,
+                .effort = &effort,
+                .work = &work,
+            };
+            const found = find(&search, &.{});
+            try testing.expectEqual(truth, found.mv);
+            try testing.expectEqual(mvCost(&search, truth), found.cost);
+        }
     }
 }
 
@@ -268,11 +512,4 @@ test "bounds keep a block within a macroblock of the edge and the level's vertic
     const limits = bounds(0, 0, 16, 16, 176, 144, 256);
     try testing.expectEqual([2]i32{ -64, -64 }, limits.least);
     try testing.expectEqual([2]i32{ 176 * 4, 255 }, limits.most);
-    var samples: [4 * 4]u8 = undefined;
-    for (&samples, 0..) |*sample, at| sample.* = @intCast(at);
-    var window: [most * most]u8 = undefined;
-    const outside, const stride = block(.{ .data = &samples, .stride = 4, .width = 4, .height = 4 }, -2, 3, 2, 2, &window);
-    try testing.expectEqual(@as(usize, most), stride);
-    try testing.expectEqual(@as(u8, 12), outside[0]);
-    try testing.expectEqual(@as(u8, 12), outside[most + 1]);
 }

@@ -324,7 +324,11 @@ pub fn Deblock(comptime P: type) type {
             }
         }
 
-        fn macroblock(db: *const Db, mb_x: u32, mb_y: u32) void {
+        /// The edges of macroblock (`mb_x`, `mb_y`): its left and top
+        /// edges and those inside it, luma and chroma. Macroblocks that
+        /// share no samples may be filtered side by side: one once the
+        /// macroblock above and the one above right of it are.
+        pub fn macroblock(db: *const Db, mb_x: u32, mb_y: u32) void {
             const xy = mb_y * db.width + mb_x;
             const info = &db.infos[xy];
             if (info.slice < db.first_slice or info.filter == 1) return;

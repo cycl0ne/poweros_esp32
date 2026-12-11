@@ -5,9 +5,11 @@
 //! reconstructed as the decoder will reconstruct them.
 //!
 //! **The choice** (`choose`). One reference picture, list 0's first.
-//! The whole macroblock is searched first (motion.zig), then its four 8x8
-//! blocks, each sub-macroblock whole; only where the four cost less than
-//! the whole are 16x8 and 8x16 searched too, from the vectors found. Each
+//! The whole macroblock is searched first (motion.zig), then - where its
+//! cost is at least `Coding.split_least` - its four 8x8 blocks, each
+//! sub-macroblock whole; only where the four cost less than the whole
+//! are 16x8 and 8x16 searched too, from the vectors found. How far this
+//! goes is `Coding.shapes`, which the encoder's speed sets. Each
 //! partition's vector is predicted as the decoder predicts it - the
 //! neighbours' motion and the partitions before it, through ../mvpred.zig's
 //! `Tab` - and a partition's cost is the SATD of its prediction plus
@@ -24,9 +26,9 @@
 //! when the macroblock's score less than `keep_luma`. Where the picture
 //! has 8x8 transforms, luma takes them when the SA8D of its residual is
 //! less than the SATD, each 8x8 block's levels weighed whole. A
-//! macroblock left
-//! without levels at P_Skip's vector is P_Skip; `skip` makes one P_Skip
-//! whatever its residual, for a picture that must take next to no bits.
+//! macroblock left without levels at P_Skip's vector is P_Skip; `skip`
+//! makes one P_Skip whatever its residual, for a picture that must take
+//! next to no bits.
 
 const mbm = @import("../mb.zig");
 const mvpred = @import("../mvpred.zig");
@@ -51,8 +53,10 @@ pub const Coding = struct {
     /// their motion.
     rc: *const recon.Rc,
     ctx: *const mvpred.Ctx,
-    /// The reference picture's luma, and what the search works in.
-    plane: motion.Plane,
+    /// The reference picture's luma, how hard to search it, and what the
+    /// search works in.
+    reference: *const motion.Reference,
+    effort: *const motion.Effort,
     search: *motion.Work,
     /// The vertical range of vectors the stream's level allows, in
     /// quarter samples.
@@ -60,7 +64,18 @@ pub const Coding = struct {
     /// Vectors to start the searches from besides the neighbours': those
     /// of the picture before at and around the macroblock's place.
     hints: []const [2]i32,
+    /// The partitions searched.
+    shapes: Shapes = .all,
+    /// The whole macroblock's cost under which its 8x8 blocks are not
+    /// searched (0: they always are): where one vector predicts it well,
+    /// the bits of four seldom pay.
+    split_least: u32 = 0,
 };
+
+/// The partitions `choose` searches: the whole macroblock alone; its
+/// four 8x8 blocks too, and where those are worth it its halves; or its
+/// halves whatever the 8x8 blocks are worth.
+pub const Shapes = enum { whole, all, every };
 
 /// An inter macroblock's partitions and the vector of each.
 pub const Choice = struct {
@@ -134,9 +149,9 @@ fn searchOf(coding: *const Coding, tab: *const mvpred.Tab, part: Part) motion.Se
     const y: i32 = @intCast(d.mb_y * 16 + part.y * 4);
     const width = part.w * 4;
     const height = part.h * 4;
-    const limits = motion.bounds(x, y, width, height, coding.plane.width, coding.plane.height, coding.vertical);
+    const limits = motion.bounds(x, y, width, height, coding.reference.width, coding.reference.height, coding.vertical);
     return .{
-        .plane = coding.plane,
+        .reference = coding.reference,
         .source = source.planes[0] + @as(usize, @intCast(y)) * stride + @as(usize, @intCast(x)),
         .stride = stride,
         .x = x,
@@ -148,6 +163,7 @@ fn searchOf(coding: *const Coding, tab: *const mvpred.Tab, part: Part) motion.Se
         .rates = coding.shared.rates,
         .least = limits.least,
         .most = limits.most,
+        .effort = coding.effort,
         .work = coding.search,
     };
 }
@@ -220,9 +236,13 @@ pub fn choose(coding: *const Coding, skip_mv: [2]i32) Decision {
     // The four 8x8 blocks, from the whole's vector; and where they are
     // worth it, the halves from theirs.
     const around: [4][2]i32 = @splat(whole.mv[0]);
+    if (coding.shapes == .whole or whole.cost < coding.split_least) return decision;
     const quarters = searchShape(coding, &tab, .p8x8, &start, &around);
-    if (quarters.cost >= whole.cost) return decision;
-    decision.best = quarters;
+    if (quarters.cost < whole.cost) {
+        decision.best = quarters;
+    } else if (coding.shapes != .every) {
+        return decision;
+    }
     const rows: [4][2]i32 = .{ quarters.mv[0], quarters.mv[2], .{ 0, 0 }, .{ 0, 0 } };
     const halves_across = searchShape(coding, &tab, .p16x8, &start, &rows);
     if (halves_across.cost < decision.best.cost) decision.best = halves_across;

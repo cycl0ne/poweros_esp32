@@ -229,12 +229,18 @@ fn codeAll(sources: []const Frame, qp: u8, profile: h264.EncoderProfile) !Coded 
 
 /// `sources`, of `options`' size, coded with `options` as one stream.
 pub fn codeWith(sources: []const Frame, options: h264.EncoderOptions) !Coded {
+    return codeOn(sources, options, null);
+}
+
+/// `codeWith`, the macroblocks analysed on `cores` too when given.
+pub fn codeOn(sources: []const Frame, options: h264.EncoderOptions, cores: ?*const h264.Cores) !Coded {
     var ctx: u8 = 0;
     const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
     const width = options.width;
     const height = options.height;
     const enc = try h264.Encoder.create(env, options);
     defer enc.destroy();
+    if (cores) |given| try enc.useCores(given);
     var coded: Coded = .{};
     errdefer coded.free();
     coded.reconstructions = try allocator.alloc(Frame, sources.len);

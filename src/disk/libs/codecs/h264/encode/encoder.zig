@@ -22,34 +22,62 @@
 //!
 //! **A picture** is copied first, into planes whole macroblocks wide and
 //! high, its last column and row repeated into the rest; it may come in
-//! NV12 or I420. `begin` measures it for rate control (`measure`) and
-//! asks rate.zig for its QP. Its macroblocks are coded in raster order:
-//! in an I slice each by intra.zig; in a P slice each by inter.zig - its
-//! partitions and vectors chosen, P_Skip taken where it leaves nothing to
-//! code - unless intra.zig's coding of it costs less. The choices weigh
-//! the bits of the syntax they add by rates.zig: CAVLC's code lengths, or
-//! CABAC's bins with the contexts the last slice of the kind ended with.
-//! Each macroblock is written by layer.zig (CAVLC), a run of P_Skip
-//! macroblocks as the mb_skip_run before the next coded one, or by
-//! cabac_layer.zig (CABAC), each with its mb_skip_flag and
-//! end_of_slice_flag. A macroblock whose layer would take as many bits as
-//! its samples is sent as I_PCM: under CAVLC once it was written and
-//! found so, under CABAC once its bins were weighed so (`pcmWorth`). A
-//! macroblock is coded at its row's QP, which rate
-//! control may move from row to row; a macroblock that sends no
-//! mb_qp_delta keeps the QP before it, as the decoder does. Under an
+//! NV12 or I420. `begin` measures it for rate control (`measureRow`) and
+//! asks rate.zig for its QP. Each macroblock is analysed - its kind,
+//! prediction and levels chosen, its samples reconstructed - in an I
+//! slice by intra.zig; in a P slice by inter.zig - its partitions and
+//! vectors chosen, P_Skip taken where it leaves nothing to code - unless
+//! intra.zig's coding of it costs less. The choices weigh the bits of the
+//! syntax they add by rates.zig: CAVLC's code lengths, or CABAC's bins
+//! with the contexts the last slice of the kind ended with. A macroblock
+//! whose layer would take as many bits as its samples is sent as I_PCM:
+//! under CAVLC when, written on trial, it takes as many as I_PCM after
+//! the most alignment, under CABAC once its bins were weighed so
+//! (`pcmWorth`). The macroblocks are written in raster order by layer.zig
+//! (CAVLC), a run of P_Skip macroblocks as the mb_skip_run before the
+//! next coded one, or by cabac_layer.zig (CABAC), each with its
+//! mb_skip_flag and end_of_slice_flag. A macroblock is coded at its row's
+//! QP, which rate control may move from row to row; its mb_qp_delta is
+//! settled as it is written, against the macroblock written before, and
+//! one that sends none keeps that one's QP, as the decoder does. Under an
 //! average bit rate a picture that takes more than the decoder's buffer
 //! holds is coded again, coarser (`encode`). The encoder works through the
 //! decoder's own records: an `mbm.Dec` placed on each macroblock finds its
 //! neighbours, the `mbm.Mb` holds what the macroblock is as the decoder
 //! would read it, and each macroblock's `MbInfo` is kept as the decoder
-//! keeps it. Once all are coded the decoder's deblocking filter runs over
-//! the reconstruction, which is then the decoded picture and the next
-//! one's reference.
+//! keeps it. Once all are written the decoder's deblocking filter runs
+//! over the reconstruction, which is then the decoded picture and the
+//! next one's reference; its luma's half samples are worked out once for
+//! the motion search (motion.zig's `Reference`).
 //!
-//! Memory is the caller's (`Env`), all of it made when the encoder is: two
-//! pictures' samples - the one being coded and its reference, which swap
-//! - the source, and what is kept of each macroblock.
+//! **On every core.** The macroblocks are analysed on lanes (`Lane`): one
+//! on each core `useCores` offers, and the caller's. A lane takes the
+//! next row no lane has, and analyses each of its macroblocks once the
+//! row above is two macroblocks further - the neighbours above, above
+//! left and above right are then there, as they are in raster order. A
+//! macroblock analysed waits in a slot (`Slot`) to be written; whichever
+//! lane finds the next one in raster order analysed and no lane writing
+//! writes all it can, so the writing follows the analysis on whichever
+//! core is free, and a lane that must wait - for the row above, a free
+//! slot or its row's QP - writes meanwhile, or sleeps. Nothing a
+//! macroblock is analysed from depends on which lane takes it or when:
+//! the stream is the same on one core as on many. Where rate control
+//! moves the QP from row to row, a row's QP follows from the bits of the
+//! rows up to `row_lag` rows before it - an eighth of the picture's rows,
+//! from one to eight - so that many rows may be analysed ahead of the
+//! writing. The complexity, the deblocking filter (each macroblock once
+//! the row above is two further filtered) and the reference's planes are
+//! worked out on the lanes too, a row at a time (`eachRow`).
+//!
+//! **Speed** (`Options.speed`, `presets`) is how far the motion search
+//! looks, which partitions it searches, and whether Intra_4x4 is weighed
+//! in P pictures.
+//!
+//! Memory is the caller's (`Env`), all of it made when the encoder is (a
+//! lane's when `useCores` is called): two pictures' samples - the one
+//! being coded and its reference, which swap - the source, what is kept
+//! of each macroblock, the reference's planes, and each lane's work and
+//! the slots.
 
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
@@ -134,6 +162,39 @@ pub const Options = struct {
     /// Main and High written with CAVLC rather than CABAC: a little less
     /// work for some tenth more bits.
     cavlc: bool = false,
+    /// How much work a picture is worth, from 0, the least, to 3, the
+    /// most: how far the motion search looks, which partitions it tries,
+    /// whether Intra_4x4 is weighed in P pictures (`presets`).
+    speed: u2 = 2,
+};
+
+/// What each speed does.
+pub const Preset = struct {
+    search: motion.Effort,
+    shapes: inter.Shapes,
+    /// The 8x8 blocks searched only where the whole macroblock's SATD is
+    /// at least this many steps of the quantiser (0: everywhere).
+    split_steps: u16,
+    /// Intra_4x4 weighed in P pictures without 8x8 transforms: where
+    /// Intra_8x8 is weighed, Intra_4x4 in a P picture costs more work
+    /// than it saves bits.
+    nxn_in_p: bool,
+};
+
+/// Speed 0, the least work: the whole macroblock alone, searched a few
+/// steps out, then at the half and quarter samples beside the best
+/// rather than all around it; Intra_4x4 left to I pictures. 1: the 8x8
+/// blocks too where the whole is predicted poorly, and the halves where
+/// those are worth it; a farther search; Intra_4x4 in P pictures. 2: the
+/// 8x8 blocks tried more readily, farther still. 3: the 8x8 blocks and
+/// the halves everywhere, the farthest search. Each goes to the quarter
+/// sample: without, a stream takes about an eighth more bits for the
+/// same picture.
+pub const presets = [4]Preset{
+    .{ .search = .{ .steps = 8, .sub_square = false }, .shapes = .whole, .split_steps = 0, .nxn_in_p = false },
+    .{ .search = .{ .steps = 16 }, .shapes = .all, .split_steps = 64, .nxn_in_p = true },
+    .{ .search = .{ .steps = 24 }, .shapes = .all, .split_steps = 32, .nxn_in_p = true },
+    .{ .search = .{ .steps = 32 }, .shapes = .every, .split_steps = 0, .nxn_in_p = true },
 };
 
 /// The kind of a coded picture.
@@ -189,6 +250,71 @@ const header_room = 64;
 /// counts them with the slice's.
 const framing_bits = 40;
 
+/// What one lane of the analysis works in, its own, so that lanes work
+/// side by side: its place in the picture's macroblocks, the
+/// predictions weighed, the decoder's scratch, the search's samples.
+const Lane = struct {
+    dec: mbm.Dec = undefined,
+    work: intra.Work = .{},
+    scratch: recon.Scratch = .{},
+    search: motion.Work = .{},
+    /// A macroblock written on trial with CAVLC, to weigh it against
+    /// I_PCM.
+    trial: [trial_room]u8 = undefined,
+    /// The lane to `Cores`: a worker's number, or `workers` for the
+    /// caller's.
+    who: u32 = 0,
+    enc: *Encoder,
+};
+
+/// A macroblock analysed, to be written: what the layer writes, whether
+/// it is P_Skip, and the QP its levels were scaled with - its row's.
+const Slot = struct {
+    mb: mbm.Mb = .{},
+    levels: intra.Levels = .{},
+    skipped: bool = false,
+    qp: i32 = 0,
+};
+
+/// Work done a row of macroblocks at a time on every lane, outside a
+/// slice's coding (`eachRow`).
+const RowWork = enum {
+    /// The complexity of the picture taken, for an I or a P picture.
+    measure_i,
+    measure_p,
+    /// The deblocking filter: a macroblock once the row above is two
+    /// further.
+    filter,
+    /// The reference planes: the whole samples, then the half samples.
+    fill_whole,
+    fill_half,
+};
+
+/// A slice as it is coded: what the lanes share, and the writer's state.
+const Pass = struct {
+    p_slice: bool = false,
+    all_skip: bool = false,
+    ctx: mvpred.Ctx = undefined,
+    /// The next row a lane takes, the macroblocks written, whether a lane
+    /// writes, the rows whose QP is known, the lanes on other cores that
+    /// ended.
+    next_row: u32 = 0,
+    written: u32 = 0,
+    writing: bool = false,
+    qp_rows: u32 = 0,
+    lanes_ended: u32 = 0,
+    /// The writer's: CAVLC's bits and run of P_Skip, what it counted.
+    writer: Writer = undefined,
+    skip_run: u32 = 0,
+    coded: Coded = undefined,
+    qp_sum: u64 = 0,
+    step_sum: f64 = 0,
+    complexity_done: u64 = 0,
+    last_xy: u32 = 0,
+    /// The buffer ran out: nothing more is written.
+    failed: bool = false,
+};
+
 pub const Encoder = struct {
     env: Env,
     /// What the stream says: the parameter sets and the slice header,
@@ -229,12 +355,42 @@ pub const Encoder = struct {
     /// The number of the slice being coded, never given twice: a
     /// macroblock of an earlier picture is no neighbour.
     slice_id: u32 = 0,
+    /// The other cores, when there are any (`useCores`).
+    cores: ?*const common.Cores = null,
+    /// What the macroblocks are analysed with: a lane for each core, the
+    /// caller's last.
+    lanes: []Lane = &.{},
+    /// The macroblocks analysed and not yet written, each in the slot of
+    /// its number modulo their count: room for the rows the lanes work
+    /// on, and one more.
+    slots: []Slot = &.{},
+    /// Each row's macroblocks analysed so far, and its QP.
+    row_done: []u32 = &.{},
+    row_qps: []i32 = &.{},
+    /// Rows by which the QP of a row follows the bits written (rate.zig):
+    /// how far the lanes may work ahead of the writing when rate control
+    /// moves the QP from row to row.
+    row_lag: u32 = 1,
+    /// Each macroblock's QP as written.
+    qps: []i8 = &.{},
+    /// The slice as it is coded.
+    pass: Pass = .{},
+    /// Work done a row at a time (`eachRow`): what, the next row a lane
+    /// takes, the lanes on other cores that ended; the filter's records.
+    row_work: RowWork = .measure_i,
+    row_next: u32 = 0,
+    rows_ended: u32 = 0,
+    db: deblock.Db = undefined,
+    /// The macroblock being written, placed as the decoder places it.
     dec: mbm.Dec = undefined,
-    mb: mbm.Mb = .{},
-    levels: intra.Levels = .{},
-    work: intra.Work = .{},
-    scratch: recon.Scratch = .{},
-    search: motion.Work = .{},
+    /// The reference picture's luma with its half samples, made once a
+    /// picture is coded that a P picture follows; how hard to search it.
+    reference: motion.Reference = undefined,
+    reference_memory: ?[*]u8 = null,
+    reference_len: usize = 0,
+    effort: motion.Effort = .{},
+    /// What the speed asks for.
+    preset: Preset = presets[2],
     control: rate.Control,
     /// Pictures coded since the last IDR picture, and the IDR pictures
     /// coded: the next one's idr_pic_id.
@@ -286,6 +442,9 @@ pub const Encoder = struct {
                 .rows = options.row_qp,
             }),
         };
+        enc.row_lag = @max(1, @min(8, height_mbs / 8));
+        enc.preset = presets[options.speed];
+        enc.effort = enc.preset.search;
         enc.describe(options);
         enc.scales.init(&enc.pps.scaling.m4, &enc.pps.scaling.m8);
         enc.allocate() catch |failure| {
@@ -398,6 +557,17 @@ pub const Encoder = struct {
         enc.infos = env.slice(MbInfo, enc.width_mbs * enc.height_mbs) orelse return error.NoMemory;
         for (enc.infos) |*info| info.* = .{};
         enc.row_complexity = env.slice(u64, enc.height_mbs) orelse return error.NoMemory;
+        enc.row_done = env.slice(u32, enc.height_mbs) orelse return error.NoMemory;
+        enc.row_qps = env.slice(i32, enc.height_mbs) orelse return error.NoMemory;
+        enc.qps = env.slice(i8, enc.width_mbs * enc.height_mbs) orelse return error.NoMemory;
+        try enc.allocateLanes(1);
+        if (enc.gop > 1) {
+            const reference_len = motion.Reference.bytesFor(width, height);
+            const memory = env.alloc(env.ctx, reference_len, false) orelse return error.NoMemory;
+            enc.reference_memory = memory;
+            enc.reference_len = reference_len;
+            enc.reference = motion.Reference.place(memory, width, height);
+        }
     }
 
     pub fn destroy(enc: *Encoder) void {
@@ -406,9 +576,45 @@ pub const Encoder = struct {
             if (store.memory) |memory| env.free(env.ctx, memory, store.memory_len);
         }
         if (enc.source_len != 0) env.free(env.ctx, enc.source_memory, enc.source_len);
+        if (enc.reference_memory) |memory| env.free(env.ctx, memory, enc.reference_len);
         env.freeSlice(MbInfo, enc.infos);
         env.freeSlice(u64, enc.row_complexity);
+        env.freeSlice(u32, enc.row_done);
+        env.freeSlice(i32, enc.row_qps);
+        env.freeSlice(i8, enc.qps);
+        env.freeSlice(Lane, enc.lanes);
+        env.freeSlice(Slot, enc.slots);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
+    }
+
+    /// The macroblocks analysed on `cores` as well as on the caller's:
+    /// a lane for each, up to a lane a row. The stream is the same
+    /// whatever the cores. Before the first `begin`; on failure the
+    /// encoder stays on the caller's core.
+    pub fn useCores(enc: *Encoder, cores: *const common.Cores) Error!void {
+        const count = @min(cores.workers + 1, enc.height_mbs);
+        if (count < 2) return;
+        enc.allocateLanes(count) catch |failure| {
+            try enc.allocateLanes(1);
+            return failure;
+        };
+        enc.cores = cores;
+        for (enc.lanes[0 .. count - 1], 0..) |*lane, worker| lane.who = @intCast(worker);
+        enc.lanes[count - 1].who = cores.workers;
+    }
+
+    /// `count` lanes, and slots for them.
+    fn allocateLanes(enc: *Encoder, count: u32) Error!void {
+        const env = enc.env;
+        env.freeSlice(Lane, enc.lanes);
+        env.freeSlice(Slot, enc.slots);
+        enc.lanes = &.{};
+        enc.slots = &.{};
+        enc.cores = null;
+        enc.lanes = env.slice(Lane, count) orelse return error.NoMemory;
+        for (enc.lanes) |*lane| lane.* = .{ .enc = enc };
+        const total = enc.width_mbs * enc.height_mbs;
+        enc.slots = env.slice(Slot, @min(total, (count + 1) * enc.width_mbs)) orelse return error.NoMemory;
     }
 
     /// The bytes `encode` needs in `out` at most, the slice header's
@@ -440,7 +646,9 @@ pub const Encoder = struct {
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
         const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
-        const complexity = enc.measure(kind);
+        enc.eachRow(if (kind == .idr) .measure_i else .measure_p);
+        var complexity: u64 = 0;
+        for (enc.row_complexity) |row_complexity| complexity += row_complexity;
         const qp = enc.control.picture(if (kind == .idr) .i else .p, complexity, enc.width_mbs * enc.height_mbs, enc.height_mbs);
         const frame_num: u32 = if (kind == .idr) 0 else enc.frame_num;
         enc.slice = .{
@@ -486,6 +694,12 @@ pub const Encoder = struct {
             coded = try enc.codeSlice(plan, out, header_bits, all_skip);
         }
         enc.filter();
+        // The reference of the next picture, unless that is an IDR one.
+        const coded_since_idr = if (plan.kind == .idr) 1 else enc.since_idr + 1;
+        if (enc.reference_memory != null and coded_since_idr < enc.gop) {
+            enc.eachRow(.fill_whole);
+            enc.eachRow(.fill_half);
+        }
         enc.control.coded(coded.bits, coded.mean_step);
         if (enc.pps.cabac) {
             const index = @intFromBool(plan.kind == .p);
@@ -516,7 +730,19 @@ pub const Encoder = struct {
     fn codeSlice(enc: *Encoder, plan: Plan, out: []u8, header_bits: usize, all_skip: bool) Error!Attempt {
         enc.slice_id += 1;
         const store = &enc.stores[enc.current];
-        enc.dec = .{
+        const p_slice = plan.kind == .p;
+        const reference = &enc.stores[enc.current ^ 1];
+        enc.lists[0][0] = if (p_slice) .{ .store = reference, .structure = 3 } else .{};
+        const pass = &enc.pass;
+        pass.* = .{
+            .p_slice = p_slice,
+            .all_skip = all_skip,
+            .ctx = .{ .lists = &enc.lists, .cur = store, .structure = 3 },
+            .writer = Writer.after(out, header_bits),
+            .coded = .{ .kind = plan.kind, .bytes = 0, .data_bits = 0, .qp = enc.slice.qp, .mean_qp = 0 },
+            .last_xy = enc.width_mbs * enc.height_mbs - 1,
+        };
+        const dec: mbm.Dec = .{
             .sps = &enc.sps,
             .pps = &enc.pps,
             .hdr = &enc.slice,
@@ -529,165 +755,364 @@ pub const Encoder = struct {
             .slice_id = enc.slice_id,
             .scales = &enc.scales,
         };
-        const d = &enc.dec;
-        d.qp = enc.slice.qp;
-        const p_slice = plan.kind == .p;
-        const reference = &enc.stores[enc.current ^ 1];
-        enc.lists[0][0] = if (p_slice) .{ .store = reference, .structure = 3 } else .{};
-        const ctx: mvpred.Ctx = .{ .lists = &enc.lists, .cur = store, .structure = 3 };
-        const rc: recon.Rc = .{ .store = store, .scratch = &enc.scratch, .mv = &ctx, .hdr = &enc.slice, .depth_y = 8, .depth_c = 8 };
-        const plane: motion.Plane = .{
-            .data = reference.planes[0],
-            .stride = reference.stride[0],
-            .width = @intCast(reference.width[0]),
-            .height = @intCast(reference.height[0]),
-        };
-        var coded: Coded = .{ .kind = plan.kind, .bytes = 0, .data_bits = 0, .qp = enc.slice.qp, .mean_qp = 0 };
-        var qp_sum: u64 = 0;
-        var step_sum: f64 = 0;
-        var complexity_done: u64 = 0;
-        var skip_run: u32 = 0;
-        var writer = Writer.after(out, header_bits);
-        const use_cabac = enc.pps.cabac;
+        enc.dec = dec;
+        enc.dec.qp = enc.slice.qp;
+        for (enc.lanes) |*lane| lane.dec = dec;
         const coder = &enc.coder;
         const kind_index = @intFromBool(p_slice);
-        if (use_cabac) {
+        if (enc.pps.cabac) {
             // cabac_alignment_one_bit up to the byte.
+            const writer = &pass.writer;
             while (!writer.byteAligned()) writer.flag(true);
             writer.flush();
             if (writer.overflow) return error.NoRoom;
             coder.engine = cabac.Engine.init(out, writer.position() / 8);
             cabac.initContexts(&coder.ctx, !p_slice, enc.slice.cabac_init_idc, enc.slice.qp);
             if (!enc.contexts_known[kind_index]) enc.contexts[kind_index] = coder.ctx;
-            d.last_dqp = false;
+            enc.dec.last_dqp = false;
             enc.rates = Rates.ofContexts(&enc.contexts[kind_index], !p_slice);
         } else {
             enc.rates = Rates.cavlc(!p_slice);
         }
-        const last_xy = enc.width_mbs * enc.height_mbs - 1;
-        for (0..enc.height_mbs) |mb_y| {
-            const position = if (use_cabac) coder.engine.position() else writer.position();
-            const qp = enc.control.row(@intCast(mb_y), complexity_done, position + framing_bits);
-            complexity_done += enc.row_complexity[mb_y];
-            for (0..enc.width_mbs) |mb_x| {
-                d.mb_x = @intCast(mb_x);
-                d.mb_y = @intCast(mb_y);
-                d.xy = d.mb_y * enc.width_mbs + d.mb_x;
-                d.field = false;
-                const starts = enc.hints(d.xy);
-                d.neighbours();
-                const coding: intra.Coding = .{
-                    .dec = d,
-                    .mb = &enc.mb,
-                    .store = store,
-                    .source = &enc.source,
-                    .scales = &enc.scales,
-                    .levels = &enc.levels,
-                    .work = &enc.work,
-                    .qp = qp,
-                    .rates = &enc.rates,
-                };
-                const m = &enc.mb;
-                var out_motion: mvpred.Out = .{};
-                var skipped = false;
-                if (p_slice) {
-                    const inter_coding: inter.Coding = .{
-                        .shared = &coding,
-                        .rc = &rc,
-                        .ctx = &ctx,
-                        .plane = plane,
-                        .search = &enc.search,
-                        .vertical = enc.vertical,
-                        .hints = starts.slice(),
-                    };
-                    if (all_skip) {
-                        inter.skip(&inter_coding, &out_motion);
-                        skipped = true;
-                    } else {
-                        skipped = codeP(&inter_coding, &out_motion);
-                    }
-                } else {
-                    _ = intra.code(&coding);
-                }
-                if (m.kind != .i16x16 and m.kind != .ipcm and m.cbp == 0) {
-                    // No mb_qp_delta: the QP stays the one before.
-                    m.qp = d.qp;
-                    m.qp_delta = 0;
-                }
-                if (use_cabac) {
-                    if (p_slice) CabacLayer(cabac.Coder).skipFlag(coder, d, skipped);
-                    if (skipped) {
-                        coded.skipped += 1;
-                    } else {
-                        if (enc.pcmWorth(d, !p_slice)) {
-                            intra.pcm(&coding);
-                            try enc.writePcmCabac(d, !p_slice);
-                        } else {
-                            CabacLayer(cabac.Coder).macroblock(coder, d, m, &enc.levels, 1, !p_slice);
-                        }
-                        if (m.kind == .inter) coded.inter += 1 else coded.intra += 1;
-                    }
-                    d.last_dqp = !skipped and m.kind != .ipcm and (m.cbp != 0 or m.kind == .i16x16) and m.qp_delta != 0;
-                    CabacLayer(cabac.Coder).endOfSlice(coder, d.xy == last_xy);
-                } else if (skipped) {
-                    skip_run += 1;
-                    coded.skipped += 1;
-                } else {
-                    if (p_slice) {
-                        writer.ue(skip_run);
-                        skip_run = 0;
-                    }
-                    const mark = writer;
-                    if (m.kind == .inter) {
-                        layer.writeInter(&writer, d, m, &enc.levels, 1);
-                        coded.inter += 1;
-                    } else {
-                        layer.write(&writer, d, m, &enc.levels, if (p_slice) layer.intra_in_p else layer.intra_in_i);
-                        coded.intra += 1;
-                    }
-                    if (writer.position() - mark.position() >= layer.pcmBits(mark.position())) {
-                        writer = mark;
-                        intra.pcm(&coding);
-                        layer.writePcm(&writer, d, &enc.source, if (p_slice) layer.intra_in_p else layer.intra_in_i);
-                        if (m.kind == .inter) {
-                            coded.inter -= 1;
-                            coded.intra += 1;
-                        }
-                    }
-                }
-                enc.keep(d, &ctx, &out_motion);
-                d.qp = enc.mb.qp;
-                // The QP the macroblock's levels were scaled with; I_PCM's
-                // and those without levels count at the row's.
-                qp_sum += @intCast(qp);
-                step_sum += rate.qstep(@floatFromInt(qp));
-            }
-            if (writer.overflow or (use_cabac and coder.engine.overflow)) return error.NoRoom;
+        // The rows' QPs: the first `row_lag` rows' the picture's, each
+        // after them as rate control finds it once the rows `row_lag`
+        // before it are written.
+        @memset(enc.row_done, 0);
+        const first_qp = enc.control.row(0, 0, 0);
+        @memset(enc.row_qps, first_qp);
+        pass.qp_rows = if (enc.control.settings.rows) @min(enc.height_mbs, enc.row_lag) else enc.height_mbs;
+
+        enc.analyseAll();
+        if (pass.failed) return error.NoRoom;
+
+        // The QPs the macroblocks ended with, for the deblocking filter:
+        // those without an mb_qp_delta took the one before.
+        for (enc.infos, enc.qps) |*info, qp| {
+            if (info.flags & common.F_PCM != 0) continue;
+            info.qp = qp;
+            info.qpc = .{
+                @intCast(mbm.chromaQp(qp, enc.pps.chroma_qp_offset[0], 0)),
+                @intCast(mbm.chromaQp(qp, enc.pps.chroma_qp_offset[1], 0)),
+            };
         }
+        var coded = pass.coded;
         var len: usize = undefined;
-        if (use_cabac) {
+        if (enc.pps.cabac) {
             // The last end_of_slice_flag ended the code, its stop bit and
             // the alignment with it.
             len = try enc.zeroWords(out, coder.engine.at);
         } else {
-            if (skip_run > 0) writer.ue(skip_run);
+            const writer = &pass.writer;
+            if (pass.skip_run > 0) writer.ue(pass.skip_run);
             len = writer.finish();
             if (writer.overflow) return error.NoRoom;
         }
         const mbs: f64 = @floatFromInt(enc.width_mbs * enc.height_mbs);
         coded.bytes = len;
         coded.data_bits = len * 8 - header_bits;
-        coded.mean_qp = @as(f64, @floatFromInt(qp_sum)) / mbs;
-        return .{ .made = coded, .bits = len * 8 + framing_bits, .mean_step = step_sum / mbs };
+        coded.mean_qp = @as(f64, @floatFromInt(pass.qp_sum)) / mbs;
+        return .{ .made = coded, .bits = len * 8 + framing_bits, .mean_step = pass.step_sum / mbs };
     }
 
-    /// Whether the macroblock just coded at `d`'s place is better sent as
-    /// I_PCM under CABAC: whether its bins, weighed with the contexts the
-    /// last slice of its kind ended with, take more bits than I_PCM.
-    fn pcmWorth(enc: *Encoder, d: *const mbm.Dec, intra_slice: bool) bool {
-        var estimate: cabac.Estimate = .{ .ctx = &enc.contexts[@intFromBool(!intra_slice)] };
-        CabacLayer(cabac.Estimate).macroblock(&estimate, d, &enc.mb, &enc.levels, 1, intra_slice);
-        return estimate.bits >= (384 * 8 + pcm_cabac_bits) * cabac.unit;
+    /// Every macroblock of the slice analysed and written: by the lanes,
+    /// on the other cores and on the caller's, each taking the next row
+    /// not taken; the writing by whichever lane finds the next macroblock
+    /// in raster order analysed and nobody writing.
+    fn analyseAll(enc: *Encoder) void {
+        const pass = &enc.pass;
+        const used: u32 = @intCast(@min(enc.lanes.len, enc.height_mbs));
+        const own = &enc.lanes[enc.lanes.len - 1];
+        if (enc.cores) |cores| {
+            for (enc.lanes[0 .. used - 1]) |*lane| cores.run(cores.ctx, lane.who, laneJob, lane);
+        }
+        enc.runLane(own);
+        // The other lanes' rows, and what they leave to write.
+        const total = enc.width_mbs * enc.height_mbs;
+        while (true) {
+            const ended = @atomicLoad(u32, &pass.lanes_ended, .acquire) == used - 1;
+            if (ended and @atomicLoad(u32, &pass.written, .acquire) == total) break;
+            if (enc.tryWrite()) continue;
+            const cores = enc.cores orelse continue;
+            cores.arm(cores.ctx, own.who);
+            if (@atomicLoad(u32, &pass.lanes_ended, .acquire) == used - 1 and @atomicLoad(u32, &pass.written, .acquire) == total) break;
+            if (enc.writable()) continue;
+            cores.sleep(cores.ctx, own.who);
+        }
+    }
+
+    /// A lane on another core.
+    fn laneJob(arg: *anyopaque) void {
+        const lane: *Lane = @ptrCast(@alignCast(arg));
+        const enc = lane.enc;
+        const cores = enc.cores.?;
+        enc.runLane(lane);
+        // The encoder is the caller's again once the count says so.
+        _ = @atomicRmw(u32, &enc.pass.lanes_ended, .Add, 1, .acq_rel);
+        cores.wake(cores.ctx);
+    }
+
+    /// A lane's rows, one after the other until none are left: each
+    /// macroblock once the row above is two macroblocks ahead - its
+    /// neighbours above and above right are then there - and once its
+    /// slot is written, its row's QP known.
+    fn runLane(enc: *Encoder, lane: *Lane) void {
+        const pass = &enc.pass;
+        const width = enc.width_mbs;
+        while (true) {
+            const row = @atomicRmw(u32, &pass.next_row, .Add, 1, .monotonic);
+            if (row >= enc.height_mbs) return;
+            enc.waitFor(lane, .qp, row, 0);
+            const qp = enc.row_qps[row];
+            for (0..width) |column| {
+                const mb_x: u32 = @intCast(column);
+                if (row > 0) enc.waitFor(lane, .above, row - 1, @min(width, mb_x + 2));
+                const xy = row * width + mb_x;
+                if (xy >= enc.slots.len) enc.waitFor(lane, .slot, xy + 1 - @as(u32, @intCast(enc.slots.len)), 0);
+                enc.analyse(lane, mb_x, row, qp);
+                @atomicStore(u32, &enc.row_done[row], mb_x + 1, .release);
+                if (enc.cores) |cores| cores.wake(cores.ctx);
+                _ = enc.tryWrite();
+            }
+        }
+    }
+
+    /// What a lane waits for.
+    const Wait = enum {
+        /// Row `row`'s QP.
+        qp,
+        /// `count` macroblocks of row `row` analysed.
+        above,
+        /// `row` macroblocks written: a slot free.
+        slot,
+    };
+
+    fn ready(enc: *Encoder, what: Wait, row: u32, count: u32) bool {
+        const pass = &enc.pass;
+        return switch (what) {
+            .qp => @atomicLoad(u32, &pass.qp_rows, .acquire) > row,
+            .above => @atomicLoad(u32, &enc.row_done[row], .acquire) >= count,
+            .slot => @atomicLoad(u32, &pass.written, .acquire) >= row,
+        };
+    }
+
+    /// Until `ready` says so: writing meanwhile what may be written, and
+    /// asleep when nothing may.
+    fn waitFor(enc: *Encoder, lane: *const Lane, what: Wait, row: u32, count: u32) void {
+        while (!enc.ready(what, row, count)) {
+            if (enc.tryWrite()) continue;
+            const cores = enc.cores orelse continue;
+            cores.arm(cores.ctx, lane.who);
+            if (enc.ready(what, row, count) or enc.writable()) continue;
+            cores.sleep(cores.ctx, lane.who);
+        }
+    }
+
+    /// Whether the next macroblock to write is analysed and nobody
+    /// writes.
+    fn writable(enc: *Encoder) bool {
+        const pass = &enc.pass;
+        if (@atomicLoad(bool, &pass.writing, .acquire)) return false;
+        return enc.analysed(@atomicLoad(u32, &pass.written, .acquire));
+    }
+
+    fn analysed(enc: *Encoder, xy: u32) bool {
+        if (xy >= enc.width_mbs * enc.height_mbs) return false;
+        return @atomicLoad(u32, &enc.row_done[xy / enc.width_mbs], .acquire) > xy % enc.width_mbs;
+    }
+
+    /// The macroblocks analysed and not yet written, written in raster
+    /// order, unless another lane writes: whether any were.
+    fn tryWrite(enc: *Encoder) bool {
+        const pass = &enc.pass;
+        var wrote = false;
+        while (true) {
+            if (@cmpxchgStrong(bool, &pass.writing, false, true, .acquire, .monotonic) != null) return wrote;
+            var xy = @atomicLoad(u32, &pass.written, .monotonic);
+            const first = xy;
+            while (enc.analysed(xy)) : (xy += 1) {
+                enc.write(xy);
+                @atomicStore(u32, &pass.written, xy + 1, .release);
+            }
+            @atomicStore(bool, &pass.writing, false, .release);
+            if (xy != first) {
+                wrote = true;
+                if (enc.cores) |cores| cores.wake(cores.ctx);
+            }
+            // Analysed after the look, by a lane that found us writing.
+            if (!enc.analysed(xy)) return wrote;
+        }
+    }
+
+    /// Macroblock `mb_x`, `mb_y` analysed by `lane` at `qp` - its kind,
+    /// prediction and levels chosen, its samples reconstructed, what the
+    /// decoder keeps of it kept - into its slot.
+    fn analyse(enc: *Encoder, lane: *Lane, mb_x: u32, mb_y: u32, qp: i32) void {
+        const pass = &enc.pass;
+        const d = &lane.dec;
+        d.mb_x = mb_x;
+        d.mb_y = mb_y;
+        d.xy = mb_y * enc.width_mbs + mb_x;
+        d.field = false;
+        // mb_qp_delta is settled as the macroblock is written: here the
+        // QP before is the row's.
+        d.qp = qp;
+        const starts = enc.hints(d.xy);
+        d.neighbours();
+        const slot = &enc.slots[d.xy % enc.slots.len];
+        const store = &enc.stores[enc.current];
+        const coding: intra.Coding = .{
+            .dec = d,
+            .mb = &slot.mb,
+            .store = store,
+            .source = &enc.source,
+            .scales = &enc.scales,
+            .levels = &slot.levels,
+            .work = &lane.work,
+            .qp = qp,
+            .rates = &enc.rates,
+            .nxn = !pass.p_slice or (enc.preset.nxn_in_p and !enc.pps.transform_8x8),
+        };
+        const m = &slot.mb;
+        var out_motion: mvpred.Out = .{};
+        var skipped = false;
+        if (pass.p_slice) {
+            const rc: recon.Rc = .{ .store = store, .scratch = &lane.scratch, .mv = &pass.ctx, .hdr = &enc.slice, .depth_y = 8, .depth_c = 8 };
+            const inter_coding: inter.Coding = .{
+                .shared = &coding,
+                .rc = &rc,
+                .ctx = &pass.ctx,
+                .reference = &enc.reference,
+                .effort = &enc.effort,
+                .search = &lane.search,
+                .vertical = enc.vertical,
+                .hints = starts.slice(),
+                .shapes = enc.preset.shapes,
+                .split_least = if (enc.preset.split_steps == 0) 0 else @intFromFloat(@as(f64, @floatFromInt(enc.preset.split_steps)) * 16 * rate.qstep(@floatFromInt(qp))),
+            };
+            if (pass.all_skip) {
+                inter.skip(&inter_coding, &out_motion);
+                skipped = true;
+            } else {
+                skipped = codeP(&inter_coding, &out_motion);
+            }
+        } else {
+            _ = intra.code(&coding);
+        }
+        if (!skipped and enc.pcmWorth(lane, m, &slot.levels, !pass.p_slice)) intra.pcm(&coding);
+        slot.skipped = skipped;
+        slot.qp = qp;
+        enc.keep(d, m, &pass.ctx, &out_motion);
+    }
+
+    /// Macroblock `xy`, analysed, written: its QP settled against the one
+    /// before, then its syntax; at a row's end the QP of the row
+    /// `row_lag` further down.
+    fn write(enc: *Encoder, xy: u32) void {
+        const pass = &enc.pass;
+        const d = &enc.dec;
+        const width = enc.width_mbs;
+        d.mb_x = xy % width;
+        d.mb_y = xy / width;
+        d.xy = xy;
+        d.field = false;
+        d.neighbours();
+        const slot = &enc.slots[xy % enc.slots.len];
+        const m = &slot.mb;
+        const skipped = slot.skipped;
+        if (skipped or m.kind == .ipcm or (m.kind != .i16x16 and m.cbp == 0)) {
+            // No mb_qp_delta: the QP stays the one before.
+            m.qp = d.qp;
+            m.qp_delta = 0;
+        } else {
+            m.qp_delta = intra.qpDelta(m.qp, d.qp);
+        }
+        const intra_slice = !pass.p_slice;
+        const coded = &pass.coded;
+        if (pass.failed) {
+            // Nothing more is written; the lanes finish all the same.
+        } else if (enc.pps.cabac) {
+            const coder = &enc.coder;
+            if (pass.p_slice) CabacLayer(cabac.Coder).skipFlag(coder, d, skipped);
+            if (skipped) {
+                coded.skipped += 1;
+            } else {
+                if (m.kind == .ipcm) {
+                    enc.writePcmCabac(d, intra_slice) catch {
+                        pass.failed = true;
+                    };
+                } else {
+                    CabacLayer(cabac.Coder).macroblock(coder, d, m, &slot.levels, 1, intra_slice);
+                }
+                if (m.kind == .inter) coded.inter += 1 else coded.intra += 1;
+            }
+            d.last_dqp = !skipped and m.kind != .ipcm and (m.cbp != 0 or m.kind == .i16x16) and m.qp_delta != 0;
+            CabacLayer(cabac.Coder).endOfSlice(coder, xy == pass.last_xy);
+        } else if (skipped) {
+            pass.skip_run += 1;
+            coded.skipped += 1;
+        } else {
+            const writer = &pass.writer;
+            const first_intra = if (pass.p_slice) layer.intra_in_p else layer.intra_in_i;
+            if (pass.p_slice) {
+                writer.ue(pass.skip_run);
+                pass.skip_run = 0;
+            }
+            if (m.kind == .ipcm) {
+                layer.writePcm(writer, d, &enc.source, first_intra);
+                coded.intra += 1;
+            } else if (m.kind == .inter) {
+                layer.writeInter(writer, d, m, &slot.levels, 1);
+                coded.inter += 1;
+            } else {
+                layer.write(writer, d, m, &slot.levels, first_intra);
+                coded.intra += 1;
+            }
+        }
+        enc.qps[xy] = @intCast(m.qp);
+        d.qp = m.qp;
+        // The QP the macroblock's levels were scaled with; I_PCM's and
+        // those without levels count at the row's.
+        pass.qp_sum += @intCast(slot.qp);
+        pass.step_sum += rate.qstep(@floatFromInt(slot.qp));
+        if (d.mb_x + 1 < width) return;
+
+        // A row's end.
+        const row = d.mb_y;
+        const position = if (enc.pps.cabac) enc.coder.engine.position() else pass.writer.position();
+        if (pass.writer.overflow or (enc.pps.cabac and enc.coder.engine.overflow)) pass.failed = true;
+        pass.complexity_done += enc.row_complexity[row];
+        const next = row + enc.row_lag;
+        if (enc.control.settings.rows and next < enc.height_mbs) {
+            enc.row_qps[next] = enc.control.row(row + 1, pass.complexity_done, position + framing_bits);
+            @atomicStore(u32, &pass.qp_rows, next + 1, .release);
+        }
+    }
+
+    /// Whether the macroblock just analysed in `m` and `levels` is better
+    /// sent as I_PCM. Under CABAC: whether its bins, weighed with the
+    /// contexts the last slice of its kind ended with, take more bits than
+    /// I_PCM. Under CAVLC: whether it takes as many bits as I_PCM does
+    /// after the most alignment, written on trial - unless it has fewer
+    /// than 48 levels (fewer than 24 in its blocks, its DCs adding 24 at
+    /// most), which cannot: a level with its run takes at most 39 bits,
+    /// a block's other syntax 28, the macroblock's own fields 300.
+    fn pcmWorth(enc: *Encoder, lane: *Lane, m: *const mbm.Mb, levels: *const intra.Levels, intra_slice: bool) bool {
+        const d = &lane.dec;
+        if (enc.pps.cabac) {
+            var estimate: cabac.Estimate = .{ .ctx = &enc.contexts[@intFromBool(!intra_slice)] };
+            CabacLayer(cabac.Estimate).macroblock(&estimate, d, m, levels, 1, intra_slice);
+            return estimate.bits >= (384 * 8 + pcm_cabac_bits) * cabac.unit;
+        }
+        var in_blocks: u32 = 0;
+        for (m.nnz) |count| in_blocks += count;
+        if (in_blocks < 24) return false;
+        var writer = Writer.after(&lane.trial, 0);
+        if (m.kind == .inter) {
+            layer.writeInter(&writer, d, m, levels, 1);
+        } else {
+            layer.write(&writer, d, m, levels, if (intra_slice) layer.intra_in_i else layer.intra_in_p);
+        }
+        return writer.position() >= layer.pcmBits(0);
     }
 
     /// An I_PCM macroblock under CABAC: its mb_type, which ends the
@@ -729,11 +1154,11 @@ pub const Encoder = struct {
 
     /// The macroblock of a P slice coded: P_Skip where its prediction
     /// costs no more than the best vector's and leaves nothing to code;
-    /// else intra where Intra_16x16 promises to be near the best
-    /// partitions' cost and intra.zig's coding then costs less; else the
-    /// best partitions, which are P_Skip after all when they leave nothing
-    /// to code at its vector. Whether it is P_Skip; an inter macroblock's
-    /// motion in `out`.
+    /// else intra where Intra_16x16 promises to be within an eighth of the
+    /// best partitions' cost and intra.zig's coding then costs less; else
+    /// the best partitions, which are P_Skip after all when they leave
+    /// nothing to code at its vector. Whether it is P_Skip; an inter
+    /// macroblock's motion in `out`.
     fn codeP(coding: *const inter.Coding, out: *mvpred.Out) bool {
         const skip_mv = inter.skipVector(coding);
         const decision = inter.choose(coding, skip_mv);
@@ -752,14 +1177,18 @@ pub const Encoder = struct {
 
     /// Vectors to start the search of macroblock `xy` from: those the
     /// picture before had at its place, right of it and below it, where
-    /// they were inter.
+    /// they were inter. None of those places is coded yet while this one
+    /// is - the lane of the row below keeps two macroblocks behind - but
+    /// the place after a row's last is the next row's first, which may
+    /// be, and is left out.
     fn hints(enc: *const Encoder, xy: u32) Hints {
         var found: Hints = .{};
         if (enc.slice_id < 2) return found;
         const before = enc.slice_id - 1;
+        const last_column = (xy + 1) % enc.width_mbs == 0;
         const places = [_]u32{ xy, xy + 1, xy + enc.width_mbs };
-        for (places) |place| {
-            if (place >= enc.infos.len) continue;
+        for (places, 0..) |place, index| {
+            if (place >= enc.infos.len or (index == 1 and last_column)) continue;
             const info = &enc.infos[place];
             if (info.slice != before or info.flags & common.F_INTRA != 0 or info.ref[0][0] < 0) continue;
             found.add(.{ info.mv[0][0][0], info.mv[0][0][1] });
@@ -781,23 +1210,98 @@ pub const Encoder = struct {
         }
     };
 
-    /// The complexity of the picture taken for `kind`, which rate control
-    /// weighs: each macroblock's SATD against its own mean - what an intra
-    /// prediction leaves at worst - and for a P picture also against the
-    /// reference at no motion and at the motion the macroblock there had,
-    /// the least of them; by row into `row_complexity`, and their sum.
-    fn measure(enc: *Encoder, kind: Kind) u64 {
+    /// `work` done on every lane, a row of macroblocks at a time.
+    fn eachRow(enc: *Encoder, work: RowWork) void {
+        enc.row_work = work;
+        enc.row_next = 0;
+        enc.rows_ended = 0;
+        if (work == .filter) {
+            @memset(enc.row_done, 0);
+            enc.db = .{
+                .store = &enc.stores[enc.current],
+                .infos = enc.infos,
+                .width = enc.width_mbs,
+                .rows = enc.height_mbs,
+                .mbaff = false,
+                .field_pic = false,
+                .bottom = false,
+                .first_slice = enc.slice_id,
+                .cat = 1,
+                .mbh_c = 8,
+                .depth_y = 8,
+                .depth_c = 8,
+            };
+        }
+        const used: u32 = @intCast(@min(enc.lanes.len, enc.height_mbs));
+        const own = &enc.lanes[enc.lanes.len - 1];
+        if (enc.cores) |cores| {
+            for (enc.lanes[0 .. used - 1]) |*lane| cores.run(cores.ctx, lane.who, rowJob, lane);
+        }
+        enc.runRows(own);
+        const cores = enc.cores orelse return;
+        while (@atomicLoad(u32, &enc.rows_ended, .acquire) != used - 1) {
+            cores.arm(cores.ctx, own.who);
+            if (@atomicLoad(u32, &enc.rows_ended, .acquire) == used - 1) break;
+            cores.sleep(cores.ctx, own.who);
+        }
+    }
+
+    /// `eachRow`'s work on another core.
+    fn rowJob(arg: *anyopaque) void {
+        const lane: *Lane = @ptrCast(@alignCast(arg));
+        const enc = lane.enc;
+        const cores = enc.cores.?;
+        enc.runRows(lane);
+        _ = @atomicRmw(u32, &enc.rows_ended, .Add, 1, .acq_rel);
+        cores.wake(cores.ctx);
+    }
+
+    /// A lane's rows of `row_work`, one after the other until none are
+    /// left.
+    fn runRows(enc: *Encoder, lane: *const Lane) void {
+        const store = &enc.stores[enc.current];
+        const plane: motion.Plane = .{ .data = store.planes[0], .stride = store.stride[0], .width = @intCast(store.width[0]), .height = @intCast(store.height[0]) };
+        while (true) {
+            const row = @atomicRmw(u32, &enc.row_next, .Add, 1, .monotonic);
+            if (row >= enc.height_mbs) return;
+            switch (enc.row_work) {
+                .measure_i => enc.row_complexity[row] = enc.measureRow(row, .idr),
+                .measure_p => enc.row_complexity[row] = enc.measureRow(row, .p),
+                .fill_whole => enc.reference.fillWhole(plane, row),
+                .fill_half => enc.reference.fillHalf(row),
+                .filter => {
+                    const width = enc.width_mbs;
+                    for (0..width) |column| {
+                        const mb_x: u32 = @intCast(column);
+                        if (row > 0) enc.waitRow(lane, row - 1, @min(width, mb_x + 2));
+                        deblock.Deblock(u8).macroblock(&enc.db, mb_x, row);
+                        @atomicStore(u32, &enc.row_done[row], mb_x + 1, .release);
+                        if (enc.cores) |cores| cores.wake(cores.ctx);
+                    }
+                },
+            }
+        }
+    }
+
+    /// Until `count` macroblocks of row `row` are filtered.
+    fn waitRow(enc: *Encoder, lane: *const Lane, row: u32, count: u32) void {
+        while (@atomicLoad(u32, &enc.row_done[row], .acquire) < count) {
+            const cores = enc.cores orelse continue;
+            cores.arm(cores.ctx, lane.who);
+            if (@atomicLoad(u32, &enc.row_done[row], .acquire) >= count) return;
+            cores.sleep(cores.ctx, lane.who);
+        }
+    }
+
+    /// The complexity of row `mb_y` of the picture taken for `kind`, which
+    /// rate control weighs: each macroblock's SATD against its own mean -
+    /// what an intra prediction leaves at worst - and for a P picture also
+    /// against the reference at no motion and at the motion the
+    /// macroblock there had, the least of them.
+    fn measureRow(enc: *const Encoder, mb_y: usize, kind: Kind) u64 {
         const stride = enc.source.stride[0];
-        const reference = &enc.stores[enc.current ^ 1];
-        const plane: motion.Plane = .{
-            .data = reference.planes[0],
-            .stride = reference.stride[0],
-            .width = @intCast(reference.width[0]),
-            .height = @intCast(reference.height[0]),
-        };
         const before = enc.slice_id;
-        var total: u64 = 0;
-        for (0..enc.height_mbs) |mb_y| {
+        {
             var row_total: u64 = 0;
             for (0..enc.width_mbs) |mb_x| {
                 const source = enc.source.planes[0] + mb_y * 16 * stride + mb_x * 16;
@@ -814,23 +1318,20 @@ pub const Encoder = struct {
                     const info = &enc.infos[mb_y * enc.width_mbs + mb_x];
                     if (info.slice == before and info.flags & common.F_INTRA == 0) vectors[1] = .{ (info.mv[0][0][0] + 2) >> 2, (info.mv[0][0][1] + 2) >> 2 };
                     for (vectors) |vector| {
-                        const samples, const samples_stride = motion.block(plane, x + vector[0], y + vector[1], 16, 16, &enc.search.window);
-                        least = @min(least, cost.satd(source, stride, samples, samples_stride, 16, 16));
+                        const samples = enc.reference.block16(x + vector[0], y + vector[1]);
+                        least = @min(least, cost.satd(source, stride, samples, enc.reference.stride, 16, 16));
                     }
                 }
                 row_total += least;
             }
-            enc.row_complexity[mb_y] = row_total;
-            total += row_total;
+            return row_total;
         }
-        return total;
     }
 
     /// What later macroblocks, the next picture and the deblocking filter
     /// need of the macroblock just coded, as the decoder keeps it; an
     /// inter macroblock's motion is `out`.
-    fn keep(enc: *Encoder, d: *const mbm.Dec, ctx: *const mvpred.Ctx, out: *const mvpred.Out) void {
-        const m = &enc.mb;
+    fn keep(enc: *Encoder, d: *const mbm.Dec, m: *const mbm.Mb, ctx: *const mvpred.Ctx, out: *const mvpred.Out) void {
         const info = &enc.infos[d.xy];
         const is_intra = m.kind != .inter;
         const pcm = m.kind == .ipcm;
@@ -875,23 +1376,8 @@ pub const Encoder = struct {
 
     /// The decoder's deblocking filter over the reconstruction.
     fn filter(enc: *Encoder) void {
-        const store = &enc.stores[enc.current];
-        const db: deblock.Db = .{
-            .store = store,
-            .infos = enc.infos,
-            .width = enc.width_mbs,
-            .rows = enc.height_mbs,
-            .mbaff = false,
-            .field_pic = false,
-            .bottom = false,
-            .first_slice = enc.slice_id,
-            .cat = 1,
-            .mbh_c = 8,
-            .depth_y = 8,
-            .depth_c = 8,
-        };
-        deblock.Deblock(u8).picture(&db);
-        store.progress = enc.height_mbs;
+        enc.eachRow(.filter);
+        enc.stores[enc.current].progress = enc.height_mbs;
     }
 
     /// The picture copied into `source`, its last column and row repeated

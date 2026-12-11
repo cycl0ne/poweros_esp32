@@ -7,7 +7,8 @@
 //! picture, whose P pictures come down to P_Skip alone; a cut to another
 //! picture, coded intra in a P slice, and noise at QP 0, coded I_PCM in
 //! one; `rows.h264`'s pictures as P pictures against IDR pictures alone;
-//! and a GOP's IDR pictures and frame_num.
+//! a GOP's IDR pictures and frame_num; and the same stream from one lane
+//! and from several, at every speed.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -259,6 +260,94 @@ test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at th
         }
     }
     if (test_options.h264_dump.len > 0) try encode.dumpTable("table-p.txt", table.items);
+}
+
+/// Threads for the encoder's lanes: three workers, of which `workers`
+/// are offered. A wait yields.
+const Lanes = struct {
+    cores: h264.Cores = undefined,
+    jobs: [3]usize = @splat(0),
+    args: [3]usize = @splat(0),
+    threads: [3]std.Thread = undefined,
+    quit: bool = false,
+
+    fn of(ctx: *anyopaque) *Lanes {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn run(ctx: *anyopaque, worker: u32, job: *const fn (*anyopaque) void, arg: *anyopaque) void {
+        const lanes = of(ctx);
+        lanes.args[worker] = @intFromPtr(arg);
+        @atomicStore(usize, &lanes.jobs[worker], @intFromPtr(job), .seq_cst);
+    }
+    fn arm(_: *anyopaque, _: u32) void {}
+    fn sleep(_: *anyopaque, _: u32) void {
+        std.Thread.yield() catch {};
+    }
+    fn wake(_: *anyopaque) void {}
+    fn work(lanes: *Lanes, index: usize) void {
+        while (!@atomicLoad(bool, &lanes.quit, .acquire)) {
+            const job = @atomicRmw(usize, &lanes.jobs[index], .Xchg, 0, .acq_rel);
+            if (job == 0) {
+                std.Thread.yield() catch {};
+                continue;
+            }
+            const code: *const fn (*anyopaque) void = @ptrFromInt(job);
+            code(@ptrFromInt(lanes.args[index]));
+        }
+    }
+    fn start(lanes: *Lanes) !void {
+        for (&lanes.threads, 0..) |*thread, index| thread.* = try std.Thread.spawn(.{}, work, .{ lanes, index });
+    }
+    fn stop(lanes: *Lanes) void {
+        @atomicStore(bool, &lanes.quit, true, .seq_cst);
+        for (lanes.threads) |thread| thread.join();
+    }
+    fn offer(lanes: *Lanes, workers: u32) *const h264.Cores {
+        lanes.cores = .{ .ctx = lanes, .workers = workers, .run = run, .arm = arm, .sleep = sleep, .wake = wake };
+        return &lanes.cores;
+    }
+};
+
+test "one lane, two and four code the same stream: at every speed, in Baseline and High, and with the QP moved row by row" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var lanes: Lanes = .{};
+    try lanes.start();
+    defer lanes.stop();
+    // Sixteen rows - rate control's QP follows the bits two rows behind -
+    // of waves moving a little faster each picture.
+    const width = 96;
+    const height = 256;
+    var pictures: [6]Frame = undefined;
+    var made: usize = 0;
+    defer for (pictures[0..made]) |*frame| frame.free();
+    for (&pictures, 0..) |*frame, index| {
+        const step: i32 = @intCast(index * index);
+        frame.* = try waves(width, height, .{ 5 * step, -3 * step });
+        made += 1;
+    }
+    const Way = struct { options: h264.EncoderOptions, decode: bool };
+    var ways: [9]Way = undefined;
+    var count: usize = 0;
+    for (0..4) |speed| {
+        for ([_]h264.EncoderProfile{ .baseline, .high }) |profile| {
+            ways[count] = .{ .options = .{ .width = width, .height = height, .qp = 30, .gop = 5, .profile = profile, .speed = @intCast(speed) }, .decode = true };
+            count += 1;
+        }
+    }
+    ways[count] = .{ .options = .{ .width = width, .height = height, .gop = 5, .profile = .main, .rate_control = .average, .bit_rate = 400_000, .buffer_bits = 60_000, .row_qp = true }, .decode = true };
+    count += 1;
+    for (ways[0..count]) |way| {
+        var alone = try encode.codeOn(&pictures, way.options, null);
+        defer alone.free();
+        if (way.decode) try encode.decodeAll(rig.vpb, &alone, width, height);
+        for ([_]u32{ 1, 3 }) |workers| {
+            var shared = try encode.codeOn(&pictures, way.options, lanes.offer(workers));
+            defer shared.free();
+            try testing.expectEqualSlices(u8, alone.stream.items, shared.stream.items);
+        }
+    }
 }
 
 test "a GOP: an IDR picture every gop pictures, frame_num counting from each and wrapping" {
