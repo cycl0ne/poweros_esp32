@@ -457,10 +457,10 @@ transforms. The other presets go to the quarter sample.
 
 | `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p | 1080p on a Compute Module 5, one core / three |
 |---|---|---|---|---|---|
-| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out, whole samples | +22 to 76% (+22 to 71%) | 76 / 271 | 36 / 133 | 11.3 / 25.8 |
-| `VENC_PRESET_FAST` | the same, to the quarter sample | +2 to 8% (+4 to 17%) | 62 / 224 | 26 / 99 | 7.6 / 16.2 |
-| `VENC_PRESET_MEDIUM`, the default | 8x8 blocks and halves where the whole is predicted poorly, 24 steps | | 41 / 146 | 19 / 70 | 5.2 / 12.1 |
-| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.1 to 1.1% (-0.5 to 1.3%) | 28 / 100 | 12 / 45 | 3.6 / 8.9 |
+| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out, whole samples | +22 to 76% (+22 to 71%) | 89 / 317 | 42 / 155 | 12.7 / 27.0 |
+| `VENC_PRESET_FAST` | the same, to the quarter sample | +2 to 8% (+4 to 17%) | 69 / 243 | 30 / 111 | 8.2 / 16.9 |
+| `VENC_PRESET_MEDIUM`, the default | 8x8 blocks and halves where the whole is predicted poorly, 24 steps | | 44 / 154 | 20 / 75 | 5.4 / 12.4 |
+| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.1 to 1.1% (-0.5 to 1.3%) | 29 / 103 | 12 / 47 | 3.7 / 9.1 |
 
 The bits are those of five film clips at 720p and 1080p, at QP 22, 28
 and 34, for the same picture quality (Bjontegaard rate); the pictures a
@@ -529,15 +529,18 @@ seq_level_idx) where that is higher.
 
 On a machine whose chip encodes nothing, every film is coded in
 software, and the speeds are the cores'. A Compute Module 5 - four
-Cortex-A76 cores - encodes 1080p in H.264 High at 25.8 pictures a
-second on three cores at `VENC_PRESET_FASTEST` and 27.9 on four, at
-`VENC_PRESET_MEDIUM` 12.1 and 14.2 - the encoder alone; converting a
+Cortex-A76 cores - encodes 1080p in H.264 High at 27.0 pictures a
+second on three cores at `VENC_PRESET_FASTEST` and 28.1 on four, at
+`VENC_PRESET_MEDIUM` 12.4 and 14.2 - the encoder alone; converting a
 film decodes it as well. Its memory moves some 2.4 GB a second however
 many cores ask for it, so what only moves samples - the source copied
 in, the reference's planes made - takes as long on three cores as on
 one: 13 ms of each 1080p picture at `VENC_PRESET_FAST` and slower, 4 at
-the fastest preset, which makes no half-sample planes. H.265 and AV1 at
-720p and the fastest preset make about two pictures a second each.
+the fastest preset, which makes no half-sample planes. The deblocking
+filter, which reads each picture and writes it back, is bound by it
+too once three cores share it: 3.4 ms of a 1080p picture on three, 4.4
+on one. H.265 and AV1 at 720p and the fastest preset make about two
+pictures a second each.
 There a recording is made at `VENC_PRESET_FASTEST`, in H.264 - 1080p at
 25 pictures a second takes three of the four cores -; a film is
 converted at its full size off line, as a job that runs while nothing
