@@ -52,7 +52,10 @@ const _distortion = @import("_distortion.zig");
 /// A width or height that is not a multiple of the parts measures the
 /// last part whole, past the block: the samples there must be there to
 /// read. A part's coefficients are at most 16320 apart, so any 8-bit
-/// samples are measured exactly.
+/// samples are measured exactly. A SATD is at most 510 a sample and a
+/// SAD 255, so a block of up to 2^23 samples (4096 x 2048) is measured
+/// within the 32 bits of the result; a larger one is not checked, and
+/// its sum wraps.
 ///
 /// BUGS:
 /// None known.
