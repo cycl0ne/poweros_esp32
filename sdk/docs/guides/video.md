@@ -1118,12 +1118,16 @@ decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
 sound - a film's included - and codes it into AAC in the same two kinds
 of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
 TO` decodes a film and writes its pictures again as H.264, or as H.265
-with `CODEC H265` - `RATE` an average bit rate in kbit/s, or `QP` a
-quantiser, `KEY` a key picture every so many frames, `FRAMES` so many
-and no more, `KIND MP4` or `MKV` - and says the frames, bytes and bit
-rate written, how long the encoder took and the frames a second that
-is, and the module that encoded them, with the stream's profile and
-level.
+or AV1 with `CODEC H265` or `AV1` - `RATE` an average bit rate in
+kbit/s, or `QP` a quantiser, `KEY` a key picture every so many frames,
+`FRAMES` so many and no more, `KIND MP4` or `MKV`, and `PRESET`,
+`PROFILE` and `CORES` as `Convert` takes them - and says the frames,
+bytes and bit rate written, how long the encoder took, the frames a
+second and the milliseconds a frame that is, and the module that
+encoded them, with the stream's profile and level. `MEMORY` decodes the
+pictures into memory first - `FRAMES` of them, 100 without - and then
+encodes them with the machine to itself, so that the time is the
+encoder's alone.
 
 `C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
 H.264 file in Annex B form: colour bars moving across, or a ramp
