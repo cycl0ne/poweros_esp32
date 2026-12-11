@@ -28,8 +28,10 @@
 //! An encoder is a session of the chip's encoder backend
 //! (`encoder/_encoder.zig` chooses it and checks its shape): an AMD
 //! graphics device's (`encoder/_vcn.zig`, its indirect buffers written
-//! by `codec/_vcnenc.zig`). Each encoding call is a file of its own
-//! under `encoder/`, which takes the resource's semaphore and hands the
+//! by `codec/_vcnenc.zig`), or the VideoCore firmware's on the BCM2711
+//! (`encoder/_videocore.zig`, the firmware's component driven by
+//! `encoder/_mmal.zig`). Each encoding call is a file of its own under
+//! `encoder/`, which takes the resource's semaphore and hands the
 //! encoder to its backend. A chip without an encoder has none: no
 //! codecs, every open refused.
 //!
@@ -82,6 +84,7 @@ test {
     _ = @import("decoder/_bcm2711.zig");
     _ = @import("encoder/_encoder.zig");
     _ = @import("encoder/_mmal.zig");
+    _ = @import("encoder/_videocore.zig");
     _ = @import("encoder/_vcn.zig");
     _ = @import("codec/_vcnenc.zig");
 }

@@ -33,7 +33,9 @@ const Backend = encoding.Backend;
 /// headers say of the quantiser, the deblocking and the CABAC tables.
 /// Where the caller writes the headers, it writes them from these: a
 /// parameter set that says otherwise makes a stream a decoder reads
-/// wrong.
+/// wrong. The VideoCore's firmware writes its own (VEINFO_OWN_HEADERS):
+/// what a header the caller writes would say is 0 there, and its
+/// parameter sets come with each key picture's packet.
 ///
 /// CONTEXT:
 /// - Waits: no. - Interrupts: no.

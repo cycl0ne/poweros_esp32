@@ -26,11 +26,15 @@ const Backend = encoding.Backend;
 /// From here on ReceiveVideoPacket waits for the chip to finish each
 /// picture fed, rather than answering VDERR_NEED_DATA while it is at
 /// one, until every one has come out - then it answers VDERR_NEED_DATA.
-/// The next FeedVideoEncoder goes on with the stream as before: nothing
-/// is dropped, and the stream's references are kept.
+/// On the AMD device's encoder the next FeedVideoEncoder goes on with
+/// the stream as before: nothing is dropped, and the stream's references
+/// are kept. The VideoCore's firmware is handed the end of the stream:
+/// once its last packet was received, the next picture fed starts the
+/// stream again - a key picture, with the parameter sets in front.
 ///
 /// CONTEXT:
-/// - Waits: no. - Interrupts: no.
+/// - Waits: no; on the VideoCore's firmware for its answers to what it
+///   sent meanwhile. - Interrupts: no.
 /// - Locks: the resource's. - Process: a Task will do.
 ///
 /// OWNERSHIP:

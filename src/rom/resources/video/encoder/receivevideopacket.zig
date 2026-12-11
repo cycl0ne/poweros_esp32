@@ -29,9 +29,11 @@ const Backend = encoding.Backend;
 /// pictures can be fed meanwhile, or every picture fed has come out;
 /// VDERR_FULL when every packet the encoder keeps is lent - one is to be
 /// released first; VDERR_CORRUPT when the chip did not finish the
-/// picture in time, or wrote no bytes or more than its buffer holds -
-/// the stream stops there; VDERR_NO_ENGINE once the chip stopped
-/// answering.
+/// picture in time, or wrote no bytes or more than its buffer holds, or
+/// the VideoCore's firmware reported an error - the stream stops there;
+/// VDERR_NO_ENGINE once the chip stopped answering;
+/// VDERR_NO_MEMORY where a packet with its parameter sets in front has
+/// no memory.
 ///
 /// BEHAVIOR:
 /// The next picture's packet is made once the chip has finished it: the
@@ -43,8 +45,17 @@ const Backend = encoding.Backend;
 /// receives in turn keeps the chip busy with the next picture while it
 /// writes out the last.
 ///
+/// The VideoCore's firmware writes the stream's parameter sets itself,
+/// before each key picture: they come in that picture's packet, in front
+/// of its units, as the units a picture is fed with do on a chip whose
+/// headers the caller writes - `coded` counts the picture's own bytes.
+/// Its packets are taken from the firmware as they come; the call waits
+/// only after FlushVideoEncoder.
+///
 /// CONTEXT:
-/// - Waits: yes, for the chip, a second at the most. - Interrupts: no.
+/// - Waits: yes, for the chip, a second at the most; on the VideoCore's
+///   firmware after FlushVideoEncoder alone, 3 seconds a packet.
+/// - Interrupts: no.
 /// - Locks: the resource's, around the chip. - Process: a Task will do.
 ///
 /// OWNERSHIP:

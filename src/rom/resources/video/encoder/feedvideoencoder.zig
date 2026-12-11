@@ -27,14 +27,19 @@ const Backend = encoding.Backend;
 /// RESULT:
 /// VDERR_OK; VDERR_FULL when every place for a picture holds one the
 /// chip has not finished, or whose packet was not received - a
-/// ReceiveVideoPacket makes room, then the picture is fed again;
+/// ReceiveVideoPacket makes room, then the picture is fed again - and on
+/// the VideoCore's firmware also when every packet is lent and the
+/// firmware has more (a ReleaseVideoPacket first), or after
+/// FlushVideoEncoder while packets are still to be received;
 /// VDERR_UNSUPPORTED for a picture the encoder does not take - a plane
 /// missing, a pitch narrower than a row, no slice header where the chip
 /// wants one, a slice kind other than I or P, a slice header longer
 /// than the chip copies; VDERR_CORRUPT for a slice header whose marks do
 /// not lie inside it in order, or whose kind is not the one `kind`
 /// asks for, or a picture that refers to the one before where there is
-/// none; or the error the encoder stopped on before.
+/// none; or the error the encoder stopped on before (on the firmware
+/// VDERR_CORRUPT when it reported an error or did not answer in time,
+/// VDERR_NO_ENGINE when its service closed).
 ///
 /// BEHAVIOR:
 /// The picture's planes are copied into memory the chip reads - an I420
@@ -52,8 +57,19 @@ const Backend = encoding.Backend;
 /// codes it at that quantiser, its slice header's slice_qp_delta
 /// written by the chip to match.
 ///
+/// On the VideoCore's firmware, which writes the headers itself, the
+/// picture's `slice` and `units` are not read and its `qp` neither: the
+/// picture is copied into one of the firmware's input buffers, in its
+/// layout, and handed over, waiting while every buffer is with the
+/// firmware and nothing is to be received first. VEPIC_KEY has the
+/// firmware asked for a key picture first; otherwise its period of key
+/// pictures decides. A picture fed after FlushVideoEncoder's packets
+/// were all received starts the stream again: a key picture.
+///
 /// CONTEXT:
-/// - Waits: yes, for the chip to take the command. - Interrupts: no.
+/// - Waits: yes, for the chip to take the command; on the VideoCore's
+///   firmware for an input buffer, 3 seconds at the most.
+/// - Interrupts: no.
 /// - Locks: the resource's, around the chip. - Process: a Task will do.
 ///
 /// OWNERSHIP:

@@ -20,7 +20,9 @@
 //! resource is made all the same, without it: VideoDecCodecs answers 0,
 //! OpenVideoDecoder VDERR_NO_ENGINE. The encoder is whatever backend
 //! `encoder/_encoder.zig` chooses for the chip; a chip without one has
-//! VideoEncCodecs answer 0 and OpenVideoEncoder VDERR_UNSUPPORTED.
+//! VideoEncCodecs answer 0 and OpenVideoEncoder VDERR_UNSUPPORTED. On the
+//! BCM2711 the encoder is the VideoCore firmware's, where the board lists
+//! its queue: init asks expansion.library once.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -35,27 +37,33 @@ const Decoder = @import("decoder/_decoder.zig").Decoder;
 const wave511 = @import("codec/_wave511.zig");
 const vcn = @import("codec/_vcn.zig");
 const bcm2711 = @import("codec/_bcm2711.zig");
+const videocore = @import("encoder/_videocore.zig");
 
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = types.VIDEONAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 15;
-const BUILD_DATE = "10.12.2026";
+pub const RESOURCE_REVISION = 16;
+const BUILD_DATE = "11.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ RESOURCE_VERSION, RESOURCE_REVISION }) ++
     " (" ++ BUILD_DATE ++ ")\r\n";
 
-/// The decoder the chip may have: the JH7110's WAVE511 - where the board
-/// lists it - an AMD graphics device's on x86-64, the BCM2711's H.265
-/// block, or none.
+/// The video block the chip may have: the JH7110's WAVE511 - where the
+/// board lists it - an AMD graphics device's on x86-64, the BCM2711's
+/// H.265 block and its VideoCore firmware, or none.
 pub const Engine = enum { none, wave511, vcn, bcm2711 };
-pub const engine: Engine = switch (hardware.chip) {
-    .rv64sbi => .wave511,
-    .x64uefi => .vcn,
-    .a64v80 => .bcm2711,
-    else => .none,
-};
+pub const engine: Engine = engineOf(hardware.chip);
+
+/// The video block of `chip`.
+pub fn engineOf(chip: hardware.Chip) Engine {
+    return switch (chip) {
+        .rv64sbi => .wave511,
+        .x64uefi => .vcn,
+        .a64v80 => .bcm2711,
+        else => .none,
+    };
+}
 
 /// Whether a decoder is a session over videoparse.library - an AMD
 /// graphics device's, the H.265 block's - and its type.
@@ -71,7 +79,8 @@ fn videoBase(lib: *exec.Library) *VideoBase {
 
 /// ResInit: the lock, and on the JH7110 the decoder's part and its
 /// interrupt; on x86-64 the AMD graphics device's decoder, if it has one;
-/// on the BCM2711 the H.265 block's part.
+/// on the BCM2711 the H.265 block's part, and whether the firmware's queue
+/// is there to encode through.
 ///
 /// CONTEXT:
 /// - Waits: no. - Interrupts: no; it runs on the exec task at cold start.
@@ -94,6 +103,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
     vb.hooked = false;
     vb.vcn = .{};
     vb.hevc = .{};
+    vb.firmware_encoder = false;
     if (comptime engine == .wave511) findVdec(vb, sys_base);
     if (comptime engine == .bcm2711) {
         if (bcm2711.find(sys_base)) |part| {
@@ -102,6 +112,7 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
             vb.hevc.mailbox = part.mailbox;
             vb.codecs = types.VDCODEC_H265 | if (part.h264) types.VDCODEC_H264 else 0;
         }
+        vb.firmware_encoder = videocore.find(sys_base);
     }
     if (comptime engine == .vcn) {
         if (vcn.find(sys_base, &vb.vcn)) vb.codecs = types.VDCODEC_H264 | types.VDCODEC_H265 | types.VDCODEC_VP9 | types.VDCODEC_AV1;

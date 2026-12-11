@@ -4,9 +4,11 @@
 //! with.
 //!
 //! An encoder is a backend's session, chosen by the chip the resource is
-//! built for (`Backend`). Each call takes the resource's lock and hands
-//! the encoder to its backend, a type with these - checked when it is
-//! built:
+//! built for (`Backend`): an AMD graphics device's on x86-64
+//! (`_vcn.zig`), the VideoCore firmware's on the BCM2711
+//! (`_videocore.zig`, over `_mmal.zig`), none elsewhere. Each call takes
+//! the resource's lock and hands the encoder to its backend, a type with
+//! these - checked when it is built:
 //!
 //!   fn codecs(vb, codec, ?*VideoEncLimits) u32   the codecs, and one's limits
 //!   fn open(vb, *const VideoEncParams) Error!*Self
@@ -24,7 +26,9 @@
 const sdk = @import("sdk");
 const types = sdk.resources.video;
 const VideoBase = @import("../video_base.zig").VideoBase;
-const engine = @import("../video_init.zig").engine;
+const video_init = @import("../video_init.zig");
+const engine = video_init.engine;
+const Engine = video_init.Engine;
 
 /// Why an open failed, each a VDERR_* (`code`).
 pub const Error = error{ Unsupported, NoEngine, NoMemory, Busy };
@@ -39,12 +43,18 @@ pub fn code(why: Error) u32 {
     };
 }
 
-/// The encoder the chip has: an AMD graphics device's (`_vcn.zig`), or
-/// none.
-pub const Backend = switch (engine) {
-    .vcn => @import("_vcn.zig").Vcn,
-    else => None,
-};
+/// The encoder a chip has: an AMD graphics device's (`_vcn.zig`), the
+/// VideoCore firmware's (`_videocore.zig`), or none.
+pub fn BackendOf(comptime chip_engine: Engine) type {
+    return switch (chip_engine) {
+        .vcn => @import("_vcn.zig").Vcn,
+        .bcm2711 => @import("_videocore.zig").VideoCore,
+        else => None,
+    };
+}
+
+/// The encoder of the chip the resource is built for.
+pub const Backend = BackendOf(engine);
 
 comptime {
     checkShape(Backend);
@@ -55,8 +65,9 @@ pub fn of(encoder: *types.VideoEncoder) *Backend {
     return @ptrCast(@alignCast(encoder));
 }
 
-/// A session's handle, as the caller has it.
-pub fn handle(session: *Backend) *types.VideoEncoder {
+/// A session's handle, as the caller has it: a pointer to a backend's
+/// session.
+pub fn handle(session: anytype) *types.VideoEncoder {
     return @ptrCast(session);
 }
 
@@ -191,6 +202,14 @@ test "the GOP: as asked, or two seconds' worth" {
     try testing.expectEqual(@as(u32, 47), gopOf(&.{ .rate_num = 24000, .rate_den = 1001 }));
     try testing.expectEqual(@as(u32, 1), gopOf(&.{ .gop = 1 }));
     try testing.expectEqual(@as(u32, 1), gopOf(&.{ .rate_num = 1, .rate_den = 4 }));
+}
+
+test "every chip's encoder has a backend's shape" {
+    comptime {
+        checkShape(BackendOf(.vcn));
+        checkShape(BackendOf(.bcm2711));
+        checkShape(None);
+    }
 }
 
 test "an open's errors as the calls answer them" {

@@ -2,8 +2,9 @@
 //! video.resource: the chip's video block, decoding and encoding - the
 //! JH7110's WAVE511 on the VisionFive 2, an AMD graphics device's on
 //! x86-64 (video block 4.0.2, the Radeon 780M's), and the BCM2711's H.265
-//! block and its VideoCore firmware's H.264 decoder on the Compute Module
-//! 4. A machine without one has no video.resource.
+//! block and its VideoCore firmware's H.264 decoder and encoder on the
+//! Raspberry Pi 4B and the Compute Module 4. A machine without one has no
+//! video.resource.
 //!
 //! A decoder is opened for a codec (OpenVideoDecoder), fed the stream a
 //! picture at a time (FeedVideoDecoder) and asked for its frames in the
@@ -75,6 +76,20 @@
 //! GetVideoEncoderInfo says - pic_init_qp 26, one reference picture
 //! active - and a slice header for each picture, whose first_mb_in_slice
 //! and slice_qp_delta it fills in.
+//!
+//! **The VideoCore firmware's encoder** (from 1.16 on) codes H.264 on the
+//! BCM2711 - the Raspberry Pi 4B and the Compute Module 4, where the
+//! board lists the firmware's queue - through vchiq.resource:
+//! baseline, main and high (high unless asked; CAVLC at VEPRESET_SPEED,
+//! CABAC above, Baseline always CAVLC), levels up to 5.1, from 32 x 32 to
+//! 1920 x 1920 in whole macroblocks, from NV12 or I420; a fixed QP, or a
+//! bit rate from 25 kbit/s to 25 Mbit/s held on average or picture by
+//! picture. It writes its own headers (VEINFO_OWN_HEADERS): a picture is
+//! fed without them, and the sequence and picture parameter sets the
+//! firmware writes before each key picture come in front of that
+//! picture's units in its packet. FlushVideoEncoder hands it the end of
+//! the stream; a picture fed after that starts it again with a key
+//! picture. The BCM2712 (the Pi 5, the Compute Module 5) has no encoder.
 //!
 //! Get its base with OpenResource(VIDEONAME); its functions are in
 //! sdk/interface/video.zig.

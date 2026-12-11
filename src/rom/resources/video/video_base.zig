@@ -2,7 +2,8 @@
 //! video.resource's base: the chip's decoder - where it is, whether it
 //! runs, the firmware's code buffer, an AMD graphics device's decoder and
 //! its ring, or the BCM2711's H.265 block - the lock its commands are
-//! given under, and the decoders open on it, by their instance number.
+//! given under, the decoders open on it, by their instance number, and
+//! whether the VideoCore's firmware encodes.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -53,4 +54,7 @@ pub const VideoBase = extern struct {
     /// firmware's mailbox, its clock, and the phases' ends its interrupt
     /// server took.
     hevc: bcm2711.State,
+    /// Whether the board lists the VideoCore firmware's queue, through
+    /// which its H.264 encoder is reached (`encoder/_videocore.zig`).
+    firmware_encoder: bool,
 };

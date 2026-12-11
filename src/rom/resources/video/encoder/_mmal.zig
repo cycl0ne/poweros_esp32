@@ -2,9 +2,10 @@
 //! An H.264 encoder on the BCM2711, behind the VideoCore's firmware: its
 //! MMAL component "ril.video_encode", reached through vchiq.resource
 //! (sdk.hardware.mmal) - the Raspberry Pi 4B's and the Compute Module
-//! 4's. The resource's encoding calls hand an encoder on this chip here:
-//! `open`, `feed`, `receive`, `release`, `flush`, `info` and `close` are
-//! what they call, with `Params`, `Picture`, `Packet` and `Info`. The
+//! 4's. The resource's encoding calls hand an encoder on this chip to
+//! `_videocore.zig`, which maps their types onto these: `open`, `feed`,
+//! `receive`, `release`, `flush`, `info` and `close`, with `Params`,
+//! `Picture`, `Packet` and `Info`. The
 //! decoder of the same firmware is `decoder/_mmal.zig`; both speak
 //! through mmal's `Client`.
 //!
@@ -1537,7 +1538,9 @@ fn repeatRows(plane: [*]u8, pitch: usize, rows: usize, fill_rows: usize, bytes: 
 // stream an empty buffer whose eight bytes come in a bulk. The layouts are
 // MMAL's as Linux's vchiq-mmal driver has them (mmal-msg.h,
 // mmal-msg-port.h, mmal-msg-format.h); the parameters' ids and values are
-// raspberrypi/userland's interface/mmal/mmal_parameters_video.h.
+// raspberrypi/userland's interface/mmal/mmal_parameters_video.h. The
+// fake, its rig and its pictures are public for `_videocore.zig`'s tests,
+// which drive the same firmware through the resource's calls.
 
 const std = @import("std");
 const testing = std.testing;
@@ -1663,14 +1666,14 @@ test "refused before the firmware is asked: codec, size, rate, QP, profile, leve
 
 const handle_component: u32 = 0x7700;
 /// The ports' handles, by their type (PORT_CONTROL, _INPUT, _OUTPUT).
-const handle_ports = [4]u32{ 0, 0x100, 0x101, 0x102 };
+pub const handle_ports = [4]u32{ 0, 0x100, 0x101, 0x102 };
 /// The fake's parameter sets: an SPS and a PPS, after start codes.
-const sps_pps = [_]u8{ 0, 0, 0, 1, 0x67, 0x64, 0, 0x0A, 0xAC, 0xD9, 0x42, 0x8D, 0, 0, 0, 1, 0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0 };
+pub const sps_pps = [_]u8{ 0, 0, 0, 1, 0x67, 0x64, 0, 0x0A, 0xAC, 0xD9, 0x42, 0x8D, 0, 0, 0, 1, 0x68, 0xEB, 0xE3, 0xCB, 0x22, 0xC0 };
 /// A key picture's bytes in its two buffers, and another picture's.
-const key_pieces = [2]u32{ 200, 100 };
-const other_bytes: u32 = 60;
+pub const key_pieces = [2]u32{ 200, 100 };
+pub const other_bytes: u32 = 60;
 
-const Param = struct { port: u32, id: u32, size: u32, length: u32, value: [2]u32, inputs: u32 };
+pub const Param = struct { port: u32, id: u32, size: u32, length: u32, value: [2]u32, inputs: u32 };
 
 const Out = struct {
     flags: u32 = 0,
@@ -1682,7 +1685,7 @@ const Out = struct {
 
 const BulkOut = struct { length: u32 = 0, bytes: [256]u8 = undefined };
 
-const Firmware = struct {
+pub const Firmware = struct {
     /// What it answers: the input's encodings, and what it rounds a
     /// picture's pitch up to.
     encodings: [4]u32 = .{ mmal.ENCODING_I420, mmal.ENCODING_NV12, mmal.ENCODING_YV12, mmal.ENCODING_RGB24 },
@@ -1987,7 +1990,7 @@ const Firmware = struct {
     }
 
     /// The parameter `id` set last on `port`.
-    fn param(fw: *const Firmware, port: u32, id: u32) ?Param {
+    pub fn param(fw: *const Firmware, port: u32, id: u32) ?Param {
         var found: ?Param = null;
         for (fw.params[0..fw.param_count]) |one| {
             if (one.port == port and one.id == id) found = one;
@@ -2067,13 +2070,13 @@ comptime {
     if (interface.LVO.WaitBulk != exec.libraries.lvo(fake_vectors.len - 1)) @compileError("the fake's table is not vchiq.resource's");
 }
 
-const Rig = struct {
+pub const Rig = struct {
     vb: *VideoBase,
     fake: ?*exec.Library,
 
     /// exec, the resource and - unless `with_fake` is false - `fw` behind a
     /// vchiq.resource of its own.
-    fn up(fw: *Firmware, with_fake: bool) !Rig {
+    pub fn up(fw: *Firmware, with_fake: bool) !Rig {
         try kexec.setUp();
         fw.reset();
         const made = kexec.InitResident(kexec.SysBase, &video_init.video_resource_tag, null) orelse return error.NoResource;
@@ -2091,7 +2094,7 @@ const Rig = struct {
         return .{ .vb = vb, .fake = fake };
     }
 
-    fn down(rig: *Rig) !void {
+    pub fn down(rig: *Rig) !void {
         if (rig.fake) |lib| {
             kexec.RemResource(kexec.SysBase, lib);
             kexec.freeLibraryMemory(kexec.SysBase, lib);
@@ -2108,11 +2111,11 @@ fn word(bytes: []const u8, at: usize) u32 {
 
 /// A 40 x 36 picture in NV12, its rows 48 bytes apart: each sample its own
 /// value, from where it is.
-const Source = struct {
+pub const Source = struct {
     luma: [36 * 48]u8,
     chroma: [18 * 48]u8,
 
-    fn make() Source {
+    pub fn make() Source {
         var source: Source = undefined;
         for (0..36) |row| for (0..48) |column| {
             source.luma[row * 48 + column] = @truncate(row * 7 + column);

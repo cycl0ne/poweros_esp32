@@ -358,14 +358,19 @@ fn FeedVideoEncoder(vb: *VideoBase, encoder: *VideoEncoder,
 
 VDERR_OK; VDERR_FULL when every place for a picture holds one the
 chip has not finished, or whose packet was not received - a
-ReceiveVideoPacket makes room, then the picture is fed again;
+ReceiveVideoPacket makes room, then the picture is fed again - and on
+the VideoCore's firmware also when every packet is lent and the
+firmware has more (a ReleaseVideoPacket first), or after
+FlushVideoEncoder while packets are still to be received;
 VDERR_UNSUPPORTED for a picture the encoder does not take - a plane
 missing, a pitch narrower than a row, no slice header where the chip
 wants one, a slice kind other than I or P, a slice header longer
 than the chip copies; VDERR_CORRUPT for a slice header whose marks do
 not lie inside it in order, or whose kind is not the one `kind`
 asks for, or a picture that refers to the one before where there is
-none; or the error the encoder stopped on before.
+none; or the error the encoder stopped on before (on the firmware
+VDERR_CORRUPT when it reported an error or did not answer in time,
+VDERR_NO_ENGINE when its service closed).
 
 **BEHAVIOR**
 
@@ -384,9 +389,20 @@ checked against it. Under VERC_CQP a picture's `qp` other than 0
 codes it at that quantiser, its slice header's slice_qp_delta
 written by the chip to match.
 
+On the VideoCore's firmware, which writes the headers itself, the
+picture's `slice` and `units` are not read and its `qp` neither: the
+picture is copied into one of the firmware's input buffers, in its
+layout, and handed over, waiting while every buffer is with the
+firmware and nothing is to be received first. VEPIC_KEY has the
+firmware asked for a key picture first; otherwise its period of key
+pictures decides. A picture fed after FlushVideoEncoder's packets
+were all received starts the stream again: a key picture.
+
 **CONTEXT**
 
-- Waits: yes, for the chip to take the command. - Interrupts: no.
+- Waits: yes, for the chip to take the command; on the VideoCore's
+  firmware for an input buffer, 3 seconds at the most.
+- Interrupts: no.
 - Locks: the resource's, around the chip. - Process: a Task will do.
 
 **OWNERSHIP**
@@ -504,12 +520,16 @@ None.
 From here on ReceiveVideoPacket waits for the chip to finish each
 picture fed, rather than answering VDERR_NEED_DATA while it is at
 one, until every one has come out - then it answers VDERR_NEED_DATA.
-The next FeedVideoEncoder goes on with the stream as before: nothing
-is dropped, and the stream's references are kept.
+On the AMD device's encoder the next FeedVideoEncoder goes on with
+the stream as before: nothing is dropped, and the stream's references
+are kept. The VideoCore's firmware is handed the end of the stream:
+once its last packet was received, the next picture fed starts the
+stream again - a key picture, with the parameter sets in front.
 
 **CONTEXT**
 
-- Waits: no. - Interrupts: no.
+- Waits: no; on the VideoCore's firmware for its answers to what it
+  sent meanwhile. - Interrupts: no.
 - Locks: the resource's. - Process: a Task will do.
 
 **OWNERSHIP**
@@ -638,7 +658,9 @@ headers itself (VEINFO_OWN_HEADERS) and whether it codes with CABAC
 headers say of the quantiser, the deblocking and the CABAC tables.
 Where the caller writes the headers, it writes them from these: a
 parameter set that says otherwise makes a stream a decoder reads
-wrong.
+wrong. The VideoCore's firmware writes its own (VEINFO_OWN_HEADERS):
+what a header the caller writes would say is 0 there, and its
+parameter sets come with each key picture's packet.
 
 **CONTEXT**
 
@@ -802,12 +824,15 @@ The encoder, its packets to come in the order its pictures are fed;
 null when it cannot be had, with `err` set to: VDERR_UNSUPPORTED for
 a codec the chip does not encode or parameters it does not take - a
 size outside VideoEncCodecs' limits or odd, a format it does not
-read, a frame rate of 0, VERC_ABR or VERC_CBR without a bit rate, a
+read, a frame rate of 0, VERC_ABR or VERC_CBR without a bit rate (on
+the VideoCore's firmware one outside 25 kbit/s to 25 Mbit/s), a
 profile or a level the codec's encoder does not code, or a size and
 rate the highest level does not hold; VDERR_NO_ENGINE when the chip
 would not wake, its firmware is missing or its firmware's encoder
-speaks an older interface; VDERR_NO_MEMORY; VDERR_BUSY when the chip
-runs as many sessions as it can. `err` is VDERR_OK on success.
+speaks an older interface - on the BCM2711 when vchiq.resource is
+missing or the firmware makes no encoder; VDERR_NO_MEMORY; VDERR_BUSY
+when the chip runs as many sessions as it can. `err` is VDERR_OK on
+success.
 
 **BEHAVIOR**
 
@@ -817,12 +842,15 @@ its firmware, read from the disk as a decoder's first open does. The
 encoder's memory on the chip's side - its pictures, its packets, its
 reference pictures - is taken here, and the session begun on the
 chip, its rate control with it; the call waits for the chip to take
-it.
+it. On the BCM2711 the VideoCore firmware's encoder is made through
+vchiq.resource, its input and output set and its buffers handed over.
 
 Unless `profile` and `level` are given, the encoder chooses them:
-H.264's main profile, and the lowest level whose limits hold the size
-and the frame rate. GetVideoEncoderInfo says what was chosen, and
-what else the stream's headers must say.
+H.264's main profile on the AMD device's encoder, high on the
+VideoCore's, and the lowest level whose limits hold the size and the
+frame rate - and the bit rate, where one is kept to. GetVideoEncoderInfo
+says what was chosen, and what else the stream's headers must say, or
+that the chip writes them itself.
 
 **CONTEXT**
 
@@ -887,9 +915,11 @@ VDERR_NEED_DATA when the chip is still at the next picture and more
 pictures can be fed meanwhile, or every picture fed has come out;
 VDERR_FULL when every packet the encoder keeps is lent - one is to be
 released first; VDERR_CORRUPT when the chip did not finish the
-picture in time, or wrote no bytes or more than its buffer holds -
-the stream stops there; VDERR_NO_ENGINE once the chip stopped
-answering.
+picture in time, or wrote no bytes or more than its buffer holds, or
+the VideoCore's firmware reported an error - the stream stops there;
+VDERR_NO_ENGINE once the chip stopped answering;
+VDERR_NO_MEMORY where a packet with its parameter sets in front has
+no memory.
 
 **BEHAVIOR**
 
@@ -902,9 +932,18 @@ otherwise it answers VDERR_NEED_DATA, so that a caller who feeds and
 receives in turn keeps the chip busy with the next picture while it
 writes out the last.
 
+The VideoCore's firmware writes the stream's parameter sets itself,
+before each key picture: they come in that picture's packet, in front
+of its units, as the units a picture is fed with do on a chip whose
+headers the caller writes - `coded` counts the picture's own bytes.
+Its packets are taken from the firmware as they come; the call waits
+only after FlushVideoEncoder.
+
 **CONTEXT**
 
-- Waits: yes, for the chip, a second at the most. - Interrupts: no.
+- Waits: yes, for the chip, a second at the most; on the VideoCore's
+  firmware after FlushVideoEncoder alone, 3 seconds a packet.
+- Interrupts: no.
 - Locks: the resource's, around the chip. - Process: a Task will do.
 
 **OWNERSHIP**
@@ -1145,6 +1184,12 @@ OpenVideoEncoder. Where `codec` is one of the bits answered and
 codec's encoder takes, the size it rounds a picture up to, and the
 picture formats it takes (`1 << VEFMT_*` each); otherwise `limits` is
 left as it was.
+
+On the BCM2711 the VideoCore's firmware encodes H.264 where the board
+lists its queue - from 32 x 32 to 1920 x 1920, in whole macroblocks,
+from NV12 or I420; the BCM2712 has no encoder. On x86-64 an AMD
+graphics device's encodes H.264 from 128 x 128 to 4096 x 2304, from
+NV12, I420 and 32-bit RGB.
 
 **CONTEXT**
 

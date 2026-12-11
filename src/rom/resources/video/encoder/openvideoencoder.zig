@@ -28,12 +28,15 @@ const Backend = encoding.Backend;
 /// null when it cannot be had, with `err` set to: VDERR_UNSUPPORTED for
 /// a codec the chip does not encode or parameters it does not take - a
 /// size outside VideoEncCodecs' limits or odd, a format it does not
-/// read, a frame rate of 0, VERC_ABR or VERC_CBR without a bit rate, a
+/// read, a frame rate of 0, VERC_ABR or VERC_CBR without a bit rate (on
+/// the VideoCore's firmware one outside 25 kbit/s to 25 Mbit/s), a
 /// profile or a level the codec's encoder does not code, or a size and
 /// rate the highest level does not hold; VDERR_NO_ENGINE when the chip
 /// would not wake, its firmware is missing or its firmware's encoder
-/// speaks an older interface; VDERR_NO_MEMORY; VDERR_BUSY when the chip
-/// runs as many sessions as it can. `err` is VDERR_OK on success.
+/// speaks an older interface - on the BCM2711 when vchiq.resource is
+/// missing or the firmware makes no encoder; VDERR_NO_MEMORY; VDERR_BUSY
+/// when the chip runs as many sessions as it can. `err` is VDERR_OK on
+/// success.
 ///
 /// BEHAVIOR:
 /// The parameters are checked against what VideoEncCodecs says of the
@@ -42,12 +45,15 @@ const Backend = encoding.Backend;
 /// encoder's memory on the chip's side - its pictures, its packets, its
 /// reference pictures - is taken here, and the session begun on the
 /// chip, its rate control with it; the call waits for the chip to take
-/// it.
+/// it. On the BCM2711 the VideoCore firmware's encoder is made through
+/// vchiq.resource, its input and output set and its buffers handed over.
 ///
 /// Unless `profile` and `level` are given, the encoder chooses them:
-/// H.264's main profile, and the lowest level whose limits hold the size
-/// and the frame rate. GetVideoEncoderInfo says what was chosen, and
-/// what else the stream's headers must say.
+/// H.264's main profile on the AMD device's encoder, high on the
+/// VideoCore's, and the lowest level whose limits hold the size and the
+/// frame rate - and the bit rate, where one is kept to. GetVideoEncoderInfo
+/// says what was chosen, and what else the stream's headers must say, or
+/// that the chip writes them itself.
 ///
 /// CONTEXT:
 /// - Waits: yes, for the disk and the chip. - Interrupts: no.
@@ -77,15 +83,25 @@ const Backend = encoding.Backend;
 /// defer vb.CloseVideoEncoder(enc);
 /// ```
 pub fn OpenVideoEncoder(vb: *VideoBase, params: *const types.VideoEncParams, err: ?*u32) ?*types.VideoEncoder {
+    return openWith(Backend, vb, params, err);
+}
+
+/// OpenVideoEncoder on the encoder backend `B`: the chip's, or in a host
+/// test another chip's, whose firmware a fake plays.
+///
+/// INPUTS:
+/// - `B` - the backend (`_encoder.zig`'s shape).
+/// - `vb` - the resource's base; `params` and `err` as OpenVideoEncoder's.
+pub fn openWith(comptime B: type, vb: *VideoBase, params: *const types.VideoEncParams, err: ?*u32) ?*types.VideoEncoder {
     var limits: types.VideoEncLimits = .{};
     const codec = params.codec;
-    if (codec == 0 or codec & (codec - 1) != 0 or Backend.codecs(vb, codec, &limits) & codec == 0)
+    if (codec == 0 or codec & (codec - 1) != 0 or B.codecs(vb, codec, &limits) & codec == 0)
         return failed(err, types.VDERR_UNSUPPORTED);
     if (!encoding.fits(params, &limits)) return failed(err, types.VDERR_UNSUPPORTED);
     const sys = vb.sys_base;
     sys.ObtainSemaphore(&vb.lock);
     defer sys.ReleaseSemaphore(&vb.lock);
-    const session = Backend.open(vb, params) catch |why| return failed(err, encoding.code(why));
+    const session = B.open(vb, params) catch |why| return failed(err, encoding.code(why));
     if (err) |e| e.* = types.VDERR_OK;
     return encoding.handle(session);
 }
