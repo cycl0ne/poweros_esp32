@@ -435,7 +435,7 @@ packet. The level is the lowest the size, rate and bit rate fit, or
 | `VCA_Profile` | Written | Coded with | High's film, for the same picture |
 |---|---|---|---|
 | 66 (Baseline), 88 (Extended) | Constrained Baseline | CAVLC, 4x4 transforms | some 12% smaller |
-| 77 (Main) | Main | CABAC | 1 to 2.5% smaller, 3 to 6% at the fastest preset |
+| 77 (Main) | Main | CABAC | 1 to 3% smaller, 4 to 6% at `VENC_PRESET_FAST`, under 1% at `VENC_PRESET_FASTEST` |
 | 0, 100 (High), 110, 122, 244 | High | CABAC, 8x8 transforms besides 4x4, Intra_8x8 | |
 
 0, the default, is High: its films are the smallest, and every decoder
@@ -445,22 +445,30 @@ High 4:2:2, High 4:4:4 Predictive - are written as High, Extended as
 Constrained Baseline, which it contains; any other number is refused
 (`VCERR_UNSUPPORTED`). `GetVideoWriterInfo` says the profile written.
 
-`VCA_Preset` is how much work a picture is worth: how far the motion
-search looks, which of a macroblock's partitions it tries, and whether
-Intra_4x4 is weighed in P pictures. Every preset goes to the quarter
-sample.
+`VCA_Preset` is how much work a picture is worth: how far and how
+finely the motion search looks, which of a macroblock's partitions it
+tries, and which intra predictions and transforms a P picture weighs.
+`VENC_PRESET_FASTEST` is for recording as it happens: its search stops
+at the whole sample, which spares the reference's half-sample planes -
+on a machine whose memory is slow for its cores, a part of each
+picture's time that more cores do not shorten -, and a P picture's
+intra macroblocks are Intra_16x16, its inter ones' residual 4x4
+transforms. The other presets go to the quarter sample.
 
-| `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p |
-|---|---|---|---|---|
-| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out | +4 to 6% (+6 to 10%) | 52 / 180 | 22 / 77 |
-| `VENC_PRESET_FAST` | 8x8 blocks and halves where the whole is predicted poorly, 16 steps | +0.2 to 0.4% (+0.4 to 0.5%) | 41 / 144 | 19 / 65 |
-| `VENC_PRESET_MEDIUM`, the default | the same more readily, 24 steps | | 36 / 122 | 16 / 60 |
-| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.8 to 1.0% (-0.6 to 1.0%) | 24 / 80 | 11 / 40 |
+| `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p | 1080p on a Compute Module 5, one core / three |
+|---|---|---|---|---|---|
+| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out, whole samples | +22 to 76% (+22 to 71%) | 76 / 271 | 36 / 133 | 11.3 / 25.8 |
+| `VENC_PRESET_FAST` | the same, to the quarter sample | +2 to 8% (+4 to 17%) | 62 / 224 | 26 / 99 | 7.6 / 16.2 |
+| `VENC_PRESET_MEDIUM`, the default | 8x8 blocks and halves where the whole is predicted poorly, 24 steps | | 41 / 146 | 19 / 70 | 5.2 / 12.1 |
+| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.1 to 1.1% (-0.5 to 1.3%) | 28 / 100 | 12 / 45 | 3.6 / 8.9 |
 
-The bits are those of two film clips at 720p, at QP 22, 28 and 34, for
-the same picture quality (Bjontegaard rate); the pictures a second those
-of a film in High at QP 28 on a Ryzen 9 9950X, the module built as the
-system builds it (ReleaseSafe, x86-64-v2), the best of six runs.
+The bits are those of five film clips at 720p and 1080p, at QP 22, 28
+and 34, for the same picture quality (Bjontegaard rate); the pictures a
+second those of a film in High at QP 28 on a Ryzen 9 9950X, the module
+built as the system builds it (ReleaseSafe, x86-64-v2), the best of six
+runs, and on the Compute Module 5 those of another at 6 Mbit/s,
+`C:test/VidEnc` with `MEMORY` timing the encoder alone, the best of
+two.
 
 `VCA_Cores` is how many cores it codes on, 0 - the default - for all
 the machine runs: a frame is coded in `WriteVideoFrame` on lanes - the
@@ -521,13 +529,19 @@ seq_level_idx) where that is higher.
 
 On a machine whose chip encodes nothing, every film is coded in
 software, and the speeds are the cores'. A Compute Module 5 - four
-Cortex-A76 cores - converts a 1080p film to H.264 High at 11.3 pictures
-a second at `VENC_PRESET_FASTEST` and 9.7 at `VENC_PRESET_MEDIUM`,
-decoding the film as well, and to 720p at 13.6; H.265 and AV1 at 720p
-and the fastest preset about two pictures a second each. There a
-recording is made at 720p and `VENC_PRESET_FASTEST`, in H.264; a film
-is converted at its full size off line, as a job that runs while
-nothing waits for it, and H.265 and AV1 are for files that are kept.
+Cortex-A76 cores - encodes 1080p in H.264 High at 25.8 pictures a
+second on three cores at `VENC_PRESET_FASTEST` and 27.9 on four, at
+`VENC_PRESET_MEDIUM` 12.1 and 14.2 - the encoder alone; converting a
+film decodes it as well. Its memory moves some 2.4 GB a second however
+many cores ask for it, so what only moves samples - the source copied
+in, the reference's planes made - takes as long on three cores as on
+one: 13 ms of each 1080p picture at `VENC_PRESET_FAST` and slower, 4 at
+the fastest preset, which makes no half-sample planes. H.265 and AV1 at
+720p and the fastest preset make about two pictures a second each.
+There a recording is made at `VENC_PRESET_FASTEST`, in H.264 - 1080p at
+25 pictures a second takes three of the four cores -; a film is
+converted at its full size off line, as a job that runs while nothing
+waits for it, and H.265 and AV1 are for files that are kept.
 
 ### With sound
 
