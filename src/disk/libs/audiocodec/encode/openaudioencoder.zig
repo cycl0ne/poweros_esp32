@@ -7,6 +7,7 @@ const ac = sdk.audiocodec;
 const acodec = sdk.acodec;
 const utility = sdk.utility;
 const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
+const interface = @import("../audiocodec_base.zig").interface;
 const _modules = @import("../modules/_modules.zig");
 const _encode = @import("_encode.zig");
 const Encoder = _encode.Encoder;
@@ -18,19 +19,29 @@ const Encoder = _encode.Encoder;
 /// fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.AudioEncoder
 /// ```
 ///
-/// SINCE: 1.18. LVO -52.
+/// SINCE: 1.18 (the tags of how it is coded, and a module's own rate,
+/// 1.21). LVO -52.
 ///
 /// INPUTS:
 /// - `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC`;
 ///   `ACA_Rate` and `ACA_Channels`, what the samples handed in are -
 ///   44100 and 2 when not given; `ACA_BitRate`, the bits a second it is
-///   coded in on average, 0 or not given for the module's choice.
+///   coded in on average, 0 or not given for the module's choice. Where
+///   the kind has a choice: `ACA_RateControl` (`ACRATE_VBR`, the
+///   default, `ACRATE_CVBR`, `ACRATE_CBR`), `ACA_FrameDuration` (the
+///   microseconds a packet codes, 0 for the module's),
+///   `ACA_Complexity` (0 to 10, -1 for the module's) and
+///   `ACA_Application` (`ACAPP_AUDIO`, the default, `ACAPP_VOICE`,
+///   `ACAPP_LOWDELAY`).
 /// - `err`: where to say why it failed (ACERR_*), or null.
 ///
 /// RESULT:
 /// The encoder, ready for samples; or null, with `err` set:
 /// ACERR_UNSUPPORTED when no module on the disk encodes the kind, or none
-/// codes that rate or that many channels; ACERR_NOMEMORY.
+/// codes that rate - or, for a kind coded at a rate of its own, none the
+/// resampler converts from, 1000 to 768000 -, that many channels or that
+/// duration of a packet, or a tag's value is none of those it may be;
+/// ACERR_NOMEMORY.
 ///
 /// BEHAVIOR:
 /// A kind's encoder is in its module in LIBS:codecs/, beside its decoder:
@@ -46,7 +57,10 @@ const Encoder = _encode.Encoder;
 /// 8000 bits a second a channel at the least, and at the most to what a
 /// packet may hold, 6144 bits a channel; the module's choice is 64000 a
 /// channel. Each packet codes 1024 frames and the packets begin with
-/// 1024 of priming. What is said of the sound is in `GetAudioEncoderInfo`.
+/// 1024 of priming. It has no choices: the bits follow the sound from a
+/// reservoir, and the other tags are passed over.
+///
+/// What is said of the sound is in `GetAudioEncoderInfo`.
 ///
 /// CONTEXT:
 /// - Waits: yes: `LIBS:codecs/` is looked through, and the module loaded.
@@ -61,14 +75,16 @@ const Encoder = _encode.Encoder;
 /// NOTES:
 /// An AAC encoder takes about 140 KiB: the tables of its transforms and
 /// model, three packets' samples of each channel, what each band costs in
-/// each codebook, and a packet.
+/// each codebook, and a packet. A kind coded at a rate of its own takes
+/// the resampler's memory as well, 99 KiB for 44.1 into 48 kHz in
+/// stereo.
 ///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
 /// `CloseAudioEncoder`, `EncodeAudio`, `ReceiveAudioPacket`,
-/// `GetAudioEncoderInfo`, `GetAudioStreamAttrs`
+/// `GetAudioEncoderInfo`, `GetAudioStreamAttrs`, `OpenResampler`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -89,7 +105,12 @@ pub fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, 
     const rate: u32 = @truncate(ub.GetTagData(ac.ACA_Rate, 44100, tags));
     const channels: u32 = @truncate(ub.GetTagData(ac.ACA_Channels, 2, tags));
     const bitrate: u32 = @truncate(ub.GetTagData(ac.ACA_BitRate, 0, tags));
+    const rate_control: u32 = @truncate(ub.GetTagData(ac.ACA_RateControl, ac.ACRATE_VBR, tags));
+    const frame_duration: u32 = @truncate(ub.GetTagData(ac.ACA_FrameDuration, 0, tags));
+    const complexity: i32 = @bitCast(@as(u32, @truncate(ub.GetTagData(ac.ACA_Complexity, 0xFFFF_FFFF, tags))));
+    const application: u32 = @truncate(ub.GetTagData(ac.ACA_Application, ac.ACAPP_AUDIO, tags));
     if (codec == ac.ACODEC_UNKNOWN or rate == 0 or channels == 0) return failed(err, ac.ACERR_UNSUPPORTED);
+    if (rate_control > ac.ACRATE_CBR or complexity < -1 or complexity > 10 or application > ac.ACAPP_LOWDELAY) return failed(err, ac.ACERR_UNSUPPORTED);
 
     const memory = sys.AllocVec(@sizeOf(Encoder), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return failed(err, ac.ACERR_NOMEMORY);
     const encoder: *Encoder = @ptrCast(@alignCast(memory));
@@ -100,11 +121,16 @@ pub fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, 
         .rate = rate,
         .channels = channels,
         .bitrate = bitrate,
+        .rate_control = rate_control,
+        .frame_duration = frame_duration,
+        .complexity = complexity,
+        .application = application,
         .info = .{},
         .config = @splat(0),
         .module = null,
         .state = null,
-    } };
+        .taken = 0,
+    }, .library = base };
 
     const result = openModule(base, encoder, codec);
     if (result != ac.ACERR_OK) {
@@ -112,6 +138,20 @@ pub fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, 
         return failed(err, result);
     }
     const info = &encoder.coder.info;
+    if (info.rate != rate) {
+        // A kind coded at a rate of its own: the samples converted to it.
+        var refused: i32 = ac.ACERR_OK;
+        encoder.resampler = interface(base).OpenResampler(&[_]utility.TagItem{
+            .{ .tag = ac.ACA_Rate, .data = rate },
+            .{ .tag = ac.ACA_ToRate, .data = info.rate },
+            .{ .tag = ac.ACA_Channels, .data = channels },
+            .{ .tag = ac.ACA_Quality, .data = ac.ACRS_GOOD },
+            .{},
+        }, &refused) orelse {
+            _encode.destroy(encoder);
+            return failed(err, refused);
+        };
+    }
     const chunk_bytes = @as(usize, info.frame_size) * info.channels * @sizeOf(i16);
     const buffers = sys.AllocVec(@intCast(chunk_bytes + info.max_packet), exec.MEMF_ANY) orelse {
         _encode.destroy(encoder);

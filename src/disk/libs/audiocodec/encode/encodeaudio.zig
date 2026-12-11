@@ -4,6 +4,7 @@
 const sdk = @import("sdk");
 const ac = sdk.audiocodec;
 const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
+const interface = @import("../audiocodec_base.zig").interface;
 const _encode = @import("_encode.zig");
 
 /// Hands samples to an encoder, or the end of them.
@@ -34,6 +35,12 @@ const _encode = @import("_encode.zig");
 /// silence to a whole packet, and the packets the module held back to
 /// look ahead: `ReceiveAudioPacket` hands them out until ACERR_END.
 ///
+/// For a kind coded at a rate of its own (`AudioEncoderInfo.rate`) the
+/// samples are converted to it on their way in (SINCE 1.21),
+/// by the library's resampler at ACRS_GOOD: a packet's frames are frames
+/// at that rate, so the frames taken make more or fewer of them - 44100
+/// make 48000 - and the end lets the resampler's last frames out too.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
@@ -52,7 +59,7 @@ const _encode = @import("_encode.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`
+/// `ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`, `Resample`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -67,7 +74,7 @@ const _encode = @import("_encode.zig");
 ///     }
 /// }
 /// ```
-pub fn EncodeAudio(_: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*]const i16, frames: u32) i32 {
+pub fn EncodeAudio(base: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*]const i16, frames: u32) i32 {
     const own = _encode.encoderOf(encoder);
     if (own.ending) return 0;
     const given = samples orelse {
@@ -76,9 +83,18 @@ pub fn EncodeAudio(_: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*]c
     };
     const info = &own.coder.info;
     const room = info.frame_size - own.filled;
-    const taken = @min(room, frames, 0x7FFF_FFFF);
     const channels: usize = info.channels;
     const at = own.filled * channels;
+    if (own.resampler) |resampler| {
+        // Converted to the module's rate as far as the packet has room.
+        if (room == 0) return 0;
+        var taken: u32 = @min(frames, 0x7FFF_FFFF);
+        const made = interface(base).Resample(resampler, @ptrCast(given), &taken, @ptrCast(own.chunk + at), room);
+        own.filled += made;
+        own.taken += made;
+        return @intCast(taken);
+    }
+    const taken = @min(room, frames, 0x7FFF_FFFF);
     @memcpy(own.chunk[at .. at + taken * channels], given[0 .. taken * channels]);
     own.filled += taken;
     own.taken += taken;

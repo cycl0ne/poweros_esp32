@@ -28,3 +28,9 @@ pub const AudioCodecBase = extern struct {
 pub fn audioCodecBase(lib: *exec.Library) *AudioCodecBase {
     return @fieldParentPtr("lib", lib);
 }
+
+/// The library as its own calls see it: a call that uses another of its
+/// calls makes it through the jump table, like anyone's.
+pub fn interface(base: *AudioCodecBase) *sdk.interface.audiocodec.AudioCodecBase {
+    return @ptrCast(base);
+}

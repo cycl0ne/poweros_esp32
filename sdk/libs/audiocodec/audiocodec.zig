@@ -40,14 +40,18 @@
 //! at the rate and channels the info gives.
 //!
 //! **Encoding** (SINCE 1.18) is the other way round. `OpenAudioEncoder`
-//! makes an encoder of a kind (`ACA_Codec`; AAC-LC so far) for samples of
-//! a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit rate
-//! (`ACA_BitRate`); `EncodeAudio` takes 16-bit samples as `DecodeAudio`
+//! makes an encoder of a kind (`ACA_Codec`; AAC-LC so far) for
+//! samples of a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit
+//! rate (`ACA_BitRate`) - and, where the kind has a choice, the rate
+//! control, a packet's duration, the effort and what the sound is
+//! (SINCE 1.21); `EncodeAudio` takes 16-bit samples as `DecodeAudio`
 //! hands them out, the end with them; `ReceiveAudioPacket` hands out the
 //! packets coded, each as media.library's `WriteMediaPacket` takes it;
 //! `GetAudioEncoderInfo` says what a container's track of them is - the
 //! setup its decoder wants and the frames of priming it begins with. A
-//! kind's encoder is in its module, beside its decoder.
+//! kind's encoder is in its module, beside its decoder; one that codes at
+//! a rate of its own gets the samples converted to it on their way in
+//! (SINCE 1.21).
 //!
 //! **Converting rates** (SINCE 1.20): `OpenResampler` makes a converter
 //! from one rate to another (`ACA_Rate`, `ACA_ToRate`) for frames of 1 to
@@ -165,8 +169,10 @@ pub const ACA_MemorySize = ACA_Dummy + 0x0D;
 // `ACA_Codec` names the kind to encode into: ACODEC_AAC, the one kind a
 // module encodes so far.
 
-/// `u32`: the frames a second of the samples handed in, which the sound
-/// is coded at: 44100 by default.
+/// `u32`: the frames a second of the samples handed in: 44100 by
+/// default. A kind coded at a rate of its own has the samples converted
+/// to it by the library's resampler at ACRS_GOOD (SINCE 1.21); the rest
+/// are coded at it.
 pub const ACA_Rate = ACA_Dummy + 0x09;
 /// `u32`: the channels of the samples handed in, 1 or 2: 2 by default.
 pub const ACA_Channels = ACA_Dummy + 0x0A;
@@ -174,6 +180,42 @@ pub const ACA_Channels = ACA_Dummy + 0x0A;
 /// default, lets the module choose by the channels and the rate - AAC's
 /// 64000 a channel.
 pub const ACA_BitRate = ACA_Dummy + 0x0B;
+/// `u32`: how the bits follow the sound, where the kind has a choice
+/// (SINCE 1.21): `ACRATE_VBR`, the default, `ACRATE_CVBR` or
+/// `ACRATE_CBR`. A kind without one codes as it does: AAC from a bit
+/// reservoir.
+pub const ACA_RateControl = ACA_Dummy + 0x12;
+/// `u32`: the time a packet codes, in microseconds, where the kind has a
+/// choice (SINCE 1.21); 0, the default, the module's. A kind that has
+/// none passes over it.
+pub const ACA_FrameDuration = ACA_Dummy + 0x13;
+/// `i32`: how much the encoder tries for the quality, from 0 (the least,
+/// the fastest) to 10, where the kind has a choice (SINCE 1.21); -1, the
+/// default, the module's.
+pub const ACA_Complexity = ACA_Dummy + 0x14;
+/// `u32`: what the sound is, where the kind tunes for it (SINCE 1.21):
+/// `ACAPP_AUDIO`, the default - music and any sound - `ACAPP_VOICE` or
+/// `ACAPP_LOWDELAY`.
+pub const ACA_Application = ACA_Dummy + 0x15;
+
+/// `ACA_RateControl`: each packet takes what its sound needs, the
+/// average held to the bit rate.
+pub const ACRATE_VBR: u32 = 0;
+/// `ACA_RateControl`: the same, but a packet held to twice the average,
+/// less what the packets before it spent above it - for a stream sent as
+/// it is coded.
+pub const ACRATE_CVBR: u32 = 1;
+/// `ACA_RateControl`: every packet the same size.
+pub const ACRATE_CBR: u32 = 2;
+
+/// `ACA_Application`: music, and any sound.
+pub const ACAPP_AUDIO: u32 = 0;
+/// `ACA_Application`: speech - what is below 60 Hz left out, and a
+/// narrower band and one channel kept up to higher rates, for the bits
+/// to go to the voice.
+pub const ACAPP_VOICE: u32 = 1;
+/// `ACA_Application`: the least delay the kind has.
+pub const ACAPP_LOWDELAY: u32 = 2;
 
 // --- OpenResampler's tags (SINCE 1.20) --------------------------------------------
 
@@ -374,8 +416,10 @@ pub const AudioStreamInfo = extern struct {
 pub const AudioEncoderInfo = extern struct {
     /// ACODEC_*.
     codec: u32 = ACODEC_UNKNOWN,
-    /// Frames a second and channels a frame: the samples taken in, and
-    /// the sound coded.
+    /// Frames a second and channels a frame of the sound coded: the
+    /// samples' own, or the rate a kind codes at that they are converted
+    /// to (SINCE 1.21), at which `frame_size`, `delay` and the packets'
+    /// times are counted.
     rate: u32 = 0,
     channels: u32 = 0,
     /// Bits a second it is coded in, on average.

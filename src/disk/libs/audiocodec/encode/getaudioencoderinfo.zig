@@ -23,7 +23,10 @@ const _encode = @import("_encode.zig");
 /// None; `info` is filled in.
 ///
 /// BEHAVIOR:
-/// The kind, rate and channels, the bit rate the module codes at - the
+/// The kind; the rate it is coded at - the samples', or for a kind with a
+/// rate of its own the one they are converted to (SINCE 1.21), at which
+/// the frames, the priming and the packets' times are counted -; the
+/// channels, the bit rate the module codes at - the
 /// one asked for, held to what it can do, or its own choice - the frames
 /// each packet codes, the frames of priming the packets begin with, the
 /// largest packet, and the setup a decoder of the kind wants before the

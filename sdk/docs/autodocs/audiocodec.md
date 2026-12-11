@@ -385,6 +385,12 @@ is asked for. The end lets the last frames be coded, filled up with
 silence to a whole packet, and the packets the module held back to
 look ahead: `ReceiveAudioPacket` hands them out until ACERR_END.
 
+For a kind coded at a rate of its own (`AudioEncoderInfo.rate`) the
+samples are converted to it on their way in (SINCE 1.21),
+by the library's resampler at ACRS_GOOD: a packet's frames are frames
+at that rate, so the frames taken make more or fewer of them - 44100
+make 48000 - and the end lets the resampler's last frames out too.
+
 **CONTEXT**
 
 - Waits: no.
@@ -408,7 +414,7 @@ None known.
 
 **SEE ALSO**
 
-`ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`
+`ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`, `Resample`
 
 **EXAMPLES**
 
@@ -450,7 +456,10 @@ None; `info` is filled in.
 
 **BEHAVIOR**
 
-The kind, rate and channels, the bit rate the module codes at - the
+The kind; the rate it is coded at - the samples', or for a kind with a
+rate of its own the one they are converted to (SINCE 1.21), at which
+the frames, the priming and the packets' times are counted -; the
+channels, the bit rate the module codes at - the
 one asked for, held to what it can do, or its own choice - the frames
 each packet codes, the frames of priming the packets begin with, the
 largest packet, and the setup a decoder of the kind wants before the
@@ -855,21 +864,31 @@ fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err:
 
 **SINCE**
 
-1.18. LVO -52.
+1.18 (the tags of how it is coded, and a module's own rate,
+1.21). LVO -52.
 
 **INPUTS**
 
 - `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC`;
   `ACA_Rate` and `ACA_Channels`, what the samples handed in are -
   44100 and 2 when not given; `ACA_BitRate`, the bits a second it is
-  coded in on average, 0 or not given for the module's choice.
+  coded in on average, 0 or not given for the module's choice. Where
+  the kind has a choice: `ACA_RateControl` (`ACRATE_VBR`, the
+  default, `ACRATE_CVBR`, `ACRATE_CBR`), `ACA_FrameDuration` (the
+  microseconds a packet codes, 0 for the module's),
+  `ACA_Complexity` (0 to 10, -1 for the module's) and
+  `ACA_Application` (`ACAPP_AUDIO`, the default, `ACAPP_VOICE`,
+  `ACAPP_LOWDELAY`).
 - `err`: where to say why it failed (ACERR_*), or null.
 
 **RESULT**
 
 The encoder, ready for samples; or null, with `err` set:
 ACERR_UNSUPPORTED when no module on the disk encodes the kind, or none
-codes that rate or that many channels; ACERR_NOMEMORY.
+codes that rate - or, for a kind coded at a rate of its own, none the
+resampler converts from, 1000 to 768000 -, that many channels or that
+duration of a packet, or a tag's value is none of those it may be;
+ACERR_NOMEMORY.
 
 **BEHAVIOR**
 
@@ -886,7 +905,10 @@ AAC is coded as AAC-LC by aac.acodec: one or two channels at 8000,
 8000 bits a second a channel at the least, and at the most to what a
 packet may hold, 6144 bits a channel; the module's choice is 64000 a
 channel. Each packet codes 1024 frames and the packets begin with
-1024 of priming. What is said of the sound is in `GetAudioEncoderInfo`.
+1024 of priming. It has no choices: the bits follow the sound from a
+reservoir, and the other tags are passed over.
+
+What is said of the sound is in `GetAudioEncoderInfo`.
 
 **CONTEXT**
 
@@ -904,7 +926,9 @@ may be handed to another task; two never use it at once.
 
 An AAC encoder takes about 140 KiB: the tables of its transforms and
 model, three packets' samples of each channel, what each band costs in
-each codebook, and a packet.
+each codebook, and a packet. A kind coded at a rate of its own takes
+the resampler's memory as well, 99 KiB for 44.1 into 48 kHz in
+stereo.
 
 **BUGS**
 
@@ -913,7 +937,7 @@ None known.
 **SEE ALSO**
 
 `CloseAudioEncoder`, `EncodeAudio`, `ReceiveAudioPacket`,
-`GetAudioEncoderInfo`, `GetAudioStreamAttrs`
+`GetAudioEncoderInfo`, `GetAudioStreamAttrs`, `OpenResampler`
 
 **EXAMPLES**
 
