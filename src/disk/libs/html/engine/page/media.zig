@@ -42,7 +42,10 @@
 //! the seam where each film is; a new picture draws the film again, a
 //! new second the controls; one that ended is paused at its end unless
 //! it `loop`s. The page's next frame is due at the film's next picture,
-//! the next second, or the next step of a fade.
+//! the next second, or the next step of a fade - and, while a film just
+//! had or moved stands without the picture it is to show, its next
+//! picture's time, so that the picture is drawn as it comes up rather
+//! than at the page's next change (since 1.60).
 
 const std = @import("std");
 const mem = std.mem;
@@ -99,9 +102,10 @@ pub const Player = struct {
     /// Where it is, in seconds, and the pictures the seam put up of it.
     time: f64 = 0,
     pictures: u32 = 0,
-    /// Moved while it stands: the page's time until which its seam is
-    /// asked for the picture of the new place, which comes after the
-    /// move - drawn as it comes, and at that time in any case.
+    /// Moved while it stands, or just had: the page's time until which
+    /// its seam is asked for the picture of the new place, or its first,
+    /// which comes after the move or the opening - drawn as it comes,
+    /// and at that time in any case.
     picture_until: f64 = -std.math.inf(f64),
     /// Its controls: shown or hidden since the page's time `turned`;
     /// hidden at `hide_at`, where it plays.
@@ -379,6 +383,9 @@ fn load(page: *Page, p: *Player) void {
         const st = s.state(h);
         p.time = st.time;
         p.pictures = st.pictures;
+        // Its first picture is put up by the seam after this, on a
+        // process of its own: waited for as a move's is (since 1.60).
+        if (p.hasFilm() and st.pictures == 0) p.picture_until = page.clockNow() + picture_wait;
         return;
     }
     p.source = .none;

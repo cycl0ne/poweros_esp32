@@ -274,7 +274,7 @@ pub const LIBRARY_VERSION = 1;
 /// css.library 1.31's StyleCue and by the file's own; `<track
 /// default>`; a video's width and height attributes its size; an
 /// overline above the text's top as Blink draws it.
-pub const LIBRARY_REVISION = 58;
+pub const LIBRARY_REVISION = 60;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
