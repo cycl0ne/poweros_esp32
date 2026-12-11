@@ -172,6 +172,7 @@ test {
     _ = @import("libs/codecs/vp9/tests/clip.zig");
     _ = @import("libs/codecs/av1/tests/clip.zig");
     _ = @import("libs/codecs/chip/tests/encoding.zig");
+    _ = @import("libs/codecs/av1/tests/encode.zig");
     _ = @import("libs/videocodec/tests/videocodec.zig");
     _ = @import("libs/videocodec/tests/writing.zig");
     _ = @import("libs/videocodec/tests/filmsound.zig");

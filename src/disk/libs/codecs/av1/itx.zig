@@ -297,10 +297,10 @@ fn wht(t: *[64]i32, shift: u5) void {
     t[3] = d;
 }
 
-const Kind = enum { dct, adst, identity };
+pub const Kind = enum { dct, adst, identity };
 
 /// The rows' and the columns' transform of a type.
-fn kinds(tx_type: u8) [2]Kind {
+pub fn kinds(tx_type: u8) [2]Kind {
     const row: Kind = switch (tx_type) {
         common.DCT_DCT, common.ADST_DCT, common.FLIPADST_DCT, common.H_DCT => .dct,
         common.DCT_ADST, common.ADST_ADST, common.DCT_FLIPADST, common.FLIPADST_FLIPADST, common.ADST_FLIPADST, common.FLIPADST_ADST, common.H_ADST, common.H_FLIPADST => .adst,
@@ -314,7 +314,10 @@ fn kinds(tx_type: u8) [2]Kind {
     return .{ row, col };
 }
 
-fn run(t: *[64]i32, kind: Kind, n: u5, r: u5) void {
+/// The 1D inverse transform of `kind` of 2^`n` values, clamped to `r`
+/// bits: what the encoder (encode/forward.zig) builds its forward
+/// transforms from.
+pub fn run(t: *[64]i32, kind: Kind, n: u5, r: u5) void {
     switch (kind) {
         .dct => switch (n) {
             2 => dct(t, 2, r),

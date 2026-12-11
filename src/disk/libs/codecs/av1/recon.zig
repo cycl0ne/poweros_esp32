@@ -222,7 +222,10 @@ fn upsampleEdge(buf: *[EDGE_LEN]i32, num_px: u32, hi: i32) void {
     }
 }
 
-fn Put(comptime P: type) type {
+/// Putting blocks together into a frame of samples of type `P`: what
+/// `Recon.row` runs for each block, and what the encoder (encode/) predicts
+/// and reconstructs its blocks with.
+pub fn Put(comptime P: type) type {
     return struct {
         const S = @This();
 
@@ -300,31 +303,38 @@ fn Put(comptime P: type) type {
                 return;
             }
             for (txbs) |*t| {
-                const p = t.plane;
-                const x = @as(u32, t.x4) * 4;
-                const y = @as(u32, t.y4) * 4;
-                const tw: u32 = tables.tx_width[t.txsz];
-                const th: u32 = tables.tx_height[t.txsz];
-                const pal = if (p == 0) b.pal_y else b.pal_uv;
-                if (pal > 0) {
-                    s.predictPalette(b, p, x, y, t.txsz);
-                } else {
-                    const cfl = p > 0 and b.uv_mode == common.UV_CFL_PRED;
-                    const mode = if (p == 0) b.y_mode else if (cfl) common.DC_PRED else b.uv_mode;
-                    s.predictIntra(b, p, x, y, t.edges & parse.EDGE_LEFT != 0, t.edges & parse.EDGE_ABOVE != 0, t.edges & parse.EDGE_ABOVE_RIGHT != 0, t.edges & parse.EDGE_BELOW_LEFT != 0, mode, @intCast(tables.tx_width_log2[t.txsz]), @intCast(tables.tx_height_log2[t.txsz]));
-                    if (cfl) s.predictCfl(p, x, y, t.txsz, if (p == 1) b.cfl_u else b.cfl_v);
-                }
-                if (p == 0) {
-                    s.max_luma_w = x + tw;
-                    s.max_luma_h = y + th;
-                }
+                s.predictTxb(b, t);
                 if (t.eob > 0) s.reconstruct(b, t);
+            }
+        }
+
+        /// An intra block's transform block predicted into the frame -
+        /// by its palette, its mode, or from the brightness - before its
+        /// residual is added.
+        pub fn predictTxb(s: *S, b: *const Block, t: *const Txb) void {
+            const p = t.plane;
+            const x = @as(u32, t.x4) * 4;
+            const y = @as(u32, t.y4) * 4;
+            const tw: u32 = tables.tx_width[t.txsz];
+            const th: u32 = tables.tx_height[t.txsz];
+            const pal = if (p == 0) b.pal_y else b.pal_uv;
+            if (pal > 0) {
+                s.predictPalette(b, p, x, y, t.txsz);
+            } else {
+                const cfl = p > 0 and b.uv_mode == common.UV_CFL_PRED;
+                const mode = if (p == 0) b.y_mode else if (cfl) common.DC_PRED else b.uv_mode;
+                s.predictIntra(b, p, x, y, t.edges & parse.EDGE_LEFT != 0, t.edges & parse.EDGE_ABOVE != 0, t.edges & parse.EDGE_ABOVE_RIGHT != 0, t.edges & parse.EDGE_BELOW_LEFT != 0, mode, @intCast(tables.tx_width_log2[t.txsz]), @intCast(tables.tx_height_log2[t.txsz]));
+                if (cfl) s.predictCfl(p, x, y, t.txsz, if (p == 1) b.cfl_u else b.cfl_v);
+            }
+            if (p == 0) {
+                s.max_luma_w = x + tw;
+                s.max_luma_h = y + th;
             }
         }
 
         // --- the residual (7.12.3) ---
 
-        fn reconstruct(s: *S, b: *const Block, t: *const Txb) void {
+        pub fn reconstruct(s: *S, b: *const Block, t: *const Txb) void {
             const res = &s.w.res;
             const coefs = s.out.coefs[t.coef..][0..t.eob];
             itx.inverse(res, coefs, parse.getScan(t.txsz, t.tx_type), t.txsz, t.tx_type, b.lossless, s.bd);
@@ -651,7 +661,7 @@ fn Put(comptime P: type) type {
         /// compute_prediction for an inter block: its interintra part and
         /// each plane's prediction - by the 4x4s' own vectors for the
         /// colours of blocks smaller than 8x8.
-        fn predictInter(s: *S, b: *const Block) void {
+        pub fn predictInter(s: *S, b: *const Block) void {
             const planes: u32 = if (b.has_chroma) 3 else 1;
             for (0..planes) |pu| {
                 const p: u32 = @intCast(pu);
@@ -748,7 +758,7 @@ fn Put(comptime P: type) type {
 
         /// predict_inter: a region of `w` by `h` at x, y of plane `p`, by
         /// the vectors of the 4x4 at `cand_row`, `cand_col`.
-        fn predictRegion(s: *S, b: *const Block, p: u32, x: u32, y: u32, w: u32, h: u32, cand_row: u32, cand_col: u32) void {
+        pub fn predictRegion(s: *S, b: *const Block, p: u32, x: u32, y: u32, w: u32, h: u32, cand_row: u32, cand_col: u32) void {
             const hd = s.h;
             const wk = s.w;
             const cand = s.blockAt(cand_row, cand_col, b);

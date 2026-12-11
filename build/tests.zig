@@ -47,6 +47,7 @@ pub const CheckStepsWith = struct {
     h264_dump: []const u8,
     hevc_dump: []const u8,
     aac_dump: []const u8,
+    av1_dump: []const u8,
     posfsck: *std.Build.Step.Compile,
     regexpsuite: *std.Build.Step.Compile,
     rv64_target: std.Build.ResolvedTarget,
@@ -79,6 +80,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const h264_dump = with.h264_dump;
     const hevc_dump = with.hevc_dump;
     const aac_dump = with.aac_dump;
+    const av1_dump = with.av1_dump;
     const posfsck = with.posfsck;
     const regexpsuite = with.regexpsuite;
     const rv64_target = with.rv64_target;
@@ -117,6 +119,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     test_options.addOption([]const u8, "hevc_dump", hevc_dump);
     // And the AAC encoder's, which encode the directory's music.wav too.
     test_options.addOption([]const u8, "aac_dump", aac_dump);
+    // And the AV1 encoder's.
+    test_options.addOption([]const u8, "av1_dump", av1_dump);
     // Where the fetched fonts are, for the tests that read one; empty
     // when scripts/fetch-fonts.sh has not run, and those tests skip.
     test_options.addOption([]const u8, "fonts_dir", fontsDir(b) orelse "");
