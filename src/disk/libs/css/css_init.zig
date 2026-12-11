@@ -224,8 +224,80 @@ pub const LIBRARY_VERSION = 1;
 /// (`1e+06`, `1.23457e-05`), within a float's range; an integer all its
 /// digits; a colour's as before. Numbers read and written by
 /// numeral.library, the same digits as before.
-pub const LIBRARY_REVISION = 28;
-const BUILD_DATE = "10.12.2026";
+/// 29: numeral.library 1.3 needed - the init refuses an older one:
+/// floats read and `%g`'s ties rounded by numeral.library's own
+/// NUMERALPF_SINGLE and NUMERALF_TIEEVEN, the same digits as before.
+/// Colours made from currentcolor as Chrome 158 has them: light-
+/// dark()'s branch of currentcolor is currentcolor; `Colour.made`, the
+/// cascade's own number for a computed colour function holding
+/// currentcolor (each kept once by its computed value, at most 512 for
+/// a cascade - one past them worked out once, `made` 0, an element that
+/// inherits it taking it as it is -, past the cascade's restarts, and
+/// past its resets only while a transition runs, whose values hold
+/// them), worked out again with an element's own `color` where it
+/// inherits it, takes it with `inherit` or an animation gives `color`
+/// another value; two equal numbers one computed value, and two
+/// currentcolors one, so a change of `color` alone starts no
+/// transition; `via_current` any colour made from currentcolor, and
+/// `Edges.border_three_d` each side's colour worked out with #EEEEEE
+/// for currentcolor, as Blink's `BorderSideColor` does; a border's
+/// colour an animation or transition shows a colour of its own, never
+/// painted as currentcolor; a registered `<color>` keeps currentcolor
+/// and the colours made from it as Chrome writes them (`color-mix(in
+/// srgb, currentcolor, rgb(255, 0, 0))`). The colour of a long computed
+/// value is written in the tables' memory, no longer left in the
+/// styles' until a reset.
+/// Elements styled faster, every value as before: a style worked out of
+/// the same rules, matched in the same places, and of the same
+/// parent's, root's and custom properties and container sizes as
+/// another's is that one, as Blink's matched properties cache has it
+/// (not one with a style attribute or hints, its starting style,
+/// transitions or animations, nor one that read `sibling-index()`,
+/// `sibling-count()` or a font's measures); a rule passed over by the
+/// states its subject asks and its Bloom hashes before it is read; a
+/// `:has()`'s selector tried only at an element with the names, ids,
+/// classes, attributes and states its subject compound asks. Of an
+/// element's custom properties only its own are worked out, the rest
+/// its parent's; one that declares a few over its parent's shares the
+/// rest, and its group is its parent's with those put in, so a page's
+/// thousands at the root are not copied for each element. A `filter`'s
+/// colour made from currentcolor is put in a copy, no longer written
+/// over a list another element may have.
+/// 30: styling on several cores. `CSSA_Workers` (CreateCascadeTagList,
+/// ResetCascade): how many tasks may style for a cascade at once,
+/// exec's workers taken by PostWork; GatherElement (LVO -160) gathers
+/// a walk's elements - `css.Element.order` their place where
+/// `flags.ordered` -, and StyleAheadTagList (LVO -164) styles them on
+/// the workers before the walk, which answers each by its place, the
+/// same style it would have been given, its declarations parsed once;
+/// `CSSA_Pseudos` the pseudo-elements styled ahead with each. The
+/// cascade's tables shared by the workers, looked up without a lock and
+/// added to under one, each on cache lines of its own; one walk for
+/// every 256 elements gathered and none below 512, a walk that splits
+/// keeping the child with the most below it, ::placeholder,
+/// ::file-selector-button, ::details-content and ::backdrop styled
+/// ahead only for elements they can be had of; what the workers kept
+/// given back at the end of each call, and what was gathered at
+/// ResetCascade and RestartCascade. One task styles as before.
+/// GrayText #808080 in both schemes, as Chrome 158 has it.
+/// font-variant-emoji (`css.Font.variant_emoji`, `css.VariantEmoji`),
+/// computed and inherited, set by font-variant and reset by font.
+/// CSSA_Workers on StyleAheadTagList fewer for the call, never more
+/// than the cascade's; a top element whose children were handed out
+/// not walked again; a style or custom-property group made where a
+/// name was missed neither shared nor kept; a walk stopped by
+/// RestartCascade or ResetCascade at the first element gathered closed
+/// too.
+/// 31: ::cue and ::cue() for WebVTT cues: the pseudo-element CSSPE_CUE
+/// (`css.Pseudo.cue`) and StyleCue (LVO -168) styling a cue's nodes,
+/// :past and :future (`ElementState.past`/`.future`), cut to the
+/// properties Chrome applies to cues. The gathered elements kept in
+/// 64 KiB pieces that RestartCascade gives back to exec, the helpers'
+/// stacks taken for each StyleAheadTagList call and their blocks of
+/// more than 4 KiB exec's own: with 8 workers a page keeps about what
+/// it does with one (+0.4-1.8 MB on q35, was +5-9 MB).
+pub const LIBRARY_REVISION = 31;
+const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -233,7 +305,7 @@ pub const LIBRARY_VERSION_STRING =
 
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const cb = _base.cssBase(lib);
-    if (numeral.through_library) numeral.base = @ptrCast(sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null);
+    if (numeral.through_library) numeral.base = numeral.usableBase(sys_base, sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null) orelse return null;
     const header = lib.*;
     cb.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
     lib.revision = LIBRARY_REVISION;

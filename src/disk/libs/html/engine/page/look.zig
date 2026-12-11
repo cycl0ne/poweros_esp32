@@ -34,10 +34,13 @@ const Node = tree.Node;
 
 /// The rules for an `<svg>`'s elements in every page, from SVG 2's sheet
 /// (its appendix): each but an `<svg>` turned about its own 0 0, and an
-/// `<svg>` in another's too.
+/// `<svg>` in another's too; an `<svg>` that is not the root, a symbol,
+/// a picture, a marker, a pattern and a `<foreignObject>` cut off at
+/// their viewports, as Blink's `svg.css` has them (since 1.59).
 pub const svg =
     \\@namespace "http://www.w3.org/2000/svg";
     \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
+    \\svg:not(:root), symbol, image, marker, pattern, foreignObject { overflow: hidden }
 ;
 
 /// The rules for MathML's elements in every page (since 1.53): MathML
@@ -399,6 +402,7 @@ pub const standard =
     \\  box-sizing: border-box;
     \\}
     \\input[type=file i]::file-selector-button {
+    \\  appearance: auto;
     \\  display: inline-block;
     \\  margin-inline-end: 4px;
     \\  text-align: center;
@@ -425,7 +429,7 @@ pub const standard =
     \\}
     \\input[type=checkbox i] { margin: 3px 3px 3px 4px; }
     \\input[type=radio i] { margin: 3px 3px 0 5px; }
-    \\input[type=range i] { margin: 2px; color: light-dark(#909090, #999999); }
+    \\input[type=range i] { margin: 2px; color: #9d968e; }
     \\input[type=color i] {
     \\  inline-size: 50px;
     \\  block-size: 27px;
@@ -436,6 +440,25 @@ pub const standard =
     \\}
     \\input::placeholder, textarea::placeholder {
     \\  color: light-dark(#757575, #a9a9a9);
+    \\}
+    \\/* Disabled - its own `disabled` or a disabled fieldset's -, greyed as
+    \\   Blink's html.css greys it (since 1.57). */
+    \\input:disabled, textarea:disabled {
+    \\  cursor: default;
+    \\  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+    \\  border-color: rgba(118, 118, 118, 0.3);
+    \\  color: light-dark(#545454, #aaaaaa);
+    \\}
+    \\input:is([type=checkbox i], [type=file i], [type=hidden i], [type=image i],
+    \\[type=radio i], [type=range i]):disabled {
+    \\  background-color: initial;
+    \\}
+    \\input[type=range i]:disabled { color: #c5c5c5; }
+    \\input:is([type=button i], [type=submit i], [type=reset i], [type=color i]):disabled,
+    \\input[type=file i]:disabled::file-selector-button, button:disabled {
+    \\  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3));
+    \\  border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
+    \\  color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
     \\}
     \\select {
     \\  display: inline-block;
@@ -473,6 +496,18 @@ pub const standard =
     \\  background-color: light-dark(#cecece, #545454);
     \\  color: light-dark(#000, #fff);
     \\}
+    \\select:disabled {
+    \\  opacity: 0.7;
+    \\  border-color: rgba(118, 118, 118, 0.3);
+    \\}
+    \\select:disabled, optgroup:disabled, option:disabled, select:disabled option,
+    \\optgroup:disabled option {
+    \\  color: light-dark(GrayText, #aaa);
+    \\}
+    \\select:is([multiple], [size]):disabled option:checked,
+    \\select:is([multiple], [size]) option:checked:disabled {
+    \\  color: light-dark(gray, #aaa);
+    \\}
     \\meter, progress {
     \\  box-sizing: border-box;
     \\  display: inline-block;
@@ -506,6 +541,22 @@ pub const standard =
     \\/* 15.4 Replaced elements */
     \\iframe { border: 2px inset; }
     \\video { object-fit: contain; }
+    \\/* A sound shows its controls alone, as Chrome's sheet sizes them
+    \\   (since 1.58). */
+    \\audio:not([controls]) { display: none !important; }
+    \\audio { width: 300px; height: 54px; }
+    \\/* A video's cues as Chrome's sheet styles them: on a dark ground,
+    \\   their lines as high as their font makes them, what is still to
+    \\   come grey (since 1.58). */
+    \\::cue { background-color: rgba(0, 0, 0, 0.8); line-height: normal; }
+    \\::cue(|*:future) { color: gray; }
+    \\/* WebVTT's bold, italic and underline objects and ruby text, in no
+    \\   namespace, as HTML's `<b>`, `<i>`, `<u>` and `<rt>` are drawn
+    \\   (WebVTT 1's 7.4). */
+    \\::cue(|b) { font-weight: bold; }
+    \\::cue(|i) { font-style: italic; }
+    \\::cue(|u) { text-decoration: underline; }
+    \\::cue(|rt) { font-size: 50%; line-height: 1; text-wrap-mode: nowrap; }
     \\/* A picture cut off at its content box, as the browsers have it
     \\   (CSS Overflow 3: overflow applies to replaced elements). */
     \\img, video, canvas, embed, object { overflow: clip; overflow-clip-margin: content-box; }

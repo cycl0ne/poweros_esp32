@@ -48,6 +48,9 @@ const StateEffects = @import("cascade/stateeffects.zig").StateEffects;
 const RestartCascade = @import("cascade/restartcascade.zig").RestartCascade;
 const StartTransitions = @import("cascade/starttransitions.zig").StartTransitions;
 const FreeTransitions = @import("cascade/freetransitions.zig").FreeTransitions;
+const GatherElement = @import("cascade/gatherelement.zig").GatherElement;
+const StyleAheadTagList = @import("cascade/styleahead.zig").StyleAheadTagList;
+const StyleCue = @import("cascade/stylecue.zig").StyleCue;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -106,6 +109,9 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/restartcascade.zig"),
     @embedFile("cascade/starttransitions.zig"),
     @embedFile("cascade/freetransitions.zig"),
+    @embedFile("cascade/gatherelement.zig"),
+    @embedFile("cascade/styleahead.zig"),
+    @embedFile("cascade/stylecue.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -213,6 +219,15 @@ fn lvoStartTransitions(cb: *CSSBase, cascade: *css.Cascade, element: *css.Elemen
 fn lvoFreeTransitions(cb: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) callconv(.c) void {
     return FreeTransitions(cb, cascade, transitions);
 }
+fn lvoGatherElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element) callconv(.c) bool {
+    return GatherElement(cb, cascade, element);
+}
+fn lvoStyleAheadTagList(cb: *CSSBase, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) callconv(.c) u32 {
+    return StyleAheadTagList(cb, cascade, tags);
+}
+fn lvoStyleCue(cb: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) callconv(.c) ?*const css.Style {
+    return StyleCue(cb, cascade, node, parent);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -254,6 +269,9 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoRestartCascade),
     vec(lvoStartTransitions),
     vec(lvoFreeTransitions),
+    vec(lvoGatherElement),
+    vec(lvoStyleAheadTagList),
+    vec(lvoStyleCue),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

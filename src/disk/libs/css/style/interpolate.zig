@@ -8,7 +8,10 @@
 //! slot), and each field is mixed by its type: a number, a length or a
 //! percentage (a length and a percentage as their sum) in a straight
 //! line, an integer rounded (a half up); a colour in sRGB where both are sRGB's
-//! legacy colours, in Oklab otherwise, premultiplied (CSS Color 4 §12);
+//! legacy colours, in Oklab otherwise, premultiplied (CSS Color 4 §12) -
+//! two `currentcolor`s the same value, which shows what `color` shows,
+//! so two colours made from it alike, and a border's colour shown a
+//! colour of its own, never painted as `currentcolor` is (1.29) -;
 //! a list item by item where both have as many items - shadows padded
 //! with transparent ones, transforms and filters with the functions that
 //! do nothing (CSS Transforms 1 §9, Filter Effects 1 §11) -; a struct
@@ -240,6 +243,13 @@ fn Ops(comptime T: type) type {
         /// Whether the two are the same value: lists and names by what
         /// they hold.
         fn equal(x: *const T, y: *const T) bool {
+            // Two `currentcolor`s are one computed value, whatever colour
+            // each came to (1.29): a change of `color` alone starts no
+            // transition of a colour that is `currentcolor`, which shows
+            // the colour `color` shows, as in Chrome 158.
+            if (T == css.Colour and x.current and y.current) return true;
+            // So are two colours made from it of one computed value.
+            if (T == css.Colour and x.made != 0 and x.made == y.made) return true;
             switch (@typeInfo(T)) {
                 .float, .int, .bool, .@"enum" => return x.* == y.*,
                 .array => |a| {
@@ -543,12 +553,32 @@ fn legacyBox(property: properties.Id) bool {
     };
 }
 
-/// The property's value in `from` put into `to`, the rest left.
+/// The property's value in `from` put into `to`, the rest left. A
+/// border's colour an animation or a transition shows is a colour of its
+/// own, `currentcolor` the colour `from` shows (1.29): Chrome 158 paints
+/// it so in `inset`, `outset`, `groove` and `ridge` too, not as #EEEEEE
+/// - even between two keyframes of `currentcolor`. A `color` shown so
+/// is what the colours made from `currentcolor` are made of then.
 pub fn copySlot(to: *Builder, from: *Builder, property: properties.Id) void {
     const slot = computed.slotOf(property) orelse return;
     @memcpy(to.bytes(slot.group)[slot.offset..][0..slot.size], from.bytes(slot.group)[slot.offset..][0..slot.size]);
     if (slot.also) |a| @memcpy(to.bytes(a.group)[a.offset..][0..a.size], from.bytes(a.group)[a.offset..][0..a.size]);
+    if (property == color_id) to.recoloured = true;
+    for (border_colours, 0..) |id, side| if (property == id) {
+        const c = &to.edges.border_color[side];
+        computed.resolveCurrent(c, from.text.color);
+        c.current = false;
+        c.via_current = false;
+        c.made = 0;
+    };
 }
+
+const color_id = properties.id("color");
+
+const border_colours = [4]properties.Id{
+    properties.id("border-top-color"),    properties.id("border-right-color"),
+    properties.id("border-bottom-color"), properties.id("border-left-color"),
+};
 
 fn groupOf(b: *const Builder, group: Group) *const anyopaque {
     return switch (group) {

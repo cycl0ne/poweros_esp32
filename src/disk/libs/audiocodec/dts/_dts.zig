@@ -417,7 +417,7 @@ pub fn seek(stream: *Stream, a: *Dts, to: u32) i32 {
         a.rest = &.{};
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     // Near the start, the start as it was.
     const early = to >= early_samples;
     const index: u64 = if (early) (to - early_samples) / frame_samples else 0;

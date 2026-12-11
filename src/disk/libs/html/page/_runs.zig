@@ -194,6 +194,30 @@ pub fn split(face: *const Face) bool {
     return face.web != null or face.caps != null;
 }
 
+/// The graphics.library that shapes a text with the text around it
+/// (`RPTAG_TextContext`).
+pub const GRAPHICS_CONTEXT_REVISION = 68;
+
+/// Whether the RastPort a page is drawn through draws the ink of its
+/// glyphs above and below their line's rows, where graphics.library is
+/// 0.68 or later (`RPTAG_InkOverflow`; since 1.57): a kasra, a mark a
+/// fallback font puts under or over a letter, as a browser draws them.
+pub fn inkOverflows(gb: *sdk.interface.graphics.GraphicsBase) bool {
+    const gfx = gb.lib();
+    return gfx.version != graphics.GRAPHICS_VERSION or gfx.revision >= GRAPHICS_CONTEXT_REVISION;
+}
+
+/// Whether a text in `face` is shaped with the text around it that the
+/// layout gives it (`seam.Fonts.widthAround`, `paint.Item.around_before`;
+/// since 1.57): a face drawn in its one font, not painted in colour, on
+/// a graphics.library of 0.68 or later. Any other is measured and drawn
+/// with a zero width joiner on a side whose letters join.
+pub fn shapedAround(gb: *sdk.interface.graphics.GraphicsBase, face: *const Face) bool {
+    if (face.none or split(face) or face.colour) return false;
+    const gfx = gb.lib();
+    return gfx.version != graphics.GRAPHICS_VERSION or gfx.revision >= GRAPHICS_CONTEXT_REVISION;
+}
+
 pub fn runs(h: *Held, face: *const Face, text: []const u8) Runs {
     var r = Runs{ .h = h };
     r.plain = r.push(face, text);

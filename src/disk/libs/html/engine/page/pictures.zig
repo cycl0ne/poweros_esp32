@@ -39,6 +39,9 @@ pub const Picture = struct {
     ratio: ?[2]i64 = null,
     /// Drawn from a description: made again at the size it is shown at.
     drawn: bool = false,
+    /// A film's picture, as it plays (`media.Player.film`, since 1.58):
+    /// `handle` the media seam's, drawn as a `film` item.
+    film: bool = false,
 
     /// Its natural size as shown: the file's own under
     /// `image-orientation: none` (`none`), standing up otherwise.

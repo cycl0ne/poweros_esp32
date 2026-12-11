@@ -5,8 +5,9 @@
 //! A container holds the coded tracks of a film or a song side by side -
 //! a picture in H.264, its sound in AAC - each cut into packets, a
 //! picture or a piece of sound each, with the time it is due. A program
-//! opens the file (`OpenMedia`) - by its name, a file it has open, or
-//! bytes a function of its own hands over - and the library finds out
+//! opens the file (`OpenMedia`) - by its name, a file it has open, bytes
+//! a function of its own hands over, or bytes it holds in memory (SINCE
+//! 1.14) - and the library finds out
 //! what it is by its first bytes: MP4 (and QuickTime's MOV, which it
 //! comes from; `.mp4`, `.m4a`, `.m4v`, `.mov`), or Matroska (and WebM,
 //! which is Matroska with fewer codecs; `.mkv`, `.mka`, `.webm`; SINCE
@@ -253,7 +254,8 @@ pub const MediaInfo = extern struct {
     tracks: u32 = 0,
     /// How long it lasts, in microseconds: its longest track.
     duration: u64 align(4) = 0,
-    /// Whether SeekMedia can move its tracks: a file, read where it lies.
+    /// Whether SeekMedia can move its tracks: a file, or bytes in memory
+    /// (SINCE 1.14), read where they lie.
     seekable: u32 = 0,
     /// The first track of pictures and of sound, as GetMediaTrack numbers
     /// them - in a Matroska file the first the file marks as one to play
@@ -296,6 +298,15 @@ pub const MDA_KeepPicture = MDA_Dummy + 0x06;
 pub const MDA_WriteFunc = MDA_Dummy + 0x07;
 /// What `MDA_WriteFunc` is given each time.
 pub const MDA_WriteData = MDA_Dummy + 0x08;
+/// `[*]const u8`: the file's bytes in memory, `MDA_MemorySize` of them -
+/// a film a page fetched (SINCE 1.14). They are read where they lie, as a
+/// file's are: every track can seek, and two tracks are read at once - a
+/// film's sound with its pictures - which bytes through `MDA_ReadFunc`
+/// cannot be. The bytes stay the program's and are not copied: they must
+/// stay where they are, unchanged, until the file is closed.
+pub const MDA_Memory = MDA_Dummy + 0x09;
+/// `usize`: how many bytes `MDA_Memory` has (SINCE 1.14).
+pub const MDA_MemorySize = MDA_Dummy + 0x0A;
 
 // --- GetMediaAttrs's tags ---------------------------------------------------------
 // Each tag's data is where the answer goes. A text is the file's own,

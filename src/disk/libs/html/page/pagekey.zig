@@ -56,6 +56,11 @@ const _page = @import("_page.zig");
 /// - On a button, a checkbox, a radio button, a details' summary:
 ///   Space does what a press does, Enter too but on a checkbox.
 /// - On a link, Enter follows it.
+/// - On a `<video>` or an `<audio>` with controls (since 1.58): Space
+///   and Enter play it or pause it, Left and Right move it a hundredth
+///   of its length back or on, Home and End to its start and its end,
+///   Up and Down make it louder or quieter, as Chrome's controls take
+///   them.
 /// - The arrows go round a radio button's group, choosing as they go,
 ///   step a range - up by Up and Right, by Left where it is read right
 ///   to left (since 1.35), as Blink has it -, and choose a select's next

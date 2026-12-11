@@ -22,8 +22,8 @@ const boundsOf = _rastport.boundsOf;
 ///
 /// SINCE: 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 /// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
-/// LVO -36.
+/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67,
+/// `RPTAG_TextContext` and `RPTAG_InkOverflow` since 0.68. LVO -36.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to read.
@@ -33,6 +33,8 @@ const boundsOf = _rastport.boundsOf;
 ///     `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
 ///   - `RPTAG_FractionalText` - `*u32`, 1 where it is set, else 0
 ///   - `RPTAG_TextFraction` - `*i32`, 0 to 63
+///   - `RPTAG_TextContext` - `*TextContext`, all null and 0 for none
+///   - `RPTAG_InkOverflow` - `*u32`, 1 where it is set, else 0
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
 ///     pixel
 ///   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
@@ -108,6 +110,8 @@ pub fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_WordSpacing => @as(*i32, @ptrFromInt(item.data)).* = rp.word_spacing,
             graphics.RPTAG_FractionalText => @as(*u32, @ptrFromInt(item.data)).* = @intFromBool(rp.fractional_text),
             graphics.RPTAG_TextFraction => @as(*i32, @ptrFromInt(item.data)).* = rp.text_fraction,
+            graphics.RPTAG_TextContext => @as(*graphics.TextContext, @ptrFromInt(item.data)).* = rp.text_context,
+            graphics.RPTAG_InkOverflow => @as(*u32, @ptrFromInt(item.data)).* = @intFromBool(rp.ink_overflow),
             graphics.RPTAG_FontHeight => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontHeight),
             graphics.RPTAG_FontBaseline => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontBaseline),
             graphics.RPTAG_FontWidth => @as(*u32, @ptrFromInt(item.data)).* = fonts.metric(rp, graphics.RPTAG_FontWidth),

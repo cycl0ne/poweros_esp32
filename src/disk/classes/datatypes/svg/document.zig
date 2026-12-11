@@ -21,6 +21,11 @@
 //! `href` are known - an element with both is `href`'s - and one in
 //! another namespace is not.
 //!
+//! **A `foreignObject`** (since 1.18) is an element of its kind, what it
+//! holds - HTML, MathML - of none; `count` says whether one in the tree
+//! that is drawn holds anything (`Counts.foreign`): the file is then
+//! one html.library lays out and draws, where it is there.
+//!
 //! **A `style` element's text** - its CSS, a CDATA section's as it is,
 //! the rest with its references undone - is kept as attributes of it
 //! named `text`, one for each piece between tags, in the order they
@@ -106,6 +111,10 @@ pub const Tag = enum(u8) {
     @"color-profile",
     /// A piece of a `text` element's characters, not an element.
     @"#text",
+    /// A box of another document's content - HTML, MathML - laid out by
+    /// html.library (since 1.18): a `switch`'s choice, drawing nothing by
+    /// itself; what it holds is of other namespaces, of no kind.
+    foreignObject,
 };
 
 /// The attributes and properties read, by number.
@@ -327,6 +336,10 @@ pub const Counts = struct {
     nodes: u32 = 0,
     attributes: u32 = 0,
     ids: u32 = 0,
+    /// A `foreignObject` in the tree that is drawn holds something - an
+    /// element, or text that is not all blanks - (since 1.18): the file
+    /// is one html.library draws, where it is there (`Foreign`).
+    foreign: bool = false,
 };
 
 pub const Document = struct {
@@ -383,6 +396,7 @@ pub fn count(text: []u8) ?Counts {
     var counts = Counts{};
     var in_style = false;
     var texts = Texts{};
+    var foreign = Foreign{};
     var r = xml.Reader{ .text = text };
     var spaces = Namespaces{};
     while (r.next() catch return null) |event| switch (event) {
@@ -402,23 +416,74 @@ pub fn count(text: []u8) ?Counts {
             }
             in_style = !open.empty and tag == .style;
             texts.open(tag, open.empty);
+            foreign.open(tag, open.empty);
         },
         .close => {
             in_style = false;
             texts.close();
+            foreign.close();
             spaces.close();
         },
-        .text => if (in_style) {
-            counts.attributes += 1;
-        } else if (texts.inside()) {
-            counts.nodes += 1;
-            counts.attributes += 1;
-            if (counts.nodes == none) return null;
+        .text => |piece| {
+            foreign.text(piece);
+            if (in_style) {
+                counts.attributes += 1;
+            } else if (texts.inside()) {
+                counts.nodes += 1;
+                counts.attributes += 1;
+                if (counts.nodes == none) return null;
+            }
         },
     };
     if (counts.nodes == 0) return null;
+    counts.foreign = foreign.holds;
     return counts;
 }
+
+/// Whether the reader is in a `foreignObject` of the tree that is drawn
+/// (since 1.18) - inside the root through `svg`, `g`, `a` and `switch`
+/// alone, as Chrome renders one: not in `defs`, a `symbol`, a `pattern`,
+/// a `mask`, a `clipPath`, a `marker`, a `text`, a shape, nor an
+/// element of another namespace -, and whether one such holds anything:
+/// an element, or text that is not all blanks. Conditions and `display`
+/// are not looked at: html.library, which draws the file, decides them.
+const Foreign = struct {
+    depth: u32 = 0,
+    /// How deep the first element the tree drawn does not go into starts.
+    hidden_at: u32 = none,
+    /// How deep the drawn `foreignObject` the reader is in starts.
+    at: u32 = none,
+    holds: bool = false,
+
+    fn open(f: *Foreign, tag: Tag, empty: bool) void {
+        if (f.at != none) {
+            f.holds = true;
+            if (!empty) f.depth += 1;
+            return;
+        }
+        if (empty) return;
+        f.depth += 1;
+        if (f.hidden_at != none) return;
+        switch (tag) {
+            .svg, .g, .a, .@"switch" => {},
+            .foreignObject => f.at = f.depth,
+            else => f.hidden_at = f.depth,
+        }
+    }
+
+    fn close(f: *Foreign) void {
+        if (f.depth == f.at) f.at = none;
+        if (f.depth == f.hidden_at) f.hidden_at = none;
+        f.depth -|= 1;
+    }
+
+    fn text(f: *Foreign, piece: []const u8) void {
+        if (f.at == none) return;
+        for (piece) |c| {
+            if (!xml.isSpace(c)) f.holds = true;
+        }
+    }
+};
 
 /// Whether the reader is inside a `text` element: how deep it is in the
 /// tree, and how deep the `text` element it is in starts.
@@ -943,6 +1008,49 @@ test "a text's characters as nodes among its tspans, in the order they come" {
     try testing.expectEqual(Tag.feTile, doc.nodes[tile].tag);
     try testing.expectEqual(Tag.feOther, doc.nodes[doc.nodes[tile].next].tag);
     try testing.expectEqual(Tag.other, tagOf("#text"));
+}
+
+test "a foreignObject an element of its kind, what it holds of none; whether one drawn holds anything" {
+    var text =
+        \\<svg xmlns="http://www.w3.org/2000/svg"><g><switch><foreignObject requiredExtensions="http://www.w3.org/1999/xhtml">
+        \\<div xmlns="http://www.w3.org/1999/xhtml">Hi</div></foreignObject><text>T</text></switch></g></svg>
+    .*;
+    var block: [4096]u8 align(8) = undefined;
+    const counts = count(&text).?;
+    try testing.expect(counts.foreign);
+    const doc = try parse(&text, &block);
+    const sw = doc.nodes[doc.nodes[0].first_child].first_child;
+    try testing.expectEqual(Tag.@"switch", doc.nodes[sw].tag);
+    const fo = doc.nodes[sw].first_child;
+    try testing.expectEqual(Tag.foreignObject, doc.nodes[fo].tag);
+    try testing.expectEqual(Tag.other, doc.nodes[doc.nodes[fo].first_child].tag);
+    try testing.expectEqualStrings("http://www.w3.org/1999/xhtml", doc.get(fo, .requiredExtensions).?);
+    try testing.expectEqual(Tag.foreignObject, tagOf("svg:foreignObject"));
+    try testing.expectEqual(Tag.other, tagOf("foreignobject"));
+
+    // Text that is not all blanks, straight in it, is something; blanks
+    // and comments are not, nor is one empty or closed on itself.
+    const cases = [_]struct { file: []const u8, holds: bool }{
+        .{ .file = "<svg><foreignObject>Bare text</foreignObject></svg>", .holds = true },
+        .{ .file = "<svg><a><svg><foreignObject><![CDATA[x]]></foreignObject></svg></a></svg>", .holds = true },
+        .{ .file = "<svg><foreignObject> \n\t<!-- none --> </foreignObject></svg>", .holds = false },
+        .{ .file = "<svg><foreignObject/><foreignObject></foreignObject><rect/></svg>", .holds = false },
+        // Not in the tree that is drawn: in `defs`, a `symbol`, a
+        // `pattern`, a `mask`, a `text`, a shape, another namespace's
+        // element; a `foreignObject` of another namespace is none.
+        .{ .file = "<svg><defs><foreignObject><p>x</p></foreignObject></defs></svg>", .holds = false },
+        .{ .file = "<svg><symbol id='s'><foreignObject>x</foreignObject></symbol><use href='#s'/></svg>", .holds = false },
+        .{ .file = "<svg><pattern><foreignObject>x</foreignObject></pattern><mask><foreignObject>x</foreignObject></mask></svg>", .holds = false },
+        .{ .file = "<svg><text><foreignObject>x</foreignObject></text><rect><foreignObject>x</foreignObject></rect></svg>", .holds = false },
+        .{ .file = "<svg xmlns:o='urn:other'><o:g><foreignObject>x</foreignObject></o:g><o:foreignObject>x</o:foreignObject></svg>", .holds = false },
+        // After what is not drawn, the tree drawn again.
+        .{ .file = "<svg><defs><g/></defs><g><foreignObject><b/></foreignObject></g></svg>", .holds = true },
+    };
+    for (cases) |case| {
+        var room: [256]u8 = undefined;
+        @memcpy(room[0..case.file.len], case.file);
+        try testing.expectEqual(case.holds, count(room[0..case.file.len]).?.foreign);
+    }
 }
 
 test "not an SVG file, and one that is cut short" {

@@ -13,13 +13,20 @@
 //!
 //! **A process plays, `GM_RENDER` only puts up.** The object opens the
 //! film in `OM_NEW` and starts a process of its own when it is first laid
-//! out (play.zig); that process decodes the pictures, keeps the film's
-//! sound fed through audio.device and puts each picture up when what is
-//! heard has come to its time, and asks for the object to be drawn again.
+//! out (play.zig) - or, in no window, when it is first drawn (`DTM_DRAW`)
+//! or told to do something (`DTM_TRIGGER`; SINCE 1.3); that process puts
+//! the first picture up, decodes the pictures, keeps the film's sound fed
+//! through audio.device and puts each picture up when what is heard has
+//! come to its time, and asks for the object to be drawn again.
 //! `GM_RENDER` does nothing but put the picture that is up into the
 //! window, with the RastPort intuition hands it and the layers intuition
-//! has locked. Nothing a program or intuition asks of the object waits
-//! for a decoder.
+//! has locked, and `DTM_DRAW` the same into a RastPort of the program's.
+//! Nothing a program or intuition asks of the object waits for a decoder.
+//!
+//! **The source** is a file, read as the film plays, or bytes in memory
+//! (`DTST_MEMORY`, SINCE 1.3), copied in `OM_NEW` - the program's bytes
+//! are its own again once the object is made, as `NewDTObjectA` promises -
+//! and played from the copy, sound and all, as from a file.
 //!
 //! **The picture takes the room it is given**, as large as fits with its
 //! shape kept, in the middle, black where it does not reach: a film is
@@ -37,8 +44,9 @@
 //! out, `DTA_Repeat` plays it again when it ends, and `DTM_TRIGGER` with
 //! `STM_PLAY`, `STM_PAUSE` (which turns over), `STM_STOP`, `STM_LOCATE`
 //! (a time in milliseconds), `STM_FASTFORWARD` and `STM_REWIND` drives
-//! it; a press on the picture pauses it and a second goes on. The
-//! attributes are `sdk.datatypes.movieclass`.
+//! it; a press on the picture pauses it and a second goes on. A move
+//! goes to the time itself (SINCE 1.3), decoded on from the key frame
+//! (play.zig). The attributes are `sdk.datatypes.movieclass`.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -58,6 +66,7 @@ const dtc = datatypes.datatypesclass;
 const vdt = datatypes.movieclass;
 const vc = sdk.videocodec;
 const play = @import("play.zig");
+const holders = @import("holders.zig");
 const Data = play.Data;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -76,8 +85,8 @@ const Rect = graphics.Rect;
 pub const Library = gadgets.ClassLibrary(.{
     .name = vdt.VIDEOCODECDTCLASS,
     .version = 1,
-    .revision = 2,
-    .date = "18.11.2026",
+    .revision = 3,
+    .date = "11.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, vc.VIDEOCODECNAME, dos.DOSNAME },
     .Instance = Data,
@@ -126,27 +135,29 @@ fn errorFor(code: i32) i32 {
     };
 }
 
-/// The object's file opened and a stream of videocodec.library on it, and
-/// the superclass told what the film is. What went wrong, or 0.
+/// The object's source opened and a stream of videocodec.library on it,
+/// and the superclass told what the film is. What went wrong, or 0.
 ///
-/// The file stays open for as long as the object: a film is read as it is
-/// played and never held whole, so bytes in memory and the clipboard are
-/// no source for one.
+/// A file stays open for as long as the object: a film is read as it is
+/// played and never held whole. Bytes in memory (SINCE 1.3) are copied
+/// into memory of the object's, which the stream reads as it would the
+/// file, kept as long as the object. The clipboard is no source for one.
 fn openFilm(base: *Base, cl: *Class, o: *Object, own: *Data) i32 {
     const ib = base.intuition_base;
-    const dl = dosOf(base);
     const vcb = codecOf(base);
-    if (subclass.superAsk(ib, cl, o, dtc.DTA_SourceType) != dtc.DTST_FILE) return datatypes.DTERROR_COULDNT_OPEN;
-    const lock: ?*dos.FileLock = @ptrFromInt(subclass.superAsk(ib, cl, o, dtc.DTA_Handle));
-    const copy = dl.DupLock(lock orelse return datatypes.DTERROR_COULDNT_OPEN) orelse return datatypes.DTERROR_COULDNT_OPEN;
-    const file = dl.OpenFromLock(copy) orelse {
-        dl.UnLock(copy);
-        return datatypes.DTERROR_COULDNT_OPEN;
+    const source: utility.TagItem = switch (subclass.superAsk(ib, cl, o, dtc.DTA_SourceType)) {
+        dtc.DTST_FILE => .{ .tag = vc.VCA_FileHandle, .data = @intFromPtr(openFile(base, cl, o, own) orelse return datatypes.DTERROR_COULDNT_OPEN) },
+        dtc.DTST_MEMORY => copied: {
+            const failure = copyBytes(base, cl, o, own);
+            if (failure != 0) return failure;
+            break :copied .{ .tag = vc.VCA_Memory, .data = @intFromPtr(own.memory.?) };
+        },
+        else => return datatypes.DTERROR_COULDNT_OPEN,
     };
-    own.file = file;
     var err: i32 = 0;
     own.film = vcb.OpenVideoStream(&[_]TagItem{
-        .{ .tag = vc.VCA_FileHandle, .data = @intFromPtr(file) },
+        source,
+        .{ .tag = vc.VCA_MemorySize, .data = own.memory_size },
         .{ .tag = vc.VCA_DecodeAhead, .data = play.decode_ahead },
         .{},
     }, &err) orelse return errorFor(if (err != 0) err else vc.VCERR_OPEN);
@@ -180,20 +191,69 @@ fn openFilm(base: *Base, cl: *Class, o: *Object, own: *Data) i32 {
     return 0;
 }
 
-/// The film and the file given back, once the process that played it is
-/// gone.
+/// The object's file opened from the lock the superclass holds; null when
+/// it cannot be.
+fn openFile(base: *Base, cl: *Class, o: *Object, own: *Data) ?*dos.FileHandle {
+    const dl = dosOf(base);
+    const lock: ?*dos.FileLock = @ptrFromInt(subclass.superAsk(base.intuition_base, cl, o, dtc.DTA_Handle));
+    const copy = dl.DupLock(lock orelse return null) orelse return null;
+    const file = dl.OpenFromLock(copy) orelse {
+        dl.UnLock(copy);
+        return null;
+    };
+    own.file = file;
+    return file;
+}
+
+/// The bytes in memory the object was made from, copied into memory of
+/// its own (`own.memory`): the program's are its own again once OM_NEW
+/// answers. What went wrong - no bytes, no memory for them - or 0.
+fn copyBytes(base: *Base, cl: *Class, o: *Object, own: *Data) i32 {
+    const ib = base.intuition_base;
+    const sys = base.sys_base;
+    const given = subclass.superAsk(ib, cl, o, dtc.DTA_Handle);
+    const size = subclass.superAsk(ib, cl, o, dtc.DTA_SourceSize);
+    if (given == 0 or size == 0) return datatypes.DTERROR_COULDNT_OPEN;
+    const bytes: [*]const u8 = @ptrFromInt(given);
+    if (!subclass.roomFor(sys, size)) return dos.ERROR_NO_FREE_STORE;
+    const memory: [*]u8 = @ptrCast(sys.AllocVec(size, exec.MEMF_ANY) orelse return dos.ERROR_NO_FREE_STORE);
+    @memcpy(memory[0..size], bytes[0..size]);
+    own.memory = memory;
+    own.memory_size = size;
+    return 0;
+}
+
+/// The film, the file and the copy of the bytes given back, once the
+/// process that played it is gone.
 fn closeFilm(base: *Base, kept: *const Data) void {
     if (kept.film) |film| codecOf(base).CloseVideoStream(film);
     if (kept.file) |file| _ = dosOf(base).Close(file);
+    if (kept.memory) |memory| base.sys_base.FreeVec(memory);
 }
 
 // --- the process ------------------------------------------------------------
 
-/// The player's process, made the first time the object is laid out.
-/// False when it could not be, and then the film stands.
+/// The player's process, made the first time the object is laid out -
+/// or, in no window, drawn or told something (SINCE 1.3). False when it
+/// could not be, and then the film stands; false too while another task
+/// is making it, which then has what was asked for in `Data` to go by.
 fn begin(base: *Base, own: *Data) bool {
-    if (own.started) return true;
-    if (own.film == null) return false;
+    const sys = base.sys_base;
+    sys.AcquireLock(&own.lock);
+    const ready = own.started;
+    const busy = ready or own.starting or own.film == null;
+    if (!busy) own.starting = true;
+    sys.ReleaseLock(&own.lock);
+    if (busy) return ready;
+    const made = start(base, own);
+    sys.AcquireLock(&own.lock);
+    own.starting = false;
+    sys.ReleaseLock(&own.lock);
+    return made;
+}
+
+/// The player's process made, and waited for until it is there.
+fn start(base: *Base, own: *Data) bool {
     const sys = base.sys_base;
     sys.InitSemaphore(&own.alive);
     own.start_signal = sys.AllocSignal(-1);
@@ -264,8 +324,11 @@ fn pauseFilm(base: *Base, own: *Data) void {
     play.wake(base, own);
 }
 
-/// The film taken to `time` microseconds - to the key frame at or before
-/// it - by the process, whose film it is.
+/// The film taken to `time` microseconds - that place itself, its
+/// picture the last due at or before it (SINCE 1.3; the key frame at or
+/// before it until then) - by the process, whose film it is. The place
+/// is what `VDTA_Position` says from now on, as a browser's
+/// `currentTime` says where it was set to before the film is there.
 fn seekTo(base: *Base, own: *Data, time: i64) void {
     const sys = base.sys_base;
     sys.AcquireLock(&own.lock);
@@ -274,6 +337,8 @@ fn seekTo(base: *Base, own: *Data, time: i64) void {
         own.seek_to = @max(time, 0);
         own.seek_wanted = true;
         own.ended = false;
+        const limit: i64 = if (own.info.duration != 0) @intCast(@min(own.info.duration, @as(u64, 1) << 62)) else @as(i64, 1) << 62;
+        own.position = @min(own.seek_to, limit);
     }
     sys.ReleaseLock(&own.lock);
     if (can) play.wake(base, own);
@@ -372,6 +437,62 @@ fn say(gb: *GraphicsBase, rp: *graphics.RastPort, box: gc.Box, text: [*:0]const 
     support.drawText(gb, rp, box.left + @divTrunc(box.width - width, 2), box.top + @divTrunc(box.height - @as(i32, @intCast(font_height)), 2), &cut, pen);
 }
 
+/// The picture `frame` put into `place`: as it is where that is its size,
+/// scaled where it is not.
+fn putPicture(gb: *GraphicsBase, rp: *graphics.RastPort, frame: *const vc.VideoFrame, place: Rect) void {
+    if (place.width() == @as(i32, @intCast(frame.width)) and place.height() == @as(i32, @intCast(frame.height))) {
+        gb.WriteYUVPixelArray(rp, &frame.picture, 0, 0, &place);
+    } else {
+        const all = Rect{ .max_x = @intCast(frame.width), .max_y = @intCast(frame.height) };
+        gb.ScaleYUVPixelArray(rp, &frame.picture, &all, &place);
+    }
+}
+
+/// The picture that is up let go of after it was drawn - and the process
+/// told, when it was waiting for that to put the next one up.
+fn letGo(base: *Base, own: *Data) void {
+    const sys = base.sys_base;
+    sys.AcquireLock(&own.lock);
+    // The last to let go is the one to tell (holders.zig).
+    const tell = holders.release(&own.readers, &own.wake_on_free);
+    sys.ReleaseLock(&own.lock);
+    // The process was waiting for this picture to be let go of, so that
+    // the next can take its place.
+    if (tell) play.wake(base, own);
+}
+
+/// The picture that is up held for drawing (`Data.readers`), into
+/// `frame`: false, and nothing held, while none is up or the film has
+/// trouble.
+fn hold(base: *Base, own: *Data, frame: *vc.VideoFrame) bool {
+    const sys = base.sys_base;
+    sys.AcquireLock(&own.lock);
+    defer sys.ReleaseLock(&own.lock);
+    if (!own.have_shown or own.trouble != null) return false;
+    frame.* = own.shown;
+    own.readers += 1;
+    return true;
+}
+
+/// The picture that is up stretched over the whole of `box`, its shape
+/// not kept, and nothing drawn beside it (`VDTA_Fill`, SINCE 1.3): the
+/// program has placed the box. False, and nothing drawn, while no picture
+/// is up.
+fn stretch(base: *Base, own: *Data, rp: *graphics.RastPort, box: gc.Box) bool {
+    var frame: vc.VideoFrame = .{};
+    if (!hold(base, own, &frame)) return false;
+    if (box.width > 0 and box.height > 0) {
+        putPicture(base.graphics_base, rp, &frame, .{
+            .min_x = box.left,
+            .min_y = box.top,
+            .max_x = box.left + box.width,
+            .max_y = box.top + box.height,
+        });
+    }
+    letGo(base, own);
+    return true;
+}
+
 /// The picture that is up put into `box`, and the black beside it; or
 /// what keeps the film from being played, in words.
 ///
@@ -385,16 +506,11 @@ fn paint(base: *Base, own: *Data, rp: *graphics.RastPort, box: gc.Box, whole: bo
     const sys = base.sys_base;
     const gb = base.graphics_base;
     if (box.width <= 0 or box.height <= 0) return;
-    sys.AcquireLock(&own.lock);
-    const trouble = own.trouble;
-    const has = own.have_shown and trouble == null;
     var frame: vc.VideoFrame = .{};
-    if (has) {
-        frame = own.shown;
-        own.readers += 1;
-    }
-    sys.ReleaseLock(&own.lock);
-    if (!has) {
+    if (!hold(base, own, &frame)) {
+        sys.AcquireLock(&own.lock);
+        const trouble = own.trouble;
+        sys.ReleaseLock(&own.lock);
         support.fill(gb, rp, box, if (trouble != null) ground else black);
         if (trouble) |words| say(gb, rp, box, words, text_pen);
         own.drawn = .{};
@@ -405,20 +521,8 @@ fn paint(base: *Base, own: *Data, rp: *graphics.RastPort, box: gc.Box, whole: bo
         support.fill(gb, rp, box, black);
         own.drawn = place;
     }
-    if (place.width() == @as(i32, @intCast(frame.width)) and place.height() == @as(i32, @intCast(frame.height))) {
-        gb.WriteYUVPixelArray(rp, &frame.picture, 0, 0, &place);
-    } else {
-        const all = Rect{ .max_x = @intCast(frame.width), .max_y = @intCast(frame.height) };
-        gb.ScaleYUVPixelArray(rp, &frame.picture, &all, &place);
-    }
-    sys.AcquireLock(&own.lock);
-    own.readers -= 1;
-    const tell = own.readers == 0 and own.wake_on_free;
-    own.wake_on_free = false;
-    sys.ReleaseLock(&own.lock);
-    // The process was waiting for this picture to be let go of, so that
-    // the next can take its place.
-    if (tell) play.wake(base, own);
+    putPicture(gb, rp, &frame, place);
+    letGo(base, own);
 }
 
 fn frameBox(own: *Data, frame: *dtc.DtFrameBox) void {
@@ -470,6 +574,7 @@ fn getAttr(base: *Base, own: *Data, attr: utility.Tag, storage: *usize) bool {
         vdt.VDTA_Volume => own.volume,
         vdt.VDTA_Seekable => @intFromBool(own.info.seekable != 0),
         vdt.VDTA_Playing => @intFromBool(own.playing),
+        vdt.VDTA_Picture => own.pictures,
         dtc.DTA_Immediate => @intFromBool(own.immediate),
         dtc.DTA_Repeat => @intFromBool(own.repeat),
         else => return false,
@@ -555,7 +660,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         },
         dtc.DTM_TRIGGER => {
             const t: *dtc.DtTrigger = @ptrCast(@alignCast(msg));
-            trigger(base, dataOf(cl, o.?), t.function, t.data);
+            const own = dataOf(cl, o.?);
+            // In no window, what it is told starts the player (SINCE
+            // 1.3); in one, laying it out did.
+            _ = begin(base, own);
+            trigger(base, own, t.function, t.data);
             return 1;
         },
         // Out of its window there is nowhere to put a picture: the film
@@ -564,17 +673,27 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             pauseFilm(base, dataOf(cl, o.?));
             return ib.SendSuperMessage(cl, o, msg);
         },
+        // Drawn into a RastPort of the program's: fitted, black beside
+        // it; or stretched over the box, nothing beside it, with
+        // VDTA_Fill (SINCE 1.3). In no window, the first drawing starts
+        // the player, which puts the first picture up.
         dtc.DTM_DRAW => {
             const draw: *dtc.DtDraw = @ptrCast(@alignCast(msg));
+            const own = dataOf(cl, o.?);
+            _ = begin(base, own);
             const gb = base.graphics_base;
             const saved = support.Saved.of(gb, draw.rast_port);
             defer saved.restore(gb, draw.rast_port);
-            paint(base, dataOf(cl, o.?), draw.rast_port, .{
+            const box: gc.Box = .{
                 .left = draw.left,
                 .top = draw.top,
                 .width = draw.width,
                 .height = draw.height,
-            }, true, black, 0xFFFF_FFFF);
+            };
+            if (base.utility_base.GetTagData(vdt.VDTA_Fill, 0, draw.attrs) != 0) {
+                return @intFromBool(stretch(base, own, draw.rast_port, box));
+            }
+            paint(base, own, draw.rast_port, box, true, black, 0xFFFF_FFFF);
             return 1;
         },
         else => return ib.SendSuperMessage(cl, o, msg),

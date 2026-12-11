@@ -569,6 +569,9 @@ pub const Environment = struct {
     queried: ?*bool = null,
     sibling_index: f64 = 1,
     sibling_count: f64 = 1,
+    /// Set where `sibling-index()` or `sibling-count()` was worked out:
+    /// the value is the element's own, not its siblings'.
+    sibling_read: ?*bool = null,
     channels: []const f64 = &.{},
 
     /// A unit of a font's measures, the `which`th of `ex`, `cap`, `ch`
@@ -669,6 +672,7 @@ pub fn simplify(from: *const Tree, root: u32, to: *Tree, memory: Memory, known: 
         },
         .sibling_index, .sibling_count => {
             const env = known.environment orelse return to.add(memory, node, &.{});
+            if (env.sibling_read) |read| read.* = true;
             return to.value(memory, if (node.op == .sibling_index) env.sibling_index else env.sibling_count, .none);
         },
         else => {},

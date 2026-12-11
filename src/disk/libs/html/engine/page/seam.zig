@@ -25,6 +25,14 @@
 //! through the program's fetch hook and datatypes.library makes the
 //! picture; the module's own tests answer with sizes of their own.
 //!
+//! **The media seam** (`Media`, since 1.58): a film or a sound a
+//! `<video>` or an `<audio>` names fetched and made, played, paused and
+//! moved, and asked where it is. In html.library the bytes come through
+//! the fetch hook and datatypes.library makes a movie or a sound object
+//! of them, which plays itself on a process of its own; a host tool
+//! decodes the film itself; without one nothing is played: the page
+//! shows posters and controls standing.
+//!
 //! All are tables of functions with a context, so the layout is built
 //! once whatever stands behind them.
 
@@ -219,6 +227,36 @@ pub const Fonts = struct {
         /// Null where the seam tells none: the text's characters are
         /// then measured in `font` alone.
         ink: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *Ink) bool = null,
+        /// The fonts other than its own that `text` is drawn in where
+        /// `font` lacks its characters - the fallbacks the characters
+        /// are drawn in -, each one's line (`Line`) into `lines`, as
+        /// many as there is room for: how many that is. What a line of
+        /// `line-height: normal` counts as well as the font's own, as
+        /// Blink unites the fonts a text is drawn in into its box's
+        /// (`InlineBoxState::AccumulateUsedFonts`). Null where the seam
+        /// tells none: a text then counts its own font alone (since
+        /// 1.57).
+        fallbacks: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, lines: []Line) usize = null,
+        /// How far `text` moves the point in `font`, in 64ths of a
+        /// pixel, shaped with the text `before` it and `after` it as one
+        /// - as Blink shapes a run of text that an inline box's edge
+        /// cuts -, its own clusters counted: read from right to left
+        /// where `rtl` (graphics.library 0.68's `RPTAG_TextContext`).
+        /// False where it is not shaped so - a face drawn in several
+        /// fonts or in colour, a graphics.library before it -: the text
+        /// is then measured with a zero width joiner on a side whose
+        /// letters join (`line.joinsOf`). Null where the seam shapes no
+        /// text so (since 1.57).
+        around: ?*const fn (context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool, width: *i32) bool = null,
+    };
+
+    /// A font's line (`VTable.fallbacks`), in 64ths of a pixel, as
+    /// `Metrics` has the font's own: its ascent and descent, each a
+    /// whole number of pixels, and the gap it asks between lines.
+    pub const Line = struct {
+        ascent: i32 = 0,
+        descent: i32 = 0,
+        line_gap: i32 = 0,
     };
 
     /// How far the ink of a text reaches (`VTable.ink`), in 64ths of a
@@ -273,6 +311,15 @@ pub const Fonts = struct {
         return reach;
     }
 
+    /// The lines of the fonts other than `font` that `text` is drawn
+    /// in, into `lines`: how many; 0 where it is drawn in `font` alone,
+    /// or the seam tells none.
+    pub fn fallbacks(f: Fonts, font: *anyopaque, text: []const u8, lines: []Line) usize {
+        const find = f.vtable.fallbacks orelse return 0;
+        if (text.len == 0 or lines.len == 0) return 0;
+        return @min(find(f.context, font, text, lines), lines.len);
+    }
+
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
         return f.vtable.open(f.context, font, metrics);
     }
@@ -283,6 +330,16 @@ pub const Fonts = struct {
     pub fn width(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing) i32 {
         if (text.len == 0) return 0;
         return f.vtable.width(f.context, font, text, spacing, false);
+    }
+    /// How far `text` moves the point shaped with `before` and `after`
+    /// it (`VTable.around`), read from right to left where `rtl`; null
+    /// where the seam shapes it without them.
+    pub fn widthAround(f: Fonts, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool) ?i32 {
+        const shape = f.vtable.around orelse return null;
+        if (text.len == 0) return 0;
+        var moved: i32 = 0;
+        if (!shape(f.context, font, before, text, after, spacing, rtl, &moved)) return null;
+        return moved;
     }
     /// How far `text` moves the point read from right to left where
     /// `rtl`, else from left to right.
@@ -347,6 +404,85 @@ pub const Pictures = struct {
         /// scaled.
         openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
     };
+};
+
+/// The media seam (since 1.58): what plays the films and sounds a page's
+/// `<video>` and `<audio>` elements name.
+pub const Media = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// What a film or a sound is, as it was made.
+    pub const Info = struct {
+        /// Its pictures' size, in 64ths of a pixel; 0 by 0 for a sound,
+        /// or a film with no pictures.
+        width: i32 = 0,
+        height: i32 = 0,
+        /// How long it plays, in seconds; NaN where that is not known.
+        duration: f64 = std.math.nan(f64),
+        /// It has sound to hear.
+        sound: bool = false,
+        /// Its pictures a second; 0 where it does not say.
+        rate: f64 = 0,
+    };
+
+    /// Where a film or a sound is as it plays.
+    pub const State = struct {
+        /// How far in it is, in seconds.
+        time: f64 = 0,
+        /// Playing, not paused.
+        playing: bool = false,
+        /// Played to its end and stopped there.
+        ended: bool = false,
+        /// How many pictures were put up since it was made or moved
+        /// (`seek`): where that changed, what is drawn of it changed; 0
+        /// where none is up yet, and for a sound.
+        pictures: u32 = 0,
+    };
+
+    pub const VTable = struct {
+        /// The film or sound at `address` - read against the page's own
+        /// address, and against `base`, the page's `<base href>`, where
+        /// it has one -, fetched and made, paused at its start, its first
+        /// picture put up; what it is in `info`. Null where it cannot be
+        /// had or played.
+        open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, info: *Info) ?*anyopaque,
+        close: *const fn (context: *anyopaque, media: *anyopaque) void,
+        /// Where it is now.
+        state: *const fn (context: *anyopaque, media: *anyopaque, state: *State) void,
+        /// Played on from where it is (`play`), or paused there.
+        play: *const fn (context: *anyopaque, media: *anyopaque, play: bool) void,
+        /// Moved to `seconds` in, the picture there put up.
+        seek: *const fn (context: *anyopaque, media: *anyopaque, seconds: f64) void,
+        /// Heard at `volume`, 0 (not heard) to 1 (as it is).
+        volume: *const fn (context: *anyopaque, media: *anyopaque, volume: f32) void,
+        /// Played again from its start each time it ends (`loop`).
+        repeat: *const fn (context: *anyopaque, media: *anyopaque, repeat: bool) void,
+    };
+
+    pub fn open(m: Media, address: []const u8, base: ?[]const u8, info: *Info) ?*anyopaque {
+        return m.vtable.open(m.context, address, base, info);
+    }
+    pub fn close(m: Media, media: *anyopaque) void {
+        m.vtable.close(m.context, media);
+    }
+    pub fn state(m: Media, media: *anyopaque) State {
+        var s = State{};
+        m.vtable.state(m.context, media, &s);
+        return s;
+    }
+    pub fn play(m: Media, media: *anyopaque, on: bool) void {
+        m.vtable.play(m.context, media, on);
+    }
+    pub fn seek(m: Media, media: *anyopaque, seconds: f64) void {
+        m.vtable.seek(m.context, media, seconds);
+    }
+    pub fn volume(m: Media, media: *anyopaque, v: f32) void {
+        m.vtable.volume(m.context, media, v);
+    }
+    pub fn repeat(m: Media, media: *anyopaque, on: bool) void {
+        m.vtable.repeat(m.context, media, on);
+    }
 };
 
 /// The paths boxes are moved along (CSS Motion 1's `offset-path`),
@@ -472,6 +608,14 @@ pub const Settings = struct {
     /// The user wants less motion (`prefers-reduced-motion: reduce`,
     /// css.library 1.17's `CSSA_ReducedMotion`).
     reduced_motion: bool = false,
+    /// How many tasks may style for the cascade at once, its caller's
+    /// among them (css.library 1.30's `CSSA_Workers`): with more than
+    /// one, a large page's elements are handed over first and styled
+    /// ahead on the others (`Styler.VTable.gather`, since 1.57).
+    workers: u32 = 1,
+    /// The user's languages, by commas, most wanted first: what SVG's
+    /// `systemLanguage` is held against (since 1.59).
+    languages: []const u8 = "en",
 };
 
 /// What tells a page's time, in seconds, for its animations and
@@ -552,6 +696,25 @@ pub const Styler = struct {
         /// what the cascade left it. Without them, nothing transitions.
         startTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool = null,
         freeTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, transitions: *css.Transitions) void = null,
+        /// The element reached in a walk that gathers, kept with its
+        /// declarations to be styled ahead (css.library 1.30's
+        /// `GatherElement`): false where the cascade did not take it.
+        /// And the elements gathered styled on the cascade's workers
+        /// (`Settings.workers`), with the pseudo-elements `pseudos`
+        /// names (`1 << css.CSSPE_BEFORE | ...`), and the walk begun
+        /// again (`StyleAheadTagList`): how many; 0 for none, and the
+        /// walk that follows styles every element itself. Without them,
+        /// every element is styled in the walk.
+        gather: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element) bool = null,
+        styleAhead: ?*const fn (context: *anyopaque, cascade: *css.Cascade, pseudos: u32) u32 = null,
+        /// A node of a WebVTT cue shown over the element entered last -
+        /// a `<c>`, `<i>`, `<b>`, `<u>`, `<v>`, `<lang>`, `<ruby>` or
+        /// `<rt>` of its text - styled by the `::cue()` rules that match
+        /// it, as if it inherited from `parent` (css.library 1.31's
+        /// `StyleCue`, since 1.58); null where the cascade cannot. Without
+        /// it, a cue's nodes are styled as its root is
+        /// (`cues.zig`).
+        styleCue: ?*const fn (context: *anyopaque, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style = null,
     };
 };
 
@@ -572,6 +735,9 @@ pub const Fixed = struct {
     /// 64ths of a pixel; with it the font's measures are kerned ones
     /// (`Metrics.kerned`).
     kerning: i32 = 0,
+    /// An ellipsis (U+2026) twice as wide as the others, an em at the
+    /// share of half of it - as Liberation Serif's is beside its `b`.
+    wide_ellipsis: bool = false,
     /// The fonts opened and not yet closed.
     open_count: usize = 0,
 
@@ -633,6 +799,7 @@ pub const Fixed = struct {
             at += @max(1, read.length);
             if (read.char == 0xAD) continue;
             total += f.advance(face.size);
+            if (read.char == 0x2026 and f.wide_ellipsis) total += f.advance(face.size);
             if ((before == ' ' and read.char == 'A') or (before == 'A' and read.char == ' ')) total -= f.kerning;
             before = read.char;
             spaced += spacing.letter;

@@ -24,9 +24,11 @@ const ebml = @import("../mkv/ebml.zig");
 /// INPUTS:
 /// - `tags`: where the bytes come from - one of `MDA_Name` (a file to
 ///   open), `MDA_FileHandle` (a file the program has open, the container
-///   beginning where it is) or `MDA_ReadFunc` with `MDA_ReadData` (a
-///   function of the program's) - and `MDA_Kind` to say what it is rather
-///   than have it found out, `MDA_KeepPicture` to have the cover kept.
+///   beginning where it is), `MDA_Memory` with `MDA_MemorySize` (bytes
+///   the program holds, SINCE 1.14) or `MDA_ReadFunc` with `MDA_ReadData`
+///   (a function of the program's) - and `MDA_Kind` to say what it is
+///   rather than have it found out, `MDA_KeepPicture` to have the cover
+///   kept.
 /// - `err`: where why it failed goes (MERR_*), or null.
 ///
 /// RESULT:
@@ -48,6 +50,12 @@ const ebml = @import("../mkv/ebml.zig");
 /// higher priority first; one that opens and then refuses the file is let
 /// go and the next reads the bytes again - which a file read through a
 /// function cannot, so the refusal of the module that read it stands.
+///
+/// Bytes in memory (SINCE 1.14) are read as a file is, where they lie:
+/// the index wherever it is, every track can seek, and the tracks are
+/// read side by side - a film's sound with its pictures - none of which a
+/// read function allows. Each read copies the bytes a track wants into
+/// its buffer, as a file's read does.
 ///
 /// The kind is found by the first bytes: a Matroska file begins with
 /// EBML's header, an MP4 with a box of the kinds one begins with -
@@ -78,12 +86,14 @@ const ebml = @import("../mkv/ebml.zig");
 /// - Interrupts: no.
 /// - Locks: no spinlock may be held.
 /// - Process: a process for a file (MDA_Name, MDA_FileHandle); a task will
-///   do with MDA_ReadFunc.
+///   do with MDA_Memory and MDA_ReadFunc.
 ///
 /// OWNERSHIP:
 /// The file is the caller's, given back with `CloseMedia`. A file opened
 /// with MDA_Name is closed with it; a handle given with MDA_FileHandle
-/// stays the program's, and must stay open until then.
+/// stays the program's, and must stay open until then. Bytes given with
+/// MDA_Memory stay the program's, not copied: they must stay where they
+/// are, unchanged, until then.
 ///
 /// NOTES:
 /// It takes the index's size in memory - a few megabytes for a film of
@@ -115,6 +125,8 @@ pub fn OpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) 
     const handle: ?*dos.FileHandle = @ptrFromInt(ub.GetTagData(media.MDA_FileHandle, 0, tags));
     const read_fn: ?media.ReadFn = @ptrFromInt(ub.GetTagData(media.MDA_ReadFunc, 0, tags));
     const read_data: ?*anyopaque = @ptrFromInt(ub.GetTagData(media.MDA_ReadData, 0, tags));
+    const bytes: ?[*]const u8 = @ptrFromInt(ub.GetTagData(media.MDA_Memory, 0, tags));
+    const bytes_size: u64 = ub.GetTagData(media.MDA_MemorySize, 0, tags);
     const hint: u32 = @truncate(ub.GetTagData(media.MDA_Kind, media.MEDIA_UNKNOWN, tags));
 
     // Cleared: every field of a file starts at zero.
@@ -136,6 +148,10 @@ pub fn OpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) 
         file.file = given;
         const here = dl.Seek(given, 0, dos.OFFSET_CURRENT);
         if (here > 0) file.origin = @intCast(here);
+    } else if (bytes) |memory_bytes| {
+        file.memory = memory_bytes;
+        file.memory_size = bytes_size;
+        file.size = bytes_size;
     } else if (read_fn) |read| {
         file.read_fn = read;
         file.read_data = read_data;
@@ -167,10 +183,10 @@ pub fn OpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) 
 /// Every module of the kind is tried, the higher priority first (SINCE
 /// 1.7): one that
 /// opens and then refuses the file is let go and the next is given it,
-/// reading the bytes again where they lie; the error answered is the first
-/// that was not plain MERR_UNSUPPORTED - "not mine". A file read through a
-/// function cannot be read again, and keeps the refusal of the module that
-/// read it.
+/// reading the bytes again where they lie - a file's, or bytes in memory;
+/// the error answered is the first that was not plain MERR_UNSUPPORTED -
+/// "not mine". A file read through a function cannot be read again, and
+/// keeps the refusal of the module that read it.
 fn openKind(base: *MediaBase, file: *File, kind: u32, check: bool) i32 {
     if (kind == media.MEDIA_UNKNOWN) return media.MERR_UNKNOWN;
     const sys = file.base.sys_base;
@@ -183,7 +199,7 @@ fn openKind(base: *MediaBase, file: *File, kind: u32, check: bool) i32 {
         if (result == media.MERR_OK) return media.MERR_OK;
         if (why == media.MERR_UNSUPPORTED) why = result;
         _file.dropModule(file);
-        if (file.file == null) return result;
+        if (!_file.seekable(file)) return result;
     }
     return why;
 }

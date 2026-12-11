@@ -16,7 +16,7 @@ const CSSBase = _base.CSSBase;
 /// ```
 ///
 /// SINCE: 1.0, `CSSA_MonospaceSize` since 1.4, `CSSA_ReducedMotion`
-/// since 1.17. LVO -44.
+/// since 1.17, `CSSA_Workers` since 1.30. LVO -44.
 ///
 /// INPUTS:
 /// - `tags` - what the page is shown on:
@@ -45,6 +45,9 @@ const CSSBase = _base.CSSBase;
 ///     `:lang()`.
 ///   - `CSSA_ReducedMotion` - the user prefers less motion (false):
 ///     `prefers-reduced-motion: reduce`.
+///   - `CSSA_Workers` - how many tasks may style for it at once, the
+///     caller's among them (1): exec's workers for `StyleAheadTagList`,
+///     no more than `CoreCount()`.
 ///
 /// RESULT:
 /// The cascade, or null when there was not the memory for it and its
@@ -70,7 +73,9 @@ const CSSBase = _base.CSSBase;
 ///
 /// OWNERSHIP:
 /// The cascade is the caller's until `DisposeCascade`, and one task's at
-/// a time: the library holds no lock for it. The palette, the hook and
+/// a time: the library holds no lock for it. The workers
+/// `StyleAheadTagList` styles with (1.30) work for that task while it
+/// waits for them. The palette, the hook and
 /// the language must last as long as the cascade.
 ///
 /// NOTES:
@@ -105,7 +110,9 @@ pub fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css
     };
     const settings = _base.settingsOf(tags, .{});
     held.heap = .{ .sys = cb.sys_base };
-    const cascade = style.cascade.Cascade.init(_base.heapMemoryOf(cb, &held.heap), settings) catch {
+    // The kept tables in exec's memory, which several tasks take from at
+    // once while the cascade styles ahead (1.30).
+    const cascade = style.cascade.Cascade.initWith(_base.heapMemoryOf(cb, &held.heap), memory, settings) catch {
         held.heap.deinit();
         cb.sys_base.FreeVec(stack);
         memory.destroy(_base.Held, held);
@@ -113,5 +120,7 @@ pub fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css
     };
     held.cascade = cascade;
     held.stack = stack;
+    _base.initHelpers(cb, held);
+    if (cb.sys_base.CoreCount() > 1) cascade.helpers = _base.helpersOf(cb, held);
     return @ptrCast(held);
 }

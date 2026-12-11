@@ -68,9 +68,19 @@
 //! was in the text: the piece that fits is found in the whole, then
 //! measured by itself and shortened a cluster at a time until it does.
 //!
+//! **The text around it** (`RPTAG_TextContext`, since 0.68). A text
+//! given the text read before it and after it is laid out with them as
+//! one text (`layOutAround`), so what its fonts do across the cut -
+//! joining, kerning, a ligature - is done as in the whole, and of the
+//! glyphs only those of its own clusters are kept: a glyph is of the
+//! cluster its first character is in. What fits of it is counted as
+//! the whole has it (`fitAround`).
+//!
 //! **Letter and word spacing** (`spaceOut`, since 0.58). What a RastPort
 //! puts after each cluster, and after each word separator as well, is
-//! given to the last glyph of the cluster, as whole pixels: the spacing
+//! given to the last glyph of the cluster - the letter spacing not to a
+//! cluster of a cursive script (`letterSpaced`, since 0.68) -, as whole
+//! pixels: the spacing
 //! in 64ths of a pixel is added up from the text's start, and each glyph
 //! moves the point on by what the sum comes to, rounded, less what it
 //! came to before. Every way through a text - drawn, measured, fitted,
@@ -134,6 +144,7 @@ const graphics = sdk.graphics;
 const exec = sdk.exec;
 const utf8 = sdk.utility.utf8;
 const GraphicsBase = @import("../graphics.zig").GraphicsBase;
+const UnicodeBase = sdk.interface.unicode.UnicodeBase;
 const _text = @import("_text.zig");
 const kept = @import("_kept.zig");
 const _lines = @import("_lines.zig");
@@ -209,6 +220,10 @@ pub const Way = struct {
     /// it in a column. Not part of `key`: a line is kept before it is
     /// set in whole pixels.
     fraction: i32 = 0,
+    /// The text read before it and after it, which it is shaped with
+    /// (`RPTAG_TextContext`, since 0.68; `layOut`). Not part of `key`:
+    /// the whole is kept, under its own bytes.
+    context: Context = .{},
 
     /// Whether the text is set in a column.
     pub fn column(way: Way) bool {
@@ -265,6 +280,18 @@ pub const Way = struct {
     }
 };
 
+/// The text before one laid out and after it, in the order they are
+/// read (`RPTAG_TextContext`, since 0.68).
+pub const Context = struct {
+    before: []const u8 = &.{},
+    after: []const u8 = &.{},
+
+    /// Whether there is any.
+    pub fn any(context: Context) bool {
+        return context.before.len != 0 or context.after.len != 0;
+    }
+};
+
 /// Columns from `min` to one before `max`.
 pub const Span = struct {
     min: i32,
@@ -291,17 +318,84 @@ pub const Spacing = struct {
 /// (`Way.fractional`) is set in whole pixels here: each glyph's
 /// advance, places and spacing as the sum of the 64ths before and after
 /// it round (`settle`).
-pub fn spaceOut(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
-    if (way.fractional) return settle(placed, bytes, spacing, way);
+pub fn spaceOut(ub: *UnicodeBase, placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
+    if (way.fractional) return settle(ub, placed, bytes, spacing, way);
     if (!spacing.any()) return;
     var total: i64 = 0;
     for (placed, 0..) |*entry, at| {
         if (at + 1 < placed.len and placed[at + 1].cluster == entry.cluster) continue;
         const before = wholePixels(total);
-        total += spacing.letter;
-        if (entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) total += spacing.word;
+        total += spacingAfter(ub, bytes, entry.cluster, spacing);
         entry.spacing = wholePixels(total) - before;
     }
+}
+
+/// What the spacing puts after the cluster at byte `cluster` of `bytes`:
+/// the letter spacing where it is put there (`letterSpaced`), and the
+/// word spacing after a word separator.
+fn spacingAfter(ub: *UnicodeBase, bytes: []const u8, cluster: u32, spacing: Spacing) i32 {
+    var added: i32 = 0;
+    if (spacing.letter != 0 and letterSpaced(ub, bytes, cluster)) added += spacing.letter;
+    if (spacing.word != 0 and cluster < bytes.len and isWordSeparator(utf8.read(bytes[cluster..]).char)) added += spacing.word;
+    return added;
+}
+
+/// The scripts whose letters CSS Text 3 calls cursive (its appendix E),
+/// which take no letter spacing: Arabic, Hanifi Rohingya, Mandaic,
+/// Mongolian, N'Ko, Phags Pa and Syriac, by their four letters.
+const cursive_scripts = [_]u32{ 0x4172_6162, 0x526F_6867, 0x4D61_6E64, 0x4D6F_6E67, 0x4E6B_6F6F, 0x5068_6167, 0x5379_7263 };
+
+/// How many characters a character of no script of its own looks past
+/// for the script whose run it stands in (`letterSpaced`).
+const most_looked = 32;
+
+/// Whether the letter spacing is put after the cluster at byte `at` of
+/// `bytes` (since 0.68), as CSS Text 3's 4.2 asks and Chrome puts it:
+/// not after a cluster of a cursive script (`cursive_scripts`), whose
+/// letters are joined; nor after one of no script of its own -
+/// punctuation, a digit, a symbol, a mark (`Zyyy`, `Zinh`) - that stands
+/// in such a script's run: the script of the nearest character before it
+/// that has one, else of the nearest after it. A space and a no-break
+/// space take it all the same, as in Chrome. Beyond the text, nothing
+/// is looked at.
+fn letterSpaced(ub: *UnicodeBase, bytes: []const u8, at: u32) bool {
+    if (at >= bytes.len) return true;
+    const char = utf8.read(bytes[at..]).char;
+    if (char == ' ' or char == 0xA0 or char == '\t' or char == '\n') return true;
+    const own = scriptOf(ub, char);
+    if (own != sdk.unicode.SCRIPT_COMMON) return !cursive(own);
+    // Of the run it stands in: the script before it, else after it.
+    var back: usize = at;
+    var looked: usize = 0;
+    while (back > 0 and looked < most_looked) : (looked += 1) {
+        const last = utf8.readLast(bytes[0..back]);
+        back -= last.length;
+        const script = scriptOf(ub, last.char);
+        if (script != sdk.unicode.SCRIPT_COMMON) return !cursive(script);
+    }
+    var on: usize = at + utf8.read(bytes[at..]).length;
+    looked = 0;
+    while (on < bytes.len and looked < most_looked) : (looked += 1) {
+        const script = scriptOf(ub, utf8.next(bytes, &on));
+        if (script != sdk.unicode.SCRIPT_COMMON) return !cursive(script);
+    }
+    return true;
+}
+
+/// The script of `char` for `letterSpaced`: `Latn` for a letter of
+/// ASCII, `Zyyy` for the rest of it and for a character of no script of
+/// its own (`Zinh` too) - unicode.library asked only past ASCII.
+fn scriptOf(ub: *UnicodeBase, char: u32) u32 {
+    if (char < 0x80) return if ((char | 0x20) >= 'a' and (char | 0x20) <= 'z') 0x4C61_746E else sdk.unicode.SCRIPT_COMMON;
+    const script = ub.CharScript(char, sdk.unicode.UNICODE_SCRIPT_NEIGHBOURS);
+    return if (script == sdk.unicode.SCRIPT_INHERITED) sdk.unicode.SCRIPT_COMMON else script;
+}
+
+fn cursive(script: u32) bool {
+    for (cursive_scripts) |one| {
+        if (one == script) return true;
+    }
+    return false;
 }
 
 /// A text laid out from advances in 64ths set in whole pixels: the
@@ -315,14 +409,13 @@ pub fn spaceOut(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way)
 /// point -, so each glyph lands on the whole pixel its place from the
 /// cursor rounds to; the first glyph is then drawn from `Way.lead`, or
 /// a text read from right to left from the point less its width.
-fn settle(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
+fn settle(ub: *UnicodeBase, placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void {
     var pen: i64 = @as(i64, way.sign()) * way.fraction;
     if (way.rtl) {
         var total: i64 = 0;
         for (placed, 0..) |*entry, at| {
             total += entry.fine.advance;
-            if (at + 1 == placed.len or placed[at + 1].cluster != entry.cluster) total += spacing.letter;
-            if ((at + 1 == placed.len or placed[at + 1].cluster != entry.cluster) and entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) total += spacing.word;
+            if (at + 1 == placed.len or placed[at + 1].cluster != entry.cluster) total += spacingAfter(ub, bytes, entry.cluster, spacing);
         }
         pen -= total;
     }
@@ -336,10 +429,7 @@ fn settle(placed: []Placed, bytes: []const u8, spacing: Spacing, way: Way) void 
         entry.advance = moved - start;
         var spaced: i32 = 0;
         const last = at + 1 == placed.len or placed[at + 1].cluster != entry.cluster;
-        if (last) {
-            spaced = spacing.letter;
-            if (entry.cluster < bytes.len and isWordSeparator(utf8.read(bytes[entry.cluster..]).char)) spaced += spacing.word;
-        }
+        if (last) spaced = spacingAfter(ub, bytes, entry.cluster, spacing);
         entry.fine.spacing = spaced;
         pen += spaced;
         whole = wholePixels(pen);
@@ -428,13 +518,16 @@ pub fn wanted(font: *const TextFont) bool {
 /// - `way` - how it reads: from right to left - shaped so, its clusters
 ///   drawn from the right, a font's mirrored characters as their mirror
 ///   images -, and in a column, its stretches standing as the
-///   orientation has them.
+///   orientation has them; with a context, the text around it
+///   (`layOutAround`) - in a font that shapes its text (`wanted`) alone:
+///   any other lays it out the same with it as without.
 ///
 /// OWNERSHIP:
 /// The caller hands the line to `free`.
 pub fn layOut(gb: *GraphicsBase, font: *const TextFont, string: [*]const u8, count: u32, way: Way) ?Line {
     if (count == 0 or count > most_bytes) return null;
     const bytes = string[0..count];
+    if (way.context.any() and wanted(font)) return layOutAround(gb, font, bytes, way);
     const store = kept.storeOf(font);
     if (store) |held| {
         if (_lines.copyOf(gb, held, bytes, way.key())) |line| return line;
@@ -469,6 +562,42 @@ pub fn layOut(gb: *GraphicsBase, font: *const TextFont, string: [*]const u8, cou
         }
     }
     return null;
+}
+
+/// `layOut` for a text with the text read before it and after it
+/// (`Way.context`, `RPTAG_TextContext`, since 0.68): the three laid out
+/// as one text - kept so, under the whole's bytes -, and of it the
+/// glyphs of the text's own clusters, in the order they are drawn, each
+/// cluster counted from the text's first byte. A glyph is of the
+/// cluster its first character is in: a ligature of characters on both
+/// sides is the side's its first character is on, and a text whose
+/// characters are all drawn by such a glyph has none. A whole of too
+/// many bytes is laid out without the context.
+fn layOutAround(gb: *GraphicsBase, font: *const TextFont, bytes: []const u8, way: Way) ?Line {
+    var alone = way;
+    alone.context = .{};
+    const before = way.context.before;
+    const after = way.context.after;
+    const length = before.len + bytes.len + after.len;
+    if (length > most_bytes) return layOut(gb, font, bytes.ptr, @intCast(bytes.len), alone);
+    const sys = gb.sys_base;
+    const room = sys.AllocVec(@intCast(length), exec.MEMF_ANY) orelse return null;
+    defer sys.FreeVec(room);
+    const whole: [*]u8 = @ptrCast(room);
+    @memcpy(whole[0..before.len], before);
+    @memcpy(whole[before.len..][0..bytes.len], bytes);
+    @memcpy(whole[before.len + bytes.len ..][0..after.len], after);
+    const line = layOut(gb, font, whole, @intCast(length), alone) orelse return null;
+    const from: u32 = @intCast(before.len);
+    const to: u32 = @intCast(before.len + bytes.len);
+    var kept_count: usize = 0;
+    for (line.placed) |entry| {
+        if (entry.cluster < from or entry.cluster >= to) continue;
+        line.placed[kept_count] = entry;
+        line.placed[kept_count].cluster -= from;
+        kept_count += 1;
+    }
+    return .{ .placed = line.placed[0..kept_count], .block = line.block };
 }
 
 /// Gives back what `layOut` made.
@@ -1111,8 +1240,11 @@ pub fn offsetAt(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontSt
 /// - `room` - where the piece's measure goes.
 /// - `spacing` - the RastPort's letter and word spacing, put into each
 ///   piece from its start.
-/// - `way` - how the text reads and stands, as `layOut` takes it.
+/// - `way` - how the text reads and stands, as `layOut` takes it; with
+///   a context, in a font that shapes its text (`wanted`), the pieces
+///   are counted as the whole has them (`fitAround`).
 pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure, spacing: Spacing, way: Way) ?u32 {
+    if (way.context.any() and wanted(line)) return fitAround(gb, line, style, bytes, backward, room_w, room, spacing, way);
     const rtl = way.rtl;
     var take: usize = if (room_w < 0) bytes.len else @min(bytes.len, first_take);
     while (true) {
@@ -1120,7 +1252,7 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
         take = if (backward) bytes.len - boundaryUpTo(gb, bytes, bytes.len - take) else boundaryFrom(gb, bytes, take);
         const piece = if (backward) bytes[bytes.len - take ..] else bytes[0..take];
         const laid = layOut(gb, line, piece.ptr, @intCast(piece.len), way) orelse return null;
-        spaceOut(laid.placed, piece, spacing, way);
+        spaceOut(gb.unicode_base, laid.placed, piece, spacing, way);
         const whole = measure(line, style, laid.placed);
         if (room_w < 0 or whole.max_x - whole.min_x <= room_w) {
             free(gb, laid);
@@ -1139,7 +1271,7 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
         while (fits != 0) {
             const part = if (backward) piece[piece.len - fits ..] else piece[0..fits];
             const alone = layOut(gb, line, part.ptr, @intCast(part.len), way) orelse return null;
-            spaceOut(alone.placed, part, spacing, way);
+            spaceOut(gb.unicode_base, alone.placed, part, spacing, way);
             const taken = measure(line, style, alone.placed);
             free(gb, alone);
             if (taken.max_x - taken.min_x <= room_w) {
@@ -1150,6 +1282,53 @@ pub fn fit(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
         }
         return fits;
     }
+}
+
+/// `fit` for a text with the text read before it and after it
+/// (`Way.context`, since 0.68): laid out with it once, and a piece of
+/// it taken as the whole has it - its clusters as wide, with the
+/// spacing, as they are there -, shortened a cluster at a time while
+/// what its glyphs draw is wider than `room_w`.
+fn fitAround(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, bytes: []const u8, backward: bool, room_w: i32, room: *Measure, spacing: Spacing, way: Way) ?u32 {
+    const laid = layOut(gb, line, bytes.ptr, @intCast(bytes.len), way) orelse return null;
+    defer free(gb, laid);
+    spaceOut(gb.unicode_base, laid.placed, bytes, spacing, way);
+    const whole = measure(line, style, laid.placed);
+    if (room_w < 0 or whole.max_x - whole.min_x <= room_w) {
+        room.* = whole;
+        return @intCast(bytes.len);
+    }
+    // Counted in the order the text is read.
+    if (way.rtl) reverseClusters(laid.placed);
+    var fits = fitting(line, style, laid.placed, @intCast(bytes.len), backward, room_w);
+    room.* = .{};
+    while (fits != 0) {
+        const piece = pieceOf(laid.placed, @intCast(bytes.len), fits, backward);
+        // Measured in the order it is drawn.
+        if (way.rtl) reverseClusters(piece);
+        const taken = measure(line, style, piece);
+        if (way.rtl) reverseClusters(piece);
+        if (taken.max_x - taken.min_x <= room_w) {
+            room.* = taken;
+            break;
+        }
+        const part = if (backward) bytes[bytes.len - fits ..] else bytes[0..fits];
+        fits = if (backward) fits - @as(u32, @intCast(gb.unicode_base.ClusterEnd(part.ptr, part.len, 0))) else @intCast(lastCluster(gb, part));
+    }
+    return fits;
+}
+
+/// The glyphs of a laid-out text of `length` bytes, in the order it is
+/// read, whose clusters are in its first `fits` bytes - with `backward`
+/// its last.
+fn pieceOf(placed: []Placed, length: u32, fits: u32, backward: bool) []Placed {
+    var at: usize = 0;
+    if (backward) {
+        while (at < placed.len and placed[at].cluster < length - fits) at += 1;
+        return placed[at..];
+    }
+    while (at < placed.len and placed[at].cluster < fits) at += 1;
+    return placed[0..at];
 }
 
 /// How many bytes of a laid-out text, whole clusters from its start or

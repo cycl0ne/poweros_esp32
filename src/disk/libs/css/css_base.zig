@@ -81,7 +81,170 @@ pub const Held = struct {
     /// The cascade's memory: all it holds - its order of the sheets, its
     /// walk, every style it made -, given back with it (1.13).
     heap: heap_mod.Heap,
+    /// What the helpers that style ahead run with (1.30, `helpersOf`):
+    /// exec, the lock the kept tables are added to under, each helper's
+    /// heap - made the first time it styles, kept for the next call and
+    /// given back with the cascade -, the jobs posted, each with the
+    /// stack it runs on for the call, and the port they come back to.
+    sys: *ExecBase,
+    lock: exec.Lock = .{},
+    helpers: [style.cascade.most_workers - 1]?*Helper = @splat(null),
+    jobs: [style.cascade.most_workers - 1]HelperJob = undefined,
+    posted: u32 = 0,
+    port: ?*exec.MsgPort = null,
 };
+
+/// A helper's own: the heap its walk styles in. Its stack is taken for
+/// each call and given back after it (`startHelpers`).
+pub const Helper = struct {
+    heap: heap_mod.Heap,
+};
+
+/// A helper posted to exec's workers (`PostWork`).
+pub const HelperJob = struct {
+    job: exec.WorkJob,
+    held: *Held,
+    stack: *anyopaque,
+    run: *const fn (arg: *anyopaque) void,
+    arg: *anyopaque,
+};
+
+/// A new cascade's `Held` past its cascade, stack and heap (1.30): the
+/// lock made ready.
+pub fn initHelpers(cb: *const CSSBase, held: *Held) void {
+    held.sys = cb.sys_base;
+    held.lock = .{};
+    held.helpers = @splat(null);
+    held.posted = 0;
+    held.port = null;
+    cb.sys_base.InitLock(&held.lock, "css.library cascade", exec.LOCKORDER_DRIVER, 0);
+}
+
+/// The helpers given back, once the cascade is.
+pub fn freeHelpers(held: *Held) void {
+    for (&held.helpers) |*slot| if (slot.*) |helper| {
+        helper.heap.deinit();
+        held.sys.FreeVec(helper);
+        slot.* = null;
+    };
+}
+
+/// What a cascade styles ahead with (1.30): exec's workers by
+/// `PostWork`, one helper a core, each on a stack of its own
+/// (`cascade_stack`) and in a heap of its own.
+pub fn helpersOf(cb: *const CSSBase, held: *Held) style.cascade.Helpers {
+    return .{
+        .context = held,
+        .cores = cb.sys_base.CoreCount(),
+        .startFn = startHelpers,
+        .waitFn = waitHelpers,
+        .memoryFn = helperMemory,
+        .lock = .{ .context = held, .acquireFn = acquireLock, .releaseFn = releaseLock },
+    };
+}
+
+fn acquireLock(context: ?*anyopaque) void {
+    const held: *Held = @ptrCast(@alignCast(context.?));
+    held.sys.AcquireLock(&held.lock);
+}
+
+fn releaseLock(context: ?*anyopaque) void {
+    const held: *Held = @ptrCast(@alignCast(context.?));
+    held.sys.ReleaseLock(&held.lock);
+}
+
+/// Helper `index`'s heap (from 1), made the first time.
+fn helperMemory(context: ?*anyopaque, index: u32) ?style.memory.Memory {
+    const held: *Held = @ptrCast(@alignCast(context.?));
+    const sys = held.sys;
+    const slot = &held.helpers[index - 1];
+    if (slot.* == null) {
+        const helper: *Helper = @ptrCast(@alignCast(sys.AllocVec(@sizeOf(Helper), exec.MEMF_ANY) orelse return null));
+        helper.* = .{ .heap = .{ .sys = sys } };
+        slot.* = helper;
+    }
+    return .{
+        .context = &slot.*.?.heap,
+        .allocFn = helperAlloc,
+        .freeFn = helperFree,
+        .sorter = held.cascade.memory.sorter,
+    };
+}
+
+/// The most a block of a helper's heap holds: a larger one is exec's
+/// own, given back to exec when the helper gives it back. A heap keeps
+/// every block it cut until the cascade goes, and the lists a helper's
+/// walk grows - a rule each, a custom property each - and gives back as
+/// each call ends would leave every size they grew through in it.
+const helper_block_most = 4 * 1024;
+
+fn helperAlloc(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    if (bytes > helper_block_most) return @ptrCast(@alignCast(heap.sys.AllocVec(bytes, exec.MEMF_ANY) orelse return null));
+    return heap_mod.Heap.alloc(context, bytes);
+}
+
+fn helperFree(context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    if (bytes > helper_block_most) return heap.sys.FreeVec(block);
+    heap_mod.Heap.free(context, block, bytes);
+}
+
+fn startHelpers(context: ?*anyopaque, count: u32, run: *const fn (arg: *anyopaque) void, arg: *anyopaque) u32 {
+    const held: *Held = @ptrCast(@alignCast(context.?));
+    const sys = held.sys;
+    held.posted = 0;
+    // A port of the caller's: the task that calls may be another next
+    // time.
+    held.port = sys.CreateMsgPort() orelse return 0;
+    for (0..count) |i| {
+        // Helper i: each walk's helper made with its heap; its stack
+        // taken for this call, given back once it is over.
+        if (held.helpers[i] == null) break;
+        const stack = sys.AllocVec(cascade_stack, exec.MEMF_ANY) orelse break;
+        const job = &held.jobs[i];
+        job.* = .{
+            .job = .{ .message = .{ .reply_port = held.port }, .work = &helperJob },
+            .held = held,
+            .stack = stack,
+            .run = run,
+            .arg = arg,
+        };
+        sys.PostWork(&job.job);
+        held.posted += 1;
+    }
+    if (held.posted == 0) {
+        sys.DeleteMsgPort(held.port);
+        held.port = null;
+    }
+    return held.posted;
+}
+
+fn helperJob(job: *exec.WorkJob) callconv(.c) void {
+    const helper: *HelperJob = @fieldParentPtr("job", job);
+    if (helper.held.sys.StackRun(&helperOnStack, helper, helper.stack, cascade_stack) < 0) helper.run(helper.arg);
+}
+
+fn helperOnStack(arg: ?*anyopaque) callconv(.c) i32 {
+    const helper: *HelperJob = @ptrCast(@alignCast(arg.?));
+    helper.run(helper.arg);
+    return 0;
+}
+
+fn waitHelpers(context: ?*anyopaque) void {
+    const held: *Held = @ptrCast(@alignCast(context.?));
+    const sys = held.sys;
+    const port = held.port orelse return;
+    var back: u32 = 0;
+    while (back < held.posted) {
+        _ = sys.WaitPort(port);
+        while (sys.GetMsg(port)) |_| back += 1;
+    }
+    for (held.jobs[0..held.posted]) |*job| sys.FreeVec(job.stack);
+    sys.DeleteMsgPort(port);
+    held.port = null;
+    held.posted = 0;
+}
 
 /// A sheet's memory: a heap of its own, given back when the sheet is
 /// disposed of (`Memory.releaseFn`); null without memory for it (1.13).
@@ -255,6 +418,7 @@ pub fn settingsOf(tags: ?[*]const utility.TagItem, settings: style.cascade.Setti
         css.CSSA_MonospaceSize => s.monospace_size = if (item.data == 0) 13 else @floatFromInt(item.data),
         css.CSSA_ReducedMotion => s.reduced_motion = item.data != 0,
         css.CSSA_Palette => s.palette = @ptrFromInt(item.data),
+        css.CSSA_Workers => s.workers = @intCast(@max(1, @min(item.data, style.cascade.most_workers))),
         css.CSSA_FontHook => s.font_hook = @ptrFromInt(item.data),
         css.CSSA_Quirks => s.quirks = item.data != 0,
         css.CSSA_Language => s.language = textOf(item.data) orelse "",

@@ -3,7 +3,8 @@
 //! directions need them: multiplied and divided by a limb, shifted and
 //! rounded by a number of bits, and the two steps every conversion is
 //! made of - a number times a power of the radix (`mulPow`), and a
-//! number rounded to the 53 bits of a double (`roundToDouble`).
+//! number rounded to the 53 bits of a double or the 24 of a float
+//! (`roundToFloat`).
 //!
 //! A division by a limb is a multiplication by its reciprocal, the
 //! divisor shifted until its top bit is set (`inverseOf`,
@@ -64,6 +65,22 @@ pub const Big = struct {
         big.trim();
     }
 };
+
+/// A binary format a number is rounded to: a double or a float.
+pub const Float = struct {
+    /// The bits of its mantissa, the one before the point counted.
+    bits: i32,
+    /// e such that its smallest normal number is 2^(e - 1).
+    lowest_normal: i32,
+    /// e such that its numbers lie below 2^e.
+    max_exponent: i32,
+};
+
+/// A double: 53 bits, from 2^-1022 to below 2^1024.
+pub const double: Float = .{ .bits = 53, .lowest_normal = -1021, .max_exponent = 1024 };
+
+/// A float: 24 bits, from 2^-126 to below 2^128.
+pub const single: Float = .{ .bits = 24, .lowest_normal = -125, .max_exponent = 128 };
 
 /// How a number is rounded to fewer bits or digits.
 pub const Rounding = enum {
@@ -370,19 +387,19 @@ pub fn mulPowRound(result: *Big, mantissa: u64, exponent: i32, radix_odd: u32, r
     shiftRound(result, -exponent + offset, rounding);
 }
 
-/// round(`big` * 2^-`offset`) to a double's 53 bits: the mantissa,
-/// 2^52 to 2^53 less one, or 0 - fewer bits where it is subnormal -, and
-/// into `exponent` e such that the double is mantissa * 2^(e - 53).
-/// `big` is used up.
-pub fn roundToDouble(exponent: *i32, big: *Big, offset: i32, rounding: Rounding) u64 {
+/// round(`big` * 2^-`offset`) to the bits of `float` - a double's 53,
+/// a float's 24, fewer where it is subnormal -: the mantissa, from 2^52
+/// to 2^53 less one, the bits past the format's 0, or 0; and into
+/// `exponent` e such that the number is mantissa * 2^(e - 53). A float
+/// so is in the form of the double it widens to. `big` is used up.
+pub fn roundToFloat(exponent: *i32, big: *Big, offset: i32, float: Float, rounding: Rounding) u64 {
     if (big.isZero()) {
         exponent.* = 0;
         return 0;
     }
     var power = big.floorLog2() + 1 - offset;
-    const lowest_normal = -1021;
     // A subnormal keeps fewer bits, the fewer the smaller it is.
-    const precision: i32 = if (power < lowest_normal) 53 - (lowest_normal - power) else 53;
+    const precision: i32 = if (power < float.lowest_normal) float.bits - (float.lowest_normal - power) else float.bits;
     shiftRound(big, power + offset - precision, rounding);
     var mantissa = big.getU64();
     if (precision <= 0) {
@@ -399,10 +416,11 @@ pub fn roundToDouble(exponent: *i32, big: *Big, offset: i32, rounding: Rounding)
     return mantissa;
 }
 
-/// (mantissa, e), mantissa * 2^(e - 53) = round(`big` * radix^`power`),
-/// the radix `radix_odd` * 2^`radix_shift`; with `halved`, `big` is
-/// twice the number. `big` is used up.
-pub fn mulPowRoundToDouble(exponent: *i32, big: *Big, radix_odd: u32, radix_shift: u5, power: i32, halved: bool, rounding: Rounding) u64 {
+/// (mantissa, e), mantissa * 2^(e - 53) = round(`big` * radix^`power`)
+/// to the bits of `float` (`roundToFloat`), the radix `radix_odd` *
+/// 2^`radix_shift`; with `halved`, `big` is twice the number. `big` is
+/// used up.
+pub fn mulPowRoundToFloat(exponent: *i32, big: *Big, radix_odd: u32, radix_shift: u5, power: i32, halved: bool, float: Float, rounding: Rounding) u64 {
     const offset = mulPow(big, radix_odd, radix_shift, power, false, 55);
-    return roundToDouble(exponent, big, offset + @intFromBool(halved), rounding);
+    return roundToFloat(exponent, big, offset + @intFromBool(halved), float, rounding);
 }

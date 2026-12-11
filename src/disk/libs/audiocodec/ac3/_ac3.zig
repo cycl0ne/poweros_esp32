@@ -410,7 +410,7 @@ pub fn seek(stream: *Stream, a: *Ac3, to: u32) i32 {
         a.rest = &.{};
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     const frame_samples: u64 = @as(u64, a.first.blocks) * block_samples;
     // From the first frame the start is as it was; past it, a frame
     // early.

@@ -214,7 +214,16 @@ css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs writt
 css/selectors/parsing/parse-slotted.html	::slotted(:has(	Blink: ::slotted() holds no :has()
 css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable select's pseudo-elements (Blink alone)
 css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
-css/css-shadow/part/pseudo-classes-after-part.html	:future	not every browser: :future and :past (no Gecko)
-css/css-shadow/part/pseudo-classes-after-part.html	:past	not every browser: :future and :past (no Gecko)
 css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
 css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)
+
+# Colours made from currentcolor (css.library 1.29): a registered
+# <color>'s computed value keeps `currentcolor` - a `light-dark()` whose
+# branch is it too - and a colour made from it as Chrome 158 keeps them
+# (`color-mix(in srgb, currentcolor, rgb(255, 0, 0))`), where the test
+# expects them worked out with the element's colour. Chrome 158 writes
+# each of these as css.library does.
+css/css-properties-values-api/registered-property-computation.html	("<color>", "currentcolor",	Chrome 158: currentcolor kept in a registered <color>
+css/css-properties-values-api/registered-property-computation.html	("<color>", "light-dark(currentcolor, red)",	Chrome 158: light-dark()'s branch of currentcolor kept as currentcolor
+css/css-properties-values-api/registered-property-computation.html	("<color>", "color-mix(in srgb, currentcolor	Chrome 158: color-mix() of currentcolor kept, its other colours computed
+css/css-properties-values-api/registered-property-computation.html	("<color>", "color(from currentcolor	Chrome 158: a relative colour of currentcolor kept

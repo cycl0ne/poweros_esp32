@@ -615,7 +615,9 @@ pub const HPA_Dummy = utility.TAG_USER + 0x61740;
 pub const HPA_Screen = HPA_Dummy + 1;
 /// `*const FetchHook`: how what the page names is fetched. Without it,
 /// nothing is: a picture is then shown as one that cannot be had, by
-/// its `alt` text.
+/// its `alt` text. A `data:` address's picture, which holds its bytes,
+/// is made without it all the same (since 1.59) - an inline `svg`'s
+/// drawing among them.
 pub const HPA_Fetch = HPA_Dummy + 2;
 /// `[*:0]const u8`: a style sheet of the user's, in CSS, between the
 /// system's and the page's: what the user wants every page to have.
@@ -626,6 +628,11 @@ pub const HPA_Look = HPA_Dummy + 4;
 /// `bool`: the user wants less motion - `prefers-reduced-motion: reduce`
 /// holds in the page's style sheets (since 1.12). Default false.
 pub const HPA_ReducedMotion = HPA_Dummy + 5;
+/// `bool`: the page plays the films and sounds its `<video>` and
+/// `<audio>` elements name, fetched through `HPA_Fetch` (since 1.58).
+/// Without it none is played: a video shows its poster, and controls
+/// stand still. Default false.
+pub const HPA_Media = HPA_Dummy + 6;
 
 /// `DrawPageTagList`'s tags (since 1.15).
 pub const HDPA_Dummy = utility.TAG_USER + 0x61780;

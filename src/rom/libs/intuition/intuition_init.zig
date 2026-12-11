@@ -395,8 +395,18 @@ pub const LIBRARY_VERSION = 1;
 /// pointer, as with no gadget active. The text pointer a field answered
 /// as it was pressed stayed wherever the pointer went until the field
 /// was done with.
-pub const LIBRARY_REVISION = 130;
-const BUILD_DATE = "10.12.2026";
+/// 130: the pointer's task on a stack as every task's: 16 KiB on the
+/// 32-bit chips, 32 KiB on the 64-bit ones.
+/// 131: a group keeps the member with the input while the pointer hovers
+/// its others - a hit test while a member has it names only the member
+/// under the point (groupgclass `under`, hover's `innermostUnder`) - so
+/// a line of text in a layout clicked into keeps the keys with the
+/// pointer over a page, a list or a button beside it; since 1.129 the
+/// hover's hit test handed them to whatever the pointer passed over,
+/// which gave them up at the next event while the line went on showing
+/// its cursor.
+pub const LIBRARY_REVISION = 131;
+const BUILD_DATE = "11.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

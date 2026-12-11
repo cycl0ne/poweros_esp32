@@ -119,6 +119,19 @@ pub const CSSA_ReducedMotion = CSSA_Dummy + 16;
 /// document's none of its elements but those `::part()` names. Since
 /// 1.25.
 pub const CSSA_Tree = CSSA_Dummy + 17;
+/// CreateCascadeTagList, ResetCascade: how many tasks may style for the
+/// cascade at once, its caller's among them (u32) - exec's workers,
+/// taken by PostWork, for `StyleAheadTagList`. 1, the default: every
+/// element is styled on the caller's task. More than exec's
+/// `CoreCount()` is as many as it. StyleAheadTagList: fewer for this
+/// call. Since 1.30.
+pub const CSSA_Workers = CSSA_Dummy + 18;
+/// StyleAheadTagList: the pseudo-elements styled ahead with each
+/// element, over its own style, as `StylePseudo` answers them (u32):
+/// `1 << CSSPE_BEFORE | 1 << CSSPE_AFTER | ...`. The default is
+/// ::before, ::after and ::marker. Since 1.30; `1 << CSSPE_CUE` since
+/// 1.31.
+pub const CSSA_Pseudos = CSSA_Dummy + 19;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -251,7 +264,14 @@ pub const ElementState = packed struct(u64) {
     /// Not read: a shadow host is matched by `:host` as its tree's rules
     /// see it, from `Element.shadow_tree` and `EnterShadowTree` (1.25).
     host: bool = false,
-    _: u26 = 0,
+    /// A node of a WebVTT cue (`StyleCue`) whose time - the last
+    /// timestamp before it in the cue, or the cue's start - the film
+    /// has passed (`:past`). Since 1.31.
+    past: bool = false,
+    /// A node of a WebVTT cue whose time the film has yet to reach
+    /// (`:future`). Since 1.31.
+    future: bool = false,
+    _: u24 = 0,
 };
 
 /// An element as `StyleElement` is told of it.
@@ -316,6 +336,11 @@ pub const Element = extern struct {
     /// styled by the sheets of the element's own tree, as SVG's `use`
     /// draws (1.25).
     shadow_tree: u32 = 0,
+    /// Its place among the elements in the order of the walk, from 0,
+    /// read where `flags.ordered` says so: what an element gathered
+    /// (`GatherElement`) and the same element styled after
+    /// `StyleAheadTagList` are known by (1.30).
+    order: u32 = 0,
 };
 
 /// The transitions an element runs: the values each goes between, and
@@ -348,7 +373,9 @@ pub const ElementFlags = packed struct(u32) {
     /// styles it too, and it inherits from the slot, the flat tree's
     /// parent. Since 1.25.
     slotted: bool = false,
-    _: u25 = 0,
+    /// `order` holds. Since 1.30.
+    ordered: bool = false,
+    _: u24 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest
@@ -367,6 +394,9 @@ pub const Pseudo = enum(u32) {
     target_text,
     spelling_error,
     grammar_error,
+    /// The WebVTT cues of a `<video>`: the root of each cue it shows
+    /// (`::cue`). Since 1.31.
+    cue,
 };
 
 pub const CSSPE_BEFORE: u32 = @intFromEnum(Pseudo.before);
@@ -382,6 +412,10 @@ pub const CSSPE_DETAILS_CONTENT: u32 = @intFromEnum(Pseudo.details_content);
 pub const CSSPE_TARGET_TEXT: u32 = @intFromEnum(Pseudo.target_text);
 pub const CSSPE_SPELLING_ERROR: u32 = @intFromEnum(Pseudo.spelling_error);
 pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
+/// A cue's root (`::cue`) of the media element: `StylePseudo`, or
+/// `StyleOver` over the style of the box the cues are laid out in; its
+/// nodes are styled by `StyleCue`. Since 1.31.
+pub const CSSPE_CUE: u32 = @intFromEnum(Pseudo.cue);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 
@@ -464,8 +498,31 @@ pub const Colour = extern struct {
     /// An sRGB colour CSS writes as `rgb()`.
     legacy: bool = true,
     /// `currentcolor`: `argb` is the element's `color`, and an element
-    /// that inherits it takes its own.
+    /// that inherits it takes its own. Since 1.29 also a `light-dark()`
+    /// whose branch for the element's scheme is `currentcolor`, as
+    /// Chrome computes it; and a border's colour an animation or a
+    /// transition shows is never `current` (nor `via_current`): Chrome
+    /// paints it in its colour.
     current: bool = false,
+    /// Made from `currentcolor`: in `color-mix()`, a relative colour,
+    /// `contrast-color()` or `alpha()`, at any depth, and in the branch
+    /// of a `light-dark()` the element's scheme takes. `argb` is the
+    /// colour worked out with the element's `color`, and an element
+    /// that inherits it works it out with its own; Chrome shades a
+    /// border of `inset`, `outset`, `groove` or `ridge` in it from the
+    /// colour worked out with #EEEEEE instead (`Edges.border_three_d`).
+    /// Since 1.29.
+    via_current: bool = false,
+    /// css.library's own name for a computed colour function that holds
+    /// `currentcolor` (`color-mix()`, a relative colour, `contrast-color()`,
+    /// `alpha()`), 0 for none: an element that inherits it works it out
+    /// again with its own `color`. Programs leave it alone; two equal
+    /// numbers other than 0 are one computed value, of the styles a
+    /// cascade gave since it was last reset. A cascade numbers some
+    /// hundreds of them; one past those is 0 - `via_current`, worked out
+    /// once, and an element that inherits it takes the colour it is.
+    /// Since 1.29.
+    made: u32 = 0,
 };
 
 pub const LengthKind = enum(u8) {
@@ -637,6 +694,11 @@ pub const VariantCaps = enum(u8) { normal, small_caps, all_small_caps, petite_ca
 pub const VariantPosition = enum(u8) { normal, sub, super };
 pub const Synthesis = enum(u8) { auto, none };
 pub const OnOff = enum(u8) { auto, normal, none };
+/// `font-variant-emoji`: how an emoji with no variation selector of its
+/// own is drawn - as its character asks (`normal`), as text, as a
+/// picture in its own colours, or as Unicode has it by default
+/// (`unicode`). Since 1.30.
+pub const VariantEmoji = enum(u8) { normal, text, emoji, unicode };
 
 /// The font group: inherited.
 pub const Font = extern struct {
@@ -688,6 +750,8 @@ pub const Font = extern struct {
     language_override: ?[*:0]const u8 = null,
     /// `font-palette`, a `@font-palette-values` it names read. Since 1.12.
     palette: FontPalette = .{},
+    /// `font-variant-emoji`. Since 1.30.
+    variant_emoji: VariantEmoji = .normal,
 };
 
 /// An OpenType feature and its value: 1 on, 0 off, an alternate's number
@@ -1108,6 +1172,12 @@ pub const Edges = extern struct {
     border_style: [4]BorderStyle = .{ .none, .none, .none, .none },
     border_color: [4]Colour = .{ .{ .current = true }, .{ .current = true }, .{ .current = true }, .{ .current = true } },
     radius: [4]Radius = .{ .{}, .{}, .{}, .{} },
+    /// Each side's colour worked out with #EEEEEE put in for
+    /// `currentcolor` (0xAARRGGBB): what Chrome shades a box's `inset`,
+    /// `outset`, `groove` or `ridge` border from, outside tables.
+    /// Meaningful where the side's colour is `current` or `via_current`.
+    /// Since 1.29.
+    border_three_d: [4]u32 = .{ 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE, 0xFFEEEEEE },
 };
 
 /// Where a box is put; not inherited. `position` and `z-index` come with
@@ -1305,7 +1375,9 @@ pub const CustomProperty = extern struct {
     /// space at its ends left off - a registered property's (`@property`)
     /// as its syntax computes it, each length in pixels, each angle,
     /// time and resolution in its canonical unit, a number worked out, a
-    /// colour as CSS Color 4 writes a computed one.
+    /// colour as CSS Color 4 writes a computed one (since 1.29
+    /// `currentcolor` and a colour made from it kept as Chrome keeps
+    /// them: `color-mix(in srgb, currentcolor, rgb(255, 0, 0))`).
     value: [*:0]const u8,
 };
 

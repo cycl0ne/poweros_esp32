@@ -36,7 +36,10 @@ const CSSBase = _base.CSSBase;
 ///
 /// It also ends a walk that looks ahead (`MarkElement`): the questions
 /// about the roots are answered in their marks, and the walk after it
-/// styles.
+/// styles. What a walk gathered (`GatherElement`) and `StyleAheadTagList`
+/// styled from it is given back with the rest (1.30), and - unlike the
+/// rest - the memory it was kept in. `CSSA_Workers` changes how many
+/// tasks style ahead from now on.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -50,6 +53,12 @@ const CSSBase = _base.CSSBase;
 /// NOTES:
 /// It runs on the cascade's own stack, through exec's `StackRun`: of
 /// the caller's it takes no more than the call.
+///
+/// The colours made from `currentcolor` are numbered from 1 again
+/// (`css.Colour.made`) where no element's transitions are left - those
+/// `StartTransitions` made and `FreeTransitions` has not given back -,
+/// whose values hold their numbers; while some are, they are kept
+/// (1.29).
 ///
 /// BUGS:
 /// None known.

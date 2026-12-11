@@ -3,8 +3,9 @@
 //! The calls are in `sdk.interface.audiocodec`.
 //!
 //! A program opens a stream on sound - a file by its name, a file it has
-//! open, or bytes a function of its own hands over (a download, a network
-//! stream) - and the library finds out what it is by its first bytes:
+//! open, bytes it holds in memory (SINCE 1.19), or bytes a function of its
+//! own hands over (a download, a network stream) - and the library finds
+//! out what it is by its first bytes:
 //! WAV, MP3, FLAC, Vorbis in Ogg, AAC in ADTS frames, AC-3 and E-AC-3
 //! syncframes (SINCE 1.8), Opus in Ogg (SINCE 1.9) - or a container, an
 //! MP4 or a Matroska file (SINCE 1.7), which media.library reads for it:
@@ -137,6 +138,18 @@ pub const ACA_Media = ACA_Dummy + 0x07;
 /// sound track - in a Matroska file the one it marks to be played (SINCE
 /// 1.6).
 pub const ACA_MediaTrack = ACA_Dummy + 0x08;
+// +0x09 to +0x0B are OpenAudioEncoder's, below.
+/// `[*]const u8`: the sound's bytes in memory, `ACA_MemorySize` of them -
+/// a song or a film a page fetched (SINCE 1.19). They are read where they
+/// lie, as a file is: the stream can seek, its length is known from its
+/// end, and a container in them - a film's sound - is read through
+/// media.library's `MDA_Memory` (1.14; with an older media.library, front
+/// to back as through a read function). The bytes stay the program's and
+/// are not copied: they must stay where they are, unchanged, until the
+/// stream is closed.
+pub const ACA_Memory = ACA_Dummy + 0x0C;
+/// `usize`: how many bytes `ACA_Memory` has (SINCE 1.19).
+pub const ACA_MemorySize = ACA_Dummy + 0x0D;
 
 // --- OpenAudioEncoder's tags (SINCE 1.18) -----------------------------------------
 
@@ -296,7 +309,8 @@ pub const AudioStreamInfo = extern struct {
     bitrate: u32 = 0,
     /// The bits a sample has in the file, before it is handed out as 16.
     bits: u32 = 0,
-    /// Whether SeekAudio can move it: a file, read where it lies.
+    /// Whether SeekAudio can move it: a file, or bytes in memory (SINCE
+    /// 1.19), read where they lie.
     seekable: u32 = 0,
     /// What its tags name it - ID3 for an MP3, the INFO list for a WAV,
     /// Vorbis comments for a FLAC or an Ogg Vorbis stream -

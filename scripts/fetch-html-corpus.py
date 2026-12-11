@@ -18,7 +18,10 @@ pixels as html.library draws them, the viewport with none -, without
 the network and with no fonts but the disk's
 Liberation families - its generic families and their stand-ins, Arial,
 Times and Courier, too, and Sans for `system-ui` and a family it does
-not know (`fonts.conf`) -, their outlines not hinted and
+not know (`fonts.conf`) - and the fallbacks font.prefs names, Noto Sans
+Devanagari, Arabic, CJK and Color Emoji (toolchain/fonts/noto), in which
+a character the Liberation families lack is drawn and whose lines a
+line of `line-height: normal` counts, their outlines not hinted and
 neither kerned nor joined in ligatures, as htmlcompare measures text. A
 script added at the copy's end writes every element's box into it, as
 `getBoundingClientRect` has it, and `--dump-dom` hands them out:
@@ -62,6 +65,7 @@ AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPUS = os.path.join(ROOT, "toolchain", "html-corpus")
 LIBERATION = os.path.join(ROOT, "toolchain", "fonts", "liberation-fonts-ttf-2.1.5")
+NOTO = os.path.join(ROOT, "toolchain", "fonts", "noto")
 
 
 def get(url):
@@ -185,6 +189,7 @@ FONTS_CONF = """<?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "fonts.dtd">
 <fontconfig>
   <dir>{liberation}</dir>
+  <dir>{noto}</dir>
   <cachedir>{cache}</cachedir>
   <match target="pattern">
     <edit name="family" mode="append_last"><string>Liberation Sans</string></edit>
@@ -280,7 +285,7 @@ def main():
         f"  <alias binding=\"same\"><family>{alias}</family><prefer><family>{family}</family></prefer></alias>"
         for family, names in STAND_INS.items() for alias in names)
     with open(conf, "w") as out:
-        out.write(FONTS_CONF.format(liberation=LIBERATION, cache=os.path.join(CORPUS, ".fontcache"), aliases=aliases))
+        out.write(FONTS_CONF.format(liberation=LIBERATION, noto=NOTO, cache=os.path.join(CORPUS, ".fontcache"), aliases=aliases))
     for name, _ in PAGES:
         if os.path.exists(os.path.join(CORPUS, name, "page.html")):
             lay_out(name, browser, conf)

@@ -37,6 +37,11 @@ pub const page_box = @import("page/box.zig");
 pub const page_paint = @import("page/paint.zig");
 pub const page_fx = @import("page/fx.zig");
 pub const page_space = @import("page/space.zig");
+/// WebVTT files read (since 1.58), a page's films and sounds, and the
+/// cues shown over its videos.
+pub const webvtt = @import("webvtt.zig");
+pub const page_media = @import("page/media.zig");
+pub const page_cues = @import("page/cues.zig");
 
 test {
     _ = memory;
@@ -63,29 +68,43 @@ test {
     _ = @import("tests/encoding.zig");
     _ = @import("tests/xmlconf.zig");
     _ = @import("tests/query.zig");
+    _ = @import("tests/webvtt.zig");
     _ = @import("page/seam.zig");
     _ = @import("page/hints.zig");
     _ = @import("page/counters.zig");
     _ = @import("page/wrap.zig");
     _ = @import("page/fx.zig");
     _ = @import("page/inline_svg.zig");
+    _ = @import("page/svg_space.zig");
     _ = @import("page/space.zig");
     _ = @import("page/sources.zig");
     _ = @import("page/build.zig");
     _ = @import("page/ruby.zig");
     _ = @import("page/emphasis.zig");
+    _ = @import("page/controls.zig");
+    _ = @import("page/media.zig");
     _ = @import("tests/math_font.zig");
     _ = @import("tests/math_layout.zig");
     _ = @import("tests/linebreak_cjk.zig");
     _ = @import("tests/textalign_webkit.zig");
+    _ = @import("tests/media.zig");
+    _ = @import("tests/cues.zig");
+    _ = @import("tests/text_joining.zig");
     _ = @import("tests/justify_block.zig");
     _ = @import("tests/flow_start.zig");
     _ = @import("tests/align_content_block.zig");
     _ = @import("tests/align_insets.zig");
     _ = @import("tests/webkit_box.zig");
+    _ = @import("tests/webkit_line_clamp.zig");
     _ = @import("tests/fieldset_chrome.zig");
+    _ = @import("tests/fragment_columns.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
+    _ = @import("tests/paint_order.zig");
     _ = @import("tests/borders.zig");
+    _ = @import("tests/style_ahead.zig");
+    _ = @import("tests/svg_space.zig");
+    _ = @import("tests/foreign_layout.zig");
+    _ = @import("tests/foreign_paint.zig");
     _ = @import("tests/page.zig");
 }

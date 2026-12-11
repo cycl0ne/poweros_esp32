@@ -48,11 +48,11 @@ const Base = gadgets.Base;
 /// Its one call, after the standard four, is the recognise function
 /// datatypes.library asks. datatypes.library to open the pictures with,
 /// dos for the files, numeral.library to read the numbers with (since
-/// 1.2).
+/// 1.2; 1.3 of it since 1.3, which reads the float nearest a text).
 pub const Library = gadgets.ClassLibrary(.{
     .name = "obj.datatype",
     .version = 1,
-    .revision = 2,
+    .revision = 3,
     .date = "10.12.2026",
     .super = mdt.MODELDTCLASS,
     .opens = &.{ mdt.MODEL_LIBRARY, datatypes.DATATYPESNAME, dos.DOSNAME, sdk.numeral.NUMERALNAME },
@@ -171,6 +171,7 @@ fn readFile(base: *Base, cl: *Class, o: *Object, text: []const u8, dir: ?*dos.Fi
     const sys = base.sys_base;
     const ib = base.intuition_base;
     const dl = dosOf(base);
+    if (numeral.through_library and !numeral.usable(base.opened[opened_numeral].?)) return dos.ERROR_INVALID_RESIDENT_LIBRARY;
     const sizes = parse.count(text) catch return datatypes.DTERROR_INVALID_DATA;
     if (!subclass.roomFor(sys, sizes.bytes())) return datatypes.DTERROR_TOO_LARGE;
     const memory = sys.AllocVec(sizes.bytes(), exec.MEMF_ANY) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;

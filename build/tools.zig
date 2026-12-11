@@ -11,6 +11,7 @@ const fontsDir = build_fetched.fontsDir;
 const hasFontSources = build_fetched.hasFontSources;
 const hasFontFile = build_fetched.hasFontFile;
 const liberation_dir = build_fetched.liberation_dir;
+const disk_fonts = build_fetched.disk_fonts;
 const addUnicodeTables = build_kernel.addUnicodeTables;
 
 /// What `addHostTools` takes from the build so far.
@@ -91,7 +92,7 @@ fn addSvgSuite(b: *std.Build, step: *std.Build.Step, svgcompare: *std.Build.Step
 /// Where scripts/fetch-wpt.sh puts web-platform-tests.
 const wpt_dir = "toolchain/wpt";
 
-/// The directories of reftests the plan's rows 4 to 20 check against
+/// The directories of reftests the plan's rows 4 to 22 check against
 /// (docs/html-css-plan.md §4), each run as a step of its own.
 const reftest_folders = [_][]const u8{
     "css/CSS2/normal-flow",       "css/CSS2/margin-padding-clear", "css/CSS2/linebox",
@@ -112,14 +113,15 @@ const reftest_folders = [_][]const u8{
     "css/css-conditional",        "css/css-multicol",              "css/css-break",
     "css/css-animations",         "css/css-transitions",           "css/css-writing-modes",
     "css/css-ruby",               "css/css-shadow",                "shadow-dom",
-    "mathml",
+    "mathml",                     "webvtt/rendering",              "svg/extensibility",
+    "svg/render",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of
 /// `reftest_folders`, side by side, and a `--summary` of their reports
 /// against the tests that pass today. Without web-platform-tests the step
 /// says how to fetch them.
-fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallback: ?[]const u8, math: ?[]const u8, hyphenation: ?[]const u8) void {
+fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Step.Compile, fonts: ?[]const u8, fallbacks: []const []const u8, math: ?[]const u8, hyphenation: ?[]const u8) void {
     const io = b.graph.io;
     b.build_root.handle.access(io, wpt_dir ++ "/fonts/Ahem.ttf", .{}) catch {
         step.dependOn(&b.addFail("wpt-reftests: there is no " ++ wpt_dir ++ "/fonts - scripts/fetch-wpt.sh fetches web-platform-tests").step);
@@ -137,7 +139,7 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
         run.setName(b.fmt("htmlcompare --report {s}", .{folder}));
         run.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
         if (fonts) |dir| run.addArgs(&.{ "--fonts", dir });
-        if (fallback) |file| run.addArgs(&.{ "--fallback", file });
+        for (fallbacks) |family| run.addArgs(&.{ "--fallback", family });
         if (math) |file| run.addArgs(&.{ "--math", file });
         if (hyphenation) |dir| run.addArgs(&.{ "--hyphenation", dir });
         run.addArg("--report");
@@ -152,6 +154,57 @@ fn addReftests(b: *std.Build, step: *std.Build.Step, htmlcompare: *std.Build.Ste
     // `-- --write`: the list written again from what passes now.
     if (b.args) |args| summary.addArgs(args);
     step.dependOn(&summary.step);
+}
+
+/// The font.prefs the disks are made with, whose FALLBACK the fonts a
+/// text falls back to on the machine are read from.
+const font_prefs = "src/disk/prefs/env-archive/Sys/font.prefs";
+
+/// The families a text falls back to on the 64-bit disks, as
+/// `htmlcompare --fallback` takes them, in the order font.prefs'
+/// FALLBACK names them: each family's faces - the family and the ones
+/// diskfont.library finds beside it, its `-bold`, `-italic` and
+/// `-bolditalic` (`disk_fonts`) -, their files from toolchain/fonts by
+/// commas, a font of a collection `#N` after its file. A face whose
+/// file was not fetched is left out, as the disks are made without it,
+/// and so is a family of none; with no fonts, or no font.prefs, none.
+fn fallbackFamilies(b: *std.Build) []const []const u8 {
+    const dir = fontsDir(b) orelse return &.{};
+    const text = b.build_root.handle.readFileAlloc(b.graph.io, font_prefs, b.allocator, .limited(1 << 16)) catch return &.{};
+    // The first line that is not a comment, as diskfont reads it.
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    const line = while (lines.next()) |one| {
+        const trimmed = std.mem.trim(u8, one, " \t\r");
+        if (trimmed.len != 0 and trimmed[0] != '#') break trimmed;
+    } else return &.{};
+    var words = std.mem.tokenizeAny(u8, line, " \t");
+    const names = while (words.next()) |word| {
+        if (std.ascii.startsWithIgnoreCase(word, "FALLBACK=")) break word["FALLBACK=".len..];
+    } else return &.{};
+    var families: std.ArrayList([]const u8) = .empty;
+    var each = std.mem.tokenizeScalar(u8, names, ',');
+    while (each.next()) |name| {
+        const family = if (std.ascii.endsWithIgnoreCase(name, ".font")) name[0 .. name.len - ".font".len] else name;
+        var files: std.ArrayList(u8) = .empty;
+        for ([_][]const u8{ "", "-bold", "-italic", "-bolditalic" }) |suffix| {
+            for (disk_fonts) |font| {
+                if (font.outlines.len == 0 and font.in == null) continue;
+                if (!std.ascii.eqlIgnoreCase(font.name, b.fmt("{s}{s}", .{ family, suffix }))) continue;
+                const source = font.sources[0];
+                if (!hasFontFile(b, dir, source)) continue;
+                if (files.items.len != 0) files.append(b.allocator, ',') catch @panic("OOM");
+                files.appendSlice(b.allocator, b.pathJoin(&.{ dir, source })) catch @panic("OOM");
+                // A font of a collection after the first: `--face N`.
+                for (font.options, 0..) |option, i| {
+                    if (std.mem.eql(u8, option, "--face") and i + 1 < font.options.len) {
+                        files.appendSlice(b.allocator, b.fmt("#{s}", .{font.options[i + 1]})) catch @panic("OOM");
+                    }
+                }
+            }
+        }
+        if (files.items.len != 0) families.append(b.allocator, files.items) catch @panic("OOM");
+    }
+    return families.items;
 }
 
 fn earlierPath(_: void, one: []const u8, other: []const u8) bool {
@@ -428,6 +481,9 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare.root_module.addImport("vectordirect", vectordirect);
     htmlcompare.root_module.addImport("truetype", svgcompare_truetype);
     htmlcompare.root_module.addImport("pictures", pictures);
+    // The VP8 decoder WebP's lossy pictures are, for the first picture
+    // of a film a page names (tools/htmlcompare/film.zig).
+    htmlcompare.root_module.addImport("webp", svgcompare_webp);
     htmlcompare.root_module.addImport("svgdraw", svgdraw);
     // truetypeshaping's code, html.library's levels and its shaping.
     htmlcompare.root_module.addImport("shaping", svgcompare_shaping);
@@ -452,11 +508,11 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     htmlcompare_brotli.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("brotli", htmlcompare_brotli);
     const liberation: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontSources(b, dir, liberation_dir)) b.pathJoin(&.{ dir, liberation_dir }) else null) else null;
-    // The font a character the asked-for face lacks is drawn in, as
-    // font.prefs' FALLBACK names `cjk-jp.font` on the machine: Noto Sans
-    // CJK, the first font of its collection (Japanese).
-    const cjk_path = build_fetched.devanagari_dir ++ "/" ++ build_fetched.cjk_file;
-    const cjk: ?[]const u8 = if (fontsDir(b)) |dir| (if (hasFontFile(b, dir, cjk_path)) b.pathJoin(&.{ dir, cjk_path }) else null) else null;
+    // The families a character the asked-for face lacks is looked for
+    // in, as font.prefs' FALLBACK names them on the machine: Noto Sans
+    // Devanagari, Noto Sans Arabic, Noto Sans CJK's Japanese, Noto Color
+    // Emoji.
+    const fallbacks = fallbackFamilies(b);
     // The generic family `math`, as the 64-bit disks' font.prefs names
     // `math.font`: STIX Two Math, with the fonts where they are had.
     const math_path = "stix-two-math/STIXTwoMath-Regular.ttf";
@@ -467,7 +523,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     const run_htmlcompare = b.addRunArtifact(htmlcompare);
     run_htmlcompare.addArgs(&.{ "--wpt", b.pathFromRoot(wpt_dir) });
     if (liberation) |dir| run_htmlcompare.addArgs(&.{ "--fonts", dir });
-    if (cjk) |file| run_htmlcompare.addArgs(&.{ "--fallback", file });
+    for (fallbacks) |family| run_htmlcompare.addArgs(&.{ "--fallback", family });
     if (math) |file| run_htmlcompare.addArgs(&.{ "--math", file });
     if (hyphenation) |dir| run_htmlcompare.addArgs(&.{ "--hyphenation", dir });
     if (b.args) |args| run_htmlcompare.addArgs(args);
@@ -475,7 +531,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     // The corpus of real pages against Chrome's boxes of them.
     const run_corpus = b.addRunArtifact(htmlcompare);
     if (liberation) |dir| run_corpus.addArgs(&.{ "--fonts", dir });
-    if (cjk) |file| run_corpus.addArgs(&.{ "--fallback", file });
+    for (fallbacks) |family| run_corpus.addArgs(&.{ "--fallback", family });
     if (math) |file| run_corpus.addArgs(&.{ "--math", file });
     if (hyphenation) |dir| run_corpus.addArgs(&.{ "--hyphenation", dir });
     run_corpus.addArgs(&.{ "--corpus", b.pathFromRoot("toolchain/html-corpus") });
@@ -501,7 +557,7 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     run_regexpsuite.setCwd(b.path("."));
     run_regexpsuite.has_side_effects = true;
     b.step("regexp-suite", "Match test262's generated tests of regular expressions (scripts/fetch-test262.sh) with regexp.library; fails on a case that fails and is not in tools/regexpsuite/suite-fail.txt").dependOn(&run_regexpsuite.step);
-    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, cjk, math, hyphenation);
+    addReftests(b, b.step("wpt-reftests", "Draw web-platform-tests' reftests of rows 4 to 8 (scripts/fetch-wpt.sh) as html.library does; pass rates by directory, failing on a test of tools/htmlcompare/wpt-pass.txt that no longer passes"), htmlcompare, liberation, fallbacks, math, hyphenation);
 
     // tools/mkicon, which makes the disk's icons from pictures.
     const mkicon = b.addExecutable(.{

@@ -207,6 +207,7 @@ const Turned = struct {
         e.border_width = turned(f32, e.border_width, f);
         e.border_style = turned(css.BorderStyle, e.border_style, f);
         e.border_color = turned(css.Colour, e.border_color, f);
+        e.border_three_d = turned(u32, e.border_three_d, f);
         t.style.edges = &t.edges;
         t.position = own.position.*;
         t.position.inset = turned(css.Size, t.position.inset, f);
@@ -334,8 +335,11 @@ fn mayTurn(b: *const Box) bool {
 }
 
 /// The frame a box is laid out in: its parent's, the principal one for
-/// the root - its containing block's for one placed across frames.
+/// the root - its containing block's for one placed across frames; for
+/// a drawn `<foreignObject>`, its svg's user space, a horizontal one
+/// (since 1.59).
 pub fn outerOf(l: *const Layout, b: *const Box) Frame {
+    if (b.foreign != null) return .horizontal;
     if (b.flags.placed_across) return placedFrame(l, position.containingBlockOf(b));
     return if (b.parent) |p| p.frame else l.principal;
 }
@@ -452,7 +456,10 @@ const Room = struct {
 /// `b` and the boxes in it given their frames - `b` laid out in `outer`,
 /// or in its containing block's frame where it is placed across frames
 /// - and the styles they are laid out with, seen in the frame they are
-/// laid out in; a frame root's in its own frame made ready.
+/// laid out in; a frame root's in its own frame made ready. Not a drawn
+/// `<foreignObject>` in it, whose boxes are laid out once all else is
+/// placed, in the frames given them then (`flow.layOutForeigns`, since
+/// 1.59).
 pub fn enter(l: *Layout, b: *Box, parent_frame: Frame) Error!void {
     var outer = parent_frame;
     b.flags.placed_across = b.out.absolutely() and placedAcross(l, b);
@@ -468,7 +475,9 @@ pub fn enter(l: *Layout, b: *Box, parent_frame: Frame) Error!void {
     if (b.line) |st| b.line = try l.frames.turn(l.memory, st, b.frame);
     if (b.marker) |m| try enter(l, m, b.frame);
     var at = b.first;
-    while (at) |c| : (at = c.next) try enter(l, c, b.frame);
+    while (at) |c| : (at = c.next) {
+        if (c.foreign == null) try enter(l, c, b.frame);
+    }
 }
 
 /// Every box in `b`'s tree with its own style again, and the items of
@@ -699,6 +708,9 @@ fn settle(l: *Layout, b: *Box) Error!void {
 fn settleIn(l: *Layout, container: *Box, parent: *Box, f: Frame) Error!void {
     var at = parent.first;
     while (at) |c| : (at = c.next) {
+        // A drawn foreignObject's settled as it is laid out, last
+        // (`flow.layOutForeigns`).
+        if (c.foreign != null) continue;
         switch (c.kind) {
             .@"inline" => {
                 // Its edges physical, as the fragments of its lines are
@@ -968,6 +980,8 @@ fn gridBack(l: *Layout, b: *const Box, g: *box_mod.Grid, f: Frame) Error!void {
     g.row_height = row_height;
     g.column_box = none;
     g.column_group = none;
+    g.row_box = &.{};
+    g.parted = &.{};
     if (g.collapsed) {
         g.across = across;
         g.down = down;

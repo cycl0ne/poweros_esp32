@@ -51,6 +51,7 @@ const CSSBase = _base.CSSBase;
 pub fn DisposeCascade(cb: *CSSBase, cascade: ?*css.Cascade) void {
     const held = _base.heldOf(cascade orelse return);
     held.cascade.deinit();
+    _base.freeHelpers(held);
     held.heap.deinit();
     cb.sys_base.FreeVec(held.stack);
     _base.memoryOf(cb).destroy(_base.Held, held);

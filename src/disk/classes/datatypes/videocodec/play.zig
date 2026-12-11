@@ -22,7 +22,8 @@
 //! - is kept in time by the timer instead.
 //!
 //! **Two pictures are held**, both lent by the decoder: the one that is
-//! up (`Data.shown`), which `GM_RENDER` puts into the window, and the one
+//! up (`Data.shown`), which `GM_RENDER` puts into the window - and
+//! `DTM_DRAW` into a program's RastPort - and the one
 //! decoded and waiting its turn. A picture is given back only when no
 //! `GM_RENDER` is putting it into a window (`Data.readers`), so the
 //! decoder never decodes into a picture that is being drawn; where one is
@@ -84,6 +85,10 @@ pub const Data = extern struct {
     // --- the film: opened in OM_NEW, the process's from then on ----------
     film: ?*vc.VideoStream = null,
     file: ?*dos.FileHandle = null,
+    /// The object's copy of bytes in memory it was made from (SINCE 1.3),
+    /// which the film is read from; null for a file.
+    memory: ?[*]u8 = null,
+    memory_size: usize = 0,
     /// What the film is, as it was opened: read by the object's
     /// attributes and never written again.
     info: vc.VideoStreamInfo = .{},
@@ -119,6 +124,9 @@ pub const Data = extern struct {
     volume_wanted: bool = false,
     quitting: bool = false,
     started: bool = false,
+    /// A task is making the process (`begin`): another does not.
+    starting: bool = false,
+    pad3: [3]u8 = @splat(0),
     seek_to: i64 align(4) = 0,
     volume: u32 = 100,
 
@@ -127,6 +135,9 @@ pub const Data = extern struct {
     /// up, or of the place it was last moved to, so that a program reads
     /// it without touching the film.
     position: i64 align(4) = 0,
+    /// How many pictures have gone up since the film was opened or last
+    /// moved (`VDTA_Picture`).
+    pictures: u32 = 0,
     /// Why there is no picture, in words put in the room instead; null
     /// while all is well. The words are the class's own and last.
     trouble: ?[*:0]const u8 = null,
@@ -178,6 +189,12 @@ const Player = struct {
 
     /// The picture decoded and waiting its turn.
     waiting: ?vc.VideoFrame = null,
+    /// The picture after the place a move went to, decoded to find where
+    /// that place's picture ends: the next to wait its turn.
+    after: ?vc.VideoFrame = null,
+    /// Where the film was last moved to: the time it says while the
+    /// picture that is up is the one before it.
+    floor: i64 = 0,
     /// A picture that is waiting to go up once a `GM_RENDER` has let go
     /// of the one that is up.
     needs_show: bool = false,
@@ -270,21 +287,65 @@ const Player = struct {
     /// the pictures have ended.
     fn decodeNext(p: *Player) bool {
         if (p.waiting != null) return true;
-        if (p.pictures_ended) return false;
+        if (p.after) |frame| {
+            p.waiting = frame;
+            p.after = null;
+            return true;
+        }
+        p.waiting = p.decodeOne() orelse return false;
+        return true;
+    }
+
+    /// The next picture from the decoder; null, and the pictures over,
+    /// at their end or after too many it could not decode in a row.
+    fn decodeOne(p: *Player) ?vc.VideoFrame {
+        if (p.pictures_ended) return null;
         var corrupt: u32 = 0;
         while (true) {
             var frame: vc.VideoFrame = .{};
             const got = p.vcb.DecodeVideoFrame(p.film, &frame);
-            if (got == vc.VCERR_OK) {
-                p.waiting = frame;
-                return true;
-            }
+            if (got == vc.VCERR_OK) return frame;
             if (got == vc.VCERR_CORRUPT) {
                 corrupt += 1;
                 if (corrupt < most_corrupt) continue;
             }
             p.pictures_ended = true;
-            return false;
+            return null;
+        }
+    }
+
+    /// The pictures from the key frame a move landed on decoded up to
+    /// `place` and passed over unshown: the last that is due at or
+    /// before it waits to go up - the picture of the place - and the one
+    /// after it, decoded to know that, waits behind it. At the end of the
+    /// pictures the last one waits.
+    fn decodeTo(p: *Player, place: i64) void {
+        if (!p.decodeNext()) return;
+        while (p.waiting.?.time < place) {
+            const next = p.decodeOne() orelse return;
+            if (next.time > place) {
+                p.after = next;
+                return;
+            }
+            p.vcb.ReleaseVideoFrame(p.film, &p.waiting.?);
+            p.waiting = next;
+        }
+    }
+
+    /// The film's sound from the key frame a move landed on, `landed`,
+    /// up to `place` decoded and dropped, so that it is heard from the
+    /// place itself. The sound's process is halted meanwhile.
+    fn skipSound(p: *Player, landed: i64, place: i64) void {
+        const rate: i64 = p.own.info.sound_rate;
+        const channels: u32 = @max(p.own.info.sound_channels, 1);
+        if (rate == 0 or place <= landed) return;
+        var left = @divTrunc(place * rate, 1_000_000) - @divTrunc(landed * rate, 1_000_000);
+        var scratch: [2048]i16 = undefined;
+        const most: i64 = @intCast(scratch.len / channels);
+        while (left > 0) {
+            const got = p.vcb.DecodeVideoSound(p.film, &scratch, @intCast(@min(left, most)));
+            if (got <= 0) return;
+            left -= got;
         }
     }
 
@@ -307,7 +368,9 @@ const Player = struct {
         if (own.have_shown) old = own.shown;
         own.shown = next;
         own.have_shown = true;
-        own.position = next.time;
+        // A move asked for and not yet made already says where it goes.
+        if (!own.seek_wanted) own.position = @max(next.time, p.floor);
+        own.pictures +%= 1;
         sys.ReleaseLock(&own.lock);
         p.waiting = null;
         p.needs_show = false;
@@ -401,10 +464,15 @@ const Player = struct {
         p.disarm();
     }
 
-    /// The film moved to the key frame at or before `time`, playing or
-    /// standing as it was: the sound is halted, the film moved and the
-    /// sound started again from where it landed. Standing, the picture of
-    /// the place is put up at once, so the picture is where the film is.
+    /// The film moved to `time` itself, as a browser moves a film:
+    /// playing or standing as it was, the picture of that place - the last
+    /// due at or before it - put up and the sound heard from there.
+    /// SeekVideo lands on the key frame at or before the place, the only
+    /// place a decoder can start; the pictures from there up to it are
+    /// decoded and passed over, and the sound from there dropped. The
+    /// sound is halted meanwhile and started again from the place.
+    /// Standing, the picture of the place is put up at once, so the
+    /// picture is where the film is.
     fn moveTo(p: *Player, time: i64) void {
         const own = p.own;
         if (own.info.seekable == 0) return;
@@ -412,6 +480,8 @@ const Player = struct {
         p.disarm();
         if (p.waiting) |*frame| p.vcb.ReleaseVideoFrame(p.film, frame);
         p.waiting = null;
+        if (p.after) |*frame| p.vcb.ReleaseVideoFrame(p.film, frame);
+        p.after = null;
         p.needs_show = false;
         // As far as the film says it lasts, and anywhere at all where it
         // does not say: a clamp to a length of 0 would make every move a
@@ -423,15 +493,21 @@ const Player = struct {
         p.pictures_ended = false;
         p.fresh = true;
         p.dropped_in_row = 0;
+        // Where the key frame is not the place, decoded on to it.
+        const place = @max(asked, landed);
+        p.decodeTo(place);
+        p.skipSound(landed, place);
+        p.floor = place;
         const sys = p.sys;
         sys.AcquireLock(&own.lock);
         own.ended = false;
-        own.position = landed;
+        if (!own.seek_wanted) own.position = place;
+        own.pictures = 0;
         sys.ReleaseLock(&own.lock);
         const held = !p.playing;
-        if (p.sound) |sound| sound.start(landed, held);
+        if (p.sound) |sound| sound.start(place, held);
         p.timer_clock = !p.soundKeepsTime();
-        p.setClock(landed);
+        p.setClock(place);
         // Standing, the picture of the place is put up now; playing, the
         // pictures' turn comes round at once.
         if (held) {
@@ -507,6 +583,8 @@ const Player = struct {
         p.sound = null;
         if (p.waiting) |*frame| p.vcb.ReleaseVideoFrame(p.film, frame);
         p.waiting = null;
+        if (p.after) |*frame| p.vcb.ReleaseVideoFrame(p.film, frame);
+        p.after = null;
         // The one that is up: a GM_RENDER may be putting it into a window
         // at this moment, and it signals this process as it lets go.
         while (true) {

@@ -138,8 +138,158 @@ pub const LIBRARY_VERSION = 1;
 /// without a list sorted at each paint. Inline SVG's numbers written
 /// whole however long they are (a matrix of six tiny floats was
 /// dropped).
-pub const LIBRARY_REVISION = 55;
-const BUILD_DATE = "10.12.2026";
+/// 56: numeral.library 1.3 needed - the init refuses an older one:
+/// floats read and written by its NUMERALPF_SINGLE and NUMERALF_SINGLE,
+/// the same digits as before; MathML's length attributes read by
+/// numeral.library.
+/// A border of `inset`, `outset`, `groove` or `ridge` in currentcolor
+/// or a colour made from it shaded from css.library's `border_three_d`
+/// (#EEEEEE put in for currentcolor), as Chrome 158 paints it outside
+/// tables, not for outlines, column rules or animated colours; that
+/// colour turned with the sides in vertical writing, and only repainted
+/// on a restyle.
+/// Blocks that begin a formatting context of their own - flow roots,
+/// scroll containers and overflow: clip, tables, fieldsets, multi-
+/// column, flex and grid containers, buttons and fields as blocks -
+/// painted in their stacking context's phases as Chrome 158 paints
+/// them: their backgrounds and scroll bars with the blocks', their
+/// lines over all of them, their outlines with the others' over all,
+/// within their clips; flex, grid and -webkit-box items, inline blocks
+/// and floats painted whole. A table's outline round its captions, a
+/// cell's drawn. What is at a point found in Chrome's order: scroll
+/// bars and lines first - a line box from where what is on it begins to
+/// where it ends, a later block's before an earlier one's inline block
+/// -, then the floats, then the blocks' backgrounds, the later first; a
+/// scroll corner with its box's background; no resizer on ::before and
+/// ::after.
+/// Columns break what Chrome 158 breaks: floats (pushed whole where
+/// they may not break, unless at a column's top), flex containers (each
+/// row of items broken on its own, column flex boxes as blocks), grids
+/// (rows of items, rows given as lengths not grown, an item stretched
+/// over its area keeping that height unless what it holds reaches past
+/// its row) and tables (rows as units, thead and tfoot not repeated); a
+/// margin at a break cut off; a box broken before its block-end border
+/// and padding ends where its content does, those alone in the next
+/// column (a last resort, never while balancing); box-decoration-break:
+/// clone draws them on every piece. A broken box's
+/// getBoundingClientRect joins its pieces as Chrome's does, hit testing
+/// finds them in their columns, and what is positioned absolutely in
+/// columns higher than the rest is found and measured where it is
+/// painted (css-break 277 -> 531 reftests).
+/// An `<img>` whose picture cannot be had shown as Chrome 158 shows it:
+/// the icon of a broken picture (Chromium's) and its alt text - its
+/// title for want of one - in a box of their own on the line; given a
+/// size and saying nothing, a frame of that size with a light grey
+/// border and the icon, neither under 18 pixels; nothing where it names
+/// a picture and its alt is empty; naming none and saying nothing, a
+/// light grey line a pixel wide inside it; an `<input type=image>` the
+/// same, with its alt, its value or "Submit". An `<img>` monolithic in
+/// columns, whatever it shows; what a block that clones its decorations
+/// holds broken across columns between them, as Chrome 158 breaks it.
+/// An inline block's baseline its last line's where what it holds clips
+/// its overflow, the bottom of a scroll container in it where that is
+/// last, none of an orthogonal flow's, and a clamped block's that of
+/// the last line it keeps, as Blink has them.
+/// `-webkit-line-clamp` as Chrome 158 clamps, Blink's legacy line
+/// clamp: the block holding the line it clamps at, and each block it is
+/// in up to the one clamping, end there - their end padding and border
+/// kept, no margin at their end -, that line ending with the ellipsis
+/// where anything in the flow follows it, else nothing clamped; the
+/// lines and blocks after it laid out where they follow, drawn, found
+/// and measured, and scrolled to past the clamping block's end; a block
+/// in the flow laid out after it ending after its first line or block,
+/// floats and flow roots not counted (`line-clamp` still hides them as
+/// CSS Overflow 4 has it).
+/// A multi-column container's breaks sorted stably in O(n log n), and
+/// kept across its columns where the flow was pushed down alike rather
+/// than gathered again for each column; balanced columns of boxes side
+/// by side laid out again the higher where they came out in more
+/// columns than there are, as Blink stretches them; a box broken across
+/// columns laid out afresh when it is laid out again, not pushed down
+/// twice. Outlines of nested boxes drawn within their clips once each.
+/// Boxes and pictures of huge sizes laid out, painted and found without
+/// overflowing.
+/// The ellipsis a line ends with - a clamp's, `text-overflow`'s - one
+/// of the rectangles of what it is put after, as Chrome 158 measures it
+/// in NodeBox: a `<br>`'s, which has no box but that, and those of the
+/// inline elements around it with no background, border, padding,
+/// margin, outline or position of their own; a clamp's put where that
+/// ends, as Blink places it - after the `<br>` past the inline boxes
+/// ended before it, else after the last text, over an inline box's end
+/// padding -; the lines a `line-clamp` hides none of an element's box.
+/// 57: a large page styled on every core: its elements gathered first
+/// and styled ahead on css.library 1.30's workers (`CSSA_Workers` =
+/// exec's `CoreCount`, GatherElement, StyleAheadTagList), the walk that
+/// makes boxes answering each by its place with its declarations parsed
+/// once, and restyles of as many elements likewise; what was styled
+/// ahead given back once answered. No frame past 8 KB on the caller's
+/// stack from sorting or damage any more: the engine's sorts go through
+/// one stable merge sort in the page's memory or sort in place,
+/// `damage.ofBoxes` keeps what it finds in the page's memory, and an
+/// offset path's outline is built in place, which halves the deepest
+/// repaint (74 KB of stack to 38 KB).
+/// Disabled form controls greyed as Chrome 158 greys them (Blink's
+/// `:disabled` rules in the UA sheet, Chrome's own disabled colours for
+/// fields, buttons, checkboxes, radios and ranges); checkboxes, radio
+/// buttons and ranges drawn as Chrome 158 draws them, in the light
+/// scheme's colours and the dark's, with Skia's hairlines, an 8-pixel
+/// track over the border box, a range's tick marks for its
+/// `<datalist>`, a checkbox's padding and border and a drawn field's
+/// background and border left out. Balanced columns guessed and
+/// stretched as Blink does with trailing margins and placed on the
+/// nearest 64th; tables broken across columns as Chrome breaks them:
+/// collapsed borders halved at each break, padding breaks as a last
+/// resort, the foot after the last row and not repeated, cells of a
+/// broken row at their tops, cells spanning a break broken, and a row
+/// after a rowspan that crosses a break broken before it.
+/// A piece of text measured and drawn with the letters of its word
+/// around it that Blink shapes in one run with it
+/// (`Fragment.around_before`/`around_after`, graphics.library 0.68's
+/// RPTAG_TextContext), so kerning, ligatures and joined forms carry
+/// across an inline box's edge; zero width joiners where that cannot
+/// be - a line end, a hyphen, ::first-letter -, never across a forced
+/// break or an isolate. A line of line-height: normal as high as the
+/// fallback fonts its text is drawn in ask, as Blink counts them.
+/// font-variant-emoji's U+FE0E/U+FE0F put behind emoji that have none.
+/// A checkbox or radio button the system draws styled without padding
+/// or border, as Blink's AdjustCheckboxStyle resets them, and restyled
+/// in that style; a gathering the cascade takes nothing of begun again;
+/// every clip, layer and mask asked of vector.library popped even
+/// where it was not pushed; text-stroke shaped with the text around it
+/// and joined as the fill is; the fallback fonts a text finds kept per
+/// face; graphics.library 0.68's RPTAG_InkOverflow set while DrawPage
+/// draws, so a kasra or a fallback's taller glyph is drawn whole.
+/// 58: a page's films and sounds played (HPA_Media): `<video>` and
+/// `<audio>` fetched through the hook and made by datatypes.library from
+/// memory, a film drawn by its object (DrawDTObjectA with VDTA_Fill)
+/// where object-fit places it, Chrome 158's controls painted and worked
+/// by presses, drags, keys and :hover and paced by AnimatePage, moves
+/// to the time itself; `<audio>` without controls hidden and 300x54
+/// with them, :paused and :playing matched, a video with controls and
+/// no picture grey. WebVTT text tracks: a `<track>`'s file read as the
+/// standard reads it (its STYLE blocks as Chrome finds them), its cues
+/// laid out over the video as Chrome 158 lays them out - snapped to
+/// lines or not, vertical, with ruby, lifted over the controls, several
+/// tracks at once - and styled by the page's ::cue rules through
+/// css.library 1.31's StyleCue and by the file's own; `<track
+/// default>`; a video's width and height attributes its size; an
+/// overline above the text's top as Blink draws it.
+/// 59: SVG's `<foreignObject>` laid out and drawn as Chrome does it:
+/// its HTML and MathML a block flow root of its width and height in
+/// user units, placed through its svg's viewBox, preserveAspectRatio,
+/// transforms and nested viewports, painted in document order between
+/// the svg's graphics with their opacity and blending, hit and measured
+/// (NodeBox, as getBoundingClientRect) through those transforms and CSS
+/// ones; `switch` with requiredExtensions and systemLanguage held
+/// against the user's languages; a page whose root is SVG's `svg` lays
+/// no ground; a page without HPA_Fetch still makes its `data:` pictures,
+/// so svg.datatype 1.18 hands a file's foreignObjects to it.
+/// 60: a film just had waits for its first picture as one moved waits
+/// for the picture of its new place, so a page laid out before the
+/// player puts it up draws it as it comes instead of showing the box
+/// empty until it is played.
+pub const LIBRARY_REVISION = 60;
+const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -148,7 +298,7 @@ pub const LIBRARY_VERSION_STRING =
 /// The base filled in.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const base = _base.htmlBase(lib);
-    if (numeral.through_library) numeral.base = @ptrCast(sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null);
+    if (numeral.through_library) numeral.base = numeral.usableBase(sys_base, sys_base.OpenLibrary(sdk.numeral.NUMERALNAME, 1) orelse return null) orelse return null;
     const header = lib.*;
     base.* = .{ .lib = header, .sys_base = sys_base, .seg_list = seg_list };
     lib.revision = LIBRARY_REVISION;

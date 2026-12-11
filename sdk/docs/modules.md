@@ -764,6 +764,7 @@ flowchart TB
     m_svg_datatype --> m_datatypes_library
     m_svg_datatype --> m_diskfont_library
     m_svg_datatype --> m_dos_library
+    m_svg_datatype --> m_html_library
     m_svg_datatype --> m_locale_library
     m_svg_datatype --> m_numeral_library
     m_svg_datatype --> m_picture_datatype

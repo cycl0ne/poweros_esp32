@@ -2290,8 +2290,8 @@ fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastPort
 
 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
-LVO -20.
+0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67,
+`RPTAG_TextContext` and `RPTAG_InkOverflow` since 0.68. LVO -20.
 
 **INPUTS**
 
@@ -2318,6 +2318,12 @@ LVO -20.
     64ths of a pixel; default not.
   - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
     point stands past the cursor; default 0, as any other value.
+  - `RPTAG_TextContext` (`*const TextContext`) - the text before and
+    after the one drawn, which it is shaped with; a copy is kept,
+    the texts are the caller's to keep. Default none.
+  - `RPTAG_InkOverflow` (`bool`) - `Text` draws the ink of coverage
+    and colour above and below the line's rows, and `TextExtent` and
+    `TextFit` count it; default not.
 
   The first of Surface, BitMap and Board that is present wins; with
   none of them the View is used.
@@ -3674,8 +3680,8 @@ fn GetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 
 0.4, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
-LVO -36.
+0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67,
+`RPTAG_TextContext` and `RPTAG_InkOverflow` since 0.68. LVO -36.
 
 **INPUTS**
 
@@ -3686,6 +3692,8 @@ LVO -36.
     `RPTAG_TextDirection`, `RPTAG_TextOrientation` - `*u32`
   - `RPTAG_FractionalText` - `*u32`, 1 where it is set, else 0
   - `RPTAG_TextFraction` - `*i32`, 0 to 63
+  - `RPTAG_TextContext` - `*TextContext`, all null and 0 for none
+  - `RPTAG_InkOverflow` - `*u32`, 1 where it is set, else 0
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` - `*i32`, 64ths of a
     pixel
   - `RPTAG_ClipRect`, `RPTAG_Bounds` - `*Rect`
@@ -4983,7 +4991,9 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
 `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
 `RPTAG_TextOrientation` since 0.65, `RPTAG_FractionalText` and
-`RPTAG_TextFraction` since 0.67. LVO -32.
+`RPTAG_TextFraction` since 0.67, `RPTAG_TextContext` and
+`RPTAG_InkOverflow` since 0.68.
+LVO -32.
 
 **INPUTS**
 
@@ -4999,7 +5009,8 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
     the left (`Text`), and measured so.
   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
     pixel) - what the text calls put after each cluster, and after
-    each word separator as well.
+    each word separator as well; since 0.68 no letter spacing after
+    a cluster of a cursive script (`RPTAG_LetterSpacing`).
   - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
     passed over) - whether the text drawn through the RastPort runs
     along a line or down a column, and how its glyphs stand there.
@@ -5010,6 +5021,13 @@ fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) void
     the 64ths of a pixel the point stands past the cursor, for text
     set from advances in 64ths. `RPTAG_Cursor` sets it to 0, so a
     fraction for a new cursor comes after it in the list.
+  - `RPTAG_TextContext` (`*const TextContext`, 0 for none) - the text
+    before and after the one drawn, which it is shaped with; a copy
+    is kept, the texts it points to are the caller's to keep. One
+    whose text of some bytes has no address is taken as none.
+  - `RPTAG_InkOverflow` (`bool`) - whether `Text` draws the ink of
+    coverage and colour above and below the line's rows, and
+    `TextExtent` and `TextFit` count it.
   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
     buffer it draws into from then on: a board's, or plain memory.
     Null is passed over.
@@ -5307,8 +5325,8 @@ frame - bold to its right, italic leaning its rows - so an upright
 glyph is widened across the column, not along it; underlined is not
 drawn in a column. What falls outside the line's rows turned - a
 fallback's glyph taller than the line, or an upright one wider than
-it - is cut, as across. Every kind of font is drawn so, one bit a
-pixel included, a pixel at a time.
+it - is cut. Every kind of font is drawn so, one bit a pixel
+included, a pixel at a time.
 
 The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -5332,16 +5350,23 @@ goes up, and underlined is a run along the bottom of the whole string.
 Bold and extended each widen a character by one.
 
 **A glyph from a fallback font stands on the same line.** Its
-baseline is put on the font's, and the rows of it that would reach
-above or below the line are left out, so a line is as tall as the
-RastPort's font whatever it draws from. It moves the point by its own
-advance, is drawn the way its own font's pixels are - ink, coverage
-or colour - and gets the styles of the line: the ones set and the
-ones the RastPort's font is drawn with, less the ones the fallback is
-already drawn with. The underline is the line's. Under `DRMD_JAM2`
-the paper of the glyphs of one font is laid before their ink, so the
-part of a leaning or kerned letter that reaches into a neighbour from
-another font is covered by that one's paper.
+baseline is put on the font's, and the rows of it above or below the
+line's are cut, so a line is as tall as the RastPort's font whatever
+it draws from. Where `RPTAG_InkOverflow` is set (since 0.68), the ink
+a glyph of coverage or colour has above or below the line's rows - a
+fallback's taller than the line, a mark its font puts under or over a
+letter - is drawn there, as the ink of a letter that leans or kerns
+is drawn past its advance, while the paper under `DRMD_JAM2` is the
+line's rows alone; a glyph of one bit a pixel is cut to them even
+so. A fallback's
+glyph moves the point by its own advance, is drawn the way its own
+font's pixels are (ink, coverage or colour) and gets the styles of
+the line: the ones set and the ones the RastPort's font is drawn
+with, less the ones the fallback is already drawn with. The
+underline is the line's. Under `DRMD_JAM2` the paper of the glyphs
+of one font is laid before their ink, so the part of a leaning or
+kerned letter that reaches into a neighbour from another font is
+covered by that one's paper.
 
 **A font may hold more glyphs than its image.** A character the
 image has no glyph for is asked of the font's hook (`TextFont.render`,
@@ -5429,8 +5454,9 @@ text (since 0.55).
 
 **BUGS**
 
-A mark its font puts above or below the line's rows is cut there, as
-a fallback font's glyph is.
+A mark its font puts above or below the line's rows is cut there,
+as a fallback font's glyph is - but for a glyph of coverage or
+colour under `RPTAG_InkOverflow`.
 
 **SEE ALSO**
 
@@ -5490,8 +5516,13 @@ the text will go and fills that.
 A character drawn from a fallback font is measured as that glyph
 across, and not at all up and down: its rows outside the line are not
 drawn, so the extent is as tall as the RastPort's font whatever the
-text holds. A glyph the font's hook makes (`TextFont.render`) is made
-here when this is the first call to want it, as `Text` makes it.
+text holds. Where `RPTAG_InkOverflow` is set (since 0.68), `Text`
+draws the ink a glyph of coverage or colour has above or below the
+line's rows - a fallback's taller than the line, a mark under or
+over a letter -, and the extent's `min_y` and `max_y` take those rows
+in; `height` stays the font's. A glyph the font's hook makes
+(`TextFont.render`) is made here when this is the first call to want
+it, as `Text` makes it.
 
 A text its font shapes (`TextFont.shape`) is laid out as `Text` lays
 it out and measured as those glyphs, each where the font put it: a
@@ -5646,6 +5677,11 @@ A text set from advances in 64ths (`RPTAG_FractionalText`, since
 0.67) is fitted as `Text` draws it from where its point stands -
 the cursor and its fraction (`RPTAG_TextFraction`) -, and `out` is
 the piece's extent as `TextExtent` gives it, from the cursor.
+
+Under `RPTAG_InkOverflow` (since 0.68) `out`'s `min_y` and `max_y`
+take in the rows the piece's ink of coverage or colour has above and
+below the line's, as `TextExtent` gives them; what fits is still
+what the line's height fits in.
 
 This is what a label does when its box is too small for it: ask how
 much fits, draw that, and put an ellipsis after it.

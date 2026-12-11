@@ -207,7 +207,7 @@ pub fn Team(comptime Cores: type) type {
 
         /// A worker task: the job it is handed - its code and what it
         /// works on, 0 while there is none - and the message its end is
-        /// told by.
+        /// told by, to the port `stop` gives it.
         const Worker = struct {
             task: exec.Task = .{},
             ended: exec.Message = .{},
@@ -225,7 +225,6 @@ pub fn Team(comptime Cores: type) type {
         waitables: [most_workers + 1]exec.Waitable = @splat(.{}),
         armed: u32 = 0,
         quit: bool = false,
-        ends: ?*exec.MsgPort = null,
 
         fn ofCtx(ctx: *anyopaque) *T {
             return @ptrCast(@alignCast(ctx));
@@ -271,8 +270,6 @@ pub fn Team(comptime Cores: type) type {
         pub fn startWorkers(team: *T, sys: *ExecBase, name: [*:0]const u8, workers: u32) void {
             team.sys = sys;
             if (workers == 0) return;
-            const ends = sys.CreateMsgPort() orelse return;
-            team.ends = ends;
             // A step below the caller, which wants a core at once when it
             // has packets to hand over or a picture to take.
             const pri = sys.FindTask(null).?.node.pri -| 1;
@@ -284,7 +281,6 @@ pub fn Team(comptime Cores: type) type {
                     .sp_lower = @intFromPtr(stack),
                     .sp_upper = @intFromPtr(stack) + worker_stack,
                 };
-                w.ended.reply_port = ends;
                 w.task.end_msg = &w.ended;
                 _ = sys.AddTask(&w.task, &work, null);
                 team.count += 1;
@@ -293,18 +289,36 @@ pub fn Team(comptime Cores: type) type {
         }
 
         /// The workers ended, once nothing runs on their stacks any more.
+        /// Their ends are told to a port of the task that stops them,
+        /// which need not be the one that started them: a film a page
+        /// plays is opened on the page's layout process and closed by
+        /// whoever disposes of the page, and a port's signal is its own
+        /// task's. Without a port to be had, to one that wakes nobody,
+        /// looked at each millisecond.
         pub fn stop(team: *T) void {
-            const ends = team.ends orelse return;
+            if (team.count == 0) return;
             const sys = team.sys;
+            const made = sys.CreateMsgPort();
+            var quiet = exec.MsgPort{ .flags = exec.PA_IGNORE };
+            if (made == null) quiet.msg_list.init(.message);
+            const ends = made orelse &quiet;
+            for (team.workers[0..team.count]) |*w| w.ended.reply_port = ends;
             @atomicStore(bool, &team.quit, true, .seq_cst);
             for (team.waitables[0..team.count]) |*w| sys.SignalWaitable(w);
-            for (0..team.count) |_| {
-                _ = sys.WaitPort(ends);
-                _ = sys.GetMsg(ends);
+            var never: exec.Waitable = .{};
+            const asleep = [1]*exec.Waitable{&never};
+            var gone: u32 = 0;
+            while (gone < team.count) {
+                if (sys.GetMsg(ends) != null) {
+                    gone += 1;
+                } else if (made != null) {
+                    _ = sys.WaitPort(ends);
+                } else {
+                    _ = sys.WaitForAny(&asleep, 1, 1000);
+                }
             }
             for (team.workers[0..team.count]) |*w| sys.FreeVec(w.stack);
-            sys.DeleteMsgPort(ends);
-            team.ends = null;
+            if (made) |port| sys.DeleteMsgPort(port);
             team.count = 0;
         }
 

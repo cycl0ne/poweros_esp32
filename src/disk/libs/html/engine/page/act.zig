@@ -73,6 +73,7 @@ const box_mod = @import("box.zig");
 const frame_mod = @import("frame.zig");
 const scrolling = @import("scrolling.zig");
 const paint = @import("paint.zig");
+const media_mod = @import("media.zig");
 const unicode = @import("sdk").unicode;
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const utf8 = @import("sdk").utility.utf8;
@@ -91,7 +92,7 @@ const CHANGED = sdk_html.HTMLACT_CHANGED;
 
 /// What a press on an element does: the element it is done to.
 const Target = struct {
-    kind: enum { none, disabled, control, link, summary, option },
+    kind: enum { none, disabled, control, link, summary, option, media },
     node: ?*const Node = null,
     /// Reached through a `<label>`.
     labelled: bool = false,
@@ -171,6 +172,9 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
             const r = try press(page, node, x, y, t.labelled);
             changed = changed or r.changed;
             answer = r.answer;
+        },
+        .media => if (media_mod.press(page, t.node.?, x, y)) {
+            changed = true;
         },
     }
     return finish(page, changed, answer);
@@ -359,6 +363,8 @@ fn targetOf(start: *const Node) Target {
             .a, .area => if (tree.attribute(a, "href") != null) return .{ .kind = .link, .node = a },
             .summary => if (isDetailsSummary(a)) return .{ .kind = .summary, .node = a },
             .label => if (labelledControl(a)) |c| return control(c, true),
+            // A film's or a sound's controls (since 1.58).
+            .video, .audio => if (media_mod.hasControls(a)) return .{ .kind = .media, .node = a },
             else => {},
         }
     }
@@ -619,8 +625,8 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
         },
     };
     // Each scope's entries together, by rank, in the order of the walk
-    // in a rank.
-    std.mem.sort(Entry, entries.items(), {}, struct {
+    // in a rank. Not on the stack (`memory.sortStable`).
+    try memory_mod.sortStable(Entry, m, entries.items(), {}, struct {
         fn less(_: void, a: Entry, b: Entry) bool {
             if (a.scope != b.scope) return a.scope < b.scope;
             if (a.rank != b.rank) return a.rank < b.rank;
@@ -703,6 +709,11 @@ fn keyOn(page: *Page, k: u32) Error!u32 {
     }
     const focus = page.user.focus orelse return NONE;
     if (states.of(focus).disabled and isControl(focus)) return NONE;
+    // A film's or a sound's controls take their keys (since 1.58).
+    if (media_mod.isMedia(focus) and !control_held) {
+        if (media_mod.key(page, focus, code)) return finish(page, true, NONE);
+        return NONE;
+    }
     if (isTextField(focus) or isHtml(focus, .textarea)) {
         if (code == sdk_html.HTMLKEY_ENTER and !isHtml(focus, .textarea)) {
             const form = forms_mod.formOwner(focus) orelse return NONE;

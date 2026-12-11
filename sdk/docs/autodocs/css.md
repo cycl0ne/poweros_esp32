@@ -21,6 +21,7 @@ Generated from the source by `./zig build autodoc`.
 - [EnterShadowTree](#entershadowtree) - A shadow tree entered: the elements styled until it is left are its, the selectors see nothing outside it, and its top elements inherit from its host.
 - [FontFace](#fontface) - A face of the cascade's `@font-face` rules: the fonts a page brings, for the program to fetch and to match the families of `css.Font` against before the system's.
 - [FreeTransitions](#freetransitions) - An element's transitions given back: for a program that drops the element, or the page, while some still run.
+- [GatherElement](#gatherelement) - The element reached in a walk that gathers, kept with its declarations for `StyleAheadTagList` to style.
 - [ImportSheet](#importsheet) - The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
 - [LeaveElement](#leaveelement) - The element entered last and not yet left, left, once its children are done.
 - [LeaveShadowTree](#leaveshadowtree) - The shadow tree entered last and not yet left, left: the walk goes on where it was entered.
@@ -39,6 +40,8 @@ Generated from the source by `./zig build autodoc`.
 - [SourceSizeA](#sourcesizea) - The width a `sizes` attribute gives a picture on the cascade's screen, in CSS pixels, as HTML's 4.8.4.3.11 reads the attribute.
 - [StartTransitions](#starttransitions) - An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
 - [StateEffects](#stateeffects) - The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
+- [StyleAheadTagList](#styleaheadtaglist) - The elements gathered since the walk began styled on the cascade's workers, and the walk begun again to be answered from them.
+- [StyleCue](#stylecue) - A node of a WebVTT cue of the media element entered last - its `c`, `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt` - styled by the `::cue()` rules, over `parent`.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
@@ -424,7 +427,7 @@ fn CreateCascadeTagList(cb: *CSSBase, tags: ?[*]const utility.TagItem) ?*css.Cas
 **SINCE**
 
 1.0, `CSSA_MonospaceSize` since 1.4, `CSSA_ReducedMotion`
-since 1.17. LVO -44.
+since 1.17, `CSSA_Workers` since 1.30. LVO -44.
 
 **INPUTS**
 
@@ -454,6 +457,9 @@ since 1.17. LVO -44.
     `:lang()`.
   - `CSSA_ReducedMotion` - the user prefers less motion (false):
     `prefers-reduced-motion: reduce`.
+  - `CSSA_Workers` - how many tasks may style for it at once, the
+    caller's among them (1): exec's workers for `StyleAheadTagList`,
+    no more than `CoreCount()`.
 
 **RESULT**
 
@@ -483,7 +489,9 @@ call, however deep the sheets nest.
 **OWNERSHIP**
 
 The cascade is the caller's until `DisposeCascade`, and one task's at
-a time: the library holds no lock for it. The palette, the hook and
+a time: the library holds no lock for it. The workers
+`StyleAheadTagList` styles with (1.30) work for that task while it
+waits for them. The palette, the hook and
 the language must last as long as the cascade.
 
 **NOTES**
@@ -997,6 +1005,102 @@ cb.FreeTransitions(cascade, element.transitions);
 element.transitions = null;
 ```
 
+## GatherElement
+
+The element reached in a walk that gathers, kept with its declarations for `StyleAheadTagList` to style.
+
+**SYNOPSIS**
+
+```zig
+fn GatherElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element) bool
+```
+
+**SINCE**
+
+1.30. LVO -160.
+
+**INPUTS**
+
+- `cascade` - the cascade, its sheets added.
+- `element` - the element as `StyleElement` takes it, with
+  `flags.ordered` set and `order` its place among the elements in the
+  order of the walk, from 0.
+
+**RESULT**
+
+True when the element was gathered; false without the memory for it,
+and when another walk is open - one that styles, or one that looks
+ahead without gathering.
+
+**BEHAVIOR**
+
+A walk that begins with `GatherElement` after `CreateCascadeTagList`,
+`ResetCascade` or `RestartCascade` - or after the walk a
+`StyleAheadTagList` answers - gathers: the elements are entered and
+left in the flat tree's order as in a walk that styles
+(`LeaveElement`, `EnterShadowTree` and `LeaveShadowTree` as in any
+walk), each kept with where it stands - the elements above it and the
+siblings before it, which is all a selector reads. No style is made
+and no mark set: `StyleElement` and `StylePseudo` answer null in it.
+It may be a part of a tree: the elements above those to be styled,
+the siblings before each, and the subtrees wanted, as a restyle walks
+them. It may hold elements the walk after it never reaches.
+`StyleAheadTagList` ends it.
+
+`MarkElement`, on a cascade of more than one worker
+(`CSSA_Workers`), gathers as well as it marks, so a page whose sheets
+ask `:has()` is walked once before it is styled, as before 1.30.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The element's strings are copied. Its `style` and `hints`
+declarations, `transitions`, `animation_times` and `marks` are the
+caller's and must stay until the walk after `StyleAheadTagList` has
+passed the element. What is gathered is given back by the next
+`ResetCascade`, `RestartCascade` or walk that gathers, and with the
+cascade; the memory it is kept in - some hundred bytes an element -
+by `ResetCascade`, `RestartCascade` and `DisposeCascade`.
+
+**NOTES**
+
+Every `GatherElement` is followed by its `LeaveElement`, also when it
+answered false - unless the caller stops gathering there: then
+`RestartCascade` or `ResetCascade` closes the walk, whatever is still
+open in it, and begins the cascade again for the walk that styles.
+Without one of them, after a false answer the walk goes on to its end
+and `StyleAheadTagList`, which answers 0; until then `StyleElement`
+answers null. It runs on the cascade's own stack, through exec's
+`StackRun`.
+
+**BUGS**
+
+An element or a shadow tree that could not be gathered - there was
+not the memory - leaves the whole walk unstyled ahead, the first
+element gathered too: `StyleAheadTagList` answers 0 and the walk
+after it styles every element itself.
+
+**SEE ALSO**
+
+`StyleAheadTagList`, `MarkElement`, `StyleElement`, `LeaveElement`,
+`CSSA_Workers`
+
+**EXAMPLES**
+
+```zig
+var order: u32 = 0;
+gatherTree(cb, cascade, root, &order); // GatherElement ... LeaveElement
+_ = cb.StyleAheadTagList(cascade, null);
+order = 0;
+styleTree(cb, cascade, root, &order); // StyleElement, the same orders
+```
+
 ## ImportSheet
 
 The sheet the caller fetched for a sheet's `index`-th @import, which the sheet then holds; false past the last.
@@ -1196,7 +1300,7 @@ fn MarkElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element)
 
 **SINCE**
 
-1.0. LVO -92.
+1.0, gathering since 1.30. LVO -92.
 
 **INPUTS**
 
@@ -1234,6 +1338,12 @@ outside and of its tree's `:host:has()`; what the page's `:has()`
 asks about a host's children is answered by the children walked, in
 the slots they are put in.
 
+On a cascade of more than one worker (1.30, `CSSA_Workers`), the
+walk that looks ahead gathers as well (`GatherElement`): the marks
+are set when `StyleAheadTagList` ends it, which then styles the
+elements on the workers; `ResetCascade` or `RestartCascade` ends it
+as before, with what was gathered given back.
+
 **CONTEXT**
 
 - Waits: no.
@@ -1264,7 +1374,7 @@ None known.
 **SEE ALSO**
 
 `CascadeMarkWords`, `CascadeUsesHas`, `StyleElement`, `LeaveElement`,
-`ResetCascade`
+`ResetCascade`, `GatherElement`, `StyleAheadTagList`
 
 **EXAMPLES**
 
@@ -1848,7 +1958,10 @@ memory the cascade grew is kept for the next walk.
 
 It also ends a walk that looks ahead (`MarkElement`): the questions
 about the roots are answered in their marks, and the walk after it
-styles.
+styles. What a walk gathered (`GatherElement`) and `StyleAheadTagList`
+styled from it is given back with the rest (1.30), and - unlike the
+rest - the memory it was kept in. `CSSA_Workers` changes how many
+tasks style ahead from now on.
 
 **CONTEXT**
 
@@ -1865,6 +1978,12 @@ The styles the cascade answered are gone: none may be used again.
 
 It runs on the cascade's own stack, through exec's `StackRun`: of
 the caller's it takes no more than the call.
+
+The colours made from `currentcolor` are numbered from 1 again
+(`css.Colour.made`) where no element's transitions are left - those
+`StartTransitions` made and `FreeTransitions` has not given back -,
+whose values hold their numbers; while some are, they are kept
+(1.29).
 
 **BUGS**
 
@@ -1917,7 +2036,11 @@ walk. The settings, the sheets and every style answered stay: an
 element styled as it was before is answered the same style, the same
 pointer, so that a program sees what changed by comparing them. The
 marks of the walk that looked ahead last are the caller's, to be
-handed in again (`css.Element.marks`).
+handed in again (`css.Element.marks`). What a walk gathered
+(`GatherElement`) and `StyleAheadTagList` styled from it is given back
+(1.30), and the memory it was kept in: the walk after it styles every
+element itself. A program that styled ahead restarts once the walk
+answered is over, so as not to hold that memory until the next walk.
 
 **CONTEXT**
 
@@ -2368,6 +2491,222 @@ const reach = cb.StateEffects(cascade, &link, &.{ .hover = true });
 if (reach & css.CSSSE_ANCESTORS != 0) restyleAll() else if (reach != 0) restyleFrom(link, reach);
 ```
 
+## StyleAheadTagList
+
+The elements gathered since the walk began styled on the cascade's workers, and the walk begun again to be answered from them.
+
+**SYNOPSIS**
+
+```zig
+fn StyleAheadTagList(cb: *CSSBase, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) u32
+```
+
+**SINCE**
+
+1.30. LVO -164.
+
+**INPUTS**
+
+- `cascade` - the cascade, a walk that gathers open in it
+  (`GatherElement`, or `MarkElement` on a cascade of more than one
+  worker).
+- `tags` - `CSSA_Pseudos`: the pseudo-elements styled with each
+  element (`1 << CSSPE_BEFORE | ...`; ::before, ::after and ::marker
+  by default). `CSSA_Workers`: fewer workers for this call than the
+  cascade's.
+
+**RESULT**
+
+How many elements were styled ahead; 0 without the memory, with one
+worker - one core, `CSSA_Workers` 1, or fewer than 512 elements
+gathered -, or with nothing gathered. The walk after it styles what
+was not styled ahead itself, as before.
+
+**BEHAVIOR**
+
+The root down, each element against its parent's style, as
+`StyleElement` would style it there: once an element is styled, its
+children's subtrees are styled by whichever worker is free - the
+caller's task one of them; exec's workers taken by `PostWork`, one
+helper a core and no more than one a 256 elements gathered - a
+helper takes a while to begin, its caches filled with the sheets'
+rules -, each taking subtrees from the cascade's queue. A worker that
+hands an element's children out goes on with the one with the most
+elements below it itself. With each element, the pseudo-elements
+`CSSA_Pseudos` names that may be asked of it: ::before and ::after
+always; ::marker of a list item; ::placeholder of an input or a
+textarea, ::file-selector-button of an input, ::details-content of a
+details and ::backdrop of an element in the top layer - modal, an
+open popover or fullscreen -, each where a rule names it; any other
+where a rule names it. A subtree under an element of `display: none`
+is not styled.
+
+The walk that gathered is then closed, and one begun as
+`RestartCascade` begins it: `StyleElement` handed an element with
+`flags.ordered` and an `order` styled ahead answers its style without
+matching it again. Its gathered copy is what the selectors of it and
+of later elements see: of an element gathered the caller need hand no
+more than `order`, `flags.ordered`, `style`, `hints`, `transitions`,
+`time` and the animation times - and `flags.starting_style`, which,
+other than it was gathered with, has the element styled in the walk.
+`StylePseudo`, and `StyleOver` of a pseudo-element over the element's
+own style, answer what was styled ahead; any other `StyleOver` - the
+element over another's first line, a first line over another's, its
+starting style - and a pseudo-element not styled ahead match the
+element's rules then, from its gathered copy. An element handed
+without `flags.ordered`, or with an `order` not gathered, is styled
+in the walk from what it is handed, as before; an element gathered
+that the walk never reaches was styled for nothing, and changes
+nothing else.
+
+The styles are the ones one task makes, the same pointers: a group
+is one group whichever worker made it first.
+
+**CONTEXT**
+
+- Waits: yes, for the helpers; the font hook may.
+- Interrupts: no.
+- Locks: the cascade's spinlock, a moment at a time, while a style
+  is kept.
+- Process: a Task will do; a font hook that opens fonts wants a
+  Process, as for `StyleElement`.
+The font hook (`CSSA_FontHook`) is called on the caller's task
+alone, one call at a time: a helper that needs a font's measures asks
+the caller and waits for the answer, and each font's measures are
+asked once a call.
+
+**OWNERSHIP**
+
+The styles are the cascade's until `ResetCascade` or
+`DisposeCascade`. What was gathered and styled ahead - some hundred
+bytes an element - is given back by the next `ResetCascade` or
+`RestartCascade`, the memory it was kept in with it, and by the next
+walk that gathers: a program restarts the cascade once the walk that
+was answered is over, not to hold it until the next. Each worker's
+heap is kept by the cascade for the next call and given back with
+it, and the styles it made; its stack (256 KiB) is taken for the
+call, and it and what a worker styles with - room a rule and a custom
+property of the sheets - are given back as the call ends.
+
+**NOTES**
+
+No other call on the cascade while it runs: it returns once all is
+styled. The sheets added must stay, as for any walk. A
+`RestartCascade` between it and the walk gives back what it styled:
+the walk then styles every element itself.
+
+**BUGS**
+
+A page that makes more than 512 colours from `currentcolor` keeps the
+first 512 met (`computed.MadeColours`): which those are may differ
+from one task's order.
+
+**SEE ALSO**
+
+`GatherElement`, `MarkElement`, `StyleElement`, `StylePseudo`,
+`StyleOver`, `CSSA_Workers`, `CSSA_Pseudos`
+
+**EXAMPLES**
+
+```zig
+const tags = [_]utility.TagItem{
+    .{ .tag = css.CSSA_Pseudos, .data = 1 << css.CSSPE_BEFORE | 1 << css.CSSPE_AFTER | 1 << css.CSSPE_MARKER },
+    .{ .tag = utility.TAG_DONE, .data = 0 },
+};
+_ = cb.StyleAheadTagList(cascade, &tags);
+```
+
+## StyleCue
+
+A node of a WebVTT cue of the media element entered last - its `c`, `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt` - styled by the `::cue()` rules, over `parent`.
+
+**SYNOPSIS**
+
+```zig
+fn StyleCue(cb: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style
+```
+
+**SINCE**
+
+1.31. LVO -168.
+
+**INPUTS**
+
+- `cascade` - the cascade, the `<video>` or `<audio>` whose cue it is
+  entered and not yet left.
+- `node` - the node as the selectors see it: `name` its tag (`c`,
+  `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt`), `namespace` the empty
+  string - a cue's nodes are in none -, its classes, the cue's
+  identifier as its `id`, a `v`'s voice as its `voice` attribute and
+  a `lang`'s language as its `lang`, the language it is in as
+  `lang` too where it is inside a `lang`, and in `state` whether the
+  film has passed its time (`past`) or has yet to reach it
+  (`future`). `index`, `count`, `type_index` and `type_count` its
+  place among its siblings, for `:first-child` and its kin; nothing
+  else of it is read. Its strings need last only the call.
+- `parent` - the style it inherits from: its cue's root - the
+  style `StyleOver` gave `CSSPE_CUE` - or the node it is in.
+
+**RESULT**
+
+Its computed style; null with no element entered, in a walk that
+looks ahead (`MarkElement`) or gathers (`GatherElement`), and without
+the memory. A node no rule names is styled all the same: it inherits
+from `parent`, the rest initial.
+
+**BEHAVIOR**
+
+The rules matched are those whose selector ends in `::cue()`, whose
+compound in it matches the node and whose part before it matches the
+element entered last, as Blink matches them: `video::cue(b)`,
+`::cue(.yellow)`, `::cue(v[voice="Esme"])`, `::cue(:past)`. `::cue`
+with no compound styles a cue's root, not its nodes: `StylePseudo`
+and `StyleOver` with `CSSPE_CUE` answer it. `::cue(*)` and
+`::cue(#id)` match every node of the cue, not its root; `:root` none.
+They are cascaded as an element's rules are - origins, layers,
+`!important`, specificity, order - and take only what a cue takes,
+as Chrome applies it: `color`, `opacity`, `visibility`, the text's
+decorations and `text-shadow`, the backgrounds, the outline,
+`font-family`, `font-size`, `font-style`, `font-weight` and
+`font-stretch` (not `font-variant`), `line-height` and `white-space`;
+declarations of any other property are passed over, as they are on
+`::cue`.
+
+**CONTEXT**
+
+- Waits: only if the font hook waits.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The style is the cascade's, as `StyleElement`'s is.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. A node is matched alone: `::cue()` takes a
+compound, never a combinator, so nothing above it is asked.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StylePseudo`, `StyleOver`, `css.CSSPE_CUE`, `css.ElementState`
+
+**EXAMPLES**
+
+```zig
+// <video> entered; a cue "<b.loud>Hi</b>" of identifier "c1".
+const root = cb.StyleOver(cascade, css.CSSPE_CUE, 0, container_style).?;
+const classes = [_][*:0]const u8{"loud"};
+const b = css.Element{ .name = "b", .namespace = "", .id = "c1", .classes = &classes, .class_count = 1 };
+const bold = cb.StyleCue(cascade, &b, root);
+```
+
 ## StyleElement
 
 The element reached: matched, cascaded and computed against the one it is in; null without the memory.
@@ -2473,6 +2812,12 @@ It runs on the cascade's own stack, through exec's `StackRun`: of
 the caller's it takes no more than the call. The font hook is called
 there too.
 
+In the walk after `StyleAheadTagList` (1.30), an element with
+`flags.ordered` whose `order` was styled ahead is answered that style
+without being matched again; the element gathered stands for it in
+the walk, so of the element no more than `order`, `flags`, `style`,
+`hints`, `transitions`, `time` and the animation times are read.
+
 **BUGS**
 
 None known.
@@ -2511,10 +2856,11 @@ fn StyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: 
 - `cascade` - the cascade, an element entered and not yet left.
 - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
   `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
-  `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
+  `CSSPE_CUE` (since 1.31), `CSSPE_FIRST_LINE` or
+  `CSSPE_FIRST_LETTER`.
 - `up` - which element: 0 the one entered last, 1 the one it is in
   ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
-  `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
+  `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` and `CSSPE_CUE`.
 - `parent` - the style it inherits from, in place of its element's
   or its parent's: a style of this cascade.
 
@@ -2564,6 +2910,12 @@ where the `css.Element` it was entered with has
 the style its parent had before -, its custom properties, which its
 children take, left as its own style made them.
 
+Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of the
+media element entered last, as `StylePseudo` does, over `parent`: the
+style of the box its cues are laid out in, which Chrome makes of the
+element's, with the font 5% of the smaller side of its content box,
+`sans-serif`, white. Always a style, as `StylePseudo`'s.
+
 `::after` is styled as the element is entered, as `StylePseudo`
 styles it: what the element holds is entered and left before its
 `::after` is made.
@@ -2586,13 +2938,17 @@ given to `StyleElement` are read again: they must still be there.
 It runs on the cascade's own stack, through exec's `StackRun`, as
 `StyleElement` does.
 
+In the walk after `StyleAheadTagList` (1.30), a pseudo-element styled
+ahead over the element's own style is answered as it was styled; any
+other is styled here, the element's rules matched then.
+
 **BUGS**
 
 None known.
 
 **SEE ALSO**
 
-`StyleElement`, `StylePseudo`
+`StyleElement`, `StylePseudo`, `StyleCue`
 
 **EXAMPLES**
 
@@ -2625,7 +2981,8 @@ fn StylePseudo(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32) ?*const css.Sty
   `CSSPE_FIRST_LINE`, `CSSPE_FIRST_LETTER`, `CSSPE_PLACEHOLDER`,
   `CSSPE_SELECTION`, `CSSPE_BACKDROP`, `CSSPE_FILE_SELECTOR_BUTTON`,
   `CSSPE_DETAILS_CONTENT`, `CSSPE_TARGET_TEXT`,
-  `CSSPE_SPELLING_ERROR` or `CSSPE_GRAMMAR_ERROR`.
+  `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR` or (since 1.31)
+  `CSSPE_CUE`.
 
 **RESULT**
 
@@ -2652,6 +3009,15 @@ fonts, the colour, opacity, the backgrounds, the spacing,
 and `visibility`; the first letter its margins, paddings, borders
 and `float` besides. 1.6 took every property.
 
+Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of a
+`<video>` - the `::cue` rules with no compound -, inheriting from the
+element; `StyleCue` styles the nodes in it. It takes only what a cue
+takes, as Chrome applies it: the colour, opacity, visibility, the
+text's decorations and shadows, the backgrounds, the outline, the
+fonts but `font-variant`, `line-height` and `white-space`. Its cues
+are laid out in a box of the element's own in Chrome, which
+`StyleOver` styles them over.
+
 Since 1.15 its `@container` conditions and `cq` units ask the
 containers from its element on: the element may be its
 pseudo-element's container.
@@ -2673,13 +3039,17 @@ It runs on the cascade's own stack, through exec's `StackRun`: of
 the caller's it takes no more than the call. The font hook is called
 there too.
 
+In the walk after `StyleAheadTagList` (1.30), a pseudo-element it
+styled ahead (`CSSA_Pseudos`) is answered as it was styled; any other
+is styled here, the element's rules matched then.
+
 **BUGS**
 
 None known.
 
 **SEE ALSO**
 
-`StyleElement`, `LeaveElement`, `StyleOver`
+`StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`
 
 **EXAMPLES**
 

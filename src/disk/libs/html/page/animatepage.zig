@@ -58,6 +58,16 @@ const _page = @import("_page.zig");
 /// `prefers-reduced-motion: reduce` holds where the page was made with
 /// `HPA_ReducedMotion`: the page's own rules choose what moves less.
 ///
+/// Since 1.58 each call plays the page's films and sounds on, where it
+/// was made with `HPA_Media`: where a film put up a new picture, the
+/// damage is its box - the program draws it again (`DrawPage`), and the
+/// film draws its picture -; where its controls changed - a new second
+/// in their time, a fade, hidden 2.5 seconds after it plays as Chrome
+/// hides them -, the page is painted again; where it ended, paused at
+/// its end (`:paused`), the page is laid out again. While one plays the
+/// next frame is due at its next picture: as often as its pictures a
+/// second say.
+///
 /// CONTEXT:
 /// - Waits: yes, where the page is laid out again: a picture or a font
 ///   the page names may be fetched.

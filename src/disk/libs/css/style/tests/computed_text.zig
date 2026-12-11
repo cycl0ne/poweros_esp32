@@ -2387,6 +2387,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "font-synthesis-position", keywordOf("font", "synthesis_position") },
     .{ "font-variant-caps", keywordOf("font", "variant_caps") },
     .{ "font-variant-position", keywordOf("font", "variant_position") },
+    .{ "font-variant-emoji", keywordOf("font", "variant_emoji") },
     .{ "font-variant-ligatures", &variantLigatures },
     .{ "font-variant-numeric", &variantNumeric },
     .{ "font-variant-east-asian", &variantEastAsian },

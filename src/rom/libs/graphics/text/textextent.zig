@@ -48,8 +48,13 @@ const _text = @import("_text.zig");
 /// A character drawn from a fallback font is measured as that glyph
 /// across, and not at all up and down: its rows outside the line are not
 /// drawn, so the extent is as tall as the RastPort's font whatever the
-/// text holds. A glyph the font's hook makes (`TextFont.render`) is made
-/// here when this is the first call to want it, as `Text` makes it.
+/// text holds. Where `RPTAG_InkOverflow` is set (since 0.68), `Text`
+/// draws the ink a glyph of coverage or colour has above or below the
+/// line's rows - a fallback's taller than the line, a mark under or
+/// over a letter -, and the extent's `min_y` and `max_y` take those rows
+/// in; `height` stays the font's. A glyph the font's hook makes
+/// (`TextFont.render`) is made here when this is the first call to want
+/// it, as `Text` makes it.
 ///
 /// A text its font shapes (`TextFont.shape`) is laid out as `Text` lays
 /// it out and measured as those glyphs, each where the font put it: a
@@ -139,11 +144,14 @@ pub fn TextExtent(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     // Read from right to left, the point is the text's right end. Set
     // from 64ths, it lies past the cursor by its fraction.
     const from: i32 = (if (rtl) room.width else 0) - way.lead();
+    // The rows the ink takes: the line's, or under `RPTAG_InkOverflow`
+    // those of its glyphs above and below them too.
+    const rows: [2]i32 = if (rp.ink_overflow) _text.inkRows(gb, font, rp.text_style, string, count, way) orelse .{ 0, height } else .{ 0, height };
     out.* = .{
         .width = room.width,
         .height = height,
         // Where the ink lands from the point: up by the baseline, down by
         // what is left. Half-open, so the height is a subtraction.
-        .extent = .{ .min_x = room.min_x - from, .min_y = -base, .max_x = room.max_x - from, .max_y = height - base },
+        .extent = .{ .min_x = room.min_x - from, .min_y = rows[0] - base, .max_x = room.max_x - from, .max_y = rows[1] - base },
     };
 }

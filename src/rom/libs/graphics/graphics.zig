@@ -4504,6 +4504,104 @@ test "fallback fonts: a character the font lacks is drawn from the chain, on the
     try tearDown(gb);
 }
 
+/// 4 rows, baseline 3, coverage: marks where a font puts them, outside
+/// its own rows - 'v' a pixel on two rows below them, 'n' one on a row
+/// above them.
+const marks_spec = fontimage.Spec{
+    .height = 4,
+    .baseline = 3,
+    .x_size = 3,
+    .kind = .alpha4,
+    .default_char = '?',
+    .glyphs = &.{
+        testGlyph('?', 3, 0, 1, 2, 1, &.{0xFF}),
+        testGlyph('n', 3, 0, -6, 1, 1, &.{0xF0}),
+        testGlyph('v', 3, 0, 5, 1, 2, &.{ 0xF0, 0xF0 }),
+    },
+};
+const marks_font: [fontimage.imageSize(marks_spec)]u8 align(4) = fontimage.build(marks_spec);
+
+test "RPTAG_InkOverflow: the ink of coverage above and below the line's rows drawn and measured, the paper the line's alone (0.68)" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{ .tag = graphics.RPTAG_BPen, .data = graphics.penRGB(0, 0, 255) },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var marks = fonts.TextFont{ .node = .{ .name = "marks.font" }, .image = @ptrCast(&marks_font) };
+    var line = fonts.TextFont{ .node = .{ .name = "line.font" }, .image = @ptrCast(&list_font), .fallback = &marks };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) }, .{} });
+    var set: u32 = 7;
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromPtr(&set) }, .{} });
+    try testing.expectEqual(@as(u32, 0), set);
+
+    // The line's rows are 4 to 11, its baseline row 10 and marks' on
+    // it: 'v' on rows 12 and 13 below them, 'n' on row 1 above them.
+    // Without the tag both are cut, and the extent is the line's.
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "vn", 2);
+    try testing.expectEqual(@as(u32, 0), litCount(&surface));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "v", 1, &room);
+    try testing.expectEqual(@as(i32, -6), room.extent.min_y);
+    try testing.expectEqual(@as(i32, 2), room.extent.max_y);
+
+    // With it they are drawn where they lie, and measured so.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_InkOverflow, .data = 1 }, .{} });
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromPtr(&set) }, .{} });
+    try testing.expectEqual(@as(u32, 1), set);
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "v", 1);
+    try testing.expectEqual(@as(u32, 2), litCount(&surface));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 2, 12));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 2, 13));
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "n", 1);
+    try testing.expectEqual(@as(u32, 1), litCount(&surface));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 2, 1));
+    base(gb).TextExtent(rp, "v", 1, &room);
+    try testing.expectEqual(@as(i32, 8), room.height);
+    try testing.expectEqual(@as(i32, -6), room.extent.min_y);
+    try testing.expectEqual(@as(i32, 4), room.extent.max_y);
+    base(gb).TextExtent(rp, "nv", 2, &room);
+    try testing.expectEqual(@as(i32, -9), room.extent.min_y);
+    try testing.expectEqual(@as(i32, 4), room.extent.max_y);
+    try testing.expectEqual(@as(u32, 1), base(gb).TextFit(rp, "nv", 2, &room, null, graphics.TEXT_FORWARD, 3, 0));
+    try testing.expectEqual(@as(i32, -9), room.extent.min_y);
+    try testing.expectEqual(@as(i32, 2), room.extent.max_y);
+
+    // Under JAM2 the paper is laid on the line's rows alone: the ink
+    // below them lies on what is there.
+    @memset(&pixels, 0);
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_DrMd, .data = graphics.DRMD_JAM2 }, .{} });
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "v", 1);
+    try testing.expectEqual(@as(u16, 0x001F), pixelAt(&surface, 2, 11));
+    try testing.expectEqual(@as(u16, 0xFFFF), pixelAt(&surface, 2, 12));
+    try testing.expectEqual(@as(u16, 0), pixelAt(&surface, 3, 12));
+    try testing.expectEqual(@as(u16, 0), pixelAt(&surface, 2, 3));
+    base(gb).FreeRastPort(rp);
+
+    // Made with it.
+    const made_tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_InkOverflow, .data = 1 },
+        .{},
+    };
+    const made = base(gb).CreateRastPortTagList(&made_tags) orelse return error.NoRastPort;
+    base(gb).GetRPAttrs(made, &.{ .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromPtr(&set) }, .{} });
+    try testing.expectEqual(@as(u32, 1), set);
+    base(gb).FreeRastPort(made);
+    try tearDown(gb);
+}
+
 /// A font's `render` hook for the tests: it counts what it is asked,
 /// and answers each character its own way.
 const GlyphMaker = struct {
@@ -5103,6 +5201,162 @@ test "a font's shape hook: text is drawn, measured and fitted as the glyphs it l
 
     try testing.expect(base(gb).RemFont(&line));
     base(gb).FreeRastPort(other);
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
+test "revision 68: a text shaped with the text around it - kerned and joined across the cut, only its own clusters counted and drawn" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    var shaper = Shaper{};
+    var shape_hook = sdk.utility.Hook{ .entry = &Shaper.shape, .data = &shaper };
+    var make_hook = sdk.utility.Hook{ .entry = &Shaper.make, .data = &shaper };
+    var tall = fonts.TextFont{ .node = .{ .name = "tall.font" }, .image = @ptrCast(&tall_font) };
+    var line = fonts.TextFont{ .node = .{ .name = "shaped.font" }, .image = @ptrCast(&shape_font), .fallback = &tall, .render = &make_hook, .shape = &shape_hook };
+    try testing.expect(base(gb).AddFont(&line));
+    // A V after the text: its A kerned with it, as in "AV".
+    var around = graphics.TextContext{ .after = "V", .after_len = 1 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&line) },
+        .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    // A copy is kept: the caller's may change.
+    around = .{};
+    var told: graphics.TextContext = .{};
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&told) }, .{} });
+    try testing.expectEqual(@as(u32, 1), told.after_len);
+    try testing.expectEqual(@as(u8, 'V'), told.after.?[0]);
+    try testing.expectEqual(@as(u32, 0), told.before_len);
+
+    try testing.expectEqual(@as(i32, 6), base(gb).TextLength(rp, "A", 1));
+    try testing.expectEqual(@as(i32, 6 * 64), base(gb).TextLength64(rp, "A", 1));
+    var room: graphics.TextExtent = .{};
+    base(gb).TextExtent(rp, "AA", 2, &room);
+    try testing.expectEqual(@as(i32, 14), room.width);
+    try testing.expectEqual(@as(i32, 8), base(gb).TextOffsetToX(rp, "AA", 2, 1));
+    try testing.expectEqual(@as(i32, 14), base(gb).TextOffsetToX(rp, "AA", 2, 2));
+    try testing.expectEqual(@as(u32, 2), base(gb).TextXToOffset(rp, "AA", 2, 13));
+    // What fits is counted as the whole has it: "AVA" takes 20 before a
+    // V, 22 alone.
+    try testing.expectEqual(@as(u32, 3), base(gb).TextFit(rp, "AVA", 3, &room, null, graphics.TEXT_FORWARD, 20, 0));
+    try testing.expectEqual(@as(i32, 20), room.width);
+    try testing.expectEqual(@as(u32, 2), base(gb).TextFit(rp, "AVA", 3, &room, null, graphics.TEXT_FORWARD, 19, 0));
+    try testing.expectEqual(@as(i32, 14), room.width);
+    // Drawn: the A alone, and the point moved by its kerned advance.
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "A", 1);
+    var point: graphics.Point = .{};
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Cursor, .data = @intFromPtr(&point) }, .{} });
+    try testing.expectEqual(@as(i32, 8), point.x);
+    try testing.expectEqual(@as(u32, 1), litCount(&surface));
+    // Read from right to left the same: the A is before the V.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_RIGHT_TO_LEFT }, .{} });
+    try testing.expectEqual(@as(i32, 6), base(gb).TextLength(rp, "A", 1));
+    try testing.expectEqual(@as(i32, 14), base(gb).TextLength(rp, "AA", 2));
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT }, .{} });
+
+    // A ligature across the cut is the side's its first character is
+    // on: "f" before an "i" is the whole glyph, the "i" after an "f"
+    // nothing.
+    around = .{ .after = "i", .after_len = 1 };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    try testing.expectEqual(@as(i32, 7), base(gb).TextLength(rp, "f", 1));
+    around = .{ .before = "f", .before_len = 1 };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    try testing.expectEqual(@as(i32, 0), base(gb).TextLength(rp, "i", 1));
+    try testing.expectEqual(@as(i32, 6), base(gb).TextLength(rp, "ie", 2));
+    @memset(&pixels, 0);
+    base(gb).Move(rp, 2, 10);
+    base(gb).Text(rp, "i", 1);
+    try testing.expectEqual(@as(u32, 0), litCount(&surface));
+
+    // None again: the text by itself. A side of some bytes without an
+    // address is none.
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+    try testing.expectEqual(@as(i32, 8), base(gb).TextLength(rp, "A", 1));
+    around = .{ .after_len = 1 };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    base(gb).GetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&told) }, .{} });
+    try testing.expectEqual(@as(u32, 0), told.after_len);
+    try testing.expectEqual(@as(i32, 3), base(gb).TextLength(rp, "i", 1));
+
+    try testing.expect(base(gb).RemFont(&line));
+    base(gb).FreeRastPort(rp);
+    try tearDown(gb);
+}
+
+/// 8 rows, baseline 6: '?', the default, four pixels on row 0; 'a' two
+/// on row 4.
+const mark_spec = fontimage.Spec{
+    .height = 8,
+    .baseline = 6,
+    .x_size = 4,
+    .default_char = '?',
+    .glyphs = &.{
+        testGlyph('?', 4, 0, 0, 4, 1, &.{0xF0}),
+        testGlyph('a', 4, 0, 4, 2, 1, &.{0xC0}),
+    },
+};
+const mark_font: [fontimage.imageSize(mark_spec)]u8 align(4) = fontimage.build(mark_spec);
+
+test "revision 68: a font that shapes nothing sets its text the same with a context as without - read from right to left or spaced, a mark it begins with stays its own" {
+    const gb = try setUp();
+    defer kexec.deinit();
+
+    var pixels: [64 * 32 * 2]u8 = @splat(0);
+    var surface = rtg.Surface{ .pixels = &pixels, .width = 64, .height = 32, .pitch = 128, .size_bytes = pixels.len, .format = .rgb565 };
+    const tags = [_]TagItem{
+        .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(&surface) },
+        .{ .tag = graphics.RPTAG_APen, .data = graphics.penRGB(255, 255, 255) },
+        .{},
+    };
+    const rp = base(gb).CreateRastPortTagList(&tags) orelse return error.NoRastPort;
+    var plain = fonts.TextFont{ .node = .{ .name = "mark.font" }, .image = @ptrCast(&mark_font) };
+    base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(&plain) }, .{} });
+    // An "a" before a text that begins with U+0301: shaped as one, the
+    // mark would go with the "a" before the cut, and nothing be drawn.
+    const around = graphics.TextContext{ .before = "a", .before_len = 1 };
+    const text = "\u{301}a";
+    var glyphs: [8]graphics.TextGlyph = undefined;
+    for ([_]bool{ true, false }) |rtl| {
+        base(gb).SetRPAttrs(rp, &.{
+            .{ .tag = graphics.RPTAG_TextDirection, .data = if (rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = if (rtl) 0 else 2 * 64 },
+            .{},
+        });
+        var alone: [4]i32 = undefined;
+        var lit_alone: u32 = 0;
+        for ([_]bool{ false, true }) |with| {
+            base(gb).SetRPAttrs(rp, &.{ .{ .tag = graphics.RPTAG_TextContext, .data = if (with) @intFromPtr(&around) else 0 }, .{} });
+            var room: graphics.TextExtent = .{};
+            base(gb).TextExtent(rp, text, text.len, &room);
+            const got = [4]i32{
+                base(gb).TextLength(rp, text, text.len),
+                room.width,
+                @intCast(base(gb).TextGlyphs(rp, text, text.len, &glyphs, glyphs.len)),
+                base(gb).TextOffsetToX(rp, text, text.len, 2),
+            };
+            @memset(&pixels, 0);
+            base(gb).Move(rp, 20, 10);
+            base(gb).Text(rp, text, text.len);
+            if (!with) {
+                alone = got;
+                lit_alone = litCount(&surface);
+                try testing.expect(got[0] > 4 and lit_alone > 0);
+            } else {
+                try testing.expectEqual(alone, got);
+                try testing.expectEqual(lit_alone, litCount(&surface));
+                try testing.expectEqual(@as(u32, text.len), base(gb).TextFit(rp, text, text.len, &room, null, graphics.TEXT_FORWARD, alone[1], 0));
+            }
+        }
+    }
     base(gb).FreeRastPort(rp);
     try tearDown(gb);
 }

@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const ascii = std.ascii;
+const numeral = @import("numeral");
 
 /// A length's unit: one of CSS's - its name in `units` -, or a
 /// percentage.
@@ -59,7 +60,7 @@ pub fn parse(whole: []const u8) ?Length {
             at = e;
         }
     }
-    const value = std.fmt.parseFloat(f32, text[0..at]) catch return null;
+    const value = numeral.readSingle(text[0..at]) orelse return null;
     const rest = text[at..];
     if (rest.len == 0) {
         // A number alone is a length where it is zero.

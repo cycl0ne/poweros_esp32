@@ -91,8 +91,12 @@ pub fn codecBit(codec: u32) u32 {
 }
 
 /// `ACodecStream.layout` and `ACodecEncoder.layout`: which layout the
-/// structures have. Raised whenever the structures here change.
-pub const ACODEC_LAYOUT: u32 = 3;
+/// structures have. Raised whenever the structures here change: 3 since
+/// audiocodec 1.18, which added encoding (`ACodecEncoder`,
+/// `ResidentACodec.encodes`); 4 since audiocodec 1.19, which added the
+/// bytes in memory (`ACodecStream.memory` and `memory_size`, after the
+/// fields layout 3 has).
+pub const ACODEC_LAYOUT: u32 = 4;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -194,7 +198,7 @@ pub const ACodecStream = extern struct {
     layout: u32,
     base: ACodecLibs,
     /// The source: a file - the stream's own to close, or the program's -
-    /// or the program's read function.
+    /// the program's bytes in memory, or the program's read function.
     file: ?*dos.FileHandle,
     owns_file: bool,
     read_fn: ?ac.ReadFn,
@@ -228,6 +232,11 @@ pub const ACodecStream = extern struct {
     pcm: [ACODEC_MOST_SAMPLES]i16,
     pcm_start: usize,
     pcm_stop: usize,
+    /// The program's bytes in memory (`ACA_Memory`, SINCE audiocodec
+    /// 1.19; layout 4), `memory_size` of them, read where they lie:
+    /// `position` and `stop` say where; null for another source.
+    memory: ?[*]const u8,
+    memory_size: u64 align(4),
 };
 
 /// The most bytes a module's setup for a decoder holds

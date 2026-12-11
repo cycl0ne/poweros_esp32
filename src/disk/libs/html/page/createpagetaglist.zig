@@ -10,6 +10,7 @@ const engine = @import("html");
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
+const _media = @import("_media.zig");
 const Held = _page.Held;
 
 /// A document made a page, to be laid out, drawn and asked what is
@@ -37,6 +38,8 @@ const Held = _page.Held;
 ///     of a page that brings none of its own (`SYSTEM`).
 ///   - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
 ///     `prefers-reduced-motion: reduce` holds (false). Since 1.12.
+///   - `HPA_Media` - `bool`: the page plays the films and sounds its
+///     `<video>` and `<audio>` elements name (false). Since 1.58.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -55,7 +58,22 @@ const Held = _page.Held;
 /// The pictures its `<img>` elements and its backgrounds name are
 /// fetched through the same hook as `LayoutPage` first lays them out or
 /// paints them, made pictures by datatypes.library - any kind it reads,
-/// from the bytes -, and kept with the page until `DisposePage`.
+/// from the bytes -, and kept with the page until `DisposePage`. A
+/// `data:` address's picture is read without the hook, and since 1.59
+/// made on a page that has none too, an inline `svg`'s drawing among
+/// them.
+///
+/// Since 1.58, made with `HPA_Media`, the page plays the films and
+/// sounds its `<video>` and `<audio>` elements name - `src`, else the
+/// first `<source>` whose `type` and `media` fit that can be had -:
+/// each fetched through the same hook as the page is first laid out
+/// (not one with `preload="none"` until it is played), made an object
+/// by datatypes.library - a film of videocodec.datatype 1.3, a sound of
+/// sound.datatype -, which plays it on a process of its own, its sound
+/// through audio.device, until `DisposePage`. One plays by itself
+/// (`autoplay`) only where it is `muted`, as Chrome lets a page play
+/// one; `loop` plays it again and again. A video is laid out at its
+/// film's size, its poster shown until it is played.
 ///
 /// A page with no look of its own - no style sheet, no `style`
 /// attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -74,7 +92,12 @@ const Held = _page.Held;
 /// gives no background, it is drawn on the `Canvas` colour of its
 /// root's scheme, as a browser draws it: white on a page that names no
 /// scheme, the palette's dark `Canvas` on one that allows a dark scheme
-/// (`color-scheme: light dark`) for a user who prefers it.
+/// (`color-scheme: light dark`) for a user who prefers it. Since 1.59 a
+/// page whose root element is SVG's `<svg>` - an SVG file read with
+/// `HTMLA_XML`, as svg.datatype 1.18 draws one whose `<foreignObject>`s
+/// hold something - has no canvas of its own: `DrawPage` leaves what
+/// it does not draw as the RastPort holds it, the root's own background
+/// drawn still.
 ///
 /// The page has a time, from timer.device's E-clock, in seconds since
 /// it was made: its CSS animations begin as their elements are first
@@ -170,6 +193,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_UserSheet => user = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_Look => h.look = @truncate(t.data),
         html.HPA_ReducedMotion => h.reduced_motion = t.data != 0,
+        html.HPA_Media => h.media = t.data != 0,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -207,6 +231,11 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .palette = h.screen.palette,
             .font_hook = &h.font_hook,
             .reduced_motion = h.reduced_motion,
+            // Styled on every core (since 1.57).
+            .workers = _page.workers(h),
+            // What SVG's `systemLanguage` is matched against (since
+            // 1.59).
+            .languages = _page.languages(h),
         },
         .user_sheet = h.user_sheet,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
@@ -217,6 +246,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .patterns = _page.patterns(h),
         .hyphenation = _page.hyphenation(h),
         .seconds = _page.seconds(h),
+        .media = _media.media(h),
     }) catch {
         undo(h);
         return null;

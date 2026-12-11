@@ -81,7 +81,10 @@
 //! pictures, read from beside a file or fetched from the web over the
 //! same connections as the pages. Once a window's object is to go, what
 //! it still asks for is not fetched, so it goes without waiting for the
-//! rest of its pictures.
+//! rest of its pictures. The object that takes its place is refused
+//! nothing meanwhile (since 1.16): it is laid out on a process of its
+//! own, which may ask for its films, sounds and pictures before the old
+//! one is gone, and a page has what it names fetched once.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -138,10 +141,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.15";
+const VERSION = "1.16";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -476,7 +479,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     session.sys = sys;
     session.dl = dl;
     session.task = sys.FindTask(null);
-    session.hook = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
+    for (&session.hooks) |*hook| hook.* = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
     session.fetchFor(true);
 
     const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .al = al, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
@@ -532,7 +535,7 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         .{ .tag = dtc.DTA_SourceType, .data = source },
         .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
-        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(dl.FilePart(name)) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         // The object lays itself out on a process of its own, so the
@@ -561,7 +564,7 @@ fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: 
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
         .{ .tag = dtc.DTA_SourceAddress, .data = @intFromPtr(address) },
-        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(&session.hook) },
+        .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
         .{ .tag = dtc.DTA_Title, .data = @intFromPtr(address) },
         .{ .tag = gc.GA_ID, .data = ID_OBJECT },
         .{ .tag = icc.ICA_TARGET, .data = icc.ICTARGET_IDCMP },
@@ -625,8 +628,15 @@ const Session = struct {
     web: fetch.Web,
     /// How an object fetches what it names (`DTA_FetchHook`), and
     /// whether it still may: only while its window is there to show it.
-    hook: dtc.FetchHook,
+    /// Two alike (since 1.16): the object shown has one, the next is
+    /// made with the other (`hookFor`), so that the one going is refused
+    /// what it still asks for while the one taking its place is not.
+    hooks: [2]dtc.FetchHook,
     fetching: bool = true,
+    /// The hook of the object shown; null for none.
+    shown_hook: ?*const dtc.FetchHook = null,
+    /// The hook of the object going, refused; null for none.
+    going: ?*const dtc.FetchHook = null,
     /// A file's whole name, as an object is told where it came from.
     address: links.Location = .{},
     sys: *ExecBase,
@@ -637,6 +647,18 @@ const Session = struct {
     /// What objects ask for fetched, or no longer.
     fn fetchFor(session: *Session, on: bool) void {
         @atomicStore(bool, &session.fetching, on, .release);
+    }
+
+    /// The hook the next object is made with: the one the object shown
+    /// was not.
+    fn hookFor(session: *Session) *const dtc.FetchHook {
+        return if (session.shown_hook == &session.hooks[0]) &session.hooks[1] else &session.hooks[0];
+    }
+
+    /// What the object made with `hook` asks for refused - it is going -,
+    /// or, null, nothing.
+    fn refuse(session: *Session, hook: ?*const dtc.FetchHook) void {
+        @atomicStore(?*const dtc.FetchHook, &session.going, hook, .release);
     }
 
     /// The page shown remembered, `top` down, before another is gone to;
@@ -713,6 +735,7 @@ const Shown = struct {
             return dos.RETURN_FAIL;
         };
         var showing = Showing{ .layout = built.layout, .child = built.child, .object = first, .field = field };
+        shown.session.shown_hook = hookOf(ib, first);
         const title = showing.titleOf(ib);
 
         // Made before the window object, whose bars are made with it as
@@ -898,15 +921,19 @@ const Shown = struct {
         // The busy pointer the page was waited for with.
         ib.SetWindowPointerA(window, null);
         // What the old object still wants is not fetched for it: it goes
-        // without waiting for it. The new one, made meanwhile, has what
-        // it needed to be made, and fetches the rest once it is shown.
-        shown.session.fetchFor(false);
+        // without waiting for it. The new one, made meanwhile with the
+        // other hook, has what it needed to be made, and fetches the rest
+        // as it is laid out - which its layout process begins as it is
+        // put in, before the old one is gone (since 1.16).
+        const session = shown.session;
+        session.refuse(session.shown_hook);
         _ = ib.SetGadgetAttrsTagList(showing.layout, window, &[_]TagItem{
             .{ .tag = lg.LAYOUTA_ModifyChild, .data = @intFromPtr(showing.child) },
             .{ .tag = lg.CHILDA_Replace, .data = @intFromPtr(next) },
             .{},
         });
-        shown.session.fetchFor(true);
+        session.refuse(null);
+        session.shown_hook = hookOf(ib, next);
         showing.child = next;
         showing.object = next;
         if (showing.connection) |connection| {
@@ -1316,6 +1343,13 @@ fn pressedLink(ib: *IntuitionBase, object: *Object) ?[]const u8 {
     return null;
 }
 
+/// The hook `object` was made with (`DTA_FetchHook`); null for none.
+fn hookOf(ib: *IntuitionBase, object: ?*Object) ?*const dtc.FetchHook {
+    var storage: usize = 0;
+    if (object) |o| _ = ib.GetAttr(dtc.DTA_FetchHook, o, &storage);
+    return @ptrFromInt(storage);
+}
+
 /// `name` as dos names it from its volume on, into `into`: what an
 /// object is told it came from, so that what it names is found beside it
 /// wherever MultiView was started. False where dos does not know it or
@@ -1333,7 +1367,7 @@ fn wholeName(dl: *DosBase, name: [*:0]const u8, into: *links.Location) bool {
 /// What an object names, fetched for it (`DTA_FetchHook`): a file read
 /// whole, a page on the web. Called on the task that makes the object or
 /// on the process that lays it out; null once the object's window is to
-/// go.
+/// go, or the object itself (`Session.refuse`).
 ///
 /// A socket answers the task that opened bsdsocket.library: on
 /// MultiView's own task the session's client fetches it, over the
@@ -1342,6 +1376,7 @@ fn wholeName(dl: *DosBase, name: [*:0]const u8, into: *links.Location) bool {
 fn fetchNamed(hook: *const dtc.FetchHook, address: [*:0]const u8, length: *usize) callconv(.c) ?[*]const u8 {
     const session: *Session = @ptrCast(@alignCast(hook.data.?));
     if (!@atomicLoad(bool, &session.fetching, .acquire)) return null;
+    if (@atomicLoad(?*const dtc.FetchHook, &session.going, .acquire) == hook) return null;
     var size: usize = 0;
     while (address[size] != 0) size += 1;
     if (links.isWeb(address[0..size])) {

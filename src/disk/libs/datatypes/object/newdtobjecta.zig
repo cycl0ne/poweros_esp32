@@ -97,9 +97,11 @@ const ReleaseDataType = @import("../type/releasedatatype.zig").ReleaseDataType;
 ///   datatype can; png.datatype since 1.3.
 /// - The classes that read the whole of their source at once read from
 ///   memory: JPEG, PNG, GIF, BMP, text, models, Markdown, HTML, Lottie.
-///   ILBM, 8SVX and the sound of an audio codec read a file as they go,
-///   and a font's sizes are files beside its contents file: they refuse
-///   bytes in memory with `DTERROR_COULDNT_OPEN`.
+///   A film (videocodec.datatype 1.3) and the sound of an audio codec
+///   (audiocodec.datatype 1.2) copy the bytes and play from the copy.
+///   ILBM and 8SVX read a file as they go, and a font's sizes are files
+///   beside its contents file: they refuse bytes in memory with
+///   `DTERROR_COULDNT_OPEN`.
 ///
 /// SEE ALSO:
 /// `DisposeDTObject`, `AddDTObject`, `ObtainDataTypeA`

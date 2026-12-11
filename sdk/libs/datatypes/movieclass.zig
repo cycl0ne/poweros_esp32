@@ -13,12 +13,22 @@
 //! already is.
 //!
 //! **The film plays itself.** The object opens the film in `OM_NEW` and
-//! plays it on a process of its own from the moment it is laid out: that
-//! process decodes the pictures, keeps the sound fed through audio.device
-//! (the module `filmsound`, which SYS:Programs/Movie plays with too) and
-//! shows each picture when what is heard has come to its time, and
-//! `GM_RENDER` does nothing but put the picture that is up into the
-//! window. A film without sound is kept in time by timer.device instead.
+//! plays it on a process of its own from the moment it is laid out - or,
+//! for an object in no window (SINCE 1.3), from the first `DTM_DRAW` or
+//! `DTM_TRIGGER` it is sent: that process puts the first picture up,
+//! decodes the pictures, keeps the sound fed through audio.device (the
+//! module `filmsound`, which SYS:Programs/Movie plays with too) and shows
+//! each picture when what is heard has come to its time, and `GM_RENDER`
+//! and `DTM_DRAW` do nothing but put the picture that is up into a
+//! RastPort. A film without sound is kept in time by timer.device
+//! instead.
+//!
+//! **Where it comes from**: a file (`DTST_FILE`), read as it is played and
+//! never held whole; or bytes in memory (`DTST_MEMORY`, SINCE 1.3) - a
+//! film a page fetched - which the object copies in `OM_NEW` and plays
+//! from with its sound, as from a file (videocodec.library 1.18's
+//! `VCA_Memory`): the program's bytes are its own again once the object
+//! is made.
 //!
 //! **It takes the room it is given**, as a model does: `DTA_TotalVert` is
 //! `DTA_VisibleVert` and the room's height, and the same across, so a
@@ -32,7 +42,11 @@
 //! asks for - `DTA_Repeat` plays it again when it ends, and `DTM_TRIGGER`
 //! drives it as it drives a sound: `STM_PLAY`, `STM_PAUSE` (which turns
 //! over), `STM_STOP`, `STM_LOCATE` with a time in milliseconds,
-//! `STM_FASTFORWARD` and `STM_REWIND` ten seconds. A press on the picture
+//! `STM_FASTFORWARD` and `STM_REWIND` ten seconds. A move goes to the
+//! time itself, as a browser's does (SINCE 1.3; to the key frame at or
+//! before it until then): the picture up is the last due at or before
+//! it, decoded on from the key frame, and the sound is heard from it. A
+//! press on the picture
 //! pauses it and a second goes on. The object lists the five
 //! (`DTA_TriggerMethods`), so a program offers them without knowing it
 //! holds a film.
@@ -63,10 +77,13 @@ pub const VDTA_Frames = VDTA_Dummy + 4;
 /// which 32 bits hold only 71 minutes of; 0 when the film does not say.
 pub const VDTA_Duration = VDTA_Dummy + 5;
 /// u32: where it is, in milliseconds from the start of what it presents.
-/// Set, the film moves to the key frame at or before that time, as
-/// `STM_LOCATE` does; read, it is the time of the picture that is up -
-/// which on a machine the film is too much for lags behind what is
-/// heard, the pictures being what it counts.
+/// Set, the film moves to that time, as `STM_LOCATE` does - the time
+/// itself (SINCE 1.3), the key frame at or before it until then. Read, it
+/// is the time of the picture that is up - which on a machine the film
+/// is too much for lags behind what is heard, the pictures being what it
+/// counts - and after a move the place moved to (SINCE 1.3): from the
+/// moment the move is asked for, as a browser's `currentTime` is, and as
+/// long as the picture up is the one due before it; at most the length.
 pub const VDTA_Position = VDTA_Dummy + 6;
 /// u32 (get): the pictures' codec, `videocodec`'s `VCODEC_*`.
 pub const VDTA_Codec = VDTA_Dummy + 7;
@@ -87,6 +104,21 @@ pub const VDTA_Volume = VDTA_Dummy + 11;
 pub const VDTA_Seekable = VDTA_Dummy + 12;
 /// Bool (get): whether it is playing.
 pub const VDTA_Playing = VDTA_Dummy + 13;
+/// u32 (get): how many pictures have gone up since the film was opened or
+/// last moved, 0 before the first (SINCE 1.3). A program that draws the
+/// object itself (`DrawDTObjectA`) draws again when it changes. After a
+/// move the picture from before stays up until the new place's is, so the
+/// count starts again from 0 while there is still a picture to draw: a
+/// poster belongs only before the first picture since the film opened.
+pub const VDTA_Picture = VDTA_Dummy + 14;
+/// Bool, a `DrawDTObjectA` tag (SINCE 1.3): the picture that is up is
+/// stretched to the whole box, its shape not kept, and nothing is drawn
+/// beside it - the program places the box, as a page places a film by its
+/// `object-fit`. With no picture up nothing is drawn at all and the call
+/// answers FALSE, so the program draws what it shows instead. Without it
+/// the picture is fitted into the box with its shape kept, black beside
+/// it, and the call answers TRUE.
+pub const VDTA_Fill = VDTA_Dummy + 15;
 
 /// What it can be told to do, for a program to offer: `DTM_TRIGGER` with
 /// `STM_PLAY`, `STM_PAUSE`, `STM_STOP`, `STM_FASTFORWARD`, `STM_REWIND`

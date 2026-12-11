@@ -50,6 +50,9 @@ pub const LVO = struct {
     pub const RestartCascade = libraries.lvo(36);
     pub const StartTransitions = libraries.lvo(37);
     pub const FreeTransitions = libraries.lvo(38);
+    pub const GatherElement = libraries.lvo(39);
+    pub const StyleAheadTagList = libraries.lvo(40);
+    pub const StyleCue = libraries.lvo(41);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -90,6 +93,9 @@ pub const Fn = struct {
     pub const RestartCascade = *const fn (*CSSBase, *css.Cascade) callconv(.c) void;
     pub const StartTransitions = *const fn (*CSSBase, *css.Cascade, *css.Element, *const css.Style, *const css.Style) callconv(.c) bool;
     pub const FreeTransitions = *const fn (*CSSBase, *css.Cascade, ?*css.Transitions) callconv(.c) void;
+    pub const GatherElement = *const fn (*CSSBase, *css.Cascade, *const css.Element) callconv(.c) bool;
+    pub const StyleAheadTagList = *const fn (*CSSBase, *css.Cascade, ?[*]const utility.TagItem) callconv(.c) u32;
+    pub const StyleCue = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.Style) callconv(.c) ?*const css.Style;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -273,5 +279,20 @@ pub const CSSBase = opaque {
     /// The transitions given back; null is none.
     pub fn FreeTransitions(self: *CSSBase, cascade: *css.Cascade, transitions: ?*css.Transitions) void {
         return libraries.call(self, LVO.FreeTransitions, Fn.FreeTransitions, .{ cascade, transitions });
+    }
+
+    /// The element reached in a walk that gathers, kept with its declarations for `StyleAheadTagList` to style: a walk that begins with it after `CreateCascadeTagList`, `ResetCascade` or `RestartCascade` gathers (`LeaveElement`, `EnterShadowTree`, `LeaveShadowTree` as in any walk), makes no style and sets no mark; `element.flags.ordered` and `order` set. Its strings are copied; `style`, `hints`, `transitions` and `animation_times` must stay until the walk after `StyleAheadTagList` has passed it. On a cascade of more than one worker `MarkElement` gathers too. False without the memory, and when a walk that styles is open.
+    pub fn GatherElement(self: *CSSBase, cascade: *css.Cascade, element: *const css.Element) bool {
+        return libraries.call(self, LVO.GatherElement, Fn.GatherElement, .{ cascade, element });
+    }
+
+    /// The elements gathered since the walk began styled on the cascade's workers (`CSSA_Workers`, fewer for this call), each with the pseudo-elements `CSSA_Pseudos` names, the same styles one task makes; then the walk begun again as `RestartCascade` begins it, and `StyleElement`, `StylePseudo` and a pseudo-element's `StyleOver` of an element with that `order` answered from them. How many were styled ahead: 0 without the memory, with one worker, or with nothing gathered. The font hook is called on the caller's task alone. Waits for the workers.
+    pub fn StyleAheadTagList(self: *CSSBase, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) u32 {
+        return libraries.call(self, LVO.StyleAheadTagList, Fn.StyleAheadTagList, .{ cascade, tags });
+    }
+
+    /// A node of a WebVTT cue of the media element entered last (`c`, `i`, `b`, `u`, `v`, `lang`, `ruby`, `rt`: its classes, the cue's identifier as `id`, `voice`, `lang`, `past`/`future` in its state) styled by the `::cue()` rules whose compound matches it and whose part before `::cue` matches the element, over `parent` - the cue's root (`StyleOver` with `CSSPE_CUE`) or the node it is in; null without the memory.
+    pub fn StyleCue(self: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
+        return libraries.call(self, LVO.StyleCue, Fn.StyleCue, .{ cascade, node, parent });
     }
 };

@@ -29,6 +29,9 @@ pub const intern = @import("intern.zig");
 pub const selectors = @import("selectors.zig");
 pub const sheet = @import("sheet.zig");
 pub const cascade = @import("cascade.zig");
+/// The helpers of a cascade that styles ahead on the host's threads
+/// (1.30): for tests and tools, never the library.
+pub const threads = @import("threads.zig");
 
 test {
     _ = memory;

@@ -4,7 +4,8 @@
 //! `sdk.interface.videocodec`.
 //!
 //! A program opens a stream on a film - a file by its name, a file it has
-//! open, or bytes a function of its own hands over - and the library
+//! open, bytes it holds in memory (SINCE 1.18), or bytes a function of its
+//! own hands over - and the library
 //! opens it with media.library, takes its first track of pictures and
 //! its first of sound, and finds a decoder for each: a codec module in
 //! LIBS:codecs/ for the pictures (SINCE 1.4; `sdk.vcodec`) - chip.vcodec
@@ -149,6 +150,18 @@ pub const VCA_Subtitles = VCA_Dummy + 0x07;
 /// program's task.
 pub const VCA_DecodeAhead = VCA_Dummy + 0x08;
 
+/// `[*]const u8`: the film's bytes in memory, `VCA_MemorySize` of them -
+/// a film a page fetched (SINCE 1.18). They are read where they lie, as a
+/// file is (media.library 1.14's `MDA_Memory`): the film can seek, its
+/// sound is decoded, its subtitles are read and its pictures may be
+/// decoded ahead - none of which a film through `VCA_ReadFunc` has. The
+/// bytes stay the program's and are not copied: they must stay where
+/// they are, unchanged, until the stream is closed. With a media.library
+/// older than 1.14 the film does not open (VCERR_OPEN).
+pub const VCA_Memory = VCA_Dummy + 0x09;
+/// `usize`: how many bytes `VCA_Memory` has (SINCE 1.18).
+pub const VCA_MemorySize = VCA_Dummy + 0x0A;
+
 /// The most frames `VCA_DecodeAhead` decodes ahead.
 pub const VIDEO_MOST_AHEAD: u32 = 4;
 
@@ -249,7 +262,8 @@ pub const VideoStreamInfo = extern struct {
     duration: u64 align(4) = 0,
     /// How many pictures it has; 0 when not known.
     frames: u32 = 0,
-    /// Whether SeekVideo can move it: a file, read where it lies.
+    /// Whether SeekVideo can move it: a file, or bytes in memory (SINCE
+    /// 1.18), read where they lie.
     seekable: u32 = 0,
     /// The sound: audiocodec's ACODEC_* - ACODEC_UNKNOWN (0) when the
     /// film has none, it was not asked for, or nothing decodes it - its

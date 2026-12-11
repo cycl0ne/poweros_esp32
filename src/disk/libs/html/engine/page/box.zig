@@ -22,10 +22,13 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
 const pictures = @import("pictures.zig");
 const math_marks = @import("math/marks.zig");
+const utf8 = @import("sdk").utility.utf8;
+const Memory = @import("../memory.zig").Memory;
 
 pub const Node = tree.Node;
 
@@ -607,6 +610,10 @@ pub const Box = struct {
     /// for nothing.
     clamp_lines: u32 = std.math.maxInt(u32),
     clamp_ellipsis: ?[]const u8 = null,
+    /// A block whose line `-webkit-line-clamp` clamps at, as Chrome 158
+    /// does (`flow.WebkitClamp`): that line, counted from 1, ends with
+    /// `clamp_ellipsis`, and all its lines are shown (since 1.56).
+    clamp_mark: u32 = std.math.maxInt(u32),
     /// A flex or grid item's last layout, given again where it is laid
     /// out once more within the same before anything in it is laid out
     /// otherwise (`flow.layoutBlock`); in the layout's pool.
@@ -622,6 +629,14 @@ pub const Box = struct {
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.
     multicol: ?*Multicol = null,
+    /// A drawn `<foreignObject>`'s box (since 1.59): where it is in the
+    /// `<svg>` it is drawn in (`Foreign`); null for any other box.
+    foreign: ?*Foreign = null,
+    /// An `<svg>`'s replaced box that holds drawn `<foreignObject>`s
+    /// (since 1.59): what it draws, in SVG's order (`SvgItem`) - in
+    /// place of `picture`, which is its whole file then, its natural
+    /// size. Empty for any other box.
+    svg_items: []const SvgItem = &.{},
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;
@@ -663,7 +678,7 @@ pub const Box = struct {
     }
 
     pub fn contentHeight(box: *const Box) i32 {
-        return box.height - box.border[top] - box.border[bottom] - box.padding[top] - box.padding[bottom];
+        return box.height -| box.border[top] -| box.border[bottom] -| box.padding[top] -| box.padding[bottom];
     }
 
     /// A scroll container's scrollport: its padding box less its bars,
@@ -695,6 +710,76 @@ pub const Box = struct {
         }
         return .{ x, y, @max(0, w), @max(0, h) };
     }
+};
+
+/// A drawn `<foreignObject>` (SVG 2's 13.4, since 1.59), as Chrome 158
+/// draws one: its box a block box, a flow root, a stacking context and
+/// the containing block of what is positioned absolutely or fixed in
+/// it, laid out as a block flow whatever its `display`, its border box
+/// its `width` by `height` in user units whatever its `box-sizing`, its
+/// `position`, `float` and margins of no effect. It is a child of the
+/// replaced box of the `<svg>` it is drawn in (`svg`), the only kind of
+/// child such a box has, placed at that box's content box's corner and
+/// drawn from there through `matrix`; its `transform` is in `matrix`,
+/// not had again from its style. Its box's style is the element's, but
+/// for what it is laid out as - a flow root, static, not floated, no
+/// size container - and the `text-decoration` lines of its svg and of
+/// the SVG elements between, which Chrome draws on what it holds
+/// (`build.foreignStyle`); the element's record keeps the element's own.
+pub const Foreign = struct {
+    /// The `<svg>` element's replaced box it is drawn in, its parent.
+    svg: *Box,
+    /// The SVG elements between that `<svg>` and the `<foreignObject>`,
+    /// outermost first, as they were styled: what places it
+    /// (`svg_space.place`). In the builder's pool.
+    chain: []const SvgAncestor = &.{},
+    /// From its own space - CSS pixels, its border box's top left corner
+    /// at 0, 0, as its content is laid out - to the svg's content box, in
+    /// pixels from that box's top left corner: the svg's `viewBox` and
+    /// `preserveAspectRatio`, each nested `<svg>`'s viewport, the
+    /// transforms of the elements it is in and its own, then its `x`
+    /// and `y`. Set as it is laid out.
+    matrix: vector.Matrix = .{},
+    /// The viewports past its own border box that cut it off - each
+    /// nested `<svg>`'s whose `overflow` is not visible -, outermost
+    /// first; not the outer svg's content box, which its box's style
+    /// cuts off. Set as it is laid out, in the layout's pool.
+    clips: []const SvgClip = &.{},
+};
+
+/// An SVG element a `<foreignObject>` is in, as it was styled.
+pub const SvgAncestor = struct {
+    node: *const Node,
+    style: *const css.Style,
+};
+
+/// A rectangle a drawn `<foreignObject>` is cut off at: `rect` - x, y,
+/// width, height - in its own coordinates, put into the svg's content
+/// box, in pixels from its top left corner, by `matrix`.
+pub const SvgClip = struct {
+    matrix: vector.Matrix,
+    rect: [4]f32,
+};
+
+/// What an `<svg>` that holds drawn `<foreignObject>`s draws, one after
+/// the other (since 1.59): stretches of its graphics, its
+/// foreignObjects' boxes between them, and around those of them an
+/// element of it holds, that element's group effects.
+pub const SvgItem = union(enum) {
+    /// The SVG file with only the graphics of one stretch of its
+    /// document order drawn - between two foreignObjects, or before the
+    /// first or after the last of them, or where a group of `open`
+    /// begins or ends -, drawn as the svg's picture is, in its content
+    /// box; a stretch that draws nothing has none.
+    slice: *const pictures.Picture,
+    /// A drawn `<foreignObject>`'s box, one of the svg's children.
+    foreign: *Box,
+    /// An SVG element that holds a foreignObject, and is less opaque,
+    /// blended (`mix-blend-mode`) or isolated: what follows up to its
+    /// `close` drawn as one group with those, as a box's is; the
+    /// element's own style. The slices have none of those three for it.
+    open: *const css.Style,
+    close,
 };
 
 /// Where a fieldset's content is cut off below its rendered legend
@@ -758,6 +843,9 @@ pub const Multicol = struct {
     /// absolutely in its flow is then broken by the columns' height
     /// alone (`Piece.height`), as Chrome 158 breaks it.
     overflows: bool = false,
+    /// The stretches of the boxes broken across its columns that are
+    /// none of them (`Gap`, since 1.56).
+    gaps: []Gap = &.{},
 
     /// Where along its flow a box from (`x`, `y`) in its border box,
     /// `width` wide, begins: its top - where the flow runs across, its
@@ -780,6 +868,15 @@ pub const Multicol = struct {
         return a < hi and b > lo;
     }
 };
+
+/// A stretch of a multi-column container's flow, from `top` to `bottom`
+/// down its border box, inside a box broken across its columns that is
+/// none of it: from where what it holds ends, at a break before its
+/// block-end border and padding, to the next column's top - the strut
+/// the break puts in it -, as Chrome 158's fragment of the box ends
+/// where its content does there (since 1.56). Neither painted nor in
+/// the box's rectangle.
+pub const Gap = struct { box: *const Box, top: i32, bottom: i32 };
 
 /// A piece of a multi-column container's flow, from `top` to `bottom`
 /// down its border box - across it, from its left, where the flow runs
@@ -823,13 +920,31 @@ pub fn shiftOf(m: *const Multicol, x: i32, y: i32) [2]i32 {
 
 /// The piece a point shown at (`x`, `y`) in a multi-column container's
 /// border box is in, or the nearest, as how far it is shown moved: what
-/// is subtracted to have where in the flow it is.
+/// is subtracted to have where in the flow it is. Of those whose band
+/// it is in along the flow - the first reaching back and the last on
+/// without end, as they are painted (`paint.bandOf`) -, where there are
+/// any (since 1.56): not a later piece's for a point above the
+/// container, as Chrome 158 finds none of its fragments there.
 pub fn shiftAt(m: *const Multicol, x: i32, y: i32) [2]i32 {
     var best: ?Piece = null;
     var best_far: i64 = std.math.maxInt(i64);
     // Along the flow and across it.
     const a = if (m.across) x else y;
     const c = if (m.across) y else x;
+    for (m.pieces, 0..) |p, i| {
+        const o = if (m.across) p.dx else p.dy;
+        const first = i == 0;
+        const last = i + 1 == m.pieces.len;
+        const lo = if (if (m.back) last else first) std.math.minInt(i32) else p.top +| o;
+        const hi = if (if (m.back) first else last) std.math.maxInt(i32) else p.bottom +| o;
+        if (a < lo or a >= hi or p.bottom <= p.top) continue;
+        const far: i64 = if (c < p.left) p.left -| c else if (c >= p.left +| p.width) c -| (p.left +| p.width) +| 1 else 0;
+        if (far < best_far) {
+            best_far = far;
+            best = p;
+        }
+    }
+    if (best) |p| return .{ p.dx, p.dy };
     for (m.pieces) |p| {
         const t = p.top +| (if (m.across) p.dx else p.dy);
         const b = p.bottom +| (if (m.across) p.dx else p.dy);
@@ -933,6 +1048,59 @@ pub const Line = struct {
     rtl: bool = false,
 };
 
+/// The zero width joiner a piece of text whose letters join the text
+/// beside it (`Fragment.join_before`, `join_after`) is measured and
+/// drawn with on that side: it takes no room, and gives the letters
+/// there their joined forms (since 1.57).
+pub const zwj = "\u{200D}";
+
+/// `text` with a zero width joiner before it where `before`, and where
+/// `after` after its last character but the controls it ends with - a
+/// soft hyphen, a mark of direction, which make clusters of their own -
+/// so that the joiner is of the cluster of the letter it joins and is
+/// shaped in that letter's font: into `room` where it fits, else into
+/// memory of `memory`'s (`owned` set then); null without the memory.
+/// Since 1.57.
+pub fn joinedText(memory: Memory, text: []const u8, before: bool, after: bool, room: []u8, owned: *bool) ?[]u8 {
+    owned.* = false;
+    const length = text.len + (if (before) zwj.len else 0) + (if (after) zwj.len else 0);
+    const out = if (length <= room.len) room[0..length] else memory.alloc(u8, length) orelse return null;
+    owned.* = length > room.len;
+    // Where the joiner after goes: before the controls at the end.
+    var tail = text.len;
+    if (after) {
+        while (tail > 0) {
+            const last = utf8.readLast(text[0..tail]);
+            if (!endControl(last.char)) break;
+            tail -= last.length;
+        }
+    }
+    var at: usize = 0;
+    if (before) {
+        @memcpy(out[0..zwj.len], zwj);
+        at = zwj.len;
+    }
+    @memcpy(out[at..][0..tail], text[0..tail]);
+    at += tail;
+    if (after) {
+        @memcpy(out[at..][0..zwj.len], zwj);
+        at += zwj.len;
+    }
+    @memcpy(out[at..][0 .. text.len - tail], text[tail..]);
+    return out;
+}
+
+/// A format character a cluster of its own is made of, that a text may
+/// end with after the letter a joiner goes after (`joinedText`): the
+/// soft hyphen, the zero width space, the marks and controls of
+/// direction, the word joiner and its kin, the byte order mark.
+fn endControl(char: u32) bool {
+    return switch (char) {
+        0xAD, 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF => true,
+        else => false,
+    };
+}
+
 pub const FragmentKind = enum(u8) {
     /// A piece of text: `start` to `end` of the text.
     text,
@@ -991,6 +1159,22 @@ pub const Fragment = struct {
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,
+    /// A piece of text whose first letter joins the letter before it,
+    /// and whose last joins the one after it, in a script whose letters
+    /// join (`line.joinsOf`): measured and drawn with a zero width
+    /// joiner on that side, so its letters keep their joined forms where
+    /// an inline box's edge, a line's end or `::first-letter` cuts a
+    /// word (since 1.57).
+    join_before: bool = false,
+    join_after: bool = false,
+    /// How many bytes of the block's text before a piece of text and
+    /// after it, on its line, it is shaped with (`line.Around`): the
+    /// letters of its word in the texts beside it that one run of
+    /// shaping takes in, as Blink shapes a run of text that an inline
+    /// box's edge cuts - kerned and joined across the edge. A side shaped
+    /// so needs no joiner (since 1.57).
+    around_before: u8 = 0,
+    around_after: u8 = 0,
     /// A text set down a column (row 17's part C2, since 1.29): the
     /// `seam.Orientation` it is set in, once its block's lines are put
     /// back (`frame.zig`); 0 for a text across. Its `x` and `width` are
@@ -1047,7 +1231,18 @@ pub const Cell = struct {
     /// left of it is cut off.
     clipped: bool = false,
     border: Sides = .{ 0, 0, 0, 0 },
+    /// How far its `vertical-align` (`middle`, `bottom`) put what it
+    /// holds down in it: taken back where the columns break its row, as
+    /// Chrome 158 aligns nothing in a row it breaks (since 1.57).
+    aligned: i32 = 0,
 };
+
+/// How the columns break a table at the line between two rows
+/// (`Grid.parted`; since 1.57): not there, there, or there with a cell
+/// spanning rows across it - its collapsed borders then not painted
+/// again atop the next piece, as Chrome 158 paints a row it takes for
+/// broken.
+pub const Parted = enum(u8) { no, yes, spanned };
 
 /// A border as the collapsing border model has it: its width in 64ths,
 /// its style and its colour, 0xAARRGGBB.
@@ -1079,6 +1274,14 @@ pub const Grid = struct {
     /// Each column's column box and column group box, where it has them.
     column_box: []?*Box = &.{},
     column_group: []?*Box = &.{},
+    /// Each row's box, as laid out - none once the grid is turned onto
+    /// the physical frame (`frame.zig`): where the columns break the
+    /// table, its rows are found again where they were pushed
+    /// (`columns.zig`; since 1.57).
+    row_box: []?*Box = &.{},
+    /// Where the columns break the table between two rows: `parted[r]`
+    /// the line above row `r` (since 1.57), none where it is not broken.
+    parted: []Parted = &.{},
     /// The borders collapsed: `across[r * columns + c]` the one above
     /// row `r` in column `c` (`rows + 1` rows of them), `down[r *
     /// (columns + 1) + c]` the one left of column `c` in row `r`.

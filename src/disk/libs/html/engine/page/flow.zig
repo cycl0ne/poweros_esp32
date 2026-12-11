@@ -42,6 +42,14 @@
 //! file's - may have a ratio and no size, or a side alone. Its
 //! `aspect-ratio`, where not `auto`, is its ratio in place of its own.
 //!
+//! **A drawn `<foreignObject>`** (since 1.59), a child of its `<svg>`'s
+//! replaced box, is laid out once the page is placed, its svg's size
+//! known (`layOutForeigns`): its border box its `width` by `height` in
+//! user units, a flow root at the svg's content box's corner, what it
+//! holds in its own frame; the svg's viewBox and the transforms that
+//! draw it elsewhere are its matrix (`svg_space.place`), which layout
+//! never sees. What it holds reaches nowhere past its svg.
+//!
 //! **Kept for the layout**, as Blink keeps its layout results and
 //! `MinMaxSizes`: a flex or grid item's last layout (`Box.laid`), given
 //! again where it is laid out once more within the same; and each box's
@@ -86,6 +94,7 @@ const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 const columns = @import("columns.zig");
 const frame_mod = @import("frame.zig");
 const math_layout = @import("math/layout.zig");
+const svg_space = @import("svg_space.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -144,6 +153,9 @@ pub const Layout = struct {
     /// The boxes positioned absolutely put aside until their containing
     /// blocks are laid out (`position.zig`).
     waiting: memory_mod.List(position.Waiting) = .{},
+    /// The lines `-webkit-line-clamp` counts while the block it clamps
+    /// is laid out (`WebkitClamp`, since 1.56).
+    webkit_clamp: WebkitClamp = .{},
     /// The viewport, in 64ths: the initial containing block, and what
     /// a box `fixed` is positioned in.
     viewport_width: i32 = 0,
@@ -196,6 +208,10 @@ pub const Layout = struct {
     /// (`math/layout.zig`, since 1.53).
     math_target: math_layout.Stretch = .{},
     math_italic: math_layout.Italic = .{},
+    /// The `<svg>`s laid out that hold drawn `<foreignObject>`s, whose
+    /// boxes are laid out once all is placed (`layOutForeigns`, since
+    /// 1.59) - an svg laid out more than once maybe in it more than once.
+    foreigns: memory_mod.List(*Box) = .{},
 
     pub const Crossing = struct {
         box: ?*const Box = null,
@@ -213,6 +229,7 @@ pub const Layout = struct {
         l.variants.deinit(l.memory);
         l.waiting.deinit(l.memory);
         l.frames.deinit(l.memory);
+        l.foreigns.deinit(l.memory);
     }
 
     /// Stopped where the program asked (`AbortLayout`): before each
@@ -454,6 +471,8 @@ pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
             const m = e.margin[side];
             box.margin[side] = if (m.kind == .length_percentage) l.length(m.value, cb_width) else 0;
         }
+        // A checkbox or a radio button the system draws has no padding
+        // and no border in its style (`Builder.checkStyle`).
     }
     // A table's parts take their own of the style.
     switch (box.part) {
@@ -913,7 +932,13 @@ fn naturalOf(box: *const Box) Natural {
         // stretched, it is as wide and as high as it is stretched to, as
         // the browsers' fields are.
         if (box.style.ui.appearance != .none or box.field == .range) {
-            if (fields.naturalSize(box.field)) |size| {
+            if (fields.naturalSize(box.field)) |natural| {
+                // A range with a `<datalist>` room across it for its
+                // tick marks, as Blink's (since 1.57).
+                var size = natural;
+                if (box.field == .range) if (box.node) |node| if (fields.rangeList(node) != null) {
+                    size[1] = @max(size[1], fields.range_list_height * seam.unit);
+                };
                 // Along its own lines and across them - a range down
                 // its column in a vertical writing mode (since 1.32) -,
                 // seen in the frame it is laid out in.
@@ -1184,6 +1209,7 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     defer outside.deinit(l.memory);
     l.bfc = &outside;
     l.waiting.clear();
+    l.foreigns.clear();
     l.root = root;
     l.lead = 0;
     l.met_vertical = false;
@@ -1215,6 +1241,9 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
         l.viewport_height = height;
         try placeRoot(l, root, width, height);
     }
+    // The foreignObjects the `<svg>`s draw, now that their sizes are
+    // known.
+    try layOutForeigns(l);
     // A page whose start is at its right begins where what it draws
     // reaches leftwards.
     frame_mod.lead(l, root, principal);
@@ -1254,6 +1283,89 @@ fn placeRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     // The boxes positioned in the initial containing block, or in the
     // viewport.
     try position.layOutAtRoot(l, root);
+}
+
+/// The `<foreignObject>`s drawn by the `<svg>`s laid out (`foreigns`),
+/// each laid out once all is placed and put onto the physical frame,
+/// its svg's size known (since 1.59): those in an svg in one as they are
+/// met, its svg put among them as that one is laid out. Not in the
+/// frame of every page's layout: what places them is large.
+noinline fn layOutForeigns(l: *Layout) Error!void {
+    if (l.foreigns.len == 0) return;
+    var done: PointerMap(bool) = .{};
+    defer done.deinit(l.memory);
+    var i: usize = 0;
+    while (i < l.foreigns.len) : (i += 1) {
+        const svg = l.foreigns.items()[i];
+        if (done.get(svg) != null) continue;
+        try done.put(l.memory, svg, true);
+        var at = svg.first;
+        while (at) |fo| : (at = fo.next) {
+            if (fo.foreign != null) try layOutForeign(l, svg, fo);
+        }
+    }
+}
+
+/// A drawn `<foreignObject>`, a box of `svg`'s (`Box.foreign`), laid out
+/// as Chrome 158 lays one out (since 1.59): placed in its svg's viewport
+/// as SVG places it (`svg_space.place`) - its `width` and `height` in
+/// user units its border box's, whatever its `box-sizing`, the matrix
+/// that draws it and the viewports that cut it off kept for its
+/// painting -, and laid out at that size as a block that is a flow root,
+/// its margins, least and greatest sizes of no effect, what it holds in
+/// its own frame where its writing mode is vertical. It is at the
+/// corner of its svg's content box: what draws it elsewhere is its
+/// matrix, which layout never sees.
+fn layOutForeign(l: *Layout, svg: *Box, fo: *Box) Error!void {
+    const f = fo.foreign.?;
+    const cx = svg.border[left] +| svg.padding[left];
+    const cy = svg.border[top] +| svg.padding[top];
+    const content = [2]f32{
+        pxOf(@max(0, svg.width -| cx -| svg.border[right] -| svg.padding[right])),
+        pxOf(@max(0, svg.height -| cy -| svg.border[bottom] -| svg.padding[bottom])),
+    };
+    var clips: [svg_space.max_clips]box_mod.SvgClip = undefined;
+    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, &clips);
+    f.matrix = placed.matrix;
+    f.clips = &.{};
+    if (placed.clip_count > 0) {
+        const kept = l.pool.alloc(box_mod.SvgClip, placed.clip_count) orelse return error.OutOfMemory;
+        @memcpy(kept, clips[0..placed.clip_count]);
+        f.clips = kept;
+    }
+    // Its size as a float is a layout unit: the fraction below a 64th
+    // dropped, as Blink's `LayoutUnit` takes it.
+    const w = @max(0, seam.fromPx(placed.width));
+    const h = @max(0, seam.fromPx(placed.height));
+    resolveEdges(l, fo, w);
+    const bp_across = borderPadding(fo, left, right);
+    const bp_down = borderPadding(fo, top, bottom);
+    const cb = Containing{
+        .width = @max(w, bp_across),
+        .height = h,
+        .exact = true,
+        .forced_height = @max(0, h -| bp_down),
+        .percent_basis = w,
+        .rtl = fo.style.text.direction == .rtl,
+    };
+    if (l.vertical) {
+        // Its own frame, the page's whatever: what it holds is in its
+        // own space, as its svg draws it.
+        try frame_mod.enter(l, fo, .horizontal);
+        errdefer frame_mod.restore(l, fo);
+        _ = try layoutBlock(l, fo, cb);
+        try frame_mod.settleRoot(l, fo, .horizontal, fo.width, fo.height);
+    } else {
+        _ = try layoutBlock(l, fo, cb);
+    }
+    fo.x = cx;
+    fo.y = cy;
+    fo.margin = .{ 0, 0, 0, 0 };
+}
+
+/// A length in 64ths in CSS pixels.
+fn pxOf(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(seam.unit));
 }
 
 /// A block laid out in `cb`: its edges, width, children and height. Its
@@ -1403,6 +1515,7 @@ pub const Laid = struct {
         scroll: ?*box_mod.Scroll,
         sticky: ?*box_mod.Sticky,
         clamp_lines: u32,
+        clamp_mark: u32,
         clamp_ellipsis: ?[]const u8,
         multicol: ?*box_mod.Multicol,
 
@@ -1421,6 +1534,7 @@ pub const Laid = struct {
                 .scroll = b.scroll,
                 .sticky = b.sticky,
                 .clamp_lines = b.clamp_lines,
+                .clamp_mark = b.clamp_mark,
                 .clamp_ellipsis = b.clamp_ellipsis,
                 .multicol = b.multicol,
             };
@@ -1475,6 +1589,7 @@ pub const Laid = struct {
         b.scroll = e.scroll;
         b.sticky = e.sticky;
         b.clamp_lines = e.clamp_lines;
+        b.clamp_mark = e.clamp_mark;
         b.clamp_ellipsis = e.clamp_ellipsis;
         b.multicol = e.multicol;
     }
@@ -1529,6 +1644,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (cb.room) |room| _ = avoid(box, cb, room, size[0], false, bp);
         box.width = size[0] +| bp;
         height = size[1];
+        // An `<svg>` that draws foreignObjects: their boxes laid out once
+        // all is placed.
+        if (box.first != null and l.foreigns.last() != box) try l.foreigns.append(l.memory, box);
         // A flex item's, as its container sizes it: as high as its ratio
         // makes it at that width, where its style gives no height.
         if (cb.exact) {
@@ -1582,8 +1700,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         }
     }
     const bp_given = borderPadding(box, top, bottom);
-    // A replaced box's size is held in already.
-    const unsized = anonymous or replaced or cell or cb.unsized;
+    // A replaced box's size is held in already; a foreignObject's is its
+    // own, its least and greatest of no effect (since 1.59).
+    const unsized = anonymous or replaced or cell or cb.unsized or box.foreign != null;
     const least: i32 = if (unsized) 0 else specified(l, box, st.box.min_height, cb.height, bp_given, null, 0) orelse 0;
     const most: ?i32 = if (unsized or st.box.max_height.kind == .none) null else specified(l, box, st.box.max_height, cb.height, bp_given, null, 0);
 
@@ -1600,6 +1719,18 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     const waiting_mark = l.waiting.len;
     const box_bfc_x: i32 = if (flow_root) 0 else cb.bfc_x +| box.margin[left];
     const box_bfc_y: i32 = if (flow_root) 0 else cb.bfc_y;
+    // `-webkit-line-clamp` (since 1.56): a block it clamps counts the
+    // lines of those in its flow as they are laid out; a block in that
+    // flow counts its own on, one in a formatting context of its own
+    // none (`WebkitClamp`).
+    const clamp_outer = l.webkit_clamp;
+    const clamp_most = if (replaced) null else webkitClampOf(box);
+    const clamp_counts = clamp_most == null and (clamp_outer.left > 0 or clamp_outer.past) and inClampFlow(box);
+    if (clamp_most) |_| unclamp(box);
+    if (!clamp_counts) l.webkit_clamp = .{};
+    defer if (!clamp_counts) {
+        l.webkit_clamp = clamp_outer;
+    };
 
     // A scroll container's bars: where it always has them, and where its
     // gutter is kept. In a vertical frame the bar along its lines is at
@@ -1642,6 +1773,12 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         var inner_bottom = Strut{};
         box.first_baseline = null;
         box.last_baseline = null;
+        // Counted afresh where it is laid out again.
+        box.clamp_mark = std.math.maxInt(u32);
+        if (clamp_most) |n| {
+            l.webkit_clamp = .{ .container = box, .left = n };
+        } else if (clamp_counts) l.webkit_clamp = clamp_outer;
+        const clamp_start = l.webkit_clamp;
         var inner = Containing{
             .width = content_width,
             .height = if (cell) (if (cb.cell_height) |h| @max(0, h -| bp_given -| bars.h) else null) else if (height != null and definite) @max(0, height.? -| bars.h) else null,
@@ -1750,8 +1887,18 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             if (own_floats.lowest()) |low| content = @max(content, low -| box.border[top] -| box.padding[top]);
         }
         // `line-clamp`: an auto height ends with the last line it keeps.
-        if (!replaced and clampOf(box.style) != null) {
+        if (!replaced and clamp_most == null and clampOf(box.style) != null) {
             if (clamp(box)) |end| content = end -| box.border[top] -| box.padding[top];
+        }
+        // `-webkit-line-clamp` as Chrome 158 has it: where it clamps at a
+        // line of this block, or of a block in its flow, its content ends
+        // there - its margins at its end none of what is in it (since
+        // 1.56).
+        if (clamp_most != null or clamp_counts) {
+            if (webkitClamp(l, box, clamp_start, inner)) |end| {
+                content = end;
+                inner_bottom = .{};
+            }
         }
         // A field's own height: a text field of lines' rows, a list's
         // options (`fields.zig`).
@@ -1984,12 +2131,16 @@ fn clamp(box: *Box) ?i32 {
     at.block.clamp_lines = at.lines;
     at.block.clamp_ellipsis = ellipsisOf(box.style, at.block.style);
     box.flags.clamps = true;
+    // Its last baseline the last line's it keeps, as Blink has a clamped
+    // block's (since 1.56).
+    box.last_baseline = at.baseline;
     return at.bottom;
 }
 
 /// What a clamp left from a layout before: all shown again.
 fn unclamp(box: *Box) void {
     box.clamp_lines = std.math.maxInt(u32);
+    box.clamp_mark = std.math.maxInt(u32);
     box.flags.clamps = false;
     box.clamp_ellipsis = null;
     var child = box.first;
@@ -2005,8 +2156,9 @@ const Clamper = struct {
     container: *Box,
     left: u32,
     /// The block of the last line kept, how many of its lines are, and
-    /// where the last ends, down the container's border box.
-    last: ?struct { block: *Box, lines: u32, bottom: i32 } = null,
+    /// where the last ends and its baseline is, down the container's
+    /// border box.
+    last: ?struct { block: *Box, lines: u32, bottom: i32, baseline: i32 } = null,
     /// Lines come after it: there is something to clamp.
     more: bool = false,
 
@@ -2022,7 +2174,8 @@ const Clamper = struct {
                 }
                 c.left -|= 1;
                 if (c.left > 0) continue;
-                c.last = .{ .block = box, .lines = @intCast(index +| 1), .bottom = y +| box.border[top] +| box.padding[top] +| ln.top +| ln.height };
+                const in = y +| box.border[top] +| box.padding[top] +| ln.top;
+                c.last = .{ .block = box, .lines = @intCast(index +| 1), .bottom = in +| ln.height, .baseline = in +| ln.baseline };
             }
             return;
         }
@@ -2053,6 +2206,143 @@ fn hasLines(box: *const Box) bool {
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (c.kind == .block and hasLines(c)) return true;
+    }
+    return false;
+}
+
+/// `-webkit-line-clamp` as Chrome 158 clamps, Blink's legacy line clamp
+/// (since 1.56): the lines of the blocks in the flow of the block it
+/// clamps counted as they are laid out, in order. The block holding the
+/// line it clamps at ends there - an `auto` height as high as that
+/// line's bottom, with its end padding and border -, and so does each
+/// block it is in, up to the one clamping, which is as high as that
+/// makes it; what is in them has no margin at their end. That line ends
+/// with an ellipsis where anything in the flow comes after it, else
+/// nothing is clamped. What comes after is laid out as it follows - in
+/// that block, below the block that ends there - and is drawn, found and
+/// scrolled to as anything is, past the clamping block's end but where
+/// that cuts what it holds off (`line-clamp`, `clamp`, hides it); a
+/// block in the flow laid out after that line ends with the first line
+/// or block in its flow, as Blink has every block past the clamp.
+pub const WebkitClamp = struct {
+    /// The block clamping; null where none counts lines.
+    container: ?*Box = null,
+    /// Lines left to count, the one it clamps at with them: 0 once that
+    /// is met.
+    left: u32 = 0,
+    /// The block whose line it clamps at, once met: null where nothing
+    /// in the flow comes after that line.
+    at: ?*Box = null,
+    /// Past that line: what is laid out now comes after it.
+    past: bool = false,
+};
+
+/// How many lines `-webkit-line-clamp` keeps of a block it clamps as
+/// Chrome 158 does (`WebkitClamp`); null for none: not on a vertical
+/// `-webkit-box`, nor where `clamp` passes by one - an anonymous block,
+/// a fieldset, a text field of lines -, nor on a block of columns,
+/// which `clamp` clamps.
+fn webkitClampOf(box: *const Box) ?u32 {
+    if (box.flags.anonymous or box.flags.multicol or box.field == .textarea) return null;
+    if (box.style.layout.webkit_line_clamp == 0) return null;
+    const n = clampOf(box.style) orelse return null;
+    if (box.node) |node| {
+        if (tree.tagIn(node) == .fieldset) return null;
+    }
+    return n;
+}
+
+/// Whether a block is in the flow of the block it is in, its lines
+/// counted with those (as `Clamper` walks them): not out of the flow,
+/// nor a formatting context of its own, nor a table's part.
+fn inClampFlow(box: *const Box) bool {
+    return box.kind == .block and box.out == .none and !box.flags.flow_root and box.part == .none;
+}
+
+/// A block's part in a `-webkit-line-clamp` (`WebkitClamp`), all in it
+/// laid out (`start` the count as it began): its lines counted, and
+/// where the clamp is met on one, the ellipsis put there and its last
+/// baseline that line's; or, met in a block in its flow, its last
+/// baseline that of its child holding that. Where its content then
+/// ends, down its content box - for one past the clamp, after the first
+/// line or block in its flow -; null where it is not clamped in it.
+fn webkitClamp(l: *Layout, box: *Box, start: WebkitClamp, inner: Containing) ?i32 {
+    const c = &l.webkit_clamp;
+    const container = c.container orelse return null;
+    const inset = box.border[top] +| box.padding[top];
+    if (start.past) {
+        if (box.lines) |ls| {
+            for (ls.lines) |ln| {
+                if (ln.height > 0) return ln.top +| ln.height;
+            }
+            return null;
+        }
+        var child = box.first;
+        while (child) |ch| : (child = ch.next) {
+            if (ch.out == .none) return flowTop(l, ch, inner) +| ch.height -| inset;
+        }
+        return null;
+    }
+    if (start.left == 0) return null;
+    if (box.lines) |ls| {
+        // A line of nothing but empty inline boxes is none, as `clamp`
+        // counts them.
+        for (ls.lines, 0..) |ln, index| {
+            if (ln.height == 0) continue;
+            c.left -|= 1;
+            if (c.left > 0) continue;
+            if (!flowsOn(box, ls, index, container)) return null;
+            c.at = box;
+            c.past = true;
+            box.clamp_mark = @intCast(index +| 1);
+            box.clamp_ellipsis = ellipsisOf(container.style, box.style);
+            box.last_baseline = inset +| ln.top +| ln.baseline;
+            return ln.top +| ln.height;
+        }
+        return null;
+    }
+    const at = c.at orelse return null;
+    var child = at;
+    while (child.parent) |p| : (child = p) {
+        if (p == box) break;
+    } else return null;
+    const y = flowTop(l, child, inner);
+    if (child.last_baseline) |b| box.last_baseline = y +| b;
+    return y +| child.height -| inset;
+}
+
+/// Where a block laid out in its parent's flow (`inner` the parent's
+/// content box) was put down its parent's border box by
+/// `layoutChildren`, before it was moved where it is positioned
+/// relatively - or the inline boxes it was put out of are.
+fn flowTop(l: *Layout, c: *const Box, inner: Containing) i32 {
+    var y = c.y;
+    if (c.flags.positioned and c.style.layout.position == .relative) y -|= position.relative(l, c, inner.width, inner.height, inner.rtl)[1];
+    var split = c.split_from;
+    while (split) |ib| : (split = ib.parent) {
+        if (ib.kind != .@"inline") break;
+        if (!ib.flags.positioned or ib.style.layout.position != .relative) continue;
+        y -|= position.relative(l, ib, inner.width, inner.height, inner.rtl)[1];
+    }
+    return y;
+}
+
+/// Whether anything in the flow comes after line `index` of a block's
+/// lines, up to the end of the block clamping (`container`): a line with
+/// something on it, or a box in the flow after the block or after one
+/// it is in - an empty one too, as Chrome 158 has it -, not a float nor
+/// one positioned absolutely.
+fn flowsOn(box: *const Box, ls: *const box_mod.Lines, index: usize, container: *const Box) bool {
+    for (ls.lines[index +| 1..]) |ln| {
+        if (ln.height > 0) return true;
+    }
+    var b = box;
+    while (b != container) {
+        var after = b.next;
+        while (after) |s| : (after = s.next) {
+            if (s.out == .none) return true;
+        }
+        b = b.parent orelse return false;
     }
     return false;
 }
@@ -2221,6 +2511,9 @@ fn reachChild(c: *const Box, x: i32, y: i32, reach: *[2]i32) void {
         return;
     }
     if (c.out == .fixed) return;
+    // What a foreignObject holds is drawn in its svg, a picture, which
+    // holds what it draws (since 1.59).
+    if (c.foreign != null) return;
     reachOf(c, x +| c.x, y +| c.y, reach, false);
 }
 
@@ -2266,7 +2559,7 @@ fn leftmostInside(box: *const Box, x: i32, least: i32) i32 {
         switch (c.kind) {
             .text, .line_break => {},
             .@"inline" => most_left = leftmostInside(c, x, most_left),
-            .block, .inline_block => if (c.out != .fixed and !(c.flags.legend and box.flags.scrolls)) {
+            .block, .inline_block => if (c.out != .fixed and c.foreign == null and !(c.flags.legend and box.flags.scrolls)) {
                 most_left = leftmostOf(c, x +| c.x, most_left);
                 // A flex or a grid container's item with its margin.
                 if (c.out == .none and box_mod.holdsItems(box)) most_left = @min(most_left, x +| c.x -| c.margin[left]);
@@ -2459,6 +2752,8 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         }
         const floats_mark = l.bfc.mark();
         const waiting_mark = l.waiting.len;
+        // The lines a `-webkit-line-clamp` counted before it.
+        const clamp_was = l.webkit_clamp;
         var o = try layoutBlock(l, c, cb);
         // Floats placed inside one its margins collapse through, at the
         // top: adjoining still.
@@ -2474,6 +2769,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
             if (moved) {
                 l.bfc.reset(floats_mark);
                 l.waiting.len = waiting_mark;
+                l.webkit_clamp = clamp_was;
                 cb.bfc_y = inner.bfc_y +| at;
                 cb.strut = if (cleared) .{} else pending;
                 o = try layoutBlock(l, c, cb);
@@ -2491,7 +2787,14 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         if (parent.first_baseline == null) {
             if (c.first_baseline) |b| parent.first_baseline = c.y +| b;
         }
-        if (c.last_baseline) |b| parent.last_baseline = c.y +| b;
+        // A scroll container's last baseline its bottom margin edge,
+        // as Blink makes an inline block's baseline of one in it
+        // (`UseBlockEndMarginEdgeForInlineBlockBaseline`; since 1.56) -
+        // none of an orthogonal flow's, nor of a picture, which scrolls
+        // nothing: an `<svg>` whose overflow is `hidden` (since 1.59).
+        if (c.field == .none and !c.flags.replaced and c.frame.vertical() == parent.frame.vertical() and (box_mod.scrollsAlong(c.style.box.overflow_x) or box_mod.scrollsAlong(c.style.box.overflow_y))) {
+            parent.last_baseline = c.y +| c.height +| c.margin[bottom];
+        } else if (c.last_baseline) |b| parent.last_baseline = c.y +| b;
         // Moved where it is positioned relatively, after all is placed -
         // and with the inline boxes it was put out of (CSS 2's 9.2.1.1).
         if (c.flags.positioned and c.style.layout.position == .relative) {
@@ -2883,8 +3186,10 @@ fn columned(l: *Layout, box: *const Box, s: Sizes) Sizes {
 }
 
 /// What a multi-column container's flow takes (`layoutFlow`): its
-/// height from its content box's top, and whether it holds nothing.
-pub const Flowed = struct { height: i32 = 0, empty: bool = true };
+/// height from its content box's top, and whether it holds nothing;
+/// `trailing` of the height the margins at its end, collapsed, where
+/// they add to it (since 1.57).
+pub const Flowed = struct { height: i32 = 0, empty: bool = true, trailing: i32 = 0 };
 
 /// A multi-column container's content laid out as one flow in `inner`,
 /// as wide as a column (`columns.zig`): its lines, or its children with
@@ -2899,7 +3204,8 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
     }
     if (box.first == null) return .{};
     const r = try layoutChildren(l, box, inner, false);
-    return .{ .height = r.height +| r.bottom.sum(), .empty = r.through };
+    const end = r.bottom.sum();
+    return .{ .height = r.height +| end, .empty = r.through, .trailing = @max(0, end) };
 }
 
 /// A field's own width, its content box's (`fields.zig`): `size`

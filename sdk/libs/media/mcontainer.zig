@@ -75,8 +75,11 @@ pub fn kindBit(kind: u32) u32 {
 }
 
 /// `MediaContainerFile.layout`: which layout the file has. Raised whenever
-/// the structures here change.
-pub const MCONTAINER_LAYOUT: u32 = 3;
+/// the structures here change: 3 since media 1.13, which added writing
+/// (`MediaContainerWriter`, `ResidentMContainer.writes`); 4 since media
+/// 1.14, which added the bytes in memory (`MediaContainerFile.memory` and
+/// `memory_size`, after the fields layout 3 has).
+pub const MCONTAINER_LAYOUT: u32 = 4;
 
 /// The most tracks a file's are read of; past them, tracks are passed
 /// over.
@@ -162,6 +165,11 @@ pub const MediaContainerFile = extern struct {
     /// what the module made of the file.
     module: ?*exec.Library,
     state: ?*anyopaque,
+    /// The program's bytes in memory (`MDA_Memory`, SINCE media 1.14;
+    /// layout 4), `memory_size` of them, read where they lie; null for
+    /// another source.
+    memory: ?[*]const u8,
+    memory_size: u64 align(4),
 };
 
 /// A track being written, as the library and its module share it.

@@ -459,7 +459,7 @@ pub fn seek(stream: *Stream, a: *Aac, frame: u32) i32 {
         a.noise = .{};
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     var offset: u64 = 0;
     if (frame != 0 and a.frame_bytes != 0) offset = @as(u64, frame) / frame_samples * a.frame_bytes;
     if (stream.has_end and stream.end > a.first_frame) offset = @min(offset, stream.end - a.first_frame);

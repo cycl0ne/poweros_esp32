@@ -3,8 +3,9 @@
 //! and WebM - opened, their tracks listed and each track's packets handed
 //! out as they are coded, for a decoder; on the disk in LIBS:.
 //!
-//! A program opens a file (OpenMedia) by its name, a file it has open, or
-//! a function of its own that hands the bytes over; the library finds out
+//! A program opens a file (OpenMedia) by its name, a file it has open,
+//! bytes it holds in memory (SINCE 1.14), or a function of its own that
+//! hands the bytes over; the library finds out
 //! what it is by its first bytes and reads its index - an MP4's `moov`,
 //! whole, into memory (`mp4/`: the boxes, the tracks and their sample
 //! tables, the tags). Each track then has a cursor of its own

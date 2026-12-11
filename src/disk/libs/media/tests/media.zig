@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! media.library's host tests: the library made from its ROM tag on the
-//! ROM's exec, utility and dos; files on a RAM disk, and bytes handed over
-//! by a read function.
+//! ROM's exec, utility and dos; files on a RAM disk, bytes handed over
+//! by a read function, and bytes in memory (`MDA_Memory`).
 //!
 //! `film.mp4` is 0.8 s made with ffmpeg, its index first (faststart): a
 //! picture of 64x48 at 25 frames a second in H.264 (libx264, Main, two
@@ -16,7 +16,9 @@
 //! Matroska - the same packets, times in milliseconds, the encoder's
 //! priming as the sound's CodecDelay, CRCs in the elements, its cues and
 //! its chapters; and `Maker` builds a Matroska file by hand for what
-//! ffmpeg does not write.
+//! ffmpeg does not write. `clip.webm` (videocodec.library's) is a second
+//! of VP8 at 64x48, 10 a second, a key frame every 5, with Opus mono at
+//! 48 kHz: a WebM as ffmpeg writes one, its cues behind the clusters.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -46,6 +48,7 @@ test {
 pub const film_mp4 = @embedFile("film.mp4");
 const tail_m4a = @embedFile("tail.m4a");
 pub const film_mkv = @embedFile("film.mkv");
+const clip_webm = @embedFile("../../videocodec/tests/clip.webm");
 /// When film.mkv's blocks of sound are due, in milliseconds - ffmpeg's
 /// rounding of the MP4's times, the priming's 23 added.
 const sound_ms = [_]i64{ 0, 23, 46, 69, 93, 116, 139, 162, 186, 209, 232, 255, 278, 302, 325, 348, 371, 395, 418, 441, 464, 487, 511, 534, 557, 580, 603, 627, 650, 673, 696, 720, 743, 766, 789, 812 };
@@ -426,6 +429,146 @@ test "an index after the packets: read from a file, refused through a read funct
     try testing.expectEqual(media.MERR_OPEN, err);
     try testing.expect(mb.OpenMedia(null, &err) == null);
     try testing.expectEqual(media.MERR_OPEN, err);
+}
+
+// --- bytes in memory (SINCE 1.13) -------------------------------------------------
+
+/// A file opened on bytes in memory, read where they lie.
+fn openBytes(mb: *MediaBase, bytes: []const u8, err: *i32) ?*media.MediaFile {
+    return mb.OpenMedia(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Memory, .data = @intFromPtr(bytes.ptr) },
+        .{ .tag = media.MDA_MemorySize, .data = bytes.len },
+        .{ .tag = media.MDA_KeepPicture, .data = 1 },
+        .{},
+    }, err);
+}
+
+/// The next packet of `track` read from both files: the same answer, and
+/// a packet of the same bytes, times and flags. False at the end of both.
+fn expectSamePacket(mb: *MediaBase, a: *media.MediaFile, b: *media.MediaFile, track: u32) !bool {
+    var one: media.MediaPacket = .{};
+    var two: media.MediaPacket = .{};
+    const got = mb.ReadMediaPacket(a, track, &one);
+    try testing.expectEqual(got, mb.ReadMediaPacket(b, track, &two));
+    if (got != media.MERR_OK) return false;
+    try testing.expectEqual(one.size, two.size);
+    try testing.expectEqual(one.flags, two.flags);
+    try testing.expectEqual(one.pts, two.pts);
+    try testing.expectEqual(one.dts, two.dts);
+    try testing.expectEqual(one.duration, two.duration);
+    try testing.expectEqual(one.index, two.index);
+    try testing.expectEqual(one.ticks, two.ticks);
+    try testing.expectEqual(one.padding_ns, two.padding_ns);
+    try testing.expectEqualSlices(u8, one.data.?[0..one.size], two.data.?[0..two.size]);
+    return true;
+}
+
+/// `bytes` as a file on the disk and as bytes in memory, side by side:
+/// the same file, every track; every packet of each the same, the tracks
+/// read in turn as a player reads a film's pictures and its sound; and
+/// each track moved to its middle, its end and its start alike. How many
+/// packets there were.
+fn expectSameAsFile(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !u32 {
+    const mb = rig.mb;
+    try rig.write(name, bytes);
+    var err: i32 = -1;
+    const from_file = openFile(mb, name, &err) orelse return error.NoFile;
+    defer mb.CloseMedia(from_file);
+    err = -1;
+    const from_memory = openBytes(mb, bytes, &err) orelse return error.NoMemoryFile;
+    defer mb.CloseMedia(from_memory);
+    try testing.expectEqual(media.MERR_OK, err);
+
+    var file_info: media.MediaInfo = .{};
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(from_file, &file_info);
+    mb.GetMediaInfo(from_memory, &info);
+    try testing.expectEqual(@as(u32, 1), info.seekable);
+    try testing.expectEqualSlices(u8, std.mem.asBytes(&file_info), std.mem.asBytes(&info));
+    var title_file: [*:0]const u8 = "";
+    var title: [*:0]const u8 = "";
+    _ = mb.GetMediaAttrs(from_file, &[_]utility.TagItem{ .{ .tag = media.MDA_Title, .data = @intFromPtr(&title_file) }, .{} });
+    _ = mb.GetMediaAttrs(from_memory, &[_]utility.TagItem{ .{ .tag = media.MDA_Title, .data = @intFromPtr(&title) }, .{} });
+    try testing.expectEqualStrings(std.mem.span(title_file), std.mem.span(title));
+
+    for (0..info.tracks) |n| {
+        var one: media.MediaTrack = .{};
+        var two: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(from_file, @intCast(n), &one));
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(from_memory, @intCast(n), &two));
+        try testing.expectEqual(one.config_size, two.config_size);
+        if (one.config) |setup| try testing.expectEqualSlices(u8, setup[0..one.config_size], two.config.?[0..two.config_size]);
+        one.config = null;
+        two.config = null;
+        try testing.expectEqualSlices(u8, std.mem.asBytes(&one), std.mem.asBytes(&two));
+    }
+
+    var packets: u32 = 0;
+    var going = true;
+    while (going) {
+        going = false;
+        for (0..info.tracks) |n| {
+            if (try expectSamePacket(mb, from_file, from_memory, @intCast(n))) {
+                packets += 1;
+                going = true;
+            }
+        }
+    }
+    for (0..info.tracks) |n| {
+        const track: u32 = @intCast(n);
+        for ([_]i64{ @intCast(info.duration / 2), @intCast(info.duration), 0 }) |time| {
+            const moved = mb.SeekMedia(from_file, track, time);
+            try testing.expectEqual(moved, mb.SeekMedia(from_memory, track, time));
+            if (moved != media.MERR_OK) continue;
+            for (0..3) |_| _ = try expectSamePacket(mb, from_file, from_memory, track);
+        }
+    }
+    return packets;
+}
+
+test "bytes in memory: an MP4, one with its index behind its packets, Matroska and WebM read where they lie - as from the file, seeks and all" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    // film.mp4's 20 pictures and 36 pieces of sound; its chapter track's
+    // two.
+    try testing.expectEqual(@as(u32, 20 + 36 + 2), try expectSameAsFile(&rig, "WORK:film.mp4", film_mp4));
+    // Refused through a read function, read from memory as from a file.
+    try testing.expectEqual(@as(u32, 6), try expectSameAsFile(&rig, "WORK:tail.m4a", tail_m4a));
+    try testing.expectEqual(@as(u32, 20 + 36), try expectSameAsFile(&rig, "WORK:film.mkv", film_mkv));
+    // Ten pictures; Opus's 20 ms packets for a second and a bit.
+    try testing.expectEqual(@as(u32, 10 + 51), try expectSameAsFile(&rig, "WORK:clip.webm", clip_webm));
+
+    const mb = rig.mb;
+    var err: i32 = -1;
+    const film = openBytes(mb, clip_webm, &err) orelse return error.NoFile;
+    defer mb.CloseMedia(film);
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(film, &info);
+    try testing.expectEqual(media.MEDIA_MKV, info.kind);
+    var picture: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, info.video, &picture));
+    try testing.expectEqual(media.MCODEC_VP8, picture.codec);
+    try testing.expectEqual(@as(u32, 64), picture.width);
+    var sound: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, info.audio, &sound));
+    try testing.expectEqual(media.MCODEC_OPUS, sound.codec);
+    // A seek lands on the key frame at or before the time, as a file's.
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(media.MERR_OK, mb.SeekMedia(film, info.video, 700_000));
+    try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, info.video, &packet));
+    try testing.expectEqual(@as(i64, 500_000), packet.pts);
+    try testing.expect(packet.flags & media.MPKT_KEY != 0);
+
+    // No bytes: no source.
+    try testing.expect(mb.OpenMedia(&[_]utility.TagItem{ .{ .tag = media.MDA_MemorySize, .data = 100 }, .{} }, &err) == null);
+    try testing.expectEqual(media.MERR_OPEN, err);
+    // Bytes that are not a container.
+    try testing.expect(openBytes(mb, "ID3\x03\x00\x00\x00\x00\x00\x00 not a film at all", &err) == null);
+    try testing.expectEqual(media.MERR_UNKNOWN, err);
+    // Cut short: the index is not all there.
+    try testing.expect(openBytes(mb, film_mp4[0 .. film_mp4.len / 8], &err) == null);
+    try testing.expect(err != media.MERR_OK);
 }
 
 // --- Matroska ---------------------------------------------------------------------
@@ -1186,6 +1329,14 @@ test "two modules for one kind: the one that refuses gives way to the next, whic
     try testing.expect(openMemory(mb, &memory, &err) == null);
     try testing.expectEqual(media.MERR_UNSUPPORTED, err);
     try testing.expectEqual(@as(u32, 2), container_modules.refused());
+
+    // Bytes in memory are read again, as a file is (SINCE 1.13).
+    const again = openBytes(mb, film_mp4, &err) orelse return error.NoFile;
+    try testing.expectEqual(@as(u32, 3), container_modules.refused());
+    mb.GetMediaInfo(again, &info);
+    try testing.expectEqual(@as(u32, 3), info.tracks);
+    try testing.expectEqualStrings("Trip", textOf(&info.title));
+    mb.CloseMedia(again);
 }
 
 test "a container module refuses a file of another layout" {

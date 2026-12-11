@@ -66,9 +66,14 @@ const Rect = struct { x: f32, y: f32, width: f32, height: f32 };
 
 /// A path to move along: SVG path data, closed or not, measured by the
 /// host; or a closed one of lines and arcs of ellipses, measured here.
+/// Built in place by those that make it (`shapeOutline`, `svgOutline`):
+/// 2 KB of pieces, not answered by value - each answer was another 2 KB
+/// on the stack of `offsetOf` (since 1.57).
 const Outline = union(enum) {
-    data: struct { text: []const u8, closed: bool },
+    data: Data,
     pieces: Pieces,
+
+    const Data = struct { text: []const u8, closed: bool };
 };
 
 /// A line from `a` to `b`, or an arc of the ellipse round `a` with the
@@ -222,24 +227,25 @@ pub fn offsetOf(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, origin: [2
             // From the box's corner but for `url()`'s, from the
             // reference box's.
             var from = [2]f32{ 0, 0 };
-            const outline: Outline = switch (op.kind) {
-                .url => blk: {
+            var outline: Outline = undefined;
+            switch (op.kind) {
+                .url => {
                     const element = elementOf(box, op.url) orelse return null;
                     // What is no SVG shape is as `path("m 0 0")`.
-                    const shape = svgOutline(element, &room) orelse break :blk .{ .data = .{ .text = "M 0 0", .closed = false } };
-                    from = .{ reference.x, reference.y };
-                    break :blk shape;
+                    if (svgOutline(element, &room, &outline)) {
+                        from = .{ reference.x, reference.y };
+                    } else outline = .{ .data = .{ .text = "M 0 0", .closed = false } };
                 },
-                .shape => blk: {
+                .shape => {
                     if (op.shape.kind == .path) {
                         const text = mem.span(op.shape.path orelse return null);
-                        break :blk .{ .data = .{ .text = text, .closed = isClosed(text) } };
-                    }
-                    if (op.shape.kind == .shape) break :blk commandsOutline(l, op.shape, reference, &room) orelse return null;
-                    break :blk shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, &room) orelse return null;
+                        outline = .{ .data = .{ .text = text, .closed = isClosed(text) } };
+                    } else if (op.shape.kind == .shape) {
+                        outline = .{ .data = commandsOutline(l, op.shape, reference, &room) orelse return null };
+                    } else if (!shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, &room, &outline)) return null;
                 },
-                else => shapeOutline(l, box, .{ .kind = .box }, op.box, ref, &room) orelse return null,
-            };
+                else => if (!shapeOutline(l, box, .{ .kind = .box }, op.box, ref, &room, &outline)) return null,
+            }
             const found = switch (outline) {
                 .data => |d| measure(l, paths orelse return null, d.text, e.offset_distance, d.closed) orelse return null,
                 .pieces => |*ps| ps.placeAlong(l, e.offset_distance),
@@ -364,10 +370,10 @@ fn shapeAt(box: *const Box, so: css.ShapeOutside, r: Rect) css.ShapeOutside {
     return placed;
 }
 
-/// A basic shape `so` - or a box alone - laid on the reference box, as
-/// SVG path data in pixels from the box's border box's corner, into
-/// `room`.
-fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, which_given: css.GeometryBox, ref: Reference, room: []u8) ?Outline {
+/// A basic shape `so` - or a box alone - laid on the reference box, in
+/// `into`: as pieces, or as SVG path data in pixels from the box's
+/// border box's corner, into `room`; false where it has none.
+fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, which_given: css.GeometryBox, ref: Reference, room: []u8, into: *Outline) bool {
     const which: css.ShapeBox = switch (which_given) {
         .padding_box => .padding_box,
         .content_box, .fill_box => .content_box,
@@ -389,8 +395,9 @@ fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, wh
         stand.height = @intFromFloat(@round(r.height * seam.unit));
         break :blk shape_mod.shapeOf(l, &stand, so, .border_box, @intFromFloat(@round(r.x * seam.unit)), @intFromFloat(@round(r.y * seam.unit)));
     };
-    const s = found orelse return null;
-    var ps = Pieces{};
+    const s = found orelse return false;
+    into.* = .{ .pieces = .{} };
+    const ps = &into.pieces;
     switch (s.kind) {
         .rect => {
             const x0 = toPx(s.rect[0]);
@@ -428,7 +435,8 @@ fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, wh
                 var out = Writer{ .room = room };
                 for (s.points, 0..) |q, i| out.print("{s} {d} {d} ", .{ if (i == 0) "M" else "L", toPx(q[0]), toPx(q[1]) });
                 out.print("Z", .{});
-                return .{ .data = .{ .text = out.written() orelse return null, .closed = true } };
+                into.* = .{ .data = .{ .text = out.written() orelse return false, .closed = true } };
+                return true;
             }
             for (s.points, 0..) |q, i| {
                 const next = s.points[(i + 1) % s.points.len];
@@ -436,13 +444,13 @@ fn shapeOutline(l: *flow.Layout, box: *const Box, so_given: css.ShapeOutside, wh
             }
         },
     }
-    return .{ .pieces = ps };
+    return true;
 }
 
 /// `shape()`'s commands as SVG path data, its points in the reference
 /// box `r` - across of its width, down of its height -, `to` from its
 /// corner, `by` from where the last ended.
-fn commandsOutline(l: *flow.Layout, so: css.ShapeOutside, r: Rect, room: []u8) ?Outline {
+fn commandsOutline(l: *flow.Layout, so: css.ShapeOutside, r: Rect, room: []u8) ?Outline.Data {
     const commands = (so.commands orelse return null)[0..so.command_count];
     const w: i32 = @intFromFloat(@round(r.width * seam.unit));
     const h: i32 = @intFromFloat(@round(r.height * seam.unit));
@@ -513,7 +521,7 @@ fn commandsOutline(l: *flow.Layout, so: css.ShapeOutside, r: Rect, room: []u8) ?
         }
         at = to;
     }
-    return .{ .data = .{ .text = out.written() orelse return null, .closed = closed } };
+    return .{ .text = out.written() orelse return null, .closed = closed };
 }
 
 /// Path data written into a room of the caller's; nothing where it does
@@ -554,20 +562,22 @@ fn elementOf(box: *const Box, url: ?[*:0]const u8) ?*const Node {
     return tree.findId(root, address[1..]);
 }
 
-/// An SVG shape element's outline, in its own units taken as pixels.
-fn svgOutline(n: *const Node, room: []u8) ?Outline {
-    if (n.space != tree.NS_SVG) return null;
-    const name = mem.span(n.name orelse return null);
+/// An SVG shape element's outline, in its own units taken as pixels, in
+/// `into`; false for none.
+fn svgOutline(n: *const Node, room: []u8, into: *Outline) bool {
+    if (n.space != tree.NS_SVG) return false;
+    const name = mem.span(n.name orelse return false);
     var out = Writer{ .room = room };
     var closed = true;
     if (mem.eql(u8, name, "path")) {
-        const d = tree.attributeValue(n, "d") orelse return null;
-        return .{ .data = .{ .text = d, .closed = isClosed(d) } };
+        const d = tree.attributeValue(n, "d") orelse return false;
+        into.* = .{ .data = .{ .text = d, .closed = isClosed(d) } };
+        return true;
     } else if (mem.eql(u8, name, "line")) {
         closed = false;
         out.print("M {d} {d} L {d} {d}", .{ number(n, "x1"), number(n, "y1"), number(n, "x2"), number(n, "y2") });
     } else if (mem.eql(u8, name, "polyline") or mem.eql(u8, name, "polygon")) {
-        const points = tree.attributeValue(n, "points") orelse return null;
+        const points = tree.attributeValue(n, "points") orelse return false;
         closed = name.len == "polygon".len;
         out.print("M {s}", .{points});
         if (closed) out.print(" Z", .{});
@@ -578,11 +588,12 @@ fn svgOutline(n: *const Node, room: []u8) ?Outline {
     } else if (mem.eql(u8, name, "circle") or mem.eql(u8, name, "ellipse")) {
         const rx = if (name.len == "circle".len) number(n, "r") else number(n, "rx");
         const ry = if (name.len == "circle".len) rx else number(n, "ry");
-        var ps = Pieces{};
-        _ = ps.add(.ellipse(.{ number(n, "cx"), number(n, "cy") }, .{ rx, ry }, 0, 2 * std.math.pi));
-        return .{ .pieces = ps };
-    } else return null;
-    return .{ .data = .{ .text = out.written() orelse return null, .closed = closed } };
+        into.* = .{ .pieces = .{} };
+        _ = into.pieces.add(.ellipse(.{ number(n, "cx"), number(n, "cy") }, .{ rx, ry }, 0, 2 * std.math.pi));
+        return true;
+    } else return false;
+    into.* = .{ .data = .{ .text = out.written() orelse return false, .closed = closed } };
+    return true;
 }
 
 /// An attribute's number, 0 where it has none.

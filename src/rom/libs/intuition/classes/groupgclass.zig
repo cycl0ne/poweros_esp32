@@ -30,6 +30,17 @@
 //! first and then says whether the point is its own: a press there is
 //! then its own, reported in its name, and not the last member's.
 //!
+//! **A member with the input keeps it while the pointer moves on.** From
+//! the `GM_GOACTIVE` a member takes to the `GM_GOINACTIVE` that ends it,
+//! a hit test names the member under the point (`memberUnder`) and leaves
+//! the one with the input as it is: intuition hit-tests as the pointer
+//! hovers from gadget to gadget while a line of text is being typed into,
+//! and a group that handed the keys to whatever the pointer passed over
+//! would give them to a member that never took them, which answers the
+//! first event by giving up - and the line is never told it lost them,
+//! so it goes on showing its cursor with nothing reaching it (since
+//! intuition 1.131).
+//!
 //! **A clip on the group is a clip on its members** (`GA_ClipRect`): set
 //! on the group, it is set on each of them, a member that joins takes the
 //! group's, and one that leaves is unclipped again.
@@ -65,9 +76,18 @@ pub const Data = extern struct {
     /// fixed few, so that a group holds what it is given and anything that
     /// can walk a list of objects can walk this one.
     members: exec.MinList = .{},
-    /// The member under the point of the last hit test, null when it was
+    /// The member with the input, while one has it (`holding`); otherwise
+    /// the member under the point of the last hit test, null when it was
     /// over none: the one that goes active.
     active: ?*Object = null,
+    /// The member under the point of the last hit test, null when it was
+    /// over none, whether or not another has the input: the one the
+    /// pointer hovers.
+    under: ?*Object = null,
+    /// A member has the input: from the `GM_GOACTIVE` it took to the
+    /// `GM_GOINACTIVE` that ends it. A hit test meanwhile leaves `active`.
+    holding: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
 };
 
 /// Each member in turn.
@@ -110,11 +130,23 @@ pub fn memberList(ib: *IntuitionBase, o: *Object) ?*exec.MinList {
 
 /// The member of a group that has the input - the one under the point of
 /// the last hit test, until it is done - or null, and null for anything
-/// that is not a group.
+/// that is not a group. A hit test while a member has the input does not
+/// change it.
 pub fn activeMember(ib: *IntuitionBase, o: *Object) ?*Object {
     var cl: ?*Class = classes.objectClass(o);
     while (cl) |c| : (cl = c.super) {
         if (c == ib.group_class) return own(c, o).active;
+    }
+    return null;
+}
+
+/// The member of a group under the point of its last hit test - the one
+/// the pointer hovers, whichever member has the input - or null, and null
+/// for anything that is not a group.
+pub fn memberUnder(ib: *IntuitionBase, o: *Object) ?*Object {
+    var cl: ?*Class = classes.objectClass(o);
+    while (cl) |c| : (cl = c.super) {
+        if (c == ib.group_class) return own(c, o).under;
     }
     return null;
 }
@@ -162,14 +194,22 @@ fn clipOne(ib: *IntuitionBase, member: *Object, clip: *const graphics.Rect) void
     _ = ib.iface().SetAttrsTagList(member, &tags);
 }
 
-/// The member a point in the group is over, and the point in its own
-/// coordinates. The point comes in relative to the group. It is the
-/// member with the input from now on, and a point over none leaves none:
-/// nothing stays from an earlier hit test.
+/// The member a point in the group is over. The point comes in relative
+/// to the group. It is the member under the point from now on, and the
+/// member with the input unless one has it already; a point over none
+/// leaves none: nothing stays from an earlier hit test.
 fn propagateHit(ib: *IntuitionBase, cl: *Class, o: *Object, gi: ?*classusr.GadgetInfo, x: i32, y: i32) ?*Object {
-    const it = ib.iface();
     const p = own(cl, o);
-    p.active = null;
+    const found = memberAt(ib, p, o, gi, x, y);
+    p.under = found;
+    if (p.holding == 0) p.active = found;
+    return found;
+}
+
+/// The enabled member a point in the group is over, asked in its own
+/// coordinates; null over none, or over a disabled one.
+fn memberAt(ib: *IntuitionBase, p: *Data, o: *Object, gi: ?*classusr.GadgetInfo, x: i32, y: i32) ?*Object {
+    const it = ib.iface();
     const group = cornerOf(ib, o, gi);
     // Back to the window's coordinates, which is what a member's own left
     // and top are counted in once it has joined.
@@ -184,7 +224,6 @@ fn propagateHit(ib: *IntuitionBase, cl: *Class, o: *Object, gi: ?*classusr.Gadge
         var ht = gc.GpHitTest{ .gadget_info = gi, .mouse = .{ .x = in_x, .y = in_y } };
         if (it.SendMessage(member, @ptrCast(&ht)) == 0) continue;
         if (gadgetclass.gadgetOf(ib, member).flags & gadgetclass.GFLG_DISABLED != 0) return null;
-        p.active = member;
         return member;
     }
     return null;
@@ -305,6 +344,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 _ = it.SendMessage(member, &off);
                 _gadget.claim(ib, member, null, null);
                 if (p.active == m.object) p.active = null;
+                if (p.under == m.object) p.under = null;
                 return 1;
             }
             return 0;
@@ -401,7 +441,11 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             // Which member has the input is let go of in GM_GOINACTIVE and
             // nowhere else: that is the message telling the member it is
             // done, and it cannot be sent to a member already forgotten.
-            return it.SendMessage(member, @ptrCast(&one));
+            // Until then a hit test - the pointer hovering another member
+            // - does not change it.
+            const result = it.SendMessage(member, @ptrCast(&one));
+            if (result == gc.GMR_MEACTIVE) p.holding = 1;
+            return result;
         },
         gc.GM_HANDLEINPUT => {
             const in: *gc.GpInput = @ptrCast(@alignCast(msg));
@@ -419,6 +463,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         gc.GM_GOINACTIVE => {
             const gi: *gc.GpGoInactive = @ptrCast(@alignCast(msg));
             const p = own(cl, o.?);
+            p.holding = 0;
             const member = p.active orelse return 0;
             var one = gc.GpGoInactive{ .gadget_info = gi.gadget_info, .abort = gi.abort };
             _ = it.SendMessage(member, @ptrCast(&one));

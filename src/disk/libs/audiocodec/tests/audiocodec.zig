@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! audiocodec.library's host tests: the library made from its ROM tag on
 //! the ROM's exec, utility and dos; streams on bytes handed over by a
-//! read function, and on files on a RAM disk.
+//! read function, on files on a RAM disk, and on bytes in memory
+//! (`ACA_Memory`).
 //!
 //! `tone.mp3` is 0.3 s of a stereo tone with clicks, 128 kbit/s, with an
 //! ID3v2 tag and an Info frame (made with lame); `tone_head.raw` its first
@@ -2713,4 +2714,129 @@ test "a sound module refuses a stream of another layout" {
     try testing.expectEqual(ac.ACERR_UNSUPPORTED, module.OpenACodecTrack(&Other.stream, &track));
     // Nothing made, nothing to give back.
     module.CloseACodec(&Other.stream);
+}
+
+// --- bytes in memory (SINCE 1.18) -------------------------------------------------
+
+const clip_webm = @embedFile("../../videocodec/tests/clip.webm");
+
+fn openBytes(acb: *AudioCodecBase, bytes: []const u8, err: *i32) ?*ac.AudioStream {
+    return acb.OpenAudioStream(&[_]utility.TagItem{
+        .{ .tag = ac.ACA_Memory, .data = @intFromPtr(bytes.ptr) },
+        .{ .tag = ac.ACA_MemorySize, .data = bytes.len },
+        .{},
+    }, err);
+}
+
+/// Up to `frames` frames from each stream, as many of each and the same
+/// samples: how many frames that was, 0 at the end of both.
+fn expectSameSamples(acb: *AudioCodecBase, a: *ac.AudioStream, b: *ac.AudioStream, channels: u32, frames: u32) !u32 {
+    var one: [1000 * 2]i16 = undefined;
+    var two: [1000 * 2]i16 = undefined;
+    const got = acb.DecodeAudio(a, &one, frames);
+    try testing.expectEqual(got, acb.DecodeAudio(b, &two, frames));
+    try testing.expect(got >= 0);
+    const count: usize = @as(usize, @intCast(got)) * channels;
+    try testing.expectEqualSlices(i16, one[0..count], two[0..count]);
+    return @intCast(got);
+}
+
+/// `bytes` as a file on the disk and as bytes in memory: the same sound -
+/// its info and names, every sample - and moved to its middle and back to
+/// its start, alike again. How many frames it has.
+fn expectSameAsFile(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !u32 {
+    const acb = rig.acb;
+    try rig.write(name, &.{bytes});
+    var err: i32 = -99;
+    const from_file = openFile(acb, name, &err) orelse return error.NoStream;
+    defer acb.CloseAudioStream(from_file);
+    err = -99;
+    const from_memory = openBytes(acb, bytes, &err) orelse return error.NoStream;
+    defer acb.CloseAudioStream(from_memory);
+    try testing.expectEqual(ac.ACERR_OK, err);
+
+    var file_info: ac.AudioStreamInfo = .{};
+    var info: ac.AudioStreamInfo = .{};
+    acb.GetAudioStreamInfo(from_file, &file_info);
+    acb.GetAudioStreamInfo(from_memory, &info);
+    try testing.expectEqual(@as(u32, 1), info.seekable);
+    try testing.expectEqualSlices(u8, std.mem.asBytes(&file_info), std.mem.asBytes(&info));
+    const channels = info.channels;
+    try testing.expect(channels == 1 or channels == 2);
+
+    var total: u32 = 0;
+    while (true) {
+        const got = try expectSameSamples(acb, from_file, from_memory, channels, 1000);
+        if (got == 0) break;
+        total += got;
+    }
+    for ([_]u32{ total / 2, 0 }) |frame| {
+        const moved = acb.SeekAudio(from_file, frame);
+        try testing.expectEqual(ac.ACERR_OK, moved);
+        try testing.expectEqual(moved, acb.SeekAudio(from_memory, frame));
+        for (0..3) |_| _ = try expectSameSamples(acb, from_file, from_memory, channels, 700);
+    }
+    return total;
+}
+
+test "sound in memory, read where it lies: MP3, WAV, FLAC, Ogg Vorbis and Opus, ADTS, an MP4, Matroska, a WebM's Opus - as from the file, seeks and all" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const acb = rig.acb;
+
+    try testing.expectEqual(@as(u32, tone_frames), try expectSameAsFile(&rig, "WORK:tone.mp3", tone_mp3));
+    // An ID3v1 tag at its end: no sound, and its names count - looked at
+    // in memory as in a file.
+    const Tailed = struct {
+        var bytes: [mono_mp3.len + 128]u8 = undefined;
+    };
+    @memcpy(Tailed.bytes[0..mono_mp3.len], mono_mp3);
+    @memset(Tailed.bytes[mono_mp3.len..], 0);
+    @memcpy(Tailed.bytes[mono_mp3.len..][0..3], "TAG");
+    @memcpy(Tailed.bytes[mono_mp3.len + 3 ..][0..10], "Tail Title");
+    try testing.expectEqual(@as(u32, mono_frames), try expectSameAsFile(&rig, "WORK:mono.mp3", &Tailed.bytes));
+    var err: i32 = -99;
+    const tailed = openBytes(acb, &Tailed.bytes, &err) orelse return error.NoStream;
+    var info: ac.AudioStreamInfo = .{};
+    acb.GetAudioStreamInfo(tailed, &info);
+    try testing.expectEqualStrings("Tail Title", textOf(&info.title));
+    acb.CloseAudioStream(tailed);
+
+    const data = stereo16(1000);
+    var b: Builder = .{};
+    wavFile(&b, 1, 2, 16, "Wave", &data);
+    try testing.expectEqual(@as(u32, 1000), try expectSameAsFile(&rig, "WORK:wave.wav", b.slice()));
+    try testing.expectEqual(@as(u32, 4500), try expectSameAsFile(&rig, "WORK:lossless.flac", lossless_flac));
+    try testing.expectEqual(@as(u32, 4500), try expectSameAsFile(&rig, "WORK:lossy.ogg", lossy_ogg));
+    _ = try expectSameAsFile(&rig, "WORK:stereo.opus", stereo_opus);
+    _ = try expectSameAsFile(&rig, "WORK:low.aac", low_aac);
+    // Containers, through media.library's MDA_Memory: an MP4 - and one
+    // with its index behind its packets, which a read function cannot
+    // have - Matroska, and a WebM's Opus.
+    _ = try expectSameAsFile(&rig, "WORK:lossy.m4a", lossy_m4a);
+    _ = try expectSameAsFile(&rig, "WORK:tail.m4a", tail_m4a);
+    _ = try expectSameAsFile(&rig, "WORK:lossless.mka", lossless_mka);
+    const webm = try expectSameAsFile(&rig, "WORK:clip.webm", clip_webm);
+    // The tone's second, to Matroska's millisecond.
+    try testing.expectEqual(@as(u32, 48000), webm);
+
+    // A WebM's sound in memory: Opus at 48 kHz, mono; it seeks.
+    const film = openBytes(acb, clip_webm, &err) orelse return error.NoStream;
+    defer acb.CloseAudioStream(film);
+    acb.GetAudioStreamInfo(film, &info);
+    try testing.expectEqual(ac.ACODEC_OPUS, info.codec);
+    try testing.expectEqual(@as(u32, 48000), info.rate);
+    try testing.expectEqual(@as(u32, 1), info.channels);
+    try testing.expectEqual(@as(u32, 1), info.seekable);
+    try testing.expectEqual(ac.ACERR_OK, acb.SeekAudio(film, 24000));
+    const rest = try decodeAll(acb, film, 1, 1000, &.{});
+    // Within a millisecond, as Matroska's times are.
+    try testing.expect(rest + 24000 >= webm - 48 and rest + 24000 <= webm + 48);
+
+    // Bytes that are no sound; no bytes.
+    try testing.expect(openBytes(acb, "Not a sound at all, only words and more words.", &err) == null);
+    try testing.expectEqual(ac.ACERR_UNKNOWN, err);
+    try testing.expect(acb.OpenAudioStream(&[_]utility.TagItem{ .{ .tag = ac.ACA_MemorySize, .data = 100 }, .{} }, &err) == null);
+    try testing.expectEqual(ac.ACERR_OPEN, err);
 }

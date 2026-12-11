@@ -3,7 +3,8 @@
 //! samples, on the disk in LIBS:.
 //!
 //! A program opens a stream (OpenAudioStream) on a file, a file it has
-//! open, or a function of its own that hands the bytes over; the library
+//! open, bytes it holds in memory (SINCE 1.19), or a function of its own
+//! that hands the bytes over; the library
 //! finds out what the sound is by its first bytes, reads ahead of the
 //! decoder in its own buffer, and hands the samples out as the program
 //! asks for them (DecodeAudio) - a piece at a time, so a song is never

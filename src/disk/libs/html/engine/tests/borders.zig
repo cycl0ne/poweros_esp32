@@ -193,6 +193,32 @@ test "the colours a border is drawn in (1.55): its own, but currentcolor in a 3D
     try testing.expectEqual(@as([4]u32, @splat(0xFFFF0000)), i.colours);
 }
 
+test "colours made from currentcolor (1.56): a 3D border in the colour worked out with #EEEEEE for currentcolor (border_three_d) where css.library marks its colour via_current - #EEEEEE for color-mix() of currentcolor alone or a relative colour that gives it back, #EEEEEE mixed for a mix -, as where it is currentcolor, light-dark()'s among them; solid and double sides in the colour itself, an inherited one's of the element's colour, a table's, an outline's" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0; color: blue } div { height: 20px; margin: 10px }</style>
+        \\<div id=a style="border: 4px outset color-mix(in srgb, currentcolor 100%, red 0%)"></div>
+        \\<div id=b style="border: 4px inset light-dark(currentcolor, red)"></div>
+        \\<div id=c style="border: 4px groove rgb(from currentcolor b g r)"></div>
+        \\<div id=d style="border: 4px solid color-mix(in srgb, currentcolor 100%, red 0%); border-top-style: double"></div>
+        \\<div id=e style="display: table; border: 4px ridge color-mix(in srgb, currentcolor 100%, red 0%); width: 20px"></div>
+        \\<div id=f style="border: 4px outset light-dark(red, currentcolor)"></div>
+        \\<div id=g style="outline: 4px outset color-mix(in srgb, currentcolor 100%, red 0%)"></div>
+        \\<div id=h style="border: 4px outset color-mix(in srgb, currentcolor 50%, red)"></div>
+        \\<div style="border-color: color-mix(in srgb, currentcolor 50%, red)"><p id=i style="color: lime; border: 4px solid; border-color: inherit; border-top-style: double"></p></div>
+    );
+    defer laid.deinit();
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("a").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("b").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFEEEEEE)), laid.border("c").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("d").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("e").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFFF0000)), laid.border("f").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF0000FF)), laid.border("g").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFFF77777)), laid.border("h").?.colours);
+    try testing.expectEqual(@as([4]u32, @splat(0xFF808000)), laid.border("i").?.colours);
+}
+
 test "column rules (1.55): inset drawn as ridge and outset as groove, a rule down the page as the left side of a border: its light half left of its dark one" {
     var laid: Laid = undefined;
     try laid.init(
@@ -298,4 +324,27 @@ test "a vertical table positioned absolutely (1.55): as tall as what its contain
         try testing.expectEqual(@as(i32, 42 * unit), r.width);
         try testing.expectEqual(h * unit, r.height);
     }
+}
+
+test "collapsed borders of a table broken across columns between two rows (1.57): the edge between them drawn in both pieces, half of it at the end of the first and half at the start of the next, as Chrome 158 draws them (Blink's TablePainter::PaintCollapsedBorders)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .mc { columns: 2; column-gap: 20px; width: 220px; height: 50px; column-fill: auto } table { border-collapse: collapse; width: 100% } td { padding: 0; border: 4px solid #0000ff; line-height: 0 } i { display: inline-block; width: 10px; height: 17px }</style>
+        \\<div class=mc><table><tr><td><i></i></td></tr><tr><td><i></i></td></tr><tr><td><i></i></td></tr></table></div>
+    );
+    defer laid.deinit();
+    // The flow as one strip, the second column's from 50 pixels down
+    // it: the edge between the second row and the third, 4 pixels at
+    // 44, drawn as its upper half at the end of the first column and its
+    // lower half at the start of the second; the edge between the first
+    // two rows whole.
+    var blue: [64][4]i32 = undefined;
+    var halves: u32 = 0;
+    for (laid.rects(0xFF0000FF, &blue)) |r| {
+        if (r[0] != 0 or r[2] != 100) continue;
+        try testing.expect(r[1] < 42 or r[1] >= 50 or (r[1] == 42 and r[3] == 2));
+        if (r[1] == 21) try testing.expectEqual(@as(i32, 4), r[3]);
+        if ((r[1] == 42 or r[1] == 50) and r[3] == 2) halves += 1;
+    }
+    try testing.expectEqual(@as(u32, 2), halves);
 }

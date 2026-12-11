@@ -1979,6 +1979,13 @@ fn inBox(ib: *IntuitionBase, w: *Window, o: *Object, x: i32, y: i32) bool {
 /// group, not the group - or null. A requester up offers only its own
 /// gadgets, and only over itself; a gadget standing for one of the
 /// window's own border gadgets is not hovered, as they are not.
+///
+/// The member is the one the group's hit test found under the point, not
+/// the one with the input: while a member of the same group is being
+/// typed into, its group keeps the keys with it whatever the hit test
+/// finds (groupgclass, since 1.131). Before, the hit test handed them to
+/// whatever the pointer passed over - a page beside an address line -
+/// which gave them up at the next event without the line being told.
 fn gadgetUnder(ib: *IntuitionBase, w: *Window, x: i32, y: i32) ?*Object {
     const st = stateOf(ib);
     var list = w.gadgets;
@@ -1991,7 +1998,7 @@ fn gadgetUnder(ib: *IntuitionBase, w: *Window, x: i32, y: i32) ?*Object {
         else => return null,
     }
     return switch (_gadget.hitList(ib, w, list, x, y)) {
-        .gadget => |o| if (sysPartOf(ib, o) != null) null else _gadget.innermost(ib, o),
+        .gadget => |o| if (sysPartOf(ib, o) != null) null else _gadget.innermostUnder(ib, o),
         else => null,
     };
 }

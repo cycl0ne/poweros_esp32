@@ -66,7 +66,19 @@ const _page = @import("_page.zig");
 ///   names - `show-modal`, `close` or `request-close` to a `<dialog>`,
 ///   `toggle-popover`, `show-popover` or `hide-popover` to a popover -,
 ///   one with `popovertarget` its `popovertargetaction`;
-/// - a link is followed.
+/// - a link is followed;
+/// - on a `<video>`'s or an `<audio>`'s controls (since 1.58), each
+///   does what Chrome's does: the play button, or a video's picture,
+///   plays it or pauses it, the volume's mutes it - a film that has
+///   sound -, a press on the timeline moves it there, the menu's button
+///   (⋮) opens its menu of captions, where it has text tracks; full
+///   screen is drawn but does nothing. A press while the element is
+///   still held by the one before - `:active` given it at that press and
+///   not yet taken away - is the pointer dragged: one that began on the
+///   timeline moves the film to the point across it, as Chrome's
+///   timeline follows a drag, any other does nothing. A program calls
+///   it as the button goes down on one, and again for each place it is
+///   dragged to.
 ///
 /// A modal dialog and a popover showing are in the page's top layer:
 /// laid out against the viewport and drawn above all the page, in the

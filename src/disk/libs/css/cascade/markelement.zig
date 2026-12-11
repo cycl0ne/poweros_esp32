@@ -15,7 +15,7 @@ const CSSBase = _base.CSSBase;
 /// fn MarkElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Element) bool
 /// ```
 ///
-/// SINCE: 1.0. LVO -92.
+/// SINCE: 1.0, gathering since 1.30. LVO -92.
 ///
 /// INPUTS:
 /// - `cascade` - the cascade, its sheets added.
@@ -50,6 +50,12 @@ const CSSBase = _base.CSSBase;
 /// asks about a host's children is answered by the children walked, in
 /// the slots they are put in.
 ///
+/// On a cascade of more than one worker (1.30, `CSSA_Workers`), the
+/// walk that looks ahead gathers as well (`GatherElement`): the marks
+/// are set when `StyleAheadTagList` ends it, which then styles the
+/// elements on the workers; `ResetCascade` or `RestartCascade` ends it
+/// as before, with what was gathered given back.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: no.
@@ -75,7 +81,7 @@ const CSSBase = _base.CSSBase;
 ///
 /// SEE ALSO:
 /// `CascadeMarkWords`, `CascadeUsesHas`, `StyleElement`, `LeaveElement`,
-/// `ResetCascade`
+/// `ResetCascade`, `GatherElement`, `StyleAheadTagList`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -97,15 +103,5 @@ pub fn MarkElement(cb: *CSSBase, cascade: *css.Cascade, element: *const css.Elem
 }
 
 fn markElement(c: *style.cascade.Cascade, element: *const css.Element) bool {
-    if (!c.settings.mark_walk) {
-        if (c.depth > 0 or c.roots.len > 0 or c.lost > 0) {
-            // A walk that styles is open: the element is not entered,
-            // and its LeaveElement passes over it.
-            c.lost += 1;
-            return false;
-        }
-        c.settings.mark_walk = true;
-    }
-    _ = c.enter(element) catch return false;
-    return true;
+    return c.mark(element);
 }

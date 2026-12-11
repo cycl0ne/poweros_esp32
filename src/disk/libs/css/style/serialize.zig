@@ -181,14 +181,41 @@ fn modernSpace(name: []const u8) ?colour.Space {
     return null;
 }
 
+/// A colour made from `currentcolor` as Chrome writes its computed value
+/// (1.29): the keyword kept, `light-dark()` the branch `context`'s scheme
+/// takes, `color-mix()`, a relative colour, `contrast-color()` and
+/// `alpha()` written as their specified values are, and each colour in
+/// them that is not made from `currentcolor` computed -
+/// `color-mix(in srgb, currentcolor, rgb(255, 0, 0))`. A colour not made
+/// from it is written computed.
+pub fn computedColour(out: *Writer, memory: Memory, values: *const syntax.Values, at: u32, context: *const colour.Context) Error!void {
+    var writer = ColourWriter{ .out = out, .memory = memory, .values = values, .context = context };
+    return writer.colourAt(at);
+}
+
 const ColourWriter = struct {
     out: *Writer,
     memory: Memory,
     values: *const syntax.Values,
+    /// The computed value is written, not the specified (`computedColour`).
+    context: ?*const colour.Context = null,
 
     fn colourAt(w: *ColourWriter, at: u32) Error!void {
         const values = w.values;
         const token = values.items()[at];
+        if (w.context) |context| switch (colour.currentIn(values, at, context.dark)) {
+            .itself => return w.out.writeAll("currentcolor"),
+            .none => {
+                const parsed = try colour.parse(w.memory, values, at, context) orelse return sourceText(w.out, values, .{ .start = at, .end = token.end });
+                switch (parsed) {
+                    .colour => |c| return colourValue(w.out, values, &c),
+                    .later => return sourceText(w.out, values, .{ .start = at, .end = token.end }),
+                }
+            },
+            .within => if (token.kind == .function and eql(values.string(token.value), "light-dark")) {
+                return w.colourAt(colour.branchOf(values, at, context.dark).?);
+            },
+        };
         if (token.kind == .ident) return lowerCase(w.out, values.string(token.value));
         if (token.kind == .function) {
             const name = values.string(token.value);

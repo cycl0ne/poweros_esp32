@@ -237,3 +237,24 @@ test "html.library 1.55's boxes of huge sizes - flex boxes and -webkit-boxes scr
         \\<div style="columns: 4; column-fill: auto; gap: 0; width: 100px; height: 100px"><fieldset style="position: relative; top: -1000000000px; margin: -1000000000px 0 0; border: none; padding: 0"><legend><div id=probe style="left: 0; top: -1000000000px; margin-top: -1000000000px; position: absolute; width: 100%; height: 120px; background: green"></div><div style="height: 280px"></div></legend></fieldset></div></div></div>
     , 800);
 }
+
+test "html.library 1.56's boxes of huge sizes - pictures that cannot be had shown by their grey line, their frame and icon or their text, image buttons likewise, flex rows, grids, tables and floats broken across columns, boxes cloning their decorations and broken before their block-end border in them, outlines within clips, borders shaded from currentcolor - laid out and painted without overflowing" {
+    try each(.{
+        \\<div style="margin: {0s}; padding: {0s}"><img id=probe style="width: {0s}; height: {0s}; margin: {0s}; padding: {0s}; border: {0s} solid"><img alt="" style="width: {0s}; height: {0s}"><img src="none.png" style="width: {0s}; height: {0s}; border: {0s} solid"></div>
+        ,
+        \\<div style="position: absolute; left: {0s}; top: {0s}"><img id=probe alt="words" src="none.png" style="width: {0s}; height: 30px; padding: {0s}"><img title="t" style="height: {0s}; aspect-ratio: 1"><input type=image style="width: {0s}; height: {0s}; margin: {0s}"><input type=image alt="a" src="none.png" style="padding: {0s}"></div>
+        ,
+        \\<div style="columns: 3; column-fill: auto; height: 100px; column-gap: {0s}"><div id=probe style="display: flex; flex-wrap: wrap; gap: {0s}; padding: {0s}"><div style="height: {0s}; width: 40%">a b c</div><div style="height: 50px; margin: {0s}">d</div><img src="none.png" alt="x" style="height: {0s}"></div></div>
+        ,
+        \\<div style="columns: 2; height: {0s}; column-fill: auto"><div id=probe style="display: grid; grid-template-rows: {0s} 20px; row-gap: {0s}; grid-template-columns: 1fr 1fr"><div style="height: {0s}">a</div><div style="margin-top: {0s}">b c d e f</div><div>g</div></div><table style="border-spacing: {0s}"><tr><td style="height: {0s}">x</td></tr><tr><td style="padding: {0s}">y</td></tr></table></div>
+        ,
+        \\<div style="columns: 3; column-fill: auto; height: 0"><div style="float: left; width: 50%; height: {0s}; margin: {0s}">f</div><div id=probe style="border: {0s} solid; padding: {0s}; box-decoration-break: clone; height: {0s}">a<br>b<br>c<div style="border-bottom: {0s} solid; padding-bottom: {0s}">d<br>e</div></div></div>
+        ,
+        \\<div style="columns: 1; column-fill: auto; height: 50px"><div id=probe style="box-decoration-break: clone; border: 3px solid; margin: {0s} 0 {0s}; padding: {0s}"><p style="margin: {0s}">a</p><p style="margin: {0s}; break-before: column">b</p><div style="display: flex; height: {0s}"><div style="break-inside: avoid; height: {0s}">c</div></div></div></div>
+        ,
+        \\<div style="overflow: hidden; outline: {0s} solid; outline-offset: {0s}; padding: {0s}"><div style="overflow: auto; outline: {0s} dotted; border-radius: {0s}; height: {0s}"><div id=probe style="overflow: clip; outline: 3px auto; width: {0s}; margin: {0s}">x</div></div></div>
+        ,
+        \\<div id=probe style="color: red; border: {0s} inset; border-top-color: color-mix(in srgb, currentcolor, blue); border-left-style: groove; border-right-style: ridge; border-bottom-style: outset; width: {0s}; height: {0s}; writing-mode: vertical-rl"></div><table><tr><td style="border: {0s} outset currentcolor">t</td></tr></table>
+        ,
+    });
+}

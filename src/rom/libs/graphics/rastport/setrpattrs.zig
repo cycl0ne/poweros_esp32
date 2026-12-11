@@ -27,7 +27,9 @@ const draw = @import("../draw/_draw.zig");
 /// 0.61), `RPTAG_LetterSpacing` and `RPTAG_WordSpacing` since 0.58,
 /// `RPTAG_BitMap` and `RPTAG_Surface` since 0.62 (main's 0.58),
 /// `RPTAG_TextOrientation` since 0.65, `RPTAG_FractionalText` and
-/// `RPTAG_TextFraction` since 0.67. LVO -32.
+/// `RPTAG_TextFraction` since 0.67, `RPTAG_TextContext` and
+/// `RPTAG_InkOverflow` since 0.68.
+/// LVO -32.
 ///
 /// INPUTS:
 /// - `rp` - the RastPort to change.
@@ -42,7 +44,8 @@ const draw = @import("../draw/_draw.zig");
 ///     the left (`Text`), and measured so.
 ///   - `RPTAG_LetterSpacing`, `RPTAG_WordSpacing` (`i32`, 64ths of a
 ///     pixel) - what the text calls put after each cluster, and after
-///     each word separator as well.
+///     each word separator as well; since 0.68 no letter spacing after
+///     a cluster of a cursive script (`RPTAG_LetterSpacing`).
 ///   - `RPTAG_TextOrientation` (a `TEXTORIENT_` value; any other is
 ///     passed over) - whether the text drawn through the RastPort runs
 ///     along a line or down a column, and how its glyphs stand there.
@@ -53,6 +56,13 @@ const draw = @import("../draw/_draw.zig");
 ///     the 64ths of a pixel the point stands past the cursor, for text
 ///     set from advances in 64ths. `RPTAG_Cursor` sets it to 0, so a
 ///     fraction for a new cursor comes after it in the list.
+///   - `RPTAG_TextContext` (`*const TextContext`, 0 for none) - the text
+///     before and after the one drawn, which it is shaped with; a copy
+///     is kept, the texts it points to are the caller's to keep. One
+///     whose text of some bytes has no address is taken as none.
+///   - `RPTAG_InkOverflow` (`bool`) - whether `Text` draws the ink of
+///     coverage and colour above and below the line's rows, and
+///     `TextExtent` and `TextFit` count it.
 ///   - `RPTAG_BitMap` (`*RtgBitMap`), `RPTAG_Surface` (`*Surface`) - the
 ///     buffer it draws into from then on: a board's, or plain memory.
 ///     Null is passed over.
@@ -148,6 +158,8 @@ pub fn SetRPAttrs(gb: *GraphicsBase, rp: *RastPort, tags: ?[*]const TagItem) voi
             graphics.RPTAG_TextFraction => {
                 if (item.data < 64) rp.text_fraction = @intCast(item.data);
             },
+            graphics.RPTAG_TextContext => rp.text_context = _rastport.contextOf(@ptrFromInt(item.data)),
+            graphics.RPTAG_InkOverflow => rp.ink_overflow = item.data != 0,
             graphics.RPTAG_LinePattern => {
                 rp.line_pattern = @truncate(item.data);
                 // Begun again, so two lines drawn with the same pattern

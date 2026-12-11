@@ -3,8 +3,12 @@
 //! decoder, what it is, and its kind's own state.
 //!
 //! **The source** is a file the stream opened, one the program has open,
-//! or the program's read function. Only a file can seek, so only a file's
-//! stream does; the others are read once, front to back.
+//! the program's bytes in memory (SINCE 1.19), or the program's read
+//! function. A file and bytes in memory can seek, and their streams do; a
+//! read function's is read once, front to back. Bytes in memory are read
+//! as a file is, from where `in` ends (`position` + `stop`): copied out of
+//! the program's block into the read-ahead, so a kind's code never knows
+//! which it has.
 //!
 //! **Read ahead**: `in` holds the next bytes, `start` to `stop`, and
 //! `position` is where `in[0]` lies in the source. A kind takes bytes from
@@ -169,14 +173,27 @@ pub fn publicOf(stream: *Stream) *ac.AudioStream {
     return @ptrCast(stream);
 }
 
-/// Up to `into.len` bytes from the source: how many, 0 at the end, below 0
-/// when it fails.
-fn readSource(stream: *Stream, into: []u8) isize {
+/// Up to `into.len` bytes from the source, which is at `at` - a file's
+/// own place, the offset into bytes in memory: how many, 0 at the end,
+/// below 0 when it fails.
+fn readSource(stream: *Stream, at: u64, into: []u8) isize {
+    if (stream.memory) |bytes| {
+        if (at >= stream.memory_size) return 0;
+        const count: usize = @intCast(@min(@as(u64, into.len), stream.memory_size - at));
+        @memcpy(into[0..count], bytes[@intCast(at)..][0..count]);
+        return @intCast(count);
+    }
     if (stream.file) |file| {
         return stream.base.dos_base.Read(file, into.ptr, @intCast(into.len));
     }
     const read = stream.read_fn orelse return -1;
     return read(stream.read_data, into.ptr, @intCast(into.len));
+}
+
+/// Whether the source can be read anywhere: a file, or bytes in memory
+/// (SINCE 1.19). A read function's is read once, front to back.
+pub fn seekable(stream: *const Stream) bool {
+    return stream.file != null or stream.memory != null;
 }
 
 /// What is left moved to the front, and the buffer filled behind it until
@@ -199,7 +216,7 @@ pub fn fill(stream: *Stream) void {
             }
             want = @intCast(@min(@as(u64, want), stream.end - at));
         }
-        const got = readSource(stream, stream.in[stream.stop..][0..want]);
+        const got = readSource(stream, stream.position + stream.stop, stream.in[stream.stop..][0..want]);
         if (got < 0) {
             stream.failed = true;
             stream.eof = true;
@@ -227,12 +244,16 @@ pub fn tell(stream: *Stream) u64 {
     return stream.position + stream.start;
 }
 
-/// The source moved to `offset` - a file's only - and what was read ahead
-/// dropped. False for a source that cannot seek.
+/// The source moved to `offset` - a file's, or bytes in memory - and what
+/// was read ahead dropped. False for a source that cannot seek.
 pub fn seekSource(stream: *Stream, offset: u64) bool {
-    const file = stream.file orelse return false;
-    if (offset > 0x7fff_ffff) return false;
-    if (stream.base.dos_base.Seek(file, @intCast(offset), dos.OFFSET_BEGINNING) < 0) return false;
+    if (stream.memory != null) {
+        if (offset > stream.memory_size) return false;
+    } else {
+        const file = stream.file orelse return false;
+        if (offset > 0x7fff_ffff) return false;
+        if (stream.base.dos_base.Seek(file, @intCast(offset), dos.OFFSET_BEGINNING) < 0) return false;
+    }
     stream.position = offset;
     stream.start = 0;
     stream.stop = 0;
@@ -242,7 +263,7 @@ pub fn seekSource(stream: *Stream, offset: u64) bool {
 }
 
 /// `count` bytes passed over: out of the buffer, then by seeking a file
-/// or reading through the rest.
+/// or bytes in memory, or reading through the rest.
 pub fn skip(stream: *Stream, count: u64) void {
     const here: u64 = stream.stop - stream.start;
     if (count <= here) {
@@ -250,7 +271,7 @@ pub fn skip(stream: *Stream, count: u64) void {
         return;
     }
     const target = tell(stream) + count;
-    if (stream.file != null and seekSource(stream, target)) return;
+    if (seekable(stream) and seekSource(stream, target)) return;
     var left = count - here;
     stream.start = stream.stop;
     while (left > 0 and !stream.eof) {
@@ -266,14 +287,19 @@ pub fn skip(stream: *Stream, count: u64) void {
 /// A file's tail looked at before anything is read: an ID3v1 tag in its
 /// last 128 bytes, an APE tag before it or at the very end - reading
 /// stops where they begin. The ID3v1 tag's names go into the info, for
-/// tags at the front to replace. The file is left at its start.
+/// tags at the front to replace. The file is left at its start. Bytes in
+/// memory (SINCE 1.19) are looked at the same way.
 pub fn scanTail(stream: *Stream) void {
-    const file = stream.file orelse return;
-    const dl = stream.base.dos_base;
-    var fib: dos.FileInfoBlock = .{};
-    if (!dl.ExamineFH(file, &fib)) return;
-    if (fib.size > 0x7fff_ffff) return;
-    var end: u64 = fib.size;
+    var end: u64 = 0;
+    if (stream.memory != null) {
+        end = stream.memory_size;
+    } else {
+        const file = stream.file orelse return;
+        var fib: dos.FileInfoBlock = .{};
+        if (!stream.base.dos_base.ExamineFH(file, &fib)) return;
+        if (fib.size > 0x7fff_ffff) return;
+        end = fib.size;
+    }
 
     var tail: [128]u8 = undefined;
     if (end >= 128 and readAt(stream, end - 128, &tail)) {
@@ -299,8 +325,14 @@ pub fn scanTail(stream: *Stream) void {
     _ = seekSource(stream, 0);
 }
 
-/// `into.len` bytes from `offset` of the stream's file, whole or not at all.
+/// `into.len` bytes from `offset` of the stream's file or bytes in
+/// memory, whole or not at all.
 fn readAt(stream: *Stream, offset: u64, into: []u8) bool {
+    if (stream.memory) |bytes| {
+        if (offset > stream.memory_size or stream.memory_size - offset < into.len) return false;
+        @memcpy(into, bytes[@intCast(offset)..][0..into.len]);
+        return true;
+    }
     const file = stream.file orelse return false;
     const dl = stream.base.dos_base;
     if (offset > 0x7fff_ffff) return false;

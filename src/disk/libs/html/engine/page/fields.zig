@@ -116,6 +116,15 @@ pub fn isReplaced(f: Field) bool {
     };
 }
 
+/// Whether a field `f` in `style` is a checkbox or a radio button the
+/// system draws - its `appearance` not `none` -: one with no padding
+/// and no border whatever the page gives it, as Blink's
+/// `LayoutTheme::AdjustCheckboxStyle` resets them (`Builder.checkStyle`,
+/// since 1.57).
+pub fn drawnCheck(f: Field, style: *const css.Style) bool {
+    return (f == .checkbox or f == .radio) and style.ui.appearance != .none;
+}
+
 /// A select shown as a list: one with `multiple`, or a `size` above 1
 /// (HTML's §15.5.15).
 pub fn isList(select: *const Node) bool {
@@ -447,6 +456,131 @@ pub fn rangePosition(forms: ?*const Forms, node: *const Node) f32 {
     const v = std.math.clamp(given orelse lo + (hi - lo) / 2, lo, hi);
     if (hi == lo) return 0;
     return @floatCast((v - lo) / (hi - lo));
+}
+
+/// A range's tick marks where it has a `<datalist>`, in CSS pixels, as
+/// Blink's `ThemePainter::PaintSliderTicks` draws them: each 1 along the
+/// range and 4 across it, 7 past its middle across it; and how far
+/// across the range then is at least (html.css's `min-block-size:
+/// 22px` for `:-internal-has-datalist`: twice 7 and 4). Since 1.57.
+pub const tick_offset: i32 = 7;
+pub const tick_length: i32 = 4;
+pub const range_list_height: i32 = 22;
+
+/// The `<datalist>` a range's `list` attribute names: the first element
+/// in the range's own tree with that id, where it is one; null for none
+/// (Blink's `HTMLInputElement::DataList`). Since 1.57.
+pub fn rangeList(node: *const Node) ?*const Node {
+    const id = tree.attributeValue(node, "list") orelse return null;
+    if (id.len == 0) return null;
+    const found = tree.findId(tree.rootOf(node), id) orelse return null;
+    return if (isHtml(found, .datalist)) found else null;
+}
+
+/// The values a range has tick marks at (`Ticks.next`). Since 1.57.
+pub const Ticks = struct {
+    list: *const Node,
+    at: ?*const Node,
+    lo: f64,
+    hi: f64,
+    base: f64,
+    /// Null for `step="any"`.
+    step: ?f64,
+
+    /// The next tick mark, how far along the range it is, 0 to 1: of
+    /// the next option of the datalist, in tree order, that is not
+    /// disabled and whose value (`forms.optionValue`) the range could
+    /// have - a valid floating-point number (`validNumber`) within its
+    /// minimum and its maximum and on its step (Blink's
+    /// `HTMLInputElement::IsValidValue`). Null past the last.
+    pub fn next(t: *Ticks) ?f64 {
+        while (t.at) |n| {
+            t.at = tree.nextInTree(n, t.list);
+            if (!isHtml(n, .option) or states.of(n).disabled) continue;
+            var room: [512]u8 = undefined;
+            const text = if (tree.attributeValue(n, "value")) |v| v else text: {
+                var w = Out{ .buffer = &room };
+                forms_mod.textOf(n, &w);
+                if (w.len > room.len) continue;
+                break :text room[0..w.len];
+            };
+            const v = validNumber(text) orelse continue;
+            if (v < t.lo or v > t.hi) continue;
+            if (t.step) |s| if (!onStep(v, t.base, s)) continue;
+            return (v - t.lo) / (t.hi - t.lo);
+        }
+        return null;
+    }
+};
+
+/// A range's tick marks (`Ticks`); null where it has no `<datalist>`
+/// (`rangeList`) or its minimum is not below its maximum. Its step base
+/// its minimum, else its value, else 0; its step 1 where it gives none
+/// that is above 0 (HTML's §4.10.5.3.8, Blink's `StepRange`). Since
+/// 1.57.
+pub fn rangeTicks(node: *const Node) ?Ticks {
+    const list = rangeList(node) orelse return null;
+    const lo = numberOf(node, "min") orelse 0;
+    const hi = @max(numberOf(node, "max") orelse 100, lo);
+    if (lo >= hi) return null;
+    const given = tree.attributeValue(node, "step");
+    const step: ?f64 = if (given != null and std.ascii.eqlIgnoreCase(given.?, "any")) null else step: {
+        const s = number(given orelse "") orelse 1;
+        break :step if (s > 0) s else 1;
+    };
+    return .{
+        .list = list,
+        .at = list.first,
+        .lo = lo,
+        .hi = hi,
+        .base = numberOf(node, "min") orelse numberOf(node, "value") orelse 0,
+        .step = step,
+    };
+}
+
+/// Whether `v` is on a step of `step` from `base`, within the error a
+/// float has (Blink's `StepRange::StepMismatch`).
+fn onStep(v: f64, base: f64, step: f64) bool {
+    const d = @abs(v - base);
+    if (!std.math.isFinite(d) or d / 9007199254740992.0 > step) return true;
+    const remainder = @abs(d - step * @round(d / step));
+    const err = step / 16777216.0;
+    return !(err < remainder and remainder < step - err);
+}
+
+/// HTML's valid floating-point number, read: a `-` or none, digits, a
+/// fraction or both, an exponent or none - nothing else, no white space
+/// and no `+` before it; null for any other text (Blink's
+/// `ParseToDoubleForNumberType`). Since 1.57.
+pub fn validNumber(text: []const u8) ?f64 {
+    var i: usize = if (text.len > 0 and text[0] == '-') 1 else 0;
+    const whole = digitsEnd(text, i);
+    var any = whole > i;
+    i = whole;
+    if (i < text.len and text[i] == '.') {
+        const fraction = digitsEnd(text, i + 1);
+        if (fraction == i + 1) return null;
+        any = true;
+        i = fraction;
+    }
+    if (!any) return null;
+    if (i < text.len and (text[i] == 'e' or text[i] == 'E')) {
+        i += 1;
+        if (i < text.len and (text[i] == '-' or text[i] == '+')) i += 1;
+        const exponent = digitsEnd(text, i);
+        if (exponent == i) return null;
+        i = exponent;
+    }
+    if (i != text.len) return null;
+    const v = numeral.read(text) orelse return null;
+    if (!std.math.isFinite(v)) return null;
+    return if (v == 0) 0 else v;
+}
+
+fn digitsEnd(text: []const u8, from: usize) usize {
+    var i = from;
+    while (i < text.len and std.ascii.isDigit(text[i])) : (i += 1) {}
+    return i;
 }
 
 /// A meter's gauge (HTML's §4.10.14): how far along it is, and whether

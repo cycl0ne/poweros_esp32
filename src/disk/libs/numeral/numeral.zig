@@ -6,7 +6,7 @@
 //! double's mantissa times a power of the radix, rounded once to the
 //! digits wanted when a number is written, and the digits of a text
 //! times a power of the radix, rounded once to the 53 bits of a double
-//! when one is read. What each radix needs - how many digits a 32-bit
+//! - or the 24 of a float - when one is read. What each radix needs - how many digits a 32-bit
 //! limb holds, how far its exponents go - is `radix/_radix.zig`.
 //!
 //! The jump table is numeral_lvo.zig, the ROM tag, init and expunge

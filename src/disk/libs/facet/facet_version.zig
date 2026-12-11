@@ -10103,4 +10103,197 @@ pub const LIBRARY_VERSION = 1;
 ///   have it, as since 291 (*facet-wide*).
 /// - As since 300, the rest of its list (*facet-wide*); the hand-made
 ///   path keeps no loop (*V3D-only*).
-pub const LIBRARY_REVISION = 301;
+/// 302: **Terminators of a known trip count deleted.** process_loops
+/// deletes each terminator of a known trip count but the limiting one,
+/// where its arm that goes on is empty (nir_opt_loop_unroll.c:1026-1058);
+/// the words are read again without it.
+/// - Why (*facet-wide*): a loop's break on its counter beside the test,
+///   refused since 296 where both had a count, is a loop of one
+///   terminator once the other is deleted, simple_unroll's
+///   (:1119-1121); of three ways out or more, one of no count, it is one
+///   of two, complex_unroll's (:1123-1149).
+/// - Which limits: the fewest trips, of as many the first in the list
+///   (find_trip_count, nir_loop_analyze.c:1352-1359), a break ahead of
+///   the test the peel has made the last. `planLoop` counts each break on
+///   a comparison of an induction variable and a constant as the test,
+///   and asks for the first beaten by another of a known count to be
+///   deleted (`Loop.deletes`); `readUnrolled` takes it out of the words
+///   (`merge_terminators.deleted`): the test's branch made one to the
+///   body, or an if's OpSelectionMerge, branch and break block taken
+///   out, and the pair of the way that went out of each phi past the
+///   loop (nir_control_flow.c:453, :477-479).
+/// - Mesa goes on to unroll in the same call
+///   (nir_opt_loop_unroll.c:1059-1149), with no peel between; the walk reads the words again as a later pass would, to
+///   the same program, each -O0 loop with a terminator deleted its
+///   twin's code.
+/// - A loop of three ways out or more where none is deleted, over the
+///   limits, is kept, as any loop over them (since 291); refused before
+///   where `loopScan` did not keep it.
+/// - **Correction** to 301: glslc_three_counted is unrolled, its break
+///   on the counter past the test's count deleted.
+/// - 28 references, 2 new host tests (V3D: 697), 17 mutants each failing
+///   a test. FacetBoth 1.148: "shipped deleted breaks".
+/// Left out:
+/// - A count the walk worked out on a trip of a loop around it, which
+///   Mesa finds no constant of: no deletion, refused, as complex_unroll's
+///   (glslc_deleted_nested; *facet-wide*).
+/// - A loop in the loop, which process_loops unrolls first and deletes
+///   in a later pass (:1023-1026): refused (glslc_deleted_inner;
+///   *facet-wide*).
+/// - A loop of no test and three ways out or more, or of a do-while's
+///   test, or not peeled: no deletion, kept or refused as before
+///   (glslc_no_test_counted_o0; *facet-wide*).
+/// - A break whose arm holds code, or whose arm that goes on is no
+///   empty one: not deleted (*facet-wide*).
+/// - A logical operation of comparisons, whose count is not exact
+///   (nir_loop_analyze.c:1172-1186), taken for none: one of a known count
+///   it limits is not deleted where Mesa deletes it (*facet-wide*).
+/// - A lone break on the counter past its step, which the walk does not
+///   peel as Mesa does: refused, a loop whose test such a break limits
+///   too (*facet-wide*).
+/// - As since 301, the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+/// 303: **Do-while loops with breaks unrolled.** A do-while loop with a
+/// break ahead of its test, refused since 296, is unrolled as
+/// process_loops unrolls it.
+/// - Why (*facet-wide*): vtn marks it do_while, its test in the continue
+///   construct a way back (vtn_structured_cfg.c:1226-1236), so
+///   nir_opt_loop peels none but one asked to be unrolled
+///   (nir_opt_loop.c:361-368), and its breaks come in the list in the
+///   order of the body and its test last, as a for loop's once peeled.
+///   `planLoop` counts them as it counts a for loop's (since 302): those
+///   of a known count but the limiting one deleted, the test too; then
+///   simple_unroll's, or complex_unroll's of two terminators, the test
+///   the limiting one and second.
+/// - complex_unroll's copies: its count and one more of the whole body
+///   (limiting_term_second, nir_opt_loop_unroll.c:355-386), the test's if
+///   left empty in each, the last copy's way out what the test would have
+///   left with (`unroll.Kind.do_while`).
+/// - A do-while loop's test deleted (`merge_terminators.deleted`) is the
+///   branch back to the header; refused at 302. `deleted` takes no
+///   header any more.
+/// - Over max_unroll_iterations or the cost, it is kept, a break each.
+/// - **Correction** to 296: glslc_break_do_while is unrolled.
+/// - 28 references, 1 new host test (V3D: 698), 14 mutants each failing
+///   a test. FacetBoth 1.149: "shipped do-while breaks".
+/// Left out:
+/// - A do-while loop asked to be unrolled with a break, which
+///   should_peel_initial_break may peel on that break (nir_opt_loop.c:
+///   361-364): refused (glslc_do_while_unroll; *facet-wide*).
+/// - A test of no count with a break of one, complex_unroll's with the
+///   limiting one first (nir_opt_loop_unroll.c:387-451): refused, as of a
+///   for loop (glslc_do_while_uncounted_test; *facet-wide*).
+/// - At -O0, a loop with a break in a loop that stores its counter, whose
+///   value the walk does not take for one in the words: refused, as of a
+///   for loop (glslc_do_while_nested_o0; *facet-wide*).
+/// - `do ... while (false)` with a break, wrapper_unroll's
+///   (nir_opt_loop_unroll.c:1061-1078), and a branch on a constant true at
+///   -O0: refused as before (glslc_do_while_false; *facet-wide*).
+/// - As since 302, the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+/// 304: **Loops with breaks in loops at -O0.** A loop of a count in a
+/// loop the walk unrolls, whose counter glslc -O0 keeps in a variable,
+/// is counted from the words as at -O.
+/// - Why (*facet-wide*): nir_lower_vars_to_ssa, which v3d_optimize_nir
+///   runs ahead of the unroll (nir_to_vir.c:2240, :2347; v3dv_pipeline.c:
+///   413), makes the counter a header phi, its value on the way in the
+///   constant the block that enters the loop stores last. So its count
+///   is of the words, the same in each trip of the loop around, and
+///   process_loops unrolls it as at -O. The walk took the start it worked
+///   out on a trip for one not in the words, and refused the loop where
+///   it unrolled its words (since 297).
+/// - `enteringConstants`: of each variable, whether the last store into
+///   it in the block the loop is entered from is of an OpConstant. A
+///   counter stored farther up, or of the counter of the loop around, is
+///   still refused.
+/// - **Correction** to 303: glslc_do_while_nested_o0 is unrolled, and so
+///   is a for loop's (glslc_nested_break_o0).
+/// - 12 references, 1 new host test (V3D: 699), 4 mutants, 3 failing a
+///   test; the fourth, the scan of the block not stopped at its end,
+///   reads only past it and changes nothing. FacetBoth 1.150: "shipped
+///   nested breaks", at -O0.
+/// Left out:
+/// - The counter stored a constant ahead of an if before the loop, the
+///   block that enters it storing nothing, where Mesa's phi is the same
+///   constant: refused (glslc_nested_far_init_o0; *facet-wide*).
+/// - A start of the counter of the loop around: refused, where Mesa keeps
+///   it until the loop around is unrolled (since 297;
+///   glslc_nested_var_init, _o0; *facet-wide*).
+/// - As since 303, the rest of its list but this (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+/// 305: **Wrapper loops taken out.** A loop that never comes back,
+/// `do { ... } while (false)` or one whose body ends in a break, is
+/// taken out as nir_opt_loop_unroll's wrapper_unroll takes it.
+/// - Why (*facet-wide*): process_loops unrolls such a loop, of no
+///   limiting terminator and none complex, whatever its cost or the loops
+///   in it, but not one marked DontUnroll (nir_opt_loop_unroll.c:1024,
+///   :1061-1076); of more than three terminators it keeps it (:565-566).
+///   The walk refused one of no break or of one, and kept one of two or
+///   three as a loop.
+/// - `wrapper.unwrapped`, on the words before the walk reads them, past
+///   `merge_terminators` as nir_opt_loop runs first: each terminator's
+///   if a selection whose merge block is a new one past the loop's
+///   blocks, the first the loop's merge block; the break a branch to it,
+///   the code past the if in the arm that goes on (:571-590), the end of
+///   the body a branch to the innermost. What the loop leaves is a phi in
+///   each of those blocks. The if's old merge block and the continue
+///   target's code are joined to the block before, as NIR's blocks are
+///   one there (nir_cf_reinsert, nir_control_flow.c:815;
+///   stitch_blocks, :567-600).
+/// - Its terminators as find_loop_terminators finds them (nir_loop_
+///   analyze.c:335-392): an if at the top level of the body whose arm
+///   ends in a break or which breaks itself, the loop's header test too.
+///   A break deeper makes the loop complex: kept. A condition of an && or
+///   ||, a phi in the words, is unrolled, a bcsel by then where
+///   nir_opt_peephole_select flattens it (nir_to_vir.c:2268-2279).
+/// - **Correction** to 273: glslc_do_while_false is taken out, not
+///   refused.
+/// - 32 references, 5 new host tests (V3D: 704), 16 mutants each failing
+///   a test. FacetBoth 1.151: "shipped wrapper loops".
+/// Left out:
+/// - One of more than three terminators, which Mesa keeps: refused, a
+///   loop of five ways out (glslc_wrapper_four; *facet-wide*).
+/// - A discard in one, which vtn makes a demote and a break of the loop
+///   with v3dv's discard_is_demote (vtn_structured_cfg.c:1262-1273,
+///   v3dv_pipeline.c:219), a terminator whose break's arm holds code:
+///   refused (glslc_wrapper_discard; *facet-wide*).
+/// - One holding a switch or a return: left to the walk (*facet-wide*).
+/// - The condition of an && or || past what nir_opt_peephole_select
+///   flattens, which Mesa leaves a phi and so keeps the loop: unrolled
+///   here, of the same values (*facet-wide*).
+/// - As since 304, the rest of its list but this (*facet-wide*); the
+///   hand-made path keeps no loop (*V3D-only*).
+/// 306: **A selection after a discard.** A program that drops the pixel
+/// and then branches again is compiled: the walk never came back from it.
+/// - Why (*facet-wide*): past the merge block of a selection whose arm
+///   drops the pixel the walk stayed in that arm's region (since 171).
+///   Since 207 a selection after it could be given that region back as
+///   its own, and with it as the region it is in; since 291 `madeHere`
+///   walks the regions at each varying read, and `dominates` in the
+///   passes after the read: neither ended. No program FacetBoth ships had
+///   a selection after a discard.
+/// - The merge block is where the selection was, as on the other way
+///   there: nir_opt_peephole_select's terminate_if is in the block the if
+///   was in (since 139).
+/// - A loop of a few trips that drops the pixel, which v3dv's NIR has as
+///   a demote and a break of the loop (vtn_structured_cfg.c:1262-1273),
+///   a terminator nir_is_trivial_loop_if takes, as it looks at jumps
+///   alone (nir_loop_analyze.h:72-92), is unrolled here with a
+///   terminate_if each trip: the pixels written are the same.
+/// - 14 references, 1 new host test (V3D: 705): each region opened in
+///   one before it, and the first reads on a thread of their own, so a
+///   read that never ends fails the test rather than holds the tests up.
+///   Of 2 mutants 1 fails it, the fix taken out; 1, the region set to
+///   none, is equivalent: the walk takes a discard only in a selection
+///   of the top or one that is all of another's arm, where no step comes
+///   between its merge block and the other's.
+///   FacetBoth 1.152: "shipped discard selections".
+/// Left out:
+/// - A loop kept as a loop that drops the pixel, a demote and a break
+///   in v3dv: refused (glslc_kept_discard; *facet-wide*).
+/// - A derivative past an unrolled loop that drops the pixel, of a value
+///   the loop makes: in v3dv a demoted helper pixel's break leaves it at
+///   its trip, here it runs every trip. Not compared (*facet-wide*).
+/// - As since 305: the rest of its list (*facet-wide*); the hand-made
+///   path keeps no loop (*V3D-only*).
+pub const LIBRARY_REVISION = 306;

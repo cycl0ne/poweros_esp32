@@ -875,6 +875,14 @@ pub const TEXTDIR_TOP_TO_BOTTOM: u32 = 2;
 /// is added up and each cluster moved by the whole pixels its share
 /// comes to, so `Text`, `TextLength`, `TextExtent`, `TextFit`,
 /// `TextOffsetToX` and `TextXToOffset` agree on every place in it.
+///
+/// Since 0.68 none is put after a cluster of a cursive script, whose
+/// letters join - Arabic, Hanifi Rohingya, Mandaic, Mongolian, N'Ko,
+/// Phags Pa, Syriac -, as CSS Text 3's 4.2 asks and Chrome draws it: nor
+/// after punctuation, a digit or a mark that stands in such a script's
+/// run, its script that of the nearest letter before it in the text, or
+/// after it at the text's start. A space and a no-break space take it
+/// all the same.
 pub const RPTAG_LetterSpacing = RPTAG_Dummy + 28;
 /// `i32` to set, `*i32` to get: what is put after each word separator
 /// as well, in 64ths of a pixel - after the space, the no-break space,
@@ -940,6 +948,44 @@ pub const TEXTORIENT_SIDEWAYS: u32 = 3;
 /// Up a column, the whole text turned a quarter counter-clockwise
 /// (`writing-mode: sideways-lr`).
 pub const TEXTORIENT_SIDEWAYS_LEFT: u32 = 4;
+
+/// `*const TextContext` to set - 0 for none -, `*TextContext` to get
+/// (since 0.68): the text that stands before the one drawn through the
+/// RastPort and after it, in the order they are read, which it is shaped
+/// with. `Text` shapes `before`, the text and `after` as one, as a
+/// browser shapes a run of text that an element's edge cuts, and draws
+/// only the text's own clusters, where they lie in the whole: the
+/// letters that join across the cut joined, a kern across it kept, a
+/// ligature of characters on both sides drawn by the side its first
+/// character is on. `TextLength`, `TextLength64`, `TextExtent`,
+/// `TextFit`, `TextOffsetToX`, `TextXToOffset` and `TextGlyphs` count
+/// the text's own clusters alike - `TextFit` as pieces of the whole.
+/// Only a font that shapes its text (`TextFont.shape`) is set so; any
+/// other sets the text the same with it as without. The RastPort keeps
+/// a copy of the `TextContext`, not the texts it points to, which the
+/// caller keeps as long as it is set. A RastPort is made without it.
+pub const RPTAG_TextContext = RPTAG_Dummy + 33;
+/// `bool` to set, `*u32` to get (since 0.68): whether `Text` draws the
+/// ink a glyph of coverage or colour has above or below the line's rows
+/// - a mark its font puts under or over a letter, a fallback's glyph
+/// taller than the line - where it lies, as a browser draws a text's
+/// ink overflow; `TextExtent` and `TextFit` then count those rows in the
+/// extent's `min_y` and `max_y`. The paper under `DRMD_JAM2` is the
+/// line's rows either way, and a glyph of one bit a pixel is cut to
+/// them. A RastPort is made without it: the ink cut to the line's rows,
+/// the extent as tall as the line.
+pub const RPTAG_InkOverflow = RPTAG_Dummy + 34;
+
+/// The text around one drawn through a RastPort (`RPTAG_TextContext`),
+/// UTF-8, each whole characters and either of no bytes.
+pub const TextContext = extern struct {
+    /// What is read before it, up to the text's first byte.
+    before: ?[*]const u8 = null,
+    before_len: u32 = 0,
+    /// What is read after it, from the byte after its last.
+    after: ?[*]const u8 = null,
+    after_len: u32 = 0,
+};
 
 /// What a hook that paints an empty area is told.
 ///

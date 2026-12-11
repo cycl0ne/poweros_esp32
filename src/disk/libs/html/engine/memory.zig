@@ -119,6 +119,62 @@ pub fn List(comptime T: type) type {
     };
 }
 
+/// `items` sorted by `less(context, a, b)`, those alike kept in their
+/// order, in O(n log n): already sorted - as what is gathered mostly
+/// is - left so; few by insertion; else merged by runs through a buffer
+/// from `memory`. Not by `std.mem.sort`, whose block sort keeps 512 of
+/// them on the stack - frames of 4 to 30 KB, deep in a layout or a
+/// repaint on a program's 32 KB stack, which the library runs on -
+/// nor by insertion alone, which takes the square of how many there
+/// are out of order (html.library 1.56's review: 2,000 flex items in a
+/// `wrap-reverse` row laid out in 95 ms rather than 7). Shared by the
+/// engine since 1.57.
+pub fn sortStable(comptime T: type, memory: Memory, items: []T, context: anytype, comptime less: fn (@TypeOf(context), T, T) bool) Error!void {
+    var i: usize = 1;
+    while (i < items.len and !less(context, items[i], items[i - 1])) i += 1;
+    if (i >= items.len) return;
+    const run = 16;
+    if (items.len <= run) return std.sort.insertion(T, items, context, less);
+    const buffer = memory.alloc(T, items.len) orelse return error.OutOfMemory;
+    defer memory.free(T, buffer);
+    var lo: usize = 0;
+    while (lo < items.len) : (lo += run) std.sort.insertion(T, items[lo..@min(lo + run, items.len)], context, less);
+    var from: []T = items;
+    var into: []T = buffer;
+    var width: usize = run;
+    while (width < items.len) : (width *= 2) {
+        lo = 0;
+        while (lo < items.len) : (lo += 2 * width) {
+            const mid = @min(lo + width, items.len);
+            const hi = @min(lo + 2 * width, items.len);
+            var a = lo;
+            var b = mid;
+            var k = lo;
+            while (a < mid and b < hi) : (k += 1) {
+                if (less(context, from[b], from[a])) {
+                    into[k] = from[b];
+                    b += 1;
+                } else {
+                    into[k] = from[a];
+                    a += 1;
+                }
+            }
+            while (a < mid) : (a += 1) {
+                into[k] = from[a];
+                k += 1;
+            }
+            while (b < hi) : (b += 1) {
+                into[k] = from[b];
+                k += 1;
+            }
+        }
+        const was = from;
+        from = into;
+        into = was;
+    }
+    if (from.ptr != items.ptr) @memcpy(items, from);
+}
+
 /// What a pointer has, looked up by the pointer: open addressing, the
 /// room doubled when half of it is used. Entries are not taken out.
 pub fn PointerMap(comptime V: type) type {
@@ -354,4 +410,30 @@ test "a pointer map finds what each pointer has, past growing" {
     try testing.expectEqual(@as(usize, 100), map.count);
     var other: u64 = 0;
     try testing.expect(map.get(&other) == null);
+}
+
+test "a stable sort orders as std.mem.sort does, those alike in their order, at every length" {
+    const Pair = struct { key: u8, at: u32 };
+    const Less = struct {
+        fn less(bound: u8, a: Pair, b: Pair) bool {
+            return a.key % bound < b.key % bound;
+        }
+    };
+    var prng = std.Random.DefaultPrng.init(57);
+    const random = prng.random();
+    var mine: [300]Pair = undefined;
+    var theirs: [300]Pair = undefined;
+    for ([_]usize{ 0, 1, 2, 15, 16, 17, 33, 100, 300 }) |n| {
+        for (0..n) |i| mine[i] = .{ .key = random.int(u8), .at = @intCast(i) };
+        // Sorted already, a run at the end out of order, and shuffled.
+        for (0..3) |round| {
+            if (round == 0) std.mem.sort(Pair, mine[0..n], @as(u8, 7), Less.less);
+            if (round == 1 and n > 4) mine[n - 1].key = 0;
+            if (round == 2) random.shuffle(Pair, mine[0..n]);
+            @memcpy(theirs[0..n], mine[0..n]);
+            try sortStable(Pair, test_memory, mine[0..n], @as(u8, 7), Less.less);
+            std.mem.sort(Pair, theirs[0..n], @as(u8, 7), Less.less);
+            for (mine[0..n], theirs[0..n]) |x, y| try testing.expectEqual(y, x);
+        }
+    }
 }

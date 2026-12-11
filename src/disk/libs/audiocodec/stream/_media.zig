@@ -4,7 +4,8 @@
 //! code, and where each packet's sound lies.
 //!
 //! **Opening**: the stream's own file is handed over where the container
-//! begins, or the program's read function behind the bytes already read
+//! begins, the program's bytes in memory from there (SINCE 1.19), or the
+//! program's read function behind the bytes already read
 //! ahead - an MP4 then wants its index in front, a Matroska file is read
 //! front to back - or a file the program has open with media.library
 //! already (`ACA_Media`), which stays the program's. Its first sound track
@@ -80,8 +81,11 @@ pub fn container(bytes: []const u8) bool {
 }
 
 /// The container opened through media.library: the stream's file where
-/// it begins, or the program's read function behind what is already
-/// read ahead; then its track.
+/// it begins, the program's bytes in memory from where it begins (SINCE
+/// 1.19), or the program's read function behind what is already read
+/// ahead; then its track. A media.library before 1.14 knows no bytes in
+/// memory, and answers MERR_OPEN for them: they are read through then,
+/// front to back, as a read function's are.
 pub fn open(base: *AudioCodecBase, stream: *Stream) i32 {
     const sys = stream.base.sys_base;
     const mb: *MediaBase = @ptrCast(sys.OpenLibrary(media.MEDIANAME, 1) orelse return ac.ACERR_UNSUPPORTED);
@@ -99,12 +103,25 @@ pub fn open(base: *AudioCodecBase, stream: *Stream) i32 {
             .{},
         }, &err);
     } else {
-        file = mb.OpenMedia(&[_]utility.TagItem{
-            .{ .tag = media.MDA_ReadFunc, .data = @intFromPtr(&readThrough) },
-            .{ .tag = media.MDA_ReadData, .data = @intFromPtr(stream) },
-            .{ .tag = media.MDA_KeepPicture, .data = keep },
-            .{},
-        }, &err);
+        if (stream.memory) |bytes| {
+            const from = _stream.tell(stream);
+            file = mb.OpenMedia(&[_]utility.TagItem{
+                .{ .tag = media.MDA_Memory, .data = @intFromPtr(bytes + @as(usize, @intCast(from))) },
+                .{ .tag = media.MDA_MemorySize, .data = @intCast(stream.memory_size - from) },
+                .{ .tag = media.MDA_KeepPicture, .data = keep },
+                .{},
+            }, &err);
+        }
+        // A media.library before 1.14 takes no MDA_Memory, and answers
+        // that it was given no source.
+        if (stream.memory == null or (file == null and err == media.MERR_OPEN)) {
+            file = mb.OpenMedia(&[_]utility.TagItem{
+                .{ .tag = media.MDA_ReadFunc, .data = @intFromPtr(&readThrough) },
+                .{ .tag = media.MDA_ReadData, .data = @intFromPtr(stream) },
+                .{ .tag = media.MDA_KeepPicture, .data = keep },
+                .{},
+            }, &err);
+        }
     }
     const opened = file orelse {
         sys.CloseLibrary(mb.lib());
@@ -119,16 +136,22 @@ pub fn open(base: *AudioCodecBase, stream: *Stream) i32 {
     return openTrack(base, stream, mb, opened, true, stream.media_track);
 }
 
-/// The program's read function, behind the bytes the stream read ahead.
+/// The program's read function, behind the bytes the stream read ahead;
+/// or bytes in memory, read ahead as they are wanted.
 fn readThrough(data: ?*anyopaque, buffer: [*]u8, length: u32) callconv(.c) i32 {
     const stream: *Stream = @ptrCast(@alignCast(data.?));
-    const here = _stream.available(stream);
+    var here = _stream.available(stream);
+    if (here.len == 0 and stream.memory != null) {
+        _stream.fill(stream);
+        here = _stream.available(stream);
+    }
     if (here.len != 0) {
         const count = @min(here.len, length);
         @memcpy(buffer[0..count], here[0..count]);
         _stream.consume(stream, count);
         return @intCast(count);
     }
+    if (stream.memory != null) return 0;
     const read = stream.read_fn orelse return -1;
     return read(stream.read_data, buffer, length);
 }

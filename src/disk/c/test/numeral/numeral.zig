@@ -2,7 +2,7 @@
 //! Numeral: numeral.library tried on the machine. Built against the SDK
 //! only.
 //!
-//!   Numeral NUMBER,RADIX/K/N,DIGITS/K/N,PRECISION/S,FRACTION/S,EXPONENT/S,NOEXPONENT/S,CHECK/S
+//!   Numeral NUMBER,RADIX/K/N,DIGITS/K/N,PRECISION/S,FRACTION/S,EXPONENT/S,NOEXPONENT/S,SINGLE/S,TIEEVEN/S,CHECK/S
 //!
 //! NUMBER is read - in RADIX, or without one in radix 10 or after `0x`,
 //! `0o` or `0b` in theirs, a `_` between digits passed over -, and the
@@ -10,7 +10,10 @@
 //! as it. Then it is written in RADIX, 10 without one: as few digits
 //! again, or with PRECISION DIGITS significant digits, with FRACTION
 //! DIGITS digits after the point; EXPONENT always with an exponent,
-//! NOEXPONENT never. Each with the time it took.
+//! NOEXPONENT never. SINGLE reads and writes it as a float (f32), the
+//! float nearest the text and its fewest digits; TIEEVEN rounds a tie
+//! of PRECISION and FRACTION to the even digit (both numeral.library
+//! 1.3's). Each with the time it took.
 //!
 //! CHECK writes numbers in every format and reads texts of every form,
 //! holding each against the host tests' answers, reads decimal numbers
@@ -18,9 +21,12 @@
 //! that look random as few digits as read back - 20000 in radix 10, 300
 //! in each other radix - and reads them back as themselves; then it
 //! writes whole numbers of 64 bits, signed and not, against known texts
-//! and against its own digit-by-digit writing - 300 in each radix. It
-//! prints a line for each that fails, a count, and the time each part
-//! took.
+//! and against its own digit-by-digit writing - 300 in each radix. From
+//! numeral.library 1.3 on it also writes floats and ties against the
+//! host tests' answers, reads texts as floats, and writes floats that
+//! look random - 20000 in radix 10, 300 in each other radix - as few
+//! digits as read back and reads them back as themselves. It prints a
+//! line for each that fails, a count, and the time each part took.
 //!
 //! The return code is 0, 10 when a check fails or NUMBER is no number,
 //! 20 when the library cannot be opened.
@@ -37,9 +43,9 @@ const timer = sdk.devices.timer;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Numeral";
-const VERSION_STRING = "\x00$VER: Numeral 1.1 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Numeral 1.2 (10.12.2026)\r\n";
 
-const template = "NUMBER,RADIX/K/N,DIGITS/K/N,PRECISION/S,FRACTION/S,EXPONENT/S,NOEXPONENT/S,CHECK/S";
+const template = "NUMBER,RADIX/K/N,DIGITS/K/N,PRECISION/S,FRACTION/S,EXPONENT/S,NOEXPONENT/S,SINGLE/S,TIEEVEN/S,CHECK/S";
 const arg_number = 0;
 const arg_radix = 1;
 const arg_digits = 2;
@@ -47,7 +53,13 @@ const arg_precision = 3;
 const arg_fraction = 4;
 const arg_exponent = 5;
 const arg_noexponent = 6;
-const arg_check = 7;
+const arg_single = 7;
+const arg_tieeven = 8;
+const arg_check = 9;
+
+/// The revision of numeral.library that knows `NUMERALF_SINGLE`,
+/// `NUMERALF_TIEEVEN` and `NUMERALPF_SINGLE`.
+const single_revision = 3;
 
 /// The room of the longest text the library writes, and more.
 const text_room = 1200;
@@ -102,14 +114,15 @@ fn same(text: [*:0]const u8, want: []const u8) bool {
 fn tryNumber(run: *Run, text: [*:0]const u8, radix: ?u32, digits: u32, flags: u32) bool {
     const length = lengthOf(text);
     var used: usize = 0;
+    const read_flags: u32 = if (flags & numeral.NUMERALF_SINGLE != 0) numeral.NUMERALPF_SINGLE else 0;
     const start = run.micros();
-    const value = run.nb.ParseDouble(text, length, radix orelse 0, numeral.NUMERALPF_PREFIXES | numeral.NUMERALPF_UNDERSCORES, &used);
+    const value = run.nb.ParseDouble(text, length, radix orelse 0, numeral.NUMERALPF_PREFIXES | numeral.NUMERALPF_UNDERSCORES | read_flags, &used);
     const read_time = run.micros() - start;
     if (used == 0) {
         _ = Printf(run.dl, "%s: no number\n", .{COMMAND_NAME});
         return false;
     }
-    _ = Printf(run.dl, "read %lu of %lu bytes in %lu us: %s\n", .{ @as(u64, used), @as(u64, length), read_time, run.format(value, 10, 0, numeral.NUMERALF_MINUSZERO) });
+    _ = Printf(run.dl, "read %lu of %lu bytes in %lu us: %s\n", .{ @as(u64, used), @as(u64, length), read_time, run.format(value, 10, 0, numeral.NUMERALF_MINUSZERO | (flags & numeral.NUMERALF_SINGLE)) });
     const again = run.micros();
     const written = run.nb.FormatDouble(value, radix orelse 10, digits, flags, &run.text, run.text.len);
     const write_time = run.micros() - again;
@@ -129,6 +142,8 @@ const fraction = numeral.NUMERALF_FRACTION;
 const exponent = numeral.NUMERALF_EXPONENT;
 const noexponent = numeral.NUMERALF_NOEXPONENT;
 const minuszero = numeral.NUMERALF_MINUSZERO;
+const single = numeral.NUMERALF_SINGLE;
+const tieeven = numeral.NUMERALF_TIEEVEN;
 
 const Written = struct { bits: u64, radix: u32, digits: u32, flags: u32, want: []const u8 };
 
@@ -163,6 +178,23 @@ const written_cases = [_]Written{
     .{ .bits = 0x3FB999999999999A, .radix = 3, .digits = 0, .flags = shortest | exponent, .want = "2.2002200220022002200220022002201@-3" },
 };
 
+/// Floats and ties written (numeral.library 1.3), from the host tests.
+const written_cases_13 = [_]Written{
+    .{ .bits = 0x3FB99999A0000000, .radix = 10, .digits = 0, .flags = single, .want = "0.1" },
+    .{ .bits = 0x47EFFFFFE0000000, .radix = 10, .digits = 0, .flags = single, .want = "3.4028235e+38" },
+    .{ .bits = 0x36A0000000000000, .radix = 10, .digits = 0, .flags = single, .want = "1e-45" },
+    .{ .bits = 0x41D0000000000000, .radix = 10, .digits = 0, .flags = single, .want = "1073741800" },
+    .{ .bits = 0x3E70000000000000, .radix = 10, .digits = 0, .flags = single, .want = "5.9604645e-8" },
+    .{ .bits = 0x4140000020000000, .radix = 10, .digits = 0, .flags = single, .want = "2097152.2" },
+    .{ .bits = 0x3FB99999A0000000, .radix = 16, .digits = 0, .flags = single, .want = "0.199999a" },
+    .{ .bits = 0x3FB999999999999A, .radix = 10, .digits = 0, .flags = single, .want = "0.1" },
+    .{ .bits = 0x3FC0000000000000, .radix = 10, .digits = 2, .flags = fraction | tieeven, .want = "0.12" },
+    .{ .bits = 0x3FC0000000000000, .radix = 10, .digits = 2, .flags = fraction, .want = "0.13" },
+    .{ .bits = 0x4004000000000000, .radix = 10, .digits = 0, .flags = fraction | tieeven, .want = "2" },
+    .{ .bits = 0x4132D68500000000, .radix = 10, .digits = 6, .flags = precision | tieeven, .want = "1.23456e+6" },
+    .{ .bits = 0x4023000000000000, .radix = 10, .digits = 1, .flags = precision | tieeven, .want = "1e+1" },
+};
+
 const Read = struct { text: []const u8, radix: u32, flags: u32, bits: u64, used: usize };
 
 /// Texts read, from the host tests.
@@ -186,6 +218,18 @@ const read_cases = [_]Read{
     .{ .text = "-1.7e43c8800759cp+996", .radix = 16, .flags = 0, .bits = 0xFE37E43C8800759C, .used = 21 },
     .{ .text = "123456789012345678901234567890", .radix = 10, .flags = 0, .bits = 0x45F8EE90FF6C373E, .used = 30 },
     .{ .text = "9007199254740993.0000000000000000000000000000000000001", .radix = 10, .flags = 0, .bits = 0x4340000000000001, .used = 54 },
+};
+
+/// Texts read as floats (numeral.library 1.3), from the host tests: the
+/// bits of the double the float widens to.
+const read_cases_13 = [_]Read{
+    .{ .text = "0.1", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x3FB99999A0000000, .used = 3 },
+    .{ .text = "1.000000059604644775390625", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x3FF0000000000000, .used = 26 },
+    .{ .text = "1.00000005960464477539062501", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x3FF0000020000000, .used = 28 },
+    .{ .text = "3.4028235677973366e38", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x47EFFFFFE0000000, .used = 21 },
+    .{ .text = "340282356779733661637539395458142568448", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x7FF0000000000000, .used = 39 },
+    .{ .text = "7.0064923216240854e-46", .radix = 10, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x36A0000000000000, .used = 22 },
+    .{ .text = "1.000001", .radix = 16, .flags = numeral.NUMERALPF_SINGLE, .bits = 0x3FF0000000000000, .used = 8 },
 };
 
 /// A run of 64-bit numbers that look random.
@@ -235,6 +279,45 @@ fn checkLong(run: *Run) void {
         const above: u64 = @bitCast(run.nb.ParseDouble(&run.other, length + 1, 10, 0, &used));
         if (!run.check(on == 0x4340000000000000 and above == 0x4340000000000001 and used == length + 1)) {
             _ = Printf(run.dl, "%s: FAIL reading 2^53 + 1 with %lu zeros: 0x%016lx, 0x%016lx\n", .{ COMMAND_NAME, @as(u64, zeros), on, above });
+        }
+    }
+}
+
+fn checkSingle(run: *Run) void {
+    for (written_cases_13) |case| {
+        const text = run.format(@bitCast(case.bits), case.radix, case.digits, case.flags);
+        if (!run.check(same(text, case.want))) {
+            _ = Printf(run.dl, "%s: FAIL writing 0x%016lx in radix %lu, flags 0x%lx: %s\n", .{ COMMAND_NAME, case.bits, @as(u64, case.radix), @as(u64, case.flags), text });
+        }
+    }
+    for (read_cases_13) |case| {
+        var used: usize = 12345;
+        const bits: u64 = @bitCast(run.nb.ParseDouble(case.text.ptr, case.text.len, case.radix, case.flags, &used));
+        if (!run.check(bits == case.bits and used == case.used)) {
+            @memcpy(run.other[0..case.text.len], case.text);
+            run.other[case.text.len] = 0;
+            _ = Printf(run.dl, "%s: FAIL reading \"%s\" as a float: 0x%016lx, %lu bytes\n", .{ COMMAND_NAME, @as([*:0]const u8, @ptrCast(&run.other)), bits, @as(u64, used) });
+        }
+    }
+    // Floats that look random, as few digits as read back as floats, read
+    // back as themselves.
+    var random: Random = .{ .state = 0x2F6B7A51C3D84E9D };
+    var radix: u32 = 2;
+    while (radix <= 36) : (radix += 1) {
+        const count: u32 = if (radix == 10) 20000 else 300;
+        var index: u32 = 0;
+        var failed_here: u32 = 0;
+        while (index < count) : (index += 1) {
+            const float_bits: u32 = @truncate(random.next());
+            if (float_bits >> 23 & 0xFF == 0xFF and float_bits & 0x7FFFFF != 0) continue; // NaN
+            const value: f32 = @bitCast(float_bits);
+            const length = run.nb.FormatDouble(value, radix, 0, minuszero | single, &run.text, run.text.len);
+            var used: usize = 0;
+            const back: f32 = @floatCast(run.nb.ParseDouble(&run.text, length, radix, numeral.NUMERALPF_SINGLE, &used));
+            if (!run.check(@as(u32, @bitCast(back)) == float_bits and used == length)) {
+                failed_here += 1;
+                if (failed_here <= 3) _ = Printf(run.dl, "%s: FAIL the float 0x%08lx in radix %lu as \"%s\" read back as 0x%08lx\n", .{ COMMAND_NAME, @as(u64, float_bits), @as(u64, radix), @as([*:0]const u8, @ptrCast(&run.text)), @as(u64, @as(u32, @bitCast(back))) });
+            }
         }
     }
 }
@@ -349,6 +432,10 @@ fn checks(run: *Run) void {
     timed(run, checkLong, "long numbers read");
     timed(run, checkRoundTrips, "numbers written and read back");
     timed(run, checkWhole, "whole numbers written");
+    const lib = run.nb.lib();
+    if (lib.version > 1 or lib.revision >= single_revision) {
+        timed(run, checkSingle, "floats and ties (1.3)");
+    } else _ = Printf(run.dl, "floats and ties: not checked, %s is %lu.%lu (1.3 has them)\n", .{ numeral.NUMERALNAME, @as(u64, lib.version), @as(u64, lib.revision) });
     _ = Printf(run.dl, "%s: %lu passed, %lu failed\n", .{ COMMAND_NAME, @as(u64, run.passed), @as(u64, run.failed) });
 }
 
@@ -359,7 +446,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
 
-    var argv: [8]usize = @splat(0);
+    var argv: [10]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -399,6 +486,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         if (argv[arg_fraction] != 0) flags = fraction;
         if (argv[arg_exponent] != 0) flags |= exponent;
         if (argv[arg_noexponent] != 0) flags |= noexponent;
+        if (argv[arg_single] != 0) flags |= single;
+        if (argv[arg_tieeven] != 0) flags |= tieeven;
+        const lib = run.nb.lib();
+        if (flags & (single | tieeven) != 0 and lib.version == 1 and lib.revision < single_revision) {
+            _ = Printf(dl, "%s: SINGLE and TIEEVEN need %s 1.3\n", .{ COMMAND_NAME, numeral.NUMERALNAME });
+            return dos.RETURN_ERROR;
+        }
         good = tryNumber(run, @ptrFromInt(argv[arg_number]), radix, digits, flags | minuszero);
     }
     if (argv[arg_check] != 0) checks(run);

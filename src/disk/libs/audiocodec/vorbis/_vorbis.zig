@@ -287,7 +287,7 @@ fn setupFrom(stream: *Stream, v: *Vorbis, bits: *ogg.Bits) i32 {
 fn settle(stream: *Stream, v: *Vorbis) i32 {
     var frames: u64 = 0;
     v.extent.end = stream.end;
-    if (stream.file != null and stream.has_end) {
+    if (_stream.seekable(stream) and stream.has_end) {
         const last = link.measure(stream, &v.ogg, &v.extent);
         if (last > 0 and @as(u64, @intCast(last)) > v.start_offset) frames = @as(u64, @intCast(last)) - v.start_offset;
         if (!positionAt(stream, v, v.extent.audio_page, v.extent.audio_segment)) return ac.ACERR_READ;
@@ -547,7 +547,7 @@ pub fn seek(stream: *Stream, v: *Vorbis, frame: u32) i32 {
         v.seeking = true;
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     if (v.broken != 0) return v.broken;
     const target = @as(u64, frame) + v.start_offset;
     if (frame != 0 and stream.has_end) {

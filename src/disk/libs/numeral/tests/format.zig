@@ -3,9 +3,12 @@
 //! jump table: numbers as few digits as read back the same, with a
 //! number of significant digits and of digits after the point, in radix
 //! 10 and others, with and without an exponent - each against the text
-//! ECMAScript's own conversions write -; the text cut to the room given,
-//! its length asked with no room, and the arguments refused; and whole
-//! numbers of 64 bits, signed and not, in every radix against std's own.
+//! ECMAScript's own conversions write -; a float's fewest digits
+//! (`NUMERALF_SINGLE`) against std's, and ties to the even digit
+//! (`NUMERALF_TIEEVEN`) as C's `printf` rounds them; the text cut to the
+//! room given, its length asked with no room, and the arguments refused;
+//! and whole numbers of 64 bits, signed and not, in every radix against
+//! std's own.
 //! The library is made from its ROM tag and nothing is left behind.
 
 const std = @import("std");
@@ -201,6 +204,239 @@ fn exponentOf(text: []const u8) i32 {
     return std.fmt.parseInt(i32, unsigned, 10) catch unreachable;
 }
 
+const single = numeral.NUMERALF_SINGLE;
+const tieeven = numeral.NUMERALF_TIEEVEN;
+
+test "a float in the fewest digits that read back as it (NUMERALF_SINGLE, 1.3): as ECMAScript and Ryu write an f32" {
+    var rig: Rig = .{};
+    try rig.init();
+    const Case = struct { bits: u32, radix: u32, digits: u32, flags: u32, want: []const u8 };
+    const cases = [_]Case{
+        .{ .bits = 0x3DCCCCCD, .radix = 10, .digits = 0, .flags = single, .want = "0.1" }, // 0.1
+        .{ .bits = 0x3EAAAAAB, .radix = 10, .digits = 0, .flags = single, .want = "0.33333334" }, // 1/3
+        .{ .bits = 0x3F800000, .radix = 10, .digits = 0, .flags = single, .want = "1" },
+        .{ .bits = 0x80000000, .radix = 10, .digits = 0, .flags = single, .want = "0" }, // -0
+        .{ .bits = 0x80000000, .radix = 10, .digits = 0, .flags = single | minuszero, .want = "-0" },
+        .{ .bits = 0x00000001, .radix = 10, .digits = 0, .flags = single, .want = "1e-45" }, // the smallest
+        .{ .bits = 0x00800000, .radix = 10, .digits = 0, .flags = single, .want = "1.1754944e-38" }, // the smallest normal
+        .{ .bits = 0x7F7FFFFF, .radix = 10, .digits = 0, .flags = single, .want = "3.4028235e+38" }, // the largest
+        .{ .bits = 0xFF7FFFFF, .radix = 10, .digits = 0, .flags = single | noexponent, .want = "-340282350000000000000000000000000000000" },
+        .{ .bits = 0x00000001, .radix = 10, .digits = 0, .flags = single | noexponent | minuszero, .want = "0.000000000000000000000000000000000000000000001" },
+        .{ .bits = 0x7F800000, .radix = 10, .digits = 0, .flags = single, .want = "Infinity" },
+        .{ .bits = 0x4B800000, .radix = 10, .digits = 0, .flags = single, .want = "16777216" }, // 2^24, whole
+        .{ .bits = 0x4E800000, .radix = 10, .digits = 0, .flags = single, .want = "1073741800" }, // 2^30: fewer digits than a double's
+        .{ .bits = 0x33800000, .radix = 10, .digits = 0, .flags = single, .want = "5.9604645e-8" }, // 2^-24
+        .{ .bits = 0x4A000001, .radix = 10, .digits = 0, .flags = single, .want = "2097152.2" }, // a tie between .2 and .3: the even one
+        .{ .bits = 0x3F8CCCCD, .radix = 10, .digits = 0, .flags = single | exponent, .want = "1.1e+0" },
+        .{ .bits = 0x3DCCCCCD, .radix = 2, .digits = 0, .flags = single, .want = "0.000110011001100110011001101" },
+        .{ .bits = 0x3DCCCCCD, .radix = 16, .digits = 0, .flags = single, .want = "0.199999a" },
+        .{ .bits = 0x3DCCCCCD, .radix = 36, .digits = 0, .flags = single, .want = "0.3llllp" },
+        // The other formats write the float's exact value, as a double's.
+        .{ .bits = 0x3DCCCCCD, .radix = 10, .digits = 20, .flags = single | precision, .want = "0.10000000149011611938" },
+        .{ .bits = 0x3DCCCCCD, .radix = 10, .digits = 3, .flags = single | fraction, .want = "0.100" },
+    };
+    for (cases) |case| {
+        var room: [80]u8 = undefined;
+        const value: f32 = @bitCast(case.bits);
+        const got = try rig.format(value, case.radix, case.digits, case.flags, &room);
+        testing.expectEqualStrings(case.want, got) catch |failure| {
+            std.debug.print("{e} ({x}) in radix {d}, flags {x}\n", .{ value, case.bits, case.radix, case.flags });
+            return failure;
+        };
+    }
+    // A double that is no float is first rounded to the nearest float,
+    // as a cast does: 0.1 is the float 0.1, past the largest float an
+    // infinity, below half the smallest zero, and halfway between two
+    // floats the even one.
+    const Narrowed = struct { value: f64, want: []const u8 };
+    for ([_]Narrowed{
+        .{ .value = 0.1, .want = "0.1" },
+        .{ .value = 1e39, .want = "Infinity" },
+        .{ .value = -1e39, .want = "-Infinity" },
+        .{ .value = 0x1.ffffffp127, .want = "Infinity" }, // halfway past the largest: the even one, 2^128
+        .{ .value = 0x1.fffffefffffffp127, .want = "3.4028235e+38" },
+        .{ .value = 0x1p-150, .want = "0" }, // half the smallest: the even one, 0
+        .{ .value = 0x1.0000001p-150, .want = "1e-45" },
+        .{ .value = 0x1.8p-149, .want = "3e-45" }, // halfway between 2^-149 and 2^-148: the even one
+        .{ .value = 0x1.000001p0, .want = "1" }, // halfway between 1 and the next: the even one
+        .{ .value = 0x1.000003p0, .want = "1.0000002" },
+        .{ .value = 5e-324, .want = "0" },
+    }) |case| {
+        var room: [40]u8 = undefined;
+        try testing.expectEqualStrings(case.want, try rig.format(case.value, 10, 0, single, &room));
+    }
+    // NaN and the infinities as words; a number below zero that rounds
+    // to zero is minus zero, `-0` with NUMERALF_MINUSZERO, in each format.
+    for ([_]struct { value: f64, flags: u32, want: []const u8 }{
+        .{ .value = std.math.nan(f64), .flags = single, .want = "NaN" },
+        .{ .value = std.math.nan(f64), .flags = single | precision, .want = "NaN" },
+        .{ .value = -std.math.inf(f64), .flags = single | exponent, .want = "-Infinity" },
+        .{ .value = -1e39, .flags = single | fraction, .want = "-Infinity" },
+        .{ .value = -5e-324, .flags = single | minuszero, .want = "-0" },
+        .{ .value = -0x1p-150, .flags = single | minuszero | exponent, .want = "-0e+0" },
+        .{ .value = -0x1p-150, .flags = single, .want = "0" },
+        .{ .value = -1e-46, .flags = single | minuszero | fraction, .want = "-0.00" },
+        .{ .value = -0x1.0000001p-150, .flags = single | minuszero, .want = "-1e-45" },
+        .{ .value = -0x1p-149, .flags = single | precision | exponent, .want = "-1.40e-45" },
+    }) |case| {
+        var room: [40]u8 = undefined;
+        const digits: u32 = if (case.flags & numeral.NUMERALF_FORMAT == precision) 3 else 2;
+        testing.expectEqualStrings(case.want, try rig.format(case.value, 10, digits, case.flags, &room)) catch |failure| {
+            std.debug.print("{e}, flags {x}\n", .{ case.value, case.flags });
+            return failure;
+        };
+    }
+
+    // Every power of two a float has and the floats beside it, and
+    // floats at random: the digits and the exponent std's `{e}` writes,
+    // read back by NUMERALPF_SINGLE as the same float, in every radix.
+    var theirs: [40]u8 = undefined;
+    var room: [80]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(0x51461E);
+    const r = prng.random();
+    var n: usize = 0;
+    while (n < 120_000) : (n += 1) {
+        const value: f32 = if (n < 277 * 3) power: {
+            const p = std.math.ldexp(@as(f32, 1), @as(i32, @intCast(n / 3)) - 149);
+            break :power switch (n % 3) {
+                0 => p,
+                1 => std.math.nextAfter(f32, p, 0),
+                else => std.math.nextAfter(f32, p, std.math.inf(f32)),
+            };
+        } else @bitCast(r.int(u32));
+        if (!std.math.isFinite(value) or value == 0) continue;
+        const ours = try rig.format(value, 10, 0, single | exponent, &room);
+        const std_text = try std.fmt.bufPrint(&theirs, "{e}", .{value});
+        var want_digits: [40]u8 = undefined;
+        var got_digits: [40]u8 = undefined;
+        testing.expectEqualStrings(significand(std_text, &want_digits), significand(ours, &got_digits)) catch |failure| {
+            std.debug.print("{x}: {s} against {s}\n", .{ @as(u32, @bitCast(value)), ours, std_text });
+            return failure;
+        };
+        try testing.expectEqual(exponentOf(std_text), exponentOf(ours));
+        const radix: u32 = if (n % 4 == 0) r.intRangeAtMost(u32, 2, 36) else 10;
+        const text = try rig.format(value, radix, 0, single | minuszero, &room);
+        var used: usize = 0;
+        const back = rig.nb.ParseDouble(text.ptr, text.len, radix, numeral.NUMERALPF_SINGLE, &used);
+        testing.expectEqual(@as(f64, value), back) catch |failure| {
+            std.debug.print("{x} in radix {d}: \"{s}\"\n", .{ @as(u32, @bitCast(value)), radix, text });
+            return failure;
+        };
+        try testing.expectEqual(text.len, used);
+    }
+    try rig.deinit();
+}
+
+test "a tie to the even digit (NUMERALF_TIEEVEN, 1.3) as C's printf rounds it, and away from zero without it as before" {
+    var rig: Rig = .{};
+    try rig.init();
+    const Case = struct { value: f64, digits: u32, flags: u32, even: []const u8, away: []const u8 };
+    const cases = [_]Case{
+        // %.2f, %.0f, %.6g of exact ties.
+        .{ .value = 0.125, .digits = 2, .flags = fraction, .even = "0.12", .away = "0.13" },
+        .{ .value = 0.375, .digits = 2, .flags = fraction, .even = "0.38", .away = "0.38" },
+        .{ .value = 2.5, .digits = 0, .flags = fraction, .even = "2", .away = "3" },
+        .{ .value = 3.5, .digits = 0, .flags = fraction, .even = "4", .away = "4" },
+        .{ .value = -2.5, .digits = 0, .flags = fraction, .even = "-2", .away = "-3" },
+        .{ .value = 0.5, .digits = 0, .flags = fraction, .even = "0", .away = "1" },
+        .{ .value = -0.5, .digits = 0, .flags = fraction, .even = "-0", .away = "-1" },
+        .{ .value = 9.5, .digits = 0, .flags = fraction, .even = "10", .away = "10" },
+        .{ .value = 1234565, .digits = 6, .flags = precision, .even = "1.23456e+6", .away = "1.23457e+6" },
+        .{ .value = 1234575, .digits = 6, .flags = precision, .even = "1.23458e+6", .away = "1.23458e+6" },
+        .{ .value = 2.5, .digits = 1, .flags = precision, .even = "2", .away = "3" },
+        .{ .value = 9.5, .digits = 1, .flags = precision, .even = "1e+1", .away = "1e+1" },
+        .{ .value = 0.0625, .digits = 3, .flags = precision | exponent, .even = "6.25e-2", .away = "6.25e-2" },
+        .{ .value = 0.0625, .digits = 2, .flags = precision | exponent, .even = "6.2e-2", .away = "6.3e-2" },
+        .{ .value = 12345000, .digits = 4, .flags = precision | noexponent, .even = "12340000", .away = "12350000" },
+        // Near a tie but not on one: the nearer, both ways.
+        .{ .value = 1.005, .digits = 2, .flags = fraction, .even = "1.00", .away = "1.00" },
+        .{ .value = 0.15, .digits = 1, .flags = fraction, .even = "0.1", .away = "0.1" },
+        .{ .value = 0.35, .digits = 1, .flags = fraction, .even = "0.3", .away = "0.3" },
+        .{ .value = 2.675, .digits = 2, .flags = fraction, .even = "2.67", .away = "2.67" },
+        .{ .value = 1.45, .digits = 2, .flags = precision, .even = "1.4", .away = "1.4" },
+    };
+    for (cases) |case| {
+        var room: [64]u8 = undefined;
+        const even = try rig.format(case.value, 10, case.digits, case.flags | tieeven, &room);
+        testing.expectEqualStrings(case.even, even) catch |failure| {
+            std.debug.print("{e} with {d} digits, flags {x}\n", .{ case.value, case.digits, case.flags });
+            return failure;
+        };
+        try testing.expectEqualStrings(case.away, try rig.format(case.value, 10, case.digits, case.flags, &room));
+        // The shortest form does not look at it.
+        var other: [64]u8 = undefined;
+        try testing.expectEqualStrings(try rig.format(case.value, 10, 0, shortest, &room), try rig.format(case.value, 10, 0, shortest | tieeven, &other));
+    }
+
+    // At random, the ties made on purpose: odd * 2^-k has k digits after
+    // the point, the last a 5 - to k - 1 places a tie, kept where the
+    // digit before it is even and rounded up (as away from zero) where it
+    // is odd; any other number of places as without the flag. And odd *
+    // 2^k to one significant digit fewer than its exact value has, where
+    // that ends in a 5.
+    var prng = std.Random.DefaultPrng.init(0x71E);
+    const r = prng.random();
+    var exact_room: [400]u8 = undefined;
+    var even_room: [400]u8 = undefined;
+    var away_room: [400]u8 = undefined;
+    var ties: usize = 0;
+    for (0..60_000) |n| {
+        const odd = r.intRangeAtMost(u64, 0, (@as(u64, 1) << @intCast(r.intRangeAtMost(u32, 1, 53))) - 1) | 1;
+        const sign: f64 = if (r.boolean()) -1 else 1;
+        if (n % 2 == 0) {
+            const k = r.intRangeAtMost(u32, 1, 60);
+            const value = sign * std.math.ldexp(@as(f64, @floatFromInt(odd)), -@as(i32, @intCast(k)));
+            const places = if (n % 4 == 0) k - 1 else r.intRangeAtMost(u32, 0, 70);
+            const even = try rig.format(value, 10, places, fraction | tieeven, &even_room);
+            const away = try rig.format(value, 10, places, fraction, &away_room);
+            if (places != k - 1) {
+                try testing.expectEqualStrings(away, even);
+                continue;
+            }
+            ties += 1;
+            // Every digit, the 5 the last.
+            const exact = try rig.format(value, 10, k, fraction, &exact_room);
+            try testing.expectEqual(@as(u8, '5'), exact[exact.len - 1]);
+            var kept = exact[0 .. exact.len - 1];
+            if (kept[kept.len - 1] == '.') kept = kept[0 .. kept.len - 1];
+            const want = if ((kept[kept.len - 1] - '0') % 2 == 0) kept else away;
+            testing.expectEqualStrings(want, even) catch |failure| {
+                std.debug.print("{e} to {d} places\n", .{ value, places });
+                return failure;
+            };
+        } else {
+            const k = r.intRangeAtMost(i32, -40, 20);
+            const value = sign * std.math.ldexp(@as(f64, @floatFromInt(odd)), k);
+            // Its exact digits, the zeros after them.
+            const exact = try rig.format(value, 10, 101, precision | exponent, &exact_room);
+            const e_at = std.mem.indexOfScalar(u8, exact, 'e').?;
+            var last = e_at - 1;
+            while (exact[last] == '0' or exact[last] == '.') last -= 1;
+            // The significant digits up to the last that is not 0.
+            var count: u32 = 0;
+            for (exact[0 .. last + 1]) |c| count += @intFromBool(c >= '0' and c <= '9');
+            if (exact[last] != '5' or count < 2 or count > 101) continue;
+            ties += 1;
+            const even = try rig.format(value, 10, count - 1, precision | exponent | tieeven, &even_room);
+            const away = try rig.format(value, 10, count - 1, precision | exponent, &away_room);
+            // The digits kept, then the exponent as it is.
+            var want_room: [400]u8 = undefined;
+            var kept = exact[0..last];
+            if (kept[kept.len - 1] == '.') kept = kept[0 .. kept.len - 1];
+            const want = if ((kept[kept.len - 1] - '0') % 2 == 0)
+                try std.fmt.bufPrint(&want_room, "{s}{s}", .{ kept, exact[e_at..] })
+            else
+                away;
+            testing.expectEqualStrings(want, even) catch |failure| {
+                std.debug.print("{e} to {d} digits: {s}\n", .{ value, count - 1, exact });
+                return failure;
+            };
+        }
+    }
+    try testing.expect(ties > 20_000);
+    try rig.deinit();
+}
+
 test "the text cut to the room, a NUL after it, and its whole length answered" {
     var rig: Rig = .{};
     try rig.init();
@@ -236,6 +472,9 @@ test "arguments asking for nothing it writes: 0, and an empty text" {
         .{ .radix = 10, .digits = 102, .flags = fraction },
         .{ .radix = 16, .digits = 3, .flags = precision },
         .{ .radix = 2, .digits = 3, .flags = fraction },
+        // A tie to the even digit only in radix 10 (1.3).
+        .{ .radix = 3, .digits = 0, .flags = fraction | numeral.NUMERALF_TIEEVEN },
+        .{ .radix = 16, .digits = 2, .flags = precision | numeral.NUMERALF_TIEEVEN },
         .{ .radix = 10, .digits = 0, .flags = numeral.NUMERALF_FORMAT },
         .{ .radix = 10, .digits = 0, .flags = numeral.NUMERALF_EXPONENTS },
     };

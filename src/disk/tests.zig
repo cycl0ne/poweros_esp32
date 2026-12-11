@@ -177,6 +177,7 @@ test {
     _ = @import("libs/videocodec/tests/videocodec.zig");
     _ = @import("libs/videocodec/tests/writing.zig");
     _ = @import("libs/videocodec/tests/filmsound.zig");
+    _ = @import("classes/datatypes/videocodec/holders.zig");
     _ = @import("libs/anvil/tests/anvil.zig");
     _ = @import("libs/anvil/tests/app.zig");
     _ = @import("libs/anvil/tests/drop.zig");

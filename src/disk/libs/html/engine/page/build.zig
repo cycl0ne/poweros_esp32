@@ -10,6 +10,23 @@
 //! the whole tree - the flat tree, as the second - answers that in each
 //! element's marks.
 //!
+//! **Styled ahead** (since 1.57): where the cascade styles on several
+//! tasks (`seam.Settings.workers`, css.library 1.30's `CSSA_Workers`), a
+//! page of at least `ahead_least` elements is walked once before: each
+//! element described, its declarations parsed and kept (`Kept`) and
+//! handed to the cascade with its place in the walk (`css.Element.order`)
+//! - `GatherElement`, or the walk that looks ahead's `MarkElement` -,
+//! and the cascade styles them all on its workers (`StyleAheadTagList`).
+//! The walk that makes boxes then hands each such element by its place
+//! and its kept declarations alone, not described again, and the cascade
+//! answers what it made. An element whose hints ask what it is in (a
+//! header cell's, `hints.asksParent`) other than they were made, an
+//! element not gathered - what an inline `<svg>` holds -, and what is in
+//! either are described and styled in the walk, as without. Where the
+//! cascade takes none, stops taking them or styles none ahead, the
+//! walk styles every element itself, the kept declarations not parsed
+//! again.
+//!
 //! **Boxes** (CSS Display 3, CSS 2's 9.2): an element gets the box its
 //! `display` makes - none for `none`, and none of its own for
 //! `contents`, its content going into the box above -; text a box of its
@@ -35,6 +52,17 @@
 //! gives it, where it gives both sides and has no `alt` (or the page is
 //! in quirks mode); else its `alt` text, as an element that is not
 //! replaced - inline, its `::before` and `::after` made -; else nothing.
+//!
+//! **An inline `<svg>`** is a replaced element whose picture is what it
+//! holds, styled in the page's cascade and written out as an SVG file
+//! (`inline_svg.zig`). A `<foreignObject>` it draws (since 1.59) gets a
+//! box, the svg box's child - a block that is a flow root and a stacking
+//! context whatever its style says (`Foreign`) -, and what it holds is
+//! made into boxes in that as anywhere, styled under the SVG elements it
+//! is in; an element of SVG's but an `<svg>` there makes none, as Chrome
+//! 158 has it, nor in an XML file does a child of it that is not
+//! XHTML's. The svg box draws its graphics in stretches between them
+//! (`Box.svg_items`).
 //!
 //! **The first line and the first letter** (CSS Pseudo 4), as Blink
 //! has them. A block container's `::first-line` applies to its first
@@ -94,6 +122,7 @@ const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
+const media_mod = @import("media.zig");
 const inline_svg = @import("inline_svg.zig");
 const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
@@ -114,14 +143,43 @@ const utf8 = @import("sdk").utility.utf8;
 
 const Box = box_mod.Box;
 const Node = tree.Node;
+const PointerMap = memory_mod.PointerMap;
 
 pub const Error = memory_mod.PageError;
+
+/// The fewest elements a page has for them to be styled ahead on the
+/// cascade's workers (since 1.57): below it the whole styling takes a
+/// fraction of a millisecond, and a walk before it is not worth its
+/// while - css.library declines fewer than 512 itself.
+pub const ahead_least = 512;
+
+/// The pseudo-elements styled ahead with each element: those the walk
+/// that makes boxes asks the cascade for (`css.CSSPE_*`'s bits).
+pub const ahead_pseudos: u32 = 1 << css.CSSPE_BEFORE | 1 << css.CSSPE_AFTER | 1 << css.CSSPE_MARKER |
+    1 << css.CSSPE_SELECTION | 1 << css.CSSPE_TARGET_TEXT | 1 << css.CSSPE_FIRST_LINE | 1 << css.CSSPE_FIRST_LETTER |
+    1 << css.CSSPE_BACKDROP | 1 << css.CSSPE_PLACEHOLDER | 1 << css.CSSPE_DETAILS_CONTENT | 1 << css.CSSPE_FILE_SELECTOR_BUTTON;
+
+/// What a walk that gathers kept of an element it handed the cascade
+/// (since 1.57): its declarations, parsed once - its hints made as in
+/// no element (`hints.asksParent`) - and given back with the builder;
+/// its flags as described, `ordered` among them. None (`ordered` not
+/// set) for an element passed over.
+pub const Kept = struct {
+    own: ?*css.Declarations = null,
+    hinted: ?*css.Declarations = null,
+    flags: css.ElementFlags = .{},
+};
 
 /// The deepest boxes nest. An element deeper has no box of its own,
 /// what it holds going into the box above, as if it were `display:
 /// contents` - as Blink's parser puts elements deeper than 512 beside
 /// each other rather than inside -, so laying out never goes deeper.
 pub const max_depth = 256;
+
+/// A `<foreignObject>` in this many others - an `<svg>` in each - holds
+/// no boxes (since 1.59): the walk that makes them goes no deeper on its
+/// stack, about 4 KB more for each.
+pub const max_foreign_depth = 2;
 
 /// An element the walk is in.
 const Open = struct {
@@ -145,6 +203,9 @@ const Open = struct {
     after_line: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
+    /// Styled in the walk though the page was styled ahead
+    /// (`Styled.loose`): so is what it holds (since 1.57).
+    loose: bool = false,
     /// A fieldset's: its rendered legend is made (`rendersLegend`; since
     /// 1.55).
     legend: bool = false,
@@ -233,6 +294,9 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// The page's films and sounds (`media.zig`, since 1.58): what a
+    /// video shows, its poster or its film's picture.
+    media: ?*media_mod.Players = null,
     /// What was done to the page's fields; none, and they are as the
     /// page was read.
     forms: ?*const forms_mod.Forms = null,
@@ -246,6 +310,11 @@ pub const Builder = struct {
     /// near the view (`Page.near`): what they hold is laid out, what any
     /// other's holds skipped. None, and all are skipped.
     near: ?*const memory_mod.PointerMap(u8) = null,
+    /// The styles made for checkboxes and radio buttons the system draws
+    /// (`checkStyle`), each by the style it was made of: the page's
+    /// (`Page.themed`), given back with its boxes. None, and each is
+    /// made again (since 1.57).
+    themed: ?*PointerMap(*const css.Style) = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -279,6 +348,18 @@ pub const Builder = struct {
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
+    /// What a walk that gathered kept of each element it handed the
+    /// cascade (since 1.57): by its place in the walk (`build`), or by
+    /// its node (`kept_nodes`, a restyle's); `gathered` how many the
+    /// cascade took. `ahead`: the cascade styled them ahead, and the
+    /// walk hands each by its place (`styledKept`).
+    kept: List(Kept) = .{},
+    kept_nodes: PointerMap(Kept) = .{},
+    gathered: usize = 0,
+    ahead: bool = false,
+    /// How many `<foreignObject>`s what is walked now is in (`foreignOf`,
+    /// since 1.59).
+    foreign_depth: u32 = 0,
 
     pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, unicode_base: *UnicodeBase, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
         return .{
@@ -301,6 +382,20 @@ pub const Builder = struct {
         for (b.waiting.items()) |item| b.memory.free(counters_mod.Counter, item.counters);
         b.waiting.deinit(b.memory);
         b.tops.deinit(b.memory);
+        // The kept declarations, which the cascade read until the walk
+        // passed their elements.
+        for (b.kept.items()) |k| b.dropKept(k);
+        b.kept.deinit(b.memory);
+        for (b.kept_nodes.room) |entry| {
+            if (entry.key != 0) b.dropKept(entry.value);
+        }
+        b.kept_nodes.deinit(b.memory);
+    }
+
+    fn dropKept(b: *Builder, k: Kept) void {
+        const s = b.styler;
+        if (k.own) |d| s.vtable.disposeDeclarations(s.context, d);
+        if (k.hinted) |d| s.vtable.disposeDeclarations(s.context, d);
     }
 
     /// The tree under `top` - a document's node - styled and made into
@@ -308,18 +403,32 @@ pub const Builder = struct {
     pub fn build(b: *Builder, top: *const Node) Error!?*Box {
         const s = b.styler;
         var words: u32 = 0;
-        if (s.vtable.usesHas(s.context, b.cascade)) {
+        // A large page's elements handed to the cascade's workers first
+        // (since 1.57).
+        const gathers = b.settings.workers > 1 and s.vtable.gather != null and s.vtable.styleAhead != null and holdsAtLeast(top, ahead_least);
+        var gathered = false;
+        const looks_ahead = s.vtable.usesHas(s.context, b.cascade);
+        if (looks_ahead) {
             words = s.vtable.markWords(s.context, b.cascade);
             b.mark_words = words;
-            b.marks = b.memory.alloc(u32, try walk.countFlat(b.memory, top) * words) orelse return error.OutOfMemory;
+            const count = try walk.countFlat(b.memory, top);
+            b.marks = b.memory.alloc(u32, count * words) orelse return error.OutOfMemory;
             @memset(b.marks, 0);
+            if (gathers) try b.kept.reserve(b.memory, count);
             const marks = b.marks;
             var w = try walk.Walk.initFlat(b.memory, top);
             defer w.deinit();
             var order: usize = 0;
             while (try w.next()) |event| switch (event) {
                 .enter => |e| {
-                    const element = try b.describer.describe(e.node, e.place, marks[order * words ..].ptr);
+                    var element = try b.describer.describe(e.node, e.place, marks[order * words ..].ptr);
+                    // On a cascade of several workers the walk that looks
+                    // ahead gathers as well (css.library 1.30): each
+                    // element with its place and its declarations.
+                    if (gathers) {
+                        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+                        try b.keepDeclared(e.node, &element, @intCast(order), false);
+                    }
                     order += 1;
                     if (!s.vtable.mark(s.context, b.cascade, &element)) return error.OutOfMemory;
                 },
@@ -328,10 +437,15 @@ pub const Builder = struct {
                 .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
                 .text => {},
             };
-            // Begun again for the walk that styles; the styles of the
-            // walk before kept where the page keeps them.
-            if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
+            gathered = gathers;
+        } else if (gathers) {
+            gathered = try b.gatherAll(top);
         }
+        // Styled ahead: the walk begun again as `RestartCascade` begins
+        // it. Else begun again for the walk that styles, the styles of
+        // the walk before kept where the page keeps them.
+        if (gathered) b.ahead = s.vtable.styleAhead.?(s.context, b.cascade, ahead_pseudos) > 0;
+        if (!b.ahead and (looks_ahead or b.gathered > 0)) b.begunAgain();
 
         // The flat tree (`walk.Walk.initFlat`): each shadow tree in place
         // of its host's children, styled by its own sheets.
@@ -359,6 +473,9 @@ pub const Builder = struct {
         };
         b.counters.finish();
         try b.writeWaiting();
+        // What was styled ahead is answered: the cascade's room for it
+        // given back (RestartCascade keeps the styles).
+        if (b.ahead) if (s.vtable.restart) |restart| restart(s.context, b.cascade);
         return b.root;
     }
 
@@ -392,6 +509,10 @@ pub const Builder = struct {
         style: *const css.Style,
         own: ?*css.Declarations = null,
         hinted: ?*css.Declarations = null,
+        /// Styled in the walk though the page was styled ahead - not
+        /// gathered, its hints made again, or in one so -: what it holds
+        /// is styled in the walk too (since 1.57).
+        loose: bool = false,
     };
 
     pub fn drop(b: *Builder, st: Styled) void {
@@ -411,42 +532,173 @@ pub const Builder = struct {
         if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
         const s = b.styler;
         element.* = try b.describer.describe(node, place, marks);
-        var own: ?*css.Declarations = null;
-        var hinted: ?*css.Declarations = null;
-        errdefer {
-            if (own) |d| s.vtable.disposeDeclarations(s.context, d);
-            if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
-        }
-        if (tree.attributeValue(node, "style")) |declared| {
-            if (node.space == tree.NS_HTML or node.space == tree.NS_SVG or node.space == tree.NS_MATHML) {
-                own = s.vtable.parseDeclarations(s.context, declared);
-                element.style = own;
-            }
-        }
+        const own = b.ownOf(node);
+        errdefer if (own) |d| s.vtable.disposeDeclarations(s.context, d);
+        const hinted = b.hintsOf(node, parent);
+        errdefer if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
+        element.style = own;
+        element.hints = hinted;
+        const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
+        return .{ .style = style, .own = own, .hinted = hinted, .loose = b.ahead };
+    }
+
+    /// The declarations of an element's `style` attribute; null for
+    /// none.
+    fn ownOf(b: *Builder, node: *const Node) ?*css.Declarations {
+        if (node.space != tree.NS_HTML and node.space != tree.NS_SVG and node.space != tree.NS_MATHML) return null;
+        const declared = tree.attributeValue(node, "style") orelse return null;
+        return b.styler.vtable.parseDeclarations(b.styler.context, declared);
+    }
+
+    /// An element's hints as declarations: HTML's presentational
+    /// attributes - `parent` the style of what it is in, where it is
+    /// known -, MathML's or SVG's presentation attributes; null for none.
+    fn hintsOf(b: *Builder, node: *const Node, parent: ?*const css.Style) ?*css.Declarations {
+        const s = b.styler;
         if (node.space == tree.NS_HTML) {
             var h = hints_mod.Hints{};
             hints_mod.of(node, &h, parent);
-            if (h.count > 0) {
-                hinted = s.vtable.parseHints(s.context, h.items());
-                element.hints = hinted;
-            }
+            if (h.count > 0) return s.vtable.parseHints(s.context, h.items());
         } else if (node.space == tree.NS_MATHML) {
             var h = hints_mod.Hints{};
             hints_mod.mathOf(node, &h);
-            if (h.count > 0) {
-                hinted = s.vtable.parseHints(s.context, h.items());
-                element.hints = hinted;
-            }
+            if (h.count > 0) return s.vtable.parseHints(s.context, h.items());
         } else if (node.space == tree.NS_SVG) {
             var room: [inline_svg.max_hints]css.Hint = undefined;
             const count = inline_svg.hintsOf(node, &room);
-            if (count > 0) {
-                hinted = s.vtable.parseHints(s.context, room[0..count]);
-                element.hints = hinted;
-            }
+            if (count > 0) return s.vtable.parseHints(s.context, room[0..count]);
         }
+        return null;
+    }
+
+    /// An element of a walk that gathers described for the cascade, its
+    /// declarations parsed and kept (`kept`, or `kept_nodes` where
+    /// `by_node`) and set in `element`, known by `order`: what the walk
+    /// after `StyleAheadTagList` hands it by (since 1.57).
+    pub fn keepDeclared(b: *Builder, node: *const Node, element: *css.Element, order: u32, by_node: bool) Error!void {
+        const own = b.ownOf(node);
+        var k = Kept{ .own = own };
+        errdefer b.dropKept(k);
+        // Made as in no element: what it is in is not styled yet.
+        k.hinted = b.hintsOf(node, null);
+        element.style = k.own;
+        element.hints = k.hinted;
+        element.order = order;
+        element.flags.ordered = true;
+        k.flags = element.flags;
+        if (by_node) return b.kept_nodes.put(b.memory, node, k);
+        // Those passed over before it kept as none.
+        while (b.kept.len < order) try b.kept.append(b.memory, .{});
+        try b.kept.append(b.memory, k);
+    }
+
+    /// An element handed to the cascade to be styled ahead
+    /// (`GatherElement`): described with `marks`, its declarations kept
+    /// (`keepDeclared`); false where the cascade did not take it.
+    pub fn gatherOne(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, order: u32, by_node: bool) Error!bool {
+        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+        var element = try b.describer.describe(node, place, marks);
+        try b.keepDeclared(node, &element, order, by_node);
+        if (!b.styler.vtable.gather.?(b.styler.context, b.cascade, &element)) return false;
+        b.gathered += 1;
+        return true;
+    }
+
+    /// The page's elements handed to the cascade to be styled ahead, in
+    /// the order the walk that makes boxes enters them; what an inline
+    /// `<svg>` holds not, which is styled as it is drawn
+    /// (`inlineSvgOf`). False where the cascade stopped taking them -
+    /// the first of them too -: the walk that gathered is ended and the
+    /// cascade's begun again (`begunAgain`; no `LeaveElement` for what
+    /// is open, as `GatherElement` allows), and each is styled in the
+    /// walk.
+    fn gatherAll(b: *Builder, top: *const Node) Error!bool {
+        const s = b.styler;
+        var w = try walk.Walk.initFlat(b.memory, top);
+        defer w.deinit();
+        var order: usize = 0;
+        while (try w.next()) |event| switch (event) {
+            .enter => |e| {
+                order += 1;
+                if (!try b.gatherOne(e.node, e.place, null, @intCast(order - 1), false)) {
+                    b.begunAgain();
+                    b.gathered = 0;
+                    return false;
+                }
+                if (isReplaced(e.node) and e.node.space == tree.NS_SVG) {
+                    w.skipChildren();
+                    order += try walk.countFlat(b.memory, e.node) - 1;
+                    s.vtable.leave(s.context, b.cascade);
+                }
+            },
+            .leave => s.vtable.leave(s.context, b.cascade),
+            .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+            .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
+            .text => {},
+        };
+        return true;
+    }
+
+    /// The cascade's walk begun again for the walk that styles: the
+    /// styles of the walk before kept where the page keeps them.
+    fn begunAgain(b: *Builder) void {
+        const s = b.styler;
+        if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
+    }
+
+    /// The kept element at `order` in the walk; null for one not
+    /// gathered.
+    fn keptAt(b: *const Builder, order: u32) ?*const Kept {
+        if (order >= b.kept.len) return null;
+        const k = &b.kept.items()[order];
+        return if (k.flags.ordered) k else null;
+    }
+
+    /// An element entered in the cascade and styled as `styled` styles
+    /// it, with what a walk that gathered kept of it (`kept`; none, and
+    /// it is `styled`): its declarations, not parsed again, and where
+    /// the page was styled ahead, it alone handed by its place, as the
+    /// cascade answers it - not where it is in one styled in the walk
+    /// (`loose`), nor where its hints ask what it is in otherwise than
+    /// they were made (`hints.asksParent`), which are made again (since
+    /// 1.57).
+    pub fn styledKept(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, order: u32, kept: ?*const Kept, loose: bool, element: *css.Element, parent: ?*const css.Style) Error!Styled {
+        const k = kept orelse return b.styled(node, place, marks, element, parent);
+        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+        const s = b.styler;
+        var hinted = k.hinted;
+        var made: ?*css.Declarations = null;
+        errdefer if (made) |d| s.vtable.disposeDeclarations(s.context, d);
+        var in_walk = loose or !b.ahead;
+        if (node.space == tree.NS_HTML and hints_mod.asksParent(node, parent)) {
+            made = b.hintsOf(node, parent);
+            hinted = made;
+            in_walk = true;
+        }
+        if (in_walk) {
+            element.* = try b.describer.describe(node, place, marks);
+        } else {
+            // What the cascade answers by: its place, its flags, its
+            // declarations, times and transitions; its names and its
+            // shadow tree as well.
+            element.* = .{
+                .name = node.name.?,
+                .namespace = switch (node.space) {
+                    tree.NS_HTML => null,
+                    tree.NS_NONE => "",
+                    else => node.namespace,
+                },
+                .flags = k.flags,
+                .order = order,
+                .marks = marks,
+                .shadow_tree = b.describer.treeOf(node),
+            };
+            if (b.describer.motions) |ms| try ms.describe(b.memory, node, b.describer.time, element);
+        }
+        element.style = k.own;
+        element.hints = hinted;
         const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
-        return .{ .style = style, .own = own, .hinted = hinted };
+        return .{ .style = style, .hinted = made, .loose = b.ahead and in_walk };
     }
 
     /// The element's animations kept up as it is styled, and its
@@ -487,7 +739,8 @@ pub const Builder = struct {
         const s = b.styler;
         var element: css.Element = undefined;
         const open_style = if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null;
-        const entered = try b.styled(node, place, marks, &element, open_style);
+        const open_loose = if (b.open.len > 0) b.open.items()[b.open.len - 1].loose else false;
+        const entered = try b.styledKept(node, place, marks, walk_order, b.keptAt(walk_order), open_loose, &element, open_style);
         defer b.drop(entered);
         const style = entered.style;
         b.entered += 1;
@@ -497,7 +750,11 @@ pub const Builder = struct {
             try records.put(b.memory, node, .{ .order = walk_order, .style = style });
             b.record = records.get(node);
         }
-        const parent: ?*Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
+        // The element it is in, by its place in the list: what an
+        // `<svg>`'s foreignObjects hold is walked into the list as the
+        // svg's box is made, which may move it (`inlineSvgOf`).
+        const parent_at: ?usize = if (b.open.len > 0) b.open.len - 1 else null;
+        var parent: ?*Open = if (parent_at) |at| &b.open.items()[at] else null;
         // A fieldset's box as Chrome makes it (`fieldsetDisplay`, since
         // 1.55); its rendered legend's blockified (`legendDisplay`).
         const display = if (tree.isHtml(node, .fieldset))
@@ -508,6 +765,14 @@ pub const Builder = struct {
             style.box.display;
         if (display.box == .none) return false;
         if (parent == null and b.root != null) return false;
+        // An element of SVG's but an `<svg>` met here - in what a
+        // `<foreignObject>` holds, or in an element of another namespace
+        // in an XML document - makes no box, nor does what it holds, as
+        // Chrome 158 has it (Blink's `LayoutSVGForeignObject::
+        // IsChildAllowed`, `SVGElement::LayoutObjectIsNeeded`; since
+        // 1.59): an XML file's `<div>` in a foreignObject without XHTML's
+        // namespace is SVG's.
+        if (node.space == tree.NS_SVG and !tree.isNamed(node, tree.NS_SVG, "svg")) return false;
         // A column holds nothing that is shown, a column group nothing
         // but columns (CSS 2's 17.2.1).
         if (parent) |p| {
@@ -540,8 +805,8 @@ pub const Builder = struct {
             parent.?.style.box.overflow_x == .visible and parent.?.style.box.overflow_y == .visible and
             box_mod.containmentOf(parent.?.style) == 0 and box_mod.containmentOf(style) == 0;
         var made: ?*Box = null;
-        // What an `<img>` whose picture is missing says in its place.
-        var alt_text: ?[]const u8 = null;
+        // What an `<img>` whose picture is missing shows in its place.
+        var missing: ?Missing = null;
         if (display.box == .contents or b.box_depth >= max_depth) {
             made = null;
         } else if (tag == .br) {
@@ -610,26 +875,30 @@ pub const Builder = struct {
                 }
                 if (box.kind == .@"inline") box.kind = .inline_block;
             }
+            // A checkbox and a radio button the system draws: in their
+            // style without padding or border (since 1.57).
+            if (fields.drawnCheck(box.field, style)) box.style = try b.checkStyle(style);
             var replaced = isReplaced(node) and (box.field == .none or fields.isReplaced(box.field));
             if (replaced and node.space == tree.NS_SVG) {
-                // An `<svg>`: what it holds styled and drawn as a picture.
-                box.picture = try b.inlineSvgOf(node, style, marks);
-                if (b.record) |r| r.svg = true;
+                // An `<svg>`: what it holds styled and drawn as a picture,
+                // its drawn foreignObjects boxes of its own (since 1.59).
+                box.picture = try b.inlineSvgOf(node, style, marks, walk_order, box, depth);
+                parent = if (parent_at) |at| &b.open.items()[at] else null;
+                if (b.record) |r| {
+                    r.svg = true;
+                    r.foreign = box.first != null;
+                }
             } else if (tag == .img) {
                 box.picture = try b.pictureOf(node, box);
                 if (box.picture == null) {
                     // HTML's rendering of a picture that is not there
-                    // (15.4.2): a box of the size the page gives it
-                    // where it gives one and says nothing in its place;
-                    // else the text it says, or nothing, inline.
-                    const alt = tree.attributeValue(node, "alt");
-                    const sized = style.box.width.kind != .auto and style.box.height.kind != .auto;
-                    replaced = sized and (alt == null or b.settings.quirks);
-                    if (!replaced) {
-                        if (alt) |words| {
-                            if (words.len > 0) alt_text = words;
-                        }
-                    }
+                    // (15.4.2), as Chrome 158 renders it (`Missing`).
+                    const named = tree.attributeValue(node, "src") != null or sources.ofImage(node, .{ .width = b.settings.width, .styler = b.styler, .cascade = b.cascade }) != null;
+                    // Blink's `AltText`: the `alt`, else the `title`.
+                    const says = tree.attributeValue(node, "alt") orelse tree.attributeValue(node, "title");
+                    const ms = missingOf(node, style, named, b.settings.quirks, says);
+                    replaced = !ms.fallback and ms.sized;
+                    if (ms.fallback) missing = try b.fallbackHost(box, style, ms);
                 }
             } else if (tag == .embed or tag == .object) {
                 // An `<embed>` or `<object>` of a picture shows it; an
@@ -638,11 +907,28 @@ pub const Builder = struct {
                 box.picture = try b.embeddedOf(node, if (tag == .embed) "src" else "data");
                 if (box.picture != null) replaced = true;
             } else if (tag == .video) {
-                // A video, which is not played: its poster.
-                box.picture = try b.embeddedOf(node, "poster");
+                // A video: its poster until it is played or moved, else
+                // its film's picture, where it has those (`media.zig`).
+                const player = if (b.media) |ms| ms.of(node) else null;
+                if (media_mod.posterShown(player, node)) {
+                    box.picture = try b.embeddedOf(node, "poster");
+                } else if (player) |p| if (p.hasFilm()) {
+                    box.picture = &p.film;
+                };
             } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
-                // An image button: its picture (`src`).
+                // An image button: its picture (`src`); where that
+                // cannot be had, the fallback content an `<img>` shows,
+                // its text its `alt`, else its `value`, else "Submit",
+                // as Chrome 158 shows it (since 1.56).
                 box.picture = try b.imageButtonOf(node);
+                if (box.picture == null) {
+                    const says = tree.attributeValue(node, "alt") orelse tree.attributeValue(node, "value") orelse fields.submit_label;
+                    const ms = missingOf(node, style, tree.attributeValue(node, "src") != null, b.settings.quirks, says);
+                    if (ms.fallback) {
+                        replaced = false;
+                        missing = try b.fallbackHost(box, style, ms);
+                    }
+                }
             }
             // An element whose `content` is a picture alone shows it in
             // place of what it holds (CSS Content 3's §1.1).
@@ -751,7 +1037,7 @@ pub const Builder = struct {
             if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept };
+        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -799,16 +1085,149 @@ pub const Builder = struct {
             }
         }
         if (tag == .optgroup and node.space == tree.NS_HTML and (inList(node) or b.pickerHolds(node))) try b.groupLabel(into, node, style);
-        if (alt_text) |words| {
-            // Its content, between its `::before` and its `::after`.
+        // An `<img>`'s fallback content, between its `::before` and its
+        // `::after`.
+        if (missing) |ms| try b.fallbackOf(into, node, style, ms);
+        return true;
+    }
+
+    /// The box of an `<img>` shown by its fallback content (`Missing`)
+    /// made a block of its own: inline, an atomic box, sized by what it
+    /// holds where it is not shown as a replaced element. `ms` back.
+    fn fallbackHost(b: *Builder, box: *Box, style: *const css.Style, ms: Missing) Error!Missing {
+        if (box.kind == .@"inline") {
+            box.kind = .inline_block;
+            if (!ms.frame) box.style = try b.unsized(style);
+        }
+        box.flags.flow_root = true;
+        return ms;
+    }
+
+    /// What an `<img>` whose picture cannot be had shows (`Missing`),
+    /// put into `host`, its box, as Blink's shadow tree of it holds it:
+    /// in a frame of the size the page gives it where it is shown as a
+    /// replaced element, the icon of a broken picture floated to its
+    /// start, then its text.
+    fn fallbackOf(b: *Builder, host: *Box, node: *const Node, style: *const css.Style, ms: Missing) Error!void {
+        var holder = host;
+        if (ms.frame) {
+            const frame = try b.newBox(.block, null, try b.frameStyle(style, ms.border));
+            frame.flags.flow_root = true;
+            host.append(frame);
+            holder = frame;
+        }
+        if (ms.icon) {
+            const icon_style = try b.iconStyle(style);
+            const icon = try b.newBox(.block, null, icon_style);
+            icon.flags.replaced = true;
+            icon.picture = if (b.pictures) |p| try p.find(broken_icon, null) else null;
+            placeOutOfFlow(icon, icon_style, style, true);
+            holder.append(icon);
+        }
+        if (ms.text) |words| {
             const run = try b.newBox(.text, node, style);
             run.flags.anonymous = true;
             run.pseudo = .alt;
             run.text = words;
-            run.line = b.lineOfParent();
-            try b.addRun(into, run, run.line orelse style);
+            if (holder == host) {
+                run.line = b.lineOfParent();
+                try b.addRun(host, run, run.line orelse style);
+            } else holder.append(run);
         }
-        return true;
+        if (holder != host) try b.finish(holder);
+    }
+
+    /// `style` with no `width`, `height` or `aspect-ratio`: an inline
+    /// `<img>`'s, shown by its fallback content as an element that is
+    /// not replaced (Blink's `AdjustHostStyle`).
+    fn unsized(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = style.box.*;
+        sizes.width = .{};
+        sizes.height = .{};
+        sizes.aspect_ratio = .{};
+        own.* = style.*;
+        own.box = sizes;
+        return own;
+    }
+
+    /// `style` as a checkbox or a radio button the system draws has it
+    /// (`fields.drawnCheck`): its padding none, its borders - their
+    /// widths, styles, colours, corners and picture - as no style sets
+    /// them, whatever the page gives it, as Blink's
+    /// `LayoutTheme::AdjustCheckboxStyle` resets them. Its box's style:
+    /// what every part of the layout reads its edges from, and what it
+    /// is drawn and hit in. One for each style the cascade gave, kept by
+    /// it in `themed` where there is one (since 1.57).
+    pub fn checkStyle(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        if (b.themed) |t| if (t.get(style)) |made| return made.*;
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+        edges.* = .{ .margin = style.edges.margin };
+        own.* = style.*;
+        own.edges = edges;
+        if (style.effects.border_image.source.kind != .none) {
+            const effects = b.pool.create(css.Effects) orelse return error.OutOfMemory;
+            effects.* = style.effects.*;
+            effects.border_image = .{};
+            own.effects = effects;
+        }
+        if (b.themed) |t| try t.put(b.memory, style, own);
+        return own;
+    }
+
+    /// The style of the frame an `<img>` shown as a replaced element
+    /// without its picture holds what it shows in (Blink's
+    /// `alttext-container`): a flow root as wide and high as the page
+    /// makes the `<img>`, which cuts off what it holds; with a border and
+    /// a padding of a pixel within those, the border silver, where
+    /// `border` (`Missing.border`).
+    fn frameStyle(b: *Builder, host: *const css.Style, border: bool) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = (try b.plainStyle(host, 0)).*;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = .{
+            .display = .{ .outside = .block, .inside = .flow_root },
+            .box_sizing = if (border) .border_box else .content_box,
+            .width = host.box.width,
+            .height = host.box.height,
+            .max_width = host.box.max_width,
+            .max_height = host.box.max_height,
+            .overflow_x = .hidden,
+            .overflow_y = .hidden,
+        };
+        own.box = sizes;
+        if (border) {
+            const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+            edges.* = .{};
+            const silver = css.Colour{ .argb = 0xFFC0C0C0, .c = .{ 192.0 / 255.0, 192.0 / 255.0, 192.0 / 255.0 } };
+            for (0..4) |side| {
+                edges.border_width[side] = 1;
+                edges.border_style[side] = .solid;
+                edges.border_color[side] = silver;
+                edges.padding[side] = .{ .px = 1 };
+            }
+            own.edges = edges;
+        }
+        return own;
+    }
+
+    /// The style of the icon of a broken picture an `<img>` without its
+    /// picture shows: 16 pixels square, floated to the start of the
+    /// line, as Blink's `alttext-image` is.
+    fn iconStyle(b: *Builder, host: *const css.Style) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = (try b.plainStyle(host, 0)).*;
+        const sixteen = css.Size{ .kind = .length_percentage, .value = .{ .px = 16 } };
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = .{ .display = .{ .outside = .block, .inside = .flow_root }, .width = sixteen, .height = sixteen };
+        own.box = sizes;
+        const lay = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        lay.* = own.layout.*;
+        lay.float = .inline_start;
+        own.layout = lay;
+        return own;
     }
 
     /// The style of what goes into the element entered last on the first
@@ -858,7 +1277,9 @@ pub const Builder = struct {
         opened.own_line = own_line != null;
         opened.own_letter = s.vtable.styleOver(s.context, b.cascade, .first_letter, 0, opened.style) != null;
         const outer: ?usize = if (b.open.len > 0) b.containerAt(b.open.len - 1) else null;
-        if (box.kind == .block and box.part == .none and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
+        // A `<foreignObject>`'s first line is its own: it is in an
+        // `<svg>`, a picture on the line of the block it is in.
+        if (box.kind == .block and box.part == .none and box.foreign == null and outer != null and b.open.items()[outer.?].line_open) opened.continues = true;
         var chain: [max_depth]usize = undefined;
         var n: usize = 0;
         if (opened.continues) {
@@ -1194,14 +1615,22 @@ pub const Builder = struct {
 
     /// An `<svg>`'s picture: what it holds styled in the page's cascade
     /// while it is the element entered, written out as an SVG file
-    /// (`inline_svg.zig`) and made from its `data:` address; null without
-    /// the picture seam, or where the picture cannot be made.
-    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32) Error!?*const pictures_mod.Picture {
-        const p = b.pictures orelse return null;
+    /// (`inline_svg.Svg`) and made from its `data:` address; null without
+    /// the picture seam, or where the picture cannot be made. `marks` are
+    /// its marks for `:has()`, `order` its place in the walk, `depth` how
+    /// deep it is among the elements.
+    ///
+    /// A `<foreignObject>` it draws (since 1.59) gets a box of its own, a
+    /// child of `into`, the svg's box, and what it holds is made into
+    /// boxes in that by the walk that makes any element's
+    /// (`foreignOf`); the file is written with it empty, and the svg's
+    /// box draws the stretches of its graphics between them
+    /// (`Box.svg_items`). Without `into` - a restyle's - none is made:
+    /// null where it draws one, and the page is laid out again whole.
+    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32, order: u32, into: ?*Box, depth: u32) Error!?*const pictures_mod.Picture {
         const s = b.styler;
-        var out = inline_svg.Out{ .memory = b.memory };
-        defer out.deinit();
-        try out.open(node, style, null, true);
+        var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages);
+        defer svg.deinit();
         var w = try walk.Walk.initUnder(b.memory, node);
         defer w.deinit();
         w.with_text = true;
@@ -1213,18 +1642,23 @@ pub const Builder = struct {
             styles.deinit(b.memory);
         }
         try styles.append(b.memory, .{ .style = style });
-        var order: usize = 1;
+        // The boxes of the foreignObjects it draws, in the order met.
+        var foreigns: List(*Box) = .{};
+        defer foreigns.deinit(b.memory);
+        // Each element's place in the walk from the root's.
+        var at: usize = 1;
         while (try w.next()) |event| switch (event) {
             .enter_shadow, .leave_shadow => {},
             .enter => |e| {
-                const element_marks: ?[*]u32 = if (marks) |m| m + order * b.mark_words else null;
-                order += 1;
-                if (!inline_svg.isWritten(e.node) or !inline_svg.holdsWritten(e.node.parent.?)) {
+                const element_marks: ?[*]u32 = if (marks) |m| m + at * b.mark_words else null;
+                const here = at;
+                at += 1;
+                if (!svg.admits(e.node)) {
                     w.skipChildren();
                     // Counted in the flat tree, as the walk of the marks
                     // counted it: a host in a <foreignObject> holds its
                     // shadow tree's elements.
-                    order += try walk.countFlat(b.memory, e.node) - 1;
+                    at += try walk.countFlat(b.memory, e.node) - 1;
                     continue;
                 }
                 var element: css.Element = undefined;
@@ -1234,21 +1668,217 @@ pub const Builder = struct {
                     b.drop(st);
                     return err;
                 };
-                try out.open(e.node, st.style, styles.items()[styles.len - 2].style, false);
+                if (try svg.enter(e.node, st.style, styles.items()[styles.len - 2].style) == .written) continue;
+                // A foreignObject it draws: what it holds is walked by the
+                // walk that makes boxes, not by this one, and left there.
+                const svg_box = into orelse {
+                    // A restyle's: what was entered left again.
+                    for (styles.items()[1..]) |_| {
+                        s.vtable.leave(s.context, b.cascade);
+                        b.entered -= 1;
+                    }
+                    return null;
+                };
+                w.skipChildren();
+                at += try walk.countFlat(b.memory, e.node) - 1;
+                const fo = try b.foreignOf(e.node, st, svg_box, svg.ancestors(), element_marks, order +| @as(u32, @intCast(here)), depth +| @as(u32, @intCast(styles.len - 1)));
+                try foreigns.append(b.memory, fo);
+                b.drop(styles.pop().?);
+                try svg.leave(e.node);
             },
             .leave => |n| {
                 s.vtable.leave(s.context, b.cascade);
                 b.entered -= 1;
                 b.drop(styles.pop().?);
-                try out.close(n);
+                try svg.leave(n);
             },
-            .text => |n| if (inline_svg.holdsWritten(n.parent.?)) try out.characters(n),
+            .text => |n| try svg.text(n),
         };
-        try out.referenced(inline_svg.topOf(node));
-        try out.close(node);
-        const address = try out.address();
-        defer b.memory.free(u8, address);
-        return p.find(address, null);
+        // The svg's record again: what its foreignObjects hold put theirs.
+        if (foreigns.len > 0) b.record = if (b.records) |r| r.get(node) else null;
+        return b.svgDone(&svg, into, foreigns.items());
+    }
+
+    /// An `<svg>`'s file finished as its walk (`inlineSvgOf`) leaves it
+    /// (`svg`): its picture, and the items of `into`, its box, where it
+    /// draws `foreigns`. Apart from the walk, whose frame is on the
+    /// stack again for an svg in a foreignObject.
+    noinline fn svgDone(b: *Builder, svg: *inline_svg.Svg, into: ?*Box, foreigns: []const *Box) Error!?*const pictures_mod.Picture {
+        const written = try svg.finish();
+        if (into) |box| {
+            if (written.items.len > 0) box.svg_items = try b.svgItemsOf(written.items, foreigns);
+        }
+        const p = b.pictures orelse return null;
+        return p.find(written.whole, null);
+    }
+
+    /// What an `<svg>` that draws foreignObjects draws (`Box.svg_items`,
+    /// since 1.59), from what its file's walk gave (`items`): each
+    /// stretch of its graphics a picture made from its `data:` address -
+    /// left out where none can be made -, each foreignObject its box of
+    /// `foreigns`, by the order they were met in.
+    fn svgItemsOf(b: *Builder, items: []const inline_svg.Svg.Item, foreigns: []const *Box) Error![]const box_mod.SvgItem {
+        const out = b.pool.alloc(box_mod.SvgItem, items.len) orelse return error.OutOfMemory;
+        var n: usize = 0;
+        for (items) |item| {
+            out[n] = switch (item) {
+                .slice => |address| blk: {
+                    const p = b.pictures orelse continue;
+                    break :blk .{ .slice = (try p.find(address, null)) orelse continue };
+                },
+                .foreign => |k| if (k < foreigns.len) .{ .foreign = foreigns[k] } else continue,
+                .open => |st| .{ .open = st },
+                .close => .close,
+            };
+            n += 1;
+        }
+        return out[0..n];
+    }
+
+    /// A `<foreignObject>` an `<svg>` draws (SVG 2's 13.4, since 1.59),
+    /// styled `st` and the element the cascade entered last, `svg` the
+    /// svg's box and `chain` the SVG elements between them
+    /// (`inline_svg.Svg.ancestors`), as Chrome 158 lays one out: its box
+    /// a block that is a flow root and a stacking context whatever its
+    /// style says (`foreignStyle`), the svg box's child, what it holds
+    /// made into boxes in it by the walk that makes any element's - its
+    /// place in the walk `order`, its marks `marks`, `depth` deep among
+    /// the elements -, styled in the page's cascade under the SVG
+    /// elements it is in, which they inherit from and selectors reach
+    /// across. Then left, in the cascade too. One in
+    /// `max_foreign_depth` others holds no boxes.
+    noinline fn foreignOf(b: *Builder, node: *const Node, st: Styled, svg: *Box, chain: []const box_mod.SvgAncestor, marks: ?[*]u32, order: u32, depth: u32) Error!*Box {
+        const s = b.styler;
+        const style = st.style;
+        const own = try b.foreignStyle(style, svg.style, chain);
+        const box = try b.newBox(.block, node, own);
+        layerFlags(box, own, false, true);
+        box.flags.flow_root = true;
+        box.flags.stacking = true;
+        box.flags.hidden = style.text.visibility != .visible;
+        box.flags.multicol = box_mod.multicolOf(own, .block);
+        // `content-visibility: hidden` skips what it holds (CSS Contain
+        // 2's 4).
+        box.flags.skipped = style.containment.content_visibility == .hidden and box_mod.containOf(box) & css.CSSCN_PAINT != 0;
+        const kept = b.pool.alloc(box_mod.SvgAncestor, chain.len) orelse return error.OutOfMemory;
+        @memcpy(kept, chain);
+        const f = b.pool.create(box_mod.Foreign) orelse return error.OutOfMemory;
+        f.* = .{ .svg = svg, .chain = kept };
+        box.foreign = f;
+        svg.append(box);
+
+        // Entered as an element with a box of its own is, what it holds
+        // in a first line and a first letter of its own: none of the
+        // block the svg is on goes into it. Its record as an element's
+        // with a box, its style its own.
+        if (b.records) |records| try records.put(b.memory, node, .{ .order = order, .style = style });
+        b.record = null;
+        try b.counters.apply(style.generated, depth, false);
+        const quotes_kept: ?u32 = if (box_mod.containmentOf(style) & css.CSSCN_STYLE != 0) b.quote_depth else null;
+        if (quotes_kept != null) try b.counters.contain(depth);
+        var opened = Open{ .node = node, .style = own, .box = box, .into = box, .depth = depth, .quotes_kept = quotes_kept, .loose = st.loose };
+        const above: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
+        opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse if (above) |a| a.selection else null;
+        opened.target_text = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style) orelse if (above) |a| a.target_text else null;
+        try b.firstsOf(&opened, box);
+        // No `::first-letter` for an element of SVG's (Blink's
+        // `Element::CanGeneratePseudoElement`).
+        opened.own_letter = false;
+        opened.letter = false;
+        b.box_depth += 1;
+        const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
+        const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
+        opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
+        try b.open.append(b.memory, opened);
+        if (before) |pseudo| try b.generate(box, node, pseudo, before_line, .before, depth);
+
+        // The search for the first letter of the block the svg is on is
+        // none of its: kept aside.
+        const letter_state = b.letter_state;
+        const punctuation = b.punctuation;
+        b.letter_state = .not_started;
+        b.punctuation = null;
+        defer {
+            b.letter_state = letter_state;
+            b.punctuation = punctuation;
+        }
+        if (b.foreign_depth < max_foreign_depth) {
+            b.foreign_depth += 1;
+            defer b.foreign_depth -= 1;
+            // The flat tree from it, as the walk that makes the page's
+            // boxes walks it: what it holds counted in its places.
+            var w = try walk.Walk.initFlat(b.memory, node);
+            defer w.deinit();
+            w.with_text = true;
+            var at = order;
+            while (try w.next()) |event| switch (event) {
+                .enter => |e| {
+                    if (e.node == node) continue;
+                    at +|= 1;
+                    const element_marks: ?[*]u32 = if (marks) |m| m + (at - order) * b.mark_words else null;
+                    if (!try b.enter(e.node, e.place, element_marks, at)) {
+                        // No box: what it holds is not walked.
+                        w.skipChildren();
+                        at +|= @intCast(try walk.countFlat(b.memory, e.node) - 1);
+                        s.vtable.leave(s.context, b.cascade);
+                        b.entered -= 1;
+                    }
+                },
+                .leave => |n| if (n != node) try b.leave(),
+                .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+                .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
+                .text => |n| try b.text(n),
+            };
+        }
+        try b.leave();
+        return box;
+    }
+
+    /// A drawn `<foreignObject>`'s style as its box is laid out and drawn
+    /// (since 1.59), as Chrome 158 lays it out: its own `style`, but a
+    /// block that is a flow root whatever its `display` - a flex box's or
+    /// a grid's children stacked as blocks -, neither positioned nor
+    /// floated whatever its `position` and `float`, no size container
+    /// whatever its `container-type`; and with the lines
+    /// the `text-decoration` of its `<svg>` (`svg`) and of the SVG
+    /// elements between (`chain`) draws, which Blink hands down from an
+    /// SVG element to what it holds - in the colour, style and thickness
+    /// of the innermost of them where it names none of its own.
+    fn foreignStyle(b: *Builder, style: *const css.Style, svg: *const css.Style, chain: []const box_mod.SvgAncestor) Error!*const css.Style {
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        own.* = style.*;
+        const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        sizes.* = style.box.*;
+        sizes.display = .{ .outside = .block, .inside = .flow_root };
+        var named = decorates(sizes.text_decoration_line);
+        var k: usize = chain.len + 1;
+        while (k > 0) {
+            k -= 1;
+            const from = if (k == 0) svg.box else chain[k - 1].style.box;
+            if (!decorates(from.text_decoration_line)) continue;
+            sizes.text_decoration_line = @bitCast(@as(u8, @bitCast(sizes.text_decoration_line)) | @as(u8, @bitCast(from.text_decoration_line)));
+            if (named) continue;
+            sizes.text_decoration_style = from.text_decoration_style;
+            sizes.text_decoration_color = from.text_decoration_color;
+            sizes.text_decoration_thickness = from.text_decoration_thickness;
+            named = true;
+        }
+        own.box = sizes;
+        const lay = b.pool.create(css.Layout) orelse return error.OutOfMemory;
+        lay.* = style.layout.*;
+        lay.position = .static;
+        lay.float = .none;
+        own.layout = lay;
+        // No size container, as no element in an `<svg>` is one (the
+        // web-platform-tests' svg-foreignobject-no-size-container).
+        if (style.containment.container_type != .normal) {
+            const c = b.pool.create(css.Containment) orelse return error.OutOfMemory;
+            c.* = style.containment.*;
+            c.container_type = .normal;
+            own.containment = c;
+        }
+        return own;
     }
 
     /// An `<embed>`'s or `<object>`'s picture, from the attribute `name`
@@ -2201,13 +2831,13 @@ fn firstPicture(style: *const css.Style) ?usize {
 
 /// The initial values of the groups an anonymous box does not inherit
 /// (`plainStyle`).
-const plain_box = css.Box{};
-const plain_edges = css.Edges{};
-const plain_position = css.Position{};
-const plain_background = css.Background{};
-const plain_shape = css.Shape{};
-const plain_generated = css.Generated{};
-const plain_layout = css.Layout{};
+pub const plain_box = css.Box{};
+pub const plain_edges = css.Edges{};
+pub const plain_position = css.Position{};
+pub const plain_background = css.Background{};
+pub const plain_shape = css.Shape{};
+pub const plain_generated = css.Generated{};
+pub const plain_layout = css.Layout{};
 
 /// A list item's marker where its `content` is `normal`: the string of
 /// its `list-style-type`, or `list-item` in that counter style.
@@ -2389,7 +3019,7 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
 /// body's, where it is taken there (`overflows` false). Layout and paint
 /// containment make a stacking context; paint containment cuts off what
 /// it holds as `overflow: clip` does (CSS Contain 2's 3.2, 3.4).
-fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
+pub fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
     const l = style.layout;
     const b = style.box;
     if (box.kind == .text or box.kind == .line_break) return;
@@ -2508,6 +3138,113 @@ fn inList(group: *const Node) bool {
 }
 
 /// The elements whose content is not laid out as boxes.
+/// What an `<img>` whose picture cannot be had shows, as Chrome 158
+/// shows it (since 1.56; HTML's rendering, 15.4.2). One that names no
+/// picture and has no text to say is a replaced element with none - of
+/// the size the page gives it, drawn as a light grey line around its
+/// content box (`paint.zig`), nothing where it is given no size. Any
+/// other shows Blink's fallback content: a replaced element where the
+/// page gives it a size and it has no `alt` (any in quirks mode) - a
+/// frame of that size, with a silver border and the icon of a broken
+/// picture in it where neither side given in pixels is less than 18,
+/// then its text -; else, as an element that is not replaced, the icon
+/// where it says something or names a picture, then its text - its
+/// `alt`, its `title` where it has none.
+pub const Missing = struct {
+    /// Shown by its fallback content; else a replaced element without
+    /// its picture, where `sized`.
+    fallback: bool = false,
+    /// Given a width and a height, or one with an `aspect-ratio`.
+    sized: bool = false,
+    /// Shown as a replaced element: in a frame of the size it is given.
+    frame: bool = false,
+    /// The frame's border shown.
+    border: bool = false,
+    /// The icon of a broken picture shown.
+    icon: bool = false,
+    /// What it says.
+    text: ?[]const u8 = null,
+};
+
+/// What the `<img>` `node`, in `style`, shows where its picture cannot
+/// be had (`Missing`): `named` where it names a picture, `says` its text
+/// (Blink's `AltText`).
+fn missingOf(node: *const Node, style: *const css.Style, named: bool, quirks: bool, says: ?[]const u8) Missing {
+    const bx = style.box;
+    const alt = tree.attributeValue(node, "alt");
+    const both = bx.width.kind != .auto and bx.height.kind != .auto;
+    const one = bx.width.kind != .auto or bx.height.kind != .auto;
+    // A ratio given - `auto` with one too, as the `width` and `height`
+    // attributes give it.
+    const ratio = bx.aspect_ratio.width > 0 and bx.aspect_ratio.height > 0;
+    var ms = Missing{ .sized = both or (ratio and one) };
+    ms.text = if (says) |words| (if (words.len > 0) words else null) else null;
+    if (!named and ms.text == null) return ms;
+    ms.fallback = true;
+    ms.frame = ms.sized and (alt == null or alt.?.len == 0 or quirks);
+    if (ms.frame) {
+        const small = smallerThanIcon(bx.width) or smallerThanIcon(bx.height);
+        ms.border = !small;
+        ms.icon = !small;
+    } else {
+        // It shows nothing where it says nothing - where it names a
+        // picture, where its text is empty (Blink's
+        // `ImageRepresentsNothing`).
+        const src = tree.attributeValue(node, "src") orelse "";
+        ms.icon = if (src.len > 0) !(says != null and says.?.len == 0) else ms.text != null;
+    }
+    return ms;
+}
+
+/// Whether a side given in pixels is too small for the icon of a broken
+/// picture and its frame: less than 18 pixels (Blink's
+/// `ImageSmallerThanAltImage`).
+fn smallerThanIcon(size: css.Size) bool {
+    if (size.kind != .length_percentage) return false;
+    const v = size.value;
+    if (v.kind != .length or v.expression != null) return false;
+    return v.px < 18;
+}
+
+/// The icon of a broken picture Chrome 158 shows for an `<img>` without
+/// its picture, 16 pixels square: Chromium's `broken_image.png`, its
+/// pixels as Chrome draws them, read off its drawings on white and on
+/// black (artwork of The Chromium Authors, BSD-licensed: see
+/// THIRD_PARTY_NOTICES.md).
+pub const broken_icon = "data:image/png;base64," ++
+    "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAACOUlEQVR42o2S3U9S" ++
+    "YRzHn6tq/RP+G9hFbN3XXc2yzYvmuuu2WRcuZNhSkzeRBA8IF61aMMBWWBOyqbwI" ++
+    "yJsSIAgiaCWiICCQ385zCoaLGt/tc/E8z/l89zvnPESv16Nb1Gq1kBBygbRHp9Mj" ++
+    "kcrhqHz2H37iw8InWgCGYfSsdrFVMDenQzCaxdZeHdFsZxL7NZjefYTL5UIsFodG" ++
+    "o/3Mqpe4Aq1WC8/GLoLpGryJU2x/q4OmWjvj1pRwqgqDeYEroMnlcmyJZpvVLxOG" ++
+    "0cAd3kUgdYps/rfcniArh1jeGN9DIpG0kEqloC6ZnWW4AvquneJPVuGJlRDPVrFf" ++
+    "qCNfbOCw1MDe92NQl6hUarhDGfgSVTijJx1xx07Y8zI7TQXhdAWRTBXRVAHUJTMz" ++
+    "KjiDO/BsVbASKXWFK1aGP34I6hKl8gUcgR2sxctY3ih2BZ0qkm0kub+gUExj1Z+G" ++
+    "K1rGl1CRYyl0DFvwACZvCBZvBLbAj9bZH2ytezA1pcAKW+BgR7P7C7CsRTG+OI1b" ++
+    "r3joM/Ry3DfdhHLpNazeDOzrR5pzN1Emk2PZl8bqZgkvHQ48tg61xHb6DVdx13ht" ++
+    "uOnJ5fIe6hKpVMYWpGBe9+GR9WFHmXLbwBtoyps58D1f86AuEYulsDr9ENkF6Dfy" ++
+    "/yH38pvyg/l7A6O2p3BHDkBdMjkpxhPzEAbnb3SU77y90tOU+4y8Ybo3aLmOicVx" ++
+    "TIifg4hEoxgZEf6FQCBMtn8rdq0594xQiGdjY/gFxkXOFl5WHvkAAAAASUVORK5C" ++
+    "YII=";
+
+/// Whether the tree under `top` holds at least `least` elements, its
+/// shadow trees' not counted: counted no further.
+pub fn holdsAtLeast(top: *const Node, least: usize) bool {
+    var count: usize = 0;
+    var at: ?*const Node = top;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        count += 1;
+        if (count >= least) return true;
+    }
+    return false;
+}
+
+/// Whether `text-decoration-line` draws a line: under, over or through.
+fn decorates(lines: css.DecorationLine) bool {
+    return lines.underline or lines.overline or lines.line_through;
+}
+
 fn isReplaced(node: *const Node) bool {
     if (node.space == tree.NS_SVG) return tree.isNamed(node, tree.NS_SVG, "svg");
     return switch (tree.tagIn(node)) {

@@ -43,7 +43,13 @@ wpt=08726d104863f84b97b28e4f83973e03442ca084 # web-platform-tests/wpt, 01.12.202
 # and css-ruby's parsing tests and reftests. Row 19, shadow trees from
 # markup: css-shadow's reftests (css-scoping's and css-shadow-parts'
 # before WPT joined them) and shadow-dom's. Row 20, MathML: mathml's
-# reftests (the fonts of their MATH tables are in /fonts/math/).
+# reftests (the fonts of their MATH tables are in /fonts/math/). Row
+# 21, video and sound in a page: webvtt's parsing tests (data: cue
+# text and whole files, src/disk/libs/html/engine/tests/webvtt.zig) and
+# its reftests of cues over a film, with the films of /media/ and the
+# scripts of /common/ they load. Row 22, SVG's foreignObject laid out:
+# svg/extensibility's reftests, and the two files of svg/render's
+# reftests that blend into a foreignObject.
 paths="
 /LICENSE.md
 /css/support/
@@ -138,10 +144,24 @@ paths="
 /css/css-shadow/
 /shadow-dom/
 /mathml/
+/webvtt/
+/media/
+/common/
+/svg/extensibility/
+/svg/render/reftests/blending-svg-foreign-object.html
+/svg/render/reftests/blending-svg-foreign-object-ref.html
 "
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/toolchain/wpt"
+# A checkout of the same commit is kept: the directories added since are
+# checked out into it, their files alone fetched.
+if [ -d "$out/.git" ] && [ "$(cat "$out/commit" 2>/dev/null)" = "$wpt" ]; then
+    # shellcheck disable=SC2086
+    git -C "$out" sparse-checkout set --no-cone $paths 2>/dev/null
+    echo "web-platform-tests in $out: $(git -C "$out" log -1 --format=%cs) $(find "$out" -type f -not -path '*/.git/*' | wc -l) files"
+    exit 0
+fi
 rm -rf "$out"
 git init -q "$out"
 git -C "$out" remote add origin https://github.com/web-platform-tests/wpt

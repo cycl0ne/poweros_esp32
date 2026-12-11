@@ -314,7 +314,7 @@ pub fn seek(stream: *Stream, m: *Mp3, frame: u32) i32 {
         m.packet = &.{};
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     var offset: u64 = 0;
     if (frame == 0) {
         offset = 0;

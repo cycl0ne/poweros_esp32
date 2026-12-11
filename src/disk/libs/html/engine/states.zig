@@ -11,7 +11,9 @@
 //!
 //! What a user or a script makes - `:hover`, `:focus`, `:target`,
 //! `:visited`, `:valid`, `:modal`, `:popover-open`, a video playing - is
-//! never set. A form control's owner is the nearest `form` above it, or
+//! never set: a `<video>` and an `<audio>` are `:paused`, as one not yet
+//! played is (since 1.58; the page's players say otherwise,
+//! `page/media.zig`). A form control's owner is the nearest `form` above it, or
 //! the one its `form` attribute names: the parser's form pointer, which
 //! a misnested table gives a control outside its form, is not kept.
 //!
@@ -55,6 +57,7 @@ pub fn of(node: *const Node) css.ElementState {
     }
     switch (tree.tagIn(node)) {
         .a, .area => state.link = has(node, "href"),
+        .video, .audio => state.paused = true,
         .input => input(node, &state),
         .button => {
             control(node, &state);
@@ -286,7 +289,7 @@ pub fn languageOf(node: *const Node) ?[*:0]const u8 {
     return a.value;
 }
 
-const Direction = enum { none, ltr, rtl };
+pub const Direction = enum { none, ltr, rtl };
 
 /// Whether the element is read from right to left (`:dir(rtl)`), as
 /// HTML works an element's directionality out: up its parents, and from
@@ -338,7 +341,7 @@ fn autoDirection(node: *const Node) Direction {
     return .ltr;
 }
 
-fn firstStrong(text: []const u8) Direction {
+pub fn firstStrong(text: []const u8) Direction {
     var view = std.unicode.Utf8View.initUnchecked(text);
     var it = view.iterator();
     while (it.nextCodepoint()) |cp| {

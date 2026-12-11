@@ -104,6 +104,11 @@ pub const MatchContext = struct {
     /// `::part()` and what follows it are asked of, and the subject must
     /// name `::part()`. Null for none: `::part()` matches nothing.
     part: ?Part = null,
+    /// A node of a WebVTT cue of the element being styled (row 21): what
+    /// `::cue()`'s compound is asked of; a `::cue` with no compound
+    /// matches only without one, styling the cue's root. Null for none:
+    /// `::cue()` matches nothing.
+    cue: ?Target = null,
 };
 
 /// Whether one of the list's selectors matches the element at `place`
@@ -354,6 +359,7 @@ const Matcher = struct {
         inner.context.pseudo = null;
         inner.context.slotted = null;
         inner.context.part = null;
+        inner.context.cue = null;
         return inner;
     }
 
@@ -488,6 +494,8 @@ const Matcher = struct {
             .stalled => state.stalled,
             .muted => state.muted,
             .volume_locked => state.volume_locked,
+            .past => state.past,
+            .future => state.future,
             .host => m.isFeatureless(place) and (pc.list.count == 0 or m.hostMatches(pc.list)),
             .host_context => m.isFeatureless(place) and m.hostContext(pc.list),
             .state => state: {
@@ -515,9 +523,12 @@ const Matcher = struct {
                 if (names.next() != null) return false;
                 return first.kind == '*' or (first.kind == 'i' and std.mem.eql(u8, first.text, want.name));
             },
-            // `::cue()`'s selectors ask about a cue's own elements, which
-            // are not known here.
-            .cue => return !pe.function,
+            // `::cue()`'s compound asks about a node of a cue (row 21),
+            // `::cue` alone about the cue's root.
+            .cue => {
+                const node = m.context.cue orelse return !pe.function;
+                return pe.function and m.inTree(node).anyOf(pe.list, node.place);
+            },
             else => return true,
         }
     }
@@ -528,6 +539,7 @@ const Matcher = struct {
         inner.context.pseudo = null;
         inner.context.slotted = null;
         inner.context.part = null;
+        inner.context.cue = null;
         for (m.list.listOf(span)) |*c| {
             if (inner.complex(c, place)) return true;
         }
@@ -540,6 +552,7 @@ const Matcher = struct {
         context.pseudo = null;
         context.slotted = null;
         context.part = null;
+        context.cue = null;
         const outer = Matcher.of(parent, m.tree, context);
         for (parent.items()) |*c| {
             if (outer.complex(c, place)) return true;
@@ -759,6 +772,16 @@ pub const Registry = struct {
     /// What the first walk tried for the selector in a `:has()` it is
     /// at (`Tried`).
     tried: List(u32) = .{},
+    /// Each selector in a `:has()`, in the order of the questions, with
+    /// what its subject compound asks of an element alone (`Attempt`):
+    /// made as the first walk first needs them, again once more lists
+    /// are in.
+    attempts: List(Attempt) = .{},
+    /// How many of `has` the attempts are of.
+    attempted: usize = 0,
+    /// Whether an attempt is passed over at an element without what its
+    /// subject asks; off, each is tried (`Cascade.shortcuts`).
+    filter: bool = true,
 
     const Entry = struct {
         /// A copy of the list (its block stays the caller's).
@@ -784,12 +807,25 @@ pub const Registry = struct {
         tree: ?u32 = null,
     };
 
+    /// A selector in a `:has()`: the question, the selector's index in
+    /// the `:has()`'s list, and what an element its subject compound is
+    /// matched at must have - the names, ids, classes and attributes'
+    /// names it names (`Names`), the states it tests -, so that one
+    /// without them is passed over before it is tried.
+    const Attempt = struct {
+        question: u32,
+        complex: u32,
+        names: Names,
+        states: u64,
+    };
+
     pub fn deinit(registry: *Registry, memory: Memory) void {
         registry.entries.deinit(memory);
         registry.sorted.deinit(memory);
         registry.has.deinit(memory);
         registry.nth.deinit(memory);
         registry.tried.deinit(memory);
+        registry.attempts.deinit(memory);
         registry.* = .{};
     }
 
@@ -899,18 +935,56 @@ pub const Registry = struct {
     /// of its shadow tree's own lists - `:host:has()`.
     pub fn enter(registry: *Registry, memory: Memory, tree: *const Tree, in: u32) error{OutOfMemory}!void {
         if (tree.open.len == 0) return;
+        if (registry.attempted != registry.has.len) try registry.attempt(memory);
         const subject = Place{ .depth = @intCast(tree.open.len - 1) };
-        for (registry.has.items()) |question| {
+        const e = subject.element(tree);
+        const names = Names.ofElement(e);
+        const states: u64 = @bitCast(e.state);
+        // The matcher of the question tried last.
+        var asked: ?u32 = null;
+        var m: Matcher = undefined;
+        for (registry.attempts.items()) |a| {
+            if (registry.filter and (a.states & ~states != 0 or !names.holds(a.names))) continue;
+            const question = registry.has.items()[a.question];
             if (!askedIn(question, in)) continue;
             const list = &registry.entries.items()[question.entry].list;
-            const m = Matcher.of(list, tree, .{ .registry = registry });
+            if (asked != a.question) {
+                m = Matcher.of(list, tree, .{ .registry = registry });
+                asked = a.question;
+            }
             const pc = &list.simples[question.simple].pseudo_class;
-            for (list.listOf(pc.list)) |*c| {
+            const c = &list.listOf(pc.list)[a.complex];
+            const anchors = Anchors{ .tree = tree, .leading = c.leading, .bit = question.bit, .descendants = question.descendants, .host = question.tree != null };
+            m.each(c, c.compounds.count - 1, subject, &anchors, try registry.triedFor(memory, list, c, tree));
+        }
+    }
+
+    /// The attempts of every question (`Attempt`).
+    fn attempt(registry: *Registry, memory: Memory) error{OutOfMemory}!void {
+        registry.attempts.clear();
+        for (registry.has.items(), 0..) |question, q| {
+            const list = &registry.entries.items()[question.entry].list;
+            const pc = &list.simples[question.simple].pseudo_class;
+            for (list.listOf(pc.list), 0..) |*c, i| {
                 if (c.invalid) continue;
-                const anchors = Anchors{ .tree = tree, .leading = c.leading, .bit = question.bit, .descendants = question.descendants, .host = question.tree != null };
-                m.each(c, c.compounds.count - 1, subject, &anchors, try registry.triedFor(memory, list, c, tree));
+                const compounds = list.compoundsOf(c);
+                var a = Attempt{ .question = @intCast(q), .complex = @intCast(i), .names = .{}, .states = 0 };
+                for (list.simplesOf(&compounds[compounds.len - 1])) |simple| switch (simple) {
+                    .type => |t| a.names.put(list.string(t.name)),
+                    .id => |piece| a.names.put(list.string(piece)),
+                    .class => |piece| a.names.put(list.string(piece)),
+                    .attribute => |at| a.names.put(list.string(at.name)),
+                    .pseudo_class => |one| if (stateOf(one.class)) |bit| {
+                        a.states |= @as(u64, 1) << bit;
+                    },
+                    // What follows is asked of another element.
+                    .pseudo_element => break,
+                    else => {},
+                };
+                if (!registry.attempts.append(memory, a)) return error.OutOfMemory;
             }
         }
+        registry.attempted = registry.has.len;
     }
 
     /// A `Tried` for a selector, with nothing tried yet: a row of depths
@@ -954,6 +1028,51 @@ pub const Registry = struct {
         }
     }
 };
+
+/// Names an element has or a compound asks for - its name, id, classes
+/// and attributes' names -, each a bit of 256 chosen by its hash in any
+/// case: a compound whose bits an element lacks one of cannot match it.
+pub const Names = struct {
+    words: [4]u64 = .{ 0, 0, 0, 0 },
+
+    pub fn put(names: *Names, name: []const u8) void {
+        const h = selectors.hashName(name);
+        const bit: u8 = @truncate(h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24));
+        names.words[bit >> 6] |= @as(u64, 1) << @intCast(bit & 63);
+    }
+
+    pub fn ofElement(e: *const Element) Names {
+        var names = Names{};
+        names.put(e.name);
+        if (e.id.len > 0) names.put(e.id);
+        for (e.classes) |class| names.put(class);
+        for (e.attributes) |*a| names.put(a.name);
+        return names;
+    }
+
+    /// Whether every bit of `wanted` is one of these.
+    pub fn holds(names: Names, wanted: Names) bool {
+        var lacking: u64 = 0;
+        for (names.words, wanted.words) |have, want| lacking |= want & ~have;
+        return lacking == 0;
+    }
+};
+
+/// The bit of `element.State` a pseudo-class matches where it is set,
+/// and only there (`Matcher.pseudoClass`); null for one that tests no
+/// state so.
+pub fn stateOf(class: selectors.PseudoClass) ?u6 {
+    const name: []const u8 = switch (class) {
+        .link, .any_link => "link",
+        .autofill, .webkit_autofill => "autofill",
+        .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked, .past, .future => @tagName(class),
+        else => return null,
+    };
+    inline for (@typeInfo(element_zig.State).@"struct".fields) |field| {
+        if (std.mem.eql(u8, field.name, name)) return @intCast(@bitOffsetOf(element_zig.State, field.name));
+    }
+    return null;
+}
 
 /// What `Matcher.each` has tried, for one selector in a `:has()`: the
 /// elements it tried as the compound on a compound's left, through that

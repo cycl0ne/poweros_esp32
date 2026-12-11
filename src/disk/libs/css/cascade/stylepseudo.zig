@@ -24,7 +24,8 @@ const CSSBase = _base.CSSBase;
 ///   `CSSPE_FIRST_LINE`, `CSSPE_FIRST_LETTER`, `CSSPE_PLACEHOLDER`,
 ///   `CSSPE_SELECTION`, `CSSPE_BACKDROP`, `CSSPE_FILE_SELECTOR_BUTTON`,
 ///   `CSSPE_DETAILS_CONTENT`, `CSSPE_TARGET_TEXT`,
-///   `CSSPE_SPELLING_ERROR` or `CSSPE_GRAMMAR_ERROR`.
+///   `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR` or (since 1.31)
+///   `CSSPE_CUE`.
 ///
 /// RESULT:
 /// The pseudo-element's computed style; null for `::before` and
@@ -49,6 +50,15 @@ const CSSBase = _base.CSSBase;
 /// and `visibility`; the first letter its margins, paddings, borders
 /// and `float` besides. 1.6 took every property.
 ///
+/// Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of a
+/// `<video>` - the `::cue` rules with no compound -, inheriting from the
+/// element; `StyleCue` styles the nodes in it. It takes only what a cue
+/// takes, as Chrome applies it: the colour, opacity, visibility, the
+/// text's decorations and shadows, the backgrounds, the outline, the
+/// fonts but `font-variant`, `line-height` and `white-space`. Its cues
+/// are laid out in a box of the element's own in Chrome, which
+/// `StyleOver` styles them over.
+///
 /// Since 1.15 its `@container` conditions and `cq` units ask the
 /// containers from its element on: the element may be its
 /// pseudo-element's container.
@@ -67,11 +77,15 @@ const CSSBase = _base.CSSBase;
 /// the caller's it takes no more than the call. The font hook is called
 /// there too.
 ///
+/// In the walk after `StyleAheadTagList` (1.30), a pseudo-element it
+/// styled ahead (`CSSA_Pseudos`) is answered as it was styled; any other
+/// is styled here, the element's rules matched then.
+///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
-/// `StyleElement`, `LeaveElement`, `StyleOver`
+/// `StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`
 ///
 /// EXAMPLES:
 /// ```zig
