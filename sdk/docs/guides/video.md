@@ -960,11 +960,13 @@ Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
 decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
 sound - a film's included - and codes it into AAC in the same two kinds
 of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
-TO` decodes a film and writes its pictures again as H.264 - `RATE` an
-average bit rate in kbit/s, or `QP` a quantiser, `KEY` a key picture
-every so many frames, `FRAMES` so many and no more, `KIND MP4` or
-`MKV` - and says the frames, bytes and bit rate written, how long the encoder
-took and the frames a second that is, and the module that encoded them.
+TO` decodes a film and writes its pictures again as H.264, or as H.265
+with `CODEC H265` - `RATE` an average bit rate in kbit/s, or `QP` a
+quantiser, `KEY` a key picture every so many frames, `FRAMES` so many
+and no more, `KIND MP4` or `MKV` - and says the frames, bytes and bit
+rate written, how long the encoder took and the frames a second that
+is, and the module that encoded them, with the stream's profile and
+level.
 
 `C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
 H.264 file in Annex B form: colour bars moving across, or a ramp

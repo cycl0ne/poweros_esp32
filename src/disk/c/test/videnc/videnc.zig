@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: MIT
-//! VidEnc: a film decoded and written again as H.264 - an MP4 or a
-//! Matroska file - by videocodec.library's writer, which says how long
-//! it took. Built against the SDK only.
+//! VidEnc: a film decoded and written again as H.264 or H.265 - an MP4
+//! or a Matroska file - by videocodec.library's writer, which says how
+//! long it took. Built against the SDK only.
 //!
-//!   VidEnc FROM/A,TO/A,RATE/K/N,QP/K/N,KEY/K/N,FRAMES/K/N,KIND/K
+//!   VidEnc FROM/A,TO/A,RATE/K/N,QP/K/N,KEY/K/N,FRAMES/K/N,KIND/K,CODEC/K
 //!
 //! RATE is the average bit rate in kbit/s; QP a quantiser kept for every
 //! picture (0 to 51); without either, QP 23. KEY puts a key picture every
 //! so many frames, FRAMES stops after so many, and KIND is MP4 or MKV -
 //! without it, TO's name says: .mkv makes a Matroska file, any other an
-//! MP4. The pictures alone are written, at the times the film gives
-//! them. At the end it says the frames, the bytes and the bit rate they
-//! make, the time the encoder took and the frames a second that is, and
-//! which module encoded them. Ctrl-C stops it, and the film written so far
-//! is finished.
+//! MP4. CODEC is H264 (the default), H265 or AV1, as far as a module on
+//! the disk encodes it. The pictures alone are written, at the times the
+//! film gives them. At the end it says the frames, the bytes and the bit
+//! rate they make, the time the encoder took and the frames a second
+//! that is, and which module encoded them, with the stream's profile and
+//! level. Ctrl-C stops it, and the film written so far is finished.
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -29,10 +30,10 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "VidEnc";
-const VERSION_STRING = "\x00$VER: VidEnc 1.0 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: VidEnc 1.1 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FROM/A,TO/A,RATE/K/N,QP/K/N,KEY/K/N,FRAMES/K/N,KIND/K";
+const template = "FROM/A,TO/A,RATE/K/N,QP/K/N,KEY/K/N,FRAMES/K/N,KIND/K,CODEC/K";
 const arg_from = 0;
 const arg_to = 1;
 const arg_rate = 2;
@@ -40,6 +41,7 @@ const arg_qp = 3;
 const arg_key = 4;
 const arg_frames = 5;
 const arg_kind = 6;
+const arg_codec = 7;
 
 /// videocodec.library's revision that writes.
 const writing_revision = 15;
@@ -86,6 +88,27 @@ fn kindOf(kind: ?[*:0]const u8, to: []const u8) u32 {
     return media.MEDIA_MP4;
 }
 
+/// The codec CODEC names - H.264 without it; VCODEC_UNKNOWN for one that
+/// is none.
+fn codecOf(codec: ?[*:0]const u8) u32 {
+    const word = span(codec orelse return vc.VCODEC_H264);
+    if (sameWord(word, "h264") or sameWord(word, "avc")) return vc.VCODEC_H264;
+    if (sameWord(word, "h265") or sameWord(word, "hevc")) return vc.VCODEC_H265;
+    if (sameWord(word, "av1")) return vc.VCODEC_AV1;
+    return vc.VCODEC_UNKNOWN;
+}
+
+/// A level as its codec says it, a major and a minor number: H.264
+/// counts ten to a level, H.265 thirty, AV1 four to a major level from
+/// 2.0.
+fn levelOf(codec: u32, level: u32) [2]u32 {
+    return switch (codec) {
+        vc.VCODEC_H265 => .{ level / 30, level % 30 / 3 },
+        vc.VCODEC_AV1 => .{ 2 + level / 4, level % 4 },
+        else => .{ level / 10, level % 10 },
+    };
+}
+
 /// A number ReadArgs read, or null.
 fn number(argv: []const usize, at: usize) ?u32 {
     if (argv[at] == 0) return null;
@@ -94,7 +117,7 @@ fn number(argv: []const usize, at: usize) ?u32 {
 
 /// The writer's tags, one after another.
 const TagList = struct {
-    items: [12]TagItem = @splat(.{}),
+    items: [14]TagItem = @splat(.{}),
     count: usize = 0,
 
     fn add(list: *TagList, tag: u32, data: usize) void {
@@ -106,6 +129,7 @@ const TagList = struct {
 /// What the film is written with, as the arguments say it.
 const Settings = struct {
     kind: u32,
+    codec: u32,
     rate: ?u32,
     qp: ?u32,
     key: ?u32,
@@ -135,6 +159,7 @@ fn encode(sys: *ExecBase, dl: *DosBase, vcb: *VideoCodecBase, tb: *TimerBase, fr
     tags.add(media.MDA_Kind, settings.kind);
     tags.add(vc.VCA_Width, info.width);
     tags.add(vc.VCA_Height, info.height);
+    tags.add(vc.VCA_Codec, settings.codec);
     tags.add(vc.VCA_RateNum, rate_num);
     tags.add(vc.VCA_RateDen, rate_den);
     tags.add(vc.VCA_FrameTimes, 1);
@@ -195,7 +220,8 @@ fn encode(sys: *ExecBase, dl: *DosBase, vcb: *VideoCodecBase, tb: *TimerBase, fr
     _ = Printf(dl, "%u frames, %u key; %lu bytes, %lu kbit/s\n", .{ written, done.keys, done.bytes, kbits });
     _ = Printf(dl, "encoded in %lu ms, %lu.%lu frames a second (%lu ms with decoding)\n", .{ encoding / 1000, tenths / 10, tenths % 10, took / 1000 });
     const module: [*:0]const u8 = @ptrCast(&done.name);
-    _ = Printf(dl, "by %s %u.%u, profile %u, level %u.%u\n", .{ module, done.version, done.revision, done.profile, done.level / 10, done.level % 10 });
+    const level = levelOf(done.codec, done.level);
+    _ = Printf(dl, "by %s %u.%u, profile %u, level %u.%u\n", .{ module, done.version, done.revision, done.profile, level[0], level[1] });
     return result;
 }
 
@@ -205,7 +231,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
-    var argv: [7]usize = @splat(0);
+    var argv: [8]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_ERROR;
@@ -214,8 +240,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const from: [*:0]const u8 = @ptrFromInt(argv[arg_from]);
     const to: [*:0]const u8 = @ptrFromInt(argv[arg_to]);
     const named: ?[*:0]const u8 = if (argv[arg_kind] != 0) @ptrFromInt(argv[arg_kind]) else null;
+    const codec_named: ?[*:0]const u8 = if (argv[arg_codec] != 0) @ptrFromInt(argv[arg_codec]) else null;
     const settings: Settings = .{
         .kind = kindOf(named, span(to)),
+        .codec = codecOf(codec_named),
         .rate = number(&argv, arg_rate),
         .qp = number(&argv, arg_qp),
         .key = number(&argv, arg_key),
@@ -223,6 +251,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     };
     if (settings.kind == media.MEDIA_UNKNOWN) {
         _ = Printf(dl, "KIND is MP4 or MKV\n", .{});
+        return dos.RETURN_ERROR;
+    }
+    if (settings.codec == vc.VCODEC_UNKNOWN) {
+        _ = Printf(dl, "CODEC is H264, H265 or AV1\n", .{});
         return dos.RETURN_ERROR;
     }
 
