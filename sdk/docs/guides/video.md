@@ -371,8 +371,8 @@ buffer a player holds, a second's worth without), a quality from 1 to
 to 51, 23 without any of them) - the first of these the tags have.
 `VCA_KeyInterval` puts a key picture at least every so many frames -
 every ten seconds without, 250 frames at most -, and h264.vcodec,
-hevc.vcodec and av1.vcodec put one where the scene changes too
-(`SceneCut`, below), counting the interval from it; the key pictures
+hevc.vcodec, av1.vcodec and chip.vcodec put one where the scene changes
+too (`SceneCut`, below), counting the interval from it; the key pictures
 are where an MP4's fragments and a Matroska file's clusters start.
 media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska - and its tags of
 the file, `MDA_Title` and the rest, are handed on to `OpenMediaWriter`
@@ -408,9 +408,19 @@ not code - baseline on the VideoCore), chip.vcodec opens no encoder,
 and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
 in software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
-pairs on the way - with a key picture every `VCA_KeyInterval` frames,
-and its packets are its pictures' units after their lengths, as the
-file holds them. On the AMD device it writes the stream's headers
+pairs on the way - with a key picture every `VCA_KeyInterval` frames
+and one where the scene changes, the interval counted from it, and its
+packets are its pictures' units after their lengths, as the file holds
+them. A cut is `PictureCut` asked of each picture's brightness and the
+one's before it, both reduced to some 480 samples across - a sample
+the mean of a square of 2 to 16 -, which costs 0.13 to 0.2 ms a 1080p
+picture on a Zen 5 core, a seventh of the measure on the whole picture,
+while the chip codes the picture before. Reduced, a picture that pans
+or shakes fast is seldom taken for a cut: of ten minutes of a feature
+film the measure found 106 of its 111 cuts and took 8 other pictures
+for cuts, where the whole picture's found 107 and took 109 - pictures
+the chip's motion search codes cheaply as inter pictures. Without
+videoencode.library no cut is looked for. On the AMD device it writes the stream's headers
 itself with videoparse.library from what the chip says it codes to -
 the rate and the colours in the sequence as h264.vcodec, hevc.vcodec
 and av1.vcodec write them - and the avcC, the hvcC or the av1C from
@@ -419,7 +429,9 @@ header before each key frame; the VideoCore's
 firmware writes its own, so chip.vcodec codes one black picture when it
 opens and takes the avcC from that picture's parameter sets: the
 stream's profile, level and colours are what the firmware's sequence
-says. Its packets that repeat the avcC's sets leave them out.
+says. Its packets that repeat the avcC's sets leave them out. The
+firmware places the key pictures of its period itself, and is asked
+for one where the scene changes (`VEPIC_KEY`).
 
 What the numbers mean is said in the stream and in the container alike,
 so a player shows the colours right: BT.709 at 720 rows and more,

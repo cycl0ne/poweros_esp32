@@ -19,6 +19,13 @@
 //! chip is fed NV12: an I420 frame's chroma is woven into a buffer of the
 //! encoder's first.
 //!
+//! **Where the scene changes** a picture is coded as a key picture too,
+//! as the software's modules code it, and the interval is counted from
+//! it: videoencode.library's PictureCut is asked of each picture's
+//! brightness against the one before it, both reduced to some 480
+//! samples across (cut.zig), unless a key picture is due anyway. Without
+//! videoencode.library no cut is looked for.
+//!
 //! **The stream's headers** are written here where the chip leaves them
 //! to its caller (the AMD device's): the sequence parameter set from what
 //! GetVideoEncoderInfo says - the profile, the level, the size it codes
@@ -65,7 +72,9 @@
 //! once, the stream ended, and the parameter sets taken from its packet
 //! for the avcC; what they say - the profile, the level, the colours -
 //! is what GetVEncoderInfo says. The next frame is fed as a key picture,
-//! which starts the stream again with the same sets. A packet's
+//! which starts the stream again with the same sets. Such a chip puts
+//! the key pictures of its period where it counts them; a cut is fed as
+//! a key picture, which it is asked for (VEPIC_KEY). A packet's
 //! parameter sets that are the avcC's are left out of it; any that are
 //! not stay in it, in front of the picture, so a decoder reads the
 //! picture by the sets it was coded with.
@@ -99,13 +108,17 @@ const h264sets = @import("h264sets");
 const h264_nal = h264sets.nal;
 const h264_params = h264sets.params;
 const h264_bits = h264sets.bits;
+const ve = sdk.videoencode;
 const module = @import("../module.zig");
+const cut = @import("cut.zig");
 const Base = module.Base;
 
-/// video.resource's first revision with the encoding calls, and
-/// videoparse.library's first that writes headers.
+/// video.resource's first revision with the encoding calls,
+/// videoparse.library's first that writes headers, and
+/// videoencode.library's first that measures a scene cut.
 const encoding_revision = 14;
 const writing_revision = 5;
+const cut_revision = 1;
 
 /// The parameter sets as units in Annex B, and the avcC made of them: an
 /// SPS with its VUI and a PPS take less than a hundred bytes.
@@ -210,6 +223,11 @@ const Encoder = struct {
     fed: u32 = 0,
     idr_count: u32 = 0,
     count: u32 = 0,
+    /// The next picture's place after the last key picture, where it is
+    /// not one itself: H.264's frame_num, H.265's order count.
+    place: u32 = 0,
+    /// The scene cuts looked for, with videoencode.library.
+    cuts: cut.Cuts = .{},
     /// The next frame is fed as a key picture: the stream starts again.
     next_key: bool = false,
     /// The end of the film was sent.
@@ -343,6 +361,11 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         return failed(code, vc.VCERR_CORRUPT);
     }
     enc.own_headers = enc.chip.flags & video.VEINFO_OWN_HEADERS != 0;
+    const looked = beginCuts(enc);
+    if (looked != vc.VCERR_OK) {
+        close(enc);
+        return failed(code, looked);
+    }
     const made = if (enc.own_headers)
         takeHeaders(enc)
     else switch (enc.codec) {
@@ -355,6 +378,25 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         return failed(code, made);
     }
     return @ptrCast(enc);
+}
+
+/// Scene cuts looked for where videoencode.library measures them:
+/// VCERR_OK with or without the library, VCERR_NOMEMORY without the
+/// memory for the reduced pictures.
+fn beginCuts(enc: *Encoder) i32 {
+    const sys = enc.sys;
+    const lib = sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse return vc.VCERR_OK;
+    if (lib.version == 1 and lib.revision < cut_revision) {
+        sys.CloseLibrary(lib);
+        return vc.VCERR_OK;
+    }
+    if (!cut.begin(&enc.cuts, sys, @ptrCast(lib), enc.width, enc.height)) {
+        sys.CloseLibrary(lib);
+        return vc.VCERR_NOMEMORY;
+    }
+    // A picture too small to measure.
+    if (enc.cuts.veb == null) sys.CloseLibrary(lib);
+    return vc.VCERR_OK;
 }
 
 /// What OpenVideoEncoder's refusal is to the writer: a chip that would
@@ -640,7 +682,7 @@ fn makeConfig(enc: *Encoder) i32 {
 /// the two fields the chip fills in: false where it cannot be written.
 fn writeSlice(enc: *Encoder, key: bool) bool {
     const info = &enc.chip;
-    const place = enc.fed % enc.interval;
+    const place = if (key) 0 else enc.place;
     enc.slice = .{
         .nal_kind = @intCast(if (key) vp.h264.H264_NAL_IDR else vp.h264.H264_NAL_SLICE),
         .nal_ref_idc = if (key) 3 else 2,
@@ -668,7 +710,7 @@ fn writeSlice(enc: *Encoder, key: bool) bool {
 /// P picture referring to the one before it otherwise - with the marks
 /// of the fields the chip fills in: false where it cannot be written.
 fn writeHevcSlice(enc: *Encoder, key: bool) bool {
-    const place = enc.fed % enc.interval;
+    const place = if (key) 0 else enc.place;
     const pps = &enc.hevc_pps;
     const sao = enc.chip.flags & video.VEINFO_SAO != 0;
     const slice = &enc.hevc_slice;
@@ -868,6 +910,10 @@ fn close(enc: *Encoder) void {
     const sys = enc.sys;
     enc.vb.CloseVideoEncoder(enc.encoder);
     sys.CloseLibrary(enc.vpb.lib());
+    if (enc.cuts.veb) |veb| {
+        cut.end(&enc.cuts, sys);
+        sys.CloseLibrary(veb.lib());
+    }
     sys.FreeVec(enc.chroma);
     sys.FreeVec(enc.unit);
     sys.FreeVec(enc);
@@ -961,9 +1007,13 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         },
         else => return vc.VCERR_UNSUPPORTED,
     }
-    const key = if (enc.own_headers) enc.next_key else enc.fed % enc.interval == 0;
+    // A key picture where one is due - the first, and `interval` after
+    // the last - and where the scene changes; a chip that writes its own
+    // headers has its period count the others.
+    const due = if (enc.own_headers) enc.next_key else enc.fed == 0 or enc.place >= enc.interval;
+    const scene_cut = cut.next(&enc.cuts, yuv.y, yuv.y_pitch, !due);
+    const key = due or scene_cut;
     if (enc.own_headers) {
-        // The chip decides, at the period it was given.
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_AUTO;
     } else {
         const written = switch (enc.codec) {
@@ -991,7 +1041,9 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
     if (enc.codec == vc.VCODEC_AV1) enc.av1_last = enc.av1_frame;
     enc.fed +%= 1;
     if (key) enc.idr_count +%= 1;
+    enc.place = if (key) 1 else enc.place +% 1;
     enc.next_key = false;
+    cut.keep(&enc.cuts);
     return vc.VCERR_OK;
 }
 

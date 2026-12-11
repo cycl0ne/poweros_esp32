@@ -6,7 +6,7 @@
 //! video.resource of the tests' own plays, the frames fed and the packets
 //! made, both ways the stream's headers are had - written here from
 //! what the chip says, or taken from the chip's own - and through the
-//! writer.
+//! writer; and the key pictures put where the scene changes, both ways.
 //!
 //! The fake chip "codes" a picture into a few bytes: where the caller
 //! writes the headers, the slice NAL unit it was fed and two bytes after
@@ -36,6 +36,10 @@ const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 
 const testing = std.testing;
 const allocator = testing.allocator;
+
+test {
+    _ = @import("../cut.zig");
+}
 
 // --- the fake chip -----------------------------------------------------------------
 
@@ -482,6 +486,54 @@ fn unitsOf(packet: *const media.MediaPacket) h264sets.nal.Sized {
     return .{ .data = packet.data.?[0..packet.size], .length_size = 4 };
 }
 
+/// The brightness of `picture` made one of two scenes, `which` 0 or 1:
+/// waves unlike the other's, moved `shift` samples right.
+fn paint(picture: *Picture, which: u32, shift: u32) void {
+    for (0..picture.height) |row| {
+        for (0..picture.width) |column| {
+            const across = @as(f64, @floatFromInt(column)) - @as(f64, @floatFromInt(shift));
+            const down: f64 = @floatFromInt(row);
+            const wave = if (which == 0)
+                50 * @cos(across / 23) + 14 * @sin(across / 6 * 1.3) + 10 * @sin(down / 6 * 0.9 + across / 6 * 0.4)
+            else
+                -50 * @cos(down / 19 + across / 31) + 16 * @sin(across / 6 * 0.5 + down / 6 * 1.7) * @cos(down / 6 * 0.8);
+            picture.planes[row * picture.width + column] = @intFromFloat(@round(128 + wave));
+        }
+    }
+}
+
+/// What the parser read of a film's pictures: each one's frame_num and
+/// whether it is an IDR picture, in the order coded, and how many it
+/// found missing.
+const Seen = struct {
+    frame_nums: [16]u32 = undefined,
+    idr: [16]bool = undefined,
+    count: u32 = 0,
+    missing: u32 = 0,
+
+    fn parse(seen: *Seen, vpb: *VideoParseBase, parser: *vp.VideoParser, packet: *const media.MediaPacket) !void {
+        const given: vp.VideoPacket = .{ .data = packet.data, .bytes = packet.size, .flags = vp.VPPKT_ACCESS_UNIT, .time = packet.pts };
+        try testing.expectEqual(vp.VPERR_OK, vpb.ParseVideoPacket(parser, &given));
+        var event: vp.VideoEvent = .{};
+        while (true) {
+            const next = vpb.NextVideoEvent(parser, &event);
+            if (next == vp.VPERR_NEED_DATA) break;
+            try testing.expectEqual(vp.VPERR_OK, next);
+            switch (event.kind) {
+                vp.VPEV_PICTURE => {
+                    const picture = event.picture.?;
+                    seen.frame_nums[seen.count] = picture.frame_num;
+                    seen.idr[seen.count] = picture.idr;
+                    seen.count += 1;
+                },
+                vp.VPEV_MISSING => seen.missing += 1,
+                vp.VPEV_FREE => vpb.ReleaseVideoSlot(parser, event.slot),
+                else => {},
+            }
+        }
+    }
+};
+
 const small: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .qp = 26, .key_interval = 3 };
 
 // --- the tests ---------------------------------------------------------------------
@@ -493,7 +545,7 @@ test "chip.vcodec encodes nothing without video.resource, nor where its chip has
     const sys = rig.sysLib();
     const vb = try openModule(&rig);
     defer sys.CloseLibrary(vb.lib());
-    try testing.expectEqual(@as(u32, 10), vb.lib().revision);
+    try testing.expectEqual(@as(u32, 11), vb.lib().revision);
 
     // No video.resource.
     var err: i32 = 0;
@@ -952,4 +1004,154 @@ test "chip.vcodec writes AV1's headers from what the chip says: the av1C, the se
     try testing.expect(!av1_seq.use_128x128_superblock and !av1_seq.enable_filter_intra and !av1_seq.enable_restoration);
     try testing.expectEqual(@as(u32, 5), pictures);
     try testing.expectEqual(@as(u32, 5), tiles);
+}
+
+test "chip.vcodec codes a scene cut as a key picture and counts the key interval from it; a cut the chip had no room for is one when sent again" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var params = small;
+    params.width = 256;
+    params.height = 192;
+    params.key_interval = 4;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    const vpb: *VideoParseBase = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoParser);
+    defer sys.CloseLibrary(vpb.lib());
+    const parser = vpb.OpenVideoParser(vp.VPCODEC_H264, info.config, info.config_size, null, &err) orelse return error.NoParser;
+    defer vpb.CloseVideoParser(parser);
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    var seen: Seen = .{};
+    var packet: media.MediaPacket = .{};
+    // The scene and how far it moved, picture by picture: the first a key
+    // picture, the cut at 3 one, and the next four after it, at 7 - not
+    // at 4 and 8, the interval counted from the first.
+    const shots = [_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 1, 4 } };
+    for (shots, 0..) |shot, number| {
+        paint(&picture, shot[0], shot[1]);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+        const key = number == 0 or number == 3 or number == 7;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        try seen.parse(vpb, parser, &packet);
+    }
+
+    // The chip full when the scene changes: the cut is measured again
+    // against the same picture once it has room, and is a key picture.
+    paint(&picture, 1, 5);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(320_000)));
+    paint(&picture, 1, 6);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(360_000)));
+    paint(&picture, 0, 0);
+    try testing.expectEqual(vc.VCERR_FULL, vb.SendVEncoderFrame(encoder, &picture.frame(400_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try seen.parse(vpb, parser, &packet);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(400_000)));
+    try testing.expectEqual(@as(u32, 11), chip.fed_count);
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[8].kind);
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[9].kind);
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[10].kind);
+    paint(&picture, 0, 1);
+    try testing.expectEqual(vc.VCERR_FULL, vb.SendVEncoderFrame(encoder, &picture.frame(440_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try seen.parse(vpb, parser, &packet);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(440_000)));
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[11].kind);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, null));
+    while (vb.ReceiveVEncoderPacket(encoder, &packet) == vc.VCERR_OK) try seen.parse(vpb, parser, &packet);
+
+    // Each picture's frame_num counted from the key picture before it,
+    // which is an IDR picture: none missing.
+    try testing.expectEqual(@as(u32, 12), seen.count);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 0, 1 }, seen.frame_nums[0..12]);
+    try testing.expectEqualSlices(bool, &.{ true, false, false, true, false, false, false, true, false, false, true, false }, seen.idr[0..12]);
+    try testing.expectEqual(@as(u32, 0), seen.missing);
+}
+
+test "chip.vcodec over a chip that writes its own headers asks it for a key picture where the scene changes, and leaves the others to it" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = true };
+    try writeSets(&rig, &chip, 40);
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var params = small;
+    params.width = 256;
+    params.height = 192;
+    params.key_interval = 4;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    // The chip's period, and the black key picture fed at the open.
+    try testing.expectEqual(@as(u32, 4), chip.params.gop);
+    try testing.expectEqual(@as(u32, 1), chip.fed_count);
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    var packet: media.MediaPacket = .{};
+    // The first picture starts the stream again; the cut at 3 is asked
+    // for; the rest, the period's key picture among them, the chip
+    // decides.
+    const shots = [_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 1, 4 }, .{ 1, 5 } };
+    for (shots, 0..) |shot, number| {
+        paint(&picture, shot[0], shot[1]);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+        const key = number == 0 or number == 3;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_AUTO, chip.fed[1 + number].kind);
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+    }
+}
+
+test "chip.vcodec: a film whose scene does not change, moving or flat, has its key pictures every key interval, and no other" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false, .codecs = video.VDCODEC_H264 | video.VDCODEC_H265 | video.VDCODEC_AV1 };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    for ([_]u32{ vc.VCODEC_H264, vc.VCODEC_H265, vc.VCODEC_AV1 }) |codec| {
+        var params = small;
+        params.codec = codec;
+        params.width = 256;
+        params.height = 192;
+        var err: i32 = 0;
+        const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+        defer vb.CloseVEncoder(encoder);
+        chip.fed_count = 0;
+        var packet: media.MediaPacket = .{};
+        for (0..11) |number| {
+            // A scene moving a sample a picture, then a flat one.
+            if (number < 8) paint(&picture, 0, @intCast(number)) else @memset(picture.planes[0 .. 256 * 192], 90);
+            try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+            const key = number % 3 == 0;
+            try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+            try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+            try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        }
+    }
 }
