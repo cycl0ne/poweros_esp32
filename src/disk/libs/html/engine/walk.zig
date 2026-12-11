@@ -18,6 +18,7 @@ const states = @import("states.zig");
 const forms_mod = @import("page/forms.zig");
 const top_mod = @import("page/top.zig");
 const animate = @import("page/animate.zig");
+const media_mod = @import("page/media.zig");
 const flat = @import("flat.zig");
 
 const Node = tree.Node;
@@ -372,6 +373,10 @@ pub const Describer = struct {
     /// none, and none runs.
     motions: ?*animate.Motions = null,
     time: f64 = 0,
+    /// The page's films and sounds (`page/media.zig`, since 1.58): a
+    /// media element's states (`:playing`, `:paused` ...) its player's.
+    /// None, and each is paused.
+    media: ?*const media_mod.Players = null,
     /// The page's shadow trees by their roots, numbered as their sheets
     /// were read (`CSSA_Tree`): a host is described with its tree's
     /// number. None, and no element hosts one the cascade knows.
@@ -394,6 +399,7 @@ pub const Describer = struct {
     fn stateOf(d: *Describer, node: *const Node) Error!css.ElementState {
         var state = states.of(node);
         if (node.kind == tree.ELEMENT) try forms_mod.adjust(d.forms, node, &state, &d.scratch, d.memory);
+        if (d.media) |ms| if (ms.of(node)) |p| p.stateInto(&state);
         if (d.top) |t| {
             state.modal = t.isModal(node);
             state.popover_open = t.isPopoverOpen(node);

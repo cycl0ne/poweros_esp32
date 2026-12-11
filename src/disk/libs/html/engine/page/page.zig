@@ -57,6 +57,8 @@ const act = @import("act.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
+const media_mod = @import("media.zig");
+const cues_mod = @import("cues.zig");
 const walk = @import("../walk.zig");
 const flat = @import("../flat.zig");
 const position = @import("position.zig");
@@ -131,6 +133,10 @@ pub const Options = struct {
     /// none, and it breaks only where it has a soft hyphen, as in
     /// `manual`.
     hyphenation: ?seam.Hyphenation = null,
+    /// What fetches, makes and plays the films and sounds its `<video>`
+    /// and `<audio>` elements name (since 1.58); none, and none is
+    /// played: posters and controls are shown standing.
+    media: ?seam.Media = null,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -185,6 +191,12 @@ pub const Page = struct {
     in_system_look: bool = false,
     /// The pictures it names, kept for its life.
     pictures: pictures_mod.Pictures,
+    /// Its media elements' players (`media.zig`, since 1.58), kept for
+    /// its life.
+    media: media_mod.Players = .{},
+    /// Its videos' text tracks and the cues shown over them
+    /// (`cues.zig`, since 1.58).
+    cues: cues_mod.Overlays = .{},
     /// The states its program gave its elements (`setState`).
     user: walk.UserStates = .{},
     /// A key was given since the last press (Blink's "had keyboard
@@ -387,6 +399,8 @@ pub const Page = struct {
         page.boxes.deinit();
         page.results.deinit();
         page.pictures.deinit();
+        page.cues.deinit();
+        page.media.deinit(page.memory, page.options.media);
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
         for (page.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
         page.sheets.deinit(page.memory);
@@ -529,6 +543,8 @@ pub const Page = struct {
         // page: what its elements' transitions start from.
         const keep = page.keep_styles and page.cascade != null and s.vtable.restart != null and page.styled_once;
         page.keep_styles = false;
+        // What the cues were laid out in is given back with the boxes.
+        page.cues.restyled(keep);
         if (page.cascade) |c| {
             if (keep) s.vtable.restart.?(s.context, c) else s.vtable.reset(s.context, c, &settings);
         } else {
@@ -538,9 +554,13 @@ pub const Page = struct {
                 if (!s.vtable.addSheet(s.context, c, sheet)) return error.OutOfMemory;
             }
         }
+        // Its media elements given their players, the first time.
+        try media_mod.gather(page);
         var b = build_mod.Builder.init(page.memory, &page.boxes, s, page.options.unicode_base, page.cascade.?, &settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
         defer b.deinit();
         b.abort = &page.abort;
+        b.media = &page.media;
+        b.describer.media = &page.media;
         b.describer.user = page.user;
         b.describer.trees = &page.trees;
         b.describer.forms = &page.forms;
@@ -712,7 +732,7 @@ pub const Page = struct {
     }
 
     /// The page's time now: what `Options.seconds` says, else 0.
-    fn clockNow(page: *const Page) f64 {
+    pub fn clockNow(page: *const Page) f64 {
         const s = page.options.seconds orelse return page.time;
         return s.now(s.context);
     }
@@ -725,7 +745,73 @@ pub const Page = struct {
     /// nothing runs.
     pub fn animate(page: *Page) Error!u64 {
         page.redrawn = .nothing;
-        return page.frame();
+        const next = try page.frame();
+        const films = try page.mediaFrame();
+        if (next == 0) return films;
+        if (films == 0) return next;
+        return @min(next, films);
+    }
+
+    /// The page's films and sounds at its time (`media.tick`, since
+    /// 1.58): where a film put up a new picture, it is drawn again;
+    /// where controls changed - a new second, a fade -, the page is
+    /// painted again; where one ended, laid out again. When the next is
+    /// due, in microseconds; 0 for none.
+    fn mediaFrame(page: *Page) Error!u64 {
+        if (page.media.list.len == 0 or !page.laid) return 0;
+        page.time = page.clockNow();
+        const t = media_mod.tick(page);
+        if (t.relay) {
+            page.redrawn = .laid_out;
+            if (page.viewport) |v| try page.layOut(v[0], v[1]);
+            return t.next;
+        }
+        if (page.redrawn == .laid_out) return t.next;
+        if (t.repaint) {
+            try page.mediaRepaint(media_mod.drawnArea(page, false));
+        } else if (t.pictures) {
+            if (media_mod.drawnArea(page, true)) |span| page.addDamage(span);
+        }
+        return t.next;
+    }
+
+    /// The page painted again for its media elements' controls (since
+    /// 1.58), the damage where their items were (`before`) and are.
+    fn mediaRepaint(page: *Page, before: ?damage_mod.Span) Error!void {
+        const was = page.changed;
+        const was_painted = page.redrawn == .painted;
+        page.restyled.clear();
+        page.restyled_own.clear();
+        page.restyled_moves = false;
+        try page.repaint();
+        if (page.changed == .all) {
+            page.redrawn = .painted;
+            return;
+        }
+        const own = page.changed;
+        page.changed = if (was_painted) was else .nothing;
+        page.redrawn = .painted;
+        switch (own) {
+            .part => |s| page.addDamage(s),
+            else => {},
+        }
+        if (before) |s| page.addDamage(s);
+        if (media_mod.drawnArea(page, false)) |s| page.addDamage(s);
+    }
+
+    /// `span` added to what the page drew otherwise (`changed`), it
+    /// painted again.
+    fn addDamage(page: *Page, span: damage_mod.Span) void {
+        if (page.redrawn == .nothing) {
+            page.redrawn = .painted;
+            page.changed = .nothing;
+        }
+        if (page.redrawn == .laid_out) return;
+        page.changed = switch (page.changed) {
+            .all => .all,
+            .nothing => .{ .part = span },
+            .part => |a| .{ .part = .{ @min(a[0], span[0]), @min(a[1], span[1]), @max(a[2], span[2]), @max(a[3], span[3]) } },
+        };
     }
 
     fn frame(page: *Page) Error!u64 {
@@ -1128,12 +1214,16 @@ pub const Page = struct {
     /// The boxes laid out painted into the display list, for a viewport
     /// `w` by `h`, and the page as large as what it draws reaches.
     fn paintBoxes(page: *Page, root: *Box, w: i32, h: i32) Error!void {
+        page.media.paints +%= 1;
         var p = paint.Painter{
             .memory = page.memory,
             .layout = &page.layout,
             .list = &page.display,
             .dark = page.options.settings.dark,
             .pictures = &page.pictures,
+            .media = &page.media,
+            .cues = &page.cues,
+            .time = page.time,
             .viewport_width = w,
             .viewport_height = h,
             .paths = page.options.paths,
@@ -1636,6 +1726,15 @@ pub const Page = struct {
     pub fn setState(page: *Page, node: *const Node, which: u32, set: u32) Error!bool {
         const was = page.user;
         var changed = false;
+        // The pointer moved over a media element, or from it: its
+        // controls shown or hidden (since 1.58).
+        var media_before: ?damage_mod.Span = null;
+        var media_moved = false;
+        if (which & sdk_html.HTMLSTATE_HOVER != 0 and page.media.list.len > 0) {
+            page.time = page.clockNow();
+            media_before = media_mod.drawnArea(page, false);
+            media_moved = media_mod.pointer(page, was.hover, if (set & sdk_html.HTMLSTATE_HOVER != 0) node else if (was.hover == node) null else was.hover);
+        }
         const slots = [_]struct { bit: u32, slot: *?*const Node }{
             .{ .bit = sdk_html.HTMLSTATE_HOVER, .slot = &page.user.hover },
             .{ .bit = sdk_html.HTMLSTATE_ACTIVE, .slot = &page.user.active },
@@ -1649,10 +1748,18 @@ pub const Page = struct {
             s.slot.* = now;
             changed = true;
         }
+        // A media element held no more, or another held: what a press
+        // on it began on forgotten - the next is no drag (since 1.58).
+        if (which & sdk_html.HTMLSTATE_ACTIVE != 0 and page.user.active != was.active) media_mod.letGo(page);
         // The focus the program moves is shown as the one before it
         // was: after a key, or in a field typed into.
         if (which & sdk_html.HTMLSTATE_FOCUS != 0 and act.showFocus(page)) changed = true;
-        if (!changed) return false;
+        if (!changed) {
+            if (!media_moved or !page.laid) return false;
+            page.redrawn = .nothing;
+            try page.mediaRepaint(media_before);
+            return true;
+        }
         page.redrawn = .laid_out;
         // The time the state changed at: what its transitions start at.
         page.time = page.clockNow();
@@ -1680,6 +1787,14 @@ pub const Page = struct {
         }
         // A transition the state started shown from where it starts.
         if (page.motion_started) _ = try page.frame();
+        // Controls the pointer showed or hid drawn again where they were
+        // and are.
+        if (media_moved and page.redrawn == .nothing and page.laid) {
+            try page.mediaRepaint(media_before);
+        } else if (media_moved and page.redrawn == .painted) {
+            if (media_before) |s| page.addDamage(s);
+            if (media_mod.drawnArea(page, false)) |s| page.addDamage(s);
+        }
         return true;
     }
 

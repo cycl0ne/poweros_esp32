@@ -30,7 +30,8 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// INPUTS:
 /// - `tags`: where the bytes come from - one of `VCA_Name` (a file to
 ///   open), `VCA_FileHandle` (a file the program has open, the film
-///   beginning where it is) or `VCA_ReadFunc` with `VCA_ReadData` (a
+///   beginning where it is), `VCA_Memory` with `VCA_MemorySize` (bytes the
+///   program holds, SINCE 1.15) or `VCA_ReadFunc` with `VCA_ReadData` (a
 ///   function of the program's) - and `VCA_Sound` FALSE for the pictures
 ///   alone; `VCA_SoundTrack` and `VCA_Subtitles` choose the tracks
 ///   (SINCE 1.3); `VCA_DecodeAhead` has that many frames decoded ahead
@@ -48,7 +49,9 @@ const _ahead = @import("../ahead/_ahead.zig");
 ///
 /// BEHAVIOR:
 /// The film is opened with media.library, which finds out what it is and
-/// reads its index - an MP4's, a Matroska file's header (SINCE 1.2). Its
+/// reads its index - an MP4's, a Matroska file's header (SINCE 1.2);
+/// bytes in memory are handed to it as they are (`MDA_Memory`, media.library
+/// 1.13), and the film is then read as a file is (SINCE 1.15). Its
 /// first track of pictures - of a Matroska file the first it marks to be
 /// played - is taken, and a decoder for it found among the codec modules
 /// in LIBS:codecs/ whose tags name its codec (SINCE 1.4): a chip's before
@@ -89,6 +92,8 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// The stream is the caller's, given back with `CloseVideoStream`. A file
 /// opened with VCA_Name is closed with it; a handle given with
 /// VCA_FileHandle stays the program's, and must stay open until then.
+/// Bytes given with VCA_Memory stay the program's, not copied: they must
+/// stay where they are, unchanged, until then.
 ///
 /// NOTES:
 /// It takes the film's index in memory (media.library's), the chip's
@@ -137,15 +142,23 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     const handle = ub.GetTagData(vc.VCA_FileHandle, 0, tags);
     const read_fn = ub.GetTagData(vc.VCA_ReadFunc, 0, tags);
     const read_data = ub.GetTagData(vc.VCA_ReadData, 0, tags);
+    const bytes = ub.GetTagData(vc.VCA_Memory, 0, tags);
+    const bytes_size = ub.GetTagData(vc.VCA_MemorySize, 0, tags);
     const want_sound = ub.GetTagData(vc.VCA_Sound, 1, tags) != 0;
+    // Which source it is, in the order media.library takes them: bytes in
+    // memory are read where they lie, as a file is, and only a read
+    // function reads forward alone.
+    const forward = name == 0 and handle == 0 and bytes == 0 and read_fn != 0;
     // A read function is the program's, called on its own task: decoded
     // there.
-    const ahead: u32 = if (read_fn != 0) 0 else @intCast(@min(ub.GetTagData(vc.VCA_DecodeAhead, 0, tags), vc.VIDEO_MOST_AHEAD));
+    const ahead: u32 = if (forward) 0 else @intCast(@min(ub.GetTagData(vc.VCA_DecodeAhead, 0, tags), vc.VIDEO_MOST_AHEAD));
 
     const source: utility.TagItem = if (name != 0)
         .{ .tag = media.MDA_Name, .data = name }
     else if (handle != 0)
         .{ .tag = media.MDA_FileHandle, .data = handle }
+    else if (bytes != 0)
+        .{ .tag = media.MDA_Memory, .data = bytes }
     else if (read_fn != 0)
         .{ .tag = media.MDA_ReadFunc, .data = read_fn }
     else {
@@ -161,6 +174,7 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     const file = mb.OpenMedia(&[_]utility.TagItem{
         source,
         .{ .tag = media.MDA_ReadData, .data = read_data },
+        .{ .tag = media.MDA_MemorySize, .data = bytes_size },
         .{},
     }, &merr) orelse {
         sys.CloseLibrary(media_lib);
@@ -208,7 +222,7 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
     s.sound_track = vc.VIDEO_NO_TRACK;
     s.sub_track = vc.VIDEO_NO_TRACK;
     const sound_track: u32 = @truncate(ub.GetTagData(vc.VCA_SoundTrack, file_info.audio, tags));
-    if (want_sound and read_fn == 0) openSound(s, sound_track);
+    if (want_sound and !forward) openSound(s, sound_track);
 
     // The subtitles the film marks; media.library before 1.3 says none.
     var marked: u32 = vc.VIDEO_NO_TRACK;

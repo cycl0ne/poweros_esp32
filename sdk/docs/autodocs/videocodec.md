@@ -143,8 +143,8 @@ decoder does not go past, the call says it again until a seek.
   frame while none is ready.
 - Interrupts: no.
 - Locks: no spinlock may be held.
-- Process: a process for a file; a task will do with VCA_ReadFunc, or
-  when the pictures are decoded ahead.
+- Process: a process for a file; a task will do with VCA_Memory (SINCE
+  1.15) and VCA_ReadFunc, or when the pictures are decoded ahead.
 
 **OWNERSHIP**
 
@@ -694,7 +694,8 @@ fn OpenVideoStream(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, err: 
 
 - `tags`: where the bytes come from - one of `VCA_Name` (a file to
   open), `VCA_FileHandle` (a file the program has open, the film
-  beginning where it is) or `VCA_ReadFunc` with `VCA_ReadData` (a
+  beginning where it is), `VCA_Memory` with `VCA_MemorySize` (bytes the
+  program holds, SINCE 1.15) or `VCA_ReadFunc` with `VCA_ReadData` (a
   function of the program's) - and `VCA_Sound` FALSE for the pictures
   alone; `VCA_SoundTrack` and `VCA_Subtitles` choose the tracks
   (SINCE 1.3); `VCA_DecodeAhead` has that many frames decoded ahead
@@ -714,7 +715,9 @@ VCERR_UNSUPPORTED, VCERR_READ, VCERR_CORRUPT, VCERR_NOMEMORY.
 **BEHAVIOR**
 
 The film is opened with media.library, which finds out what it is and
-reads its index - an MP4's, a Matroska file's header (SINCE 1.2). Its
+reads its index - an MP4's, a Matroska file's header (SINCE 1.2);
+bytes in memory are handed to it as they are (`MDA_Memory`, media.library
+1.13), and the film is then read as a file is (SINCE 1.15). Its
 first track of pictures - of a Matroska file the first it marks to be
 played - is taken, and a decoder for it found among the codec modules
 in LIBS:codecs/ whose tags name its codec (SINCE 1.4): a chip's before
@@ -757,6 +760,8 @@ decoded on the task that asks for them, as without the tag.
 The stream is the caller's, given back with `CloseVideoStream`. A file
 opened with VCA_Name is closed with it; a handle given with
 VCA_FileHandle stays the program's, and must stay open until then.
+Bytes given with VCA_Memory stay the program's, not copied: they must
+stay where they are, unchanged, until then.
 
 **NOTES**
 
@@ -911,8 +916,12 @@ lent, and are given back as before.
 
 **NOTES**
 
-A film's key frames are often seconds apart; a program that wants a
-later frame decodes on to it, and shows from there.
+A film's key frames are often seconds apart. This is the fast move -
+a scrub bar's, Movie's - which shows where a decoder can start. A
+program that moves to a time exactly, as a browser does, decodes on
+from the key frame to the last frame due at or before the time, giving
+back the ones before it unshown, and drops the sound up to the time
+with DecodeVideoSound: videocodec.datatype does both (SINCE its 1.3).
 
 **BUGS**
 

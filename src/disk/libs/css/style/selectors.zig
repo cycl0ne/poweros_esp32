@@ -280,6 +280,9 @@ pub const PseudoClass = enum(u8) {
     stalled,
     muted,
     volume_locked,
+    // WebVTT cues' nodes (row 21).
+    past,
+    future,
     // Shadow trees and custom elements.
     host,
     /// `:host-context()`, as Blink has it (1.25).

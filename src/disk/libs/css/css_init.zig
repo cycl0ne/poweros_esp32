@@ -288,7 +288,15 @@ pub const LIBRARY_VERSION = 1;
 /// name was missed neither shared nor kept; a walk stopped by
 /// RestartCascade or ResetCascade at the first element gathered closed
 /// too.
-pub const LIBRARY_REVISION = 30;
+/// 31: ::cue and ::cue() for WebVTT cues: the pseudo-element CSSPE_CUE
+/// (`css.Pseudo.cue`) and StyleCue (LVO -168) styling a cue's nodes,
+/// :past and :future (`ElementState.past`/`.future`), cut to the
+/// properties Chrome applies to cues. The gathered elements kept in
+/// 64 KiB pieces that RestartCascade gives back to exec, the helpers'
+/// stacks taken for each StyleAheadTagList call and their blocks of
+/// more than 4 KiB exec's own: with 8 workers a page keeps about what
+/// it does with one (+0.4-1.8 MB on q35, was +5-9 MB).
+pub const LIBRARY_REVISION = 31;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

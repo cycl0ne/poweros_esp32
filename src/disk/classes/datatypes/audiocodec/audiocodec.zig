@@ -9,6 +9,12 @@
 //! the stream when it is told (`SDTM_SEEK`). The file stays open for as
 //! long as the object: the sound is read as it is heard, never whole.
 //!
+//! **Bytes in memory** (`DTST_MEMORY`, SINCE 1.2) - a song a page fetched -
+//! are copied in `OM_NEW`, so the program's are its own again once the
+//! object is made, and the stream reads the copy as it would the file
+//! (audiocodec.library 1.18's `ACA_Memory`): it seeks, and its length is
+//! known.
+//!
 //! **Every kind the library knows is this one class.** The decoding is
 //! audiocodec.library's, so a kind it learns needs only a descriptor in
 //! `DEVS:DataTypes` that names `BASE=audiocodec`.
@@ -20,6 +26,7 @@
 //! link being decoded - opens the stream again at the file's start.
 
 const sdk = @import("sdk");
+const exec = sdk.exec;
 const dos = sdk.dos;
 const utility = sdk.utility;
 const intuition = sdk.intuition;
@@ -42,8 +49,8 @@ const Base = gadgets.Base;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "audiocodec.datatype",
     .version = 1,
-    .revision = 1,
-    .date = "29.10.2026",
+    .revision = 2,
+    .date = "11.12.2026",
     .super = sdt.SOUNDDTCLASS,
     .opens = &.{ sdt.SOUND_LIBRARY, ac.AUDIOCODECNAME, dos.DOSNAME },
     .Instance = Data,
@@ -57,10 +64,12 @@ const opened_codec = 1;
 const opened_dos = 2;
 
 /// audiocodec.datatype's part of an object: the stream and the file it
-/// reads.
+/// reads, or the object's copy of the bytes it was made from.
 pub const Data = extern struct {
     stream: ?*ac.AudioStream = null,
     file: ?*dos.FileHandle = null,
+    memory: ?[*]u8 = null,
+    memory_size: usize = 0,
 };
 
 fn codecOf(base: *Base) *AudioCodecBase {
@@ -81,25 +90,30 @@ fn errorFor(code: i32) i32 {
     };
 }
 
-/// The object's file opened and a stream on it, and the superclass told
-/// what the sound is. What went wrong, or 0.
+/// The object's source - its file, or its bytes in memory copied - and a
+/// stream on it, and the superclass told what the sound is. What went
+/// wrong, or 0.
 fn openSound(base: *Base, cl: *Class, o: *Object, own: *Data) i32 {
     const ib = base.intuition_base;
     const dl = dosOf(base);
     const acb = codecOf(base);
-    if (subclass.superAsk(ib, cl, o, dtc.DTA_SourceType) != dtc.DTST_FILE) return datatypes.DTERROR_COULDNT_OPEN;
-    const lock: ?*dos.FileLock = @ptrFromInt(subclass.superAsk(ib, cl, o, dtc.DTA_Handle));
-    const copy = dl.DupLock(lock orelse return datatypes.DTERROR_COULDNT_OPEN) orelse return datatypes.DTERROR_COULDNT_OPEN;
-    const file = dl.OpenFromLock(copy) orelse {
-        dl.UnLock(copy);
-        return datatypes.DTERROR_COULDNT_OPEN;
-    };
-    own.file = file;
+    switch (subclass.superAsk(ib, cl, o, dtc.DTA_SourceType)) {
+        dtc.DTST_FILE => {
+            const lock: ?*dos.FileLock = @ptrFromInt(subclass.superAsk(ib, cl, o, dtc.DTA_Handle));
+            const copy = dl.DupLock(lock orelse return datatypes.DTERROR_COULDNT_OPEN) orelse return datatypes.DTERROR_COULDNT_OPEN;
+            own.file = dl.OpenFromLock(copy) orelse {
+                dl.UnLock(copy);
+                return datatypes.DTERROR_COULDNT_OPEN;
+            };
+        },
+        dtc.DTST_MEMORY => {
+            const failure = copyBytes(base, cl, o, own);
+            if (failure != 0) return failure;
+        },
+        else => return datatypes.DTERROR_COULDNT_OPEN,
+    }
     var err: i32 = 0;
-    own.stream = acb.OpenAudioStream(&[_]TagItem{
-        .{ .tag = ac.ACA_FileHandle, .data = @intFromPtr(file) },
-        .{},
-    }, &err) orelse return errorFor(err);
+    own.stream = open(acb, own, &err) orelse return errorFor(err);
     const stream = own.stream.?;
 
     var info: ac.AudioStreamInfo = .{};
@@ -140,25 +154,58 @@ fn linkOf(acb: *AudioCodecBase, stream: *ac.AudioStream) u32 {
     return link;
 }
 
-/// The stream opened again at the file's start, on its first link: null
+/// The bytes in memory the object was made from, copied into memory of
+/// its own (`own.memory`): the program's are its own again once OM_NEW
+/// answers. What went wrong - no bytes, no memory for them - or 0.
+fn copyBytes(base: *Base, cl: *Class, o: *Object, own: *Data) i32 {
+    const ib = base.intuition_base;
+    const sys = base.sys_base;
+    const given = subclass.superAsk(ib, cl, o, dtc.DTA_Handle);
+    const size = subclass.superAsk(ib, cl, o, dtc.DTA_SourceSize);
+    if (given == 0 or size == 0) return datatypes.DTERROR_COULDNT_OPEN;
+    const bytes: [*]const u8 = @ptrFromInt(given);
+    if (!subclass.roomFor(sys, size)) return dos.ERROR_NO_FREE_STORE;
+    const memory: [*]u8 = @ptrCast(sys.AllocVec(size, exec.MEMF_ANY) orelse return dos.ERROR_NO_FREE_STORE);
+    @memcpy(memory[0..size], bytes[0..size]);
+    own.memory = memory;
+    own.memory_size = size;
+    return 0;
+}
+
+/// A stream on the object's source, from its start: the file - where it
+/// is, which the caller has put at its start - or the copy of the bytes.
+fn open(acb: *AudioCodecBase, own: *Data, err: ?*i32) ?*ac.AudioStream {
+    if (own.memory) |memory| {
+        return acb.OpenAudioStream(&[_]TagItem{
+            .{ .tag = ac.ACA_Memory, .data = @intFromPtr(memory) },
+            .{ .tag = ac.ACA_MemorySize, .data = own.memory_size },
+            .{},
+        }, err);
+    }
+    return acb.OpenAudioStream(&[_]TagItem{
+        .{ .tag = ac.ACA_FileHandle, .data = @intFromPtr(own.file orelse return null) },
+        .{},
+    }, err);
+}
+
+/// The stream opened again at the source's start, on its first link: null
 /// when it cannot be.
 fn reopen(base: *Base, own: *Data) ?*ac.AudioStream {
     const acb = codecOf(base);
-    const file = own.file orelse return null;
     if (own.stream) |stream| acb.CloseAudioStream(stream);
     own.stream = null;
-    if (dosOf(base).Seek(file, 0, dos.OFFSET_BEGINNING) < 0) return null;
-    own.stream = acb.OpenAudioStream(&[_]TagItem{
-        .{ .tag = ac.ACA_FileHandle, .data = @intFromPtr(file) },
-        .{},
-    }, null);
+    if (own.file) |file| {
+        if (dosOf(base).Seek(file, 0, dos.OFFSET_BEGINNING) < 0) return null;
+    }
+    own.stream = open(acb, own, null);
     return own.stream;
 }
 
-/// The stream and the file given back.
+/// The stream, the file and the copy of the bytes given back.
 fn closeSound(base: *Base, kept: *const Data) void {
     if (kept.stream) |stream| codecOf(base).CloseAudioStream(stream);
     if (kept.file) |file| _ = dosOf(base).Close(file);
+    if (kept.memory) |memory| base.sys_base.FreeVec(memory);
 }
 
 fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) callconv(.c) usize {

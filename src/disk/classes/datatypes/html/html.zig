@@ -98,6 +98,20 @@
 //! (`Scroll.thumb_v`, `track_v_at` and the others), and the thumb or the
 //! arrow held is drawn pressed (`SetBarState`) until it is let go.
 //!
+//! **Films and sounds** (since 2.20, with html.library 1.58). The page
+//! is made with `HPA_Media`: its `<video>` and `<audio>` elements play,
+//! fetched through the program's hook, their controls Chrome's. A press
+//! on one with controls is done as the button goes down, and again at
+//! each place the pointer is dragged to with it held - the timeline
+//! follows the drag, as Chrome's does (`ActivateNode`) -; the gadget
+//! then keeps the keyboard, as after a press on a field, for its keys:
+//! Space and Enter play and pause, the arrows move it and make it louder
+//! or quieter (`PageKey`). While one plays, `:hover` is given again as
+//! the pointer moves over it (`SetNodeState`), which shows its controls
+//! for 2.5 seconds more. The frames come as `AnimatePage` asks - a
+//! film's next picture, its controls' fade -, a tick apart at least and
+//! five at most.
+//!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
 //! layout process (`DoAsyncLayout`), which tells the program what to
@@ -128,7 +142,9 @@
 //! (`DoAsyncLayout`), which waits a tick (a fiftieth of a second) and
 //! shows it: one frame at a time, as fast as the page is laid out and
 //! drawn and fifty a second at most, and none for a window that is not
-//! drawn. Where `ENV:Sys/ReducedMotion` is set, and not to `0`, the page
+//! drawn; a frame that draws nothing hands on the next itself (since
+//! 2.20), so a film between two pictures goes on. Where
+//! `ENV:Sys/ReducedMotion` is set, and not to `0`, the page
 //! is made for a user who wants less motion (`HPA_ReducedMotion`): its
 //! `prefers-reduced-motion: reduce` rules hold.
 //!
@@ -302,8 +318,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 19,
-    .date = "09.12.2026",
+    .revision = 20,
+    .date = "11.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -369,13 +385,27 @@ const FOCUS_REVISION = 41;
 /// html.library 1.49: Chrome's bars - arrows, the thumbs told,
 /// `SetBarState`.
 const BARS_REVISION = 49;
+/// html.library 1.58: films and sounds played (`HPA_Media`), their
+/// controls worked by presses, drags, keys and `:hover` (since 2.20).
+const MEDIA_REVISION = 58;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
 
-/// How long the layout process waits before a frame, in ticks of a
-/// fiftieth of a second: fifty frames a second at most.
+/// How long the layout process waits before a frame at least, in ticks
+/// of a fiftieth of a second: fifty frames a second at most.
 const frame_wait = 1;
+/// And at most: a frame is shown five ticks after the last at the
+/// latest, whatever the page says.
+const frame_wait_most = 5;
+
+/// The ticks the layout process waits before the next frame, as long as
+/// `AnimatePage` said it is from now (`next`, in microseconds) - a
+/// film's next picture 40 milliseconds on is two (since 2.20) -, between
+/// `frame_wait` and `frame_wait_most`.
+fn frameTicks(next: u32) u32 {
+    return std.math.clamp(next / 20_000, frame_wait, frame_wait_most);
+}
 /// The variable that says the user wants less motion: set, and not to
 /// `0`.
 const reduced_motion_var = "Sys/ReducedMotion";
@@ -551,6 +581,16 @@ pub const Data = extern struct {
     /// html.library 1.49's bars: arrow buttons, the thumbs it tells
     /// (`Scroll.thumb_v`), `SetBarState` (since 2.19).
     bars: bool = false,
+    /// html.library 1.58's films and sounds (`HPA_Media`, since 2.20).
+    media: bool = false,
+    /// The press was on a `<video>` or an `<audio>` with controls, done
+    /// as it went down: each place the pointer is dragged to with the
+    /// button held is pressed too, and nothing more is done where it is
+    /// let go (since 2.20).
+    in_media: bool = false,
+    /// Where it was last pressed at by a drag.
+    media_x: i32 = 0,
+    media_y: i32 = 0,
     /// The press was on a text field, done as it went down: the pointer
     /// moved with the button held marks the field's text, and nothing
     /// more is done where it is let go (since 2.15).
@@ -593,9 +633,15 @@ pub const Data = extern struct {
     /// Something on the page runs: the drawing asks for the next frame
     /// (`AnimatePage` answered more than 0), set by the layout process.
     moving: bool = false,
+    /// How long until the next frame is due, in microseconds, as
+    /// `AnimatePage` last answered (since 2.20).
+    frame_next: u32 = 0,
     /// The next frame was handed to the layout process, which has not
     /// yet shown it.
     frame_asked: bool = false,
+    /// The layout process handed the next frame to itself, the last
+    /// drawing nothing (since 2.20).
+    frame_again: bool = false,
     /// Whether html.library draws a page in parts (1.15).
     parts: bool = false,
     /// Whether html.library stops a layout under way (1.17).
@@ -642,6 +688,12 @@ const Work = extern struct {
     press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
+    /// The press is the pointer dragged on a media element with the
+    /// button held (since 2.20): done before `:active` is taken away.
+    press_drag: bool = false,
+    /// `:hover` asked for again for the element that has it: a media
+    /// element the pointer moved over while it plays (since 2.20).
+    hover_again: bool = false,
     /// The keys typed, in order.
     keys: [key_most]u32 = @splat(0),
     key_count: u32 = 0,
@@ -722,6 +774,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.field_clip = hb.lib().revision >= FIELD_CLIP_REVISION or hb.lib().version > html.HTML_VERSION;
     own.focus_told = hb.lib().revision >= FOCUS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.bars = hb.lib().revision >= BARS_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.media = hb.lib().revision >= MEDIA_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -761,6 +814,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
         .{ .tag = html.HPA_Screen, .data = @intFromPtr(&own.screen) },
         .{ .tag = if (hook != null) html.HPA_Fetch else utility.TAG_IGNORE, .data = @intFromPtr(hook) },
         .{ .tag = if (own.animates) html.HPA_ReducedMotion else utility.TAG_IGNORE, .data = @intFromBool(reducedMotion(dl)) },
+        .{ .tag = if (own.media) html.HPA_Media else utility.TAG_IGNORE, .data = 1 },
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
@@ -886,11 +940,12 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     const height = @max(box.height, 1);
     // A frame the drawing asked for: shown a tick from now, so that a
     // page that moves leaves the machine time between its frames.
-    const frame_asked = @atomicLoad(bool, &own.frame_asked, .acquire);
+    const frame_asked = @atomicLoad(bool, &own.frame_asked, .acquire) or own.frame_again;
+    own.frame_again = false;
     defer @atomicStore(bool, &own.frame_asked, false, .release);
     if (frame_asked) {
         const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
-        dl.Delay(frame_wait);
+        dl.Delay(frameTicks(@atomicLoad(u32, &own.frame_next, .acquire)));
     }
     var work = WorkJob{ .hb = htmlOf(base), .sys = sys, .own = own, .ip = @ptrCast(base.opened[opened_iffparse]) };
     if (own.forms) takeWork(sys, own, &work);
@@ -906,7 +961,8 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     const stale = own.stales and own.laid_width != 0 and htmlOf(base).PageStale(page);
     own.stale_asked = false;
     var kept_view: ?[2]i32 = null;
-    if (width != own.laid_width or height != own.laid_height or stale) {
+    const laid_now = width != own.laid_width or height != own.laid_height or stale;
+    if (laid_now) {
         own.painted +%= 1;
         // A page laid out the first time shows where html.library puts the
         // view across it: the right end of one that starts at its right
@@ -943,10 +999,20 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         var frame = FrameJob{ .hb = htmlOf(base), .page = page, .moves = own.moves };
         _ = sys.NewStackRun(&frameOn, &frame, layout_stack);
         own.moving = frame.next != 0;
+        @atomicStore(u32, &own.frame_next, frame.next, .release);
         if (frame.redrawn) {
             const size = [2]i32{ own.width, own.height };
             measure(htmlOf(base), own, page);
             changedAt(sys, own, frame.damage, false, frame.moved, size);
+        }
+        // Something runs, and nothing of this pass is to be drawn - a
+        // film between two pictures, a fade not yet under way -: no
+        // drawing will hand on the next frame, so it is handed on here,
+        // the layout process laying the object out again after this
+        // pass (since 2.20).
+        if (own.moving and !frame.redrawn and !laid_now and !work.any()) {
+            own.frame_again = true;
+            kick(base, o, info);
         }
     }
     var total_w = own.width;
@@ -1559,6 +1625,7 @@ const WorkJob = struct {
     page: ?*html.Page = null,
     hover: ?*const html.Node = null,
     hover_new: bool = false,
+    hover_again: bool = false,
     active: ?*const html.Node = null,
     active_new: bool = false,
     press: bool = false,
@@ -1566,6 +1633,7 @@ const WorkJob = struct {
     press_find: bool = false,
     press_x: i32 = 0,
     press_y: i32 = 0,
+    press_drag: bool = false,
     keys: [key_most]u32 = @splat(0),
     key_count: u32 = 0,
     unit: bool = false,
@@ -1662,6 +1730,7 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     defer sys.ReleaseSemaphore(&work.lock);
     job.hover = work.hover;
     job.hover_new = work.hover_new;
+    job.hover_again = work.hover_again;
     job.active = work.active;
     job.active_new = work.active_new;
     job.press = work.press;
@@ -1669,6 +1738,7 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.press_find = work.press_find;
     job.press_x = work.press_x;
     job.press_y = work.press_y;
+    job.press_drag = work.press_drag;
     job.keys = work.keys;
     job.key_count = work.key_count;
     job.unit = work.unit;
@@ -1689,8 +1759,10 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.took = @as(u32, @intFromBool(work.press)) + work.key_count + @intFromBool(work.unit) + @intFromBool(work.extend) +
         @intFromBool(work.resize_start) + @intFromBool(work.resize);
     work.hover_new = false;
+    work.hover_again = false;
     work.active_new = false;
     work.press = false;
+    work.press_drag = false;
     work.key_count = 0;
     work.unit = false;
     work.extend = false;
@@ -1724,7 +1796,7 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
     const own = job.own;
     const page = job.page orelse return 0;
     var damage: graphics.Rect = .{};
-    if (job.hover_new and job.hover != own.hovered) {
+    if (job.hover_new and (job.hover != own.hovered or (job.hover_again and job.hover != null))) {
         if (job.hover) |n| {
             _ = hb.SetNodeState(page, n, html.HTMLSTATE_HOVER, html.HTMLSTATE_HOVER, &damage);
         } else if (own.hovered) |n| {
@@ -1733,6 +1805,14 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         job.movedAlone(damage);
         job.damage = joined(job.damage, damage);
         own.hovered = job.hover;
+    }
+    // The pointer dragged on a media element: pressed there while it is
+    // still held, before `:active` is taken away as the button is let
+    // go (since 2.20).
+    if (job.press and job.press_drag) {
+        job.whole = true;
+        acted(job, page, hb.ActivateNode(page, job.press_node, job.press_x, job.press_y, &damage));
+        job.press = false;
     }
     if (job.active_new and job.active != own.activated) {
         if (job.active) |n| {
@@ -1975,14 +2055,15 @@ fn kick(base: *Base, o: *Object, info: ?*classusr.GadgetInfo) void {
 }
 
 /// `:hover` asked for the element given - none for null -, where that
-/// is new.
-fn askHover(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, info: ?*classusr.GadgetInfo) void {
-    if (node == own.hover_asked) return;
+/// is new, or `again` (since 2.20).
+fn askHover(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, again: bool, info: ?*classusr.GadgetInfo) void {
+    if (node == own.hover_asked and !again) return;
     own.hover_asked = node;
     const sys = base.sys_base;
     sys.ObtainSemaphore(&own.work.lock);
     own.work.hover = node;
     own.work.hover_new = true;
+    if (again) own.work.hover_again = true;
     sys.ReleaseSemaphore(&own.work.lock);
     kick(base, o, info);
 }
@@ -2016,11 +2097,42 @@ fn askPress(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, find: 
     // undoes.
     dropMarks(work);
     work.press = true;
+    work.press_drag = false;
     work.press_node = node;
     work.press_find = find;
     work.press_x = x;
     work.press_y = y;
     sys.ReleaseSemaphore(&work.lock);
+    kick(base, o, info);
+}
+
+/// The pointer dragged on a media element with the button held, to
+/// (`x`, `y`) in the page: pressed there on what was pressed, while it
+/// is still held (since 2.20). Not in place of the press that began the
+/// drag, not yet done - the next place dragged to comes after it -; in
+/// place of a place dragged to before, not yet pressed.
+fn askDrag(base: *Base, o: *Object, own: *Data, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    const work = &own.work;
+    sys.ObtainSemaphore(&work.lock);
+    if (work.press and !work.press_drag) {
+        sys.ReleaseSemaphore(&work.lock);
+        return;
+    }
+    if (work.pending == 0) {
+        work.outcome = html.HTMLACT_NONE;
+        work.found = false;
+    }
+    if (!work.press) work.pending += 1;
+    work.press = true;
+    work.press_drag = true;
+    work.press_node = own.press_node;
+    work.press_find = false;
+    work.press_x = x;
+    work.press_y = y;
+    sys.ReleaseSemaphore(&work.lock);
+    own.media_x = x;
+    own.media_y = y;
     kick(base, o, info);
 }
 
@@ -2166,6 +2278,19 @@ fn takesKeys(hb: *HTMLBase, node: ?*const html.Node) bool {
         if (depth > 3) return false;
     }
     return false;
+}
+
+/// The `<video>` or `<audio>` with controls `node` is or is in; null for
+/// none (since 2.20).
+fn mediaOf(hb: *HTMLBase, node: ?*const html.Node) ?*const html.Node {
+    var at = node;
+    var depth: u32 = 0;
+    while (at) |n| : (at = n.parent) {
+        if (isHtml(n, .video) or isHtml(n, .audio)) return if (hb.GetHTMLAttribute(n, "controls") != null) n else null;
+        depth += 1;
+        if (depth > 2) return null;
+    }
+    return null;
 }
 
 /// The text field `node` is or is in - a textarea, an `<input>` of a
@@ -2328,7 +2453,7 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     const own = classes.instData(Data, cl, o);
     if (!own.forms) return 0;
     if (h.flags & gc.GMHF_LEAVE != 0) {
-        askHover(base, o, own, null, h.gadget_info);
+        askHover(base, o, own, null, false, h.gadget_info);
         return 0;
     }
     const at = placeIn(base, cl, o, h.mouse);
@@ -2337,7 +2462,11 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     own.pointer_type = pointerOf(hit);
     // Over a resizer the box is still pointed at, as in Blink (since 2.18).
     const over = hit.part == html.HTMLHP_CONTENT or hit.part == html.HTMLHP_RESIZER;
-    askHover(base, o, own, if (over) hoverTarget(own, hit) else null, h.gadget_info);
+    const target = if (over) hoverTarget(own, hit) else null;
+    // Over a film or a sound that plays, `:hover` given again as the
+    // pointer moves: its controls shown 2.5 seconds more (since 2.20).
+    const again = own.media and own.moving and target != null and mediaOf(htmlOf(base), target) != null;
+    askHover(base, o, own, target, again, h.gadget_info);
     return own.pointer_type;
 }
 
@@ -2836,12 +2965,23 @@ fn pressOn(base: *Base, o: *Object, own: *Data, info: *classusr.GadgetInfo, hit:
     own.press_node = hit.node;
     own.field = own.forms and takesKeys(htmlOf(base), hit.node);
     own.mode = .pressing;
+    own.in_media = false;
     // A press takes away what was marked.
     if (own.marked and markTo(base, own, null)) support.redraw(base.intuition_base, o, info);
     if (own.forms) {
         if (hoverTarget(own, hit)) |pressed| askActive(base, o, own, pressed, info);
     }
     if (own.field_marks) pressField(base, o, own, info, hit.node, x, y);
+    // A film's or a sound's controls (since 2.20): pressed as the button
+    // goes down, as Chrome's timeline is; the keyboard kept after it,
+    // for their keys.
+    if (own.media and !own.in_field and mediaOf(htmlOf(base), hit.node) != null) {
+        own.in_media = true;
+        own.field = true;
+        own.media_x = x;
+        own.media_y = y;
+        askPress(base, o, own, hit.node, false, x, y, info);
+    }
     return gc.GMR_MEACTIVE;
 }
 
@@ -3036,8 +3176,9 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
         pointerAt(base, own, at.x, at.y);
         if (own.work.active != null) askActive(base, o, own, null, info);
         // A press on a text field was done as it went down (since 2.15):
-        // the keyboard kept once it is.
-        if (own.in_field) {
+        // the keyboard kept once it is. One on a media element's
+        // controls likewise (since 2.20).
+        if (own.in_field or own.in_media) {
             own.mode = .waiting;
             return gc.GMR_MEACTIVE;
         }
@@ -3048,6 +3189,13 @@ fn pressInput(base: *Base, cl: *Class, o: *Object, own: *Data, input: *gc.GpInpu
         }
         askPress(base, o, own, own.press_node, false, at.x, at.y, info);
         own.mode = .waiting;
+        return gc.GMR_MEACTIVE;
+    }
+    // Dragged from a press on a media element's controls: pressed at
+    // each place it is dragged to, the element still held (since 2.20);
+    // no text marked.
+    if (own.in_media) {
+        if (at.x != own.media_x or at.y != own.media_y) askDrag(base, o, own, at.x, at.y, info);
         return gc.GMR_MEACTIVE;
     }
     // Dragged from a press on a text field: its text marked to the

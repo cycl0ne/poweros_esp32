@@ -41,6 +41,7 @@ Generated from the source by `./zig build autodoc`.
 - [StartTransitions](#starttransitions) - An element's transitions kept up as its style changes (CSS Transitions 1 §3): for a program that styles an element again - a state changed, a class, the page's size - and is to show its values going over from the old style to the new.
 - [StateEffects](#stateeffects) - The elements whose styles a change of some states of an element may change, by the rules of the cascade's sheets: for a program that gives an element a state - the pointer over it, the focus - and styles again only what that reaches.
 - [StyleAheadTagList](#styleaheadtaglist) - The elements gathered since the walk began styled on the cascade's workers, and the walk begun again to be answered from them.
+- [StyleCue](#stylecue) - A node of a WebVTT cue of the media element entered last - its `c`, `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt` - styled by the `::cue()` rules, over `parent`.
 - [StyleElement](#styleelement) - The element reached: matched, cascaded and computed against the one it is in; null without the memory.
 - [StyleOver](#styleover) - The element entered last styled again (`CSSPE_NONE`) or its `::before`, `::after`, `::selection` or `::target-text`, or the `::first-line` or `::first-letter` of the element `up` levels above it, as if what it inherits came from `parent`.
 - [StylePseudo](#stylepseudo) - A pseudo-element of the element entered last (CSSPE_BEFORE ...); null when it makes none.
@@ -2582,10 +2583,10 @@ bytes an element - is given back by the next `ResetCascade` or
 `RestartCascade`, the memory it was kept in with it, and by the next
 walk that gathers: a program restarts the cascade once the walk that
 was answered is over, not to hold it until the next. Each worker's
-stack (256 KiB) and heap are kept by the cascade for the next call
-and given back with it, and the styles it made; what a worker styles
-with - room a rule and a custom property of the sheets - is given
-back as the call ends.
+heap is kept by the cascade for the next call and given back with
+it, and the styles it made; its stack (256 KiB) is taken for the
+call, and it and what a worker styles with - room a rule and a custom
+property of the sheets - are given back as the call ends.
 
 **NOTES**
 
@@ -2613,6 +2614,97 @@ const tags = [_]utility.TagItem{
     .{ .tag = utility.TAG_DONE, .data = 0 },
 };
 _ = cb.StyleAheadTagList(cascade, &tags);
+```
+
+## StyleCue
+
+A node of a WebVTT cue of the media element entered last - its `c`, `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt` - styled by the `::cue()` rules, over `parent`.
+
+**SYNOPSIS**
+
+```zig
+fn StyleCue(cb: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style
+```
+
+**SINCE**
+
+1.31. LVO -168.
+
+**INPUTS**
+
+- `cascade` - the cascade, the `<video>` or `<audio>` whose cue it is
+  entered and not yet left.
+- `node` - the node as the selectors see it: `name` its tag (`c`,
+  `i`, `b`, `u`, `v`, `lang`, `ruby` or `rt`), `namespace` the empty
+  string - a cue's nodes are in none -, its classes, the cue's
+  identifier as its `id`, a `v`'s voice as its `voice` attribute and
+  a `lang`'s language as its `lang`, the language it is in as
+  `lang` too where it is inside a `lang`, and in `state` whether the
+  film has passed its time (`past`) or has yet to reach it
+  (`future`). `index`, `count`, `type_index` and `type_count` its
+  place among its siblings, for `:first-child` and its kin; nothing
+  else of it is read. Its strings need last only the call.
+- `parent` - the style it inherits from: its cue's root - the
+  style `StyleOver` gave `CSSPE_CUE` - or the node it is in.
+
+**RESULT**
+
+Its computed style; null with no element entered, in a walk that
+looks ahead (`MarkElement`) or gathers (`GatherElement`), and without
+the memory. A node no rule names is styled all the same: it inherits
+from `parent`, the rest initial.
+
+**BEHAVIOR**
+
+The rules matched are those whose selector ends in `::cue()`, whose
+compound in it matches the node and whose part before it matches the
+element entered last, as Blink matches them: `video::cue(b)`,
+`::cue(.yellow)`, `::cue(v[voice="Esme"])`, `::cue(:past)`. `::cue`
+with no compound styles a cue's root, not its nodes: `StylePseudo`
+and `StyleOver` with `CSSPE_CUE` answer it. `::cue(*)` and
+`::cue(#id)` match every node of the cue, not its root; `:root` none.
+They are cascaded as an element's rules are - origins, layers,
+`!important`, specificity, order - and take only what a cue takes,
+as Chrome applies it: `color`, `opacity`, `visibility`, the text's
+decorations and `text-shadow`, the backgrounds, the outline,
+`font-family`, `font-size`, `font-style`, `font-weight` and
+`font-stretch` (not `font-variant`), `line-height` and `white-space`;
+declarations of any other property are passed over, as they are on
+`::cue`.
+
+**CONTEXT**
+
+- Waits: only if the font hook waits.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The style is the cascade's, as `StyleElement`'s is.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. A node is matched alone: `::cue()` takes a
+compound, never a combinator, so nothing above it is asked.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StylePseudo`, `StyleOver`, `css.CSSPE_CUE`, `css.ElementState`
+
+**EXAMPLES**
+
+```zig
+// <video> entered; a cue "<b.loud>Hi</b>" of identifier "c1".
+const root = cb.StyleOver(cascade, css.CSSPE_CUE, 0, container_style).?;
+const classes = [_][*:0]const u8{"loud"};
+const b = css.Element{ .name = "b", .namespace = "", .id = "c1", .classes = &classes, .class_count = 1 };
+const bold = cb.StyleCue(cascade, &b, root);
 ```
 
 ## StyleElement
@@ -2764,10 +2856,11 @@ fn StyleOver(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32, up: u32, parent: 
 - `cascade` - the cascade, an element entered and not yet left.
 - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
   `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
-  `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
+  `CSSPE_CUE` (since 1.31), `CSSPE_FIRST_LINE` or
+  `CSSPE_FIRST_LETTER`.
 - `up` - which element: 0 the one entered last, 1 the one it is in
   ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
-  `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
+  `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` and `CSSPE_CUE`.
 - `parent` - the style it inherits from, in place of its element's
   or its parent's: a style of this cascade.
 
@@ -2817,6 +2910,12 @@ where the `css.Element` it was entered with has
 the style its parent had before -, its custom properties, which its
 children take, left as its own style made them.
 
+Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of the
+media element entered last, as `StylePseudo` does, over `parent`: the
+style of the box its cues are laid out in, which Chrome makes of the
+element's, with the font 5% of the smaller side of its content box,
+`sans-serif`, white. Always a style, as `StylePseudo`'s.
+
 `::after` is styled as the element is entered, as `StylePseudo`
 styles it: what the element holds is entered and left before its
 `::after` is made.
@@ -2849,7 +2948,7 @@ None known.
 
 **SEE ALSO**
 
-`StyleElement`, `StylePseudo`
+`StyleElement`, `StylePseudo`, `StyleCue`
 
 **EXAMPLES**
 
@@ -2882,7 +2981,8 @@ fn StylePseudo(cb: *CSSBase, cascade: *css.Cascade, pseudo: u32) ?*const css.Sty
   `CSSPE_FIRST_LINE`, `CSSPE_FIRST_LETTER`, `CSSPE_PLACEHOLDER`,
   `CSSPE_SELECTION`, `CSSPE_BACKDROP`, `CSSPE_FILE_SELECTOR_BUTTON`,
   `CSSPE_DETAILS_CONTENT`, `CSSPE_TARGET_TEXT`,
-  `CSSPE_SPELLING_ERROR` or `CSSPE_GRAMMAR_ERROR`.
+  `CSSPE_SPELLING_ERROR`, `CSSPE_GRAMMAR_ERROR` or (since 1.31)
+  `CSSPE_CUE`.
 
 **RESULT**
 
@@ -2908,6 +3008,15 @@ fonts, the colour, opacity, the backgrounds, the spacing,
 `text-transform`, the decorations, `line-height`, `vertical-align`
 and `visibility`; the first letter its margins, paddings, borders
 and `float` besides. 1.6 took every property.
+
+Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of a
+`<video>` - the `::cue` rules with no compound -, inheriting from the
+element; `StyleCue` styles the nodes in it. It takes only what a cue
+takes, as Chrome applies it: the colour, opacity, visibility, the
+text's decorations and shadows, the backgrounds, the outline, the
+fonts but `font-variant`, `line-height` and `white-space`. Its cues
+are laid out in a box of the element's own in Chrome, which
+`StyleOver` styles them over.
 
 Since 1.15 its `@container` conditions and `cq` units ask the
 containers from its element on: the element may be its
@@ -2940,7 +3049,7 @@ None known.
 
 **SEE ALSO**
 
-`StyleElement`, `LeaveElement`, `StyleOver`
+`StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`
 
 **EXAMPLES**
 

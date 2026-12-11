@@ -27,10 +27,11 @@ const CSSBase = _base.CSSBase;
 /// - `cascade` - the cascade, an element entered and not yet left.
 /// - `pseudo` - `CSSPE_NONE` for the element itself, `CSSPE_BEFORE`,
 ///   `CSSPE_AFTER`, `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` (since 1.11),
-///   `CSSPE_FIRST_LINE` or `CSSPE_FIRST_LETTER`.
+///   `CSSPE_CUE` (since 1.31), `CSSPE_FIRST_LINE` or
+///   `CSSPE_FIRST_LETTER`.
 /// - `up` - which element: 0 the one entered last, 1 the one it is in
 ///   ...; 0 for `CSSPE_NONE`, `CSSPE_BEFORE`, `CSSPE_AFTER`,
-///   `CSSPE_SELECTION` and `CSSPE_TARGET_TEXT`.
+///   `CSSPE_SELECTION`, `CSSPE_TARGET_TEXT` and `CSSPE_CUE`.
 /// - `parent` - the style it inherits from, in place of its element's
 ///   or its parent's: a style of this cascade.
 ///
@@ -78,6 +79,12 @@ const CSSBase = _base.CSSBase;
 /// the style its parent had before -, its custom properties, which its
 /// children take, left as its own style made them.
 ///
+/// Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of the
+/// media element entered last, as `StylePseudo` does, over `parent`: the
+/// style of the box its cues are laid out in, which Chrome makes of the
+/// element's, with the font 5% of the smaller side of its content box,
+/// `sans-serif`, white. Always a style, as `StylePseudo`'s.
+///
 /// `::after` is styled as the element is entered, as `StylePseudo`
 /// styles it: what the element holds is entered and left before its
 /// `::after` is made.
@@ -105,7 +112,7 @@ const CSSBase = _base.CSSBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `StyleElement`, `StylePseudo`
+/// `StyleElement`, `StylePseudo`, `StyleCue`
 ///
 /// EXAMPLES:
 /// ```zig

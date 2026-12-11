@@ -508,7 +508,8 @@ fn OpenAudioStream(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: 
 
 - `tags`: where the bytes come from - one of `ACA_Name` (a file to
   open), `ACA_FileHandle` (a file the program has open, read from where
-  it is), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
+  it is), `ACA_Memory` with `ACA_MemorySize` (bytes the program holds,
+  SINCE 1.18), `ACA_ReadFunc` with `ACA_ReadData` (the program's own
   function) or `ACA_Media` (a file media.library has open, SINCE 1.6) -
   and `ACA_Codec`, the kind, when the program knows it;
   `ACA_KeepPicture` keeps the picture the tags hold (SINCE 1.1);
@@ -562,13 +563,18 @@ frame, however large; its picture is read into memory of its own only
 with `ACA_KeepPicture` - the front cover, where there are several - and
 passed over otherwise. A file can seek; a read function cannot.
 
+Bytes in memory (SINCE 1.18) are read as a file is: their end is looked
+at for tags first, the stream can seek, and a container in them is
+handed to media.library as it is (`MDA_Memory`, 1.13) - with an older
+media.library it is read front to back, as through a read function.
+
 **CONTEXT**
 
 - Waits: yes, on the file.
 - Interrupts: no.
 - Locks: no spinlock may be held.
 - Process: a process for a file (ACA_Name, ACA_FileHandle); a task will
-  do with ACA_ReadFunc.
+  do with ACA_Memory and ACA_ReadFunc.
 
 **OWNERSHIP**
 
@@ -578,6 +584,8 @@ be handed to another task, which then decodes, moves and closes it
 read - while the task that decodes plays this one. Two tasks never use
 one stream at once. A file opened with ACA_Name is closed with it; a handle given with
 ACA_FileHandle stays the program's, and must stay open until then.
+Bytes given with ACA_Memory stay the program's, not copied: they must
+stay where they are, unchanged, until then.
 
 **NOTES**
 

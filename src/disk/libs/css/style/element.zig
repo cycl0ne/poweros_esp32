@@ -71,7 +71,12 @@ pub const State = packed struct(u64) {
     /// Not read: `:host` matches a shadow host by its place, the top of
     /// a tree whose `featureless_host` is set (row 19).
     host: bool = false,
-    _: u26 = 0,
+    /// A node of a WebVTT cue whose time the film has passed (`:past`),
+    /// or has yet to reach (`:future`); neither for any other element
+    /// (row 21).
+    past: bool = false,
+    future: bool = false,
+    _: u24 = 0,
 };
 
 pub const Element = struct {

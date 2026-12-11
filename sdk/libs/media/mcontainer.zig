@@ -65,8 +65,9 @@ pub fn kindBit(kind: u32) u32 {
 }
 
 /// `MediaContainerFile.layout`: which layout the file has. Raised whenever
-/// the structures here change.
-pub const MCONTAINER_LAYOUT: u32 = 2;
+/// the structures here change: 3 since media 1.13, which added the bytes
+/// in memory (`memory`).
+pub const MCONTAINER_LAYOUT: u32 = 3;
 
 /// The most tracks a file's are read of; past them, tracks are passed
 /// over.
@@ -126,6 +127,11 @@ pub const MediaContainerFile = extern struct {
     owns_file: bool,
     read_fn: ?media.ReadFn,
     read_data: ?*anyopaque,
+    /// The program's bytes in memory (`MDA_Memory`, SINCE media 1.13),
+    /// `memory_size` of them, read where they lie; null for another
+    /// source.
+    memory: ?[*]const u8,
+    memory_size: u64 align(4),
     /// How far a read function has read; the size of a file, 0 when not
     /// known; where in the file the container begins - where a handle
     /// the program gave was.

@@ -214,8 +214,6 @@ css/css-easing/linear-timing-functions-syntax.html	1.004	linear()'s inputs writt
 css/selectors/parsing/parse-slotted.html	::slotted(:has(	Blink: ::slotted() holds no :has()
 css/css-shadow/slotted-parsing.html	::picker	not every browser: customizable select's pseudo-elements (Blink alone)
 css/css-shadow/slotted-parsing.html	::scroll-	not every browser: CSS Overflow 5's scroll markers and buttons
-css/css-shadow/part/pseudo-classes-after-part.html	:future	not every browser: :future and :past (no Gecko)
-css/css-shadow/part/pseudo-classes-after-part.html	:past	not every browser: :future and :past (no Gecko)
 css/css-shadow/part/pseudo-classes-after-part.html	:xr-overlay	not every browser: WebXR's :xr-overlay (Blink alone)
 css/css-shadow/part/pseudo-elements-after-part.html	::search-text	not every browser: ::search-text (Blink alone)
 

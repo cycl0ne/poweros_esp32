@@ -116,6 +116,10 @@ pub const TRANSITIONS_REVISION = 17;
 /// (`StyleAheadTagList`, `CSSA_Workers`); on one before it every element
 /// is styled in the walk.
 pub const AHEAD_REVISION = 30;
+/// The first css.library that styles WebVTT cues: `::cue` and
+/// `::cue()` (`CSSPE_CUE`, `StyleCue`, 1.31); with one before it a
+/// cue's text is drawn in the system's look for cues alone.
+pub const CUE_REVISION = 31;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -282,6 +286,8 @@ pub const Held = struct {
     clock_start: u64 = 0,
     /// The user wants less motion (`HPA_ReducedMotion`).
     reduced_motion: bool = false,
+    /// The page plays its films and sounds (`HPA_Media`, since 1.58).
+    media: bool = false,
 };
 
 /// The E-clock now, in microseconds; 0 without timer.device.
@@ -445,6 +451,7 @@ const styler_vtable = seam.Styler.VTable{
     .freeTransitions = freeTransitions,
     .gather = gather,
     .styleAhead = styleAhead,
+    .styleCue = styleCue,
 };
 
 /// How many tasks may style a page's cascade at once (`CSSA_Workers`):
@@ -548,7 +555,18 @@ fn stylePseudo(context: *anyopaque, c: *css.Cascade, pseudo: css.Pseudo) ?*const
     return cssOf(context).StylePseudo(c, @intFromEnum(pseudo));
 }
 fn styleOver(context: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
-    return cssOf(context).StyleOver(c, if (pseudo) |p| @intFromEnum(p) else css.CSSPE_NONE, up, parent);
+    const cb = cssOf(context);
+    if (pseudo == .cue and !cuesStyled(cb)) return null;
+    return cb.StyleOver(c, if (pseudo) |p| @intFromEnum(p) else css.CSSPE_NONE, up, parent);
+}
+/// css.library 1.31's: an older one knows no `::cue`.
+fn styleCue(context: *anyopaque, c: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
+    const cb = cssOf(context);
+    if (!cuesStyled(cb)) return null;
+    return cb.StyleCue(c, node, parent);
+}
+fn cuesStyled(cb: *CSSBase) bool {
+    return !(cb.lib().version == css.CSS_VERSION and cb.lib().revision < CUE_REVISION);
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
@@ -2172,7 +2190,7 @@ fn localeOf(h: *Held) ?*LocaleBase {
 }
 
 /// datatypes.library, opened the first time a page wants it.
-fn datatypesOf(h: *Held) ?*DataTypesBase {
+pub fn datatypesOf(h: *Held) ?*DataTypesBase {
     if (h.dt_tried) return h.dt;
     h.dt_tried = true;
     const sys = h.hb.sys_base;

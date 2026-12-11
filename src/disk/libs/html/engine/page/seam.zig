@@ -25,6 +25,14 @@
 //! through the program's fetch hook and datatypes.library makes the
 //! picture; the module's own tests answer with sizes of their own.
 //!
+//! **The media seam** (`Media`, since 1.58): a film or a sound a
+//! `<video>` or an `<audio>` names fetched and made, played, paused and
+//! moved, and asked where it is. In html.library the bytes come through
+//! the fetch hook and datatypes.library makes a movie or a sound object
+//! of them, which plays itself on a process of its own; a host tool
+//! decodes the film itself; without one nothing is played: the page
+//! shows posters and controls standing.
+//!
 //! All are tables of functions with a context, so the layout is built
 //! once whatever stands behind them.
 
@@ -398,6 +406,85 @@ pub const Pictures = struct {
     };
 };
 
+/// The media seam (since 1.58): what plays the films and sounds a page's
+/// `<video>` and `<audio>` elements name.
+pub const Media = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    /// What a film or a sound is, as it was made.
+    pub const Info = struct {
+        /// Its pictures' size, in 64ths of a pixel; 0 by 0 for a sound,
+        /// or a film with no pictures.
+        width: i32 = 0,
+        height: i32 = 0,
+        /// How long it plays, in seconds; NaN where that is not known.
+        duration: f64 = std.math.nan(f64),
+        /// It has sound to hear.
+        sound: bool = false,
+        /// Its pictures a second; 0 where it does not say.
+        rate: f64 = 0,
+    };
+
+    /// Where a film or a sound is as it plays.
+    pub const State = struct {
+        /// How far in it is, in seconds.
+        time: f64 = 0,
+        /// Playing, not paused.
+        playing: bool = false,
+        /// Played to its end and stopped there.
+        ended: bool = false,
+        /// How many pictures were put up since it was made or moved
+        /// (`seek`): where that changed, what is drawn of it changed; 0
+        /// where none is up yet, and for a sound.
+        pictures: u32 = 0,
+    };
+
+    pub const VTable = struct {
+        /// The film or sound at `address` - read against the page's own
+        /// address, and against `base`, the page's `<base href>`, where
+        /// it has one -, fetched and made, paused at its start, its first
+        /// picture put up; what it is in `info`. Null where it cannot be
+        /// had or played.
+        open: *const fn (context: *anyopaque, address: []const u8, base: ?[]const u8, info: *Info) ?*anyopaque,
+        close: *const fn (context: *anyopaque, media: *anyopaque) void,
+        /// Where it is now.
+        state: *const fn (context: *anyopaque, media: *anyopaque, state: *State) void,
+        /// Played on from where it is (`play`), or paused there.
+        play: *const fn (context: *anyopaque, media: *anyopaque, play: bool) void,
+        /// Moved to `seconds` in, the picture there put up.
+        seek: *const fn (context: *anyopaque, media: *anyopaque, seconds: f64) void,
+        /// Heard at `volume`, 0 (not heard) to 1 (as it is).
+        volume: *const fn (context: *anyopaque, media: *anyopaque, volume: f32) void,
+        /// Played again from its start each time it ends (`loop`).
+        repeat: *const fn (context: *anyopaque, media: *anyopaque, repeat: bool) void,
+    };
+
+    pub fn open(m: Media, address: []const u8, base: ?[]const u8, info: *Info) ?*anyopaque {
+        return m.vtable.open(m.context, address, base, info);
+    }
+    pub fn close(m: Media, media: *anyopaque) void {
+        m.vtable.close(m.context, media);
+    }
+    pub fn state(m: Media, media: *anyopaque) State {
+        var s = State{};
+        m.vtable.state(m.context, media, &s);
+        return s;
+    }
+    pub fn play(m: Media, media: *anyopaque, on: bool) void {
+        m.vtable.play(m.context, media, on);
+    }
+    pub fn seek(m: Media, media: *anyopaque, seconds: f64) void {
+        m.vtable.seek(m.context, media, seconds);
+    }
+    pub fn volume(m: Media, media: *anyopaque, v: f32) void {
+        m.vtable.volume(m.context, media, v);
+    }
+    pub fn repeat(m: Media, media: *anyopaque, on: bool) void {
+        m.vtable.repeat(m.context, media, on);
+    }
+};
+
 /// The paths boxes are moved along (CSS Motion 1's `offset-path`),
 /// measured by the host: by vector.library's `PathLength` and
 /// `PathPointAt` (`measureWith`).
@@ -617,6 +704,14 @@ pub const Styler = struct {
         /// every element is styled in the walk.
         gather: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element) bool = null,
         styleAhead: ?*const fn (context: *anyopaque, cascade: *css.Cascade, pseudos: u32) u32 = null,
+        /// A node of a WebVTT cue shown over the element entered last -
+        /// a `<c>`, `<i>`, `<b>`, `<u>`, `<v>`, `<lang>`, `<ruby>` or
+        /// `<rt>` of its text - styled by the `::cue()` rules that match
+        /// it, as if it inherited from `parent` (css.library 1.31's
+        /// `StyleCue`, since 1.58); null where the cascade cannot. Without
+        /// it, a cue's nodes are styled as its root is
+        /// (`cues.zig`).
+        styleCue: ?*const fn (context: *anyopaque, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style = null,
     };
 };
 

@@ -303,7 +303,7 @@ pub fn moving(page: *Page, nodes: []const *const Node) Error!Outcome {
 
 /// A builder for styling elements again as the page's last walk styled
 /// them.
-fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
+pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     var b = build_mod.Builder.init(page.memory, &page.boxes, page.options.styler, page.options.unicode_base, cascade, &page.options.settings, page.document.flags & sdk_html.HTMLDF_XML == 0);
     b.abort = &page.abort;
     b.describer.user = page.user;
@@ -317,6 +317,8 @@ fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.describer.time = page.time;
     b.pictures = &page.pictures;
     b.themed = &page.themed;
+    b.media = &page.media;
+    b.describer.media = &page.media;
     b.mark_words = page.mark_words;
     return b;
 }

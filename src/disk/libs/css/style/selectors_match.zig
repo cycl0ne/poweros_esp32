@@ -104,6 +104,11 @@ pub const MatchContext = struct {
     /// `::part()` and what follows it are asked of, and the subject must
     /// name `::part()`. Null for none: `::part()` matches nothing.
     part: ?Part = null,
+    /// A node of a WebVTT cue of the element being styled (row 21): what
+    /// `::cue()`'s compound is asked of; a `::cue` with no compound
+    /// matches only without one, styling the cue's root. Null for none:
+    /// `::cue()` matches nothing.
+    cue: ?Target = null,
 };
 
 /// Whether one of the list's selectors matches the element at `place`
@@ -354,6 +359,7 @@ const Matcher = struct {
         inner.context.pseudo = null;
         inner.context.slotted = null;
         inner.context.part = null;
+        inner.context.cue = null;
         return inner;
     }
 
@@ -488,6 +494,8 @@ const Matcher = struct {
             .stalled => state.stalled,
             .muted => state.muted,
             .volume_locked => state.volume_locked,
+            .past => state.past,
+            .future => state.future,
             .host => m.isFeatureless(place) and (pc.list.count == 0 or m.hostMatches(pc.list)),
             .host_context => m.isFeatureless(place) and m.hostContext(pc.list),
             .state => state: {
@@ -515,9 +523,12 @@ const Matcher = struct {
                 if (names.next() != null) return false;
                 return first.kind == '*' or (first.kind == 'i' and std.mem.eql(u8, first.text, want.name));
             },
-            // `::cue()`'s selectors ask about a cue's own elements, which
-            // are not known here.
-            .cue => return !pe.function,
+            // `::cue()`'s compound asks about a node of a cue (row 21),
+            // `::cue` alone about the cue's root.
+            .cue => {
+                const node = m.context.cue orelse return !pe.function;
+                return pe.function and m.inTree(node).anyOf(pe.list, node.place);
+            },
             else => return true,
         }
     }
@@ -528,6 +539,7 @@ const Matcher = struct {
         inner.context.pseudo = null;
         inner.context.slotted = null;
         inner.context.part = null;
+        inner.context.cue = null;
         for (m.list.listOf(span)) |*c| {
             if (inner.complex(c, place)) return true;
         }
@@ -540,6 +552,7 @@ const Matcher = struct {
         context.pseudo = null;
         context.slotted = null;
         context.part = null;
+        context.cue = null;
         const outer = Matcher.of(parent, m.tree, context);
         for (parent.items()) |*c| {
             if (outer.complex(c, place)) return true;
@@ -1052,7 +1065,7 @@ pub fn stateOf(class: selectors.PseudoClass) ?u6 {
     const name: []const u8 = switch (class) {
         .link, .any_link => "link",
         .autofill, .webkit_autofill => "autofill",
-        .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked => @tagName(class),
+        .hover, .active, .focus, .focus_visible, .focus_within, .target, .target_within, .enabled, .disabled, .read_write, .placeholder_shown, .default, .checked, .indeterminate, .valid, .invalid, .in_range, .out_of_range, .required, .optional, .user_valid, .user_invalid, .defined, .modal, .popover_open, .open, .fullscreen, .picture_in_picture, .playing, .paused, .seeking, .buffering, .stalled, .muted, .volume_locked, .past, .future => @tagName(class),
         else => return null,
     };
     inline for (@typeInfo(element_zig.State).@"struct".fields) |field| {

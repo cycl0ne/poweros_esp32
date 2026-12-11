@@ -259,7 +259,22 @@ pub const LIBRARY_VERSION = 1;
 /// and joined as the fill is; the fallback fonts a text finds kept per
 /// face; graphics.library 0.68's RPTAG_InkOverflow set while DrawPage
 /// draws, so a kasra or a fallback's taller glyph is drawn whole.
-pub const LIBRARY_REVISION = 57;
+/// 58: a page's films and sounds played (HPA_Media): `<video>` and
+/// `<audio>` fetched through the hook and made by datatypes.library from
+/// memory, a film drawn by its object (DrawDTObjectA with VDTA_Fill)
+/// where object-fit places it, Chrome 158's controls painted and worked
+/// by presses, drags, keys and :hover and paced by AnimatePage, moves
+/// to the time itself; `<audio>` without controls hidden and 300x54
+/// with them, :paused and :playing matched, a video with controls and
+/// no picture grey. WebVTT text tracks: a `<track>`'s file read as the
+/// standard reads it (its STYLE blocks as Chrome finds them), its cues
+/// laid out over the video as Chrome 158 lays them out - snapped to
+/// lines or not, vertical, with ruby, lifted over the controls, several
+/// tracks at once - and styled by the page's ::cue rules through
+/// css.library 1.31's StyleCue and by the file's own; `<track
+/// default>`; a video's width and height attributes its size; an
+/// overline above the text's top as Blink draws it.
+pub const LIBRARY_REVISION = 58;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

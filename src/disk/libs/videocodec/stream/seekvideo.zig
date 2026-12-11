@@ -53,8 +53,12 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// lent, and are given back as before.
 ///
 /// NOTES:
-/// A film's key frames are often seconds apart; a program that wants a
-/// later frame decodes on to it, and shows from there.
+/// A film's key frames are often seconds apart. This is the fast move -
+/// a scrub bar's, Movie's - which shows where a decoder can start. A
+/// program that moves to a time exactly, as a browser does, decodes on
+/// from the key frame to the last frame due at or before the time, giving
+/// back the ones before it unshown, and drops the sound up to the time
+/// with DecodeVideoSound: videocodec.datatype does both (SINCE its 1.3).
 ///
 /// BUGS:
 /// None known.

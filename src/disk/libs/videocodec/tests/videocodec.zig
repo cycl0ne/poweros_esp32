@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! videocodec.library's host tests: the library made from its ROM tag on
 //! the host's exec, with media.library and audiocodec.library beside it,
-//! the codec modules chip.vcodec, mjpeg.vcodec, h264.vcodec, av1.vcodec
-//! and hevc.vcodec made from theirs and given as the table LIBS:codecs/
-//! would make (`_codec.test_modules`), the films on a RAM disk behind
-//! WORK:.
+//! the codec modules chip.vcodec, mjpeg.vcodec, h264.vcodec, av1.vcodec,
+//! hevc.vcodec and vp8.vcodec made from theirs and given as the table
+//! LIBS:codecs/ would make (`_codec.test_modules`), the films on a RAM
+//! disk behind WORK: and in memory (`VCA_Memory`).
 //!
 //! The host has no chip decoder - chip.vcodec opens none - so the films
 //! decoded here are Motion JPEG, H.264, AV1 and H.265 in software, made with
@@ -34,7 +34,10 @@
 //! lines, a sign, a drawing) and a Blu-ray's pictures (PGS, a .sup made
 //! by hand: a 4 x 2 picture at 0.2 s, an 8 x 4 one cropped to 6 x 4 on a
 //! canvas twice the film's at 0.5 s, cleared at 0.7 s); `subs_ac3_ref.raw`
-//! ffmpeg's decode of its AC-3, the first 4096 frames.
+//! ffmpeg's decode of its AC-3, the first 4096 frames. `clip.webm` is a
+//! WebM by ffmpeg: a second of `testsrc2` in VP8 (libvpx) at 64 x 48, 10
+//! pictures a second, a key frame every 5, and a 440 Hz tone in Opus,
+//! mono at 48 kHz.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -58,6 +61,7 @@ const h264_init = @import("../../codecs/h264/h264_init.zig");
 const videoparse_init = @import("../../videoparse/videoparse_init.zig");
 const av1_init = @import("../../codecs/av1/av1_init.zig");
 const hevc_init = @import("../../codecs/hevc/hevc_init.zig");
+const vp8_init = @import("../../codecs/vp8/vp8_init.zig");
 const module = @import("../../codecs/module.zig");
 const _codec = @import("../codec/_codec.zig");
 const vcodec = sdk.vcodec;
@@ -93,6 +97,7 @@ const hevc_ref = @embedFile("hevc_ref.yuv");
 const clip_mkv = @embedFile("clip.mkv");
 const subs_mkv = @embedFile("subs.mkv");
 const subs_ac3_ref = @embedFile("subs_ac3_ref.raw");
+const clip_webm = @embedFile("clip.webm");
 const subtitle = @import("../subtitle/_subtitle.zig");
 const _stream = @import("../stream/_stream.zig");
 const _ahead = @import("../ahead/_ahead.zig");
@@ -140,6 +145,7 @@ const Rig = struct {
     parse_library: *exec.Library = undefined,
     av1_library: *exec.Library = undefined,
     hevc_library: *exec.Library = undefined,
+    vp8_library: *exec.Library = undefined,
     vcb: *VideoCodecBase = undefined,
 
     fn init(rig: *Rig) !void {
@@ -171,6 +177,7 @@ const Rig = struct {
         rig.parse_library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &videoparse_init.videoparse_library_tag, null) orelse return error.NoLibrary));
         rig.av1_library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &av1_init.av1_vcodec_tag.resident, null) orelse return error.NoLibrary));
         rig.hevc_library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &hevc_init.hevc_vcodec_tag.resident, null) orelse return error.NoLibrary));
+        rig.vp8_library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &vp8_init.vp8_vcodec_tag.resident, null) orelse return error.NoLibrary));
         _codec.test_modules = &modules;
         rig.vcb = @ptrCast(rig.sysLib().OpenLibrary(vc.VIDEOCODECNAME, 1) orelse return error.NoBase);
     }
@@ -207,6 +214,8 @@ const Rig = struct {
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, av1_init.LIBRARY_NAME) == null);
         _ = rig.sysLib().RemLibrary(rig.hevc_library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, hevc_init.LIBRARY_NAME) == null);
+        _ = rig.sysLib().RemLibrary(rig.vp8_library);
+        try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, vp8_init.LIBRARY_NAME) == null);
         _codec.test_modules = null;
         Disk.disk.deinit();
         kexec.SysBase.cpu().this_task = rig.saved.?;
@@ -230,6 +239,15 @@ const Rig = struct {
             .{},
         }, err);
     }
+
+    /// A film in memory, read where it lies.
+    fn openBytes(rig: *Rig, bytes: []const u8, err: *i32) ?*vc.VideoStream {
+        return rig.vcb.OpenVideoStream(&[_]utility.TagItem{
+            .{ .tag = vc.VCA_Memory, .data = @intFromPtr(bytes.ptr) },
+            .{ .tag = vc.VCA_MemorySize, .data = bytes.len },
+            .{},
+        }, err);
+    }
 };
 
 /// A module of the table as LIBS:codecs/ would make it from its tag, by
@@ -240,14 +258,15 @@ fn moduleOf(name: []const u8, tag: *const vcodec.ResidentVCodec) _codec.Module {
     return made;
 }
 
-/// The modules on the disk: the chip's, Motion JPEG's, H.264's, AV1's
-/// and H.265's.
+/// The modules on the disk: the chip's, Motion JPEG's, H.264's, AV1's,
+/// H.265's and VP8's.
 const modules = [_]_codec.Module{
     moduleOf(chip_init.LIBRARY_NAME, &chip_init.chip_vcodec_tag),
     moduleOf(mjpeg_init.LIBRARY_NAME, &mjpeg_init.mjpeg_vcodec_tag),
     moduleOf(h264_init.LIBRARY_NAME, &h264_init.h264_vcodec_tag),
     moduleOf(av1_init.LIBRARY_NAME, &av1_init.av1_vcodec_tag),
     moduleOf(hevc_init.LIBRARY_NAME, &hevc_init.hevc_vcodec_tag),
+    moduleOf(vp8_init.LIBRARY_NAME, &vp8_init.vp8_vcodec_tag),
 };
 
 /// Bytes in memory, handed over by a read function in pieces.
@@ -863,6 +882,174 @@ test "what does not open, and a film through a read function: pictures alone, no
     try testing.expectEqual(@as(u32, 5), count);
 }
 
+/// Two frames of a 4:2:0 picture alike: the same time, number and size,
+/// and every sample of their planes the same.
+fn expectSameFrame(a: *const vc.VideoFrame, b: *const vc.VideoFrame) !void {
+    try testing.expectEqual(a.time, b.time);
+    try testing.expectEqual(a.number, b.number);
+    try testing.expectEqual(a.width, b.width);
+    try testing.expectEqual(a.height, b.height);
+    const p = a.picture;
+    const q = b.picture;
+    try testing.expectEqual(p.layout, q.layout);
+    const w: usize = a.width;
+    const h: usize = a.height;
+    for (0..h) |y| try testing.expectEqualSlices(u8, p.y[y * p.y_pitch ..][0..w], q.y[y * q.y_pitch ..][0..w]);
+    // NV12's chroma interleaved, a row as wide as the luma's; I420's a
+    // plane each, half as wide.
+    const cw = if (p.layout == rtg.RTGYUV_NV12) (w + 1) / 2 * 2 else (w + 1) / 2;
+    for (0..(h + 1) / 2) |y| {
+        try testing.expectEqualSlices(u8, p.cb[y * p.c_pitch ..][0..cw], q.cb[y * q.c_pitch ..][0..cw]);
+        if (p.layout != rtg.RTGYUV_NV12) try testing.expectEqualSlices(u8, p.cr.?[y * p.c_pitch ..][0..cw], q.cr.?[y * q.c_pitch ..][0..cw]);
+    }
+}
+
+/// Up to `samples.len` samples of each film's sound, as many of each, the
+/// same: how many frames of sound that was.
+fn expectSameSound(vcb: *VideoCodecBase, a: *vc.VideoStream, b: *vc.VideoStream, samples: []i16, other: []i16, channels: u32) !u32 {
+    var total: u32 = 0;
+    const frames: u32 = @intCast(samples.len / @max(channels, 1));
+    while (true) {
+        const got = vcb.DecodeVideoSound(a, samples.ptr, frames);
+        try testing.expectEqual(got, vcb.DecodeVideoSound(b, other.ptr, frames));
+        try testing.expect(got >= 0);
+        if (got <= 0) break;
+        const count: usize = @as(usize, @intCast(got)) * channels;
+        try testing.expectEqualSlices(i16, samples[0..count], other[0..count]);
+        total += @intCast(got);
+    }
+    return total;
+}
+
+/// `bytes` opened as a file on the disk and as bytes in memory: the same
+/// film - what it is, every frame sample for sample, its sound sample for
+/// sample - and a move to its middle lands both on the same frame, with
+/// the same sound after it. The film's info.
+fn expectSameAsFile(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !vc.VideoStreamInfo {
+    const vcb = rig.vcb;
+    try rig.write(name, bytes);
+    var err: i32 = -99;
+    const from_file = rig.open(name, &err) orelse return error.NoStream;
+    defer vcb.CloseVideoStream(from_file);
+    err = -99;
+    const from_memory = rig.openBytes(bytes, &err) orelse return error.NoStream;
+    defer vcb.CloseVideoStream(from_memory);
+    try testing.expectEqual(vc.VCERR_OK, err);
+
+    var file_info: vc.VideoStreamInfo = .{};
+    var info: vc.VideoStreamInfo = .{};
+    vcb.GetVideoStreamInfo(from_file, &file_info);
+    vcb.GetVideoStreamInfo(from_memory, &info);
+    try testing.expectEqualSlices(u8, std.mem.asBytes(&file_info), std.mem.asBytes(&info));
+    try testing.expectEqual(@as(u32, 1), info.seekable);
+
+    var one: vc.VideoFrame = .{};
+    var two: vc.VideoFrame = .{};
+    var count: u32 = 0;
+    while (true) : (count += 1) {
+        const got = vcb.DecodeVideoFrame(from_file, &one);
+        try testing.expectEqual(got, vcb.DecodeVideoFrame(from_memory, &two));
+        if (got != vc.VCERR_OK) break;
+        try expectSameFrame(&one, &two);
+        vcb.ReleaseVideoFrame(from_file, &one);
+        vcb.ReleaseVideoFrame(from_memory, &two);
+    }
+    try testing.expect(count > 1);
+    var samples: [2000]i16 = undefined;
+    var other: [2000]i16 = undefined;
+    if (info.sound_codec != 0) try testing.expect(try expectSameSound(vcb, from_file, from_memory, &samples, &other, info.sound_channels) > 0);
+
+    // Moved: the same key frame, the same pictures and sound from there.
+    const middle: i64 = @intCast(info.duration / 2);
+    const landed = vcb.SeekVideo(from_file, middle);
+    try testing.expect(landed >= 0 and landed <= middle);
+    try testing.expectEqual(landed, vcb.SeekVideo(from_memory, middle));
+    for (0..2) |_| {
+        try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(from_file, &one));
+        try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(from_memory, &two));
+        try expectSameFrame(&one, &two);
+        vcb.ReleaseVideoFrame(from_file, &one);
+        vcb.ReleaseVideoFrame(from_memory, &two);
+    }
+    if (info.sound_codec != 0) _ = try expectSameSound(vcb, from_file, from_memory, &samples, &other, info.sound_channels);
+    return info;
+}
+
+test "a film in memory - WebM, MP4, MOV, Matroska - read where it lies: what a file gives, its sound, seeks, decoded ahead, its subtitles" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |e| std.debug.panic("deinit: {}", .{e});
+    const vcb = rig.vcb;
+
+    // WebM: VP8 and Opus.
+    const webm = try expectSameAsFile(&rig, "WORK:clip.webm", clip_webm);
+    try testing.expectEqual(vc.VCODEC_VP8, webm.codec);
+    try testing.expectEqual(@as(u32, 64), webm.width);
+    try testing.expectEqual(@as(u32, 48), webm.height);
+    try testing.expectEqual(ac.ACODEC_OPUS, webm.sound_codec);
+    try testing.expectEqual(@as(u32, 48000), webm.sound_rate);
+    // An MP4 with its index in front, a MOV with it behind - which a read
+    // function cannot have - and Matroska: Motion JPEG and AAC.
+    const mp4 = try expectSameAsFile(&rig, "WORK:clip.mp4", clip_mp4);
+    try testing.expectEqual(ac.ACODEC_AAC, mp4.sound_codec);
+    const mov = try expectSameAsFile(&rig, "WORK:clip.mov", clip_mov);
+    try testing.expectEqual(ac.ACODEC_AAC, mov.sound_codec);
+    _ = try expectSameAsFile(&rig, "WORK:clip.mkv", clip_mkv);
+
+    // The WebM in memory on its own: its key frames every half second,
+    // a move to 0.7 s lands on the one at 0.5 s, pictures and sound.
+    var err: i32 = -99;
+    const film = rig.openBytes(clip_webm, &err) orelse return error.NoStream;
+    var frame: vc.VideoFrame = .{};
+    try testing.expectEqual(@as(i64, 500_000), vcb.SeekVideo(film, 700_000));
+    try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(film, &frame));
+    try testing.expectEqual(@as(i64, 500_000), frame.time);
+    vcb.ReleaseVideoFrame(film, &frame);
+    var samples: [1000]i16 = undefined;
+    var total: u32 = 0;
+    while (true) {
+        const got = vcb.DecodeVideoSound(film, &samples, samples.len);
+        try testing.expect(got >= 0);
+        if (got == 0) break;
+        total += @intCast(got);
+    }
+    // From half a second to the end of the tone's 1.008 s, give or take
+    // the packet the move lands in.
+    try testing.expect(total > 48000 / 2 - 960 and total < 48000 / 2 + 960 + 384);
+    vcb.CloseVideoStream(film);
+
+    // Decoded ahead, as a file is; a read function's is not.
+    _ahead.decode_inline = true;
+    defer _ahead.decode_inline = false;
+    const ahead_film = vcb.OpenVideoStream(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Memory, .data = @intFromPtr(clip_webm.ptr) },
+        .{ .tag = vc.VCA_MemorySize, .data = clip_webm.len },
+        .{ .tag = vc.VCA_DecodeAhead, .data = 2 },
+        .{},
+    }, &err) orelse return error.NoStream;
+    const ahead = _stream.of(ahead_film).ahead orelse return error.NotAhead;
+    try testing.expectEqual(_ahead.Stepped.decoded, _ahead.step(ahead));
+    try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(ahead_film, &frame));
+    try testing.expectEqual(@as(i64, 0), frame.time);
+    vcb.ReleaseVideoFrame(ahead_film, &frame);
+    vcb.CloseVideoStream(ahead_film);
+
+    // Subtitles, read from the bytes as from the file.
+    subtitle.read_inline = true;
+    defer subtitle.read_inline = false;
+    const subs = rig.openBytes(subs_mkv, &err) orelse return error.NoStream;
+    defer vcb.CloseVideoStream(subs);
+    try expectText(vcb, subs, 100_000, "Erste schräg Zeile", vc.VSUB_TEXT, 0, 600_000);
+    try testing.expectEqual(vc.VCERR_OK, vcb.SelectVideoTrack(subs, 4, 0));
+    try expectText(vcb, subs, 200_000, "Hello", vc.VSUB_TEXT | vc.VSUB_ITALIC, 100_000, 400_000);
+
+    // No bytes, no film: nothing to open.
+    try testing.expect(vcb.OpenVideoStream(&[_]utility.TagItem{ .{ .tag = vc.VCA_MemorySize, .data = 100 }, .{} }, &err) == null);
+    try testing.expectEqual(vc.VCERR_OPEN, err);
+    try testing.expect(rig.openBytes("Not a film at all, only words.", &err) == null);
+    try testing.expectEqual(vc.VCERR_UNKNOWN, err);
+}
+
 /// What shows at `time`: text, its flags and when it shows from and to.
 fn expectText(vcb: *VideoCodecBase, film: *vc.VideoStream, time: i64, want: []const u8, flags: u32, start: i64, end: i64) !void {
     var shown: vc.VideoSubtitle = .{};
@@ -1317,4 +1504,108 @@ test "every error code says something of its own" {
         try testing.expect(!std.mem.eql(u8, "unknown error", std.mem.span(rig.vcb.VideoErrorText(code))));
     }
     try testing.expectEqualStrings("unknown error", std.mem.span(rig.vcb.VideoErrorText(-100)));
+}
+
+
+/// A film's sound from its start, a channel of it: frames of it.
+var whole_sound: [48_384]i16 = undefined;
+
+/// A move to `place`, made as videocodec.datatype makes it, against the
+/// film played from its start: SeekVideo lands on the key frame `key`;
+/// the pictures decoded on from there to the last due at or before the
+/// place are the picture due at `due`, and the one after it the next;
+/// the sound dropped from the key frame up to the place, the samples
+/// after it those played from the start there, within rounding - to
+/// `slack` frames, how precisely the container gives its times.
+fn expectExactMove(rig: *Rig, bytes: []const u8, place: i64, key: i64, due: i64, slack: i64) !void {
+    const vcb = rig.vcb;
+    var err: i32 = 0;
+    const from_start = rig.openBytes(bytes, &err) orelse return error.NoFilm;
+    defer vcb.CloseVideoStream(from_start);
+    var info: vc.VideoStreamInfo = .{};
+    vcb.GetVideoStreamInfo(from_start, &info);
+    try testing.expectEqual(@as(u32, 1), info.sound_channels);
+    const rate: i64 = info.sound_rate;
+    var heard: usize = 0;
+    while (heard < whole_sound.len) {
+        const got = vcb.DecodeVideoSound(from_start, whole_sound[heard..].ptr, @intCast(@min(whole_sound.len - heard, 4096)));
+        if (got <= 0) break;
+        heard += @intCast(got);
+    }
+    var shown_then: vc.VideoFrame = .{};
+    while (true) {
+        try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(from_start, &shown_then));
+        if (shown_then.time == due) break;
+        vcb.ReleaseVideoFrame(from_start, &shown_then);
+    }
+    defer vcb.ReleaseVideoFrame(from_start, &shown_then);
+
+    const moved = rig.openBytes(bytes, &err) orelse return error.NoFilm;
+    defer vcb.CloseVideoStream(moved);
+    const landed = vcb.SeekVideo(moved, place);
+    try testing.expectEqual(key, landed);
+    var shown: vc.VideoFrame = .{};
+    try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(moved, &shown));
+    var after: vc.VideoFrame = .{};
+    while (true) {
+        try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(moved, &after));
+        if (after.time > place) break;
+        vcb.ReleaseVideoFrame(moved, &shown);
+        shown = after;
+    }
+    defer vcb.ReleaseVideoFrame(moved, &shown);
+    defer vcb.ReleaseVideoFrame(moved, &after);
+    // The picture after it is the next one: a frame's time later.
+    const frame_us: i64 = @divTrunc(@as(i64, info.rate_den) * 1_000_000, @max(@as(i64, info.rate_num), 1));
+    try testing.expect(after.time > place and after.time - shown_then.time <= frame_us + 1);
+    // The same picture as played from the start; counted from the key
+    // frame, not from the start.
+    var same = shown;
+    same.number = shown_then.number;
+    try expectSameFrame(&shown_then, &same);
+
+    // The sound from the key frame to the place dropped, a piece at a
+    // time; then what comes is what played from the start there.
+    var left = @divTrunc(place * rate, 1_000_000) - @divTrunc(landed * rate, 1_000_000);
+    var scratch: [1000]i16 = undefined;
+    while (left > 0) {
+        const got = vcb.DecodeVideoSound(moved, &scratch, @intCast(@min(left, scratch.len)));
+        try testing.expect(got > 0);
+        left -= got;
+    }
+    const from: i64 = @divTrunc(place * rate, 1_000_000);
+    var rest: [2000]i16 = undefined;
+    var got_rest: usize = 0;
+    while (got_rest < rest.len) {
+        const got = vcb.DecodeVideoSound(moved, rest[got_rest..].ptr, @intCast(rest.len - got_rest));
+        if (got <= 0) break;
+        got_rest += @intCast(got);
+    }
+    try testing.expectEqual(rest.len, got_rest);
+    try testing.expect(from + slack + @as(i64, rest.len) <= @as(i64, @intCast(heard)));
+    // A decoder started again a little before the place, as a move
+    // starts it, comes out within rounding of one that ran on.
+    var shift: i64 = -slack;
+    shifts: while (shift <= slack) : (shift += 1) {
+        const at: usize = @intCast(from + shift);
+        for (whole_sound[at..][0..rest.len], &rest) |a, b| {
+            if (@abs(@as(i32, a) - b) > 1) continue :shifts;
+        }
+        return;
+    }
+    return error.SoundNotAtThePlace;
+}
+
+test "a move to a time itself, as videocodec.datatype makes one: the key frame's pictures decoded on to the place, the sound dropped up to it - what is shown and heard is what playing from the start gives there" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    // An MP4's times are in the sound's own samples: exact. Key frames
+    // every 0.2 s, MJPEG, AAC at 22.05 kHz.
+    try expectExactMove(&rig, clip_mp4, 730_000, 600_000, 600_000, 0);
+    // A WebM's are in milliseconds, and FFmpeg wrote this one's Opus
+    // blocks a millisecond late - its time and the codec's delay each
+    // rounded up: so far, and no further, from the place. Key frames at
+    // 0 and 0.5 s, VP8 at 10 frames a second.
+    try expectExactMove(&rig, clip_webm, 720_000, 500_000, 700_000, 48);
 }

@@ -111,6 +111,7 @@ const position_mod = @import("position.zig");
 const hints_mod = @import("hints.zig");
 const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
+const media_mod = @import("media.zig");
 const inline_svg = @import("inline_svg.zig");
 const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
@@ -277,6 +278,9 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// The page's films and sounds (`media.zig`, since 1.58): what a
+    /// video shows, its poster or its film's picture.
+    media: ?*media_mod.Players = null,
     /// What was done to the page's fields; none, and they are as the
     /// page was read.
     forms: ?*const forms_mod.Forms = null,
@@ -867,8 +871,14 @@ pub const Builder = struct {
                 box.picture = try b.embeddedOf(node, if (tag == .embed) "src" else "data");
                 if (box.picture != null) replaced = true;
             } else if (tag == .video) {
-                // A video, which is not played: its poster.
-                box.picture = try b.embeddedOf(node, "poster");
+                // A video: its poster until it is played or moved, else
+                // its film's picture, where it has those (`media.zig`).
+                const player = if (b.media) |ms| ms.of(node) else null;
+                if (media_mod.posterShown(player, node)) {
+                    box.picture = try b.embeddedOf(node, "poster");
+                } else if (player) |p| if (p.hasFilm()) {
+                    box.picture = &p.film;
+                };
             } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
                 // An image button: its picture (`src`); where that
                 // cannot be had, the fallback content an `<img>` shows,
@@ -2574,13 +2584,13 @@ fn firstPicture(style: *const css.Style) ?usize {
 
 /// The initial values of the groups an anonymous box does not inherit
 /// (`plainStyle`).
-const plain_box = css.Box{};
-const plain_edges = css.Edges{};
-const plain_position = css.Position{};
-const plain_background = css.Background{};
-const plain_shape = css.Shape{};
-const plain_generated = css.Generated{};
-const plain_layout = css.Layout{};
+pub const plain_box = css.Box{};
+pub const plain_edges = css.Edges{};
+pub const plain_position = css.Position{};
+pub const plain_background = css.Background{};
+pub const plain_shape = css.Shape{};
+pub const plain_generated = css.Generated{};
+pub const plain_layout = css.Layout{};
 
 /// A list item's marker where its `content` is `normal`: the string of
 /// its `list-style-type`, or `list-item` in that counter style.
@@ -2762,7 +2772,7 @@ fn placeOutOfFlow(box: *Box, style: *const css.Style, parent: ?*const css.Style,
 /// body's, where it is taken there (`overflows` false). Layout and paint
 /// containment make a stacking context; paint containment cuts off what
 /// it holds as `overflow: clip` does (CSS Contain 2's 3.2, 3.4).
-fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
+pub fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: bool) void {
     const l = style.layout;
     const b = style.box;
     if (box.kind == .text or box.kind == .line_break) return;

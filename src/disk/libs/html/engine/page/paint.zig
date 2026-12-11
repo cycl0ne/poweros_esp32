@@ -81,6 +81,9 @@ const ruby = @import("ruby.zig");
 const math_marks = @import("math/marks.zig");
 const math_paint = @import("math/paint.zig");
 const columns_mod = @import("columns.zig");
+const media_mod = @import("media.zig");
+const cues_mod = @import("cues.zig");
+const controls = @import("controls.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -108,6 +111,11 @@ pub const Kind = enum(u8) {
     /// `smooth`, else each pixel the nearest of its own
     /// (`image-rendering: pixelated`).
     picture,
+    /// A film's picture as it plays now (row 21, since 1.58): `picture`
+    /// the media seam's film (`seam.Media`), its picture stretched to
+    /// fill `width` by `height` from (`x`, `y`); nothing where it has
+    /// none up yet.
+    film,
     /// A background's picture: `picture` scaled to `tile`'s size, one
     /// copy at `tile`'s place and the others every `tile.step_x` across
     /// and `tile.step_y` down - none more that way where a step is 0 -,
@@ -2077,6 +2085,15 @@ pub const Painter = struct {
     memory: Memory,
     layout: *flow.Layout,
     list: *List(Item),
+    /// The page's films and sounds (`media.zig`, since 1.58): what a
+    /// media element's box shows of its film and its controls; none, and
+    /// it shows its poster alone. `time` the page's, in seconds: how far
+    /// its controls have faded.
+    media: ?*media_mod.Players = null,
+    /// The cues shown over the page's videos (`cues.zig`, since 1.58):
+    /// laid out as a video is painted; none, and none are shown.
+    cues: ?*cues_mod.Overlays = null,
+    time: f64 = 0,
     /// The page's pictures: a background's found as it is painted. None,
     /// and no background has a picture.
     pictures: ?*pictures_mod.Pictures = null,
@@ -5425,7 +5442,16 @@ pub const Painter = struct {
     fn replacedContent(p: *Painter, box: *const Box, x: i32, y: i32) Error!void {
         if (box.field != .none) return p.fieldWidget(box, x, y);
         if (box.flags.hidden) return;
+        if (box.node) |node| if (media_mod.isMedia(node)) if (p.media) |ms| if (ms.of(node)) |player| {
+            return p.mediaContent(box, node, player, x, y);
+        };
         const shown = box.picture orelse return p.unshown(box, x, y);
+        return p.pictureIn(box, shown, x, y);
+    }
+
+    /// A replaced box's picture `shown` in its content box, as
+    /// `replacedContent` places it; a film's as a `film` item.
+    fn pictureIn(p: *Painter, box: *const Box, shown: *const pictures_mod.Picture, x: i32, y: i32) Error!void {
         const w = box.contentWidth();
         const h = box.contentHeight();
         if (w <= 0 or h <= 0) return;
@@ -5505,18 +5531,225 @@ pub const Painter = struct {
             rounded = true;
         }
         try p.add(.{
-            .kind = .picture,
+            .kind = if (shown.film) .film else .picture,
             .box = box,
             .x = px,
             .y = py,
             .width = size[0],
             .height = size[1],
-            .picture = if (p.pictures) |pictures| pictures.in(shown, size[0], size[1]) else shown.handle,
+            .picture = if (shown.film) shown.handle else if (p.pictures) |pictures| pictures.in(shown, size[0], size[1]) else shown.handle,
             .smooth = smoothOf(st),
             .turn = shown.turnAs(as_file),
         });
         if (rounded) try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         if (clipped) try p.popClip(box);
+    }
+
+    /// A `<video>`'s or an `<audio>`'s content (row 21, since 1.58): a
+    /// video's poster or film's picture as `pictureIn` places it - grey
+    /// where it has controls and neither (`media.defaultPoster`) -, its
+    /// cues, and its controls over them.
+    fn mediaContent(p: *Painter, box: *const Box, node: *const tree.Node, player: *media_mod.Player, x: i32, y: i32) Error!void {
+        const w = box.contentWidth();
+        const h = box.contentHeight();
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
+        player.content = .{ cx, cy, w, h };
+        if (box.picture) |shown| {
+            try p.pictureIn(box, shown, x, y);
+        } else if (media_mod.defaultPoster(player, node) and w > 0 and h > 0) {
+            try p.add(.{ .kind = .rect, .box = box, .x = cx, .y = cy, .width = w, .height = h, .colour = 0xFF333333 });
+        }
+        // Its cues over the picture, under the controls.
+        if (p.cues) |c| try p.cueBoxes(box, try c.laidOut(node, player, box.style, w, h), cx, cy, w, h);
+        if (media_mod.hasControls(node)) try p.mediaControls(box, player, cx, cy, w, h);
+    }
+
+    /// A video's cues laid out (`cues.zig`), cut off at its content box
+    /// at (`cx`, `cy`), `w` by `h`: each display box painted whole, as
+    /// Chrome paints a box positioned absolutely in it.
+    fn cueBoxes(p: *Painter, box: *const Box, shown: []const cues_mod.Shown, cx: i32, cy: i32, w: i32, h: i32) Error!void {
+        if (shown.len == 0) return;
+        try p.pushClip(box, .{ .x = cx, .y = cy, .width = w, .height = h });
+        for (shown) |s| try p.context(s.box, cx +| s.x, cy +| s.y, null);
+        try p.popClip(box);
+    }
+
+    /// A media element's controls as Chrome 158 draws them
+    /// (`controls.zig`): in its content box at (`cx`, `cy`), `w` by `h`,
+    /// as opaque as they are at the page's time.
+    fn mediaControls(p: *Painter, box: *const Box, player: *media_mod.Player, cx: i32, cy: i32, w: i32, h: i32) Error!void {
+        if (w <= 0 or h <= 0) return;
+        const px_unit: f32 = @floatFromInt(seam.unit);
+        const wp = @as(f32, @floatFromInt(w)) / px_unit;
+        const hp = @as(f32, @floatFromInt(h)) / px_unit;
+        const ox = @as(f32, @floatFromInt(cx)) / px_unit;
+        const oy = @as(f32, @floatFromInt(cy)) / px_unit;
+        const look = player.look(wp, hp);
+        const ms = p.media.?;
+        const face = try p.layout.face(&controls.time_font);
+        // The time played, and the length after a slash.
+        const current = controls.formatTime(player.time, player.textRoom(ms.paints, 0));
+        var duration: []const u8 = "";
+        if (controls.showsDuration(look)) {
+            const room = player.textRoom(ms.paints, 1);
+            room[0] = '/';
+            room[1] = ' ';
+            duration = room[0 .. 2 + controls.formatTime(look.duration, room[2..]).len];
+        }
+        const cw = @as(f32, @floatFromInt(p.layout.fonts.width(face.font, current, .{}))) / px_unit;
+        const dw = if (duration.len > 0) @as(f32, @floatFromInt(p.layout.fonts.width(face.font, duration, .{}))) / px_unit else 0;
+        player.widths = .{ cw, dw };
+        player.drawn_second = @intFromFloat(@floor(@max(0, @min(player.time, 3.6e9))));
+        const bar = controls.layout(look, cw, dw);
+        const scheme = box.style.text.color_scheme;
+        const dark = scheme.dark and (!scheme.light or p.dark);
+        const o = player.opacity(p.time);
+        const panel = o[0];
+        const parts = o[1];
+        // A video's: its gradient, white icons and text; an audio's: its
+        // pill, black ones (white in the dark).
+        const ink: u32 = if (look.audio and !dark) 0xFF000000 else 0xFFFFFFFF;
+        if (bar.gradient) |g| if (panel > 0) {
+            const top_row = hp - controls.gradient_height;
+            var row: f32 = @max(0, @floor(top_row));
+            while (row < hp) : (row += 1) {
+                const t = (row - top_row + 0.5) / controls.gradient_height;
+                const a = gradientAlpha(t) * panel;
+                if (a <= 0) continue;
+                _ = g;
+                try p.add(.{ .kind = .rect, .box = box, .x = cx, .y = cy +| seam.fromPx(row), .width = w, .height = seam.unit, .colour = fadedPen(0xFF000000, a) });
+            }
+        };
+        if (bar.pill) |pill| {
+            const ground: u32 = if (dark) 0xE63B3B3B else 0xFFF1F3F4;
+            try p.mediaRound(box, ox + pill.x, oy + pill.y, pill.width, pill.height, pill.height / 2, ground);
+        }
+        if (parts > 0) {
+            const off: f32 = 0.3;
+            const ready = look.source == .ready;
+            const on: f32 = if (look.source == .none) off else 1;
+            const icon_size: f32 = 20;
+            if (bar.play) |r| try p.mediaIcon(box, if (look.playing) controls.icons.pause else controls.icons.play, ox + r.x + (r.width - icon_size) / 2, oy + r.y + (r.height - icon_size) / 2, icon_size, fadedPen(ink, parts * on));
+            if (bar.mute) |r| try p.mediaIcon(box, if (look.muted) controls.icons.volume_off else controls.icons.volume_up, ox + r.x + (r.width - icon_size) / 2, oy + r.y + (r.height - icon_size) / 2, icon_size, fadedPen(ink, parts * (if (controls.muteEnabled(look)) @as(f32, 1) else off)));
+            if (bar.fullscreen) |r| try p.mediaIcon(box, controls.icons.fullscreen, ox + r.x + (r.width - icon_size) / 2, oy + r.y + (r.height - icon_size) / 2, icon_size, fadedPen(ink, parts * (if (ready) @as(f32, 1) else off)));
+            if (bar.overflow) |r| try p.mediaIcon(box, controls.icons.menu, ox + r.x + (r.width - icon_size) / 2, oy + r.y + (r.height - icon_size) / 2, icon_size, fadedPen(ink, parts * on));
+            // The times, on the panel's middle line (a video's 48 high,
+            // an audio's 16).
+            const text_ink: u32 = if (look.audio) (if (dark) 0xDEFFFFFF else 0xDE000000) else 0xFFFFFFFF;
+            const m = face.metrics;
+            const asc = @as(f32, @floatFromInt(m.ascent)) / px_unit;
+            const desc = @as(f32, @floatFromInt(m.descent)) / px_unit;
+            if (bar.current) |r| try p.mediaText(box, face, current, ox + r.x, oy + r.y + (r.height - (asc + desc)) / 2 + asc, r.width, fadedPen(text_ink, parts));
+            if (bar.duration) |r| try p.mediaText(box, face, duration, ox + r.x, oy + r.y + (r.height - (asc + desc)) / 2 + asc, r.width, fadedPen(text_ink, parts));
+            // The timeline: its track, what is had of the film over it,
+            // and what is played.
+            if (bar.track) |t| if (t.width > 0) {
+                const video = !look.audio;
+                const track: u32 = if (video) 0x4DFFFFFF else if (dark) 0x33FFFFFF else 0x33000000;
+                const had: u32 = if (video) 0x8AFFFFFF else if (dark) 0x8AFFFFFF else 0x8A000000;
+                const played: u32 = if (video) 0xFFFFFFFF else if (dark) 0xDEFFFFFF else 0xDE000000;
+                try p.mediaRound(box, ox + t.x, oy + t.y, t.width, t.height, 2, fadedPen(track, parts));
+                if (ready) try p.mediaRound(box, ox + t.x, oy + t.y, t.width, t.height, 2, fadedPen(had, parts));
+                const d = look.duration;
+                if (ready and std.math.isFinite(d) and d > 0) {
+                    const share: f32 = @floatCast(std.math.clamp(look.time / d, 0, 1));
+                    const pw = share * t.width;
+                    if (pw > 0) try p.mediaRound(box, ox + t.x, oy + t.y, pw, t.height, @min(t.height / 2, pw / 2), fadedPen(played, parts));
+                }
+            };
+        }
+        if (player.menu != .closed) try p.mediaMenu(box, player, ox, oy, wp, hp, dark);
+    }
+
+    /// The overflow menu open over a media element's controls: its
+    /// Captions row, or the list of captions to choose from.
+    fn mediaMenu(p: *Painter, box: *const Box, player: *const media_mod.Player, ox: f32, oy: f32, wp: f32, hp: f32, dark: bool) Error!void {
+        const main = player.menu == .main;
+        const count = media_mod.captionCount(player);
+        const rows: u32 = if (main) 1 else 2 + count;
+        const row_height = if (main) controls.captions_row_height else controls.list_row_height;
+        const menu = controls.menuIn(wp, hp, rows, row_height);
+        const ground: u32 = if (dark) 0xFF3B3B3B else 0xFFFFFFFF;
+        const text: u32 = if (dark) 0xDEFFFFFF else 0xDE000000;
+        const quiet: u32 = if (dark) 0x8AFFFFFF else 0x8A000000;
+        const mx = ox + menu.x;
+        const my = oy + menu.y;
+        try p.mediaRound(box, mx, my, menu.width, menu.height, 2, ground);
+        const face = try p.layout.face(&controls.menu_font);
+        const px_unit: f32 = @floatFromInt(seam.unit);
+        const asc = @as(f32, @floatFromInt(face.metrics.ascent)) / px_unit;
+        const desc = @as(f32, @floatFromInt(face.metrics.descent)) / px_unit;
+        const line_height = @as(f32, @floatFromInt(face.metrics.normalLineHeight())) / px_unit;
+        if (main) {
+            // The captions icon, its name, and the track shown under it.
+            try p.mediaIcon(box, controls.icons.closed_caption, mx + 16, my + (row_height - 24) / 2, 24, text);
+            const top_line = my + 8 + (line_height - (asc + desc)) / 2 + asc;
+            try p.mediaText(box, face, "Captions", mx + 56, top_line, menu.width - 72, text);
+            const shown = if (player.captions) |n| trackLabel(player, n) else "Off";
+            try p.mediaText(box, face, shown, mx + 56, top_line + line_height, menu.width - 72, quiet);
+            return;
+        }
+        var row: u32 = 0;
+        while (row < rows) : (row += 1) {
+            const ry = my + @as(f32, @floatFromInt(row)) * row_height;
+            const base = ry + (row_height - (asc + desc)) / 2 + asc;
+            if (row == 0) {
+                try p.mediaIcon(box, controls.icons.arrow_back, mx + 20, ry + (row_height - 18) / 2, 18, text);
+                try p.mediaText(box, face, "Captions", mx + 58, base, menu.width - 74, text);
+                continue;
+            }
+            const label = if (row == 1) "Off" else trackLabel(player, row - 2);
+            try p.mediaText(box, face, label, mx + 58, base, 78, text);
+            const chosen = if (row == 1) player.captions == null else player.captions == row - 2;
+            if (chosen) try p.mediaIcon(box, controls.icons.check, mx + menu.width - 16 - 18, ry + (row_height - 18) / 2, 18, 0xFF1A73E8);
+        }
+    }
+
+    /// A filled rectangle with round corners, in the page's pixels.
+    fn mediaRound(p: *Painter, box: *const Box, x: f32, y: f32, w: f32, h: f32, r: f32, pen: u32) Error!void {
+        const store = p.fx orelse return;
+        if (w <= 0 or h <= 0 or pen >> 24 == 0) return;
+        const l: i32 = @intFromFloat(@floor(x));
+        const t: i32 = @intFromFloat(@floor(y));
+        const rr: i32 = @intFromFloat(@ceil(x + w));
+        const b: i32 = @intFromFloat(@ceil(y + h));
+        const c = @min(r, @min(w, h) / 2);
+        const outer = fx_mod.Round{ .x = x - @as(f32, @floatFromInt(l)), .y = y - @as(f32, @floatFromInt(t)), .width = w, .height = h, .radii = .{ .{ c, c }, .{ c, c }, .{ c, c }, .{ c, c } } };
+        const index = try store.add(p.memory, .{ .round = .{ .outer = outer, .colours = .{ pen, pen, pen, pen } } });
+        try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (rr - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+    }
+
+    /// An icon `size` pixels square from (`x`, `y`), in the page's
+    /// pixels.
+    fn mediaIcon(p: *Painter, box: *const Box, data: []const u8, x: f32, y: f32, size: f32, pen: u32) Error!void {
+        const store = p.fx orelse return;
+        if (pen >> 24 == 0) return;
+        const l: i32 = @intFromFloat(@floor(x));
+        const t: i32 = @intFromFloat(@floor(y));
+        const r: i32 = @intFromFloat(@ceil(x + size));
+        const b: i32 = @intFromFloat(@ceil(y + size));
+        const index = try store.add(p.memory, .{ .icon = .{ .data = data, .x = x - @as(f32, @floatFromInt(l)), .y = y - @as(f32, @floatFromInt(t)), .size = size, .pen = pen } });
+        try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (r - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index });
+    }
+
+    /// A text from (`x`, `baseline`), in the page's pixels, `width` wide.
+    fn mediaText(p: *Painter, box: *const Box, face: *const box_mod.Face, text: []const u8, x: f32, baseline: f32, width: f32, pen: u32) Error!void {
+        if (text.len == 0 or pen >> 24 == 0) return;
+        const m = face.metrics;
+        const base = seam.fromPx(baseline);
+        try p.add(.{
+            .kind = .text,
+            .box = box,
+            .x = seam.fromPx(x),
+            .y = base -| m.ascent,
+            .width = seam.fromPx(@max(0, width)),
+            .height = m.ascent +| m.descent,
+            .colour = pen,
+            .font = face.font,
+            .text = text,
+            .baseline = base,
+        });
     }
 
     /// An `<img>` that names no picture and says nothing in its place
@@ -6595,7 +6828,9 @@ pub const Painter = struct {
         const m = face.metrics;
         const thickness = @max(seam.unit, seam.roundPixels(m.underline_thickness));
         if (lines_.underline) try p.rect(b, x, baseline + seam.roundPixels(m.underline_offset), w, thickness, colour);
-        if (lines_.overline) try p.rect(b, x, baseline - m.ascent, w, thickness, colour);
+        // An overline grows up from the text's top, as Blink's
+        // `ComputeUnderlineOffsetForUnder` puts it (`kTextTop`).
+        if (lines_.overline) try p.rect(b, x, baseline - m.ascent - thickness, w, thickness, colour);
         if (lines_.line_through) try p.rect(b, x, baseline - seam.roundPixels(m.strikeout_offset) - thickness, w, thickness, colour);
         return true;
     }
@@ -7635,4 +7870,39 @@ fn bodyOf(root: *const Box) ?*const Box {
         if (c.pseudo == .none and tree.isHtml(cn, .body)) return c;
     }
     return null;
+}
+
+
+/// A pen made `a` as opaque again (0 to 1).
+fn fadedPen(pen: u32, a: f32) u32 {
+    const alpha: f32 = @floatFromInt(pen >> 24);
+    const out: u32 = @intFromFloat(@round(std.math.clamp(alpha * a, 0, 255)));
+    return (out << 24) | (pen & 0x00FFFFFF);
+}
+
+/// How dark a video's controls' gradient is `t` of the way down it,
+/// Chrome's steps between (`--gradient-steps`).
+fn gradientAlpha(t: f32) f32 {
+    const stops = [_][2]f32{
+        .{ 0, 0 },         .{ 0.081, 0.013 }, .{ 0.155, 0.049 }, .{ 0.225, 0.104 },
+        .{ 0.29, 0.175 },  .{ 0.353, 0.259 }, .{ 0.412, 0.352 }, .{ 0.471, 0.45 },
+        .{ 0.529, 0.55 },  .{ 0.588, 0.648 }, .{ 0.647, 0.741 }, .{ 0.71, 0.825 },
+        .{ 0.775, 0.896 }, .{ 0.845, 0.951 }, .{ 0.919, 0.987 }, .{ 1, 1 },
+    };
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    var i: usize = 1;
+    while (i < stops.len and stops[i][0] < t) i += 1;
+    const a = stops[i - 1];
+    const b = stops[i];
+    return a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0]);
+}
+
+/// The `n`th caption track's name in the menu: its `label`, else its
+/// `srclang`, else "Track" and its number.
+fn trackLabel(player: *const media_mod.Player, n: u32) []const u8 {
+    const track = media_mod.captionTrack(player, n) orelse return "";
+    if (tree.attributeValue(track, "label")) |l| if (std.mem.trim(u8, l, " \t\n\r\x0C").len > 0) return l;
+    if (tree.attributeValue(track, "srclang")) |l| if (l.len > 0) return l;
+    return "Track";
 }

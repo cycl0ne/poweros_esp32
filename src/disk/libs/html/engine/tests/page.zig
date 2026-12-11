@@ -61,6 +61,7 @@ pub const HostStyler = struct {
         .restart = restart,
         .startTransitions = startTransitions,
         .freeTransitions = freeTransitions,
+        .styleCue = styleCue,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -138,6 +139,9 @@ pub const HostStyler = struct {
     }
     fn styleOver(_: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
         return cascadeOf(c).styleOver(pseudo, up, parent) catch null;
+    }
+    fn styleCue(_: *anyopaque, c: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
+        return cascadeOf(c).styleCue(node, parent) catch null;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();

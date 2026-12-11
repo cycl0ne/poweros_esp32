@@ -96,3 +96,6 @@ void FreeTransitions(*css.Cascade cascade, ?*css.Transitions transitions)
 bool GatherElement(*css.Cascade cascade, *const css.Element element)
 /// The elements gathered since the walk began styled on the cascade's workers (`CSSA_Workers`, fewer for this call), each with the pseudo-elements `CSSA_Pseudos` names, the same styles one task makes; then the walk begun again as `RestartCascade` begins it, and `StyleElement`, `StylePseudo` and a pseudo-element's `StyleOver` of an element with that `order` answered from them. How many were styled ahead: 0 without the memory, with one worker, or with nothing gathered. The font hook is called on the caller's task alone. Waits for the workers.
 u32 StyleAheadTagList(*css.Cascade cascade, ?[*]const utility.TagItem tags)
+// Since 1.31: WebVTT cues
+/// A node of a WebVTT cue of the media element entered last (`c`, `i`, `b`, `u`, `v`, `lang`, `ruby`, `rt`: its classes, the cue's identifier as `id`, `voice`, `lang`, `past`/`future` in its state) styled by the `::cue()` rules whose compound matches it and whose part before `::cue` matches the element, over `parent` - the cue's root (`StyleOver` with `CSSPE_CUE`) or the node it is in; null without the memory.
+?*const css.Style StyleCue(*css.Cascade cascade, *const css.Element node, *const css.Style parent)

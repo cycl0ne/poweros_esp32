@@ -242,6 +242,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = h264core_mod })).step);
     // The VP8 decoder, vp8.vcodec's, likewise.
     const vp8core_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/codecs/vp8/core.zig"), .target = b.graph.host });
+    disk_test_mod.addImport("vp8core", vp8core_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = vp8core_mod })).step);
     // The WebP decoder, webp.datatype's and webpanim.datatype's, with the
     // VP8 decoder its lossy pictures are, and its tests of whole files.
@@ -334,6 +335,15 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     column_tests.addImport("host_rom", host_rom);
     column_tests.addOptions("test_options", test_options);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = column_tests })).step);
+    // htmlcompare's films: a WebM read, its first picture decoded by the
+    // WebP reader's VP8 decoder; web-platform-tests' films where fetched.
+    const film_tests = b.createModule(.{
+        .root_source_file = b.path("tools/htmlcompare/film.zig"),
+        .target = b.graph.host,
+    });
+    film_tests.addImport("webp", webpdecode_mod);
+    film_tests.addOptions("test_options", test_options);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = film_tests })).step);
     // emojigen's own tests: the list and the names it makes, read back
     // with the SDK's reader.
     const emojigen_tests = b.createModule(.{

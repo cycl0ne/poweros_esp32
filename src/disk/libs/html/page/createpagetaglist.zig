@@ -10,6 +10,7 @@ const engine = @import("html");
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
+const _media = @import("_media.zig");
 const Held = _page.Held;
 
 /// A document made a page, to be laid out, drawn and asked what is
@@ -37,6 +38,8 @@ const Held = _page.Held;
 ///     of a page that brings none of its own (`SYSTEM`).
 ///   - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
 ///     `prefers-reduced-motion: reduce` holds (false). Since 1.12.
+///   - `HPA_Media` - `bool`: the page plays the films and sounds its
+///     `<video>` and `<audio>` elements name (false). Since 1.58.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -56,6 +59,18 @@ const Held = _page.Held;
 /// fetched through the same hook as `LayoutPage` first lays them out or
 /// paints them, made pictures by datatypes.library - any kind it reads,
 /// from the bytes -, and kept with the page until `DisposePage`.
+///
+/// Since 1.58, made with `HPA_Media`, the page plays the films and
+/// sounds its `<video>` and `<audio>` elements name - `src`, else the
+/// first `<source>` whose `type` and `media` fit that can be had -:
+/// each fetched through the same hook as the page is first laid out
+/// (not one with `preload="none"` until it is played), made an object
+/// by datatypes.library - a film of videocodec.datatype 1.3, a sound of
+/// sound.datatype -, which plays it on a process of its own, its sound
+/// through audio.device, until `DisposePage`. One plays by itself
+/// (`autoplay`) only where it is `muted`, as Chrome lets a page play
+/// one; `loop` plays it again and again. A video is laid out at its
+/// film's size, its poster shown until it is played.
 ///
 /// A page with no look of its own - no style sheet, no `style`
 /// attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -170,6 +185,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_UserSheet => user = if (t.data != 0) @ptrFromInt(t.data) else null,
         html.HPA_Look => h.look = @truncate(t.data),
         html.HPA_ReducedMotion => h.reduced_motion = t.data != 0,
+        html.HPA_Media => h.media = t.data != 0,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -219,6 +235,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .patterns = _page.patterns(h),
         .hyphenation = _page.hyphenation(h),
         .seconds = _page.seconds(h),
+        .media = _media.media(h),
     }) catch {
         undo(h);
         return null;

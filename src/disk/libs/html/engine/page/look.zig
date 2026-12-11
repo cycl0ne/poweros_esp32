@@ -538,6 +538,22 @@ pub const standard =
     \\/* 15.4 Replaced elements */
     \\iframe { border: 2px inset; }
     \\video { object-fit: contain; }
+    \\/* A sound shows its controls alone, as Chrome's sheet sizes them
+    \\   (since 1.58). */
+    \\audio:not([controls]) { display: none !important; }
+    \\audio { width: 300px; height: 54px; }
+    \\/* A video's cues as Chrome's sheet styles them: on a dark ground,
+    \\   their lines as high as their font makes them, what is still to
+    \\   come grey (since 1.58). */
+    \\::cue { background-color: rgba(0, 0, 0, 0.8); line-height: normal; }
+    \\::cue(|*:future) { color: gray; }
+    \\/* WebVTT's bold, italic and underline objects and ruby text, in no
+    \\   namespace, as HTML's `<b>`, `<i>`, `<u>` and `<rt>` are drawn
+    \\   (WebVTT 1's 7.4). */
+    \\::cue(|b) { font-weight: bold; }
+    \\::cue(|i) { font-style: italic; }
+    \\::cue(|u) { text-decoration: underline; }
+    \\::cue(|rt) { font-size: 50%; line-height: 1; text-wrap-mode: nowrap; }
     \\/* A picture cut off at its content box, as the browsers have it
     \\   (CSS Overflow 3: overflow applies to replaced elements). */
     \\img, video, canvas, embed, object { overflow: clip; overflow-clip-margin: content-box; }

@@ -83,9 +83,9 @@ pub const Held = struct {
     heap: heap_mod.Heap,
     /// What the helpers that style ahead run with (1.30, `helpersOf`):
     /// exec, the lock the kept tables are added to under, each helper's
-    /// heap and stack - made the first time it styles, kept for the next
-    /// call and given back with the cascade -, the jobs posted and the
-    /// port they come back to.
+    /// heap - made the first time it styles, kept for the next call and
+    /// given back with the cascade -, the jobs posted, each with the
+    /// stack it runs on for the call, and the port they come back to.
     sys: *ExecBase,
     lock: exec.Lock = .{},
     helpers: [style.cascade.most_workers - 1]?*Helper = @splat(null),
@@ -94,10 +94,10 @@ pub const Held = struct {
     port: ?*exec.MsgPort = null,
 };
 
-/// A helper's own: the heap its walk styles in, the stack it runs on.
+/// A helper's own: the heap its walk styles in. Its stack is taken for
+/// each call and given back after it (`startHelpers`).
 pub const Helper = struct {
     heap: heap_mod.Heap,
-    stack: *anyopaque,
 };
 
 /// A helper posted to exec's workers (`PostWork`).
@@ -124,7 +124,6 @@ pub fn initHelpers(cb: *const CSSBase, held: *Held) void {
 pub fn freeHelpers(held: *Held) void {
     for (&held.helpers) |*slot| if (slot.*) |helper| {
         helper.heap.deinit();
-        held.sys.FreeVec(helper.stack);
         held.sys.FreeVec(helper);
         slot.* = null;
     };
@@ -154,25 +153,41 @@ fn releaseLock(context: ?*anyopaque) void {
     held.sys.ReleaseLock(&held.lock);
 }
 
-/// Helper `index`'s heap (from 1), made with its stack the first time.
+/// Helper `index`'s heap (from 1), made the first time.
 fn helperMemory(context: ?*anyopaque, index: u32) ?style.memory.Memory {
     const held: *Held = @ptrCast(@alignCast(context.?));
     const sys = held.sys;
     const slot = &held.helpers[index - 1];
     if (slot.* == null) {
         const helper: *Helper = @ptrCast(@alignCast(sys.AllocVec(@sizeOf(Helper), exec.MEMF_ANY) orelse return null));
-        helper.* = .{ .heap = .{ .sys = sys }, .stack = sys.AllocVec(cascade_stack, exec.MEMF_ANY) orelse {
-            sys.FreeVec(helper);
-            return null;
-        } };
+        helper.* = .{ .heap = .{ .sys = sys } };
         slot.* = helper;
     }
     return .{
         .context = &slot.*.?.heap,
-        .allocFn = heap_mod.Heap.alloc,
-        .freeFn = heap_mod.Heap.free,
+        .allocFn = helperAlloc,
+        .freeFn = helperFree,
         .sorter = held.cascade.memory.sorter,
     };
+}
+
+/// The most a block of a helper's heap holds: a larger one is exec's
+/// own, given back to exec when the helper gives it back. A heap keeps
+/// every block it cut until the cascade goes, and the lists a helper's
+/// walk grows - a rule each, a custom property each - and gives back as
+/// each call ends would leave every size they grew through in it.
+const helper_block_most = 4 * 1024;
+
+fn helperAlloc(context: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    if (bytes > helper_block_most) return @ptrCast(@alignCast(heap.sys.AllocVec(bytes, exec.MEMF_ANY) orelse return null));
+    return heap_mod.Heap.alloc(context, bytes);
+}
+
+fn helperFree(context: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+    const heap: *heap_mod.Heap = @ptrCast(@alignCast(context.?));
+    if (bytes > helper_block_most) return heap.sys.FreeVec(block);
+    heap_mod.Heap.free(context, block, bytes);
 }
 
 fn startHelpers(context: ?*anyopaque, count: u32, run: *const fn (arg: *anyopaque) void, arg: *anyopaque) u32 {
@@ -183,13 +198,15 @@ fn startHelpers(context: ?*anyopaque, count: u32, run: *const fn (arg: *anyopaqu
     // time.
     held.port = sys.CreateMsgPort() orelse return 0;
     for (0..count) |i| {
-        // Helper i's stack: each walk's helper made one with its heap.
-        const helper = held.helpers[i] orelse break;
+        // Helper i: each walk's helper made with its heap; its stack
+        // taken for this call, given back once it is over.
+        if (held.helpers[i] == null) break;
+        const stack = sys.AllocVec(cascade_stack, exec.MEMF_ANY) orelse break;
         const job = &held.jobs[i];
         job.* = .{
             .job = .{ .message = .{ .reply_port = held.port }, .work = &helperJob },
             .held = held,
-            .stack = helper.stack,
+            .stack = stack,
             .run = run,
             .arg = arg,
         };
@@ -223,6 +240,7 @@ fn waitHelpers(context: ?*anyopaque) void {
         _ = sys.WaitPort(port);
         while (sys.GetMsg(port)) |_| back += 1;
     }
+    for (held.jobs[0..held.posted]) |*job| sys.FreeVec(job.stack);
     sys.DeleteMsgPort(port);
     held.port = null;
     held.posted = 0;

@@ -52,6 +52,7 @@ pub const LVO = struct {
     pub const FreeTransitions = libraries.lvo(38);
     pub const GatherElement = libraries.lvo(39);
     pub const StyleAheadTagList = libraries.lvo(40);
+    pub const StyleCue = libraries.lvo(41);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -94,6 +95,7 @@ pub const Fn = struct {
     pub const FreeTransitions = *const fn (*CSSBase, *css.Cascade, ?*css.Transitions) callconv(.c) void;
     pub const GatherElement = *const fn (*CSSBase, *css.Cascade, *const css.Element) callconv(.c) bool;
     pub const StyleAheadTagList = *const fn (*CSSBase, *css.Cascade, ?[*]const utility.TagItem) callconv(.c) u32;
+    pub const StyleCue = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.Style) callconv(.c) ?*const css.Style;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -287,5 +289,10 @@ pub const CSSBase = opaque {
     /// The elements gathered since the walk began styled on the cascade's workers (`CSSA_Workers`, fewer for this call), each with the pseudo-elements `CSSA_Pseudos` names, the same styles one task makes; then the walk begun again as `RestartCascade` begins it, and `StyleElement`, `StylePseudo` and a pseudo-element's `StyleOver` of an element with that `order` answered from them. How many were styled ahead: 0 without the memory, with one worker, or with nothing gathered. The font hook is called on the caller's task alone. Waits for the workers.
     pub fn StyleAheadTagList(self: *CSSBase, cascade: *css.Cascade, tags: ?[*]const utility.TagItem) u32 {
         return libraries.call(self, LVO.StyleAheadTagList, Fn.StyleAheadTagList, .{ cascade, tags });
+    }
+
+    /// A node of a WebVTT cue of the media element entered last (`c`, `i`, `b`, `u`, `v`, `lang`, `ruby`, `rt`: its classes, the cue's identifier as `id`, `voice`, `lang`, `past`/`future` in its state) styled by the `::cue()` rules whose compound matches it and whose part before `::cue` matches the element, over `parent` - the cue's root (`StyleOver` with `CSSPE_CUE`) or the node it is in; null without the memory.
+    pub fn StyleCue(self: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
+        return libraries.call(self, LVO.StyleCue, Fn.StyleCue, .{ cascade, node, parent });
     }
 };

@@ -524,6 +524,9 @@ const Stack = struct {
     chunks: List([]align(8) u8) = .{},
     chunk: usize = 0,
     used: usize = 0,
+    /// The size of the chunks taken: `chunk_size`, or the gathered
+    /// elements' larger ones (`Gathered.piece`).
+    piece: usize = chunk_size,
 
     const Mark = struct { chunk: usize, used: usize };
     const chunk_size = 16 * 1024;
@@ -560,7 +563,7 @@ const Stack = struct {
                     continue;
                 }
             }
-            const bytes = @max(chunk_size, size);
+            const bytes = @max(s.piece, size);
             const block = s.backing.allocFn(s.backing.context, bytes) orelse return error.OutOfMemory;
             if (!s.chunks.append(s.backing, block[0..bytes])) {
                 s.backing.freeFn(s.backing.context, block, bytes);
@@ -1160,6 +1163,7 @@ const first_line_code: u8 = @intFromEnum(css.Pseudo.first_line) + 1;
 const first_letter_code: u8 = @intFromEnum(css.Pseudo.first_letter) + 1;
 const before_code: u8 = @intFromEnum(css.Pseudo.before) + 1;
 const after_code: u8 = @intFromEnum(css.Pseudo.after) + 1;
+const cue_code: u8 = @intFromEnum(css.Pseudo.cue) + 1;
 const content_id = properties.id("content");
 
 /// Longhands, by number: those a pseudo-element takes.
@@ -1326,8 +1330,49 @@ const first_letter_names = [_][]const u8{
     "word-spacing",
 };
 
+/// What a cue's root and its nodes take from `::cue` and `::cue()`
+/// rules (1.31), as Chrome applies them, measured: the colour, opacity,
+/// visibility, the decorations and shadows of the text, the backgrounds,
+/// the outline, the fonts but `font-variant`, `line-height` and
+/// `white-space` - not the list of WebVTT 1's 7.4, which names
+/// `font-variant`, `text-combine-upright` and `ruby-position` too.
+const cue_names = [_][]const u8{
+    "background-attachment",
+    "background-blend-mode",
+    "background-clip",
+    "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
+    "color",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "font-width",
+    "line-height",
+    "opacity",
+    "outline-color",
+    "outline-offset",
+    "outline-style",
+    "outline-width",
+    "text-decoration-color",
+    "text-decoration-line",
+    "text-decoration-style",
+    "text-decoration-thickness",
+    "text-shadow",
+    "text-wrap-mode",
+    "text-wrap-style",
+    "visibility",
+    "white-space-collapse",
+};
+
 const first_line_allowed = allowedSet(&first_line_names);
 const first_letter_allowed = allowedSet(&first_letter_names);
+const cue_allowed = allowedSet(&cue_names);
 
 fn allowedSet(comptime names: []const []const u8) Allowed {
     @setEvalBranchQuota(1_000_000);
@@ -1454,6 +1499,9 @@ const Pass = struct {
     page: u32 = 0,
     /// Whether it matches the user agent's and the user's rules.
     base: bool = true,
+    /// A node of a WebVTT cue (`styleCue`, 1.31): only the `::cue()`
+    /// rules are matched, their compounds asked of it.
+    cue: ?selectors.Target = null,
 };
 
 /// `css.Element` as the selectors read it, kept in the walk's memory:
@@ -1610,6 +1658,7 @@ const flow = [_]properties.Id{ properties.id("writing-mode"), properties.id("dir
 fn allowedOf(pseudo: u8) ?*const Allowed {
     if (pseudo == first_line_code) return &first_line_allowed;
     if (pseudo == first_letter_code) return &first_letter_allowed;
+    if (pseudo == cue_code) return &cue_allowed;
     return null;
 }
 
@@ -1810,7 +1859,7 @@ pub const Cascade = struct {
             .font_rules = fontrules.FontRules.init(m),
             .names = .{ .memory = m },
             .walk = undefined,
-            .ahead = .{ .gathered = .{ .stack = .{ .backing = m } } },
+            .ahead = .{ .gathered = .{ .stack = .{ .backing = m, .piece = Gathered.piece } } },
         };
         c.walk.init(c, m, &c.arena) catch {
             m.destroy(Cascade, c);
@@ -1992,6 +2041,12 @@ pub const Cascade = struct {
     /// or of one above it, over `parent` (`Walk.styleOver`).
     pub fn styleOver(c: *Cascade, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
         return c.walk.styleOver(pseudo, up, parent);
+    }
+
+    /// A node of a WebVTT cue of the element entered last (`StyleCue`,
+    /// 1.31).
+    pub fn styleCue(c: *Cascade, node: *const css.Element, parent: *const css.Style) Error!?*const css.Style {
+        return c.walk.styleCue(node, parent);
     }
 
     // --- styled ahead, on several cores (1.30) ------------------------------------------
@@ -2987,6 +3042,9 @@ pub const Walk = struct {
     // What the last element matched, for its pseudo-elements.
     matched: List(Matched) = .{},
     pseudo_matched: List(Matched) = .{},
+    /// What `styleCue` matches a cue's node by, kept apart from the
+    /// element's own pseudo-elements' (1.31).
+    cue_matched: List(Matched) = .{},
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
@@ -3085,6 +3143,7 @@ pub const Walk = struct {
         w.open.deinit(m);
         w.matched.deinit(m);
         w.pseudo_matched.deinit(m);
+        w.cue_matched.deinit(m);
         w.parts.deinit(m);
         w.stamps.deinit(m);
         w.scope_roots.deinit(m);
@@ -3335,6 +3394,7 @@ pub const Walk = struct {
             .registry = if (w.cascade.index.uses_look_ahead) &w.cascade.index.registry else null,
             .slotted = pass.slotted,
             .part = pass.part,
+            .cue = pass.cue,
         };
     }
 
@@ -4089,6 +4149,7 @@ pub const Walk = struct {
         for (numbers) |number| {
             const entry = &entries[number];
             if (entry.pseudo == unstyled) continue;
+            if (pass.cue != null and entry.pseudo != cue_code) continue;
             // What the entry tells alone first: the states its subject
             // asks, and the ancestors' names.
             if (entry.states & ~has != 0 and w.cascade.shortcuts) continue;
@@ -5340,10 +5401,41 @@ pub const Walk = struct {
         return w.overMatched(last, pseudo, up, parent);
     }
 
+    /// A node of a WebVTT cue of the element entered last (1.31): the
+    /// `::cue()` rules whose compound matches the node and whose part
+    /// before `::cue` matches the element, cascaded over `parent` and cut
+    /// to what a cue takes, as `::cue`'s are. The node stands alone: it
+    /// is no root, and has no parent and no siblings but those its
+    /// `index` and `count` tell. Null in a walk that looks ahead or
+    /// gathers, and with no element entered.
+    pub fn styleCue(w: *Walk, node: *const css.Element, parent: *const css.Style) Error!?*const css.Style {
+        if (w.depth == 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering) return null;
+        const d = w.depth - 1;
+        const level = &w.levels.items()[d];
+        const mark = w.stack.mark();
+        defer w.stack.release(mark);
+        const kept = try keepElement(node, &w.stack);
+        const alone = [_]*const element.Element{kept};
+        const no_siblings = [_][]const *const element.Element{&.{}};
+        const cue_tree = element.Tree{ .open = &alone, .before = &no_siblings, .quirks = w.cascade.settings.quirks, .document_lang = w.cascade.settings.language };
+        // Matched into a list of their own: the element's pseudo-elements
+        // keep theirs.
+        std.mem.swap(List(Matched), &w.pseudo_matched, &w.cue_matched);
+        defer std.mem.swap(List(Matched), &w.pseudo_matched, &w.cue_matched);
+        w.pseudo_matched.clear();
+        const own = try w.treeOf(&w.rooms[0], d, false, &w.rooms[1]);
+        const place = w.rooms[0].last();
+        const pass = Pass{ .page = level.tree, .cue = .{ .tree = &cue_tree, .place = .{ .depth = 0 } } };
+        try w.matchFiled(&w.cascade.index.every, own, place, pass);
+        if (w.cascade.index.filedOf(level.tree)) |filed| try w.matchFiled(filed, own, place, pass);
+        const over = Level{ .element = level.element, .style = parent, .customs = level.customs, .mark = level.mark };
+        return w.styleOf(null, level.element, &over, w.pseudo_matched.items(), cue_code);
+    }
+
     /// `styleOver` worked out from the rules.
     fn overMatched(w: *Walk, last: *const Level, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
         if (up == 0) if (pseudo) |p| switch (p) {
-            .before, .after, .selection, .target_text => try w.ensureMatched(),
+            .before, .after, .selection, .target_text, .cue => try w.ensureMatched(),
             else => {},
         } else try w.ensureMatched();
         const which = pseudo orelse {
@@ -5370,7 +5462,9 @@ pub const Walk = struct {
             const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark };
             return w.styleOf(given, last.element, &over, w.matched.items(), 0);
         };
-        if (which == .before or which == .after) {
+        // A cue's root (1.31) as `::before` and `::after`: over the box
+        // its cues are laid out in.
+        if (which == .before or which == .after or which == .cue) {
             if (up != 0) return null;
             const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
             return w.styleOf(null, last.element, &over, w.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
@@ -5868,6 +5962,12 @@ const Gathered = struct {
     };
 
     const Kind = enum(u8) { enter, leave, enter_shadow, leave_shadow };
+
+    /// The chunks the elements are kept in (`stack`): large, so that a
+    /// memory that keeps the small blocks it cuts until it goes - the
+    /// library's cascade heap - takes them from exec, and `release` gives
+    /// them back there: some hundred bytes an element (1.30).
+    const piece = 64 * 1024;
     const Event = struct { kind: Kind, at: u32 };
 
     nodes: List(Node) = .{},
@@ -5911,8 +6011,9 @@ const Gathered = struct {
     fn release(g: *Gathered, m: Memory) void {
         const expect = if (g.nodes.len > 0) g.nodes.len else g.expect;
         const backing = g.stack.backing;
+        const size = g.stack.piece;
         g.deinit(m);
-        g.* = .{ .stack = .{ .backing = backing }, .expect = expect };
+        g.* = .{ .stack = .{ .backing = backing, .piece = size }, .expect = expect };
     }
 
     /// Room for as many elements as were gathered last, taken at once
@@ -6232,4 +6333,5 @@ test {
     _ = @import("tests/cascade.zig");
     _ = @import("tests/shared_styles.zig");
     _ = @import("tests/styled_ahead.zig");
+    _ = @import("tests/cues.zig");
 }

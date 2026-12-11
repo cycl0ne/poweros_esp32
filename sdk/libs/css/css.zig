@@ -129,7 +129,8 @@ pub const CSSA_Workers = CSSA_Dummy + 18;
 /// StyleAheadTagList: the pseudo-elements styled ahead with each
 /// element, over its own style, as `StylePseudo` answers them (u32):
 /// `1 << CSSPE_BEFORE | 1 << CSSPE_AFTER | ...`. The default is
-/// ::before, ::after and ::marker. Since 1.30.
+/// ::before, ::after and ::marker. Since 1.30; `1 << CSSPE_CUE` since
+/// 1.31.
 pub const CSSA_Pseudos = CSSA_Dummy + 19;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
@@ -263,7 +264,14 @@ pub const ElementState = packed struct(u64) {
     /// Not read: a shadow host is matched by `:host` as its tree's rules
     /// see it, from `Element.shadow_tree` and `EnterShadowTree` (1.25).
     host: bool = false,
-    _: u26 = 0,
+    /// A node of a WebVTT cue (`StyleCue`) whose time - the last
+    /// timestamp before it in the cue, or the cue's start - the film
+    /// has passed (`:past`). Since 1.31.
+    past: bool = false,
+    /// A node of a WebVTT cue whose time the film has yet to reach
+    /// (`:future`). Since 1.31.
+    future: bool = false,
+    _: u24 = 0,
 };
 
 /// An element as `StyleElement` is told of it.
@@ -386,6 +394,9 @@ pub const Pseudo = enum(u32) {
     target_text,
     spelling_error,
     grammar_error,
+    /// The WebVTT cues of a `<video>`: the root of each cue it shows
+    /// (`::cue`). Since 1.31.
+    cue,
 };
 
 pub const CSSPE_BEFORE: u32 = @intFromEnum(Pseudo.before);
@@ -401,6 +412,10 @@ pub const CSSPE_DETAILS_CONTENT: u32 = @intFromEnum(Pseudo.details_content);
 pub const CSSPE_TARGET_TEXT: u32 = @intFromEnum(Pseudo.target_text);
 pub const CSSPE_SPELLING_ERROR: u32 = @intFromEnum(Pseudo.spelling_error);
 pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
+/// A cue's root (`::cue`) of the media element: `StylePseudo`, or
+/// `StyleOver` over the style of the box the cues are laid out in; its
+/// nodes are styled by `StyleCue`. Since 1.31.
+pub const CSSPE_CUE: u32 = @intFromEnum(Pseudo.cue);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;
 

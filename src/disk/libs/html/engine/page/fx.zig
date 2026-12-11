@@ -72,6 +72,10 @@
 //! radio button, a range, a meter, a progress bar, a colour's swatch,
 //! a select's arrow - in the look of Blink's, their marks in the
 //! accent colour (`accent-color`).
+//!
+//! **Icons** (row 21, since 1.58): a media element's controls' icons,
+//! Material ones in a 24 by 24 box (`controls.icons`), their path data
+//! filled at the size and place they are drawn.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -489,6 +493,17 @@ fn laid(down: bool, a: f32, c: f32, along: f32, across: f32) Laid {
     return if (down) .{ .x = c, .y = a, .width = across, .height = along } else .{ .x = a, .y = c, .width = along, .height = across };
 }
 
+/// An icon (`controls.icons`): its path data, in a 24 by 24 box, drawn
+/// `size` pixels square from (`x`, `y`) - from the item's corner -,
+/// filled with `pen` (since 1.58).
+pub const Icon = struct {
+    data: []const u8,
+    x: f32,
+    y: f32,
+    size: f32,
+    pen: Pen,
+};
+
 pub const Effect = union(enum) {
     round: RoundFill,
     line: Line,
@@ -496,6 +511,7 @@ pub const Effect = union(enum) {
     shadow: Shadow,
     group: Group,
     widget: Widget,
+    icon: Icon,
 };
 
 /// What the items of a display list draw beyond what an item holds.
@@ -947,7 +963,18 @@ pub fn draw(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *con
         .shadow => |s| drawShadow(vb, canvas, path, s, ox, oy, width, height),
         .group => {},
         .widget => |w| drawWidget(vb, canvas, path, w, ox, oy),
+        .icon => |i| drawIcon(vb, canvas, path, i, ox, oy),
     }
+}
+
+/// An icon's path filled where it is drawn (since 1.58).
+pub fn drawIcon(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, i: Icon, ox: f32, oy: f32) void {
+    if (i.size <= 0 or i.pen >> 24 == 0) return;
+    vb.ClearPath(path);
+    if (vb.AddPathData(path, i.data.ptr, @intCast(i.data.len)) < 0) return;
+    const k = i.size / 24;
+    const m = vector.Matrix.translate(i.x - ox, i.y - oy).then(vector.Matrix.scale(k, k));
+    _ = vb.FillPath(canvas, path, &m, &.{ .colour = colourOf(i.pen) }, vector.RULE_NONZERO);
 }
 
 // --- fields ---------------------------------------------------------------------------

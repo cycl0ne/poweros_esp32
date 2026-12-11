@@ -223,6 +223,13 @@ pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
         // A canvas's size in pixels its ratio, not its size (HTML's
         // §15.4.3).
         .canvas => ratioHint(node, h),
+        // A video's `width` and `height` its size, and its ratio until
+        // its film gives its own (HTML's §15.4.3; since 1.58).
+        .video => {
+            if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, true);
+            if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, true);
+            ratioHint(node, h);
+        },
         // An image button is drawn as an `<img>` is (HTML's §15.4.3).
         .input => if (tree.attributeValue(node, "type")) |t| {
             if (ascii.eqlIgnoreCase(t, "image")) imageHints(node, h);

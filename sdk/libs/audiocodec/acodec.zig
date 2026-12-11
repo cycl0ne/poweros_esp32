@@ -75,8 +75,9 @@ pub fn codecBit(codec: u32) u32 {
 }
 
 /// `ACodecStream.layout`: which layout the stream has. Raised whenever
-/// the structures here change.
-pub const ACODEC_LAYOUT: u32 = 2;
+/// the structures here change: 3 since audiocodec 1.18, which added the
+/// bytes in memory (`memory`).
+pub const ACODEC_LAYOUT: u32 = 3;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -178,11 +179,16 @@ pub const ACodecStream = extern struct {
     layout: u32,
     base: ACodecLibs,
     /// The source: a file - the stream's own to close, or the program's -
-    /// or the program's read function.
+    /// the program's bytes in memory, or the program's read function.
     file: ?*dos.FileHandle,
     owns_file: bool,
     read_fn: ?ac.ReadFn,
     read_data: ?*anyopaque,
+    /// The program's bytes in memory (`ACA_Memory`, SINCE audiocodec
+    /// 1.18), `memory_size` of them, read where they lie: `position` and
+    /// `stop` say where; null for another source.
+    memory: ?[*]const u8,
+    memory_size: u64 align(4),
     /// Where in a file the sound ends - its tags after it - and whether
     /// that is known.
     end: u64 align(4),

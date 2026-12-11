@@ -68,6 +68,13 @@ const _page = @import("_page.zig");
 /// The page keeps the node until another is given the state or the
 /// page goes: it must stay in the document that long.
 ///
+/// Since 1.58 `HTMLSTATE_HOVER` given to an element in a `<video>` or
+/// an `<audio>` with controls shows its controls while it plays, as
+/// Chrome shows them as the pointer moves over it, for 2.5 seconds, and
+/// taken from it hides them: `damage` is then the element's box, and
+/// the answer TRUE though no style changed. A program gives it again as
+/// the pointer moves.
+///
 /// NOTES:
 /// `HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a
 /// page - html.datatype's `DTM_GOTO` -, so a page draws its target as

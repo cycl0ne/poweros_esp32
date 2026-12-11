@@ -167,7 +167,19 @@ html.library/TargetText
 	  names - `show-modal`, `close` or `request-close` to a `<dialog>`,
 	  `toggle-popover`, `show-popover` or `hide-popover` to a popover -,
 	  one with `popovertarget` its `popovertargetaction`;
-	- a link is followed.
+	- a link is followed;
+	- on a `<video>`'s or an `<audio>`'s controls (since 1.58), each
+	  does what Chrome's does: the play button, or a video's picture,
+	  plays it or pauses it, the volume's mutes it - a film that has
+	  sound -, a press on the timeline moves it there, the menu's button
+	  (⋮) opens its menu of captions, where it has text tracks; full
+	  screen is drawn but does nothing. A press while the element is
+	  still held by the one before - `:active` given it at that press and
+	  not yet taken away - is the pointer dragged: one that began on the
+	  timeline moves the film to the point across it, as Chrome's
+	  timeline follows a drag, any other does nothing. A program calls
+	  it as the button goes down on one, and again for each place it is
+	  dragged to.
 
 	A modal dialog and a popover showing are in the page's top layer:
 	laid out against the viewport and drawn above all the page, in the
@@ -268,6 +280,16 @@ html.library/TargetText
 
 	`prefers-reduced-motion: reduce` holds where the page was made with
 	`HPA_ReducedMotion`: the page's own rules choose what moves less.
+
+	Since 1.58 each call plays the page's films and sounds on, where it
+	was made with `HPA_Media`: where a film put up a new picture, the
+	damage is its box - the program draws it again (`DrawPage`), and the
+	film draws its picture -; where its controls changed - a new second
+	in their time, a fade, hidden 2.5 seconds after it plays as Chrome
+	hides them -, the page is painted again; where it ended, paused at
+	its end (`:paused`), the page is laid out again. While one plays the
+	next frame is due at its next picture: as often as its pictures a
+	second say.
 
    CONTEXT
 	- Waits: yes, where the page is laid out again: a picture or a font
@@ -414,6 +436,8 @@ html.library/TargetText
 	    of a page that brings none of its own (`SYSTEM`).
 	  - `HPA_ReducedMotion` - `bool`: the user wants less motion, and
 	    `prefers-reduced-motion: reduce` holds (false). Since 1.12.
+	  - `HPA_Media` - `bool`: the page plays the films and sounds its
+	    `<video>` and `<audio>` elements name (false). Since 1.58.
 
    RESULT
 	The page, not yet laid out; null without the memory, or without
@@ -433,6 +457,18 @@ html.library/TargetText
 	fetched through the same hook as `LayoutPage` first lays them out or
 	paints them, made pictures by datatypes.library - any kind it reads,
 	from the bytes -, and kept with the page until `DisposePage`.
+
+	Since 1.58, made with `HPA_Media`, the page plays the films and
+	sounds its `<video>` and `<audio>` elements name - `src`, else the
+	first `<source>` whose `type` and `media` fit that can be had -:
+	each fetched through the same hook as the page is first laid out
+	(not one with `preload="none"` until it is played), made an object
+	by datatypes.library - a film of videocodec.datatype 1.3, a sound of
+	sound.datatype -, which plays it on a process of its own, its sound
+	through audio.device, until `DisposePage`. One plays by itself
+	(`autoplay`) only where it is `muted`, as Chrome lets a page play
+	one; `loop` plays it again and again. A video is laid out at its
+	film's size, its poster shown until it is played.
 
 	A page with no look of its own - no style sheet, no `style`
 	attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -672,6 +708,16 @@ html.library/TargetText
 	file's size over its density; an `<object>`'s, an `<embed>`'s, a
 	`<video>`'s poster, `content`'s and `list-style-image`'s too, and an
 	SVG file drawn by svg.datatype.
+	Since 1.58 a `<video>`'s film, where the page was made with
+	`HPA_Media`, is drawn by its object (videocodec.datatype 1.3's
+	`DrawDTObjectA` with `VDTA_Fill`), its picture as it is up stretched
+	over the box `object-fit` and `object-position` place it in; before
+	its first picture is up, nothing. Over it, a video's and an audio
+	element's controls with `controls`, as Chrome 158 draws them: the
+	play button, the times, the timeline, the volume, full screen and
+	the menu's button, on a shade at the foot of a video and a grey pill
+	for a sound - dark where the element's `color-scheme` is -, hidden
+	as a film plays; a video with no picture to show is grey (`#333`).
 	A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 	is laid over what is drawn beneath it. Text marked with `MarkPage`
 	(since 1.2) is drawn in its marked colours over its marked ground.
@@ -2227,6 +2273,11 @@ html.library/TargetText
 	- On a button, a checkbox, a radio button, a details' summary:
 	  Space does what a press does, Enter too but on a checkbox.
 	- On a link, Enter follows it.
+	- On a `<video>` or an `<audio>` with controls (since 1.58): Space
+	  and Enter play it or pause it, Left and Right move it a hundredth
+	  of its length back or on, Home and End to its start and its end,
+	  Up and Down make it louder or quieter, as Chrome's controls take
+	  them.
 	- The arrows go round a radio button's group, choosing as they go,
 	  step a range - up by Up and Right, by Left where it is read right
 	  to left (since 1.35), as Blink has it -, and choose a select's next
@@ -3245,6 +3296,13 @@ html.library/TargetText
    OWNERSHIP
 	The page keeps the node until another is given the state or the
 	page goes: it must stay in the document that long.
+
+	Since 1.58 `HTMLSTATE_HOVER` given to an element in a `<video>` or
+	an `<audio>` with controls shows its controls while it plays, as
+	Chrome shows them as the pointer moves over it, for 2.5 seconds, and
+	taken from it hides them: `damage` is then the element's box, and
+	the answer TRUE though no style changed. A program gives it again as
+	the pointer moves.
 
    NOTES
 	`HTMLSTATE_TARGET` is what a reader sets as it goes to a place on a

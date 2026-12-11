@@ -325,7 +325,7 @@ pub fn seek(stream: *Stream, f: *Flac, target: u32) i32 {
         f.given = 0;
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     var start: u64 = f.first_frame;
     if (f.points) |points| {
         for (points[0..f.point_count]) |point| {

@@ -10,6 +10,7 @@ const engine = @import("html");
 const _base = @import("../html_base.zig");
 const HTMLBase = _base.HTMLBase;
 const _page = @import("_page.zig");
+const _media = @import("_media.zig");
 const _runs = @import("_runs.zig");
 const colourglyph = @import("colourglyph.zig");
 const pixels = _page.pixels;
@@ -84,6 +85,16 @@ comptime {
 /// file's size over its density; an `<object>`'s, an `<embed>`'s, a
 /// `<video>`'s poster, `content`'s and `list-style-image`'s too, and an
 /// SVG file drawn by svg.datatype.
+/// Since 1.58 a `<video>`'s film, where the page was made with
+/// `HPA_Media`, is drawn by its object (videocodec.datatype 1.3's
+/// `DrawDTObjectA` with `VDTA_Fill`), its picture as it is up stretched
+/// over the box `object-fit` and `object-position` place it in; before
+/// its first picture is up, nothing. Over it, a video's and an audio
+/// element's controls with `controls`, as Chrome 158 draws them: the
+/// play button, the times, the timeline, the volume, full screen and
+/// the menu's button, on a shade at the foot of a video and a grey pill
+/// for a sound - dark where the element's `color-scheme` is -, hidden
+/// as a film plays; a video with no picture to show is grey (`#333`).
 /// A colour that is not opaque - `rgba()`, a `transparent` mixed in -
 /// is laid over what is drawn beneath it. Text marked with `MarkPage`
 /// (since 1.2) is drawn in its marked colours over its marked ground.
@@ -763,6 +774,13 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                     gb.ScalePixelArray(to, picture.pixels, picture.pitch, @intFromEnum(rtg.bitmaps.PixelFormat.bgra32), &from, &into);
                 }
             },
+            // A film's picture as it is up (since 1.58): the object draws
+            // it, stretched over the box the page placed it in.
+            .film => {
+                if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
+                const handle = item.picture orelse continue;
+                _media.draw(h, to, handle, ox + left, oy + top, right - left, bottom - top);
+            },
             .tiles => {
                 if (right <= cull.min_x or left >= cull.max_x or bottom <= cull.min_y or top >= cull.max_y) continue;
                 const handle = item.picture orelse continue;
@@ -1211,7 +1229,7 @@ fn beyondCull(item: *const paint.Item, sx: i32, sy: i32, cull: graphics.Rect) bo
     const right = pixels(x +| item.width);
     const bottom = pixels(y +| item.height);
     const reach: i32 = switch (item.kind) {
-        .rect, .picture, .tiles, .effect => 0,
+        .rect, .picture, .film, .tiles, .effect => 0,
         .text => @divTrunc(bottom - top, 2) + 1,
         .stroke => @divTrunc(bottom - top, 2) + 1 + pixels(item.stroke),
         else => return false,

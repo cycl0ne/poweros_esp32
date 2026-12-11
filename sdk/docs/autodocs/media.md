@@ -435,9 +435,11 @@ fn OpenMedia(base: *MediaBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*me
 
 - `tags`: where the bytes come from - one of `MDA_Name` (a file to
   open), `MDA_FileHandle` (a file the program has open, the container
-  beginning where it is) or `MDA_ReadFunc` with `MDA_ReadData` (a
-  function of the program's) - and `MDA_Kind` to say what it is rather
-  than have it found out, `MDA_KeepPicture` to have the cover kept.
+  beginning where it is), `MDA_Memory` with `MDA_MemorySize` (bytes
+  the program holds, SINCE 1.13) or `MDA_ReadFunc` with `MDA_ReadData`
+  (a function of the program's) - and `MDA_Kind` to say what it is
+  rather than have it found out, `MDA_KeepPicture` to have the cover
+  kept.
 - `err`: where why it failed goes (MERR_*), or null.
 
 **RESULT**
@@ -461,6 +463,12 @@ LIBS:codecs/. Where a kind has several modules each is tried, the
 higher priority first; one that opens and then refuses the file is let
 go and the next reads the bytes again - which a file read through a
 function cannot, so the refusal of the module that read it stands.
+
+Bytes in memory (SINCE 1.13) are read as a file is, where they lie:
+the index wherever it is, every track can seek, and the tracks are
+read side by side - a film's sound with its pictures - none of which a
+read function allows. Each read copies the bytes a track wants into
+its buffer, as a file's read does.
 
 The kind is found by the first bytes: a Matroska file begins with
 EBML's header, an MP4 with a box of the kinds one begins with -
@@ -488,13 +496,15 @@ Up to 16 tracks are read; past them, tracks are passed over.
 - Interrupts: no.
 - Locks: no spinlock may be held.
 - Process: a process for a file (MDA_Name, MDA_FileHandle); a task will
-  do with MDA_ReadFunc.
+  do with MDA_Memory and MDA_ReadFunc.
 
 **OWNERSHIP**
 
 The file is the caller's, given back with `CloseMedia`. A file opened
 with MDA_Name is closed with it; a handle given with MDA_FileHandle
-stays the program's, and must stay open until then.
+stays the program's, and must stay open until then. Bytes given with
+MDA_Memory stay the program's, not copied: they must stay where they
+are, unchanged, until then.
 
 **NOTES**
 

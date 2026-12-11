@@ -33,6 +33,12 @@ pub const Screen = struct {
     styler: ?seam.Styler = null,
     cascade: ?*css.Cascade = null,
 
+    /// Whether a media query holds on the screen (a `<source>`'s
+    /// `media`); never without a styler.
+    pub fn holds(s: Screen, query: []const u8) bool {
+        return s.matches(query);
+    }
+
     fn matches(s: Screen, query: []const u8) bool {
         const st = s.styler orelse return false;
         const ask = st.vtable.matchMedia orelse return false;

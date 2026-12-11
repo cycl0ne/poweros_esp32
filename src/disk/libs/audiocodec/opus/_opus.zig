@@ -374,7 +374,7 @@ fn mixOf(o: *Opus, head: *const Head) void {
 fn settle(stream: *Stream, o: *Opus) i32 {
     var frames: u64 = 0;
     o.extent.end = stream.end;
-    if (stream.file != null and stream.has_end) {
+    if (_stream.seekable(stream) and stream.has_end) {
         const last = link.measure(stream, &o.ogg, &o.extent);
         const first = o.start_offset + o.pre_skip;
         if (last > 0 and @as(u64, @intCast(last)) > first) frames = @as(u64, @intCast(last)) - first;
@@ -691,7 +691,7 @@ pub fn seek(stream: *Stream, o: *Opus, frame: u32) i32 {
         restart(o);
         return ac.ACERR_OK;
     }
-    if (stream.file == null) return ac.ACERR_NOSEEK;
+    if (!_stream.seekable(stream)) return ac.ACERR_NOSEEK;
     if (o.broken != 0) return o.broken;
     const first = o.start_offset + o.pre_skip;
     const target = first + frame;

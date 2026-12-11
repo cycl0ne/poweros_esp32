@@ -91,10 +91,10 @@ const CSSBase = _base.CSSBase;
 /// `RestartCascade`, the memory it was kept in with it, and by the next
 /// walk that gathers: a program restarts the cascade once the walk that
 /// was answered is over, not to hold it until the next. Each worker's
-/// stack (256 KiB) and heap are kept by the cascade for the next call
-/// and given back with it, and the styles it made; what a worker styles
-/// with - room a rule and a custom property of the sheets - is given
-/// back as the call ends.
+/// heap is kept by the cascade for the next call and given back with
+/// it, and the styles it made; its stack (256 KiB) is taken for the
+/// call, and it and what a worker styles with - room a rule and a custom
+/// property of the sheets - are given back as the call ends.
 ///
 /// NOTES:
 /// No other call on the cascade while it runs: it returns once all is

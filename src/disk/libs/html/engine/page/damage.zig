@@ -479,7 +479,7 @@ const Walk = struct {
             .unclip, .ungroup => none,
             .clip => w.within(meet(w.clipOf(item), w.current)),
             .group => w.within(w.landing(item) orelse return null),
-            .rect, .text, .stroke, .picture, .tiles, .thumb, .effect => {
+            .rect, .text, .stroke, .picture, .film, .tiles, .thumb, .effect => {
                 const past: i32 = switch (item.kind) {
                     .text => @divTrunc(item.height, 2) +| 2 * unit,
                     .stroke => (@divTrunc(item.height, 2) +| 2 * unit) +| @max(item.stroke, 0),
@@ -572,7 +572,7 @@ const Walk = struct {
                     if (w.doing == 0) w.lands = null;
                 }
             },
-            .rect, .text, .stroke, .picture, .tiles, .thumb, .effect => {},
+            .rect, .text, .stroke, .picture, .film, .tiles, .thumb, .effect => {},
         }
     }
 };
@@ -621,6 +621,7 @@ fn sameEffect(a_fx: *const fx.Store, a: fx.Effect, b_fx: *const fx.Store, b: fx.
     if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
     switch (a) {
         .round, .line, .shadow, .widget => return std.meta.eql(a, b),
+        .icon => |i| return std.meta.eql(i.data.ptr, b.icon.data.ptr) and i.data.len == b.icon.data.len and i.x == b.icon.x and i.y == b.icon.y and i.size == b.icon.size and i.pen == b.icon.pen,
         .tiles => |t| return sameTiles(a_fx, t, b_fx, b.tiles),
         .group => |g| {
             var x = g;

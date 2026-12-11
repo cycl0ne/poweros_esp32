@@ -1,0 +1,819 @@
+// SPDX-License-Identifier: MIT
+//! The films and sounds a page plays (row 21, since html.library 1.58):
+//! each `<video>` and `<audio>` element's player, as Chrome 158 has it.
+//!
+//! **What it plays.** The first time the page is laid out each media
+//! element is given a player (`gather`), and its resource chosen as
+//! HTML's §4.8.11.5 chooses it: its `src` where it has one, else the
+//! first of its `<source>` children whose `type` names a kind of film or
+//! sound the system plays (`playable`) and whose `media` holds; where
+//! one cannot be had, the next. It is fetched and made through the
+//! media seam (`seam.Media`) as it is chosen, unless `preload="none"`
+//! says to wait - and `autoplay` does not -, and then when it is first
+//! played. Without a seam nothing is had: a page shows its posters and
+//! its controls standing, as Chrome shows a film it has not loaded.
+//!
+//! **What a video shows** (HTML's §4.8.11.1, as Chrome shows it): its
+//! poster where it names one, until it is played or moved (the "show
+//! poster flag"), nothing where that cannot be had; else the picture its
+//! film is at, from the first, fitted by `object-fit`. Its natural size
+//! is the poster's while that shows, the film's once it is had, else
+//! none (300 by 150). With controls and nothing to show, and no poster
+//! named, the box is grey (#333, Chrome's `use-default-poster`).
+//!
+//! **Its states** (`:playing`, `:paused`, `:seeking`, `:muted`; CSS
+//! Selectors 4's §11): paused until it plays - with nothing to play
+//! too -, playing while it does; muted by `muted`, then by its mute
+//! button; `:buffering`, `:stalled` and `:volume-locked` never hold, a
+//! film being had whole before it plays.
+//!
+//! **Its controls** (`controls`; `controls.zig`): pressed (`press`) -
+//! the play button and the picture play and pause, the timeline moves,
+//! the mute button mutes, the more button opens a menu of its captions
+//! -, and keyed when it has the focus (`key`): Space and Enter play and
+//! pause, the arrows left and right move by a hundredth of its length,
+//! Home and End to its start and end, up and down change the volume by
+//! 0.05. While it plays they are hidden as Chrome hides them: at once
+//! where the pointer is not over it and it has not the focus, else 2.5
+//! seconds after the pointer last moved over it (`pointer`); faded out
+//! over a second, in over a quarter. Paused, they are shown.
+//!
+//! **Its time** (`tick`): each frame of the page (`Page.animate`) asks
+//! the seam where each film is; a new picture draws the film again, a
+//! new second the controls; one that ended is paused at its end unless
+//! it `loop`s. The page's next frame is due at the film's next picture,
+//! the next second, or the next step of a fade.
+
+const std = @import("std");
+const mem = std.mem;
+const css = @import("sdk").css;
+const sdk_html = @import("sdk").html;
+const tree = @import("../tree.zig");
+const walk = @import("../walk.zig");
+const memory_mod = @import("../memory.zig");
+const seam = @import("seam.zig");
+const pictures_mod = @import("pictures.zig");
+const sources = @import("sources.zig");
+const controls = @import("controls.zig");
+const paint = @import("paint.zig");
+const damage_mod = @import("damage.zig");
+const page_mod = @import("page.zig");
+
+const Node = tree.Node;
+const Memory = memory_mod.Memory;
+const List = memory_mod.List;
+const PointerMap = memory_mod.PointerMap;
+const Error = memory_mod.PageError;
+const Page = page_mod.Page;
+
+/// How long after the pointer last moved over a film playing its
+/// controls are hidden (Chrome's `kTimeWithoutMouseMovementBeforeHidingMediaControls`).
+pub const hide_after: f64 = 2.5;
+
+/// What the overflow menu shows: nothing, its Captions row, the list of
+/// captions to choose from.
+pub const Menu = enum(u8) { closed, main, captions };
+
+/// What a press held began on (`Player.drag`): nothing held, the
+/// timeline, anything else.
+pub const Drag = enum(u8) { none, timeline, other };
+
+/// A media element's player.
+pub const Player = struct {
+    node: *const Node,
+    audio: bool,
+    /// What the seam made of its resource; null for none had.
+    handle: ?*anyopaque = null,
+    source: controls.Source = .none,
+    info: seam.Media.Info = .{},
+    /// Its film's picture as a box shows it (`Box.picture`), where it
+    /// has one: `handle` the seam's.
+    film: pictures_mod.Picture = .{ .handle = undefined, .width = 0, .height = 0 },
+    paused: bool = true,
+    ended: bool = false,
+    seeking: bool = false,
+    muted: bool = false,
+    volume: f32 = 1,
+    /// HTML's show poster flag: set until it is played or moved.
+    poster: bool = true,
+    /// Where it is, in seconds, and the pictures the seam put up of it.
+    time: f64 = 0,
+    pictures: u32 = 0,
+    /// Moved while it stands: the page's time until which its seam is
+    /// asked for the picture of the new place, which comes after the
+    /// move - drawn as it comes, and at that time in any case.
+    picture_until: f64 = -std.math.inf(f64),
+    /// Its controls: shown or hidden since the page's time `turned`;
+    /// hidden at `hide_at`, where it plays.
+    shown: bool = true,
+    turned: f64 = -std.math.inf(f64),
+    hide_at: f64 = std.math.inf(f64),
+    hovered: bool = false,
+    menu: Menu = .closed,
+    /// What the press it is held by began on, while it is held
+    /// (`:active` within it): a press then is the pointer dragged.
+    drag: Drag = .none,
+    /// The text track shown, its place among the element's captions and
+    /// subtitles; null for none.
+    captions: ?u32 = null,
+    /// Its content box as last painted, in 64ths on the page, and the
+    /// time texts' widths, in pixels: where a press lands.
+    content: [4]i32 = .{ 0, 0, 0, 0 },
+    widths: [2]f32 = .{ 0, 0 },
+    /// The texts its controls draw, kept for the display list - two
+    /// rooms, one for each of the last two paints, which are compared.
+    texts: [2][2][24]u8 = undefined,
+    /// The second its time display was last drawn at; the cues' next
+    /// change, in seconds.
+    drawn_second: i64 = -1,
+    cue_due: f64 = std.math.inf(f64),
+
+    /// Its controls are shown, or fading in or out: what the cues are
+    /// lifted for.
+    pub fn controlsShown(p: *const Player) bool {
+        return p.shown;
+    }
+
+    /// A film had with pictures: what the box shows once its poster
+    /// does not.
+    pub fn hasFilm(p: *const Player) bool {
+        return p.handle != null and !p.audio and p.info.width > 0 and p.info.height > 0;
+    }
+
+    /// Its length, in seconds; NaN where not known.
+    pub fn duration(p: *const Player) f64 {
+        return p.info.duration;
+    }
+
+    /// Its states, as CSS Selectors 4's §11 has them.
+    pub fn stateInto(p: *const Player, s: *css.ElementState) void {
+        s.paused = p.paused;
+        s.playing = !p.paused;
+        s.seeking = p.seeking;
+        s.muted = p.muted;
+    }
+
+    /// How opaque its controls are at `now`: the panel's gradient, then
+    /// the buttons and the timeline (Chrome's transitions: in over 0.25
+    /// and 0.5 seconds, out over 1 and 0.75, each `ease`).
+    pub fn opacity(p: *const Player, now: f64) [2]f32 {
+        const since = now - p.turned;
+        const spans: [2]f64 = if (p.shown) .{ 0.25, 0.5 } else .{ 1, 0.75 };
+        var out: [2]f32 = undefined;
+        for (spans, &out) |span, *o| {
+            const t: f64 = if (since >= span) 1 else if (since <= 0) 0 else ease(since / span);
+            o.* = @floatCast(if (p.shown) t else 1 - t);
+        }
+        return out;
+    }
+
+    /// Whether a fade is under way at `now`.
+    pub fn fading(p: *const Player, now: f64) bool {
+        return now - p.turned < (if (p.shown) @as(f64, 0.5) else 1);
+    }
+
+    /// What its controls are laid out from, in a content box `w` by `h`
+    /// pixels.
+    pub fn look(p: *const Player, w: f32, h: f32) controls.Look {
+        return .{
+            .audio = p.audio,
+            .width = w,
+            .height = h,
+            .source = p.source,
+            .sound = p.info.sound,
+            .playing = !p.paused,
+            .muted = p.muted,
+            .time = p.time,
+            .duration = if (p.source == .ready) p.info.duration else std.math.nan(f64),
+        };
+    }
+
+    /// The room for its time texts at the page's paint `paint_count`.
+    pub fn textRoom(p: *Player, paint_count: u32, which: usize) []u8 {
+        return &p.texts[paint_count & 1][which];
+    }
+};
+
+/// CSS's `ease`, cubic-bezier(0.25, 0.1, 0.25, 1), at `x`.
+fn ease(x: f64) f64 {
+    const x1 = 0.25;
+    const y1 = 0.1;
+    const x2 = 0.25;
+    const y2 = 1.0;
+    // The curve's t for x, by bisection: monotonic in x.
+    var lo: f64 = 0;
+    var hi: f64 = 1;
+    var t: f64 = x;
+    for (0..30) |_| {
+        const cx = bezier(t, x1, x2);
+        if (@abs(cx - x) < 1e-6) break;
+        if (cx < x) lo = t else hi = t;
+        t = (lo + hi) / 2;
+    }
+    return bezier(t, y1, y2);
+}
+
+fn bezier(t: f64, a: f64, b: f64) f64 {
+    const u = 1 - t;
+    return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+}
+
+/// A page's players, by their elements.
+pub const Players = struct {
+    list: List(*Player) = .{},
+    index: PointerMap(u32) = .{},
+    /// The page's media elements were given theirs (`gather`).
+    gathered: bool = false,
+    /// The page's paints counted: what room each paint's time texts are
+    /// written in (`Player.textRoom`).
+    paints: u32 = 0,
+
+    /// The player of `node`; none for an element that is not a media
+    /// element - asked of every element as it is styled, so asked of
+    /// the map only where the page has any.
+    pub fn of(ps: *const Players, node: *const Node) ?*Player {
+        if (ps.list.len == 0) return null;
+        const at = ps.index.get(node) orelse return null;
+        return ps.list.items()[at.*];
+    }
+
+    /// Every player given back, what the seam made of each closed.
+    pub fn deinit(ps: *Players, m: Memory, media: ?seam.Media) void {
+        for (ps.list.items()) |p| {
+            if (p.handle) |h| if (media) |s| s.close(h);
+            m.destroy(Player, p);
+        }
+        ps.list.deinit(m);
+        ps.index.deinit(m);
+        ps.* = .{};
+    }
+};
+
+/// Whether `node` is a media element.
+pub fn isMedia(node: *const Node) bool {
+    return tree.isHtml(node, .video) or tree.isHtml(node, .audio);
+}
+
+/// Whether a media element shows its controls.
+pub fn hasControls(node: *const Node) bool {
+    return tree.attribute(node, "controls") != null;
+}
+
+/// Whether a MIME type names a film or a sound the system plays: WebM,
+/// Matroska, MP4, MP3, AAC, Ogg, FLAC and WAV; parameters after a `;`
+/// are not read (a `codecs` list is taken as playable).
+pub fn playable(mime: []const u8) bool {
+    const bare = mem.trim(u8, if (mem.indexOfScalar(u8, mime, ';')) |at| mime[0..at] else mime, " \t\n\r\x0C");
+    const known = [_][]const u8{
+        "video/webm",  "audio/webm", "video/mp4",  "audio/mp4",   "video/x-matroska", "audio/x-matroska",
+        "audio/mpeg",  "audio/mp3",  "audio/aac",  "audio/x-m4a", "audio/ogg",        "application/ogg",
+        "audio/flac",  "audio/wav",  "audio/wave", "audio/x-wav", "video/quicktime",  "audio/opus",
+    };
+    for (known) |k| if (std.ascii.eqlIgnoreCase(bare, k)) return true;
+    return false;
+}
+
+/// The addresses a media element names, in the order they are tried:
+/// its `src` alone where it has one, else its `<source>` children's.
+const Candidates = struct {
+    node: *const Node,
+    screen: sources.Screen,
+    at: ?*const Node = null,
+    begun: bool = false,
+
+    fn next(c: *Candidates) ?[]const u8 {
+        if (!c.begun) {
+            c.begun = true;
+            if (tree.attributeValue(c.node, "src")) |src| {
+                c.at = null;
+                const s = mem.trim(u8, src, " \t\n\r\x0C");
+                // An empty `src` names nothing: no source.
+                return if (s.len > 0) s else null;
+            }
+            c.at = c.node.first;
+        } else if (c.at) |a| {
+            c.at = a.next;
+        } else return null;
+        while (c.at) |child| : (c.at = child.next) {
+            if (!tree.isHtml(child, .source)) continue;
+            const src = mem.trim(u8, tree.attributeValue(child, "src") orelse continue, " \t\n\r\x0C");
+            if (src.len == 0) continue;
+            if (tree.attributeValue(child, "type")) |t| {
+                if (mem.trim(u8, t, " \t\n\r\x0C").len > 0 and !playable(t)) continue;
+            }
+            if (tree.attributeValue(child, "media")) |q| {
+                if (mem.trim(u8, q, " \t\n\r\x0C").len > 0 and !c.screen.holds(q)) continue;
+            }
+            return src;
+        }
+        return null;
+    }
+};
+
+fn screenOf(page: *Page) sources.Screen {
+    return .{ .width = page.options.settings.width, .styler = page.options.styler, .cascade = page.cascade };
+}
+
+/// Each media element of the page given its player, its resource chosen
+/// and, where it is to be had now, fetched and made - once, as the page
+/// is first laid out.
+pub fn gather(page: *Page) Error!void {
+    if (page.media.gathered) return;
+    page.media.gathered = true;
+    const top = page.document.node;
+    var at: ?*const Node = top;
+    while (at) |n| : (at = walk.nextIncludingShadows(n, top)) {
+        if (n.kind != tree.ELEMENT or !isMedia(n)) continue;
+        if (page.media.of(n) != null) continue;
+        try make(page, n);
+    }
+}
+
+fn make(page: *Page, node: *const Node) Error!void {
+    const m = page.memory;
+    const p = m.create(Player) orelse return error.OutOfMemory;
+    p.* = .{ .node = node, .audio = tree.isHtml(node, .audio), .muted = tree.attribute(node, "muted") != null };
+    page.media.list.append(m, p) catch {
+        m.destroy(Player, p);
+        return error.OutOfMemory;
+    };
+    try page.media.index.put(m, node, @intCast(page.media.list.len - 1));
+    var c = Candidates{ .node = node, .screen = screenOf(page) };
+    p.source = if (c.next() != null) .named else .none;
+    if (p.source == .none) return;
+    const autoplay = tree.attribute(node, "autoplay") != null;
+    const preload = tree.attributeValue(node, "preload") orelse "";
+    if (!autoplay and std.ascii.eqlIgnoreCase(mem.trim(u8, preload, " \t\n\r\x0C"), "none")) return;
+    load(page, p);
+    // Played by itself only where it is muted, as Chrome lets a page
+    // play one without the user (its autoplay policy).
+    if (autoplay and p.muted and p.handle != null) play(page, p, true);
+}
+
+/// Its resource fetched and made through the seam: each address it
+/// names in turn, the first that can be had kept; none, and it has no
+/// source (a network error).
+fn load(page: *Page, p: *Player) void {
+    if (p.handle != null) return;
+    // Without the seam nothing can be had: as a network error.
+    const s = page.options.media orelse {
+        p.source = .none;
+        return;
+    };
+    var c = Candidates{ .node = p.node, .screen = screenOf(page) };
+    while (c.next()) |address| {
+        var info = seam.Media.Info{};
+        const h = s.open(address, page.base, &info) orelse continue;
+        p.handle = h;
+        p.info = info;
+        p.source = .ready;
+        p.film = .{
+            .handle = h,
+            .width = info.width,
+            .height = info.height,
+            .ratio = if (info.width > 0 and info.height > 0) .{ info.width, info.height } else null,
+            .film = true,
+        };
+        s.volume(h, if (p.muted) 0 else p.volume);
+        s.repeat(h, tree.attribute(p.node, "loop") != null);
+        const st = s.state(h);
+        p.time = st.time;
+        p.pictures = st.pictures;
+        return;
+    }
+    p.source = .none;
+}
+
+/// Played (`on`) or paused, through the seam where it has its film; a
+/// film at its end played from its start (HTML's `play()`).
+fn play(page: *Page, p: *Player, on: bool) void {
+    if (on) {
+        if (p.handle == null) load(page, p);
+        if (p.source == .none) return;
+        if (p.ended or (std.math.isFinite(p.info.duration) and p.time >= p.info.duration)) {
+            if (page.options.media) |s| if (p.handle) |h| s.seek(h, 0);
+            p.time = 0;
+        }
+        p.ended = false;
+        p.poster = false;
+        p.paused = false;
+        if (page.options.media) |s| if (p.handle) |h| s.play(h, true);
+        // Its controls hidden 2.5 seconds on (Chrome's `OnPlaying`).
+        p.hide_at = page.time + hide_after;
+    } else {
+        p.paused = true;
+        if (page.options.media) |s| if (p.handle) |h| s.play(h, false);
+        show(p, page.time);
+        p.hide_at = std.math.inf(f64);
+    }
+}
+
+fn show(p: *Player, now: f64) void {
+    if (p.shown) return;
+    p.shown = true;
+    p.turned = now;
+}
+
+fn hide(p: *Player, now: f64) void {
+    if (!p.shown) return;
+    p.shown = false;
+    p.turned = now;
+    p.menu = .closed;
+}
+
+/// Moved to `seconds` in: its poster no longer shown (HTML's seek).
+fn seekTo(page: *Page, p: *Player, seconds: f64) void {
+    var t = @max(0, seconds);
+    if (std.math.isFinite(p.info.duration)) t = @min(t, p.info.duration);
+    p.poster = false;
+    p.ended = false;
+    p.time = t;
+    if (page.options.media) |s| if (p.handle) |h| {
+        s.seek(h, t);
+        p.pictures = s.state(h).pictures;
+        p.picture_until = page.time + picture_wait;
+    };
+}
+
+/// How long the picture of a place moved to is waited for, standing, in
+/// seconds.
+const picture_wait = 1.0;
+
+/// `node` - a media element - moved to `seconds` in (its `currentTime`
+/// set): its poster no longer shown, the page laid out again.
+pub fn seek(page: *Page, node: *const Node, seconds: f64) Error!void {
+    const p = page.media.of(node) orelse return;
+    page.time = page.clockNow();
+    if (p.handle == null) load(page, p);
+    seekTo(page, p, seconds);
+    try relaid(page);
+}
+
+/// `node` - a media element - paused or played (its `pause()` and
+/// `play()`), the page laid out again.
+pub fn setPaused(page: *Page, node: *const Node, paused: bool) Error!void {
+    const p = page.media.of(node) orelse return;
+    page.time = page.clockNow();
+    play(page, p, !paused);
+    try relaid(page);
+}
+
+fn relaid(page: *Page) Error!void {
+    page.redrawn = .laid_out;
+    if (page.viewport) |v| try page.layOut(v[0], v[1]);
+}
+
+/// Whether a video's box shows its poster (`Box.picture`): one is
+/// named, and it is not yet played or moved - where the poster cannot
+/// be had, nothing is shown. Else its film's picture, where it has one.
+pub fn posterShown(p: ?*const Player, node: *const Node) bool {
+    const named = if (tree.attributeValue(node, "poster")) |v| mem.trim(u8, v, " \t\n\r\x0C").len > 0 else false;
+    return named and (if (p) |player| player.poster else true);
+}
+
+/// Whether a video with controls is grey, Chrome's default poster: no
+/// poster named, no picture of a film to show.
+pub fn defaultPoster(p: *const Player, node: *const Node) bool {
+    if (p.audio or !hasControls(node)) return false;
+    const named = if (tree.attributeValue(node, "poster")) |v| mem.trim(u8, v, " \t\n\r\x0C").len > 0 else false;
+    return !named and !p.hasFilm();
+}
+
+// --- presses and keys ------------------------------------------------------------------
+
+/// A press at (`x`, `y`), in 64ths on the page, on a media element with
+/// controls: what its part does (`controls.partAt`). Whether anything
+/// changed: the page is then laid out again.
+///
+/// A press while the element is still held by the one before - `:active`
+/// in it since then, which a program takes away as the button is let go
+/// - is the pointer dragged with the button held: where the press began
+/// on the timeline, it is moved to the point across it, wherever the
+/// pointer is up or down, as Chrome's timeline follows a drag; else
+/// nothing is done.
+pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
+    const p = page.media.of(node) orelse return false;
+    if (!hasControls(node)) return false;
+    // What it hides at, and waits for, counted from now, not from the
+    // page's last frame.
+    page.time = page.clockNow();
+    const unit: f32 = @floatFromInt(seam.unit);
+    const lx = @as(f32, @floatFromInt(x - p.content[0])) / unit;
+    const ly = @as(f32, @floatFromInt(y - p.content[1])) / unit;
+    const w = @as(f32, @floatFromInt(p.content[2])) / unit;
+    const h = @as(f32, @floatFromInt(p.content[3])) / unit;
+    show(p, page.time);
+    if (!p.paused) p.hide_at = page.time + hide_after;
+    const held = if (page.user.active) |a| holds(node, a) else false;
+    if (held and p.drag != .none) {
+        if (p.drag != .timeline or p.source != .ready or !std.math.isFinite(p.info.duration)) return false;
+        const lk = p.look(w, h);
+        seekTo(page, p, controls.shareAt(controls.layout(lk, p.widths[0], p.widths[1]), lx) * p.info.duration);
+        return true;
+    }
+    p.drag = .none;
+    defer if (held and p.drag == .none) {
+        p.drag = .other;
+    };
+    // The menu open: a press on a row does what it says, one elsewhere
+    // closes it.
+    if (p.menu != .closed) {
+        const rows = menuRows(p);
+        const height: f32 = if (p.menu == .main) controls.captions_row_height else controls.list_row_height;
+        const menu = controls.menuIn(w, h, rows, height);
+        const row = menu.rowAt(height, lx, ly) orelse {
+            p.menu = .closed;
+            return true;
+        };
+        if (p.menu == .main) {
+            p.menu = .captions;
+        } else if (row == 0) {
+            p.menu = .main;
+        } else {
+            p.captions = if (row == 1) null else row - 2;
+            p.menu = .closed;
+        }
+        return true;
+    }
+    const lk = p.look(w, h);
+    const bar = controls.layout(lk, p.widths[0], p.widths[1]);
+    switch (controls.partAt(bar, lk, lx, ly)) {
+        .none, .fullscreen => return true,
+        .play, .picture => {
+            if (p.source == .none) return true;
+            play(page, p, p.paused);
+        },
+        .mute => {
+            if (!controls.muteEnabled(lk)) return true;
+            setMuted(page, p, !p.muted);
+        },
+        .timeline => {
+            if (held) p.drag = .timeline;
+            if (p.source != .ready or !std.math.isFinite(p.info.duration)) return true;
+            seekTo(page, p, controls.shareAt(bar, lx) * p.info.duration);
+        },
+        .overflow => {
+            if (p.source == .none or captionCount(p) == 0) return true;
+            p.menu = .main;
+        },
+    }
+    return true;
+}
+
+/// The element pressed let go of (`:active` taken from it, or given
+/// another): no press after it is a drag.
+pub fn letGo(page: *Page) void {
+    for (page.media.list.items()) |p| p.drag = .none;
+}
+
+fn setMuted(page: *Page, p: *Player, muted: bool) void {
+    p.muted = muted;
+    if (page.options.media) |s| if (p.handle) |h| s.volume(h, if (muted) 0 else p.volume);
+}
+
+/// The rows of the menu open: its Captions row; the list's header, Off
+/// and each track.
+fn menuRows(p: *const Player) u32 {
+    return switch (p.menu) {
+        .closed => 0,
+        .main => 1,
+        .captions => 2 + captionCount(p),
+    };
+}
+
+/// The element's text tracks of captions and subtitles (`<track>`
+/// children of `kind` `subtitles`, the default, or `captions`).
+pub fn captionCount(p: *const Player) u32 {
+    var n: u32 = 0;
+    var at = p.node.first;
+    while (at) |c| : (at = c.next) {
+        if (isCaptions(c)) n += 1;
+    }
+    return n;
+}
+
+fn isCaptions(node: *const Node) bool {
+    if (!tree.isHtml(node, .track)) return false;
+    const kind = mem.trim(u8, tree.attributeValue(node, "kind") orelse "subtitles", " \t\n\r\x0C");
+    return kind.len == 0 or std.ascii.eqlIgnoreCase(kind, "subtitles") or std.ascii.eqlIgnoreCase(kind, "captions");
+}
+
+/// The `n`th caption track's `<track>`; null for none.
+pub fn captionTrack(p: *const Player, n: u32) ?*const Node {
+    var k: u32 = 0;
+    var at = p.node.first;
+    while (at) |c| : (at = c.next) {
+        if (!isCaptions(c)) continue;
+        if (k == n) return c;
+        k += 1;
+    }
+    return null;
+}
+
+/// A key given to a media element with controls that has the focus, as
+/// Chrome's controls take it; whether it took it - the page is then laid
+/// out again.
+pub fn key(page: *Page, node: *const Node, code: u32) bool {
+    const p = page.media.of(node) orelse return false;
+    if (!hasControls(node)) return false;
+    page.time = page.clockNow();
+    const d = p.info.duration;
+    const known = p.source == .ready and std.math.isFinite(d);
+    switch (code) {
+        ' ', sdk_html.HTMLKEY_ENTER => {
+            if (p.source == .none) return true;
+            play(page, p, p.paused);
+        },
+        sdk_html.HTMLKEY_LEFT, sdk_html.HTMLKEY_RIGHT => {
+            if (!known) return true;
+            const step = d / 100;
+            seekTo(page, p, p.time + (if (code == sdk_html.HTMLKEY_LEFT) -step else step));
+        },
+        sdk_html.HTMLKEY_HOME => if (known) seekTo(page, p, 0),
+        sdk_html.HTMLKEY_END => if (known) seekTo(page, p, d),
+        sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_DOWN => {
+            p.volume = std.math.clamp(p.volume + (if (code == sdk_html.HTMLKEY_UP) @as(f32, 0.05) else -0.05), 0, 1);
+            setMuted(page, p, p.muted);
+        },
+        else => return false,
+    }
+    show(p, page.time);
+    if (!p.paused) p.hide_at = page.time + hide_after;
+    return true;
+}
+
+/// The pointer over the page moved, over `now` - the element it is over,
+/// none - from over `was`: a media element's controls shown again as it
+/// moves over it while it plays, hidden as it leaves it (Chrome's
+/// pointer handling). Whether any player changed.
+pub fn pointer(page: *Page, was: ?*const Node, now: ?*const Node) bool {
+    var changed = false;
+    for (page.media.list.items()) |p| {
+        if (!hasControls(p.node)) continue;
+        const over = if (now) |n| holds(p.node, n) else false;
+        const before = p.hovered;
+        p.hovered = over;
+        if (over) {
+            if (!p.paused) {
+                if (!p.shown) changed = true;
+                show(p, page.time);
+                p.hide_at = page.time + hide_after;
+            }
+        } else if (before and !p.paused and hides(page, p, true)) {
+            if (p.shown) changed = true;
+            hide(p, page.time);
+        }
+    }
+    _ = was;
+    return changed;
+}
+
+fn holds(media: *const Node, n: *const Node) bool {
+    var at: ?*const Node = n;
+    while (at) |a| : (at = a.parent) {
+        if (a == media) return true;
+    }
+    return false;
+}
+
+/// Whether its controls may be hidden now, as Chrome's
+/// `ShouldHideMediaControls` judges: never for a sound, a film with no
+/// pictures, or one paused; not with its menu open; not where the
+/// pointer is over it or it has the focus, but where `ignore` says to
+/// pass those by.
+fn hides(page: *const Page, p: *const Player, ignore: bool) bool {
+    if (p.audio or p.paused or !p.hasFilm()) return false;
+    if (p.menu != .closed) return false;
+    if (ignore) return true;
+    if (p.hovered) return false;
+    if (page.user.focus == p.node) return false;
+    return true;
+}
+
+// --- the page's time -------------------------------------------------------------------
+
+/// What a tick found.
+pub const Tick = struct {
+    /// Microseconds until the next is due; 0 for none.
+    next: u64 = 0,
+    /// A film ended: the page is to be laid out again, its states with
+    /// it.
+    relay: bool = false,
+    /// Its controls changed: the elements' boxes are to be painted
+    /// again.
+    repaint: bool = false,
+    /// A film put up a new picture.
+    pictures: bool = false,
+};
+
+/// Each player at the page's time: where its film is, what changed of
+/// what is drawn, and when the next is due.
+pub fn tick(page: *Page) Tick {
+    var out = Tick{};
+    const now = page.time;
+    var next: f64 = std.math.inf(f64);
+    for (page.media.list.items()) |p| {
+        p.seeking = false;
+        if (page.options.media) |s| if (p.handle) |h| {
+            const st = s.state(h);
+            if (st.pictures != p.pictures) {
+                p.pictures = st.pictures;
+                out.pictures = true;
+                // The picture of the place moved to is up: the count
+                // starts again with it.
+                if (st.pictures > 0) p.picture_until = -std.math.inf(f64);
+            }
+            if (std.math.isFinite(p.picture_until)) {
+                if (now >= p.picture_until) {
+                    p.picture_until = -std.math.inf(f64);
+                    out.pictures = true;
+                } else if (p.paused) next = @min(next, pictureStep(p));
+            }
+            p.time = st.time;
+            if (!p.paused and !st.playing and (st.ended or (std.math.isFinite(p.info.duration) and st.time >= p.info.duration))) {
+                // Ended (HTML's §4.8.11.8): paused at its end.
+                p.ended = true;
+                p.paused = true;
+                show(p, now);
+                p.hide_at = std.math.inf(f64);
+                out.relay = true;
+            }
+        };
+        if (!hasControls(p.node)) {
+            if (!p.paused and p.hasFilm()) next = @min(next, pictureStep(p));
+            continue;
+        }
+        // Its controls hidden once the pointer rested on it long enough,
+        // or at once where it is neither under the pointer nor focused.
+        if (!p.paused and p.shown and hides(page, p, false)) {
+            hide(p, now);
+            out.repaint = true;
+        } else if (!p.paused and p.shown and now >= p.hide_at and hides(page, p, true)) {
+            hide(p, now);
+            out.repaint = true;
+        }
+        if (p.fading(now)) {
+            out.repaint = true;
+            next = @min(next, 1.0 / 60.0);
+        }
+        // A new second on its time display.
+        const second: i64 = @intFromFloat(@floor(@max(0, @min(p.time, 3.6e9))));
+        if (second != p.drawn_second) out.repaint = true;
+        if (!p.paused) {
+            if (p.hasFilm()) next = @min(next, pictureStep(p));
+            next = @min(next, @max(0.001, @as(f64, @floatFromInt(second + 1)) - p.time));
+            if (p.shown and std.math.isFinite(p.hide_at)) next = @min(next, @max(0.001, p.hide_at - now));
+        }
+        // Row 21 W4: cue changes - the next cue's start or end after
+        // `p.time` (`p.cue_due`), the video's box painted again as its
+        // time passes it.
+        if (p.time >= p.cue_due) out.repaint = true;
+        if (!p.paused and std.math.isFinite(p.cue_due) and p.cue_due > p.time) next = @min(next, p.cue_due - p.time);
+    }
+    if (std.math.isFinite(next)) out.next = @intFromFloat(@max(1000, next * 1e6));
+    return out;
+}
+
+/// The time to a film's next picture: its rate where it says, else a
+/// thirtieth of a second.
+fn pictureStep(p: *const Player) f64 {
+    return if (p.info.rate > 0) 1 / p.info.rate else 1.0 / 30.0;
+}
+
+/// Where the items of the media elements whose controls or film changed
+/// are drawn, as the viewport is now, in pixels; null for nowhere.
+pub fn drawnArea(page: *const Page, films_only: bool) ?damage_mod.Span {
+    var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+    var span: ?damage_mod.Span = null;
+    for (page.display.items()) |*item| {
+        if (shifts.take(item)) continue;
+        // The ends of groups and clips are of no box.
+        switch (item.kind) {
+            .unclip, .ungroup, .unshift => continue,
+            else => {},
+        }
+        if (films_only and item.kind != .film) continue;
+        const node = item.box.node orelse continue;
+        if (!isMedia(node)) continue;
+        if (item.width <= 0 or item.height <= 0) continue;
+        const u = seam.unit;
+        const x = item.x +| shifts.x;
+        const y = item.y +| shifts.y;
+        const s = damage_mod.Span{ @divFloor(x, u), @divFloor(y, u), @divFloor(x +| item.width +| u - 1, u), @divFloor(y +| item.height +| u - 1, u) };
+        span = if (span) |a| .{ @min(a[0], s[0]), @min(a[1], s[1]), @max(a[2], s[2]), @max(a[3], s[3]) } else s;
+    }
+    return span;
+}
+
+test "ease is CSS's" {
+    try std.testing.expectApproxEqAbs(@as(f64, 0), ease(0), 1e-6);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), ease(1), 1e-6);
+    // ease(0.5) is about 0.8024.
+    try std.testing.expectApproxEqAbs(@as(f64, 0.8024), ease(0.5), 1e-3);
+}
+
+test "playable types" {
+    try std.testing.expect(playable("video/webm; codecs=\"vp8, vorbis\""));
+    try std.testing.expect(playable("audio/mpeg"));
+    try std.testing.expect(!playable("video/x-unknown"));
+}

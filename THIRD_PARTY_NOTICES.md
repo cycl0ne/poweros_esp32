@@ -3,11 +3,18 @@
 PowerOS is under the Mozilla Public License 2.0 (`LICENSE`). The works
 below are by others and come under their own licences.
 
-## Chromium's broken-image icon
+## Chromium's broken-image icon and media controls' icons
 
 `src/disk/libs/html/engine/page/build.zig` (`broken_icon`) holds the
 16-pixel icon html.library shows for a picture that cannot be had: the
 pixels of Chromium's `broken_image.png`, as Chrome draws them.
+
+`src/disk/libs/html/engine/page/controls.zig` (`icons`) holds the
+outlines of the icons of Chromium's media controls - play, pause, the
+volume's, full screen, the menu's, closed captions, back and the check
+mark of its menu (`third_party/blink/renderer/modules/media_controls/
+resources/ic_*.svg`) -, which html.library draws on a `<video>`'s and an
+`<audio>`'s controls as Chrome draws them.
 
 ```
 Copyright 2015 The Chromium Authors

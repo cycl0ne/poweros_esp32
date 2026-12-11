@@ -198,6 +198,7 @@ const look_mod = @import("look");
 const colourglyph = @import("colourglyph");
 const fontfiles = @import("fontfiles");
 const column = @import("column.zig");
+const film = @import("film.zig");
 const brotli = @import("brotli");
 const host_rom = @import("host_rom");
 const UnicodeBase = sdk.interface.unicode.UnicodeBase;
@@ -351,6 +352,7 @@ const Styler = struct {
         .freeTransitions = freeTransitions,
         .gather = gather,
         .styleAhead = styleAhead,
+        .styleCue = styleCue,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -450,6 +452,9 @@ const Styler = struct {
     }
     fn styleOver(_: *anyopaque, c: *css.Cascade, pseudo: ?css.Pseudo, up: u32, parent: *const css.Style) ?*const css.Style {
         return cascadeOf(c).styleOver(pseudo, up, parent) catch null;
+    }
+    fn styleCue(_: *anyopaque, c: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
+        return cascadeOf(c).styleCue(node, parent) catch null;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -3488,6 +3493,16 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 const handle = item.picture orelse continue;
                 r.scaled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.smooth);
             },
+            .film => {
+                // The film's picture as it is now - its first, as
+                // `film.zig` shows each film -, scaled as a picture is;
+                // nothing where it has none.
+                const handle = item.picture orelse continue;
+                const shown: *const film.Film = @ptrCast(@alignCast(handle));
+                if (shown.pictures == 0 or shown.rgba.len == 0) continue;
+                const picture = pictures.Picture{ .width = shown.width, .height = shown.height, .rgba = shown.rgba };
+                r.scaled(&picture, left, top, right, bottom, item.smooth);
+            },
             .tiles => {
                 const handle = item.picture orelse continue;
                 r.tiled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.tile, item.smooth, item.source);
@@ -4072,6 +4087,61 @@ const Context = struct {
         gpa.free(held.rgba);
         gpa.destroy(held);
     }
+
+    /// The films and sounds a page's `<video>` and `<audio>` name, read
+    /// from the checkout as its pictures are and made as `film.zig`
+    /// makes them: a WebM standing at its first picture.
+    fn mediaSeam(ctx: *Context) seam.Media {
+        return .{ .context = ctx, .vtable = &.{ .open = openFilm, .close = closeFilm, .state = filmState, .play = playFilm, .seek = seekFilm, .volume = filmVolume, .repeat = repeatFilm } };
+    }
+
+    fn openFilm(context: *anyopaque, address: []const u8, base: ?[]const u8, info: *seam.Media.Info) ?*anyopaque {
+        const ctx: *Context = @ptrCast(@alignCast(context));
+        const bytes = dataBytes(address) orelse blk: {
+            var room: [most_path]u8 = undefined;
+            const path = ctx.locate(address, base, &room) orelse return null;
+            break :blk ctx.read(path) orelse return null;
+        };
+        defer gpa.free(bytes);
+        const made = film.Film.open(gpa, bytes) orelse return null;
+        info.* = .{
+            .width = @as(i32, @intCast(made.natural_width)) * unit,
+            .height = @as(i32, @intCast(made.natural_height)) * unit,
+            .duration = made.duration,
+            .sound = made.sound,
+            .rate = made.rate,
+        };
+        return made;
+    }
+
+    fn filmOf(handle: *anyopaque) *film.Film {
+        return @ptrCast(@alignCast(handle));
+    }
+
+    fn closeFilm(_: *anyopaque, handle: *anyopaque) void {
+        filmOf(handle).close(gpa);
+    }
+
+    fn filmState(_: *anyopaque, handle: *anyopaque, state: *seam.Media.State) void {
+        const f = filmOf(handle);
+        state.* = .{ .time = f.time, .playing = f.playing, .ended = false, .pictures = f.pictures };
+    }
+
+    fn playFilm(_: *anyopaque, handle: *anyopaque, on: bool) void {
+        filmOf(handle).playing = on;
+    }
+
+    fn seekFilm(_: *anyopaque, handle: *anyopaque, seconds: f64) void {
+        filmOf(handle).seek(seconds);
+    }
+
+    fn filmVolume(_: *anyopaque, handle: *anyopaque, volume: f32) void {
+        filmOf(handle).volume = volume;
+    }
+
+    fn repeatFilm(_: *anyopaque, handle: *anyopaque, on: bool) void {
+        filmOf(handle).repeat = on;
+    }
 };
 
 /// The directory of a path, with its slash.
@@ -4198,6 +4268,7 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
         .settings = .{ .font_hook = &ctx.fonts.hook, .workers = styling_workers },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .media = ctx.mediaSeam(),
         .paths = ctx.pathSeam(),
         .hyphenation = ctx.hyphenationSeam(),
     });
@@ -4206,6 +4277,9 @@ fn drawDoc(ctx: *Context, doc: *tree.Doc, path: []const u8, r: *Raster) !void {
     defer ctx.fonts.enter(null);
     try page.layOut(r.width, r.height);
     try marksOf(doc).scrolls.apply(doc, page);
+    // A WebVTT reftest's track shown, its film paused where its scripts
+    // take the picture.
+    try marksOf(doc).media.apply(doc, page);
     // Animations on scroll or view timelines the scrolls moved shown
     // where they are now, as `LayoutPage` shows them.
     if (page.timelines_moved) try page.layOutAsked(r.width, r.height);
@@ -4354,7 +4428,153 @@ const Marks = struct {
     calls: Calls = .{},
     /// What its scripts scroll, where that is all they do.
     scrolls: Scrolls = .{},
+    /// What its scripts do with its films and their text tracks, where
+    /// that is all they do.
+    media: MediaScript = .{},
 };
+
+/// What the scripts of a WebVTT reftest do (webvtt/rendering), where
+/// they do only what those tests' scripts do: show the first track
+/// (`document.getElementsByTagName('track')[0].track.mode =
+/// 'showing'`), then take the picture once a cue is active
+/// (`waitForActiveCueAndTakeScreenshot()`, common/reftest-wait.js) - the
+/// first video paused at the start of its track's first cue -, or once
+/// the film plays (a media element's `onplaying`): paused where it
+/// starts, or moved to its `currentTime`.
+const MediaScript = struct {
+    /// The tracks shown, by their places among the document's `<track>`s.
+    shows: u8 = 0,
+    first_cue: bool = false,
+    /// The element whose `onplaying` pauses it, and where it moves it.
+    paused: ?*const Node = null,
+    seek: ?f64 = null,
+    /// A script, or a media element's handler, that does something else.
+    other: bool = false,
+
+    fn ok(s: *const MediaScript) bool {
+        return !s.other and (s.first_cue or s.paused != null);
+    }
+
+    /// A `<script>`: common/reftest-wait.js, or statements of the cue
+    /// tests'.
+    fn script(s: *MediaScript, n: *const Node) void {
+        if (tree.attributeValue(n, "src")) |src| {
+            if (!mem.endsWith(u8, src, "/common/reftest-wait.js")) s.other = true;
+            return;
+        }
+        const text = scriptText(n) orelse {
+            s.other = true;
+            return;
+        };
+        var room: [160]u8 = undefined;
+        var statements = mem.tokenizeAny(u8, text, ";\n");
+        while (statements.next()) |written| {
+            const st = squeezed(written, &room) orelse {
+                s.other = true;
+                return;
+            };
+            if (st.len == 0) continue;
+            if (shownTrack(st)) |k| {
+                s.shows |= @as(u8, 1) << k;
+            } else if (mem.eql(u8, st, "waitForActiveCueAndTakeScreenshot()")) {
+                s.first_cue = true;
+            } else s.other = true;
+        }
+    }
+
+    /// A media element's handlers: `onplaying` pausing it and moving it,
+    /// `onseeked` taking the picture; any other is something else.
+    fn handlers(s: *MediaScript, n: *const Node) void {
+        for (tree.attributesOf(n)) |a| {
+            const name = mem.span(a.name);
+            if (name.len < 2 or !ascii.eqlIgnoreCase(name[0..2], "on")) continue;
+            const playing = ascii.eqlIgnoreCase(name, "onplaying");
+            const seeked = ascii.eqlIgnoreCase(name, "onseeked");
+            if (!playing and !seeked) {
+                s.other = true;
+                continue;
+            }
+            const value = a.value[0..a.length];
+            var room: [160]u8 = undefined;
+            var statements = mem.tokenizeAny(u8, value, ";\n");
+            while (statements.next()) |written| {
+                const st = squeezed(written, &room) orelse {
+                    s.other = true;
+                    return;
+                };
+                if (st.len == 0 or mem.eql(u8, st, "takeScreenshot()")) continue;
+                if (mem.startsWith(u8, st, "takeScreenshotDelayed(") and mem.endsWith(u8, st, ")")) continue;
+                if (playing and mem.eql(u8, st, "this.onplaying=null")) continue;
+                if (seeked and mem.eql(u8, st, "this.onseeked=null")) continue;
+                if (playing and mem.eql(u8, st, "this.pause()")) {
+                    s.paused = n;
+                } else if (playing and mem.startsWith(u8, st, "this.currentTime=")) {
+                    s.seek = std.fmt.parseFloat(f64, st["this.currentTime=".len..]) catch {
+                        s.other = true;
+                        return;
+                    };
+                } else s.other = true;
+            }
+        }
+    }
+
+    /// Which of the document's tracks a statement shows
+    /// (`document.getElementsByTagName('track')[n].track.mode =
+    /// 'showing'`, n under 8); null for another statement.
+    fn shownTrack(st: []const u8) ?u3 {
+        for ([_]u8{ '\'', '"' }) |q| {
+            const head = "document.getElementsByTagName(" ++ [_]u8{q} ++ "track" ++ [_]u8{q} ++ ")[";
+            const tail = "].track.mode=" ++ [_]u8{q} ++ "showing" ++ [_]u8{q};
+            if (!mem.startsWith(u8, st, head) or !mem.endsWith(u8, st, tail) or st.len <= head.len + tail.len) continue;
+            const n = std.fmt.parseInt(u3, st[head.len .. st.len - tail.len], 10) catch return null;
+            return n;
+        }
+        return null;
+    }
+
+    /// The statement without its white space; null where it is too long.
+    fn squeezed(written: []const u8, room: []u8) ?[]const u8 {
+        var n: usize = 0;
+        for (written) |c| {
+            if (ascii.isWhitespace(c)) continue;
+            if (n == room.len) return null;
+            room[n] = c;
+            n += 1;
+        }
+        return room[0..n];
+    }
+
+    /// What the scripts do, done to the page laid out.
+    fn apply(s: *const MediaScript, doc: *tree.Doc, page: *page_mod.Page) !void {
+        if (!s.ok()) return;
+        const top = doc.public.node;
+        var n: u4 = 0;
+        var at = nextNode(top, top);
+        while (at) |node| : (at = nextNode(node, top)) {
+            if (node.kind != tree.ELEMENT or !tree.isHtml(node, .track)) continue;
+            if (n == 8) break;
+            if (s.shows & (@as(u8, 1) << @intCast(n)) != 0) _ = try html.page_cues.show(page, node);
+            n += 1;
+        }
+        if (s.first_cue) {
+            const video = firstHtml(top, .video) orelse return;
+            try html.page_media.setPaused(page, video, true);
+            if (try html.page_cues.firstActive(page, video)) |t| try html.page_media.seek(page, video, t);
+        } else if (s.paused) |node| {
+            try html.page_media.setPaused(page, node, true);
+            if (s.seek) |t| try html.page_media.seek(page, node, t);
+        }
+    }
+};
+
+/// The first HTML element of a tag in the document.
+fn firstHtml(top: *const Node, tag: tree.Tag) ?*const Node {
+    var at = nextNode(top, top);
+    while (at) |n| : (at = nextNode(n, top)) {
+        if (n.kind == tree.ELEMENT and tree.isHtml(n, tag)) return n;
+    }
+    return null;
+}
 
 /// The node after `n` in the tree under `top`, in document order.
 fn nextNode(n: *const Node, top: *const Node) ?*Node {
@@ -4382,7 +4602,9 @@ fn marksOf(doc: *tree.Doc) Marks {
     while (at) |n| : (at = nextNode(n, top)) {
         if (n.kind != tree.ELEMENT) continue;
         const name = if (n.name) |nm| mem.span(nm) else "";
+        if (tree.isHtml(n, .video) or tree.isHtml(n, .audio)) m.media.handlers(n);
         if (ascii.eqlIgnoreCase(name, "script")) {
+            m.media.script(n);
             // One that does nothing but scroll is done as it is drawn; one
             // that ends the wait once the fonts are ready is done too: the
             // page's fonts are loaded before it is drawn.
@@ -4595,8 +4817,8 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
         if (!marks.calls.runs()) return .of(.skip, "script");
         return checkLayout(ctx, doc, path, &marks.calls);
     }
-    if (marks.waits) return .of(.skip, "reftest-wait");
-    if (marks.scripted) return .of(.skip, "script");
+    if (marks.waits and !marks.media.ok()) return .of(.skip, "reftest-wait");
+    if (marks.scripted and !marks.media.ok()) return .of(.skip, "script");
 
     var drawn = Raster.init(ctx.width, ctx.height) catch return .of(.@"error", "no memory");
     defer drawn.deinit();
@@ -4627,7 +4849,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
         const ref_parsed = parse.parse(page_memory, ref_bytes, .{ .xml = isXml(kept_ref) }) catch return .of(.@"error", "reference not parsed");
         defer ref_parsed.doc.destroy();
         const ref_marks = marksOf(ref_parsed.doc);
-        if (ref_marks.scripted or ref_marks.waits) return .of(.skip, "script in the reference");
+        if ((ref_marks.scripted or ref_marks.waits) and !ref_marks.media.ok()) return .of(.skip, "script in the reference");
         drawDoc(ctx, ref_parsed.doc, if (mem.eql(u8, kept_ref, "about:blank")) path else kept_ref, &reference) catch |e| return .of(.@"error", @errorName(e));
         // The fuzziness for this reference.
         var fuzzy = Fuzzy{};
@@ -5814,6 +6036,7 @@ fn checkLayout(ctx: *Context, doc: *tree.Doc, path: []const u8, calls: *const Ca
         .settings = .{ .font_hook = &ctx.fonts.hook, .workers = styling_workers },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .media = ctx.mediaSeam(),
         .paths = ctx.pathSeam(),
         .hyphenation = ctx.hyphenationSeam(),
     }) catch |e| return .of(.@"error", @errorName(e));
@@ -6118,6 +6341,7 @@ fn nearOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, detail: bool
         .settings = .{ .font_hook = &ctx.fonts.hook, .workers = styling_workers },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .media = ctx.mediaSeam(),
         .paths = ctx.pathSeam(),
         .hyphenation = ctx.hyphenationSeam(),
     });
@@ -6244,6 +6468,7 @@ fn memoryOf(ctx: *Context, arena: std.mem.Allocator, dir: []const u8, name: []co
         .settings = .{ .font_hook = &ctx.fonts.hook, .workers = styling_workers },
         .fetch = ctx.fetcher(),
         .pictures = ctx.pictureSeam(),
+        .media = ctx.mediaSeam(),
         .paths = ctx.pathSeam(),
         .hyphenation = ctx.hyphenationSeam(),
         .clock = hostClock,

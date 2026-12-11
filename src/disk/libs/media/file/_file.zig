@@ -4,9 +4,11 @@
 //! tables and a cursor, or a walk through the clusters - and its tags.
 //!
 //! **The source** is a file the library opened, one the program has open,
-//! or the program's read function. A file is read where its bytes lie -
-//! a seek and a read - by whichever task reads a track; the semaphore lets
-//! one at a time at it (`readAt`). A read function only goes forward:
+//! the program's bytes in memory (SINCE 1.13), or the program's read
+//! function. A file is read where its bytes lie - a seek and a read - by
+//! whichever task reads a track; the semaphore lets one at a time at it
+//! (`readAt`). Bytes in memory are read where they lie too, copied out of
+//! the program's block. A read function only goes forward:
 //! `position` is how far it has read, and bytes behind it are gone - but
 //! for a few kept to be read again (`kept`): its first, which the kind
 //! was found by, or the head of the cluster a Matroska file's opening
@@ -81,7 +83,7 @@ pub fn publicOf(file: *File) *media.MediaFile {
 /// and each track's own), the module closed, and the file as it was
 /// handed to it - the tracks it found, an index, the chapters and the tags
 /// it read all gone. Its bytes are read again where they lie, which only a
-/// file can do.
+/// file and bytes in memory can be.
 pub fn dropModule(file: *File) void {
     const sys = file.base.sys_base;
     const module = moduleOf(file) orelse return;
@@ -132,6 +134,13 @@ pub fn readAt(file: *File, offset: u64, into: []u8) bool {
 /// behind what a read function has read. The caller holds the lock.
 pub fn readSome(file: *File, offset: u64, into: []u8) usize {
     var got: usize = 0;
+    if (file.memory) |bytes| {
+        if (offset >= file.memory_size) return 0;
+        const from: usize = @intCast(offset);
+        got = @intCast(@min(@as(u64, into.len), file.memory_size - offset));
+        @memcpy(into[0..got], bytes[from..][0..got]);
+        return got;
+    }
     if (file.file) |handle| {
         const dl = file.base.dos_base;
         const at = offset +| file.origin;
@@ -168,7 +177,7 @@ pub fn readSome(file: *File, offset: u64, into: []u8) usize {
 /// Bytes just read from `offset`, kept for a read function to give them
 /// again: as many as `kept` holds.
 pub fn keep(file: *File, offset: u64, bytes: []const u8) void {
-    if (file.file != null) return;
+    if (seekable(file)) return;
     const length = @min(bytes.len, file.kept.len);
     @memcpy(file.kept[0..length], bytes[0..length]);
     file.kept_at = offset;
@@ -178,7 +187,7 @@ pub fn keep(file: *File, offset: u64, bytes: []const u8) void {
 /// Whether bytes from `offset` are gone: behind what a read function has
 /// read, and not kept.
 pub fn behind(file: *const File, offset: u64) bool {
-    if (file.file != null or offset >= file.position) return false;
+    if (seekable(file) or offset >= file.position) return false;
     return offset < file.kept_at or offset >= file.kept_at + file.kept_length;
 }
 
@@ -194,9 +203,9 @@ fn skipTo(file: *File, offset: u64) bool {
     return true;
 }
 
-/// Whether the source can be read anywhere.
+/// Whether the source can be read anywhere: a file, or bytes in memory.
 pub fn seekable(file: *const File) bool {
-    return file.file != null;
+    return file.file != null or file.memory != null;
 }
 
 pub fn be16(bytes: []const u8) u16 {
