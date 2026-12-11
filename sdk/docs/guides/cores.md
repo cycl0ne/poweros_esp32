@@ -202,7 +202,10 @@ posters with `ShareWork` beside them, checking that every job ran once.
 keep cores busy - none, core 1, every core but its own - with a second
 asker sharing beside it while core 1 is held, and says how long each
 job took and which parts its asker did, checking that every part was
-done once.
+done once. `TaskBench WAITS` times `WaitForAny`'s time limit - waits of
+200 us, 1 ms and 5 ms on a waitable nobody signals - and says the mean,
+the shortest and the worst of each, checking that none came back early
+([Signals](exec.md#signals)).
 `C:Top` shows the workers as `exec worker 0` to `3`, with their share of
 the time, beside the task that hands them work; `ReadCoreTimes` answers
 how busy each core was.
