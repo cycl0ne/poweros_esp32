@@ -20,8 +20,8 @@ writes films as well: frames, or pictures of red, green and blue,
 encoded by a codec module - chip.vcodec H.264 on the chip's encoder
 where video.resource has one (an AMD graphics device's, the VideoCore's
 firmware on the Raspberry Pi 4B and the Compute Module 4), h264.vcodec
-H.264 and hevc.vcodec H.265 in software - and put into an MP4 or a
-Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
+H.264, hevc.vcodec H.265 and av1.vcodec AV1 in software - and put into
+an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
@@ -494,6 +494,24 @@ motion -, `VENC_PRESET_MEDIUM` its medium ones (without the tag), and
 unit, every quarter-sample position predicted exactly. `VCA_Profile` is
 0 or 1, Main; another is refused. It codes on one core, the caller's,
 whatever `VCA_Cores` says.
+
+av1.vcodec encodes **AV1** in Main, 4:2:0 in 8 bits: key frames and
+inter frames from the frame before, one tile, 64x64 superblocks split
+down to 8x8, intra modes with chroma from luma, motion to an eighth of a
+sample, the loop filter and CDEF tried on every frame, and nothing held
+back. A packet is a temporal unit as MP4 and Matroska keep it - the
+sequence header before a key frame, then the frame - and the sequence
+header is the track's av1C too; it carries the rate (its timing info)
+and the colours. `VCA_QP` is H.264's scale for AV1 as well: the qindex
+whose quantiser step is that QP's (22 is qindex 56, 28 is 107), so a QP
+asks for the same quality of either codec - in AV1 in 10 to 60 % fewer
+bytes, by the films it was measured on. `VCA_Preset` chooses how hard
+it searches: on one core of a desktop x86-64 machine a 720p frame takes
+about 0.35 s at `VENC_PRESET_FAST` and below, 0.7 s at
+`VENC_PRESET_MEDIUM` and 4 s at `VENC_PRESET_SLOWEST`. It codes on one
+core, and takes about 19 MiB for a 720p film. The level is the lowest
+the size, rate and bit rate fit, or `VCA_Level`'s (AV1's
+seq_level_idx) where that is higher.
 
 ### With sound
 

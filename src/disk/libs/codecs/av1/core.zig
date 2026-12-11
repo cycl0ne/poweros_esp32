@@ -26,6 +26,7 @@ pub const EncoderCoded = encoder.Coded;
 pub const EncoderKind = encoder.Kind;
 pub const EncoderPreset = encoder.Preset;
 pub const RateControl = encoder.RateControl;
+pub const qindexOfQp = encoder.qindexOfQp;
 
 test {
     _ = @import("decoder.zig");

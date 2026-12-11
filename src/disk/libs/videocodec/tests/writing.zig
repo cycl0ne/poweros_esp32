@@ -677,7 +677,7 @@ test "what OpenVideoWriter refuses, and a frame refused while the film goes on" 
     try testing.expectEqual(vc.VCERR_UNSUPPORTED, err);
     try testing.expect(vcb.OpenVideoWriter(&[_]utility.TagItem{
         .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:none.mp4") },
-        .{ .tag = vc.VCA_Codec, .data = vc.VCODEC_AV1 },
+        .{ .tag = vc.VCA_Codec, .data = vc.VCODEC_VP9 },
         .{ .tag = vc.VCA_Width, .data = 64 },
         .{ .tag = vc.VCA_Height, .data = 48 },
         .{},

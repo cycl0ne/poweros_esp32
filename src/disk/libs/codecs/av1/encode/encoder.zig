@@ -72,6 +72,15 @@ pub const Error = error{
 /// How the qindex is chosen (rate.zig).
 pub const RateControl = rate.Mode;
 
+/// The qindex whose quantiser step is H.264's at `qp`, 0 to 51: 0.625
+/// times 2 to the QP over 6 against the AC step over 8 (rate.zig's
+/// `step`). QP 22 is qindex 56, 28 is 107, 34 is 150; a QP asks for the
+/// same quality of either codec.
+pub fn qindexOfQp(qp: u32) u8 {
+    const wanted = 0.625 * @exp2(@as(f64, @floatFromInt(@min(qp, 51))) / 6.0);
+    return @intCast(rate.qindexOf(wanted));
+}
+
 /// How hard the encoder tries: the search's settings and the filters'
 /// trials.
 pub const Preset = enum { fast, medium, slow };
@@ -962,4 +971,14 @@ test "inter frames read back by the decoder's own reading as reconstructed, in f
     const keys = try roundTrip(.{ .width = 144, .height = 112, .qindex = 80, .gop = 1 }, 6, .{ 0.75, 1.25 });
     try testing.expect(moving[1] < keys[1] * 0.6);
     try testing.expect(moving[0] >= keys[0] - 1.5);
+}
+
+test "a QP is the qindex of H.264's step at it" {
+    try testing.expectEqual(@as(u8, 0), qindexOfQp(0));
+    try testing.expectEqual(@as(u8, 56), qindexOfQp(22));
+    try testing.expectEqual(@as(u8, 107), qindexOfQp(28));
+    try testing.expectEqual(@as(u8, 150), qindexOfQp(34));
+    try testing.expectEqual(@as(u8, 254), qindexOfQp(51));
+    var qp: u32 = 1;
+    while (qp <= 51) : (qp += 1) try testing.expect(qindexOfQp(qp) >= qindexOfQp(qp - 1));
 }

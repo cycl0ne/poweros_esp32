@@ -140,11 +140,12 @@ fn of(decoder: *vcodec.VCodecDecoder) *Decoder {
 /// The decoder's memory, from AllocVec, on the 16 bytes it asks for:
 /// AllocVec's blocks are on 16 on the 64-bit machines; on the others one
 /// is asked for 16 bytes larger, and the block's own start kept in front
-/// of what is handed out.
-const Memory = struct {
+/// of what is handed out. The encoder's (_encode.zig) is made the same
+/// way.
+pub const Memory = struct {
     const direct = exec.MEM_BLOCKSIZE >= 16;
 
-    fn alloc(ctx: *anyopaque, len: usize, clear: bool) ?[*]u8 {
+    pub fn alloc(ctx: *anyopaque, len: usize, clear: bool) ?[*]u8 {
         const sys: *ExecBase = @ptrCast(@alignCast(ctx));
         const flags = exec.MEMF_ANY | (if (clear) exec.MEMF_CLEAR else 0);
         if (direct) return @ptrCast(sys.AllocVec(len, flags) orelse return null);
@@ -154,7 +155,7 @@ const Memory = struct {
         return @ptrFromInt(at);
     }
 
-    fn free(ctx: *anyopaque, memory: [*]u8, _: usize) void {
+    pub fn free(ctx: *anyopaque, memory: [*]u8, _: usize) void {
         const sys: *ExecBase = @ptrCast(@alignCast(ctx));
         if (direct) return sys.FreeVec(memory);
         const block = @as(*const usize, @ptrFromInt(@intFromPtr(memory) - @sizeOf(usize))).*;
