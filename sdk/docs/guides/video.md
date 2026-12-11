@@ -513,6 +513,18 @@ core, and takes about 19 MiB for a 720p film. The level is the lowest
 the size, rate and bit rate fit, or `VCA_Level`'s (AV1's
 seq_level_idx) where that is higher.
 
+### Without an encoder on the chip
+
+On a machine whose chip encodes nothing, every film is coded in
+software, and the speeds are the cores'. A Compute Module 5 - four
+Cortex-A76 cores - converts a 1080p film to H.264 High at 9.7 pictures a
+second at `VENC_PRESET_FASTEST` and 7.5 at `VENC_PRESET_MEDIUM`,
+decoding the film as well, and a 720p film at 13.5; H.265 and AV1 at
+720p and the fastest preset about one picture a second each. There a
+recording is made at 720p and `VENC_PRESET_FASTEST`, in H.264; a film
+is converted at its full size off line, as a job that runs while
+nothing waits for it, and H.265 and AV1 are for files that are kept.
+
 ### With sound
 
 ```zig
