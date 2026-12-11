@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The AV1 encoder: pictures in, each coded as one frame of one tile - a
-//! key frame every `gop` frames, inter frames from the frame before
-//! between them - the tile's bytes out; and the frame a decoder makes of
-//! it kept, filtered, as the next frame's reference.
+//! key frame where the scene changes and `gop` frames after the last,
+//! inter frames from the frame before between them - the tile's bytes
+//! out; and the frame a decoder makes of it kept, filtered, as the next
+//! frame's reference.
 //!
 //! **What the stream says** is in `sequence` and `frame`, the sequence
 //! header and the frame header as videoparse.library reads them: Main
@@ -109,8 +110,9 @@ pub const Options = struct {
     /// The qindex every frame is coded at under `constant_q`, 1 to 255;
     /// the first frame's under `average` until the bit rate says more.
     qindex: u8 = 100,
-    /// A key frame every `gop` frames, inter frames between: 1 codes
-    /// every frame as a key frame.
+    /// A key frame at least every `gop` frames - and where the scene
+    /// changes -, inter frames between: 1 codes every frame as a key
+    /// frame.
     gop: u32 = 250,
     /// Frames a second, as `rate_num / rate_den`: what a bit rate is
     /// spread over, and what the level is chosen for.
@@ -475,18 +477,22 @@ pub const Encoder = struct {
     }
 
     /// `picture` taken to be coded next: its kind decided - a key frame
-    /// first and every `gop` frames, an inter frame between - and its
-    /// qindex. `picture` is the encoder's size, 8 bits deep, NV12 or
-    /// I420; it is copied.
+    /// first, where the scene changes (PictureCut) and `gop` frames after
+    /// the last, an inter frame between - and its qindex. `picture` is
+    /// the encoder's size, 8 bits deep, NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
         if (picture.depth != 8) return error.Unsupported;
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
-        const kind: Kind = if (!enc.coded_any or enc.since_key >= enc.gop) .key else .inter;
+        const due = !enc.coded_any or enc.since_key >= enc.gop;
+        const reference = &enc.frames[enc.current ^ 1];
+        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.width, enc.height);
+        const kind: Kind = if (due or cut) .key else .inter;
         const complexity = enc.measure(kind);
+        const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .key) ve.VERATE_KEY else ve.VERATE_INTER;
         const blocks = (enc.padded_w / 8) * (enc.padded_h / 8);
         // One row: no row moves the qindex.
-        const qindex = enc.veb.RatePicture(&enc.control, complexity, if (kind == .key) ve.VERATE_KEY else ve.VERATE_INTER, blocks, 1);
+        const qindex = enc.veb.RatePicture(&enc.control, complexity, rate_kind, blocks, 1);
         const plan: Plan = .{ .kind = kind, .qindex = @intCast(qindex) };
         enc.plan = plan;
         return plan;

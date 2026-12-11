@@ -23,6 +23,14 @@ pub const most_change_factor: f64 = 1.4142135623730951;
 /// An inter picture's complexity against a key picture's, before any
 /// inter picture was measured.
 pub const first_inter_share: f64 = 0.3;
+/// A picture starts a new scene (SceneCut) where its reference predicts
+/// it hardly better than its areas' own means do - its complexity as an
+/// inter picture at least this share of its complexity as a key
+/// picture -
+pub const cut_inter_share: f64 = 0.985;
+/// - and where it lies at least this many times its complexity as a key
+/// picture from the reference: further than noise does, some 1.4 times.
+pub const cut_difference: f64 = 2;
 
 /// The quantiser's step of a QP.
 pub fn qstep(qp: f64) f64 {

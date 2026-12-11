@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The H.264 encoder: pictures in, each coded as one slice - an IDR
-//! picture's I slice every `gop` pictures, a P slice from the picture
-//! before between them - its RBSP out; and the picture a decoder makes of
-//! it kept, deblocked, as the next picture's reference.
+//! picture's I slice where the scene changes and `gop` pictures after
+//! the last, a P slice from the picture before between them - its RBSP
+//! out; and the picture a decoder makes of it kept, deblocked, as the
+//! next picture's reference.
 //!
 //! **What the stream says** is in `sps`, `pps` and `slice`, the
 //! parameter sets and the slice header as videoparse.library reads them:
@@ -147,8 +148,9 @@ pub const Options = struct {
     /// The QP every macroblock is coded at under `constant_qp`, 0 to 51;
     /// the first picture's under `average` until the bit rate says more.
     qp: u8 = 26,
-    /// An IDR picture every `gop` pictures, P pictures between: 1 codes
-    /// every picture as an IDR picture.
+    /// An IDR picture at least every `gop` pictures - and where the
+    /// scene changes -, P pictures between: 1 codes every picture as an
+    /// IDR picture.
     gop: u32 = 250,
     /// Pictures a second, as `rate_num / rate_den`: what a bit rate is
     /// spread over, and what the level is chosen for.
@@ -386,8 +388,11 @@ pub const Encoder = struct {
     /// the deblocking filter - and, until it is coded again, the picture
     /// before's, whose vectors the search starts from.
     infos: []MbInfo = &.{},
-    /// Each row's complexity (`measure`) of the picture `begin` took.
+    /// Each row's complexity (`measureRow`) of the picture `begin` took;
+    /// and of a P picture what SceneCut weighs besides: each row's
+    /// complexity as an IDR picture's, and against the reference alone.
     row_complexity: []u64 = &.{},
+    row_cut: [][2]u64 = &.{},
     /// The number of the slice being coded, never given twice: a
     /// macroblock of an earlier picture is no neighbour.
     slice_id: u32 = 0,
@@ -610,6 +615,7 @@ pub const Encoder = struct {
         enc.infos = env.slice(MbInfo, enc.width_mbs * enc.height_mbs) orelse return error.NoMemory;
         for (enc.infos) |*info| info.* = .{};
         enc.row_complexity = env.slice(u64, enc.height_mbs) orelse return error.NoMemory;
+        enc.row_cut = env.slice([2]u64, enc.height_mbs) orelse return error.NoMemory;
         enc.row_done = env.slice(u32, enc.height_mbs) orelse return error.NoMemory;
         enc.row_qps = env.slice(i32, enc.height_mbs) orelse return error.NoMemory;
         enc.qps = env.slice(i8, enc.width_mbs * enc.height_mbs) orelse return error.NoMemory;
@@ -632,6 +638,7 @@ pub const Encoder = struct {
         if (enc.reference_memory) |memory| env.free(env.ctx, memory, enc.reference_len);
         env.freeSlice(MbInfo, enc.infos);
         env.freeSlice(u64, enc.row_complexity);
+        env.freeSlice([2]u64, enc.row_cut);
         env.freeSlice(u32, enc.row_done);
         env.freeSlice(i32, enc.row_qps);
         env.freeSlice(i8, enc.qps);
@@ -706,18 +713,36 @@ pub const Encoder = struct {
     }
 
     /// `picture` taken to be coded next: its kind decided - an IDR
-    /// picture first and every `gop` pictures, a P picture between - and
-    /// its QP, and both said in `slice` for the header writer. `picture`
-    /// is the encoder's size, 8 bits deep, NV12 or I420; it is copied.
+    /// picture first, where the scene changes (SceneCut, on the rows'
+    /// measures) and `gop` pictures after the last, a P picture between
+    /// - and its QP, and both said in `slice` for the header writer.
+    /// `picture` is the encoder's size, 8 bits deep, NV12 or I420; it is
+    /// copied.
     pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
         if (picture.depth != 8) return error.Unsupported;
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
-        const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
-        enc.eachRow(if (kind == .idr) .measure_i else .measure_p);
+        const due = !enc.coded_any or enc.since_idr >= enc.gop;
+        enc.eachRow(if (due) .measure_i else .measure_p);
         var complexity: u64 = 0;
         for (enc.row_complexity) |row_complexity| complexity += row_complexity;
-        const qp = enc.veb.RatePicture(&enc.control, complexity, if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER, enc.width_mbs * enc.height_mbs, enc.height_mbs);
+        // A P picture that starts a new scene is coded as an IDR picture.
+        var key_complexity: u64 = 0;
+        var difference: u64 = 0;
+        if (!due) {
+            for (enc.row_cut) |row_cut| {
+                key_complexity += row_cut[0];
+                difference += row_cut[1];
+            }
+        }
+        const cut = !due and enc.veb.SceneCut(key_complexity, complexity, difference);
+        if (cut) {
+            for (enc.row_complexity, enc.row_cut) |*row_complexity, row_cut| row_complexity.* = row_cut[0];
+            complexity = key_complexity;
+        }
+        const kind: Kind = if (due or cut) .idr else .p;
+        const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER;
+        const qp = enc.veb.RatePicture(&enc.control, complexity, rate_kind, enc.width_mbs * enc.height_mbs, enc.height_mbs);
         const frame_num: u32 = if (kind == .idr) 0 else enc.frame_num;
         enc.slice = .{
             .nal_kind = if (kind == .idr) 5 else 1,
@@ -1341,8 +1366,12 @@ pub const Encoder = struct {
             const row = @atomicRmw(u32, &enc.row_next, .Add, 1, .monotonic);
             if (row >= enc.height_mbs) return;
             switch (enc.row_work) {
-                .measure_i => enc.row_complexity[row] = enc.measureRow(row, .idr),
-                .measure_p => enc.row_complexity[row] = enc.measureRow(row, .p),
+                .measure_i => enc.row_complexity[row] = enc.measureRow(row, .idr)[0],
+                .measure_p => {
+                    const measured = enc.measureRow(row, .p);
+                    enc.row_complexity[row] = measured[0];
+                    enc.row_cut[row] = .{ measured[1], measured[2] };
+                },
                 .fill_whole => enc.reference.fillWhole(plane, row),
                 .fill_half => enc.reference.fillHalf(row, lane.half_rows),
                 .filter => {
@@ -1373,12 +1402,15 @@ pub const Encoder = struct {
     /// rate control weighs: each macroblock's SATD against its own mean -
     /// what an intra prediction leaves at worst - and for a P picture also
     /// against the reference at no motion and at the motion the
-    /// macroblock there had, the least of them.
-    fn measureRow(enc: *const Encoder, mb_y: usize, kind: Kind) u64 {
+    /// macroblock there had, the least of them. For a P picture also the
+    /// row as an IDR picture's, and against the reference alone.
+    fn measureRow(enc: *const Encoder, mb_y: usize, kind: Kind) [3]u64 {
         const stride = enc.source.stride[0];
         const before = enc.slice_id;
         {
+            var key_total: u64 = 0;
             var row_total: u64 = 0;
+            var difference: u64 = 0;
             for (0..enc.width_mbs) |mb_x| {
                 const source = enc.source.planes[0] + mb_y * 16 * stride + mb_x * 16;
                 var sum: u32 = 0;
@@ -1387,7 +1419,9 @@ pub const Encoder = struct {
                 }
                 const flat: [16 * 16]u8 = @splat(@intCast((sum + 128) >> 8));
                 var least = enc.veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, &flat, 16, 16, 16);
+                key_total += least;
                 if (kind == .p) {
+                    var predicted: u32 = 0xFFFF_FFFF;
                     const x: i32 = @intCast(mb_x * 16);
                     const y: i32 = @intCast(mb_y * 16);
                     var vectors: [2][2]i32 = .{ .{ 0, 0 }, .{ 0, 0 } };
@@ -1395,12 +1429,14 @@ pub const Encoder = struct {
                     if (info.slice == before and info.flags & common.F_INTRA == 0) vectors[1] = .{ (info.mv[0][0][0] + 2) >> 2, (info.mv[0][0][1] + 2) >> 2 };
                     for (vectors) |vector| {
                         const samples = enc.reference.block16(x + vector[0], y + vector[1]);
-                        least = @min(least, enc.veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, samples, enc.reference.stride, 16, 16));
+                        predicted = @min(predicted, enc.veb.BlockDistortion(ve.VEDIST_SATD4, source, stride, samples, enc.reference.stride, 16, 16));
                     }
+                    least = @min(least, predicted);
+                    difference += predicted;
                 }
                 row_total += least;
             }
-            return row_total;
+            return .{ row_total, key_total, difference };
         }
     }
 

@@ -27,6 +27,8 @@ const RateRecount = @import("rate/raterecount.zig").RateRecount;
 const StepIndex = @import("rate/stepindex.zig").StepIndex;
 const MotionSearch = @import("motion/motionsearch.zig").MotionSearch;
 const CabacBinCosts = @import("cabac/cabacbincosts.zig").CabacBinCosts;
+const SceneCut = @import("rate/scenecut.zig").SceneCut;
+const PictureCut = @import("rate/picturecut.zig").PictureCut;
 
 /// videoencode.library's interface, as the SDK generates it from
 /// sdk/fd/videoencode_lib.fd.
@@ -66,6 +68,8 @@ const contract_files = [_][]const u8{
     @embedFile("rate/stepindex.zig"),
     @embedFile("motion/motionsearch.zig"),
     @embedFile("cabac/cabacbincosts.zig"),
+    @embedFile("rate/scenecut.zig"),
+    @embedFile("rate/picturecut.zig"),
 };
 
 fn lvoBlockDistortion(base: *VideoEncodeBase, metric: u32, source: [*]const u8, source_stride: usize, prediction: [*]const u8, prediction_stride: usize, width: u32, height: u32) callconv(.c) u32 {
@@ -113,6 +117,12 @@ fn lvoMotionSearch(base: *VideoEncodeBase, search: *const ve.VeMotionSearch, fou
 fn lvoCabacBinCosts(base: *VideoEncodeBase, model: u32, one_bit: u32, costs: *[128]u32) callconv(.c) void {
     CabacBinCosts(base, model, one_bit, costs);
 }
+fn lvoSceneCut(base: *VideoEncodeBase, key_complexity: u64, inter_complexity: u64, difference: u64) callconv(.c) bool {
+    return SceneCut(base, key_complexity, inter_complexity, difference);
+}
+fn lvoPictureCut(base: *VideoEncodeBase, source: [*]const u8, source_stride: usize, reference: [*]const u8, reference_stride: usize, width: u32, height: u32) callconv(.c) bool {
+    return PictureCut(base, source, source_stride, reference, reference_stride, width, height);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -136,6 +146,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoStepIndex),
     vec(lvoMotionSearch),
     vec(lvoCabacBinCosts),
+    vec(lvoSceneCut),
+    vec(lvoPictureCut),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

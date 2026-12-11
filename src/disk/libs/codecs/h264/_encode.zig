@@ -6,8 +6,9 @@
 //!
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
 //! options: a constant QP, a quality made a QP, or an average bit rate
-//! with its buffer; a key picture every `key_interval` pictures, ten
-//! seconds' worth by default and at most 250.
+//! with its buffer; a key picture where the scene changes and at least
+//! every `key_interval` pictures, ten seconds' worth by default and at
+//! most 250.
 //!
 //! **The profile** (`profileOf`) is coded as it is asked for: 66 as
 //! Constrained Baseline - CAVLC, 4x4 transforms -, 77 as Main - CABAC -,

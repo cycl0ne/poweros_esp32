@@ -368,11 +368,14 @@ an average bit rate (`VCA_BitRate`, with `VCA_BufferBits` for the
 buffer a player holds, a second's worth without), a quality from 1 to
 100 (`VCA_Quality`), or a quantiser kept for every picture (`VCA_QP`, 0
 to 51, 23 without any of them) - the first of these the tags have.
-`VCA_KeyInterval` puts a key picture every so many frames - every ten
-seconds without, 250 frames at most, which is where an MP4's fragments
-and a Matroska file's clusters start. media.library's `MDA_Kind` -
-`MEDIA_MKV` for Matroska - and its tags of the file, `MDA_Title` and
-the rest, are handed on to `OpenMediaWriter` as they are.
+`VCA_KeyInterval` puts a key picture at least every so many frames -
+every ten seconds without, 250 frames at most -, and h264.vcodec,
+hevc.vcodec and av1.vcodec put one where the scene changes too
+(`SceneCut`, below), counting the interval from it; the key pictures
+are where an MP4's fragments and a Matroska file's clusters start.
+media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska - and its tags of
+the file, `MDA_Title` and the rest, are handed on to `OpenMediaWriter`
+as they are.
 
 `WriteVideoFrame` takes a frame as `DecodeVideoFrame` hands one out -
 NV12 or I420 in 8 bits, the film's size - and `WriteVideoPicture` a
@@ -402,9 +405,9 @@ one the chip does not take (larger than it codes, a rate it does not
 hold), chip.vcodec opens no encoder, and h264.vcodec encodes the film
 in software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
-pairs on the way - with a key picture every `VCA_KeyInterval` frames as
-h264.vcodec has them, and its packets are its pictures' units after
-their lengths, as the file holds them. On the AMD device it writes the
+pairs on the way - with a key picture every `VCA_KeyInterval` frames,
+and its packets are its pictures' units after their lengths, as the
+file holds them. On the AMD device it writes the
 stream's headers itself with videoparse.library from what the chip
 says it codes to - the rate and the colours in the sequence as
 h264.vcodec writes them - and the avcC from them; the VideoCore's
@@ -937,6 +940,25 @@ to make.
   picture as coded and `RateCoarser` makes it coarser to code it again;
   `RateCoded` tells the model what the picture took, `RateRecount` what
   was written beside it later.
+- **Scene cuts.** `SceneCut` says whether a picture starts a new scene
+  from three sums an encoder measures of it over 16x16 areas by
+  `VEDIST_SATD4` - against each area's own mean, against the reference,
+  and the less of the two -: a cut is a picture the reference predicts
+  hardly better than the means do (the less at least 0.985 of the
+  means') and lies further from than noise would (twice the means' or
+  more). `PictureCut` measures the sums itself from the picture's and
+  the reference's brightness, for an encoder whose own measure is
+  another (hevc.vcodec and av1.vcodec); h264.vcodec hands over its own,
+  measured on its lanes. The encoder codes a cut as a key picture and
+  gives `RatePicture` `VERATE_CUT`: the inter pictures' running
+  complexity, and the bound on how far their quantiser moves, start
+  afresh with the new scene, and what a complexity costs is kept. A
+  busy scene after a still one is so coded at the quantiser its own
+  pictures need: held to the still scene's, three QPs a picture, its
+  first pictures would empty the buffer and starve those after them.
+  Under a constant quantiser a cut costs about what it would as an
+  inter picture - its areas are coded intra either way - and gives a
+  player a place to start.
 - **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
   block and the reference's planes, the vectors to start from, stages
   of points weighed round the best so far - a hexagon, a diamond, a

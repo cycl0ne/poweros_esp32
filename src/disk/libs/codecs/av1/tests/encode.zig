@@ -6,8 +6,8 @@
 //! back and the module's decoder decodes. Each frame decoded is the
 //! encoder's reconstruction byte for byte; and the quality and the sizes
 //! are what the cases say: key frames alone, `rows.h264`'s pictures as
-//! inter frames against key frames alone, and ten seconds of them at an
-//! average bit rate.
+//! inter frames against key frames alone, a cut coded as a key frame,
+//! and ten seconds of them at an average bit rate.
 //!
 //! qindexes 56, 107 and 150 have the quantiser steps of H.264's QPs 22,
 //! 28 and 34 (the AC step over 8 against 0.625 times 2 to the QP over
@@ -367,6 +367,33 @@ fn sequence(real: []const Picture, count: usize) ![]Picture {
         at = if (forward) at + 1 else at - 1;
     }
     return frames;
+}
+
+test "a cut is coded as a key frame, the same picture after it and half a picture new as inter frames; decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |e| std.debug.panic("down: {}", .{e});
+    const vpb = rig.vpb;
+    var made: [4]Picture = undefined;
+    made[0] = try pictures.madeUp(.edges, 96, 64, 2);
+    defer made[0].free();
+    made[1] = try pictures.madeUp(.gradient, 96, 64, 1);
+    defer made[1].free();
+    made[2] = try pictures.madeUp(.gradient, 96, 64, 1);
+    defer made[2].free();
+    // The gradient's upper half over a grey lower half.
+    made[3] = try Picture.make(96, 64);
+    defer made[3].free();
+    for (0..3) |plane| {
+        const split = made[3].widthOf(plane) * (made[3].heightOf(plane) / 2);
+        @memcpy(made[3].planes[plane][0..split], made[1].planes[plane][0..split]);
+        @memset(made[3].planes[plane][split..], 128);
+    }
+    var coded = try codeWith(vpb, &made, .{ .width = 96, .height = 64, .qindex = 107 });
+    defer coded.free();
+    try decodeAll(vpb, &coded, 96, 64);
+    const kinds = [_]av1.EncoderKind{ .key, .key, .inter, .inter };
+    for (coded.frames, kinds) |frame, kind| try testing.expectEqual(kind, frame.kind);
 }
 
 test "an average bit rate over ten seconds lands within 3%, the buffer neither dry nor full; decoded as reconstructed" {

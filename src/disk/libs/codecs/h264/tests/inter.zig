@@ -5,8 +5,9 @@
 //! reconstructed it: a smooth picture moved by whole, half and quarter
 //! samples, whose macroblocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to P_Skip alone; a cut to another
-//! picture, coded intra in a P slice, and noise at QP 0, coded I_PCM in
-//! one; `rows.h264`'s pictures as P pictures against IDR pictures alone;
+//! picture, coded as an IDR picture, half a picture new, coded intra in
+//! a P slice, and noise at QP 0, coded I_PCM in one; `rows.h264`'s
+//! pictures as P pictures against IDR pictures alone;
 //! a GOP's IDR pictures and frame_num; and the same stream from one lane
 //! and from several, at every speed.
 
@@ -195,7 +196,7 @@ fn stillPictures(vpb: *VideoParseBase, still: *const Frame, profile: h264.Encode
     try run.check(vpb, width, height);
 }
 
-test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in one" {
+test "a cut codes an IDR picture, half a picture new intra macroblocks in a P slice; noise at QP 0 codes I_PCM in one" {
     var rig: clip.Rig = .{};
     try rig.up();
     defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
@@ -203,18 +204,32 @@ test "a cut codes intra macroblocks in a P slice; noise at QP 0 codes I_PCM in o
     {
         const width = 96;
         const height = 64;
-        const before = try encode.madeUp(.gradient, width, height, 1);
+        const before = try encode.madeUp(.edges, width, height, 2);
         defer before.free();
-        const after = try encode.madeUp(.edges, width, height, 2);
+        const after = try encode.madeUp(.gradient, width, height, 1);
         defer after.free();
+        // `before`'s upper half over `after`'s lower half.
+        const half = try encode.Frame.make(width, height);
+        defer half.free();
+        for (0..3) |plane| {
+            const split = half.widthOf(plane) * (half.heightOf(plane) / 2);
+            @memcpy(half.planes[plane][0..split], before.planes[plane][0..split]);
+            @memcpy(half.planes[plane][split..], after.planes[plane][split..]);
+        }
         for ([_]h264.EncoderProfile{ .baseline, .main, .high }) |profile| {
-            var run = try Run.start(.{ .width = width, .height = height, .qp = 28, .profile = profile }, 2, testEnv(&ctx));
-            defer run.stop();
-            _ = try run.add(&before);
-            const made = try run.add(&after);
+            const options: h264.EncoderOptions = .{ .width = width, .height = height, .qp = 28, .profile = profile };
+            var cut = try Run.start(options, 2, testEnv(&ctx));
+            defer cut.stop();
+            _ = try cut.add(&before);
+            try testing.expectEqual(h264.EncoderKind.idr, (try cut.add(&after)).kind);
+            try cut.check(rig.vpb, width, height);
+            var part = try Run.start(options, 2, testEnv(&ctx));
+            defer part.stop();
+            _ = try part.add(&before);
+            const made = try part.add(&half);
             try testing.expectEqual(h264.EncoderKind.p, made.kind);
-            try testing.expect(made.intra * 2 > (width / 16) * (height / 16));
-            try run.check(rig.vpb, width, height);
+            try testing.expect(made.intra * 3 >= (width / 16) * (height / 16));
+            try part.check(rig.vpb, width, height);
         }
     }
     {

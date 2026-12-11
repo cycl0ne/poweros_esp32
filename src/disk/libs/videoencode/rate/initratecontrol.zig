@@ -65,17 +65,18 @@ const VideoEncodeBase = @import("../videoencode_base.zig").VideoEncodeBase;
 /// to it. `settings.steps` must stay as long as the control is used.
 ///
 /// NOTES:
-/// The calls to come: RatePicture before a picture is coded, RateRow
-/// after each row of it with `VERATEF_ROWS`, RateFits and RateCoarser
-/// when it is coded again, RateCoded after it, RateRecount when its bits
-/// turn out other than told.
+/// The calls to come: SceneCut or PictureCut where a picture's kind is
+/// decided, RatePicture before it is coded, RateRow after each row of
+/// it with `VERATEF_ROWS`, RateFits and RateCoarser when it is coded
+/// again, RateCoded after it, RateRecount when its bits turn out other
+/// than told.
 ///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
 /// `RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
-/// `RateRecount`, `QpStep`
+/// `RateRecount`, `QpStep`, `SceneCut`, `PictureCut`
 ///
 /// EXAMPLES:
 /// ```zig

@@ -16,6 +16,7 @@ Generated from the source by `./zig build autodoc`.
 - [CandidateDistortions](#candidatedistortions) - Measures one block against a set of candidate predictions.
 - [InitRateControl](#initratecontrol) - Sets up the control that chooses each picture's quantiser.
 - [MotionSearch](#motionsearch) - Searches the vector that predicts a block for the least cost.
+- [PictureCut](#picturecut) - Whether a picture starts a new scene after the picture before it.
 - [QpLambda](#qplambda) - The multiplier that turns bits into distortion at a QP.
 - [QpStep](#qpstep) - The quantiser's step of a QP.
 - [RateCoarser](#ratecoarser) - Makes the picture's quantiser coarser for another try.
@@ -24,6 +25,7 @@ Generated from the source by `./zig build autodoc`.
 - [RatePicture](#ratepicture) - Chooses the quantiser of a picture about to be coded.
 - [RateRecount](#raterecount) - Counts bits a picture took beyond what RateCoded was told.
 - [RateRow](#raterow) - Chooses the quantiser of the next row of a picture being coded.
+- [SceneCut](#scenecut) - Whether a picture starts a new scene.
 - [StepIndex](#stepindex) - Finds the quantiser whose step is nearest the one wanted.
 
 ## BlockDistortion
@@ -370,10 +372,11 @@ to it. `settings.steps` must stay as long as the control is used.
 
 **NOTES**
 
-The calls to come: RatePicture before a picture is coded, RateRow
-after each row of it with `VERATEF_ROWS`, RateFits and RateCoarser
-when it is coded again, RateCoded after it, RateRecount when its bits
-turn out other than told.
+The calls to come: SceneCut or PictureCut where a picture's kind is
+decided, RatePicture before it is coded, RateRow after each row of
+it with `VERATEF_ROWS`, RateFits and RateCoarser when it is coded
+again, RateCoded after it, RateRecount when its bits turn out other
+than told.
 
 **BUGS**
 
@@ -382,7 +385,7 @@ None known.
 **SEE ALSO**
 
 `RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
-`RateRecount`, `QpStep`
+`RateRecount`, `QpStep`, `SceneCut`, `PictureCut`
 
 **EXAMPLES**
 
@@ -505,6 +508,75 @@ const fine = [_]videoencode.VeMotionStage{
 };
 var found: videoencode.VeMotionFound = .{};
 veb.MotionSearch(&.{ ...the block, &stages, &fine... }, &found);
+```
+
+## PictureCut
+
+Whether a picture starts a new scene after the picture before it.
+
+**SYNOPSIS**
+
+```zig
+fn PictureCut(base: *VideoEncodeBase, source: [*]const u8, source_stride: usize, reference: [*]const u8, reference_stride: usize, width: u32, height: u32) bool
+```
+
+**SINCE**
+
+1.1. LVO -84.
+
+**INPUTS**
+
+- `source`, `source_stride` - the picture's brightness, a sample a
+  byte, rows `source_stride` bytes apart.
+- `reference`, `reference_stride` - the brightness of the picture it
+  would be predicted from, as the encoder reconstructed it.
+- `width`, `height` - the samples of both to weigh.
+
+**RESULT**
+
+SceneCut's answer: true where the picture is to be coded as a key
+picture, the rate control told `VERATE_CUT`.
+
+**BEHAVIOR**
+
+Each 16x16 area wholly inside `width` x `height` is measured by
+`VEDIST_SATD4` against its own mean - its key complexity - and
+against the same area of `reference` - its difference -, the less of
+the two its inter complexity; the sums go to SceneCut. An area cut
+by the right or the bottom edge is left out.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no: it measures a whole picture.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept; both pictures are only read.
+
+**NOTES**
+
+It costs two 16x16 SATDs an area, some sixteen thousand on a 1080p
+picture, and runs on the caller's core. An encoder that measures its
+pictures this way already - by 16x16 areas and `VEDIST_SATD4` -
+hands its own sums to SceneCut instead.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SceneCut`, `BlockDistortion`, `RatePicture`
+
+**EXAMPLES**
+
+```zig
+const due = since_key >= gop;
+const cut = !due and veb.PictureCut(source.planes[0], source.stride[0], reference.planes[0], reference.stride[0], width, height);
+const kind = if (cut) videoencode.VERATE_CUT else if (due) videoencode.VERATE_KEY else videoencode.VERATE_INTER;
 ```
 
 ## QpLambda
@@ -826,8 +898,10 @@ fn RatePicture(base: *VideoEncodeBase, control: *VeRateControl, complexity: u64,
 
 - `control` - from InitRateControl.
 - `complexity` - what the encoder measured of the picture: the SATD
-  of its cheapest simple prediction.
-- `kind` - `VERATE_KEY` or `VERATE_INTER`.
+  of its cheapest simple prediction - for a key picture without the
+  reference's.
+- `kind` - `VERATE_KEY`, `VERATE_INTER`, or `VERATE_CUT` (since
+  1.1) for a key picture where the scene changes (SceneCut).
 - `units` - the units `least_complexity` counts: 16x16 areas, 8x8
   blocks, as the codec chose.
 - `rows` - the rows RateRow is asked after.
@@ -856,6 +930,16 @@ busy picture takes more bits and a coarser step both. Then:
   tenth of it, and none so little that it would be full;
 - the quantiser is held within `settings.least` and `settings.most`.
 
+**A cut** (`VERATE_CUT`) is a key picture that ends the scene before
+it as well: the inter pictures' running complexity is dropped - the
+first inter picture after the cut sets it afresh, as at the stream's
+start - and that picture's quantiser is not held to the last inter
+picture's. The scene before says nothing of the one after: held to a
+still scene's fine quantiser, three QPs a picture, the busy pictures
+after a cut would take the buffer in a few pictures and starve those
+after them. The coefficients the model learned are kept: they say
+what a picture's complexity costs, whatever its scene.
+
 **CONTEXT**
 
 - Waits: no.
@@ -878,7 +962,7 @@ None known.
 
 **SEE ALSO**
 
-`InitRateControl`, `RateRow`, `RateCoded`
+`InitRateControl`, `RateRow`, `RateCoded`, `SceneCut`
 
 **EXAMPLES**
 
@@ -1008,6 +1092,96 @@ None known.
 
 ```zig
 row_qp = veb.RateRow(&enc.control, complexity_done, bits_so_far, row);
+```
+
+## SceneCut
+
+Whether a picture starts a new scene.
+
+**SYNOPSIS**
+
+```zig
+fn SceneCut(base: *VideoEncodeBase, key_complexity: u64, inter_complexity: u64, difference: u64) bool
+```
+
+**SINCE**
+
+1.1. LVO -80.
+
+**INPUTS**
+
+- `key_complexity` - the picture's brightness measured as a key
+  picture: the SATD of each 16x16 area against its own mean, summed.
+- `difference` - the SATD of each area against the reference's
+  prediction - the area unmoved, or moved as the encoder has reason
+  to expect -, summed.
+- `inter_complexity` - of each area the less of the two, summed.
+
+All three by `VEDIST_SATD4`, without `least_complexity`: the bounds
+below were found by that measure (PictureCut's).
+
+**RESULT**
+
+True where the picture starts a new scene: the encoder codes it as a
+key picture and tells RatePicture `VERATE_CUT`. False where it is
+coded as an inter picture, and for a picture with no detail at all
+(`key_complexity` 0).
+
+**BEHAVIOR**
+
+A picture is a cut where its reference predicts it hardly better
+than its own areas' means do - `inter_complexity` at least 0.985 of
+`key_complexity` - and where it differs from the reference by more
+than noise does: `difference` at least twice `key_complexity`. The
+first says an inter picture would cost about as much as a key
+picture, so the key picture costs little more and gives a player a
+place to start. The second keeps a still picture of grain or noise -
+whose means predict it as well as its reference does, while it lies
+some 1.4 times its key complexity from the reference - an inter
+picture.
+
+Measured on a 1080p film and two 720p clips, each cut came out at
+0.988 to 1.0 and 2.5 to 22 times; the busiest pictures that are not
+cuts at up to 0.982 - those of them at 0.97 or more below 2 times -,
+and coded as inter pictures they took a third fewer bits than as key
+pictures.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or kept.
+
+**NOTES**
+
+The interval between key pictures is the encoder's to keep: it asks
+SceneCut of a picture that is not due to be a key picture anyway,
+and counts the interval from the last key picture, cut or not.
+
+**BUGS**
+
+A picture lit very differently all over from the last - a flash, a
+fade of a few pictures - may be taken for a cut: the means leave the
+light out, the reference does not. The made-up pictures of the tests,
+24 levels of 255 brighter than the last, came out at 1.0 and 1.7
+times; at 4 levels brighter at 0.57 and 0.57.
+
+**SEE ALSO**
+
+`PictureCut`, `RatePicture`, `InitRateControl`
+
+**EXAMPLES**
+
+```zig
+// The sums of the encoder's own measure, by 16x16 areas.
+const cut = !due and veb.SceneCut(key_complexity, complexity, difference);
+const kind = if (cut) videoencode.VERATE_CUT else if (due) videoencode.VERATE_KEY else videoencode.VERATE_INTER;
+const qp = veb.RatePicture(&control, if (cut) key_complexity else complexity, kind, units, rows);
 ```
 
 ## StepIndex

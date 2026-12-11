@@ -9,8 +9,9 @@
 //! quantiser step is that QP's (22 is qindex 56, 28 is 107, 34 is 150),
 //! so that a QP asks for the same quality of either codec; a quality from
 //! 1 to 100 is made a QP as h264.vcodec makes it, and an average bit rate
-//! is met with its buffer. A key frame comes every `key_interval`
-//! frames, ten seconds' worth by default and at most 250. The presets
+//! is met with its buffer. A key frame comes where the scene changes
+//! and at least every `key_interval` frames, ten seconds' worth by
+//! default and at most 250. The presets
 //! are the encoder's: the fastest two its fast one, the slowest its slow
 //! one. The encoder says what the stream is - Main, 4:2:0 in 8 bits, its
 //! level - and the sequence written is that with the level raised to the

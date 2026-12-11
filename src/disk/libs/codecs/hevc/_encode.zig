@@ -7,8 +7,9 @@
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
 //! options: a constant QP, a quality made a QP, or an average bit rate
 //! with its buffer - one of a quarter of a second or less met row by
-//! row -; an IDR picture every `key_interval` pictures, ten seconds'
-//! worth by default and at most 250; the preset - the fastest two the
+//! row -; an IDR picture where the scene changes and at least every
+//! `key_interval` pictures, ten seconds' worth by default and at most
+//! 250; the preset - the fastest two the
 //! encoder's fast one, medium its medium, the slowest its slow; Main as
 //! the profile, which is what the encoder codes. The encoder has no
 //! lanes to spread a picture over - it codes on the caller's task - so

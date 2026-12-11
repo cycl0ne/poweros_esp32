@@ -18,3 +18,9 @@ pub const VideoEncodeBase = extern struct {
 pub fn videoEncodeBase(lib: *exec.Library) *VideoEncodeBase {
     return @fieldParentPtr("lib", lib);
 }
+
+/// The library as its own calls see it: its calls through its jump
+/// table.
+pub fn interface(base: *VideoEncodeBase) *sdk.interface.videoencode.VideoEncodeBase {
+    return @ptrCast(base);
+}

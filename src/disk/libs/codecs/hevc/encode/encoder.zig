@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The H.265 encoder: pictures in, each coded as one slice segment of
-//! CABAC - an IDR picture every `gop` pictures, P pictures predicted from
-//! the picture before between them - its RBSP out; and the picture a
-//! decoder makes of it kept, filtered, as the next one's reference.
+//! CABAC - an IDR picture where the scene changes and `gop` pictures
+//! after the last, P pictures predicted from the picture before between
+//! them - its RBSP out; and the picture a decoder makes of it kept,
+//! filtered, as the next one's reference.
 //!
 //! **What the stream says** is in `vps`, `sps`, `pps` and `slice`, the
 //! structures videoparse.library reads and writes: Main profile, 4:2:0
@@ -100,7 +101,8 @@ pub const Options = struct {
     height: u32,
     /// Constant QP's QP, 0 to 51; the first picture's under `average`.
     qp: u8 = 26,
-    /// An IDR picture every `gop` pictures: 1 makes every picture one.
+    /// An IDR picture at least every `gop` pictures, and where the scene
+    /// changes: 1 makes every picture one.
     gop: u32 = 250,
     /// Pictures a second, `rate_num / rate_den`.
     rate_num: u32 = 25,
@@ -424,18 +426,23 @@ pub const Encoder = struct {
         return .{ enc.control.least_fill, enc.control.most_fill };
     }
 
-    /// `picture` taken to be coded next: its kind - an IDR picture first
-    /// and every `gop` pictures, a P picture between - its QP and its
-    /// order count decided and said in `slice`. `picture` is the
-    /// encoder's size, 8 bits deep, NV12 or I420; it is copied.
+    /// `picture` taken to be coded next: its kind - an IDR picture first,
+    /// where the scene changes (PictureCut) and `gop` pictures after the
+    /// last, a P picture between - its QP and its order count decided
+    /// and said in `slice`. `picture` is the encoder's size, 8 bits deep,
+    /// NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, frame: *const rtg.RtgYuv) Error!Plan {
         if (frame.depth != 8) return error.Unsupported;
         if (frame.layout != rtg.RTGYUV_NV12 and frame.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(frame);
-        const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
+        const due = !enc.coded_any or enc.since_idr >= enc.gop;
+        const reference = &enc.stores[enc.current ^ 1];
+        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.sps.width, enc.sps.height);
+        const kind: Kind = if (due or cut) .idr else .p;
         const complexity = enc.measure(kind);
+        const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER;
         const areas = ((enc.sps.width + 15) / 16) * ((enc.sps.height + 15) / 16);
-        const qp = enc.veb.RatePicture(&enc.control, complexity, if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER, areas, enc.sps.heightCtbs());
+        const qp = enc.veb.RatePicture(&enc.control, complexity, rate_kind, areas, enc.sps.heightCtbs());
         const poc: u32 = if (kind == .idr) 0 else enc.poc;
         enc.slice = .{
             .nal_type = @intCast(if (kind == .idr) hevc.HEVC_NAL_IDR_N_LP else hevc.HEVC_NAL_TRAIL_R),

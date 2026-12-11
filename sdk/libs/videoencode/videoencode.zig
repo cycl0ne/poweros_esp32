@@ -25,6 +25,12 @@
 //! `coeff[kind] * complexity / step`, the coefficient learned from each
 //! picture coded. See InitRateControl's autodoc.
 //!
+//! **A scene cut** (`SceneCut`, `PictureCut`) is a picture its reference
+//! predicts hardly better than its own areas' means do, and lies further
+//! from than noise would: the encoder codes it as a key picture and
+//! tells the rate control `VERATE_CUT`, which starts the new scene's
+//! inter pictures afresh.
+//!
 //! **The motion search** (`MotionSearch`) finds a block's vector into a
 //! reference picture: whole samples first by SAD, from the starting
 //! vectors given and in the stages of points given; then the fractions
@@ -77,6 +83,9 @@ pub const VERATE_TABLE: u32 = 1;
 pub const VERATE_KEY: u32 = 0;
 /// A picture predicted from another.
 pub const VERATE_INTER: u32 = 1;
+/// A key picture where the scene changes (`SceneCut`): what was learned
+/// of the inter pictures before it says nothing of those after it.
+pub const VERATE_CUT: u32 = 2;
 
 /// Under an average bit rate the QP of a picture moves from row to row
 /// (`RateRow`).
@@ -142,7 +151,7 @@ pub const VeRateControl = extern struct {
     /// and the bits it is expected to take at its quantiser.
     complexity: f64 align(4),
     expected: f64 align(4),
-    /// VERATE_KEY or VERATE_INTER.
+    /// VERATE_KEY, VERATE_INTER or VERATE_CUT.
     kind: u32,
     /// The picture's quantiser, and the quantiser of its next row.
     quantiser: i32,

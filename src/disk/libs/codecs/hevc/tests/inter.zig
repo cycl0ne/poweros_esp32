@@ -4,7 +4,8 @@
 //! reconstructed it: a smooth picture moved by whole, half and quarter
 //! samples, whose prediction blocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to skipped units alone; a cut to
-//! another picture, coded intra in a P slice; the H.264 test clip's
+//! another picture, coded as an IDR picture, and half a picture new,
+//! coded intra in a P slice; the H.264 test clip's
 //! pictures as P pictures against IDR pictures alone; and a GOP's IDR
 //! pictures. With `-Dhevc-dump` the clip's two streams are written too
 //! (encode.zig's `dump`).
@@ -187,24 +188,37 @@ test "a still picture: its P pictures come down to skipped units alone" {
     try run.check(width, height);
 }
 
-test "a cut codes intra units in a P slice" {
+test "a cut codes an IDR picture, half a picture new intra units in a P slice" {
     var rig: clip.Rig = .{};
     try rig.up();
     defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
     var ctx: u8 = 0;
     const width = 96;
     const height = 64;
-    const before = try encode.madeUp(.gradient, width, height, 1);
+    const before = try encode.madeUp(.edges, width, height, 2);
     defer before.free();
-    const after = try encode.madeUp(.edges, width, height, 2);
+    const after = try encode.madeUp(.gradient, width, height, 1);
     defer after.free();
-    var run = try Run.start(rig.vpb, .{ .width = width, .height = height, .qp = 28 }, 2, testEnv(&ctx));
-    defer run.stop();
-    _ = try run.add(&before);
-    const made = try run.add(&after);
+    // `before`'s upper half over `after`'s lower half.
+    const half = try Frame.make(width, height);
+    defer half.free();
+    for (0..3) |plane| {
+        const split = half.widthOf(plane) * (half.heightOf(plane) / 2);
+        @memcpy(half.planes[plane][0..split], before.planes[plane][0..split]);
+        @memcpy(half.planes[plane][split..], after.planes[plane][split..]);
+    }
+    var cut = try Run.start(rig.vpb, .{ .width = width, .height = height, .qp = 28 }, 2, testEnv(&ctx));
+    defer cut.stop();
+    _ = try cut.add(&before);
+    try testing.expectEqual(hevc.EncoderKind.idr, (try cut.add(&after)).kind);
+    try cut.check(width, height);
+    var part = try Run.start(rig.vpb, .{ .width = width, .height = height, .qp = 28 }, 2, testEnv(&ctx));
+    defer part.stop();
+    _ = try part.add(&before);
+    const made = try part.add(&half);
     try testing.expectEqual(hevc.EncoderKind.p, made.kind);
-    try testing.expect(made.intra > made.inter + made.skipped);
-    try run.check(width, height);
+    try testing.expect(made.intra > 0);
+    try part.check(width, height);
 }
 
 test "the clip's pictures as P pictures take fewer bits than as IDR pictures, at much the same PSNR; a GOP's IDR pictures" {

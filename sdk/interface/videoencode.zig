@@ -31,6 +31,8 @@ pub const LVO = struct {
     pub const StepIndex = libraries.lvo(16);
     pub const MotionSearch = libraries.lvo(17);
     pub const CabacBinCosts = libraries.lvo(18);
+    pub const SceneCut = libraries.lvo(19);
+    pub const PictureCut = libraries.lvo(20);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -51,6 +53,8 @@ pub const Fn = struct {
     pub const StepIndex = *const fn (*VideoEncodeBase, [*]const u16, u32, u32, f64) callconv(.c) u32;
     pub const MotionSearch = *const fn (*VideoEncodeBase, *const videoencode.VeMotionSearch, *videoencode.VeMotionFound) callconv(.c) void;
     pub const CabacBinCosts = *const fn (*VideoEncodeBase, u32, u32, *[128]u32) callconv(.c) void;
+    pub const SceneCut = *const fn (*VideoEncodeBase, u64, u64, u64) callconv(.c) bool;
+    pub const PictureCut = *const fn (*VideoEncodeBase, [*]const u8, usize, [*]const u8, usize, u32, u32) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -134,5 +138,15 @@ pub const VideoEncodeBase = opaque {
     /// What a CABAC bin costs by `context ^ bin` - an even index the most probable symbol, an odd one the least - by `model` (VECABAC_*), `one_bit` to a bit.
     pub fn CabacBinCosts(self: *VideoEncodeBase, model: u32, one_bit: u32, costs: *[128]u32) void {
         return libraries.call(self, LVO.CabacBinCosts, Fn.CabacBinCosts, .{ model, one_bit, costs });
+    }
+
+    /// Whether a picture measured `key_complexity` as a key picture, `inter_complexity` as an inter picture and `difference` against its reference alone starts a new scene.
+    pub fn SceneCut(self: *VideoEncodeBase, key_complexity: u64, inter_complexity: u64, difference: u64) bool {
+        return libraries.call(self, LVO.SceneCut, Fn.SceneCut, .{ key_complexity, inter_complexity, difference });
+    }
+
+    /// Whether the `width` x `height` brightness at `source` starts a new scene after the picture at `reference`, by SceneCut, measured over its 16x16 areas.
+    pub fn PictureCut(self: *VideoEncodeBase, source: [*]const u8, source_stride: usize, reference: [*]const u8, reference_stride: usize, width: u32, height: u32) bool {
+        return libraries.call(self, LVO.PictureCut, Fn.PictureCut, .{ source, source_stride, reference, reference_stride, width, height });
     }
 };

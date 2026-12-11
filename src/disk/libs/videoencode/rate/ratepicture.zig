@@ -19,8 +19,10 @@ const _rate = @import("_rate.zig");
 /// INPUTS:
 /// - `control` - from InitRateControl.
 /// - `complexity` - what the encoder measured of the picture: the SATD
-///   of its cheapest simple prediction.
-/// - `kind` - `VERATE_KEY` or `VERATE_INTER`.
+///   of its cheapest simple prediction - for a key picture without the
+///   reference's.
+/// - `kind` - `VERATE_KEY`, `VERATE_INTER`, or `VERATE_CUT` (since
+///   1.1) for a key picture where the scene changes (SceneCut).
 /// - `units` - the units `least_complexity` counts: 16x16 areas, 8x8
 ///   blocks, as the codec chose.
 /// - `rows` - the rows RateRow is asked after.
@@ -47,6 +49,16 @@ const _rate = @import("_rate.zig");
 ///   tenth of it, and none so little that it would be full;
 /// - the quantiser is held within `settings.least` and `settings.most`.
 ///
+/// **A cut** (`VERATE_CUT`) is a key picture that ends the scene before
+/// it as well: the inter pictures' running complexity is dropped - the
+/// first inter picture after the cut sets it afresh, as at the stream's
+/// start - and that picture's quantiser is not held to the last inter
+/// picture's. The scene before says nothing of the one after: held to a
+/// still scene's fine quantiser, three QPs a picture, the busy pictures
+/// after a cut would take the buffer in a few pictures and starve those
+/// after them. The coefficients the model learned are kept: they say
+/// what a picture's complexity costs, whatever its scene.
+///
 /// CONTEXT:
 /// - Waits: no.
 /// - Interrupts: yes.
@@ -64,7 +76,7 @@ const _rate = @import("_rate.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `InitRateControl`, `RateRow`, `RateCoded`
+/// `InitRateControl`, `RateRow`, `RateCoded`, `SceneCut`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -82,6 +94,12 @@ pub fn RatePicture(_: *VideoEncodeBase, control: *ve.VeRateControl, complexity: 
         return settings.quantiser;
     }
     const inter = kind == ve.VERATE_INTER;
+    if (kind == ve.VERATE_CUT) {
+        // A new scene: the inter pictures before it are no guide to the
+        // step of those after it, nor to how far it may move.
+        control.measured_inter = false;
+        control.have_inter = false;
+    }
     if (inter) {
         control.complexity_inter = if (control.measured_inter) control.complexity_inter * (1 - _rate.blur) + control.complexity * _rate.blur else control.complexity;
         control.measured_inter = true;

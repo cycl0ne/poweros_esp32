@@ -16,7 +16,10 @@ pub const LIBRARY_VERSION = 1;
 // 0: a block's distortion, lambda and the step of a QP, rate control,
 //    the motion search and CABAC's bin costs - what h264.vcodec,
 //    hevc.vcodec and av1.vcodec encode with.
-pub const LIBRARY_REVISION = 0;
+// 1: SceneCut and PictureCut, whether a picture starts a new scene;
+//    RatePicture's VERATE_CUT, after which the inter pictures start
+//    afresh.
+pub const LIBRARY_REVISION = 1;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
