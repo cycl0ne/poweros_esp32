@@ -29,8 +29,19 @@
 //! A vector is kept inside `Search.least` and `Search.most`, which hold
 //! a block within a macroblock of the picture's edge and the vertical
 //! range of the stream's level.
+//!
+//! The half samples are worked out for every picture a P picture follows,
+//! without a safe build's checks (common.checked): a strip of sixteen
+//! columns at a time down a band's rows, each row's whole samples read as
+//! two vectors of sixteen that the six taps along it are cut from - the
+//! machine's own extract of a window where it has one, NEON's EXT and
+//! SSSE3's PALIGNR - and b's unrounded values of the six rows j is
+//! filtered down from kept from one row to the next. The bands and strips
+//! are inside the planes (`bandRows`, `fillHalf`); b's and h's unrounded
+//! values lie within -2550 and 10710, 16 bits, j's within 32.
 
 const sdk = @import("sdk");
+const checked = @import("../common.zig").checked;
 const ve = sdk.videoencode;
 const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const inter = @import("../inter.zig");
@@ -138,31 +149,41 @@ pub const Reference = struct {
     }
 
     /// Band `band` of the half samples, from -margin to the picture's
-    /// width plus margin, sixteen at a time: once the whole samples of the
-    /// bands next to it are there.
+    /// width plus margin: a strip sixteen samples wide at a time, down the
+    /// band's rows, b's unrounded values of the six rows j is filtered
+    /// from carried from one row to the next. Once the whole samples of
+    /// the bands next to it are there.
     pub fn fillHalf(reference: *const Reference, band: u32) void {
+        // Unchecked: the strips and rows are inside the planes - from
+        // `margin` left of the picture to as far right, `bandRows`' rows,
+        // the taps three more each way, inside `whole_margin` -, the
+        // values inside their lanes (the file's header).
+        @setRuntimeSafety(checked);
         const stride = reference.stride;
         const whole_plane = reference.planes[0];
         const first_column: usize = whole_margin - margin;
         const span = @as(usize, @intCast(reference.width)) + 2 * margin;
         const first, const last = reference.bandRows(band, margin);
-        for (first..last) |row| {
-            var column = first_column;
-            while (column < first_column + span) : (column += 16) {
-                const at_whole = whole_plane + row * stride + column;
+        var column = first_column;
+        while (column < first_column + span) : (column += 16) {
+            const strip = whole_plane + column;
+            // b unrounded for the rows from two above the band's first to
+            // two below it; each row adds the one three below it.
+            var raws: [6]@Vector(16, i16) = undefined;
+            for (0..5) |above| raws[above + 1] = acrossRaw(strip + (first - 2 + above) * stride);
+            for (first..last) |row| {
+                inline for (0..5) |tap| raws[tap] = raws[tap + 1];
+                raws[5] = acrossRaw(strip + (row + 3) * stride);
+                const at_whole = strip + row * stride;
                 // b: six taps along the row.
-                const across_raw = tap6(i16, load16(at_whole - 2), load16(at_whole - 1), load16(at_whole), load16(at_whole + 1), load16(at_whole + 2), load16(at_whole + 3));
-                (reference.planes[1] + row * stride + column)[0..16].* = round5(across_raw);
+                (reference.planes[1] + row * stride + column)[0..16].* = round5(raws[2]);
                 // h: six taps down the column.
                 const down_raw = tap6(i16, load16(at_whole - 2 * stride), load16(at_whole - stride), load16(at_whole), load16(at_whole + stride), load16(at_whole + 2 * stride), load16(at_whole + 3 * stride));
                 (reference.planes[2] + row * stride + column)[0..16].* = round5(down_raw);
                 // j: six taps down b's unrounded values.
-                var raws: [6]@Vector(16, i32) = undefined;
-                inline for (0..6) |tap| {
-                    const above = at_whole - 2 * stride + tap * stride;
-                    raws[tap] = @intCast(tap6(i16, load16(above - 2), load16(above - 1), load16(above), load16(above + 1), load16(above + 2), load16(above + 3)));
-                }
-                const middle = tap6(i32, raws[0], raws[1], raws[2], raws[3], raws[4], raws[5]);
+                var wide: [6]@Vector(16, i32) = undefined;
+                inline for (0..6) |tap| wide[tap] = raws[tap];
+                const middle = tap6(i32, wide[0], wide[1], wide[2], wide[3], wide[4], wide[5]);
                 const rounded = (middle + @as(@Vector(16, i32), @splat(512))) >> @splat(10);
                 const middle_samples: @Vector(16, u8) = @intCast(@max(@as(@Vector(16, i32), @splat(0)), @min(@as(@Vector(16, i32), @splat(255)), rounded)));
                 (reference.planes[3] + row * stride + column)[0..16].* = middle_samples;
@@ -172,12 +193,40 @@ pub const Reference = struct {
 };
 
 inline fn load16(samples: [*]const u8) @Vector(16, i16) {
+    @setRuntimeSafety(checked);
     const bytes: @Vector(16, u8) = samples[0..16].*;
     return @intCast(bytes);
 }
 
+/// The sixteen samples `shift` (-8 to 8) right of the middle of `low` and
+/// `high`, two rows of sixteen side by side: a window cut from two loads,
+/// which the machine does in one instruction, where six loads of windows
+/// that overlap are taken apart into bytes.
+inline fn window(low: @Vector(16, u8), high: @Vector(16, u8), comptime shift: i32) @Vector(16, i16) {
+    @setRuntimeSafety(checked);
+    const mask = comptime blk: {
+        var made: [16]i32 = undefined;
+        for (0..16) |lane| {
+            const index = 8 + shift + @as(i32, @intCast(lane));
+            made[lane] = if (index < 16) index else ~(index - 16);
+        }
+        break :blk made;
+    };
+    return @intCast(@shuffle(u8, low, high, mask));
+}
+
+/// b's unrounded values of the sixteen samples from `at`: six taps
+/// along the row, from two left of each to three right.
+inline fn acrossRaw(at: [*]const u8) @Vector(16, i16) {
+    @setRuntimeSafety(checked);
+    const low: @Vector(16, u8) = (at - 8)[0..16].*;
+    const high: @Vector(16, u8) = (at + 8)[0..16].*;
+    return tap6(i16, window(low, high, -2), window(low, high, -1), window(low, high, 0), window(low, high, 1), window(low, high, 2), window(low, high, 3));
+}
+
 /// The six-tap filter of 8-241 on vectors.
 inline fn tap6(comptime T: type, a: @Vector(16, T), b: @Vector(16, T), c: @Vector(16, T), d: @Vector(16, T), e: @Vector(16, T), f: @Vector(16, T)) @Vector(16, T) {
+    @setRuntimeSafety(checked);
     const five: @Vector(16, T) = @splat(5);
     const twenty: @Vector(16, T) = @splat(20);
     return a - five * (b + e) + twenty * (c + d) + f;
@@ -185,6 +234,7 @@ inline fn tap6(comptime T: type, a: @Vector(16, T), b: @Vector(16, T), c: @Vecto
 
 /// A half sample from its unrounded value: (raw + 16) >> 5, clipped.
 inline fn round5(raw: @Vector(16, i16)) @Vector(16, u8) {
+    @setRuntimeSafety(checked);
     const shifted = (raw + @as(@Vector(16, i16), @splat(16))) >> @splat(5);
     return @intCast(@max(@as(@Vector(16, i16), @splat(0)), @min(@as(@Vector(16, i16), @splat(255)), shifted)));
 }
@@ -455,6 +505,72 @@ test "the reference's planes predict every quarter position as the decoder does,
                 const made, const stride = predict(&reference, &work, x, y, mv, size, size);
                 for (0..size) |row| {
                     for (0..size) |column| try testing.expectEqual(expected[row * most + column], made[row * stride + column]);
+                }
+            }
+        }
+    }
+}
+
+/// b, h and j of the picture `samples` at (x, y), as 8-241 to 8-247
+/// work them out a sample at a time, the picture's edge repeated.
+fn halfSample(samples: []const u8, width: i32, height: i32, which: usize, x: i32, y: i32) u8 {
+    const Sample = struct {
+        fn at(picture: []const u8, picture_width: i32, picture_height: i32, column: i32, row: i32) i32 {
+            const clamped_x: usize = @intCast(@max(0, @min(picture_width - 1, column)));
+            const clamped_y: usize = @intCast(@max(0, @min(picture_height - 1, row)));
+            return picture[clamped_y * @as(usize, @intCast(picture_width)) + clamped_x];
+        }
+        fn taps(values: [6]i32) i32 {
+            return values[0] - 5 * values[1] + 20 * values[2] + 20 * values[3] - 5 * values[4] + values[5];
+        }
+        fn across(picture: []const u8, picture_width: i32, picture_height: i32, column: i32, row: i32) i32 {
+            var values: [6]i32 = undefined;
+            for (0..6) |tap| values[tap] = at(picture, picture_width, picture_height, column - 2 + @as(i32, @intCast(tap)), row);
+            return taps(values);
+        }
+    };
+    const raw: i32 = switch (which) {
+        1 => Sample.across(samples, width, height, x, y),
+        2 => blk: {
+            var values: [6]i32 = undefined;
+            for (0..6) |tap| values[tap] = Sample.at(samples, width, height, x, y - 2 + @as(i32, @intCast(tap)));
+            break :blk Sample.taps(values);
+        },
+        else => blk: {
+            var values: [6]i32 = undefined;
+            for (0..6) |tap| values[tap] = Sample.across(samples, width, height, x, y - 2 + @as(i32, @intCast(tap)));
+            break :blk Sample.taps(values);
+        },
+    };
+    const rounded = if (which == 3) (raw + 512) >> 10 else (raw + 16) >> 5;
+    return @intCast(@max(0, @min(255, rounded)));
+}
+
+test "the half-sample planes are the standard's samples, worked out one at a time, on noise, on samples as far apart as they go and past every edge" {
+    var prng = std.Random.DefaultPrng.init(2641);
+    const random = prng.random();
+    var picture: [test_width * test_height]u8 = undefined;
+    for (0..3) |kind| {
+        for (&picture, 0..) |*sample, index| {
+            const x = index % test_width;
+            const y = index / test_width;
+            sample.* = switch (kind) {
+                0 => random.int(u8),
+                // 0 and 255 in turn, across and down: every tap at its
+                // largest either way.
+                1 => if ((x + y) & 1 == 0) 0 else 255,
+                else => if ((x / 3 + y / 2) & 1 == 0) 255 else 0,
+            };
+        }
+        const reference, const memory = try testReference(&picture);
+        defer testing.allocator.free(memory);
+        for (1..4) |which| {
+            var y: i32 = -margin;
+            while (y < test_height + margin) : (y += 1) {
+                var x: i32 = -margin;
+                while (x < test_width + margin) : (x += 1) {
+                    const expected = halfSample(&picture, test_width, test_height, which, x, y);
+                    try testing.expectEqual(expected, reference.at(which, x, y)[0]);
                 }
             }
         }
