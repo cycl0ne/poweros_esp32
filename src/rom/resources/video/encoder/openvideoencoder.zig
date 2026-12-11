@@ -50,10 +50,11 @@ const Backend = encoding.Backend;
 ///
 /// Unless `profile` and `level` are given, the encoder chooses them:
 /// H.264's main profile on the AMD device's encoder, high on the
-/// VideoCore's, and the lowest level whose limits hold the size and the
-/// frame rate - and the bit rate, where one is kept to. GetVideoEncoderInfo
-/// says what was chosen, and what else the stream's headers must say, or
-/// that the chip writes them itself.
+/// VideoCore's; H.265's Main, or Main 10 for P010 - the one format it
+/// is coded from - and the lowest level whose limits hold the size and
+/// the frame rate - and the bit rate, where one is kept to.
+/// GetVideoEncoderInfo says what was chosen, and what else the stream's
+/// headers must say, or that the chip writes them itself.
 ///
 /// CONTEXT:
 /// - Waits: yes, for the disk and the chip. - Interrupts: no.

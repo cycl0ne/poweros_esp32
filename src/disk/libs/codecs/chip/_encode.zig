@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-//! chip.vcodec's encoder: frames in, H.264 packets out, coded by the
-//! board's chip through video.resource's encoding calls - an AMD graphics
-//! device's video block on x86-64, the VideoCore's firmware on the
-//! BCM2711. A machine whose video.resource encodes no H.264 (or that has
-//! none) opens no encoder: VCERR_NOCODEC, and videocodec.library's writer
-//! goes on to h264.vcodec, which encodes in software. A film the chip
+//! chip.vcodec's encoder: frames in, H.264 or H.265 packets out, coded
+//! by the board's chip through video.resource's encoding calls - an AMD
+//! graphics device's video block on x86-64 (H.264 and H.265), the
+//! VideoCore's firmware on the BCM2711 (H.264). A machine whose
+//! video.resource does not encode the codec (or that has none) opens no
+//! encoder: VCERR_NOCODEC, and videocodec.library's writer goes on to
+//! h264.vcodec or hevc.vcodec, which encode in software. A film the chip
 //! refuses - a size outside its limits, a bit rate it does not hold - is
 //! VCERR_UNSUPPORTED, and the writer goes on the same way.
 //!
@@ -31,6 +32,19 @@
 //! `WriteH264Slice`), and the avcC for the container made of the sets
 //! (`WriteVideoConfig`); the pictures are fed without units, so their
 //! packets hold their slices alone.
+//!
+//! H.265's are written the same way (`WriteHevcVps`, `WriteHevcSps`,
+//! `WriteHevcPps`, `WriteHevcSlice`, an hvcC): the video and sequence
+//! parameter sets from the profile, the level, the size coded and the
+//! cropping back, the samples' bits, the blocks and the coding tools the
+//! chip says it uses, with the same VUI but for the restriction, which a
+//! sequence of H.265 says in its buffering; the picture parameter set
+//! from its quantiser, its transform skipping, its QP per coding unit,
+//! its dependent segments and its deblocking; each picture's slice
+//! segment an IDR picture (IDR_N_LP) at each key picture and P pictures
+//! (TRAIL_R) between, each referring to the one before it, its order
+//! count the place in its group, with the marks of the fields the chip
+//! fills in.
 //!
 //! Where the chip writes them itself (VEINFO_OWN_HEADERS, the VideoCore's
 //! firmware), it writes them only in front of a key picture, and the
@@ -87,9 +101,11 @@ const config_room = headers_room + 32;
 const most_interval = 250;
 const interval_seconds = 10;
 
-/// log2(MaxFrameNum) of the sequences written here: frame_num counts the
-/// pictures of a key picture's group, modulo 256.
+/// log2(MaxFrameNum) of the H.264 sequences written here, and
+/// log2(MaxPicOrderCntLsb) of the H.265 ones: frame_num and the order
+/// count count the pictures of a key picture's group, modulo 256.
 const log2_frame_num = 8;
+const log2_poc_lsb = 8;
 
 /// A packet's first room, grown when a picture needs more.
 const first_packet_room = 64 * 1024;
@@ -99,6 +115,8 @@ const Encoder = struct {
     vb: *VideoBase,
     vpb: *VideoParseBase,
     encoder: *video.VideoEncoder,
+    /// VCODEC_H264 or VCODEC_H265.
+    codec: u32,
     /// What the chip codes to, as GetVideoEncoderInfo says it.
     chip: video.VideoEncInfo = .{},
     /// The chip writes the parameter sets and slice headers itself.
@@ -121,6 +139,13 @@ const Encoder = struct {
     pps: vp.h264.H264Pps = .{},
     slice: vp.h264.H264SliceHeader = .{},
     marks: vp.h264.H264SliceMarks = .{},
+    /// H.265's: the video, sequence and picture parameter sets, the slice
+    /// segment header and its marks.
+    hevc_vps: vp.hevc.HevcVps = .{},
+    hevc_sps: vp.hevc.HevcSps = .{},
+    hevc_pps: vp.hevc.HevcPps = .{},
+    hevc_slice: vp.hevc.HevcSliceHeader = .{},
+    hevc_marks: vp.hevc.HevcSliceMarks = .{},
     header: [128]u8 = undefined,
     header_bits: u32 = 0,
     /// A parameter set's RBSP, written or read.
@@ -158,8 +183,8 @@ fn of(encoder: *vcodec.VCodecEncoder) *Encoder {
     return @ptrCast(@alignCast(encoder));
 }
 
-/// The chip's encoder opened for H.264, and the stream's headers written
-/// or taken from the chip.
+/// The chip's encoder opened for H.264 or H.265, and the stream's
+/// headers written or taken from the chip.
 pub fn OpenVEncoder(base: *Base, params: *const vcodec.VEncParams, err: ?*i32) ?*vcodec.VCodecEncoder {
     var code: i32 = vc.VCERR_OK;
     const encoder = open(base.sys_base, params, &code);
@@ -180,13 +205,13 @@ fn intervalOf(params: *const vcodec.VEncParams) u32 {
     return @intCast(@max(1, @min(seconds, most_interval)));
 }
 
-/// The chip's parameters for the settings: null for a setting it is not
-/// given.
-fn paramsOf(params: *const vcodec.VEncParams) ?video.VideoEncParams {
+/// The chip's parameters for the settings, for its codec `chip_codec`
+/// (a VDCODEC_*): null for a setting it is not given.
+fn paramsOf(params: *const vcodec.VEncParams, chip_codec: u32) ?video.VideoEncParams {
     if (params.rate_num == 0 or params.rate_den == 0 or params.rate_num > 0x7FFF_FFFF) return null;
     if (params.preset > vcodec.VENC_PRESET_SLOWEST) return null;
     var wanted: video.VideoEncParams = .{
-        .codec = video.VDCODEC_H264,
+        .codec = chip_codec,
         .width = params.width,
         .height = params.height,
         .rate_num = params.rate_num,
@@ -208,7 +233,8 @@ fn paramsOf(params: *const vcodec.VEncParams) ?video.VideoEncParams {
         },
         vcodec.VENC_RATE_QUALITY => {
             if (params.quality == 0 or params.quality > 100) return null;
-            // 100 is QP 12, 1 is QP 51, as h264.vcodec has it.
+            // 100 is QP 12, 1 is QP 51, as h264.vcodec and hevc.vcodec
+            // have it.
             wanted.rate_control = video.VERC_CQP;
             wanted.qp_i = 51 - (params.quality * 39 + 50) / 100;
             wanted.qp_p = wanted.qp_i;
@@ -225,13 +251,17 @@ fn paramsOf(params: *const vcodec.VEncParams) ?video.VideoEncParams {
 }
 
 fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.VCodecEncoder {
-    if (params.codec != vc.VCODEC_H264) return failed(code, vc.VCERR_NOCODEC);
+    const chip_codec: u32 = switch (params.codec) {
+        vc.VCODEC_H264 => video.VDCODEC_H264,
+        vc.VCODEC_H265 => video.VDCODEC_H265,
+        else => return failed(code, vc.VCERR_NOCODEC),
+    };
     const found = sys.OpenResource(video.VIDEONAME) orelse return failed(code, vc.VCERR_NOCODEC);
     const vb: *VideoBase = @ptrCast(@alignCast(found));
     const resource = vb.lib();
     if (resource.version == 1 and resource.revision < encoding_revision) return failed(code, vc.VCERR_NOCODEC);
-    if (vb.VideoEncCodecs(video.VDCODEC_H264, null) & video.VDCODEC_H264 == 0) return failed(code, vc.VCERR_NOCODEC);
-    const wanted = paramsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
+    if (vb.VideoEncCodecs(chip_codec, null) & chip_codec == 0) return failed(code, vc.VCERR_NOCODEC);
+    const wanted = paramsOf(params, chip_codec) orelse return failed(code, vc.VCERR_UNSUPPORTED);
 
     const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
     if (lib.version == 1 and lib.revision < writing_revision) {
@@ -255,6 +285,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         .vb = vb,
         .vpb = @ptrCast(lib),
         .encoder = chip_encoder,
+        .codec = params.codec,
         .width = params.width,
         .height = params.height,
         .rate_num = params.rate_num,
@@ -267,7 +298,12 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         return failed(code, vc.VCERR_CORRUPT);
     }
     enc.own_headers = enc.chip.flags & video.VEINFO_OWN_HEADERS != 0;
-    const made = if (enc.own_headers) takeHeaders(enc) else writeHeaders(enc, params);
+    const made = if (enc.own_headers)
+        takeHeaders(enc)
+    else if (enc.codec == vc.VCODEC_H265)
+        writeHevcHeaders(enc, params)
+    else
+        writeHeaders(enc, params);
     if (made != vc.VCERR_OK) {
         close(enc);
         return failed(code, made);
@@ -386,10 +422,110 @@ fn writeHeaders(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
     return makeConfig(enc);
 }
 
-/// The avcC made of the parameter sets in `headers`.
+/// H.265's video, sequence and picture parameter sets written from what
+/// the chip codes to, made units in Annex B, and the hvcC made of them.
+fn writeHevcHeaders(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
+    const info = &enc.chip;
+    if (info.coded_width < enc.width or info.coded_height < enc.height or info.coded_width % 8 != 0 or info.coded_height % 8 != 0)
+        return vc.VCERR_CORRUPT;
+    if (info.log2_min_cb < 3 or info.log2_ctb < info.log2_min_cb or info.bit_depth < 8) return vc.VCERR_CORRUPT;
+    describeColours(enc, params);
+    const profile: u8 = @intCast(info.profile);
+    // general_profile_compatibility_flag[ j ]: a Main stream is Main 10's
+    // too.
+    const compat: u32 = if (profile == 1) 0x6 else @as(u32, 1) << @intCast(profile & 31);
+    // Progressive, frames only.
+    const constraints = [6]u8{ 0x90, 0, 0, 0, 0, 0 };
+    // The picture being coded and the ones it may refer to.
+    const buffering = @max(1, @min(info.references, 15)) + 1;
+    const flags = info.flags;
+    const vps = &enc.hevc_vps;
+    vps.* = .{
+        .valid = true,
+        .profile_idc = profile,
+        .profile_compat = compat,
+        .constraint_flags = constraints,
+        .level_idc = @intCast(info.level),
+        .max_dec_pic_buffering = buffering,
+        .timing = true,
+        .num_units_in_tick = enc.rate_den,
+        .time_scale = enc.rate_num,
+    };
+    const sps = &enc.hevc_sps;
+    sps.* = .{
+        .valid = true,
+        .profile_idc = profile,
+        .profile_compat = compat,
+        .constraint_flags = constraints,
+        .level_idc = @intCast(info.level),
+        .chroma_format_idc = 1,
+        .bit_depth_luma = info.bit_depth,
+        .bit_depth_chroma = info.bit_depth,
+        .width = info.coded_width,
+        .height = info.coded_height,
+        .conf_right = (info.coded_width - enc.width) / 2,
+        .conf_bottom = (info.coded_height - enc.height) / 2,
+        .log2_max_poc_lsb = log2_poc_lsb,
+        .max_dec_pic_buffering = buffering,
+        .log2_min_cb = info.log2_min_cb,
+        .log2_ctb = info.log2_ctb,
+        .log2_min_tb = info.log2_min_tb,
+        .log2_max_tb = info.log2_max_tb,
+        .max_th_depth_inter = info.depth_inter,
+        .max_th_depth_intra = info.depth_intra,
+        .amp = flags & video.VEINFO_AMP != 0,
+        .sao = flags & video.VEINFO_SAO != 0,
+        .strong_intra_smoothing = flags & video.VEINFO_STRONG_SMOOTHING != 0,
+        .vui_present = true,
+        .timing = true,
+        .num_units_in_tick = enc.rate_den,
+        .time_scale = enc.rate_num,
+        .video_signal_present = true,
+        .video_format = 5,
+        .full_range = enc.range == 2,
+        .colour_description_present = true,
+        .matrix = enc.matrix,
+        .colour_primaries = enc.primaries,
+        .transfer = enc.transfer,
+    };
+    const pps = &enc.hevc_pps;
+    pps.* = .{
+        .valid = true,
+        .dependent_slice_segments = flags & video.VEINFO_DEPENDENT_SLICES != 0,
+        .num_ref_idx_default = .{ 1, 1 },
+        .transform_skip = flags & video.VEINFO_TRANSFORM_SKIP != 0,
+        .cu_qp_delta_enabled = flags & video.VEINFO_CU_QP_DELTA != 0,
+        .cb_qp_offset = @intCast(info.chroma_qp_offset),
+        .cr_qp_offset = @intCast(info.chroma_qp_offset),
+        .deblocking_disabled = info.deblocking != 0,
+        .beta_offset = @intCast(info.beta_offset),
+        .tc_offset = @intCast(info.tc_offset),
+        .init_qp = info.init_qp,
+    };
+    pps.column_width = @splat(0);
+    pps.row_height = @splat(0);
+    const vpb = enc.vpb;
+    var units: vp.VideoBits = .{ .buffer = &enc.headers, .size = headers_room };
+    const kinds = [3]u32{ vp.hevc.HEVC_NAL_VPS, vp.hevc.HEVC_NAL_SPS, vp.hevc.HEVC_NAL_PPS };
+    for (kinds) |kind| {
+        var bits: vp.VideoBits = .{ .buffer = &enc.rbsp, .size = headers_room };
+        const written = switch (kind) {
+            vp.hevc.HEVC_NAL_VPS => vpb.WriteHevcVps(&bits, vps),
+            vp.hevc.HEVC_NAL_SPS => vpb.WriteHevcSps(&bits, sps),
+            else => vpb.WriteHevcPps(&bits, pps),
+        };
+        if (written != vp.VPERR_OK) return vc.VCERR_UNSUPPORTED;
+        if (vpb.WriteNalUnit(&units, vp.VPCODEC_HEVC, kind, 0, &enc.rbsp, bits.bit_pos / 8, vp.VPNAL_START_CODE) != vp.VPERR_OK) return vc.VCERR_UNSUPPORTED;
+    }
+    enc.headers_size = units.bit_pos / 8;
+    return makeConfig(enc);
+}
+
+/// The avcC or hvcC made of the parameter sets in `headers`.
 fn makeConfig(enc: *Encoder) i32 {
     var record: vp.VideoBits = .{ .buffer = &enc.config, .size = config_room };
-    return switch (enc.vpb.WriteVideoConfig(&record, vp.VPCODEC_H264, &enc.headers, enc.headers_size)) {
+    const kind = if (enc.codec == vc.VCODEC_H265) vp.VPCODEC_HEVC else vp.VPCODEC_H264;
+    return switch (enc.vpb.WriteVideoConfig(&record, kind, &enc.headers, enc.headers_size)) {
         vp.VPERR_OK => {
             enc.config_size = record.bit_pos / 8;
             return vc.VCERR_OK;
@@ -423,6 +559,44 @@ fn writeSlice(enc: *Encoder, key: bool) bool {
     var bits: vp.VideoBits = .{ .buffer = &enc.header, .size = enc.header.len, .bit_pos = 8 };
     enc.marks = .{};
     if (enc.vpb.WriteH264Slice(&bits, &enc.slice, &enc.sps, &enc.pps, &enc.marks) != vp.VPERR_OK) return false;
+    enc.header_bits = bits.bit_pos;
+    return true;
+}
+
+/// The H.265 slice segment NAL unit of the next picture, up to its data
+/// and with its byte_alignment( ) - an IDR picture for a key picture, a
+/// P picture referring to the one before it otherwise - with the marks
+/// of the fields the chip fills in: false where it cannot be written.
+fn writeHevcSlice(enc: *Encoder, key: bool) bool {
+    const place = enc.fed % enc.interval;
+    const pps = &enc.hevc_pps;
+    const sao = enc.chip.flags & video.VEINFO_SAO != 0;
+    const slice = &enc.hevc_slice;
+    slice.* = .{
+        .nal_type = @intCast(if (key) vp.hevc.HEVC_NAL_IDR_N_LP else vp.hevc.HEVC_NAL_TRAIL_R),
+        .first_slice_in_pic = true,
+        .slice_type = if (key) .i else .p,
+        .poc_lsb = place % (1 << log2_poc_lsb),
+        .sao_luma = sao,
+        .sao_chroma = sao,
+        .num_ref_idx = if (key) .{ 0, 0 } else .{ 1, 0 },
+        .max_num_merge_cand = 5,
+        .deblocking_disabled = pps.deblocking_disabled,
+        .beta_offset = pps.beta_offset,
+        .tc_offset = pps.tc_offset,
+        .loop_filter_across_slices = pps.loop_filter_across_slices,
+        .qp = enc.chip.init_qp,
+    };
+    if (!key) {
+        slice.st_rps = .{ .num_negative = 1, .used_s0 = 1 };
+        slice.st_rps.delta_s0[0] = -1;
+    }
+    // nal_unit_type, nuh_layer_id 0, nuh_temporal_id_plus1 1.
+    enc.header[0] = slice.nal_type << 1;
+    enc.header[1] = 1;
+    var bits: vp.VideoBits = .{ .buffer = &enc.header, .size = enc.header.len, .bit_pos = 16 };
+    enc.hevc_marks = .{};
+    if (enc.vpb.WriteHevcSlice(&bits, slice, &enc.hevc_sps, pps, &enc.hevc_marks) != vp.VPERR_OK) return false;
     enc.header_bits = bits.bit_pos;
     return true;
 }
@@ -529,11 +703,12 @@ pub fn GetVEncoderInfo(_: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.V
     // The chip's largest picture, with the parameter sets that may stay in
     // front of it and a length a unit for its start code.
     const most = @as(u64, enc.chip.largest_packet) + enc.headers_size + 64;
+    const hevc = enc.codec == vc.VCODEC_H265;
     info.* = .{
         .config = &enc.config,
         .config_size = enc.config_size,
-        .profile = enc.sps.profile_idc,
-        .level = enc.sps.level_idc,
+        .profile = if (hevc) enc.hevc_sps.profile_idc else enc.sps.profile_idc,
+        .level = if (hevc) enc.hevc_sps.level_idc else enc.sps.level_idc,
         .max_packet = @intCast(@min(most, 0xFFFF_FFFF)),
         .delay = 0,
         .matrix = enc.matrix,
@@ -604,11 +779,13 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         // The chip decides, at the period it was given.
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_AUTO;
     } else {
-        if (!writeSlice(enc, key)) return vc.VCERR_CORRUPT;
+        const hevc = enc.codec == vc.VCODEC_H265;
+        const written = if (hevc) writeHevcSlice(enc, key) else writeSlice(enc, key);
+        if (!written) return vc.VCERR_CORRUPT;
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY;
         picture.slice = &enc.header;
         picture.slice_bits = enc.header_bits;
-        picture.marks = .{ .h264 = enc.marks };
+        picture.marks = if (hevc) .{ .hevc = enc.hevc_marks } else .{ .h264 = enc.marks };
     }
     const fed = enc.vb.FeedVideoEncoder(enc.encoder, &picture);
     if (fed != video.VDERR_OK) return chipCode(fed);

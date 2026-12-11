@@ -40,7 +40,8 @@ const Backend = @import("_encoder.zig").Backend;
 /// lists its queue - from 32 x 32 to 1920 x 1920, in whole macroblocks,
 /// from NV12 or I420; the BCM2712 has no encoder. On x86-64 an AMD
 /// graphics device's encodes H.264 from 128 x 128 to 4096 x 2304, from
-/// NV12, I420 and 32-bit RGB.
+/// NV12, I420 and 32-bit RGB, and from 1.17 on H.265 from 130 x 128 to
+/// 4096 x 2304, 64 columns at a time across, from P010 as well.
 ///
 /// CONTEXT:
 /// - Waits: no. - Interrupts: no.

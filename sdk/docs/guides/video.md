@@ -19,8 +19,9 @@ writes an encoder's H.264, H.265 and AV1 headers; videoencode.library
 holds what the software encoders weigh their choices with. videocodec.library
 writes films as well: frames, or pictures of red, green and blue,
 encoded by a codec module - chip.vcodec H.264 on the chip's encoder
-where video.resource has one (an AMD graphics device's, the VideoCore's
-firmware on the Raspberry Pi 4B and the Compute Module 4), h264.vcodec
+where video.resource has one (an AMD graphics device's, which codes
+H.265 too, the VideoCore's firmware on the Raspberry Pi 4B and the
+Compute Module 4), h264.vcodec
 H.264, hevc.vcodec H.265 and av1.vcodec AV1 in software - and put into
 an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
@@ -396,21 +397,22 @@ number the stream carries, which each codec counts its own way, and
 `VideoLevelName(codec, level)` says it as the codec names it ("4.1",
 "1b").
 
-The chip's encoder is tried first: chip.vcodec encodes H.264 through
+The chip's encoder is tried first: chip.vcodec encodes through
 video.resource where the chip has an encoder - an AMD graphics device's
-video block on x86-64, the VideoCore's firmware on the Raspberry Pi 4B
-and the Compute Module 4 (see [Encoding on the chip](#encoding-on-the-chip)).
-Where it has none - the VisionFive 2, the Pi 5, QEMU - or the film is
-one the chip does not take (larger than it codes, a rate it does not
-hold), chip.vcodec opens no encoder, and h264.vcodec encodes the film
-in software; a program that writes films need not know which.
+video block on x86-64 H.264 and H.265, the VideoCore's firmware on the
+Raspberry Pi 4B and the Compute Module 4 H.264 (see
+[Encoding on the chip](#encoding-on-the-chip)). Where it has none - the
+VisionFive 2, the Pi 5, QEMU - or the film is one the chip does not
+take (larger than it codes, a rate it does not hold), chip.vcodec opens
+no encoder, and h264.vcodec or hevc.vcodec encodes the film in
+software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
 pairs on the way - with a key picture every `VCA_KeyInterval` frames,
 and its packets are its pictures' units after their lengths, as the
-file holds them. On the AMD device it writes the
-stream's headers itself with videoparse.library from what the chip
-says it codes to - the rate and the colours in the sequence as
-h264.vcodec writes them - and the avcC from them; the VideoCore's
+file holds them. On the AMD device it writes the stream's headers
+itself with videoparse.library from what the chip says it codes to -
+the rate and the colours in the sequence as h264.vcodec and hevc.vcodec
+write them - and the avcC or the hvcC from them; the VideoCore's
 firmware writes its own, so chip.vcodec codes one black picture when it
 opens and takes the avcC from that picture's parameter sets: the
 stream's profile, level and colours are what the firmware's sequence
@@ -1027,7 +1029,8 @@ while (vb.ReceiveVideoPacket(enc, &packet) == video.VDERR_OK) {
 ```
 
 `OpenVideoEncoder` takes the codec, the size, the frame rate, the
-pictures' format (`VEFMT_NV12`, `VEFMT_I420`, `VEFMT_BGRA32`, ...), the
+pictures' format (`VEFMT_NV12`, `VEFMT_I420`, `VEFMT_BGRA32`,
+`VEFMT_P010`, ...), the
 way bits are spent - a quantiser for each kind of picture (`VERC_CQP`),
 an average bit rate (`VERC_ABR`) or a constant one (`VERC_CBR`) - the
 pictures from one key picture to the next (`gop`, two seconds' worth
@@ -1037,21 +1040,24 @@ speed to quality. Parameters the chip does not take are refused with
 encoder is too old with `VDERR_NO_ENGINE`.
 
 `GetVideoEncoderInfo` says what the encoder codes to: the profile and
-level, the size coded - a multiple of the chip's block - whether the
-chip writes the headers itself (`VEINFO_OWN_HEADERS`) and, where it
-does not, what the headers must say: CABAC or not, the PPS's initial
-quantiser and chroma offset, the deblocking. A stream's headers say
-exactly that, or a decoder reads it wrong.
+level, the size coded - a multiple of the chip's block - the samples'
+bits, whether the chip writes the headers itself (`VEINFO_OWN_HEADERS`)
+and, where it does not, what the headers must say: CABAC or not, the
+PPS's initial quantiser and chroma offset, the deblocking; for H.265
+the sizes of its coding blocks and transforms, and the tools it codes
+with (`VEINFO_SAO`, `VEINFO_AMP`, ...). A stream's headers say exactly
+that, or a decoder reads it wrong.
 
 **A picture** (`VideoEncPicture`) is its planes and their pitches, its
 time - which comes back with its packet - and its kind: a key picture,
 not one, or as the GOP falls (`VEPIC_*`). Where the chip does not write
 the headers, the caller writes them with videoparse.library: `slice`
 holds the slice's NAL unit up to its data - the unit's header, then
-`WriteH264Slice`'s bits in the same `VideoBits`, with its marks - and
-the chip fills in the two fields it settles itself (first_mb_in_slice
-and slice_qp_delta), adds emulation prevention and the start code, and
-codes the data after them. `units` are whole NAL units in Annex B form
+`WriteH264Slice`'s or `WriteHevcSlice`'s bits in the same `VideoBits`,
+with their marks (`VideoEncMarks`) - and the chip fills in the fields
+it settles itself (H.264's first_mb_in_slice and slice_qp_delta),
+adds emulation prevention and the start code, and codes the data after
+them. `units` are whole NAL units in Annex B form
 - the parameter sets for a key picture, an access unit delimiter - put
 in front of the picture's slice in its packet. Everything a picture
 points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
@@ -1113,6 +1119,29 @@ encoder must speak interface 1.1 or later: with older firmware
 `OpenVideoEncoder` answers `VDERR_NO_ENGINE`, and `VideoEncCodecs` 0
 once the video block has been started.
 
+It encodes H.265 too (1.17): Main from NV12, I420 or 32-bit RGB, Main
+10 from P010 (`VEFMT_P010`: NV12's planes in 16 bits a sample, each
+sample at the top), levels up to 6.1, from 130 x 128 to 4096 x 2304 -
+64 columns at a time across, 16 rows down. One slice segment a picture,
+I and P pictures as for H.264, coding blocks of 8 x 8 to 64 x 64 in
+CTBs of 64 x 64, transforms of 4 x 4 to 32 x 32, the deblocking filter,
+and SAO at every preset but `VEPRESET_SPEED`; where a rate is kept to,
+each coding unit has a QP of its own (`VEINFO_CU_QP_DELTA`). Its
+headers are the caller's as well: the VPS, SPS and PPS as
+`GetVideoEncoderInfo` says - the blocks, the transforms and their
+depths, AMP, SAO, strong intra smoothing, transform skip and the
+QP's step per coding unit as its flags have them, `init_qp_minus26` 0,
+one reference active, temporal motion vectors, PCM and scaling lists
+off - and each picture's slice segment header, written by
+`WriteHevcSlice` with its byte_alignment( ), whose first slice flag,
+segment address, SAO flags, slice_qp_delta and filter across slices the
+chip fills in. An IDR unit is a key picture; every unit but TRAIL_N is
+a reference. On a Radeon 780M it codes a 1080p picture of made colour
+bars in 1.4 ms (`VEPRESET_SPEED`) to 1.7 ms (with SAO), H.264's 1.4, and
+a 4K one in 4.7 to 6.1 ms, 7.9 from P010 with the pictures made 10-bit
+on one core on the way; a film is coded as fast as its pictures are
+decoded.
+
 ## From the shell
 
 `C:Convert FROM TO` writes a film again - any film videocodec.library
@@ -1169,10 +1198,12 @@ encodes them with the machine to itself, so that the time is the
 encoder's alone.
 
 `C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
-H.264 file in Annex B form: colour bars moving across, or a ramp
-(`GRADIENT`), `WIDTH` x `HEIGHT` at `RATE` a second, `FRAMES` of them,
-laid out as `FORMAT` says (NV12, I420, BGRA, RGBA) - or a film's
-pictures as videocodec.library decodes them (`FROM film`). `QP n`
+H.264 file in Annex B form, or H.265 with `CODEC H265`: colour bars
+moving across, or a ramp (`GRADIENT`), `WIDTH` x `HEIGHT` at `RATE` a
+second, `FRAMES` of them, laid out as `FORMAT` says (NV12, I420, BGRA,
+RGBA, or P010 - their samples moved to the top of 16 bits, which H.265
+codes as Main 10) - or a film's pictures as videocodec.library decodes
+them (`FROM film`), 10-bit ones as P010. `QP n`
 codes every picture at one quantiser, `BITRATE kbit/s` at an average
 rate (`CBR` a constant one); `GOP`, `PROFILE`, `LEVEL` and `PRESET` go
 to `OpenVideoEncoder` as they are. It writes the headers with

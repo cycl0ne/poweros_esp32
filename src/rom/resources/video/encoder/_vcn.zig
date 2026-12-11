@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The encoder on an AMD graphics device: video block 4.0.2's, H.264 on
-//! the decoder's unified queue (`codec/_vcn.zig`), its indirect buffers
-//! written by `codec/_vcnenc.zig`. A session of the firmware's encoder
-//! for each encoder opened.
+//! The encoder on an AMD graphics device: video block 4.0.2's, H.264 and
+//! H.265 on the decoder's unified queue (`codec/_vcn.zig`), its indirect
+//! buffers written by `codec/_vcnenc.zig`. A session of the firmware's
+//! encoder for each encoder opened.
 //!
 //! **Opening** wakes the video block as a decoder's first open does
 //! (`startVcn`, which reads the firmware and notes its version), checks
@@ -12,7 +12,7 @@
 //!
 //! **Two places for a picture** (`slot_count`), each its own memory on
 //! the device: the picture's planes, as the firmware reads them -
-//! linear, NV12 or 32-bit RGB, the rows 256 bytes apart - the bytes it
+//! linear, NV12, P010 or 32-bit RGB, the rows 256 bytes apart - the bytes it
 //! writes, and a control piece that holds the picture's indirect buffer
 //! and the firmware's feedback. A picture fed is copied into the next
 //! place in turn, its buffer written there and run; the place is free
@@ -31,9 +31,20 @@
 //! released.
 //!
 //! **The headers** are the caller's: the slice header comes as bits
-//! with the places of first_mb_in_slice and slice_qp_delta, which the
-//! firmware fills in; the template it copies the rest from is made
-//! here. The firmware adds the start code and the emulation prevention.
+//! with the places of the fields the firmware fills in - H.264's
+//! first_mb_in_slice and slice_qp_delta, H.265's first slice flag,
+//! segment address, SAO flags, slice_qp_delta and loop filter across
+//! slices -; the template it copies the rest from is made here. The
+//! firmware adds the start code and the emulation prevention.
+//!
+//! **H.265** is coded as the firmware's own features allow, by the minor
+//! of its encoder: sample adaptive offsets but at VEPRESET_SPEED, whose
+//! mode the firmware runs only without them; asymmetric partitions and
+//! strong intra smoothing; transform skipping from minor 2; a QP for
+//! each coding unit where a rate is kept to, which the rate control
+//! steers by; dependent slice segments in the picture parameter set
+//! before minor 23, whose slice segment instruction takes the flag with
+//! the address. Main from 8-bit pictures, Main 10 from P010.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -62,7 +73,8 @@ const look_us: u32 = 200;
 const least_bitstream: u32 = 256 * 1024;
 
 /// What the encoder takes: H.264 from 128 x 128 to 4096 x 2304, coded
-/// in whole macroblocks.
+/// in whole macroblocks; H.265 from 130 x 128, 64 columns at a time
+/// across and 16 rows down, from P010 too.
 const h264_limits: types.VideoEncLimits = .{
     .least_width = 128,
     .least_height = 128,
@@ -72,6 +84,18 @@ const h264_limits: types.VideoEncLimits = .{
     .align_height = 16,
     .formats = 1 << types.VEFMT_NV12 | 1 << types.VEFMT_I420 | 1 << types.VEFMT_BGRA32 | 1 << types.VEFMT_RGBA32,
 };
+const h265_limits: types.VideoEncLimits = .{
+    .least_width = 130,
+    .least_height = 128,
+    .most_width = 4096,
+    .most_height = 2304,
+    .align_width = 64,
+    .align_height = 16,
+    .formats = h264_limits.formats | 1 << types.VEFMT_P010,
+};
+
+/// The codecs the encoder takes.
+const offered = types.VDCODEC_H264 | types.VDCODEC_H265;
 
 /// The quantisers of I and P pictures without any asked for.
 const default_qp_i: u32 = 22;
@@ -152,10 +176,12 @@ pub const Vcn = struct {
     pub fn codecs(vb: *VideoBase, codec: u32, limits: ?*types.VideoEncLimits) u32 {
         if (vb.vcn.gpu == null or vb.state == base.STATE_DEAD) return 0;
         if (vb.state == base.STATE_RUNNING and enc.interfaceVersion(vb.vcn.ucode) == null) return 0;
-        if (codec == types.VDCODEC_H264) {
-            if (limits) |into| into.* = h264_limits;
-        }
-        return types.VDCODEC_H264;
+        if (limits) |into| switch (codec) {
+            types.VDCODEC_H264 => into.* = h264_limits,
+            types.VDCODEC_H265 => into.* = h265_limits,
+            else => {},
+        };
+        return offered;
     }
 
     pub fn open(vb: *VideoBase, params: *const types.VideoEncParams) encoding.Error!*Vcn {
@@ -169,7 +195,7 @@ pub const Vcn = struct {
             });
             return error.NoEngine;
         };
-        var setup = setupOf(params) orelse return error.Unsupported;
+        var setup = setupOf(params, enc.firmwareMinor(vb.vcn.ucode)) orelse return error.Unsupported;
         setup.interface = interface;
 
         const memory = sys.AllocMem(@sizeOf(Vcn), exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return error.NoMemory;
@@ -185,8 +211,10 @@ pub const Vcn = struct {
             s.close();
             return error.NoEngine;
         }
-        exec.kprintf(sys, "%s: the AMD video encoder began a %u x %u stream, H.264 profile %u level %u, interface %x\n", .{
-            types.VIDEONAME, params.width, params.height, setup.profile, setup.level, interface,
+        exec.kprintf(sys, "%s: the AMD video encoder began a %u x %u stream, %s profile %u level %u, %u bits, interface %x\n", .{
+            types.VIDEONAME,                                                    params.width,  params.height,
+            @as([*:0]const u8, if (setup.codec == .h264) "H.264" else "H.265"), setup.profile, setup.level,
+            setup.bit_depth,                                                    interface,
         });
         return s;
     }
@@ -206,12 +234,19 @@ pub const Vcn = struct {
         const bits = picture.slice orelse return types.VDERR_UNSUPPORTED;
         const bit_count = picture.slice_bits;
         const bytes = bits[0 .. (bit_count + 7) / 8];
-        const marks = picture.marks.h264;
-        const template = enc.h264Template(bytes, bit_count, marks) catch |why| return switch (why) {
+        const made = switch (s.setup.codec) {
+            .h264 => enc.h264Template(bytes, bit_count, picture.marks.h264),
+            .hevc => enc.hevcTemplate(bytes, bit_count, picture.marks.hevc, s.setup.sao, s.setup.dependent_slices),
+        };
+        const template = made catch |why| return switch (why) {
             error.Marks => types.VDERR_CORRUPT,
             error.TooLong => types.VDERR_UNSUPPORTED,
         };
-        const kind = enc.h264SliceKind(bytes, bit_count, marks) orelse return types.VDERR_UNSUPPORTED;
+        const found = switch (s.setup.codec) {
+            .h264 => enc.h264SliceKind(bytes, bit_count, picture.marks.h264),
+            .hevc => enc.hevcSliceKind(bytes, bit_count, picture.marks.hevc),
+        };
+        const kind = found orelse return types.VDERR_UNSUPPORTED;
         if (picture.kind == types.VEPIC_KEY and !kind.idr) return types.VDERR_CORRUPT;
         if (picture.kind == types.VEPIC_NOT_KEY and kind.idr) return types.VDERR_CORRUPT;
         // An IDR picture is intra: a P picture needs a reference before it.
@@ -239,6 +274,10 @@ pub const Vcn = struct {
         const recon: u32 = if (s.ref_index == 0) 1 else 0;
         const poc = 2 * s.since_key;
         const referred = !kind.intra;
+        // The pitches count elements: a sample, a pair of colour samples,
+        // an RGB pixel.
+        const rgb = s.setup.space == enc.COLOR_SPACE_RGB;
+        const sample: u32 = if (s.setup.bit_depth > 8) 2 else 1;
         s.task +%= 1;
         const told: enc.Picture = .{
             .task = s.task,
@@ -250,9 +289,9 @@ pub const Vcn = struct {
             .ref_poc = s.ref_poc,
             .recon_index = recon,
             .luma = slot.input.device,
-            .chroma = if (s.setup.space == enc.COLOR_SPACE_RGB) slot.input.device else slot.input.device + s.chroma_at,
-            .luma_pitch = if (s.setup.space == enc.COLOR_SPACE_RGB) s.pitch / 4 else s.pitch,
-            .chroma_pitch = if (s.setup.space == enc.COLOR_SPACE_RGB) s.pitch / 4 else s.pitch / 2,
+            .chroma = if (rgb) slot.input.device else slot.input.device + s.chroma_at,
+            .luma_pitch = if (rgb) s.pitch / 4 else s.pitch / sample,
+            .chroma_pitch = if (rgb) s.pitch / 4 else s.pitch / (2 * sample),
             .bitstream = slot.bitstream.device,
             .bitstream_bytes = s.bitstream_bytes,
             .feedback = slot.control.device + feedback_at,
@@ -384,7 +423,8 @@ pub const Vcn = struct {
         const gpu = vb.vcn.gpu orelse return false;
         const setup = &s.setup;
         const rgb = setup.space == enc.COLOR_SPACE_RGB;
-        s.pitch = alignUp(s.params.width * @as(u32, if (rgb) 4 else 1), 256);
+        const sample: u32 = if (rgb) 4 else if (setup.bit_depth > 8) 2 else 1;
+        s.pitch = alignUp(s.params.width * sample, 256);
         s.chroma_at = s.pitch * setup.coded_height;
         s.input_bytes = if (rgb) s.chroma_at else s.chroma_at + s.pitch * (setup.coded_height / 2);
         s.bitstream_bytes = alignUp(@max(least_bitstream, setup.coded_width * setup.coded_height * 3 / 2), 4096);
@@ -488,9 +528,10 @@ pub const Vcn = struct {
             types.VEFMT_BGRA32, types.VEFMT_RGBA32 => {
                 copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], width * 4, height);
             },
-            types.VEFMT_NV12 => {
-                copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], width, height);
-                copyPlane(input + s.chroma_at, s.pitch, rows / 2, picture.planes[1].?, picture.pitches[1], width, height / 2);
+            types.VEFMT_NV12, types.VEFMT_P010 => {
+                const bytes = if (s.params.format == types.VEFMT_P010) 2 * width else width;
+                copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], bytes, height);
+                copyPlane(input + s.chroma_at, s.pitch, rows / 2, picture.planes[1].?, picture.pitches[1], bytes, height / 2);
             },
             else => {
                 copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], width, height);
@@ -533,6 +574,8 @@ fn planesFit(params: *const types.VideoEncParams, picture: *const types.VideoEnc
         types.VEFMT_BGRA32, types.VEFMT_RGBA32 => picture.planes[0] != null and picture.pitches[0] >= width * 4,
         types.VEFMT_NV12 => picture.planes[0] != null and picture.planes[1] != null and
             picture.pitches[0] >= width and picture.pitches[1] >= width,
+        types.VEFMT_P010 => picture.planes[0] != null and picture.planes[1] != null and
+            picture.pitches[0] >= 2 * width and picture.pitches[1] >= 2 * width,
         types.VEFMT_I420 => picture.planes[0] != null and picture.planes[1] != null and picture.planes[2] != null and
             picture.pitches[0] >= width and picture.pitches[1] >= width / 2 and picture.pitches[2] >= width / 2,
         else => false,
@@ -540,18 +583,38 @@ fn planesFit(params: *const types.VideoEncParams, picture: *const types.VideoEnc
 }
 
 /// What the firmware is told of a session for `params` - which fit the
-/// encoder's limits - without its addresses and interface: null where
-/// it does not code the profile or the level asked for, or no level
-/// holds the size and the rate.
-pub fn setupOf(params: *const types.VideoEncParams) ?enc.Setup {
-    const profile: u32 = switch (params.profile) {
-        0 => 77,
-        66, 77, 100 => params.profile,
+/// encoder's limits - without its addresses and interface, for a
+/// firmware whose encoder's minor is `minor`: null where it does not
+/// code the codec, the profile or the level asked for, or no level holds
+/// the size and the rate. H.264 is main profile unless asked; H.265
+/// Main, or Main 10 from P010 - the only one it is from.
+pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
+    const codec: enc.Codec = switch (params.codec) {
+        types.VDCODEC_H264 => .h264,
+        types.VDCODEC_H265 => .hevc,
         else => return null,
     };
-    const coded_width = alignUp(params.width, 16);
+    const deep = params.format == types.VEFMT_P010;
+    const profile: u32 = switch (codec) {
+        .h264 => switch (params.profile) {
+            0 => 77,
+            66, 77, 100 => params.profile,
+            else => return null,
+        },
+        .hevc => switch (params.profile) {
+            0 => if (deep) 2 else 1,
+            1 => if (deep) return null else 1,
+            2 => if (deep) 2 else return null,
+            else => return null,
+        },
+    };
+    if (deep and codec == .h264) return null;
+    const bit_depth: u32 = if (deep) 10 else 8;
+    const coded_width = alignUp(params.width, if (codec == .hevc) 64 else 16);
     const coded_height = alignUp(params.height, 16);
     var setup: enc.Setup = .{
+        .codec = codec,
+        .bit_depth = bit_depth,
         .width = params.width,
         .height = params.height,
         .coded_width = coded_width,
@@ -563,7 +626,7 @@ pub fn setupOf(params: *const types.VideoEncParams) ?enc.Setup {
         .qp_i = if (params.qp_i != 0) params.qp_i else default_qp_i,
         .qp_p = if (params.qp_p != 0) params.qp_p else default_qp_p,
         .preset = params.preset,
-        .context = enc.contextFor(coded_width, coded_height),
+        .context = enc.contextFor(codec, coded_width, coded_height, bit_depth),
     };
     // Without a rate to keep to, the rate control's values are nominal.
     switch (params.rate_control) {
@@ -590,20 +653,33 @@ pub fn setupOf(params: *const types.VideoEncParams) ?enc.Setup {
         },
     }
     const kept = params.rate_control != types.VERC_CQP;
-    const lowest = enc.h264Level(
-        coded_width / 16,
-        coded_height / 16,
-        params.rate_num,
-        params.rate_den,
-        if (kept) setup.peak_rate else 0,
-        if (kept) setup.buffer_bits else 0,
-        profile,
-    ) orelse return null;
-    if (params.level == 0) {
-        setup.level = lowest;
-    } else {
-        if (params.level < lowest or params.level > enc.most_level or !enc.isLevel(params.level)) return null;
-        setup.level = params.level;
+    const peak = if (kept) setup.peak_rate else 0;
+    const buffer = if (kept) setup.buffer_bits else 0;
+    switch (codec) {
+        .h264 => {
+            const lowest = enc.h264Level(coded_width / 16, coded_height / 16, params.rate_num, params.rate_den, peak, buffer, profile) orelse return null;
+            if (params.level == 0) {
+                setup.level = lowest;
+            } else {
+                if (params.level < lowest or params.level > enc.most_level or !enc.isLevel(params.level)) return null;
+                setup.level = params.level;
+            }
+        },
+        .hevc => {
+            const lowest = enc.hevcLevel(coded_width, coded_height, params.rate_num, params.rate_den, peak, buffer) orelse return null;
+            if (lowest > enc.most_hevc_level) return null;
+            if (params.level == 0) {
+                setup.level = lowest;
+            } else {
+                if (params.level < lowest or params.level > enc.most_hevc_level or !enc.isHevcLevel(params.level)) return null;
+                setup.level = params.level;
+            }
+            const features = enc.hevcFeatures(minor, kept);
+            setup.sao = params.preset != types.VEPRESET_SPEED;
+            setup.transform_skip = features.transform_skip;
+            setup.cu_qp_delta = features.cu_qp_delta;
+            setup.dependent_slices = features.dependent_slices;
+        },
     }
     // YUV goes in as it is; RGB is turned into it, full range in, video
     // range out unless asked otherwise.
@@ -616,7 +692,7 @@ pub fn setupOf(params: *const types.VideoEncParams) ?enc.Setup {
             setup.output_range = if (params.flags & types.VEF_FULL_RANGE != 0) enc.COLOR_RANGE_FULL else enc.COLOR_RANGE_STUDIO;
         },
         else => {
-            setup.packing = enc.COLOR_PACKING_NV12;
+            setup.packing = if (deep) enc.COLOR_PACKING_P010 else enc.COLOR_PACKING_NV12;
             setup.space = enc.COLOR_SPACE_YUV;
             setup.subsampling = enc.CHROMA_SUBSAMPLING_4_2_0;
             setup.input_range = enc.COLOR_RANGE_FULL;
@@ -627,11 +703,12 @@ pub fn setupOf(params: *const types.VideoEncParams) ?enc.Setup {
 }
 
 /// What GetVideoEncoderInfo says of a session set up as `setup`: the
-/// picture parameter set the firmware codes against - pic_init_qp 26,
-/// no chroma offset, deblocking on with no offsets, cabac_init_idc 0,
-/// no 8x8 transform - one reference picture.
+/// picture parameter set the firmware codes against - init QP 26, no
+/// chroma offset, deblocking on with no offsets, CABAC's first tables;
+/// H.264's without 8x8 transforms, H.265's coding as the setup has it,
+/// its blocks the firmware's - one reference picture.
 pub fn infoOf(setup: *const enc.Setup, params: *const types.VideoEncParams) types.VideoEncInfo {
-    return .{
+    var info: types.VideoEncInfo = .{
         .profile = setup.profile,
         .level = setup.level,
         .coded_width = setup.coded_width,
@@ -639,14 +716,35 @@ pub fn infoOf(setup: *const enc.Setup, params: *const types.VideoEncParams) type
         .references = 1,
         .gop = encoding.gopOf(params),
         .largest_packet = 0,
-        .flags = if (setup.cabac) types.VEINFO_CABAC else 0,
+        .flags = 0,
         .init_qp = 26,
         .chroma_qp_offset = 0,
         .deblocking = 0,
         .alpha_offset = 0,
         .beta_offset = 0,
         .cabac_init_idc = 0,
+        .bit_depth = @intCast(setup.bit_depth),
     };
+    switch (setup.codec) {
+        .h264 => {
+            if (setup.cabac) info.flags |= types.VEINFO_CABAC;
+        },
+        .hevc => {
+            if (setup.sao) info.flags |= types.VEINFO_SAO;
+            if (setup.amp) info.flags |= types.VEINFO_AMP;
+            if (setup.strong_smoothing) info.flags |= types.VEINFO_STRONG_SMOOTHING;
+            if (setup.transform_skip) info.flags |= types.VEINFO_TRANSFORM_SKIP;
+            if (setup.cu_qp_delta) info.flags |= types.VEINFO_CU_QP_DELTA;
+            if (setup.dependent_slices) info.flags |= types.VEINFO_DEPENDENT_SLICES;
+            info.log2_min_cb = enc.hevc_log2_min_cb;
+            info.log2_ctb = enc.hevc_log2_ctb;
+            info.log2_min_tb = enc.hevc_log2_min_tb;
+            info.log2_max_tb = enc.hevc_log2_max_tb;
+            info.depth_inter = enc.hevc_transform_depth;
+            info.depth_intra = enc.hevc_transform_depth;
+        },
+    }
+    return info;
 }
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -658,7 +756,7 @@ test "a session set up from the parameters: profile, level, rates, colour" {
     // rates (radv_video_enc.c:178-192), YUV full range both ways
     // (radeon_vcn_enc.c:1589-1593).
     var params: types.VideoEncParams = .{ .width = 1920, .height = 1080 };
-    var setup = setupOf(&params).?;
+    var setup = setupOf(&params, 24).?;
     try testing.expectEqual(@as(u32, 77), setup.profile);
     try testing.expect(setup.cabac);
     try testing.expectEqual(@as(u32, 40), setup.level);
@@ -676,14 +774,14 @@ test "a session set up from the parameters: profile, level, rates, colour" {
     // An average rate: peak twice it, a second's buffer, the level for
     // the peak; a constant one fills.
     params = .{ .width = 1920, .height = 1080, .rate_control = types.VERC_ABR, .bit_rate = 15_000_000 };
-    setup = setupOf(&params).?;
+    setup = setupOf(&params, 24).?;
     try testing.expectEqual(enc.RATE_CONTROL_PEAK_CONSTRAINED_VBR, setup.rate_control);
     try testing.expectEqual(@as(u32, 30_000_000), setup.peak_rate);
     try testing.expectEqual(@as(u32, 15_000_000), setup.buffer_bits);
     try testing.expectEqual(@as(u32, 41), setup.level);
     try testing.expect(!setup.filler);
     params.rate_control = types.VERC_CBR;
-    setup = setupOf(&params).?;
+    setup = setupOf(&params, 24).?;
     try testing.expectEqual(enc.RATE_CONTROL_CBR, setup.rate_control);
     try testing.expect(setup.filler and setup.enforce_hrd);
     try testing.expectEqual(@as(u32, 40), setup.level);
@@ -691,29 +789,29 @@ test "a session set up from the parameters: profile, level, rates, colour" {
     // Baseline codes CAVLC; a profile it does not code, a level too low
     // or not a level.
     params = .{ .width = 1280, .height = 720, .profile = 66 };
-    setup = setupOf(&params).?;
+    setup = setupOf(&params, 24).?;
     try testing.expect(!setup.cabac);
     info = infoOf(&setup, &params);
     try testing.expectEqual(@as(u32, 0), info.flags);
     params.profile = 110;
-    try testing.expect(setupOf(&params) == null);
+    try testing.expect(setupOf(&params, 24) == null);
     params = .{ .width = 1920, .height = 1080, .level = 31 };
-    try testing.expect(setupOf(&params) == null);
+    try testing.expect(setupOf(&params, 24) == null);
     params.level = 43;
-    try testing.expect(setupOf(&params) == null);
+    try testing.expect(setupOf(&params, 24) == null);
     params.level = 51;
-    try testing.expectEqual(@as(u32, 51), setupOf(&params).?.level);
+    try testing.expectEqual(@as(u32, 51), setupOf(&params, 24).?.level);
 
     // RGB through the converter: full range in, video range out unless
     // asked (radeon_vcn_enc.c:478-525, 2012-2020).
     params = .{ .width = 1280, .height = 720, .format = types.VEFMT_BGRA32 };
-    setup = setupOf(&params).?;
+    setup = setupOf(&params, 24).?;
     try testing.expectEqual(enc.COLOR_PACKING_A8R8G8B8, setup.packing);
     try testing.expectEqual(enc.COLOR_SPACE_RGB, setup.space);
     try testing.expectEqual(enc.CHROMA_SUBSAMPLING_4_4_4, setup.subsampling);
     try testing.expectEqual(enc.COLOR_RANGE_STUDIO, setup.output_range);
     params = .{ .width = 1280, .height = 720, .format = types.VEFMT_RGBA32, .flags = types.VEF_FULL_RANGE };
-    setup = setupOf(&params).?;
+    setup = setupOf(&params, 24).?;
     try testing.expectEqual(enc.COLOR_PACKING_A8B8G8R8, setup.packing);
     try testing.expectEqual(enc.COLOR_RANGE_FULL, setup.output_range);
 }
@@ -735,4 +833,77 @@ test "a picture's planes: as many as its format has, each pitch a row at least" 
     try testing.expect(planesFit(&rgb, &picture));
     picture.pitches[0] = 2556;
     try testing.expect(!planesFit(&rgb, &picture));
+}
+
+test "an H.265 session set up: profile, level, coding, colour" {
+    // 1080p at 30, constant QP, NV12, the speed preset: Main, coded
+    // 1920 x 1088 (64 x 16, radeon_vcn_enc.c:610-641), level 4, no SAO at
+    // the speed preset (radeon_vcn_enc.c:33-38), transform skip on
+    // minor 24, no QP per coding unit without a rate.
+    var params: types.VideoEncParams = .{ .codec = types.VDCODEC_H265, .width = 1920, .height = 1080 };
+    var setup = setupOf(&params, 24).?;
+    try testing.expectEqual(enc.Codec.hevc, setup.codec);
+    try testing.expectEqual(@as(u32, 1), setup.profile);
+    try testing.expectEqual(@as(u32, 120), setup.level);
+    try testing.expectEqual(@as(u32, 1920), setup.coded_width);
+    try testing.expectEqual(@as(u32, 1088), setup.coded_height);
+    try testing.expect(!setup.sao and setup.transform_skip and !setup.cu_qp_delta and !setup.dependent_slices);
+    var info = infoOf(&setup, &params);
+    try testing.expectEqual(types.VEINFO_AMP | types.VEINFO_STRONG_SMOOTHING | types.VEINFO_TRANSFORM_SKIP, info.flags);
+    try testing.expectEqual(@as(u8, 3), info.log2_min_cb);
+    try testing.expectEqual(@as(u8, 6), info.log2_ctb);
+    try testing.expectEqual(@as(u8, 2), info.log2_min_tb);
+    try testing.expectEqual(@as(u8, 5), info.log2_max_tb);
+    try testing.expectEqual(@as(u8, 4), info.depth_inter);
+    try testing.expectEqual(@as(u8, 8), info.bit_depth);
+    try testing.expectEqual(@as(i32, 26), info.init_qp);
+
+    // A rate kept to at a slower preset: SAO, a QP per coding unit, the
+    // level for the peak; dependent segments before minor 23.
+    params = .{ .codec = types.VDCODEC_H265, .width = 1920, .height = 1080, .rate_control = types.VERC_ABR, .bit_rate = 8_000_000, .preset = types.VEPRESET_BALANCE };
+    setup = setupOf(&params, 22).?;
+    try testing.expect(setup.sao and setup.cu_qp_delta and setup.dependent_slices);
+    try testing.expectEqual(@as(u32, 123), setup.level);
+    info = infoOf(&setup, &params);
+    try testing.expect(info.flags & types.VEINFO_SAO != 0 and info.flags & types.VEINFO_CU_QP_DELTA != 0 and info.flags & types.VEINFO_DEPENDENT_SLICES != 0);
+
+    // Main 10 from P010 alone: 10 bits in and out, the 16-bit tiles.
+    params = .{ .codec = types.VDCODEC_H265, .width = 3840, .height = 2160, .format = types.VEFMT_P010 };
+    setup = setupOf(&params, 24).?;
+    try testing.expectEqual(@as(u32, 2), setup.profile);
+    try testing.expectEqual(@as(u32, 10), setup.bit_depth);
+    try testing.expectEqual(@as(u32, 150), setup.level);
+    try testing.expectEqual(enc.COLOR_PACKING_P010, setup.packing);
+    try testing.expectEqual(@as(u32, 0x10000000), setup.context.swizzle);
+    try testing.expectEqual(@as(u8, 10), infoOf(&setup, &params).bit_depth);
+    params.profile = 1;
+    try testing.expect(setupOf(&params, 24) == null);
+    params = .{ .codec = types.VDCODEC_H265, .width = 1920, .height = 1080, .profile = 2 };
+    try testing.expect(setupOf(&params, 24) == null);
+    params = .{ .codec = types.VDCODEC_H264, .width = 1920, .height = 1080, .format = types.VEFMT_P010 };
+    try testing.expect(setupOf(&params, 24) == null);
+
+    // A width not of whole coding tree blocks; the levels asked for.
+    params = .{ .codec = types.VDCODEC_H265, .width = 1366, .height = 768 };
+    setup = setupOf(&params, 24).?;
+    try testing.expectEqual(@as(u32, 1408), setup.coded_width);
+    params = .{ .codec = types.VDCODEC_H265, .width = 1920, .height = 1080, .level = 93 };
+    try testing.expect(setupOf(&params, 24) == null);
+    params.level = 91;
+    try testing.expect(setupOf(&params, 24) == null);
+    params.level = 186;
+    try testing.expect(setupOf(&params, 24) == null);
+    params.level = 150;
+    try testing.expectEqual(@as(u32, 150), setupOf(&params, 24).?.level);
+    params = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080 };
+    try testing.expect(setupOf(&params, 24) == null);
+}
+
+test "a P010 picture's planes: two, each pitch two bytes a sample" {
+    const params: types.VideoEncParams = .{ .codec = types.VDCODEC_H265, .width = 640, .height = 480, .format = types.VEFMT_P010 };
+    var room: [8]u8 = undefined;
+    var picture: types.VideoEncPicture = .{ .planes = .{ &room, &room, null }, .pitches = .{ 1280, 1280, 0 } };
+    try testing.expect(planesFit(&params, &picture));
+    picture.pitches[1] = 640;
+    try testing.expect(!planesFit(&params, &picture));
 }

@@ -306,10 +306,12 @@ video.resource/VideoEncCodecs
 	A picture with a slice header is the kind its header says: an IDR
 	unit is a key picture, which refers to nothing; otherwise an I or a P
 	picture, a P picture referring to the last picture that is a
-	reference (nal_ref_idc not 0). VEPIC_KEY and VEPIC_NOT_KEY are
-	checked against it. Under VERC_CQP a picture's `qp` other than 0
-	codes it at that quantiser, its slice header's slice_qp_delta
-	written by the chip to match.
+	reference (H.264's nal_ref_idc not 0; in H.265 every unit but
+	TRAIL_N). VEPIC_KEY and VEPIC_NOT_KEY are checked against it. Under
+	VERC_CQP a picture's `qp` other than 0 codes it at that quantiser,
+	its slice header's slice_qp_delta written by the chip to match. A
+	P010 picture's planes are copied as they are, their samples at the
+	top of their 16 bits.
 
 	On the VideoCore's firmware, which writes the headers itself, the
 	picture's `slice` and `units` are not read and its `qp` neither: the
@@ -679,10 +681,11 @@ video.resource/VideoEncCodecs
 
 	Unless `profile` and `level` are given, the encoder chooses them:
 	H.264's main profile on the AMD device's encoder, high on the
-	VideoCore's, and the lowest level whose limits hold the size and the
-	frame rate - and the bit rate, where one is kept to. GetVideoEncoderInfo
-	says what was chosen, and what else the stream's headers must say, or
-	that the chip writes them itself.
+	VideoCore's; H.265's Main, or Main 10 for P010 - the one format it
+	is coded from - and the lowest level whose limits hold the size and
+	the frame rate - and the bit rate, where one is kept to.
+	GetVideoEncoderInfo says what was chosen, and what else the stream's
+	headers must say, or that the chip writes them itself.
 
    CONTEXT
 	- Waits: yes, for the disk and the chip. - Interrupts: no.
@@ -946,7 +949,8 @@ video.resource/VideoEncCodecs
 	lists its queue - from 32 x 32 to 1920 x 1920, in whole macroblocks,
 	from NV12 or I420; the BCM2712 has no encoder. On x86-64 an AMD
 	graphics device's encodes H.264 from 128 x 128 to 4096 x 2304, from
-	NV12, I420 and 32-bit RGB.
+	NV12, I420 and 32-bit RGB, and from 1.17 on H.265 from 130 x 128 to
+	4096 x 2304, 64 columns at a time across, from P010 as well.
 
    CONTEXT
 	- Waits: no. - Interrupts: no.

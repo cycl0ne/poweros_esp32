@@ -58,9 +58,10 @@
 //! **What is fed**: a picture's planes in the format the encoder was
 //! opened for, and - where the chip does not write the headers itself
 //! (no VEINFO_OWN_HEADERS) - its slice header as bits, as
-//! videoparse.library's WriteH264Slice writes it after the NAL unit's
-//! header, with the places of the fields the chip fills in, and the
-//! parameter sets to put in front of it, as NAL units in Annex B form.
+//! videoparse.library's WriteH264Slice or WriteHevcSlice writes it after
+//! the NAL unit's header, with the places of the fields the chip fills
+//! in, and the parameter sets to put in front of it, as NAL units in
+//! Annex B form.
 //! **What comes out**: the picture's units in Annex B form - the
 //! parameter sets it was given, then its slice - with its time and
 //! whether it is a key picture.
@@ -75,7 +76,16 @@
 //! It writes no headers: the caller writes the SPS and PPS as
 //! GetVideoEncoderInfo says - pic_init_qp 26, one reference picture
 //! active - and a slice header for each picture, whose first_mb_in_slice
-//! and slice_qp_delta it fills in.
+//! and slice_qp_delta it fills in. From 1.17 on it codes H.265 too -
+//! Main from NV12, I420 or RGB, Main 10 from P010, levels up to 6.1 -
+//! from 130 x 128 to 4096 x 2304, 64 columns at a time across and 16
+//! rows down: one slice segment a picture, I and P pictures, coding
+//! blocks of 8 x 8 to 64 x 64, transforms of 4 x 4 to 32 x 32, SAO but at
+//! VEPRESET_SPEED, a QP for each coding unit where a rate is kept to.
+//! The caller writes the VPS, SPS and PPS as GetVideoEncoderInfo says,
+//! and each picture's slice segment header with its byte_alignment( ),
+//! whose first slice flag, segment address, SAO flags, slice_qp_delta
+//! and filter across slices the chip fills in.
 //!
 //! **The VideoCore firmware's encoder** (from 1.16 on) codes H.264 on the
 //! BCM2711 - the Raspberry Pi 4B and the Compute Module 4, where the
@@ -260,6 +270,20 @@ pub const VEINFO_CABAC: u32 = 1 << 1;
 /// The pictures may use 8x8 transforms: H.264's PPS says
 /// transform_8x8_mode_flag 1; without it, 0. SINCE 1.15.
 pub const VEINFO_TRANSFORM_8X8: u32 = 1 << 2;
+/// H.265 (SINCE 1.17), what its parameter sets say: the SPS
+/// sample_adaptive_offset_enabled_flag 1 - each slice's
+/// slice_sao_luma_flag and slice_sao_chroma_flag are the chip's.
+pub const VEINFO_SAO: u32 = 1 << 3;
+/// H.265: the SPS amp_enabled_flag 1.
+pub const VEINFO_AMP: u32 = 1 << 4;
+/// H.265: the SPS strong_intra_smoothing_enabled_flag 1.
+pub const VEINFO_STRONG_SMOOTHING: u32 = 1 << 5;
+/// H.265: the PPS transform_skip_enabled_flag 1.
+pub const VEINFO_TRANSFORM_SKIP: u32 = 1 << 6;
+/// H.265: the PPS cu_qp_delta_enabled_flag 1, diff_cu_qp_delta_depth 0.
+pub const VEINFO_CU_QP_DELTA: u32 = 1 << 7;
+/// H.265: the PPS dependent_slice_segments_enabled_flag 1.
+pub const VEINFO_DEPENDENT_SLICES: u32 = 1 << 8;
 
 /// An encoder, as OpenVideoEncoder gives it: the resource's.
 pub const VideoEncoder = opaque {};
@@ -290,8 +314,9 @@ pub const VideoEncLimits = extern struct {
 /// `buffer_bits` (0: a second's bits). `gop` is how many pictures go
 /// from one key picture to the next where the encoder decides (0: two
 /// seconds' worth; 1: every one). `profile` and `level` are the codec's
-/// numbers wished for - H.264's profile_idc and level_idc - 0 for the
-/// encoder's choice. `preset` is a VEPRESET_*, `flags` VEF_*.
+/// numbers wished for - H.264's profile_idc and level_idc, H.265's
+/// general_profile_idc and general_level_idc - 0 for the encoder's
+/// choice. `preset` is a VEPRESET_*, `flags` VEF_*.
 pub const VideoEncParams = extern struct {
     codec: u32 = VDCODEC_H264,
     width: u32 = 0,
@@ -316,19 +341,31 @@ pub const VideoEncParams = extern struct {
 /// headers must say where the caller writes them.
 ///
 /// `profile` and `level` are the codec's numbers the chip codes to
-/// (H.264's profile_idc and level_idc); `coded_width` x `coded_height`
+/// (H.264's profile_idc and level_idc, H.265's general_profile_idc and
+/// general_level_idc); `coded_width` x `coded_height`
 /// the size it codes at, which the sequence parameter set crops back to
 /// the pictures' size; `references` how many pictures a picture may
 /// refer to (H.264: max_num_ref_frames, and num_ref_idx_l0 active);
 /// `gop` the pictures from one key picture to the next where the
 /// encoder decides; `largest_packet` the most bytes the chip writes for
 /// a picture, the units given with it not counted; `flags` VEINFO_*.
-/// The rest is what H.264's picture parameter set and slice headers say
-/// of the coding the chip does: pic_init_qp (`init_qp`, which the chip
+/// The rest is what the parameter sets and slice headers say of the
+/// coding the chip does. H.264's: pic_init_qp (`init_qp`, which the chip
 /// codes slice_qp_delta against), chroma_qp_index_offset,
 /// disable_deblocking_filter_idc (`deblocking`), the deblocking offsets
 /// (twice the _div2 values, as H264SliceHeader holds them) and
-/// cabac_init_idc.
+/// cabac_init_idc. H.265's (SINCE 1.17): 26 + init_qp_minus26
+/// (`init_qp`, which the chip codes slice_qp_delta against),
+/// pps_cb_qp_offset and pps_cr_qp_offset (`chroma_qp_offset`),
+/// pps_deblocking_filter_disabled_flag (`deblocking`),
+/// pps_beta_offset_div2 and pps_tc_offset_div2 times 2 (`beta_offset`,
+/// `tc_offset`), cabac_init_flag (`cabac_init_idc`); the sequence's
+/// MinCbLog2SizeY (`log2_min_cb`), CtbLog2SizeY (`log2_ctb`),
+/// MinTbLog2SizeY and MaxTbLog2SizeY (`log2_min_tb`, `log2_max_tb`),
+/// max_transform_hierarchy_depth_inter and _intra (`depth_inter`,
+/// `depth_intra`); and the flags VEINFO_SAO to VEINFO_DEPENDENT_SLICES -
+/// each 0 for another codec. `bit_depth` is the samples' bits for every
+/// codec, BitDepthY and BitDepthC: 8, or 10 (H.265's Main 10).
 pub const VideoEncInfo = extern struct {
     profile: u32 = 0,
     level: u32 = 0,
@@ -344,12 +381,21 @@ pub const VideoEncInfo = extern struct {
     alpha_offset: i32 = 0,
     beta_offset: i32 = 0,
     cabac_init_idc: u32 = 0,
+    tc_offset: i32 = 0,
+    log2_min_cb: u8 = 0,
+    log2_ctb: u8 = 0,
+    log2_min_tb: u8 = 0,
+    log2_max_tb: u8 = 0,
+    depth_inter: u8 = 0,
+    depth_intra: u8 = 0,
+    bit_depth: u8 = 8,
 };
 
 /// Where the fields of a slice header went that the chip fills in
 /// itself, as videoparse.library's writer says them: H.264's
-/// first_mb_in_slice and slice_qp_delta; H.265's, for an encoder that
-/// codes it.
+/// first_mb_in_slice and slice_qp_delta; H.265's first slice flag, the
+/// segment's address, the SAO flags, slice_qp_delta and the loop filter
+/// across slices.
 pub const VideoEncMarks = extern union {
     h264: videoparse.h264.H264SliceMarks,
     hevc: videoparse.hevc.HevcSliceMarks,
@@ -366,9 +412,10 @@ pub const VideoEncMarks = extern union {
 /// Where the chip does not write the headers (no VEINFO_OWN_HEADERS),
 /// `slice` holds the picture's slice NAL unit up to where its data
 /// starts, `slice_bits` bits of it, without emulation prevention: the
-/// unit's header (H.264: one byte), then the slice header as
-/// WriteH264Slice writes it after it, with `marks` as that call gave
-/// them - counted from the first bit of `slice`. `units` holds
+/// unit's header (H.264: one byte; H.265: two), then the slice header as
+/// WriteH264Slice or WriteHevcSlice writes it after it - H.265's with
+/// the byte_alignment( ) it ends in - with `marks` as that call gave
+/// them, counted from the first bit of `slice`. `units` holds
 /// `unit_bytes` of whole NAL units, each after a start code, that go in
 /// front of the picture's slice in its packet: the parameter sets, an
 /// access unit delimiter.

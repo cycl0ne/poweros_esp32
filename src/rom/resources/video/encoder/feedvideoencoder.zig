@@ -52,10 +52,12 @@ const Backend = encoding.Backend;
 /// A picture with a slice header is the kind its header says: an IDR
 /// unit is a key picture, which refers to nothing; otherwise an I or a P
 /// picture, a P picture referring to the last picture that is a
-/// reference (nal_ref_idc not 0). VEPIC_KEY and VEPIC_NOT_KEY are
-/// checked against it. Under VERC_CQP a picture's `qp` other than 0
-/// codes it at that quantiser, its slice header's slice_qp_delta
-/// written by the chip to match.
+/// reference (H.264's nal_ref_idc not 0; in H.265 every unit but
+/// TRAIL_N). VEPIC_KEY and VEPIC_NOT_KEY are checked against it. Under
+/// VERC_CQP a picture's `qp` other than 0 codes it at that quantiser,
+/// its slice header's slice_qp_delta written by the chip to match. A
+/// P010 picture's planes are copied as they are, their samples at the
+/// top of their 16 bits.
 ///
 /// On the VideoCore's firmware, which writes the headers itself, the
 /// picture's `slice` and `units` are not read and its `qp` neither: the

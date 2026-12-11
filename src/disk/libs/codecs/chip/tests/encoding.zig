@@ -67,6 +67,8 @@ const Slot = struct {
 
 const Chip = struct {
     own_headers: bool,
+    /// The codecs it encodes (VDCODEC_*).
+    codecs: u32 = video.VDCODEC_H264,
     /// The widest picture it takes.
     most_width: u32 = 1920,
     opened: u32 = 0,
@@ -130,11 +132,12 @@ fn fakeDecoderInfo(_: *FakeVideo, _: *video.VideoDecoder, _: *video.VideoDecInfo
 }
 fn fakeFlushDecoder(_: *FakeVideo, _: *video.VideoDecoder) callconv(.c) void {}
 
-fn fakeEncCodecs(_: *FakeVideo, codec: u32, limits: ?*video.VideoEncLimits) callconv(.c) u32 {
-    if (codec == video.VDCODEC_H264) {
+fn fakeEncCodecs(base: *FakeVideo, codec: u32, limits: ?*video.VideoEncLimits) callconv(.c) u32 {
+    const chip = chipOf(base);
+    if (codec & chip.codecs != 0) {
         if (limits) |into| into.* = .{ .least_width = 16, .least_height = 16, .most_width = 1920, .most_height = 1920, .align_width = 16, .align_height = 16, .formats = 1 << video.VEFMT_NV12 | 1 << video.VEFMT_I420 };
     }
-    return video.VDCODEC_H264;
+    return chip.codecs;
 }
 
 fn fakeOpenEncoder(base: *FakeVideo, params: *const video.VideoEncParams, err: ?*u32) callconv(.c) ?*video.VideoEncoder {
@@ -239,6 +242,20 @@ fn fakeEncoderInfo(base: *FakeVideo, _: *video.VideoEncoder, info: *video.VideoE
         .flags = if (chip.own_headers) video.VEINFO_OWN_HEADERS else video.VEINFO_CABAC,
         .init_qp = if (chip.own_headers) 0 else 26,
     };
+    // H.265: Main at level 3.1, coding blocks of 8 to 64, transforms of 4
+    // to 32, SAO and a QP for each coding unit.
+    if (params.codec == video.VDCODEC_H265) {
+        info.profile = 1;
+        info.level = 93;
+        info.coded_width = (params.width + 63) & ~@as(u32, 63);
+        info.flags = video.VEINFO_SAO | video.VEINFO_AMP | video.VEINFO_STRONG_SMOOTHING | video.VEINFO_CU_QP_DELTA;
+        info.log2_min_cb = 3;
+        info.log2_ctb = 6;
+        info.log2_min_tb = 2;
+        info.log2_max_tb = 5;
+        info.depth_inter = 4;
+        info.depth_intra = 4;
+    }
     return video.VDERR_OK;
 }
 
@@ -447,7 +464,7 @@ test "chip.vcodec encodes nothing without video.resource, nor where its chip has
     const sys = rig.sysLib();
     const vb = try openModule(&rig);
     defer sys.CloseLibrary(vb.lib());
-    try testing.expectEqual(@as(u32, 8), vb.lib().revision);
+    try testing.expectEqual(@as(u32, 9), vb.lib().revision);
 
     // No video.resource.
     var err: i32 = 0;
@@ -712,4 +729,85 @@ test "the writer takes the chip's encoder first, and h264.vcodec for a film the 
     written = try writeFilm(&rig, "WORK:wide.mp4", 64, 48, 2);
     try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
     try testing.expectEqual(@as(u32, 1), chip.opened);
+}
+
+test "chip.vcodec writes H.265's headers from what the chip says: the hvcC, a slice segment header a picture, which the parser reads" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false, .codecs = video.VDCODEC_H264 | video.VDCODEC_H265 };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var params = small;
+    params.codec = vc.VCODEC_H265;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    try testing.expectEqual(video.VDCODEC_H265, chip.params.codec);
+    try testing.expectEqual(@as(u32, 26), chip.params.qp_i);
+
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    try testing.expectEqual(@as(u32, 1), info.profile);
+    try testing.expectEqual(@as(u32, 93), info.level);
+    // An hvcC: version 1, Main, the level, lengths of four bytes, an array
+    // each of the VPS, the SPS and the PPS.
+    const config = info.config.?[0..info.config_size];
+    try testing.expectEqual(@as(u8, 1), config[0]);
+    try testing.expectEqual(@as(u8, 1), config[1] & 0x1F);
+    try testing.expectEqual(@as(u8, 93), config[12]);
+    try testing.expectEqual(@as(u8, 3), config[21] & 3);
+    try testing.expectEqual(@as(u8, 3), config[22]);
+
+    const vpb: *VideoParseBase = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoParser);
+    defer sys.CloseLibrary(vpb.lib());
+    const parser = vpb.OpenVideoParser(vp.VPCODEC_HEVC, config.ptr, @intCast(config.len), null, &err) orelse return error.NoParser;
+    defer vpb.CloseVideoParser(parser);
+
+    var picture = try Picture.make(64, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer picture.free();
+    var sequence: ?vp.VideoSequence = null;
+    var slices: u32 = 0;
+    for (0..5) |number| {
+        const frame = picture.frame(@as(i64, @intCast(number)) * 40_000);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &frame));
+        const key = number % 3 == 0;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+        var packet: media.MediaPacket = .{};
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        // One unit after its length: an IDR picture's (IDR_N_LP) or a
+        // TRAIL_R picture's, the slice segment header fed and what the
+        // chip coded after it.
+        var units = unitsOf(&packet);
+        const unit = (try units.next()).?;
+        try testing.expectEqual(@as(?[]const u8, null), try units.next());
+        const nal_type: u32 = unit[0] >> 1;
+        try testing.expectEqual(if (key) vp.hevc.HEVC_NAL_IDR_N_LP else vp.hevc.HEVC_NAL_TRAIL_R, nal_type);
+        try testing.expectEqual(@as(usize, chip.fed[number].slice_bits / 8 + 2), unit.len);
+        try testing.expectEqual(@as(u32, 0), chip.fed[number].slice_bits % 8);
+
+        const given: vp.VideoPacket = .{ .data = packet.data, .bytes = packet.size, .flags = vp.VPPKT_ACCESS_UNIT, .time = packet.pts };
+        try testing.expectEqual(vp.VPERR_OK, vpb.ParseVideoPacket(parser, &given));
+        var event: vp.VideoEvent = .{};
+        while (true) {
+            const next = vpb.NextVideoEvent(parser, &event);
+            if (next == vp.VPERR_NEED_DATA) break;
+            try testing.expectEqual(vp.VPERR_OK, next);
+            switch (event.kind) {
+                vp.VPEV_SEQUENCE => sequence = event.sequence.?.*,
+                vp.VPEV_SLICE => slices += 1,
+                vp.VPEV_FREE => vpb.ReleaseVideoSlot(parser, event.slot),
+                else => {},
+            }
+        }
+    }
+    const seen = sequence orelse return error.NoSequence;
+    try testing.expectEqual(@as(u32, 64), seen.width);
+    try testing.expectEqual(@as(u32, 48), seen.height);
+    try testing.expectEqual(@as(u32, 5), slices);
 }
