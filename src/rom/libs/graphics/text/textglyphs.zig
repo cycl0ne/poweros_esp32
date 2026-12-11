@@ -126,7 +126,7 @@ pub fn TextGlyphs(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: 
     if (shaped.wanted(font) or spacing.any() or rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, bytes, spacing, way);
+            shaped.spaceOut(gb.unicode_base, line.placed, bytes, spacing, way);
             var pen: i32 = (if (rtl) -widthOf(font, style, line.placed) else 0) + way.lead();
             var made: u32 = 0;
             var look = _text.lookOf(font, font, style);

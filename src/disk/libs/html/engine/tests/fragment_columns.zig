@@ -441,6 +441,89 @@ test "balanced columns of flex items side by side broken each where it may, as C
     , &cases));
 }
 
+test "balanced columns whose content ends in margins, as Chrome 158 balances them (html.library 1.57): the first guess at their height taken with the margins at the end, collapsed, each one after it grown by the least that more content needs, the margins at the end of a column truncated" {
+    const cases = [_]Case{
+        .{ "m1", "m1", 0, 0, 200, 75 },
+        .{ "b1", "m1", 0, 0, 200, 75 },
+        .{ "m2", "m2", 0, 0, 200, 80 },
+        .{ "b2z", "m2", 100, 70, 100, 0 },
+        .{ "m3", "m3", 0, 0, 200, 80 },
+        .{ "m4", "m4", 0, 0, 200, 80 },
+        .{ "b4z", "m4", 100, 20, 100, 50 },
+        .{ "m5", "m5", 0, 0, 200, 75 },
+        .{ "b5a", "m5", 0, 0, 200, 75 },
+        .{ "m6", "m6", 0, 0, 200, 75 },
+    };
+    try testing.expectEqual(@as(usize, 0), try mismatches(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 10px/1 serif } .mc { columns: 2; column-gap: 0; width: 200px; margin-bottom: 10px; position: relative } .k { contain: size; height: 10px }</style>
+        \\<div class=mc id=m1><div id=b1 style="margin-bottom: 50px"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div></div>
+        \\<div class=mc id=m2><div id=b2 style="margin-bottom: 50px"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div><div id=b2z></div></div>
+        \\<div class=mc id=m3><div id=b3 style="padding-bottom: 50px"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div></div>
+        \\<div class=mc id=m4><div id=b4><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div><div id=b4z style="height: 50px"></div></div>
+        \\<div class=mc id=m5><div id=b5 style="margin-bottom: 50px"><div id=b5a style="margin-bottom: 30px"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div></div></div>
+        \\<div class=mc id=m6 style="columns: 3"><div id=b6 style="margin-bottom: 25px"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></div></div>
+    , &cases));
+}
+
+test "tables broken across columns as Chrome 158 breaks them (html.library 1.57): its head and its foot not repeated, the foot after the last body row whatever its place in the source, a row broken where its cells' content is, and the cells of a row broken laid at their tops whatever their vertical-align" {
+    const cases = [_]Case{
+        .{ "c1", "m1", 0, 0, 200, 10 },
+        .{ "h1r", "m1", 0.5, 10.5, 199, 21 },
+        .{ "r1", "m1", 0.5, 31.5, 199, 21 },
+        .{ "r4", "m1", 0.5, 94.5, 199, 21 },
+        .{ "r5", "m1", 0.5, 0, 419, 120 },
+        .{ "r6", "m1", 220.5, 16.5, 199, 21 },
+        .{ "r8", "m1", 220.5, 58.5, 199, 21 },
+        .{ "f1r", "m1", 220.5, 79.5, 199, 21 },
+        .{ "s1", "m2", 0.5, 70.5, 199, 21 },
+        .{ "s2", "m2", 0.5, 0, 419, 120 },
+        .{ "s2m", "m2", 100.5, 92, 98.5, 10 },
+        .{ "s3", "m2", 220.5, 40.5, 199, 21 },
+        .{ "u2m", "m3", 100.5, 92, 98.5, 10 },
+        .{ "u3", "m3", 220.5, 40.5, 199, 21 },
+    };
+    try testing.expectEqual(@as(usize, 0), try mismatches(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 10px/1 serif } .mc { columns: 3; column-gap: 20px; width: 640px; height: 120px; column-fill: auto; margin-bottom: 10px; position: relative } table { border-collapse: collapse; width: 100% } td { padding: 0; height: 20px; border: 1px solid } .k { contain: size; height: 10px }</style>
+        \\<div class=mc id=m1><table id=t1><caption id=c1><div class=k></div></caption><thead id=h1><tr id=h1r><td></td></tr></thead><tfoot id=f1><tr id=f1r><td></td></tr></tfoot><tbody><tr id=r1><td></td></tr><tr id=r2><td></td></tr><tr id=r3><td></td></tr><tr id=r4><td></td></tr><tr id=r5><td></td></tr><tr id=r6><td></td></tr><tr id=r7><td></td></tr><tr id=r8><td></td></tr></tbody></table></div>
+        \\<div class=mc id=m2><div style="height: 70px"></div><table id=t2><tr id=s1><td></td><td></td></tr><tr id=s2><td style="height: auto"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></td><td style="vertical-align: middle"><div id=s2m class=k></div></td></tr><tr id=s3><td></td><td></td></tr></table></div>
+        \\<div class=mc id=m3><div style="height: 70px"></div><table id=t3><tr id=u1><td></td><td></td></tr><tr id=u2><td style="height: auto"><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div><div class=k></div></td><td style="vertical-align: bottom"><div id=u2m class=k></div></td></tr><tr id=u3><td></td><td></td></tr></table></div>
+    , &cases));
+}
+
+test "a table row spanning rows broken across columns as Chrome 158 breaks it (html.library 1.57): the rows after it broken as the flow breaks them, what the spanning cell holds broken where it breaks at the column's end" {
+    const cases = [_]Case{
+        .{ "g1", "m1", 0.5, 60.5, 199, 21 },
+        .{ "g2a", "m1", 0.5, 81.5, 99.5, 23.65625 },
+        .{ "sk", "m1", 320.5, 0, 98.5, 10 },
+        .{ "g3", "m1", 0.5, 0, 419, 120 },
+        .{ "g4", "m1", 220.5, 8.8125, 199, 23.6875 },
+        .{ "g5", "m1", 220.5, 32.5, 199, 21 },
+    };
+    try testing.expectEqual(@as(usize, 0), try mismatches(
+        \\<!DOCTYPE html><style>body { margin: 0; font: 10px/1 serif } .mc { columns: 3; column-gap: 20px; width: 640px; height: 120px; column-fill: auto; position: relative } table { border-collapse: collapse; width: 100% } td { padding: 0; height: 20px; border: 1px solid } .k { contain: size; height: 10px }</style>
+        \\<div class=mc id=m1><div style="height: 60px"></div><table><tr id=g1><td></td><td></td></tr><tr id=g2><td id=g2a></td><td rowspan=3 style="height: auto"><div class=k></div><div class=k></div><div class=k></div><div id=sk class=k></div><div class=k></div><div class=k></div><div class=k></div></td></tr><tr id=g3><td></td></tr><tr id=g4><td></td></tr><tr id=g5><td></td><td></td></tr></table></div>
+    , &cases));
+}
+
+test "columns placed as Chrome 158 places them (html.library 1.57): each the room and a gap shared out among them so many times, on the nearest 64th of a pixel, each as wide as the share less the gap rounded down" {
+    const cases = [_]Case{
+        .{ "a1", "m2", 0, 0, 186.65625, 50 },
+        .{ "a2", "m2", 206.671875, 0, 186.65625, 50 },
+        .{ "a3", "m2", 413.328125, 0, 186.65625, 50 },
+        .{ "b2", "m3", 87.71875, 0, 74.703125, 50 },
+        .{ "b3", "m3", 175.421875, 0, 74.703125, 50 },
+        .{ "b4", "m3", 263.140625, 0, 74.703125, 50 },
+        .{ "b5", "m3", 350.859375, 0, 74.703125, 50 },
+        .{ "b6", "m3", 438.578125, 0, 74.703125, 50 },
+        .{ "b7", "m3", 526.28125, 0, 74.703125, 50 },
+    };
+    try testing.expectEqual(@as(usize, 0), try mismatches(
+        \\<!DOCTYPE html><style>body { margin: 0 } .mc { columns: 3; column-gap: 20px; width: 600px; height: 50px; column-fill: auto; position: relative } .mc div { height: 50px }</style>
+        \\<div class=mc id=m2><div id=a1></div><div id=a2></div><div id=a3></div></div>
+        \\<div class=mc id=m3 style="width: 601px; columns: 7; column-gap: 13px"><div id=b1></div><div id=b2></div><div id=b3></div><div id=b4></div><div id=b5></div><div id=b6></div><div id=b7></div></div>
+    , &cases));
+}
+
 /// An element, the multi-column container it is in, and its rectangle in
 /// Chrome from that container's border box: across, down, wide, high.
 const Case = struct { []const u8, []const u8, f64, f64, f64, f64 };

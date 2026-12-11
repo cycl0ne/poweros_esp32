@@ -96,16 +96,7 @@ pub const DirectCss = struct {
         return cascadeOf(cascade).enter(element) catch null;
     }
     pub fn MarkElement(_: *DirectCss, cascade: *css.Cascade, element: *const css.Element) bool {
-        const c = cascadeOf(cascade);
-        if (!c.settings.mark_walk) {
-            if (c.depth > 0 or c.roots.len > 0 or c.lost > 0) {
-                c.lost += 1;
-                return false;
-            }
-            c.settings.mark_walk = true;
-        }
-        _ = c.enter(element) catch return false;
-        return true;
+        return cascadeOf(cascade).mark(element);
     }
     pub fn LeaveElement(_: *DirectCss, cascade: *css.Cascade) void {
         cascadeOf(cascade).leave();

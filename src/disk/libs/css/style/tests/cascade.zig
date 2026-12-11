@@ -2333,12 +2333,12 @@ test "colours made from currentcolor (1.29) kept at most 512 for a cascade, past
         const e = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .style = @ptrCast(block), .flags = .{ .root = true } };
         last = (try styleAlone(c, &e)).edges.border_color[0];
     }
-    try testing.expectEqual(@as(usize, MadeColours.most), c.kept.made.entries.len);
+    try testing.expectEqual(@as(usize, MadeColours.most), c.kept.made.count());
     // Past the most: its colour, worked out, but no number.
     try testing.expect(last.via_current and last.made == 0 and last.argb != blue);
     // A reset gives them back where no transition runs...
     c.reset(c.settings);
-    try testing.expectEqual(@as(usize, 0), c.kept.made.entries.len);
+    try testing.expectEqual(@as(usize, 0), c.kept.made.count());
     // ... and keeps them where one does, whose values hold their numbers.
     var t = css.Element{ .name = "div", .classes = &classes, .class_count = 1, .style = @ptrCast(blocks[0]), .flags = .{ .root = true } };
     const before = try styleAlone(c, &t);
@@ -2350,8 +2350,8 @@ test "colours made from currentcolor (1.29) kept at most 512 for a cascade, past
     const after = try styleAlone(c, &t);
     try testing.expect(try c.startTransitions(&t, before, after));
     c.reset(c.settings);
-    try testing.expectEqual(@as(usize, 2), c.kept.made.entries.len);
+    try testing.expectEqual(@as(usize, 2), c.kept.made.count());
     c.freeTransitions(t.transitions);
     c.reset(c.settings);
-    try testing.expectEqual(@as(usize, 0), c.kept.made.entries.len);
+    try testing.expectEqual(@as(usize, 0), c.kept.made.count());
 }

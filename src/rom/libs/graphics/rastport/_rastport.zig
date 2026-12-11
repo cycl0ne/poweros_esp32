@@ -145,6 +145,14 @@ pub const RastPort = extern struct {
     /// column (`RPTAG_TextFraction`, since 0.67). `Move` and
     /// `RPTAG_Cursor` set it to 0; `Text` leaves it at the text's end.
     text_fraction: i32 = 0,
+    /// The text before and after the one drawn through it, which it is
+    /// shaped with (`RPTAG_TextContext`, since 0.68): a copy of the
+    /// caller's `TextContext`, whose texts the caller keeps.
+    text_context: graphics.TextContext = .{},
+    /// Whether `Text` draws the ink of coverage and colour above and
+    /// below the line's rows, and `TextExtent` and `TextFit` count it
+    /// (`RPTAG_InkOverflow`, since 0.68).
+    ink_overflow: bool = false,
     /// The batch this RastPort has open (`BeginDraw`), and how deep it
     /// is nested. While one is open the rows written are gathered in the
     /// bitmap rather than handed to the display, and `EndDraw` hands on
@@ -340,6 +348,16 @@ pub fn unpackPen(format: PixelFormat, value: u32) Pen {
         // a pixel out of one either.
         else => 0xFF00_0000,
     };
+}
+
+/// What a RastPort keeps of `RPTAG_TextContext`'s `given` (since 0.68):
+/// a copy, a side of some bytes without an address as none, and none
+/// for null.
+pub fn contextOf(given: ?*const graphics.TextContext) graphics.TextContext {
+    var context = (given orelse return .{}).*;
+    if (context.before == null) context.before_len = 0;
+    if (context.after == null) context.after_len = 0;
+    return context;
 }
 
 /// Give a RastPort a copy of a fill style, or with null take its fill

@@ -457,6 +457,8 @@ pub fn resolveEdges(l: *Layout, box: *Box, cb_width: i32) void {
             const m = e.margin[side];
             box.margin[side] = if (m.kind == .length_percentage) l.length(m.value, cb_width) else 0;
         }
+        // A checkbox or a radio button the system draws has no padding
+        // and no border in its style (`Builder.checkStyle`).
     }
     // A table's parts take their own of the style.
     switch (box.part) {
@@ -916,7 +918,13 @@ fn naturalOf(box: *const Box) Natural {
         // stretched, it is as wide and as high as it is stretched to, as
         // the browsers' fields are.
         if (box.style.ui.appearance != .none or box.field == .range) {
-            if (fields.naturalSize(box.field)) |size| {
+            if (fields.naturalSize(box.field)) |natural| {
+                // A range with a `<datalist>` room across it for its
+                // tick marks, as Blink's (since 1.57).
+                var size = natural;
+                if (box.field == .range) if (box.node) |node| if (fields.rangeList(node) != null) {
+                    size[1] = @max(size[1], fields.range_list_height * seam.unit);
+                };
                 // Along its own lines and across them - a range down
                 // its column in a vertical writing mode (since 1.32) -,
                 // seen in the frame it is laid out in.
@@ -3069,8 +3077,10 @@ fn columned(l: *Layout, box: *const Box, s: Sizes) Sizes {
 }
 
 /// What a multi-column container's flow takes (`layoutFlow`): its
-/// height from its content box's top, and whether it holds nothing.
-pub const Flowed = struct { height: i32 = 0, empty: bool = true };
+/// height from its content box's top, and whether it holds nothing;
+/// `trailing` of the height the margins at its end, collapsed, where
+/// they add to it (since 1.57).
+pub const Flowed = struct { height: i32 = 0, empty: bool = true, trailing: i32 = 0 };
 
 /// A multi-column container's content laid out as one flow in `inner`,
 /// as wide as a column (`columns.zig`): its lines, or its children with
@@ -3085,7 +3095,8 @@ pub fn layoutFlow(l: *Layout, box: *Box, inner: Containing) Error!Flowed {
     }
     if (box.first == null) return .{};
     const r = try layoutChildren(l, box, inner, false);
-    return .{ .height = r.height +| r.bottom.sum(), .empty = r.through };
+    const end = r.bottom.sum();
+    return .{ .height = r.height +| end, .empty = r.through, .trailing = @max(0, end) };
 }
 
 /// A field's own width, its content box's (`fields.zig`): `size`

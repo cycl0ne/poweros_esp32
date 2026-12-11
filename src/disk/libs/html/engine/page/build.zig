@@ -10,6 +10,23 @@
 //! the whole tree - the flat tree, as the second - answers that in each
 //! element's marks.
 //!
+//! **Styled ahead** (since 1.57): where the cascade styles on several
+//! tasks (`seam.Settings.workers`, css.library 1.30's `CSSA_Workers`), a
+//! page of at least `ahead_least` elements is walked once before: each
+//! element described, its declarations parsed and kept (`Kept`) and
+//! handed to the cascade with its place in the walk (`css.Element.order`)
+//! - `GatherElement`, or the walk that looks ahead's `MarkElement` -,
+//! and the cascade styles them all on its workers (`StyleAheadTagList`).
+//! The walk that makes boxes then hands each such element by its place
+//! and its kept declarations alone, not described again, and the cascade
+//! answers what it made. An element whose hints ask what it is in (a
+//! header cell's, `hints.asksParent`) other than they were made, an
+//! element not gathered - what an inline `<svg>` holds -, and what is in
+//! either are described and styled in the walk, as without. Where the
+//! cascade takes none, stops taking them or styles none ahead, the
+//! walk styles every element itself, the kept declarations not parsed
+//! again.
+//!
 //! **Boxes** (CSS Display 3, CSS 2's 9.2): an element gets the box its
 //! `display` makes - none for `none`, and none of its own for
 //! `contents`, its content going into the box above -; text a box of its
@@ -114,8 +131,32 @@ const utf8 = @import("sdk").utility.utf8;
 
 const Box = box_mod.Box;
 const Node = tree.Node;
+const PointerMap = memory_mod.PointerMap;
 
 pub const Error = memory_mod.PageError;
+
+/// The fewest elements a page has for them to be styled ahead on the
+/// cascade's workers (since 1.57): below it the whole styling takes a
+/// fraction of a millisecond, and a walk before it is not worth its
+/// while - css.library declines fewer than 512 itself.
+pub const ahead_least = 512;
+
+/// The pseudo-elements styled ahead with each element: those the walk
+/// that makes boxes asks the cascade for (`css.CSSPE_*`'s bits).
+pub const ahead_pseudos: u32 = 1 << css.CSSPE_BEFORE | 1 << css.CSSPE_AFTER | 1 << css.CSSPE_MARKER |
+    1 << css.CSSPE_SELECTION | 1 << css.CSSPE_TARGET_TEXT | 1 << css.CSSPE_FIRST_LINE | 1 << css.CSSPE_FIRST_LETTER |
+    1 << css.CSSPE_BACKDROP | 1 << css.CSSPE_PLACEHOLDER | 1 << css.CSSPE_DETAILS_CONTENT | 1 << css.CSSPE_FILE_SELECTOR_BUTTON;
+
+/// What a walk that gathers kept of an element it handed the cascade
+/// (since 1.57): its declarations, parsed once - its hints made as in
+/// no element (`hints.asksParent`) - and given back with the builder;
+/// its flags as described, `ordered` among them. None (`ordered` not
+/// set) for an element passed over.
+pub const Kept = struct {
+    own: ?*css.Declarations = null,
+    hinted: ?*css.Declarations = null,
+    flags: css.ElementFlags = .{},
+};
 
 /// The deepest boxes nest. An element deeper has no box of its own,
 /// what it holds going into the box above, as if it were `display:
@@ -145,6 +186,9 @@ const Open = struct {
     after_line: ?*const css.Style = null,
     /// How deep it is among the elements, from 1.
     depth: u32,
+    /// Styled in the walk though the page was styled ahead
+    /// (`Styled.loose`): so is what it holds (since 1.57).
+    loose: bool = false,
     /// A fieldset's: its rendered legend is made (`rendersLegend`; since
     /// 1.55).
     legend: bool = false,
@@ -246,6 +290,11 @@ pub const Builder = struct {
     /// near the view (`Page.near`): what they hold is laid out, what any
     /// other's holds skipped. None, and all are skipped.
     near: ?*const memory_mod.PointerMap(u8) = null,
+    /// The styles made for checkboxes and radio buttons the system draws
+    /// (`checkStyle`), each by the style it was made of: the page's
+    /// (`Page.themed`), given back with its boxes. None, and each is
+    /// made again (since 1.57).
+    themed: ?*PointerMap(*const css.Style) = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -279,6 +328,15 @@ pub const Builder = struct {
     /// The search for the first letter, across texts.
     letter_state: LetterState = .not_started,
     punctuation: ?Punctuation = null,
+    /// What a walk that gathered kept of each element it handed the
+    /// cascade (since 1.57): by its place in the walk (`build`), or by
+    /// its node (`kept_nodes`, a restyle's); `gathered` how many the
+    /// cascade took. `ahead`: the cascade styled them ahead, and the
+    /// walk hands each by its place (`styledKept`).
+    kept: List(Kept) = .{},
+    kept_nodes: PointerMap(Kept) = .{},
+    gathered: usize = 0,
+    ahead: bool = false,
 
     pub fn init(memory: Memory, pool: *Pool, styler: seam.Styler, unicode_base: *UnicodeBase, cascade: *css.Cascade, settings: *const seam.Settings, html_document: bool) Builder {
         return .{
@@ -301,6 +359,20 @@ pub const Builder = struct {
         for (b.waiting.items()) |item| b.memory.free(counters_mod.Counter, item.counters);
         b.waiting.deinit(b.memory);
         b.tops.deinit(b.memory);
+        // The kept declarations, which the cascade read until the walk
+        // passed their elements.
+        for (b.kept.items()) |k| b.dropKept(k);
+        b.kept.deinit(b.memory);
+        for (b.kept_nodes.room) |entry| {
+            if (entry.key != 0) b.dropKept(entry.value);
+        }
+        b.kept_nodes.deinit(b.memory);
+    }
+
+    fn dropKept(b: *Builder, k: Kept) void {
+        const s = b.styler;
+        if (k.own) |d| s.vtable.disposeDeclarations(s.context, d);
+        if (k.hinted) |d| s.vtable.disposeDeclarations(s.context, d);
     }
 
     /// The tree under `top` - a document's node - styled and made into
@@ -308,18 +380,32 @@ pub const Builder = struct {
     pub fn build(b: *Builder, top: *const Node) Error!?*Box {
         const s = b.styler;
         var words: u32 = 0;
-        if (s.vtable.usesHas(s.context, b.cascade)) {
+        // A large page's elements handed to the cascade's workers first
+        // (since 1.57).
+        const gathers = b.settings.workers > 1 and s.vtable.gather != null and s.vtable.styleAhead != null and holdsAtLeast(top, ahead_least);
+        var gathered = false;
+        const looks_ahead = s.vtable.usesHas(s.context, b.cascade);
+        if (looks_ahead) {
             words = s.vtable.markWords(s.context, b.cascade);
             b.mark_words = words;
-            b.marks = b.memory.alloc(u32, try walk.countFlat(b.memory, top) * words) orelse return error.OutOfMemory;
+            const count = try walk.countFlat(b.memory, top);
+            b.marks = b.memory.alloc(u32, count * words) orelse return error.OutOfMemory;
             @memset(b.marks, 0);
+            if (gathers) try b.kept.reserve(b.memory, count);
             const marks = b.marks;
             var w = try walk.Walk.initFlat(b.memory, top);
             defer w.deinit();
             var order: usize = 0;
             while (try w.next()) |event| switch (event) {
                 .enter => |e| {
-                    const element = try b.describer.describe(e.node, e.place, marks[order * words ..].ptr);
+                    var element = try b.describer.describe(e.node, e.place, marks[order * words ..].ptr);
+                    // On a cascade of several workers the walk that looks
+                    // ahead gathers as well (css.library 1.30): each
+                    // element with its place and its declarations.
+                    if (gathers) {
+                        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+                        try b.keepDeclared(e.node, &element, @intCast(order), false);
+                    }
                     order += 1;
                     if (!s.vtable.mark(s.context, b.cascade, &element)) return error.OutOfMemory;
                 },
@@ -328,10 +414,15 @@ pub const Builder = struct {
                 .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
                 .text => {},
             };
-            // Begun again for the walk that styles; the styles of the
-            // walk before kept where the page keeps them.
-            if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
+            gathered = gathers;
+        } else if (gathers) {
+            gathered = try b.gatherAll(top);
         }
+        // Styled ahead: the walk begun again as `RestartCascade` begins
+        // it. Else begun again for the walk that styles, the styles of
+        // the walk before kept where the page keeps them.
+        if (gathered) b.ahead = s.vtable.styleAhead.?(s.context, b.cascade, ahead_pseudos) > 0;
+        if (!b.ahead and (looks_ahead or b.gathered > 0)) b.begunAgain();
 
         // The flat tree (`walk.Walk.initFlat`): each shadow tree in place
         // of its host's children, styled by its own sheets.
@@ -359,6 +450,9 @@ pub const Builder = struct {
         };
         b.counters.finish();
         try b.writeWaiting();
+        // What was styled ahead is answered: the cascade's room for it
+        // given back (RestartCascade keeps the styles).
+        if (b.ahead) if (s.vtable.restart) |restart| restart(s.context, b.cascade);
         return b.root;
     }
 
@@ -392,6 +486,10 @@ pub const Builder = struct {
         style: *const css.Style,
         own: ?*css.Declarations = null,
         hinted: ?*css.Declarations = null,
+        /// Styled in the walk though the page was styled ahead - not
+        /// gathered, its hints made again, or in one so -: what it holds
+        /// is styled in the walk too (since 1.57).
+        loose: bool = false,
     };
 
     pub fn drop(b: *Builder, st: Styled) void {
@@ -411,42 +509,173 @@ pub const Builder = struct {
         if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
         const s = b.styler;
         element.* = try b.describer.describe(node, place, marks);
-        var own: ?*css.Declarations = null;
-        var hinted: ?*css.Declarations = null;
-        errdefer {
-            if (own) |d| s.vtable.disposeDeclarations(s.context, d);
-            if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
-        }
-        if (tree.attributeValue(node, "style")) |declared| {
-            if (node.space == tree.NS_HTML or node.space == tree.NS_SVG or node.space == tree.NS_MATHML) {
-                own = s.vtable.parseDeclarations(s.context, declared);
-                element.style = own;
-            }
-        }
+        const own = b.ownOf(node);
+        errdefer if (own) |d| s.vtable.disposeDeclarations(s.context, d);
+        const hinted = b.hintsOf(node, parent);
+        errdefer if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
+        element.style = own;
+        element.hints = hinted;
+        const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
+        return .{ .style = style, .own = own, .hinted = hinted, .loose = b.ahead };
+    }
+
+    /// The declarations of an element's `style` attribute; null for
+    /// none.
+    fn ownOf(b: *Builder, node: *const Node) ?*css.Declarations {
+        if (node.space != tree.NS_HTML and node.space != tree.NS_SVG and node.space != tree.NS_MATHML) return null;
+        const declared = tree.attributeValue(node, "style") orelse return null;
+        return b.styler.vtable.parseDeclarations(b.styler.context, declared);
+    }
+
+    /// An element's hints as declarations: HTML's presentational
+    /// attributes - `parent` the style of what it is in, where it is
+    /// known -, MathML's or SVG's presentation attributes; null for none.
+    fn hintsOf(b: *Builder, node: *const Node, parent: ?*const css.Style) ?*css.Declarations {
+        const s = b.styler;
         if (node.space == tree.NS_HTML) {
             var h = hints_mod.Hints{};
             hints_mod.of(node, &h, parent);
-            if (h.count > 0) {
-                hinted = s.vtable.parseHints(s.context, h.items());
-                element.hints = hinted;
-            }
+            if (h.count > 0) return s.vtable.parseHints(s.context, h.items());
         } else if (node.space == tree.NS_MATHML) {
             var h = hints_mod.Hints{};
             hints_mod.mathOf(node, &h);
-            if (h.count > 0) {
-                hinted = s.vtable.parseHints(s.context, h.items());
-                element.hints = hinted;
-            }
+            if (h.count > 0) return s.vtable.parseHints(s.context, h.items());
         } else if (node.space == tree.NS_SVG) {
             var room: [inline_svg.max_hints]css.Hint = undefined;
             const count = inline_svg.hintsOf(node, &room);
-            if (count > 0) {
-                hinted = s.vtable.parseHints(s.context, room[0..count]);
-                element.hints = hinted;
-            }
+            if (count > 0) return s.vtable.parseHints(s.context, room[0..count]);
         }
+        return null;
+    }
+
+    /// An element of a walk that gathers described for the cascade, its
+    /// declarations parsed and kept (`kept`, or `kept_nodes` where
+    /// `by_node`) and set in `element`, known by `order`: what the walk
+    /// after `StyleAheadTagList` hands it by (since 1.57).
+    pub fn keepDeclared(b: *Builder, node: *const Node, element: *css.Element, order: u32, by_node: bool) Error!void {
+        const own = b.ownOf(node);
+        var k = Kept{ .own = own };
+        errdefer b.dropKept(k);
+        // Made as in no element: what it is in is not styled yet.
+        k.hinted = b.hintsOf(node, null);
+        element.style = k.own;
+        element.hints = k.hinted;
+        element.order = order;
+        element.flags.ordered = true;
+        k.flags = element.flags;
+        if (by_node) return b.kept_nodes.put(b.memory, node, k);
+        // Those passed over before it kept as none.
+        while (b.kept.len < order) try b.kept.append(b.memory, .{});
+        try b.kept.append(b.memory, k);
+    }
+
+    /// An element handed to the cascade to be styled ahead
+    /// (`GatherElement`): described with `marks`, its declarations kept
+    /// (`keepDeclared`); false where the cascade did not take it.
+    pub fn gatherOne(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, order: u32, by_node: bool) Error!bool {
+        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+        var element = try b.describer.describe(node, place, marks);
+        try b.keepDeclared(node, &element, order, by_node);
+        if (!b.styler.vtable.gather.?(b.styler.context, b.cascade, &element)) return false;
+        b.gathered += 1;
+        return true;
+    }
+
+    /// The page's elements handed to the cascade to be styled ahead, in
+    /// the order the walk that makes boxes enters them; what an inline
+    /// `<svg>` holds not, which is styled as it is drawn
+    /// (`inlineSvgOf`). False where the cascade stopped taking them -
+    /// the first of them too -: the walk that gathered is ended and the
+    /// cascade's begun again (`begunAgain`; no `LeaveElement` for what
+    /// is open, as `GatherElement` allows), and each is styled in the
+    /// walk.
+    fn gatherAll(b: *Builder, top: *const Node) Error!bool {
+        const s = b.styler;
+        var w = try walk.Walk.initFlat(b.memory, top);
+        defer w.deinit();
+        var order: usize = 0;
+        while (try w.next()) |event| switch (event) {
+            .enter => |e| {
+                order += 1;
+                if (!try b.gatherOne(e.node, e.place, null, @intCast(order - 1), false)) {
+                    b.begunAgain();
+                    b.gathered = 0;
+                    return false;
+                }
+                if (isReplaced(e.node) and e.node.space == tree.NS_SVG) {
+                    w.skipChildren();
+                    order += try walk.countFlat(b.memory, e.node) - 1;
+                    s.vtable.leave(s.context, b.cascade);
+                }
+            },
+            .leave => s.vtable.leave(s.context, b.cascade),
+            .enter_shadow => if (!s.vtable.enterShadowTree(s.context, b.cascade)) return error.OutOfMemory,
+            .leave_shadow => s.vtable.leaveShadowTree(s.context, b.cascade),
+            .text => {},
+        };
+        return true;
+    }
+
+    /// The cascade's walk begun again for the walk that styles: the
+    /// styles of the walk before kept where the page keeps them.
+    fn begunAgain(b: *Builder) void {
+        const s = b.styler;
+        if (b.keep and s.vtable.restart != null) s.vtable.restart.?(s.context, b.cascade) else s.vtable.reset(s.context, b.cascade, b.settings);
+    }
+
+    /// The kept element at `order` in the walk; null for one not
+    /// gathered.
+    fn keptAt(b: *const Builder, order: u32) ?*const Kept {
+        if (order >= b.kept.len) return null;
+        const k = &b.kept.items()[order];
+        return if (k.flags.ordered) k else null;
+    }
+
+    /// An element entered in the cascade and styled as `styled` styles
+    /// it, with what a walk that gathered kept of it (`kept`; none, and
+    /// it is `styled`): its declarations, not parsed again, and where
+    /// the page was styled ahead, it alone handed by its place, as the
+    /// cascade answers it - not where it is in one styled in the walk
+    /// (`loose`), nor where its hints ask what it is in otherwise than
+    /// they were made (`hints.asksParent`), which are made again (since
+    /// 1.57).
+    pub fn styledKept(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, order: u32, kept: ?*const Kept, loose: bool, element: *css.Element, parent: ?*const css.Style) Error!Styled {
+        const k = kept orelse return b.styled(node, place, marks, element, parent);
+        if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
+        const s = b.styler;
+        var hinted = k.hinted;
+        var made: ?*css.Declarations = null;
+        errdefer if (made) |d| s.vtable.disposeDeclarations(s.context, d);
+        var in_walk = loose or !b.ahead;
+        if (node.space == tree.NS_HTML and hints_mod.asksParent(node, parent)) {
+            made = b.hintsOf(node, parent);
+            hinted = made;
+            in_walk = true;
+        }
+        if (in_walk) {
+            element.* = try b.describer.describe(node, place, marks);
+        } else {
+            // What the cascade answers by: its place, its flags, its
+            // declarations, times and transitions; its names and its
+            // shadow tree as well.
+            element.* = .{
+                .name = node.name.?,
+                .namespace = switch (node.space) {
+                    tree.NS_HTML => null,
+                    tree.NS_NONE => "",
+                    else => node.namespace,
+                },
+                .flags = k.flags,
+                .order = order,
+                .marks = marks,
+                .shadow_tree = b.describer.treeOf(node),
+            };
+            if (b.describer.motions) |ms| try ms.describe(b.memory, node, b.describer.time, element);
+        }
+        element.style = k.own;
+        element.hints = hinted;
         const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
-        return .{ .style = style, .own = own, .hinted = hinted };
+        return .{ .style = style, .hinted = made, .loose = b.ahead and in_walk };
     }
 
     /// The element's animations kept up as it is styled, and its
@@ -487,7 +716,8 @@ pub const Builder = struct {
         const s = b.styler;
         var element: css.Element = undefined;
         const open_style = if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null;
-        const entered = try b.styled(node, place, marks, &element, open_style);
+        const open_loose = if (b.open.len > 0) b.open.items()[b.open.len - 1].loose else false;
+        const entered = try b.styledKept(node, place, marks, walk_order, b.keptAt(walk_order), open_loose, &element, open_style);
         defer b.drop(entered);
         const style = entered.style;
         b.entered += 1;
@@ -610,6 +840,9 @@ pub const Builder = struct {
                 }
                 if (box.kind == .@"inline") box.kind = .inline_block;
             }
+            // A checkbox and a radio button the system draws: in their
+            // style without padding or border (since 1.57).
+            if (fields.drawnCheck(box.field, style)) box.style = try b.checkStyle(style);
             var replaced = isReplaced(node) and (box.field == .none or fields.isReplaced(box.field));
             if (replaced and node.space == tree.NS_SVG) {
                 // An `<svg>`: what it holds styled and drawn as a picture.
@@ -758,7 +991,7 @@ pub const Builder = struct {
             if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept };
+        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -870,6 +1103,31 @@ pub const Builder = struct {
         sizes.aspect_ratio = .{};
         own.* = style.*;
         own.box = sizes;
+        return own;
+    }
+
+    /// `style` as a checkbox or a radio button the system draws has it
+    /// (`fields.drawnCheck`): its padding none, its borders - their
+    /// widths, styles, colours, corners and picture - as no style sets
+    /// them, whatever the page gives it, as Blink's
+    /// `LayoutTheme::AdjustCheckboxStyle` resets them. Its box's style:
+    /// what every part of the layout reads its edges from, and what it
+    /// is drawn and hit in. One for each style the cascade gave, kept by
+    /// it in `themed` where there is one (since 1.57).
+    pub fn checkStyle(b: *Builder, style: *const css.Style) Error!*const css.Style {
+        if (b.themed) |t| if (t.get(style)) |made| return made.*;
+        const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
+        const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
+        edges.* = .{ .margin = style.edges.margin };
+        own.* = style.*;
+        own.edges = edges;
+        if (style.effects.border_image.source.kind != .none) {
+            const effects = b.pool.create(css.Effects) orelse return error.OutOfMemory;
+            effects.* = style.effects.*;
+            effects.border_image = .{};
+            own.effects = effects;
+        }
+        if (b.themed) |t| try t.put(b.memory, style, own);
         return own;
     }
 
@@ -2711,6 +2969,19 @@ pub const broken_icon = "data:image/png;base64," ++
     "/yH38pvyg/l7A6O2p3BHDkBdMjkpxhPzEAbnb3SU77y90tOU+4y8Ybo3aLmOicVx" ++
     "TIifg4hEoxgZEf6FQCBMtn8rdq0594xQiGdjY/gFxkXOFl5WHvkAAAAASUVORK5C" ++
     "YII=";
+
+/// Whether the tree under `top` holds at least `least` elements, its
+/// shadow trees' not counted: counted no further.
+pub fn holdsAtLeast(top: *const Node, least: usize) bool {
+    var count: usize = 0;
+    var at: ?*const Node = top;
+    while (at) |n| : (at = tree.nextInTree(n, top)) {
+        if (n.kind != tree.ELEMENT) continue;
+        count += 1;
+        if (count >= least) return true;
+    }
+    return false;
+}
 
 fn isReplaced(node: *const Node) bool {
     if (node.space == tree.NS_SVG) return tree.isNamed(node, tree.NS_SVG, "svg");

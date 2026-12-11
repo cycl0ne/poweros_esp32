@@ -198,6 +198,7 @@ pub const table = [_]Property{
     long("font-variant-ligatures", true, "normal", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> ]"),
     long("font-variant-numeric", true, "normal", "normal | [ <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero ]"),
     long("font-variant-east-asian", true, "normal", "normal | [ <east-asian-variant-values> || <east-asian-width-values> || ruby ]"),
+    long("font-variant-emoji", true, "normal", "normal | text | emoji | unicode"),
     long("font-variant-position", true, "normal", "normal | sub | super"),
     long("font-variant-alternates", true, "normal", "normal | [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ]"),
     // Since 1.12: the features, the language and the palette a text is
@@ -731,11 +732,11 @@ pub const table = [_]Property{
         "font-size",               "line-height",             "font-family",            "font-size-adjust",
         "font-kerning",            "font-optical-sizing",     "font-variant-ligatures", "font-variant-numeric",
         "font-variant-east-asian", "font-variant-alternates", "font-variant-position",  "font-variation-settings",
-        "font-feature-settings",   "font-language-override",
+        "font-feature-settings",   "font-language-override",  "font-variant-emoji",
     }, .special),
-    short("font-variant", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> || [ small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps ] || [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ] || <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero || <east-asian-variant-values> || <east-asian-width-values> || ruby || [ sub | super ] ]", &.{
+    short("font-variant", "normal | none | [ <common-lig-values> || <discretionary-lig-values> || <historical-lig-values> || <contextual-alt-values> || [ small-caps | all-small-caps | petite-caps | all-petite-caps | unicase | titling-caps ] || [ stylistic( <custom-ident> ) || historical-forms || styleset( <custom-ident># ) || character-variant( <custom-ident># ) || swash( <custom-ident> ) || ornaments( <custom-ident> ) || annotation( <custom-ident> ) ] || <numeric-figure-values> || <numeric-spacing-values> || <numeric-fraction-values> || ordinal || slashed-zero || <east-asian-variant-values> || <east-asian-width-values> || ruby || [ sub | super ] || [ text | emoji | unicode ] ]", &.{
         "font-variant-ligatures",  "font-variant-caps",     "font-variant-alternates", "font-variant-numeric",
-        "font-variant-east-asian", "font-variant-position",
+        "font-variant-east-asian", "font-variant-position", "font-variant-emoji",
     }, .special),
     mapped("marker", "<'marker-start'>", &.{ "marker-start", "marker-mid", "marker-end" }, &.{
         .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
@@ -2291,7 +2292,8 @@ fn fontVariantPart(part: u32) []const u8 {
         5 => "font-variant-alternates",
         6, 7, 8, 9, 10 => "font-variant-numeric",
         11, 12, 13 => "font-variant-east-asian",
-        else => "font-variant-position",
+        14 => "font-variant-position",
+        else => "font-variant-emoji",
     };
 }
 
@@ -2362,7 +2364,9 @@ test "declarations read into longhands" {
     try expectDeclarations("margin", "1px 2px 3px 4px 5px", null);
     try expectDeclarations("border", "solid 1px red", 12);
     try expectDeclarations("border-radius", "1px 2px / 3px", 4);
-    try expectDeclarations("font", "italic bold 12px/1.5 serif", 18);
+    try expectDeclarations("font", "italic bold 12px/1.5 serif", 19);
+    try expectDeclarations("font-variant", "small-caps emoji", 7);
+    try expectDeclarations("font-variant", "emoji text", null);
     try expectDeclarations("font", "12px", null);
     try expectDeclarations("white-space", "pre-wrap", 2);
     try expectDeclarations("list-style", "none", 3);

@@ -619,8 +619,8 @@ fn tabOrder(page: *Page, out: *List(*const Node)) Error!void {
         },
     };
     // Each scope's entries together, by rank, in the order of the walk
-    // in a rank.
-    std.mem.sort(Entry, entries.items(), {}, struct {
+    // in a rank. Not on the stack (`memory.sortStable`).
+    try memory_mod.sortStable(Entry, m, entries.items(), {}, struct {
         fn less(_: void, a: Entry, b: Entry) bool {
             if (a.scope != b.scope) return a.scope < b.scope;
             if (a.rank != b.rank) return a.rank < b.rank;

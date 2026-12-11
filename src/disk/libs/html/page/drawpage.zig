@@ -171,8 +171,9 @@ comptime {
 /// over light, over what it holds, a box of its own in it too; not
 /// beside one scroll bar alone (not yet).
 /// Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-/// pen, mode, font, clip, spacing, smoothing, text direction and
-/// `RPTAG_FractionalText` are as they were after the call; its point is
+/// pen, mode, font, clip, spacing, smoothing, text direction,
+/// `RPTAG_FractionalText` and `RPTAG_InkOverflow` are as they were after
+/// the call; its point is
 /// left where the last text drawn ended. A page not laid out, or whose
 /// last layout ran out of memory, draws nothing.
 ///
@@ -312,6 +313,15 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
         .{},
     };
     gb.SetRPAttrs(rp, &set);
+    // The ink of its glyphs above and below their lines drawn - a
+    // kasra, a fallback's mark -, as a browser draws it (1.57).
+    var overflow: u32 = 0;
+    const overflows = _runs.inkOverflows(gb);
+    if (overflows) {
+        gb.GetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromPtr(&overflow) }, .{} });
+        gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_InkOverflow, .data = 1 }, .{} });
+    }
+    defer if (overflows) gb.SetRPAttrs(rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_InkOverflow, .data = overflow }, .{} });
 
     // The clips the page's boxes set, in each other: each within the
     // one it is in, the RastPort's clip set to the innermost. Those
@@ -595,8 +605,18 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                     .effects = &effects,
                     .bounds = current,
                 };
+                // Shaped with the text of its run beside it, and with the
+                // zero width joiners its letters join the text beside it
+                // with on another side (1.57).
+                const around = aroundOf(h, face, &item);
+                const shaped_around = around.before_len != 0 or around.after_len != 0;
+                if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+                defer if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+                var join_owned = false;
+                const shown = joinedOf(h, &item, around.before_len == 0, around.after_len == 0, &join_owned);
+                defer if (join_owned) _base.memoryOf(h.hb).free(u8, @constCast(shown));
                 if (count == 0) {
-                    in_face.text(gb, to, point, baseline, item.text);
+                    in_face.text(gb, to, point, baseline, shown);
                     continue;
                 }
                 // Marked text is drawn in its mark's ink alone: the rest
@@ -604,7 +624,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 // as its glyphs reach.
                 var order: [most_spans]u8 = undefined;
                 for (0..count) |i| order[i] = @intCast(i);
-                std.mem.sort(u8, order[0..count], spans[0..count], struct {
+                std.sort.insertion(u8, order[0..count], spans[0..count], struct {
                     fn less(all: []const engine.page.Mark, a: u8, b: u8) bool {
                         return all[a].x0 < all[b].x0;
                     }
@@ -612,10 +632,10 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 var from = current.min_x;
                 for (order[0..count]) |i| {
                     const x0 = ox + pixels(item.x + spans[i].x0);
-                    clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = @min(current.max_x, x0), .max_y = current.max_y }, &current, point, baseline, item.text, in_face);
+                    clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = @min(current.max_x, x0), .max_y = current.max_y }, &current, point, baseline, shown, in_face);
                     from = @max(from, ox + pixels(item.x + spans[i].x1));
                 }
-                clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = current.max_x, .max_y = current.max_y }, &current, point, baseline, item.text, in_face);
+                clippedText(gb, to, .{ .min_x = from, .min_y = current.min_y, .max_x = current.max_x, .max_y = current.max_y }, &current, point, baseline, shown, in_face);
                 // Each mark: its ground, and the text again in its ink.
                 for (spans[0..count]) |m| {
                     const x0 = @max(current.min_x, ox + pixels(item.x + m.x0));
@@ -635,7 +655,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = m.ink }, .{} });
                     var inked = in_face;
                     inked.colour = m.ink;
-                    clippedText(gb, to, .{ .min_x = x0, .min_y = current.min_y, .max_x = x1, .max_y = current.max_y }, &current, point, baseline, item.text, inked);
+                    clippedText(gb, to, .{ .min_x = x0, .min_y = current.min_y, .max_x = x1, .max_y = current.max_y }, &current, point, baseline, shown, inked);
                 }
             },
             // Since 1.4: a text's glyphs outlined, on graphics.library
@@ -676,6 +696,16 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 });
                 const path = e.pathOf() orelse continue;
                 e.vb.ClearPath(path);
+                // Laid out as its fill is (1.57): shaped with the text of
+                // its run beside it, and with the zero width joiners its
+                // letters join the text beside it with on another side.
+                const around = aroundOf(h, face, &item);
+                const shaped_around = around.before_len != 0 or around.after_len != 0;
+                if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+                defer if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+                var join_owned = false;
+                const shown = joinedOf(h, &item, around.before_len == 0, around.after_len == 0, &join_owned);
+                defer if (join_owned) _base.memoryOf(h.hb).free(u8, @constCast(shown));
                 // The glyphs' origins on the layer: from the point `Text`
                 // draws from, on the baseline; in a page's own font each
                 // run's from where the one before it ended.
@@ -686,7 +716,7 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                 // 64ths (1.50), its glyphs told from the cursor past
                 // which the point stands by its fraction.
                 var moved: i32 = 0;
-                var runs = _runs.drawn(h, face, item.text);
+                var runs = _runs.drawn(h, face, shown);
                 while (runs.next()) |run| {
                     gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
                     const from = if (item.rtl) point - moved else point + moved;
@@ -903,7 +933,12 @@ pub fn drawPart(page: *html.Page, rp: *graphics.RastPort, x: i32, y: i32, area: 
                     beyond_groups += 1;
                     continue;
                 };
-                const layer_rp = gb.CreateRastPortTagList(&[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) }, .{ .tag = graphics.RPTAG_FractionalText, .data = 1 }, .{} }) orelse {
+                const layer_rp = gb.CreateRastPortTagList(&[_]utility.TagItem{
+                    .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) },
+                    .{ .tag = graphics.RPTAG_FractionalText, .data = 1 },
+                    .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromBool(_runs.inkOverflows(gb)) },
+                    .{},
+                }) orelse {
                     layer.free(e);
                     beyond_groups += 1;
                     continue;
@@ -1050,7 +1085,16 @@ pub fn ready(h: *_page.Held) void {
             .{ .tag = graphics.RPTAG_TextDirection, .data = if (item.rtl) graphics.TEXTDIR_RIGHT_TO_LEFT else graphics.TEXTDIR_LEFT_TO_RIGHT },
             .{},
         });
-        var runs = _runs.runs(h, face, item.text);
+        // Its glyphs as they are drawn (1.57): shaped with the text
+        // beside it, with the joiners on another side.
+        const around = aroundOf(h, face, item);
+        const shaped_around = around.before_len != 0 or around.after_len != 0;
+        if (shaped_around) gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+        defer if (shaped_around) gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+        var join_owned = false;
+        const shown = joinedOf(h, item, around.before_len == 0, around.after_len == 0, &join_owned);
+        defer if (join_owned) _base.memoryOf(h.hb).free(u8, @constCast(shown));
+        var runs = _runs.runs(h, face, shown);
         while (runs.next()) |run| {
             if (!stroked and !run.colour) continue;
             gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
@@ -1201,6 +1245,47 @@ const most_clips = 64;
 /// The most marks a run of text is drawn with; more are left out.
 const most_spans = 16;
 
+/// A text item's bytes as they are drawn: with the zero width joiners
+/// its letters join the block's text beside it with
+/// (`paint.Item.join_before`, `join_after`, `box.joinedText`; since
+/// 1.57) on the sides `before` and `after` that are not shaped with
+/// that text (`aroundOf`), in the page's memory - `owned` set -; its own
+/// bytes where it joins nothing, or there is not the memory.
+fn joinedOf(h: *_page.Held, item: *const paint.Item, before: bool, after: bool, owned: *bool) []const u8 {
+    owned.* = false;
+    const join_before = item.join_before and before;
+    const join_after = item.join_after and after;
+    if (!join_before and !join_after) return item.text;
+    return engine.page_box.joinedText(_base.memoryOf(h.hb), item.text, join_before, join_after, &.{}, owned) orelse item.text;
+}
+
+/// The text of a text item's block before it and after it that it is
+/// shaped with (`paint.Item.around_before`, `around_after`;
+/// graphics.library 0.68's `RPTAG_TextContext`; since 1.57): the
+/// letters of its word in the texts of its run beside it, as the
+/// layout measured it - none where its face is not shaped so
+/// (`_runs.shapedAround`), or its bytes are not the block's.
+fn aroundOf(h: *_page.Held, face: *const _page.Face, item: *const paint.Item) graphics.TextContext {
+    if (item.around_before == 0 and item.around_after == 0) return .{};
+    if (!_runs.shapedAround(h.gb, face)) return .{};
+    const ls = item.lines orelse return .{};
+    const base = @intFromPtr(ls.text.ptr);
+    const at = @intFromPtr(item.text.ptr);
+    if (at < base or at + item.text.len > base + ls.text.len) return .{};
+    const start = at - base;
+    const end = start + item.text.len;
+    var context = graphics.TextContext{};
+    if (item.around_before <= start) {
+        context.before = ls.text.ptr + start - item.around_before;
+        context.before_len = item.around_before;
+    }
+    if (end + item.around_after <= ls.text.len) {
+        context.after = ls.text.ptr + end;
+        context.after_len = item.around_after;
+    }
+    return context;
+}
+
 /// A run of text drawn at (`x`, `baseline`) within `clip` only, in the
 /// pen set; the clip `current` again after.
 fn clippedText(gb: anytype, to: anytype, clip: graphics.Rect, current: *const graphics.Rect, x: i32, baseline: i32, text: []const u8, in_face: InFace) void {
@@ -1263,7 +1348,7 @@ fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *
     if (count == 0) return in_face.columnText(gb, to, px, py, up, item.text);
     var order: [most_spans]u8 = undefined;
     for (0..count) |i| order[i] = @intCast(i);
-    std.mem.sort(u8, order[0..count], spans[0..count], struct {
+    std.sort.insertion(u8, order[0..count], spans[0..count], struct {
         fn less(all: []const engine.page.Mark, a: u8, b: u8) bool {
             return all[a].x0 < all[b].x0;
         }
@@ -1894,7 +1979,12 @@ const Whole = struct {
         const height: u32 = @intCast(rect.max_y - rect.min_y);
         if (@as(u64, width) * height > most_layer) return null;
         const layer = Layer.make(e, width, height) orelse return null;
-        const rp = e.gb.CreateRastPortTagList(&[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) }, .{ .tag = graphics.RPTAG_FractionalText, .data = 1 }, .{} }) orelse {
+        const rp = e.gb.CreateRastPortTagList(&[_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_Surface, .data = @intFromPtr(layer.surface) },
+            .{ .tag = graphics.RPTAG_FractionalText, .data = 1 },
+            .{ .tag = graphics.RPTAG_InkOverflow, .data = @intFromBool(_runs.inkOverflows(e.gb)) },
+            .{},
+        }) orelse {
             layer.free(e);
             return null;
         };

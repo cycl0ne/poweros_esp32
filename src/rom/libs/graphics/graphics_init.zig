@@ -166,12 +166,26 @@ pub const LIBRARY_VERSION = 0;
 /// rounds to; the 64ths the point stands past the cursor
 /// (`RPTAG_TextFraction`), drawn and measured from and left at the
 /// text's end; `TextLength64`, how far a text moves the point in 64ths.
+/// 68: `RPTAG_TextContext` (`TextContext`): a text shaped with the text
+/// read before and after it as one run, only its own clusters drawn,
+/// measured and fitted by Text, TextLength(64), TextExtent, TextFit,
+/// TextOffsetToX, TextXToOffset and TextGlyphs, so kerning, joining and
+/// ligatures carry across a cut; `RPTAG_InkOverflow`: where it is set,
+/// Text draws the ink a glyph of coverage or colour has above or below
+/// the line's rows - a kasra, a fallback's mark or taller glyph - and
+/// TextExtent and TextFit count those rows in the extent's min_y and
+/// max_y, the paper still the line's; a RastPort without it cuts the
+/// ink to the line's rows as before; no letter spacing after
+/// clusters of cursive scripts (Arabic, Syriac, N'Ko, Mongolian,
+/// Mandaic, Phags Pa, Hanifi Rohingya), as CSS Text 3 asks and Chrome
+/// draws. A font that shapes nothing sets its text with the context
+/// exactly as without it.
 /// The version stays 0 until there is something to demand of it.
-pub const LIBRARY_REVISION = 67;
+pub const LIBRARY_REVISION = 68;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses so that
 /// `Version` reads them all the same way.
-const BUILD_DATE = "09.12.2026";
+const BUILD_DATE = "11.12.2026";
 
 /// The `$VER:` string, NUL first so that a scan of the image finds it and
 /// `id_string` can start one byte in as a plain C string.

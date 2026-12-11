@@ -119,6 +119,18 @@ pub const CSSA_ReducedMotion = CSSA_Dummy + 16;
 /// document's none of its elements but those `::part()` names. Since
 /// 1.25.
 pub const CSSA_Tree = CSSA_Dummy + 17;
+/// CreateCascadeTagList, ResetCascade: how many tasks may style for the
+/// cascade at once, its caller's among them (u32) - exec's workers,
+/// taken by PostWork, for `StyleAheadTagList`. 1, the default: every
+/// element is styled on the caller's task. More than exec's
+/// `CoreCount()` is as many as it. StyleAheadTagList: fewer for this
+/// call. Since 1.30.
+pub const CSSA_Workers = CSSA_Dummy + 18;
+/// StyleAheadTagList: the pseudo-elements styled ahead with each
+/// element, over its own style, as `StylePseudo` answers them (u32):
+/// `1 << CSSPE_BEFORE | 1 << CSSPE_AFTER | ...`. The default is
+/// ::before, ::after and ::marker. Since 1.30.
+pub const CSSA_Pseudos = CSSA_Dummy + 19;
 
 /// Whose sheet: the system's (the user agent's), the user's, or the
 /// page's (the author's).
@@ -316,6 +328,11 @@ pub const Element = extern struct {
     /// styled by the sheets of the element's own tree, as SVG's `use`
     /// draws (1.25).
     shadow_tree: u32 = 0,
+    /// Its place among the elements in the order of the walk, from 0,
+    /// read where `flags.ordered` says so: what an element gathered
+    /// (`GatherElement`) and the same element styled after
+    /// `StyleAheadTagList` are known by (1.30).
+    order: u32 = 0,
 };
 
 /// The transitions an element runs: the values each goes between, and
@@ -348,7 +365,9 @@ pub const ElementFlags = packed struct(u32) {
     /// styles it too, and it inherits from the slot, the flat tree's
     /// parent. Since 1.25.
     slotted: bool = false,
-    _: u25 = 0,
+    /// `order` holds. Since 1.30.
+    ordered: bool = false,
+    _: u24 = 0,
 };
 
 /// The pseudo-elements `StylePseudo` styles: CSSPE_BEFORE and the rest
@@ -660,6 +679,11 @@ pub const VariantCaps = enum(u8) { normal, small_caps, all_small_caps, petite_ca
 pub const VariantPosition = enum(u8) { normal, sub, super };
 pub const Synthesis = enum(u8) { auto, none };
 pub const OnOff = enum(u8) { auto, normal, none };
+/// `font-variant-emoji`: how an emoji with no variation selector of its
+/// own is drawn - as its character asks (`normal`), as text, as a
+/// picture in its own colours, or as Unicode has it by default
+/// (`unicode`). Since 1.30.
+pub const VariantEmoji = enum(u8) { normal, text, emoji, unicode };
 
 /// The font group: inherited.
 pub const Font = extern struct {
@@ -711,6 +735,8 @@ pub const Font = extern struct {
     language_override: ?[*:0]const u8 = null,
     /// `font-palette`, a `@font-palette-values` it names read. Since 1.12.
     palette: FontPalette = .{},
+    /// `font-variant-emoji`. Since 1.30.
+    variant_emoji: VariantEmoji = .normal,
 };
 
 /// An OpenType feature and its value: 1 on, 0 off, an alternate's number

@@ -78,6 +78,7 @@ test {
     _ = @import("tests/math_layout.zig");
     _ = @import("tests/linebreak_cjk.zig");
     _ = @import("tests/textalign_webkit.zig");
+    _ = @import("tests/text_joining.zig");
     _ = @import("tests/justify_block.zig");
     _ = @import("tests/flow_start.zig");
     _ = @import("tests/align_content_block.zig");
@@ -90,5 +91,6 @@ test {
     _ = @import("tests/sticky_hit.zig");
     _ = @import("tests/paint_order.zig");
     _ = @import("tests/borders.zig");
+    _ = @import("tests/style_ahead.zig");
     _ = @import("tests/page.zig");
 }

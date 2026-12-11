@@ -199,6 +199,17 @@ pub const Item = struct {
     /// A text read from right to left: drawn so, from its right end,
     /// and its places counted from there.
     rtl: bool = false,
+    /// A text whose first letter joins the letter before it, whose last
+    /// the one after it, in the block's text (`Fragment.join_before`):
+    /// drawn with a zero width joiner on that side, which takes no room
+    /// (since 1.57).
+    join_before: bool = false,
+    join_after: bool = false,
+    /// How many bytes of the block's text (`lines`) before the text and
+    /// after it it is shaped with (`Fragment.around_before`): a side
+    /// shaped so needs no joiner (since 1.57).
+    around_before: u8 = 0,
+    around_after: u8 = 0,
     /// An `effect`'s or a `group`'s entry in the page's effects.
     effect: u32 = 0,
     /// Drawn past its box, as a shadow is: the page reaches no further
@@ -2639,8 +2650,22 @@ pub const Painter = struct {
     ///   corners as Chrome's (`list_corner`), 2 round and 1 within one
     ///   less than 6 pixels.
     fn fieldFrame(p: *Painter, box: *const Box, st: *const css.Style, own: Area) Error!void {
-        const ground = colourOf(st, st.background.color);
-        const frame = colourOf(st, st.edges.border_color[top]);
+        var ground = colourOf(st, st.background.color);
+        var frame = colourOf(st, st.edges.border_color[top]);
+        // Disabled: in Chrome's own colours, not the sheet's (since
+        // 1.57) - a field's ground its lighter layer under its white, a
+        // button's under its fill, their lines faded; in the dark scheme
+        // grey -; a list in the sheet's, its faded line over its ground.
+        if (box.node) |node| if (fields.isDisabled(node)) {
+            if (box.field == .list) {
+                frame = laidOver(frame, ground);
+            } else {
+                const dark = ground == 0xFF3B3B3B or ground == 0x4D3B3B3B or ground == 0x4D130101;
+                const field = box.field == .text or box.field == .textarea or box.field == .menu;
+                ground = if (dark) (if (field) 0xFF3B3B3B else 0xFF363636) else (if (field) 0xADF5F5F5 else 0x70D8D8D8);
+                frame = if (dark) (if (field) 0xFF626262 else 0xFF363636) else (if (field) 0x5E7F7F7F else 0x75999999);
+            }
+        };
         if (box.field == .text or box.field == .textarea or box.field == .menu) {
             const u = seam.unit;
             const x0 = snapped(own.x);
@@ -2745,15 +2770,29 @@ pub const Painter = struct {
         const accent = if (st.ui.accent_color_auto) p.accent else colourOf(st, st.ui.accent_color);
         var w = fx_mod.Widget{ .kind = .checkbox, .x = 0, .y = 0, .width = 0, .height = 0, .accent = accent, .on_accent = onAccent(accent), .plain = plain };
         switch (box.field) {
-            .checkbox => w.checked = fields.isChecked(p.forms, node),
-            .radio => {
-                w.kind = .radio;
-                w.checked = fields.isChecked(p.forms, node);
-            },
-            .range => {
-                w.kind = .range;
-                w.value = fields.rangePosition(p.forms, node);
-                w.frame = 0xFFB2B2B2;
+            .checkbox, .radio, .range => {
+                w.kind = switch (box.field) {
+                    .checkbox => .checkbox,
+                    .radio => .radio,
+                    else => .range,
+                };
+                if (box.field == .range) {
+                    w.value = fields.rangePosition(p.forms, node);
+                } else w.checked = fields.isChecked(p.forms, node);
+                const disabled = fields.isDisabled(node);
+                const n = nativeColours(box, p.dark, if (st.ui.accent_color_auto) null else accent, disabled);
+                w.lighten = n.lighten;
+                w.ground = n.ground;
+                w.frame = if (box.field == .range) n.slider_border else n.border;
+                w.accent = if (box.field == .range) n.slider else n.accent;
+                w.on_accent = n.ground;
+                w.track = n.fill;
+                // The system's accent in the light scheme where it is
+                // `auto`.
+                if (st.ui.accent_color_auto and !disabled and n.accent == 0xFF0075FF) {
+                    w.accent = p.accent;
+                    w.on_accent = onAccent(p.accent);
+                }
             },
             .meter => {
                 w.kind = .meter;
@@ -2777,11 +2816,8 @@ pub const Painter = struct {
             },
             else => return,
         }
-        // Disabled: its frame and marks faded.
-        if (fields.isDisabled(node)) {
-            w.frame = (w.frame & 0x00FFFFFF) | 0x4D000000;
-            if (w.kind != .colour) w.accent = (w.accent & 0x00FFFFFF) | 0x66000000;
-        }
+        // A colour's swatch disabled: framed faded.
+        if (w.kind == .colour and fields.isDisabled(node)) w.frame = (w.frame & 0x00FFFFFF) | 0x4D000000;
         w.rtl = st.text.direction == .rtl;
         // Down a column in a vertical writing mode (since 1.32), from its
         // inline-start side: its bottom read up, or right to left.
@@ -2790,7 +2826,90 @@ pub const Painter = struct {
             w.column = columnOf(f);
             w.rtl = (f == .lr_up) != w.rtl;
         }
+        // A range's tick marks under it (since 1.57).
+        if (w.kind == .range and !plain) try p.rangeTicks(box, node, st, x, y, w.column != .across, w.rtl);
+        if (w.kind == .range) return p.addRange(box, x, y, cx, cy, w);
         try p.addWidget(box, cx, cy, box.contentWidth(), box.contentHeight(), w);
+    }
+
+    /// A range's drawing put in the list (since 1.57): its track over its
+    /// border box at (`x`, `y`), as Chrome draws it, its thumb in its
+    /// content box at (`cx`, `cy`) (`fx.Widget.inner`) - over the whole
+    /// pixels round both, and round the thumb's 16 pixel square where
+    /// that reaches past them, as it does across a range less high.
+    fn addRange(p: *Painter, box: *const Box, x: i32, y: i32, cx: i32, cy: i32, w: fx_mod.Widget) Error!void {
+        const store = p.fx orelse return;
+        const bl = fx_mod.pixels(x);
+        const bt = fx_mod.pixels(y);
+        const br = bl + fx_mod.pixels(box.width);
+        const bb = bt + fx_mod.pixels(box.height);
+        if (br <= bl or bb <= bt) return;
+        const il = fx_mod.pixels(cx);
+        const it = fx_mod.pixels(cy);
+        const ir = il + @max(0, fx_mod.pixels(box.contentWidth()));
+        const ib = it + @max(0, fx_mod.pixels(box.contentHeight()));
+        const thumb: i32 = 16;
+        var l = @min(bl, il);
+        var t = @min(bt, it);
+        var r = @max(br, ir);
+        var b = @max(bb, ib);
+        if (w.column != .across) {
+            l = @min(l, @divFloor(il + ir - thumb, 2));
+            r = @max(r, @divFloor(il + ir + thumb + 1, 2));
+            b = @max(b, it + thumb);
+        } else {
+            t = @min(t, @divFloor(it + ib - thumb, 2));
+            b = @max(b, @divFloor(it + ib + thumb + 1, 2));
+            r = @max(r, il + thumb);
+        }
+        var placed = w;
+        placed.x = @floatFromInt(bl - l);
+        placed.y = @floatFromInt(bt - t);
+        placed.width = @floatFromInt(br - bl);
+        placed.height = @floatFromInt(bb - bt);
+        placed.inner = .{ .x = @floatFromInt(il - l), .y = @floatFromInt(it - t), .width = @floatFromInt(ir - il), .height = @floatFromInt(ib - it) };
+        const index = try store.add(p.memory, .{ .widget = placed });
+        try p.add(.{
+            .kind = .effect,
+            .box = box,
+            .x = l * seam.unit,
+            .y = t * seam.unit,
+            .width = (r - l) * seam.unit,
+            .height = (b - t) * seam.unit,
+            .effect = index,
+        });
+    }
+
+    /// A range's tick marks, where it has a `<datalist>` (`fields.Ticks`),
+    /// as Blink's `PaintSliderTicks` places them (since 1.57): 1 by 4
+    /// pixels in its colour; across it 7 past the middle of its border
+    /// box on whole pixels - before it in `sideways-rl`, its lines' under
+    /// side to the left -; along it where the middle of its 16 pixel
+    /// thumb is at that value on its track (its content box, its start
+    /// ceiled and its length floored to whole pixels), rounded - from
+    /// its end where it runs from there (`flip`).
+    fn rangeTicks(p: *Painter, box: *const Box, node: *const tree.Node, st: *const css.Style, x: i32, y: i32, down: bool, flip: bool) Error!void {
+        var ticks = fields.rangeTicks(node) orelse return;
+        const px: f64 = @floatFromInt(seam.unit);
+        const thumb: f64 = 16;
+        const near: i32 = if (down) x else y;
+        const from = @round(@as(f64, @floatFromInt(near)) / px);
+        const length = @round(@as(f64, @floatFromInt(near +| (if (down) box.width else box.height))) / px) - from;
+        const offset: f64 = @floatFromInt(fields.tick_offset);
+        const long: f64 = @floatFromInt(fields.tick_length);
+        const middle = from + length / 2;
+        const across = @floor(if (down and st.text.writing_mode == .sideways_rl) middle - offset - long else middle + offset);
+        const start: i32 = if (down) y +| box.border[top] +| box.padding[top] else x +| box.border[left] +| box.padding[left];
+        const track = @floor(@as(f64, @floatFromInt(if (down) box.contentHeight() else box.contentWidth())) / px);
+        const margin = @trunc(@ceil(@as(f64, @floatFromInt(start)) / px) + (thumb - 1) / 2);
+        const c: i32 = @intFromFloat(std.math.clamp(across, -1e6, 1e6));
+        while (ticks.next()) |at| {
+            const place = @round(margin + (track - thumb) * (if (flip) 1 - at else at));
+            const a: i32 = @intFromFloat(std.math.clamp(place, -1e6, 1e6));
+            if (down) {
+                try p.rect(box, c * seam.unit, a * seam.unit, fields.tick_length * seam.unit, seam.unit, st.text.color.argb);
+            } else try p.rect(box, a * seam.unit, c * seam.unit, seam.unit, fields.tick_length * seam.unit, st.text.color.argb);
+        }
     }
 
     /// A field's drawing put in the list: over the whole pixels around
@@ -2855,6 +2974,14 @@ pub const Painter = struct {
         // background (CSS Backgrounds 3 §7.1).
         const shadows = p.fx != null and st.effects.box_shadow_count > 0;
         if (shadows) try p.boxShadows(box, st, own, sides, false);
+        // A checkbox, a radio button and a range drawn as the system
+        // draws them: in place of their background and their border, as
+        // Blink's theme painter draws them whatever the page gives them
+        // - their shadows drawn (since 1.57).
+        if (themed(box, st)) {
+            if (shadows) try p.boxShadows(box, st, own, sides, true);
+            return;
+        }
         // A field the page leaves as the system sheet has it is drawn as
         // the system draws it.
         if (box.field != .none and p.fx != null and nativeLook(box, st)) return p.fieldFrame(box, st, own);
@@ -5201,22 +5328,39 @@ pub const Painter = struct {
     /// it - wider, of a style that wins, or from a box that came first as
     /// they were collapsed (`Border.order`) -, else up to that square; in
     /// the order Blink paints them.
+    ///
+    /// A table the columns break between two rows (`columns.zig`) is
+    /// painted in its pieces, as Chrome 158 paints a table's fragments
+    /// (Blink's `TablePainter::PaintCollapsedBorders`; since 1.57): the
+    /// edge across where it breaks drawn twice, its half above its line
+    /// at the foot of the piece above and its half below at the top of
+    /// the piece below - each a pixel at least -, the edges down each
+    /// piece's rows ending there, no edge beyond the break meeting them.
     fn collapsedBorders(p: *Painter, box: *const Box, g: *const box_mod.Grid, x: i32, y: i32) Error!void {
         const cols = g.columns;
         const rows = g.rows;
         if (cols == 0 or rows == 0) return;
         if (g.across.len != (rows + 1) * cols or g.down.len != rows * (cols + 1)) return;
-        const grid_lines = GridLines.of(box, g);
+        var grid_lines = GridLines.of(box, g);
         // In the order Blink paints them: row by row, each
         // column's edge down before its edge across, the row's last edge
         // down after them; the edges across the table's foot last - in
         // that order already, not sorted, nothing held for it as a page
-        // is painted.
-        for (0..rows + 1) |r| {
-            for (0..cols + 1) |c| {
-                if (r < rows) try p.collapsedDown(box, g, grid_lines, @intCast(r), @intCast(c), x, y);
-                if (c < cols) try p.collapsedAcross(box, g, grid_lines, @intCast(r), @intCast(c), x, y);
+        // is painted. Piece by piece where the columns break it.
+        var first: u32 = 0;
+        while (first < rows) {
+            var end: u32 = first + 1;
+            while (end < rows and !grid_lines.parted(end)) end += 1;
+            grid_lines.start = first;
+            grid_lines.end = end;
+            var r = first;
+            while (r <= end) : (r += 1) {
+                for (0..cols + 1) |c| {
+                    if (r < end) try p.collapsedDown(box, g, grid_lines, r, @intCast(c), x, y);
+                    if (c < cols) try p.collapsedAcross(box, g, grid_lines, r, @intCast(c), x, y);
+                }
             }
+            first = end;
         }
     }
 
@@ -5233,9 +5377,24 @@ pub const Painter = struct {
         const low: usize = if (span[0] <= span[1]) 0 else 1;
         const j0 = grid_lines.joint(g, r, ends[low]);
         const j1 = grid_lines.joint(g, r, ends[1 - low]);
-        const x0 = if (covers(g, r, ends[low], e)) j0.x0 else j0.x1;
-        const x1 = if (covers(g, r, ends[1 - low], e)) j1.x1 else j1.x0;
+        const x0 = if (grid_lines.covers(r, ends[low], e)) j0.x0 else j0.x1;
+        const x1 = if (grid_lines.covers(r, ends[1 - low], e)) j1.x1 else j1.x0;
         if (x1 <= x0) return;
+        // Where a break parts it, its half on this side of its line, as
+        // Blink snaps that to the pixels: from the pixel its start
+        // rounds to, as many as its end rounds to past it, one at least
+        // (`SnapSizeToPixel`).
+        const side = grid_lines.boundary(r);
+        if (side == .hidden) return;
+        if (side != .none) {
+            const u = seam.unit;
+            const half = @divTrunc(e.width, 2);
+            const from = if (side == .start) y +| ly else y +| ly -| half;
+            const at = snapped(from);
+            const frac = from -| @divFloor(from, u) *| u;
+            const size = @max(u, snapped(frac +| half) -| snapped(frac));
+            return p.sideRule(box, x +| x0, at, x1 -| x0, size, e.colour, ruleStroke(e.style), false);
+        }
         try p.sideRule(box, x +| x0, y +| ly -| grid_lines.beforeY(e.width), x1 -| x0, e.width, e.colour, ruleStroke(e.style), false);
     }
 
@@ -5251,8 +5410,8 @@ pub const Painter = struct {
         const low: usize = if (span[0] <= span[1]) 0 else 1;
         const j0 = grid_lines.joint(g, ends[low], c);
         const j1 = grid_lines.joint(g, ends[1 - low], c);
-        const y0 = if (covers(g, ends[low], c, e)) j0.y0 else j0.y1;
-        const y1 = if (covers(g, ends[1 - low], c, e)) j1.y1 else j1.y0;
+        const y0 = if (grid_lines.covers(ends[low], c, e)) j0.y0 else j0.y1;
+        const y1 = if (grid_lines.covers(ends[1 - low], c, e)) j1.y1 else j1.y0;
         if (y1 <= y0) return;
         try p.sideRule(box, x +| lx -| grid_lines.beforeX(e.width), y +| y0, e.width, y1 -| y0, e.colour, ruleStroke(e.style), true);
     }
@@ -6064,6 +6223,10 @@ pub const Painter = struct {
                             .lines = ls,
                             .fragment = @intCast(index),
                             .rtl = f.rtl(),
+                            .join_before = f.join_before and start == f.start,
+                            .join_after = f.join_after and end == f.end,
+                            .around_before = if (start == f.start) f.around_before else 0,
+                            .around_after = if (end == f.end) f.around_after else 0,
                         };
                         // A summary's marker: its triangle drawn, as Blink
                         // draws it, the font's character or none.
@@ -6076,6 +6239,7 @@ pub const Painter = struct {
                                 const gy = ly +| f.y -| @divTrunc(face.metrics.ascent * 37, 100) -| @divTrunc(side, 2);
                                 try p.addWidget(b, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = colour, .checked = open, .rtl = text.text[1] == 0x97 });
                                 drawn.text = text.text[3..];
+                                drawn.around_before = 0;
                                 if (!f.rtl()) drawn.x += advance;
                                 drawn.width -= advance;
                             }
@@ -6822,6 +6986,11 @@ const GridLines = struct {
     /// The columns from the right, the rows from the bottom.
     back_x: bool,
     back_y: bool,
+    /// The lines the piece of the table painted begins and ends at
+    /// (`collapsedBorders`): where one is parted, its end at the foot of
+    /// the row above it.
+    start: u32 = 0,
+    end: u32 = std.math.maxInt(u32),
     /// The larger half on the left of a line down, on the top of a line
     /// across.
     more_left: bool,
@@ -6861,7 +7030,50 @@ const GridLines = struct {
         const g = l.g;
         const last = g.rows - 1;
         if (l.back_y) return if (r <= last) g.row_y[r] +| g.row_height[r] else g.row_y[last];
+        if (r == l.end and r > 0 and r <= last) return g.row_y[r - 1] +| g.row_height[r - 1];
         return if (r <= last) g.row_y[r] else g.row_y[last] +| g.row_height[last];
+    }
+
+    /// Whether line `r` across, between two rows, is parted: the columns
+    /// broke the table there (`Grid.parted`, since 1.57).
+    fn parted(l: GridLines, r: u32) bool {
+        const g = l.g;
+        if (l.back_y or r == 0 or r >= g.rows or r >= g.parted.len) return false;
+        return g.parted[r] != .no;
+    }
+
+    /// Whether line `r` is where the piece painted begins or ends at a
+    /// break (`parted`): where it begins with a cell spanning rows
+    /// across the line (`hidden`; since 1.57), its edges across not
+    /// painted there, as Chrome 158 has it.
+    fn boundary(l: GridLines, r: u32) enum { none, start, hidden, end } {
+        if (!l.parted(r)) return .none;
+        if (r == l.start) return if (l.g.parted[r] == .spanned) .hidden else .start;
+        if (r == l.end) return .end;
+        return .none;
+    }
+
+    /// The edges that meet where line `r` across crosses line `c` down
+    /// (`jointEdges`), in the piece painted: none down beyond a break.
+    fn edgesAt(l: GridLines, r: u32, c: u32) [4]?*const box_mod.Border {
+        var out = jointEdges(l.g, r, c);
+        switch (l.boundary(r)) {
+            .start, .hidden => out[2] = null,
+            .end => out[3] = null,
+            .none => {},
+        }
+        return out;
+    }
+
+    /// Whether the edge `e` covers the joint where line `r` across
+    /// crosses line `c` down: no edge there in the piece beats it
+    /// (`beatsAtJoint`).
+    fn covers(l: GridLines, r: u32, c: u32, e: box_mod.Border) bool {
+        for (l.edgesAt(r, c)) |found| {
+            const f = found orelse continue;
+            if (beatsAtJoint(f.*, e)) return false;
+        }
+        return true;
     }
 
     /// The part of an edge `w` wide on the left of its line down, above
@@ -6880,10 +7092,12 @@ const GridLines = struct {
     fn joint(l: GridLines, g: *const box_mod.Grid, r: u32, c: u32) struct { x0: i32, x1: i32, y0: i32, y1: i32 } {
         var down: i32 = 0;
         var across: i32 = 0;
-        for (jointEdges(g, r, c)) |found| {
+        for (l.edgesAt(r, c)) |found| {
             const e = found orelse continue;
             if (runsDown(g, e)) down = @max(down, e.width) else across = @max(across, e.width);
         }
+        // At a break, none down: the edges down end at its line.
+        if (l.boundary(r) != .none) across = 0;
         const lx = l.x(c);
         const ly = l.y(r);
         return .{
@@ -6918,16 +7132,6 @@ fn jointEdges(g: *const box_mod.Grid, r: u32, c: u32) [4]?*const box_mod.Border 
         }
     }
     return out;
-}
-
-/// Whether the edge `e` covers the joint where line `r` across crosses
-/// line `c` down: no edge there beats it (`beatsAtJoint`).
-fn covers(g: *const box_mod.Grid, r: u32, c: u32, e: box_mod.Border) bool {
-    for (jointEdges(g, r, c)) |found| {
-        const f = found orelse continue;
-        if (beatsAtJoint(f.*, e)) return false;
-    }
-    return true;
 }
 
 /// Whether the edge `a` beats `b` at a joint where they meet, as Blink has
@@ -7196,6 +7400,71 @@ fn disclosureOf(text: []const u8) ?bool {
 }
 
 /// What is drawn on a field's accent: white, or black on a light one.
+/// The colours Chrome 158 draws a checkbox, a radio button and a range
+/// in (its `CompleteDefaultWebNativeRendererColorIdsDefinition`, as its
+/// headless shell has them; since 1.57): a disabled one's lighter layer
+/// under its ground, its ground - a tick's colour too -, its frame, its
+/// accent, a range's track, the part of it done and the line round it.
+const NativeColours = struct { lighten: u32, ground: u32, border: u32, accent: u32, fill: u32, slider: u32, slider_border: u32 };
+
+/// A checkbox's, a radio button's or a range's colours as Chrome 158
+/// draws them (since 1.57): in the dark scheme where the box's used
+/// scheme is dark - `prefers_dark` where its `color-scheme` names both
+/// -; with an `accent-color` (`custom`) in the other scheme where the
+/// accent stands out from the scheme's ground by less than 3 to 1 and
+/// less than from the other's, as Blink's `ThemePainterDefault` flips
+/// it; disabled, in its disabled colours, the accent not used.
+fn nativeColours(box: *const Box, prefers_dark: bool, custom: ?u32, disabled: bool) NativeColours {
+    const scheme = box.style.text.color_scheme;
+    var dark = scheme.dark and (!scheme.light or prefers_dark);
+    if (custom) |c| {
+        const with_light = contrast(c, 0xFFFFFFFF);
+        const with_dark = contrast(c, 0xFF3B3B3B);
+        if (dark and with_dark < 3 and with_dark < with_light) dark = false;
+        if (!dark and with_light < 3 and with_light < with_dark) dark = true;
+    }
+    var n: NativeColours = if (dark) (if (disabled) .{
+        .lighten = 0xFF3B3B3B,
+        .ground = 0xFF3B3B3B,
+        .border = 0xFF626262,
+        .accent = 0xFF757575,
+        .fill = 0xFF363636,
+        .slider = 0xFF757575,
+        .slider_border = 0xFF626262,
+    } else .{
+        .lighten = 0,
+        .ground = 0xFF3B3B3B,
+        .border = 0xFF858585,
+        .accent = 0xFF99C8FF,
+        .fill = 0xFF3B3B3B,
+        .slider = 0xFF99C8FF,
+        .slider_border = 0xFF858585,
+    }) else (if (disabled) .{
+        .lighten = 0x33A9A9A9,
+        .ground = 0x99FFFFFF,
+        .border = 0x4D767676,
+        .accent = 0x4D767676,
+        .fill = 0x4DEFEFEF,
+        .slider = 0xFFCBCBCB,
+        .slider_border = 0x4D767676,
+    } else .{
+        .lighten = 0,
+        .ground = 0xFFFFFFFF,
+        .border = 0xFF767676,
+        .accent = 0xFF0075FF,
+        .fill = 0xFFEFEFEF,
+        .slider = 0xFF0075FF,
+        .slider_border = 0x80767676,
+    });
+    if (custom) |c| {
+        if (!disabled) {
+            n.accent = c;
+            n.slider = c;
+        }
+    }
+    return n;
+}
+
 fn onAccent(accent: u32) u32 {
     const r: f32 = @floatFromInt((accent >> 16) & 0xFF);
     const g: f32 = @floatFromInt((accent >> 8) & 0xFF);
@@ -7210,11 +7479,6 @@ fn columnOf(f: box_mod.Frame) fx_mod.Widget.Column {
     return if (f == .rl) .leftward else .rightward;
 }
 
-/// Whether a field is drawn as the system draws it: its `appearance`
-/// not `none`, its border and its ground the system sheet's
-/// (`look.zig`), in the light scheme's colours or the dark's, and no
-/// pictures - a page that sets either draws it in CSS's look, as Blink
-/// does (`HasAuthorBorder`, `HasAuthorBackground`).
 /// A shape grown by `d` on every side - shrunk where it is less than 0
 /// -, each radius it has with it, as Skia grows a rounded rectangle.
 fn grown(r: fx_mod.Round, d: f32) fx_mod.Round {
@@ -7258,6 +7522,21 @@ const list_corner: Corner = .{
     .{ .{ 255, 255 }, .{ 0, 255 }, .{ 0, 255 } },
 };
 
+/// `upper` laid over `lower`, both 0xAARRGGBB (since 1.57).
+fn laidOver(upper: u32, lower: u32) u32 {
+    const at: u32 = upper >> 24;
+    const au: u32 = (lower >> 24) * (255 - at) / 255;
+    const a = at + au;
+    if (a == 0) return 0;
+    var out: u32 = a << 24;
+    inline for (.{ 16, 8, 0 }) |shift| {
+        const t = (upper >> shift) & 0xFF;
+        const u = (lower >> shift) & 0xFF;
+        out |= ((t * at + u * au + a / 2) / a) << shift;
+    }
+    return out;
+}
+
 /// `colour` with `share` 255ths of its alpha.
 fn shareOf(colour: u32, share: u8) u32 {
     const alpha: u32 = (colour >> 24) * share / 255;
@@ -7276,15 +7555,32 @@ fn insetRound(round: fx_mod.Round, by: f32, radius: f32) fx_mod.Round {
     return r;
 }
 
+/// Whether a field is drawn by the system whatever its background and
+/// its border: a checkbox, a radio button or a range under any
+/// `appearance` but `none` (Blink's `LayoutTheme::IsControlStyled` never
+/// takes their look away). Since 1.57.
+fn themed(box: *const Box, st: *const css.Style) bool {
+    return st.ui.appearance != .none and (box.field == .checkbox or box.field == .radio or box.field == .range);
+}
+
+/// Whether a field is drawn as the system draws it: its `appearance`
+/// not `none`, its border and its ground the system sheet's
+/// (`look.zig`), in the light scheme's colours or the dark's, and no
+/// pictures - a page that sets either draws it in CSS's look, as Blink
+/// does (`HasAuthorBorder`, `HasAuthorBackground`).
 fn nativeLook(box: *const Box, st: *const css.Style) bool {
     if (st.ui.appearance == .none) return false;
-    const Want = struct { style: css.BorderStyle, width: i32, ground: [2]u32, frame: [2]u32 };
-    const field_frame = [2]u32{ 0xFF767676, 0xFF858585 };
+    // The sheet's colours in the light scheme and the dark, then
+    // disabled (since 1.57).
+    const Want = struct { style: css.BorderStyle, width: i32, ground: []const u32, frame: []const u32 };
+    const field_frame = [_]u32{ 0xFF767676, 0xFF858585, 0x4D767676 };
+    const field_ground = [_]u32{ 0xFFFFFFFF, 0xFF3B3B3B, 0x4DEFEFEF, 0x4D3B3B3B };
+    const button_ground = [_]u32{ 0xFFEFEFEF, 0xFF6B6B6B, 0x4DEFEFEF, 0x4D130101 };
     const want: Want = switch (box.field) {
-        .text => .{ .style = .inset, .width = 2, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
-        .button => .{ .style = .outset, .width = 2, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = .{ 0xFF767676, 0xFF6B6B6B } },
-        .menu, .list, .textarea => .{ .style = .solid, .width = 1, .ground = .{ 0xFFFFFFFF, 0xFF3B3B3B }, .frame = field_frame },
-        .color => .{ .style = .solid, .width = 1, .ground = .{ 0xFFEFEFEF, 0xFF6B6B6B }, .frame = field_frame },
+        .text, .textarea => .{ .style = if (box.field == .text) .inset else .solid, .width = if (box.field == .text) 2 else 1, .ground = &field_ground, .frame = &field_frame },
+        .button => .{ .style = .outset, .width = 2, .ground = &button_ground, .frame = &.{ 0xFF767676, 0xFF6B6B6B, 0x4D767676, 0x4DC3C3C3 } },
+        .menu, .list => .{ .style = .solid, .width = 1, .ground = field_ground[0..2], .frame = &field_frame },
+        .color => .{ .style = .solid, .width = 1, .ground = &button_ground, .frame = &.{ 0xFF767676, 0xFF858585, 0x4D767676, 0x4DC3C3C3 } },
         else => return false,
     };
     const e = st.edges;
@@ -7292,12 +7588,12 @@ fn nativeLook(box: *const Box, st: *const css.Style) bool {
         if (e.border_style[side] != want.style) return false;
         if (box.border[side] != want.width * seam.unit) return false;
         const c = colourOf(st, e.border_color[side]);
-        if (c != want.frame[0] and c != want.frame[1]) return false;
+        if (std.mem.indexOfScalar(u32, want.frame, c) == null) return false;
         const r = e.radius[side];
         if (r.horizontal.px != 0 or r.horizontal.percent != 0 or r.horizontal.kind == .expression) return false;
     }
     const ground = colourOf(st, st.background.color);
-    if (ground != want.ground[0] and ground != want.ground[1]) return false;
+    if (std.mem.indexOfScalar(u32, want.ground, ground) == null) return false;
     if (st.background.images) |images| {
         for (images[0..st.background.image_count]) |image| {
             if (image.url != null) return false;

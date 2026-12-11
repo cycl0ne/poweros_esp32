@@ -88,6 +88,11 @@ const utf8 = sdk.utility.utf8;
 /// the cursor and its fraction (`RPTAG_TextFraction`) -, and `out` is
 /// the piece's extent as `TextExtent` gives it, from the cursor.
 ///
+/// Under `RPTAG_InkOverflow` (since 0.68) `out`'s `min_y` and `max_y`
+/// take in the rows the piece's ink of coverage or colour has above and
+/// below the line's, as `TextExtent` gives them; what fits is still
+/// what the line's height fits in.
+///
 /// This is what a label does when its box is too small for it: ask how
 /// much fits, draw that, and put an ellipsis after it.
 ///
@@ -177,10 +182,13 @@ pub fn TextFit(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32
             // Read from right to left, the point is the piece's right end;
             // set from 64ths, past the cursor by its fraction.
             const from: i32 = (if (rtl) taken.width else 0) - way.lead();
+            // The piece's ink rows, as `TextExtent` counts them.
+            const piece = if (backward) bytes[count - fits ..] else bytes[0..fits];
+            const rows: [2]i32 = if (rp.ink_overflow) _text.inkRows(gb, font, rp.text_style, piece.ptr, fits, way) orelse .{ 0, line_height } else .{ 0, line_height };
             out.* = .{
                 .width = taken.width,
                 .height = line_height,
-                .extent = .{ .min_x = taken.min_x - from, .min_y = -base, .max_x = taken.max_x - from, .max_y = line_height - base },
+                .extent = .{ .min_x = taken.min_x - from, .min_y = rows[0] - base, .max_x = taken.max_x - from, .max_y = rows[1] - base },
             };
             return fits;
         }

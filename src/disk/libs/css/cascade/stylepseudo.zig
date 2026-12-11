@@ -67,6 +67,10 @@ const CSSBase = _base.CSSBase;
 /// the caller's it takes no more than the call. The font hook is called
 /// there too.
 ///
+/// In the walk after `StyleAheadTagList` (1.30), a pseudo-element it
+/// styled ahead (`CSSA_Pseudos`) is answered as it was styled; any other
+/// is styled here, the element's rules matched then.
+///
 /// BUGS:
 /// None known.
 ///

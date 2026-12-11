@@ -97,6 +97,10 @@ const CSSBase = _base.CSSBase;
 /// It runs on the cascade's own stack, through exec's `StackRun`, as
 /// `StyleElement` does.
 ///
+/// In the walk after `StyleAheadTagList` (1.30), a pseudo-element styled
+/// ahead over the element's own style is answered as it was styled; any
+/// other is styled here, the element's rules matched then.
+///
 /// BUGS:
 /// None known.
 ///

@@ -109,7 +109,7 @@ pub fn TextXToOffset(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, coun
     if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, bytes, spacing, way);
+            shaped.spaceOut(gb.unicode_base, line.placed, bytes, spacing, way);
             // Counted in the order the text is read.
             if (way.rtl) shaped.reverseClusters(line.placed);
             return shaped.offsetAt(gb, font, rp.text_style, line.placed, bytes, x - way.leadRead());

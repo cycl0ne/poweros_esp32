@@ -99,6 +99,9 @@ pub const Settings = struct {
     /// This walk only works out the look-ahead marks (`:has()` ...): no
     /// style is made.
     mark_walk: bool = false,
+    /// How many walks may style ahead at once, the caller's among them
+    /// (1.30, `CSSA_Workers`): no more than the helpers' cores.
+    workers: u32 = 1,
 };
 
 // --- the index ------------------------------------------------------------------------
@@ -593,6 +596,8 @@ const CustomMap = struct {
     /// its element's own.
     parent: ?*const CustomMap = null,
     own: []const OwnCustom = &.{},
+    /// The hash of `parent` and `own` it is kept by (`CustomMaps`).
+    key_hash: u64 = 0,
 
     fn find(map: *const CustomMap, number: u32) ?custom.Value {
         if (findEntry(map.entries, number)) |value| return value;
@@ -678,19 +683,14 @@ const OwnCustom = struct { number: u32, len: u32, text: [*]const u8 };
 /// sheets are put in order again or the cascade is reset, and the table
 /// is emptied there; the maps are in the arena.
 const CustomMaps = struct {
-    const Slot = struct { hash: u64, map: *const CustomMap };
-
-    slots: []?Slot = &.{},
-    count: usize = 0,
+    table: intern.Table(CustomMap) = .{},
 
     fn deinit(set: *CustomMaps, table: Memory) void {
-        table.free(?Slot, set.slots);
-        set.* = .{};
+        set.table.deinit(table);
     }
 
-    fn clear(set: *CustomMaps) void {
-        @memset(set.slots, null);
-        set.count = 0;
+    fn clear(set: *CustomMaps, table: Memory) void {
+        set.table.clear(table);
     }
 
     /// A step of the hash of a parent's map and declarations (`ownKey`):
@@ -700,39 +700,20 @@ const CustomMaps = struct {
         return x ^ (x >> 32);
     }
 
+    const Probe = struct { parent: *const CustomMap, own: []const OwnCustom };
+
+    fn same(key: Probe, map: *const CustomMap) bool {
+        return map.parent == key.parent and sameOwn(map.own, key.own);
+    }
+
     /// The map worked out of `parent` and `own`, if one is kept.
     fn find(set: *const CustomMaps, h: u64, parent: *const CustomMap, own: []const OwnCustom) ?*const CustomMap {
-        if (set.slots.len == 0) return null;
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(h & mask);
-        while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-            const map = slot.map;
-            if (slot.hash == h and map.parent == parent and sameOwn(map.own, own)) return map;
-        }
-        return null;
+        return set.table.find(h, Probe{ .parent = parent, .own = own }, same);
     }
 
-    /// `map` kept, its `parent` and `own` set.
-    fn put(set: *CustomMaps, table: Memory, h: u64, map: *const CustomMap) Error!void {
-        if ((set.count + 1) * 4 > set.slots.len * 3) {
-            const size = @max(set.slots.len * 2, 64);
-            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
-            @memset(slots, null);
-            const old = set.slots;
-            set.slots = slots;
-            set.count = 0;
-            for (old) |slot| if (slot) |s| set.place(s);
-            table.free(?Slot, old);
-        }
-        set.place(.{ .hash = h, .map = map });
-    }
-
-    fn place(set: *CustomMaps, slot: Slot) void {
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(slot.hash & mask);
-        while (set.slots[at] != null) at = (at + 1) & mask;
-        set.slots[at] = slot;
-        set.count += 1;
+    /// `map` kept, its `parent`, `own` and `key_hash` set.
+    fn put(set: *CustomMaps, table: Memory, lock: ?*const intern.Lock, map: *const CustomMap) Error!void {
+        _ = try set.table.put(table, lock, map.key_hash, map, Probe{ .parent = map.parent.?, .own = map.own }, same, 64);
     }
 };
 
@@ -753,19 +734,14 @@ fn sameOwn(a: []const OwnCustom, b: []const OwnCustom) bool {
 /// a map anew - finds that one's group (`Cascade.customGroup`). The maps
 /// are in the arena, as the groups are, and forgotten as it is emptied.
 const CustomGroups = struct {
-    const Slot = struct { hash: u64, map: *const CustomMap };
-
-    slots: []?Slot = &.{},
-    count: usize = 0,
+    table: intern.Table(CustomMap) = .{},
 
     fn deinit(set: *CustomGroups, table: Memory) void {
-        table.free(?Slot, set.slots);
-        set.* = .{};
+        set.table.deinit(table);
     }
 
-    fn clear(set: *CustomGroups) void {
-        @memset(set.slots, null);
-        set.count = 0;
+    fn clear(set: *CustomGroups, table: Memory) void {
+        set.table.clear(table);
     }
 
     /// The entries' numbers and texts hashed: what `sameEntries`
@@ -777,38 +753,19 @@ const CustomGroups = struct {
         return h;
     }
 
+    fn same(map: *const CustomMap, kept: *const CustomMap) bool {
+        return sameEntries(kept, map);
+    }
+
     /// The group of a map kept with the entries of `map`.
     fn find(set: *const CustomGroups, h: u64, map: *const CustomMap) ?*const css.Custom {
-        if (set.slots.len == 0) return null;
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(h & mask);
-        while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-            if (slot.hash == h and sameEntries(slot.map, map)) return slot.map.group;
-        }
-        return null;
+        const kept = set.table.find(h, map, same) orelse return null;
+        return kept.group;
     }
 
     /// `map` kept, its group made.
-    fn put(set: *CustomGroups, table: Memory, h: u64, map: *const CustomMap) Error!void {
-        if ((set.count + 1) * 4 > set.slots.len * 3) {
-            const size = @max(set.slots.len * 2, 64);
-            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
-            @memset(slots, null);
-            const old = set.slots;
-            set.slots = slots;
-            set.count = 0;
-            for (old) |slot| if (slot) |s| set.place(s);
-            table.free(?Slot, old);
-        }
-        set.place(.{ .hash = h, .map = map });
-    }
-
-    fn place(set: *CustomGroups, slot: Slot) void {
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(slot.hash & mask);
-        while (set.slots[at] != null) at = (at + 1) & mask;
-        set.slots[at] = slot;
-        set.count += 1;
+    fn put(set: *CustomGroups, table: Memory, lock: ?*const intern.Lock, h: u64, map: *const CustomMap) Error!void {
+        _ = try set.table.put(table, lock, h, map, map, same, 64);
     }
 };
 
@@ -862,74 +819,51 @@ const Shared = struct {
 
 /// The styles shared, by what they were worked out of; until the cascade
 /// is reset, or its sheets are put in order again. The entries are in the
-/// arena, the table in the cascade's memory.
+/// arena of the walk that made them, the table in the cascade's `tables`.
 ///
-/// One task styles with a cascade at a time, and the shortcuts of 1.29
-/// lean on it: this table, the maps of custom properties (`CustomMaps`;
-/// a map's entries take their kept texts in place, and a map its `group`,
-/// when its style is first made), the colours made from `currentcolor`
-/// (`computed.MadeColours`, which grow as a style is computed), the
-/// lists worked in (`custom_rooms`, `map_entries`, `group_ranked`,
-/// `group_sorted`, `own_key`), the kept tables and the arena are all
-/// written as an element is styled. Elements styled on several tasks at
-/// once would each need lists of their own, and the rest a lock, or
-/// tables of their own merged as the walk ends: a style a task shares
-/// from another's table it may take only once that one has put it there
-/// whole.
+/// Several walks style with a cascade at once while it styles ahead
+/// (1.30, `styleAhead`): each has its own arena and the lists it works
+/// in (`custom_rooms`, `map_entries`, `group_ranked`, `group_sorted`,
+/// `own_key`); this table, the groups, the maps of custom properties
+/// (`CustomMaps`, `CustomGroups`), the kept tables and the colours made
+/// from `currentcolor` (`computed.MadeColours`) are shared, read without
+/// a lock and added to under `Cascade.lock` (`intern.Table`): an entry
+/// is put there whole - a map once its `group` is set, a shared style
+/// once it is made -, and whichever walk puts one first, the others
+/// take that one, so the styles are the pointers one task makes.
 const SharedStyles = struct {
-    slots: []?*const Shared = &.{},
-    count: usize = 0,
+    table: intern.Table(Shared) = .{},
 
     fn deinit(set: *SharedStyles, table: Memory) void {
-        table.free(?*const Shared, set.slots);
-        set.* = .{};
+        set.table.deinit(table);
     }
 
-    fn clear(set: *SharedStyles) void {
-        @memset(set.slots, null);
-        set.count = 0;
+    fn clear(set: *SharedStyles, table: Memory) void {
+        set.table.clear(table);
+    }
+
+    const Probe = struct { key: *const ShareKey, parts: []const Part };
+
+    fn same(k: Probe, entry: *const Shared) bool {
+        if (entry.parts.len != k.parts.len or !entry.key.same(k.key)) return false;
+        for (entry.parts, k.parts) |key, *part| {
+            if (key.high != part.key.high or key.low != part.key.low) return false;
+        }
+        return true;
     }
 
     fn find(set: *const SharedStyles, key: *const ShareKey, parts: []const Part) ?*const Shared {
-        if (set.slots.len == 0) return null;
-        const h = key.hash(parts);
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(h & mask);
-        while (set.slots[at]) |entry| : (at = (at + 1) & mask) {
-            if (entry.hash != h or entry.parts.len != parts.len or !entry.key.same(key)) continue;
-            const same = for (entry.parts, parts) |k, *part| {
-                if (k.high != part.key.high or k.low != part.key.low) break false;
-            } else true;
-            if (same) return entry;
-        }
-        return null;
+        return set.table.find(key.hash(parts), Probe{ .key = key, .parts = parts }, same);
     }
 
     /// A style kept for the elements worked out of the same as one.
-    fn put(set: *SharedStyles, table: Memory, values: Memory, key: *const ShareKey, parts: []const Part, style: ?*const css.Style, customs: *const CustomMap) Error!void {
-        if ((set.count + 1) * 4 > set.slots.len * 3) {
-            const size = @max(set.slots.len * 2, 256);
-            const slots = table.alloc(?*const Shared, size) orelse return error.OutOfMemory;
-            @memset(slots, null);
-            const old = set.slots;
-            set.slots = slots;
-            set.count = 0;
-            for (old) |slot| if (slot) |s| set.place(s);
-            table.free(?*const Shared, old);
-        }
+    fn put(set: *SharedStyles, table: Memory, lock: ?*const intern.Lock, values: Memory, key: *const ShareKey, parts: []const Part, style: ?*const css.Style, customs: *const CustomMap) Error!void {
         const keys = values.alloc(Key, parts.len) orelse return error.OutOfMemory;
         for (keys, parts) |*k, *part| k.* = part.key;
         const entry = values.create(Shared) orelse return error.OutOfMemory;
-        entry.* = .{ .hash = key.hash(parts), .key = key.*, .parts = keys, .style = style, .customs = customs };
-        set.place(entry);
-    }
-
-    fn place(set: *SharedStyles, entry: *const Shared) void {
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(entry.hash & mask);
-        while (set.slots[at] != null) at = (at + 1) & mask;
-        set.slots[at] = entry;
-        set.count += 1;
+        const h = key.hash(parts);
+        entry.* = .{ .hash = h, .key = key.*, .parts = keys, .style = style, .customs = customs };
+        _ = try set.table.put(table, lock, h, entry, Probe{ .key = key, .parts = parts }, same, 256);
     }
 };
 
@@ -990,7 +924,7 @@ fn eligibleContainer(kind: css.ContainerType, vertical: bool, asks: media.Asks) 
 /// properties' values; a property of CSS's own is not asked, as in
 /// Blink.
 const StyleProbe = struct {
-    cascade: *Cascade,
+    walk: *Walk,
     level: *const Level,
 
     fn hook(p: *StyleProbe) media.StyleHook {
@@ -1000,7 +934,7 @@ const StyleProbe = struct {
     fn ask(context: *anyopaque, name: []const u8, value: ?[]const u8) media.Error!media.Truth {
         const p: *StyleProbe = @ptrCast(@alignCast(context));
         if (!std.mem.startsWith(u8, name, "--")) return .unknown;
-        const c = p.cascade;
+        const c = p.walk.cascade;
         const number = c.names.find(name);
         const has: ?[]const u8 = if (number) |n| (if (p.level.customs.find(n)) |v| v.text else null) else null;
         // A registered property's initial value, where it has one.
@@ -1072,6 +1006,9 @@ const Level = struct {
     /// (`css.Element.container_width`, `ElementFlags.container_laid`).
     container_size: [2]f64 = .{ 0, 0 },
     container_laid: bool = false,
+    /// What was styled ahead for it, where it was answered from that
+    /// (1.30, `Ahead`).
+    answer: ?*const Answer = null,
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -1161,9 +1098,35 @@ const Groups = struct {
         inline for (@typeInfo(Groups).@"struct".fields) |f| @field(g, f.name).deinit(m);
     }
 
-    fn clear(g: *Groups) void {
-        inline for (@typeInfo(Groups).@"struct".fields) |f| @field(g, f.name).clear();
+    fn clear(g: *Groups, m: Memory) void {
+        inline for (@typeInfo(Groups).@"struct".fields) |f| @field(g, f.name).clear(m);
     }
+};
+
+/// The group of each kind a walk was given back last (`intern.Set`):
+/// the next is often the same, as an element's group often is its
+/// parent's or sibling's. A walk's own, as several walk at once (1.30);
+/// forgotten as the groups are.
+const GroupLasts = struct {
+    font: ?*const css.Font = null,
+    text: ?*const css.Text = null,
+    list: ?*const css.List = null,
+    painting: ?*const css.Painting = null,
+    box: ?*const css.Box = null,
+    edges: ?*const css.Edges = null,
+    position: ?*const css.Position = null,
+    background: ?*const css.Background = null,
+    shape: ?*const css.Shape = null,
+    generated: ?*const css.Generated = null,
+    layout: ?*const css.Layout = null,
+    effects: ?*const css.Effects = null,
+    grid: ?*const css.Grid = null,
+    ui: ?*const css.UI = null,
+    containment: ?*const css.Containment = null,
+    columns: ?*const css.Columns = null,
+    animations: ?*const css.Animations = null,
+    custom: ?*const css.Custom = null,
+    style: ?*const css.Style = null,
 };
 
 /// A rule an element matched.
@@ -1440,10 +1403,326 @@ const Decision = struct {
     skip_rule: ?u32 = null,
 };
 
+fn sameMedia(a: Settings, b: Settings) bool {
+    return a.width == b.width and a.height == b.height and a.dark == b.dark and a.dpi == b.dpi and
+        a.font_size == b.font_size and a.reduced_motion == b.reduced_motion and
+        a.more_contrast == b.more_contrast and a.print == b.print;
+}
+
+/// The layers from `root` down ranked from 0, each after its
+/// children, in their order: a walk along the links, not a recursion,
+/// for layers go as deep as imports in imports have them.
+fn rankLayers(layers: []LayerNode, root: u32) void {
+    var rank: u16 = 0;
+    var node = root;
+    while (true) {
+        // Down to the first that has no children.
+        while (layers[node].first_child != none) node = layers[node].first_child;
+        // Ranked, and the ones above it whose last child it is.
+        while (true) {
+            layers[node].rank = rank;
+            rank += 1;
+            if (node == root) return;
+            if (layers[node].next != none) {
+                node = layers[node].next;
+                break;
+            }
+            node = layers[node].parent;
+        }
+    }
+}
+
+/// Whether two selectors' subjects are filed alike.
+fn sameKeys(a: selectors.Keys, b: selectors.Keys) bool {
+    return sameName(a.id, b.id) and sameName(a.class, b.class) and sameName(a.tag, b.tag) and a.root == b.root and sameName(a.attribute, b.attribute);
+}
+
+fn sameName(a: ?[]const u8, b: ?[]const u8) bool {
+    if (a == null or b == null) return a == null and b == null;
+    return std.mem.eql(u8, a.?, b.?);
+}
+
+/// One way the element entered last is matched (row 19): in the
+/// context `context`, as itself, as what `::slotted()` of a slot it
+/// is assigned to reaches, or as a part `::part()` reaches.
+const Pass = struct {
+    context: u8 = own_context,
+    slotted: ?selectors.Target = null,
+    part: ?selectors.Part = null,
+    /// The tree whose page rules it matches: those of another filed
+    /// with the user agent's (`Index.merged`) are passed over.
+    page: u32 = 0,
+    /// Whether it matches the user agent's and the user's rules.
+    base: bool = true,
+};
+
+/// `css.Element` as the selectors read it, kept in the walk's memory:
+/// its strings copied, one after another in one piece - the caller's
+/// last only the call, and `MatchSelector` may ask of any attribute.
+fn keepElement(given: *const css.Element, stack: *Stack) Error!*element.Element {
+    const e = &(try stack.alloc(element.Element, 1))[0];
+    const classes = try stack.alloc([]const u8, given.class_count);
+    for (classes, 0..) |*class, i| class.* = std.mem.span(given.classes.?[i]);
+    const attributes = try stack.alloc(element.Attribute, given.attribute_count);
+    for (attributes, 0..) |*a, i| {
+        const from = given.attributes.?[i];
+        a.* = .{ .name = std.mem.span(from.name), .namespace = if (from.namespace) |ns| std.mem.span(ns) else "", .value = std.mem.span(from.value) };
+    }
+
+    const states = try stack.alloc([]const u8, given.custom_state_count);
+    for (states, 0..) |*s, i| s.* = std.mem.span(given.custom_states.?[i]);
+    e.* = .{
+        .name = std.mem.span(given.name),
+        .namespace = if (given.namespace) |ns| std.mem.span(ns) else element.html_namespace,
+        .html = !given.flags.not_html,
+        .id = if (given.id) |id| std.mem.span(id) else "",
+        .classes = classes,
+        .attributes = attributes,
+        .lang = if (given.lang) |l| std.mem.span(l) else null,
+        .direction = if (given.flags.rtl) .rtl else .ltr,
+        .state = @bitCast(given.state),
+        .custom_states = states,
+        .root = given.flags.root,
+        .empty = given.flags.empty,
+        .index = given.index,
+        .count = given.count,
+        .type_index = given.type_index,
+        .type_count = given.type_count,
+        .marks = given.marks,
+    };
+    var size = e.name.len + e.namespace.len + e.id.len + (if (e.lang) |l| l.len else 0);
+    for (classes) |class| size += class.len;
+    for (attributes) |a| size += a.name.len + a.namespace.len + a.value.len;
+    for (states) |state| size += state.len;
+    var text = Text{ .room = try stack.alloc(u8, size) };
+    e.name = text.keep(e.name);
+    e.namespace = text.keep(e.namespace);
+    e.id = text.keep(e.id);
+    if (e.lang) |l| e.lang = text.keep(l);
+    for (classes) |*class| class.* = text.keep(class.*);
+    for (attributes) |*a| a.* = .{ .name = text.keep(a.name), .namespace = text.keep(a.namespace), .value = text.keep(a.value) };
+    for (states) |*state| state.* = text.keep(state.*);
+    return e;
+}
+
+/// Strings copied one after another into a piece of the walk's memory
+/// of their size.
+const Text = struct {
+    room: []u8,
+    used: usize = 0,
+
+    fn keep(t: *Text, given: []const u8) []const u8 {
+        const copy = t.room[t.used..][0..given.len];
+        @memcpy(copy, given);
+        t.used += given.len;
+        return copy;
+    }
+};
+
+/// How many trees out or in an element's rules are looked for.
+const max_contexts = 63;
+
+/// The rules filed in `buckets` under `name` in lower case.
+fn lowerFind(buckets: *const Buckets, keys: []const []u8, name: []const u8) ?[]const u32 {
+    var lower: [64]u8 = undefined;
+    if (name.len <= lower.len) {
+        for (name, 0..) |ch, i| lower[i] = std.ascii.toLower(ch);
+        return buckets.find(lower[0..name.len]);
+    }
+    // A name longer than any filed: the rules of its name are looked
+    // for among them all.
+    for (keys) |key| if (std.ascii.eqlIgnoreCase(key, name)) return buckets.find(key);
+    return null;
+}
+
+/// Which open elements are roots of a scope and of each scope it is
+/// nested in, as far as `isRoot` has found out: a row for the scope,
+/// then one for each further out, a byte for each depth - 0 not asked
+/// yet, 1 no root, 2 a root. Each is worked out once. Asked again for
+/// every way out through the scopes around, scopes nested in each
+/// other whose roots are few would take time that grows with the
+/// depth to the power of the nesting: ten `@scope (span)` in each
+/// other over 32 elements took 17 seconds.
+const Roots = struct {
+    known: []u8,
+    columns: u32,
+};
+
+const hints_layer: u32 = none - 1;
+
+const attribute_layer: u32 = none - 2;
+
+/// Where declarations stand, as CSS Cascade 6 sorts them: origin
+/// and importance; context - for the page's, the tree it was matched
+/// in (row 19): one further out stronger, one further in when
+/// important -; the style attribute; layer (turned over when
+/// important); specificity; scope's nearness; order. The hints have
+/// no context nor rank: they are below every page declaration. The
+/// style attribute's has none: its context is above every layer.
+fn makeKey(origin: Origin, important: bool, attribute: bool, context: ?u8, rank: ?u16, proximity: u32, specificity: u32, order: u32) Key {
+    const class: u64 = switch (origin) {
+        .user_agent => if (important) 5 else 0,
+        .user => if (important) 4 else 1,
+        .author => if (important) 3 else 2,
+    };
+    // The user agent's and the user's sheets style every tree alike.
+    const strength: u64 = if (origin != .author) 0 else if (context) |n| (if (important) @as(u64, n) else 255 - @as(u64, n)) else 0;
+    const layer: u64 = if (rank) |r| (if (important) 0x10000 - @as(u64, r) else @as(u64, r) + 1) else 0;
+    // Nearer is stronger; outside a scope is the farthest.
+    const near: u64 = if (proximity == std.math.maxInt(u32)) 0 else 0xFFFF - @as(u64, @min(proximity, 0xFFFE));
+    return .{
+        .high = (class << 60) | (strength << 52) | (@as(u64, @intFromBool(attribute)) << 51) | (layer << 34) | specificity,
+        .low = (near << 32) | order,
+    };
+}
+
+/// A custom property's value as a CSS-wide keyword, when it is one.
+fn wideOfText(text: []const u8) ?properties.Wide {
+    const t = custom.trim(text);
+    for (grammar.wide_keywords, 0..) |word, i| if (std.ascii.eqlIgnoreCase(t, word)) return @enumFromInt(i);
+    return null;
+}
+
+// --- computing ----------------------------------------------------------------------
+
+/// The longhands worked out first, in this order: what the others'
+/// values need - the font for its units, the colour for
+/// `currentcolor`, the writing mode for the logical units -, and
+/// `math-depth` before the size `font-size: math` scales by it.
+const early = [_]properties.Id{
+    properties.id("color-scheme"),     properties.id("writing-mode"),     properties.id("direction"),
+    properties.id("text-orientation"), properties.id("font-family"),      properties.id("font-style"),
+    properties.id("font-weight"),      properties.id("font-width"),       properties.id("math-depth"),
+    properties.id("font-size"),        properties.id("font-size-adjust"), properties.id("line-height"),
+    properties.id("color"),
+};
+
+const early_set: Allowed = build: {
+    var set = Allowed.initEmpty();
+    for (early) |property| set.set(property);
+    break :build set;
+};
+
+const flow = [_]properties.Id{ properties.id("writing-mode"), properties.id("direction") };
+
+/// The longhands the pseudo-element `pseudo` (its number, 0 for the
+/// element) takes from its rules; null for all of them.
+fn allowedOf(pseudo: u8) ?*const Allowed {
+    if (pseudo == first_line_code) return &first_line_allowed;
+    if (pseudo == first_letter_code) return &first_letter_allowed;
+    return null;
+}
+
+// --- styles shared ------------------------------------------------------------------
+
+/// Whether a style may be shared (`Shared`): not one of an element
+/// with a style attribute or hints - the caller's declarations, known
+/// by no rule -, one styled for its starting style, or one with
+/// transitions running.
+fn mayShare(given: ?*const css.Element, pseudo: u8) bool {
+    const g = given orelse return pseudo != 0;
+    if (pseudo != 0) return false;
+    return g.style == null and g.hints == null and !g.flags.starting_style and g.transitions == null;
+}
+
+/// What a style is worked out of besides the declarations that apply.
+fn shareKeyOf(context: *const computed.Context, customs: *const CustomMap, pseudo: u8, asked_container: bool) ShareKey {
+    var bits: u32 = pseudo;
+    if (context.mathml) bits |= 1 << 8;
+    if (context.html_table) bits |= 1 << 9;
+    if (asked_container) bits |= 1 << 10;
+    var query: [2]u64 = .{ 0, 0 };
+    for (0..2) |axis| {
+        if (context.query_found[axis]) bits |= @as(u32, 1) << @intCast(11 + axis);
+        if (context.query[axis]) |size| {
+            bits |= @as(u32, 1) << @intCast(13 + axis);
+            query[axis] = @bitCast(size);
+        }
+    }
+    return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits };
+}
+
+/// Whether the element's style runs animations, which its times
+/// decide: not shared.
+fn runsAnimations(b: *const computed.Builder, pseudo: u8) bool {
+    if (pseudo != 0) return false;
+    const a = &b.animations;
+    for (0..a.name_count) |k| {
+        if (a.names.?[k] != null) return true;
+    }
+    return false;
+}
+
+/// The address the declarations' `url()`s are read against; null for
+/// none.
+fn addressOf(declared: *const sheet_module.Declared) ?[]const u8 {
+    return if (declared.address.len == 0) null else declared.address;
+}
+
+// --- animations and transitions (1.17) -----------------------------------------------
+
+/// A `@keyframes` rule found: the sheet it is in, and itself.
+const Keyframes = struct { sheet: *const Sheet, rule: *const sheet_module.KeyframesRule };
+
+/// Whether keyframe `n`'s value of `property` is mixed by its type,
+/// as Blink reads keyframes' values (1.26): `math-depth` only where
+/// the keyframe gives an integer - not `add()` nor `auto-add`, not the
+/// value beneath where it gives none (`n` below 0) -, `font-size`
+/// not where it is `math`; every other property always.
+fn keyframeMixes(declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, n: isize, property: properties.Id) bool {
+    const depth = property == properties.id("math-depth");
+    if (!depth and property != properties.id("font-size")) return true;
+    if (n < 0) return !depth;
+    var mixes = !depth;
+    for (declared.declarationsOf(list[@intCast(n)].block)) |d| {
+        if (d.property != property) continue;
+        mixes = switch (d.value) {
+            .matches => |run| mixes: {
+                for (declared.store.matches.items()[run.start..][0..run.count]) |m| {
+                    const keyword = m.role == .leaf and m.node.kind == .keyword;
+                    if (depth and (keyword or m.role == .function)) break :mixes false;
+                    if (!depth and keyword and std.ascii.eqlIgnoreCase(m.node.text, "math")) break :mixes false;
+                }
+                break :mixes true;
+            },
+            else => !depth,
+        };
+    }
+    return mixes;
+}
+
+fn keyframeGives(declared: *const sheet_module.Declared, f: sheet_module.Keyframe, property: properties.Id) bool {
+    for (declared.declarationsOf(f.block)) |d| if (d.property == property) return true;
+    return false;
+}
+
+/// An element's own custom property put in its map where it has a
+/// value (`customProperties`).
+fn ownEntry(merged: *List(CustomEntry), p: Pending) void {
+    if (p.state != .done) return;
+    merged.room[merged.len] = .{ .number = p.number, .value = p.value, .kept = p.kept };
+    merged.len += 1;
+}
+
+/// Whether a part's declarations are in a sheet: not the style
+/// attribute's or the hints, which are the caller's.
+fn inSheet(part: *const Part) bool {
+    return part.layer != attribute_layer and part.layer != hints_layer;
+}
+
+/// A custom property and its name's place among all the names.
+const Ranked = struct { rank: u32, property: css.CustomProperty };
+
 pub const Cascade = struct {
     memory: Memory,
+    /// What the kept tables are made in - the groups' and values' sets,
+    /// the styles shared, the maps of custom properties -: memory any
+    /// task may take at once (1.30), the cascade's own where one task
+    /// styles alone.
+    tables: Memory,
     settings: Settings,
-    /// What styles are kept in until the cascade is reset.
+    /// What the styles of the cascade's own walk are kept in until the
+    /// cascade is reset.
     arena: intern.Arena,
     kept: computed.Kept,
     /// The sheets' `@font-face`, `@font-feature-values` and
@@ -1455,78 +1734,26 @@ pub const Cascade = struct {
     /// Selector lists on their own whose look-ahead questions the walk
     /// that looks ahead answers as well (`AddSelector`), the caller's.
     added: List(*const Standalone) = .{},
-    /// The level (`depth` when it was entered) of the open element that
-    /// is `:scope` to `matchStandalone` (`ScopeElement`); 0 for none,
-    /// where `:scope` is the root.
-    scope_level: usize = 0,
     names: custom.Names,
     index: Index = .{},
-    // The walk.
-    stack: Stack,
-    levels: List(Level) = .{},
-    depth: usize = 0,
-    /// Elements entered that could not even be opened, for `leave` to
-    /// pass over.
-    lost: usize = 0,
-    roots: List(*const element.Element) = .{},
-    open: List(*const element.Element) = .{},
-    before: List([]const *const element.Element) = .{},
-    bloom: selectors.Bloom = .{},
-    /// The shadow trees entered and not yet left, the innermost last:
-    /// `shadow_depth` of them (those after are kept for their memory).
-    shadows: List(Shadow) = .{},
-    shadow_depth: usize = 0,
-    /// Shadow trees entered outside any that could not be opened.
-    lost_shadows: usize = 0,
-    /// Where the elements assigned to a slot are kept (row 19): they
-    /// stay their host's children after their slot is left, until the
-    /// outermost shadow tree is.
-    side: Stack,
-    /// The trees the selectors read while an element is matched: its
-    /// own and its host's, and two more for the slots and hosts
-    /// `::slotted()` and `::part()` go through (row 19).
-    rooms: [4]TreeRoom = .{ .{}, .{}, .{}, .{} },
-    /// As many empty lists as elements are open: the siblings
-    /// `:host-context()` sees each with.
-    no_siblings: List([]const *const element.Element) = .{},
-    /// The part names `::part()` is asked of, as one host after another
-    /// passes them on (`exportparts`).
-    part_names: List([]const u8) = .{},
-    part_mapped: List([]const u8) = .{},
-    /// The document's root's style, which `rem` is of (CSS Values 4):
-    /// the top element styled last outside a shadow tree; kept for a
-    /// shadow tree walked later on its own.
-    root_style: ?*const css.Style = null,
-    // What the last element matched, for its pseudo-elements.
-    matched: List(Matched) = .{},
-    pseudo_matched: List(Matched) = .{},
-    /// The element entered last as it was given, for `styleOver` to read
-    /// its `style` and hints again; null once an element is left.
-    last_given: ?*const css.Element = null,
-    /// The style being made asked a size container's size by a rule's
-    /// `@container` condition (row 13).
-    asked_container: bool = false,
-    /// The longhands a pseudo-element being styled takes, where it takes
-    /// only some (`allowedOf`).
-    allowed: ?*const Allowed = null,
-    // Scratch.
-    parts: List(Part) = .{},
-    stamps: List(u32) = .{},
-    stamp: u32 = 0,
-    /// The stamp of `custom_decisions`: theirs, as they are decided once
-    /// for an element, before its longhands are decided again by its
-    /// writing mode.
-    custom_stamp: u32 = 0,
-    /// What `isRoot` has found out in one `scopeProximity` (`Roots`).
-    scope_roots: List(u8) = .{},
-    decisions: []Decision = &.{},
-    custom_decisions: List(Decision) = .{},
-    /// The longhands the last `decide` found a declaration for.
-    decided: Allowed = .initEmpty(),
-    /// The custom properties the last `decide` that decided them found
-    /// one for, by number.
-    custom_decided: List(u32) = .{},
-    text: List(u8) = .{},
+    /// The cascade's own walk: the caller's (1.30).
+    walk: Walk,
+    /// What the kept tables are added to under while several walks
+    /// style at once (1.30); null while one does.
+    lock: ?*const intern.Lock = null,
+    /// What was gathered and styled ahead (1.30, `styleAhead`).
+    ahead: Ahead,
+    /// What runs the helpers that style ahead; none, and the caller's
+    /// walk styles ahead alone (1.30).
+    helpers: ?Helpers = null,
+    /// The helpers' walks, kept for the next `styleAhead` (1.30).
+    workers: [most_workers - 1]?*Worker = @splat(null),
+    /// The fewest elements gathered a walk of `styleAheadAsked` has
+    /// (`ahead_per_walk`; a test may make it fewer).
+    per_walk: u32 = ahead_per_walk,
+    /// The custom properties' names the sheets' declarations hold are
+    /// numbered (`freeze`): until the index is built again.
+    names_frozen: bool = false,
     /// The custom properties' names by number in the order of their
     /// text, and each one's place in that order (`rankNames`): what a
     /// style's custom group is sorted by.
@@ -1535,26 +1762,6 @@ pub const Cascade = struct {
     /// Each custom property's name as the styles keep it, by number,
     /// once kept; until the cascade is reset.
     kept_names: List(?[*:0]const u8) = .{},
-    /// A custom group's properties by their names' places, while it is
-    /// made: an index plus one, 0 where none is.
-    group_slots: List(u32) = .{},
-    /// A custom group's properties while it is made, as they come and
-    /// in their order: kept from one group to the next, as a page's
-    /// groups are often each of some thousand.
-    group_ranked: List(Ranked) = .{},
-    group_sorted: List(css.CustomProperty) = .{},
-    /// A map of custom properties while it is made, before it is copied
-    /// into the arena (`customProperties`); kept from one to the next.
-    map_entries: List(CustomEntry) = .{},
-    /// What the custom properties being worked out are read into and
-    /// substituted into, one for each of the first depths of
-    /// `CustomWork`'s stack.
-    custom_rooms: [kept_rooms]custom.Room = @splat(.{}),
-    /// Values with var() in them as they were last read, by their text
-    /// and the custom properties put in (`substitutedOf`); made when
-    /// first needed, forgotten when the cascade is reset or its sheets
-    /// put in order again.
-    substitutions: []?*Substituted = &.{},
     /// The registered properties' initial values as they compute, by
     /// number, each worked out when first needed; until the cascade is
     /// reset, or its sheets are put in order again.
@@ -1569,9 +1776,6 @@ pub const Cascade = struct {
     /// out of; until the cascade is reset, or its sheets are put in order
     /// again.
     custom_maps: CustomMaps = .{},
-    /// The declarations of the element's custom properties as
-    /// `customProperties` finds its map by (`ownKey`).
-    own_key: List(OwnCustom) = .{},
     /// The styles shared by the elements worked out of the same
     /// (`Shared`); until the cascade is reset, or its sheets are put in
     /// order again.
@@ -1590,76 +1794,58 @@ pub const Cascade = struct {
     shortcuts: bool = true,
 
     pub fn init(m: Memory, settings: Settings) Error!*Cascade {
+        return initWith(m, m, settings);
+    }
+
+    /// A cascade whose kept tables are made in `tables`, which several
+    /// tasks may take memory from at once (1.30).
+    pub fn initWith(m: Memory, tables: Memory, settings: Settings) Error!*Cascade {
         const c = m.create(Cascade) orelse return error.OutOfMemory;
         c.* = .{
             .memory = m,
+            .tables = tables,
             .settings = settings,
             .arena = .{ .backing = m },
-            .kept = .{ .table = m },
+            .kept = .{ .table = tables },
             .font_rules = fontrules.FontRules.init(m),
             .names = .{ .memory = m },
-            .stack = .{ .backing = m },
-            .side = .{ .backing = m },
+            .walk = undefined,
+            .ahead = .{ .gathered = .{ .stack = .{ .backing = m } } },
         };
-        c.decisions = m.alloc(Decision, properties.table.len) orelse {
+        c.walk.init(c, m, &c.arena) catch {
             m.destroy(Cascade, c);
             return error.OutOfMemory;
         };
-        @memset(c.decisions, .{});
         return c;
     }
 
     pub fn deinit(c: *Cascade) void {
         const m = c.memory;
-        c.resetWalk();
+        c.walk.resetWalk();
+        for (&c.workers) |*slot| if (slot.*) |worker| {
+            worker.walk.deinit();
+            worker.arena.reset();
+            m.destroy(Worker, worker);
+            slot.* = null;
+        };
+        c.ahead.gathered.deinit(m);
+        c.ahead.jobs.deinit(m);
         c.index.deinit(m);
         c.font_rules.clear();
-        c.groups.deinit(m);
-        c.custom_groups.deinit(m);
-        c.custom_maps.deinit(m);
-        c.shared.deinit(m);
-        c.own_key.deinit(m);
+        c.groups.deinit(c.tables);
+        c.custom_groups.deinit(c.tables);
+        c.custom_maps.deinit(c.tables);
+        c.shared.deinit(c.tables);
         c.kept.deinit();
+        c.walk.deinit();
         c.arena.reset();
         c.sheets.deinit(m);
         c.added.deinit(m);
         c.names.deinit();
-        for (c.levels.items()) |*l| {
-            l.children.deinit(m);
-            l.firsts.deinit(m);
-        }
-        c.levels.deinit(m);
-        for (c.shadows.items()) |*s| s.roots.deinit(m);
-        c.shadows.deinit(m);
-        for (&c.rooms) |*r| r.deinit(m);
-        c.no_siblings.deinit(m);
-        c.part_names.deinit(m);
-        c.part_mapped.deinit(m);
-        c.side.deinit();
-        c.roots.deinit(m);
-        c.open.deinit(m);
-        c.before.deinit(m);
-        c.matched.deinit(m);
-        c.pseudo_matched.deinit(m);
-        c.parts.deinit(m);
-        c.stamps.deinit(m);
-        c.scope_roots.deinit(m);
-        c.custom_decisions.deinit(m);
-        c.custom_decided.deinit(m);
-        c.text.deinit(m);
         c.name_order.deinit(m);
         c.name_ranks.deinit(m);
         c.kept_names.deinit(m);
-        c.group_slots.deinit(m);
-        c.group_ranked.deinit(m);
-        c.group_sorted.deinit(m);
-        c.map_entries.deinit(m);
-        for (&c.custom_rooms) |*room| room.deinit(m);
-        c.forgetSubstitutions();
-        m.free(?*Substituted, c.substitutions);
         c.initials.deinit(m);
-        c.stack.deinit();
-        m.free(Decision, c.decisions);
         m.destroy(Cascade, c);
     }
 
@@ -1682,23 +1868,30 @@ pub const Cascade = struct {
 
     /// The styles given back and the walk begun again with new settings.
     pub fn reset(c: *Cascade, settings: Settings) void {
-        c.endWalk();
-        c.groups.clear();
+        c.walk.endWalk();
+        c.dropAhead();
+        c.groups.clear(c.tables);
+        c.walk.lasts = .{};
         c.kept.clear();
         c.kept_names.clear();
         // The custom properties' maps they were read with are given
         // back.
         c.forgetSubstitutions();
         c.arena.reset();
+        for (c.workers) |slot| if (slot) |worker| {
+            worker.arena.reset();
+            worker.walk.lasts = .{};
+            worker.walk.root_style = null;
+        };
         c.initials.clear();
         c.empty_group = null;
-        c.custom_groups.clear();
-        c.custom_maps.clear();
-        c.shared.clear();
+        c.custom_groups.clear(c.tables);
+        c.custom_maps.clear(c.tables);
+        c.shared.clear(c.tables);
         // No style is left that holds a colour made from currentcolor,
         // nor a transition: their numbers are free again.
         if (c.transition_sets == 0) c.kept.made.deinit(c.kept.table);
-        c.root_style = null;
+        c.walk.root_style = null;
         // What the media ask, and how the quirks file ids and classes,
         // are worked out again when they changed.
         if (!sameMedia(c.settings, settings) or settings.quirks != c.settings.quirks) c.index.built = false;
@@ -1708,40 +1901,422 @@ pub const Cascade = struct {
     /// The walk begun again, the styles answered kept (1.14's
     /// `RestartCascade`): the next element entered begins a tree.
     pub fn restart(c: *Cascade) void {
-        c.endWalk();
+        c.walk.endWalk();
         c.settings.mark_walk = false;
+        c.dropAhead();
     }
 
-    /// Any walk still open closed; one that marked, its roots' level
-    /// closed too.
-    fn endWalk(c: *Cascade) void {
-        while (c.depth > 0) c.leave();
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
-            // The walk that marked is over: the roots' level is closed,
-            // for `:nth-last-child(... of S)` among them.
-            const roots = [_][]const *const element.Element{c.roots.items()};
-            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = c.settings.quirks, .document_lang = c.settings.language };
-            c.index.registry.close(&t, 0);
+    /// Every walk's values with var() in them given back
+    /// (`Walk.substitutedOf`): the custom properties they were read with
+    /// are, or what var() names may be registered otherwise.
+    fn forgetSubstitutions(c: *Cascade) void {
+        c.walk.forgetSubstitutions();
+        for (c.workers) |slot| if (slot) |worker| worker.walk.forgetSubstitutions();
+    }
+
+    // --- the walk, the caller's ---------------------------------------------------------
+
+    /// The element reached: matched, cascaded and computed against the
+    /// one it is in. Null on a walk that only marks.
+    pub fn enter(c: *Cascade, given: *const css.Element) Error!?*const css.Style {
+        // A walk that gathers makes no style (1.30): the element is
+        // passed over, and nothing of the walk styled ahead.
+        if (c.ahead.gathering) {
+            _ = c.lose();
+            return null;
         }
-        c.resetWalk();
+        return c.walk.enter(given);
     }
 
-    fn sameMedia(a: Settings, b: Settings) bool {
-        return a.width == b.width and a.height == b.height and a.dark == b.dark and a.dpi == b.dpi and
-            a.font_size == b.font_size and a.reduced_motion == b.reduced_motion and
-            a.more_contrast == b.more_contrast and a.print == b.print;
+    /// The element reached in the walk that looks ahead (`MarkElement`):
+    /// the first such element after a reset or a restart begins that
+    /// walk. False where it could not be entered, and while a walk that
+    /// styles is open: the element is not entered then, and its `leave`
+    /// passes over it.
+    pub fn mark(c: *Cascade, given: *const css.Element) bool {
+        if (!c.settings.mark_walk) {
+            const w = &c.walk;
+            if (w.depth > 0 or w.roots.len > 0 or w.lost > 0 or c.ahead.gathering) {
+                w.lost += 1;
+                return false;
+            }
+            c.forgetAhead();
+            c.settings.mark_walk = true;
+            // On a cascade of several walks, the walk that looks ahead
+            // gathers too (1.30).
+            if (c.walksFor(0) > 1) c.ahead.gathering = true;
+        }
+        if (c.ahead.gathering) return c.gatherEnter(given);
+        _ = c.walk.enter(given) catch return false;
+        return true;
     }
 
-    fn resetWalk(c: *Cascade) void {
-        while (c.depth > 0) c.leave();
-        while (c.shadow_depth > 0) c.closeShadow();
-        c.lost = 0;
-        c.lost_shadows = 0;
-        c.scope_level = 0;
-        c.roots.clear();
-        c.stack.release(.{ .chunk = 0, .used = 0 });
-        c.side.release(.{ .chunk = 0, .used = 0 });
-        c.bloom.clear();
+    /// The element left, once its children are done.
+    pub fn leave(c: *Cascade) void {
+        if (c.ahead.gathering) c.gatherLeave();
+        c.walk.leave();
+    }
+
+    /// A shadow tree entered (`Walk.enterShadow`).
+    pub fn enterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
+        if (c.ahead.gathering) return c.gatherEnterShadow(host);
+        return c.walk.enterShadow(host);
+    }
+
+    /// The shadow tree entered last left, and the elements still open in
+    /// it with it.
+    pub fn leaveShadow(c: *Cascade) void {
+        if (c.ahead.gathering) return c.gatherLeaveShadow();
+        c.walk.leaveShadow();
+    }
+
+    /// Whether the element entered last is one the list names
+    /// (`Walk.matchStandalone`).
+    pub fn matchStandalone(c: *Cascade, standalone: *const Standalone) Error!bool {
+        return c.walk.matchStandalone(standalone);
+    }
+
+    /// The element entered last made `:scope` to `matchStandalone` until
+    /// it is left.
+    pub fn scopeElement(c: *Cascade) void {
+        c.walk.scopeElement();
+    }
+
+    /// A pseudo-element of the element entered last; null when it makes
+    /// none.
+    pub fn stylePseudo(c: *Cascade, pseudo: css.Pseudo) Error!?*const css.Style {
+        return c.walk.stylePseudo(pseudo);
+    }
+
+    /// The element entered last styled again, or a pseudo-element of it
+    /// or of one above it, over `parent` (`Walk.styleOver`).
+    pub fn styleOver(c: *Cascade, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
+        return c.walk.styleOver(pseudo, up, parent);
+    }
+
+    // --- styled ahead, on several cores (1.30) ------------------------------------------
+
+    /// The element reached in a walk that gathers (`GatherElement`): kept,
+    /// with where it stands, for `styleAhead` to style; no style is made.
+    /// The first after `init`, `reset` or `restart` - or after the walk
+    /// `styleAhead` answers - begins the walk. False where it could not
+    /// be kept, and while another walk is open: the element is not
+    /// entered then, and its `leave` passes over it.
+    pub fn gather(c: *Cascade, given: *const css.Element) bool {
+        if (!c.ahead.gathering) {
+            const w = &c.walk;
+            if (w.depth > 0 or w.roots.len > 0 or w.lost > 0 or w.shadow_depth > 0 or c.settings.mark_walk) {
+                w.lost += 1;
+                return false;
+            }
+            c.forgetAhead();
+            c.ahead.gathering = true;
+        }
+        return c.gatherEnter(given);
+    }
+
+    /// Every element gathered given back, and the answers styled ahead.
+    fn forgetAhead(c: *Cascade) void {
+        c.ahead.gathered.clear();
+        c.ahead.gathering = false;
+        c.ahead.answering = false;
+    }
+
+    /// `forgetAhead`, and the room they were kept in given back too: on
+    /// `reset` and `restart`, which end the walk that was answered - the
+    /// room is some hundred bytes an element gathered. The next walk that
+    /// gathers takes room for as many again at once.
+    fn dropAhead(c: *Cascade) void {
+        c.ahead.gathered.release(c.memory);
+        c.ahead.jobs.deinit(c.memory);
+        c.forgetAhead();
+    }
+
+    /// An element nothing is styled ahead for, as the walk that gathers
+    /// could not keep it.
+    fn lose(c: *Cascade) bool {
+        c.ahead.gathered.broken = true;
+        c.walk.lost += 1;
+        return false;
+    }
+
+    fn gatherEnter(c: *Cascade, given: *const css.Element) bool {
+        const g = &c.ahead.gathered;
+        const w = &c.walk;
+        const m = c.memory;
+        const d = w.depth;
+        if (w.lost > 0) return c.lose();
+        if (g.nodes.room.len == 0) g.reserveExpected(m);
+        if (!g.nodes.reserve(m, 1) or !g.answers.reserve(m, 1) or !g.events.reserve(m, 1) or !g.open.reserve(m, 1)) return c.lose();
+        // The orders are an element's place in the page: some thousand.
+        const ordered = given.flags.ordered and given.order < 1 << 24;
+        if (ordered) while (g.by_order.len <= given.order) if (!g.by_order.append(m, none)) return c.lose();
+        const kept = keepElement(given, &g.stack) catch return c.lose();
+        const shadow_top = w.shadow_depth > 0 and w.shadows.items()[w.shadow_depth - 1].base == d;
+        const parent: u32 = if (d == 0 or shadow_top) none else g.open.items()[d - 1];
+        _ = w.enterWith(given, kept, given) catch {
+            g.broken = true;
+            if (w.depth > d) _ = g.open.append(m, none);
+            return false;
+        };
+        const n: u32 = @intCast(g.nodes.len);
+        _ = g.nodes.append(m, .{
+            .kept = kept,
+            .given = given.*,
+            .event = @intCast(g.events.len),
+            .parent = parent,
+            .depth = @intCast(d),
+            .in_shadow = w.shadow_depth > 0,
+            .plain = w.shadow_depth == 0,
+        });
+        _ = g.answers.append(m, .{});
+        _ = g.events.append(m, .{ .kind = .enter, .at = n });
+        _ = g.open.append(m, n);
+        if (ordered) g.by_order.items()[given.order] = n;
+        return true;
+    }
+
+    /// The element entered last in a walk that gathers left: the shadow
+    /// trees entered in it and not left with it.
+    fn gatherLeave(c: *Cascade) void {
+        const w = &c.walk;
+        const g = &c.ahead.gathered;
+        const m = c.memory;
+        if (w.lost > 0 or w.depth == 0) return;
+        var k = w.shadow_depth;
+        while (k > 0 and w.shadows.items()[k - 1].base >= w.depth) : (k -= 1) g.record(m, .leave_shadow, 0);
+        const n = g.open.pop() orelse return;
+        if (n == none) return;
+        g.record(m, .leave, n);
+        const node = &g.nodes.items()[n];
+        node.end = @intCast(g.events.len);
+        node.size = @intCast(g.nodes.len - n);
+    }
+
+    fn gatherEnterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
+        const w = &c.walk;
+        const g = &c.ahead.gathered;
+        const m = c.memory;
+        const before = w.shadow_depth;
+        w.enterShadow(host) catch |err| {
+            g.broken = true;
+            return err;
+        };
+        if (w.shadow_depth == before or !g.hosts.append(m, host)) {
+            g.broken = true;
+            return;
+        }
+        g.record(m, .enter_shadow, @intCast(g.hosts.len - 1));
+        // Its top elements are no kids its parent may hand out.
+        if (w.depth > 0) {
+            const open = g.open.items()[w.depth - 1];
+            if (open != none) g.nodes.items()[open].plain = false;
+        } else g.top_plain = false;
+    }
+
+    fn gatherLeaveShadow(c: *Cascade) void {
+        const w = &c.walk;
+        if (w.lostShadow().* > 0 or w.shadow_depth == 0) return w.leaveShadow();
+        const base = w.shadows.items()[w.shadow_depth - 1].base;
+        while (w.depth > base) {
+            c.gatherLeave();
+            w.leave();
+        }
+        c.ahead.gathered.record(c.memory, .leave_shadow, 0);
+        w.leaveShadow();
+    }
+
+    /// The elements gathered since the walk that gathers began styled
+    /// ahead (`StyleAheadTagList`): the root down, each element against
+    /// its parent's style as `enter` would style it there, with the
+    /// pseudo-elements `pseudos` names (`1 << css.CSSPE_BEFORE | ...`);
+    /// the kids of an element once it is styled by whichever walk is
+    /// free - the caller's one of them, and as many as `workers` says (0
+    /// for `Settings.workers`), no more than `Settings.workers` nor the
+    /// helpers' cores (`walksFor`). A
+    /// subtree under an element of `display: none` is not styled. The
+    /// walk that gathered is closed, and one begun as `restart` begins
+    /// it, whose `enter` answers an element gathered (`flags.ordered`)
+    /// what was styled for it. How many elements were styled ahead; 0
+    /// where none could be, and the walk styles them as before.
+    pub fn styleAhead(c: *Cascade, pseudos: u32, workers: u32) u32 {
+        const a = &c.ahead;
+        if (!a.gathering) return 0;
+        // The walk that gathered closed: what is still open in it left.
+        const w = &c.walk;
+        w.lost = 0;
+        while (w.depth > 0) {
+            c.gatherLeave();
+            w.leave();
+        }
+        while (w.shadow_depth > 0) c.gatherLeaveShadow();
+        w.endWalk();
+        c.settings.mark_walk = false;
+        a.gathering = false;
+        // Answered from only once there is something to answer: on 0 the
+        // walk after styles as after `restart`.
+        a.answering = false;
+        const g = &a.gathered;
+        if (g.broken or g.nodes.len == 0 or !g.finish(c.memory)) return 0;
+        c.build() catch return 0;
+        c.freeze() catch return 0;
+        // The walks: the caller's and the helpers'.
+        var walks = c.walksFor(workers);
+        var made: u32 = 1;
+        while (made < walks) : (made += 1) if (c.workerAt(made) == null) break;
+        walks = made;
+        a.walks = walks;
+        // The queue, with room for a job a node.
+        a.jobs.clear();
+        if (!a.jobs.reserveExact(c.memory, g.nodes.len + 1)) return 0;
+        a.answering = true;
+        a.queue = .{};
+        a.styled = 0;
+        a.pseudos = pseudos;
+        a.root_style = w.root_style;
+        const count: u32 = @intCast(g.nodes.len);
+        a.grain = if (a.check) 4 else if (walks == 1) std.math.maxInt(u32) else @max(16, count / (walks * 8));
+        a.lock = if (c.helpers) |h| h.lock else a.spin.lock();
+        if (g.top_plain) {
+            a.pushKids(none, 0, g.tops.len);
+        } else a.push(.{ .parent = none, .first = 0, .from = 0, .to = @intCast(g.events.len) });
+        const several = walks > 1;
+        a.desk = .{ .real = c.settings.font_hook, .lock = &a.lock.?, .table = c.tables };
+        if (several) {
+            c.lock = &a.lock.?;
+            c.kept.lock = c.lock;
+            if (c.settings.font_hook != null) {
+                w.font_hook = &a.desk.here;
+                for (c.workers[0 .. walks - 1]) |worker| worker.?.walk.font_hook = &a.desk.helper;
+            }
+        }
+        const helpers = c.helpers;
+        const started = if (several) helpers.?.startFn(helpers.?.context, walks - 1, runHelper, c) else 0;
+        c.work(w, true);
+        if (started > 0) helpers.?.waitFn(helpers.?.context);
+        a.styled = w.styled_ahead;
+        w.styled_ahead = 0;
+        for (c.workers[0 .. walks - 1]) |worker| {
+            a.styled += worker.?.walk.styled_ahead;
+            worker.?.walk.styled_ahead = 0;
+        }
+        c.lock = null;
+        c.kept.lock = null;
+        w.font_hook = null;
+        for (c.workers[0 .. walks - 1]) |worker| {
+            worker.?.walk.font_hook = null;
+            worker.?.walk.shed();
+        }
+        a.desk.forget();
+        w.resetWalk();
+        w.root_style = a.root_style;
+        w.last_given = null;
+        return a.styled;
+    }
+
+    /// `styleAhead` as css.library's StyleAheadTagList asks it, and a
+    /// tool on the host's threads (`threads.zig`): with a walk for each
+    /// `per_walk` elements gathered at most; with one walk - one core,
+    /// no helpers, `workers` 1, or fewer than twice `per_walk` elements
+    /// gathered - nothing is styled ahead, and the walk that gathered is
+    /// ended as `restart` ends it, so that the walk after it styles
+    /// every element itself.
+    pub fn styleAheadAsked(c: *Cascade, pseudos: u32, workers: u32) u32 {
+        // A walk for each `per_walk` elements gathered, no more.
+        const gathered = c.ahead.gathered.nodes.len / @max(c.per_walk, 1);
+        const walks = @min(c.walksFor(workers), @max(1, @min(gathered, most_workers)));
+        if (walks < 2) {
+            if (c.ahead.gathering) c.restart();
+            return 0;
+        }
+        return c.styleAhead(pseudos, @intCast(walks));
+    }
+
+    /// How many walks `styleAhead` styles with, `workers` asked (0 for
+    /// `Settings.workers`): no more than `Settings.workers` - a call asks
+    /// fewer (`CSSA_Workers`) -, the helpers' cores, nor `most_workers`;
+    /// 1 without helpers.
+    pub fn walksFor(c: *const Cascade, workers: u32) u32 {
+        const own = @min(c.settings.workers, most_workers);
+        const asked = if (workers != 0) @min(workers, own) else own;
+        const h = c.helpers orelse return 1;
+        return @max(1, @min(asked, @max(h.cores, 1)));
+    }
+
+    /// What the walks read and must not add to while several style:
+    /// every custom property's name a declaration the sheets, the
+    /// elements gathered and their hosts hold numbered, their kept names
+    /// made, ranked, the registered ones' initial values worked out, and
+    /// the custom group of an element with none of its own made.
+    fn freeze(c: *Cascade) Error!void {
+        const g = &c.ahead.gathered;
+        // The sheets' names once an index: some thousand on a page whose
+        // root declares a theme's.
+        if (!c.names_frozen) {
+            for (c.index.occurrences.items()) |occurrence| {
+                for (occurrence.sheet.declared.customs.items()) |cd| _ = try c.names.intern(cd.name);
+            }
+            c.names_frozen = true;
+        }
+        for (g.nodes.items()) |*n| {
+            for ([_]?*const css.Declarations{ n.given.style, n.given.hints }) |held| {
+                const d: *const sheet_module.Declarations = @ptrCast(@alignCast(held orelse continue));
+                for (d.declared.customsOf(d.block)) |cd| _ = try c.names.intern(cd.name);
+            }
+        }
+        for (g.hosts.items()) |held| {
+            const style = held orelse continue;
+            const group = style.custom;
+            for (0..group.count) |i| _ = try c.names.intern(std.mem.span(group.properties.?[i].name));
+        }
+        try c.rankNames();
+        for (0..c.names.list.len) |number| _ = try c.walk.keptName(@intCast(number));
+        for (c.index.registered.items(), 0..) |r, number| {
+            if (r != null) _ = try c.walk.initialOf(@intCast(number));
+        }
+        _ = try c.walk.customGroup(&empty_customs);
+    }
+
+    /// Helper `index`'s walk (from 1), made the first time.
+    fn workerAt(c: *Cascade, index: u32) ?*Worker {
+        if (c.workers[index - 1]) |worker| return worker;
+        const h = c.helpers orelse return null;
+        const m = h.memoryFn(h.context, index) orelse return null;
+        const worker = c.memory.create(Worker) orelse return null;
+        worker.* = .{ .arena = .{ .backing = m }, .walk = undefined };
+        worker.walk.init(c, m, &worker.arena) catch {
+            c.memory.destroy(Worker, worker);
+            return null;
+        };
+        c.workers[index - 1] = worker;
+        return worker;
+    }
+
+    /// A helper: a walk of its own taken, and jobs from the queue until
+    /// none is left.
+    fn runHelper(arg: *anyopaque) void {
+        const c: *Cascade = @ptrCast(@alignCast(arg));
+        const a = &c.ahead;
+        const index = @atomicRmw(u32, &a.queue.joined, .Add, 1, .acq_rel) + 1;
+        if (index >= a.walks) return;
+        const worker = c.workers[index - 1] orelse return;
+        c.work(&worker.walk, false);
+    }
+
+    /// Jobs taken and done until none is left or being done; the caller
+    /// answers the helpers' fonts meanwhile.
+    fn work(c: *Cascade, w: *Walk, caller: bool) void {
+        const a = &c.ahead;
+        while (true) {
+            if (a.take()) |job| {
+                w.runJob(job, caller);
+                _ = @atomicRmw(u32, &a.queue.pending, .Sub, 1, .release);
+                continue;
+            }
+            if (@atomicLoad(u32, &a.queue.pending, .acquire) == 0) return;
+            if (caller) a.desk.serve();
+            std.atomic.spinLoopHint();
+        }
     }
 
     pub fn usesLookAhead(c: *Cascade) Error!bool {
@@ -1761,8 +2336,9 @@ pub const Cascade = struct {
         if (c.index.built) return;
         const m = c.memory;
         c.index.deinit(m);
+        c.names_frozen = false;
         // The rules are numbered again: no style is shared by them.
-        c.shared.clear();
+        c.shared.clear(c.tables);
         // What var() names may be registered otherwise.
         c.forgetSubstitutions();
         // The layers' roots, one per origin - and one for each shadow
@@ -2036,29 +2612,6 @@ pub const Cascade = struct {
         return node;
     }
 
-    /// The layers from `root` down ranked from 0, each after its
-    /// children, in their order: a walk along the links, not a recursion,
-    /// for layers go as deep as imports in imports have them.
-    fn rankLayers(layers: []LayerNode, root: u32) void {
-        var rank: u16 = 0;
-        var node = root;
-        while (true) {
-            // Down to the first that has no children.
-            while (layers[node].first_child != none) node = layers[node].first_child;
-            // Ranked, and the ones above it whose last child it is.
-            while (true) {
-                layers[node].rank = rank;
-                rank += 1;
-                if (node == root) return;
-                if (layers[node].next != none) {
-                    node = layers[node].next;
-                    break;
-                }
-                node = layers[node].parent;
-            }
-        }
-    }
-
     fn ruleActive(c: *const Cascade, occurrence: *const Occurrence, rule: *const sheet_module.Rule) bool {
         return c.conditionsHold(occurrence, rule.condition);
     }
@@ -2090,87 +2643,6 @@ pub const Cascade = struct {
             if (conditions[at].kind == kind) return true;
         }
         return false;
-    }
-
-    /// Whether the `@container` conditions a matched rule is under hold
-    /// for the element styled, or for its pseudo-element where `pseudo`
-    /// is not 0 (row 13): each condition one of whose list holds.
-    fn containersHold(c: *Cascade, found: Matched, pseudo: u8) Error!bool {
-        const occurrence = &c.index.occurrences.items()[found.occurrence];
-        const rule = &occurrence.sheet.rules.items()[found.rule];
-        const conditions = occurrence.sheet.conditions.items();
-        var at = rule.condition;
-        while (at != none) : (at = conditions[at].parent) {
-            const condition = conditions[at];
-            if (condition.kind != .container) continue;
-            const list = condition.queries orelse return false;
-            var holds = false;
-            for (0..list.queries.len) |i| {
-                if (try c.containerHolds(list, i, pseudo) == .yes) {
-                    holds = true;
-                    break;
-                }
-            }
-            if (!holds) return false;
-        }
-        return true;
-    }
-
-    /// Condition `index` of an `@container` list against its container
-    /// (CSS Conditional 5): the nearest element above the element - from
-    /// the element itself on for a pseudo-element - with the name the
-    /// condition gives, and a size container on each axis its query asks
-    /// the size of. Unknown without one, and while that one is not laid
-    /// out; a style asks it then, and is to be styled again
-    /// (`css.Containment.queried`).
-    fn containerHolds(c: *Cascade, list: *const media.MediaList, index: usize, pseudo: u8) Error!media.Truth {
-        const name = media.containerName(list, index);
-        const asks = media.containerAsks(list, index);
-        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
-        while (at > 0) {
-            at -= 1;
-            const level = &c.levels.items()[at];
-            const style = level.style orelse continue;
-            const box = style.containment;
-            if (name.len > 0 and !containerNamed(box, name)) continue;
-            const vertical = style.text.writing_mode != .horizontal_tb;
-            if (asks.any()) {
-                if (!eligibleContainer(box.container_type, vertical, asks)) continue;
-                c.asked_container = true;
-                if (!level.container_laid) return .unknown;
-            }
-            const env = media.Environment{
-                .width = level.container_size[0],
-                .height = level.container_size[1],
-                .vertical = vertical,
-                .font_size = style.font.size,
-            };
-            var probe = StyleProbe{ .cascade = c, .level = level };
-            return media.evaluateContainer(list, index, &env, probe.hook(), c.memory);
-        }
-        return .unknown;
-    }
-
-    /// The `cq` units' containers of the element styled, or of its
-    /// pseudo-element where `pseudo` is not 0: the nearest size container
-    /// above it on each axis (CSS Containment 3).
-    fn queryContainers(c: *const Cascade, pseudo: u8, context: *computed.Context) void {
-        var at: usize = c.depth - @as(usize, if (pseudo == 0) 1 else 0);
-        while (at > 0 and !(context.query_found[0] and context.query_found[1])) {
-            at -= 1;
-            const level = &c.levels.items()[at];
-            const style = level.style orelse continue;
-            const kind = style.containment.container_type;
-            if (kind == .normal) continue;
-            const vertical = style.text.writing_mode != .horizontal_tb;
-            for (0..2) |axis| {
-                if (context.query_found[axis]) continue;
-                // An inline-size container's inline axis alone.
-                if (kind == .inline_size and (axis == 0) == vertical) continue;
-                context.query_found[axis] = true;
-                if (level.container_laid) context.query[axis] = level.container_size[axis];
-            }
-        }
     }
 
     /// Whether a media query list, as `<source media>` or `matchMedia()`
@@ -2304,16 +2776,6 @@ pub const Cascade = struct {
         if (found.attribute) |name| return filed.attributes.add(m, try c.lowerKey(&c.index.attribute_keys, name), number);
     }
 
-    /// Whether two selectors' subjects are filed alike.
-    fn sameKeys(a: selectors.Keys, b: selectors.Keys) bool {
-        return sameName(a.id, b.id) and sameName(a.class, b.class) and sameName(a.tag, b.tag) and a.root == b.root and sameName(a.attribute, b.attribute);
-    }
-
-    fn sameName(a: ?[]const u8, b: ?[]const u8) bool {
-        if (a == null or b == null) return a == null and b == null;
-        return std.mem.eql(u8, a.?, b.?);
-    }
-
     /// A list's look-ahead questions numbered, if it asks any; asked of
     /// the elements of the tree `tree_of`, null for every tree's (row
     /// 19).
@@ -2342,8 +2804,8 @@ pub const Cascade = struct {
         const m = c.memory;
         c.initials.clear();
         c.empty_group = null;
-        c.custom_groups.clear();
-        c.custom_maps.clear();
+        c.custom_groups.clear(c.tables);
+        c.custom_maps.clear(c.tables);
         for (c.index.occurrences.items()) |occurrence| {
             if (occurrence.tree != 0) continue;
             for (occurrence.sheet.registrations.items()) |*r| {
@@ -2364,1367 +2826,6 @@ pub const Cascade = struct {
         if (number >= c.index.registered.len) return null;
         return c.index.registered.items()[number];
     }
-
-    // --- the walk -----------------------------------------------------------------------
-
-    /// The tree the open element at `level` is in as the selectors read
-    /// it, made in `room` (row 19): the elements from the tree's top down
-    /// to it - one assigned to a slot has the slot's host for its parent
-    /// -, the tree's host first, featureless, where it is a shadow tree's
-    /// that has one (`Shadow.host_level`), and the siblings before each.
-    /// A shadow tree's selectors see nothing above it (CSS Scoping 1).
-    /// With `children`, the siblings of the element's next child too.
-    /// The host's own tree is made in `host_room`, where it is given and
-    /// a list asks `:host()` with a compound or `:host-context()`.
-    fn treeOf(c: *Cascade, room: *TreeRoom, level: usize, children: bool, host_room: ?*TreeRoom) Error!*const element.Tree {
-        const m = c.memory;
-        room.open.clear();
-        room.before.clear();
-        room.levels.clear();
-        const levels = c.levels.items();
-        // The way up from the element to its tree's top.
-        var at: u32 = @intCast(level);
-        while (true) {
-            if (!room.levels.append(m, at)) return error.OutOfMemory;
-            const up = levels[at].tree_parent;
-            if (up == none) break;
-            at = up;
-        }
-        const top = at;
-        const host = levels[top].host;
-        if (host != none and !room.levels.append(m, host)) return error.OutOfMemory;
-        const path = room.levels.items();
-        std.mem.reverse(u32, path);
-        if (!room.open.reserve(m, path.len) or !room.before.reserve(m, path.len + 1)) return error.OutOfMemory;
-        for (path, 0..) |l, d| {
-            _ = room.open.append(m, levels[l].element);
-            const siblings: []const *const element.Element = if (d == 0 and host != none)
-                &.{}
-            else if (l == top)
-                c.topSiblings(top)
-            else
-                c.siblingsBefore(l);
-            _ = room.before.append(m, siblings);
-        }
-        if (children) _ = room.before.append(m, levels[level].children.items());
-        room.tree = .{
-            .open = room.open.items(),
-            .before = room.before.items(),
-            .quirks = c.settings.quirks,
-            .document_lang = c.settings.language,
-            .featureless_host = host != none,
-        };
-        if (host != none) {
-            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
-            room.host = .{ .flat = c.open.items()[0 .. host + 1], .none_before = c.no_siblings.items()[0 .. host + 1] };
-            if (host_room) |own| if (c.index.host_args) {
-                room.host.tree = try c.treeOf(own, host, false, null);
-            };
-            room.tree.host = &room.host;
-        }
-        return &room.tree;
-    }
-
-    /// The siblings before the top element of a tree at level `top` left
-    /// so far: a shadow tree's top elements, the document's roots.
-    fn topSiblings(c: *Cascade, top: u32) []const *const element.Element {
-        var i = c.shadow_depth;
-        while (i > 0) {
-            i -= 1;
-            const s = &c.shadows.items()[i];
-            if (s.base == top) return s.roots.items();
-            if (s.base < top) break;
-        }
-        if (top == 0) return c.roots.items();
-        return &.{};
-    }
-
-    /// The siblings before the open element at level `l` in its tree:
-    /// its parent's children left so far; for one assigned to a slot,
-    /// those of the host's children assigned to slots that stand before
-    /// it among them (row 19).
-    fn siblingsBefore(c: *Cascade, l: u32) []const *const element.Element {
-        const levels = c.levels.items();
-        const all = levels[levels[l].tree_parent].children.items();
-        if (!levels[l].slotted) return all;
-        const index = levels[l].element.index;
-        var k: usize = 0;
-        while (k < all.len and all[k].index < index) k += 1;
-        return all[0..k];
-    }
-
-    /// The shadow tree the open element at `index` is in: the innermost
-    /// one that begins at or above it. Null for the document.
-    fn shadowAt(c: *Cascade, index: usize) ?*Shadow {
-        var i = c.shadow_depth;
-        while (i > 0) {
-            i -= 1;
-            const s = &c.shadows.items()[i];
-            if (s.base <= index) return s;
-        }
-        return null;
-    }
-
-    /// What the matching of the element entered last is asked with.
-    fn matchContext(c: *const Cascade, scope: ?u32, pseudo: u8, pass: Pass) selectors.MatchContext {
-        return .{
-            .scope = scope,
-            .pseudo = if (pseudoOf(pseudo)) |p| .{ .element = p } else null,
-            .registry = if (c.index.uses_look_ahead) &c.index.registry else null,
-            .slotted = pass.slotted,
-            .part = pass.part,
-        };
-    }
-
-    /// One way the element entered last is matched (row 19): in the
-    /// context `context`, as itself, as what `::slotted()` of a slot it
-    /// is assigned to reaches, or as a part `::part()` reaches.
-    const Pass = struct {
-        context: u8 = own_context,
-        slotted: ?selectors.Target = null,
-        part: ?selectors.Part = null,
-        /// The tree whose page rules it matches: those of another filed
-        /// with the user agent's (`Index.merged`) are passed over.
-        page: u32 = 0,
-        /// Whether it matches the user agent's and the user's rules.
-        base: bool = true,
-    };
-
-    /// Where the open element at level `d` stands among the trees (row
-    /// 19): one assigned to a slot of a shadow tree with a host is that
-    /// host's child in the host's tree; a shadow tree's top element is
-    /// its tree's; any other its parent's.
-    fn placeLevel(c: *Cascade, given: *const css.Element, d: usize) void {
-        const levels = c.levels.items();
-        const level = &levels[d];
-        level.tree_parent = none;
-        level.tree = 0;
-        level.host = none;
-        level.shadow_tree = given.shadow_tree;
-        level.slotted = false;
-        const shadow = c.shadowAt(d);
-        if (given.flags.slotted and d > 0 and levels[d - 1].host != none) {
-            const h = levels[d - 1].host;
-            level.tree_parent = h;
-            level.tree = levels[h].tree;
-            level.host = levels[h].host;
-            level.slotted = true;
-        } else if (shadow != null and shadow.?.base == d) {
-            level.tree = shadow.?.tree;
-            level.host = shadow.?.host_level;
-        } else if (d > 0) {
-            level.tree_parent = @intCast(d - 1);
-            level.tree = levels[d - 1].tree;
-            level.host = levels[d - 1].host;
-        }
-    }
-
-    /// The language the open element at level `d` is in where it has
-    /// none of its own: its tree's parent's, or at the top of a shadow
-    /// tree its host's; null for a tree's top.
-    fn langAbove(c: *Cascade, d: usize) ?[]const u8 {
-        const levels = c.levels.items();
-        const above = if (levels[d].tree_parent != none) levels[d].tree_parent else if (levels[d].host != none) levels[d].host else return null;
-        const e = levels[above].element;
-        return e.lang orelse e.inherited_lang;
-    }
-
-    /// The element reached: matched, cascaded and computed against the
-    /// one it is in. Null on a walk that only marks.
-    pub fn enter(c: *Cascade, given: *const css.Element) Error!?*const css.Style {
-        const m = c.memory;
-        // The level opened first, so that `leave` closes it whatever
-        // fails after.
-        if (c.depth == c.levels.len) {
-            if (!c.levels.append(m, .{ .element = &nobody, .mark = c.stack.mark() })) {
-                c.lost += 1;
-                return error.OutOfMemory;
-            }
-        }
-        if (!c.open.reserve(m, 1)) {
-            c.lost += 1;
-            return error.OutOfMemory;
-        }
-        const level = &c.levels.items()[c.depth];
-        level.element = &nobody;
-        level.style = null;
-        level.customs = &empty_customs;
-        level.children.clear();
-        level.firsts.clear();
-        level.in_bloom = false;
-        level.mark = c.stack.mark();
-        level.container_size = .{ given.container_width, given.container_height };
-        level.container_laid = given.flags.container_laid;
-        level.tree_parent = none;
-        level.tree = 0;
-        level.host = none;
-        level.shadow_tree = 0;
-        level.slotted = false;
-        _ = c.open.append(m, &nobody);
-        c.depth += 1;
-
-        try c.build();
-        const d = c.depth - 1;
-        c.placeLevel(given, d);
-        // One assigned to a slot stays its host's child after the slot
-        // is left: it is kept apart (`side`).
-        const kept = try keepElement(given, if (level.slotted) &c.side else &c.stack);
-        kept.inherited_lang = c.langAbove(d);
-        level.element = kept;
-        level.mark = c.stack.mark();
-        c.open.items()[d] = kept;
-        if (c.settings.mark_walk) {
-            if (c.index.uses_look_ahead) {
-                const t = try c.treeOf(&c.rooms[0], d, false, &c.rooms[1]);
-                c.index.registry.filter = c.shortcuts;
-                try c.index.registry.enter(c.memory, t, level.tree);
-            }
-            return null;
-        }
-        try c.match(d);
-        c.bloom.push(kept);
-        level.in_bloom = true;
-        for (c.pseudo_matched.items()) |found| {
-            if (found.pseudo != first_line_code and found.pseudo != first_letter_code) continue;
-            if (!level.firsts.append(m, found)) return error.OutOfMemory;
-        }
-        c.last_given = given;
-        // A shadow tree's top element is its host's child; the
-        // document's top element its root.
-        var host: Level = undefined;
-        const shadow = c.shadowAt(c.depth - 1);
-        const parent: ?*const Level = if (shadow != null and shadow.?.base == c.depth - 1) blk: {
-            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = c.stack.mark() };
-            break :blk &host;
-        } else if (c.depth >= 2) &c.levels.items()[c.depth - 2] else null;
-        if (shadow == null and c.depth == 1) c.root_style = null;
-        const style = try c.styleOf(given, kept, parent, c.matched.items(), 0);
-        c.levels.items()[c.depth - 1].style = style;
-        if (shadow == null and c.depth == 1) c.root_style = style;
-        return style;
-    }
-
-    /// The element left, once its children are done.
-    pub fn leave(c: *Cascade) void {
-        if (c.lost > 0) {
-            c.lost -= 1;
-            return;
-        }
-        if (c.depth == 0) return;
-        // A shadow tree entered in it and not left is left first.
-        while (c.shadow_depth > 0 and c.shadows.items()[c.shadow_depth - 1].base >= c.depth) c.closeShadow();
-        const level = &c.levels.items()[c.depth - 1];
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead and level.element != &nobody) {
-            // Its children are all known: those that are an
-            // `:nth-last-child(... of S)` marked.
-            if (c.treeOf(&c.rooms[0], c.depth - 1, true, null)) |t| c.index.registry.close(t, level.tree) else |_| {}
-        }
-        if (level.in_bloom) c.bloom.pop(level.element);
-        c.last_given = null;
-        // Its descendants given back; it stays as a sibling before the
-        // next.
-        c.stack.release(level.mark);
-        level.children.clear();
-        _ = c.open.pop();
-        if (c.scope_level == c.depth) c.scope_level = 0;
-        c.depth -= 1;
-        // One that could not be kept is no sibling the selectors see.
-        if (level.element == &nobody) return;
-        if (level.slotted) {
-            // Assigned to a slot: its host's child, among the others
-            // assigned to slots in the order of the host's children.
-            const children = &c.levels.items()[level.tree_parent].children;
-            if (!children.append(c.memory, level.element)) return;
-            const all = children.items();
-            var k = all.len - 1;
-            while (k > 0 and all[k - 1].index > level.element.index) : (k -= 1) all[k] = all[k - 1];
-            all[k] = level.element;
-            return;
-        }
-        const shadow = c.shadowAt(c.depth);
-        const siblings = if (shadow != null and shadow.?.base == c.depth)
-            &shadow.?.roots
-        else if (c.depth == 0)
-            &c.roots
-        else
-            &c.levels.items()[c.depth - 1].children;
-        _ = siblings.append(c.memory, level.element);
-    }
-
-    /// A shadow tree entered: the elements entered until it is left are
-    /// its, the selectors see nothing above them (CSS Scoping 1), and its
-    /// top elements inherit from `host`, a style made for a host outside
-    /// the walk, or - null - from the element entered last. Entered with
-    /// null after an element that hosts a shadow tree
-    /// (`css.Element.shadow_tree`), it is that tree, styled by its page
-    /// sheets with its host featureless above it (row 19); else it is
-    /// styled by the sheets of the tree it is entered in.
-    pub fn enterShadow(c: *Cascade, host: ?*const css.Style) Error!void {
-        const m = c.memory;
-        // What the top elements inherit worked out first: a tree that
-        // cannot be opened is passed over by `leaveShadow`.
-        var style: ?*const css.Style = null;
-        var customs: *const CustomMap = &empty_customs;
-        var tree_of: u32 = 0;
-        var host_level: u32 = none;
-        if (host) |given| {
-            style = given;
-            customs = c.customsOf(given) catch |err| {
-                c.lostShadow().* += 1;
-                return err;
-            };
-            if (c.depth > 0) tree_of = c.levels.items()[c.depth - 1].tree;
-        } else if (c.depth > 0) {
-            const level = &c.levels.items()[c.depth - 1];
-            style = level.style;
-            customs = level.customs;
-            if (level.shadow_tree != 0 and level.element != &nobody) {
-                tree_of = level.shadow_tree;
-                host_level = @intCast(c.depth - 1);
-            } else tree_of = level.tree;
-        }
-        if (c.shadow_depth == c.shadows.len) {
-            if (!c.shadows.append(m, .{})) {
-                c.lostShadow().* += 1;
-                return error.OutOfMemory;
-            }
-        }
-        const s = &c.shadows.items()[c.shadow_depth];
-        s.base = c.depth;
-        s.roots.clear();
-        s.host = style;
-        s.customs = customs;
-        s.mark = c.stack.mark();
-        s.lost = 0;
-        s.tree = tree_of;
-        s.host_level = host_level;
-        c.shadow_depth += 1;
-    }
-
-    /// The shadow tree entered last left, and the elements still open in
-    /// it with it.
-    pub fn leaveShadow(c: *Cascade) void {
-        const lost = c.lostShadow();
-        if (lost.* > 0) {
-            lost.* -= 1;
-            return;
-        }
-        if (c.shadow_depth > 0) c.closeShadow();
-    }
-
-    /// Where a shadow tree that could not be opened is counted: in the
-    /// innermost one it was entered in.
-    fn lostShadow(c: *Cascade) *usize {
-        if (c.shadow_depth > 0) return &c.shadows.items()[c.shadow_depth - 1].lost;
-        return &c.lost_shadows;
-    }
-
-    fn closeShadow(c: *Cascade) void {
-        const s = &c.shadows.items()[c.shadow_depth - 1];
-        while (c.depth > s.base) c.leave();
-        const host: ?*Level = if (s.host_level != none) &c.levels.items()[s.host_level] else null;
-        if (c.settings.mark_walk and c.index.built and c.index.uses_look_ahead) {
-            // Its top level is closed, for `:nth-last-child(... of S)`
-            // among its top elements; below its host where it has one.
-            const quirks = c.settings.quirks;
-            const lang = c.settings.language;
-            if (host) |h| {
-                const open = [_]*const element.Element{h.element};
-                const before = [_][]const *const element.Element{ &.{}, s.roots.items() };
-                const t = element.Tree{ .open = &open, .before = &before, .quirks = quirks, .document_lang = lang, .featureless_host = true };
-                c.index.registry.close(&t, s.tree);
-                // The host's children assigned to its slots are all
-                // known too: their level closed in the host's tree.
-                if (h.children.len > 0) {
-                    if (c.treeOf(&c.rooms[0], s.host_level, true, null)) |own| c.index.registry.close(own, h.tree) else |_| {}
-                }
-            } else {
-                const roots = [_][]const *const element.Element{s.roots.items()};
-                const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = quirks, .document_lang = lang };
-                c.index.registry.close(&t, s.tree);
-            }
-        }
-        // The host's children assigned to its slots are none of the
-        // siblings its next children see.
-        if (host) |h| h.children.clear();
-        // What its elements took given back: the selectors see them no
-        // more.
-        c.stack.release(s.mark);
-        s.roots.clear();
-        c.shadow_depth -= 1;
-        // Those assigned to slots too, once out of every shadow tree.
-        if (c.shadow_depth == 0) c.side.release(.{ .chunk = 0, .used = 0 });
-    }
-
-    /// A style's custom properties as a map, copied: what a shadow tree's
-    /// top elements inherit from a host outside the walk.
-    fn customsOf(c: *Cascade, style: *const css.Style) Error!*const CustomMap {
-        const group = style.custom;
-        if (group.count == 0) return &empty_customs;
-        const values = c.arena.memory();
-        const entries = values.alloc(CustomEntry, group.count) orelse return error.OutOfMemory;
-        for (entries, group.properties.?[0..group.count]) |*e, p| {
-            const text = std.mem.span(p.value);
-            const copy = values.alloc(u8, text.len) orelse return error.OutOfMemory;
-            @memcpy(copy, text);
-            e.* = .{ .number = try c.names.intern(std.mem.span(p.name)), .value = .{ .text = copy } };
-        }
-        c.memory.sort(CustomEntry, entries, {}, struct {
-            fn less(_: void, a: CustomEntry, b: CustomEntry) bool {
-                return a.number < b.number;
-            }
-        }.less);
-        const map = values.create(CustomMap) orelse return error.OutOfMemory;
-        map.* = .{ .entries = entries };
-        return map;
-    }
-
-    /// `css.Element` as the selectors read it, kept in the walk's memory:
-    /// its strings copied, one after another in one piece - the caller's
-    /// last only the call, and `MatchSelector` may ask of any attribute.
-    fn keepElement(given: *const css.Element, stack: *Stack) Error!*element.Element {
-        const e = &(try stack.alloc(element.Element, 1))[0];
-        const classes = try stack.alloc([]const u8, given.class_count);
-        for (classes, 0..) |*class, i| class.* = std.mem.span(given.classes.?[i]);
-        const attributes = try stack.alloc(element.Attribute, given.attribute_count);
-        for (attributes, 0..) |*a, i| {
-            const from = given.attributes.?[i];
-            a.* = .{ .name = std.mem.span(from.name), .namespace = if (from.namespace) |ns| std.mem.span(ns) else "", .value = std.mem.span(from.value) };
-        }
-        const states = try stack.alloc([]const u8, given.custom_state_count);
-        for (states, 0..) |*s, i| s.* = std.mem.span(given.custom_states.?[i]);
-        e.* = .{
-            .name = std.mem.span(given.name),
-            .namespace = if (given.namespace) |ns| std.mem.span(ns) else element.html_namespace,
-            .html = !given.flags.not_html,
-            .id = if (given.id) |id| std.mem.span(id) else "",
-            .classes = classes,
-            .attributes = attributes,
-            .lang = if (given.lang) |l| std.mem.span(l) else null,
-            .direction = if (given.flags.rtl) .rtl else .ltr,
-            .state = @bitCast(given.state),
-            .custom_states = states,
-            .root = given.flags.root,
-            .empty = given.flags.empty,
-            .index = given.index,
-            .count = given.count,
-            .type_index = given.type_index,
-            .type_count = given.type_count,
-            .marks = given.marks,
-        };
-        var size = e.name.len + e.namespace.len + e.id.len + (if (e.lang) |l| l.len else 0);
-        for (classes) |class| size += class.len;
-        for (attributes) |a| size += a.name.len + a.namespace.len + a.value.len;
-        for (states) |state| size += state.len;
-        var text = Text{ .room = try stack.alloc(u8, size) };
-        e.name = text.keep(e.name);
-        e.namespace = text.keep(e.namespace);
-        e.id = text.keep(e.id);
-        if (e.lang) |l| e.lang = text.keep(l);
-        for (classes) |*class| class.* = text.keep(class.*);
-        for (attributes) |*a| a.* = .{ .name = text.keep(a.name), .namespace = text.keep(a.namespace), .value = text.keep(a.value) };
-        for (states) |*state| state.* = text.keep(state.*);
-        return e;
-    }
-
-    /// Strings copied one after another into a piece of the walk's memory
-    /// of their size.
-    const Text = struct {
-        room: []u8,
-        used: usize = 0,
-
-        fn keep(t: *Text, given: []const u8) []const u8 {
-            const copy = t.room[t.used..][0..given.len];
-            @memcpy(copy, given);
-            t.used += given.len;
-            return copy;
-        }
-    };
-
-    // --- matching -----------------------------------------------------------------------
-
-    /// The rules the element entered last, at level `d`, matches, its
-    /// own and its pseudo-elements': in its own tree; as a shadow host,
-    /// its shadow tree's `:host` rules; assigned to a slot, the
-    /// `::slotted()` rules of the slot's tree and of each slot that slot
-    /// is assigned to; a part of a shadow tree, the `::part()` rules of
-    /// the trees its host is in, and on through the hosts that export it
-    /// (row 19).
-    fn match(c: *Cascade, d: usize) Error!void {
-        const m = c.memory;
-        c.matched.clear();
-        c.pseudo_matched.clear();
-        // A stamp a rule: a rule matched twice (by two of its selectors)
-        // is counted once, with the greater specificity.
-        while (c.stamps.len < c.index.rule_count) if (!c.stamps.append(m, 0)) return error.OutOfMemory;
-        c.stamp +%= 1;
-        if (c.stamp == 0) {
-            @memset(c.stamps.items(), 0);
-            c.stamp = 1;
-        }
-        const level = c.levels.items()[d];
-        const own = try c.treeOf(&c.rooms[0], d, false, &c.rooms[1]);
-        const place = c.rooms[0].last();
-        const in_tree = Pass{ .page = level.tree };
-        try c.matchFiled(&c.index.every, own, place, in_tree);
-        if (c.index.filedOf(level.tree)) |filed| try c.matchFiled(filed, own, place, in_tree);
-        if (level.shadow_tree != 0) {
-            // A shadow host, as its shadow tree's rules see it:
-            // featureless.
-            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
-            const host = element.Host{ .tree = own, .flat = c.open.items()[0 .. d + 1], .none_before = c.no_siblings.items()[0 .. d + 1] };
-            const alone = [_]*const element.Element{level.element};
-            const t = c.featureless(&alone, &host);
-            const pass = Pass{ .context = host_context, .page = level.shadow_tree };
-            try c.matchList(c.index.every.hosts.items(), &t, .{ .depth = 0 }, pass);
-            if (c.index.filedOf(level.shadow_tree)) |filed| try c.matchList(filed.hosts.items(), &t, .{ .depth = 0 }, pass);
-        }
-        const target = selectors.Target{ .tree = own, .place = place };
-        if (level.slotted and !(level.host != none and isSlot(level.element))) {
-            // The slot it is assigned to, and the slot that one is, and
-            // on: each further in (CSS Scoping 1 §3.2.4). A slot of a
-            // shadow tree assigned to a slot is none of its `::slotted()`,
-            // as Blink has it; one of the document's is an element as any.
-            var at = d;
-            var j: u8 = 1;
-            while (true) : (j += 1) {
-                const slot = at - 1;
-                const slot_level = c.levels.items()[slot];
-                const t = try c.treeOf(&c.rooms[2], slot, false, &c.rooms[3]);
-                const pass = Pass{ .context = own_context + j, .slotted = target, .page = slot_level.tree };
-                try c.matchList(c.index.every.slotted.items(), t, c.rooms[2].last(), pass);
-                if (c.index.filedOf(slot_level.tree)) |filed| try c.matchList(filed.slotted.items(), t, c.rooms[2].last(), pass);
-                if (!slot_level.slotted or j == max_contexts) break;
-                at = slot;
-            }
-        }
-        if (level.host != none) try c.matchParts(d, target);
-    }
-
-    /// How many trees out or in an element's rules are looked for.
-    const max_contexts = 63;
-
-    /// A tree of a shadow host alone, as its shadow tree's rules see it.
-    fn featureless(c: *const Cascade, alone: *const [1]*const element.Element, host: *const element.Host) element.Tree {
-        const no = struct {
-            const before = [_][]const *const element.Element{&.{}};
-        };
-        return .{ .open = alone, .before = &no.before, .quirks = c.settings.quirks, .document_lang = c.settings.language, .featureless_host = true, .host = host };
-    }
-
-    /// An element's own rules matched where it is filed by them.
-    fn matchFiled(c: *Cascade, filed: *const Filed, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
-        const e = place.element(t);
-        if (e.id.len > 0) if (filed.ids.find(e.id)) |list| try c.matchList(list, t, place, pass);
-        for (e.classes) |class| if (filed.classes.find(class)) |list| try c.matchList(list, t, place, pass);
-        if (lowerFind(&filed.tags, c.index.tag_keys.items(), e.name)) |list| try c.matchList(list, t, place, pass);
-        if (e.root) try c.matchList(filed.roots.items(), t, place, pass);
-        if (filed.attributes.lists.len > 0) for (e.attributes, 0..) |a, k| {
-            const list = lowerFind(&filed.attributes, c.index.attribute_keys.items(), a.name) orelse continue;
-            // Two attributes of a name (in two namespaces) look it up
-            // once.
-            const again = for (e.attributes[0..k]) |earlier| {
-                if (std.ascii.eqlIgnoreCase(earlier.name, a.name)) break true;
-            } else false;
-            if (!again) try c.matchList(list, t, place, pass);
-        };
-        try c.matchList(filed.universal.items(), t, place, pass);
-    }
-
-    /// The `::part()` rules a part of a shadow tree matches (CSS Shadow
-    /// Parts 1): by the names its `part` gives it, those of the tree its
-    /// host is in - and of its own tree, after `:host` -; then by the
-    /// names the host gives those with `exportparts`, those of the tree
-    /// out from that, and on.
-    fn matchParts(c: *Cascade, d: usize, target: selectors.Target) Error!void {
-        const m = c.memory;
-        c.part_names.clear();
-        const own = c.levels.items()[d].element;
-        if (own.attribute("part", "")) |a| {
-            var words = std.mem.tokenizeAny(u8, a.value, " \t\n\r\x0C");
-            while (words.next()) |word| if (!c.part_names.append(m, word)) return error.OutOfMemory;
-        }
-        var at = d;
-        var k: u8 = 1;
-        while (c.part_names.len > 0 and k <= max_contexts) : (k += 1) {
-            const levels = c.levels.items();
-            const h = levels[at].host;
-            if (h == none) break;
-            const part = selectors.Part{ .target = target, .names = c.part_names.items() };
-            const host_tree = try c.treeOf(&c.rooms[2], h, false, &c.rooms[3]);
-            // The tree it is in styles it as its host's part, with
-            // `:host::part()`: its host featureless.
-            while (c.no_siblings.len < c.depth) if (!c.no_siblings.append(m, &.{})) return error.OutOfMemory;
-            const host = element.Host{ .tree = host_tree, .flat = c.open.items()[0 .. h + 1], .none_before = c.no_siblings.items()[0 .. h + 1] };
-            const alone = [_]*const element.Element{levels[h].element};
-            const t = c.featureless(&alone, &host);
-            const inner = Pass{ .context = own_context + 1 - k, .part = part, .page = levels[at].tree };
-            try c.matchList(c.index.every.parts.items(), &t, .{ .depth = 0 }, inner);
-            if (c.index.filedOf(levels[at].tree)) |filed| try c.matchList(filed.parts.items(), &t, .{ .depth = 0 }, inner);
-            // The tree the host is in, with `::part()` of the host.
-            const outer = Pass{ .context = own_context - k, .part = part, .page = levels[h].tree, .base = false };
-            const filed = if (c.index.merged) &c.index.every else c.index.filedOf(levels[h].tree);
-            if (filed) |f| try c.matchList(f.parts.items(), host_tree, c.rooms[2].last(), outer);
-            // The names the host passes on.
-            try c.exportParts(levels[h].element);
-            at = h;
-        }
-    }
-
-    /// `part_names` as a host's `exportparts` passes them on: each it
-    /// names, by the name it gives it (`inner: outer`); the rest not.
-    /// `*` and a pseudo-element's name pass nothing on, as in Blink.
-    fn exportParts(c: *Cascade, host: *const element.Element) Error!void {
-        const m = c.memory;
-        c.part_mapped.clear();
-        const a = host.attribute("exportparts", "") orelse {
-            c.part_names.clear();
-            return;
-        };
-        var items = std.mem.splitScalar(u8, a.value, ',');
-        while (items.next()) |item| {
-            const colon = std.mem.indexOfScalar(u8, item, ':');
-            const inner = trimSpace(if (colon) |i| item[0..i] else item);
-            const outer = if (colon) |i| trimSpace(item[i + 1 ..]) else inner;
-            if (!isPartName(inner) or !isPartName(outer)) continue;
-            for (c.part_names.items()) |name| {
-                if (!std.mem.eql(u8, name, inner)) continue;
-                if (!c.part_mapped.append(m, outer)) return error.OutOfMemory;
-                break;
-            }
-        }
-        std.mem.swap(List([]const u8), &c.part_names, &c.part_mapped);
-    }
-
-    /// The rules filed in `buckets` under `name` in lower case.
-    fn lowerFind(buckets: *const Buckets, keys: []const []u8, name: []const u8) ?[]const u32 {
-        var lower: [64]u8 = undefined;
-        if (name.len <= lower.len) {
-            for (name, 0..) |ch, i| lower[i] = std.ascii.toLower(ch);
-            return buckets.find(lower[0..name.len]);
-        }
-        // A name longer than any filed: the rules of its name are looked
-        // for among them all.
-        for (keys) |key| if (std.ascii.eqlIgnoreCase(key, name)) return buckets.find(key);
-        return null;
-    }
-
-    fn matchList(c: *Cascade, numbers: []const u32, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
-        const m = c.memory;
-        // The document's rules and the user agent's are all those filed
-        // where the document's elements are matched: the rules of others
-        // are sorted out of those filed together (`Index.merged`).
-        const sift = pass.page != 0 or !pass.base;
-        const entries = c.index.entries.items();
-        const has: u64 = @bitCast(place.element(t).state);
-        for (numbers) |number| {
-            const entry = &entries[number];
-            if (entry.pseudo == unstyled) continue;
-            // What the entry tells alone first: the states its subject
-            // asks, and the ancestors' names.
-            if (entry.states & ~has != 0 and c.shortcuts) continue;
-            if (!c.bloom.mayMatchHashes(entry.ancestors)) continue;
-            const occurrence = &c.index.occurrences.items()[entry.occurrence];
-            if (sift) {
-                if (occurrence.origin == .author) {
-                    if (occurrence.tree != pass.page) continue;
-                } else if (!pass.base) continue;
-            }
-            const rule = &occurrence.sheet.rules.items()[entry.rule];
-            var proximity: u32 = std.math.maxInt(u32);
-            if (rule.scope != none) {
-                proximity = try c.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place, pass) orelse continue;
-            } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, c.matchContext(null, entry.pseudo, pass))) continue;
-            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting, .context = pass.context };
-            if (entry.pseudo == 0) {
-                const global = occurrence.first_rule + entry.rule;
-                if (c.stamps.items()[global] == c.stamp) {
-                    // Matched before by another selector of the rule.
-                    for (c.matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule) {
-                        earlier.specificity = @max(earlier.specificity, found.specificity);
-                        earlier.proximity = @min(earlier.proximity, found.proximity);
-                    };
-                    continue;
-                }
-                c.stamps.items()[global] = c.stamp;
-                if (!c.matched.append(m, found)) return error.OutOfMemory;
-            } else {
-                var merged = false;
-                for (c.pseudo_matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule and earlier.pseudo == found.pseudo) {
-                    earlier.specificity = @max(earlier.specificity, found.specificity);
-                    earlier.proximity = @min(earlier.proximity, found.proximity);
-                    merged = true;
-                };
-                if (!merged and !c.pseudo_matched.append(m, found)) return error.OutOfMemory;
-            }
-        }
-    }
-
-    /// How near the root of a scope the rule's selector matches the
-    /// element from, in generations: the nearest root it is in the scope
-    /// of and matches from. Null when it matches from none.
-    fn scopeProximity(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, list: *const selectors.SelectorList, complex: u32, pseudo: u8, t: *const element.Tree, place: element.Place, pass: Pass) Error!?u32 {
-        const roots = try c.rootsFor(occurrence, scope_index, place.depth + 1);
-        var root: u32 = place.depth + 1;
-        while (root > 0) {
-            root -= 1;
-            if (!c.isRoot(occurrence, scope_index, t, root, roots, 0)) continue;
-            if (!c.inScopeOf(occurrence, scope_index, t, place, root)) continue;
-            if (selectors.matchesSelector(list, complex, t, place, c.matchContext(root, pseudo, pass))) return place.depth - root;
-        }
-        return null;
-    }
-
-    /// Which open elements are roots of a scope and of each scope it is
-    /// nested in, as far as `isRoot` has found out: a row for the scope,
-    /// then one for each further out, a byte for each depth - 0 not asked
-    /// yet, 1 no root, 2 a root. Each is worked out once. Asked again for
-    /// every way out through the scopes around, scopes nested in each
-    /// other whose roots are few would take time that grows with the
-    /// depth to the power of the nesting: ten `@scope (span)` in each
-    /// other over 32 elements took 17 seconds.
-    const Roots = struct {
-        known: []u8,
-        columns: u32,
-    };
-
-    /// `Roots` for a scope, with nothing found out yet, over the open
-    /// elements less deep than `columns`.
-    fn rootsFor(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, columns: u32) Error!Roots {
-        const scopes = occurrence.sheet.scopes.items();
-        var rows: usize = 1;
-        var outer = scopes[scope_index].parent;
-        while (outer != none) : (outer = scopes[outer].parent) rows += 1;
-        const size = rows * columns;
-        c.scope_roots.clear();
-        if (!c.scope_roots.reserve(c.memory, size)) return error.OutOfMemory;
-        c.scope_roots.len = size;
-        @memset(c.scope_roots.items(), 0);
-        return .{ .known = c.scope_roots.items(), .columns = columns };
-    }
-
-    /// Whether the open element at depth `d` is a root of a scope: one
-    /// its start matches - in the scope it is nested in, from a root of
-    /// that one -, or, with no start, the document's root or the outer
-    /// scope's root. `row` is the scope's in `roots`.
-    fn isRoot(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, d: u32, roots: Roots, row: u32) bool {
-        const known = &roots.known[row * roots.columns + d];
-        if (known.* != 0) return known.* == 2;
-        const answer = c.rootHere(occurrence, scope_index, t, d, roots, row);
-        known.* = if (answer) 2 else 1;
-        return answer;
-    }
-
-    /// `isRoot`'s answer, worked out.
-    fn rootHere(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, d: u32, roots: Roots, row: u32) bool {
-        const scope = occurrence.sheet.scopes.items()[scope_index];
-        const here = element.Place{ .depth = d };
-        if (scope.parent == none) {
-            const start = scope.start orelse return d == 0;
-            return selectors.matches(start, t, here, c.matchContext(null, 0, .{}));
-        }
-        var outer: u32 = d + 1;
-        while (outer > 0) {
-            outer -= 1;
-            if (!c.isRoot(occurrence, scope.parent, t, outer, roots, row + 1)) continue;
-            if (!c.inScopeOf(occurrence, scope.parent, t, here, outer)) continue;
-            const start = scope.start orelse {
-                if (d == outer) return true;
-                continue;
-            };
-            if (selectors.matches(start, t, here, c.matchContext(outer, 0, .{}))) return true;
-        }
-        return false;
-    }
-
-    /// Whether `place` is in a scope from the root at depth `root`: at or
-    /// below it, and not at or below a limit.
-    fn inScopeOf(c: *Cascade, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, place: element.Place, root: u32) bool {
-        const scope = occurrence.sheet.scopes.items()[scope_index];
-        return selectors.inScope(scope.end, t, place, root, c.matchContext(root, 0, .{}));
-    }
-
-    /// Whether the element entered last is one a selector list read on
-    /// its own names.
-    /// Whether the element entered last is one the list names: its
-    /// look-ahead questions answered from the marks where it was added
-    /// (`addSelector`) before the walk that looked ahead, else false;
-    /// `:scope` the element `scopeElement` made it, or the root.
-    pub fn matchStandalone(c: *Cascade, standalone: *const Standalone) Error!bool {
-        if (c.depth == 0 or c.settings.mark_walk) return false;
-        const t = try c.treeOf(&c.rooms[0], c.depth - 1, false, &c.rooms[1]);
-        return selectors.matches(&standalone.list, t, c.rooms[0].last(), c.matchContext(c.standaloneScope(), 0, .{}));
-    }
-
-    /// The element entered last made `:scope` to `matchStandalone` until
-    /// it is left; nothing in the walk that looks ahead, or where that
-    /// element could not be entered.
-    pub fn scopeElement(c: *Cascade) void {
-        if (c.depth == 0 or c.lost > 0 or c.settings.mark_walk) return;
-        c.scope_level = c.depth;
-    }
-
-    /// `:scope` to `matchStandalone` as `MatchContext` takes it: the
-    /// scope's depth in the tree of the element entered last (in
-    /// `rooms[0]`); a depth no element is at where the scope is in
-    /// another tree (a shadow tree's selectors see nothing outside it but
-    /// its host); null for the root.
-    fn standaloneScope(c: *Cascade) ?u32 {
-        if (c.scope_level == 0) return null;
-        return c.rooms[0].depthOf(c.scope_level - 1) orelse std.math.maxInt(u32);
-    }
-
-    // --- cascading ----------------------------------------------------------------------
-
-    /// The parts of the matched rules, the hints and the style attribute,
-    /// sorted from the weakest up.
-    fn gatherParts(c: *Cascade, given: ?*const css.Element, matched: []const Matched, pseudo: u8) Error!void {
-        const m = c.memory;
-        c.parts.clear();
-        for (matched) |found| {
-            if (found.pseudo != pseudo) continue;
-            if (found.container and !try c.containersHold(found, pseudo)) continue;
-            if (found.starting and !(if (given) |g| g.flags.starting_style else false)) continue;
-            const occurrence = &c.index.occurrences.items()[found.occurrence];
-            const rule = &occurrence.sheet.rules.items()[found.rule];
-            const layer_node = if (rule.layer == none) occurrence.base_layer else c.index.layer_map.items()[occurrence.layer_map + rule.layer];
-            const rank = c.index.layers.items()[layer_node].rank;
-            const global = occurrence.first_rule + found.rule;
-            for ([_]bool{ false, true }) |important| {
-                // A block with no important declaration has nothing
-                // in its important part.
-                if (important and !rule.block.important) continue;
-                if (!c.parts.append(m, .{
-                    .key = makeKey(occurrence.origin, important, false, found.context, rank, found.proximity, found.specificity, global),
-                    .declared = &occurrence.sheet.declared,
-                    .block = rule.block,
-                    .important = important,
-                    .origin = occurrence.origin,
-                    .layer = layer_node,
-                    .rule = global,
-                    .tree = occurrence.tree,
-                })) return error.OutOfMemory;
-            }
-        }
-        if (given) |g| {
-            // The element's own tree's (row 19).
-            const own_tree = if (c.depth > 0) c.levels.items()[c.depth - 1].tree else 0;
-            // Presentational hints: the author's, before every context
-            // and layer.
-            if (g.hints) |hints| {
-                const d: *const sheet_module.Declarations = @ptrCast(@alignCast(hints));
-                if (!c.parts.append(m, .{ .key = makeKey(.author, false, false, null, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = false, .origin = .author, .layer = hints_layer, .rule = hints_layer, .tree = own_tree })) return error.OutOfMemory;
-            }
-            // The style attribute: in the element's own context, over
-            // its rules there.
-            if (g.style) |style| {
-                const d: *const sheet_module.Declarations = @ptrCast(@alignCast(style));
-                for ([_]bool{ false, true }) |important| {
-                    if (important and !d.block.important) continue;
-                    if (!c.parts.append(m, .{ .key = makeKey(.author, important, true, own_context, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = important, .origin = .author, .layer = attribute_layer, .rule = attribute_layer, .tree = own_tree })) return error.OutOfMemory;
-                }
-            }
-        }
-        // Every key ends in its rule's place, so no two parts that differ
-        // compare alike: any sort puts them in the same order. An element's
-        // are a few, put in their places one by one; many go through the
-        // caller's sort.
-        const parts = c.parts.items();
-        if (parts.len < 2) return;
-        if (parts.len > 32) {
-            m.sort(Part, parts, {}, struct {
-                fn less(_: void, a: Part, b: Part) bool {
-                    return a.key.less(b.key);
-                }
-            }.less);
-            return;
-        }
-        for (1..parts.len) |i| {
-            const part = parts[i];
-            var j = i;
-            while (j > 0 and part.key.less(parts[j - 1].key)) : (j -= 1) parts[j] = parts[j - 1];
-            parts[j] = part;
-        }
-    }
-
-    const hints_layer: u32 = none - 1;
-    const attribute_layer: u32 = none - 2;
-
-    /// Where declarations stand, as CSS Cascade 6 sorts them: origin
-    /// and importance; context - for the page's, the tree it was matched
-    /// in (row 19): one further out stronger, one further in when
-    /// important -; the style attribute; layer (turned over when
-    /// important); specificity; scope's nearness; order. The hints have
-    /// no context nor rank: they are below every page declaration. The
-    /// style attribute's has none: its context is above every layer.
-    fn makeKey(origin: Origin, important: bool, attribute: bool, context: ?u8, rank: ?u16, proximity: u32, specificity: u32, order: u32) Key {
-        const class: u64 = switch (origin) {
-            .user_agent => if (important) 5 else 0,
-            .user => if (important) 4 else 1,
-            .author => if (important) 3 else 2,
-        };
-        // The user agent's and the user's sheets style every tree alike.
-        const strength: u64 = if (origin != .author) 0 else if (context) |n| (if (important) @as(u64, n) else 255 - @as(u64, n)) else 0;
-        const layer: u64 = if (rank) |r| (if (important) 0x10000 - @as(u64, r) else @as(u64, r) + 1) else 0;
-        // Nearer is stronger; outside a scope is the farthest.
-        const near: u64 = if (proximity == std.math.maxInt(u32)) 0 else 0xFFFF - @as(u64, @min(proximity, 0xFFFE));
-        return .{
-            .high = (class << 60) | (strength << 52) | (@as(u64, @intFromBool(attribute)) << 51) | (layer << 34) | specificity,
-            .low = (near << 32) | order,
-        };
-    }
-
-    /// The declaration that wins for each property, walking the parts
-    /// from the strongest down; `only` limits it to some longhands;
-    /// with `customs`, each custom property's too - which no writing
-    /// mode changes, so decided once for an element.
-    fn decide(c: *Cascade, writing: css.WritingMode, direction: css.Direction, only: ?[]const properties.Id, customs: bool) Error!void {
-        std.debug.assert(!customs or only == null);
-        c.nextStamp();
-        c.decided = .initEmpty();
-        if (customs) {
-            c.nextCustomStamp();
-            c.custom_decided.clear();
-        }
-        const parts = c.parts.items();
-        var p = parts.len;
-        while (p > 0) {
-            p -= 1;
-            const part = &parts[p];
-            const declarations = part.declared.declarationsOf(part.block);
-            var i = declarations.len;
-            while (i > 0) {
-                i -= 1;
-                const d = &declarations[i];
-                if (d.important != part.important) continue;
-                var property = d.property;
-                if (only) |list| {
-                    if (std.mem.indexOfScalar(properties.Id, list, property) == null) continue;
-                } else if (properties.get(property).logical != null) {
-                    property = physicalOf(property, writing, direction);
-                }
-                if (c.allowed) |allowed| {
-                    if (!allowed.isSet(property)) continue;
-                }
-                const decision = &c.decisions[property];
-                if (decision.stamp != c.stamp) decision.* = .{ .stamp = c.stamp };
-                if (c.considered(decision, part, d.value)) {
-                    decision.decided = true;
-                    decision.part = @intCast(p);
-                    decision.index = @intCast(i);
-                    c.decided.set(property);
-                }
-            }
-            if (customs) {
-                const declared = part.declared.customsOf(part.block);
-                var j = declared.len;
-                while (j > 0) {
-                    j -= 1;
-                    const cd = &declared[j];
-                    if (cd.important != part.important) continue;
-                    const number = try c.names.intern(cd.name);
-                    while (c.custom_decisions.len <= number) if (!c.custom_decisions.append(c.memory, .{})) return error.OutOfMemory;
-                    const decision = &c.custom_decisions.items()[number];
-                    if (decision.stamp != c.custom_stamp) decision.* = .{ .stamp = c.custom_stamp };
-                    if (c.considered(decision, part, wideOfText(cd.value))) {
-                        decision.decided = true;
-                        decision.part = @intCast(p);
-                        decision.index = @intCast(j);
-                        if (!c.custom_decided.append(c.memory, number)) return error.OutOfMemory;
-                    }
-                }
-            }
-        }
-    }
-
-    fn nextStamp(c: *Cascade) void {
-        c.stamp +%= 1;
-        if (c.stamp == 0) {
-            for (c.decisions) |*d| d.* = .{};
-            c.stamp = 1;
-        }
-    }
-
-    fn nextCustomStamp(c: *Cascade) void {
-        c.custom_stamp +%= 1;
-        if (c.custom_stamp == 0) {
-            for (c.custom_decisions.items()) |*d| d.* = .{};
-            c.custom_stamp = 1;
-        }
-    }
-
-    /// Whether a declaration found walking down decides a property: true
-    /// when it is the first that is not reverted away; a `revert` keyword
-    /// decides nothing but what is passed over below it.
-    fn considered(c: *const Cascade, decision: *Decision, part: *const Part, value: anytype) bool {
-        _ = c;
-        if (decision.decided) return false;
-        if (decision.skip_origin) |o| if (part.origin == o) return false;
-        const class = classOf(part.origin, part.important, part.layer == attribute_layer);
-        if (decision.skip_layer) |s| if (s.class == class and s.layer == part.layer) return false;
-        if (decision.skip_rule) |r| if (r == part.rule) return false;
-        const wide: ?properties.Wide = switch (@TypeOf(value)) {
-            properties.Specified => switch (value) {
-                .wide => |w| w,
-                else => null,
-            },
-            else => value,
-        };
-        if (wide) |w| switch (w) {
-            .revert => {
-                decision.skip_origin = part.origin;
-                return false;
-            },
-            .revert_layer => {
-                decision.skip_layer = .{ .class = class, .layer = part.layer };
-                return false;
-            },
-            .revert_rule => {
-                decision.skip_rule = part.rule;
-                return false;
-            },
-            else => {},
-        };
-        return true;
-    }
-
-    /// A custom property's value as a CSS-wide keyword, when it is one.
-    fn wideOfText(text: []const u8) ?properties.Wide {
-        const t = custom.trim(text);
-        for (grammar.wide_keywords, 0..) |word, i| if (std.ascii.eqlIgnoreCase(t, word)) return @enumFromInt(i);
-        return null;
-    }
-
-    fn decisionOf(c: *const Cascade, property: properties.Id) ?*const properties.Declaration {
-        const decision = &c.decisions[property];
-        if (decision.stamp != c.stamp or !decision.decided) return null;
-        const part = &c.parts.items()[decision.part];
-        return &part.declared.declarationsOf(part.block)[decision.index];
-    }
-
-    fn partOf(c: *const Cascade, property: properties.Id) *const Part {
-        return &c.parts.items()[c.decisions[property].part];
-    }
-
-    // --- computing ----------------------------------------------------------------------
-
-    /// The longhands worked out first, in this order: what the others'
-    /// values need - the font for its units, the colour for
-    /// `currentcolor`, the writing mode for the logical units -, and
-    /// `math-depth` before the size `font-size: math` scales by it.
-    const early = [_]properties.Id{
-        properties.id("color-scheme"),     properties.id("writing-mode"),     properties.id("direction"),
-        properties.id("text-orientation"), properties.id("font-family"),      properties.id("font-style"),
-        properties.id("font-weight"),      properties.id("font-width"),       properties.id("math-depth"),
-        properties.id("font-size"),        properties.id("font-size-adjust"), properties.id("line-height"),
-        properties.id("color"),
-    };
-
-    const early_set: Allowed = build: {
-        var set = Allowed.initEmpty();
-        for (early) |property| set.set(property);
-        break :build set;
-    };
-
-    const flow = [_]properties.Id{ properties.id("writing-mode"), properties.id("direction") };
-
-    /// The longhands the pseudo-element `pseudo` (its number, 0 for the
-    /// element) takes from its rules; null for all of them.
-    fn allowedOf(pseudo: u8) ?*const Allowed {
-        if (pseudo == first_line_code) return &first_line_allowed;
-        if (pseudo == first_letter_code) return &first_letter_allowed;
-        return null;
-    }
-
-    /// The style of the box an element's boxes go into, past a parent
-    /// that is `display: contents` (CSS Display 3 §2.5): the nearest open
-    /// element's above it that makes boxes. Null where that is the
-    /// parent itself.
-    fn layoutParentOf(c: *const Cascade, parent_style: ?*const css.Style) ?*const css.Style {
-        const ps = parent_style orelse return null;
-        if (ps.box.display.box != .contents) return null;
-        const levels = c.levels.items()[0..c.depth];
-        var k = levels.len;
-        while (k > 0) {
-            k -= 1;
-            if (levels[k].style == ps) break;
-        } else return null;
-        while (k > 0) {
-            k -= 1;
-            const s = levels[k].style orelse return null;
-            if (s.box.display.box != .contents) return s;
-        }
-        return null;
-    }
-
-    fn styleOf(c: *Cascade, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
-        c.asked_container = false;
-        try c.gatherParts(given, matched, pseudo);
-        // A pseudo-element that takes only some properties.
-        c.allowed = allowedOf(pseudo);
-        defer c.allowed = null;
-        const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
-        // The document's root's: in a shadow tree too, as `rem` is the
-        // document's (CSS Scoping 1).
-        const root_style: ?*const css.Style = if (c.depth >= 2 or c.shadowAt(c.depth - 1) != null) c.root_style else null;
-        var context = computed.Context{
-            .memory = c.arena.memory(),
-            .parent = parent_style,
-            .layout_parent = c.layoutParentOf(parent_style),
-            .root = root_style,
-            .medium = c.settings.font_size,
-            .monospace = c.settings.monospace_size,
-            .quirks = c.settings.quirks,
-            .viewport = .{ c.settings.width, c.settings.height },
-            .font_hook = c.settings.font_hook,
-            .dark = c.settings.dark,
-            .palette = c.settings.palette,
-            .kept = &c.kept,
-            .fonts = &c.font_rules,
-            .mathml = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.mathml_namespace),
-            .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
-        };
-        if (pseudo == 0) {
-            const e = c.open.items()[c.depth - 1];
-            context.sibling_index = @floatFromInt(e.index);
-            context.sibling_count = @floatFromInt(e.count);
-        }
-        if (c.depth > 0) c.queryContainers(pseudo, &context);
-        const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
-        // Styled again for its starting style (1.17, `StyleOver`): what
-        // its children take stays its own style's.
-        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and c.levels.items()[c.depth - 1].style != null else false);
-        // The style worked out before from the same declarations and the
-        // same of everything else it is worked out of: that one.
-        var share: ?ShareKey = null;
-        if (c.shortcuts and mayShare(given, pseudo)) {
-            share = shareKeyOf(&context, parent_customs, pseudo, c.asked_container);
-            if (c.shared.find(&share.?, c.parts.items())) |hit| {
-                if (own_level) c.levels.items()[c.depth - 1].customs = hit.customs;
-                return hit.style;
-            }
-        }
-        // The font hook watched: a style worked out with a font's measures
-        // is not shared, as the font may be another once it is loaded.
-        var hook = HookProbe{ .real = c.settings.font_hook };
-        if (share != null and context.font_hook != null) context.font_hook = &hook.hook;
-        var b = computed.Builder.init(&context);
-        var customs: *const CustomMap = parent_customs;
-        const style = try c.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
-        if (share) |*key| {
-            if (!hook.asked and !b.sibling_read and !runsAnimations(&b, pseudo)) try c.shared.put(c.memory, c.arena.memory(), key, c.parts.items(), style, customs);
-        }
-        return style;
-    }
-
-    /// The rest of `styleOf`: the element's declarations decided and its
-    /// values worked out into `b`, its custom properties put in `customs`.
-    fn workOut(c: *Cascade, given: ?*const css.Element, parent_customs: *const CustomMap, own_level: bool, pseudo: u8, b: *computed.Builder, customs: **const CustomMap) Error!?*const css.Style {
-        // Custom properties first: every other value may name them.
-        try c.decide(.horizontal_tb, .ltr, null, true);
-        // ::before and ::after make a box only with content, which no
-        // rule gives them here.
-        if ((pseudo == before_code or pseudo == after_code) and !c.decided.isSet(content_id)) return null;
-        customs.* = try c.customProperties(parent_customs, null);
-        if (own_level) c.levels.items()[c.depth - 1].customs = customs.*;
-        // The writing mode and direction, which the logical properties
-        // are mapped by.
-        try c.decide(.horizontal_tb, .ltr, &flow, false);
-        for (flow) |property| try c.computeOne(b, property, customs.*);
-        try c.decide(b.text.writing_mode, b.text.direction, null, false);
-        for (early) |property| {
-            try c.computeOne(b, property, customs.*);
-            // The size a family of `monospace` alone takes, before the
-            // line height and the units of the rest are worked out.
-            if (property == properties.id("font-size")) b.settleFontSize();
-        }
-        // The registered properties the element declares computed as
-        // their syntaxes say, now that its font and colour are known, and
-        // those that name them put together again: what the rest of its
-        // values and its children take.
-        if (customs.* != parent_customs and c.declaresRegistered()) {
-            customs.* = try c.customProperties(parent_customs, b);
-            if (own_level) c.levels.items()[c.depth - 1].customs = customs.*;
-        }
-        // The rest in the order of their ids: those no declaration
-        // decides keep their defaults.
-        var late = c.decided.iterator(.{});
-        while (late.next()) |i| {
-            if (early_set.isSet(i)) continue;
-            const property: properties.Id = @intCast(i);
-            if (computed.slotOf(property) == null) continue;
-            try c.computeOne(b, property, customs.*);
-        }
-        // Its animations and transitions at its time (1.17).
-        if (pseudo == 0) if (given) |g| try c.animate(b, g, customs.*);
-        try b.finish();
-        // A size container's size asked by a rule's condition.
-        if (c.asked_container) b.containment.queried = true;
-        if (pseudo == before_code or pseudo == after_code) {
-            // ::before and ::after make a box only with content.
-            if (b.generated.content != .list) return null;
-        }
-        return try c.keepStyle(b, try c.customGroup(customs.*));
-    }
-
-    // --- styles shared ------------------------------------------------------------------
-
-    /// Whether a style may be shared (`Shared`): not one of an element
-    /// with a style attribute or hints - the caller's declarations, known
-    /// by no rule -, one styled for its starting style, or one with
-    /// transitions running.
-    fn mayShare(given: ?*const css.Element, pseudo: u8) bool {
-        const g = given orelse return pseudo != 0;
-        if (pseudo != 0) return false;
-        return g.style == null and g.hints == null and !g.flags.starting_style and g.transitions == null;
-    }
-
-    /// What a style is worked out of besides the declarations that apply.
-    fn shareKeyOf(context: *const computed.Context, customs: *const CustomMap, pseudo: u8, asked_container: bool) ShareKey {
-        var bits: u32 = pseudo;
-        if (context.mathml) bits |= 1 << 8;
-        if (context.html_table) bits |= 1 << 9;
-        if (asked_container) bits |= 1 << 10;
-        var query: [2]u64 = .{ 0, 0 };
-        for (0..2) |axis| {
-            if (context.query_found[axis]) bits |= @as(u32, 1) << @intCast(11 + axis);
-            if (context.query[axis]) |size| {
-                bits |= @as(u32, 1) << @intCast(13 + axis);
-                query[axis] = @bitCast(size);
-            }
-        }
-        return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits };
-    }
-
-    /// Whether the element's style runs animations, which its times
-    /// decide: not shared.
-    fn runsAnimations(b: *const computed.Builder, pseudo: u8) bool {
-        if (pseudo != 0) return false;
-        const a = &b.animations;
-        for (0..a.name_count) |k| {
-            if (a.names.?[k] != null) return true;
-        }
-        return false;
-    }
-
-    /// One longhand's winning declaration applied to the builder; with
-    /// none, its default is already there (inherited or initial).
-    fn computeOne(c: *Cascade, b: *computed.Builder, property: properties.Id, customs: *const CustomMap) Error!void {
-        const declaration = c.decisionOf(property) orelse return;
-        try c.applySpecified(b, property, c.partOf(property).declared, declaration.value, customs);
-    }
-
-    /// A declared value applied to the builder.
-    fn applySpecified(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, value: properties.Specified, customs: *const CustomMap) Error!void {
-        const inherited = properties.get(property).inherited;
-        switch (value) {
-            .matches => |run| try b.apply(property, .{
-                .values = &declared.values,
-                .store = &declared.store,
-                .matches = declared.store.matches.items()[run.start..][0..run.count],
-                .address = addressOf(declared),
-            }),
-            .initial => b.reset(property),
-            .wide => |w| switch (w) {
-                .inherit => b.inherit(property),
-                .initial => b.reset(property),
-                // unset, and a revert that found nothing below it.
-                else => if (inherited) b.inherit(property) else b.reset(property),
-            },
-            .pending => |pending| try c.computePending(b, property, declared, pending, customs),
-        }
-    }
-
-    /// The address the declarations' `url()`s are read against; null for
-    /// none.
-    fn addressOf(declared: *const sheet_module.Declared) ?[]const u8 {
-        return if (declared.address.len == 0) null else declared.address;
-    }
-
-    /// A value with var() in it: the custom properties put in, read as
-    /// the property it was written for, and applied; invalid at
-    /// computed-value time when it is no value, and then unset.
-    fn computePending(c: *Cascade, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, pending: anytype, customs: *const CustomMap) Error!void {
-        const inherited = properties.get(property).inherited;
-        const text = declared.textOf(.{ .start = pending.start, .end = pending.end });
-        const read = try c.substitutedOf(text, pending.from, pending.unitless, customs);
-        if (read.valid) {
-            for (read.out.items()) |d| {
-                if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
-                switch (d.value) {
-                    .matches => |run| {
-                        return b.apply(property, .{ .values = &read.values, .store = &read.store, .matches = read.store.matches.items()[run.start..][0..run.count], .address = addressOf(declared) });
-                    },
-                    .initial => return b.reset(property),
-                    .wide => |w| return switch (w) {
-                        .inherit => b.inherit(property),
-                        .initial => b.reset(property),
-                        else => if (inherited) b.inherit(property) else b.reset(property),
-                    },
-                    .pending => break,
-                }
-            }
-        }
-        if (inherited) b.inherit(property) else b.reset(property);
-    }
-
-    /// The value `text`, written for the property `from`, with the custom
-    /// properties `customs` put in and read: as it was read last for the
-    /// same, else read again. A shorthand's is read once for all its
-    /// longhands, and a rule's once for the elements that have the same
-    /// custom properties.
-    fn substitutedOf(c: *Cascade, text: []const u8, from: properties.Id, unitless: bool, customs: *const CustomMap) Error!*const Substituted {
-        const m = c.memory;
-        if (c.substitutions.len == 0) {
-            c.substitutions = m.alloc(?*Substituted, substitution_slots) orelse return error.OutOfMemory;
-            @memset(c.substitutions, null);
-        }
-        var hasher = std.hash.Wyhash.init(@intFromPtr(customs));
-        hasher.update(text);
-        hasher.update(std.mem.asBytes(&from));
-        hasher.update(&.{@intFromBool(unitless)});
-        const at = &c.substitutions[@as(usize, @truncate(hasher.final())) & (substitution_slots - 1)];
-        const slot = at.* orelse made: {
-            const made = m.create(Substituted) orelse return error.OutOfMemory;
-            made.* = .{};
-            at.* = made;
-            break :made made;
-        };
-        if (slot.customs == customs and slot.from == from and slot.unitless == unitless and std.mem.eql(u8, slot.written, text)) {
-            return slot;
-        }
-        slot.clear(m);
-        errdefer slot.clear(m);
-        c.text.clear();
-        var resolver = MapResolver{ .cascade = c, .map = customs };
-        const ok = try custom.substitute(m, text, resolver.resolver(), &c.text, 0);
-        slot.written = m.alloc(u8, text.len) orelse return error.OutOfMemory;
-        @memcpy(slot.written, text);
-        if (ok) {
-            slot.text = m.alloc(u8, c.text.len) orelse return error.OutOfMemory;
-            @memcpy(slot.text, c.text.items());
-            slot.values = try syntax.read(m, slot.text, .{});
-            slot.valid = try properties.parseWith(m, &slot.values, &slot.store, from, slot.values.all(), false, &slot.out, .{ .unitless = unitless });
-        }
-        slot.from = from;
-        slot.unitless = unitless;
-        slot.customs = customs;
-        return slot;
-    }
-
-    /// Every value `substitutedOf` keeps given back.
-    fn forgetSubstitutions(c: *Cascade) void {
-        for (c.substitutions) |*at| if (at.*) |slot| {
-            slot.clear(c.memory);
-            c.memory.destroy(Substituted, slot);
-            at.* = null;
-        };
-    }
-
-    // --- animations and transitions (1.17) -----------------------------------------------
-
-    /// A `@keyframes` rule found: the sheet it is in, and itself.
-    const Keyframes = struct { sheet: *const Sheet, rule: *const sheet_module.KeyframesRule };
 
     /// The `@keyframes` rule of a name (CSS Animations 1 §3): of those
     /// whose conditions hold, the one in the strongest layer, the last of
@@ -3751,11 +2852,1827 @@ pub const Cascade = struct {
         return best;
     }
 
+    /// The element's transitions kept up as its style changes from
+    /// `before` to `after` (`StartTransitions`): the properties `after`'s
+    /// animations give start none.
+    pub fn startTransitions(c: *Cascade, given: *css.Element, before: *const css.Style, after: *const css.Style) Error!bool {
+        try c.build();
+        var animated = Allowed.initEmpty();
+        const a = after.animations;
+        for (0..a.name_count) |k| {
+            const name = a.names.?[k] orelse continue;
+            const found = c.keyframesOf(std.mem.span(name), null) orelse continue;
+            for (found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count]) |f| {
+                for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
+            }
+        }
+        // The sets counted: what keeps the colours made from
+        // `currentcolor` past a reset (`transition_sets`).
+        const had = given.transitions != null;
+        defer {
+            const has = given.transitions != null;
+            if (has and !had) c.transition_sets += 1;
+            if (had and !has) c.transition_sets -|= 1;
+        }
+        return transitions.start(c.memory, given, before, after, &animated, &physicalOf);
+    }
+
+    pub fn freeTransitions(c: *Cascade, given: ?*css.Transitions) void {
+        if (given != null) c.transition_sets -|= 1;
+        transitions.free(c.memory, given);
+    }
+
+    /// The custom properties' names put in the order of their text:
+    /// those named since it was last done sorted, and merged with the
+    /// others.
+    fn rankNames(c: *Cascade) Error!void {
+        const m = c.memory;
+        const count = c.names.list.len;
+        const ranked = c.name_order.len;
+        if (ranked == count) return;
+        if (!c.name_order.reserve(m, count - ranked) or !c.name_ranks.reserve(m, count - ranked)) return error.OutOfMemory;
+        for (ranked..count) |n| _ = c.name_order.append(m, @intCast(n));
+        c.name_ranks.len = count;
+        const order = c.name_order.items();
+        const Less = struct {
+            fn less(names: *const custom.Names, a: u32, b: u32) bool {
+                return std.mem.lessThan(u8, names.nameOf(a), names.nameOf(b));
+            }
+        };
+        const names: *const custom.Names = &c.names;
+        m.sort(u32, order[ranked..], names, Less.less);
+        if (ranked > 0) {
+            // No two names are alike.
+            const merged = m.alloc(u32, count) orelse return error.OutOfMemory;
+            defer m.free(u32, merged);
+            var i: usize = 0;
+            var j: usize = ranked;
+            for (merged) |*slot| {
+                if (j == count or (i < ranked and Less.less(names, order[i], order[j]))) {
+                    slot.* = order[i];
+                    i += 1;
+                } else {
+                    slot.* = order[j];
+                    j += 1;
+                }
+            }
+            @memcpy(order, merged);
+        }
+        for (order, 0..) |n, rank| c.name_ranks.items()[n] = @intCast(rank);
+    }
+
+    /// The groups and styles made so far: how many of each, to measure
+    /// the sharing.
+    pub fn counts(c: *const Cascade) struct { styles: usize, groups: usize } {
+        var groups: usize = 0;
+        inline for (@typeInfo(Groups).@"struct".fields) |f| {
+            if (!std.mem.eql(u8, f.name, "style")) groups += @field(c.groups, f.name).count();
+        }
+        return .{ .styles = c.groups.style.count(), .groups = groups };
+    }
+};
+
+/// A walk through a tree (1.30): what a cascade keeps while elements are
+/// entered and left - the open elements, the siblings before each, the
+/// Bloom filter, the shadow trees, the rules matched - and its scratch,
+/// in memory of its own. A cascade's own walk is its caller's; it styles
+/// ahead on walks of its own, one a worker (`StyleAheadTagList`), each
+/// reading the index and the sheets and keeping its styles in the tables
+/// all of them share.
+pub const Walk = struct {
+    cascade: *Cascade,
+    /// What its lists and scratch are in: one task's.
+    memory: Memory,
+    /// What the styles it makes are kept in until the cascade is reset:
+    /// the cascade's for its own walk.
+    arena: *intern.Arena,
+    stack: Stack,
+    levels: List(Level) = .{},
+    depth: usize = 0,
+    /// Elements entered that could not even be opened, for `leave` to
+    /// pass over.
+    lost: usize = 0,
+    roots: List(*const element.Element) = .{},
+    open: List(*const element.Element) = .{},
+    bloom: selectors.Bloom = .{},
+    /// The shadow trees entered and not yet left, the innermost last:
+    /// `shadow_depth` of them (those after are kept for their memory).
+    shadows: List(Shadow) = .{},
+    shadow_depth: usize = 0,
+    /// Shadow trees entered outside any that could not be opened.
+    lost_shadows: usize = 0,
+    /// Where the elements assigned to a slot are kept (row 19): they
+    /// stay their host's children after their slot is left, until the
+    /// outermost shadow tree is.
+    side: Stack,
+    /// The trees the selectors read while an element is matched: its
+    /// own and its host's, and two more for the slots and hosts
+    /// `::slotted()` and `::part()` go through (row 19).
+    rooms: [4]TreeRoom = .{ .{}, .{}, .{}, .{} },
+    /// As many empty lists as elements are open: the siblings
+    /// `:host-context()` sees each with.
+    no_siblings: List([]const *const element.Element) = .{},
+    /// The part names `::part()` is asked of, as one host after another
+    /// passes them on (`exportparts`).
+    part_names: List([]const u8) = .{},
+    part_mapped: List([]const u8) = .{},
+    /// The level (`depth` when it was entered) of the open element that
+    /// is `:scope` to `matchStandalone` (`ScopeElement`); 0 for none,
+    /// where `:scope` is the root.
+    scope_level: usize = 0,
+    /// The document's root's style, which `rem` is of (CSS Values 4):
+    /// the top element styled last outside a shadow tree; kept for a
+    /// shadow tree walked later on its own.
+    root_style: ?*const css.Style = null,
+    // What the last element matched, for its pseudo-elements.
+    matched: List(Matched) = .{},
+    pseudo_matched: List(Matched) = .{},
+    /// The element entered last as it was given, for `styleOver` to read
+    /// its `style` and hints again; null once an element is left.
+    last_given: ?*const css.Element = null,
+    /// The style being made asked a size container's size by a rule's
+    /// `@container` condition (row 13).
+    asked_container: bool = false,
+    /// The longhands a pseudo-element being styled takes, where it takes
+    /// only some (`allowedOf`).
+    allowed: ?*const Allowed = null,
+    // Scratch.
+    parts: List(Part) = .{},
+    stamps: List(u32) = .{},
+    stamp: u32 = 0,
+    /// The stamp of `custom_decisions`: theirs, as they are decided once
+    /// for an element, before its longhands are decided again by its
+    /// writing mode.
+    custom_stamp: u32 = 0,
+    /// What `isRoot` has found out in one `scopeProximity` (`Roots`).
+    scope_roots: List(u8) = .{},
+    decisions: []Decision = &.{},
+    custom_decisions: List(Decision) = .{},
+    /// The longhands the last `decide` found a declaration for.
+    decided: Allowed = .initEmpty(),
+    /// The custom properties the last `decide` that decided them found
+    /// one for, by number.
+    custom_decided: List(u32) = .{},
+    text: List(u8) = .{},
+    /// A custom group's properties by their names' places, while it is
+    /// made: an index plus one, 0 where none is.
+    group_slots: List(u32) = .{},
+    /// A custom group's properties while it is made, as they come and
+    /// in their order: kept from one group to the next, as a page's
+    /// groups are often each of some thousand.
+    group_ranked: List(Ranked) = .{},
+    group_sorted: List(css.CustomProperty) = .{},
+    /// A map of custom properties while it is made, before it is copied
+    /// into the arena (`customProperties`); kept from one to the next.
+    map_entries: List(CustomEntry) = .{},
+    /// What the custom properties being worked out are read into and
+    /// substituted into, one for each of the first depths of
+    /// `CustomWork`'s stack.
+    custom_rooms: [kept_rooms]custom.Room = @splat(.{}),
+    /// Values with var() in them as they were last read, by their text
+    /// and the custom properties put in (`substitutedOf`); made when
+    /// first needed, forgotten when the cascade is reset or its sheets
+    /// put in order again.
+    substitutions: []?*Substituted = &.{},
+    /// The declarations of the element's custom properties as
+    /// `customProperties` finds its map by (`ownKey`).
+    own_key: List(OwnCustom) = .{},
+    /// The groups it was given back last (1.30).
+    lasts: GroupLasts = .{},
+    /// The font hook its styles ask; null for the settings' (1.30: a
+    /// helper's asks the caller's task, `FontDesk`).
+    font_hook: ?*const css.FontHook = null,
+    /// The level `matched` and `pseudo_matched` are of: the element
+    /// entered last's, or `unmatched` where it was answered from what was
+    /// styled ahead and is matched only once a call asks for its rules
+    /// (1.30).
+    matched_at: usize = 0,
+    /// The gathered element entered last as it stands in the walk: its
+    /// place, flags and sizes as it was gathered, its declarations,
+    /// transitions and times as the caller hands them (1.30).
+    merged: css.Element = .{ .name = "" },
+    /// A custom property's name not numbered before was asked while
+    /// several walks style (1.30): what the walk styled since is not
+    /// answered from (`numberOf`).
+    missed: bool = false,
+    /// The elements this walk styled ahead in the last `styleAhead`.
+    styled_ahead: u32 = 0,
+
+    /// Made where it is kept: a walk is too large to be made on the
+    /// caller's stack and copied.
+    fn init(w: *Walk, c: *Cascade, m: Memory, arena: *intern.Arena) Error!void {
+        w.* = .{ .cascade = c, .memory = m, .arena = arena, .stack = .{ .backing = m }, .side = .{ .backing = m } };
+        w.decisions = m.alloc(Decision, properties.table.len) orelse return error.OutOfMemory;
+        @memset(w.decisions, .{});
+    }
+
+    fn deinit(w: *Walk) void {
+        const m = w.memory;
+        w.resetWalk();
+        for (w.levels.items()) |*l| {
+            l.children.deinit(m);
+            l.firsts.deinit(m);
+        }
+        w.levels.deinit(m);
+        for (w.shadows.items()) |*s| s.roots.deinit(m);
+        w.shadows.deinit(m);
+        for (&w.rooms) |*r| r.deinit(m);
+        w.no_siblings.deinit(m);
+        w.part_names.deinit(m);
+        w.part_mapped.deinit(m);
+        w.side.deinit();
+        w.roots.deinit(m);
+        w.open.deinit(m);
+        w.matched.deinit(m);
+        w.pseudo_matched.deinit(m);
+        w.parts.deinit(m);
+        w.stamps.deinit(m);
+        w.scope_roots.deinit(m);
+        w.custom_decisions.deinit(m);
+        w.custom_decided.deinit(m);
+        w.text.deinit(m);
+        w.group_slots.deinit(m);
+        w.group_ranked.deinit(m);
+        w.group_sorted.deinit(m);
+        w.map_entries.deinit(m);
+        w.own_key.deinit(m);
+        for (&w.custom_rooms) |*room| room.deinit(m);
+        w.forgetSubstitutions();
+        m.free(?*Substituted, w.substitutions);
+        w.substitutions = &.{};
+        w.stack.deinit();
+        m.free(Decision, w.decisions);
+        w.decisions = &.{};
+    }
+
+    /// Any walk still open closed; one that marked, its roots' level
+    /// closed too.
+    fn endWalk(w: *Walk) void {
+        while (w.depth > 0) w.leave();
+        if (w.cascade.settings.mark_walk and w.cascade.index.built and w.cascade.index.uses_look_ahead) {
+            // The walk that marked is over: the roots' level is closed,
+            // for `:nth-last-child(... of S)` among them.
+            const roots = [_][]const *const element.Element{w.roots.items()};
+            const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = w.cascade.settings.quirks, .document_lang = w.cascade.settings.language };
+            w.cascade.index.registry.close(&t, 0);
+        }
+        w.resetWalk();
+    }
+
+    /// The lists only an element's styling holds things in given back -
+    /// a helper's, once the call that styled ahead is over: sized by the
+    /// sheets, a rule or a custom property each, they would be held for
+    /// every core (1.30). Grown again as the walk styles.
+    fn shed(w: *Walk) void {
+        const m = w.memory;
+        w.stamps.deinit(m);
+        w.custom_decisions.deinit(m);
+        w.custom_decided.deinit(m);
+        w.group_slots.deinit(m);
+        w.group_ranked.deinit(m);
+        w.group_sorted.deinit(m);
+        w.map_entries.deinit(m);
+        w.own_key.deinit(m);
+    }
+
+    fn resetWalk(w: *Walk) void {
+        while (w.depth > 0) w.leave();
+        while (w.shadow_depth > 0) w.closeShadow();
+        w.lost = 0;
+        w.lost_shadows = 0;
+        w.scope_level = 0;
+        w.roots.clear();
+        w.stack.release(.{ .chunk = 0, .used = 0 });
+        w.side.release(.{ .chunk = 0, .used = 0 });
+        w.bloom.clear();
+    }
+
+    /// Whether the `@container` conditions a matched rule is under hold
+    /// for the element styled, or for its pseudo-element where `pseudo`
+    /// is not 0 (row 13): each condition one of whose list holds.
+    fn containersHold(w: *Walk, found: Matched, pseudo: u8) Error!bool {
+        const occurrence = &w.cascade.index.occurrences.items()[found.occurrence];
+        const rule = &occurrence.sheet.rules.items()[found.rule];
+        const conditions = occurrence.sheet.conditions.items();
+        var at = rule.condition;
+        while (at != none) : (at = conditions[at].parent) {
+            const condition = conditions[at];
+            if (condition.kind != .container) continue;
+            const list = condition.queries orelse return false;
+            var holds = false;
+            for (0..list.queries.len) |i| {
+                if (try w.containerHolds(list, i, pseudo) == .yes) {
+                    holds = true;
+                    break;
+                }
+            }
+            if (!holds) return false;
+        }
+        return true;
+    }
+
+    /// Condition `index` of an `@container` list against its container
+    /// (CSS Conditional 5): the nearest element above the element - from
+    /// the element itself on for a pseudo-element - with the name the
+    /// condition gives, and a size container on each axis its query asks
+    /// the size of. Unknown without one, and while that one is not laid
+    /// out; a style asks it then, and is to be styled again
+    /// (`css.Containment.queried`).
+    fn containerHolds(w: *Walk, list: *const media.MediaList, index: usize, pseudo: u8) Error!media.Truth {
+        const name = media.containerName(list, index);
+        const asks = media.containerAsks(list, index);
+        var at: usize = w.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0) {
+            at -= 1;
+            const level = &w.levels.items()[at];
+            const style = level.style orelse continue;
+            const box = style.containment;
+            if (name.len > 0 and !containerNamed(box, name)) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            if (asks.any()) {
+                if (!eligibleContainer(box.container_type, vertical, asks)) continue;
+                w.asked_container = true;
+                if (!level.container_laid) return .unknown;
+            }
+            const env = media.Environment{
+                .width = level.container_size[0],
+                .height = level.container_size[1],
+                .vertical = vertical,
+                .font_size = style.font.size,
+            };
+            var probe = StyleProbe{ .walk = w, .level = level };
+            return media.evaluateContainer(list, index, &env, probe.hook(), w.memory);
+        }
+        return .unknown;
+    }
+
+    /// The `cq` units' containers of the element styled, or of its
+    /// pseudo-element where `pseudo` is not 0: the nearest size container
+    /// above it on each axis (CSS Containment 3).
+    fn queryContainers(w: *const Walk, pseudo: u8, context: *computed.Context) void {
+        var at: usize = w.depth - @as(usize, if (pseudo == 0) 1 else 0);
+        while (at > 0 and !(context.query_found[0] and context.query_found[1])) {
+            at -= 1;
+            const level = &w.levels.items()[at];
+            const style = level.style orelse continue;
+            const kind = style.containment.container_type;
+            if (kind == .normal) continue;
+            const vertical = style.text.writing_mode != .horizontal_tb;
+            for (0..2) |axis| {
+                if (context.query_found[axis]) continue;
+                // An inline-size container's inline axis alone.
+                if (kind == .inline_size and (axis == 0) == vertical) continue;
+                context.query_found[axis] = true;
+                if (level.container_laid) context.query[axis] = level.container_size[axis];
+            }
+        }
+    }
+    // --- the walk -----------------------------------------------------------------------
+
+    /// The tree the open element at `level` is in as the selectors read
+    /// it, made in `room` (row 19): the elements from the tree's top down
+    /// to it - one assigned to a slot has the slot's host for its parent
+    /// -, the tree's host first, featureless, where it is a shadow tree's
+    /// that has one (`Shadow.host_level`), and the siblings before each.
+    /// A shadow tree's selectors see nothing above it (CSS Scoping 1).
+    /// With `children`, the siblings of the element's next child too.
+    /// The host's own tree is made in `host_room`, where it is given and
+    /// a list asks `:host()` with a compound or `:host-context()`.
+    fn treeOf(w: *Walk, room: *TreeRoom, level: usize, children: bool, host_room: ?*TreeRoom) Error!*const element.Tree {
+        const m = w.memory;
+        room.open.clear();
+        room.before.clear();
+        room.levels.clear();
+        const levels = w.levels.items();
+        // The way up from the element to its tree's top.
+        var at: u32 = @intCast(level);
+        while (true) {
+            if (!room.levels.append(m, at)) return error.OutOfMemory;
+            const up = levels[at].tree_parent;
+            if (up == none) break;
+            at = up;
+        }
+        const top = at;
+        const host = levels[top].host;
+        if (host != none and !room.levels.append(m, host)) return error.OutOfMemory;
+        const path = room.levels.items();
+        std.mem.reverse(u32, path);
+        if (!room.open.reserve(m, path.len) or !room.before.reserve(m, path.len + 1)) return error.OutOfMemory;
+        for (path, 0..) |l, d| {
+            _ = room.open.append(m, levels[l].element);
+            const siblings: []const *const element.Element = if (d == 0 and host != none)
+                &.{}
+            else if (l == top)
+                w.topSiblings(top)
+            else
+                w.siblingsBefore(l);
+            _ = room.before.append(m, siblings);
+        }
+        if (children) _ = room.before.append(m, levels[level].children.items());
+        room.tree = .{
+            .open = room.open.items(),
+            .before = room.before.items(),
+            .quirks = w.cascade.settings.quirks,
+            .document_lang = w.cascade.settings.language,
+            .featureless_host = host != none,
+        };
+        if (host != none) {
+            while (w.no_siblings.len < w.depth) if (!w.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            room.host = .{ .flat = w.open.items()[0 .. host + 1], .none_before = w.no_siblings.items()[0 .. host + 1] };
+            if (host_room) |own| if (w.cascade.index.host_args) {
+                room.host.tree = try w.treeOf(own, host, false, null);
+            };
+            room.tree.host = &room.host;
+        }
+        return &room.tree;
+    }
+
+    /// The siblings before the top element of a tree at level `top` left
+    /// so far: a shadow tree's top elements, the document's roots.
+    fn topSiblings(w: *Walk, top: u32) []const *const element.Element {
+        var i = w.shadow_depth;
+        while (i > 0) {
+            i -= 1;
+            const s = &w.shadows.items()[i];
+            if (s.base == top) return s.roots.items();
+            if (s.base < top) break;
+        }
+        if (top == 0) return w.roots.items();
+        return &.{};
+    }
+
+    /// The siblings before the open element at level `l` in its tree:
+    /// its parent's children left so far; for one assigned to a slot,
+    /// those of the host's children assigned to slots that stand before
+    /// it among them (row 19).
+    fn siblingsBefore(w: *Walk, l: u32) []const *const element.Element {
+        const levels = w.levels.items();
+        const all = levels[levels[l].tree_parent].children.items();
+        if (!levels[l].slotted) return all;
+        const index = levels[l].element.index;
+        var k: usize = 0;
+        while (k < all.len and all[k].index < index) k += 1;
+        return all[0..k];
+    }
+
+    /// The shadow tree the open element at `index` is in: the innermost
+    /// one that begins at or above it. Null for the document.
+    fn shadowAt(w: *Walk, index: usize) ?*Shadow {
+        var i = w.shadow_depth;
+        while (i > 0) {
+            i -= 1;
+            const s = &w.shadows.items()[i];
+            if (s.base <= index) return s;
+        }
+        return null;
+    }
+
+    /// What the matching of the element entered last is asked with.
+    fn matchContext(w: *const Walk, scope: ?u32, pseudo: u8, pass: Pass) selectors.MatchContext {
+        return .{
+            .scope = scope,
+            .pseudo = if (pseudoOf(pseudo)) |p| .{ .element = p } else null,
+            .registry = if (w.cascade.index.uses_look_ahead) &w.cascade.index.registry else null,
+            .slotted = pass.slotted,
+            .part = pass.part,
+        };
+    }
+
+    /// Where the open element at level `d` stands among the trees (row
+    /// 19): one assigned to a slot of a shadow tree with a host is that
+    /// host's child in the host's tree; a shadow tree's top element is
+    /// its tree's; any other its parent's.
+    fn placeLevel(w: *Walk, given: *const css.Element, d: usize) void {
+        const levels = w.levels.items();
+        const level = &levels[d];
+        level.tree_parent = none;
+        level.tree = 0;
+        level.host = none;
+        level.shadow_tree = given.shadow_tree;
+        level.slotted = false;
+        const shadow = w.shadowAt(d);
+        if (given.flags.slotted and d > 0 and levels[d - 1].host != none) {
+            const h = levels[d - 1].host;
+            level.tree_parent = h;
+            level.tree = levels[h].tree;
+            level.host = levels[h].host;
+            level.slotted = true;
+        } else if (shadow != null and shadow.?.base == d) {
+            level.tree = shadow.?.tree;
+            level.host = shadow.?.host_level;
+        } else if (d > 0) {
+            level.tree_parent = @intCast(d - 1);
+            level.tree = levels[d - 1].tree;
+            level.host = levels[d - 1].host;
+        }
+    }
+
+    /// The language the open element at level `d` is in where it has
+    /// none of its own: its tree's parent's, or at the top of a shadow
+    /// tree its host's; null for a tree's top.
+    fn langAbove(w: *Walk, d: usize) ?[]const u8 {
+        const levels = w.levels.items();
+        const above = if (levels[d].tree_parent != none) levels[d].tree_parent else if (levels[d].host != none) levels[d].host else return null;
+        const e = levels[above].element;
+        return e.lang orelse e.inherited_lang;
+    }
+
+    /// The element reached: matched, cascaded and computed against the
+    /// one it is in. Null on a walk that only marks or gathers. One
+    /// gathered (`flags.ordered`) after `styleAhead` is answered what
+    /// was styled ahead for it, its rules matched only where a call asks
+    /// for them (1.30).
+    pub fn enter(w: *Walk, given: *const css.Element) Error!?*const css.Style {
+        if (given.flags.ordered) if (w.cascade.ahead.nodeOf(given.order)) |n| {
+            const g = &w.cascade.ahead.gathered;
+            const node = &g.nodes.items()[n];
+            w.merged = mergedOf(node, given);
+            const answer = &g.answers.items()[n];
+            // Styled ahead for its starting style or not, as it is now.
+            const same = node.given.flags.starting_style == given.flags.starting_style;
+            if (same and @atomicLoad(u32, &answer.done, .acquire) != 0) return w.enterAnswered(given, n, answer);
+            return w.enterWith(&w.merged, g.nodes.items()[n].kept, given);
+        };
+        return w.enterWith(given, null, given);
+    }
+
+    /// `enter`, the element kept already where it was gathered; `asked`
+    /// what `styleOver` reads its declarations from again.
+    fn enterWith(w: *Walk, given: *const css.Element, gathered: ?*element.Element, asked: *const css.Element) Error!?*const css.Style {
+        const m = w.memory;
+        // The level opened first, so that `leave` closes it whatever
+        // fails after.
+        if (w.depth == w.levels.len) {
+            if (!w.levels.append(m, .{ .element = &nobody, .mark = w.stack.mark() })) {
+                w.lost += 1;
+                return error.OutOfMemory;
+            }
+        }
+        if (!w.open.reserve(m, 1)) {
+            w.lost += 1;
+            return error.OutOfMemory;
+        }
+        const level = &w.levels.items()[w.depth];
+        level.element = &nobody;
+        level.style = null;
+        level.customs = &empty_customs;
+        level.children.clear();
+        level.firsts.clear();
+        level.in_bloom = false;
+        level.answer = null;
+        level.mark = w.stack.mark();
+        level.container_size = .{ given.container_width, given.container_height };
+        level.container_laid = given.flags.container_laid;
+        level.tree_parent = none;
+        level.tree = 0;
+        level.host = none;
+        level.shadow_tree = 0;
+        level.slotted = false;
+        _ = w.open.append(m, &nobody);
+        w.depth += 1;
+
+        try w.cascade.build();
+        const d = w.depth - 1;
+        w.placeLevel(given, d);
+        // One assigned to a slot stays its host's child after the slot
+        // is left: it is kept apart (`side`).
+        const kept = gathered orelse try keepElement(given, if (level.slotted) &w.side else &w.stack);
+        // A gathered one's was set as it was gathered: other walks may be
+        // reading it.
+        if (gathered == null or w.cascade.ahead.gathering) kept.inherited_lang = w.langAbove(d);
+        level.element = kept;
+        level.mark = w.stack.mark();
+        w.open.items()[d] = kept;
+        if (w.cascade.settings.mark_walk or w.cascade.ahead.gathering) {
+            if (w.cascade.settings.mark_walk and w.cascade.index.uses_look_ahead) {
+                const t = try w.treeOf(&w.rooms[0], d, false, &w.rooms[1]);
+                w.cascade.index.registry.filter = w.cascade.shortcuts;
+                try w.cascade.index.registry.enter(w.memory, t, level.tree);
+            }
+            return null;
+        }
+        try w.match(d);
+        w.matched_at = d;
+        w.bloom.push(kept);
+        level.in_bloom = true;
+        for (w.pseudo_matched.items()) |found| {
+            if (found.pseudo != first_line_code and found.pseudo != first_letter_code) continue;
+            if (!level.firsts.append(m, found)) return error.OutOfMemory;
+        }
+        w.last_given = asked;
+        // A shadow tree's top element is its host's child; the
+        // document's top element its root.
+        var host: Level = undefined;
+        const shadow = w.shadowAt(w.depth - 1);
+        const parent: ?*const Level = if (shadow != null and shadow.?.base == w.depth - 1) blk: {
+            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = w.stack.mark() };
+            break :blk &host;
+        } else if (w.depth >= 2) &w.levels.items()[w.depth - 2] else null;
+        if (shadow == null and w.depth == 1) w.root_style = null;
+        const style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
+        w.levels.items()[w.depth - 1].style = style;
+        if (shadow == null and w.depth == 1) w.root_style = style;
+        return style;
+    }
+
+    /// A gathered element entered with what was styled ahead for it: its
+    /// style, custom properties and the rules of its first line and
+    /// letter as they were worked out, its own rules not matched again.
+    /// Held against those worked out again in the walk where the cascade
+    /// checks (`Ahead.check`).
+    fn enterAnswered(w: *Walk, given: *const css.Element, n: u32, answer: *const Answer) Error!?*const css.Style {
+        const kept = w.cascade.ahead.gathered.nodes.items()[n].kept;
+        if (w.cascade.ahead.check) {
+            const fresh = try w.enterWith(&w.merged, kept, given);
+            w.levels.items()[w.depth - 1].answer = answer;
+            w.cascade.ahead.compare(answer.style, fresh);
+            return fresh;
+        }
+        _ = try w.openAnswered(&w.merged, kept, answer);
+        w.last_given = given;
+        w.matched_at = unmatched;
+        return answer.style;
+    }
+
+    /// The font hook the walk's styles ask.
+    fn fontHook(w: *const Walk) ?*const css.FontHook {
+        return w.font_hook orelse w.cascade.settings.font_hook;
+    }
+
+    /// A custom property's number, the name numbered now if it is new;
+    /// while several walks style, only one numbered before
+    /// (`Cascade.freeze`) - another is a miss, and what the walk styles
+    /// then is not answered from (`missed`).
+    fn numberOf(w: *Walk, name: []const u8) Error!u32 {
+        if (w.cascade.lock == null) return w.cascade.names.intern(name);
+        if (w.cascade.names.find(name)) |number| return number;
+        w.missed = true;
+        return 0;
+    }
+
+    /// A level opened for a gathered element with what was styled ahead
+    /// for it, as `enter` would have left it but for the rules it
+    /// matched.
+    fn openAnswered(w: *Walk, given: *const css.Element, kept: *element.Element, answer: *const Answer) Error!*Level {
+        const m = w.memory;
+        if (w.depth == w.levels.len) {
+            if (!w.levels.append(m, .{ .element = &nobody, .mark = w.stack.mark() })) {
+                w.lost += 1;
+                return error.OutOfMemory;
+            }
+        }
+        if (!w.open.reserve(m, 1)) {
+            w.lost += 1;
+            return error.OutOfMemory;
+        }
+        const level = &w.levels.items()[w.depth];
+        level.element = &nobody;
+        level.style = null;
+        level.customs = &empty_customs;
+        level.children.clear();
+        level.firsts.clear();
+        level.in_bloom = false;
+        level.answer = null;
+        level.mark = w.stack.mark();
+        level.container_size = .{ given.container_width, given.container_height };
+        level.container_laid = given.flags.container_laid;
+        _ = w.open.append(m, &nobody);
+        w.depth += 1;
+        try w.cascade.build();
+        const d = w.depth - 1;
+        w.placeLevel(given, d);
+        level.element = kept;
+        w.open.items()[d] = kept;
+        w.bloom.push(kept);
+        level.in_bloom = true;
+        if (!level.firsts.reserve(m, answer.firsts.len)) return error.OutOfMemory;
+        for (answer.firsts) |found| _ = level.firsts.append(m, found);
+        level.answer = answer;
+        level.style = answer.style;
+        level.customs = answer.customs;
+        if (w.shadowAt(d) == null and w.depth == 1) w.root_style = answer.style;
+        return level;
+    }
+
+    /// The way down to a job's parent opened as it was styled: the top
+    /// elements before it, each element on the way with its kids before
+    /// the next, and the job's parent with its kids before the job's
+    /// first.
+    fn openPath(w: *Walk, job: Job) Error!void {
+        const m = w.memory;
+        const g = &w.cascade.ahead.gathered;
+        const nodes = g.nodes.items();
+        const path = &w.rooms[3].levels;
+        path.clear();
+        var at = job.parent;
+        while (at != none) : (at = nodes[at].parent) if (!path.append(m, at)) return error.OutOfMemory;
+        std.mem.reverse(u32, path.items());
+        const tops = g.tops.items();
+        const top_slot = if (path.len > 0) nodes[path.items()[0]].slot else job.first;
+        if (!w.roots.reserve(m, top_slot)) return error.OutOfMemory;
+        for (tops[0..top_slot]) |t| _ = w.roots.append(m, nodes[t].kept);
+        for (path.items(), 0..) |n, i| {
+            const node = &nodes[n];
+            const answer = &g.answers.items()[n];
+            if (@atomicLoad(u32, &answer.done, .acquire) == 0) return error.OutOfMemory;
+            const level = try w.openAnswered(&node.given, node.kept, answer);
+            const before = if (i + 1 < path.len) nodes[path.items()[i + 1]].slot else job.first;
+            const kids = g.kidsOf(n)[0..before];
+            if (!level.children.reserve(m, kids.len)) return error.OutOfMemory;
+            for (kids) |k| _ = level.children.append(m, nodes[k].kept);
+        }
+        w.last_given = null;
+        w.matched_at = unmatched;
+    }
+
+    /// A job's elements styled: its events walked again, each element
+    /// entered styled and answered, a subtree under one that is not
+    /// styled - `display: none`, or that could not be - passed over, the
+    /// kids of one with many elements below it handed out to the queue.
+    fn runJob(w: *Walk, job: Job, caller: bool) void {
+        const a = &w.cascade.ahead;
+        const g = &a.gathered;
+        w.resetWalk();
+        w.root_style = a.root_style;
+        defer w.resetWalk();
+        w.openPath(job) catch return;
+        const nodes = g.nodes.items();
+        const events = g.events.items();
+        var i = job.from;
+        var to = job.to;
+        while (i < to) {
+            const e = events[i];
+            switch (e.kind) {
+                .enter => {
+                    const node = &nodes[e.at];
+                    w.missed = false;
+                    const entered = w.enterWith(&node.given, node.kept, &node.given);
+                    const style = entered catch null;
+                    const kept_on = if (entered) |_| w.keepAnswer(e.at, style) else |_| false;
+                    if (caller) a.desk.serve();
+                    const descend = kept_on and style != null and style.?.box.display.box != .none;
+                    if (!descend) {
+                        w.leave();
+                        i = node.end;
+                        continue;
+                    }
+                    if (node.plain and node.kid_count > 0 and node.size > a.grain) {
+                        const kids = g.kidsOf(e.at)[0..node.kid_count];
+                        if (node.end != to) {
+                            // More of the job after it - the top elements
+                            // after it, one job where a shadow tree was
+                            // entered at the top -: all its kids handed
+                            // out, and this walk goes on past it.
+                            a.pushKids(e.at, 0, kids.len);
+                            w.leave();
+                            i = node.end;
+                            continue;
+                        }
+                        // Its kids handed out but the one with the most
+                        // elements below it, which this walk goes on
+                        // with: it is in its parent already, and the
+                        // elements down to the many at the root of a
+                        // page are styled with no wait between them.
+                        var big: usize = 0;
+                        for (kids, 0..) |k, at| {
+                            if (nodes[k].size > nodes[kids[big]].size) big = at;
+                        }
+                        a.pushKids(e.at, 0, big);
+                        a.pushKids(e.at, big + 1, kids.len);
+                        // The kids before it, its siblings.
+                        const level = &w.levels.items()[w.depth - 1];
+                        if (!level.children.reserve(w.memory, big)) {
+                            a.pushKids(e.at, big, big + 1);
+                            w.leave();
+                            i = node.end;
+                            continue;
+                        }
+                        for (kids[0..big]) |k| _ = level.children.append(w.memory, nodes[k].kept);
+                        i = nodes[kids[big]].event;
+                        to = nodes[kids[big]].end;
+                        w.last_given = null;
+                        continue;
+                    }
+                    i += 1;
+                },
+                .leave => {
+                    w.leave();
+                    i += 1;
+                },
+                .enter_shadow => {
+                    const before = w.shadow_depth;
+                    w.enterShadow(g.hosts.items()[e.at]) catch {};
+                    // A tree that could not be opened: what is in it is not
+                    // styled ahead.
+                    if (w.shadow_depth == before) return;
+                    i += 1;
+                },
+                .leave_shadow => {
+                    w.leaveShadow();
+                    i += 1;
+                },
+            }
+        }
+    }
+
+    /// What was styled for the element entered last kept as its answer,
+    /// with those of its pseudo-elements `Ahead.pseudos` names that may
+    /// be asked of it (`askable`). False where it is not kept.
+    fn keepAnswer(w: *Walk, n: u32, style: ?*const css.Style) bool {
+        const a = &w.cascade.ahead;
+        const level = &w.levels.items()[w.depth - 1];
+        const values = w.arena.memory();
+        var named: u32 = 0;
+        for (w.pseudo_matched.items()) |found| named |= Answer.bit(found.pseudo);
+        var got = Answer{ .style = style, .customs = level.customs, .named = named };
+        if (level.firsts.len > 0) {
+            const firsts = values.alloc(Matched, level.firsts.len) orelse return false;
+            @memcpy(firsts, level.firsts.items());
+            got.firsts = firsts;
+        }
+        if (style) |own| {
+            var list: ?*[pseudo_count]?*const css.Style = null;
+            var bits = a.pseudos & ((@as(u32, 1) << pseudo_count) - 1);
+            while (bits != 0) : (bits &= bits - 1) {
+                const p: u8 = @intCast(@ctz(bits));
+                const pseudo: css.Pseudo = @enumFromInt(p);
+                const code = p + 1;
+                if (!askable(pseudo, named & Answer.bit(code) != 0, own, &a.gathered.nodes.items()[n])) continue;
+                const made = w.stylePseudo(pseudo) catch return false;
+                if (made != null) {
+                    if (list == null) {
+                        list = values.create([pseudo_count]?*const css.Style) orelse return false;
+                        list.?.* = @splat(null);
+                    }
+                    list.?[p] = made;
+                }
+                got.known |= Answer.bit(code);
+            }
+            got.pseudos = list;
+        }
+        if (w.missed) return false;
+        const answer_at = &a.gathered.answers.items()[n];
+        answer_at.* = got;
+        @atomicStore(u32, &answer_at.done, 1, .release);
+        w.styled_ahead += 1;
+        return true;
+    }
+
+    /// Whether a pseudo-element of an element of style `own` is styled
+    /// ahead (`named` where a rule names it): `::before` and `::after`
+    /// of each, as each is asked for them; `::marker` of a list item;
+    /// the pseudo-elements of a field, a file field, a details and an
+    /// element in the top layer only of those - a sheet may name them
+    /// for every element, as the UA's does, and styled for every element
+    /// no caller asks, they cost more than styling ahead saves -; any
+    /// other where a rule names it. One not styled ahead is worked out
+    /// where it is asked (`stylePseudo`).
+    fn askable(pseudo: css.Pseudo, named: bool, own: *const css.Style, node: *const Gathered.Node) bool {
+        const state = node.given.state;
+        return switch (pseudo) {
+            .before, .after => true,
+            .marker => own.box.display.list_item,
+            .placeholder => named and (isHtml(node.kept, "input") or isHtml(node.kept, "textarea")),
+            .file_selector_button => named and isHtml(node.kept, "input"),
+            .details_content => named and isHtml(node.kept, "details"),
+            .backdrop => named and (state.modal or state.popover_open or state.fullscreen),
+            else => named,
+        };
+    }
+
+    fn isHtml(kept: *const element.Element, name: []const u8) bool {
+        return std.mem.eql(u8, kept.name, name) and std.mem.eql(u8, kept.namespace, element.html_namespace);
+    }
+
+    /// The rules of the element entered last matched, where it was
+    /// answered from what was styled ahead and a call asks for them.
+    fn ensureMatched(w: *Walk) Error!void {
+        if (w.matched_at != unmatched or w.depth == 0) return;
+        try w.match(w.depth - 1);
+        w.matched_at = w.depth - 1;
+    }
+
+    /// The element left, once its children are done.
+    pub fn leave(w: *Walk) void {
+        if (w.lost > 0) {
+            w.lost -= 1;
+            return;
+        }
+        if (w.depth == 0) return;
+        // A shadow tree entered in it and not left is left first.
+        while (w.shadow_depth > 0 and w.shadows.items()[w.shadow_depth - 1].base >= w.depth) w.closeShadow();
+        const level = &w.levels.items()[w.depth - 1];
+        if (w.cascade.settings.mark_walk and w.cascade.index.built and w.cascade.index.uses_look_ahead and level.element != &nobody) {
+            // Its children are all known: those that are an
+            // `:nth-last-child(... of S)` marked.
+            if (w.treeOf(&w.rooms[0], w.depth - 1, true, null)) |t| w.cascade.index.registry.close(t, level.tree) else |_| {}
+        }
+        if (level.in_bloom) w.bloom.pop(level.element);
+        w.last_given = null;
+        // Its descendants given back; it stays as a sibling before the
+        // next.
+        w.stack.release(level.mark);
+        level.children.clear();
+        _ = w.open.pop();
+        if (w.scope_level == w.depth) w.scope_level = 0;
+        w.depth -= 1;
+        // One that could not be kept is no sibling the selectors see.
+        if (level.element == &nobody) return;
+        if (level.slotted) {
+            // Assigned to a slot: its host's child, among the others
+            // assigned to slots in the order of the host's children.
+            const children = &w.levels.items()[level.tree_parent].children;
+            if (!children.append(w.memory, level.element)) return;
+            const all = children.items();
+            var k = all.len - 1;
+            while (k > 0 and all[k - 1].index > level.element.index) : (k -= 1) all[k] = all[k - 1];
+            all[k] = level.element;
+            return;
+        }
+        const shadow = w.shadowAt(w.depth);
+        const siblings = if (shadow != null and shadow.?.base == w.depth)
+            &shadow.?.roots
+        else if (w.depth == 0)
+            &w.roots
+        else
+            &w.levels.items()[w.depth - 1].children;
+        _ = siblings.append(w.memory, level.element);
+    }
+
+    /// A shadow tree entered: the elements entered until it is left are
+    /// its, the selectors see nothing above them (CSS Scoping 1), and its
+    /// top elements inherit from `host`, a style made for a host outside
+    /// the walk, or - null - from the element entered last. Entered with
+    /// null after an element that hosts a shadow tree
+    /// (`css.Element.shadow_tree`), it is that tree, styled by its page
+    /// sheets with its host featureless above it (row 19); else it is
+    /// styled by the sheets of the tree it is entered in.
+    pub fn enterShadow(w: *Walk, host: ?*const css.Style) Error!void {
+        const m = w.memory;
+        // What the top elements inherit worked out first: a tree that
+        // cannot be opened is passed over by `leaveShadow`.
+        var style: ?*const css.Style = null;
+        var customs: *const CustomMap = &empty_customs;
+        var tree_of: u32 = 0;
+        var host_level: u32 = none;
+        if (host) |given| {
+            style = given;
+            customs = w.customsOf(given) catch |err| {
+                w.lostShadow().* += 1;
+                return err;
+            };
+            if (w.depth > 0) tree_of = w.levels.items()[w.depth - 1].tree;
+        } else if (w.depth > 0) {
+            const level = &w.levels.items()[w.depth - 1];
+            style = level.style;
+            customs = level.customs;
+            if (level.shadow_tree != 0 and level.element != &nobody) {
+                tree_of = level.shadow_tree;
+                host_level = @intCast(w.depth - 1);
+            } else tree_of = level.tree;
+        }
+        if (w.shadow_depth == w.shadows.len) {
+            if (!w.shadows.append(m, .{})) {
+                w.lostShadow().* += 1;
+                return error.OutOfMemory;
+            }
+        }
+        const s = &w.shadows.items()[w.shadow_depth];
+        s.base = w.depth;
+        s.roots.clear();
+        s.host = style;
+        s.customs = customs;
+        s.mark = w.stack.mark();
+        s.lost = 0;
+        s.tree = tree_of;
+        s.host_level = host_level;
+        w.shadow_depth += 1;
+    }
+
+    /// The shadow tree entered last left, and the elements still open in
+    /// it with it.
+    pub fn leaveShadow(w: *Walk) void {
+        const lost = w.lostShadow();
+        if (lost.* > 0) {
+            lost.* -= 1;
+            return;
+        }
+        if (w.shadow_depth > 0) w.closeShadow();
+    }
+
+    /// Where a shadow tree that could not be opened is counted: in the
+    /// innermost one it was entered in.
+    fn lostShadow(w: *Walk) *usize {
+        if (w.shadow_depth > 0) return &w.shadows.items()[w.shadow_depth - 1].lost;
+        return &w.lost_shadows;
+    }
+
+    fn closeShadow(w: *Walk) void {
+        const s = &w.shadows.items()[w.shadow_depth - 1];
+        while (w.depth > s.base) w.leave();
+        const host: ?*Level = if (s.host_level != none) &w.levels.items()[s.host_level] else null;
+        if (w.cascade.settings.mark_walk and w.cascade.index.built and w.cascade.index.uses_look_ahead) {
+            // Its top level is closed, for `:nth-last-child(... of S)`
+            // among its top elements; below its host where it has one.
+            const quirks = w.cascade.settings.quirks;
+            const lang = w.cascade.settings.language;
+            if (host) |h| {
+                const open = [_]*const element.Element{h.element};
+                const before = [_][]const *const element.Element{ &.{}, s.roots.items() };
+                const t = element.Tree{ .open = &open, .before = &before, .quirks = quirks, .document_lang = lang, .featureless_host = true };
+                w.cascade.index.registry.close(&t, s.tree);
+                // The host's children assigned to its slots are all
+                // known too: their level closed in the host's tree.
+                if (h.children.len > 0) {
+                    if (w.treeOf(&w.rooms[0], s.host_level, true, null)) |own| w.cascade.index.registry.close(own, h.tree) else |_| {}
+                }
+            } else {
+                const roots = [_][]const *const element.Element{s.roots.items()};
+                const t = element.Tree{ .open = &.{}, .before = &roots, .quirks = quirks, .document_lang = lang };
+                w.cascade.index.registry.close(&t, s.tree);
+            }
+        }
+        // The host's children assigned to its slots are none of the
+        // siblings its next children see.
+        if (host) |h| h.children.clear();
+        // What its elements took given back: the selectors see them no
+        // more.
+        w.stack.release(s.mark);
+        s.roots.clear();
+        w.shadow_depth -= 1;
+        // Those assigned to slots too, once out of every shadow tree.
+        if (w.shadow_depth == 0) w.side.release(.{ .chunk = 0, .used = 0 });
+    }
+
+    /// A style's custom properties as a map, copied: what a shadow tree's
+    /// top elements inherit from a host outside the walk.
+    fn customsOf(w: *Walk, style: *const css.Style) Error!*const CustomMap {
+        const group = style.custom;
+        if (group.count == 0) return &empty_customs;
+        const values = w.arena.memory();
+        const entries = values.alloc(CustomEntry, group.count) orelse return error.OutOfMemory;
+        for (entries, group.properties.?[0..group.count]) |*e, p| {
+            const text = std.mem.span(p.value);
+            const copy = values.alloc(u8, text.len) orelse return error.OutOfMemory;
+            @memcpy(copy, text);
+            e.* = .{ .number = try w.numberOf(std.mem.span(p.name)), .value = .{ .text = copy } };
+        }
+        w.memory.sort(CustomEntry, entries, {}, struct {
+            fn less(_: void, a: CustomEntry, b: CustomEntry) bool {
+                return a.number < b.number;
+            }
+        }.less);
+        const map = values.create(CustomMap) orelse return error.OutOfMemory;
+        map.* = .{ .entries = entries };
+        return map;
+    }
+    // --- matching -----------------------------------------------------------------------
+
+    /// The rules the element entered last, at level `d`, matches, its
+    /// own and its pseudo-elements': in its own tree; as a shadow host,
+    /// its shadow tree's `:host` rules; assigned to a slot, the
+    /// `::slotted()` rules of the slot's tree and of each slot that slot
+    /// is assigned to; a part of a shadow tree, the `::part()` rules of
+    /// the trees its host is in, and on through the hosts that export it
+    /// (row 19).
+    fn match(w: *Walk, d: usize) Error!void {
+        const m = w.memory;
+        w.matched.clear();
+        w.pseudo_matched.clear();
+        // A stamp a rule: a rule matched twice (by two of its selectors)
+        // is counted once, with the greater specificity.
+        while (w.stamps.len < w.cascade.index.rule_count) if (!w.stamps.append(m, 0)) return error.OutOfMemory;
+        w.stamp +%= 1;
+        if (w.stamp == 0) {
+            @memset(w.stamps.items(), 0);
+            w.stamp = 1;
+        }
+        const level = w.levels.items()[d];
+        const own = try w.treeOf(&w.rooms[0], d, false, &w.rooms[1]);
+        const place = w.rooms[0].last();
+        const in_tree = Pass{ .page = level.tree };
+        try w.matchFiled(&w.cascade.index.every, own, place, in_tree);
+        if (w.cascade.index.filedOf(level.tree)) |filed| try w.matchFiled(filed, own, place, in_tree);
+        if (level.shadow_tree != 0) {
+            // A shadow host, as its shadow tree's rules see it:
+            // featureless.
+            while (w.no_siblings.len < w.depth) if (!w.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            const host = element.Host{ .tree = own, .flat = w.open.items()[0 .. d + 1], .none_before = w.no_siblings.items()[0 .. d + 1] };
+            const alone = [_]*const element.Element{level.element};
+            const t = w.featureless(&alone, &host);
+            const pass = Pass{ .context = host_context, .page = level.shadow_tree };
+            try w.matchList(w.cascade.index.every.hosts.items(), &t, .{ .depth = 0 }, pass);
+            if (w.cascade.index.filedOf(level.shadow_tree)) |filed| try w.matchList(filed.hosts.items(), &t, .{ .depth = 0 }, pass);
+        }
+        const target = selectors.Target{ .tree = own, .place = place };
+        if (level.slotted and !(level.host != none and isSlot(level.element))) {
+            // The slot it is assigned to, and the slot that one is, and
+            // on: each further in (CSS Scoping 1 §3.2.4). A slot of a
+            // shadow tree assigned to a slot is none of its `::slotted()`,
+            // as Blink has it; one of the document's is an element as any.
+            var at = d;
+            var j: u8 = 1;
+            while (true) : (j += 1) {
+                const slot = at - 1;
+                const slot_level = w.levels.items()[slot];
+                const t = try w.treeOf(&w.rooms[2], slot, false, &w.rooms[3]);
+                const pass = Pass{ .context = own_context + j, .slotted = target, .page = slot_level.tree };
+                try w.matchList(w.cascade.index.every.slotted.items(), t, w.rooms[2].last(), pass);
+                if (w.cascade.index.filedOf(slot_level.tree)) |filed| try w.matchList(filed.slotted.items(), t, w.rooms[2].last(), pass);
+                if (!slot_level.slotted or j == max_contexts) break;
+                at = slot;
+            }
+        }
+        if (level.host != none) try w.matchParts(d, target);
+    }
+
+    /// A tree of a shadow host alone, as its shadow tree's rules see it.
+    fn featureless(w: *const Walk, alone: *const [1]*const element.Element, host: *const element.Host) element.Tree {
+        const no = struct {
+            const before = [_][]const *const element.Element{&.{}};
+        };
+        return .{ .open = alone, .before = &no.before, .quirks = w.cascade.settings.quirks, .document_lang = w.cascade.settings.language, .featureless_host = true, .host = host };
+    }
+
+    /// An element's own rules matched where it is filed by them.
+    fn matchFiled(w: *Walk, filed: *const Filed, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
+        const e = place.element(t);
+        if (e.id.len > 0) if (filed.ids.find(e.id)) |list| try w.matchList(list, t, place, pass);
+        for (e.classes) |class| if (filed.classes.find(class)) |list| try w.matchList(list, t, place, pass);
+        if (lowerFind(&filed.tags, w.cascade.index.tag_keys.items(), e.name)) |list| try w.matchList(list, t, place, pass);
+        if (e.root) try w.matchList(filed.roots.items(), t, place, pass);
+        if (filed.attributes.lists.len > 0) for (e.attributes, 0..) |a, k| {
+            const list = lowerFind(&filed.attributes, w.cascade.index.attribute_keys.items(), a.name) orelse continue;
+            // Two attributes of a name (in two namespaces) look it up
+            // once.
+            const again = for (e.attributes[0..k]) |earlier| {
+                if (std.ascii.eqlIgnoreCase(earlier.name, a.name)) break true;
+            } else false;
+            if (!again) try w.matchList(list, t, place, pass);
+        };
+        try w.matchList(filed.universal.items(), t, place, pass);
+    }
+
+    /// The `::part()` rules a part of a shadow tree matches (CSS Shadow
+    /// Parts 1): by the names its `part` gives it, those of the tree its
+    /// host is in - and of its own tree, after `:host` -; then by the
+    /// names the host gives those with `exportparts`, those of the tree
+    /// out from that, and on.
+    fn matchParts(w: *Walk, d: usize, target: selectors.Target) Error!void {
+        const m = w.memory;
+        w.part_names.clear();
+        const own = w.levels.items()[d].element;
+        if (own.attribute("part", "")) |a| {
+            var words = std.mem.tokenizeAny(u8, a.value, " \t\n\r\x0C");
+            while (words.next()) |word| if (!w.part_names.append(m, word)) return error.OutOfMemory;
+        }
+        var at = d;
+        var k: u8 = 1;
+        while (w.part_names.len > 0 and k <= max_contexts) : (k += 1) {
+            const levels = w.levels.items();
+            const h = levels[at].host;
+            if (h == none) break;
+            const part = selectors.Part{ .target = target, .names = w.part_names.items() };
+            const host_tree = try w.treeOf(&w.rooms[2], h, false, &w.rooms[3]);
+            // The tree it is in styles it as its host's part, with
+            // `:host::part()`: its host featureless.
+            while (w.no_siblings.len < w.depth) if (!w.no_siblings.append(m, &.{})) return error.OutOfMemory;
+            const host = element.Host{ .tree = host_tree, .flat = w.open.items()[0 .. h + 1], .none_before = w.no_siblings.items()[0 .. h + 1] };
+            const alone = [_]*const element.Element{levels[h].element};
+            const t = w.featureless(&alone, &host);
+            const inner = Pass{ .context = own_context + 1 - k, .part = part, .page = levels[at].tree };
+            try w.matchList(w.cascade.index.every.parts.items(), &t, .{ .depth = 0 }, inner);
+            if (w.cascade.index.filedOf(levels[at].tree)) |filed| try w.matchList(filed.parts.items(), &t, .{ .depth = 0 }, inner);
+            // The tree the host is in, with `::part()` of the host.
+            const outer = Pass{ .context = own_context - k, .part = part, .page = levels[h].tree, .base = false };
+            const filed = if (w.cascade.index.merged) &w.cascade.index.every else w.cascade.index.filedOf(levels[h].tree);
+            if (filed) |f| try w.matchList(f.parts.items(), host_tree, w.rooms[2].last(), outer);
+            // The names the host passes on.
+            try w.exportParts(levels[h].element);
+            at = h;
+        }
+    }
+
+    /// `part_names` as a host's `exportparts` passes them on: each it
+    /// names, by the name it gives it (`inner: outer`); the rest not.
+    /// `*` and a pseudo-element's name pass nothing on, as in Blink.
+    fn exportParts(w: *Walk, host: *const element.Element) Error!void {
+        const m = w.memory;
+        w.part_mapped.clear();
+        const a = host.attribute("exportparts", "") orelse {
+            w.part_names.clear();
+            return;
+        };
+        var items = std.mem.splitScalar(u8, a.value, ',');
+        while (items.next()) |item| {
+            const colon = std.mem.indexOfScalar(u8, item, ':');
+            const inner = trimSpace(if (colon) |i| item[0..i] else item);
+            const outer = if (colon) |i| trimSpace(item[i + 1 ..]) else inner;
+            if (!isPartName(inner) or !isPartName(outer)) continue;
+            for (w.part_names.items()) |name| {
+                if (!std.mem.eql(u8, name, inner)) continue;
+                if (!w.part_mapped.append(m, outer)) return error.OutOfMemory;
+                break;
+            }
+        }
+        std.mem.swap(List([]const u8), &w.part_names, &w.part_mapped);
+    }
+
+    fn matchList(w: *Walk, numbers: []const u32, t: *const element.Tree, place: element.Place, pass: Pass) Error!void {
+        const m = w.memory;
+        // The document's rules and the user agent's are all those filed
+        // where the document's elements are matched: the rules of others
+        // are sorted out of those filed together (`Index.merged`).
+        const sift = pass.page != 0 or !pass.base;
+        const entries = w.cascade.index.entries.items();
+        const has: u64 = @bitCast(place.element(t).state);
+        for (numbers) |number| {
+            const entry = &entries[number];
+            if (entry.pseudo == unstyled) continue;
+            // What the entry tells alone first: the states its subject
+            // asks, and the ancestors' names.
+            if (entry.states & ~has != 0 and w.cascade.shortcuts) continue;
+            if (!w.bloom.mayMatchHashes(entry.ancestors)) continue;
+            const occurrence = &w.cascade.index.occurrences.items()[entry.occurrence];
+            if (sift) {
+                if (occurrence.origin == .author) {
+                    if (occurrence.tree != pass.page) continue;
+                } else if (!pass.base) continue;
+            }
+            const rule = &occurrence.sheet.rules.items()[entry.rule];
+            var proximity: u32 = std.math.maxInt(u32);
+            if (rule.scope != none) {
+                proximity = try w.scopeProximity(occurrence, rule.scope, rule.selectors, entry.complex, entry.pseudo, t, place, pass) orelse continue;
+            } else if (!selectors.matchesSelector(rule.selectors, entry.complex, t, place, w.matchContext(null, entry.pseudo, pass))) continue;
+            const found = Matched{ .occurrence = entry.occurrence, .rule = entry.rule, .specificity = entry.specificity, .proximity = proximity, .pseudo = entry.pseudo, .container = entry.container, .starting = entry.starting, .context = pass.context };
+            if (entry.pseudo == 0) {
+                const global = occurrence.first_rule + entry.rule;
+                if (w.stamps.items()[global] == w.stamp) {
+                    // Matched before by another selector of the rule.
+                    for (w.matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule) {
+                        earlier.specificity = @max(earlier.specificity, found.specificity);
+                        earlier.proximity = @min(earlier.proximity, found.proximity);
+                    };
+                    continue;
+                }
+                w.stamps.items()[global] = w.stamp;
+                if (!w.matched.append(m, found)) return error.OutOfMemory;
+            } else {
+                var merged = false;
+                for (w.pseudo_matched.items()) |*earlier| if (earlier.occurrence == found.occurrence and earlier.rule == found.rule and earlier.pseudo == found.pseudo) {
+                    earlier.specificity = @max(earlier.specificity, found.specificity);
+                    earlier.proximity = @min(earlier.proximity, found.proximity);
+                    merged = true;
+                };
+                if (!merged and !w.pseudo_matched.append(m, found)) return error.OutOfMemory;
+            }
+        }
+    }
+
+    /// How near the root of a scope the rule's selector matches the
+    /// element from, in generations: the nearest root it is in the scope
+    /// of and matches from. Null when it matches from none.
+    fn scopeProximity(w: *Walk, occurrence: *const Occurrence, scope_index: u32, list: *const selectors.SelectorList, complex: u32, pseudo: u8, t: *const element.Tree, place: element.Place, pass: Pass) Error!?u32 {
+        const roots = try w.rootsFor(occurrence, scope_index, place.depth + 1);
+        var root: u32 = place.depth + 1;
+        while (root > 0) {
+            root -= 1;
+            if (!w.isRoot(occurrence, scope_index, t, root, roots, 0)) continue;
+            if (!w.inScopeOf(occurrence, scope_index, t, place, root)) continue;
+            if (selectors.matchesSelector(list, complex, t, place, w.matchContext(root, pseudo, pass))) return place.depth - root;
+        }
+        return null;
+    }
+
+    /// `Roots` for a scope, with nothing found out yet, over the open
+    /// elements less deep than `columns`.
+    fn rootsFor(w: *Walk, occurrence: *const Occurrence, scope_index: u32, columns: u32) Error!Roots {
+        const scopes = occurrence.sheet.scopes.items();
+        var rows: usize = 1;
+        var outer = scopes[scope_index].parent;
+        while (outer != none) : (outer = scopes[outer].parent) rows += 1;
+        const size = rows * columns;
+        w.scope_roots.clear();
+        if (!w.scope_roots.reserve(w.memory, size)) return error.OutOfMemory;
+        w.scope_roots.len = size;
+        @memset(w.scope_roots.items(), 0);
+        return .{ .known = w.scope_roots.items(), .columns = columns };
+    }
+
+    /// Whether the open element at depth `d` is a root of a scope: one
+    /// its start matches - in the scope it is nested in, from a root of
+    /// that one -, or, with no start, the document's root or the outer
+    /// scope's root. `row` is the scope's in `roots`.
+    fn isRoot(w: *Walk, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, d: u32, roots: Roots, row: u32) bool {
+        const known = &roots.known[row * roots.columns + d];
+        if (known.* != 0) return known.* == 2;
+        const answer = w.rootHere(occurrence, scope_index, t, d, roots, row);
+        known.* = if (answer) 2 else 1;
+        return answer;
+    }
+
+    /// `isRoot`'s answer, worked out.
+    fn rootHere(w: *Walk, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, d: u32, roots: Roots, row: u32) bool {
+        const scope = occurrence.sheet.scopes.items()[scope_index];
+        const here = element.Place{ .depth = d };
+        if (scope.parent == none) {
+            const start = scope.start orelse return d == 0;
+            return selectors.matches(start, t, here, w.matchContext(null, 0, .{}));
+        }
+        var outer: u32 = d + 1;
+        while (outer > 0) {
+            outer -= 1;
+            if (!w.isRoot(occurrence, scope.parent, t, outer, roots, row + 1)) continue;
+            if (!w.inScopeOf(occurrence, scope.parent, t, here, outer)) continue;
+            const start = scope.start orelse {
+                if (d == outer) return true;
+                continue;
+            };
+            if (selectors.matches(start, t, here, w.matchContext(outer, 0, .{}))) return true;
+        }
+        return false;
+    }
+
+    /// Whether `place` is in a scope from the root at depth `root`: at or
+    /// below it, and not at or below a limit.
+    fn inScopeOf(w: *Walk, occurrence: *const Occurrence, scope_index: u32, t: *const element.Tree, place: element.Place, root: u32) bool {
+        const scope = occurrence.sheet.scopes.items()[scope_index];
+        return selectors.inScope(scope.end, t, place, root, w.matchContext(root, 0, .{}));
+    }
+
+    /// Whether the element entered last is one a selector list read on
+    /// its own names.
+    /// Whether the element entered last is one the list names: its
+    /// look-ahead questions answered from the marks where it was added
+    /// (`addSelector`) before the walk that looked ahead, else false;
+    /// `:scope` the element `scopeElement` made it, or the root.
+    pub fn matchStandalone(w: *Walk, standalone: *const Standalone) Error!bool {
+        if (w.depth == 0 or w.cascade.settings.mark_walk) return false;
+        const t = try w.treeOf(&w.rooms[0], w.depth - 1, false, &w.rooms[1]);
+        return selectors.matches(&standalone.list, t, w.rooms[0].last(), w.matchContext(w.standaloneScope(), 0, .{}));
+    }
+
+    /// The element entered last made `:scope` to `matchStandalone` until
+    /// it is left; nothing in the walk that looks ahead, or where that
+    /// element could not be entered.
+    pub fn scopeElement(w: *Walk) void {
+        if (w.depth == 0 or w.lost > 0 or w.cascade.settings.mark_walk) return;
+        w.scope_level = w.depth;
+    }
+
+    /// `:scope` to `matchStandalone` as `MatchContext` takes it: the
+    /// scope's depth in the tree of the element entered last (in
+    /// `rooms[0]`); a depth no element is at where the scope is in
+    /// another tree (a shadow tree's selectors see nothing outside it but
+    /// its host); null for the root.
+    fn standaloneScope(w: *Walk) ?u32 {
+        if (w.scope_level == 0) return null;
+        return w.rooms[0].depthOf(w.scope_level - 1) orelse std.math.maxInt(u32);
+    }
+    // --- cascading ----------------------------------------------------------------------
+
+    /// The parts of the matched rules, the hints and the style attribute,
+    /// sorted from the weakest up.
+    fn gatherParts(w: *Walk, given: ?*const css.Element, matched: []const Matched, pseudo: u8) Error!void {
+        const m = w.memory;
+        w.parts.clear();
+        for (matched) |found| {
+            if (found.pseudo != pseudo) continue;
+            if (found.container and !try w.containersHold(found, pseudo)) continue;
+            if (found.starting and !(if (given) |g| g.flags.starting_style else false)) continue;
+            const occurrence = &w.cascade.index.occurrences.items()[found.occurrence];
+            const rule = &occurrence.sheet.rules.items()[found.rule];
+            const layer_node = if (rule.layer == none) occurrence.base_layer else w.cascade.index.layer_map.items()[occurrence.layer_map + rule.layer];
+            const rank = w.cascade.index.layers.items()[layer_node].rank;
+            const global = occurrence.first_rule + found.rule;
+            for ([_]bool{ false, true }) |important| {
+                // A block with no important declaration has nothing
+                // in its important part.
+                if (important and !rule.block.important) continue;
+                if (!w.parts.append(m, .{
+                    .key = makeKey(occurrence.origin, important, false, found.context, rank, found.proximity, found.specificity, global),
+                    .declared = &occurrence.sheet.declared,
+                    .block = rule.block,
+                    .important = important,
+                    .origin = occurrence.origin,
+                    .layer = layer_node,
+                    .rule = global,
+                    .tree = occurrence.tree,
+                })) return error.OutOfMemory;
+            }
+        }
+        if (given) |g| {
+            // The element's own tree's (row 19).
+            const own_tree = if (w.depth > 0) w.levels.items()[w.depth - 1].tree else 0;
+            // Presentational hints: the author's, before every context
+            // and layer.
+            if (g.hints) |hints| {
+                const d: *const sheet_module.Declarations = @ptrCast(@alignCast(hints));
+                if (!w.parts.append(m, .{ .key = makeKey(.author, false, false, null, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = false, .origin = .author, .layer = hints_layer, .rule = hints_layer, .tree = own_tree })) return error.OutOfMemory;
+            }
+            // The style attribute: in the element's own context, over
+            // its rules there.
+            if (g.style) |style| {
+                const d: *const sheet_module.Declarations = @ptrCast(@alignCast(style));
+                for ([_]bool{ false, true }) |important| {
+                    if (important and !d.block.important) continue;
+                    if (!w.parts.append(m, .{ .key = makeKey(.author, important, true, own_context, null, std.math.maxInt(u32), 0, 0), .declared = &d.declared, .block = d.block, .important = important, .origin = .author, .layer = attribute_layer, .rule = attribute_layer, .tree = own_tree })) return error.OutOfMemory;
+                }
+            }
+        }
+        // Every key ends in its rule's place, so no two parts that differ
+        // compare alike: any sort puts them in the same order. An element's
+        // are a few, put in their places one by one; many go through the
+        // caller's sort.
+        const parts = w.parts.items();
+        if (parts.len < 2) return;
+        if (parts.len > 32) {
+            m.sort(Part, parts, {}, struct {
+                fn less(_: void, a: Part, b: Part) bool {
+                    return a.key.less(b.key);
+                }
+            }.less);
+            return;
+        }
+        for (1..parts.len) |i| {
+            const part = parts[i];
+            var j = i;
+            while (j > 0 and part.key.less(parts[j - 1].key)) : (j -= 1) parts[j] = parts[j - 1];
+            parts[j] = part;
+        }
+    }
+
+    /// The declaration that wins for each property, walking the parts
+    /// from the strongest down; `only` limits it to some longhands;
+    /// with `customs`, each custom property's too - which no writing
+    /// mode changes, so decided once for an element.
+    fn decide(w: *Walk, writing: css.WritingMode, direction: css.Direction, only: ?[]const properties.Id, customs: bool) Error!void {
+        std.debug.assert(!customs or only == null);
+        w.nextStamp();
+        w.decided = .initEmpty();
+        if (customs) {
+            w.nextCustomStamp();
+            w.custom_decided.clear();
+        }
+        const parts = w.parts.items();
+        var p = parts.len;
+        while (p > 0) {
+            p -= 1;
+            const part = &parts[p];
+            const declarations = part.declared.declarationsOf(part.block);
+            var i = declarations.len;
+            while (i > 0) {
+                i -= 1;
+                const d = &declarations[i];
+                if (d.important != part.important) continue;
+                var property = d.property;
+                if (only) |list| {
+                    if (std.mem.indexOfScalar(properties.Id, list, property) == null) continue;
+                } else if (properties.get(property).logical != null) {
+                    property = physicalOf(property, writing, direction);
+                }
+                if (w.allowed) |allowed| {
+                    if (!allowed.isSet(property)) continue;
+                }
+                const decision = &w.decisions[property];
+                if (decision.stamp != w.stamp) decision.* = .{ .stamp = w.stamp };
+                if (w.considered(decision, part, d.value)) {
+                    decision.decided = true;
+                    decision.part = @intCast(p);
+                    decision.index = @intCast(i);
+                    w.decided.set(property);
+                }
+            }
+            if (customs) {
+                const declared = part.declared.customsOf(part.block);
+                var j = declared.len;
+                while (j > 0) {
+                    j -= 1;
+                    const cd = &declared[j];
+                    if (cd.important != part.important) continue;
+                    const number = try w.numberOf(cd.name);
+                    while (w.custom_decisions.len <= number) if (!w.custom_decisions.append(w.memory, .{})) return error.OutOfMemory;
+                    const decision = &w.custom_decisions.items()[number];
+                    if (decision.stamp != w.custom_stamp) decision.* = .{ .stamp = w.custom_stamp };
+                    if (w.considered(decision, part, wideOfText(cd.value))) {
+                        decision.decided = true;
+                        decision.part = @intCast(p);
+                        decision.index = @intCast(j);
+                        if (!w.custom_decided.append(w.memory, number)) return error.OutOfMemory;
+                    }
+                }
+            }
+        }
+    }
+
+    fn nextStamp(w: *Walk) void {
+        w.stamp +%= 1;
+        if (w.stamp == 0) {
+            for (w.decisions) |*d| d.* = .{};
+            w.stamp = 1;
+        }
+    }
+
+    fn nextCustomStamp(w: *Walk) void {
+        w.custom_stamp +%= 1;
+        if (w.custom_stamp == 0) {
+            for (w.custom_decisions.items()) |*d| d.* = .{};
+            w.custom_stamp = 1;
+        }
+    }
+
+    /// Whether a declaration found walking down decides a property: true
+    /// when it is the first that is not reverted away; a `revert` keyword
+    /// decides nothing but what is passed over below it.
+    fn considered(w: *const Walk, decision: *Decision, part: *const Part, value: anytype) bool {
+        _ = w;
+        if (decision.decided) return false;
+        if (decision.skip_origin) |o| if (part.origin == o) return false;
+        const class = classOf(part.origin, part.important, part.layer == attribute_layer);
+        if (decision.skip_layer) |s| if (s.class == class and s.layer == part.layer) return false;
+        if (decision.skip_rule) |r| if (r == part.rule) return false;
+        const wide: ?properties.Wide = switch (@TypeOf(value)) {
+            properties.Specified => switch (value) {
+                .wide => |wide| wide,
+                else => null,
+            },
+            else => value,
+        };
+        if (wide) |keyword| switch (keyword) {
+            .revert => {
+                decision.skip_origin = part.origin;
+                return false;
+            },
+            .revert_layer => {
+                decision.skip_layer = .{ .class = class, .layer = part.layer };
+                return false;
+            },
+            .revert_rule => {
+                decision.skip_rule = part.rule;
+                return false;
+            },
+            else => {},
+        };
+        return true;
+    }
+
+    fn decisionOf(w: *const Walk, property: properties.Id) ?*const properties.Declaration {
+        const decision = &w.decisions[property];
+        if (decision.stamp != w.stamp or !decision.decided) return null;
+        const part = &w.parts.items()[decision.part];
+        return &part.declared.declarationsOf(part.block)[decision.index];
+    }
+
+    fn partOf(w: *const Walk, property: properties.Id) *const Part {
+        return &w.parts.items()[w.decisions[property].part];
+    }
+
+    /// The style of the box an element's boxes go into, past a parent
+    /// that is `display: contents` (CSS Display 3 §2.5): the nearest open
+    /// element's above it that makes boxes. Null where that is the
+    /// parent itself.
+    fn layoutParentOf(w: *const Walk, parent_style: ?*const css.Style) ?*const css.Style {
+        const ps = parent_style orelse return null;
+        if (ps.box.display.box != .contents) return null;
+        const levels = w.levels.items()[0..w.depth];
+        var k = levels.len;
+        while (k > 0) {
+            k -= 1;
+            if (levels[k].style == ps) break;
+        } else return null;
+        while (k > 0) {
+            k -= 1;
+            const s = levels[k].style orelse return null;
+            if (s.box.display.box != .contents) return s;
+        }
+        return null;
+    }
+
+    fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
+        w.asked_container = false;
+        try w.gatherParts(given, matched, pseudo);
+        // A pseudo-element that takes only some properties.
+        w.allowed = allowedOf(pseudo);
+        defer w.allowed = null;
+        const parent_style: ?*const css.Style = if (parent) |p| p.style else null;
+        // The document's root's: in a shadow tree too, as `rem` is the
+        // document's (CSS Scoping 1).
+        const root_style: ?*const css.Style = if (w.depth >= 2 or w.shadowAt(w.depth - 1) != null) w.root_style else null;
+        var context = computed.Context{
+            .memory = w.arena.memory(),
+            .parent = parent_style,
+            .layout_parent = w.layoutParentOf(parent_style),
+            .root = root_style,
+            .medium = w.cascade.settings.font_size,
+            .monospace = w.cascade.settings.monospace_size,
+            .quirks = w.cascade.settings.quirks,
+            .viewport = .{ w.cascade.settings.width, w.cascade.settings.height },
+            .font_hook = w.fontHook(),
+            .dark = w.cascade.settings.dark,
+            .palette = w.cascade.settings.palette,
+            .kept = &w.cascade.kept,
+            .fonts = &w.cascade.font_rules,
+            .mathml = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.mathml_namespace),
+            .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
+        };
+        if (pseudo == 0) {
+            const e = w.open.items()[w.depth - 1];
+            context.sibling_index = @floatFromInt(e.index);
+            context.sibling_count = @floatFromInt(e.count);
+        }
+        if (w.depth > 0) w.queryContainers(pseudo, &context);
+        const parent_customs: *const CustomMap = if (parent) |p| p.customs else &empty_customs;
+        // Styled again for its starting style (1.17, `StyleOver`): what
+        // its children take stays its own style's.
+        const own_level = pseudo == 0 and !(if (given) |g| g.flags.starting_style and w.levels.items()[w.depth - 1].style != null else false);
+        // The style worked out before from the same declarations and the
+        // same of everything else it is worked out of: that one.
+        var share: ?ShareKey = null;
+        if (w.cascade.shortcuts and mayShare(given, pseudo)) {
+            share = shareKeyOf(&context, parent_customs, pseudo, w.asked_container);
+            if (w.cascade.shared.find(&share.?, w.parts.items())) |hit| {
+                if (own_level) w.levels.items()[w.depth - 1].customs = hit.customs;
+                return hit.style;
+            }
+        }
+        // The font hook watched: a style worked out with a font's measures
+        // is not shared, as the font may be another once it is loaded.
+        var hook = HookProbe{ .real = w.fontHook() };
+        if (share != null and context.font_hook != null) context.font_hook = &hook.hook;
+        var b = computed.Builder.init(&context);
+        var customs: *const CustomMap = parent_customs;
+        const style = try w.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
+        // Not one made with a custom property's name missed (`missed`,
+        // 1.30): it is not answered, nor shared.
+        if (share) |*key| {
+            if (!w.missed and !hook.asked and !b.sibling_read and !runsAnimations(&b, pseudo)) try w.cascade.shared.put(w.cascade.tables, w.cascade.lock, w.arena.memory(), key, w.parts.items(), style, customs);
+        }
+        return style;
+    }
+
+    /// The rest of `styleOf`: the element's declarations decided and its
+    /// values worked out into `b`, its custom properties put in `customs`.
+    fn workOut(w: *Walk, given: ?*const css.Element, parent_customs: *const CustomMap, own_level: bool, pseudo: u8, b: *computed.Builder, customs: **const CustomMap) Error!?*const css.Style {
+        // Custom properties first: every other value may name them.
+        try w.decide(.horizontal_tb, .ltr, null, true);
+        // ::before and ::after make a box only with content, which no
+        // rule gives them here.
+        if ((pseudo == before_code or pseudo == after_code) and !w.decided.isSet(content_id)) return null;
+        customs.* = try w.customProperties(parent_customs, null);
+        if (own_level) w.levels.items()[w.depth - 1].customs = customs.*;
+        // The writing mode and direction, which the logical properties
+        // are mapped by.
+        try w.decide(.horizontal_tb, .ltr, &flow, false);
+        for (flow) |property| try w.computeOne(b, property, customs.*);
+        try w.decide(b.text.writing_mode, b.text.direction, null, false);
+        for (early) |property| {
+            try w.computeOne(b, property, customs.*);
+            // The size a family of `monospace` alone takes, before the
+            // line height and the units of the rest are worked out.
+            if (property == properties.id("font-size")) b.settleFontSize();
+        }
+        // The registered properties the element declares computed as
+        // their syntaxes say, now that its font and colour are known, and
+        // those that name them put together again: what the rest of its
+        // values and its children take.
+        if (customs.* != parent_customs and w.declaresRegistered()) {
+            customs.* = try w.customProperties(parent_customs, b);
+            if (own_level) w.levels.items()[w.depth - 1].customs = customs.*;
+        }
+        // The rest in the order of their ids: those no declaration
+        // decides keep their defaults.
+        var late = w.decided.iterator(.{});
+        while (late.next()) |i| {
+            if (early_set.isSet(i)) continue;
+            const property: properties.Id = @intCast(i);
+            if (computed.slotOf(property) == null) continue;
+            try w.computeOne(b, property, customs.*);
+        }
+        // Its animations and transitions at its time (1.17).
+        if (pseudo == 0) if (given) |g| try w.animate(b, g, customs.*);
+        try b.finish();
+        // A size container's size asked by a rule's condition.
+        if (w.asked_container) b.containment.queried = true;
+        if (pseudo == before_code or pseudo == after_code) {
+            // ::before and ::after make a box only with content.
+            if (b.generated.content != .list) return null;
+        }
+        return try w.keepStyle(b, try w.customGroup(customs.*));
+    }
+
+    /// One longhand's winning declaration applied to the builder; with
+    /// none, its default is already there (inherited or initial).
+    fn computeOne(w: *Walk, b: *computed.Builder, property: properties.Id, customs: *const CustomMap) Error!void {
+        const declaration = w.decisionOf(property) orelse return;
+        try w.applySpecified(b, property, w.partOf(property).declared, declaration.value, customs);
+    }
+
+    /// A declared value applied to the builder.
+    fn applySpecified(w: *Walk, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, value: properties.Specified, customs: *const CustomMap) Error!void {
+        const inherited = properties.get(property).inherited;
+        switch (value) {
+            .matches => |run| try b.apply(property, .{
+                .values = &declared.values,
+                .store = &declared.store,
+                .matches = declared.store.matches.items()[run.start..][0..run.count],
+                .address = addressOf(declared),
+            }),
+            .initial => b.reset(property),
+            .wide => |wide| switch (wide) {
+                .inherit => b.inherit(property),
+                .initial => b.reset(property),
+                // unset, and a revert that found nothing below it.
+                else => if (inherited) b.inherit(property) else b.reset(property),
+            },
+            .pending => |pending| try w.computePending(b, property, declared, pending, customs),
+        }
+    }
+
+    /// A value with var() in it: the custom properties put in, read as
+    /// the property it was written for, and applied; invalid at
+    /// computed-value time when it is no value, and then unset.
+    fn computePending(w: *Walk, b: *computed.Builder, property: properties.Id, declared: *const sheet_module.Declared, pending: anytype, customs: *const CustomMap) Error!void {
+        const inherited = properties.get(property).inherited;
+        const text = declared.textOf(.{ .start = pending.start, .end = pending.end });
+        const read = try w.substitutedOf(text, pending.from, pending.unitless, customs);
+        if (read.valid) {
+            for (read.out.items()) |d| {
+                if (d.property != property and !(properties.get(d.property).logical != null and physicalOf(d.property, b.text.writing_mode, b.text.direction) == property)) continue;
+                switch (d.value) {
+                    .matches => |run| {
+                        return b.apply(property, .{ .values = &read.values, .store = &read.store, .matches = read.store.matches.items()[run.start..][0..run.count], .address = addressOf(declared) });
+                    },
+                    .initial => return b.reset(property),
+                    .wide => |wide| return switch (wide) {
+                        .inherit => b.inherit(property),
+                        .initial => b.reset(property),
+                        else => if (inherited) b.inherit(property) else b.reset(property),
+                    },
+                    .pending => break,
+                }
+            }
+        }
+        if (inherited) b.inherit(property) else b.reset(property);
+    }
+
+    /// The value `text`, written for the property `from`, with the custom
+    /// properties `customs` put in and read: as it was read last for the
+    /// same, else read again. A shorthand's is read once for all its
+    /// longhands, and a rule's once for the elements that have the same
+    /// custom properties.
+    fn substitutedOf(w: *Walk, text: []const u8, from: properties.Id, unitless: bool, customs: *const CustomMap) Error!*const Substituted {
+        const m = w.memory;
+        if (w.substitutions.len == 0) {
+            w.substitutions = m.alloc(?*Substituted, substitution_slots) orelse return error.OutOfMemory;
+            @memset(w.substitutions, null);
+        }
+        var hasher = std.hash.Wyhash.init(@intFromPtr(customs));
+        hasher.update(text);
+        hasher.update(std.mem.asBytes(&from));
+        hasher.update(&.{@intFromBool(unitless)});
+        const at = &w.substitutions[@as(usize, @truncate(hasher.final())) & (substitution_slots - 1)];
+        const slot = at.* orelse made: {
+            const made = m.create(Substituted) orelse return error.OutOfMemory;
+            made.* = .{};
+            at.* = made;
+            break :made made;
+        };
+        if (slot.customs == customs and slot.from == from and slot.unitless == unitless and std.mem.eql(u8, slot.written, text)) {
+            return slot;
+        }
+        slot.clear(m);
+        errdefer slot.clear(m);
+        w.text.clear();
+        var resolver = MapResolver{ .walk = w, .map = customs };
+        const ok = try custom.substitute(m, text, resolver.resolver(), &w.text, 0);
+        slot.written = m.alloc(u8, text.len) orelse return error.OutOfMemory;
+        @memcpy(slot.written, text);
+        if (ok) {
+            slot.text = m.alloc(u8, w.text.len) orelse return error.OutOfMemory;
+            @memcpy(slot.text, w.text.items());
+            slot.values = try syntax.read(m, slot.text, .{});
+            slot.valid = try properties.parseWith(m, &slot.values, &slot.store, from, slot.values.all(), false, &slot.out, .{ .unitless = unitless });
+        }
+        slot.from = from;
+        slot.unitless = unitless;
+        slot.customs = customs;
+        return slot;
+    }
+
+    /// Every value `substitutedOf` keeps given back.
+    fn forgetSubstitutions(w: *Walk) void {
+        for (w.substitutions) |*at| if (at.*) |slot| {
+            slot.clear(w.memory);
+            w.memory.destroy(Substituted, slot);
+            at.* = null;
+        };
+    }
+
     /// The element's animations at the times `css.Element` gives, and its
     /// transitions at its time, put over its values (CSS Animations 1 §4,
     /// CSS Transitions 1 §3): each animation over those before it, the
     /// transitions over them all (CSS Cascade 5 §6.1's origins).
-    fn animate(c: *Cascade, b: *computed.Builder, given: *const css.Element, customs: *const CustomMap) Error!void {
+    fn animate(w: *Walk, b: *computed.Builder, given: *const css.Element, customs: *const CustomMap) Error!void {
         const a = &b.animations;
         var named = false;
         for (0..a.name_count) |k| {
@@ -3764,7 +4681,7 @@ pub const Cascade = struct {
         const set = transitions.setOf(given.transitions);
         const transitioning = if (set) |s| s.list.len > 0 else false;
         if (!transitioning and !named) return;
-        const m = c.memory;
+        const m = w.memory;
         // The values worked out, `currentcolor` as well, are what is mixed.
         const work = m.create(computed.Builder) orelse return error.OutOfMemory;
         defer m.destroy(computed.Builder, work);
@@ -3778,16 +4695,16 @@ pub const Cascade = struct {
         // The tree of the declaration that names them: its `@keyframes`
         // (row 19).
         const name_id = properties.id("animation-name");
-        const tree_of: u32 = if (c.decisionOf(name_id) != null) c.partOf(name_id).tree else c.levels.items()[c.depth - 1].tree;
+        const tree_of: u32 = if (w.decisionOf(name_id) != null) w.partOf(name_id).tree else w.levels.items()[w.depth - 1].tree;
         if (named) for (0..a.name_count) |k| {
             const name = a.names.?[k] orelse continue;
             // One without a time has just begun.
             const time = if (k < given.animation_time_count) given.animation_times.?[k] else 0;
             if (std.math.isNan(time)) continue;
-            const found = c.keyframesOf(std.mem.span(name), tree_of) orelse continue;
+            const found = w.cascade.keyframesOf(std.mem.span(name), tree_of) orelse continue;
             const timing = animations.timingOf(a, k);
             const progress = animations.progressOf(timing, time) orelse continue;
-            try c.runKeyframes(b, work, found, timing, progress, customs, &animated);
+            try w.runKeyframes(b, work, found, timing, progress, customs, &animated);
         };
         if (set) |s| for (s.list.items()) |t| {
             if (!t.applied) continue;
@@ -3803,8 +4720,8 @@ pub const Cascade = struct {
     /// each property they give (CSS Animations 1 §3): between the two
     /// keyframes on either side that give it, a keyframe at 0% and at
     /// 100% that does not taken as the value beneath.
-    fn runKeyframes(c: *Cascade, b: *const computed.Builder, work: *computed.Builder, found: Keyframes, timing: animations.Timing, progress: f64, customs: *const CustomMap, animated: *Allowed) Error!void {
-        const m = c.memory;
+    fn runKeyframes(w: *Walk, b: *const computed.Builder, work: *computed.Builder, found: Keyframes, timing: animations.Timing, progress: f64, customs: *const CustomMap, animated: *Allowed) Error!void {
+        const m = w.memory;
         const declared = &found.sheet.declared;
         const all = found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count];
         // A view timeline's named ranges are not placed yet: those
@@ -3876,7 +4793,7 @@ pub const Cascade = struct {
             // The keyframe's own easing, else the animation's.
             var easing = timing.easing;
             if (before >= 0) {
-                const kb = try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs);
+                const kb = try w.keyframeBuilder(b, declared, list, built, @intCast(before), customs);
                 if (keyframeGives(declared, list[@intCast(before)], timing_function) and kb.animations.easing_count > 0) easing = kb.animations.easings.?[0];
             }
             // `animation-composition`: each keyframe's value put over the
@@ -3884,11 +4801,11 @@ pub const Cascade = struct {
             // §5.4.4); a keyframe missing is the value beneath itself.
             if (timing.composition != .replace) {
                 const beneath = interpolate.valueOf(work, property) orelse continue;
-                if (before >= 0) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property, beneath, timing.composition == .accumulate);
-                if (after >= 0 and after != before) try interpolate.compose(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property, beneath, timing.composition == .accumulate);
+                if (before >= 0) try interpolate.compose(try w.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property, beneath, timing.composition == .accumulate);
+                if (after >= 0 and after != before) try interpolate.compose(try w.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property, beneath, timing.composition == .accumulate);
             }
-            const x = if (before >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
-            const y = if (after >= 0) interpolate.valueOf(try c.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
+            const x = if (before >= 0) interpolate.valueOf(try w.keyframeBuilder(b, declared, list, built, @intCast(before), customs), property) else interpolate.valueOf(work, property);
+            const y = if (after >= 0) interpolate.valueOf(try w.keyframeBuilder(b, declared, list, built, @intCast(after), customs), property) else interpolate.valueOf(work, property);
             const p = animations.ease(easing, local);
             if (keyframeMixes(declared, list, before, property) and keyframeMixes(declared, list, after, property)) {
                 _ = try interpolate.mixByType(work, property, x orelse continue, y orelse continue, p, false);
@@ -3902,44 +4819,12 @@ pub const Cascade = struct {
         }
     }
 
-    /// Whether keyframe `n`'s value of `property` is mixed by its type,
-    /// as Blink reads keyframes' values (1.26): `math-depth` only where
-    /// the keyframe gives an integer - not `add()` nor `auto-add`, not the
-    /// value beneath where it gives none (`n` below 0) -, `font-size`
-    /// not where it is `math`; every other property always.
-    fn keyframeMixes(declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, n: isize, property: properties.Id) bool {
-        const depth = property == properties.id("math-depth");
-        if (!depth and property != properties.id("font-size")) return true;
-        if (n < 0) return !depth;
-        var mixes = !depth;
-        for (declared.declarationsOf(list[@intCast(n)].block)) |d| {
-            if (d.property != property) continue;
-            mixes = switch (d.value) {
-                .matches => |run| mixes: {
-                    for (declared.store.matches.items()[run.start..][0..run.count]) |m| {
-                        const keyword = m.role == .leaf and m.node.kind == .keyword;
-                        if (depth and (keyword or m.role == .function)) break :mixes false;
-                        if (!depth and keyword and std.ascii.eqlIgnoreCase(m.node.text, "math")) break :mixes false;
-                    }
-                    break :mixes true;
-                },
-                else => !depth,
-            };
-        }
-        return mixes;
-    }
-
-    fn keyframeGives(declared: *const sheet_module.Declared, f: sheet_module.Keyframe, property: properties.Id) bool {
-        for (declared.declarationsOf(f.block)) |d| if (d.property == property) return true;
-        return false;
-    }
-
     /// A keyframe's values: the element's, its declarations put over them
     /// - those of the font first, which the others' units take -, and
     /// worked out.
-    fn keyframeBuilder(c: *Cascade, b: *const computed.Builder, declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, built: []?*computed.Builder, n: usize, customs: *const CustomMap) Error!*computed.Builder {
+    fn keyframeBuilder(w: *Walk, b: *const computed.Builder, declared: *const sheet_module.Declared, list: []const sheet_module.Keyframe, built: []?*computed.Builder, n: usize, customs: *const CustomMap) Error!*computed.Builder {
         if (built[n]) |kb| return kb;
-        const kb = c.memory.create(computed.Builder) orelse return error.OutOfMemory;
+        const kb = w.memory.create(computed.Builder) orelse return error.OutOfMemory;
         kb.* = b.*;
         built[n] = kb;
         const declarations = declared.declarationsOf(list[n].block);
@@ -3949,7 +4834,7 @@ pub const Cascade = struct {
             for (declarations) |d| {
                 if (physicalOf(d.property, kb.text.writing_mode, kb.text.direction) != first) continue;
                 if (!interpolate.animatable(first)) continue;
-                try c.applySpecified(kb, first, declared, d.value, customs);
+                try w.applySpecified(kb, first, declared, d.value, customs);
                 if (first == properties.id("font-size")) kb.settleFontSize();
             }
         }
@@ -3957,89 +4842,67 @@ pub const Cascade = struct {
             const property = physicalOf(d.property, kb.text.writing_mode, kb.text.direction);
             if (early_set.isSet(property)) continue;
             if (!interpolate.animatable(property) and property != properties.id("animation-timing-function")) continue;
-            try c.applySpecified(kb, property, declared, d.value, customs);
+            try w.applySpecified(kb, property, declared, d.value, customs);
         }
         try kb.finish();
         return kb;
     }
 
-    /// The element's transitions kept up as its style changes from
-    /// `before` to `after` (`StartTransitions`): the properties `after`'s
-    /// animations give start none.
-    pub fn startTransitions(c: *Cascade, given: *css.Element, before: *const css.Style, after: *const css.Style) Error!bool {
-        try c.build();
-        var animated = Allowed.initEmpty();
-        const a = after.animations;
-        for (0..a.name_count) |k| {
-            const name = a.names.?[k] orelse continue;
-            const found = c.keyframesOf(std.mem.span(name), null) orelse continue;
-            for (found.sheet.keyframe_list.items()[found.rule.first..][0..found.rule.count]) |f| {
-                for (found.sheet.declared.declarationsOf(f.block)) |d| animated.set(physicalOf(d.property, after.text.writing_mode, after.text.direction));
-            }
-        }
-        // The sets counted: what keeps the colours made from
-        // `currentcolor` past a reset (`transition_sets`).
-        const had = given.transitions != null;
-        defer {
-            const has = given.transitions != null;
-            if (has and !had) c.transition_sets += 1;
-            if (had and !has) c.transition_sets -|= 1;
-        }
-        return transitions.start(c.memory, given, before, after, &animated, &physicalOf);
-    }
-
-    pub fn freeTransitions(c: *Cascade, given: ?*css.Transitions) void {
-        if (given != null) c.transition_sets -|= 1;
-        transitions.free(c.memory, given);
-    }
-
     /// The element's custom properties: its parent's, with those it
     /// declares put over them and worked out.
-    fn customProperties(c: *Cascade, parent: *const CustomMap, builder: ?*computed.Builder) Error!*const CustomMap {
-        const values_memory = c.arena.memory();
+    fn customProperties(w: *Walk, parent: *const CustomMap, builder: ?*computed.Builder) Error!*const CustomMap {
+        const values_memory = w.arena.memory();
         // Whether the parent has a registered one that does not inherit.
-        const resets = for (c.index.not_inherited.items()) |number| {
+        const resets = for (w.cascade.index.not_inherited.items()) |number| {
             if (parent.find(number) != null) break true;
         } else false;
-        if (c.custom_decided.len == 0 and !resets) return parent;
+        if (w.custom_decided.len == 0 and !resets) return parent;
         // Worked out before of the same parent's map and the same
         // declarations, as an element is styled again: that map. Not
         // with the builder, whose element's font and colour the
         // registered properties compute by.
         const keyed = builder == null;
-        const h = if (keyed) try c.ownKey(parent) else 0;
-        if (keyed and c.shortcuts) if (c.custom_maps.find(h, parent, c.own_key.items())) |map| return map;
-        const kept_own: []const OwnCustom = if (keyed) try c.keepOwn() else &.{};
+        const h = if (keyed) try w.ownKey(parent) else 0;
+        if (keyed and w.cascade.shortcuts) if (w.cascade.custom_maps.find(h, parent, w.own_key.items())) |map| {
+            // While several walks style, a map is kept once its group is
+            // made (`keepGroup`); one kept before without - its
+            // element's `::before` that made no box, or one whose
+            // registered properties were worked out again - is not
+            // taken, as its group would be made in place while others
+            // read it.
+            if (w.cascade.lock == null or map.group != null) return map;
+        };
+        const kept_own: []const OwnCustom = if (keyed) try w.keepOwn() else &.{};
         // The element's own, in the order of their numbers, each worked
         // out: var() put in, cycles found. What they name and the element
         // does not declare is its parent's.
-        const own = c.custom_decided.items();
-        c.memory.sort(u32, own, {}, struct {
+        const own = w.custom_decided.items();
+        w.memory.sort(u32, own, {}, struct {
             fn less(_: void, a: u32, b: u32) bool {
                 return a < b;
             }
         }.less);
         var list: List(Pending) = .{};
-        defer list.deinit(c.memory);
-        if (!list.reserve(c.memory, own.len)) return error.OutOfMemory;
-        for (own) |number| c.ownCustom(&list, parent, number);
-        var work = CustomWork{ .cascade = c, .list = list.items(), .parent = parent, .builder = builder };
+        defer list.deinit(w.memory);
+        if (!list.reserve(w.memory, own.len)) return error.OutOfMemory;
+        for (own) |number| w.ownCustom(&list, parent, number);
+        var work = CustomWork{ .walk = w, .list = list.items(), .parent = parent, .builder = builder };
         for (0..list.len) |i| _ = try work.resolve(@intCast(i), 0);
         // The parent's, those that do not inherit left off, and the
         // element's own over them, the invalid ones left off.
-        const merged = &c.map_entries;
+        const merged = &w.map_entries;
         merged.clear();
         const mine = list.items();
         // A few entries over the parent's, or its base's, where none is
         // left off: those alone, over the base's (`CustomMap.base`).
-        const base: ?*const CustomMap = if (!c.shortcuts) null else parent.base orelse (if (parent.entries.len > 0) parent else null);
+        const base: ?*const CustomMap = if (!w.cascade.shortcuts) null else parent.base orelse (if (parent.entries.len > 0) parent else null);
         const differs = for (mine) |p| {
             if (p.state != .done) break false;
         } else !resets and mine.len <= most_differing and (parent.base == null or parent.entries.len + mine.len <= most_differing * 2);
         if (base != null and differs) {
             // Those of the parent's own that differ from the base, and
             // the element's own over them.
-            if (!merged.reserve(c.memory, (if (parent.base != null) parent.entries.len else 0) + mine.len)) return error.OutOfMemory;
+            if (!merged.reserve(w.memory, (if (parent.base != null) parent.entries.len else 0) + mine.len)) return error.OutOfMemory;
             const theirs: []const CustomEntry = if (parent.base != null) parent.entries else &.{};
             var k: usize = 0;
             for (theirs) |e| {
@@ -4061,14 +4924,15 @@ pub const Cascade = struct {
                 if (keyed) {
                     map.parent = parent;
                     map.own = kept_own;
-                    try c.custom_maps.put(c.memory, h, map);
+                    map.key_hash = h;
+                    if (w.cascade.lock == null) try w.cascade.custom_maps.put(w.cascade.tables, null, map);
                 }
                 return map;
             }
             merged.clear();
         }
-        if (!merged.reserve(c.memory, parent.count() + mine.len)) return error.OutOfMemory;
-        const sift = c.index.not_inherited.len > 0;
+        if (!merged.reserve(w.memory, parent.count() + mine.len)) return error.OutOfMemory;
+        const sift = w.cascade.index.not_inherited.len > 0;
         var k: usize = 0;
         var theirs = parent.iterator();
         while (theirs.next()) |e| {
@@ -4078,7 +4942,7 @@ pub const Cascade = struct {
                 k += 1;
                 continue;
             }
-            if (sift) if (c.registeredOf(e.number)) |r| if (!r.registration.inherits) continue;
+            if (sift) if (w.cascade.registeredOf(e.number)) |r| if (!r.registration.inherits) continue;
             merged.room[merged.len] = e.*;
             merged.len += 1;
         }
@@ -4090,35 +4954,28 @@ pub const Cascade = struct {
         if (keyed) {
             map.parent = parent;
             map.own = kept_own;
-            try c.custom_maps.put(c.memory, h, map);
+            map.key_hash = h;
+            if (w.cascade.lock == null) try w.cascade.custom_maps.put(w.cascade.tables, null, map);
         }
         return map;
-    }
-
-    /// An element's own custom property put in its map where it has a
-    /// value (`customProperties`).
-    fn ownEntry(merged: *List(CustomEntry), p: Pending) void {
-        if (p.state != .done) return;
-        merged.room[merged.len] = .{ .number = p.number, .value = p.value, .kept = p.kept };
-        merged.len += 1;
     }
 
     /// The declarations that decide the element's custom properties, in
     /// the order `decide` found them, put in `own_key`, and their hash
     /// with the parent's map: a declaration in a sheet hashed by where
     /// its text is, one of the style attribute or the hints by its text.
-    fn ownKey(c: *Cascade, parent: *const CustomMap) Error!u64 {
-        c.own_key.clear();
-        if (!c.own_key.reserve(c.memory, c.custom_decided.len)) return error.OutOfMemory;
-        const parts = c.parts.items();
-        const decisions = c.custom_decisions.items();
-        var h = CustomMaps.mix(@intFromPtr(parent), c.custom_decided.len);
-        for (c.custom_decided.items()) |number| {
+    fn ownKey(w: *Walk, parent: *const CustomMap) Error!u64 {
+        w.own_key.clear();
+        if (!w.own_key.reserve(w.memory, w.custom_decided.len)) return error.OutOfMemory;
+        const parts = w.parts.items();
+        const decisions = w.custom_decisions.items();
+        var h = CustomMaps.mix(@intFromPtr(parent), w.custom_decided.len);
+        for (w.custom_decided.items()) |number| {
             const d = decisions[number];
             const part = &parts[d.part];
             const text = part.declared.customsOf(part.block)[d.index].value;
-            c.own_key.room[c.own_key.len] = .{ .number = number, .len = @intCast(text.len), .text = text.ptr };
-            c.own_key.len += 1;
+            w.own_key.room[w.own_key.len] = .{ .number = number, .len = @intCast(text.len), .text = text.ptr };
+            w.own_key.len += 1;
             h = CustomMaps.mix(h, @as(u64, number) << 32 | text.len);
             h = CustomMaps.mix(h, if (inSheet(part)) @intFromPtr(text.ptr) else std.hash.Wyhash.hash(0, text));
         }
@@ -4127,13 +4984,13 @@ pub const Cascade = struct {
 
     /// `own_key` kept with a map: the texts of the declarations not in a
     /// sheet copied.
-    fn keepOwn(c: *Cascade) Error![]const OwnCustom {
-        const values = c.arena.memory();
-        const kept = values.alloc(OwnCustom, c.own_key.len) orelse return error.OutOfMemory;
-        @memcpy(kept, c.own_key.items());
-        const parts = c.parts.items();
-        const decisions = c.custom_decisions.items();
-        for (kept, c.custom_decided.items()) |*o, number| {
+    fn keepOwn(w: *Walk) Error![]const OwnCustom {
+        const values = w.arena.memory();
+        const kept = values.alloc(OwnCustom, w.own_key.len) orelse return error.OutOfMemory;
+        @memcpy(kept, w.own_key.items());
+        const parts = w.parts.items();
+        const decisions = w.custom_decisions.items();
+        for (kept, w.custom_decided.items()) |*o, number| {
             if (inSheet(&parts[decisions[number].part])) continue;
             const copy = values.alloc(u8, o.len) orelse return error.OutOfMemory;
             @memcpy(copy, o.text[0..o.len]);
@@ -4142,18 +4999,12 @@ pub const Cascade = struct {
         return kept;
     }
 
-    /// Whether a part's declarations are in a sheet: not the style
-    /// attribute's or the hints, which are the caller's.
-    fn inSheet(part: *const Part) bool {
-        return part.layer != attribute_layer and part.layer != hints_layer;
-    }
-
     /// Whether the element declares a registered custom property: the
     /// others' values are the same once its font and colour are known.
-    fn declaresRegistered(c: *const Cascade) bool {
-        if (c.index.registered.len == 0) return false;
-        for (c.custom_decided.items()) |number| {
-            if (c.registeredOf(number) != null) return true;
+    fn declaresRegistered(w: *const Walk) bool {
+        if (w.cascade.index.registered.len == 0) return false;
+        for (w.custom_decided.items()) |number| {
+            if (w.cascade.registeredOf(number) != null) return true;
         }
         return false;
     }
@@ -4161,9 +5012,9 @@ pub const Cascade = struct {
     /// The custom property the element declares, `number`, put at the end
     /// of `list` (whose room it has) as it is declared: a CSS-wide
     /// keyword taken at once, the parent's value or none.
-    fn ownCustom(c: *Cascade, list: *List(Pending), parent: *const CustomMap, number: u32) void {
-        const d = c.custom_decisions.items()[number];
-        const part = &c.parts.items()[d.part];
+    fn ownCustom(w: *Walk, list: *List(Pending), parent: *const CustomMap, number: u32) void {
+        const d = w.custom_decisions.items()[number];
+        const part = &w.parts.items()[d.part];
         const text = custom.trim(part.declared.customsOf(part.block)[d.index].value);
         const wide = wideOfText(text) orelse {
             list.room[list.len] = .{ .number = number, .value = .{ .text = text }, .state = .pending };
@@ -4173,7 +5024,7 @@ pub const Cascade = struct {
         const inherit = switch (wide) {
             .inherit => true,
             .initial => false,
-            else => if (c.registeredOf(number)) |r| r.registration.inherits else true,
+            else => if (w.cascade.registeredOf(number)) |r| r.registration.inherits else true,
         };
         // Inherited or initial: none where neither has a value, over
         // the parent's.
@@ -4187,52 +5038,54 @@ pub const Cascade = struct {
     }
 
     /// The groups kept once, and the style of them.
-    fn keepStyle(c: *Cascade, b: *const computed.Builder, custom_group: *const css.Custom) Error!*const css.Style {
-        const table = c.memory;
-        const values = c.arena.memory();
+    fn keepStyle(w: *Walk, b: *const computed.Builder, custom_group: *const css.Custom) Error!*const css.Style {
+        const table = w.cascade.tables;
+        const lock = w.cascade.lock;
+        const values = w.arena.memory();
         const style = css.Style{
-            .font = try c.groups.font.intern(table, values, &b.font),
-            .text = try c.groups.text.intern(table, values, &b.text),
-            .list = try c.groups.list.intern(table, values, &b.list),
-            .painting = try c.groups.painting.intern(table, values, &b.painting),
-            .box = try c.groups.box.intern(table, values, &b.box),
-            .edges = try c.groups.edges.intern(table, values, &b.edges),
-            .position = try c.groups.position.intern(table, values, &b.position),
-            .background = try c.groups.background.intern(table, values, &b.background),
-            .shape = try c.groups.shape.intern(table, values, &b.shape),
-            .generated = try c.groups.generated.intern(table, values, &b.generated),
+            .font = try w.cascade.groups.font.intern(table, lock, values, &w.lasts.font, &b.font),
+            .text = try w.cascade.groups.text.intern(table, lock, values, &w.lasts.text, &b.text),
+            .list = try w.cascade.groups.list.intern(table, lock, values, &w.lasts.list, &b.list),
+            .painting = try w.cascade.groups.painting.intern(table, lock, values, &w.lasts.painting, &b.painting),
+            .box = try w.cascade.groups.box.intern(table, lock, values, &w.lasts.box, &b.box),
+            .edges = try w.cascade.groups.edges.intern(table, lock, values, &w.lasts.edges, &b.edges),
+            .position = try w.cascade.groups.position.intern(table, lock, values, &w.lasts.position, &b.position),
+            .background = try w.cascade.groups.background.intern(table, lock, values, &w.lasts.background, &b.background),
+            .shape = try w.cascade.groups.shape.intern(table, lock, values, &w.lasts.shape, &b.shape),
+            .generated = try w.cascade.groups.generated.intern(table, lock, values, &w.lasts.generated, &b.generated),
             .custom = custom_group,
-            .layout = try c.groups.layout.intern(table, values, &b.layout),
-            .effects = try c.groups.effects.intern(table, values, &b.effects),
-            .grid = try c.groups.grid.intern(table, values, &b.grid),
-            .ui = try c.groups.ui.intern(table, values, &b.ui),
-            .containment = try c.groups.containment.intern(table, values, &b.containment),
-            .columns = try c.groups.columns.intern(table, values, &b.columns),
-            .animations = try c.groups.animations.intern(table, values, &b.animations),
+            .layout = try w.cascade.groups.layout.intern(table, lock, values, &w.lasts.layout, &b.layout),
+            .effects = try w.cascade.groups.effects.intern(table, lock, values, &w.lasts.effects, &b.effects),
+            .grid = try w.cascade.groups.grid.intern(table, lock, values, &w.lasts.grid, &b.grid),
+            .ui = try w.cascade.groups.ui.intern(table, lock, values, &w.lasts.ui, &b.ui),
+            .containment = try w.cascade.groups.containment.intern(table, lock, values, &w.lasts.containment, &b.containment),
+            .columns = try w.cascade.groups.columns.intern(table, lock, values, &w.lasts.columns, &b.columns),
+            .animations = try w.cascade.groups.animations.intern(table, lock, values, &w.lasts.animations, &b.animations),
         };
-        return c.groups.style.intern(table, values, &style);
+        return w.cascade.groups.style.intern(table, lock, values, &w.lasts.style, &style);
     }
 
     /// The custom properties as a style holds them: the map's, and the
     /// initial value of each registered property it has not, in the
     /// order of their names; kept once, and made once for each map and
     /// for the maps with the same entries.
-    fn customGroup(c: *Cascade, map: *const CustomMap) Error!*const css.Custom {
+    fn customGroup(w: *Walk, map: *const CustomMap) Error!*const css.Custom {
         const empty = map == &empty_customs;
         if (empty) {
-            if (c.empty_group) |g| return g;
+            if (w.cascade.empty_group) |g| return g;
         } else if (map.group) |g| return g;
         // A map with the entries of one made before, as an element is
         // styled again: that one's group.
         const h = CustomGroups.hashOf(map);
-        if (!empty) if (c.custom_groups.find(h, map)) |g| {
+        if (!empty) if (w.cascade.custom_groups.find(h, map)) |g| {
             @constCast(map).group = g;
+            try w.keepMap(map);
             return g;
         };
-        const m = c.memory;
-        const values = c.arena.memory();
-        const strings = &c.kept.strings;
-        const sorted = &c.group_sorted;
+        const m = w.memory;
+        const values = w.arena.memory();
+        const strings = &w.cascade.kept.strings;
+        const sorted = &w.group_sorted;
         sorted.clear();
         // A map that differs from its base in a few entries, the base's
         // group made: that group's properties, those entries put in.
@@ -4243,11 +5096,11 @@ pub const Cascade = struct {
             sorted.len = n;
             for (@constCast(map.entries)) |*e| {
                 if (!e.kept) {
-                    const text = try strings.intern(c.kept.table, values, e.value.text);
+                    const text = try strings.intern(w.cascade.kept.table, w.cascade.lock, values, e.value.text);
                     e.value.text = text[0..e.value.text.len];
                     e.kept = true;
                 }
-                const property = css.CustomProperty{ .name = try c.keptName(e.number), .value = @ptrCast(e.value.text.ptr) };
+                const property = css.CustomProperty{ .name = try w.keptName(e.number), .value = @ptrCast(e.value.text.ptr) };
                 // Its place among the names, in the order of their text.
                 const items = sorted.items();
                 var low: usize = 0;
@@ -4273,11 +5126,11 @@ pub const Cascade = struct {
                     all[low] = property;
                 }
             }
-            return c.keepGroup(map, h, sorted.items());
+            return w.keepGroup(map, h, sorted.items());
         };
-        try c.rankNames();
-        const ranks = c.name_ranks.items();
-        const list = &c.group_ranked;
+        try w.cascade.rankNames();
+        const ranks = w.cascade.name_ranks.items();
+        const list = &w.group_ranked;
         list.clear();
         if (!list.reserve(m, map.count())) return error.OutOfMemory;
         // The map's entries take the texts kept, for its children's, which
@@ -4286,27 +5139,27 @@ pub const Cascade = struct {
         while (entries.next()) |entry| {
             const e = @constCast(entry);
             if (!e.kept) {
-                const text = try strings.intern(c.kept.table, values, e.value.text);
+                const text = try strings.intern(w.cascade.kept.table, w.cascade.lock, values, e.value.text);
                 e.value.text = text[0..e.value.text.len];
                 e.kept = true;
             }
             const value: [*:0]const u8 = @ptrCast(e.value.text.ptr);
-            list.room[list.len] = .{ .rank = ranks[e.number], .property = .{ .name = try c.keptName(e.number), .value = value } };
+            list.room[list.len] = .{ .rank = ranks[e.number], .property = .{ .name = try w.keptName(e.number), .value = value } };
             list.len += 1;
         }
-        for (c.index.registered.items(), 0..) |r, n| {
+        for (w.cascade.index.registered.items(), 0..) |r, n| {
             if (r == null or map.find(@intCast(n)) != null) continue;
-            const initial = (try c.initialOf(@intCast(n))) orelse continue;
-            const value = try strings.intern(c.kept.table, values, initial.text);
-            if (!list.append(m, .{ .rank = ranks[n], .property = .{ .name = try c.keptName(@intCast(n)), .value = value } })) return error.OutOfMemory;
+            const initial = (try w.initialOf(@intCast(n))) orelse continue;
+            const value = try strings.intern(w.cascade.kept.table, w.cascade.lock, values, initial.text);
+            if (!list.append(m, .{ .rank = ranks[n], .property = .{ .name = try w.keptName(@intCast(n)), .value = value } })) return error.OutOfMemory;
         }
         // In the order of their names, by their places among all the
         // names: each put in its place where they are many, sorted where
         // they are few.
         if (!sorted.reserve(m, list.len)) return error.OutOfMemory;
         if (list.len * 16 >= ranks.len) {
-            while (c.group_slots.len < ranks.len) if (!c.group_slots.append(m, 0)) return error.OutOfMemory;
-            const slots = c.group_slots.items();
+            while (w.group_slots.len < ranks.len) if (!w.group_slots.append(m, 0)) return error.OutOfMemory;
+            const slots = w.group_slots.items();
             for (list.items(), 0..) |e, i| slots[e.rank] = @intCast(i + 1);
             for (slots) |*slot| if (slot.* != 0) {
                 _ = sorted.append(m, list.items()[slot.* - 1].property);
@@ -4320,110 +5173,89 @@ pub const Cascade = struct {
             }.less);
             for (list.items()) |e| _ = sorted.append(m, e.property);
         }
-        return c.keepGroup(map, h, sorted.items());
+        return w.keepGroup(map, h, sorted.items());
     }
 
     /// A map's group made of its properties in order, kept with it.
-    fn keepGroup(c: *Cascade, map: *const CustomMap, h: u64, in_order: []const css.CustomProperty) Error!*const css.Custom {
-        const m = c.memory;
-        const values = c.arena.memory();
-        const items = try c.kept.listOf(css.CustomProperty).intern(c.kept.table, values, in_order);
-        const group = try c.groups.custom.intern(m, values, &.{
+    fn keepGroup(w: *Walk, map: *const CustomMap, h: u64, in_order: []const css.CustomProperty) Error!*const css.Custom {
+        const values = w.arena.memory();
+        const items = try w.cascade.kept.listOf(css.CustomProperty).intern(w.cascade.kept.table, w.cascade.lock, values, in_order);
+        const group = try w.cascade.groups.custom.intern(w.cascade.tables, w.cascade.lock, values, &w.lasts.custom, &.{
             .count = @intCast(items.len),
             .properties = if (items.len == 0) null else items.ptr,
         });
+        // Not kept where a custom property's name was missed (`missed`,
+        // 1.30): made of names not numbered, no other element takes it.
+        if (w.missed) return group;
         if (map == &empty_customs) {
-            c.empty_group = group;
+            w.cascade.empty_group = group;
         } else {
             @constCast(map).group = group;
-            try c.custom_groups.put(m, h, map);
+            try w.cascade.custom_groups.put(w.cascade.tables, w.cascade.lock, h, map);
+            try w.keepMap(map);
         }
         return group;
     }
 
-    /// A custom property and its name's place among all the names.
-    const Ranked = struct { rank: u32, property: css.CustomProperty };
+    /// A map whose group is made now kept to be taken again, while
+    /// several walks style: then only now, whole, as no task writes it
+    /// any more (`customProperties`).
+    fn keepMap(w: *Walk, map: *const CustomMap) Error!void {
+        if (w.cascade.lock == null or map.parent == null) return;
+        try w.cascade.custom_maps.put(w.cascade.tables, w.cascade.lock, map);
+    }
 
     /// A custom property's name as the styles keep it.
-    fn keptName(c: *Cascade, number: u32) Error![*:0]const u8 {
-        while (c.kept_names.len <= number) if (!c.kept_names.append(c.memory, null)) return error.OutOfMemory;
-        const slot = &c.kept_names.items()[number];
+    fn keptName(w: *Walk, number: u32) Error![*:0]const u8 {
+        if (w.cascade.lock != null and number >= w.cascade.kept_names.len) {
+            // Kept before several walks style (`Ahead.freeze`).
+            w.missed = true;
+            return "";
+        }
+        while (w.cascade.kept_names.len <= number) if (!w.cascade.kept_names.append(w.memory, null)) return error.OutOfMemory;
+        const slot = &w.cascade.kept_names.items()[number];
         if (slot.*) |name| return name;
-        const name = try c.kept.strings.intern(c.kept.table, c.arena.memory(), c.names.nameOf(number));
+        const name = try w.cascade.kept.strings.intern(w.cascade.kept.table, w.cascade.lock, w.arena.memory(), w.cascade.names.nameOf(number));
         slot.* = name;
         return name;
     }
 
-    /// The custom properties' names put in the order of their text:
-    /// those named since it was last done sorted, and merged with the
-    /// others.
-    fn rankNames(c: *Cascade) Error!void {
-        const m = c.memory;
-        const count = c.names.list.len;
-        const ranked = c.name_order.len;
-        if (ranked == count) return;
-        if (!c.name_order.reserve(m, count - ranked) or !c.name_ranks.reserve(m, count - ranked)) return error.OutOfMemory;
-        for (ranked..count) |n| _ = c.name_order.append(m, @intCast(n));
-        c.name_ranks.len = count;
-        const order = c.name_order.items();
-        const Less = struct {
-            fn less(names: *const custom.Names, a: u32, b: u32) bool {
-                return std.mem.lessThan(u8, names.nameOf(a), names.nameOf(b));
-            }
-        };
-        const names: *const custom.Names = &c.names;
-        m.sort(u32, order[ranked..], names, Less.less);
-        if (ranked > 0) {
-            // No two names are alike.
-            const merged = m.alloc(u32, count) orelse return error.OutOfMemory;
-            defer m.free(u32, merged);
-            var i: usize = 0;
-            var j: usize = ranked;
-            for (merged) |*slot| {
-                if (j == count or (i < ranked and Less.less(names, order[i], order[j]))) {
-                    slot.* = order[i];
-                    i += 1;
-                } else {
-                    slot.* = order[j];
-                    j += 1;
-                }
-            }
-            @memcpy(order, merged);
-        }
-        for (order, 0..) |n, rank| c.name_ranks.items()[n] = @intCast(rank);
-    }
-
     /// A registered property's initial value as it computes: the same on
     /// every element, as it may need nothing of one, so worked out once.
-    fn initialOf(c: *Cascade, number: u32) Error!?custom.Value {
-        const r = c.registeredOf(number) orelse return null;
+    fn initialOf(w: *Walk, number: u32) Error!?custom.Value {
+        const r = w.cascade.registeredOf(number) orelse return null;
         const initial = r.initial orelse return null;
         if (r.registration.syntax.universal) return initial;
-        if (number < c.initials.len) if (c.initials.items()[number]) |v| return v;
+        if (number < w.cascade.initials.len) if (w.cascade.initials.items()[number]) |v| return v;
+        if (w.cascade.lock != null) {
+            // Worked out before several walks style (`Ahead.freeze`).
+            w.missed = true;
+            return initial;
+        }
         var context = computed.Context{
-            .memory = c.arena.memory(),
-            .medium = c.settings.font_size,
-            .monospace = c.settings.monospace_size,
-            .quirks = c.settings.quirks,
-            .viewport = .{ c.settings.width, c.settings.height },
-            .dark = c.settings.dark,
-            .palette = c.settings.palette,
-            .kept = &c.kept,
+            .memory = w.arena.memory(),
+            .medium = w.cascade.settings.font_size,
+            .monospace = w.cascade.settings.monospace_size,
+            .quirks = w.cascade.settings.quirks,
+            .viewport = .{ w.cascade.settings.width, w.cascade.settings.height },
+            .dark = w.cascade.settings.dark,
+            .palette = w.cascade.settings.palette,
+            .kept = &w.cascade.kept,
         };
         var b = computed.Builder.init(&context);
-        const text = (try c.registeredValue(r.registration, initial.text, &b)) orelse initial.text;
-        const value = try custom.valueOf(c.memory, text);
-        while (c.initials.len <= number) if (!c.initials.append(c.memory, null)) return error.OutOfMemory;
-        c.initials.items()[number] = value;
+        const text = (try w.registeredValue(r.registration, initial.text, &b)) orelse initial.text;
+        const value = try custom.valueOf(w.memory, text);
+        while (w.cascade.initials.len <= number) if (!w.cascade.initials.append(w.memory, null)) return error.OutOfMemory;
+        w.cascade.initials.items()[number] = value;
         return value;
     }
 
     /// A registered property's value: null when its syntax does not take
     /// it; with an element's builder, as the syntax computes it (kept
     /// with the styles), else as it is.
-    fn registeredValue(c: *Cascade, registration: *const custom.Registration, text: []const u8, builder: ?*computed.Builder) Error!?[]const u8 {
+    fn registeredValue(w: *Walk, registration: *const custom.Registration, text: []const u8, builder: ?*computed.Builder) Error!?[]const u8 {
         if (registration.syntax.universal) return text;
-        const m = c.memory;
+        const m = w.memory;
         var values = try syntax.read(m, text, .{});
         defer values.deinit(m);
         var store: grammar.Store = .{};
@@ -4435,7 +5267,7 @@ pub const Cascade = struct {
         // does not fit.
         var size = text.len * 4 + 64;
         while (true) : (size *= 2) {
-            const buffer = c.arena.memory().alloc(u8, size) orelse return error.OutOfMemory;
+            const buffer = w.arena.memory().alloc(u8, size) orelse return error.OutOfMemory;
             var out = std.Io.Writer.fixed(buffer);
             computed.registeredText(b, source, &out) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -4450,18 +5282,31 @@ pub const Cascade = struct {
 
     /// A pseudo-element of the element entered last; null when it makes
     /// none.
-    pub fn stylePseudo(c: *Cascade, pseudo: css.Pseudo) Error!?*const css.Style {
-        if (c.depth == 0 or c.settings.mark_walk) return null;
-        const level = &c.levels.items()[c.depth - 1];
+    pub fn stylePseudo(w: *Walk, pseudo: css.Pseudo) Error!?*const css.Style {
+        if (w.depth == 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering) return null;
+        const level = &w.levels.items()[w.depth - 1];
         const code: u8 = @intCast(@intFromEnum(pseudo) + 1);
+        if (level.answer) |a| if (w.last_given != null and a.knows(code)) {
+            const answered = a.pseudoOf(code);
+            if (!w.cascade.ahead.check) return answered;
+            const fresh = try w.pseudoMatched(level, pseudo, code);
+            w.cascade.ahead.compare(answered, fresh);
+            return fresh;
+        };
+        return w.pseudoMatched(level, pseudo, code);
+    }
+
+    /// `stylePseudo` worked out from the element's rules.
+    fn pseudoMatched(w: *Walk, level: *const Level, pseudo: css.Pseudo, code: u8) Error!?*const css.Style {
+        try w.ensureMatched();
         var any = false;
-        for (c.pseudo_matched.items()) |found| {
+        for (w.pseudo_matched.items()) |found| {
             if (found.pseudo == code) any = true;
         }
         if (!any and (pseudo == .before or pseudo == .after)) return null;
         // Its parent is its element.
         const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark };
-        return c.styleOf(null, level.element, &as_parent, c.pseudo_matched.items(), code);
+        return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
     }
 
     /// The element entered last styled again (`pseudo` null), its
@@ -4479,37 +5324,56 @@ pub const Cascade = struct {
     /// no rule names that pseudo-element - `::before` and `::after` with
     /// no content, as `stylePseudo` has them -; for the element itself
     /// once another has been left since it was entered.
-    pub fn styleOver(c: *Cascade, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
-        if (c.depth == 0 or c.settings.mark_walk or up >= c.depth) return null;
-        const last = &c.levels.items()[c.depth - 1];
+    pub fn styleOver(w: *Walk, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
+        if (w.depth == 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering or up >= w.depth) return null;
+        const last = &w.levels.items()[w.depth - 1];
+        // A pseudo-element over the element's own style: as it was styled
+        // ahead.
+        if (last.answer) |a| if (w.last_given != null and up == 0 and parent == last.style) if (pseudo) |which| {
+            if (a.over(which)) |answered| {
+                if (!w.cascade.ahead.check) return answered;
+                const fresh = try w.overMatched(last, pseudo, up, parent);
+                w.cascade.ahead.compare(answered, fresh);
+                return fresh;
+            }
+        };
+        return w.overMatched(last, pseudo, up, parent);
+    }
+
+    /// `styleOver` worked out from the rules.
+    fn overMatched(w: *Walk, last: *const Level, pseudo: ?css.Pseudo, up: usize, parent: *const css.Style) Error!?*const css.Style {
+        if (up == 0) if (pseudo) |p| switch (p) {
+            .before, .after, .selection, .target_text => try w.ensureMatched(),
+            else => {},
+        } else try w.ensureMatched();
         const which = pseudo orelse {
             if (up != 0) return null;
-            const given = c.last_given orelse return null;
+            const given = w.last_given orelse return null;
             // Its starting style (1.17): none where no rule under
             // `@starting-style` holds for it - its style would be the
             // one it has.
             if (given.flags.starting_style) {
-                const any = for (c.matched.items()) |found| {
+                const any = for (w.matched.items()) |found| {
                     if (found.starting) break true;
                 } else false;
                 if (!any) return null;
             }
             // Its custom properties are still its parent's: no property
             // of the first line is one.
-            const shadow = c.shadowAt(c.depth - 1);
-            const customs: *const CustomMap = if (shadow != null and shadow.?.base == c.depth - 1)
+            const shadow = w.shadowAt(w.depth - 1);
+            const customs: *const CustomMap = if (shadow != null and shadow.?.base == w.depth - 1)
                 shadow.?.customs
-            else if (c.depth >= 2)
-                c.levels.items()[c.depth - 2].customs
+            else if (w.depth >= 2)
+                w.levels.items()[w.depth - 2].customs
             else
                 &empty_customs;
             const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark };
-            return c.styleOf(given, last.element, &over, c.matched.items(), 0);
+            return w.styleOf(given, last.element, &over, w.matched.items(), 0);
         };
         if (which == .before or which == .after) {
             if (up != 0) return null;
             const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
-            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
+            return w.styleOf(null, last.element, &over, w.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
         }
         // The highlights: what is marked, and a fragment's text found
         // (`::target-text`, since 1.11).
@@ -4517,15 +5381,15 @@ pub const Cascade = struct {
             if (up != 0) return null;
             const code: u8 = @intCast(@intFromEnum(which) + 1);
             var named = false;
-            for (c.pseudo_matched.items()) |found| {
+            for (w.pseudo_matched.items()) |found| {
                 if (found.pseudo == code) named = true;
             }
             if (!named) return null;
             const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
-            return c.styleOf(null, last.element, &over, c.pseudo_matched.items(), code);
+            return w.styleOf(null, last.element, &over, w.pseudo_matched.items(), code);
         }
         if (which != .first_line and which != .first_letter) return null;
-        const level = &c.levels.items()[c.depth - 1 - up];
+        const level = &w.levels.items()[w.depth - 1 - up];
         const code: u8 = @intCast(@intFromEnum(which) + 1);
         var any = false;
         for (level.firsts.items()) |found| {
@@ -4535,17 +5399,7 @@ pub const Cascade = struct {
         // It is inside the element entered last, whose custom
         // properties it sees.
         const over = Level{ .element = level.element, .style = parent, .customs = last.customs, .mark = last.mark };
-        return c.styleOf(null, level.element, &over, level.firsts.items(), code);
-    }
-
-    /// The groups and styles made so far: how many of each, to measure
-    /// the sharing.
-    pub fn counts(c: *const Cascade) struct { styles: usize, groups: usize } {
-        var groups: usize = 0;
-        inline for (@typeInfo(Groups).@"struct".fields) |f| {
-            if (!std.mem.eql(u8, f.name, "style")) groups += @field(c.groups, f.name).count;
-        }
-        return .{ .styles = c.groups.style.count, .groups = groups };
+        return w.styleOf(null, level.element, &over, level.firsts.items(), code);
     }
 };
 
@@ -4574,7 +5428,7 @@ const Pending = struct {
 
 /// The element's custom properties worked out, each when first needed.
 const CustomWork = struct {
-    cascade: *Cascade,
+    walk: *Walk,
     /// The element's own, by number; the others it names are its
     /// parent's.
     list: []Pending,
@@ -4625,7 +5479,7 @@ const CustomWork = struct {
             return null;
         }
         entry.state = .working;
-        const c = w.cascade;
+        const c = w.walk;
         // Its own room: a value it names is worked out in the next. The
         // first few are kept from one value to the next, a deeper one
         // given back at once (`kept_rooms`).
@@ -4650,7 +5504,7 @@ const CustomWork = struct {
         var value = try custom.valueIn(c.memory, room, kept);
         // A registered property takes only what its syntax allows, and
         // computes as it says.
-        if (c.registeredOf(entry.number)) |r| {
+        if (c.cascade.registeredOf(entry.number)) |r| {
             const text = (try c.registeredValue(r.registration, kept, w.builder)) orelse {
                 entry.state = .invalid;
                 return try w.invalidValue(entry.number);
@@ -4665,8 +5519,8 @@ const CustomWork = struct {
     /// What a property invalid at computed-value time is: unregistered,
     /// none; registered, inherited or initial.
     fn invalidValue(w: *CustomWork, number: u32) Error!?custom.Value {
-        const r = w.cascade.registeredOf(number) orelse return null;
-        const value = if (r.registration.inherits) w.parent.find(number) orelse try w.cascade.initialOf(number) else try w.cascade.initialOf(number);
+        const r = w.walk.cascade.registeredOf(number) orelse return null;
+        const value = if (r.registration.inherits) w.parent.find(number) orelse try w.walk.initialOf(number) else try w.walk.initialOf(number);
         if (w.indexOf(number)) |i| {
             if (value) |v| {
                 w.list[i].value = v;
@@ -4678,18 +5532,18 @@ const CustomWork = struct {
 
     fn variable(context: *anyopaque, name: []const u8, depth: u32) Error!?custom.Value {
         const w: *CustomWork = @ptrCast(@alignCast(context));
-        const c = w.cascade;
+        const c = w.walk.cascade;
         const number = c.names.find(name) orelse return null;
         if (w.indexOf(number)) |i| {
             if (w.list[i].state != .absent) return w.resolve(@intCast(i), depth + 1);
-            return c.initialOf(number);
+            return w.walk.initialOf(number);
         }
         // The parent's, where it inherits.
         if (w.parent.find(number)) |value| {
             const r = c.registeredOf(number);
             if (r == null or r.?.registration.inherits) return value;
         }
-        return c.initialOf(number);
+        return w.walk.initialOf(number);
     }
 };
 
@@ -4727,7 +5581,7 @@ const Substituted = struct {
 /// What var() names once the element's custom properties are worked
 /// out: its map, then a registration's initial value.
 const MapResolver = struct {
-    cascade: *Cascade,
+    walk: *Walk,
     map: *const CustomMap,
 
     fn resolver(r: *MapResolver) custom.Resolver {
@@ -4737,9 +5591,9 @@ const MapResolver = struct {
     fn variable(context: *anyopaque, name: []const u8, depth: u32) Error!?custom.Value {
         _ = depth;
         const r: *MapResolver = @ptrCast(@alignCast(context));
-        const number = r.cascade.names.find(name) orelse return null;
+        const number = r.walk.cascade.names.find(name) orelse return null;
         if (r.map.find(number)) |v| return v;
-        return r.cascade.initialOf(number);
+        return r.walk.initialOf(number);
     }
 };
 
@@ -4882,7 +5736,500 @@ pub fn disposeSelector(standalone: *Standalone) void {
     m.destroy(Standalone, standalone);
 }
 
+// --- styled ahead, on several cores (1.30) ---------------------------------------------
+
+/// Where `Walk.matched_at` says no level's rules are matched.
+const unmatched = std.math.maxInt(usize);
+
+/// How many walks style for a cascade at once at most, its caller's
+/// among them (`Settings.workers`).
+pub const most_workers = 32;
+
+/// The fewest elements gathered for each walk `styleAheadAsked` styles
+/// with: a helper takes about a millisecond to begin to style on the
+/// host - its caches filled with the sheets' rules -, about what one
+/// task styles 250 elements in where the cascade's tables know most of
+/// their styles, and must have more than that to style for anything to
+/// be saved.
+pub const ahead_per_walk = 256;
+
+const pseudo_count = @typeInfo(css.Pseudo).@"enum".fields.len;
+
+/// The pseudo-elements styled ahead with each element where the caller
+/// names none (`CSSA_Pseudos`): `::before`, `::after` and `::marker`.
+pub const default_pseudos: u32 = 1 << css.CSSPE_BEFORE | 1 << css.CSSPE_AFTER | 1 << css.CSSPE_MARKER;
+
+/// What runs the helpers of a cascade that styles ahead: exec's workers
+/// in the library (`PostWork`), the host's threads in a test or a tool
+/// (`threads.zig`).
+pub const Helpers = struct {
+    context: ?*anyopaque = null,
+    /// How many tasks may run at once (exec's `CoreCount()`): the most
+    /// walks `Settings.workers` is taken for.
+    cores: u32 = 1,
+    /// `count` helpers started, each calling `run(arg)` once on a task
+    /// of its own: how many were.
+    startFn: *const fn (context: ?*anyopaque, count: u32, run: *const fn (arg: *anyopaque) void, arg: *anyopaque) u32,
+    /// Returns once every helper started has returned from `run`.
+    waitFn: *const fn (context: ?*anyopaque) void,
+    /// The memory helper `index` (from 1) styles in, one task's: kept by
+    /// the caller for the next call; null without it.
+    memoryFn: *const fn (context: ?*anyopaque, index: u32) ?Memory,
+    /// What the kept tables are added to under while the helpers run.
+    lock: intern.Lock,
+};
+
+/// A gathered element's element as the walk after `styleAhead` takes
+/// it: its place, flags and sizes as it was gathered, its declarations,
+/// transitions and times as the caller hands them now.
+fn mergedOf(n: *const Gathered.Node, given: *const css.Element) css.Element {
+    var e = n.given;
+    e.style = given.style;
+    e.hints = given.hints;
+    e.transitions = given.transitions;
+    e.time = given.time;
+    e.animation_time_count = given.animation_time_count;
+    e.animation_times = given.animation_times;
+    e.flags.starting_style = given.flags.starting_style;
+    return e;
+}
+
+/// What was styled ahead for a gathered element.
+const Answer = struct {
+    /// Set - last, with release - once the rest is.
+    done: u32 = 0,
+    style: ?*const css.Style = null,
+    customs: *const CustomMap = &empty_customs,
+    /// The pseudo-elements its rules name, by code (`1 << code`).
+    named: u32 = 0,
+    /// Those whose `stylePseudo` is known, by code.
+    known: u32 = 0,
+    /// Their styles, by `css.Pseudo`; null where none is not null.
+    pseudos: ?*const [pseudo_count]?*const css.Style = null,
+    /// The rules of its `::first-line` and `::first-letter`.
+    firsts: []const Matched = &.{},
+
+    fn bit(code: u8) u32 {
+        return @as(u32, 1) << @intCast(code);
+    }
+
+    fn knows(a: *const Answer, code: u8) bool {
+        return a.known & bit(code) != 0;
+    }
+
+    fn pseudoOf(a: *const Answer, code: u8) ?*const css.Style {
+        const list = a.pseudos orelse return null;
+        return list[code - 1];
+    }
+
+    /// `styleOver` of a pseudo-element over the element's own style,
+    /// where it is known: `stylePseudo`'s where a rule names it, null
+    /// where none does or it is one `styleOver` gives none of. Null where
+    /// it is not known.
+    fn over(a: *const Answer, which: css.Pseudo) ??*const css.Style {
+        const code: u8 = @intCast(@intFromEnum(which) + 1);
+        switch (which) {
+            .before, .after => {},
+            .selection, .target_text, .first_line, .first_letter => if (a.named & bit(code) == 0) return @as(?*const css.Style, null),
+            else => return @as(?*const css.Style, null),
+        }
+        if (!a.knows(code)) return null;
+        return a.pseudoOf(code);
+    }
+};
+
+/// The elements a walk that gathers saw (`Cascade.gather`), in its
+/// order: each kept, with the element as it was handed and where it
+/// stands; and the walk's steps, for the helpers to walk them again.
+const Gathered = struct {
+    const Node = struct {
+        /// Its strings copied: what the selectors of every walk see.
+        kept: *element.Element,
+        /// As the caller handed it; its strings are not read.
+        given: css.Element,
+        /// Its enter in `events`, and the event after its leave.
+        event: u32,
+        end: u32 = 0,
+        /// The node it was entered in; `none` at the top of the document
+        /// or of a shadow tree.
+        parent: u32,
+        /// Its place among its parent's kids, or the top elements'.
+        slot: u32 = 0,
+        /// Its kids: `kids[first_kid..][0..kid_count]`.
+        first_kid: u32 = 0,
+        kid_count: u32 = 0,
+        /// The elements of its subtree, itself among them.
+        size: u32 = 1,
+        depth: u32,
+        in_shadow: bool,
+        /// In no shadow tree, with none entered among its children: its
+        /// children may be styled by other walks.
+        plain: bool,
+    };
+
+    const Kind = enum(u8) { enter, leave, enter_shadow, leave_shadow };
+    const Event = struct { kind: Kind, at: u32 };
+
+    nodes: List(Node) = .{},
+    answers: List(Answer) = .{},
+    events: List(Event) = .{},
+    /// The styles shadow trees were entered with (`enter_shadow`'s).
+    hosts: List(?*const css.Style) = .{},
+    /// The nodes by `css.Element.order`; `none` where none is.
+    by_order: List(u32) = .{},
+    /// The node open at each depth of the walk; `none` where none is.
+    open: List(u32) = .{},
+    kids: List(u32) = .{},
+    /// The document's top elements: the kids of no node.
+    tops: List(u32) = .{},
+    /// Where the elements are kept.
+    stack: Stack,
+    /// No shadow tree was entered at the top: the top elements may be
+    /// styled by several walks.
+    top_plain: bool = true,
+    /// An element or a shadow tree could not be gathered: nothing is
+    /// styled ahead.
+    broken: bool = false,
+    /// How many elements were gathered before the room was given back
+    /// (`release`).
+    expect: usize = 0,
+
+    fn deinit(g: *Gathered, m: Memory) void {
+        g.nodes.deinit(m);
+        g.answers.deinit(m);
+        g.events.deinit(m);
+        g.hosts.deinit(m);
+        g.by_order.deinit(m);
+        g.open.deinit(m);
+        g.kids.deinit(m);
+        g.tops.deinit(m);
+        g.stack.deinit();
+    }
+
+    /// Every list's room given back and the stack's, as many elements as
+    /// were gathered remembered.
+    fn release(g: *Gathered, m: Memory) void {
+        const expect = if (g.nodes.len > 0) g.nodes.len else g.expect;
+        const backing = g.stack.backing;
+        g.deinit(m);
+        g.* = .{ .stack = .{ .backing = backing }, .expect = expect };
+    }
+
+    /// Room for as many elements as were gathered last, taken at once
+    /// and no more, rather than grown to by doubling; without it, grown
+    /// to as before.
+    fn reserveExpected(g: *Gathered, m: Memory) void {
+        if (g.expect == 0) return;
+        _ = g.nodes.reserveExact(m, g.expect);
+        _ = g.answers.reserveExact(m, g.expect);
+        _ = g.events.reserveExact(m, g.expect * 2);
+        _ = g.by_order.reserveExact(m, g.expect);
+    }
+
+    fn clear(g: *Gathered) void {
+        g.nodes.clear();
+        g.answers.clear();
+        g.events.clear();
+        g.hosts.clear();
+        g.by_order.clear();
+        g.open.clear();
+        g.kids.clear();
+        g.tops.clear();
+        g.stack.release(.{ .chunk = 0, .used = 0 });
+        g.top_plain = true;
+        g.broken = false;
+    }
+
+    /// The event recorded, where there is room for it; else nothing is
+    /// styled ahead.
+    fn record(g: *Gathered, m: Memory, kind: Kind, at: u32) void {
+        if (!g.events.append(m, .{ .kind = kind, .at = at })) g.broken = true;
+    }
+
+    /// The kids of each node and the top elements listed, once the walk
+    /// is over.
+    fn finish(g: *Gathered, m: Memory) bool {
+        const nodes = g.nodes.items();
+        g.kids.clear();
+        g.tops.clear();
+        if (!g.kids.reserve(m, nodes.len) or !g.tops.reserve(m, nodes.len)) return false;
+        for (nodes) |*n| n.kid_count = 0;
+        for (nodes) |*n| {
+            if (n.parent != none) {
+                nodes[n.parent].kid_count += 1;
+            } else if (n.depth == 0 and !n.in_shadow) {
+                n.slot = @intCast(g.tops.len);
+                _ = g.tops.append(m, @intCast(n - nodes.ptr));
+            }
+        }
+        var first: u32 = 0;
+        for (nodes) |*n| {
+            n.first_kid = first;
+            first += n.kid_count;
+            n.kid_count = 0;
+        }
+        g.kids.len = first;
+        const kids = g.kids.items();
+        for (nodes, 0..) |*n, i| {
+            if (n.parent == none) continue;
+            const p = &nodes[n.parent];
+            n.slot = p.kid_count;
+            kids[p.first_kid + p.kid_count] = @intCast(i);
+            p.kid_count += 1;
+        }
+        return true;
+    }
+
+    fn kidsOf(g: *const Gathered, n: u32) []const u32 {
+        if (n == none) return g.tops.items();
+        const node = &g.nodes.items()[n];
+        return g.kids.items()[node.first_kid..][0..node.kid_count];
+    }
+};
+
+/// The font hook as the walks that style ahead ask it: answered on the
+/// caller's task alone, one call at a time - a helper asks the caller
+/// and waits -, each font's measures once.
+const FontDesk = struct {
+    real: ?*const css.FontHook = null,
+    /// The caller's walk's hook, and the helpers'.
+    here: css.FontHook = .{ .function = askHere },
+    helper: css.FontHook = .{ .function = askCaller },
+    /// The measures asked so far, the last first: read without a lock.
+    known: ?*Known = null,
+    /// What the helpers ask, under the lock.
+    asked: ?*Request = null,
+    waiting: u32 = 0,
+    lock: ?*const intern.Lock = null,
+    table: ?Memory = null,
+
+    const Known = struct {
+        font: css.Font,
+        size: f32,
+        metrics: css.FontMetrics,
+        ok: bool,
+        next: ?*Known,
+    };
+
+    const Request = struct {
+        font: *const css.Font,
+        size: f32,
+        metrics: css.FontMetrics = .{},
+        ok: bool = false,
+        done: u32 = 0,
+        next: ?*Request = null,
+    };
+
+    fn forget(d: *FontDesk) void {
+        var at = d.known;
+        while (at) |k| {
+            at = k.next;
+            d.table.?.destroy(Known, k);
+        }
+        d.known = null;
+    }
+
+    fn find(d: *const FontDesk, font: *const css.Font, size: f32) ?*const Known {
+        var at = @atomicLoad(?*Known, &d.known, .acquire);
+        while (at) |k| : (at = k.next) {
+            if (k.size == size and intern.equal(css.Font, &k.font, font)) return k;
+        }
+        return null;
+    }
+
+    /// The real hook asked, its answer kept.
+    fn answer(d: *FontDesk, font: *const css.Font, size: f32, metrics: *css.FontMetrics) bool {
+        if (d.find(font, size)) |k| {
+            metrics.* = k.metrics;
+            return k.ok;
+        }
+        const real = d.real orelse return false;
+        var got = metrics.*;
+        const ok = real.function(real, font, size, &got);
+        metrics.* = got;
+        const k = d.table.?.create(Known) orelse return ok;
+        k.* = .{ .font = font.*, .size = size, .metrics = got, .ok = ok, .next = null };
+        const lock = d.lock.?;
+        lock.acquire();
+        k.next = d.known;
+        @atomicStore(?*Known, &d.known, k, .release);
+        lock.release();
+        return ok;
+    }
+
+    fn askHere(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        const d: *FontDesk = @constCast(@fieldParentPtr("here", hook));
+        return d.answer(font, size, metrics);
+    }
+
+    fn askCaller(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+        const d: *FontDesk = @constCast(@fieldParentPtr("helper", hook));
+        if (d.find(font, size)) |k| {
+            metrics.* = k.metrics;
+            return k.ok;
+        }
+        var request = Request{ .font = font, .size = size, .metrics = metrics.* };
+        const lock = d.lock.?;
+        lock.acquire();
+        request.next = d.asked;
+        d.asked = &request;
+        _ = @atomicRmw(u32, &d.waiting, .Add, 1, .release);
+        lock.release();
+        while (@atomicLoad(u32, &request.done, .acquire) == 0) std.atomic.spinLoopHint();
+        metrics.* = request.metrics;
+        return request.ok;
+    }
+
+    /// What the helpers asked answered: on the caller's task.
+    fn serve(d: *FontDesk) void {
+        if (@atomicLoad(u32, &d.waiting, .acquire) == 0) return;
+        const lock = d.lock.?;
+        lock.acquire();
+        var at = d.asked;
+        d.asked = null;
+        lock.release();
+        while (at) |r| {
+            at = r.next;
+            r.ok = d.answer(r.font, r.size, &r.metrics);
+            _ = @atomicRmw(u32, &d.waiting, .Sub, 1, .monotonic);
+            @atomicStore(u32, &r.done, 1, .release);
+        }
+    }
+};
+
+/// Some of a node's kids, and the elements below them, for a walk to
+/// style: the walk opens the way down to `parent` as it was styled, its
+/// kids before `first` the siblings before, and walks `events[from..to]`.
+const Job = struct { parent: u32, first: u32, from: u32, to: u32 };
+
+/// A helper's walk, kept by the cascade for the next `styleAhead`.
+const Worker = struct {
+    arena: intern.Arena,
+    walk: Walk,
+};
+
+/// What `styleAhead` works with (1.30): the elements gathered, what was
+/// styled ahead for them, and the queue the walks take their work from.
+pub const Ahead = struct {
+    gathered: Gathered,
+    /// A walk that gathers is open: `enter` keeps the elements.
+    gathering: bool = false,
+    /// The walk after `styleAhead`: `enter` answers what was styled
+    /// ahead.
+    answering: bool = false,
+    /// Every element answered is styled again in the walk and held
+    /// against what was styled ahead, which is answered nowhere (a test
+    /// aid, as `Cascade.shortcuts`).
+    check: bool = false,
+    /// How many answers were held against the walk's, and how many were
+    /// not the same.
+    checked: usize = 0,
+    mismatches: usize = 0,
+    /// The queue's jobs, room for every one made before the walks begin.
+    jobs: List(Job) = .{},
+    queue: Queue = .{},
+    /// The walks styling, the caller's among them.
+    walks: u32 = 1,
+    /// The elements styled.
+    styled: u32 = 0,
+    /// A node with more elements below it than this hands its kids out
+    /// to the queue.
+    grain: u32 = std.math.maxInt(u32),
+    /// The pseudo-elements styled with each element (`CSSA_Pseudos`).
+    pseudos: u32 = default_pseudos,
+    /// The document's root's style the walk would have had at its
+    /// beginning.
+    root_style: ?*const css.Style = null,
+    lock: ?intern.Lock = null,
+    spin: intern.SpinLock = .{},
+    desk: FontDesk = .{},
+
+    /// What the walks write as they take jobs and push them, on cache
+    /// lines of its own: a walk waiting for a job reads `next` and `len`
+    /// over and over, without the lock, and its reads must not take the
+    /// lines from the walks that style.
+    const Queue = extern struct {
+        apart: [64]u8 = @splat(0),
+        /// The next job taken, and how many were pushed: changed under
+        /// the lock.
+        next: usize = 0,
+        len: usize = 0,
+        /// The jobs not done yet.
+        pending: u32 = 0,
+        /// The helpers that have taken a walk.
+        joined: u32 = 0,
+        apart_too: [64]u8 = @splat(0),
+    };
+
+    /// The node of an element the walk after `styleAhead` is handed.
+    fn nodeOf(a: *const Ahead, order: u32) ?u32 {
+        if (!a.answering) return null;
+        const list = a.gathered.by_order.items();
+        if (order >= list.len) return null;
+        const n = list[order];
+        return if (n == none) null else n;
+    }
+
+    fn compare(a: *Ahead, answered: ?*const css.Style, fresh: ?*const css.Style) void {
+        a.checked += 1;
+        if (answered != fresh) a.mismatches += 1;
+    }
+
+    /// The next job, null where none is queued: whether one is, read
+    /// first without the lock, so that a walk that waits for one does
+    /// not hold up those that push.
+    fn take(a: *Ahead) ?Job {
+        const q = &a.queue;
+        if (@atomicLoad(usize, &q.next, .monotonic) >= @atomicLoad(usize, &q.len, .acquire)) return null;
+        const lock = &a.lock.?;
+        lock.acquire();
+        defer lock.release();
+        if (q.next == q.len) return null;
+        const job = a.jobs.room[q.next];
+        @atomicStore(usize, &q.next, q.next + 1, .monotonic);
+        return job;
+    }
+
+    /// A job queued, under the lock: the room for every one was made
+    /// before the walks began.
+    fn pushLocked(a: *Ahead, job: Job) void {
+        const q = &a.queue;
+        a.jobs.room[q.len] = job;
+        _ = @atomicRmw(u32, &q.pending, .Add, 1, .monotonic);
+        @atomicStore(usize, &q.len, q.len + 1, .release);
+    }
+
+    fn push(a: *Ahead, job: Job) void {
+        const lock = &a.lock.?;
+        lock.acquire();
+        defer lock.release();
+        a.pushLocked(job);
+    }
+
+    /// The kids of `parent` from `first` to `last` handed out in jobs of
+    /// about `grain` elements each.
+    fn pushKids(a: *Ahead, parent: u32, first: usize, last: usize) void {
+        if (first >= last) return;
+        const g = &a.gathered;
+        const kids = g.kidsOf(parent);
+        const nodes = g.nodes.items();
+        const lock = &a.lock.?;
+        lock.acquire();
+        defer lock.release();
+        var start = first;
+        var size: u32 = 0;
+        for (first..last) |k| {
+            size += nodes[kids[k]].size;
+            if (size < a.grain and k + 1 < last) continue;
+            a.pushLocked(.{ .parent = parent, .first = @intCast(start), .from = nodes[kids[start]].event, .to = nodes[kids[k]].end });
+            start = k + 1;
+            size = 0;
+        }
+    }
+};
+
 test {
     _ = @import("tests/cascade.zig");
     _ = @import("tests/shared_styles.zig");
+    _ = @import("tests/styled_ahead.zig");
 }

@@ -13,6 +13,7 @@ const seam = @import("seam.zig");
 const paint = @import("paint.zig");
 const fx = @import("fx.zig");
 const box_mod = @import("box.zig");
+const Memory = @import("../memory.zig").Memory;
 
 const Item = paint.Item;
 const Box = box_mod.Box;
@@ -73,11 +74,15 @@ pub fn between(before: []const Item, before_fx: *const fx.Store, after: []const 
 /// layout's alone - as they were. A group that does something counts
 /// as far as it lands and as far as what it holds reaches unmoved: the
 /// other list may draw that without it. Where more are found than are
-/// kept, the lists are compared whole (`between`).
-pub fn ofBoxes(before: []const Item, before_fx: *const fx.Store, after: []const Item, after_fx: *const fx.Store, viewport: [4]i32, boxes: []*const Box) Changed {
-    std.mem.sort(*const Box, boxes, {}, lower);
+/// kept, or without the memory to keep them in, the lists are compared
+/// whole (`between`). What is found is kept in `memory`, not on the
+/// stack (since 1.57: 28 KB of it, a program's stack being 32).
+pub fn ofBoxes(memory: Memory, before: []const Item, before_fx: *const fx.Store, after: []const Item, after_fx: *const fx.Store, viewport: [4]i32, boxes: []*const Box) Changed {
+    std.sort.heap(*const Box, boxes, {}, lower);
     const set = Boxes{ .sorted = boxes };
-    var found = [2]Found{ .{}, .{} };
+    const room = memory.alloc(Seen, 2 * Found.most_found) orelse return between(before, before_fx, after, after_fx, viewport);
+    defer memory.free(Seen, room);
+    var found = [2]Found{ .{ .at = room[0..Found.most_found] }, .{ .at = room[Found.most_found..] } };
     if (!found[0].scan(before, before_fx, viewport, set) or !found[1].scan(after, after_fx, viewport, set))
         return between(before, before_fx, after, after_fx, viewport);
     const was = found[0].byBox();
@@ -208,9 +213,9 @@ fn splitFrom(box: *const Box, set: Boxes) bool {
     return false;
 }
 
-/// The items of a list the boxes of a set drew.
+/// The items of a list the boxes of a set drew, in room for `most_found`.
 const Found = struct {
-    at: [most_found]Seen = undefined,
+    at: []Seen,
     count: usize = 0,
 
     const most_found = 256;
@@ -237,10 +242,12 @@ const Found = struct {
         return true;
     }
 
-    /// Those found, box by box, each box's in the list's order.
+    /// Those found, box by box, each box's in the list's order: no two
+    /// alike, so sorted in place, not by `std.mem.sort` and the 28 KB of
+    /// them its block sort keeps on the stack.
     fn byBox(f: *Found) []const Seen {
         const all = f.at[0..f.count];
-        std.mem.sort(Seen, all, {}, Seen.earlier);
+        std.sort.heap(Seen, all, {}, Seen.earlier);
         return all;
     }
 };
@@ -259,7 +266,7 @@ pub const Owned = struct {
 /// The groups of their own `list` draws `boxes` in, into `out`; false
 /// where there are more than are kept.
 pub fn ownGroups(list: []const Item, store: *const fx.Store, viewport: [4]i32, boxes: []*const Box, out: *Owned) bool {
-    std.mem.sort(*const Box, boxes, {}, lower);
+    std.sort.heap(*const Box, boxes, {}, lower);
     const set = Boxes{ .sorted = boxes };
     var w = Walk{ .shifts = .{ .viewport = viewport }, .effects = store.effects.items() };
     out.count = 0;

@@ -111,6 +111,13 @@ pub const CSS_REVISION = 26;
 /// The first css.library that runs animations and transitions: the
 /// cascade reads `css.Element`'s times, and starts transitions.
 pub const TRANSITIONS_REVISION = 17;
+/// The first css.library that styles on several cores: a page's
+/// elements gathered (`GatherElement`) and styled ahead on its workers
+/// (`StyleAheadTagList`, `CSSA_Workers`); on one before it every element
+/// is styled in the walk.
+pub const AHEAD_REVISION = 30;
+/// The first exec that tells how many cores it runs on (`CoreCount`).
+pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
 pub const GRAPHICS_REVISION = 61;
 /// A picture made from the bytes the hook fetched (`DTST_MEMORY`).
@@ -260,6 +267,9 @@ pub const Held = struct {
     kept: [engine.page_paint.Layers.most_moving]Kept = @splat(.{}),
     /// What its texts measured in the faces it keeps (`measure`).
     measures: _measures.Measures = .{},
+    /// The fonts other than their faces' own its texts are drawn in, in
+    /// the faces it keeps (`fallbacksIn`, since 1.57).
+    fallbacks: _measures.Fallbacks = .{},
     /// The memory of its page in the engine: all it holds, given back
     /// with it (1.8).
     heap: heap_mod.Heap = undefined,
@@ -433,7 +443,21 @@ const styler_vtable = seam.Styler.VTable{
     .restart = restart,
     .startTransitions = startTransitions,
     .freeTransitions = freeTransitions,
+    .gather = gather,
+    .styleAhead = styleAhead,
 };
+
+/// How many tasks may style a page's cascade at once (`CSSA_Workers`):
+/// as many as the machine has cores, where css.library styles ahead on
+/// them and exec tells how many; else one, and nothing is gathered
+/// (`seam.Settings.workers`, since 1.57).
+pub fn workers(h: *const Held) u32 {
+    const sys = h.hb.sys_base;
+    const cb = h.cb;
+    if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < AHEAD_REVISION) return 1;
+    if (sys.lib().version == 1 and sys.lib().revision < EXEC_CORES_REVISION) return 1;
+    return @max(sys.CoreCount(), 1);
+}
 
 fn cssOf(context: *anyopaque) *CSSBase {
     const h: *Held = @ptrCast(@alignCast(context));
@@ -480,7 +504,7 @@ fn disposeDeclarations(context: *anyopaque, d: *css.Declarations) void {
 }
 
 /// A cascade's tags from what the page is styled for.
-fn cascadeTags(settings: *const seam.Settings, tags: *[11]utility.TagItem) void {
+fn cascadeTags(settings: *const seam.Settings, tags: *[12]utility.TagItem) void {
     tags.* = .{
         .{ .tag = css.CSSA_Width, .data = @intFromFloat(@max(0, settings.width)) },
         .{ .tag = css.CSSA_Height, .data = @intFromFloat(@max(0, settings.height)) },
@@ -492,12 +516,13 @@ fn cascadeTags(settings: *const seam.Settings, tags: *[11]utility.TagItem) void 
         if (settings.palette) |p| .{ .tag = css.CSSA_Palette, .data = @intFromPtr(p) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         if (settings.font_hook) |f| .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(f) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{ .tag = css.CSSA_ReducedMotion, .data = @intFromBool(settings.reduced_motion) },
+        if (settings.workers > 1) .{ .tag = css.CSSA_Workers, .data = settings.workers } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{},
     };
 }
 
 fn createCascade(context: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
-    var tags: [11]utility.TagItem = undefined;
+    var tags: [12]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     return cssOf(context).CreateCascadeTagList(&tags);
 }
@@ -535,7 +560,7 @@ fn leaveShadowTree(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveShadowTree(c);
 }
 fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
-    var tags: [11]utility.TagItem = undefined;
+    var tags: [12]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     cssOf(context).ResetCascade(c, &tags);
 }
@@ -576,6 +601,17 @@ fn startTransitions(context: *anyopaque, c: *css.Cascade, e: *css.Element, befor
 }
 fn freeTransitions(context: *anyopaque, c: *css.Cascade, t: *css.Transitions) void {
     cssOf(context).FreeTransitions(c, t);
+}
+/// css.library 1.30's: called only where `workers` gave more than one.
+fn gather(context: *anyopaque, c: *css.Cascade, e: *const css.Element) bool {
+    return cssOf(context).GatherElement(c, e);
+}
+fn styleAhead(context: *anyopaque, c: *css.Cascade, pseudos: u32) u32 {
+    const tags = [_]utility.TagItem{
+        .{ .tag = css.CSSA_Pseudos, .data = pseudos },
+        .{},
+    };
+    return cssOf(context).StyleAheadTagList(c, &tags);
 }
 
 // --- the system's look -------------------------------------------------------------
@@ -641,6 +677,7 @@ const fonts_vtable = seam.Fonts.VTable{
     .open = openFont,
     .close = closeFont,
     .width = widthOf,
+    .around = widthAround,
     .levels = levelsOf,
     .painted = painted,
     .column = columnOf,
@@ -648,6 +685,7 @@ const fonts_vtable = seam.Fonts.VTable{
     .glyph = glyphOf,
     .glyphBox = glyphBoxOf,
     .ink = inkIn,
+    .fallbacks = fallbacksIn,
 };
 
 /// The outline a formula in `face` is laid out by (1.53): its font's,
@@ -753,6 +791,95 @@ fn inkIn(context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, rea
         }
     }
     return found;
+}
+
+/// The fonts other than `font`'s own that `text` is drawn in, each
+/// one's line into `lines` (`seam.Fonts.VTable.fallbacks`, since 1.57):
+/// the font of each glyph `TextGlyphs` lays out for each run of it
+/// (`_runs.runs`) that is not the face's first font - the fallback
+/// graphics.library draws a cluster that font lacks in -, its ascent and
+/// descent the whole pixels its bitmaps' baseline and height make, as
+/// `openFace` measures a face's own font, and its outline's gap between
+/// lines; its `OS/2`'s line where that asks to be set so (`typoLine`).
+/// In a face the page keeps, what a text found kept (`Held.fallbacks`):
+/// asked of graphics once for each text, not on every layout.
+fn fallbacksIn(context: *anyopaque, font: *anyopaque, text: []const u8, lines: []seam.Fonts.Line) usize {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (face.none or text.len == 0 or text.len > std.math.maxInt(u32)) return 0;
+    const keyed = face.kept and text.len <= _measures.most_bytes;
+    if (keyed) {
+        if (h.fallbacks.get(face, text, .{}, 0)) |found| {
+            const n = @min(found.count, lines.len);
+            @memcpy(lines[0..n], found.lines[0..n]);
+            return n;
+        }
+    }
+    const count = fallbacksFound(h, face, text, lines);
+    if (keyed and count <= _measures.Found.most and count < lines.len) {
+        var found = _measures.Found{ .count = @intCast(count) };
+        @memcpy(found.lines[0..count], lines[0..count]);
+        h.fallbacks.put(_base.memoryOf(h.hb), face, text, .{}, 0, found);
+    }
+    return count;
+}
+
+/// `fallbacksIn` asked of graphics: each run's glyphs laid out.
+fn fallbacksFound(h: *Held, face: *const Face, text: []const u8, lines: []seam.Fonts.Line) usize {
+    const tb = h.tb orelse return 0;
+    const memory = _base.memoryOf(h.hb);
+    var room: [64]graphics.TextGlyph = undefined;
+    var seen: [8]*const graphics.TextFont = undefined;
+    var count: usize = 0;
+    var it = _runs.runs(h, face, text);
+    while (it.next()) |run| {
+        if (run.text.len == 0) continue;
+        const tags = [_]utility.TagItem{
+            .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) },
+            .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft },
+            .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 },
+            .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT },
+            .{},
+        };
+        h.gb.SetRPAttrs(h.rp, &tags);
+        const length: u32 = @intCast(run.text.len);
+        const n = h.gb.TextGlyphs(h.rp, run.text.ptr, length, &room, room.len);
+        var glyphs: []graphics.TextGlyph = room[0..@min(n, room.len)];
+        var held: ?[]graphics.TextGlyph = null;
+        defer if (held) |more| memory.free(graphics.TextGlyph, more);
+        if (n > room.len) {
+            if (memory.alloc(graphics.TextGlyph, n)) |more| {
+                held = more;
+                glyphs = more[0..@min(h.gb.TextGlyphs(h.rp, run.text.ptr, length, more.ptr, n), n)];
+            }
+        }
+        each: for (glyphs) |g| {
+            if (g.font == face.font or count == lines.len or count == seen.len) continue;
+            for (seen[0..count]) |one| {
+                if (one == g.font) continue :each;
+            }
+            seen[count] = g.font;
+            const image = g.font.image;
+            var line = seam.Fonts.Line{
+                .ascent = @as(i32, image.baseline) * seam.unit,
+                .descent = (@as(i32, image.height) - @as(i32, image.baseline)) * seam.unit,
+            };
+            h.math_outlines.open(h, g.font, run.font);
+            if (h.math_outlines.of(g.font)) |o| {
+                var fm = truetype.FontMetrics{};
+                tb.FontMetrics(o.held.?.outline, &fm);
+                var metrics = seam.Metrics{ .ascent = line.ascent, .descent = line.descent };
+                const em: i32 = @intCast(o.em);
+                outlineMeasures(fm, em, &metrics);
+                if (typoLine(tb, o.held.?.outline)) |typo| typoMeasures(typo, fm.units_per_em, em, &metrics);
+                line = .{ .ascent = metrics.ascent, .descent = metrics.descent, .line_gap = metrics.line_gap };
+            }
+            lines[count] = line;
+            count += 1;
+        }
+    }
+    return count;
 }
 
 /// A glyph's measures in its font's units as 64ths, at an em of `em`
@@ -1040,6 +1167,7 @@ pub fn closeFaces(h: *Held) void {
     h.outlines.closeAll(h);
     h.math_outlines.closeAll(h);
     h.measures.deinit(memory);
+    h.fallbacks.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
         memory.destroy(Face, f);
@@ -1390,6 +1518,29 @@ pub fn closeFace(h: *Held, face: *Face) void {
 fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: seam.Spacing, rtl: bool) i32 {
     const h: *Held = @ptrCast(@alignCast(context));
     return measure(h, @ptrCast(@alignCast(font)), text, spacing, rtl);
+}
+
+/// How far `text` moves the point in `face` shaped with the text
+/// `before` and `after` it (`seam.Fonts.VTable.around`, since 1.57): as
+/// `measureIn`, with graphics.library 0.68's `RPTAG_TextContext` set on
+/// the page's RastPort while it is measured, and kept by no measure.
+/// False - the seam joins it - in a face graphics cannot shape so
+/// (`_runs.shapedAround`).
+fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, rtl: bool, width: *i32) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (!_runs.shapedAround(h.gb, face)) return false;
+    if (before.len > std.math.maxInt(u32) or after.len > std.math.maxInt(u32)) return false;
+    const around = graphics.TextContext{
+        .before = before.ptr,
+        .before_len = @intCast(before.len),
+        .after = after.ptr,
+        .after_len = @intCast(after.len),
+    };
+    h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+    width.* = measureIn(h, face.font, face.soft, text, spacing, rtl);
+    return true;
 }
 
 /// How far `text` moves the point in `face`, in 64ths: as graphics sets

@@ -506,7 +506,7 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
     if (shaped.wanted(font) or spacing.any() or way.rtl or way.column()) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, string[0..count], spacing, way);
+            shaped.spaceOut(gb.unicode_base, line.placed, string[0..count], spacing, way);
             return shaped.measure(font, style, line.placed);
         }
         if (way.column()) return if (count == 0) .{} else null;
@@ -523,6 +523,46 @@ pub fn measure(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontSty
     return m;
 }
 
+/// The rows the ink of `string` takes along a line, counted from the
+/// line's top, one past the last: the line's own, `0` to its height,
+/// grown by the rows a glyph of coverage or colour has above or below
+/// them - a mark under or over a letter, a fallback's glyph taller than
+/// the line -, which `Text` draws under `RPTAG_InkOverflow` (since
+/// 0.68). A glyph of one bit a pixel is cut to the line's rows, and
+/// counts none. Laid out as `measure` lays it out; null where it
+/// cannot be.
+pub fn inkRows(gb: *GraphicsBase, font: *const TextFont, style: graphics.FontStyle, string: [*]const u8, count: u32, way: shaped.Way) ?[2]i32 {
+    var rows = [2]i32{ 0, font.image.height };
+    if (shaped.wanted(font) or way.rtl) {
+        if (shaped.layOut(gb, font, string, count, way)) |line| {
+            defer shaped.free(gb, line);
+            for (line.placed) |*entry| {
+                const glyph = entry.glyph orelse continue;
+                growRows(&rows, lookOf(font, entry.font, style), glyph, -entry.y);
+            }
+            return rows;
+        }
+        if (count > 0 and shaped.wanted(font)) return null;
+    }
+    const bytes = string[0..count];
+    var at: usize = 0;
+    while (at < bytes.len) {
+        const found = glyphOf(gb, font, nextChar(gb, font, bytes, &at));
+        growRows(&rows, lookOf(font, found.font, style), found.glyph, 0);
+    }
+    return rows;
+}
+
+/// `rows` grown by those of `glyph`'s ink, drawn as `look` puts it on
+/// the line and `raise` rows further down: a glyph of coverage or
+/// colour only.
+fn growRows(rows: *[2]i32, look: Look, glyph: *const Glyph, raise: i32) void {
+    if (look.font.image.kind == .mono1 or glyph.width == 0 or glyph.rows == 0) return;
+    const first = look.drop + raise + @as(i32, glyph.top);
+    rows[0] = @min(rows[0], first);
+    rows[1] = @max(rows[1], first + @as(i32, glyph.rows));
+}
+
 /// The letter and word spacing a RastPort puts into its text.
 pub fn spacingOf(rp: *const RastPort) shaped.Spacing {
     return .{ .letter = rp.letter_spacing, .word = rp.word_spacing };
@@ -535,14 +575,26 @@ pub fn rightToLeft(rp: *const RastPort) bool {
 }
 
 /// How a RastPort's text reads and stands: `RPTAG_TextDirection` and
-/// `RPTAG_TextOrientation` - and whether it is set from advances in
-/// 64ths, `RPTAG_FractionalText`.
+/// `RPTAG_TextOrientation` - whether it is set from advances in 64ths,
+/// `RPTAG_FractionalText`, and the text around it it is shaped with,
+/// `RPTAG_TextContext`.
 pub fn wayOf(rp: *const RastPort) shaped.Way {
     return .{
         .rtl = rightToLeft(rp),
         .orientation = shaped.Orientation.of(rp.text_orientation) orelse .horizontal,
         .fractional = rp.fractional_text,
         .fraction = if (rp.fractional_text) rp.text_fraction else 0,
+        .context = contextOf(rp),
+    };
+}
+
+/// The text around the one drawn through `rp` (`RPTAG_TextContext`,
+/// since 0.68), as `shaped.Way` has it.
+fn contextOf(rp: *const RastPort) shaped.Context {
+    const given = rp.text_context;
+    return .{
+        .before = if (given.before) |text| text[0..given.before_len] else &.{},
+        .after = if (given.after) |text| text[0..given.after_len] else &.{},
     };
 }
 

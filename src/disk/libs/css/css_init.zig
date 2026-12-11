@@ -263,8 +263,33 @@ pub const LIBRARY_VERSION = 1;
 /// thousands at the root are not copied for each element. A `filter`'s
 /// colour made from currentcolor is put in a copy, no longer written
 /// over a list another element may have.
-pub const LIBRARY_REVISION = 29;
-const BUILD_DATE = "10.12.2026";
+/// 30: styling on several cores. `CSSA_Workers` (CreateCascadeTagList,
+/// ResetCascade): how many tasks may style for a cascade at once,
+/// exec's workers taken by PostWork; GatherElement (LVO -160) gathers
+/// a walk's elements - `css.Element.order` their place where
+/// `flags.ordered` -, and StyleAheadTagList (LVO -164) styles them on
+/// the workers before the walk, which answers each by its place, the
+/// same style it would have been given, its declarations parsed once;
+/// `CSSA_Pseudos` the pseudo-elements styled ahead with each. The
+/// cascade's tables shared by the workers, looked up without a lock and
+/// added to under one, each on cache lines of its own; one walk for
+/// every 256 elements gathered and none below 512, a walk that splits
+/// keeping the child with the most below it, ::placeholder,
+/// ::file-selector-button, ::details-content and ::backdrop styled
+/// ahead only for elements they can be had of; what the workers kept
+/// given back at the end of each call, and what was gathered at
+/// ResetCascade and RestartCascade. One task styles as before.
+/// GrayText #808080 in both schemes, as Chrome 158 has it.
+/// font-variant-emoji (`css.Font.variant_emoji`, `css.VariantEmoji`),
+/// computed and inherited, set by font-variant and reset by font.
+/// CSSA_Workers on StyleAheadTagList fewer for the call, never more
+/// than the cascade's; a top element whose children were handed out
+/// not walked again; a style or custom-property group made where a
+/// name was missed neither shared nor kept; a walk stopped by
+/// RestartCascade or ResetCascade at the first element gathered closed
+/// too.
+pub const LIBRARY_REVISION = 30;
+const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

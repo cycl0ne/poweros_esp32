@@ -105,6 +105,16 @@ pub const Hints = struct {
     }
 };
 
+/// Whether the hints of `node` in an element styled `parent` are other
+/// than those `of` gives it in none: a header cell's, which is centred
+/// only where what it is in is aligned at its start. What an element
+/// whose hints were made before its parent was styled (an element
+/// gathered, `build.zig`) has made again (since 1.57).
+pub fn asksParent(node: *const Node, parent: ?*const css.Style) bool {
+    const p = parent orelse return false;
+    return p.text.text_align != .start and tree.tagIn(node) == .th;
+}
+
 /// The hints of `node`, an HTML element; `parent` the style of the
 /// element it is in, where it has one.
 pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {

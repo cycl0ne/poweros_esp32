@@ -1712,17 +1712,25 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         cell.y = 0;
         cell.width = spanWidthOf(g, s);
         var shift: i32 = 0;
+        var aligned = false;
         if (!cell.flags.anonymous) {
             switch (cellAlignment(cell)) {
                 .top => {},
-                .middle => shift = @divTrunc(h -| s.natural, 2),
-                .bottom => shift = h -| s.natural,
+                .middle => {
+                    shift = @divTrunc(h -| s.natural, 2);
+                    aligned = true;
+                },
+                .bottom => {
+                    shift = h -| s.natural;
+                    aligned = true;
+                },
                 .baseline => if (s.lined) {
                     shift = first_row.baseline.? -| s.baseline;
                 },
             }
         } else if (s.lined) shift = first_row.baseline.? -| s.baseline;
         if (shift > 0) flow.shiftContent(cell, shift);
+        cell.cell.aligned = if (aligned) @max(0, shift) else 0;
         cell.height = h;
         // One that begins in a collapsed row has no height; one that
         // spans one is cut to what is left of it.
@@ -1903,9 +1911,11 @@ fn keepGrid(g: *Grid) Error!void {
     }
     kept.row_y = pool.alloc(i32, rows.len) orelse return error.OutOfMemory;
     kept.row_height = pool.alloc(i32, rows.len) orelse return error.OutOfMemory;
+    kept.row_box = pool.alloc(?*Box, rows.len) orelse return error.OutOfMemory;
     for (rows, 0..) |r, i| {
         kept.row_y[i] = r.y;
         kept.row_height[i] = r.height;
+        kept.row_box[i] = r.box;
     }
     if (g.collapse) {
         // Each with the order its box came in (`Border.order`).

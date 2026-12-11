@@ -102,6 +102,12 @@ const CSSBase = _base.CSSBase;
 /// the caller's it takes no more than the call. The font hook is called
 /// there too.
 ///
+/// In the walk after `StyleAheadTagList` (1.30), an element with
+/// `flags.ordered` whose `order` was styled ahead is answered that style
+/// without being matched again; the element gathered stands for it in
+/// the walk, so of the element no more than `order`, `flags`, `style`,
+/// `hints`, `transitions`, `time` and the animation times are read.
+///
 /// BUGS:
 /// None known.
 ///

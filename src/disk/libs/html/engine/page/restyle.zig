@@ -23,6 +23,15 @@
 //! again, for what it inherits. Those reached have their
 //! pseudo-elements' styles asked again as the builder asked them.
 //!
+//! **Styled ahead** (since 1.57): where the cascade styles on several
+//! tasks and the walk will style at least `ahead_least` elements known
+//! before it - those above the elements reached, the siblings before
+//! each, those reached and what is reached within them -, those are
+//! gathered first and styled ahead on its workers, as the builder's
+//! first walk gathers a page (`build.zig`); then the walk hands each by
+//! its place, and what else an element whose style changed holds is
+//! styled in the walk.
+//!
 //! **Painted again.** Where what changed is drawn and nothing of where
 //! anything is - colours, backgrounds, shadows, outlines, decorations,
 //! a transform or a filter for another, the caret, the pointer
@@ -56,6 +65,7 @@ const walk = @import("../walk.zig");
 const flat = @import("../flat.zig");
 const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
+const fields = @import("fields.zig");
 const pictures_mod = @import("pictures.zig");
 const page_mod = @import("page.zig");
 const animate = @import("animate.zig");
@@ -174,7 +184,19 @@ const Level = struct {
     all: bool,
     last: ?*const Node,
     passed: bool,
+    /// Styled in the walk though what it reaches was styled ahead
+    /// (`build.Builder.Styled.loose`): so is what it holds (since 1.57).
+    loose: bool = false,
 };
+
+/// The fewest elements a restyle styles before they are styled ahead on
+/// the cascade's workers (since 1.57), as many as css.library styles
+/// ahead at least.
+const ahead_least = build_mod.ahead_least;
+
+/// An element the walk that gathers is in (`gatherTo`): as `Level`
+/// without the style, the style not changed.
+const Known = struct { within: bool, all: bool, last: ?*const Node, passed: bool };
 
 /// An element whose styles changed: its own, its `::before`'s, its
 /// `::after`'s and its marker's, as they were and are; an `<svg>`'s
@@ -194,6 +216,21 @@ const Change = struct {
         return null;
     }
 };
+
+/// The style a box of a change's element, or an item of a line of it,
+/// in `style` is given: `Change.newOf`'s; for a checkbox or a radio
+/// button the system draws, in the style made of its element's
+/// (`Builder.checkStyle`), the one made of its new style. Null where it
+/// cannot be told (since 1.57).
+fn restyledOf(b: *build_mod.Builder, c: *const Change, box: *const Box, style: *const css.Style) Error!?*const css.Style {
+    if (c.newOf(style)) |to| return to;
+    const was = c.old[0] orelse return null;
+    const now = c.new[0] orelse return null;
+    const themed = b.themed orelse return null;
+    const made = themed.get(was) orelse return null;
+    if (made.* != style or !fields.drawnCheck(box.field, now)) return null;
+    return try b.checkStyle(now);
+}
 
 const Slot = struct { at: *(*const css.Style), to: *const css.Style };
 const PictureSlot = struct { box: *Box, to: *const pictures_mod.Picture };
@@ -279,6 +316,7 @@ fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.describer.motions = &page.motions;
     b.describer.time = page.time;
     b.pictures = &page.pictures;
+    b.themed = &page.themed;
     b.mark_words = page.mark_words;
     return b;
 }
@@ -303,8 +341,22 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         }
     }
 
-    // The walk to them.
+    // The walk to them; what it will style, where that is many, styled
+    // ahead on the cascade's workers first (since 1.57).
     restart(s.context, cascade);
+    if (b.settings.workers > 1 and s.vtable.gather != null and s.vtable.styleAhead != null and
+        (try gatherTo(page, null, flags)).? >= ahead_least)
+    {
+        if (try gatherTo(page, b, flags)) |count| {
+            if (count > 0) b.ahead = s.vtable.styleAhead.?(s.context, cascade, build_mod.ahead_pseudos) > 0;
+        }
+        // Not styled ahead - the cascade stopped taking them, the first
+        // too, or styled none -: the walk that gathered ended, begun
+        // again for the walk that styles.
+        if (!b.ahead) restart(s.context, cascade);
+    }
+    // What was styled ahead given back once the walk has answered it.
+    defer if (b.ahead) restart(s.context, cascade);
     var changes: List(Change) = .{};
     defer changes.deinit(m);
     var levels: List(Level) = .{};
@@ -337,7 +389,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             const rec = record.?;
             const marks: ?[*]u32 = if (page.mark_words > 0) page.has_marks[rec.order * page.mark_words ..].ptr else null;
             var element: css.Element = undefined;
-            const st = try b.styled(e.node, e.place, marks, &element, if (parent) |p| p.style else null);
+            const st = try b.styledKept(e.node, e.place, marks, rec.order, b.kept_nodes.get(e.node), if (parent) |p| p.loose else false, &element, if (parent) |p| p.style else null);
             defer b.drop(st);
             const style = st.style;
             // Its animations kept up; its transitions started where a
@@ -409,7 +461,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 if (e.node.space == tree.NS_SVG) return .whole;
                 const all = within or own_changed;
                 const last = if (all) null else lastAbove(e.node, flags);
-                try levels.append(m, .{ .style = style, .within = within, .all = all, .last = last, .passed = !all and last == null });
+                try levels.append(m, .{ .style = style, .within = within, .all = all, .last = last, .passed = !all and last == null, .loose = st.loose });
             } else {
                 s.vtable.leave(s.context, cascade);
                 w.skipChildren();
@@ -440,7 +492,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         while (link != none) : (link = owned.boxes.items()[link].next) {
             const box = owned.boxes.items()[link].box;
             if (box.line != null) return .whole;
-            const to = c.newOf(box.style) orelse return .whole;
+            const to = try restyledOf(b, c, box, box.style) orelse return .whole;
             if (to != box.style) {
                 try slots.append(m, .{ .at = &box.style, .to = to });
                 try page.restyled.append(page.memory, box);
@@ -463,7 +515,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         while (link != none) : (link = owned.runs.items()[link].next) {
             const run = owned.runs.items()[link];
             for (run.first[0..run.count]) |*item| {
-                const to = c.newOf(item.style) orelse return .whole;
+                const to = try restyledOf(b, c, item.box, item.style) orelse return .whole;
                 if (to != item.style) {
                     try slots.append(m, .{ .at = &item.style, .to = to });
                     try page.restyled.append(page.memory, item.box);
@@ -490,6 +542,62 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         r.marker = c.new[3];
     }
     return .painted;
+}
+
+/// What `walkTo` will style that is known before it styles - the
+/// elements above those `flags` marks, the siblings before each, those
+/// reached and what those reached within hold; not what an element whose
+/// style changes holds, nor what an inline `<svg>` does -, entered in
+/// the same order. Without `b` counted up to `ahead_least`; with it each
+/// handed to the cascade to be styled ahead (`Builder.gatherOne`), its
+/// declarations kept by its node, and how many; null where the cascade
+/// stopped taking them (since 1.57).
+fn gatherTo(page: *Page, b: ?*build_mod.Builder, flags: *PointerMap(u8)) Error!?usize {
+    const s = page.options.styler;
+    const cascade = page.cascade.?;
+    const m = page.memory;
+    var levels: List(Known) = .{};
+    defer levels.deinit(m);
+    var w = try walk.Walk.initFlat(m, page.document.node);
+    defer w.deinit();
+    var count: usize = 0;
+    while (try w.next()) |event| switch (event) {
+        .text => {},
+        .leave => {
+            if (b != null) s.vtable.leave(s.context, cascade);
+            _ = levels.pop();
+        },
+        .enter_shadow => if (b != null and !s.vtable.enterShadowTree(s.context, cascade)) return error.OutOfMemory,
+        .leave_shadow => if (b != null) s.vtable.leaveShadowTree(s.context, cascade),
+        .enter => |e| {
+            const parent: ?*Known = if (levels.len > 0) &levels.items()[levels.len - 1] else null;
+            const f: u8 = if (flags.get(e.node)) |v| v.* else 0;
+            const wanted = if (parent) |p| !p.passed else f != 0;
+            if (parent) |p| {
+                if (!p.all and p.last == e.node) p.passed = true;
+            }
+            const record = page.records.get(e.node);
+            if (!wanted or record == null) {
+                w.skipChildren();
+                continue;
+            }
+            const rec = record.?;
+            if (b) |builder| {
+                const marks: ?[*]u32 = if (page.mark_words > 0) page.has_marks[rec.order * page.mark_words ..].ptr else null;
+                if (!try builder.gatherOne(e.node, e.place, marks, rec.order, true)) return null;
+            } else if (count + 1 >= ahead_least) return count + 1;
+            count += 1;
+            const within = (if (parent) |p| p.within else false) or f & reached_within != 0;
+            if ((within or f & above != 0) and !rec.svg) {
+                const last = if (within) null else lastAbove(e.node, flags);
+                try levels.append(m, .{ .within = within, .all = within, .last = last, .passed = !within and last == null });
+            } else {
+                if (b != null) s.vtable.leave(s.context, cascade);
+                w.skipChildren();
+            }
+        },
+    };
+    return count;
 }
 
 /// The elements whose states change as the element that has one goes

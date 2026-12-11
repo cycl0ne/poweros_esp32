@@ -91,3 +91,8 @@ void RestartCascade(*css.Cascade cascade)
 bool StartTransitions(*css.Cascade cascade, *css.Element element, *const css.Style before, *const css.Style after)
 /// The transitions given back; null is none.
 void FreeTransitions(*css.Cascade cascade, ?*css.Transitions transitions)
+// Since 1.30: styling on several cores
+/// The element reached in a walk that gathers, kept with its declarations for `StyleAheadTagList` to style: a walk that begins with it after `CreateCascadeTagList`, `ResetCascade` or `RestartCascade` gathers (`LeaveElement`, `EnterShadowTree`, `LeaveShadowTree` as in any walk), makes no style and sets no mark; `element.flags.ordered` and `order` set. Its strings are copied; `style`, `hints`, `transitions` and `animation_times` must stay until the walk after `StyleAheadTagList` has passed it. On a cascade of more than one worker `MarkElement` gathers too. False without the memory, and when a walk that styles is open.
+bool GatherElement(*css.Cascade cascade, *const css.Element element)
+/// The elements gathered since the walk began styled on the cascade's workers (`CSSA_Workers`, fewer for this call), each with the pseudo-elements `CSSA_Pseudos` names, the same styles one task makes; then the walk begun again as `RestartCascade` begins it, and `StyleElement`, `StylePseudo` and a pseudo-element's `StyleOver` of an element with that `order` answered from them. How many were styled ahead: 0 without the memory, with one worker, or with nothing gathered. The font hook is called on the caller's task alone. Waits for the workers.
+u32 StyleAheadTagList(*css.Cascade cascade, ?[*]const utility.TagItem tags)

@@ -537,12 +537,204 @@ const Content = struct {
 
     /// How far the text from `start` to `end` of text item `item`, one
     /// level's, moves the point, read in that level's direction: down
-    /// its column in a block of columns.
+    /// its column in a block of columns. Across, shaped with the letters
+    /// of its word beside it in the run it is shaped in (`aroundAt`),
+    /// and with the letters it joins beside it joined (`joinsAt`; since
+    /// 1.57).
     fn widthOf(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing) i32 {
+        return c.widthWith(item, start, end, spacing, c.aroundAt(start, end));
+    }
+
+    /// `widthOf` with the text `around` the piece it is shaped with: a
+    /// side shaped so joins by it, the other with a zero width joiner
+    /// where its letters join; where the seam shapes no text with what
+    /// is around it, every side that joins with a joiner (since 1.57).
+    fn widthWith(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing, around: Around) i32 {
         if (c.combined(item)) return combinedLength(item, start, end);
         const rtl = c.levelAt(start) & 1 != 0;
-        if (c.column) return c.l.fonts.lengthIn(item.face.?.font, c.text.items()[start..end], spacing, c.columnOf(item.style), rtl);
-        return c.l.fonts.widthRead(item.face.?.font, c.text.items()[start..end], spacing, rtl);
+        const text = c.text.items();
+        const font = item.face.?.font;
+        if (c.column) return c.l.fonts.lengthIn(font, text[start..end], spacing, c.columnOf(item.style), rtl);
+        const joins = c.joinsAt(start, end);
+        if (around.any()) {
+            const rest = Joins{ .before = joins.before and around.before == 0, .after = joins.after and around.after == 0 };
+            if (shapedWidth(c.l, font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], rest, spacing, rtl)) |width| return width;
+        }
+        if (joins.before or joins.after) return joinedWidth(c.l, font, text[start..end], joins, spacing, rtl);
+        return c.l.fonts.widthRead(font, text[start..end], spacing, rtl);
+    }
+
+    /// The bytes of the text before the piece from `start` to `end` and
+    /// after it that it is shaped with (`Around`, since 1.57): where it
+    /// begins a text item, the letters of its word at the end of the
+    /// texts before it that are shaped in one run with it - and where it
+    /// ends one, at the start of those after it -, as many as
+    /// `most_around` characters. Blink shapes the texts of one font,
+    /// spacing and direction together while what is between them is an
+    /// inline box's edge with no margin, border or padding, aligned on
+    /// the baseline and set apart for nothing bidirectional
+    /// (`breaksShaping`): `ال<span>سل</span>ام` kerned and joined as
+    /// `السلام`, `A<span>V</span>` kerned. A space ends the letters
+    /// taken; none are taken down columns, nor across levels.
+    fn aroundAt(c: *const Content, start: u32, end: u32) Around {
+        if (c.column or start >= end) return .{};
+        return .{ .before = c.shapedBefore(start), .after = c.shapedAfter(end) };
+    }
+
+    /// `aroundAt` within a line's text, from `from` to `to`: no letters of
+    /// the lines before and after it, which a line's ends cut.
+    fn aroundIn(c: *const Content, start: u32, end: u32, from: u32, to: u32) Around {
+        var around = c.aroundAt(start, end);
+        around.before = @intCast(@min(around.before, start -| from));
+        around.after = @intCast(@min(around.after, to -| end));
+        return around;
+    }
+
+    /// How many bytes before byte `at`, which a text item begins at, the
+    /// piece beginning there is shaped with (`aroundAt`).
+    fn shapedBefore(c: *const Content, at: u32) u8 {
+        const text = c.text.items();
+        if (at == 0 or at >= text.len or isSpace(text[at])) return 0;
+        const items = c.items.items();
+        const k = c.textItemAt(at, .starting) orelse return 0;
+        const level = c.levelAt(at);
+        var from = at;
+        var taken: u32 = 0;
+        var j = k;
+        while (j > 0) {
+            j -= 1;
+            const it = items[j];
+            switch (it.kind) {
+                .open => if (breaksShaping(it.box, .start)) break,
+                .close => if (breaksShaping(it.box, .end)) break,
+                .text => {
+                    if (it.end == it.start) continue;
+                    if (it.end != from or !c.shapedAlike(it, items[k])) break;
+                    while (from > it.start and taken < most_around) {
+                        const last = utf8.readLast(text[it.start..from]);
+                        const char_at: u32 = from - @as(u32, @intCast(last.length));
+                        if (last.char < 0x80 and isSpace(@intCast(last.char))) return @intCast(at - from);
+                        if (c.levelAt(char_at) != level) return @intCast(at - from);
+                        from = char_at;
+                        taken += 1;
+                    }
+                    if (from > it.start) break;
+                },
+                else => break,
+            }
+        }
+        return @intCast(at - from);
+    }
+
+    /// How many bytes after byte `at`, which a text item ends at, the
+    /// piece ending there is shaped with (`aroundAt`).
+    fn shapedAfter(c: *const Content, at: u32) u8 {
+        const text = c.text.items();
+        if (at == 0 or at >= text.len or isSpace(text[at - 1])) return 0;
+        const items = c.items.items();
+        const k = c.textItemAt(at, .ending) orelse return 0;
+        const level = c.levelAt(at - 1);
+        var to = at;
+        var taken: u32 = 0;
+        var j = k + 1;
+        while (j < items.len) : (j += 1) {
+            const it = items[j];
+            switch (it.kind) {
+                .open => if (breaksShaping(it.box, .start)) break,
+                .close => if (breaksShaping(it.box, .end)) break,
+                .text => {
+                    if (it.end == it.start) continue;
+                    if (it.start != to or !c.shapedAlike(it, items[k])) break;
+                    while (to < it.end and taken < most_around) {
+                        var next: usize = to;
+                        const char = utf8.next(text[0..it.end], &next);
+                        if (char < 0x80 and isSpace(@intCast(char))) return @intCast(to - at);
+                        if (c.levelAt(to) != level) return @intCast(to - at);
+                        to = @intCast(next);
+                        taken += 1;
+                    }
+                    if (to < it.end) break;
+                },
+                else => break,
+            }
+        }
+        return @intCast(to - at);
+    }
+
+    /// The text item, of some bytes, that begins at byte `at` - or ends
+    /// there.
+    fn textItemAt(c: *const Content, at: u32, side: enum { starting, ending }) ?u32 {
+        const items = c.items.items();
+        // The first item that ends at `at` or after it: the items are in
+        // the order of the text.
+        var lo: usize = 0;
+        var hi: usize = items.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (items[mid].end < at) lo = mid + 1 else hi = mid;
+        }
+        var i = lo;
+        while (i < items.len and items[i].start <= at) : (i += 1) {
+            const item = items[i];
+            if (item.kind != .text or item.end == item.start) continue;
+            if (if (side == .starting) item.start == at else item.end == at) return @intCast(i);
+        }
+        return null;
+    }
+
+    /// Whether two text items are shaped in one run (`aroundAt`): in one
+    /// face, with the same letter and word spacing, neither set upright
+    /// as one.
+    fn shapedAlike(c: *const Content, a: Item, b: Item) bool {
+        if (a.face != b.face or c.combined(a) or c.combined(b)) return false;
+        const sa = spacingOf(c.l, a.style);
+        const sb = spacingOf(c.l, b.style);
+        return sa.letter == sb.letter and sa.word == sb.word;
+    }
+
+    /// The letters the text from `start` to `end` joins beside it
+    /// (`joinsOf`); none down columns.
+    fn joinsAt(c: *const Content, start: u32, end: u32) Joins {
+        if (c.column) return .{};
+        var joins = joinsOf(c.l.unicode_base, c.text.items(), start, end);
+        if (joins.before and c.partsAt(start)) joins.before = false;
+        if (joins.after and c.partsAt(end)) joins.after = false;
+        return joins;
+    }
+
+    /// Whether the letters on either side of byte `at` of the text are
+    /// kept apart, not joined (`joinsAt`), as Chrome sets them (since
+    /// 1.57): by a forced break - a line feed in Blink's text -, or an
+    /// inline box set apart for the bidirectional algorithm beginning or
+    /// ending there - `unicode-bidi: isolate`, `isolate-override` or
+    /// `plaintext`, a `<bdi>`, an element with `dir`. A float or a box
+    /// positioned absolutely between them keeps them joined, as in
+    /// Chrome; an inline block is a U+FFFC in the text, which joins
+    /// nothing.
+    fn partsAt(c: *const Content, at: u32) bool {
+        const items = c.items.items();
+        // The first item that ends at `at` or after it: the items are
+        // in the order of the text.
+        var lo: usize = 0;
+        var hi: usize = items.len;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (items[mid].end < at) lo = mid + 1 else hi = mid;
+        }
+        var i = lo;
+        while (i < items.len and items[i].start <= at) : (i += 1) {
+            const item = items[i];
+            if (item.start != at) continue;
+            switch (item.kind) {
+                .line_break => return true,
+                .open, .close => switch (item.box.style.box.unicode_bidi) {
+                    .isolate, .isolate_override, .plaintext => return true,
+                    else => {},
+                },
+                .text, .atomic, .out => {},
+            }
+        }
+        return false;
     }
 
     /// How far the word from `start` to `word_end` of text item `item`
@@ -623,6 +815,36 @@ const Content = struct {
         if (style != c.block.style or !c.block.flags.field_inner or style.font.line_height.kind != .normal) return false;
         const field = c.block.parent orelse return false;
         return field.field == .menu;
+    }
+
+    /// How far the fonts other than its own that the text from `start`
+    /// to `end` of text item `item` is drawn in reach above the line it
+    /// stands on and below it, each with the leading its own line asks
+    /// (`seam.Fonts.fallbacks`): what a line counts of them where the
+    /// item's `line-height` is `normal`, as Blink unites the fonts a text
+    /// is drawn in into its box's (`InlineBoxState::AccumulateUsedFonts`,
+    /// since 1.57) - in a block of columns, each font's line split as
+    /// its orientation splits it (`verticalIn`). Null where it is drawn
+    /// in its own font alone, which a text of ASCII is taken to be, or
+    /// its line height is not `normal`.
+    fn fallbackReach(c: *const Content, item: Item, start: u32, end: u32) ?[2]i32 {
+        if (item.kind != .text or item.style.font.line_height.kind != .normal or c.menuLine(item.style)) return null;
+        const face = item.face orelse return null;
+        const text = c.text.items()[@min(start, c.text.len)..@min(end, c.text.len)];
+        for (text) |byte| {
+            if (byte >= 0x80) break;
+        } else return null;
+        var lines: [8]seam.Fonts.Line = undefined;
+        const n = c.l.fonts.fallbacks(face.font, text, &lines);
+        if (n == 0) return null;
+        var reach: [2]i32 = .{ std.math.minInt(i32), std.math.minInt(i32) };
+        for (lines[0..n]) |line| {
+            const m = seam.Metrics{ .ascent = line.ascent, .descent = line.descent, .line_gap = line.line_gap };
+            const sides: [2]i32 = if (c.columnOf(item.style)) |o| o.sides(&m) else .{ m.ascent, m.descent };
+            const v = verticalLed(m.normalLineHeight(), sides[0], sides[1]);
+            reach = .{ @max(reach[0], v.ascent), @max(reach[1], v.descent) };
+        }
+        return reach;
     }
 
     /// How a text in `style` stands in the block's columns; null where
@@ -964,19 +1186,24 @@ const Content = struct {
             const ch = text[i];
             if (!isSpace(ch)) {
                 c.after_space = false;
-                if (!transforming) {
+                const presents = mayPresent(st.font.variant_emoji, ch);
+                if (!transforming and !presents) {
                     try c.text.append(m, ch);
                     i += 1;
                     continue;
                 }
                 const read = utf8.read(text[i..]);
                 const length = @max(1, read.length);
-                const title = next_capital < capitals.len and capitals.items()[next_capital] == i;
-                if (title) next_capital += 1;
-                const final = t.kind == .lowercase and read.char == capital_sigma and c.endsWord(text[i + length ..]);
-                // Its word may go on in the next box's text.
-                if (final and onlyIgnorable(c.l.unicode_base, text[i + length ..])) c.sigma = @intCast(c.text.len);
-                try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                const written: u32 = @intCast(c.text.len);
+                if (transforming) {
+                    const title = next_capital < capitals.len and capitals.items()[next_capital] == i;
+                    if (title) next_capital += 1;
+                    const final = t.kind == .lowercase and read.char == capital_sigma and c.endsWord(text[i + length ..]);
+                    // Its word may go on in the next box's text.
+                    if (final and onlyIgnorable(c.l.unicode_base, text[i + length ..])) c.sigma = @intCast(c.text.len);
+                    try c.putTransformed(t, text[i..][0..length], read.char, title, final, i);
+                } else try c.text.appendSlice(m, text[i..][0..length]);
+                if (presents) try c.putSelector(st.font.variant_emoji, text, i, length, read.char, written);
                 i += length;
                 continue;
             }
@@ -1151,6 +1378,20 @@ const Content = struct {
         }
     }
 
+    /// `font-variant-emoji` (css.library 1.30): behind an emoji the text
+    /// wrote as `char`, `length` bytes at `source` in `text` and from
+    /// `written` in the block's, the variation selector its value asks
+    /// for (`selectorFor`) - an anchor keeps where both came from.
+    /// Where `text-transform` made it another character, none.
+    fn putSelector(c: *Content, shown: css.VariantEmoji, text: []const u8, source: usize, length: usize, char: u32, written: u32) Error!void {
+        const m = c.l.memory;
+        if (!std.mem.eql(u8, c.text.items()[written..], text[source..][0..length])) return;
+        const selector = selectorFor(c.l.unicode_base, shown, text, source, length, char) orelse return;
+        var bytes: [4]u8 = undefined;
+        try c.text.appendSlice(m, bytes[0..utf8.encode(selector, &bytes)]);
+        try c.anchors.append(m, .{ .source = @intCast(source), .source_end = @intCast(source + length), .start = written, .end = @intCast(c.text.len) });
+    }
+
     /// White space kept, the byte `ch` at `source`: a space in full width
     /// where `t` asks for it, which only kept white space is written in.
     fn putKept(c: *Content, t: css.TextTransform, ch: u8, source: usize) Error!void {
@@ -1172,8 +1413,188 @@ fn isSpace(ch: u8) bool {
     return ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == '\x0C';
 }
 
+/// Which sides of a piece of a block's text join the letters beside it
+/// (`joinsOf`): its first letter the one before it, its last the one
+/// after it. Since 1.57.
+pub const Joins = struct { before: bool = false, after: bool = false };
+
+/// How many characters a piece's neighbour is looked for past the marks
+/// and controls that join nothing themselves.
+const most_passed = 8;
+
+/// Whether the piece from `start` to `end` of a block's `text` joins
+/// the letters beside it, in a script whose letters join (Arabic,
+/// Syriac, N'Ko, Mongolian and the like, unicode.library's
+/// `CharJoining`): its first letter - past the marks and controls,
+/// which are passed over - one that joins what is before it, and the
+/// nearest letter before it one that joins what is after it; and so at
+/// its end. As Chrome shapes each piece of a text with the whole text
+/// as its context (HarfBuzz's), whatever cuts it - an inline box's edge,
+/// even one with padding or of another font, `::first-letter`, a line
+/// broken inside a word, at a soft hyphen too -, the piece is measured
+/// and drawn with a zero width joiner on each side it joins (CSS Text
+/// 3's 7.3): it takes no room and gives the letters there their joined
+/// forms. A space, an inline block's U+FFFC or a line feed between
+/// joins nothing. Since 1.57.
+pub fn joinsOf(unicode_base: *UnicodeBase, text: []const u8, start: u32, end: u32) Joins {
+    if (start >= end or end > text.len) return .{};
+    var joins: Joins = .{};
+    // A character of ASCII joins nothing: Latin text asks nothing.
+    if (start > 0 and text[start] >= 0x80 and text[start - 1] >= 0x80) {
+        const first = solidAfter(unicode_base, text[start..end]);
+        const before = solidBefore(unicode_base, text[0..start]);
+        joins.before = joinsBack(first) and joinsOn(before);
+    }
+    if (end < text.len and text[end - 1] >= 0x80 and text[end] >= 0x80) {
+        const last = solidBefore(unicode_base, text[start..end]);
+        const after = solidAfter(unicode_base, text[end..]);
+        joins.after = joinsOn(last) and joinsBack(after);
+    }
+    return joins;
+}
+
+/// The joining type of the first character of `text` that is not passed
+/// over (`UNICODE_JOIN_TRANSPARENT`); none where there is none near.
+fn solidAfter(unicode_base: *UnicodeBase, text: []const u8) u32 {
+    var at: usize = 0;
+    var seen: usize = 0;
+    while (at < text.len and seen < most_passed) : (seen += 1) {
+        const char = utf8.next(text, &at);
+        if (isolate(char)) return unicode.UNICODE_JOIN_NONE;
+        const kind = unicode_base.CharJoining(char);
+        if (kind != unicode.UNICODE_JOIN_TRANSPARENT) return kind;
+    }
+    return unicode.UNICODE_JOIN_NONE;
+}
+
+/// An isolate's start or its end (U+2066 to U+2069): what is on its
+/// two sides is not joined, though Unicode passes over it as a format
+/// character - as Chrome sets it.
+fn isolate(char: u32) bool {
+    return char >= 0x2066 and char <= 0x2069;
+}
+
+/// The joining type of the last character of `text` that is not passed
+/// over; none where there is none near.
+fn solidBefore(unicode_base: *UnicodeBase, text: []const u8) u32 {
+    var end = text.len;
+    var seen: usize = 0;
+    while (end > 0 and seen < most_passed) : (seen += 1) {
+        const last = utf8.readLast(text[0..end]);
+        end -= last.length;
+        if (isolate(last.char)) return unicode.UNICODE_JOIN_NONE;
+        const kind = unicode_base.CharJoining(last.char);
+        if (kind != unicode.UNICODE_JOIN_TRANSPARENT) return kind;
+    }
+    return unicode.UNICODE_JOIN_NONE;
+}
+
+/// A character of this joining type joins the one before it.
+fn joinsBack(kind: u32) bool {
+    return switch (kind) {
+        unicode.UNICODE_JOIN_RIGHT, unicode.UNICODE_JOIN_DUAL, unicode.UNICODE_JOIN_CAUSING, unicode.UNICODE_JOIN_ALAPH, unicode.UNICODE_JOIN_DALATH_RISH => true,
+        else => false,
+    };
+}
+
+/// A character of this joining type joins the one after it.
+fn joinsOn(kind: u32) bool {
+    return switch (kind) {
+        unicode.UNICODE_JOIN_LEFT, unicode.UNICODE_JOIN_DUAL, unicode.UNICODE_JOIN_CAUSING => true,
+        else => false,
+    };
+}
+
+/// The bytes of a block's text before a piece of it and after it that
+/// it is shaped with (`Content.aroundAt`, since 1.57).
+pub const Around = struct {
+    before: u8 = 0,
+    after: u8 = 0,
+
+    pub fn any(a: Around) bool {
+        return a.before != 0 or a.after != 0;
+    }
+};
+
+/// The most characters of the texts beside a piece it is shaped with
+/// (`Around`): what a font's kerning, joining and ligatures look at.
+const most_around = 8;
+
+/// Whether an inline box's edge on `side` - the side its text starts
+/// on, or ends on - cuts a run of shaping, as Blink's
+/// `ShouldBreakShapingBeforeBox` and `...AfterBox` have it (CSS Text 3's
+/// 7.3): a margin, a border or padding there, a `vertical-align` other
+/// than `baseline`, or the box set apart for the bidirectional
+/// algorithm (`unicode-bidi`), which puts a control in Blink's text.
+fn breaksShaping(b: *const Box, side: enum { start, end }) bool {
+    const rtl = b.style.text.direction == .rtl;
+    const at: usize = if ((side == .start) != rtl) left else right;
+    return hasEdge(b, at) or b.style.box.vertical_align.kind != .baseline or b.style.box.unicode_bidi != .normal;
+}
+
+/// How far `text` moves the point in `font` shaped with `before` and
+/// `after` it (`seam.Fonts.widthAround`), and with the zero width
+/// joiners `joins` asks for on its other sides (`joinsOf`); null where
+/// the seam shapes no text with what is around it.
+fn shapedWidth(l: *Layout, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, joins: Joins, spacing: seam.Spacing, rtl: bool) ?i32 {
+    var room: [256]u8 = undefined;
+    var owned = false;
+    const joined = if (joins.before or joins.after) box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse text else text;
+    defer if (owned) l.memory.free(u8, @constCast(joined));
+    return l.fonts.widthAround(font, before, joined, after, spacing, rtl);
+}
+
+/// How far `text` moves the point in `font` with the zero width joiners
+/// `joins` asks for beside it (`joinsOf`); as it is alone where there
+/// is not the memory.
+fn joinedWidth(l: *Layout, font: *anyopaque, text: []const u8, joins: Joins, spacing: seam.Spacing, rtl: bool) i32 {
+    var room: [256]u8 = undefined;
+    var owned = false;
+    const joined = box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse return l.fonts.widthRead(font, text, spacing, rtl);
+    defer if (owned) l.memory.free(u8, joined);
+    return l.fonts.widthRead(font, joined, spacing, rtl);
+}
+
 /// The capital sigma, which `lowercase` lowers to `ς` at a word's end.
 const capital_sigma: u32 = 0x3A3;
+
+/// Whether a character of a text in `font-variant-emoji: shown`
+/// that begins with the byte `ch` may be an emoji `selectorFor` gives a
+/// selector: none with `normal` and `unicode`, any but ASCII with
+/// `text`, and a keycap's digit, `#` and `*` too with `emoji`.
+fn mayPresent(shown: css.VariantEmoji, ch: u8) bool {
+    return switch (shown) {
+        .text => ch >= 0x80,
+        .emoji => ch >= 0x80 or ch == '#' or ch == '*' or (ch >= '0' and ch <= '9'),
+        .normal, .unicode => false,
+    };
+}
+
+/// The variation selector `font-variant-emoji: shown` puts behind the
+/// emoji `char`, `length` bytes at `at` in `text`, as Chrome draws it:
+/// U+FE0E (its text) behind one drawn as a picture by default with
+/// `text`, U+FE0F (its picture) behind one drawn as text by default -
+/// a heart, a digit, `©` - with `emoji`. graphics.library draws one
+/// with no selector as Unicode has it by default, so `unicode` asks for
+/// none, as `normal`. None either where a selector stands behind it
+/// already, or where it is part of a sequence that is drawn as a whole:
+/// a flag's regional indicators, what a joiner (U+200D) stands before
+/// or behind, a pictograph before a skin tone or tag characters.
+fn selectorFor(unicode_base: *UnicodeBase, shown: css.VariantEmoji, text: []const u8, at: usize, length: usize, char: u32) ?u32 {
+    const selector: u32 = switch (unicode_base.CharEmoji(char)) {
+        .picture, .toned_picture => if (shown == .text) 0xFE0E else return null,
+        .text, .toned_text => if (shown == .emoji) 0xFE0F else return null,
+        .none, .tone => return null,
+    };
+    if (char >= 0x1F1E6 and char <= 0x1F1FF) return null;
+    if (at >= 3 and std.mem.eql(u8, text[at - 3 .. at], "\u{200D}")) return null;
+    if (at + length < text.len) {
+        const next = utf8.read(text[at + length ..]).char;
+        if (next == 0xFE0E or next == 0xFE0F or next == 0x200D or (next >= 0xE0020 and next <= 0xE007F) or
+            unicode_base.CharEmoji(next) == .tone) return null;
+    }
+    return selector;
+}
 
 /// Whether `text` holds nothing but what a word's case reads past
 /// (unicode.library's `IsCaseIgnorable`).
@@ -3102,8 +3523,15 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
     var hung: i32 = 0;
     // The last unit of text, whose trailing spaces go at the line's end.
     var last_text: usize = units.len;
+    // The line's text, which its pieces are shaped within (`aroundIn`).
+    var line_from: u32 = std.math.maxInt(u32);
+    var line_to: u32 = 0;
     for (units, 0..) |u, i| {
-        if (items[u.item].kind == .text) last_text = i;
+        if (items[u.item].kind == .text) {
+            last_text = i;
+            line_from = @min(line_from, u.start);
+            line_to = @max(line_to, u.end);
+        }
         if (items[u.item].kind == .atomic) last_text = units.len;
     }
     var i: usize = 0;
@@ -3185,8 +3613,10 @@ fn buildLine(l: *Layout, c: *Content, units: []const Unit, fragments: *List(box_
                 while (piece < end) {
                     const tab_at: u32 = if (mem.indexOfScalarPos(u8, text[0..end], piece, '\t')) |t| @intCast(t) else end;
                     if (tab_at > piece) {
-                        const w = c.widthOf(item, piece, tab_at, spacing);
-                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level });
+                        const around = c.aroundIn(piece, tab_at, line_from, line_to);
+                        const w = c.widthWith(item, piece, tab_at, spacing, around);
+                        const joins = c.joinsAt(piece, tab_at);
+                        try fragments.append(m, .{ .kind = .text, .item = u.item, .x = x, .width = w, .start = piece, .end = tab_at, .level = level, .join_before = joins.before, .join_after = joins.after, .around_before = around.before, .around_after = around.after });
                         x +|= w;
                     }
                     if (tab_at == end) break;
@@ -3383,7 +3813,7 @@ fn reorder(l: *Layout, c: *Content, fragments: *List(box_mod.Fragment), first: u
     var sorted: List(Range) = .{};
     defer sorted.deinit(m);
     try sorted.appendSlice(m, ranges);
-    mem.sort(Range, sorted.items(), {}, struct {
+    try memory_mod.sortStable(Range, m, sorted.items(), {}, struct {
         fn less(_: void, a: Range, b: Range) bool {
             return a.box < b.box;
         }
@@ -3693,7 +4123,20 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     var edge_height: i32 = 0;
     for (frags) |f| {
         const v = c.verticalAt(f.item, first);
-        if (f.kind == .text or f.kind == .out) continue;
+        if (f.kind == .out) continue;
+        if (f.kind == .text) {
+            // The fallback fonts its text is drawn in, counted with its
+            // box's own font where its line height is `normal` (1.57).
+            const reach = c.fallbackReach(items[f.item], f.start, f.end) orelse continue;
+            const parent = c.verticalAt(v.parent, first);
+            if (parent.edge != .no) {
+                edge_height = @max(edge_height, @max(parent.ascent, reach[0]) +| @max(parent.descent, reach[1]));
+                continue;
+            }
+            above = @max(above, reach[0] -| parent.shift);
+            below = @max(below, reach[1] +| parent.shift);
+            continue;
+        }
         if (v.edge != .no) {
             edge_height = @max(edge_height, v.ascent +| v.descent);
             continue;

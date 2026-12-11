@@ -42,14 +42,14 @@ const class_names = [_][:0]const u8{ "c0", "c1", "c2", "c3", "c4" };
 const ids = [_][:0]const u8{ "i0", "i1", "i2" };
 const data_values = [_][:0]const u8{ "1", "x", "X y" };
 const langs = [_][:0]const u8{ "en", "de", "en-GB", "ja" };
-const styles = [_][]const u8{
+pub const styles = [_][]const u8{
     "color: green",
     "--a: 9px; margin-left: var(--a)",
     "color: color-mix(in srgb, currentcolor 40%, red) !important",
     "font-size: 2em; --col: blue",
     "display: contents",
 };
-const hints = [_][]const u8{ "color: rgb(1 2 3)", "width: 10px", "math-depth: add(1)", "display: block" };
+pub const hints = [_][]const u8{ "color: rgb(1 2 3)", "width: 10px", "math-depth: add(1)", "display: block" };
 
 /// An element of a test's tree, in the order of the tree, each with its
 /// depth.
@@ -81,11 +81,11 @@ const animation_times = [_]f64{ 0, 0.25, 0.5, 0.75 };
 
 const max_nodes = 40;
 
-const Doc = struct {
+pub const Doc = struct {
     nodes: [max_nodes]Node = undefined,
     count: usize = 0,
 
-    fn random(r: std.Random) Doc {
+    pub fn random(r: std.Random) Doc {
         var doc = Doc{};
         const n = r.intRangeAtMost(usize, 1, max_nodes);
         var depth: u8 = 0;
@@ -106,7 +106,7 @@ const Doc = struct {
 
     /// One change: a class, a state, an attribute, a style attribute, a
     /// container's size, an element in or out.
-    fn change(doc: *Doc, r: std.Random) void {
+    pub fn change(doc: *Doc, r: std.Random) void {
         // The root often: what every element's `rem` is of.
         const i = if (r.uintLessThan(u8, 4) == 0) 0 else r.uintLessThan(usize, doc.count);
         const node = &doc.nodes[i];
@@ -265,7 +265,7 @@ const focused_declarations = [_][]const u8{
     "display: list-item",           "padding-left: 2rex",
 };
 
-fn writeFocusedSheet(w: *Writer, r: std.Random) Writer.Error!void {
+pub fn writeFocusedSheet(w: *Writer, r: std.Random) Writer.Error!void {
     for (0..r.intRangeAtMost(usize, 3, 12)) |_| {
         try w.writeAll(focused_selectors[r.uintLessThan(usize, focused_selectors.len)]);
         try w.writeAll(" { ");
@@ -277,7 +277,7 @@ fn writeFocusedSheet(w: *Writer, r: std.Random) Writer.Error!void {
     }
 }
 
-const Writer = std.Io.Writer;
+pub const Writer = std.Io.Writer;
 
 fn writeCompound(w: *Writer, r: std.Random) Writer.Error!void {
     if (r.boolean()) try w.writeAll(types[r.uintLessThan(usize, types.len)]);
@@ -319,7 +319,7 @@ fn writeRule(w: *Writer, r: std.Random, depth: u8) Writer.Error!void {
 }
 
 /// The rules of the hosts' shadow tree (`Page.walkNode`).
-fn writeShadowSheet(w: *Writer, r: std.Random) Writer.Error!void {
+pub fn writeShadowSheet(w: *Writer, r: std.Random) Writer.Error!void {
     for (0..r.intRangeAtMost(usize, 2, 10)) |_| {
         try w.writeAll(shadow_selectors[r.uintLessThan(usize, shadow_selectors.len)]);
         if (r.uintLessThan(u8, 4) == 0) try w.writeAll(pseudo_elements[r.uintLessThan(usize, 2)]);
@@ -329,7 +329,7 @@ fn writeShadowSheet(w: *Writer, r: std.Random) Writer.Error!void {
     }
 }
 
-fn writeSheet(w: *Writer, r: std.Random) Writer.Error!void {
+pub fn writeSheet(w: *Writer, r: std.Random) Writer.Error!void {
     try w.writeAll("@layer l1, l2;\n");
     if (r.boolean()) try w.writeAll("@property --r { syntax: \"<length>\"; inherits: false; initial-value: 3px }\n");
     if (r.boolean()) try w.writeAll("@property --rc { syntax: \"<color>\"; inherits: true; initial-value: black }\n");
@@ -389,10 +389,39 @@ fn measures(_: *const css.FontHook, font: *const css.Font, size: f32, metrics: *
     return true;
 }
 
-const hook = css.FontHook{ .function = measures };
+pub const hook = css.FontHook{ .function = measures };
 
-const Page = struct {
+/// What a walk does with the elements it enters.
+const Mode = enum { mark, mark_gather, gather, style };
+
+pub const Page = struct {
     cascade: *Cascade,
+    /// Styled ahead by this many walks (1.30, `Cascade.styleAhead`); 0
+    /// for the walk alone.
+    ahead: u32 = 0,
+    /// The pseudo-elements styled ahead.
+    pseudos: u32 = cascade_module.default_pseudos,
+    /// How many elements the last walk had styled ahead.
+    styled_ahead: u32 = 0,
+    /// Styled ahead as StyleAheadTagList styles (`styleAheadAsked`): with
+    /// one walk, nothing.
+    asked: bool = false,
+    /// The nodes, by bit, handed with their subtrees whole and without
+    /// `order` in the walk after `styleAhead`, as html hands a `<th>`
+    /// whose hints its parent decides: styled in the walk.
+    loose: u64 = 0,
+    /// The nodes, by bit, with a last child that the walks that look
+    /// ahead and gather enter and the walk that styles never does, as
+    /// html's inline SVG content.
+    extra: u64 = 0,
+    /// The nodes, by bit, whose children no walk enters, as a restyle
+    /// walks the way down to what changed and the siblings before it.
+    pruned: u64 = 0,
+    /// How many loose elements are open.
+    loose_open: u32 = 0,
+    /// What the walk after `styleAhead` hands for an element styled
+    /// ahead, by depth: no more than html keeps of it.
+    handed: [24]css.Element = undefined,
     blocks: [styles.len + hints.len]*sheet_module.Declarations = undefined,
     marks: [max_nodes * 4 * 16]u32 = undefined,
     words: u32 = 0,
@@ -407,26 +436,44 @@ const Page = struct {
     /// The tree walked: its marks first where the sheets look ahead,
     /// then styled; every style it is given, and those it asks for of
     /// each element, kept in `styles` in order.
-    fn walk(page: *Page, doc: *const Doc) !void {
+    pub fn walk(page: *Page, doc: *const Doc) !void {
         const c = page.cascade;
         page.styles.clearRetainingCapacity();
+        if (page.ahead > 0) return page.walkAhead(doc);
         if (page.words > 0) {
             @memset(&page.marks, 0);
             c.restart();
             c.settings.mark_walk = true;
             page.order = 0;
-            try page.walkNode(doc, 0, 0, false, true);
+            try page.walkNode(doc, 0, 0, false, .mark);
         }
         c.restart();
         page.order = 0;
-        try page.walkNode(doc, 0, 0, false, false);
+        try page.walkNode(doc, 0, 0, false, .style);
+        c.restart();
+    }
+
+    /// The tree gathered - in the walk that marks where the sheets look
+    /// ahead, on a cascade of several walks -, styled ahead, and walked
+    /// again answered from that.
+    fn walkAhead(page: *Page, doc: *const Doc) !void {
+        const c = page.cascade;
+        c.restart();
+        page.order = 0;
+        if (page.words > 0) {
+            @memset(&page.marks, 0);
+            try page.walkNode(doc, 0, 0, false, .mark_gather);
+        } else try page.walkNode(doc, 0, 0, false, .gather);
+        page.styled_ahead = if (page.asked) c.styleAheadAsked(page.pseudos, page.ahead) else c.styleAhead(page.pseudos, page.ahead);
+        page.order = 0;
+        try page.walkNode(doc, 0, 0, false, .style);
         c.restart();
     }
 
     /// Node `i` and what is in it: a host's shadow tree - a `div` of
     /// `part="label"` holding a slot that holds the host's children, and
     /// a `span` of `part="tail"` - in place of its children.
-    fn walkNode(page: *Page, doc: *const Doc, i: usize, depth: usize, slotted: bool, marking: bool) !void {
+    fn walkNode(page: *Page, doc: *const Doc, i: usize, depth: usize, slotted: bool, mode: Mode) !void {
         const c = page.cascade;
         const node = &doc.nodes[i];
         // Its place among its siblings.
@@ -492,39 +539,100 @@ const Page = struct {
             e.container_width = size[0];
             e.container_height = size[1];
         }
-        try page.enter(&e, depth, marking);
+        const loose = page.ahead > 0 and page.loose & bitOf(i) != 0;
+        if (loose) page.loose_open += 1;
+        defer if (loose) {
+            page.loose_open -= 1;
+        };
+        try page.enter(&e, depth, mode);
         if (host) {
             try c.enterShadow(null);
             const label = [_]css.Attribute{.{ .name = "part", .value = "label" }};
             const tail = [_]css.Attribute{.{ .name = "part", .value = "tail c1" }};
             const sd = [_][*:0]const u8{"sd"};
             var div = css.Element{ .name = "div", .classes = &sd, .class_count = 1, .attributes = &label, .attribute_count = 1, .count = 2, .state = .{ .hover = node.focus } };
-            try page.enter(&div, depth + 1, marking);
+            try page.enter(&div, depth + 1, mode);
             var slot = css.Element{ .name = "slot", .flags = .{ .empty = doc.end(i) == i + 1 } };
-            try page.enter(&slot, depth + 2, marking);
+            try page.enter(&slot, depth + 2, mode);
             var child = i + 1;
-            while (child < doc.end(i)) : (child = doc.end(child)) try page.walkNode(doc, child, depth + 3, true, marking);
+            while (child < doc.end(i)) : (child = doc.end(child)) try page.walkNode(doc, child, depth + 3, true, mode);
             c.leave();
             c.leave();
             var span = css.Element{ .name = "span", .attributes = &tail, .attribute_count = 1, .index = 2, .count = 2, .type_index = 1, .type_count = 1, .flags = .{ .empty = true } };
-            try page.enter(&span, depth + 1, marking);
+            try page.enter(&span, depth + 1, mode);
             c.leave();
             c.leaveShadow();
         } else {
             var child = i + 1;
-            while (child < doc.end(i)) : (child = doc.end(child)) try page.walkNode(doc, child, depth + 1, false, marking);
+            var kids: u32 = 0;
+            const end = if (page.pruned & bitOf(i) != 0) child else doc.end(i);
+            while (child < end) : (child = doc.end(child)) {
+                try page.walkNode(doc, child, depth + 1, false, mode);
+                kids += 1;
+            }
+            if (page.extra & bitOf(i) != 0) {
+                if (mode == .style) {
+                    page.order += 1;
+                } else {
+                    var x = css.Element{ .name = "style", .namespace = namespace, .index = kids + 1, .count = kids + 1, .type_index = 1, .type_count = 1, .flags = .{ .empty = true, .not_html = namespace != null } };
+                    try page.enter(&x, depth + 1, mode);
+                    c.leave();
+                }
+            }
         }
         c.leave();
     }
 
     /// An element entered, styled, and asked for its pseudo-elements and
     /// for the styles it takes on a first line.
-    fn enter(page: *Page, e: *css.Element, depth: usize, marking: bool) !void {
+    fn enter(page: *Page, e: *css.Element, depth: usize, mode: Mode) !void {
         const c = page.cascade;
         if (page.words > 0) e.marks = page.marks[page.order * page.words ..].ptr;
+        e.order = @intCast(page.order);
+        e.flags.ordered = page.ahead > 0;
         page.order += 1;
-        const style = try c.enter(e);
-        if (marking) return;
+        switch (mode) {
+            .mark => {
+                _ = try c.enter(e);
+                return;
+            },
+            .mark_gather => {
+                _ = c.mark(e);
+                return;
+            },
+            .gather => {
+                _ = c.gather(e);
+                return;
+            },
+            .style => {},
+        }
+        // Of an element styled ahead, html keeps and hands no more than
+        // this; a loose one it hands whole, without `order`.
+        var given = e;
+        // Nothing styled ahead: html walks as before, every element whole.
+        if (page.ahead > 0 and page.styled_ahead == 0) e.flags.ordered = false;
+        if (page.ahead > 0 and page.styled_ahead > 0) {
+            if (page.loose_open > 0) {
+                e.flags.ordered = false;
+            } else {
+                given = &page.handed[depth];
+                given.* = .{
+                    .name = e.name,
+                    .namespace = e.namespace,
+                    .flags = .{ .ordered = true, .starting_style = e.flags.starting_style },
+                    .order = e.order,
+                    .marks = e.marks,
+                    .shadow_tree = e.shadow_tree,
+                    .style = e.style,
+                    .hints = e.hints,
+                    .time = e.time,
+                    .animation_time_count = e.animation_time_count,
+                    .animation_times = e.animation_times,
+                    .transitions = e.transitions,
+                };
+            }
+        }
+        const style = try c.enter(given);
         try page.styles.append(testing.allocator, style);
         page.open[depth] = style;
         page.lines[depth] = null;
@@ -544,13 +652,17 @@ const Page = struct {
             if (page.lines[depth - 1]) |l| try page.styles.append(testing.allocator, try c.styleOver(null, 0, l));
             try page.styles.append(testing.allocator, try c.styleOver(.first_line, 1, own));
             if (page.open[depth - 1]) |p| {
-                e.flags.starting_style = true;
+                given.flags.starting_style = true;
                 try page.styles.append(testing.allocator, try c.styleOver(null, 0, p));
-                e.flags.starting_style = false;
+                given.flags.starting_style = false;
             }
         }
     }
 };
+
+fn bitOf(i: usize) u64 {
+    return @as(u64, 1) << @intCast(i % 64);
+}
 
 fn parentOf(doc: *const Doc, i: usize) usize {
     var k = i;

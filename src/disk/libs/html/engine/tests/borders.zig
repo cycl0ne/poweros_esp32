@@ -325,3 +325,26 @@ test "a vertical table positioned absolutely (1.55): as tall as what its contain
         try testing.expectEqual(h * unit, r.height);
     }
 }
+
+test "collapsed borders of a table broken across columns between two rows (1.57): the edge between them drawn in both pieces, half of it at the end of the first and half at the start of the next, as Chrome 158 draws them (Blink's TablePainter::PaintCollapsedBorders)" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .mc { columns: 2; column-gap: 20px; width: 220px; height: 50px; column-fill: auto } table { border-collapse: collapse; width: 100% } td { padding: 0; border: 4px solid #0000ff; line-height: 0 } i { display: inline-block; width: 10px; height: 17px }</style>
+        \\<div class=mc><table><tr><td><i></i></td></tr><tr><td><i></i></td></tr><tr><td><i></i></td></tr></table></div>
+    );
+    defer laid.deinit();
+    // The flow as one strip, the second column's from 50 pixels down
+    // it: the edge between the second row and the third, 4 pixels at
+    // 44, drawn as its upper half at the end of the first column and its
+    // lower half at the start of the second; the edge between the first
+    // two rows whole.
+    var blue: [64][4]i32 = undefined;
+    var halves: u32 = 0;
+    for (laid.rects(0xFF0000FF, &blue)) |r| {
+        if (r[0] != 0 or r[2] != 100) continue;
+        try testing.expect(r[1] < 42 or r[1] >= 50 or (r[1] == 42 and r[3] == 2));
+        if (r[1] == 21) try testing.expectEqual(@as(i32, 4), r[3]);
+        if ((r[1] == 42 or r[1] == 50) and r[3] == 2) halves += 1;
+    }
+    try testing.expectEqual(@as(u32, 2), halves);
+}

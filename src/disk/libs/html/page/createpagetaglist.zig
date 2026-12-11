@@ -207,6 +207,8 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .palette = h.screen.palette,
             .font_hook = &h.font_hook,
             .reduced_motion = h.reduced_motion,
+            // Styled on every core (since 1.57).
+            .workers = _page.workers(h),
         },
         .user_sheet = h.user_sheet,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,

@@ -892,8 +892,9 @@ right - bottom left where its vertical bar is on the left -, dark
 over light, over what it holds, a box of its own in it too; not
 beside one scroll bar alone (not yet).
 Nothing is drawn outside `area` or the RastPort's clip; the RastPort's
-pen, mode, font, clip, spacing, smoothing, text direction and
-`RPTAG_FractionalText` are as they were after the call; its point is
+pen, mode, font, clip, spacing, smoothing, text direction,
+`RPTAG_FractionalText` and `RPTAG_InkOverflow` are as they were after
+the call; its point is
 left where the last text drawn ended. A page not laid out, or whose
 last layout ran out of memory, draws nothing.
 

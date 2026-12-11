@@ -25,8 +25,8 @@ const surfaceFor = _rastport.surfaceFor;
 ///
 /// SINCE: 0.2, `RPTAG_TextDirection` since 0.42, `RPTAG_LetterSpacing`
 /// and `RPTAG_WordSpacing` since 0.58, `RPTAG_TextOrientation` since
-/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67.
-/// LVO -20.
+/// 0.65, `RPTAG_FractionalText` and `RPTAG_TextFraction` since 0.67,
+/// `RPTAG_TextContext` and `RPTAG_InkOverflow` since 0.68. LVO -20.
 ///
 /// INPUTS:
 /// - `tag_list` - what to make it on and what state to give it, or null
@@ -52,6 +52,12 @@ const surfaceFor = _rastport.surfaceFor;
 ///     64ths of a pixel; default not.
 ///   - `RPTAG_TextFraction` (`i32`, 0 to 63) - the 64ths of a pixel its
 ///     point stands past the cursor; default 0, as any other value.
+///   - `RPTAG_TextContext` (`*const TextContext`) - the text before and
+///     after the one drawn, which it is shaped with; a copy is kept,
+///     the texts are the caller's to keep. Default none.
+///   - `RPTAG_InkOverflow` (`bool`) - `Text` draws the ink of coverage
+///     and colour above and below the line's rows, and `TextExtent` and
+///     `TextFit` count it; default not.
 ///
 ///   The first of Surface, BitMap and Board that is present wins; with
 ///   none of them the View is used.
@@ -199,6 +205,8 @@ pub fn CreateRastPortTagList(gb: *GraphicsBase, tags: ?[*]const TagItem) ?*RastP
         .word_spacing = @bitCast(@as(u32, @truncate(ub.GetTagData(graphics.RPTAG_WordSpacing, 0, tags)))),
         .fractional_text = ub.GetTagData(graphics.RPTAG_FractionalText, 0, tags) != 0,
         .text_fraction = fractionOf(ub.GetTagData(graphics.RPTAG_TextFraction, 0, tags)),
+        .text_context = _rastport.contextOf(@ptrFromInt(ub.GetTagData(graphics.RPTAG_TextContext, 0, tags))),
+        .ink_overflow = ub.GetTagData(graphics.RPTAG_InkOverflow, 0, tags) != 0,
         .area_points = null,
         .area_max = 0,
         .area_count = 0,

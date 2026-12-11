@@ -250,9 +250,16 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     cb.span_x = inner.bfc_x;
     const laid = try flow.layoutFlow(l, box, cb);
     var flow_end = y0 +| laid.height;
-    if (l.bfc.lowest()) |low| flow_end = @max(flow_end, low);
+    // Where what it holds ends, the margins at its end left out.
+    var held_end = flow_end -| laid.trailing;
+    if (l.bfc.lowest()) |low| {
+        flow_end = @max(flow_end, low);
+        held_end = @max(held_end, low);
+    }
     // What overflows the blocks in it is in the columns too.
-    flow_end = @max(flow_end, lowestIn(box, 0));
+    const lowest = lowestIn(box, 0);
+    flow_end = @max(flow_end, lowest);
+    held_end = @max(held_end, lowest);
     if (laid.empty and flow_end <= y0) return .{};
 
     // Where it may break, as it is laid out first: what its column sets
@@ -282,6 +289,7 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         .room = room,
         .rtl = st.text.direction == .rtl,
         .flow_end = flow_end,
+        .trail = flow_end -| held_end,
         .floors = floors,
         .again = again,
     };
@@ -468,58 +476,10 @@ fn beginsBefore(_: void, a: [2]i32, b: [2]i32) bool {
     return a[0] < b[0];
 }
 
-/// `items` sorted by `less`, those alike kept in their order, in
-/// O(n log n): already sorted - as what is gathered mostly is - left so;
-/// few by insertion; else merged by runs through a buffer. Not by
-/// `std.mem.sort`, whose block sort keeps 512 of them on the stack - a
-/// frame of 16 KB for breaks, deep in a layout on a program's stack -
-/// nor by insertion alone, which took the square of how many there are
-/// out of order (html.library 1.56's review: 2,000 flex items in a
-/// `wrap-reverse` row laid out in 95 ms rather than 7).
+/// `items` sorted by `less`, those alike kept in their order
+/// (`memory.sortStable`, the engine's since 1.57).
 fn sortStable(comptime T: type, l: *Layout, items: []T, comptime less: fn (void, T, T) bool) Error!void {
-    var i: usize = 1;
-    while (i < items.len and !less({}, items[i], items[i - 1])) i += 1;
-    if (i >= items.len) return;
-    const run = 16;
-    if (items.len <= run) return std.sort.insertion(T, items, {}, less);
-    const buffer = l.memory.alloc(T, items.len) orelse return error.OutOfMemory;
-    defer l.memory.free(T, buffer);
-    var lo: usize = 0;
-    while (lo < items.len) : (lo += run) std.sort.insertion(T, items[lo..@min(lo + run, items.len)], {}, less);
-    var from: []T = items;
-    var into: []T = buffer;
-    var width: usize = run;
-    while (width < items.len) : (width *= 2) {
-        lo = 0;
-        while (lo < items.len) : (lo += 2 * width) {
-            const mid = @min(lo + width, items.len);
-            const hi = @min(lo + 2 * width, items.len);
-            var a = lo;
-            var b = mid;
-            var k = lo;
-            while (a < mid and b < hi) : (k += 1) {
-                if (less({}, from[b], from[a])) {
-                    into[k] = from[b];
-                    b += 1;
-                } else {
-                    into[k] = from[a];
-                    a += 1;
-                }
-            }
-            while (a < mid) : (a += 1) {
-                into[k] = from[a];
-                k += 1;
-            }
-            while (b < hi) : (b += 1) {
-                into[k] = from[b];
-                k += 1;
-            }
-        }
-        const was = from;
-        from = into;
-        into = was;
-    }
-    if (from.ptr != items.ptr) @memcpy(items, from);
+    return memory_mod.sortStable(T, l.memory, items, {}, less);
 }
 
 fn endsBefore(_: void, a: Break, b: Break) bool {
@@ -621,8 +581,11 @@ const Set = struct {
     x0: i32,
     room: i32,
     rtl: bool,
-    /// Where the flow ended as it was laid out first.
+    /// Where the flow ended as it was laid out first, and how much of
+    /// it the margins at its end are: those the columns need not hold
+    /// (`heldEndOf`).
     flow_end: i32,
+    trail: i32 = 0,
     /// How far what follows the sets laid out so far has been pushed
     /// down by their struts.
     shift: i32 = 0,
@@ -642,10 +605,25 @@ const Set = struct {
     /// Where the set before `spanner` ends, as the struts so far left
     /// the flow: at its top; where the flow ends after the last.
     fn endOf(s: *const Set, spanner: ?*Box) i32 {
-        if (spanner) |sp| return downIn(s.box, sp) -| sp.margin[top];
-        var end = s.flow_end +| s.shift;
-        end = @max(end, lowestIn(s.box, 0));
-        return @max(end, endIn(s.box, 0));
+        return s.endsOf(spanner)[0];
+    }
+
+    /// Where the set before `spanner` ends (`endOf`), and where what the
+    /// columns are to hold of it ends: the last set without the margins
+    /// at the end of the flow, which Blink truncates at the end of a
+    /// column, its first guess alone making room for them
+    /// (`ResolveColumnAutoBlockSizeInternal`), as Chrome 158 balances
+    /// the columns (since 1.57).
+    fn endsOf(s: *const Set, spanner: ?*Box) [2]i32 {
+        if (spanner) |sp| {
+            const at = downIn(s.box, sp) -| sp.margin[top];
+            return .{ at, at };
+        }
+        const flowed = s.flow_end +| s.shift;
+        const low = lowestIn(s.box, 0);
+        const end = @max(@max(flowed, low), endIn(s.box, 0));
+        if (s.trail <= 0) return .{ end, end };
+        return .{ end, @min(end, @max(flowed -| s.trail, low)) };
     }
 
     /// The set of the flow from `from` to `to`, as it is now - up to
@@ -657,6 +635,8 @@ const Set = struct {
         s.used = 0;
         if (to_in <= from) return 0;
         const l = s.l;
+        // Where what the columns are to hold ends (`endsOf`).
+        var fit = @max(from, @min(to_in, s.endsOf(spanner)[1]));
         // As the flow was laid out first.
         const os = from -| s.shift;
         const oe = to_in -| s.shift;
@@ -665,7 +645,7 @@ const Set = struct {
         if (fill != .balance) {
             h = left_room.?;
         } else {
-            h = try balance(own, os, oe, s.shape.count);
+            h = try balance(own, os, oe, fit -| s.shift, s.shape.count);
             if (s.index < s.floors.len) h = @max(h, s.floors.items()[s.index]);
             if (left_room) |r| h = @min(h, r);
         }
@@ -709,32 +689,35 @@ const Set = struct {
             const oto = to -| lift;
             while (first < all.len and all[first].end +| all[first].slack <= ot) first += 1;
             const mine = all[first..endingBefore(all, first, oto)];
-            const at = switch (nextCut(mine, 0, ot, oto, h, false, &short)) {
+            const at = switch (nextCut(mine, 0, ot, fit -| lift, h, false, &short)) {
                 .cut => |x| x.cut,
                 else => break,
             };
             const c = Cut{ .end = at.end +| lift, .start = at.start +| lift };
-            if (check_lifted and !fresh) try s.checkLifted(t, to, h, c, spanner);
+            if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner);
             used = @max(used, @min(h, c.end -| t));
             const next = @max(t +| h, c.end);
             var pusher = Pusher{ .l = l, .top = t, .over = next -| (t +| h), .gaps = s.gaps };
             const moved = try pusher.inside(s.box, 0, c.start, next, t +| h);
             short = @min(short, pusher.short);
             s.shift +|= moved.after;
-            try s.column(k_col, t, next, shown, h);
+            try s.column(k_col, t, next, next, shown, h);
             t = next;
             k_col +|= 1;
             const pushed = next -| c.start;
             if (simple and pusher.plain and moved.after == pushed and c.start >= c.end) {
                 lift +|= pushed;
                 to = @max(t, to +| pushed);
+                fit = @max(t, fit +| pushed);
                 fresh = false;
             } else {
-                to = @max(t, s.endOf(spanner));
+                const ends = s.endsOf(spanner);
+                to = @max(t, ends[0]);
+                fit = @max(t, ends[1]);
                 fresh = true;
             }
         }
-        try s.column(k_col, t, to, shown, h);
+        try s.column(k_col, t, to, fit, shown, h);
         used = @max(used, @min(h, to -| t));
         s.used = used;
         // Balanced, but in more columns than it has: to be laid out again
@@ -767,34 +750,45 @@ const Set = struct {
     /// That the breaks lifted (`lay`) cut the column from `t` the flow
     /// ending at `to` at `c`, as they would gathered again, and end it
     /// where it ends then - in a build that checks it (`check_lifted`).
-    fn checkLifted(s: *Set, t: i32, to: i32, h: i32, c: Cut, spanner: ?*Box) Error!void {
+    fn checkLifted(s: *Set, t: i32, to: i32, fit: i32, h: i32, c: Cut, spanner: ?*Box) Error!void {
         var again: List(Break) = .{};
         defer again.deinit(s.l.memory);
         _ = try gather(s.l, &again, s.box);
-        const want_to = @max(t, s.endOf(spanner));
-        const want = switch (nextCut(within(again.items(), t, want_to), 0, t, want_to, h, false, null)) {
+        const ends = s.endsOf(spanner);
+        const want_to = @max(t, ends[0]);
+        const want_fit = @max(t, ends[1]);
+        const want = switch (nextCut(within(again.items(), t, want_to), 0, t, want_fit, h, false, null)) {
             .cut => |x| x.cut,
             else => Cut{ .end = std.math.minInt(i32), .start = std.math.minInt(i32) },
         };
-        if (want_to != to or want.end != c.end or want.start != c.start) {
+        if (want_to != to or want_fit != fit or want.end != c.end or want.start != c.start) {
             std.debug.panic("columns: the breaks lifted cut at {d}..{d} of a flow to {d}, gathered again at {d}..{d} of one to {d}", .{ c.end, c.start, to, want.end, want.start, want_to });
         }
     }
 
-    /// Where column `k` begins across the container's border box.
+    /// Where column `k` begins across the container's border box: as
+    /// Chrome 158 places it, the room and a gap shared out among the
+    /// columns `k` times, on the nearest 64th of a pixel - each column
+    /// as wide as the share less the gap, rounded down (`Shape.width`;
+    /// since 1.57).
     fn columnLeft(s: *const Set, k: u32) i32 {
-        const step: i64 = @as(i64, s.shape.width) +| s.shape.gap;
-        const along: i64 = step *| k;
+        const n: i64 = @max(1, s.shape.count);
+        const share: i64 = @as(i64, @max(0, s.room)) +| s.shape.gap;
+        const along: i64 = if (s.shape.width > 0)
+            @divFloor(2 *| share *| k +| n, 2 *| n)
+        else
+            (@as(i64, s.shape.width) +| s.shape.gap) *| k;
         const x: i64 = if (s.rtl) @as(i64, s.x0) +| s.room -| s.shape.width -| along else @as(i64, s.x0) +| along;
         return @intCast(std.math.clamp(x, std.math.minInt(i32) / 4, std.math.maxInt(i32) / 4));
     }
 
     /// Column `k`'s piece: the flow from `from` to `to` shown from
-    /// `shown` down, the columns `h` high.
-    fn column(s: *Set, k: u32, from: i32, to: i32, shown: i32, h: i32) Error!void {
+    /// `shown` down, the columns `h` high; what it holds ending at
+    /// `held` - above `to` by the margins at the flow's end.
+    fn column(s: *Set, k: u32, from: i32, to: i32, held: i32, shown: i32, h: i32) Error!void {
         const x = s.columnLeft(k);
         const half = @divTrunc(s.shape.gap, 2);
-        if (to -| from > h) s.overflows = true;
+        if (held -| from > h) s.overflows = true;
         try s.pieces.append(s.l.memory, .{
             .top = from,
             .bottom = @max(from, to),
@@ -838,27 +832,30 @@ fn within(breaks: []const Break, from: i32, to: i32) []const Break {
 /// them: first as high as the tallest run between forced breaks is when
 /// the columns are shared out among the runs, no less than the tallest
 /// piece that may not break; then grown by the least a column lacks for
-/// what it breaks, until the flow fits them.
-fn balance(breaks: []const Break, from: i32, to: i32, count: u32) Error!i32 {
+/// what it breaks, until the flow fits them. What they are to hold ends
+/// at `fit`: the margins at the flow's end, below it, are in the first
+/// guess alone, as Blink has them (since 1.57).
+fn balance(breaks: []const Break, from: i32, to: i32, fit: i32, count: u32) Error!i32 {
     const total = to -| from;
     if (total <= 0) return 0;
-    const forced = cutsOf(breaks, from, to, total, null);
+    const held = @min(total, fit -| from);
+    const forced = cutsOf(breaks, from, fit, held, null);
     const goal: u32 = @max(count, forced);
-    var h = @max(sharedOf(breaks, from, to, goal), tallestOf(breaks, from, to));
+    var h = @max(sharedOf(breaks, from, to, goal), tallestOf(breaks, from, fit));
     var pass: u32 = 0;
-    while (pass < most_passes and h < total) : (pass +|= 1) {
+    while (pass < most_passes and h < held) : (pass +|= 1) {
         var short: i32 = std.math.maxInt(i32);
-        if (cutsOf(breaks, from, to, h, &short) <= goal) return h;
+        if (cutsOf(breaks, from, fit, h, &short) <= goal) return h;
         if (short == std.math.maxInt(i32)) break;
         h +|= @max(1, short);
     }
-    if (h >= total) return total;
+    if (h >= held) return @min(h, total);
     // Where it has not yet: the least height it fits at from there.
     var lo = h;
-    var hi = total;
+    var hi = held;
     while (lo < hi) {
         const mid = lo +| @divTrunc(hi -| lo, 2);
-        if (cutsOf(breaks, from, to, mid, null) <= goal) hi = mid else lo = mid +| 1;
+        if (cutsOf(breaks, from, fit, mid, null) <= goal) hi = mid else lo = mid +| 1;
     }
     return hi;
 }
@@ -1062,14 +1059,16 @@ fn lieOf(box: *const Box) Lie {
 }
 
 /// The boxes in the flow of `box` that the columns break between, in
-/// the order they are down it: blocks, items, rows, cells - not a
-/// fieldset's rendered legend, nor what a `line-clamp` keeps out.
+/// the order they are down it: blocks, items, rows, cells - a table's
+/// row groups too, its foot last wherever it is in the document (since
+/// 1.57) -, not a fieldset's rendered legend, nor what a `line-clamp`
+/// keeps out.
 fn inFlowOf(l: *Layout, box: *const Box, out: *List(*Box)) Error!void {
     var child = box.first;
     while (child) |c| : (child = c.next) {
         if (inFlow(c)) try out.append(l.memory, c);
     }
-    if (lieOf(box) != .flow) try sortStable(*Box, l, out.items(), higher);
+    if (lieOf(box) != .flow or box.part == .table) try sortStable(*Box, l, out.items(), higher);
 }
 
 fn higher(_: void, a: *Box, b: *Box) bool {
@@ -1121,6 +1120,10 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             if (ln.height > 0) real +|= 1;
         }
         const c = box.style.columns;
+        // A table cell's content aligned down it: the room aligning
+        // leaves above its first line no room to break in, as Chrome 158
+        // breaks no row there (since 1.57).
+        const aligned = if (box.part == .cell) box.cell.aligned else 0;
         var prev: ?box_mod.Line = null;
         var index: u32 = 0;
         for (shown) |ln| {
@@ -1128,7 +1131,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             if (seen) |sn| try sn.covered.append(l.memory, .{ cy +| ln.top, cy +| ln.top +| ln.height });
             // Above a line floats push down, room the break may be
             // anywhere in, as Chrome 158 breaks it (since 1.56).
-            const above = if (prev) |p| cy +| p.top +| p.height else cy;
+            const above = if (prev) |p| cy +| p.top +| p.height else cy +| aligned;
             const avoid = u.avoid or (prev != null and (index < c.orphans or real -| index < c.widows));
             if (cy +| ln.top > above) try list.append(l.memory, .{ .end = above, .start = above, .slack = cy +| ln.top -| above, .avoid = avoid, .reserve = u.reserve, .within = u.within });
             if (prev) |p| try list.append(l.memory, .{
@@ -1188,11 +1191,24 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             var lo = oy +| r.top;
             for (all[r.first..r.end]) |c| {
                 const cy = oy +| c.y;
-                const first = if (grid and c.y > r.top and !u.avoid) cy else if (u.avoid) cy +| c.height else try firstBreakOf(l, c, cy, under(u, c, cy));
+                var first = if (grid and c.y > r.top and !u.avoid) cy else if (u.avoid) cy +| c.height else try firstBreakOf(l, c, cy, under(u, c, cy));
+                // A table cell's content where the row breaks at its top,
+                // not aligned down it (`Pusher.rows`; since 1.57).
+                if (box.part == .row and c.part == .cell and c.cell.aligned > 0 and first < cy +| c.height) first = @max(cy, first -| c.cell.aligned);
                 lo = @max(lo, first);
             }
             if (seen) |sn| try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
-            if (lo < oy +| r.bottom) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = oy +| r.bottom -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
+            // In a table row, its cells as high as it, a break in a
+            // cell's block-end padding and border - or right before them
+            // - a last resort, as Blink has it (`FinishFragmentation`),
+            // the row pushed whole where another break is (since 1.57).
+            var whole = oy +| r.bottom;
+            if (box.part == .row) {
+                for (all[r.first..r.end]) |c| whole = @min(whole, oy +| c.y +| c.height -| c.border[bottom] -| c.padding[bottom]);
+            }
+            if (lo < whole) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = whole -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
+            const resort = @max(lo, whole);
+            if (resort < oy +| r.bottom) try list.append(l.memory, .{ .end = resort, .start = resort, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .last = true });
             end = @max(end, oy +| r.bottom);
             prev = r;
             i = r.end;
@@ -1214,7 +1230,7 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                     .avoid = u.avoid or avoids(a.style.columns.break_after) or avoids(c.style.columns.break_before),
                     .reserve = u.reserve,
                     .within = u.within,
-                    .reach = if (breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32),
+                    .reach = if (a.part == .row) try rowReach(l, a, oy +| a.y) else if (breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32),
                 });
             }
             const cy = oy +| c.y;
@@ -1298,6 +1314,29 @@ fn firstBreakOf(l: *Layout, c: *const Box, cy: i32, u: Under) Error!i32 {
         if (!b.avoid) first = @min(first, b.end);
     }
     return first;
+}
+
+/// How far down what a table row `r` - its border box `ry` down - holds
+/// must fit in the column a break below it ends (`Break.reach`): its
+/// cells' content, but of a cell spanning rows below it only what is
+/// above the first break in it - the rest broken with the rows it spans
+/// (`Pusher.spanning`), as Chrome 158 breaks between the rows then
+/// (since 1.57).
+fn rowReach(l: *Layout, r: *const Box, ry: i32) Error!i32 {
+    var low: i32 = std.math.minInt(i32);
+    var child = r.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != .block or c.out != .none) continue;
+        const cy = ry +| c.y;
+        if (c.part == .cell and c.cell.rows > 1) {
+            const first = try firstBreakOf(l, c, cy, under(.{}, c, cy));
+            low = @max(low, @min(cy +| c.height, first -| c.cell.aligned));
+            continue;
+        }
+        low = @max(low, cy +| c.height);
+        if (breakable(c)) low = @max(low, lowestIn(c, cy));
+    }
+    return low;
 }
 
 /// A box in the flow the flow may break inside: a block not monolithic
@@ -1668,7 +1707,48 @@ const Pusher = struct {
                 c.y +|= shift;
             }
         }
+        if (b.part == .row_group or b.part == .table) try p.spanning(b, oy, at, to, limit);
+        if (b.part == .table) try regrid(p.l, b, at -| oy);
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
+    }
+
+    /// The cells of the rows of `b` above the break that span rows
+    /// below it (`rowspan`), its border box `oy` down: each broken where
+    /// it may at the column's end - what it holds at its top -, as high
+    /// as the rows it spans, as Chrome 158 breaks them (since 1.57).
+    fn spanning(p: *Pusher, b: *Box, oy: i32, at: i32, to: i32, limit: i32) Error!void {
+        var row = b.first;
+        while (row) |r| : (row = r.next) {
+            if (r.part != .row) continue;
+            const ry = oy +| r.y;
+            if (ry +| r.height > at) continue;
+            var cell = r.first;
+            while (cell) |c| : (cell = c.next) {
+                if (c.part != .cell or c.cell.rows < 2) continue;
+                const cy = ry +| c.y;
+                if (cy +| c.height <= at) continue;
+                p.plain = false;
+                changed(c);
+                if (c.cell.aligned > 0) {
+                    flow.shiftContent(c, -c.cell.aligned);
+                    c.cell.aligned = 0;
+                }
+                if (cy +| c.height > limit) {
+                    if (try p.cutIn(c, cy, limit)) |cut| _ = try p.box(c, cy, cut.start, to, limit);
+                }
+                // Down to the last row it spans.
+                var last = r;
+                var spans = c.cell.rows - 1;
+                var next = r.next;
+                while (next) |n| : (next = n.next) {
+                    if (spans == 0) break;
+                    if (n.part != .row) continue;
+                    last = n;
+                    spans -= 1;
+                }
+                c.height = @max(c.height, last.y +| last.height -| r.y -| c.y);
+            }
+        }
     }
 
     /// What is placed in the border box of the block whose lines hold
@@ -1775,6 +1855,14 @@ const Pusher = struct {
             if (rb <= at) continue;
             held.clear();
             for (row) |c| {
+                // A table row broken: what its cells hold at their tops,
+                // as Chrome 158 aligns it (Blink's
+                // `FinalizeTableCellLayout`; since 1.57).
+                if (b.part == .row and c.part == .cell and c.cell.aligned > 0) {
+                    changed(c);
+                    flow.shiftContent(c, -c.cell.aligned);
+                    c.cell.aligned = 0;
+                }
                 const cy = oy +| c.y;
                 if (cy +| c.height <= limit) continue;
                 if (try p.cutIn(c, cy, limit)) |cut| {
@@ -1811,6 +1899,45 @@ const Pusher = struct {
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
     }
 };
+
+/// A table's grid (`Box.grid`) as a push at `at` down the table box
+/// left its rows: where each is down it and how high, and the line
+/// between two rows the break is on parted - its collapsed borders
+/// painted along them, each piece of it alone (`paint.zig`; since
+/// 1.57).
+fn regrid(l: *Layout, t: *Box, at: i32) Error!void {
+    const g = t.grid orelse return;
+    const n = g.rows;
+    if (g.row_box.len != n or g.row_y.len != n or g.row_height.len != n) return;
+    for (g.row_box, g.row_y, g.row_height) |found, *y, *h| {
+        const row = found orelse continue;
+        const group_y = if (row.parent) |group| (if (group != t) group.y else 0) else 0;
+        y.* = group_y +| row.y;
+        h.* = row.height;
+    }
+    var r: u32 = 1;
+    while (r < n) : (r += 1) {
+        if (g.row_y[r - 1] +| g.row_height[r - 1] > at or g.row_y[r] < at) continue;
+        if (g.parted.len != n) {
+            g.parted = l.pool.alloc(box_mod.Parted, n) orelse return error.OutOfMemory;
+            @memset(g.parted, .no);
+        }
+        g.parted[r] = if (spannedAcross(g, r)) .spanned else .yes;
+    }
+}
+
+/// Whether a cell in a row above line `r` of the grid `g` spans rows
+/// below it.
+fn spannedAcross(g: *const box_mod.Grid, r: u32) bool {
+    for (g.row_box[0..r]) |found| {
+        const row = found orelse continue;
+        var cell = row.first;
+        while (cell) |c| : (cell = c.next) {
+            if (c.part == .cell and c.cell.rows > 1 and c.cell.row +| c.cell.rows > r) return true;
+        }
+    }
+    return false;
+}
 
 /// A box the flow is broken in, or what it holds moved: its last layout
 /// (`Box.laid`) not given again - its lines and what it holds are no

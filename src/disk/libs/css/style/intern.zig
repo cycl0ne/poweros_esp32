@@ -9,6 +9,19 @@
 //! Strings and lists are kept here before a group points to them, so
 //! two groups with the same text point to the same copy and compare the
 //! same.
+//!
+//! **Several tasks** (1.30): while a cascade styles on several cores, its
+//! walks keep their values in the same tables. A table is looked up
+//! without a lock and added to under one (`Lock`): an entry is made
+//! whole - in the walk's arena - before its address is put in a slot,
+//! and a slot is written once, its hash before its address; a task that
+//! reads an address reads what it points to after it, as every machine
+//! these run on orders a load by the address it was loaded from. A task
+//! that misses looks again under the lock before it adds, so two tasks
+//! never keep two copies of one value. A table that grows is copied
+//! into a larger one made before the lock is taken, and published whole;
+//! the old one stays until the table is cleared, as another task may
+//! still be reading it. Nothing is allocated under the lock.
 
 const std = @import("std");
 const memory_module = @import("memory.zig");
@@ -139,195 +152,331 @@ fn hashSlice(comptime T: type, items: []const T) u64 {
     return hasher.final();
 }
 
-/// One copy of each value of type `T` given: what the values are kept
-/// in is `values` (the cascade's arena); the table is in `table` memory.
-pub fn Set(comptime T: type) type {
-    return struct {
+// --- several tasks ----------------------------------------------------------------------
+
+/// What a table's additions are taken under while several tasks style
+/// (1.30): exec's spinlock in the library, the host's in a test.
+pub const Lock = struct {
+    context: ?*anyopaque = null,
+    acquireFn: *const fn (context: ?*anyopaque) void,
+    releaseFn: *const fn (context: ?*anyopaque) void,
+
+    pub fn acquire(lock: *const Lock) void {
+        lock.acquireFn(lock.context);
+    }
+
+    pub fn release(lock: *const Lock) void {
+        lock.releaseFn(lock.context);
+    }
+};
+
+/// A lock of the module's own: a word taken by an atomic exchange, tried
+/// again while another task holds it.
+pub const SpinLock = struct {
+    state: u32 = 0,
+
+    pub fn lock(s: *SpinLock) Lock {
+        return .{ .context = s, .acquireFn = acquire, .releaseFn = release };
+    }
+
+    fn acquire(context: ?*anyopaque) void {
+        const s: *SpinLock = @ptrCast(@alignCast(context.?));
+        while (@cmpxchgWeak(u32, &s.state, 0, 1, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    }
+
+    fn release(context: ?*anyopaque) void {
+        const s: *SpinLock = @ptrCast(@alignCast(context.?));
+        @atomicStore(u32, &s.state, 0, .release);
+    }
+};
+
+/// The slots of a kept table, by the hash of what each entry holds: an
+/// entry's address and the low half of its hash, both 0 for an empty
+/// slot. Looked up without a lock, added to under one (`put`); grown by
+/// a copy, the old slots kept until the table is cleared.
+pub fn Table(comptime E: type) type {
+    // Extern: its fields where they are written, the lines apart.
+    return extern struct {
         const Self = @This();
-        const Slot = struct { hash: u64, value: *const T };
 
-        slots: []?Slot = &.{},
+        pub const Slot = extern struct {
+            hash: u32 = 0,
+            entry: ?*const E = null,
+        };
+
+        /// A block of slots: this, then `len` slots.
+        const Block = struct {
+            len: usize,
+            /// The blocks it was grown from, kept for the tasks that may
+            /// still read them.
+            previous: ?*Block = null,
+
+            const header = std.mem.alignForward(usize, @sizeOf(Block), @alignOf(Slot));
+
+            fn slots(b: *Block) [*]Slot {
+                const base: [*]u8 = @ptrCast(b);
+                return @ptrCast(@alignCast(base + header));
+            }
+
+            fn bytes(len: usize) usize {
+                return header + len * @sizeOf(Slot);
+            }
+        };
+
+        /// The slots, published whole: read by every lookup, so a cache
+        /// line away from `count`, which every addition writes, and from
+        /// the next table's - while several walks style (1.30).
+        block: ?*Block = null,
+        apart: [56]u8 = @splat(0),
+        /// How many entries it holds: written under the lock.
         count: usize = 0,
-        /// The value given back last: the next is often the same, as an
-        /// element's group often is its parent's or sibling's.
-        last: ?*const T = null,
+        apart_too: [56]u8 = @splat(0),
 
-        pub fn deinit(set: *Self, table: Memory) void {
-            table.free(?Slot, set.slots);
-            set.* = .{};
+        fn newBlock(table: Memory, len: usize) ?*Block {
+            const raw = table.allocFn(table.context, Block.bytes(len)) orelse return null;
+            const b: *Block = @ptrCast(@alignCast(raw));
+            b.* = .{ .len = len };
+            @memset(b.slots()[0..len], .{});
+            return b;
         }
 
-        /// Forgets every value (the arena they are in is emptied too).
-        pub fn clear(set: *Self) void {
-            @memset(set.slots, null);
-            set.count = 0;
-            set.last = null;
+        fn freeBlock(table: Memory, b: *Block) void {
+            table.freeFn(table.context, @ptrCast(@alignCast(b)), Block.bytes(b.len));
         }
 
-        pub fn intern(set: *Self, table: Memory, values: Memory, value: *const T) Error!*const T {
-            if (set.last) |last| if (equal(T, last, value)) return last;
-            const h = hashOf(T, value);
-            if (set.find(h, value)) |found| {
-                set.last = found;
-                return found;
+        fn freeChain(table: Memory, first: ?*Block) void {
+            var at = first;
+            while (at) |b| {
+                at = b.previous;
+                freeBlock(table, b);
             }
-            if ((set.count + 1) * 4 > set.slots.len * 3) try set.grow(table);
-            const copy = values.create(T) orelse return error.OutOfMemory;
-            copy.* = value.*;
-            set.put(.{ .hash = h, .value = copy });
-            set.last = copy;
-            return copy;
         }
 
-        fn find(set: *const Self, h: u64, value: *const T) ?*const T {
-            if (set.slots.len == 0) return null;
-            const mask = set.slots.len - 1;
+        pub fn deinit(t: *Self, table: Memory) void {
+            freeChain(table, t.block);
+            t.* = .{};
+        }
+
+        /// Every entry forgotten (what they are in is emptied too), the
+        /// slots kept, the old ones given back: no task reads them now.
+        pub fn clear(t: *Self, table: Memory) void {
+            const b = t.block orelse return;
+            freeChain(table, b.previous);
+            b.previous = null;
+            @memset(b.slots()[0..b.len], .{});
+            t.count = 0;
+        }
+
+        /// The entry of hash `h` that `same(context, entry)` says is the
+        /// one looked for; null where there is none yet. Without a lock.
+        pub fn find(t: *const Self, h: u64, context: anytype, comptime same: fn (@TypeOf(context), *const E) bool) ?*const E {
+            const b = @atomicLoad(?*Block, &t.block, .monotonic) orelse return null;
+            const slots = b.slots();
+            const mask = b.len - 1;
+            const low: u32 = @truncate(h);
             var at: usize = @intCast(h & mask);
-            while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-                if (slot.hash == h and equal(T, slot.value, value)) return slot.value;
+            while (true) : (at = (at + 1) & mask) {
+                const entry = @atomicLoad(?*const E, &slots[at].entry, .monotonic) orelse return null;
+                if (@atomicLoad(u32, &slots[at].hash, .monotonic) == low and same(context, entry)) return entry;
             }
-            return null;
         }
 
-        fn put(set: *Self, slot: Slot) void {
-            const mask = set.slots.len - 1;
-            var at: usize = @intCast(slot.hash & mask);
-            while (set.slots[at] != null) at = (at + 1) & mask;
-            set.slots[at] = slot;
-            set.count += 1;
-        }
-
-        fn grow(set: *Self, table: Memory) Error!void {
-            const size = @max(set.slots.len * 2, 64);
-            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
-            @memset(slots, null);
-            const old = set.slots;
-            set.slots = slots;
-            set.count = 0;
-            for (old) |slot| if (slot) |s| set.put(s);
-            table.free(?Slot, old);
+        /// `entry`, of hash `h`, put in - under `lock`, where several tasks
+        /// add - unless another task has put in one `same` meanwhile: the
+        /// one there. A table that would be more than three quarters
+        /// full grows to twice its slots, `initial` at first, the larger
+        /// one made before the lock is taken.
+        pub fn put(t: *Self, table: Memory, lock: ?*const Lock, h: u64, entry: *const E, context: anytype, comptime same: fn (@TypeOf(context), *const E) bool, initial: usize) Error!*const E {
+            var spare: ?*Block = null;
+            defer if (spare) |b| freeBlock(table, b);
+            while (true) {
+                const current = @atomicLoad(?*Block, &t.block, .monotonic);
+                const len = if (current) |b| b.len else 0;
+                const count = @atomicLoad(usize, &t.count, .monotonic);
+                if ((count + 1) * 4 > len * 3) {
+                    const wanted = @max(len * 2, initial);
+                    if (spare == null or spare.?.len < wanted) {
+                        if (spare) |b| freeBlock(table, b);
+                        spare = null;
+                        spare = newBlock(table, wanted) orelse return error.OutOfMemory;
+                    }
+                }
+                if (lock) |l| l.acquire();
+                // Another task may have added it, or grown the table,
+                // since it was looked up.
+                if (lock != null) {
+                    if (t.find(h, context, same)) |found| {
+                        lock.?.release();
+                        return found;
+                    }
+                }
+                const now = t.block;
+                const room = if (now) |b| b.len else 0;
+                if ((t.count + 1) * 4 > room * 3) {
+                    const grown = spare orelse {
+                        if (lock) |l| l.release();
+                        continue;
+                    };
+                    if (grown.len <= room) {
+                        if (lock) |l| l.release();
+                        continue;
+                    }
+                    spare = null;
+                    if (now) |old| {
+                        const mask = grown.len - 1;
+                        const to = grown.slots();
+                        for (old.slots()[0..old.len]) |slot| {
+                            if (slot.entry == null) continue;
+                            // The slot's low hash bits are those the
+                            // larger table places it by.
+                            var at: usize = slot.hash & mask;
+                            while (to[at].entry != null) at = (at + 1) & mask;
+                            to[at] = slot;
+                        }
+                        if (lock == null) {
+                            // No other task reads the old slots.
+                            grown.previous = old.previous;
+                            freeBlock(table, old);
+                        } else grown.previous = old;
+                    }
+                    @atomicStore(?*Block, &t.block, grown, .release);
+                }
+                const b = t.block.?;
+                const slots = b.slots();
+                const mask = b.len - 1;
+                var at: usize = @intCast(h & mask);
+                while (slots[at].entry != null) at = (at + 1) & mask;
+                @atomicStore(u32, &slots[at].hash, @truncate(h), .monotonic);
+                @atomicStore(?*const E, &slots[at].entry, entry, .release);
+                @atomicStore(usize, &t.count, t.count + 1, .monotonic);
+                if (lock) |l| l.release();
+                return entry;
+            }
         }
     };
 }
 
-/// One copy of each list of `T`.
-pub fn Lists(comptime T: type) type {
+/// One copy of each value of type `T` given: what the values are kept
+/// in is `values` (a walk's arena); the table is in `table` memory.
+pub fn Set(comptime T: type) type {
     return struct {
         const Self = @This();
-        const Slot = struct { hash: u64, items: []const T };
 
-        slots: []?Slot = &.{},
-        count: usize = 0,
+        table: Table(T) = .{},
 
         pub fn deinit(set: *Self, table: Memory) void {
-            table.free(?Slot, set.slots);
-            set.* = .{};
+            set.table.deinit(table);
         }
 
-        pub fn clear(set: *Self) void {
-            @memset(set.slots, null);
-            set.count = 0;
+        /// Forgets every value (the arena they are in is emptied too).
+        pub fn clear(set: *Self, table: Memory) void {
+            set.table.clear(table);
         }
 
-        pub fn intern(set: *Self, table: Memory, values: Memory, items: []const T) Error![]const T {
-            const h = hashSlice(T, items);
-            if (set.find(h, items)) |found| return found;
-            if ((set.count + 1) * 4 > set.slots.len * 3) try set.grow(table);
-            // At least one item's room: a list's pointer is never null.
-            const copy = values.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
-            @memcpy(copy[0..items.len], items);
-            const kept = copy[0..items.len];
-            set.put(.{ .hash = h, .items = kept });
+        /// How many values it keeps.
+        pub fn count(set: *const Self) usize {
+            return set.table.count;
+        }
+
+        /// The value kept with the fields of `value`, kept now if it is
+        /// new. `last` is the one a walk was given back last - the next
+        /// is often the same, as an element's group often is its parent's
+        /// or sibling's -, set to this one.
+        pub fn intern(set: *Self, table: Memory, lock: ?*const Lock, values: Memory, last: ?*?*const T, value: *const T) Error!*const T {
+            if (last) |l| if (l.*) |known| if (equal(T, known, value)) return known;
+            const h = hashOf(T, value);
+            const kept = set.table.find(h, value, same) orelse kept: {
+                const copy = values.create(T) orelse return error.OutOfMemory;
+                copy.* = value.*;
+                break :kept try set.table.put(table, lock, h, copy, value, same, 64);
+            };
+            if (last) |l| l.* = kept;
             return kept;
         }
 
-        fn find(set: *const Self, h: u64, items: []const T) ?[]const T {
-            if (set.slots.len == 0) return null;
-            const mask = set.slots.len - 1;
-            var at: usize = @intCast(h & mask);
-            while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-                if (slot.hash != h or slot.items.len != items.len) continue;
-                const same = for (slot.items, items) |*x, *y| {
-                    if (!equal(T, x, y)) break false;
-                } else true;
-                if (same) return slot.items;
+        fn same(value: *const T, kept: *const T) bool {
+            return equal(T, kept, value);
+        }
+    };
+}
+
+/// A list or a text as it is kept: its length, then its items.
+const Head = extern struct {
+    len: u64,
+
+    fn itemsOf(head: *const Head, comptime T: type) [*]const T {
+        const base: [*]const u8 = @ptrCast(head);
+        return @ptrCast(@alignCast(base + @sizeOf(Head)));
+    }
+};
+
+/// One copy of each list of `T`.
+pub fn Lists(comptime T: type) type {
+    comptime std.debug.assert(@alignOf(T) <= @alignOf(Head));
+    return struct {
+        const Self = @This();
+
+        table: Table(Head) = .{},
+
+        pub fn deinit(set: *Self, table: Memory) void {
+            set.table.deinit(table);
+        }
+
+        pub fn clear(set: *Self, table: Memory) void {
+            set.table.clear(table);
+        }
+
+        pub fn intern(set: *Self, table: Memory, lock: ?*const Lock, values: Memory, items: []const T) Error![]const T {
+            const h = hashSlice(T, items);
+            if (set.table.find(h, items, same)) |found| return found.itemsOf(T)[0..items.len];
+            // At least one item's room: a list's pointer is never null.
+            const size = @sizeOf(Head) + @max(items.len, 1) * @sizeOf(T);
+            const raw = values.allocFn(values.context, size) orelse return error.OutOfMemory;
+            const head: *Head = @ptrCast(raw);
+            head.* = .{ .len = items.len };
+            const copy: [*]T = @constCast(head.itemsOf(T));
+            @memcpy(copy[0..items.len], items);
+            const kept = try set.table.put(table, lock, h, head, items, same, 64);
+            return kept.itemsOf(T)[0..items.len];
+        }
+
+        fn same(items: []const T, head: *const Head) bool {
+            if (head.len != items.len) return false;
+            for (head.itemsOf(T)[0..items.len], items) |*x, *y| {
+                if (!equal(T, x, y)) return false;
             }
-            return null;
-        }
-
-        fn put(set: *Self, slot: Slot) void {
-            const mask = set.slots.len - 1;
-            var at: usize = @intCast(slot.hash & mask);
-            while (set.slots[at] != null) at = (at + 1) & mask;
-            set.slots[at] = slot;
-            set.count += 1;
-        }
-
-        fn grow(set: *Self, table: Memory) Error!void {
-            const size = @max(set.slots.len * 2, 64);
-            const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
-            @memset(slots, null);
-            const old = set.slots;
-            set.slots = slots;
-            set.count = 0;
-            for (old) |slot| if (slot) |s| set.put(s);
-            table.free(?Slot, old);
+            return true;
         }
     };
 }
 
 /// Text kept once, each with a zero after it.
 pub const Strings = struct {
-    const Slot = struct { hash: u64, text: [*:0]const u8, len: usize };
-
-    slots: []?Slot = &.{},
-    count: usize = 0,
+    table: Table(Head) = .{},
 
     pub fn deinit(set: *Strings, table: Memory) void {
-        table.free(?Slot, set.slots);
-        set.* = .{};
+        set.table.deinit(table);
     }
 
-    pub fn clear(set: *Strings) void {
-        @memset(set.slots, null);
-        set.count = 0;
+    pub fn clear(set: *Strings, table: Memory) void {
+        set.table.clear(table);
     }
 
-    pub fn intern(set: *Strings, table: Memory, values: Memory, text: []const u8) Error![*:0]const u8 {
+    pub fn intern(set: *Strings, table: Memory, lock: ?*const Lock, values: Memory, text: []const u8) Error![*:0]const u8 {
         const h = std.hash.Wyhash.hash(1, text);
-        if (set.slots.len > 0) {
-            const mask = set.slots.len - 1;
-            var at: usize = @intCast(h & mask);
-            while (set.slots[at]) |slot| : (at = (at + 1) & mask) {
-                if (slot.hash == h and slot.len == text.len and std.mem.eql(u8, slot.text[0..slot.len], text)) return slot.text;
-            }
-        }
-        if ((set.count + 1) * 4 > set.slots.len * 3) try set.grow(table);
-        const copy = values.alloc(u8, text.len + 1) orelse return error.OutOfMemory;
+        if (set.table.find(h, text, same)) |found| return @ptrCast(found.itemsOf(u8));
+        const raw = values.allocFn(values.context, @sizeOf(Head) + text.len + 1) orelse return error.OutOfMemory;
+        const head: *Head = @ptrCast(raw);
+        head.* = .{ .len = text.len };
+        const copy: [*]u8 = @constCast(head.itemsOf(u8));
         @memcpy(copy[0..text.len], text);
         copy[text.len] = 0;
-        const kept: [*:0]const u8 = @ptrCast(copy.ptr);
-        set.put(.{ .hash = h, .text = kept, .len = text.len });
-        return kept;
+        const kept = try set.table.put(table, lock, h, head, text, same, 64);
+        return @ptrCast(kept.itemsOf(u8));
     }
 
-    fn put(set: *Strings, slot: Slot) void {
-        const mask = set.slots.len - 1;
-        var at: usize = @intCast(slot.hash & mask);
-        while (set.slots[at] != null) at = (at + 1) & mask;
-        set.slots[at] = slot;
-        set.count += 1;
-    }
-
-    fn grow(set: *Strings, table: Memory) Error!void {
-        const size = @max(set.slots.len * 2, 64);
-        const slots = table.alloc(?Slot, size) orelse return error.OutOfMemory;
-        @memset(slots, null);
-        const old = set.slots;
-        set.slots = slots;
-        set.count = 0;
-        for (old) |slot| if (slot) |s| set.put(s);
-        table.free(?Slot, old);
+    fn same(text: []const u8, head: *const Head) bool {
+        return head.len == text.len and std.mem.eql(u8, head.itemsOf(u8)[0..text.len], text);
     }
 };
 
@@ -420,35 +569,128 @@ test "values kept once" {
     const Point = extern struct { x: f32, kind: u8, y: f32, name: ?[*:0]const u8 = null };
     var set: Set(Point) = .{};
     defer set.deinit(test_memory);
-    const a = try set.intern(test_memory, values, &.{ .x = 1, .kind = 2, .y = 3 });
-    const b = try set.intern(test_memory, values, &.{ .x = 1, .kind = 2, .y = 3 });
-    const c = try set.intern(test_memory, values, &.{ .x = 1, .kind = 2, .y = 4 });
+    var last: ?*const Point = null;
+    const a = try set.intern(test_memory, null, values, &last, &.{ .x = 1, .kind = 2, .y = 3 });
+    const b = try set.intern(test_memory, null, values, null, &.{ .x = 1, .kind = 2, .y = 3 });
+    const c = try set.intern(test_memory, null, values, &last, &.{ .x = 1, .kind = 2, .y = 4 });
     try testing.expectEqual(a, b);
     try testing.expect(a != c);
-    for (0..500) |i| _ = try set.intern(test_memory, values, &.{ .x = @floatFromInt(i), .kind = 0, .y = 0 });
-    try testing.expectEqual(a, try set.intern(test_memory, values, &.{ .x = 1, .kind = 2, .y = 3 }));
+    try testing.expectEqual(c, last.?);
+    for (0..500) |i| _ = try set.intern(test_memory, null, values, &last, &.{ .x = @floatFromInt(i), .kind = 0, .y = 0 });
+    try testing.expectEqual(a, try set.intern(test_memory, null, values, &last, &.{ .x = 1, .kind = 2, .y = 3 }));
 
     var strings: Strings = .{};
     defer strings.deinit(test_memory);
-    const s1 = try strings.intern(test_memory, values, "Helvetica");
-    const s2 = try strings.intern(test_memory, values, "Helvetica");
+    const s1 = try strings.intern(test_memory, null, values, "Helvetica");
+    const s2 = try strings.intern(test_memory, null, values, "Helvetica");
     try testing.expectEqual(s1, s2);
     try testing.expectEqualStrings("Helvetica", std.mem.span(s1));
-    const n1 = try set.intern(test_memory, values, &.{ .x = 0, .kind = 0, .y = 0, .name = s1 });
-    const n2 = try set.intern(test_memory, values, &.{ .x = 0, .kind = 0, .y = 0, .name = s2 });
+    const n1 = try set.intern(test_memory, null, values, null, &.{ .x = 0, .kind = 0, .y = 0, .name = s1 });
+    const n2 = try set.intern(test_memory, null, values, null, &.{ .x = 0, .kind = 0, .y = 0, .name = s2 });
     try testing.expectEqual(n1, n2);
 
     var lists: Lists(u32) = .{};
     defer lists.deinit(test_memory);
-    const l1 = try lists.intern(test_memory, values, &.{ 1, 2, 3 });
-    const l2 = try lists.intern(test_memory, values, &.{ 1, 2, 3 });
+    const l1 = try lists.intern(test_memory, null, values, &.{ 1, 2, 3 });
+    const l2 = try lists.intern(test_memory, null, values, &.{ 1, 2, 3 });
     try testing.expectEqual(l1.ptr, l2.ptr);
-    const empty = try lists.intern(test_memory, values, &.{});
+    const empty = try lists.intern(test_memory, null, values, &.{});
     try testing.expectEqual(@as(usize, 0), empty.len);
+    const empty_again = try lists.intern(test_memory, null, values, &.{});
+    try testing.expectEqual(empty.ptr, empty_again.ptr);
+
+    // Cleared, the slots kept, and filled again.
+    set.clear(test_memory);
+    try testing.expectEqual(@as(usize, 0), set.count());
+    const d = try set.intern(test_memory, null, values, null, &.{ .x = 1, .kind = 2, .y = 3 });
+    try testing.expectEqual(d, try set.intern(test_memory, null, values, null, &.{ .x = 1, .kind = 2, .y = 3 }));
 
     // Packed flags and nested structs.
     const Flags = packed struct(u8) { a: bool = false, b: bool = false, _: u6 = 0 };
     const Outer = extern struct { flags: Flags, inner: Point, list: [2]f32 };
     try testing.expect(equal(Outer, &.{ .flags = .{ .a = true }, .inner = a.*, .list = .{ 1, 2 } }, &.{ .flags = .{ .a = true }, .inner = a.*, .list = .{ 1, 2 } }));
     try testing.expect(!equal(Outer, &.{ .flags = .{ .a = true }, .inner = a.*, .list = .{ 1, 2 } }, &.{ .flags = .{ .b = true }, .inner = a.*, .list = .{ 1, 2 } }));
+}
+
+/// What each task of the test below kept: the same values all of them
+/// keep, and values of its own.
+const Kept = struct {
+    const shared = 3000;
+    const own = 1000;
+    points: [shared + own]*const TestPoint = undefined,
+    texts: [shared + own][*:0]const u8 = undefined,
+    lists: [shared + own][]const u32 = undefined,
+    failed: bool = false,
+};
+
+const TestPoint = extern struct { x: u32, y: u32 };
+
+const Shared = struct {
+    points: Set(TestPoint) = .{},
+    strings: Strings = .{},
+    lists: Lists(u32) = .{},
+    spin: SpinLock = .{},
+};
+
+fn keepMany(shared: *Shared, task: u32, kept: *Kept) void {
+    var arena = Arena{ .backing = test_memory };
+    // The values are the table's until it is deinited: the arena is
+    // given back by the test after.
+    const values = arena.memory();
+    const lock = shared.spin.lock();
+    var last: ?*const TestPoint = null;
+    var text_room: [32]u8 = undefined;
+    for (0..Kept.shared + Kept.own) |i| {
+        const n: u32 = if (i < Kept.shared) @intCast(i) else @intCast(100_000 * (task + 1) + i);
+        kept.points[i] = shared.points.intern(test_memory, &lock, values, &last, &.{ .x = n, .y = n *% 7 }) catch {
+            kept.failed = true;
+            return;
+        };
+        const text = std.fmt.bufPrint(&text_room, "text {d}", .{n}) catch unreachable;
+        kept.texts[i] = shared.strings.intern(test_memory, &lock, values, text) catch {
+            kept.failed = true;
+            return;
+        };
+        kept.lists[i] = shared.lists.intern(test_memory, &lock, values, &.{ n, n + 1, n % 5 }) catch {
+            kept.failed = true;
+            return;
+        };
+    }
+    // Each task its own: read once they are joined.
+    arenas[task] = arena;
+}
+
+var arenas: [8]Arena = undefined;
+
+test "values kept once by eight tasks at once (1.30): the same values the same copy, each task's own its own" {
+    var shared = Shared{};
+    defer {
+        shared.points.deinit(test_memory);
+        shared.strings.deinit(test_memory);
+        shared.lists.deinit(test_memory);
+    }
+    const kept = try testing.allocator.alloc(Kept, 8);
+    defer testing.allocator.free(kept);
+    for (kept) |*k| k.* = .{};
+    var threads: [8]std.Thread = undefined;
+    for (&threads, 0..) |*t, task| t.* = try std.Thread.spawn(.{}, keepMany, .{ &shared, @as(u32, @intCast(task)), &kept[task] });
+    for (threads) |t| t.join();
+    defer for (&arenas) |*a| a.reset();
+    for (kept) |*k| try testing.expect(!k.failed);
+    // The values all of them kept: one copy.
+    for (0..Kept.shared) |i| for (kept[1..]) |*k| {
+        try testing.expectEqual(kept[0].points[i], k.points[i]);
+        try testing.expectEqual(kept[0].texts[i], k.texts[i]);
+        try testing.expectEqual(kept[0].lists[i].ptr, k.lists[i].ptr);
+    };
+    try testing.expectEqual(@as(usize, Kept.shared + 8 * Kept.own), shared.points.count());
+    try testing.expectEqual(@as(usize, Kept.shared + 8 * Kept.own), shared.strings.table.count);
+    try testing.expectEqual(@as(usize, Kept.shared + 8 * Kept.own), shared.lists.table.count);
+    // Each found again as it was kept, and holding what it was kept with.
+    for (kept, 0..) |*k, task| for (0..Kept.shared + Kept.own) |i| {
+        const n: u32 = if (i < Kept.shared) @intCast(i) else @intCast(100_000 * (task + 1) + i);
+        try testing.expectEqual(n, k.points[i].x);
+        try testing.expectEqual(k.points[i], try shared.points.intern(test_memory, null, test_memory, null, &.{ .x = n, .y = n *% 7 }));
+        try testing.expectEqual(n + 1, k.lists[i][1]);
+    };
 }

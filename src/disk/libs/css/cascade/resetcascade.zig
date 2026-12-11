@@ -36,7 +36,10 @@ const CSSBase = _base.CSSBase;
 ///
 /// It also ends a walk that looks ahead (`MarkElement`): the questions
 /// about the roots are answered in their marks, and the walk after it
-/// styles.
+/// styles. What a walk gathered (`GatherElement`) and `StyleAheadTagList`
+/// styled from it is given back with the rest (1.30), and - unlike the
+/// rest - the memory it was kept in. `CSSA_Workers` changes how many
+/// tasks style ahead from now on.
 ///
 /// CONTEXT:
 /// - Waits: no.

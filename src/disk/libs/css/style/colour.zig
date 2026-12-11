@@ -146,17 +146,18 @@ pub const System = enum(u8) {
 pub const Palette = [@typeInfo(System).@"enum".fields.len]u32;
 
 /// The palette where the caller gives none: what a page is drawn with
-/// in a light scheme...
+/// in a light scheme... `GrayText` #808080 in both, as Chrome 158 has
+/// it (since 1.30).
 pub const light_palette: Palette = .{
     0xFF0075FF, 0xFFFFFFFF, 0xFFFF0000, 0xFF767676, 0xFFEFEFEF, 0xFF000000, 0xFFFFFFFF,
-    0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF6D6D6D, 0xFF3399FF, 0xFFFFFFFF, 0xFF0000EE,
+    0xFF000000, 0xFFFFFFFF, 0xFF000000, 0xFF808080, 0xFF3399FF, 0xFFFFFFFF, 0xFF0000EE,
     0xFFFFFF00, 0xFF000000, 0xFF3399FF, 0xFFFFFFFF, 0xFF551A8B,
 };
 
 /// ... and in a dark one.
 pub const dark_palette: Palette = .{
     0xFF3B82F6, 0xFFFFFFFF, 0xFFFF9E9E, 0xFF6B6B6B, 0xFF6B6B6B, 0xFFFFFFFF, 0xFF121212,
-    0xFFFFFFFF, 0xFF3B3B3B, 0xFFFFFFFF, 0xFF8E8E8E, 0xFF3399FF, 0xFFFFFFFF, 0xFF9E9EFF,
+    0xFFFFFFFF, 0xFF3B3B3B, 0xFFFFFFFF, 0xFF808080, 0xFF3399FF, 0xFFFFFFFF, 0xFF9E9EFF,
     0xFFFFFF00, 0xFF000000, 0xFF3399FF, 0xFFFFFFFF, 0xFFD0ADF0,
 };
 

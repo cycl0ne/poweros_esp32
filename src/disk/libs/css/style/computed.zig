@@ -129,6 +129,9 @@ pub const Context = struct {
 pub const Kept = struct {
     /// What the tables are in; what they hold is in `Context.memory`.
     table: Memory,
+    /// What additions are taken under while several tasks style with
+    /// these tables (1.30); null while one does (`intern.zig`).
+    lock: ?*const intern.Lock = null,
     strings: intern.Strings = .{},
     families: intern.Lists(css.Family) = .{},
     settings: intern.Lists(css.AxisSetting) = .{},
@@ -185,6 +188,9 @@ pub const Kept = struct {
     calc_nodes: intern.Lists(calc.Node) = .{},
     calc_kids: intern.Lists(u32) = .{},
     expressions: intern.Set(Expression) = .{},
+    /// The calculation kept last, while one task styles: the next is
+    /// often the same.
+    last_expression: ?*const Expression = null,
     /// The colours made from `currentcolor` (1.29).
     made: MadeColours = .{},
 
@@ -200,11 +206,12 @@ pub const Kept = struct {
     /// Forgets everything (the memory it was in is emptied) but the
     /// colours made from `currentcolor`, which are in the tables' own.
     pub fn clear(k: *Kept) void {
-        k.strings.clear();
-        inline for (list_fields) |name| @field(k, name).clear();
-        k.calc_nodes.clear();
-        k.calc_kids.clear();
-        k.expressions.clear();
+        k.strings.clear(k.table);
+        inline for (list_fields) |name| @field(k, name).clear(k.table);
+        k.calc_nodes.clear(k.table);
+        k.calc_kids.clear(k.table);
+        k.expressions.clear(k.table);
+        k.last_expression = null;
     }
 
     const list_fields = .{
@@ -239,6 +246,9 @@ pub const Kept = struct {
 pub const MadeColours = struct {
     /// How many a cascade keeps at most.
     pub const most = 512;
+    /// The slots the numbers are found in by their texts' hashes: twice
+    /// as many, so a table of `most` is half full.
+    const slot_count = 2 * most;
 
     pub const Entry = struct {
         /// The computed value as Chrome writes it:
@@ -252,72 +262,104 @@ pub const MadeColours = struct {
         three_d: u32,
     };
 
-    entries: memory_module.List(Entry) = .{},
-    /// The entries' numbers by their texts' hashes; 0 for none.
-    slots: []u32 = &.{},
+    /// The entries by their numbers, and the numbers by their texts'
+    /// hashes (0 for none): made with the first colour, for `most`, so
+    /// that an entry stays where it is while other tasks read it (1.30).
+    const Room = struct {
+        entries: [most]*Entry,
+        slots: [slot_count]u32,
+    };
+
+    room: ?*Room = null,
+    /// How many there are: written under the tables' lock.
+    len: u32 = 0,
 
     /// Every colour given back: their numbers are free again (`most`).
     pub fn deinit(made: *MadeColours, table: Memory) void {
-        for (made.entries.items()) |*entry| {
-            entry.values.deinit(table);
-            table.free(u8, entry.text);
+        if (made.room) |room| {
+            for (room.entries[0..made.len]) |entry| free(table, entry);
+            table.destroy(Room, room);
         }
-        made.entries.deinit(table);
-        table.free(u32, made.slots);
         made.* = .{};
+    }
+
+    fn free(table: Memory, entry: *Entry) void {
+        entry.values.deinit(table);
+        table.free(u8, entry.text);
+        table.destroy(Entry, entry);
+    }
+
+    /// How many colours are kept.
+    pub fn count(made: *const MadeColours) u32 {
+        return @atomicLoad(u32, &made.len, .acquire);
     }
 
     /// The colour numbered `number`; null for 0.
     pub fn of(made: *const MadeColours, number: u32) ?*const Entry {
-        if (number == 0 or number > made.entries.len) return null;
-        return &made.entries.items()[number - 1];
+        if (number == 0 or number > made.count()) return null;
+        return made.room.?.entries[number - 1];
     }
 
-    /// The number of the colour written `text`, if it is kept.
+    /// The number of the colour written `text`, if it is kept. Without
+    /// a lock: a number is put in its slot after its entry is made.
     pub fn find(made: *const MadeColours, text: []const u8) ?u32 {
-        if (made.slots.len == 0) return null;
+        const room = @atomicLoad(?*Room, &made.room, .acquire) orelse return null;
         const h = std.hash.Wyhash.hash(0, text);
-        const mask = made.slots.len - 1;
+        const mask = slot_count - 1;
         var at: usize = @intCast(h & mask);
-        while (made.slots[at] != 0) : (at = (at + 1) & mask) {
-            const entry = made.entries.items()[made.slots[at] - 1];
-            if (entry.hash == h and std.mem.eql(u8, entry.text, text)) return made.slots[at];
+        while (true) : (at = (at + 1) & mask) {
+            const number = @atomicLoad(u32, &room.slots[at], .acquire);
+            if (number == 0) return null;
+            const entry = room.entries[number - 1];
+            if (entry.hash == h and std.mem.eql(u8, entry.text, text)) return number;
         }
-        return null;
     }
 
-    /// The colour written `text`, not kept yet, kept: its number.
-    pub fn add(made: *MadeColours, table: Memory, text: []const u8, three_d: u32) Error!u32 {
-        if ((made.entries.len + 1) * 4 > made.slots.len * 3) {
-            const size = @max(made.slots.len * 2, 16);
-            const room = table.alloc(u32, size) orelse return error.OutOfMemory;
-            @memset(room, 0);
-            table.free(u32, made.slots);
-            made.slots = room;
-            for (made.entries.items(), 1..) |entry, number| made.put(entry.hash, @intCast(number));
+    /// The colour written `text` kept, under `lock` where several tasks
+    /// style: its number - the one it already has, where another task
+    /// kept it meanwhile -; 0 once there are `most`. The entry is made
+    /// before the lock is taken, and given back after it where it is
+    /// not wanted.
+    pub fn add(made: *MadeColours, table: Memory, lock: ?*const intern.Lock, text: []const u8, three_d: u32) Error!u32 {
+        if (@atomicLoad(?*Room, &made.room, .acquire) == null) {
+            const room = table.create(Room) orelse return error.OutOfMemory;
+            @memset(&room.slots, 0);
+            if (lock) |l| l.acquire();
+            const had = made.room != null;
+            if (!had) @atomicStore(?*Room, &made.room, room, .release);
+            if (lock) |l| l.release();
+            if (had) table.destroy(Room, room);
         }
-        const copy = table.alloc(u8, text.len) orelse return error.OutOfMemory;
+        const entry = table.create(Entry) orelse return error.OutOfMemory;
+        const copy = table.alloc(u8, text.len) orelse {
+            table.destroy(Entry, entry);
+            return error.OutOfMemory;
+        };
         @memcpy(copy, text);
-        var values = syntax.read(table, copy, .{}) catch {
+        const values = syntax.read(table, copy, .{}) catch {
             table.free(u8, copy);
+            table.destroy(Entry, entry);
             return error.OutOfMemory;
         };
         const h = std.hash.Wyhash.hash(0, text);
-        if (!made.entries.append(table, .{ .text = copy, .hash = h, .values = values, .three_d = three_d })) {
-            values.deinit(table);
-            table.free(u8, copy);
-            return error.OutOfMemory;
-        }
-        const number: u32 = @intCast(made.entries.len);
-        made.put(h, number);
+        entry.* = .{ .text = copy, .hash = h, .values = values, .three_d = three_d };
+        const room = made.room.?;
+        if (lock) |l| l.acquire();
+        const number: u32 = number: {
+            if (lock != null) if (made.find(text)) |known| break :number known;
+            if (made.len >= most) break :number 0;
+            room.entries[made.len] = entry;
+            const number = made.len + 1;
+            const mask = slot_count - 1;
+            var at: usize = @intCast(h & mask);
+            while (room.slots[at] != 0) at = (at + 1) & mask;
+            @atomicStore(u32, &room.slots[at], number, .release);
+            @atomicStore(u32, &made.len, number, .release);
+            break :number number;
+        };
+        if (lock) |l| l.release();
+        if (number == 0 or room.entries[number - 1] != entry) free(table, entry);
         return number;
-    }
-
-    fn put(made: *MadeColours, h: u64, number: u32) void {
-        const mask = made.slots.len - 1;
-        var at: usize = @intCast(h & mask);
-        while (made.slots[at] != 0) at = (at + 1) & mask;
-        made.slots[at] = number;
     }
 };
 
@@ -941,6 +983,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "font-synthesis-position", keywordInto(.font, "synthesis_position") },
     .{ "font-variant-caps", keywordInto(.font, "variant_caps") },
     .{ "font-variant-position", keywordInto(.font, "variant_position") },
+    .{ "font-variant-emoji", keywordInto(.font, "variant_emoji") },
     .{ "font-variant-ligatures", field(.font, "variant_ligatures", flagsInto(.font, "variant_ligatures", css.Ligatures)) },
     .{ "font-variant-numeric", field(.font, "variant_numeric", flagsInto(.font, "variant_numeric", css.NumericVariant)) },
     .{ "font-variant-east-asian", field(.font, "variant_east_asian", flagsInto(.font, "variant_east_asian", css.EastAsianVariant)) },
@@ -1391,7 +1434,7 @@ pub fn token(s: Source, m: Match) *const syntax.Value {
 
 /// A copy of `text` the style keeps, with a zero after it.
 pub fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
-    if (b.context.kept) |k| return k.strings.intern(k.table, b.context.memory, text);
+    if (b.context.kept) |k| return k.strings.intern(k.table, k.lock, b.context.memory, text);
     const copy = b.context.memory.alloc(u8, text.len + 1) orelse return error.OutOfMemory;
     @memcpy(copy[0..text.len], text);
     copy[text.len] = 0;
@@ -1399,7 +1442,7 @@ pub fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
 }
 
 pub fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const T {
-    if (b.context.kept) |k| return (try k.listOf(T).intern(k.table, b.context.memory, items)).ptr;
+    if (b.context.kept) |k| return (try k.listOf(T).intern(k.table, k.lock, b.context.memory, items)).ptr;
     const copy = b.context.memory.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
     @memcpy(copy[0..items.len], items);
     return copy.ptr;
@@ -1526,15 +1569,15 @@ fn keepTree(b: *Builder, tree: *calc.Tree, root: u32) Error!*const Expression {
     const depth = calc.depthOf(tree, root);
     if (b.context.kept) |k| {
         defer tree.deinit(memory);
-        const nodes = try k.calc_nodes.intern(k.table, memory, tree.nodes.items());
-        const kids = try k.calc_kids.intern(k.table, memory, tree.kids.items());
+        const nodes = try k.calc_nodes.intern(k.table, k.lock, memory, tree.nodes.items());
+        const kids = try k.calc_kids.intern(k.table, k.lock, memory, tree.kids.items());
         // Only read from now on: the lists' room is the kept copies.
         const e = Expression{
             .tree = .{ .nodes = .{ .room = @constCast(nodes), .len = nodes.len }, .kids = .{ .room = @constCast(kids), .len = kids.len } },
             .root = root,
             .depth = depth,
         };
-        return k.expressions.intern(k.table, memory, &e);
+        return k.expressions.intern(k.table, k.lock, memory, if (k.lock == null) &k.last_expression else null, &e);
     }
     const kept = memory.create(Expression) orelse {
         tree.deinit(memory);
@@ -1650,7 +1693,7 @@ fn madeOf(b: *Builder, values: *const syntax.Values, at: u32, context: *const co
         };
         const text = out.buffered();
         if (kept.made.find(text)) |number| return number;
-        if (kept.made.entries.len >= MadeColours.most) return 0;
+        if (kept.made.count() >= MadeColours.most) return 0;
         // Chrome works out the colour of a border in `inset`, `outset`,
         // `groove` or `ridge` with #EEEEEE for `currentcolor`, as Blink's
         // `ComputedStyleUtils::BorderSideColor` does.
@@ -1660,7 +1703,7 @@ fn madeOf(b: *Builder, values: *const syntax.Values, at: u32, context: *const co
             .colour => |g| colour.toArgb(&g),
             .later => 0xFF000000 | three_d_current,
         } else 0xFF000000 | three_d_current;
-        return kept.made.add(kept.table, text, three_d);
+        return kept.made.add(kept.table, kept.lock, text, three_d);
     }
     return 0;
 }

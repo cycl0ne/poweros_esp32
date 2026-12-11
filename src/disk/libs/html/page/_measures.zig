@@ -27,12 +27,18 @@
 //! upright and turned: Kokoro set `vertical-rl` was laid out again in
 //! QEMU's q35 in three quarters of the first layout's time, 17.5 s of
 //! 22.8, with words alone kept.
+//!
+//! Since 1.57 the fonts other than its face's own a text is drawn in
+//! are kept alike (`Fallbacks`, `_page.fallbacksIn`): a line of text
+//! not of ASCII asks them on every layout - its glyphs laid out by
+//! `TextGlyphs` once more, a page of CJK or Arabic shaped twice.
 
 const std = @import("std");
 const engine = @import("html");
 
 const Memory = engine.memory.Memory;
 const Spacing = engine.page_seam.Spacing;
+const Line = engine.page_seam.Fonts.Line;
 
 /// The longest text kept, in bytes: a line's (since 1.40; 64 before,
 /// a word's or a run of a few).
@@ -40,7 +46,7 @@ pub const most_bytes = 512;
 /// How many texts are kept at most, and how many bytes of them.
 const most_entries = 1 << 16;
 const most_text = 1 << 21;
-/// The room the table is made with first, in entries: a power of two.
+/// The room a table is made with first, in entries: a power of two.
 const first_room = 1024;
 
 /// Which way a text is read, as a measure is kept by: 1 where it is
@@ -50,116 +56,137 @@ pub fn way(rtl: bool, column: u8) u8 {
     return @intFromBool(rtl) | column << 1;
 }
 
-const Entry = struct {
-    /// The face, null for an empty slot.
-    face: ?*const anyopaque = null,
-    hash: u32 = 0,
-    /// Where its bytes are in `text`, and how many.
-    at: u32 = 0,
-    length: u16 = 0,
-    /// Which way it is read (`way`).
-    way: u8 = 0,
-    letter: i32 = 0,
-    word: i32 = 0,
-    width: i32 = 0,
+/// How far each text moves the point.
+pub const Measures = Kept(i32, first_room);
+
+/// The lines of the fonts other than its face's own a text is drawn in
+/// (`seam.Fonts.fallbacks`), as many as `Found.most`; since 1.57.
+pub const Fallbacks = Kept(Found, first_room / 4);
+
+/// What `Fallbacks` keeps of a text: its fallback fonts' lines.
+pub const Found = struct {
+    /// The most kept: a text drawn in more is asked again.
+    pub const most = 4;
+    count: u8 = 0,
+    lines: [most]Line = @splat(.{}),
 };
 
-pub const Measures = struct {
-    /// Open addressing, at most half full; `room` a power of two.
-    entries: []Entry = &.{},
-    count: usize = 0,
-    text: []u8 = &.{},
-    text_used: usize = 0,
+/// A table of `V`s by face, spacing, way and bytes, made with `first`
+/// entries of room.
+fn Kept(comptime V: type, comptime first: usize) type {
+    return struct {
+        const Table = @This();
 
-    pub fn deinit(m: *Measures, memory: Memory) void {
-        memory.free(Entry, m.entries);
-        memory.free(u8, m.text);
-        m.* = .{};
-    }
+        const Entry = struct {
+            /// The face, null for an empty slot.
+            face: ?*const anyopaque = null,
+            hash: u32 = 0,
+            /// Where its bytes are in `text`, and how many.
+            at: u32 = 0,
+            length: u16 = 0,
+            /// Which way it is read (`way`).
+            way: u8 = 0,
+            letter: i32 = 0,
+            word: i32 = 0,
+            value: V = undefined,
+        };
 
-    fn hashOf(face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) u32 {
-        var h = std.hash.Wyhash.init(@intFromPtr(face));
-        h.update(text);
-        h.update(std.mem.asBytes(&spacing.letter));
-        h.update(std.mem.asBytes(&spacing.word));
-        h.update(&.{how});
-        return @truncate(h.final());
-    }
+        /// Open addressing, at most half full; `room` a power of two.
+        entries: []Entry = &.{},
+        count: usize = 0,
+        text: []u8 = &.{},
+        text_used: usize = 0,
 
-    /// How far `text` moved the point in `face`, if it is kept; read
-    /// the `way` it was.
-    pub fn get(m: *const Measures, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) ?i32 {
-        if (m.count == 0 or text.len > most_bytes) return null;
-        const hash = hashOf(face, text, spacing, how);
-        const mask = m.entries.len - 1;
-        var at: usize = hash & mask;
-        while (true) : (at = (at + 1) & mask) {
-            const e = &m.entries[at];
-            const f = e.face orelse return null;
-            if (e.hash == hash and f == face and e.length == text.len and e.way == how and
-                e.letter == spacing.letter and e.word == spacing.word and
-                std.mem.eql(u8, m.text[e.at..][0..e.length], text)) return e.width;
+        pub fn deinit(m: *Table, memory: Memory) void {
+            memory.free(Entry, m.entries);
+            memory.free(u8, m.text);
+            m.* = .{};
         }
-    }
 
-    /// `width` kept as how far `text` moves the point in `face`; nothing
-    /// where there is no memory for it.
-    pub fn put(m: *Measures, memory: Memory, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8, width: i32) void {
-        if (text.len > most_bytes) return;
-        if (m.count >= most_entries or m.text_used + text.len > most_text) m.clear();
-        if ((m.count + 1) * 2 > m.entries.len and !m.grow(memory)) return;
-        if (m.text_used + text.len > m.text.len and !m.growText(memory, text.len)) return;
-        const hash = hashOf(face, text, spacing, how);
-        m.insert(.{
-            .face = face,
-            .hash = hash,
-            .at = @intCast(m.text_used),
-            .length = @intCast(text.len),
-            .way = how,
-            .letter = spacing.letter,
-            .word = spacing.word,
-            .width = width,
-        });
-        @memcpy(m.text[m.text_used..][0..text.len], text);
-        m.text_used += text.len;
-        m.count += 1;
-    }
-
-    fn insert(m: *Measures, e: Entry) void {
-        const mask = m.entries.len - 1;
-        var at: usize = e.hash & mask;
-        while (m.entries[at].face != null) at = (at + 1) & mask;
-        m.entries[at] = e;
-    }
-
-    fn clear(m: *Measures) void {
-        @memset(m.entries, .{});
-        m.count = 0;
-        m.text_used = 0;
-    }
-
-    fn grow(m: *Measures, memory: Memory) bool {
-        const room = if (m.entries.len == 0) first_room else m.entries.len * 2;
-        const fresh = memory.alloc(Entry, room) orelse return false;
-        @memset(fresh, .{});
-        const old = m.entries;
-        m.entries = fresh;
-        for (old) |e| {
-            if (e.face != null) m.insert(e);
+        fn hashOf(face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) u32 {
+            var h = std.hash.Wyhash.init(@intFromPtr(face));
+            h.update(text);
+            h.update(std.mem.asBytes(&spacing.letter));
+            h.update(std.mem.asBytes(&spacing.word));
+            h.update(&.{how});
+            return @truncate(h.final());
         }
-        memory.free(Entry, old);
-        return true;
-    }
 
-    fn growText(m: *Measures, memory: Memory, more: usize) bool {
-        const room = @max(m.text.len * 2, @max(16 * 1024, m.text_used + more));
-        const fresh = memory.alloc(u8, room) orelse return false;
-        @memcpy(fresh[0..m.text_used], m.text[0..m.text_used]);
-        memory.free(u8, m.text);
-        m.text = fresh;
-        return true;
-    }
-};
+        /// What was kept of `text` in `face` - how far it moved the
+        /// point -, if it is; read the `way` it was.
+        pub fn get(m: *const Table, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8) ?V {
+            if (m.count == 0 or text.len > most_bytes) return null;
+            const hash = hashOf(face, text, spacing, how);
+            const mask = m.entries.len - 1;
+            var at: usize = hash & mask;
+            while (true) : (at = (at + 1) & mask) {
+                const e = &m.entries[at];
+                const f = e.face orelse return null;
+                if (e.hash == hash and f == face and e.length == text.len and e.way == how and
+                    e.letter == spacing.letter and e.word == spacing.word and
+                    std.mem.eql(u8, m.text[e.at..][0..e.length], text)) return e.value;
+            }
+        }
+
+        /// `value` kept for `text` in `face` - how far it moves the
+        /// point -; nothing where there is no memory for it.
+        pub fn put(m: *Table, memory: Memory, face: *const anyopaque, text: []const u8, spacing: Spacing, how: u8, value: V) void {
+            if (text.len > most_bytes) return;
+            if (m.count >= most_entries or m.text_used + text.len > most_text) m.clear();
+            if ((m.count + 1) * 2 > m.entries.len and !m.grow(memory)) return;
+            if (m.text_used + text.len > m.text.len and !m.growText(memory, text.len)) return;
+            const hash = hashOf(face, text, spacing, how);
+            m.insert(.{
+                .face = face,
+                .hash = hash,
+                .at = @intCast(m.text_used),
+                .length = @intCast(text.len),
+                .way = how,
+                .letter = spacing.letter,
+                .word = spacing.word,
+                .value = value,
+            });
+            @memcpy(m.text[m.text_used..][0..text.len], text);
+            m.text_used += text.len;
+            m.count += 1;
+        }
+
+        fn insert(m: *Table, e: Entry) void {
+            const mask = m.entries.len - 1;
+            var at: usize = e.hash & mask;
+            while (m.entries[at].face != null) at = (at + 1) & mask;
+            m.entries[at] = e;
+        }
+
+        fn clear(m: *Table) void {
+            @memset(m.entries, .{});
+            m.count = 0;
+            m.text_used = 0;
+        }
+
+        fn grow(m: *Table, memory: Memory) bool {
+            const room = if (m.entries.len == 0) first else m.entries.len * 2;
+            const fresh = memory.alloc(Entry, room) orelse return false;
+            @memset(fresh, .{});
+            const old = m.entries;
+            m.entries = fresh;
+            for (old) |e| {
+                if (e.face != null) m.insert(e);
+            }
+            memory.free(Entry, old);
+            return true;
+        }
+
+        fn growText(m: *Table, memory: Memory, more: usize) bool {
+            const room = @max(m.text.len * 2, @max(16 * 1024, m.text_used + more));
+            const fresh = memory.alloc(u8, room) orelse return false;
+            @memcpy(fresh[0..m.text_used], m.text[0..m.text_used]);
+            memory.free(u8, m.text);
+            m.text = fresh;
+            return true;
+        }
+    };
+}
 
 test "measures kept: found again by face, spacing, direction and bytes; let go at the most" {
     const testing = std.testing;
@@ -238,4 +265,32 @@ test "measures kept: a line's text, past a byte's length, found again whole (1.4
     try testing.expectEqual(@as(?i32, null), m.get(&a, line[0 .. line.len - 3], .{}, way(false, 1)));
     try testing.expectEqual(@as(?i32, null), m.get(&a, line, .{}, way(false, 0)));
     try testing.expectEqual(@as(?i32, 4096), m.get(&a, longest, .{}, way(false, 0)));
+}
+
+test "fallback fonts kept (1.57): a text's lines found again by its face and bytes" {
+    const testing = std.testing;
+    const T = struct {
+        fn alloc(_: ?*anyopaque, bytes: usize) ?[*]align(8) u8 {
+            const block = testing.allocator.alignedAlloc(u8, .@"8", bytes) catch return null;
+            return block.ptr;
+        }
+        fn free(_: ?*anyopaque, block: [*]align(8) u8, bytes: usize) void {
+            testing.allocator.free(block[0..bytes]);
+        }
+    };
+    const memory = Memory{ .allocFn = T.alloc, .freeFn = T.free };
+    var f = Fallbacks{};
+    defer f.deinit(memory);
+    var a: u8 = 0;
+    var b: u8 = 0;
+    var two = Found{ .count = 2 };
+    two.lines[0] = .{ .ascent = 1100, .descent = 300 };
+    two.lines[1] = .{ .ascent = 900, .descent = 250, .line_gap = 64 };
+    f.put(memory, &a, "日本 عربي", .{}, 0, two);
+    f.put(memory, &b, "日本 عربي", .{}, 0, .{});
+    const got = f.get(&a, "日本 عربي", .{}, 0).?;
+    try testing.expectEqual(@as(u8, 2), got.count);
+    try testing.expectEqual(two.lines, got.lines);
+    try testing.expectEqual(@as(u8, 0), f.get(&b, "日本 عربي", .{}, 0).?.count);
+    try testing.expectEqual(@as(?Found, null), f.get(&a, "日本", .{}, 0));
 }

@@ -219,6 +219,36 @@ pub const Fonts = struct {
         /// Null where the seam tells none: the text's characters are
         /// then measured in `font` alone.
         ink: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, rtl: bool, reach: *Ink) bool = null,
+        /// The fonts other than its own that `text` is drawn in where
+        /// `font` lacks its characters - the fallbacks the characters
+        /// are drawn in -, each one's line (`Line`) into `lines`, as
+        /// many as there is room for: how many that is. What a line of
+        /// `line-height: normal` counts as well as the font's own, as
+        /// Blink unites the fonts a text is drawn in into its box's
+        /// (`InlineBoxState::AccumulateUsedFonts`). Null where the seam
+        /// tells none: a text then counts its own font alone (since
+        /// 1.57).
+        fallbacks: ?*const fn (context: *anyopaque, font: *anyopaque, text: []const u8, lines: []Line) usize = null,
+        /// How far `text` moves the point in `font`, in 64ths of a
+        /// pixel, shaped with the text `before` it and `after` it as one
+        /// - as Blink shapes a run of text that an inline box's edge
+        /// cuts -, its own clusters counted: read from right to left
+        /// where `rtl` (graphics.library 0.68's `RPTAG_TextContext`).
+        /// False where it is not shaped so - a face drawn in several
+        /// fonts or in colour, a graphics.library before it -: the text
+        /// is then measured with a zero width joiner on a side whose
+        /// letters join (`line.joinsOf`). Null where the seam shapes no
+        /// text so (since 1.57).
+        around: ?*const fn (context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool, width: *i32) bool = null,
+    };
+
+    /// A font's line (`VTable.fallbacks`), in 64ths of a pixel, as
+    /// `Metrics` has the font's own: its ascent and descent, each a
+    /// whole number of pixels, and the gap it asks between lines.
+    pub const Line = struct {
+        ascent: i32 = 0,
+        descent: i32 = 0,
+        line_gap: i32 = 0,
     };
 
     /// How far the ink of a text reaches (`VTable.ink`), in 64ths of a
@@ -273,6 +303,15 @@ pub const Fonts = struct {
         return reach;
     }
 
+    /// The lines of the fonts other than `font` that `text` is drawn
+    /// in, into `lines`: how many; 0 where it is drawn in `font` alone,
+    /// or the seam tells none.
+    pub fn fallbacks(f: Fonts, font: *anyopaque, text: []const u8, lines: []Line) usize {
+        const find = f.vtable.fallbacks orelse return 0;
+        if (text.len == 0 or lines.len == 0) return 0;
+        return @min(find(f.context, font, text, lines), lines.len);
+    }
+
     pub fn open(f: Fonts, font: *const css.Font, metrics: *Metrics) ?*anyopaque {
         return f.vtable.open(f.context, font, metrics);
     }
@@ -283,6 +322,16 @@ pub const Fonts = struct {
     pub fn width(f: Fonts, font: *anyopaque, text: []const u8, spacing: Spacing) i32 {
         if (text.len == 0) return 0;
         return f.vtable.width(f.context, font, text, spacing, false);
+    }
+    /// How far `text` moves the point shaped with `before` and `after`
+    /// it (`VTable.around`), read from right to left where `rtl`; null
+    /// where the seam shapes it without them.
+    pub fn widthAround(f: Fonts, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool) ?i32 {
+        const shape = f.vtable.around orelse return null;
+        if (text.len == 0) return 0;
+        var moved: i32 = 0;
+        if (!shape(f.context, font, before, text, after, spacing, rtl, &moved)) return null;
+        return moved;
     }
     /// How far `text` moves the point read from right to left where
     /// `rtl`, else from left to right.
@@ -472,6 +521,11 @@ pub const Settings = struct {
     /// The user wants less motion (`prefers-reduced-motion: reduce`,
     /// css.library 1.17's `CSSA_ReducedMotion`).
     reduced_motion: bool = false,
+    /// How many tasks may style for the cascade at once, its caller's
+    /// among them (css.library 1.30's `CSSA_Workers`): with more than
+    /// one, a large page's elements are handed over first and styled
+    /// ahead on the others (`Styler.VTable.gather`, since 1.57).
+    workers: u32 = 1,
 };
 
 /// What tells a page's time, in seconds, for its animations and
@@ -552,6 +606,17 @@ pub const Styler = struct {
         /// what the cascade left it. Without them, nothing transitions.
         startTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *css.Element, before: *const css.Style, after: *const css.Style) bool = null,
         freeTransitions: ?*const fn (context: *anyopaque, cascade: *css.Cascade, transitions: *css.Transitions) void = null,
+        /// The element reached in a walk that gathers, kept with its
+        /// declarations to be styled ahead (css.library 1.30's
+        /// `GatherElement`): false where the cascade did not take it.
+        /// And the elements gathered styled on the cascade's workers
+        /// (`Settings.workers`), with the pseudo-elements `pseudos`
+        /// names (`1 << css.CSSPE_BEFORE | ...`), and the walk begun
+        /// again (`StyleAheadTagList`): how many; 0 for none, and the
+        /// walk that follows styles every element itself. Without them,
+        /// every element is styled in the walk.
+        gather: ?*const fn (context: *anyopaque, cascade: *css.Cascade, element: *const css.Element) bool = null,
+        styleAhead: ?*const fn (context: *anyopaque, cascade: *css.Cascade, pseudos: u32) u32 = null,
     };
 };
 

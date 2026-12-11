@@ -399,6 +399,7 @@ pub const standard =
     \\  box-sizing: border-box;
     \\}
     \\input[type=file i]::file-selector-button {
+    \\  appearance: auto;
     \\  display: inline-block;
     \\  margin-inline-end: 4px;
     \\  text-align: center;
@@ -425,7 +426,7 @@ pub const standard =
     \\}
     \\input[type=checkbox i] { margin: 3px 3px 3px 4px; }
     \\input[type=radio i] { margin: 3px 3px 0 5px; }
-    \\input[type=range i] { margin: 2px; color: light-dark(#909090, #999999); }
+    \\input[type=range i] { margin: 2px; color: #9d968e; }
     \\input[type=color i] {
     \\  inline-size: 50px;
     \\  block-size: 27px;
@@ -436,6 +437,25 @@ pub const standard =
     \\}
     \\input::placeholder, textarea::placeholder {
     \\  color: light-dark(#757575, #a9a9a9);
+    \\}
+    \\/* Disabled - its own `disabled` or a disabled fieldset's -, greyed as
+    \\   Blink's html.css greys it (since 1.57). */
+    \\input:disabled, textarea:disabled {
+    \\  cursor: default;
+    \\  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(59, 59, 59, 0.3));
+    \\  border-color: rgba(118, 118, 118, 0.3);
+    \\  color: light-dark(#545454, #aaaaaa);
+    \\}
+    \\input:is([type=checkbox i], [type=file i], [type=hidden i], [type=image i],
+    \\[type=radio i], [type=range i]):disabled {
+    \\  background-color: initial;
+    \\}
+    \\input[type=range i]:disabled { color: #c5c5c5; }
+    \\input:is([type=button i], [type=submit i], [type=reset i], [type=color i]):disabled,
+    \\input[type=file i]:disabled::file-selector-button, button:disabled {
+    \\  background-color: light-dark(rgba(239, 239, 239, 0.3), rgba(19, 1, 1, 0.3));
+    \\  border-color: light-dark(rgba(118, 118, 118, 0.3), rgba(195, 195, 195, 0.3));
+    \\  color: light-dark(rgba(16, 16, 16, 0.3), rgba(255, 255, 255, 0.3));
     \\}
     \\select {
     \\  display: inline-block;
@@ -472,6 +492,18 @@ pub const standard =
     \\select:is([multiple], [size]) option:checked {
     \\  background-color: light-dark(#cecece, #545454);
     \\  color: light-dark(#000, #fff);
+    \\}
+    \\select:disabled {
+    \\  opacity: 0.7;
+    \\  border-color: rgba(118, 118, 118, 0.3);
+    \\}
+    \\select:disabled, optgroup:disabled, option:disabled, select:disabled option,
+    \\optgroup:disabled option {
+    \\  color: light-dark(GrayText, #aaa);
+    \\}
+    \\select:is([multiple], [size]):disabled option:checked,
+    \\select:is([multiple], [size]) option:checked:disabled {
+    \\  color: light-dark(gray, #aaa);
     \\}
     \\meter, progress {
     \\  box-sizing: border-box;

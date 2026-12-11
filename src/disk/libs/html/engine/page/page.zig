@@ -254,6 +254,10 @@ pub const Page = struct {
     /// view, or held the focus or the target (CSS Contain 2's 4.1): what
     /// they hold is laid out from then on (`revealNear`).
     near: memory_mod.PointerMap(u8) = .{},
+    /// The styles made for checkboxes and radio buttons the system draws
+    /// (`Builder.checkStyle`), each by the style the cascade gave: in
+    /// `boxes`, forgotten with them (since 1.57).
+    themed: memory_mod.PointerMap(*const css.Style) = .{},
     /// A part with `content-visibility: auto` is skipped.
     lazy: bool = false,
     /// A part skipped came near the view since the page was laid out
@@ -375,6 +379,7 @@ pub const Page = struct {
         page.records.deinit(page.memory);
         page.containers.deinit(page.memory);
         page.near.deinit(page.memory);
+        page.themed.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
         page.forms.deinit();
         page.pending.deinit(page.memory);
@@ -516,6 +521,7 @@ pub const Page = struct {
         page.layout.variants = .{};
         page.root = null;
         page.boxes.deinit();
+        page.themed.clear();
         page.results.deinit();
         // MathML met for the first time: its sheet added (1.53).
         if (!page.mathml_sheet and holdsMathml(page.document.node)) try page.addMathmlSheet();
@@ -543,6 +549,7 @@ pub const Page = struct {
         b.top = &page.top;
         b.describer.containers = &page.containers;
         b.near = &page.near;
+        b.themed = &page.themed;
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
@@ -928,7 +935,7 @@ pub const Page = struct {
         page.changed = if (whole)
             damage_mod.between(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect())
         else
-            damage_mod.ofBoxes(before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect(), boxes);
+            damage_mod.ofBoxes(page.memory, before.items(), &before_fx, page.display.items(), &page.fx, page.viewportRect(), boxes);
     }
 
     /// Painted again where the boxes a restyle gave new styles changed in
@@ -940,7 +947,9 @@ pub const Page = struct {
     /// context that wants a group of its own and is drawn in none (a
     /// turn from none), an inline box, the root, the box whose background
     /// the canvas took, a caret that moved, more groups than are kept.
-    fn moved(page: *Page, root: *const Box, v: [2]u32) bool {
+    /// Not inlined: what it keeps on the stack - layers, a painter, some
+    /// 6 KB - is not to stay there while `repaint` paints (1.57).
+    noinline fn moved(page: *Page, root: *const Box, v: [2]u32) bool {
         const boxes = page.restyled_own.items();
         for (boxes) |b| {
             if (b == root or b == page.canvas_from or b.kind == .@"inline") return false;
@@ -950,8 +959,13 @@ pub const Page = struct {
         }
         if (!std.meta.eql(page.caretOf(), page.painted_caret)) return false;
         const viewport = page.viewportRect();
-        var before: damage_mod.Owned = .{};
-        if (!damage_mod.ownGroups(page.display.items(), &page.fx, viewport, boxes, &before)) return false;
+        // The groups before and after, not on the stack: 4 KB (1.57).
+        const owned = page.memory.alloc(damage_mod.Owned, 2) orelse return false;
+        defer page.memory.free(damage_mod.Owned, owned);
+        const before = &owned[0];
+        const after = &owned[1];
+        before.* = .{};
+        if (!damage_mod.ownGroups(page.display.items(), &page.fx, viewport, boxes, before)) return false;
         var p = paint.Painter{
             .memory = page.memory,
             .layout = &page.layout,
@@ -993,12 +1007,12 @@ pub const Page = struct {
         if (page.fx.backdrops) page.markIsolating();
         const was = page.layers;
         page.layers = paint.layersOf(items, &page.fx, .{ page.width, page.height }, .{ viewport[2], viewport[3] });
-        var after: damage_mod.Owned = .{};
-        const known = damage_mod.ownGroups(items, &page.fx, viewport, boxes, &after);
+        after.* = .{};
+        const known = damage_mod.ownGroups(items, &page.fx, viewport, boxes, after);
         // What is drawn over what is bound or moves changed: in the other
         // part now, where it is - all of it taken.
         const same = page.layers.sameAbove(&was);
-        page.changed = if (known and same) damage_mod.readersOver(damage_mod.landed(&before, &after), &.{.{ .items = items, .store = &page.fx }}, viewport) else .all;
+        page.changed = if (known and same) damage_mod.readersOver(damage_mod.landed(before, after), &.{.{ .items = items, .store = &page.fx }}, viewport) else .all;
         page.moved_apart = same and page.layers.sameParts(&was) and for (before.at[0..before.count]) |g| {
             if (!page.layers.movesAt(g.index)) break false;
         } else true;
@@ -1792,7 +1806,7 @@ pub const Page = struct {
     fn findTargetMarks(page: *Page) Error!void {
         page.target_marks.clear();
         for (page.targets.items()) |r| try page.findMarks(r, &page.target_marks, .target);
-        std.mem.sort(Mark, page.target_marks.items(), {}, struct {
+        try memory_mod.sortStable(Mark, page.memory, page.target_marks.items(), {}, struct {
             fn less(_: void, a: Mark, b: Mark) bool {
                 return a.index < b.index;
             }

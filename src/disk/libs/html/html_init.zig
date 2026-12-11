@@ -217,8 +217,50 @@ pub const LIBRARY_VERSION = 1;
 /// ends, as Blink places it - after the `<br>` past the inline boxes
 /// ended before it, else after the last text, over an inline box's end
 /// padding -; the lines a `line-clamp` hides none of an element's box.
-pub const LIBRARY_REVISION = 56;
-const BUILD_DATE = "10.12.2026";
+/// 57: a large page styled on every core: its elements gathered first
+/// and styled ahead on css.library 1.30's workers (`CSSA_Workers` =
+/// exec's `CoreCount`, GatherElement, StyleAheadTagList), the walk that
+/// makes boxes answering each by its place with its declarations parsed
+/// once, and restyles of as many elements likewise; what was styled
+/// ahead given back once answered. No frame past 8 KB on the caller's
+/// stack from sorting or damage any more: the engine's sorts go through
+/// one stable merge sort in the page's memory or sort in place,
+/// `damage.ofBoxes` keeps what it finds in the page's memory, and an
+/// offset path's outline is built in place, which halves the deepest
+/// repaint (74 KB of stack to 38 KB).
+/// Disabled form controls greyed as Chrome 158 greys them (Blink's
+/// `:disabled` rules in the UA sheet, Chrome's own disabled colours for
+/// fields, buttons, checkboxes, radios and ranges); checkboxes, radio
+/// buttons and ranges drawn as Chrome 158 draws them, in the light
+/// scheme's colours and the dark's, with Skia's hairlines, an 8-pixel
+/// track over the border box, a range's tick marks for its
+/// `<datalist>`, a checkbox's padding and border and a drawn field's
+/// background and border left out. Balanced columns guessed and
+/// stretched as Blink does with trailing margins and placed on the
+/// nearest 64th; tables broken across columns as Chrome breaks them:
+/// collapsed borders halved at each break, padding breaks as a last
+/// resort, the foot after the last row and not repeated, cells of a
+/// broken row at their tops, cells spanning a break broken, and a row
+/// after a rowspan that crosses a break broken before it.
+/// A piece of text measured and drawn with the letters of its word
+/// around it that Blink shapes in one run with it
+/// (`Fragment.around_before`/`around_after`, graphics.library 0.68's
+/// RPTAG_TextContext), so kerning, ligatures and joined forms carry
+/// across an inline box's edge; zero width joiners where that cannot
+/// be - a line end, a hyphen, ::first-letter -, never across a forced
+/// break or an isolate. A line of line-height: normal as high as the
+/// fallback fonts its text is drawn in ask, as Blink counts them.
+/// font-variant-emoji's U+FE0E/U+FE0F put behind emoji that have none.
+/// A checkbox or radio button the system draws styled without padding
+/// or border, as Blink's AdjustCheckboxStyle resets them, and restyled
+/// in that style; a gathering the cascade takes nothing of begun again;
+/// every clip, layer and mask asked of vector.library popped even
+/// where it was not pushed; text-stroke shaped with the text around it
+/// and joined as the fill is; the fallback fonts a text finds kept per
+/// face; graphics.library 0.68's RPTAG_InkOverflow set while DrawPage
+/// draws, so a kasra or a fallback's taller glyph is drawn whole.
+pub const LIBRARY_REVISION = 57;
+const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

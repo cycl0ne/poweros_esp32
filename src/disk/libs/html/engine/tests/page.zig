@@ -6920,3 +6920,208 @@ test "shadow trees from markup: an inline <svg> with a host in its <foreignObjec
         return error.TestUnexpectedResult;
     }
 }
+
+/// The colours of the squares painted for the element `id`.
+fn rectColoursOf(laid: *Laid, id: []const u8, into: []u32) []u32 {
+    const node = byId(laid, id);
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == node and n < into.len) {
+            into[n] = item.colour;
+            n += 1;
+        }
+    }
+    return into[0..n];
+}
+
+test "fields disabled (1.57) as Chrome 158 greys them, by their own disabled or a disabled fieldset's, what its first legend holds left enabled: the sheet's colours - a field's #545454 on its faded ground, a button's text faded, a select's GrayText -, the frames of a line of text and of a button drawn in Chrome's own colours for one disabled, a checkbox and a range drawn in them" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 }</style>
+        \\<input id=t disabled><button id=b disabled>b</button><select id=s disabled><option>o</select><input id=c type=checkbox checked disabled><input id=g type=range disabled>
+        \\<fieldset disabled><legend><input id=lt><button id=lb>l</button></legend><input id=ft><button id=fb>f</button><input id=fc type=checkbox></fieldset>
+        \\<input id=e><button id=eb>e</button><input id=ec type=checkbox>
+    , 600, 300);
+    defer laid.deinit();
+    try expectInk(&laid, "t", 0xFF545454);
+    try expectInk(&laid, "ft", 0xFF545454);
+    try expectInk(&laid, "lt", 0xFF000000);
+    try expectInk(&laid, "b", 0x4D101010);
+    try expectInk(&laid, "fb", 0x4D101010);
+    try expectInk(&laid, "lb", 0xFF000000);
+    try expectInk(&laid, "s", 0xFF808080);
+    try testing.expectEqual(@as(u32, 0x4DEFEFEF), recordStyle(&laid, "t").background.color.argb);
+    try testing.expectEqual(@as(u32, 0x4D767676), recordStyle(&laid, "t").edges.border_color[0].argb);
+    try testing.expectEqual(@as(u32, 0x4DEFEFEF), recordStyle(&laid, "b").background.color.argb);
+    // Drawn as the system draws a field: Chrome's lighter layer under
+    // its white, its line faded; a button's fill.
+    var colours: [16]u32 = undefined;
+    try testing.expectEqualSlices(u32, &.{ 0xADF5F5F5, 0x5E7F7F7F, 0x5E7F7F7F, 0x5E7F7F7F, 0x5E7F7F7F }, rectColoursOf(&laid, "t", &colours));
+    try testing.expectEqualSlices(u32, &.{ 0xADF5F5F5, 0x5E7F7F7F, 0x5E7F7F7F, 0x5E7F7F7F, 0x5E7F7F7F }, rectColoursOf(&laid, "ft", &colours));
+    try testing.expectEqualSlices(u32, &.{ 0xFFFFFFFF, 0xFF767676, 0xFF767676, 0xFF767676, 0xFF767676 }, rectColoursOf(&laid, "lt", &colours));
+    try testing.expectEqual(@as(u32, 0x70D8D8D8), rectColoursOf(&laid, "b", &colours)[0]);
+    try testing.expectEqual(@as(u32, 0xFFEFEFEF), rectColoursOf(&laid, "eb", &colours)[0]);
+    const c = widgetOf(&laid, "c").?;
+    try testing.expect(c.checked);
+    try testing.expectEqual(@as(u32, 0x33A9A9A9), c.lighten);
+    try testing.expectEqual(@as(u32, 0x99FFFFFF), c.ground);
+    try testing.expectEqual(@as(u32, 0x4D767676), c.accent);
+    try testing.expectEqual(@as(u32, 0x33A9A9A9), widgetOf(&laid, "fc").?.lighten);
+    try testing.expectEqual(@as(u32, 0), widgetOf(&laid, "ec").?.lighten);
+    try testing.expectEqual(@as(u32, 0xFFCBCBCB), widgetOf(&laid, "g").?.accent);
+}
+
+test "checkboxes, radio buttons and ranges in Chrome 158's colours (1.57): the light scheme's and the dark's - by color-scheme, light-dark() too where the user prefers dark -, enabled and disabled, an accent-color that stands out too little drawn in the other scheme, a file field's button drawn as the system draws a button" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } .d { color-scheme: dark }</style>
+        \\<input id=lc type=checkbox checked><input id=lg type=range>
+        \\<div class=d><input id=dc type=checkbox checked><input id=dr type=radio><input id=dg type=range><input id=dd type=checkbox disabled checked><input id=dgd type=range disabled></div>
+        \\<input id=y type=checkbox checked style="accent-color: yellow"><input id=m class=d type=checkbox checked style="accent-color: #800000"><input id=n type=checkbox checked style="accent-color: #800000">
+        \\<input id=f type=file>
+    , 600, 300);
+    defer laid.deinit();
+    const lc = widgetOf(&laid, "lc").?;
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), lc.ground);
+    try testing.expectEqual(@as(u32, 0xFF767676), lc.frame);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), lc.on_accent);
+    const lg = widgetOf(&laid, "lg").?;
+    try testing.expectEqual(@as(u32, 0xFFEFEFEF), lg.track);
+    try testing.expectEqual(@as(u32, 0x80767676), lg.frame);
+    const dc = widgetOf(&laid, "dc").?;
+    try testing.expectEqual(@as(u32, 0xFF3B3B3B), dc.ground);
+    try testing.expectEqual(@as(u32, 0xFF99C8FF), dc.accent);
+    try testing.expectEqual(@as(u32, 0xFF3B3B3B), dc.on_accent);
+    try testing.expectEqual(@as(u32, 0xFF858585), widgetOf(&laid, "dr").?.frame);
+    const dg = widgetOf(&laid, "dg").?;
+    try testing.expectEqual(@as(u32, 0xFF3B3B3B), dg.track);
+    try testing.expectEqual(@as(u32, 0xFF858585), dg.frame);
+    try testing.expectEqual(@as(u32, 0xFF99C8FF), dg.accent);
+    const dd = widgetOf(&laid, "dd").?;
+    try testing.expectEqual(@as(u32, 0xFF3B3B3B), dd.lighten);
+    try testing.expectEqual(@as(u32, 0xFF626262), dd.frame);
+    try testing.expectEqual(@as(u32, 0xFF757575), dd.accent);
+    const dgd = widgetOf(&laid, "dgd").?;
+    try testing.expectEqual(@as(u32, 0xFF363636), dgd.track);
+    try testing.expectEqual(@as(u32, 0xFF757575), dgd.accent);
+    // Yellow on white, dark red on #3B3B3B: in the other scheme.
+    const y = widgetOf(&laid, "y").?;
+    try testing.expectEqual(@as(u32, 0xFFFFFF00), y.accent);
+    try testing.expectEqual(@as(u32, 0xFF3B3B3B), y.on_accent);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), widgetOf(&laid, "m").?.ground);
+    try testing.expectEqual(@as(u32, 0xFFFFFFFF), widgetOf(&laid, "n").?.on_accent);
+    var colours: [16]u32 = undefined;
+    const f = rectColoursOf(&laid, "f", &colours);
+    try testing.expect(f.len >= 2);
+    try testing.expectEqual(@as(u32, 0xFFEFEFEF), f[0]);
+    try testing.expectEqual(@as(u32, 0xFF767676), f[1]);
+}
+
+fn ticksOf(laid: *Laid, id: []const u8, into: [][4]i32) [][4]i32 {
+    const node = byId(laid, id);
+    var n: usize = 0;
+    for (laid.page.display.items()) |item| {
+        if (item.kind == .rect and item.box.node == node and n < into.len) {
+            into[n] = .{ px(item.x), px(item.y), px(item.width), px(item.height) };
+            n += 1;
+        }
+    }
+    return into[0..n];
+}
+
+test "a range's tick marks (1.57) as Chrome 158 draws them for its <datalist>: the range 22 pixels high, each tick 1 by 4 pixels in its colour 7 below its middle, where the middle of its thumb is at that value - right to left too -, none for an option disabled, empty, not a valid floating-point number, past its ends or off its step; a checkbox's padding and border taken away, a range's track over its border box and its thumb past a box less high, the page's background and border not drawn under either" {
+    var laid: Laid = undefined;
+    try laid.init(
+        \\<!DOCTYPE html><style>body { margin: 0 } input { display: block; margin: 0 }</style>
+        \\<datalist id=l><option value="0"><option value="-30"><option value="30"><option value="50"><option value="35"><option value="200"><option value="-100"><option value=""><option value="100" disabled><option value=" 80"><option value="+90"><option value="9e1"><option value=".7e2"></datalist>
+        \\<input id=a type=range min=-100 max=100 value=0 step=10 list=l>
+        \\<input id=e type=range min=-100 max=100 value=0 step=10 list=l dir=rtl>
+        \\<input id=f type=range min=-100 max=100 value=0 step=any list=l style="width: 200px">
+        \\<input id=n type=range list=none>
+        \\<input id=c type=checkbox style="padding: 5px; border: 3px solid red; background: yellow">
+        \\<input id=g type=range style="padding: 3px 5px; border: 2px solid red; background: yellow">
+        \\<input id=s type=range style="height: 4px">
+    , 600, 400);
+    defer laid.deinit();
+    try expectRect(&laid, "a", .{ 0, 0, 129, 22 });
+    try expectRect(&laid, "n", .{ 0, 66, 129, 16 });
+    try expectRect(&laid, "c", .{ 0, 82, 13, 13 });
+    try expectRect(&laid, "g", .{ 0, 95, 143, 26 });
+    var room: [16][4]i32 = undefined;
+    const a = ticksOf(&laid, "a", &room);
+    try testing.expectEqual(@as(usize, 7), a.len);
+    for (a, [_]i32{ 64, 47, 80, 92, 7, 114, 103 }) |t, x| try testing.expectEqual([4]i32{ x, 18, 1, 4 }, t);
+    try testing.expectEqual(@as(u32, 0xFF9D968E), styleOf(&laid, "a").text.color.argb);
+    const e = ticksOf(&laid, "e", &room);
+    try testing.expectEqual(@as(usize, 7), e.len);
+    for (e, [_]i32{ 64, 80, 47, 35, 120, 13, 24 }) |t, x| try testing.expectEqual([4]i32{ x, 40, 1, 4 }, t);
+    const f = ticksOf(&laid, "f", &room);
+    try testing.expectEqual(@as(usize, 8), f.len);
+    for (f, [_]i32{ 99, 71, 127, 145, 131, 7, 182, 163 }) |t, x| try testing.expectEqual([4]i32{ x, 62, 1, 4 }, t);
+    try testing.expectEqual(@as(usize, 0), ticksOf(&laid, "n", &room).len);
+    try testing.expectEqual(@as(usize, 0), ticksOf(&laid, "c", &room).len);
+    try testing.expectEqual(@as(usize, 0), ticksOf(&laid, "g", &room).len);
+    try testing.expectEqual(@as(f32, 13), widgetOf(&laid, "c").?.width);
+    const g = widgetOf(&laid, "g").?;
+    try testing.expectEqual([4]f32{ 0, 0, 143, 26 }, [4]f32{ g.x, g.y, g.width, g.height });
+    try testing.expectEqual([4]f32{ 7, 5, 129, 16 }, [4]f32{ g.inner.?.x, g.inner.?.y, g.inner.?.width, g.inner.?.height });
+    const s = widgetOf(&laid, "s").?;
+    try testing.expectEqual([2]f32{ 6, 4 }, [2]f32{ s.y, s.height });
+    const valid = @import("../page/fields.zig").validNumber;
+    try testing.expectEqual(@as(?f64, -0.5), valid("-.5"));
+    try testing.expectEqual(@as(?f64, 70), valid(".7e2"));
+    for ([_][]const u8{ "1.", "1e", "+1", " 1", "1 ", "-", ".", "e5", "1x" }) |text| try testing.expectEqual(@as(?f64, null), valid(text));
+}
+
+test "a checkbox and a radio button the system draws (1.57) in a style without padding or border, as Blink's AdjustCheckboxStyle resets them: an inline block, a flex container, a grid and a table cell around one as wide as Chrome 158 makes them, one of appearance: none with its own; painted again in that style when hovered" {
+    const html =
+        \\<!DOCTYPE html><style>body { margin: 0 } div { background: red } .h:hover { outline: 2px solid blue; border-color: green }</style>
+        \\<div id=i style="display: inline-block"><input id=c class=h type=checkbox style="padding: 10px; border: 5px solid"></div><br>
+        \\<div id=f style="display: inline-flex"><input id=r type=radio style="padding: 10px; border: 5px solid"></div><br>
+        \\<div id=g style="display: inline-grid"><input type=checkbox style="padding: 10px; border: 5px solid"></div><br>
+        \\<table id=t style="border-spacing: 0"><tr><td style="padding: 0"><input type=checkbox style="padding: 10px; border: 5px solid"></table>
+        \\<div id=n style="display: inline-block"><input id=k type=checkbox style="appearance: none; padding: 10px; border: 5px solid"></div>
+    ;
+    var laid: Laid = undefined;
+    try laid.init(html, 400, 300);
+    defer laid.deinit();
+    var whole: Laid = undefined;
+    try whole.init(html, 400, 300);
+    defer whole.deinit();
+    for ([_][]const u8{ "i", "f", "g", "t", "n" }, [_]i32{ 20, 21, 20, 20, 37 }) |id, width| {
+        const r = try laid.rectOf(id);
+        if (r[2] != width) {
+            std.debug.print("#{s}: {d} wide, expected {d}\n", .{ id, r[2], width });
+            return error.TestExpectedEqual;
+        }
+    }
+    // Each where Chrome places it in what holds it: past its margins.
+    for ([_][2][]const u8{ .{ "i", "c" }, .{ "f", "r" }, .{ "n", "k" } }, [_][4]i32{ .{ 4, 3, 13, 13 }, .{ 5, 3, 13, 13 }, .{ 4, 3, 30, 30 } }) |pair, at| {
+        const outer = try laid.rectOf(pair[0]);
+        const inner = try laid.rectOf(pair[1]);
+        try testing.expectEqual(at, [4]i32{ inner[0] - outer[0], inner[1] - outer[1], inner[2], inner[3] });
+    }
+    // What its box is drawn and hit in: no padding, no border, as
+    // `getComputedStyle` reads them in Chrome; the cascade's own kept.
+    const Find = struct {
+        fn of(box: *const Box, node: *const Node) ?*const Box {
+            if (box.node == node) return box;
+            var child = box.first;
+            while (child) |k| : (child = k.next) {
+                if (of(k, node)) |found| return found;
+            }
+            return null;
+        }
+    };
+    const c = Find.of(laid.page.root.?, byId(&laid, "c")).?;
+    try testing.expectEqual(@as(f32, 0), c.style.edges.padding[0].px);
+    try testing.expectEqual(css.BorderStyle.none, c.style.edges.border_style[0]);
+    try testing.expectEqual(@as(f32, 10), styleOf(&laid, "c").edges.padding[0].px);
+    try testing.expectEqual(c.style.edges.margin, styleOf(&laid, "c").edges.margin);
+    // Its outline and border colour when hovered painted again, in a
+    // style made of its new one as its first was.
+    const hover = state_bits.HTMLSTATE_HOVER;
+    try expectRestyled(&laid, &whole, "c", hover, hover, .painted);
+    try testing.expectEqual(css.BorderStyle.none, Find.of(laid.page.root.?, byId(&laid, "c")).?.style.edges.border_style[0]);
+    try expectRestyled(&laid, &whole, "c", hover, 0, .painted);
+}

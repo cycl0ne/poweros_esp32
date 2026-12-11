@@ -125,8 +125,8 @@ const Piece = drawing.Piece;
 /// glyph is widened across the column, not along it; underlined is not
 /// drawn in a column. What falls outside the line's rows turned - a
 /// fallback's glyph taller than the line, or an upright one wider than
-/// it - is cut, as across. Every kind of font is drawn so, one bit a
-/// pixel included, a pixel at a time.
+/// it - is cut. Every kind of font is drawn so, one bit a pixel
+/// included, a pixel at a time.
 ///
 /// The draw mode is the draw mode: `DRMD_JAM1` puts ink down and leaves
 /// the paper alone, `DRMD_JAM2` lays the background pen behind the
@@ -150,16 +150,23 @@ const Piece = drawing.Piece;
 /// Bold and extended each widen a character by one.
 ///
 /// **A glyph from a fallback font stands on the same line.** Its
-/// baseline is put on the font's, and the rows of it that would reach
-/// above or below the line are left out, so a line is as tall as the
-/// RastPort's font whatever it draws from. It moves the point by its own
-/// advance, is drawn the way its own font's pixels are - ink, coverage
-/// or colour - and gets the styles of the line: the ones set and the
-/// ones the RastPort's font is drawn with, less the ones the fallback is
-/// already drawn with. The underline is the line's. Under `DRMD_JAM2`
-/// the paper of the glyphs of one font is laid before their ink, so the
-/// part of a leaning or kerned letter that reaches into a neighbour from
-/// another font is covered by that one's paper.
+/// baseline is put on the font's, and the rows of it above or below the
+/// line's are cut, so a line is as tall as the RastPort's font whatever
+/// it draws from. Where `RPTAG_InkOverflow` is set (since 0.68), the ink
+/// a glyph of coverage or colour has above or below the line's rows - a
+/// fallback's taller than the line, a mark its font puts under or over a
+/// letter - is drawn there, as the ink of a letter that leans or kerns
+/// is drawn past its advance, while the paper under `DRMD_JAM2` is the
+/// line's rows alone; a glyph of one bit a pixel is cut to them even
+/// so. A fallback's
+/// glyph moves the point by its own advance, is drawn the way its own
+/// font's pixels are (ink, coverage or colour) and gets the styles of
+/// the line: the ones set and the ones the RastPort's font is drawn
+/// with, less the ones the fallback is already drawn with. The
+/// underline is the line's. Under `DRMD_JAM2` the paper of the glyphs
+/// of one font is laid before their ink, so the part of a leaning or
+/// kerned letter that reaches into a neighbour from another font is
+/// covered by that one's paper.
 ///
 /// **A font may hold more glyphs than its image.** A character the
 /// image has no glyph for is asked of the font's hook (`TextFont.render`,
@@ -243,8 +250,9 @@ const Piece = drawing.Piece;
 ///   a column (`GERR_NO_MEMORY`).
 ///
 /// BUGS:
-/// A mark its font puts above or below the line's rows is cut there, as
-/// a fallback font's glyph is.
+/// A mark its font puts above or below the line's rows is cut there,
+/// as a fallback font's glyph is - but for a glyph of coverage or
+/// colour under `RPTAG_InkOverflow`.
 ///
 /// SEE ALSO:
 /// `TextLength`, `TextOffsetToX`, `OpenFont`, `AddFont`,
@@ -282,7 +290,7 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
             return;
         };
         defer shaped.free(gb, laid);
-        shaped.spaceOut(laid.placed, string[0..count], _text.spacingOf(rp), way);
+        shaped.spaceOut(gb.unicode_base, laid.placed, string[0..count], _text.spacingOf(rp), way);
         const moved = drawColumn(gb, rp, font, laid.placed, way, rp.cp_x, rp.cp_y);
         if (way.fractional) {
             // Set from 64ths (since 0.67): the point exactly at the end.
@@ -316,7 +324,7 @@ pub fn Text(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, count: u32) v
     if (shaped.wanted(font) or spacing.any() or rtl) {
         if (shaped.layOut(gb, font, string, count, way)) |line| {
             defer shaped.free(gb, line);
-            shaped.spaceOut(line.placed, string[0..count], spacing, way);
+            shaped.spaceOut(gb.unicode_base, line.placed, string[0..count], spacing, way);
             if (way.fractional) exact = shaped.measure(font, rp.text_style, line.placed).exact;
             if (rtl) {
                 var wide: i32 = 0;
@@ -415,9 +423,9 @@ fn moveExactly(cursor: *i32, fraction: *i32, by: i64) void {
 /// the surface the clip leaves - turned a quarter with the line, or
 /// standing upright -, the paper under the line's rows first under
 /// `DRMD_JAM2`. What falls outside the line's rows turned - a fallback's
-/// glyph taller than the line, or wider for one upright - is left out,
-/// as across. Answers how far along the column the point moves: down
-/// it, or up for a column read up; less than 0 the other way.
+/// glyph taller than the line, or wider for one upright - is left out.
+/// Answers how far along the column the point moves: down it, or up for
+/// a column read up; less than 0 the other way.
 fn drawColumn(gb: *GraphicsBase, rp: *RastPort, font: *const TextFont, placed: []const Placed, way: shaped.Way, x: i32, y: i32) i32 {
     const style = rp.text_style;
     const m = shaped.measure(font, style, placed);
@@ -487,8 +495,8 @@ const Turn = struct {
     }
 
     /// One glyph onto one piece, its pen at `pen` along the line: turned
-    /// with the line, the rows of it outside the line's left out as
-    /// across; or upright. Bold and italic in the glyph's own frame.
+    /// with the line, the rows of it outside the line's left out; or
+    /// upright. Bold and italic in the glyph's own frame.
     fn drawGlyph(turn: Turn, rp: *RastPort, piece: Piece, look: Look, entry: *const Placed, glyph: *const Glyph, pen: i32) void {
         if (glyph.width == 0) return;
         const pixels = _text.pixelsOf(look.font, glyph);
@@ -568,6 +576,28 @@ const Run = struct {
     room: Measure,
     /// Whose glyphs they all are, and how those are put on the line.
     look: Look,
+    /// The rows their ink takes, counted from the line's top: the
+    /// line's own, and those a glyph has above or below them - a mark
+    /// its font puts there, a fallback's glyph taller than the line.
+    rows: Rows,
+};
+
+/// Rows from the line's top: from `min` to one before `max`.
+const Rows = struct {
+    min: i32,
+    max: i32,
+
+    /// The line's own rows.
+    fn of(look: Look) Rows {
+        return .{ .min = 0, .max = look.line.image.height };
+    }
+
+    /// `rows` grown by a glyph's, its top `drop` rows below the line's.
+    fn grow(rows: Rows, glyph: *const Glyph, drop: i32) Rows {
+        if (glyph.width == 0 or glyph.rows == 0) return rows;
+        const first = drop + @as(i32, glyph.top);
+        return .{ .min = @min(rows.min, first), .max = @max(rows.max, first + @as(i32, glyph.rows)) };
+    }
 };
 
 /// The characters from `string` that fit one strip and are drawn from
@@ -591,6 +621,7 @@ fn takeRun(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
     const bytes = string[0..left];
     var look = _text.lookOf(line, line, style);
     var room = Measure{};
+    var rows = Rows.of(look);
     var count: usize = 0;
     while (count < bytes.len) {
         var after = count;
@@ -602,9 +633,10 @@ fn takeRun(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
         const next = _text.grow(room, found.glyph, look.extra, look.smear, look.lean);
         if (count != 0 and next.max_x - next.min_x > strip_bytes * 8) break;
         room = next;
+        rows = rows.grow(found.glyph, look.drop);
         count = after;
     }
-    return .{ .count = @intCast(count), .room = room, .look = look };
+    return .{ .count = @intCast(count), .room = room, .look = look, .rows = rows };
 }
 
 /// The placed glyphs from the first of `placed` on that fit one strip
@@ -620,6 +652,7 @@ fn takeRun(gb: *GraphicsBase, line: *const TextFont, style: graphics.FontStyle, 
 fn takePlaced(line: *const TextFont, style: graphics.FontStyle, placed: []const Placed) Run {
     const look = _text.lookOf(line, placed[0].font, style);
     var room = Measure{};
+    var rows = Rows.of(look);
     var count: usize = 0;
     while (count < placed.len) : (count += 1) {
         const entry = &placed[count];
@@ -629,8 +662,9 @@ fn takePlaced(line: *const TextFont, style: graphics.FontStyle, placed: []const 
             if (entry.cluster != placed[count - 1].cluster and next.max_x - next.min_x > strip_bytes * 8) break;
         }
         room = next;
+        if (entry.glyph) |glyph| rows = rows.grow(glyph, look.drop - entry.y);
     }
-    return .{ .count = @intCast(count), .room = room, .look = look };
+    return .{ .count = @intCast(count), .room = room, .look = look, .rows = rows };
 }
 
 /// `look` for one placed glyph: the glyph raised by its rows.
@@ -669,16 +703,13 @@ fn composePlaced(gb: *GraphicsBase, rp: *RastPort, placed: []const Placed, run: 
     const look = run.look;
     const top = area.min_y;
     const jam2 = rp.draw_mode & graphics.DRMD_JAM2 != 0;
-    var it = drawing.visible(rp, area);
+    const inked = inkedArea(rp, run, area);
+    var it = drawing.visible(rp, inked);
     var bound = graphics.Rect{};
     var any = false;
     while (it.next()) |piece| {
         const r = piece.rect;
-        if (jam2) {
-            const ground = blits.Stencil.of(rp, piece.surface).clear.?;
-            var y: i32 = r.min_y;
-            while (y < r.max_y) : (y += 1) ground.run(drawing.address(piece, r.min_x, y), ground.bytes, @intCast(r.width()));
-        }
+        if (jam2) layPaper(rp, piece, area);
         var at: i32 = area.min_x - run.room.min_x;
         for (placed) |*entry| {
             if (entry.glyph) |glyph| composeGlyph(rp, piece, raised(look, entry), glyph, at + entry.x, top);
@@ -687,7 +718,31 @@ fn composePlaced(gb: *GraphicsBase, rp: *RastPort, placed: []const Placed, run: 
         drawing.grow(&bound, r.min_y, &any);
         drawing.grow(&bound, r.max_y - 1, &any);
     }
-    if (any) drawing.handOn(gb, rp, drawing.written(area, bound));
+    if (any) drawing.handOn(gb, rp, drawing.written(inked, bound));
+}
+
+/// The box a run of coverage or colour glyphs is drawn in: `area`, the
+/// line's rows across the run - grown up and down to the rows of its
+/// ink where `RPTAG_InkOverflow` is set.
+fn inkedArea(rp: *const RastPort, run: Run, area: graphics.Rect) graphics.Rect {
+    if (!rp.ink_overflow) return area;
+    return .{
+        .min_x = area.min_x,
+        .min_y = area.min_y + run.rows.min,
+        .max_x = area.max_x,
+        .max_y = area.min_y + run.rows.max,
+    };
+}
+
+/// The paper under `DRMD_JAM2` laid on the rows of `piece` that are the
+/// line's, `area`'s: ink above or below the line lies on what is there.
+fn layPaper(rp: *RastPort, piece: Piece, area: graphics.Rect) void {
+    const r = piece.rect;
+    // The ground under the letters: what a clear bit puts down.
+    const ground = blits.Stencil.of(rp, piece.surface).clear.?;
+    var y: i32 = @max(r.min_y, area.min_y);
+    const end = @min(r.max_y, area.max_y);
+    while (y < end) : (y += 1) ground.run(drawing.address(piece, r.min_x, y), ground.bytes, @intCast(r.width()));
 }
 
 /// A run of one-bit glyphs: assembled into a strip a band of rows at a
@@ -784,17 +839,13 @@ fn composeRun(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, run: Run, a
     const look = run.look;
     const top = area.min_y;
     const jam2 = rp.draw_mode & graphics.DRMD_JAM2 != 0;
-    var it = drawing.visible(rp, area);
+    const inked = inkedArea(rp, run, area);
+    var it = drawing.visible(rp, inked);
     var bound = graphics.Rect{};
     var any = false;
     while (it.next()) |piece| {
         const r = piece.rect;
-        if (jam2) {
-            // The ground under the letters: what a clear bit puts down.
-            const ground = blits.Stencil.of(rp, piece.surface).clear.?;
-            var y: i32 = r.min_y;
-            while (y < r.max_y) : (y += 1) ground.run(drawing.address(piece, r.min_x, y), ground.bytes, @intCast(r.width()));
-        }
+        if (jam2) layPaper(rp, piece, area);
         var at: i32 = area.min_x - run.room.min_x;
         const bytes = string[0..run.count];
         var i: usize = 0;
@@ -808,12 +859,12 @@ fn composeRun(gb: *GraphicsBase, rp: *RastPort, string: [*]const u8, run: Run, a
         drawing.grow(&bound, r.min_y, &any);
         drawing.grow(&bound, r.max_y - 1, &any);
     }
-    if (any) drawing.handOn(gb, rp, drawing.written(area, bound));
+    if (any) drawing.handOn(gb, rp, drawing.written(inked, bound));
 }
 
 /// One glyph of coverage or colour onto one piece, with the point at `at`
-/// and the line's top at `top`. The piece lies inside the line, so the
-/// rows of a fallback's glyph above or below it are not drawn.
+/// and the line's top at `top`: each of its rows the piece has, those
+/// above or below the line's included.
 fn composeGlyph(rp: *RastPort, piece: Piece, look: Look, glyph: *const Glyph, at: i32, top: i32) void {
     if (glyph.width == 0) return;
     const image = look.font.image;

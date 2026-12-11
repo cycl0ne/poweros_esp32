@@ -969,6 +969,8 @@ fn gridBack(l: *Layout, b: *const Box, g: *box_mod.Grid, f: Frame) Error!void {
     g.row_height = row_height;
     g.column_box = none;
     g.column_group = none;
+    g.row_box = &.{};
+    g.parted = &.{};
     if (g.collapsed) {
         g.across = across;
         g.down = down;

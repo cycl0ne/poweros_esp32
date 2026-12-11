@@ -110,6 +110,17 @@ pub fn List(comptime T: type) type {
             return true;
         }
 
+        /// Room for `count` in all, no more than that taken where there
+        /// is less; false without it, and the list as it was.
+        pub fn reserveExact(list: *Self, memory: Memory, count: usize) bool {
+            if (count <= list.room.len) return true;
+            const bigger = memory.alloc(T, count) orelse return false;
+            @memcpy(bigger[0..list.len], list.room[0..list.len]);
+            memory.free(T, list.room);
+            list.room = bigger;
+            return true;
+        }
+
         /// One more at the end; false without the room for it.
         pub fn append(list: *Self, memory: Memory, item: T) bool {
             if (!list.reserve(memory, 1)) return false;

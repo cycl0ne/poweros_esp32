@@ -273,8 +273,8 @@ pub fn optionValue(option: *const Node, out: *List(u8), memory: Memory) Error!vo
 }
 
 /// An option's text, white space stripped and collapsed (its label's
-/// text without `label`).
-fn textOf(option: *const Node, w: *fields.Out) void {
+/// text without `label`); public since 1.57, for a range's tick marks.
+pub fn textOf(option: *const Node, w: *fields.Out) void {
     var space = false;
     var any = false;
     var at: ?*const Node = option.first;

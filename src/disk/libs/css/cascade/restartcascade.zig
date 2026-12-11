@@ -34,7 +34,11 @@ const CSSBase = _base.CSSBase;
 /// element styled as it was before is answered the same style, the same
 /// pointer, so that a program sees what changed by comparing them. The
 /// marks of the walk that looked ahead last are the caller's, to be
-/// handed in again (`css.Element.marks`).
+/// handed in again (`css.Element.marks`). What a walk gathered
+/// (`GatherElement`) and `StyleAheadTagList` styled from it is given back
+/// (1.30), and the memory it was kept in: the walk after it styles every
+/// element itself. A program that styled ahead restarts once the walk
+/// answered is over, so as not to hold that memory until the next walk.
 ///
 /// CONTEXT:
 /// - Waits: no.

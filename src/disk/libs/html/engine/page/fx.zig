@@ -451,9 +451,18 @@ pub const Widget = struct {
     track: Pen = 0xFFEFEFEF,
     /// Checked; a disclosure triangle's details open.
     checked: bool = false,
+    /// A disabled checkbox's or radio button's lighter layer, under its
+    /// ground (Chrome's `PaintLightenLayer`); none where it is clear
+    /// (since 1.57).
+    lighten: Pen = 0,
     /// How far along a range, a meter or a progress bar is, 0 to 1;
     /// none for a progress bar that does not say.
     value: ?f32 = null,
+    /// A range's content box, where its thumb moves - in the middle of
+    /// it across, past it where it is thinner -, its track drawn over
+    /// its border box (`x`, `y`, `width`, `height`) as Chrome draws it
+    /// (since 1.57); null for one that is all content box.
+    inner: ?Laid = null,
     /// From right to left: a bar fills from its right - from its bottom
     /// down a column.
     rtl: bool = false,
@@ -875,7 +884,7 @@ fn tilesThrough(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: 
     if (t.clip) |c| {
         vb.ClearPath(path);
         addRound(vb, path, c, 0, 0);
-        if (vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) != 0) return;
+        if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO))) return;
         clipped = true;
     }
     defer if (clipped) vb.PopClip(canvas);
@@ -952,6 +961,315 @@ fn rounded(vb: anytype, path: *vector.Path, x: f32, y: f32, w: f32, h: f32, r: f
     addRound(vb, path, .{ .x = x, .y = y, .width = w, .height = h, .radii = .{ .{ c, c }, .{ c, c }, .{ c, c }, .{ c, c } } }, ox, oy);
 }
 
+/// A line a pixel wide within the edge of the rectangle at (`x`, `y`)
+/// on the page, along the rectangle half a pixel in, its corners `r`
+/// round, as Skia draws it there (since 1.57): a hairline
+/// (`SkDrawTreatAsHairline`), each of its pixels as much as Skia's
+/// `SkScan_Antihair` covers - the outline as Skia lays it (`Outline`),
+/// its conics cut into quadratics and those into lines, each line a
+/// pixel thick across the way it mostly goes.
+fn lineWithin(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, x: f32, y: f32, w: f32, h: f32, r: f32, pen: Pen, ox: f32, oy: f32) void {
+    if (w <= 1 or h <= 1) return;
+    const outline = Outline.of(x - ox + 0.5, y - oy + 0.5, w - 1, h - 1, r);
+    var hair: Hair = .{ .pen = pen };
+    const Quads = struct {
+        hair: *Hair,
+        vb: @TypeOf(vb),
+        canvas: *vector.Canvas,
+        path: *vector.Path,
+        fn quad(q: @This(), p0: Point, p1: Point, p2: Point) void {
+            q.hair.quad(q.vb, q.canvas, q.path, p0, p1, p2);
+        }
+    };
+    const quads: Quads = .{ .hair = &hair, .vb = vb, .canvas = canvas, .path = path };
+    for (outline.pieces[0..outline.count]) |piece| {
+        if (piece.weight == 0) hair.line(vb, canvas, path, piece.from, piece.to) else conicQuads(quads, piece.from, piece.control, piece.to, piece.weight);
+    }
+    hair.flush(vb, canvas, path);
+}
+
+/// The rectangle at (`x`, `y`) on the page, its corners `r` round,
+/// filled as Skia fills it (since 1.57): its outline as Skia lays it
+/// (`Outline`), its conics cut into quadratics - an oval a little
+/// fuller than a circle where it is small.
+fn fillSkia(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, x: f32, y: f32, w: f32, h: f32, r: f32, pen: Pen, ox: f32, oy: f32) void {
+    if (w <= 0 or h <= 0) return;
+    const outline = Outline.of(x - ox, y - oy, w, h, r);
+    vb.ClearPath(path);
+    const Quads = struct {
+        vb: @TypeOf(vb),
+        path: *vector.Path,
+        fn quad(q: @This(), _: Point, p1: Point, p2: Point) void {
+            q.vb.QuadTo(q.path, p1[0], p1[1], p2[0], p2[1]);
+        }
+    };
+    const quads: Quads = .{ .vb = vb, .path = path };
+    vb.MoveTo(path, outline.pieces[0].from[0], outline.pieces[0].from[1]);
+    for (outline.pieces[0..outline.count]) |piece| {
+        if (piece.weight == 0) vb.LineTo(path, piece.to[0], piece.to[1]) else conicQuads(quads, piece.from, piece.control, piece.to, piece.weight);
+    }
+    vb.ClosePath(path);
+    fill(vb, canvas, path, pen);
+}
+
+const Point = [2]f32;
+
+/// A rounded rectangle's outline as Skia lays it (`SkPath::addRRect`,
+/// clockwise from its left side's bottom; an oval as `SkPath::Oval`,
+/// clockwise from its right): its sides' lines and its corners' conics
+/// - quarters of an ellipse, their weight a half of the root of 2 -,
+/// radii too large for it shrunk together (`SkRRect::setRectXY`), as
+/// large as it in both ways an oval (since 1.57).
+const Outline = struct {
+    const Piece = struct { from: Point, control: Point = .{ 0, 0 }, to: Point, weight: f32 = 0 };
+    pieces: [8]Piece = undefined,
+    count: usize = 0,
+
+    fn of(x: f32, y: f32, w: f32, h: f32, radius: f32) Outline {
+        var o: Outline = .{};
+        const l = x;
+        const t = y;
+        const rt = x + w;
+        const b = y + h;
+        var c = @max(0, radius);
+        if (c > 0 and (2 * c > w or 2 * c > h)) c *= @min(w / (2 * c), h / (2 * c));
+        const k: f32 = 0.707106781;
+        if (c <= 0) {
+            o.line(.{ l, b }, .{ l, t });
+            o.line(.{ l, t }, .{ rt, t });
+            o.line(.{ rt, t }, .{ rt, b });
+            o.line(.{ rt, b }, .{ l, b });
+        } else if (c >= w / 2 and c >= h / 2) {
+            const cx = (l + rt) / 2;
+            const cy = (t + b) / 2;
+            o.conic(.{ rt, cy }, .{ rt, b }, .{ cx, b }, k);
+            o.conic(.{ cx, b }, .{ l, b }, .{ l, cy }, k);
+            o.conic(.{ l, cy }, .{ l, t }, .{ cx, t }, k);
+            o.conic(.{ cx, t }, .{ rt, t }, .{ rt, cy }, k);
+        } else {
+            o.line(.{ l, b - c }, .{ l, t + c });
+            o.conic(.{ l, t + c }, .{ l, t }, .{ l + c, t }, k);
+            o.line(.{ l + c, t }, .{ rt - c, t });
+            o.conic(.{ rt - c, t }, .{ rt, t }, .{ rt, t + c }, k);
+            o.line(.{ rt, t + c }, .{ rt, b - c });
+            o.conic(.{ rt, b - c }, .{ rt, b }, .{ rt - c, b }, k);
+            o.line(.{ rt - c, b }, .{ l + c, b });
+            o.conic(.{ l + c, b }, .{ l, b }, .{ l, b - c }, k);
+        }
+        return o;
+    }
+
+    fn line(o: *Outline, from: Point, to: Point) void {
+        o.pieces[o.count] = .{ .from = from, .to = to };
+        o.count += 1;
+    }
+
+    fn conic(o: *Outline, from: Point, control: Point, to: Point, weight: f32) void {
+        o.pieces[o.count] = .{ .from = from, .control = control, .to = to, .weight = weight };
+        o.count += 1;
+    }
+};
+
+/// A conic as quadratics into `sink` (`SkAutoConicToQuads`, a quarter
+/// of a pixel near): cut in halves until they are that near it, each
+/// half's ends kept in order down the page (`SkConic::chop`).
+fn conicQuads(sink: anytype, p0: Point, p1: Point, p2: Point, weight: f32) void {
+    const a = weight - 1;
+    const k = a / (4 * (2 + a));
+    const ex = k * (p0[0] - 2 * p1[0] + p2[0]);
+    const ey = k * (p0[1] - 2 * p1[1] + p2[1]);
+    var err = @sqrt(ex * ex + ey * ey);
+    var pow2: u32 = 0;
+    while (pow2 < 5) : (pow2 += 1) {
+        if (err <= 0.25) break;
+        err *= 0.25;
+    }
+    conicHalves(sink, p0, p1, p2, weight, pow2);
+}
+
+fn conicHalves(sink: anytype, p0: Point, p1: Point, p2: Point, weight: f32, level: u32) void {
+    if (level == 0) return sink.quad(p0, p1, p2);
+    const scale = 1 / (1 + weight);
+    const w = @sqrt(0.5 + weight * 0.5);
+    const wp1 = Point{ weight * p1[0], weight * p1[1] };
+    var m = Point{ (p0[0] + 2 * wp1[0] + p2[0]) * scale * 0.5, (p0[1] + 2 * wp1[1] + p2[1]) * scale * 0.5 };
+    var c0 = Point{ (p0[0] + wp1[0]) * scale, (p0[1] + wp1[1]) * scale };
+    var c1 = Point{ (wp1[0] + p2[0]) * scale, (wp1[1] + p2[1]) * scale };
+    if (between(p0[1], p1[1], p2[1])) {
+        if (!between(p0[1], m[1], p2[1])) m[1] = if (@abs(m[1] - p0[1]) < @abs(m[1] - p2[1])) p0[1] else p2[1];
+        if (!between(p0[1], c0[1], m[1])) c0[1] = p0[1];
+        if (!between(m[1], c1[1], p2[1])) c1[1] = p2[1];
+    }
+    conicHalves(sink, p0, c0, m, w, level - 1);
+    conicHalves(sink, m, c1, p2, w, level - 1);
+}
+
+fn between(a: f32, b: f32, c: f32) bool {
+    return (a - b) * (c - b) <= 0;
+}
+
+/// The pixels a hairline covers on a canvas, as Skia's `SkScan_Antihair`
+/// covers them, gathered to be filled a few at a time: those covered
+/// alike in one path (since 1.57). A pixel covered twice is laid over
+/// itself, as Skia's blitter blends it twice.
+const Hair = struct {
+    const Blit = struct { x: i16, y: i16, cover: u8 };
+    const half: i32 = 1 << 15;
+
+    pen: Pen,
+    blits: [160]Blit = undefined,
+    count: usize = 0,
+
+    fn put(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, x: i32, y: i32, cover: i32) void {
+        if (cover <= 0) return;
+        if (hair.count == hair.blits.len) hair.flush(vb, canvas, path);
+        hair.blits[hair.count] = .{
+            .x = @intCast(std.math.clamp(x, -32768, 32767)),
+            .y = @intCast(std.math.clamp(y, -32768, 32767)),
+            .cover = @intCast(@min(cover, 255)),
+        };
+        hair.count += 1;
+    }
+
+    fn flush(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path) void {
+        const blits = hair.blits[0..hair.count];
+        var n = blits.len;
+        var i: usize = 0;
+        while (i < n) : (i += 1) {
+            var j = i + 1;
+            while (j < n) {
+                if (blits[j].x == blits[i].x and blits[j].y == blits[i].y) {
+                    const a: u32 = blits[i].cover;
+                    const b: u32 = blits[j].cover;
+                    blits[i].cover = @intCast(255 - (255 - a) * (255 - b) / 255);
+                    blits[j] = blits[n - 1];
+                    n -= 1;
+                } else j += 1;
+            }
+        }
+        while (n > 0) {
+            const cover = blits[0].cover;
+            vb.ClearPath(path);
+            var k: usize = 0;
+            while (k < n) {
+                if (blits[k].cover == cover) {
+                    vb.AddRect(path, &.{ .x = @floatFromInt(blits[k].x), .y = @floatFromInt(blits[k].y), .width = 1, .height = 1 }, 0, 0);
+                    blits[k] = blits[n - 1];
+                    n -= 1;
+                } else k += 1;
+            }
+            var colour = colourOf(hair.pen);
+            colour.a *= @as(f32, @floatFromInt(cover)) / 255;
+            _ = vb.FillPath(canvas, path, null, &.{ .colour = colour }, vector.RULE_NONZERO);
+        }
+        hair.count = 0;
+    }
+
+    /// A quadratic in lines (`hair_quad`): twice as many for each four
+    /// times as far as its control point stands off its chord, up to 32.
+    fn quad(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, p0: Point, p1: Point, p2: Point) void {
+        const dx: u32 = @intFromFloat(@min(1e6, @ceil(@abs((p0[0] + p2[0]) * 0.5 - p1[0]))));
+        const dy: u32 = @intFromFloat(@min(1e6, @ceil(@abs((p0[1] + p2[1]) * 0.5 - p1[1]))));
+        const d = if (dx > dy) dx + (dy >> 1) else dy + (dx >> 1);
+        const level: u5 = @intCast(@min(5, (33 - @as(u32, @clz(d))) >> 1));
+        const lines: u32 = @as(u32, 1) << level;
+        const a = Point{ p2[0] - 2 * p1[0] + p0[0], p2[1] - 2 * p1[1] + p0[1] };
+        const b = Point{ 2 * (p1[0] - p0[0]), 2 * (p1[1] - p0[1]) };
+        const dt = 1 / @as(f32, @floatFromInt(lines));
+        var t: f32 = 0;
+        var from = p0;
+        var i: u32 = 1;
+        while (i < lines) : (i += 1) {
+            t += dt;
+            const to = Point{ (a[0] * t + b[0]) * t + p0[0], (a[1] * t + b[1]) * t + p0[1] };
+            hair.line(vb, canvas, path, from, to);
+            from = to;
+        }
+        hair.line(vb, canvas, path, from, p2);
+    }
+
+    fn line(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, p0: Point, p1: Point) void {
+        hair.dot6(vb, canvas, path, dot6Of(p0[0]), dot6Of(p0[1]), dot6Of(p1[0]), dot6Of(p1[1]));
+    }
+
+    fn dot6Of(v: f32) i32 {
+        if (!(v == v)) return 0;
+        return @intFromFloat(std.math.clamp(v * 64, -32767 * 64, 32767 * 64));
+    }
+
+    /// A line between points in 64ths (`do_anti_hairline`): along the
+    /// way it mostly goes, pixel by pixel, the two pixels across it a
+    /// line a pixel thick through its middle covers, its end pixels as
+    /// much as it runs through them.
+    fn dot6(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, ax0: i32, ay0: i32, ax1: i32, ay1: i32) void {
+        if (@abs(ax1 - ax0) > 511 * 64 or @abs(ay1 - ay0) > 511 * 64) {
+            const hx = (ax0 >> 1) + (ax1 >> 1);
+            const hy = (ay0 >> 1) + (ay1 >> 1);
+            hair.dot6(vb, canvas, path, ax0, ay0, hx, hy);
+            hair.dot6(vb, canvas, path, hx, hy, ax1, ay1);
+            return;
+        }
+        const across = @abs(ax1 - ax0) > @abs(ay1 - ay0);
+        // Along `u`, across `v`, from the lower `u`.
+        var from_u = if (across) ax0 else ay0;
+        var from_v = if (across) ay0 else ax0;
+        var to_u = if (across) ax1 else ay1;
+        var to_v = if (across) ay1 else ax1;
+        if (from_u > to_u) {
+            std.mem.swap(i32, &from_u, &to_u);
+            std.mem.swap(i32, &from_v, &to_v);
+        }
+        if (from_u == to_u and from_v == to_v) return;
+        const istart = from_u >> 6;
+        const istop = (to_u + 63) >> 6;
+        var fstart: i32 = from_v * 1024;
+        var slope: i32 = 0;
+        const straight = from_v == to_v;
+        if (!straight) {
+            slope = @intCast(@divTrunc(@as(i64, to_v - from_v) * 65536, to_u - from_u));
+            fstart += (slope * (32 - (from_u & 63)) + 32) >> 6;
+        }
+        var scale_start: i32 = 64 - (from_u & 63);
+        var scale_stop: i32 = to_u & 63;
+        if (istop - istart == 1) {
+            scale_start = to_u - from_u;
+            scale_stop = 0;
+        }
+        fstart = hair.cap(vb, canvas, path, across, straight, istart, fstart, slope, scale_start);
+        const first = istart + 1;
+        const full = istop - first - @intFromBool(scale_stop > 0);
+        var at = first;
+        while (at < first + full) : (at += 1) {
+            const f = fstart + half;
+            const lower = f >> 16;
+            const a = (f >> 8) & 0xFF;
+            hair.pair(vb, canvas, path, across, at, lower, 255 - a, a);
+            if (!straight) fstart += slope;
+        }
+        if (scale_stop > 0) _ = hair.cap(vb, canvas, path, across, straight, istop - 1, fstart, slope, scale_stop);
+    }
+
+    fn cap(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, across: bool, straight: bool, at: i32, fv: i32, slope: i32, mod64: i32) i32 {
+        const f = fv + half;
+        const lower = f >> 16;
+        const a = (f >> 8) & 0xFF;
+        hair.pair(vb, canvas, path, across, at, lower, ((255 - a) * mod64) >> 6, (a * mod64) >> 6);
+        return if (straight) fv else fv + slope;
+    }
+
+    /// The pixel before `lower` across the line and `lower` itself, at
+    /// `at` along it.
+    fn pair(hair: *Hair, vb: anytype, canvas: *vector.Canvas, path: *vector.Path, across: bool, at: i32, lower: i32, upper_cover: i32, lower_cover: i32) void {
+        if (across) {
+            hair.put(vb, canvas, path, at, lower - 1, upper_cover);
+            hair.put(vb, canvas, path, at, lower, lower_cover);
+        } else {
+            hair.put(vb, canvas, path, lower - 1, at, upper_cover);
+            hair.put(vb, canvas, path, lower, at, lower_cover);
+        }
+    }
+};
+
 fn circle(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, cx: f32, cy: f32, r: f32, pen: Pen) void {
     if (r <= 0) return;
     vb.ClearPath(path);
@@ -967,46 +1285,55 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
     const y = w.y - oy;
     switch (w.kind) {
         .checkbox => {
-            // A square with rounded corners, as large as fits, in the
-            // middle; checked, filled with the accent and ticked.
+            // As Chrome's `NativeThemeBase::PaintCheckbox` draws it (since
+            // 1.57): the largest square in the middle, its corners 2
+            // round; its ground - a disabled one's lighter layer under it
+            // - a fifth of a pixel in; checked, filled
+            // with the accent and ticked in `on_accent`, the tick's
+            // stroke 0.16 of it wide; else its frame a line a pixel wide
+            // within its edge.
             const size = @min(w.width, w.height);
             const sx = w.x + (w.width - size) / 2;
             const sy = w.y + (w.height - size) / 2;
-            const r = size * 2 / 13;
             vb.ClearPath(path);
-            rounded(vb, path, sx, sy, size, size, r, ox, oy);
-            if (w.checked) {
-                fill(vb, canvas, path, w.accent);
-                const t = size / 13;
-                vb.ClearPath(path);
-                vb.MoveTo(path, sx - ox + 3 * t, sy - oy + 6.8 * t);
-                vb.LineTo(path, sx - ox + 5.4 * t, sy - oy + 9.2 * t);
-                vb.LineTo(path, sx - ox + 10 * t, sy - oy + 4 * t);
-                _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.on_accent) }, &.{ .width = 1.8 * t, .join = vector.JOIN_ROUND, .cap = vector.CAP_ROUND });
-                return;
+            if (size <= 2) {
+                vb.AddRect(path, &.{ .x = sx - ox, .y = sy - oy, .width = size, .height = size }, 0, 0);
+                return fill(vb, canvas, path, if (w.checked) w.accent else w.frame);
             }
-            fill(vb, canvas, path, w.frame);
+            const r: f32 = 2;
+            if (w.lighten >> 24 != 0) fillSkia(vb, canvas, path, sx + 0.2, sy + 0.2, size - 0.4, size - 0.4, r, w.lighten, ox, oy);
+            fillSkia(vb, canvas, path, sx + 0.2, sy + 0.2, size - 0.4, size - 0.4, r, w.ground, ox, oy);
+            if (!w.checked) return lineWithin(vb, canvas, path, sx, sy, size, size, r, w.frame, ox, oy);
+            fillSkia(vb, canvas, path, sx, sy, size, size, r, w.accent, ox, oy);
             vb.ClearPath(path);
-            rounded(vb, path, sx + 1, sy + 1, size - 2, size - 2, @max(0, r - 1), ox, oy);
-            fill(vb, canvas, path, w.ground);
+            vb.MoveTo(path, sx - ox + size * 0.2, sy - oy + size / 2);
+            vb.LineTo(path, sx - ox + size * 0.4, sy - oy + size * 0.7);
+            vb.LineTo(path, sx - ox + size * 0.8, sy - oy + size * 0.2);
+            _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.on_accent) }, &.{ .width = size * 0.16 });
         },
         .radio => {
+            // As Chrome's `PaintRadio` draws it (since 1.57): the largest
+            // circle in the middle, its ground - a disabled one's lighter
+            // layer under it - a fifth of a pixel in, a
+            // line a pixel wide within its edge - the accent's where it
+            // is checked, its frame's else -, and checked a dot in the
+            // accent, three fifths of it across.
             const r = @min(w.width, w.height) / 2;
             const cx = x + w.width / 2;
             const cy = y + w.height / 2;
-            if (w.checked) {
-                circle(vb, canvas, path, cx, cy, r, w.accent);
-                circle(vb, canvas, path, cx, cy, r - r * 2.4 / 6.5, w.ground);
-                circle(vb, canvas, path, cx, cy, r * 3.6 / 6.5, w.accent);
-                return;
+            if (r <= 1) {
+                vb.ClearPath(path);
+                vb.AddRect(path, &.{ .x = cx - r, .y = cy - r, .width = 2 * r, .height = 2 * r }, 0, 0);
+                return fill(vb, canvas, path, if (w.checked) w.accent else w.frame);
             }
-            circle(vb, canvas, path, cx, cy, r, w.frame);
-            circle(vb, canvas, path, cx, cy, r - 1, w.ground);
+            const sx = cx + ox - r;
+            const sy = cy + oy - r;
+            if (w.lighten >> 24 != 0) fillSkia(vb, canvas, path, sx + 0.2, sy + 0.2, 2 * r - 0.4, 2 * r - 0.4, r, w.lighten, ox, oy);
+            fillSkia(vb, canvas, path, sx + 0.2, sy + 0.2, 2 * r - 0.4, 2 * r - 0.4, r, w.ground, ox, oy);
+            lineWithin(vb, canvas, path, sx, sy, 2 * r, 2 * r, r, if (w.checked) w.accent else w.frame, ox, oy);
+            if (w.checked) fillSkia(vb, canvas, path, sx + 0.4 * r, sy + 0.4 * r, 1.2 * r, 1.2 * r, r, w.accent, ox, oy);
         },
         .range => {
-            // A track across the middle - down it in a column -, filled
-            // with the accent up to the thumb, a round thumb in the
-            // accent.
             const at = w.value orelse 0.5;
             const down = w.column != .across;
             const long = if (down) w.height else w.width;
@@ -1015,27 +1342,47 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             const c0 = if (down) w.x else w.y;
             const a = if (down) y else x;
             const c = if (down) x else y;
-            const thumb = @min(thick, 16) / 2;
-            const track_h: f32 = @min(thick, 4);
-            const tc = c + (thick - track_h) / 2;
-            const travel = @max(0, long - 2 * thumb);
-            const ta = if (w.rtl) a + thumb + travel * (1 - at) else a + thumb + travel * at;
-            const middle = c + thick / 2;
+            // Its content box (`inner`), where the thumb moves.
+            const in = w.inner orelse Laid{ .x = w.x, .y = w.y, .width = w.width, .height = w.height };
+            const in_a = if (down) in.y else in.x;
+            const in_c = if (down) in.x else in.y;
+            const in_long = if (down) in.height else in.width;
+            const in_thick = if (down) in.width else in.height;
             // Unstyled (since 1.35): its thumb alone, as Blink's.
-            if (w.plain) return circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
+            if (w.plain) {
+                const thumb = @min(in_thick, 16) / 2;
+                const travel = @max(0, in_long - 2 * thumb);
+                const ta = (in_a - a0 + a) + thumb + travel * (if (w.rtl) 1 - at else at);
+                const middle = (in_c - c0 + c) + in_thick / 2;
+                return circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
+            }
+            // As Chrome's `PaintSliderTrack` and `PaintSliderThumb` draw
+            // it (since 1.57): a track 8 pixels thick across the middle
+            // of its border box - down it in a column -, a pixel short of
+            // each end, round at its ends, filled with `track`; the
+            // accent over it from its start to 4 pixels past the thumb's
+            // start - from there to its end right to left -; a line a
+            // pixel wide in its frame within its edge; the thumb a circle
+            // 15 pixels across in the accent, in the middle of its 16
+            // pixel square, which moves along the content box (`inner`)
+            // its length less 16, stops on whole pixels and sits in the
+            // middle of it across.
+            const thumb_side: f32 = 16;
+            const track_h = @min(thick, 8);
+            const travel = @max(0, in_long - thumb_side);
+            const start = (in_a - a0) + @round(travel * (if (w.rtl) 1 - at else at));
+            const t = laid(down, a0 + 1, c0 + (thick - track_h) / 2, @max(0, long - 2), track_h);
+            fillSkia(vb, canvas, path, t.x, t.y, t.width, t.height, 40, w.track, ox, oy);
+            const value = if (w.rtl) laid(down, a + start + 4, c, @max(0, long - start - 4), thick) else laid(down, a, c, @max(0, start + 4), thick);
             vb.ClearPath(path);
-            const t = laid(down, a0, c0 + (thick - track_h) / 2, long, track_h);
-            rounded(vb, path, t.x, t.y, t.width, t.height, track_h / 2, ox, oy);
-            fill(vb, canvas, path, w.frame);
-            vb.ClearPath(path);
-            const in = laid(down, a0 + 1, c0 + (thick - track_h) / 2 + 1, long - 2, track_h - 2);
-            rounded(vb, path, in.x, in.y, in.width, in.height, track_h / 2 - 1, ox, oy);
-            fill(vb, canvas, path, w.track);
-            vb.ClearPath(path);
-            const done = if (w.rtl) laid(down, ta, tc, a + long - ta, track_h) else laid(down, a, tc, ta - a, track_h);
-            vb.AddRect(path, &.{ .x = done.x, .y = done.y, .width = done.width, .height = done.height }, track_h / 2, track_h / 2);
-            fill(vb, canvas, path, w.accent);
-            circle(vb, canvas, path, if (down) middle else ta, if (down) ta else middle, thumb, w.accent);
+            vb.AddRect(path, &.{ .x = value.x, .y = value.y, .width = value.width, .height = value.height }, 0, 0);
+            if (clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_NONZERO))) {
+                fillSkia(vb, canvas, path, t.x, t.y, t.width, t.height, 40, w.accent, ox, oy);
+                vb.PopClip(canvas);
+            }
+            lineWithin(vb, canvas, path, t.x, t.y, t.width, t.height, 40, w.frame, ox, oy);
+            const thumb = laid(down, a0 + start + 0.5, in_c + (in_thick - thumb_side) / 2 + 0.5, thumb_side - 1, thumb_side - 1);
+            fillSkia(vb, canvas, path, thumb.x, thumb.y, thumb.width, thumb.height, thumb_side / 2, w.accent, ox, oy);
         },
         .meter, .progress => {
             // A rounded track, filled as far as it goes - down it in a
@@ -1069,7 +1416,7 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             if (filled <= 0) return;
             vb.ClearPath(path);
             rounded(vb, path, w.x + 1, w.y + 1, w.width - 2, w.height - 2, @max(0, r - 1), ox, oy);
-            if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) return;
+            if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_NONZERO))) return;
             vb.ClearPath(path);
             const a = if (down) y else x;
             const c = if (down) x else y;
@@ -1249,7 +1596,7 @@ fn drawPart(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: RoundFil
     vb.LineTo(path, cb[0] - ox, cb[1] - oy);
     vb.LineTo(path, parts[b][0] - ox, parts[b][1] - oy);
     vb.ClosePath(path);
-    if (vb.PushClip(canvas, path, null, vector.RULE_NONZERO) != 0) return;
+    if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_NONZERO))) return;
     defer vb.PopClip(canvas);
     sideStrokes(vb, canvas, path, f, side, pen_value, ox, oy);
 }
@@ -1277,7 +1624,7 @@ fn sideStrokes(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: Round
                 const at = ends[0] + @as(f32, @floatFromInt(i)) * p.step;
                 along.addSpan(vb, path, at + p.dash / 2, at + p.step - p.dash / 2, reach, ox, oy);
             }
-            if (vb.PushClip(canvas, path, null, vector.RULE_EVENODD) != 0) return;
+            if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_EVENODD))) return;
             gaps = true;
         },
         // Its dots alone.
@@ -1560,7 +1907,7 @@ fn drawBorder(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, f: RoundF
         vb.ClearPath(path);
         addRound(vb, path, e.o, ox, oy);
         addRound(vb, path, e.in, ox, oy);
-        if (vb.PushClip(canvas, path, null, vector.RULE_EVENODD) != 0) return;
+        if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_EVENODD))) return;
     }
     defer if (e.rounded) vb.PopClip(canvas);
     // The sides that show, in the order Blink sorts them.
@@ -1643,7 +1990,7 @@ fn paintGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, e: *const
     var layered = false;
     if (g.alpha != 255 and (meet or index + 1 < groups.len)) {
         const own = @as(f32, @floatFromInt(g.alpha)) / 255;
-        if (vb.PushLayer(canvas, own / opacity) == 0) {
+        if (layerPushed(vb, canvas, vb.PushLayer(canvas, own / opacity))) {
             layered = true;
             within = own;
             alpha = 255;
@@ -1795,6 +2142,26 @@ fn intersection(a: [2]f32, b: [2]f32, c: [2]f32, d: [2]f32) ?[2]f32 {
     return .{ a[0] + r[0] * t, a[1] + r[1] * t };
 }
 
+/// Whether the clip `PushClip` or `EndMask` answered `result` for was
+/// pushed: where it was not, the `PopClip` that goes with it whatever
+/// it answers (vector.library's `PushClip`) is given at once, and
+/// nothing is to be drawn through it (since 1.57).
+fn clipPushed(vb: anytype, canvas: *vector.Canvas, result: i32) bool {
+    if (result == 0) return true;
+    vb.PopClip(canvas);
+    return false;
+}
+
+/// Whether the layer `PushLayer` or `PushBlendLayer` answered `result`
+/// for was pushed: where it was not, the `PopLayer` that goes with it
+/// whatever it answers (vector.library's `PushLayer`) is given at once,
+/// and what was to go on it is drawn without it (since 1.57).
+fn layerPushed(vb: anytype, canvas: *vector.Canvas, result: i32) bool {
+    if (result == 0) return true;
+    vb.PopLayer(canvas);
+    return false;
+}
+
 /// A clip to the polygon `pts`: smoothed, or as the pixels whose middles
 /// it holds (`addPixels`). Whether it was pushed.
 fn pushQuadClip(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, pts: []const [2]f32, smooth: bool, ox: f32, oy: f32) bool {
@@ -1804,7 +2171,7 @@ fn pushQuadClip(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, pts: []
         for (pts[1..]) |q| vb.LineTo(path, q[0] - ox, q[1] - oy);
         vb.ClosePath(path);
     } else addPixels(vb, path, pts, ox, oy);
-    return vb.PushClip(canvas, path, null, vector.RULE_NONZERO) == 0;
+    return clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_NONZERO));
 }
 
 /// The ring between `a` and `b` filled in `pen`.
@@ -2525,9 +2892,9 @@ pub fn drawShadow(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, s: Sh
     vb.ClearPath(path);
     if (!s.inset) vb.AddRect(path, &all, 0, 0);
     addRound(vb, path, s.box, ox, oy);
-    if (vb.PushClip(canvas, path, null, vector.RULE_EVENODD) != 0) return;
+    if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, null, vector.RULE_EVENODD))) return;
     defer vb.PopClip(canvas);
-    const blurred = s.blur > 0 and vb.PushLayer(canvas, 1) == 0;
+    const blurred = s.blur > 0 and layerPushed(vb, canvas, vb.PushLayer(canvas, 1));
     vb.ClearPath(path);
     if (s.inset) {
         // Everything but the box shrunk by the spread, moved.
@@ -2547,7 +2914,7 @@ pub fn drawShadow(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, s: Sh
 pub fn drawBlurred(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]const Pen, width: u32, height: u32, deviation: f32) void {
     const w: f32 = @floatFromInt(width);
     const h: f32 = @floatFromInt(height);
-    const layered = vb.PushLayer(canvas, 1) == 0;
+    const layered = layerPushed(vb, canvas, vb.PushLayer(canvas, 1));
     vb.ClearPath(path);
     vb.AddRect(path, &.{ .x = 0, .y = 0, .width = w, .height = h }, 0, 0);
     const paint = vector.Paint{
@@ -2685,20 +3052,20 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
     if (g.clip) |c| {
         vb.ClearPath(path);
         addRound(vb, path, c, 0, 0);
-        clipped = vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) == 0;
+        clipped = clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO));
     }
     defer if (clipped) vb.PopClip(canvas);
     var cut = false;
     if (g.clip_path) |c| {
         vb.ClearPath(path);
         c.add(vb, path, store);
-        cut = vb.PushClip(canvas, path, &to_canvas, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO) == 0;
+        cut = clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, if (c.evenodd) vector.RULE_EVENODD else vector.RULE_NONZERO));
     }
     defer if (cut) vb.PopClip(canvas);
     const masked = g.masks[1] > 0 and drawMask(vb, canvas, path, store, images, g, to_canvas, .{ sx, sy, @floatFromInt(width), @floatFromInt(height) });
     defer if (masked) vb.PopClip(canvas);
     // Blended with what `canvas` holds of what is under it.
-    const blended = g.blend != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, g.blend) == 0;
+    const blended = g.blend != vector.BLEND_NORMAL and layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, g.blend));
     defer if (blended) vb.PopLayer(canvas);
     // Made larger: read where it drew alone, its edges kept - what is
     // clear round it is not mixed into them (since html.library 1.21).
@@ -2748,10 +3115,10 @@ fn drawSeen(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]
             if (i == 0) vb.MoveTo(path, at.x, at.y) else vb.LineTo(path, at.x, at.y);
         }
         vb.ClosePath(path);
-        clipped = vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) == 0;
+        clipped = clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO));
     }
     defer if (clipped) vb.PopClip(canvas);
-    const blended = g.blend != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, g.blend) == 0;
+    const blended = g.blend != vector.BLEND_NORMAL and layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, g.blend));
     defer if (blended) vb.PopLayer(canvas);
     // Read where it drew alone, its edges kept: made larger, what is
     // clear round it is not mixed into them.
@@ -3099,25 +3466,34 @@ fn roundPoints(r: Round, out: *[36][2]f32) usize {
 /// coverage or as luminance. Whether it was pushed.
 fn drawMask(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, images: anytype, g: Group, to_canvas: vector.Matrix, seen: [4]f32) bool {
     const layers = store.masks.items()[g.masks[0]..][0..g.masks[1]];
-    if (vb.BeginMask(canvas) != 0) return false;
     var luminance = true;
+    for (layers) |l| {
+        if (!l.luminance) luminance = false;
+    }
+    const kind: u32 = if (luminance) vector.MASK_LUMINANCE else vector.MASK_ALPHA;
+    // Whatever `BeginMask` answers, an `EndMask` goes with it and a
+    // `PopClip` with that: nothing drawn into a mask not begun, and the
+    // clip it makes taken off at once.
+    if (vb.BeginMask(canvas) != 0) {
+        _ = vb.EndMask(canvas, kind);
+        vb.PopClip(canvas);
+        return false;
+    }
     var i = layers.len;
     while (i > 0) {
         i -= 1;
         const l = layers[i];
-        if (!l.luminance) luminance = false;
         const mode: u32 = if (i == layers.len - 1) vector.BLEND_NORMAL else switch (l.composite) {
             .add => vector.BLEND_NORMAL,
             .subtract => vector.BLEND_SOURCE_OUT,
             .intersect => vector.BLEND_SOURCE_IN,
             .exclude => vector.BLEND_XOR,
         };
-        const layered = mode != vector.BLEND_NORMAL and vb.PushBlendLayer(canvas, 1, mode) == 0;
+        const layered = mode != vector.BLEND_NORMAL and layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, mode));
         if (!l.none) tilesThrough(vb, canvas, path, store, images, l.tiles, to_canvas, seen);
         if (layered) vb.PopLayer(canvas);
     }
-    _ = vb.EndMask(canvas, if (luminance) vector.MASK_LUMINANCE else vector.MASK_ALPHA);
-    return true;
+    return clipPushed(vb, canvas, vb.EndMask(canvas, kind));
 }
 
 /// Left, top, right and bottom, in whole pixels.
@@ -3164,7 +3540,7 @@ pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.C
     const to_canvas = vector.Matrix.translate(-sx, -sy);
     vb.ClearPath(path);
     addRound(vb, path, shape, 0, 0);
-    if (vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO) != 0) return;
+    if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &to_canvas, vector.RULE_NONZERO))) return;
     defer vb.PopClip(canvas);
     // Seen with depth: where it lands taken back through the plane's
     // transform undone, within its shape (vector.library 1.7).
@@ -3271,12 +3647,12 @@ fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, list: []c
     if (within) |w| {
         vb.ClearPath(path);
         addRound(vb, path, w, 0, 0);
-        if (vb.PushClip(canvas, path, &vector.Matrix{}, vector.RULE_NONZERO) != 0) return;
+        if (!clipPushed(vb, canvas, vb.PushClip(canvas, path, &vector.Matrix{}, vector.RULE_NONZERO))) return;
         clipped = true;
     }
     defer if (clipped) vb.PopClip(canvas);
     // Drawn on a layer, filtered there, and put back in its place.
-    if (vb.PushBlendLayer(canvas, 1, vector.BLEND_COPY) != 0) return;
+    if (!layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, vector.BLEND_COPY))) return;
     defer vb.PopLayer(canvas);
     vb.ClearPath(path);
     vb.AddRect(path, &region, 0, 0);
@@ -3497,6 +3873,113 @@ const TestLengths = struct {
         return v.px + v.percent * basis / 100;
     }
 };
+
+/// A canvas for the tests of what is drawn pixel by pixel: the cover of
+/// each pixel of 16 by 16 that rectangles filled leave, laid one over
+/// the other.
+const CoverCanvas = struct {
+    cover: [16][16]f32 = .{.{0} ** 16} ** 16,
+    rects: [64]vector.Rect = undefined,
+    count: usize = 0,
+
+    fn ClearPath(c: *CoverCanvas, _: *vector.Path) void {
+        c.count = 0;
+    }
+    fn AddRect(c: *CoverCanvas, _: *vector.Path, r: *const vector.Rect, _: f32, _: f32) void {
+        c.rects[c.count] = r.*;
+        c.count += 1;
+    }
+    fn FillPath(c: *CoverCanvas, _: *vector.Canvas, _: *vector.Path, _: ?*const vector.Matrix, paint: *const vector.Paint, _: u32) i32 {
+        for (c.rects[0..c.count]) |r| {
+            const x: usize = @intFromFloat(r.x);
+            const y: usize = @intFromFloat(r.y);
+            c.cover[y][x] = 1 - (1 - c.cover[y][x]) * (1 - paint.colour.a);
+        }
+        return 0;
+    }
+};
+
+/// A vector base whose clips and layers answer `clip_answer` and
+/// `layer_answer`, counting what is pushed and not yet popped, and the
+/// fills.
+const Balance = struct {
+    clip_answer: i32 = 0,
+    layer_answer: i32 = 0,
+    clips: i32 = 0,
+    layers: i32 = 0,
+    fills: u32 = 0,
+
+    fn ClearPath(_: *Balance, _: *vector.Path) void {}
+    fn AddRect(_: *Balance, _: *vector.Path, _: *const vector.Rect, _: f32, _: f32) void {}
+    fn MoveTo(_: *Balance, _: *vector.Path, _: f32, _: f32) void {}
+    fn LineTo(_: *Balance, _: *vector.Path, _: f32, _: f32) void {}
+    fn CubicTo(_: *Balance, _: *vector.Path, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32) void {}
+    fn ClosePath(_: *Balance, _: *vector.Path) void {}
+    fn FillPath(b: *Balance, _: *vector.Canvas, _: *vector.Path, _: ?*const vector.Matrix, _: *const vector.Paint, _: u32) i32 {
+        b.fills += 1;
+        return 0;
+    }
+    fn PushClip(b: *Balance, _: *vector.Canvas, _: *vector.Path, _: ?*const vector.Matrix, _: u32) i32 {
+        b.clips += 1;
+        return b.clip_answer;
+    }
+    fn PopClip(b: *Balance, _: *vector.Canvas) void {
+        b.clips -= 1;
+    }
+    fn PushLayer(b: *Balance, _: *vector.Canvas, _: f32) i32 {
+        b.layers += 1;
+        return b.layer_answer;
+    }
+    fn PopLayer(b: *Balance, _: *vector.Canvas) void {
+        b.layers -= 1;
+    }
+    fn BlurLayer(_: *Balance, _: *vector.Canvas, _: f32, _: f32) i32 {
+        return 0;
+    }
+};
+
+test "a clip or a layer vector.library did not push popped all the same, as its PushClip and PushLayer ask (1.57): a shadow drawn through no clip not drawn, one blurred without its layer drawn sharp" {
+    const canvas: *vector.Canvas = @ptrFromInt(0x1000);
+    const path: *vector.Path = @ptrFromInt(0x1000);
+    const s = Shadow{ .box = .{ .x = 2, .y = 2, .width = 8, .height = 8 }, .inset = false, .x = 1, .y = 1, .blur = 4, .spread = 0, .colour = 0xFF000000 };
+    for ([_]i32{ vector.VECTORERR_NOMEM, vector.VECTORERR_DEPTH }) |answer| {
+        var b: Balance = .{ .clip_answer = answer };
+        drawShadow(&b, canvas, path, s, 0, 0, 16, 16);
+        try testing.expectEqual([3]i32{ 0, 0, 0 }, [3]i32{ b.clips, b.layers, @intCast(b.fills) });
+        b = .{ .layer_answer = answer };
+        drawShadow(&b, canvas, path, s, 0, 0, 16, 16);
+        try testing.expectEqual([3]i32{ 0, 0, 1 }, [3]i32{ b.clips, b.layers, @intCast(b.fills) });
+    }
+    var b: Balance = .{};
+    drawShadow(&b, canvas, path, s, 0, 0, 16, 16);
+    try testing.expectEqual([3]i32{ 0, 0, 1 }, [3]i32{ b.clips, b.layers, @intCast(b.fills) });
+}
+
+test "a hairline as Skia covers it (1.57): a line along a row a pixel thick across it, its ends as much as it runs through them; a circle's line a pixel thick across the way it mostly runs, less than a ring a pixel wide" {
+    var c: CoverCanvas = .{};
+    const canvas: *vector.Canvas = @ptrFromInt(0x1000);
+    const path: *vector.Path = @ptrFromInt(0x1000);
+    var hair: Hair = .{ .pen = 0xFF000000 };
+    hair.line(&c, canvas, path, .{ 0.5, 0.5 }, .{ 10.5, 0.5 });
+    hair.flush(&c, canvas, path);
+    try testing.expectApproxEqAbs(@as(f32, 127.0 / 255.0), c.cover[0][0], 0.001);
+    for (1..10) |x| try testing.expectEqual(@as(f32, 1), c.cover[0][x]);
+    try testing.expectApproxEqAbs(@as(f32, 127.0 / 255.0), c.cover[0][10], 0.001);
+    try testing.expectEqual(@as(f32, 0), c.cover[1][5]);
+    // A 13 pixel radio button's line: its top row as Chrome covers it,
+    // all of it as much as Chrome's, 31.6 pixels' worth - a ring a pixel
+    // wide 37.7.
+    c = .{};
+    lineWithin(&c, canvas, path, 0, 0, 13, 13, 6.5, 0xFF000000, 0, 0);
+    var all: f32 = 0;
+    for (c.cover) |row| {
+        for (row) |v| all += v;
+    }
+    try testing.expectApproxEqAbs(@as(f32, 31.6), all, 0.5);
+    try testing.expectEqual(@as(f32, 0), c.cover[0][2]);
+    try testing.expectApproxEqAbs(@as(f32, 0.749), c.cover[0][6], 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 0.576), c.cover[0][4], 0.01);
+}
 
 test "rounded corners made smaller alike where two on a side overlap" {
     const r = (Round{ .x = 0, .y = 0, .width = 100, .height = 40, .radii = .{ .{ 60, 10 }, .{ 60, 10 }, .{ 0, 0 }, .{ 0, 0 } } }).fitted();

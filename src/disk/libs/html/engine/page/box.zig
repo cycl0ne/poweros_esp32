@@ -26,6 +26,8 @@ const tree = @import("../tree.zig");
 const seam = @import("seam.zig");
 const pictures = @import("pictures.zig");
 const math_marks = @import("math/marks.zig");
+const utf8 = @import("sdk").utility.utf8;
+const Memory = @import("../memory.zig").Memory;
 
 pub const Node = tree.Node;
 
@@ -967,6 +969,59 @@ pub const Line = struct {
     rtl: bool = false,
 };
 
+/// The zero width joiner a piece of text whose letters join the text
+/// beside it (`Fragment.join_before`, `join_after`) is measured and
+/// drawn with on that side: it takes no room, and gives the letters
+/// there their joined forms (since 1.57).
+pub const zwj = "\u{200D}";
+
+/// `text` with a zero width joiner before it where `before`, and where
+/// `after` after its last character but the controls it ends with - a
+/// soft hyphen, a mark of direction, which make clusters of their own -
+/// so that the joiner is of the cluster of the letter it joins and is
+/// shaped in that letter's font: into `room` where it fits, else into
+/// memory of `memory`'s (`owned` set then); null without the memory.
+/// Since 1.57.
+pub fn joinedText(memory: Memory, text: []const u8, before: bool, after: bool, room: []u8, owned: *bool) ?[]u8 {
+    owned.* = false;
+    const length = text.len + (if (before) zwj.len else 0) + (if (after) zwj.len else 0);
+    const out = if (length <= room.len) room[0..length] else memory.alloc(u8, length) orelse return null;
+    owned.* = length > room.len;
+    // Where the joiner after goes: before the controls at the end.
+    var tail = text.len;
+    if (after) {
+        while (tail > 0) {
+            const last = utf8.readLast(text[0..tail]);
+            if (!endControl(last.char)) break;
+            tail -= last.length;
+        }
+    }
+    var at: usize = 0;
+    if (before) {
+        @memcpy(out[0..zwj.len], zwj);
+        at = zwj.len;
+    }
+    @memcpy(out[at..][0..tail], text[0..tail]);
+    at += tail;
+    if (after) {
+        @memcpy(out[at..][0..zwj.len], zwj);
+        at += zwj.len;
+    }
+    @memcpy(out[at..][0 .. text.len - tail], text[tail..]);
+    return out;
+}
+
+/// A format character a cluster of its own is made of, that a text may
+/// end with after the letter a joiner goes after (`joinedText`): the
+/// soft hyphen, the zero width space, the marks and controls of
+/// direction, the word joiner and its kin, the byte order mark.
+fn endControl(char: u32) bool {
+    return switch (char) {
+        0xAD, 0x200B, 0x200E, 0x200F, 0x202A...0x202E, 0x2060...0x2064, 0x2066...0x2069, 0xFEFF => true,
+        else => false,
+    };
+}
+
 pub const FragmentKind = enum(u8) {
     /// A piece of text: `start` to `end` of the text.
     text,
@@ -1025,6 +1080,22 @@ pub const Fragment = struct {
     /// On the block's first formatted line, its boxes in their `line`
     /// styles.
     first_line: bool = false,
+    /// A piece of text whose first letter joins the letter before it,
+    /// and whose last joins the one after it, in a script whose letters
+    /// join (`line.joinsOf`): measured and drawn with a zero width
+    /// joiner on that side, so its letters keep their joined forms where
+    /// an inline box's edge, a line's end or `::first-letter` cuts a
+    /// word (since 1.57).
+    join_before: bool = false,
+    join_after: bool = false,
+    /// How many bytes of the block's text before a piece of text and
+    /// after it, on its line, it is shaped with (`line.Around`): the
+    /// letters of its word in the texts beside it that one run of
+    /// shaping takes in, as Blink shapes a run of text that an inline
+    /// box's edge cuts - kerned and joined across the edge. A side shaped
+    /// so needs no joiner (since 1.57).
+    around_before: u8 = 0,
+    around_after: u8 = 0,
     /// A text set down a column (row 17's part C2, since 1.29): the
     /// `seam.Orientation` it is set in, once its block's lines are put
     /// back (`frame.zig`); 0 for a text across. Its `x` and `width` are
@@ -1081,7 +1152,18 @@ pub const Cell = struct {
     /// left of it is cut off.
     clipped: bool = false,
     border: Sides = .{ 0, 0, 0, 0 },
+    /// How far its `vertical-align` (`middle`, `bottom`) put what it
+    /// holds down in it: taken back where the columns break its row, as
+    /// Chrome 158 aligns nothing in a row it breaks (since 1.57).
+    aligned: i32 = 0,
 };
+
+/// How the columns break a table at the line between two rows
+/// (`Grid.parted`; since 1.57): not there, there, or there with a cell
+/// spanning rows across it - its collapsed borders then not painted
+/// again atop the next piece, as Chrome 158 paints a row it takes for
+/// broken.
+pub const Parted = enum(u8) { no, yes, spanned };
 
 /// A border as the collapsing border model has it: its width in 64ths,
 /// its style and its colour, 0xAARRGGBB.
@@ -1113,6 +1195,14 @@ pub const Grid = struct {
     /// Each column's column box and column group box, where it has them.
     column_box: []?*Box = &.{},
     column_group: []?*Box = &.{},
+    /// Each row's box, as laid out - none once the grid is turned onto
+    /// the physical frame (`frame.zig`): where the columns break the
+    /// table, its rows are found again where they were pushed
+    /// (`columns.zig`; since 1.57).
+    row_box: []?*Box = &.{},
+    /// Where the columns break the table between two rows: `parted[r]`
+    /// the line above row `r` (since 1.57), none where it is not broken.
+    parted: []Parted = &.{},
     /// The borders collapsed: `across[r * columns + c]` the one above
     /// row `r` in column `c` (`rows + 1` rows of them), `down[r *
     /// (columns + 1) + c]` the one left of column `c` in row `r`.
