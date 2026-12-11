@@ -3,6 +3,16 @@
 //! from whoever runs it, a frame's planes, and the numbering of block
 //! sizes, transform sizes, modes and references (the specification's).
 
+/// Whether the loops of every sample and every block - prediction, the
+/// transforms, the quantiser, the filters - run with the checks of a safe
+/// build: on in the host tests, which run each such loop over the sizes,
+/// modes and vectors that bound its indices, and off in the module, where
+/// the checks cost the encoder about a third of its time. Each loop that
+/// takes them off (`@setRuntimeSafety(checked)`) says what keeps its
+/// indices in bounds; what the decoder reads from a stream reaches none
+/// of those indices unchecked.
+pub const checked = @import("builtin").is_test;
+
 pub const Error = error{ Corrupt, Unsupported, NoMemory };
 
 /// Memory, from whoever runs the decoder: `alloc` gives `len` bytes on
@@ -346,7 +356,12 @@ pub fn clip3(lo: i32, hi: i32, v: i32) i32 {
     return if (v < lo) lo else if (v > hi) hi else v;
 }
 
+/// Round2 (4.7). Without a safe build's checks (`checked`), as the
+/// sample loops that call it are: a sum past 32 bits goes unchecked and
+/// spoils only the value, and a caller that narrows the result or
+/// indexes by it checks it there.
 pub fn round2(x: i32, n: u5) i32 {
+    @setRuntimeSafety(checked);
     if (n == 0) return x;
     return (x + (@as(i32, 1) << (n - 1))) >> n;
 }

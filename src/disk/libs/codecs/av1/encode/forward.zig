@@ -21,8 +21,17 @@
 //! |DQ| * 2^denom_shift / q, rounded down after `rounding` (of a step) is
 //! added - a dead zone. Each coefficient ends up near 8 times the
 //! orthonormal transform's over q, whatever the size.
+//!
+//! The transform and the quantiser run for every block the encoder
+//! weighs, without a safe build's checks (common.checked): a block's
+//! size is one of the tables' sizes, w and h 4 to 64, its residual w x h,
+//! the rows kept h of at most 32 in `rows`' 64 x 32, a basis n x n of
+//! the size's own; a scan has the stored coefficients' places, at most
+//! 32 x 32, each below their count; and a level is at most `mostLevel`,
+//! so that it fits its integers.
 
 const common = @import("../common.zig");
+const checked = common.checked;
 const tables = @import("../tables.zig");
 const itx = @import("../itx.zig");
 const parse = @import("../parse.zig");
@@ -78,6 +87,7 @@ pub const Bases = struct {
 /// the first min(w, 32) at the stride min(w, 32), as the decoder's
 /// dequantised ones would be.
 pub fn transform(bases: *const Bases, res: []const i32, txsz: u8, tx_type: u8, out: *[32 * 32]f32) void {
+    @setRuntimeSafety(checked);
     const log2w: u5 = @intCast(tables.tx_width_log2[txsz]);
     const log2h: u5 = @intCast(tables.tx_height_log2[txsz]);
     const w = @as(usize, 1) << log2w;
@@ -172,6 +182,7 @@ fn mostLevel(q: u32, shift: u5) u32 {
 
 /// What a level dequantises to (7.12.3), its sign given.
 pub fn dequantise(level: u32, negative: bool, q: u32, shift: u5) i32 {
+    @setRuntimeSafety(checked);
     const dq: i64 = @intCast(((@as(u64, level) * q) & 0xFFFFFF) >> shift);
     const lim: i64 = 1 << 15;
     const v = if (negative) -dq else dq;
@@ -188,6 +199,7 @@ pub const Quantised = struct {
 /// The coefficients `coefs` (as `transform` leaves them) quantised in the
 /// order of `scan`, `rounding` of a step added before rounding down.
 pub fn quantise(coefs: *const [32 * 32]f32, txsz: u8, scan: []const u16, step: Steps, rounding: f32, out: *Quantised) void {
+    @setRuntimeSafety(checked);
     const shift = denomShift(txsz);
     const factor: f32 = @floatFromInt(@as(u32, 1) << shift);
     const dc_inv = factor / @as(f32, @floatFromInt(step.dc));
@@ -210,6 +222,7 @@ pub fn quantise(coefs: *const [32 * 32]f32, txsz: u8, scan: []const u16, step: S
 /// The coefficients the decoder makes of `levels` (the first `eob`), in
 /// scan order, into `out`.
 pub fn dequantiseAll(levels: []const i32, scan: []const u16, txsz: u8, step: Steps, out: []i32) void {
+    @setRuntimeSafety(checked);
     const shift = denomShift(txsz);
     for (levels, 0..) |level, i| {
         const q = if (scan[i] == 0) step.dc else step.ac;
@@ -291,4 +304,42 @@ test "levels dequantise as the decoder does, within its limits" {
         }
     }
     try testing.expect(mostLevel(4, 0) * 4 < 1 << 24);
+}
+
+test "residuals of 8-bit samples at their largest through every size and the types it takes, quantised at the finest and coarsest steps and dequantised" {
+    const bases = try testing.allocator.create(Bases);
+    defer testing.allocator.destroy(bases);
+    bases.make();
+    var res: [64 * 64]i32 = undefined;
+    var coefs: [32 * 32]f32 = undefined;
+    var quantised: Quantised = undefined;
+    var dequantised: [32 * 32]i32 = undefined;
+    for (0..19) |tx| {
+        const txsz: u8 = @intCast(tx);
+        const w: usize = tables.tx_width[txsz];
+        const h: usize = tables.tx_height[txsz];
+        const sqr_up = tables.tx_size_sqr_up[txsz];
+        for (0..16) |type_index| {
+            const tx_type: u8 = @intCast(type_index);
+            if (sqr_up == common.TX_64X64 and tx_type != common.DCT_DCT) continue;
+            if (sqr_up == common.TX_32X32 and tx_type != common.DCT_DCT and tx_type != common.IDTX) continue;
+            for (0..4) |pattern| {
+                for (res[0 .. w * h], 0..) |*sample, at| sample.* = switch (pattern) {
+                    0 => 255,
+                    1 => if (at & 1 == 0) 255 else -255,
+                    2 => if ((at / w) & 1 == 0) -255 else 255,
+                    else => if (((at / w) ^ (at % w)) & 1 == 0) 255 else -255,
+                };
+                transform(bases, res[0 .. w * h], txsz, tx_type, &coefs);
+                const scan = parse.getScan(txsz, tx_type);
+                for ([_]u8{ 1, 255 }) |qindex| {
+                    const step = steps(qindex, 0, 0);
+                    quantise(&coefs, txsz, scan, step, 0.5, &quantised);
+                    try testing.expect(quantised.eob <= scan.len);
+                    dequantiseAll(quantised.levels[0..quantised.eob], scan, txsz, step, dequantised[0..quantised.eob]);
+                    for (dequantised[0..quantised.eob]) |value| try testing.expect(value >= -32768 and value <= 32767);
+                }
+            }
+        }
+    }
 }

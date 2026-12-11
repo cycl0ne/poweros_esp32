@@ -973,6 +973,17 @@ test "inter frames read back by the decoder's own reading as reconstructed, in f
     try testing.expect(moving[0] >= keys[0] - 1.5);
 }
 
+test "the smallest frames and ones not whole superblocks, moving fast as inter frames, at every preset: read back as reconstructed" {
+    // An 8x8 cut to 2 x 2, one cut to 18 x 10, and two superblocks by
+    // one cut on both sides; some 13 and 9 samples a frame, further than
+    // the smaller frames are wide.
+    for ([_][2]u32{ .{ 2, 2 }, .{ 18, 10 }, .{ 70, 38 } }) |size| {
+        for ([_]Preset{ .fast, .medium, .slow }) |preset| {
+            _ = try roundTrip(.{ .width = size[0], .height = size[1], .qindex = 80, .gop = 8, .preset = preset }, 4, .{ 13.25, -9.5 });
+        }
+    }
+}
+
 test "a QP is the qindex of H.264's step at it" {
     try testing.expectEqual(@as(u8, 0), qindexOfQp(0));
     try testing.expectEqual(@as(u8, 56), qindexOfQp(22));

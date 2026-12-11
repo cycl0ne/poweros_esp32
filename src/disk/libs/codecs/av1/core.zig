@@ -30,6 +30,7 @@ pub const qindexOfQp = encoder.qindexOfQp;
 
 test {
     _ = @import("decoder.zig");
+    _ = @import("recon.zig");
     _ = @import("encode/symbol.zig");
     _ = @import("encode/forward.zig");
     _ = @import("encode/cost.zig");

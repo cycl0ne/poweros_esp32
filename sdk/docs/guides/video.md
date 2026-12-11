@@ -507,8 +507,8 @@ whose quantiser step is that QP's (22 is qindex 56, 28 is 107), so a QP
 asks for the same quality of either codec - in AV1 in 10 to 60 % fewer
 bytes, by the films it was measured on. `VCA_Preset` chooses how hard
 it searches: on one core of a desktop x86-64 machine a 720p frame takes
-about 0.35 s at `VENC_PRESET_FAST` and below, 0.7 s at
-`VENC_PRESET_MEDIUM` and 4 s at `VENC_PRESET_SLOWEST`. It codes on one
+about 0.27 s at `VENC_PRESET_FAST` and below, 0.55 s at
+`VENC_PRESET_MEDIUM` and 2.5 s at `VENC_PRESET_SLOWEST`. It codes on one
 core, and takes about 19 MiB for a 720p film. The level is the lowest
 the size, rate and bit rate fit, or `VCA_Level`'s (AV1's
 seq_level_idx) where that is higher.
