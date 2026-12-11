@@ -6,10 +6,15 @@
 //! each band's bits split between fine energy and its pulses. Every
 //! decoder must reach the same numbers, so all of it is integers.
 //!
+//! The encoder runs the same code with a `RangeEncoder` in place of the
+//! decoder's `Range`: where the decoder reads a choice - a band skipped,
+//! where intensity stereo starts, dual stereo - the encoder writes what it
+//! chose (`Choice`), and both go on alike.
+//!
 //! Bits are counted in eighths (BITRES).
 
 const tables = @import("celt_tables.zig");
-const Range = @import("range.zig").Range;
+const RangeEncoder = @import("range.zig").RangeEncoder;
 
 pub const bitres = 3;
 const alloc_steps = 6;
@@ -56,6 +61,19 @@ pub fn initCaps(cap: *[tables.bands]i32, lm: u32, channels: u32) void {
     }
 }
 
+/// What an encoder chooses where the allocation leaves a choice; a
+/// decoder passes none and reads them.
+pub const Choice = struct {
+    /// The bands coded in the frame before: one below them is given up
+    /// less readily, so bands do not come and go from frame to frame.
+    prev: u32 = 0,
+    /// The highest band with sound worth coding.
+    signal_bandwidth: u32 = 0,
+    /// The band intensity stereo starts at.
+    intensity: u32 = 0,
+    dual_stereo: bool = false,
+};
+
 pub const Allocation = struct {
     pulses: [tables.bands]i32,
     fine_bits: [tables.bands]i32,
@@ -66,8 +84,10 @@ pub const Allocation = struct {
     coded_bands: u32,
 };
 
-/// The bits of bands start to end shared out of `total_in` eighths.
-pub fn compute(start: u32, end: u32, offsets: *const [tables.bands]i32, cap: *const [tables.bands]i32, alloc_trim: i32, total_in: i32, channels: u32, lm: u32, dec: *Range, out: *Allocation) void {
+/// The bits of bands start to end shared out of `total_in` eighths, the
+/// choices read from `coder` (a decoder's `*Range`) or written to it (a
+/// `*RangeEncoder`, as `choice` says).
+pub fn compute(start: u32, end: u32, offsets: *const [tables.bands]i32, cap: *const [tables.bands]i32, alloc_trim: i32, total_in: i32, channels: u32, lm: u32, coder: anytype, choice: Choice, out: *Allocation) void {
     const c: i32 = @intCast(channels);
     var total: i32 = @max(total_in, 0);
     const len = tables.bands;
@@ -135,10 +155,11 @@ pub fn compute(start: u32, end: u32, offsets: *const [tables.bands]i32, cap: *co
         bits1[j] = bits1j;
         bits2[j] = bits2j;
     }
-    interpolate(start, end, skip_start, &bits1, &bits2, &thresh, cap, total, skip_rsv, intensity_rsv, dual_stereo_rsv, channels, lm, dec, out);
+    interpolate(start, end, skip_start, &bits1, &bits2, &thresh, cap, total, skip_rsv, intensity_rsv, dual_stereo_rsv, channels, lm, coder, choice, out);
 }
 
-fn interpolate(start: u32, end: u32, skip_start: u32, bits1: *const [tables.bands]i32, bits2: *const [tables.bands]i32, thresh: *const [tables.bands]i32, cap: *const [tables.bands]i32, total_in: i32, skip_rsv: i32, intensity_rsv_in: i32, dual_stereo_rsv_in: i32, channels: u32, lm: u32, dec: *Range, out: *Allocation) void {
+fn interpolate(start: u32, end: u32, skip_start: u32, bits1: *const [tables.bands]i32, bits2: *const [tables.bands]i32, thresh: *const [tables.bands]i32, cap: *const [tables.bands]i32, total_in: i32, skip_rsv: i32, intensity_rsv_in: i32, dual_stereo_rsv_in: i32, channels: u32, lm: u32, coder: anytype, choice: Choice, out: *Allocation) void {
+    const encode = @TypeOf(coder) == *RangeEncoder;
     const c: i32 = @intCast(channels);
     const e = &tables.e_bands;
     var total = total_in;
@@ -204,7 +225,16 @@ fn interpolate(start: u32, end: u32, skip_start: u32, bits1: *const [tables.band
         const band_width: i32 = e[coded_bands] - e[j];
         var band_bits = bits[j] + percoeff * band_width + rem;
         if (band_bits >= @max(thresh[j], alloc_floor + (1 << bitres))) {
-            if (dec.bitLogp(1)) break;
+            if (encode) {
+                // Kept while it has bits enough for its depth - with some
+                // hysteresis, and never below a few bands - and sound.
+                const depth_threshold: i32 = if (coded_bands > 17) (if (j < choice.prev) 7 else 9) else 0;
+                if (coded_bands <= start + 2 or (band_bits > (depth_threshold * band_width << @intCast(lm) << bitres) >> 4 and j <= choice.signal_bandwidth)) {
+                    coder.bitLogp(true, 1);
+                    break;
+                }
+                coder.bitLogp(false, 1);
+            } else if (coder.bitLogp(1)) break;
             psum += 1 << bitres;
             band_bits -= 1 << bitres;
         }
@@ -221,13 +251,27 @@ fn interpolate(start: u32, end: u32, skip_start: u32, bits1: *const [tables.band
 
     // The intensity and dual stereo parameters.
     var intensity: u32 = 0;
-    if (intensity_rsv > 0) intensity = start + dec.uint(coded_bands + 1 - start);
+    if (intensity_rsv > 0) {
+        if (encode) {
+            intensity = @max(start, @min(choice.intensity, coded_bands));
+            coder.uint(intensity - start, coded_bands + 1 - start);
+        } else {
+            intensity = start + coder.uint(coded_bands + 1 - start);
+        }
+    }
     if (intensity <= start) {
         total += dual_stereo_rsv;
         dual_stereo_rsv = 0;
     }
     var dual_stereo = false;
-    if (dual_stereo_rsv > 0) dual_stereo = dec.bitLogp(1);
+    if (dual_stereo_rsv > 0) {
+        if (encode) {
+            dual_stereo = choice.dual_stereo;
+            coder.bitLogp(dual_stereo, 1);
+        } else {
+            dual_stereo = coder.bitLogp(1);
+        }
+    }
 
     // The bits left shared out.
     var left = total - psum;

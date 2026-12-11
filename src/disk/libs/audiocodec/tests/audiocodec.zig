@@ -89,6 +89,8 @@ test {
     _ = @import("../ac3/header.zig");
     _ = @import("../ac3/frame.zig");
     _ = @import("../dts/header.zig");
+    _ = @import("../opus/range.zig");
+    _ = @import("../opus/mdct.zig");
 }
 
 const tone_mp3 = @embedFile("tone.mp3");

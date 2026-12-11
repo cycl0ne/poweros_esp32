@@ -3,9 +3,21 @@
 //! the vector's index read as one uint below V(N,K) and unfolded
 //! dimension by dimension (the CWRS enumeration), scaled to unit energy,
 //! then spread by rotations so few pulses do not sound tonal.
+//!
+//! **Encoding** (`quant`) turns the shape the other way first, then looks
+//! for the K pulses closest to it in angle: a first guess by projecting it
+//! onto the pyramid of K - with K + 0.8 so it never takes too many - and
+//! the rest one at a time where each raises the correlation over the
+//! length the most. The vector's index (`fold`) is the sum of the counts
+//! of the vectors before it, dimension by dimension from the last.
+//!
+//! `stereoItheta` is the angle between two halves of a band, or between a
+//! stereo band's mid and side, that the split in celt_bands.zig codes.
 
 const tables = @import("celt_tables.zig");
-const Range = @import("range.zig").Range;
+const range = @import("range.zig");
+const Range = range.Range;
+const RangeEncoder = range.RangeEncoder;
 
 pub const spread_none = 0;
 pub const spread_light = 1;
@@ -101,6 +113,158 @@ pub fn unquant(x: []f32, n: u32, k: u32, spread: u32, b: u32, dec: *Range, gain:
     for (0..n) |i| x[i] = g * @as(f32, @floatFromInt(iy[i]));
     rotate(x, n, -1, b, k, spread);
     return collapseMask(iy[0..n], b);
+}
+
+/// The index of the pulse vector `y` of `n` dimensions among those of as
+/// many pulses: what `unfold` takes.
+fn fold(n: u32, y: []const i32) u32 {
+    var j = n - 1;
+    var index: u32 = @intFromBool(y[j] < 0);
+    var k: u32 = @abs(y[j]);
+    while (true) {
+        j -= 1;
+        index +%= tables.pvqU(n - j, k);
+        k += @abs(y[j]);
+        if (y[j] < 0) index +%= tables.pvqU(n - j, k + 1);
+        if (j == 0) break;
+    }
+    return index;
+}
+
+/// Room the pulse search works in, for a band of up to 176 coefficients:
+/// kept off the stack.
+pub const SearchScratch = struct {
+    y: [176]f32,
+    iy: [176]i32,
+    negative: [176]bool,
+};
+
+/// The `k` pulses over `n` coefficients nearest in angle to `x` (which it
+/// takes the signs out of) into `scratch.iy`; the sum of their squares.
+fn search(x: []f32, n: u32, k: u32, scratch: *SearchScratch) f32 {
+    const y = &scratch.y;
+    const iy = &scratch.iy;
+    const negative = &scratch.negative;
+    for (0..n) |j| {
+        negative[j] = x[j] < 0;
+        x[j] = @abs(x[j]);
+        iy[j] = 0;
+        y[j] = 0;
+    }
+    var xy: f32 = 0;
+    var yy: f32 = 0;
+    var pulses_left: i32 = @intCast(k);
+    if (k > n >> 1) {
+        // A first guess: the shape projected onto the pyramid.
+        var sum: f32 = 0;
+        for (0..n) |j| sum += x[j];
+        if (!(sum > 1e-15 and sum < 64)) {
+            // Nothing there, or something wrong: one pulse at the start.
+            x[0] = 1.0;
+            for (1..n) |j| x[j] = 0;
+            sum = 1.0;
+        }
+        const rcp = (@as(f32, @floatFromInt(k)) + 0.8) * (1.0 / sum);
+        for (0..n) |j| {
+            iy[j] = @intFromFloat(@floor(rcp * x[j]));
+            y[j] = @floatFromInt(iy[j]);
+            yy += y[j] * y[j];
+            xy += x[j] * y[j];
+            y[j] *= 2;
+            pulses_left -= iy[j];
+        }
+    }
+    if (pulses_left > @as(i32, @intCast(n)) + 3) {
+        const tmp: f32 = @floatFromInt(pulses_left);
+        yy += tmp * tmp;
+        yy += tmp * y[0];
+        iy[0] += pulses_left;
+        pulses_left = 0;
+    }
+    var left: i32 = 0;
+    while (left < pulses_left) : (left += 1) {
+        // The pulse where it raises xy/sqrt(yy) the most; y holds twice
+        // each count, so (y + 1)^2 - y^2 is yy + 1 + y[j].
+        yy += 1;
+        var best_id: usize = 0;
+        var rxy = xy + x[0];
+        var best_num = rxy * rxy;
+        var best_den = yy + y[0];
+        for (1..n) |j| {
+            rxy = xy + x[j];
+            const ryy = yy + y[j];
+            const num = rxy * rxy;
+            if (best_den * num > ryy * best_num) {
+                best_den = ryy;
+                best_num = num;
+                best_id = j;
+            }
+        }
+        xy += x[best_id];
+        yy += y[best_id];
+        y[best_id] += 2;
+        iy[best_id] += 1;
+    }
+    for (0..n) |j| {
+        if (negative[j]) iy[j] = -iy[j];
+    }
+    return yy;
+}
+
+/// A band of `n` coefficients coded with `k` pulses: turned, searched,
+/// its index written. With `resynth` `x` becomes what the decoder will
+/// make of it. Which of its `b` blocks have a pulse.
+pub fn quant(x: []f32, n: u32, k: u32, spread: u32, b: u32, enc: *RangeEncoder, gain: f32, resynth: bool, scratch: *SearchScratch) u32 {
+    rotate(x, n, 1, b, k, spread);
+    const yy = search(x, n, k, scratch);
+    const iy = scratch.iy[0..n];
+    enc.uint(fold(n, iy), tables.pvqV(n, k));
+    if (resynth) {
+        const g = gain / @sqrt(yy);
+        for (0..n) |i| x[i] = g * @as(f32, @floatFromInt(iy[i]));
+        rotate(x, n, -1, b, k, spread);
+    }
+    return collapseMask(iy, b);
+}
+
+/// atan2(y, x) within 1e-4 or so, 0 near the origin.
+fn atan2(y: f32, x: f32) f32 {
+    const ca: f32 = 0.43157974;
+    const cb: f32 = 0.67848403;
+    const cc: f32 = 0.08595542;
+    const ce: f32 = 3.14159265 / 2.0;
+    const x2 = x * x;
+    const y2 = y * y;
+    if (x2 + y2 < 1e-18) return 0;
+    if (x2 < y2) {
+        const den = (y2 + cb * x2) * (y2 + cc * x2);
+        return -x * y * (y2 + ca * x2) / den + (if (y < 0) -ce else ce);
+    }
+    const den = (x2 + cb * y2) * (x2 + cc * y2);
+    return x * y * (x2 + ca * y2) / den + (if (y < 0) -ce else ce) - (if (x * y < 0) -ce else ce);
+}
+
+/// The angle between `x` and `y` - or, `stereo`, between their mid and
+/// side - in Q14 of a quarter turn: 0 all x (mid), 16384 all y (side).
+pub fn stereoItheta(x: [*]const f32, y: [*]const f32, stereo: bool, n: usize) i32 {
+    var e_mid: f32 = 1e-15;
+    var e_side: f32 = 1e-15;
+    if (stereo) {
+        for (0..n) |i| {
+            const m = x[i] + y[i];
+            const s = x[i] - y[i];
+            e_mid += m * m;
+            e_side += s * s;
+        }
+    } else {
+        for (0..n) |i| {
+            e_mid += x[i] * x[i];
+            e_side += y[i] * y[i];
+        }
+    }
+    const mid = @sqrt(e_mid);
+    const side = @sqrt(e_side);
+    return @intFromFloat(@floor(0.5 + 16384.0 * 0.63662 * atan2(side, mid)));
 }
 
 /// Which of `b` blocks of the vector have a pulse: a bit each.

@@ -105,6 +105,99 @@ pub fn backward(in: [*]const f32, out: [*]f32, shift: u2, stride: usize) void {
     }
 }
 
+/// The forward transform of N = 1920 >> shift samples of `in` - N/2 and
+/// the overlap at each end, windowed - into N/2 coefficients `stride`
+/// apart in `out`. `scratch` holds N floats while it works.
+///
+/// The windowed block [a, b, c, d] is folded into N/2 values - (-d-cR,
+/// a-bR) as real and imaginary parts, only the overlap's 60 samples a side
+/// weighted - turned by the same cos/sin as the inverse, scaled by 4/N and
+/// put in the FFT's order, transformed, and turned again into the
+/// coefficients from both ends.
+pub fn forward(in: [*]const f32, out: [*]f32, shift: u2, stride: usize, scratch: [*]f32) void {
+    var n: usize = 1920;
+    var trig: [*]const f32 = &tables.mdct_trig;
+    for (0..shift) |_| {
+        n >>= 1;
+        trig += n;
+    }
+    const n2 = n >> 1;
+    const n4 = n >> 2;
+    const ov = tables.overlap;
+    const window = &tables.window;
+    const folded = scratch;
+    const spectrum: [*]Complex = @ptrCast(@alignCast(scratch + n2));
+
+    // Windowed, shuffled, folded.
+    {
+        var xp1: usize = ov >> 1;
+        var xp2: usize = n2 - 1 + (ov >> 1);
+        var wp1: usize = ov >> 1;
+        var wp2: usize = (ov >> 1) - 1;
+        var at: usize = 0;
+        var i: usize = 0;
+        const edge = (ov + 3) >> 2;
+        while (i < edge) : (i += 1) {
+            folded[at] = window[wp2] * in[xp1 + n2] + window[wp1] * in[xp2];
+            folded[at + 1] = window[wp1] * in[xp1] - window[wp2] * in[xp2 - n2];
+            at += 2;
+            xp1 += 2;
+            xp2 -%= 2;
+            wp1 += 2;
+            wp2 -%= 2;
+        }
+        wp1 = 0;
+        wp2 = ov - 1;
+        while (i < n4 - edge) : (i += 1) {
+            folded[at] = in[xp2];
+            folded[at + 1] = in[xp1];
+            at += 2;
+            xp1 += 2;
+            xp2 -%= 2;
+        }
+        while (i < n4) : (i += 1) {
+            folded[at] = -window[wp1] * in[xp1 - n2] + window[wp2] * in[xp2];
+            folded[at + 1] = window[wp2] * in[xp1] + window[wp1] * in[xp2 + n2];
+            at += 2;
+            xp1 += 2;
+            xp2 -%= 2;
+            wp1 += 2;
+            wp2 -%= 2;
+        }
+    }
+
+    // Turned, scaled and put in the FFT's order.
+    {
+        const bitrev = &tables.fft_bitrev[shift];
+        const scale = 1.0 / @as(f32, @floatFromInt(n4));
+        for (0..n4) |i| {
+            const t0 = trig[i];
+            const t1 = trig[n4 + i];
+            const re = folded[2 * i];
+            const im = folded[2 * i + 1];
+            spectrum[bitrev[i]] = .{
+                .r = scale * (re * t0 - im * t1),
+                .i = scale * (im * t0 + re * t1),
+            };
+        }
+    }
+
+    fft(spectrum, shift);
+
+    // Turned into the coefficients, from both ends.
+    {
+        var yp1: usize = 0;
+        var yp2: usize = stride * (n2 - 1);
+        for (0..n4) |i| {
+            const f = spectrum[i];
+            out[yp1] = f.i * trig[n4 + i] - f.r * trig[i];
+            out[yp2] = f.r * trig[n4 + i] + f.i * trig[i];
+            yp1 += 2 * stride;
+            yp2 -%= 2 * stride;
+        }
+    }
+}
+
 /// The FFT of 480 >> shift points in place, its input digit-reversed.
 fn fft(data: [*]Complex, shift: u2) void {
     const factors = &tables.fft_factors[shift];
@@ -251,5 +344,30 @@ fn butterfly5(data: [*]Complex, step: usize, m: usize, count: usize, mm: usize) 
             f[2 * m + u] = add(s11, s12);
             f[3 * m + u] = sub(s11, s12);
         }
+    }
+}
+
+test "blocks transformed forward and back overlap into the signal again, at every size" {
+    const std = @import("std");
+    for (0..4) |s| {
+        const shift: u2 = @intCast(s);
+        const n2 = @as(usize, 960) >> shift;
+        const blocks = 6;
+        var signal: [6 * 960 + tables.overlap]f32 = undefined;
+        var seed: u32 = 7;
+        for (&signal) |*v| {
+            seed = 1664525 *% seed +% 1013904223;
+            v.* = @as(f32, @floatFromInt(@as(i32, @bitCast(seed)) >> 16));
+        }
+        var out: [6 * 960 + 2 * tables.overlap]f32 = @splat(0);
+        var coefficients: [960]f32 = undefined;
+        var scratch: [1920]f32 = undefined;
+        for (0..blocks) |k| {
+            forward(@as([*]const f32, &signal) + k * n2, &coefficients, shift, 1, &scratch);
+            backward(&coefficients, @as([*]f32, &out) + k * n2, shift, 1);
+        }
+        var worst: f32 = 0;
+        for (n2..blocks * n2) |i| worst = @max(worst, @abs(out[i] - signal[i]));
+        try std.testing.expect(worst < 0.05);
     }
 }

@@ -28,6 +28,7 @@ const energy = @import("celt_energy.zig");
 const bands = @import("celt_bands.zig");
 const pvq = @import("celt_pvq.zig");
 const mdct = @import("mdct.zig");
+const pitch = @import("pitch.zig");
 
 const nb = tables.bands;
 pub const buffer_size = 2048;
@@ -56,9 +57,7 @@ const Work = extern union {
     },
     pitch: extern struct {
         lp: [buffer_size >> 1]f32,
-        x_lp4: [(buffer_size - plc_pitch_lag_max) >> 2]f32,
-        y_lp4: [buffer_size >> 2]f32,
-        xcorr: [plc_pitch_lag_max >> 1]f32,
+        search: pitch.Scratch,
     },
 };
 
@@ -137,7 +136,7 @@ const comb_gains = [3][3]f32{
 /// period, gain and taps changing from the first set to the second over
 /// the overlap, through the window squared. x reaches back a period and
 /// two.
-fn combFilter(y: [*]f32, x: [*]f32, t0_in: i32, t1_in: i32, n: usize, g0: f32, g1: f32, tapset0: u32, tapset1: u32, window: ?[*]const f32, overlap_in: usize) void {
+pub fn combFilter(y: [*]f32, x: [*]f32, t0_in: i32, t1_in: i32, n: usize, g0: f32, g1: f32, tapset0: u32, tapset1: u32, window: ?[*]const f32, overlap_in: usize) void {
     if (g0 == 0 and g1 == 0) {
         if (x != y) copyForward(y, x, n);
         return;
@@ -425,7 +424,7 @@ pub fn decode(st: *Celt, data: ?[]const u8, pcm: [*]f32, frame_size: usize, dec_
     const anti_collapse_rsv: i32 = if (transient and lm >= 2 and bits >= (@as(i32, @intCast(lm)) + 2) << bitres) 1 << bitres else 0;
     bits -= anti_collapse_rsv;
     var allocation: alloc.Allocation = undefined;
-    alloc.compute(start, end, &offsets, &cap, alloc_trim, bits, c_stream, lm, dec, &allocation);
+    alloc.compute(start, end, &offsets, &cap, alloc_trim, bits, c_stream, lm, dec, .{}, &allocation);
     energy.fine(start, end, &st.old_band_e, &allocation.fine_bits, dec, c_stream);
 
     shiftMemory(st, n, buffer_size - n + overlap);
@@ -574,8 +573,8 @@ fn decodeLost(st: *Celt, n: usize, lm: u32) void {
             pitch_index = st.last_pitch_index;
             fade = 0.8;
         }
-        const pitch: usize = @intCast(pitch_index);
-        const exc_length: usize = @min(2 * pitch, max_period);
+        const period: usize = @intCast(pitch_index);
+        const exc_length: usize = @min(2 * period, max_period);
         const work = &st.work.plc;
         const exc_buffer = &work.exc;
         const exc: [*]f32 = @as([*]f32, exc_buffer) + lpc_order;
@@ -593,14 +592,14 @@ fn decodeLost(st: *Celt, n: usize, lm: u32) void {
                     xx[i] *= window[i];
                     xx[max_period - i - 1] *= window[i];
                 }
-                autocorr(xx, &ac, lpc_order);
+                pitch.autocorr(xx, &ac, lpc_order);
                 // A noise floor of -40 dB, and lag windowing.
                 ac[0] *= 1.0001;
                 for (1..lpc_order + 1) |i| {
                     const fi: f32 = @floatFromInt(i);
                     ac[i] -= ac[i] * (0.008 * 0.008) * fi * fi;
                 }
-                lpcFromAutocorr(&st.lpc[c], &ac);
+                pitch.lpcFromAutocorr(&st.lpc[c], &ac);
             }
             // The excitation of the last two periods.
             fir(exc + max_period - exc_length, &st.lpc[c], fir_tmp, exc_length);
@@ -623,14 +622,14 @@ fn decodeLost(st: *Celt, n: usize, lm: u32) void {
             }
 
             copyForward(buf, buf + n, buffer_size - n);
-            const extrapolation_offset = max_period - pitch;
+            const extrapolation_offset = max_period - period;
             const extrapolation_len = n + overlap;
             var attenuation = fade * decay;
             var s1: f32 = 0;
             var j: usize = 0;
             for (0..extrapolation_len) |i| {
-                if (j >= pitch) {
-                    j -= pitch;
+                if (j >= period) {
+                    j -= period;
                     attenuation *= decay;
                 }
                 buf[buffer_size - n + i] = attenuation * exc[extrapolation_offset + j];
@@ -670,156 +669,10 @@ fn decodeLost(st: *Celt, n: usize, lm: u32) void {
 fn plcPitchSearch(st: *Celt) i32 {
     const work = &st.work.pitch;
     const lp = &work.lp;
-    pitchDownsample(st, lp, buffer_size);
-    const pitch_index = pitchSearch(work, @as([*]const f32, lp) + (plc_pitch_lag_max >> 1), lp, buffer_size - plc_pitch_lag_max, plc_pitch_lag_max - plc_pitch_lag_min);
+    var channels: [2][*]const f32 = .{ &st.decode_mem[0], &st.decode_mem[1] };
+    pitch.downsample(channels[0..st.channels], lp, buffer_size);
+    const pitch_index = pitch.search(@as([*]const f32, lp) + (plc_pitch_lag_max >> 1), lp, buffer_size - plc_pitch_lag_max, plc_pitch_lag_max - plc_pitch_lag_min, &work.search);
     return plc_pitch_lag_max - pitch_index;
-}
-
-/// The channels' signal at half the rate, whitened by a 4th order LPC
-/// with a zero added.
-fn pitchDownsample(st: *Celt, x_lp: *[buffer_size >> 1]f32, len: usize) void {
-    const half = len >> 1;
-    for (0..st.channels) |c| {
-        const x: [*]const f32 = &st.decode_mem[c];
-        for (1..half) |i| {
-            const v = 0.25 * x[2 * i - 1] + 0.25 * x[2 * i + 1] + 0.5 * x[2 * i];
-            if (c == 0) x_lp[i] = v else x_lp[i] += v;
-        }
-        const v0 = 0.25 * x[1] + 0.5 * x[0];
-        if (c == 0) x_lp[0] = v0 else x_lp[0] += v0;
-    }
-    var ac: [5]f32 = undefined;
-    autocorr(x_lp[0..half], &ac, 4);
-    ac[0] *= 1.0001;
-    for (1..5) |i| {
-        const fi: f32 = @floatFromInt(i);
-        ac[i] -= ac[i] * (0.008 * fi) * (0.008 * fi);
-    }
-    var lpc: [4]f32 = undefined;
-    lpcFromAutocorr(&lpc, &ac);
-    var tmp: f32 = 1.0;
-    for (0..4) |i| {
-        tmp *= 0.9;
-        lpc[i] *= tmp;
-    }
-    const c1: f32 = 0.8;
-    const lpc2 = [5]f32{ lpc[0] + 0.8, lpc[1] + c1 * lpc[0], lpc[2] + c1 * lpc[1], lpc[3] + c1 * lpc[2], c1 * lpc[3] };
-    var mem = [5]f32{ 0, 0, 0, 0, 0 };
-    for (0..half) |i| {
-        const sum = x_lp[i] + lpc2[0] * mem[0] + lpc2[1] * mem[1] + lpc2[2] * mem[2] + lpc2[3] * mem[3] + lpc2[4] * mem[4];
-        mem[4] = mem[3];
-        mem[3] = mem[2];
-        mem[2] = mem[1];
-        mem[1] = mem[0];
-        mem[0] = x_lp[i];
-        x_lp[i] = sum;
-    }
-}
-
-fn innerProduct(x: [*]const f32, y: [*]const f32, n: usize) f32 {
-    var sum: f32 = 0;
-    for (0..n) |i| sum += x[i] * y[i];
-    return sum;
-}
-
-fn findBestPitch(xcorr: [*]const f32, y: [*]const f32, len: usize, max_pitch: usize, best_pitch: *[2]i32) void {
-    var syy: f32 = 1;
-    var best_num = [2]f32{ -1, -1 };
-    var best_den = [2]f32{ 0, 0 };
-    best_pitch.* = .{ 0, 1 };
-    for (0..len) |j| syy += y[j] * y[j];
-    for (0..max_pitch) |i| {
-        if (xcorr[i] > 0) {
-            var xcorr16 = xcorr[i];
-            xcorr16 *= 1e-12;
-            const num = xcorr16 * xcorr16;
-            if (num * best_den[1] > best_num[1] * syy) {
-                if (num * best_den[0] > best_num[0] * syy) {
-                    best_num[1] = best_num[0];
-                    best_den[1] = best_den[0];
-                    best_pitch[1] = best_pitch[0];
-                    best_num[0] = num;
-                    best_den[0] = syy;
-                    best_pitch[0] = @intCast(i);
-                } else {
-                    best_num[1] = num;
-                    best_den[1] = syy;
-                    best_pitch[1] = @intCast(i);
-                }
-            }
-        }
-        syy += y[i + len] * y[i + len] - y[i] * y[i];
-        syy = @max(1, syy);
-    }
-}
-
-fn pitchSearch(work: *@FieldType(Work, "pitch"), x_lp: [*]const f32, y: [*]const f32, len: usize, max_pitch: usize) i32 {
-    const lag = len + max_pitch;
-    const x_lp4 = &work.x_lp4;
-    const y_lp4 = &work.y_lp4;
-    const xcorr = &work.xcorr;
-    for (0..len >> 2) |j| x_lp4[j] = x_lp[2 * j];
-    for (0..lag >> 2) |j| y_lp4[j] = y[2 * j];
-    // Coarse, at a quarter of the rate.
-    for (0..max_pitch >> 2) |i| xcorr[i] = innerProduct(x_lp4, @as([*]const f32, y_lp4) + i, len >> 2);
-    var best_pitch = [2]i32{ 0, 0 };
-    findBestPitch(xcorr, y_lp4, len >> 2, max_pitch >> 2, &best_pitch);
-    // Finer, at half, near the two best.
-    for (0..max_pitch >> 1) |i| {
-        xcorr[i] = 0;
-        const ii: i32 = @intCast(i);
-        if (@abs(ii - 2 * best_pitch[0]) > 2 and @abs(ii - 2 * best_pitch[1]) > 2) continue;
-        const sum = innerProduct(x_lp, y + i, len >> 1);
-        xcorr[i] = @max(-1, sum);
-    }
-    findBestPitch(xcorr, y, len >> 1, max_pitch >> 1, &best_pitch);
-    var offset: i32 = 0;
-    if (best_pitch[0] > 0 and best_pitch[0] < @as(i32, @intCast(max_pitch >> 1)) - 1) {
-        const bp: usize = @intCast(best_pitch[0]);
-        const a = xcorr[bp - 1];
-        const b = xcorr[bp];
-        const c = xcorr[bp + 1];
-        if ((c - a) > 0.7 * (b - a)) {
-            offset = 1;
-        } else if ((a - c) > 0.7 * (b - c)) {
-            offset = -1;
-        }
-    }
-    return 2 * best_pitch[0] - offset;
-}
-
-/// The autocorrelation of `x` up to `lag`.
-fn autocorr(x: []const f32, ac: []f32, lag: usize) void {
-    const n = x.len;
-    for (0..lag + 1) |k| {
-        var d: f32 = 0;
-        for (k..n) |i| d += x[i] * x[i - k];
-        ac[k] = d;
-    }
-}
-
-/// LPC coefficients from an autocorrelation (Levinson-Durbin), stopping
-/// at 30 dB of prediction gain.
-fn lpcFromAutocorr(lpc: []f32, ac: []const f32) void {
-    const p = lpc.len;
-    @memset(lpc, 0);
-    var err = ac[0];
-    if (ac[0] <= 1e-10) return;
-    for (0..p) |i| {
-        var rr: f32 = 0;
-        for (0..i) |j| rr += lpc[j] * ac[i - j];
-        rr += ac[i + 1];
-        const r = -rr / err;
-        lpc[i] = r;
-        for (0..(i + 1) >> 1) |j| {
-            const tmp1 = lpc[j];
-            const tmp2 = lpc[i - 1 - j];
-            lpc[j] = tmp1 + r * tmp2;
-            lpc[i - 1 - j] = tmp2 + r * tmp1;
-        }
-        err = err - r * r * err;
-        if (err <= 0.001 * ac[0]) break;
-    }
 }
 
 /// The LPC analysis filter: `x` reaches back the filter's order.
