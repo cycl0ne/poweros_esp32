@@ -198,6 +198,11 @@ pub const Encoder = struct {
     reference: motion.Reference = .{},
     reference_memory: ?[*]u8 = null,
     reference_len: usize = 0,
+    /// Each picture's brightness reduced, the one before kept, for the
+    /// scene cuts (MeasureCut), and the memory of the two: none where
+    /// every picture is an IDR picture.
+    cuts: ve.VeCutMeasure = .{},
+    cut_planes: []u8 = &.{},
     /// What the decisions are weighed with: the distortions, the motion
     /// search, the rate control.
     veb: *VideoEncodeBase,
@@ -388,6 +393,8 @@ pub const Encoder = struct {
             const memory = env.alloc(env.ctx, enc.reference_len, false) orelse return error.NoMemory;
             enc.reference_memory = memory;
             enc.reference.place(memory, width, height);
+            enc.cut_planes = env.slice(u8, enc.veb.InitCutMeasure(&enc.cuts, width, height)) orelse return error.NoMemory;
+            if (enc.cut_planes.len != 0) enc.cuts.planes = enc.cut_planes.ptr;
         }
     }
 
@@ -406,6 +413,7 @@ pub const Encoder = struct {
         env.freeSlice(u64, enc.row_complexity);
         if (enc.work) |work| env.free(env.ctx, @ptrCast(work), @sizeOf(analyse.Work));
         if (enc.reference_memory) |memory| env.free(env.ctx, memory, enc.reference_len);
+        env.freeSlice(u8, enc.cut_planes);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
     }
 
@@ -428,8 +436,9 @@ pub const Encoder = struct {
     }
 
     /// `picture` taken to be coded next: its kind - an IDR picture first,
-    /// where the scene changes (PictureCut) and `gop` pictures after the
-    /// last, a P picture between - its QP and its order count decided
+    /// where the scene changes (MeasureCut, on its brightness reduced)
+    /// and `gop` pictures after the last, a P picture between - its QP
+    /// and its order count decided
     /// and said in `slice`. `picture` is the encoder's size, 8 bits deep,
     /// NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, frame: *const rtg.RtgYuv) Error!Plan {
@@ -437,8 +446,8 @@ pub const Encoder = struct {
         if (frame.layout != rtg.RTGYUV_NV12 and frame.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(frame);
         const due = !enc.coded_any or enc.since_idr >= enc.gop;
-        const reference = &enc.stores[enc.current ^ 1];
-        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.sps.width, enc.sps.height);
+        const cut = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
+        enc.veb.KeepCutPicture(&enc.cuts);
         const kind: Kind = if (due or cut) .idr else .p;
         const complexity = enc.measure(kind);
         const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER;

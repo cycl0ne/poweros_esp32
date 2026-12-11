@@ -5,7 +5,9 @@
 //! samples, whose prediction blocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to skipped units alone; a cut to
 //! another picture, coded as an IDR picture, and half a picture new,
-//! coded intra in a P slice; the H.264 test clip's
+//! coded intra in a P slice; broad stripes panned fast at 1920 samples
+//! across, no cut, and another picture after them, one; the H.264 test
+//! clip's
 //! pictures as P pictures against IDR pictures alone; and a GOP's IDR
 //! pictures. With `-Dhevc-dump` the clip's two streams are written too
 //! (encode.zig's `dump`).
@@ -219,6 +221,46 @@ test "a cut codes an IDR picture, half a picture new intra units in a P slice" {
     try testing.expectEqual(hevc.EncoderKind.p, made.kind);
     try testing.expect(made.intra > 0);
     try part.check(width, height);
+}
+
+/// `frame`'s brightness broad stripes across, 64 samples apart, moved
+/// `pan` samples left, over waves down; `scene` 1 another picture: slow
+/// waves, without the stripes. Its colour grey.
+fn striped(frame: *Frame, pan: f64, scene: u32) void {
+    const width = frame.widthOf(0);
+    for (0..frame.heightOf(0)) |y| {
+        for (0..width) |x| {
+            const across = @as(f64, @floatFromInt(x)) + pan;
+            const down: f64 = @floatFromInt(y);
+            const wave = if (scene == 0)
+                60 * @sin(across * 2 * std.math.pi / 64) + 20 * @sin(down / 9)
+            else
+                70 * @sin(down / 37 + across / 151) + 25 * @cos(across / 53);
+            frame.planes[0][y * width + x] = @intFromFloat(@round(128 + wave));
+        }
+    }
+    @memset(frame.planes[1], 128);
+    @memset(frame.planes[2], 128);
+}
+
+test "broad stripes panned a quarter of their spacing a picture at 1920 samples across are P pictures, another picture after them an IDR picture" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    const width = 1920;
+    const height = 64;
+    var frames: [4]Frame = undefined;
+    for (&frames, 0..) |*frame, index| {
+        frame.* = try Frame.make(width, height);
+        striped(frame, @floatFromInt(16 * index), if (index == 3) 1 else 0);
+    }
+    defer for (&frames) |*frame| frame.free();
+    var run = try Run.start(rig.vpb, .{ .width = width, .height = height, .qp = 30 }, frames.len, testEnv(&ctx));
+    defer run.stop();
+    const kinds = [_]hevc.EncoderKind{ .idr, .p, .p, .idr };
+    for (&frames, kinds) |*frame, kind| try testing.expectEqual(kind, (try run.add(frame)).kind);
+    try run.check(width, height);
 }
 
 test "the clip's pictures as P pictures take fewer bits than as IDR pictures, at much the same PSNR; a GOP's IDR pictures" {
