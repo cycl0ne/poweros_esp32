@@ -977,7 +977,8 @@ pub const ExecBase = opaque {
     /// Wait until one of `count` waitables (at most WAIT_MAX) is signalled, or
     /// `timeout_us` has gone by: the first one signalled, by its place in
     /// `waitables`, or WAIT_TIMEOUT. 0 only looks; WAIT_FOREVER has no limit.
-    /// The time is kept to the system tick. Not from interrupts.
+    /// The limit is kept to its own time by core 0's timer, never short of
+    /// it (SINCE 1.54; to the system tick before). Not from interrupts.
     pub fn WaitForAny(self: *ExecBase, waitables: [*]const *exec.Waitable, count: u32, timeout_us: u64) i32 {
         return libraries.call(self, LVO.WaitForAny, Fn.WaitForAny, .{ waitables, count, timeout_us });
     }

@@ -147,8 +147,13 @@ pub const LIBRARY_VERSION = 1;
 /// when a task was moving between cores meanwhile: a caller switched out
 /// while it held a core's lists left them held for good, and every core
 /// then waited for them.
-pub const LIBRARY_REVISION = 53;
-const BUILD_DATE = "10.12.2026";
+/// 54: a time limit in WaitForAny is kept to its own time: exec tells the
+/// kernel the soonest one, and the kernel sets core 0's timer for it when
+/// it comes before the next tick - a limit was met by the tick alone, so
+/// a wait of 200 us took up to 10 ms, and a hardware job waited for in
+/// slices of 200 us was held to 200 a second.
+pub const LIBRARY_REVISION = 54;
+const BUILD_DATE = "11.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -197,6 +202,8 @@ fn initExec(lib: *Library, seg_list: ?*anyopaque, _: *exec.interface.ExecBase) c
     sys.log_followers = @splat(.{});
     sys.log_told = 0;
     sys.log_ticks = 0;
+    sys.waiting = null;
+    sys.wake_us = sdk.exec.WAIT_FOREVER;
     sys.lock_guard = 0;
     // One core running and nothing held: the base is allocated, not made
     // from the struct's defaults. A second core counts itself in when it

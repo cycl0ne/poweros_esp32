@@ -2891,13 +2891,13 @@ const Socket = struct {
 
 /// How long a look waits for a USB-C socket to come into DisplayPort's
 /// mode, and how long between two questions of the controller
-/// meanwhile: a tick.
+/// meanwhile.
 const dp_mode_wait_us: u64 = 200_000;
 const dp_mode_ask_us: u64 = 10_000;
 
 /// The board's connector, where it is a USB-C socket with a monitor
 /// sensed, as the display controller says it is (`dmub.askUsbC`): asked
-/// until the socket is in DisplayPort's alternate mode - a tick apart,
+/// until the socket is in DisplayPort's alternate mode - 10 ms apart,
 /// the task giving the CPU up between two questions, 200 ms at the most,
 /// as a socket comes into the mode some time after its monitor's
 /// hot-plug line is up - then two lanes where USB shares the socket,
