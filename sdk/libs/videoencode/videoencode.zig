@@ -31,7 +31,10 @@
 //! tells the rate control `VERATE_CUT`, which starts the new scene's
 //! inter pictures afresh. The first of them that takes far more than it
 //! was expected to may be coded again at the quantiser its own bits call
-//! for (`RateAgain`).
+//! for (`RateAgain`). A cut measure (`VeCutMeasure`, from
+//! `InitCutMeasure`) keeps each picture's brightness reduced to some 480
+//! samples across, so that `MeasureCut` asks PictureCut of it and the
+//! one before: a picture that moves fast is seldom a cut so.
 //!
 //! **The motion search** (`MotionSearch`) finds a block's vector into a
 //! reference picture: whole samples first by SAD, from the starting
@@ -168,6 +171,33 @@ pub const VeRateControl = extern struct {
     /// next inter picture is the new scene's first (`RateAgain`).
     after_cut: bool,
 };
+
+// --- scene cuts -------------------------------------------------------------
+
+/// A cut measure's state, the caller's memory: what `InitCutMeasure`
+/// sets up and `MeasureCut` and `KeepCutPicture` move on - each
+/// picture's brightness reduced, and the one before kept as the
+/// reference of the next.
+pub const VeCutMeasure = extern struct {
+    /// A reduced sample is the rounded mean of a square of the picture's
+    /// samples, 2^`shift` across: 0 to 4.
+    shift: u32 = 0,
+    /// The reduced pictures' size, in samples.
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Two reduced pictures, `width` * `height` bytes each, rows `width`
+    /// apart: the caller's memory, as much as `InitCutMeasure` said; null
+    /// where no cut is measured.
+    planes: ?[*]u8 = null,
+    /// Which of the two `MeasureCut` reduced the picture into, 0 or 1.
+    current: u32 = 0,
+    /// Whether the other one holds a picture `KeepCutPicture` kept.
+    kept: bool = false,
+};
+
+/// The least width `InitCutMeasure` reduces a picture to: a wider one is
+/// halved while it stays this wide, 16 times at the most.
+pub const VECUT_WIDTH: u32 = 480;
 
 // --- the motion search ------------------------------------------------------
 

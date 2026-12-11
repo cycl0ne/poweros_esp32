@@ -12,7 +12,9 @@
 //! what cuts, busy pictures, still noise and still pictures measure;
 //! PictureCut on made-up pictures - another scene, the same one moved,
 //! lit a little brighter or under new noise, noise alone, flat ones, a
-//! white flash and one lit half the way to white;
+//! white flash and one lit half the way to white; the cut measure's
+//! reduction at every shift against each square's mean, and a fast pan
+//! it takes for no cut where PictureCut on the whole picture does;
 //! lambda and the step against their formulas as the encoders' tables
 //! had them at compile time; and a table's nearest step against a
 //! search of every step.
@@ -774,6 +776,135 @@ test "PictureCut and a flash: a white picture is no cut, the scene after it one 
     for (&flash, scene) |*sample, lit| sample.* = lit + (255 - lit) / 2;
     try testing.expect(veb.PictureCut(&flash, size, &scene, size, size, size));
     try testing.expect(veb.PictureCut(&back, size, &flash, size, size, size));
+    try rig.deinit();
+}
+
+test "InitCutMeasure: a picture reduced as far as leaves 480 samples across, by 16 at the most; one too small is not measured" {
+    var rig: Rig = .{};
+    try rig.init();
+    const veb = rig.veb;
+    var measure: ve.VeCutMeasure = undefined;
+    const sizes = [_][4]u32{
+        // width, height, shift, the reduced picture's bytes
+        .{ 959, 540, 0, 959 * 540 },
+        .{ 960, 540, 1, 480 * 270 },
+        .{ 1280, 720, 1, 640 * 360 },
+        .{ 1920, 1080, 2, 480 * 270 },
+        .{ 3840, 2160, 3, 480 * 270 },
+        .{ 8192, 4320, 4, 512 * 270 },
+    };
+    for (sizes) |size| {
+        try testing.expectEqual(@as(usize, 2 * size[3]), veb.InitCutMeasure(&measure, size[0], size[1]));
+        try testing.expectEqual(size[2], measure.shift);
+        try testing.expectEqual(size[0] >> @intCast(size[2]), measure.width);
+        try testing.expectEqual(size[1] >> @intCast(size[2]), measure.height);
+        try testing.expect(measure.planes == null and !measure.kept);
+    }
+    // No 16x16 area in the reduced picture: nothing to measure, and no
+    // cut where nothing was given.
+    try testing.expectEqual(@as(usize, 0), veb.InitCutMeasure(&measure, 1920, 60));
+    var flat: [64]u8 = @splat(0);
+    try testing.expect(!veb.MeasureCut(&measure, &flat, 0, true));
+    veb.KeepCutPicture(&measure);
+    try testing.expect(!measure.kept);
+    try testing.expectEqual(@as(usize, 0), veb.InitCutMeasure(&measure, 15, 600));
+    try rig.deinit();
+}
+
+test "MeasureCut: each reduced sample the rounded mean of its square, at every shift, the columns past the last 16 together" {
+    var rig: Rig = .{};
+    try rig.init();
+    const veb = rig.veb;
+    var random: Random = .{ .seed = 0x5EED };
+    for (0..5) |by| {
+        const shift: u5 = @intCast(by);
+        const side = @as(usize, 1) << shift;
+        // 485 reduced samples across, so that the last 5 are past the
+        // last 16; and a pitch wider than the picture.
+        const width: u32 = @intCast((if (shift == 0) 485 else 485 * side) + side - 1);
+        const height: u32 = @intCast(16 * side);
+        const pitch = width + 3;
+        const source = try testing.allocator.alloc(u8, pitch * height);
+        defer testing.allocator.free(source);
+        for (source) |*sample| sample.* = @intCast(random.within(0, 255));
+        var measure: ve.VeCutMeasure = undefined;
+        const bytes = veb.InitCutMeasure(&measure, width, height);
+        try testing.expectEqual(@as(u32, shift), measure.shift);
+        try testing.expectEqual(@as(u32, 485), measure.width);
+        const planes = try testing.allocator.alloc(u8, bytes);
+        defer testing.allocator.free(planes);
+        measure.planes = planes.ptr;
+        // Twice: the second into the other half, the first kept.
+        for (0..2) |round| {
+            try testing.expect(!veb.MeasureCut(&measure, source.ptr, pitch, false));
+            const reduced = planes[measure.current * measure.width * measure.height ..];
+            for (0..measure.height) |row| {
+                for (0..measure.width) |column| {
+                    var sum: u32 = 0;
+                    for (0..side) |down| {
+                        for (0..side) |across| sum += source[(row * side + down) * pitch + column * side + across];
+                    }
+                    const mean = (sum + ((@as(u32, 1) << (2 * shift)) >> 1)) >> (2 * shift);
+                    try testing.expectEqual(@as(u8, @intCast(mean)), reduced[row * measure.width + column]);
+                }
+            }
+            if (round == 0) veb.KeepCutPicture(&measure);
+            try testing.expectEqual(@as(u32, 1), measure.current);
+        }
+    }
+    try rig.deinit();
+}
+
+/// A picture `width` x `height` of broad stripes across, 64 samples
+/// apart, over waves down and a little grain, moved `pan` samples left;
+/// `scene` 1 another picture: slow waves, without the stripes.
+fn striped(samples: []u8, width: usize, height: usize, pan: f64, scene: u32, random: *Random) void {
+    for (0..height) |y| {
+        for (0..width) |x| {
+            const across = @as(f64, @floatFromInt(x)) + pan;
+            const down: f64 = @floatFromInt(y);
+            const wave = if (scene == 0)
+                60 * @sin(across * 2 * std.math.pi / 64) + 20 * @sin(down / 9)
+            else
+                70 * @sin(down / 37 + across / 151) + 25 * @cos(across / 53);
+            samples[y * width + x] = @intFromFloat(@max(0, @min(255, @round(128 + wave + @as(f64, @floatFromInt(random.within(-2, 2)))))));
+        }
+    }
+}
+
+test "MeasureCut and KeepCutPicture: a fast pan is no cut reduced, where the whole picture is one; a new scene is; nothing before a picture is kept or where none is asked; a picture measured again is weighed against the same one" {
+    var rig: Rig = .{};
+    try rig.init();
+    const veb = rig.veb;
+    const width = 1920;
+    const height = 256;
+    var random: Random = .{ .seed = 0x9A2 };
+    const before = try testing.allocator.alloc(u8, width * height);
+    defer testing.allocator.free(before);
+    const panned = try testing.allocator.alloc(u8, width * height);
+    defer testing.allocator.free(panned);
+    const other = try testing.allocator.alloc(u8, width * height);
+    defer testing.allocator.free(other);
+    striped(before, width, height, 0, 0, &random);
+    striped(panned, width, height, 16, 0, &random);
+    striped(other, width, height, 0, 1, &random);
+    var measure: ve.VeCutMeasure = undefined;
+    const planes = try testing.allocator.alloc(u8, veb.InitCutMeasure(&measure, width, height));
+    defer testing.allocator.free(planes);
+    measure.planes = planes.ptr;
+    // Whole, the pan's stripes lie a quarter of their spacing off.
+    try testing.expect(veb.PictureCut(panned.ptr, width, before.ptr, width, width, height));
+    // Nothing kept yet, then not asked.
+    try testing.expect(!veb.MeasureCut(&measure, before.ptr, width, true));
+    veb.KeepCutPicture(&measure);
+    try testing.expect(!veb.MeasureCut(&measure, other.ptr, width, false));
+    // Asked: the other scene is a cut, the pan none - and the other
+    // scene, measured again without being kept, a cut again.
+    try testing.expect(veb.MeasureCut(&measure, other.ptr, width, true));
+    try testing.expect(!veb.MeasureCut(&measure, panned.ptr, width, true));
+    try testing.expect(veb.MeasureCut(&measure, other.ptr, width, true));
+    veb.KeepCutPicture(&measure);
+    try testing.expect(!veb.MeasureCut(&measure, other.ptr, width, true));
     try rig.deinit();
 }
 

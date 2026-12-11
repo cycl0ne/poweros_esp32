@@ -40,6 +40,10 @@ pub const again_factor: f64 = 2;
 /// - and more than this many pictures' share of the bit rate.
 pub const again_pictures: f64 = 1;
 
+/// The most a cut measure reduces a picture: a square of 16 x 16
+/// samples to one, whose sum with its rounding half still fits 16 bits.
+pub const cut_most_shift = 4;
+
 /// The quantiser's step of a QP.
 pub fn qstep(qp: f64) f64 {
     return @exp2((qp - 4) / 6);

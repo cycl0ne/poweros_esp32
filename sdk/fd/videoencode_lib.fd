@@ -45,4 +45,10 @@ bool SceneCut(u64 key_complexity, u64 inter_complexity, u64 difference)
 bool PictureCut([*]const u8 source, usize source_stride, [*]const u8 reference, usize reference_stride, u32 width, u32 height)
 /// Whether the picture just coded in `bits`, its units' steps' mean `mean_step`, is coded again at the quantiser it sets: the first inter picture after a cut that took far more than expected.
 bool RateAgain(*videoencode.VeRateControl control, u64 bits, f64 mean_step)
+/// Sets up `measure` for pictures `width` x `height` and answers the bytes its two reduced pictures take, for the caller to give `measure.planes`; 0 where a picture is too small to measure.
+usize InitCutMeasure(*videoencode.VeCutMeasure measure, u32 width, u32 height)
+/// Reduces the brightness at `luma`, rows `pitch` bytes apart, into `measure`; where `ask`, whether it starts a new scene after the picture kept last (PictureCut).
+bool MeasureCut(*videoencode.VeCutMeasure measure, [*]const u8 luma, usize pitch, bool ask)
+/// Keeps the picture MeasureCut reduced last as the reference of the next.
+void KeepCutPicture(*videoencode.VeCutMeasure measure)
 ##end

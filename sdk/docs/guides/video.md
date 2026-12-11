@@ -411,15 +411,9 @@ chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
 pairs on the way - with a key picture every `VCA_KeyInterval` frames
 and one where the scene changes, the interval counted from it, and its
 packets are its pictures' units after their lengths, as the file holds
-them. A cut is `PictureCut` asked of each picture's brightness and the
-one's before it, both reduced to some 480 samples across - a sample
-the mean of a square of 2 to 16 -, which costs 0.13 to 0.2 ms a 1080p
-picture on a Zen 5 core, a seventh of the measure on the whole picture,
-while the chip codes the picture before. Reduced, a picture that pans
-or shakes fast is seldom taken for a cut: of ten minutes of a feature
-film the measure found 106 of its 111 cuts and took 8 other pictures
-for cuts, where the whole picture's found 107 and took 109 - pictures
-the chip's motion search codes cheaply as inter pictures. Without
+them. A cut is found as hevc.vcodec and av1.vcodec find it, by
+videoencode.library's cut measure of each picture's brightness
+(`MeasureCut`, below), while the chip codes the picture before. Without
 videoencode.library no cut is looked for. On the AMD device it writes the stream's headers
 itself with videoparse.library from what the chip says it codes to -
 the rate and the colours in the sequence as h264.vcodec, hevc.vcodec
@@ -974,9 +968,26 @@ to make.
   hardly better than the means do (the less at least 0.985 of the
   means') and lies further from than noise would (twice the means' or
   more). `PictureCut` measures the sums itself from the picture's and
-  the reference's brightness, for an encoder whose own measure is
-  another (hevc.vcodec and av1.vcodec); h264.vcodec hands over its own,
-  measured on its lanes. The encoder codes a cut as a key picture and
+  the reference's brightness. A cut measure (`VeCutMeasure`, from
+  `InitCutMeasure`) keeps each picture's brightness reduced to some 480
+  samples across - a sample the mean of a square of 2 to 16 -:
+  `MeasureCut` asks PictureCut of a picture and the one kept before it,
+  `KeepCutPicture` keeps it for the next. hevc.vcodec, av1.vcodec and
+  chip.vcodec measure their cuts so; h264.vcodec hands SceneCut its
+  own sums, measured on its lanes against the reference where each
+  macroblock lies and where its last motion points. Reduced, a picture
+  that pans or shakes fast is seldom taken for a cut: its areas still
+  lie near where they were. Of ten minutes of a feature film at 1080p,
+  111 cuts by ffmpeg's scene score, PictureCut on the whole pictures
+  found 107 and took 109 other pictures for cuts, the cut measure 106
+  and 8, h264.vcodec's sums 107 and 12; of ten minutes of an animated
+  film, 170 cuts, 165 and 1233, 158 and 224, 166 and 514. Of thirty
+  seconds of the animated film's fastest action at 720p and 2 Mbit/s,
+  H.265 at `VENC_PRESET_FASTEST` coded 138 key pictures where it coded
+  236 measuring the whole pictures, in 1.7% fewer bits and 0.21 dB
+  better, and AV1 138 where 232, 0.22 dB better; thirty seconds of its
+  more usual pictures came out within 0.03 dB. The encoder codes a cut
+  as a key picture and
   gives `RatePicture` `VERATE_CUT`: the inter pictures' running
   complexity, and the bound on how far their quantiser moves, start
   afresh with the new scene, and what a complexity costs is kept. A
@@ -992,9 +1003,9 @@ to make.
   av1.vcodec code the first inter picture after a cut that takes more
   than twice what was expected, and more than a picture's share of the
   rate, again at the quantiser its own bits call for (`RateAgain`);
-  the first inter
-  pictures after the film's next three cuts took 0.1 to 1.4 times, after
-  its last - a busy scene after a quieter one - 1.9 to 2.5. On the
+  the first inter pictures after the film's next three cuts took 0.1 to
+  1.4 times, after its last - a busy scene after a quieter one - 1.9 to
+  2.5. On the
   1080p film at 6 Mbit/s the ten pictures after its first cut keep 40.0
   dB and more in H.265 at FASTEST and 40.1 at MEDIUM where they fell to
   33.4 and 34.5, after its last 41.5 and 41.1 where they fell to 32.2
@@ -1009,14 +1020,15 @@ to make.
   player a place to start. A flash - a picture or two lit very
   differently - may be taken for a cut, and the picture after it, the
   old scene back, mostly is one: both are coded as key pictures
-  (SceneCut's BUGS give the figures). That a picture is a flash and no new scene
-  shows only in the pictures after it, which an encoder that codes each
-  picture as it comes has not seen; and the picture after a flash,
-  predicted from the flash alone, costs as much coded as an inter
-  picture. `PictureCut` takes 0.63 ms a 720p picture and 1.4 ms a 1080p
-  one on one core of a Ryzen 9 9950X: 0.27 and 0.17% of a picture's
-  encode in H.265 at `VENC_PRESET_FASTEST` (233 and 809 ms), 0.1% in
-  AV1 (650 and 1220 ms).
+  (SceneCut's BUGS give the figures). That a picture is a flash and no
+  new scene shows only in the pictures after it, which an encoder that
+  codes each picture as it comes has not seen; and the picture after a
+  flash, predicted from the flash alone, costs as much coded as an
+  inter picture. `PictureCut` takes 0.63 ms a 720p picture and 1.4 ms
+  a 1080p one on one core of a Ryzen 9 9950X, the cut measure 0.13 to
+  0.2 ms either: 0.27 and 0.17% of a picture's encode in H.265 at
+  `VENC_PRESET_FASTEST` (233 and 809 ms) and 0.1% in AV1 (650 and 1220
+  ms) the one, under a tenth of that the other.
 - **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
   block and the reference's planes, the vectors to start from, stages
   of points weighed round the best so far - a hexagon, a diamond, a

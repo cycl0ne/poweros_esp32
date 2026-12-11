@@ -34,6 +34,9 @@ pub const LVO = struct {
     pub const SceneCut = libraries.lvo(19);
     pub const PictureCut = libraries.lvo(20);
     pub const RateAgain = libraries.lvo(21);
+    pub const InitCutMeasure = libraries.lvo(22);
+    pub const MeasureCut = libraries.lvo(23);
+    pub const KeepCutPicture = libraries.lvo(24);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -57,6 +60,9 @@ pub const Fn = struct {
     pub const SceneCut = *const fn (*VideoEncodeBase, u64, u64, u64) callconv(.c) bool;
     pub const PictureCut = *const fn (*VideoEncodeBase, [*]const u8, usize, [*]const u8, usize, u32, u32) callconv(.c) bool;
     pub const RateAgain = *const fn (*VideoEncodeBase, *videoencode.VeRateControl, u64, f64) callconv(.c) bool;
+    pub const InitCutMeasure = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure, u32, u32) callconv(.c) usize;
+    pub const MeasureCut = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure, [*]const u8, usize, bool) callconv(.c) bool;
+    pub const KeepCutPicture = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -155,5 +161,20 @@ pub const VideoEncodeBase = opaque {
     /// Whether the picture just coded in `bits`, its units' steps' mean `mean_step`, is coded again at the quantiser it sets: the first inter picture after a cut that took far more than expected.
     pub fn RateAgain(self: *VideoEncodeBase, control: *videoencode.VeRateControl, bits: u64, mean_step: f64) bool {
         return libraries.call(self, LVO.RateAgain, Fn.RateAgain, .{ control, bits, mean_step });
+    }
+
+    /// Sets up `measure` for pictures `width` x `height` and answers the bytes its two reduced pictures take, for the caller to give `measure.planes`; 0 where a picture is too small to measure.
+    pub fn InitCutMeasure(self: *VideoEncodeBase, measure: *videoencode.VeCutMeasure, width: u32, height: u32) usize {
+        return libraries.call(self, LVO.InitCutMeasure, Fn.InitCutMeasure, .{ measure, width, height });
+    }
+
+    /// Reduces the brightness at `luma`, rows `pitch` bytes apart, into `measure`; where `ask`, whether it starts a new scene after the picture kept last (PictureCut).
+    pub fn MeasureCut(self: *VideoEncodeBase, measure: *videoencode.VeCutMeasure, luma: [*]const u8, pitch: usize, ask: bool) bool {
+        return libraries.call(self, LVO.MeasureCut, Fn.MeasureCut, .{ measure, luma, pitch, ask });
+    }
+
+    /// Keeps the picture MeasureCut reduced last as the reference of the next.
+    pub fn KeepCutPicture(self: *VideoEncodeBase, measure: *videoencode.VeCutMeasure) void {
+        return libraries.call(self, LVO.KeepCutPicture, Fn.KeepCutPicture, .{measure});
     }
 };

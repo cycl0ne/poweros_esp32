@@ -57,7 +57,7 @@ const VideoEncodeBase = base_file.VideoEncodeBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `SceneCut`, `BlockDistortion`, `RatePicture`
+/// `SceneCut`, `MeasureCut`, `BlockDistortion`, `RatePicture`
 ///
 /// EXAMPLES:
 /// ```zig

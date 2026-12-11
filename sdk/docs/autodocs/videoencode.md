@@ -14,7 +14,10 @@ Generated from the source by `./zig build autodoc`.
 - [BlockSse](#blocksse) - Adds up the squared differences of two blocks.
 - [CabacBinCosts](#cabacbincosts) - Fills a table of the bits a bin costs in each of a context's states.
 - [CandidateDistortions](#candidatedistortions) - Measures one block against a set of candidate predictions.
+- [InitCutMeasure](#initcutmeasure) - A cut measure set up for pictures `width` x `height`.
 - [InitRateControl](#initratecontrol) - Sets up the control that chooses each picture's quantiser.
+- [KeepCutPicture](#keepcutpicture) - The picture `MeasureCut` reduced last kept as the next one's reference.
+- [MeasureCut](#measurecut) - Whether a picture starts a new scene after the one kept before it, both reduced.
 - [MotionSearch](#motionsearch) - Searches the vector that predicts a block for the least cost.
 - [PictureCut](#picturecut) - Whether a picture starts a new scene after the picture before it.
 - [QpLambda](#qplambda) - The multiplier that turns bits into distortion at a QP.
@@ -303,6 +306,71 @@ var satds: [9]u32 = undefined;
 veb.CandidateDistortions(videoencode.VEDIST_SATD4, source, stride, &pred4[0], 4, 16, 9, allowed, 4, 4, &satds);
 ```
 
+## InitCutMeasure
+
+A cut measure set up for pictures `width` x `height`.
+
+**SYNOPSIS**
+
+```zig
+fn InitCutMeasure(base: *VideoEncodeBase, measure: *VeCutMeasure, width: u32, height: u32) usize
+```
+
+**SINCE**
+
+1.3. LVO -92.
+
+**INPUTS**
+
+- `measure` - the caller's; set up whole.
+- `width`, `height` - the pictures' brightness, in samples.
+
+**RESULT**
+
+The bytes of the two reduced pictures, for the caller to allocate and
+set `measure.planes` to; 0 where a reduced picture holds no 16x16
+area - `planes` then stays null, and no cut is measured.
+
+**BEHAVIOR**
+
+A picture is reduced by the largest square, 2, 4, 8 or 16 samples
+across, that leaves it at least `VECUT_WIDTH` samples wide: 1080p and
+4K to 480 x 270, 720p to 640 x 360; a picture under 960 samples wide
+is measured whole. PictureCut's 16x16 areas then span a thirtieth to
+a sixtieth of the picture's width, whatever its size. Nothing is
+kept yet: the first picture `MeasureCut` is given has no reference.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the measure is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated: the memory `planes` points to is the caller's,
+and freed by the caller once the measure is done with.
+
+**NOTES**
+
+None.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MeasureCut`, `KeepCutPicture`, `PictureCut`
+
+**EXAMPLES**
+
+```zig
+const bytes = veb.InitCutMeasure(&enc.cuts, width, height);
+if (bytes != 0) enc.cuts.planes = @ptrCast(sys.AllocVec(bytes, exec.MEMF_ANY) orelse return error.NoMemory);
+```
+
 ## InitRateControl
 
 Sets up the control that chooses each picture's quantiser.
@@ -403,6 +471,146 @@ veb.InitRateControl(&control, &.{
     .least = 10,
     .most = 51,
 });
+```
+
+## KeepCutPicture
+
+The picture `MeasureCut` reduced last kept as the next one's reference.
+
+**SYNOPSIS**
+
+```zig
+fn KeepCutPicture(base: *VideoEncodeBase, measure: *VeCutMeasure) void
+```
+
+**SINCE**
+
+1.3. LVO -100.
+
+**INPUTS**
+
+- `measure` - set up by `InitCutMeasure`, a picture measured since.
+
+**RESULT**
+
+None.
+
+**BEHAVIOR**
+
+The half of `planes` the picture was reduced into becomes the
+reference, and the other one takes the next picture. Without
+`planes` nothing changes.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: none needed: the measure is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated or freed.
+
+**NOTES**
+
+An encoder keeps each picture it codes; one that may be refused a
+picture keeps it only once it is taken, so that the picture given
+again is weighed against the same reference.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`MeasureCut`, `InitCutMeasure`
+
+**EXAMPLES**
+
+```zig
+const cut = veb.MeasureCut(&enc.cuts, source.planes[0], source.stride[0], !due);
+veb.KeepCutPicture(&enc.cuts);
+```
+
+## MeasureCut
+
+Whether a picture starts a new scene after the one kept before it, both reduced.
+
+**SYNOPSIS**
+
+```zig
+fn MeasureCut(base: *VideoEncodeBase, measure: *VeCutMeasure, luma: [*]const u8, pitch: usize, ask: bool) bool
+```
+
+**SINCE**
+
+1.3. LVO -96.
+
+**INPUTS**
+
+- `measure` - set up by `InitCutMeasure`.
+- `luma`, `pitch` - the picture's brightness, of the size
+  InitCutMeasure was given, a sample a byte, rows `pitch` bytes
+  apart.
+- `ask` - whether a cut is asked for: false for a picture coded as a
+  key picture anyway, which is only reduced.
+
+**RESULT**
+
+PictureCut's answer of the reduced picture after the one kept: true
+where it starts a new scene. False where `ask` is false, no picture
+was kept yet, or `measure.planes` is null.
+
+**BEHAVIOR**
+
+The picture is reduced into the half of `planes` that is not the
+reference, each sample the rounded mean of its square of the
+picture's; the columns and rows past the last whole square are left
+out. It becomes the next one's reference only by `KeepCutPicture`.
+
+Reduced, a picture that pans or shakes fast is seldom taken for a
+cut: its areas still lie near where they were, while a new scene's
+do not. Of ten minutes of a feature film at 1080p - 111 cuts by
+ffmpeg's scene score - PictureCut on the whole pictures found 107 and
+took 109 pictures that are none for cuts besides; reduced it found
+106 and took 8. Of ten minutes of an animated film, 170 cuts, it
+found 165 and took 1233, reduced 158 and 224.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no: it reads a whole picture.
+- Locks: none needed: the measure is the caller's.
+- Process: a task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated; `luma` is only read.
+
+**NOTES**
+
+It reads the brightness once and measures a sixteenth of the areas
+at 1080p: 0.13 to 0.2 ms a 720p or 1080p picture on a Zen 5 core,
+against 0.6 and 1.4 ms for PictureCut on the whole picture.
+
+**BUGS**
+
+A cut between two scenes alike in their coarse shapes is missed more
+often than on the whole picture: 12 of the animated film's 170 where
+the whole picture missed 5. A flash is a cut as PictureCut takes it
+(SceneCut's BUGS).
+
+**SEE ALSO**
+
+`InitCutMeasure`, `KeepCutPicture`, `PictureCut`, `SceneCut`
+
+**EXAMPLES**
+
+```zig
+const due = since_key >= gop;
+const cut = veb.MeasureCut(&enc.cuts, source.planes[0], source.stride[0], !due);
+veb.KeepCutPicture(&enc.cuts);
 ```
 
 ## MotionSearch
@@ -573,7 +781,7 @@ None known.
 
 **SEE ALSO**
 
-`SceneCut`, `BlockDistortion`, `RatePicture`
+`SceneCut`, `MeasureCut`, `BlockDistortion`, `RatePicture`
 
 **EXAMPLES**
 
