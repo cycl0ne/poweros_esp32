@@ -90,6 +90,7 @@ pub fn build(b: *std.Build) void {
     const logdebug = b.option(bool, "logdebug", "The log keeps the debug lines from exec's start, among them every module's name as it is started: what a boot that stops before there is a shell says for itself (default: false; C:Log LEVEL switches it at run time)") orelse false;
     const posfs_soak = b.option(u32, "posfs-soak", "`zig build test`: run posfs's power-cut test on this many more seeds, each on flash, a card and a stick (default: 0)") orelse 0;
     const h264_dump = b.option([]const u8, "h264-dump", "`zig build test`: the H.264 encoder's tests write their streams, their pictures and a table of sizes and PSNR into this directory (default: nothing written)") orelse "";
+    const hevc_dump = b.option([]const u8, "hevc-dump", "`zig build test`: the H.265 encoder's tests write their streams, their pictures and a table of sizes and PSNR into this directory (default: nothing written)") orelse "";
     const aac_dump = b.option([]const u8, "aac-dump", "`zig build test`: the AAC encoder's tests write their .m4a files, what the decoder made of them and a table of SNR and bit rates into this directory, and encode its music.wav when there is one (default: nothing written)") orelse "";
     const most_cores: u32 = switch (chipOf(board)) {
         // The machine's own tables say how many cores it has, so there is
@@ -396,6 +397,7 @@ pub fn build(b: *std.Build) void {
         .p4_target = p4_target,
         .posfs_soak = posfs_soak,
         .h264_dump = h264_dump,
+        .hevc_dump = hevc_dump,
         .aac_dump = aac_dump,
         .posfsck = posfsck,
         .regexpsuite = regexpsuite,

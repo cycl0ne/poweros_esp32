@@ -165,6 +165,7 @@ test {
     _ = @import("libs/codecs/h264/tests/inter.zig");
     _ = @import("libs/codecs/h264/tests/rate.zig");
     _ = @import("libs/codecs/hevc/tests/clip.zig");
+    _ = @import("libs/codecs/hevc/tests/encode.zig");
     _ = @import("libs/codecs/vp9/tests/clip.zig");
     _ = @import("libs/codecs/av1/tests/clip.zig");
     _ = @import("libs/videocodec/tests/videocodec.zig");

@@ -45,6 +45,7 @@ pub const CheckStepsWith = struct {
     p4_target: std.Build.ResolvedTarget,
     posfs_soak: u32,
     h264_dump: []const u8,
+    hevc_dump: []const u8,
     aac_dump: []const u8,
     posfsck: *std.Build.Step.Compile,
     regexpsuite: *std.Build.Step.Compile,
@@ -76,6 +77,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const p4_target = with.p4_target;
     const posfs_soak = with.posfs_soak;
     const h264_dump = with.h264_dump;
+    const hevc_dump = with.hevc_dump;
     const aac_dump = with.aac_dump;
     const posfsck = with.posfsck;
     const regexpsuite = with.regexpsuite;
@@ -111,6 +113,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     // Where the H.264 encoder's tests write what they made: empty, and
     // they write nothing.
     test_options.addOption([]const u8, "h264_dump", h264_dump);
+    // The H.265 encoder's, likewise.
+    test_options.addOption([]const u8, "hevc_dump", hevc_dump);
     // And the AAC encoder's, which encode the directory's music.wav too.
     test_options.addOption([]const u8, "aac_dump", aac_dump);
     // Where the fetched fonts are, for the tests that read one; empty
@@ -215,7 +219,8 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const test_options_mod = test_options.createModule();
     css_mod.addImport("test_options", test_options_mod);
     disk_test_mod.addImport("css", css_mod);
-    // The H.264 encoder's tests read `h264_dump` from them.
+    // The H.264 and H.265 encoders' tests read `h264_dump` and
+    // `hevc_dump` from them.
     disk_test_mod.addImport("test_options", test_options_mod);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = css_mod })).step);
     // html.library's reading, tree and writing, likewise, with the
