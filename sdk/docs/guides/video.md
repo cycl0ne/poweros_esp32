@@ -418,15 +418,58 @@ opened with, and a picture of red, green and blue is converted by them,
 its colour placed where H.264 places it unless a stream says otherwise:
 beside the left pixel of each pair, between its two rows.
 
-h264.vcodec encodes **H.264** in Constrained Baseline: I and P
-pictures, a reference each, a slice a picture, CAVLC, quarter-sample
-motion, and nothing held back, so a frame's packet is written before
-`WriteVideoFrame` returns and its times are the frame's. Its stream
-carries the rate (VUI timing) and the colours; its SPS and PPS are the
-track's avcC, in no packet. It takes about 16 MiB for a 1080p film. The
-level is the lowest the size, rate and bit rate fit, or `VCA_Level`'s
-where that is higher. `VCA_Preset`, `VCA_Profile` and `VCA_Cores` are
-read by encoders that have the choice; h264.vcodec codes on one core.
+h264.vcodec encodes **H.264** in software: I and P pictures, a
+reference each, a slice a picture, quarter-sample motion, and nothing
+held back, so a frame's packet is written before `WriteVideoFrame`
+returns and its times are the frame's. Its stream carries the rate (VUI
+timing) and the colours; its SPS and PPS are the track's avcC, in no
+packet. The level is the lowest the size, rate and bit rate fit, or
+`VCA_Level`'s where that is higher.
+
+`VCA_Profile` is the profile, as H.264 numbers them:
+
+| `VCA_Profile` | Written | Coded with | High's film, for the same picture |
+|---|---|---|---|
+| 66 (Baseline), 88 (Extended) | Constrained Baseline | CAVLC, 4x4 transforms | some 12% smaller |
+| 77 (Main) | Main | CABAC | 1 to 2.5% smaller, 3 to 6% at the fastest preset |
+| 0, 100 (High), 110, 122, 244 | High | CABAC, 8x8 transforms besides 4x4, Intra_8x8 | |
+
+0, the default, is High: its films are the smallest, and every decoder
+made to play films takes it. Baseline is for a decoder that takes
+nothing more. The profiles whose decoders take High's streams - High 10,
+High 4:2:2, High 4:4:4 Predictive - are written as High, Extended as
+Constrained Baseline, which it contains; any other number is refused
+(`VCERR_UNSUPPORTED`). `GetVideoWriterInfo` says the profile written.
+
+`VCA_Preset` is how much work a picture is worth: how far the motion
+search looks, which of a macroblock's partitions it tries, and whether
+Intra_4x4 is weighed in P pictures. Every preset goes to the quarter
+sample.
+
+| `VCA_Preset` | Searches | Bits against MEDIUM: High (Main) | 720p a second, one core / four | 1080p |
+|---|---|---|---|---|
+| `VENC_PRESET_FASTEST` | the whole macroblock alone, 8 steps out | +4 to 6% (+6 to 10%) | 88 / 307 | 39 / 143 |
+| `VENC_PRESET_FAST` | 8x8 blocks and halves where the whole is predicted poorly, 16 steps | +0.2 to 0.4% (+0.4 to 0.5%) | 69 / 245 | 32 / 120 |
+| `VENC_PRESET_MEDIUM`, the default | the same more readily, 24 steps | | 57 / 204 | 26 / 101 |
+| `VENC_PRESET_SLOWEST` | 8x8 blocks and halves everywhere, 32 steps | -0.8 to 1.0% (-0.6 to 1.0%) | 39 / 142 | 17 / 65 |
+
+The bits are those of two film clips at 720p, at QP 22, 28 and 34, for
+the same picture quality (Bjontegaard rate); the pictures a second those
+of a film in High at QP 28 on a Ryzen 9 9950X.
+
+`VCA_Cores` is how many cores it codes on, 0 - the default - for all
+the machine runs: a frame is coded in `WriteVideoFrame` on lanes - the
+caller's, and a worker task on each other core a step below the
+caller's priority - each taking the next row of macroblocks once the row
+above is two macroblocks ahead, while whichever lane is free writes the
+stream in order behind them. The film is the same, byte for byte, on any
+number of cores; four code it some 3.5 times as fast as one.
+
+It takes some 13 MiB for a 720p film and 28 MiB for 1080p on one core,
+and 0.8 and 1.2 MiB more for each other core: two pictures and the
+source, the reference's half-sample planes for the motion search, what
+it keeps of each macroblock, and the buffer a slice is coded into, as
+large as the worst a slice can be.
 
 hevc.vcodec encodes **H.265** in Main, with `VCA_Codec` set to
 `VCODEC_H265`: I and P pictures - a P picture predicted from the one
@@ -571,19 +614,20 @@ caches - its own memory, lent until `ReleaseVCodecFrame`, with
 
 A module that encodes (1.15) says so in its tag's `encodes`, a bit for
 each codec, and has five calls more: `OpenVEncoder` takes a
-`VEncParams` - the codec, size, rate, how fine, the key interval, what
-the numbers mean in H.273's numbering - and answers `VCERR_NOCODEC` for
-a codec it does not encode, `VCERR_UNSUPPORTED` for a setting it does
-not take; `GetVEncoderInfo` gives the record a container keeps (the
-avcC, the hvcC), the profile, level, largest packet and the frames held back
-(`delay`); `SendVEncoderFrame` takes a frame - null for the end - and
-answers `VCERR_FULL` while a packet waits to be taken;
-`ReceiveVEncoderPacket` hands the packets out as `media.MediaPacket`s in
-the order they are decoded, with their times, `VCERR_NEED_DATA` when it
-wants a frame and `VCERR_END` after the end; `CloseVEncoder`. A
-module that does not encode answers `VCERR_NOCODEC` to all of them.
-OpenVideoWriter tries the modules whose tag says they encode the codec
-as a film's decoders are tried: a chip's first, then by priority.
+`VEncParams` - the codec, size, rate, how fine, the key interval, the
+preset, profile and level, the cores, what the numbers mean in H.273's
+numbering - and answers `VCERR_NOCODEC` for a codec it does not encode,
+`VCERR_UNSUPPORTED` for a setting it does not take; `GetVEncoderInfo`
+gives the record a container keeps (the avcC, the hvcC), the profile,
+level, largest packet and the frames held back (`delay`);
+`SendVEncoderFrame` takes a frame - null for the end - and answers
+`VCERR_FULL` while a packet waits to be taken; `ReceiveVEncoderPacket`
+hands the packets out as `media.MediaPacket`s in the order they are
+decoded, with their times, `VCERR_NEED_DATA` when it wants a frame and
+`VCERR_END` after the end; `CloseVEncoder`. A module that does not
+encode answers `VCERR_NOCODEC` to all of them. OpenVideoWriter tries
+the modules whose tag says they encode the codec as a film's decoders
+are tried: a chip's first, then by priority.
 
 src/disk/libs/codecs/ has
 chip.vcodec, h264.vcodec, hevc.vcodec, vp8.vcodec, vp9.vcodec,

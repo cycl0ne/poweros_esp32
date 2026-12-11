@@ -32,8 +32,9 @@ const in_codecs = "codecs/";
 /// tag says - `VCMOD_CHIP` or `VCMOD_SOFTWARE` - its version and
 /// revision as it is loaded, and its file in LIBS:codecs/, cut at 31
 /// characters. The stream's codec, and its profile and level as the
-/// encoder says them (h264.vcodec: 66, Constrained Baseline, and the
-/// level the size and rate need). The frames handed in so far, the
+/// encoder says them (h264.vcodec: the profile it codes in - 100, High,
+/// unless `VCA_Profile` asks for another - and the level the size and
+/// rate need). The frames handed in so far, the
 /// packets written into the file, the key pictures among them and their
 /// bytes - what the pictures take of the file, its own boxes or elements
 /// apart. The sound, where the film has it (SINCE 1.16): its codec, rate,

@@ -6,16 +6,46 @@
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
 //! options: a constant QP, a quality made a QP, or an average bit rate
 //! with its buffer; a key picture every `key_interval` pictures, ten
-//! seconds' worth by default and at most 250. The encoder says what the
-//! stream is - Constrained Baseline, its level, its size and cropping -
-//! and the sequence written is that with a VUI added: the rate as its
-//! timing (two ticks a frame, the rate fixed), what the numbers mean -
-//! BT.709 at 720 rows and more, BT.601 below, unless the settings say -
-//! and the bitstream restriction that says no picture waits for a later
-//! one. The sequence and picture parameter sets are written by
-//! `WriteH264Sps` and `WriteH264Pps`, made units in Annex B by
-//! `WriteNalUnit`, and the avcC is made of them (`WriteVideoConfig`) for
-//! the container; they go in no packet.
+//! seconds' worth by default and at most 250.
+//!
+//! **The profile** (`profileOf`) is coded as it is asked for: 66 as
+//! Constrained Baseline - CAVLC, 4x4 transforms -, 77 as Main - CABAC -,
+//! 100 as High - CABAC, and 8x8 transforms and Intra_8x8 besides. 0, the
+//! module's choice, is High: its films are the smallest - on two film
+//! clips some 12% smaller than Baseline's for the same picture and 1 to
+//! 6% smaller than Main's - and every decoder made to play films takes
+//! it. The profiles whose decoders take High's streams - High 10, High
+//! 4:2:2 and High 4:4:4 Predictive (110, 122, 244) - are coded as High.
+//! Extended (88) is coded as Constrained Baseline, the one of the three
+//! it contains: it has every tool of Baseline but not CABAC, and its
+//! decoders take Baseline's streams. CAVLC 4:4:4 Intra (44), whose
+//! decoders take its own streams alone - intra pictures, nothing
+//! predicted from another -, and the profile numbers of other formats
+//! are refused.
+//!
+//! **The preset** is the encoder's speed one to one (encode/encoder.zig,
+//! `presets`): how far the motion search looks and which partitions it
+//! tries. FASTEST takes some 4 to 6% more bits than MEDIUM in High for
+//! half again its speed; SLOWEST some 1% fewer for two thirds of it.
+//!
+//! **The cores** are lanes the encoder analyses its macroblocks on
+//! (`Encoder.useCores`): the caller's, and a worker task on each other
+//! core (`module.Team`), a step below the caller's priority - `cores` of
+//! them in all, as many as the machine runs where it says 0 or more than
+//! there are. The stream is the same on one core as on many; the workers
+//! sleep between frames and end with the encoder. Where the lanes' memory
+//! cannot be had the encoder is refused (VCERR_NOMEMORY): it may then not
+//! have kept even the caller's lane.
+//!
+//! The encoder says what the stream is - its profile, its level, its size
+//! and cropping - and the sequence written is that with a VUI added: the
+//! rate as its timing (two ticks a frame, the rate fixed), what the
+//! numbers mean - BT.709 at 720 rows and more, BT.601 below, unless the
+//! settings say - and the bitstream restriction that says no picture
+//! waits for a later one. The sequence and picture parameter sets are
+//! written by `WriteH264Sps` and `WriteH264Pps`, made units in Annex B
+//! by `WriteNalUnit`, and the avcC is made of them (`WriteVideoConfig`)
+//! for the container; they go in no packet.
 //!
 //! **A frame sent** is coded at once: the encoder takes it and decides
 //! how it is coded (`begin`), the slice header is written in front by
@@ -44,6 +74,9 @@ const h264 = @import("h264core");
 const module = @import("../module.zig");
 const Base = module.Base;
 const Memory = @import("_h264.zig").Memory;
+
+/// The workers on the other cores.
+const Team = module.Team(h264.Cores);
 
 /// videoparse.library's first revision that writes headers.
 const writing_revision = 5;
@@ -93,6 +126,8 @@ const Encoder = struct {
     ended: bool = false,
     /// Packets handed out.
     count: u32 = 0,
+    /// The workers on the other cores, none on one.
+    team: Team = .{},
 };
 
 fn of(encoder: *vcodec.VCodecEncoder) *Encoder {
@@ -112,12 +147,16 @@ fn failed(code: *i32, why: i32) ?*vcodec.VCodecEncoder {
     return null;
 }
 
-/// The profiles whose decoders take Constrained Baseline: every one the
-/// standard names for 4:2:0 pictures.
-fn profileTaken(profile: u32) bool {
+/// The profile a stream is coded in for `profile`, as `VEncParams` has
+/// it: one the profile contains, whose streams its decoders take; High
+/// for the module's choice (0). Null for a profile none of the three is
+/// in (CAVLC 4:4:4 Intra's, another format's).
+fn profileOf(profile: u32) ?h264.EncoderProfile {
     return switch (profile) {
-        0, 66, 77, 88, 100, 110, 122, 244, 44 => true,
-        else => false,
+        66, 88 => .baseline,
+        77 => .main,
+        0, 100, 110, 122, 244 => .high,
+        else => null,
     };
 }
 
@@ -132,11 +171,14 @@ fn levelKnown(level: u32) bool {
 /// The encoder's options for the settings: null for a setting it does
 /// not take.
 fn optionsOf(params: *const vcodec.VEncParams) ?h264.EncoderOptions {
+    if (params.preset > vcodec.VENC_PRESET_SLOWEST) return null;
     var options: h264.EncoderOptions = .{
         .width = params.width,
         .height = params.height,
         .rate_num = params.rate_num,
         .rate_den = params.rate_den,
+        .profile = profileOf(params.profile) orelse return null,
+        .speed = @intCast(params.preset),
     };
     if (params.rate_num == 0 or params.rate_den == 0 or params.rate_num > 0x7FFF_FFFF) return null;
     const seconds = @as(u64, interval_seconds) * params.rate_num / params.rate_den;
@@ -169,7 +211,7 @@ fn optionsOf(params: *const vcodec.VEncParams) ?h264.EncoderOptions {
 
 fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.VCodecEncoder {
     if (params.codec != vc.VCODEC_H264) return failed(code, vc.VCERR_NOCODEC);
-    if (!profileTaken(params.profile) or !levelKnown(params.level)) return failed(code, vc.VCERR_UNSUPPORTED);
+    if (!levelKnown(params.level)) return failed(code, vc.VCERR_UNSUPPORTED);
     const options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
     const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
     if (lib.revision < writing_revision and lib.version == 1) {
@@ -206,6 +248,17 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         .rbsp = @ptrCast(rbsp),
         .rbsp_room = rbsp_room,
     };
+    // A lane on each core: the caller's, and a worker on each other.
+    const cores = coresFor(sys, params.cores);
+    if (cores > 1) {
+        enc.team.startWorkers(sys, "h264.vcodec encoder", cores - 1);
+        if (enc.team.count != 0) {
+            core.useCores(&enc.team.cores) catch {
+                close(enc);
+                return failed(code, vc.VCERR_NOMEMORY);
+            };
+        }
+    }
     describe(enc, params);
     const written = writeHeaders(enc);
     if (written != vc.VCERR_OK) {
@@ -213,6 +266,13 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         return failed(code, written);
     }
     return @ptrCast(enc);
+}
+
+/// The cores to code on, the caller's among them: `asked`, or every one
+/// the machine runs where that is 0 or more than there are.
+fn coresFor(sys: *ExecBase, asked: u32) u32 {
+    const machine = module.coresOf(sys);
+    return if (asked == 0) machine else @min(asked, machine);
 }
 
 /// The sequence as it is written: the encoder's, the level raised to the
@@ -280,13 +340,17 @@ fn writeHeaders(enc: *Encoder) i32 {
     };
 }
 
-/// The encoder freed, with its buffers and videoparse.library.
+/// The encoder freed, with its workers, its buffers and
+/// videoparse.library.
 pub fn CloseVEncoder(_: *Base, encoder: ?*vcodec.VCodecEncoder) void {
     close(of(encoder orelse return));
 }
 
 fn close(enc: *Encoder) void {
     const sys = enc.sys;
+    // Between frames no lane works: the workers end before what they
+    // worked on goes.
+    enc.team.stop();
     enc.core.destroy();
     sys.CloseLibrary(enc.vpb.lib());
     sys.FreeVec(enc.rbsp);
@@ -294,8 +358,8 @@ fn close(enc: *Encoder) void {
     sys.FreeVec(enc);
 }
 
-/// The avcC, the profile and level, the largest packet a slice makes,
-/// the colours: all known once the encoder is open.
+/// The avcC, the profile and level written, the largest packet a slice
+/// makes, the colours: all known once the encoder is open.
 pub fn GetVEncoderInfo(_: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.VEncInfo) i32 {
     const enc = of(encoder);
     info.* = .{

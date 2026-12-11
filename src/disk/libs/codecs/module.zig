@@ -12,8 +12,8 @@
 //! (`OpenVEncoder` to `ReceiveVEncoderPacket`); one without them encodes
 //! nothing, and its slots answer so - `OpenVEncoder` with VCERR_NOCODEC.
 //! Every opener shares the one base; a decoder or an encoder opened is its
-//! opener's. A decoder that decodes on every core has its workers from
-//! `Team`.
+//! opener's. A decoder or an encoder that works on every core has its
+//! workers from `Team`.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -181,16 +181,26 @@ pub fn slotOf(lent: []const bool, frame: *const vc.VideoFrame, mark: u32) ?u32 {
 }
 
 /// Workers at most, and each one's stack: the standard task stack.
-const most_workers = 8;
+pub const most_workers = 8;
 const worker_stack: usize = if (@sizeOf(usize) == 8) 32 * 1024 else 16 * 1024;
 
-/// A decoder's workers, when it decodes on every core: a task on each
-/// core, a step below the caller's priority - which gets a core at once
-/// to hand over packets and take pictures - each waiting by a waitable of
-/// its own, the workers' and then the caller's, and a bit in `armed`
-/// while it looks whether to wait. `Cores` is the decoder's way to them,
-/// which each decoder here declares alike: `ctx`, `workers`, `run`,
-/// `arm`, `sleep`, `wake`.
+/// The cores the machine runs, counted as far as a team and its caller
+/// use them: `most_workers` and one more.
+pub fn coresOf(sys: *ExecBase) u32 {
+    var cores: u32 = 0;
+    var times: exec.CoreTimes = .{};
+    while (cores <= most_workers and sys.ReadCoreTimes(cores, &times)) cores += 1;
+    return cores;
+}
+
+/// A decoder's or an encoder's workers, when it works on every core: a
+/// task on each core, a decoder's on every one, an encoder's on each but
+/// its caller's, which codes beside them. They run a step below the
+/// caller's priority, so that the caller gets a core at once to hand over
+/// packets and take pictures; each waits by a waitable of its own, the
+/// workers' and then the caller's, with a bit in `armed` while it looks
+/// whether to wait. `Cores` is the codec's way to them, which each codec
+/// here declares alike: `ctx`, `workers`, `run`, `arm`, `sleep`, `wake`.
 pub fn Team(comptime Cores: type) type {
     return struct {
         const T = @This();
@@ -250,17 +260,23 @@ pub fn Team(comptime Cores: type) type {
         /// A worker named `name` on each core, when there are more than
         /// one; `count` says how many there are.
         pub fn start(team: *T, sys: *ExecBase, name: [*:0]const u8) void {
+            const cores = coresOf(sys);
+            team.startWorkers(sys, name, if (cores < 2) 0 else @min(cores, most_workers));
+        }
+
+        /// `workers` workers named `name`, `most_workers` at most - fewer
+        /// where memory runs short; `count` says how many there are. For
+        /// an encoder, whose caller works beside them: a worker on each
+        /// core but the caller's.
+        pub fn startWorkers(team: *T, sys: *ExecBase, name: [*:0]const u8, workers: u32) void {
             team.sys = sys;
-            var cores: u32 = 0;
-            var times: exec.CoreTimes = .{};
-            while (cores < most_workers and sys.ReadCoreTimes(cores, &times)) cores += 1;
-            if (cores < 2) return;
+            if (workers == 0) return;
             const ends = sys.CreateMsgPort() orelse return;
             team.ends = ends;
             // A step below the caller, which wants a core at once when it
             // has packets to hand over or a picture to take.
             const pri = sys.FindTask(null).?.node.pri -| 1;
-            for (team.workers[0..cores], 0..) |*w, i| {
+            for (team.workers[0..@min(workers, most_workers)], 0..) |*w, i| {
                 const stack = sys.AllocVec(worker_stack, exec.MEMF_ANY) orelse break;
                 w.* = .{ .team = team, .index = @intCast(i), .stack = stack };
                 w.task = .{

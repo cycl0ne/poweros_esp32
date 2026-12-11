@@ -555,8 +555,9 @@ videocodec.library/WriteVideoSound
 	tag says - `VCMOD_CHIP` or `VCMOD_SOFTWARE` - its version and
 	revision as it is loaded, and its file in LIBS:codecs/, cut at 31
 	characters. The stream's codec, and its profile and level as the
-	encoder says them (h264.vcodec: 66, Constrained Baseline, and the
-	level the size and rate need). The frames handed in so far, the
+	encoder says them (h264.vcodec: the profile it codes in - 100, High,
+	unless `VCA_Profile` asks for another - and the level the size and
+	rate need). The frames handed in so far, the
 	packets written into the file, the key pictures among them and their
 	bytes - what the pictures take of the file, its own boxes or elements
 	apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
@@ -833,10 +834,11 @@ videocodec.library/WriteVideoSound
 	caller's again when the call returns.
 
    NOTES
-	h264.vcodec takes, for a 1080p film, some 16 MiB: two pictures and
-	the source, what it keeps of each macroblock, and the buffer a slice
-	is coded into, as large as the worst a slice can be; an AAC encoder
-	some 140 KiB. An MP4 is written in fragments, one at each key picture:
+	h264.vcodec takes, for a 1080p film, some 28 MiB on one core and
+	1.2 MiB more for each other core it codes on: two pictures and the
+	source, the reference's half-sample planes, what it keeps of each
+	macroblock, and the buffer a slice is coded into, as large as the
+	worst a slice can be; an AAC encoder some 140 KiB. An MP4 is written in fragments, one at each key picture:
 	a key picture every ten seconds by default (at most 250 pictures),
 	which `VCA_KeyInterval` makes more often for a film to be cut or
 	sought in.
@@ -1114,8 +1116,9 @@ videocodec.library/WriteVideoSound
 
    NOTES
 	A frame of software decoders is I420, a chip's NV12: either is taken
-	as it is. h264.vcodec codes a frame in the call - on one core - and
-	writes its packet before it returns.
+	as it is. h264.vcodec codes a frame in the call - on the caller's core
+	and a worker task on each other core `VCA_Cores` allows - and writes
+	its packet before it returns.
 
    BUGS
 	None known.

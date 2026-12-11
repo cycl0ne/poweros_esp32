@@ -6,9 +6,11 @@
 //!
 //! The pictures are made here, smooth patterns that move from frame to
 //! frame, in memory of the test's own (`testing.allocator`). A film at
-//! QP 22 comes back within 40 dB of them; one at an average bit rate
-//! within a sixth of it; pictures of red, green and blue at QP 10 come
-//! back in red, green and blue within a few steps.
+//! QP 22 comes back within 40 dB of them - in Baseline, Main and High, at
+//! the fastest preset and the slowest; one at an average bit rate within
+//! a sixth of it; pictures of red, green and blue at QP 10 come back in
+//! red, green and blue within a few steps. Each profile asked for is the
+//! one written, and a film coded on four cores is the one coded on one.
 //!
 //! The sound: `clip.mov` - Motion JPEG and AAC - written again as H.264
 //! and AAC, in Matroska and in an MP4, comes back with as many frames of
@@ -256,7 +258,7 @@ test "h264.vcodec encodes: its record read by the parser - size, rate, colours -
     const vb: *VCodecBase = @ptrCast(sys.OpenLibrary(h264_init.LIBRARY_NAME, 1) orelse return error.NoModule);
     defer sys.CloseLibrary(vb.lib());
 
-    const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .qp = 26, .key_interval = 5, .matrix = 6, .range = 1 };
+    const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .qp = 26, .key_interval = 5, .profile = 66, .matrix = 6, .range = 1 };
     var err: i32 = 0;
     const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
     defer vb.CloseVEncoder(encoder);
@@ -377,7 +379,8 @@ test "a film written at QP 22 and read back: every frame within 40 dB of its pic
     try testing.expectEqual(vcodec.VCMOD_SOFTWARE, written.kind);
     try testing.expectEqual(@as(u32, h264_init.LIBRARY_REVISION), written.revision);
     try testing.expectEqual(vc.VCODEC_H264, written.codec);
-    try testing.expectEqual(@as(u32, 66), written.profile);
+    // High, the module's choice.
+    try testing.expectEqual(@as(u32, 100), written.profile);
     try testing.expectEqual(@as(u32, count), written.frames);
     try testing.expectEqual(@as(u32, count), written.packets);
     try testing.expectEqual(@as(u32, 3), written.keys);
@@ -400,6 +403,101 @@ test "a film written at QP 22 and read back: every frame within 40 dB of its pic
     try testing.expect(rig.vcb.GetVideoTrack(film, 0, &track) >= 0);
     try testing.expectEqual(@as(u8, 6), track.matrix);
     try testing.expectEqual(@as(u8, 1), track.range);
+}
+
+test "h264.vcodec's profiles: each coded in one it contains, High for the module's choice, the one written said; presets past the slowest and profiles of no H.264 it codes refused" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    const vb: *VCodecBase = @ptrCast(sys.OpenLibrary(h264_init.LIBRARY_NAME, 1) orelse return error.NoModule);
+    defer sys.CloseLibrary(vb.lib());
+
+    // Asked for, and written: Extended as Constrained Baseline, the High
+    // profiles of more bits and colour as High.
+    const pairs = [_][2]u32{ .{ 0, 100 }, .{ 66, 66 }, .{ 77, 77 }, .{ 88, 66 }, .{ 100, 100 }, .{ 110, 100 }, .{ 122, 100 }, .{ 244, 100 } };
+    for (pairs) |pair| {
+        const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .profile = pair[0] };
+        var err: i32 = 0;
+        const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+        defer vb.CloseVEncoder(encoder);
+        var info: vcodec.VEncInfo = .{};
+        try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+        try testing.expectEqual(pair[1], info.profile);
+        // The avcC says it too.
+        try testing.expectEqual(@as(u8, @intCast(pair[1])), info.config.?[1]);
+    }
+    // CAVLC 4:4:4 Intra, a number no profile has, a preset past the
+    // slowest.
+    for ([_][2]u32{ .{ 44, vcodec.VENC_PRESET_MEDIUM }, .{ 3, vcodec.VENC_PRESET_MEDIUM }, .{ 0, vcodec.VENC_PRESET_SLOWEST + 1 } }) |refused| {
+        const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .profile = refused[0], .preset = refused[1] };
+        var err: i32 = 0;
+        try testing.expect(vb.OpenVEncoder(&params, &err) == null);
+        try testing.expectEqual(vc.VCERR_UNSUPPORTED, err);
+    }
+}
+
+/// A file on the disk, read whole into the test's memory.
+fn fileBytes(rig: *Rig, name: [*:0]const u8) ![]u8 {
+    const size: usize = @intCast(try fileSize(rig, name));
+    const bytes = try allocator.alloc(u8, size);
+    errdefer allocator.free(bytes);
+    const dl = rig.dosLib();
+    const fh = dl.Open(name, dos.MODE_OLDFILE) orelse return error.NoFile;
+    defer _ = dl.Close(fh);
+    try testing.expectEqual(@as(isize, @intCast(size)), dl.Read(fh, bytes.ptr, @intCast(size)));
+    return bytes;
+}
+
+test "Baseline, Main and High at the fastest and the slowest preset: every frame back within 40 dB at QP 22, the profile written as asked; four cores' film the same as one's" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const width = 160;
+    const height = 96;
+    const count = 12;
+    const Case = struct { profile: u32, preset: u32, host_name: []const u8 };
+    const cases = [_]Case{
+        .{ .profile = 66, .preset = vcodec.VENC_PRESET_FASTEST, .host_name = "baseline-fastest" },
+        .{ .profile = 66, .preset = vcodec.VENC_PRESET_SLOWEST, .host_name = "baseline-slowest" },
+        .{ .profile = 77, .preset = vcodec.VENC_PRESET_FASTEST, .host_name = "main-fastest" },
+        .{ .profile = 77, .preset = vcodec.VENC_PRESET_SLOWEST, .host_name = "main-slowest" },
+        .{ .profile = 100, .preset = vcodec.VENC_PRESET_FASTEST, .host_name = "high-fastest" },
+        .{ .profile = 100, .preset = vcodec.VENC_PRESET_SLOWEST, .host_name = "high-slowest" },
+    };
+    for (cases) |case| {
+        const written = try writeFilm(&rig, "WORK:profile.mp4", width, height, count, &.{
+            .{ .tag = vc.VCA_QP, .data = 22 },
+            .{ .tag = vc.VCA_KeyInterval, .data = 6 },
+            .{ .tag = vc.VCA_Profile, .data = case.profile },
+            .{ .tag = vc.VCA_Preset, .data = case.preset },
+        });
+        try testing.expectEqual(case.profile, written.profile);
+        try testing.expectEqual(@as(u32, 2), written.keys);
+        var host_file: [64]u8 = undefined;
+        try leave(&rig, "WORK:profile.mp4", try std.fmt.bufPrint(&host_file, "{s}.mp4", .{case.host_name}));
+        const worst = try readFilm(&rig, "WORK:profile.mp4", width, height, count, 40_000);
+        var host_note: [64]u8 = undefined;
+        try note(try std.fmt.bufPrint(&host_note, "{s}.txt", .{case.host_name}), "{s}: worst PSNR {d:.2} dB, {d} bytes of pictures", .{ case.host_name, worst, written.bytes });
+        try testing.expect(worst >= 40);
+        try testing.expect(rig.dosLib().DeleteFile("WORK:profile.mp4"));
+    }
+
+    // The same film on one core and on four: byte for byte, as the lanes
+    // make the same stream however many there are. (The host runs one
+    // core, so both are coded on the caller's lane here; the encoder's
+    // own tests run its lanes on threads.)
+    var films: [2][]u8 = .{ &.{}, &.{} };
+    defer for (films) |film| allocator.free(film);
+    for ([_]u32{ 1, 4 }, 0..) |cores, index| {
+        _ = try writeFilm(&rig, "WORK:cores.mp4", width, height, count, &.{
+            .{ .tag = vc.VCA_QP, .data = 26 },
+            .{ .tag = vc.VCA_Cores, .data = cores },
+        });
+        films[index] = try fileBytes(&rig, "WORK:cores.mp4");
+        try testing.expect(rig.dosLib().DeleteFile("WORK:cores.mp4"));
+    }
+    try testing.expectEqualSlices(u8, films[0], films[1]);
 }
 
 test "at an average bit rate: the film within a sixth of it; in Matroska, frames at their own times" {

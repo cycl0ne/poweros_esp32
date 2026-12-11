@@ -48,8 +48,9 @@ const _writer = @import("_writer.zig");
 ///
 /// NOTES:
 /// A frame of software decoders is I420, a chip's NV12: either is taken
-/// as it is. h264.vcodec codes a frame in the call - on one core - and
-/// writes its packet before it returns.
+/// as it is. h264.vcodec codes a frame in the call - on the caller's core
+/// and a worker task on each other core `VCA_Cores` allows - and writes
+/// its packet before it returns.
 ///
 /// BUGS:
 /// None known.
