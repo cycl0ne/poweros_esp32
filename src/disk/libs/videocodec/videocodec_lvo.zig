@@ -35,6 +35,7 @@ const WriteVideoPicture = @import("writer/writevideopicture.zig").WriteVideoPict
 const GetVideoWriterInfo = @import("writer/getvideowriterinfo.zig").GetVideoWriterInfo;
 const CloseVideoWriter = @import("writer/closevideowriter.zig").CloseVideoWriter;
 const WriteVideoSound = @import("writer/writevideosound.zig").WriteVideoSound;
+const VideoLevelName = @import("text/videolevelname.zig").VideoLevelName;
 
 /// videocodec.library's interface, as the SDK generates it from
 /// sdk/fd/videocodec_lib.fd.
@@ -79,6 +80,7 @@ const contract_files = [_][]const u8{
     @embedFile("writer/getvideowriterinfo.zig"),
     @embedFile("writer/closevideowriter.zig"),
     @embedFile("writer/writevideosound.zig"),
+    @embedFile("text/videolevelname.zig"),
 };
 
 fn lvoOpenVideoStream(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*vc.VideoStream {
@@ -141,6 +143,9 @@ fn lvoCloseVideoWriter(base: *VideoCodecBase, writer: ?*vc.VideoWriter) callconv
 fn lvoWriteVideoSound(base: *VideoCodecBase, writer: *vc.VideoWriter, samples: ?[*]const i16, frames: u32) callconv(.c) i32 {
     return WriteVideoSound(base, writer, samples, frames);
 }
+fn lvoVideoLevelName(base: *VideoCodecBase, codec: u32, level: u32) callconv(.c) [*:0]const u8 {
+    return VideoLevelName(base, codec, level);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -169,6 +174,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoGetVideoWriterInfo),
     vec(lvoCloseVideoWriter),
     vec(lvoWriteVideoSound),
+    vec(lvoVideoLevelName),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

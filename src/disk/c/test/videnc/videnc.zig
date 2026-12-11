@@ -30,7 +30,7 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "VidEnc";
-const VERSION_STRING = "\x00$VER: VidEnc 1.1 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: VidEnc 1.2 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FROM/A,TO/A,RATE/K/N,QP/K/N,KEY/K/N,FRAMES/K/N,KIND/K,CODEC/K";
@@ -96,17 +96,6 @@ fn codecOf(codec: ?[*:0]const u8) u32 {
     if (sameWord(word, "h265") or sameWord(word, "hevc")) return vc.VCODEC_H265;
     if (sameWord(word, "av1")) return vc.VCODEC_AV1;
     return vc.VCODEC_UNKNOWN;
-}
-
-/// A level as its codec says it, a major and a minor number: H.264
-/// counts ten to a level, H.265 thirty, AV1 four to a major level from
-/// 2.0.
-fn levelOf(codec: u32, level: u32) [2]u32 {
-    return switch (codec) {
-        vc.VCODEC_H265 => .{ level / 30, level % 30 / 3 },
-        vc.VCODEC_AV1 => .{ 2 + level / 4, level % 4 },
-        else => .{ level / 10, level % 10 },
-    };
 }
 
 /// A number ReadArgs read, or null.
@@ -220,8 +209,7 @@ fn encode(sys: *ExecBase, dl: *DosBase, vcb: *VideoCodecBase, tb: *TimerBase, fr
     _ = Printf(dl, "%u frames, %u key; %lu bytes, %lu kbit/s\n", .{ written, done.keys, done.bytes, kbits });
     _ = Printf(dl, "encoded in %lu ms, %lu.%lu frames a second (%lu ms with decoding)\n", .{ encoding / 1000, tenths / 10, tenths % 10, took / 1000 });
     const module: [*:0]const u8 = @ptrCast(&done.name);
-    const level = levelOf(done.codec, done.level);
-    _ = Printf(dl, "by %s %u.%u, profile %u, level %u.%u\n", .{ module, done.version, done.revision, done.profile, level[0], level[1] });
+    _ = Printf(dl, "by %s %u.%u, profile %u, level %s\n", .{ module, done.version, done.revision, done.profile, vcb.VideoLevelName(done.codec, done.level) });
     return result;
 }
 

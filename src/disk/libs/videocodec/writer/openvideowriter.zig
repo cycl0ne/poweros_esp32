@@ -74,9 +74,11 @@ const default_qp = 23;
 /// The codec modules in LIBS:codecs/ whose tag says they encode the
 /// codec are tried as a film's decoders are: a chip's before software,
 /// the higher priority first; the first whose encoder takes the size,
-/// the rate and the settings encodes the film - h264.vcodec H.264 in
-/// software. Then the file is made with media.library, with one track of
-/// pictures: the encoder's record of its stream (an avcC), the size, the
+/// the rate and the settings encodes the film - chip.vcodec H.264 on the
+/// chip's encoder where video.resource has one, h264.vcodec H.264 and
+/// hevc.vcodec H.265 in software. Then the file is made with
+/// media.library, with one track of pictures: the encoder's record of
+/// its stream (an avcC, an hvcC), the size, the
 /// rate, and what the numbers mean - BT.709 at 720 rows and more, BT.601
 /// below, video's range, unless the tags say - which the stream says as
 /// well, so a player shows the colours right. A track counts its times
@@ -114,7 +116,8 @@ const default_qp = 23;
 /// 1.2 MiB more for each other core it codes on: two pictures and the
 /// source, the reference's half-sample planes, what it keeps of each
 /// macroblock, and the buffer a slice is coded into, as large as the
-/// worst a slice can be; an AAC encoder some 140 KiB. An MP4 is written in fragments, one at each key picture:
+/// worst a slice can be; hevc.vcodec some 36 MiB for a 1080p film, on
+/// one core; an AAC encoder some 140 KiB. An MP4 is written in fragments, one at each key picture:
 /// a key picture every ten seconds by default (at most 250 pictures),
 /// which `VCA_KeyInterval` makes more often for a film to be cut or
 /// sought in.

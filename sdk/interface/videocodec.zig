@@ -40,6 +40,7 @@ pub const LVO = struct {
     pub const GetVideoWriterInfo = libraries.lvo(21);
     pub const CloseVideoWriter = libraries.lvo(22);
     pub const WriteVideoSound = libraries.lvo(23);
+    pub const VideoLevelName = libraries.lvo(24);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -65,6 +66,7 @@ pub const Fn = struct {
     pub const GetVideoWriterInfo = *const fn (*VideoCodecBase, *videocodec.VideoWriter, *videocodec.VideoWriterInfo) callconv(.c) void;
     pub const CloseVideoWriter = *const fn (*VideoCodecBase, ?*videocodec.VideoWriter) callconv(.c) i32;
     pub const WriteVideoSound = *const fn (*VideoCodecBase, *videocodec.VideoWriter, ?[*]const i16, u32) callconv(.c) i32;
+    pub const VideoLevelName = *const fn (*VideoCodecBase, u32, u32) callconv(.c) [*:0]const u8;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -196,5 +198,11 @@ pub const VideoCodecBase = opaque {
     /// or the sound's end (null): 0, or a VCERR_* (SINCE 1.16).
     pub fn WriteVideoSound(self: *VideoCodecBase, writer: *videocodec.VideoWriter, samples: ?[*]const i16, frames: u32) i32 {
         return libraries.call(self, LVO.WriteVideoSound, Fn.WriteVideoSound, .{ writer, samples, frames });
+    }
+
+    /// A stream's level said as its codec names it - "4.1", "1b" - from
+    /// the number the stream carries (SINCE 1.17).
+    pub fn VideoLevelName(self: *VideoCodecBase, codec: u32, level: u32) [*:0]const u8 {
+        return libraries.call(self, LVO.VideoLevelName, Fn.VideoLevelName, .{ codec, level });
     }
 };

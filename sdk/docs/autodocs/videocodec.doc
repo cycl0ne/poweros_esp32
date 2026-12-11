@@ -17,6 +17,7 @@ videocodec.library/ReleaseVideoFrame
 videocodec.library/SeekVideo
 videocodec.library/SelectVideoTrack
 videocodec.library/VideoErrorText
+videocodec.library/VideoLevelName
 videocodec.library/WriteVideoFrame
 videocodec.library/WriteVideoPicture
 videocodec.library/WriteVideoSound
@@ -798,9 +799,11 @@ videocodec.library/WriteVideoSound
 	The codec modules in LIBS:codecs/ whose tag says they encode the
 	codec are tried as a film's decoders are: a chip's before software,
 	the higher priority first; the first whose encoder takes the size,
-	the rate and the settings encodes the film - h264.vcodec H.264 in
-	software. Then the file is made with media.library, with one track of
-	pictures: the encoder's record of its stream (an avcC), the size, the
+	the rate and the settings encodes the film - chip.vcodec H.264 on the
+	chip's encoder where video.resource has one, h264.vcodec H.264 and
+	hevc.vcodec H.265 in software. Then the file is made with
+	media.library, with one track of pictures: the encoder's record of
+	its stream (an avcC, an hvcC), the size, the
 	rate, and what the numbers mean - BT.709 at 720 rows and more, BT.601
 	below, video's range, unless the tags say - which the stream says as
 	well, so a player shows the colours right. A track counts its times
@@ -838,7 +841,8 @@ videocodec.library/WriteVideoSound
 	1.2 MiB more for each other core it codes on: two pictures and the
 	source, the reference's half-sample planes, what it keeps of each
 	macroblock, and the buffer a slice is coded into, as large as the
-	worst a slice can be; an AAC encoder some 140 KiB. An MP4 is written in fragments, one at each key picture:
+	worst a slice can be; hevc.vcodec some 36 MiB for a 1080p film, on
+	one core; an AAC encoder some 140 KiB. An MP4 is written in fragments, one at each key picture:
 	a key picture every ten seconds by default (at most 250 pictures),
 	which `VCA_KeyInterval` makes more often for a film to be cut or
 	sought in.
@@ -1046,8 +1050,8 @@ videocodec.library/WriteVideoSound
 	- `code`: a VCERR_* code.
 
    RESULT
-	A sentence fragment, lower case, no full stop: "nothing here decodes
-	its pictures".
+	A sentence fragment, lower case, no full stop: "no module here
+	decodes or encodes it".
 
    BEHAVIOR
 	A code it does not know is "unknown error".
@@ -1072,6 +1076,55 @@ videocodec.library/WriteVideoSound
 
    EXAMPLES
 	    _ = Printf(dl, "%s\n", .{vcb.VideoErrorText(err)});
+videocodec.library/VideoLevelName            videocodec.library/VideoLevelName
+
+   NAME
+	VideoLevelName -- Says a stream's level as its codec names it, from the number the stream carries.
+
+   SYNOPSIS
+	    fn VideoLevelName(base: *VideoCodecBase, codec: u32, level: u32) [*:0]const u8
+
+   SINCE
+	1.17. LVO -100.
+
+   INPUTS
+	- `codec`: the stream's codec, VCODEC_*.
+	- `level`: its level as the stream numbers it - H.264's and VP9's
+	  level_idc (ten to a level, 9 for 1b), H.265's general_level_idc
+	  (thirty to a level), AV1's seq_level_idx (four to a major level
+	  from 2.0) - as `VideoWriterInfo`, `VEncInfo` and the stream's
+	  information give it.
+
+   RESULT
+	The level's name: "4.1", "1b", "5.2"; "any" for AV1's index 31, which
+	sets no limits; "unknown" for a number the codec has no level for, 0
+	among them where the codec counts from 1, and for a codec without
+	levels.
+
+   BEHAVIOR
+	A table of the levels the standards define: H.264's 1 to 6.2 with
+	1b, H.265's 1 to 6.2, VP9's 1 to 6.2, AV1's 2.0 to 7.3.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The text is the library's, and does not change.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`GetVideoWriterInfo`, `GetVideoStreamInfo`
+
+   EXAMPLES
+	    _ = Printf(dl, "level %s\n", .{vcb.VideoLevelName(info.codec, info.level)});
 videocodec.library/WriteVideoFrame          videocodec.library/WriteVideoFrame
 
    NAME

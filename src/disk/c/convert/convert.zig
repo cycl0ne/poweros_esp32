@@ -57,7 +57,7 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Convert";
-const VERSION_STRING = "\x00$VER: Convert 1.2 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Convert 1.3 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S";
@@ -137,17 +137,6 @@ fn codecOf(codec: ?[*:0]const u8) u32 {
     if (sameWord(word, "h265") or sameWord(word, "hevc")) return vc.VCODEC_H265;
     if (sameWord(word, "av1")) return vc.VCODEC_AV1;
     return vc.VCODEC_UNKNOWN;
-}
-
-/// A level as its codec says it, a major and a minor number: H.264
-/// counts ten to a level, H.265 thirty, AV1 four to a major level from
-/// 2.0.
-fn levelOf(codec: u32, level: u32) [2]u32 {
-    return switch (codec) {
-        vc.VCODEC_H265 => .{ level / 30, level % 30 / 3 },
-        vc.VCODEC_AV1 => .{ 2 + level / 4, level % 4 },
-        else => .{ level / 10, level % 10 },
-    };
 }
 
 /// The preset PRESET names, by its name or its number; null for one that
@@ -524,8 +513,7 @@ fn summary(job: *Job, done: *const vc.VideoWriterInfo, took: u64) void {
     const tenths = @as(u64, job.frames) * 10_000_000 / @max(took, 1);
     _ = Printf(dl, "%s: %u pictures, %u x %u, %lu.%03lu s; %lu bytes, %lu kbit/s\n", .{ job.to, job.frames, job.width, job.height, length_ms / 1000, length_ms % 1000, done.bytes, kbits });
     const module: [*:0]const u8 = @ptrCast(&done.name);
-    const level = levelOf(done.codec, done.level);
-    _ = Printf(dl, "  pictures by %s %u.%u, profile %u, level %u.%u", .{ module, done.version, done.revision, done.profile, level[0], level[1] });
+    _ = Printf(dl, "  pictures by %s %u.%u, profile %u, level %s", .{ module, done.version, done.revision, done.profile, job.vcb.VideoLevelName(done.codec, done.level) });
     if (job.scaled != 0) _ = Printf(dl, "; %u of them scaled", .{job.scaled});
     _ = Printf(dl, "\n", .{});
     if (done.sound_codec != 0) {

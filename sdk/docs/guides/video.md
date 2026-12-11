@@ -387,7 +387,10 @@ file that cannot be written (`VCERR_WRITE`), an encoder that fails - is
 answered by every call after it and by `CloseVideoWriter`, which
 finishes the file with what it got. `GetVideoWriterInfo` says which
 module encodes, the stream's profile and level, and the frames,
-packets, key pictures and bytes written so far.
+packets, key pictures and bytes written so far; the level is the
+number the stream carries, which each codec counts its own way, and
+`VideoLevelName(codec, level)` says it as the codec names it ("4.1",
+"1b").
 
 The chip's encoder is tried first: chip.vcodec encodes H.264 through
 video.resource where the chip has an encoder - an AMD graphics device's

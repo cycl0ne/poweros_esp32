@@ -1320,3 +1320,30 @@ test "every error code says something of its own" {
     }
     try testing.expectEqualStrings("unknown error", std.mem.span(rig.vcb.VideoErrorText(-100)));
 }
+
+test "a level is named as its codec numbers it" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |e| std.debug.panic("deinit: {}", .{e});
+    const Case = struct { codec: u32, level: u32, name: []const u8 };
+    const cases = [_]Case{
+        .{ .codec = vc.VCODEC_H264, .level = 9, .name = "1b" },
+        .{ .codec = vc.VCODEC_H264, .level = 41, .name = "4.1" },
+        .{ .codec = vc.VCODEC_H264, .level = 40, .name = "4" },
+        .{ .codec = vc.VCODEC_H264, .level = 0, .name = "unknown" },
+        .{ .codec = vc.VCODEC_H264, .level = 43, .name = "unknown" },
+        .{ .codec = vc.VCODEC_H265, .level = 60, .name = "2" },
+        .{ .codec = vc.VCODEC_H265, .level = 153, .name = "5.1" },
+        .{ .codec = vc.VCODEC_H265, .level = 61, .name = "unknown" },
+        .{ .codec = vc.VCODEC_VP9, .level = 31, .name = "3.1" },
+        .{ .codec = vc.VCODEC_AV1, .level = 0, .name = "2.0" },
+        .{ .codec = vc.VCODEC_AV1, .level = 9, .name = "4.1" },
+        .{ .codec = vc.VCODEC_AV1, .level = 23, .name = "7.3" },
+        .{ .codec = vc.VCODEC_AV1, .level = 24, .name = "unknown" },
+        .{ .codec = vc.VCODEC_AV1, .level = 31, .name = "any" },
+        .{ .codec = vc.VCODEC_MJPEG, .level = 10, .name = "unknown" },
+    };
+    for (cases) |case| {
+        try testing.expectEqualStrings(case.name, std.mem.span(rig.vcb.VideoLevelName(case.codec, case.level)));
+    }
+}

@@ -75,4 +75,7 @@ i32 CloseVideoWriter(?*videocodec.VideoWriter writer)
 /// DecodeVideoSound hands them out, coded into the film's sound track -
 /// or the sound's end (null): 0, or a VCERR_* (SINCE 1.16).
 i32 WriteVideoSound(*videocodec.VideoWriter writer, ?[*]const i16 samples, u32 frames)
+/// A stream's level said as its codec names it - "4.1", "1b" - from
+/// the number the stream carries (SINCE 1.17).
+[*:0]const u8 VideoLevelName(u32 codec, u32 level)
 ##end
