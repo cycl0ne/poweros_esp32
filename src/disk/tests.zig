@@ -168,6 +168,7 @@ test {
     _ = @import("libs/codecs/hevc/tests/encode.zig");
     _ = @import("libs/codecs/hevc/tests/inter.zig");
     _ = @import("libs/codecs/hevc/tests/rate.zig");
+    _ = @import("libs/codecs/hevc/tests/writing.zig");
     _ = @import("libs/codecs/vp9/tests/clip.zig");
     _ = @import("libs/codecs/av1/tests/clip.zig");
     _ = @import("libs/codecs/chip/tests/encoding.zig");

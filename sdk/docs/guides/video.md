@@ -20,7 +20,8 @@ writes films as well: frames, or pictures of red, green and blue,
 encoded by a codec module - chip.vcodec H.264 on the chip's encoder
 where video.resource has one (an AMD graphics device's, the VideoCore's
 firmware on the Raspberry Pi 4B and the Compute Module 4), h264.vcodec
-H.264 in software - and put into an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
+H.264 and hevc.vcodec H.265 in software - and put into an MP4 or a
+Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
 `ScaleYUVPixelArray` put one into a window where there is none.
 
@@ -427,6 +428,27 @@ level is the lowest the size, rate and bit rate fit, or `VCA_Level`'s
 where that is higher. `VCA_Preset`, `VCA_Profile` and `VCA_Cores` are
 read by encoders that have the choice; h264.vcodec codes on one core.
 
+hevc.vcodec encodes **H.265** in Main, with `VCA_Codec` set to
+`VCODEC_H265`: I and P pictures - a P picture predicted from the one
+before it, an IDR picture at each key picture - one slice segment a
+picture, CABAC, CTUs of 32 x 32 down to coding units of 8 x 8, the
+deblocking filter and SAO, quarter-sample motion, and nothing held
+back. Its stream carries the rate (VUI timing) and the colours; its
+VPS, SPS and PPS are the track's hvcC, in no packet - `hvc1` in an MP4,
+`V_MPEGH/ISO/HEVC` in Matroska. It takes about 36 MiB for a 1080p film,
+17 MiB for 720p. Its films are a quarter to a half smaller than
+h264.vcodec 1.9's Constrained Baseline at the same PSNR, coded some two
+and a half times slower at the medium preset. The level is the lowest
+the size, rate and bit rate fit, or `VCA_Level`'s - as
+general_level_idc numbers it, thirty times the level - where that is
+higher. `VCA_Preset` says how hard it looks: `VENC_PRESET_FASTEST` and
+`VENC_PRESET_FAST` its fast decisions - no unit cut in halves for its
+motion -, `VENC_PRESET_MEDIUM` its medium ones (without the tag), and
+`VENC_PRESET_SLOWEST` its slow ones - intra coding weighed in every
+unit, every quarter-sample position predicted exactly. `VCA_Profile` is
+0 or 1, Main; another is refused. It codes on one core, the caller's,
+whatever `VCA_Cores` says.
+
 ### With sound
 
 ```zig
@@ -553,7 +575,7 @@ each codec, and has five calls more: `OpenVEncoder` takes a
 the numbers mean in H.273's numbering - and answers `VCERR_NOCODEC` for
 a codec it does not encode, `VCERR_UNSUPPORTED` for a setting it does
 not take; `GetVEncoderInfo` gives the record a container keeps (the
-avcC), the profile, level, largest packet and the frames held back
+avcC, the hvcC), the profile, level, largest packet and the frames held back
 (`delay`); `SendVEncoderFrame` takes a frame - null for the end - and
 answers `VCERR_FULL` while a packet waits to be taken;
 `ReceiveVEncoderPacket` hands the packets out as `media.MediaPacket`s in
