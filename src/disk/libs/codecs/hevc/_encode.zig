@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! hevc.vcodec's encoder: frames in, H.265 packets out, through the
-//! encoder built in as `hevccore` (encode/encoder.zig) and the header
-//! writers of videoparse.library.
+//! encoder built in as `hevccore` (encode/encoder.zig), which weighs its
+//! decisions with videoencode.library, and the header writers of
+//! videoparse.library.
 //!
 //! **Opened**, the module's settings (`VEncParams`) become the encoder's
 //! options: a constant QP, a quality made a QP, or an average bit rate
@@ -43,8 +44,10 @@ const media = sdk.media;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const vp = sdk.videoparse;
+const ve = sdk.videoencode;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 const hevc = @import("hevccore");
 const module = @import("../module.zig");
 const Base = module.Base;
@@ -71,6 +74,7 @@ const profile_main = 1;
 const Encoder = struct {
     sys: *ExecBase,
     vpb: *VideoParseBase,
+    veb: *VideoEncodeBase,
     core: *hevc.Encoder,
     width: u32,
     height: u32,
@@ -184,20 +188,28 @@ fn optionsOf(params: *const vcodec.VEncParams) ?hevc.EncoderOptions {
 fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.VCodecEncoder {
     if (params.codec != vc.VCODEC_H265) return failed(code, vc.VCERR_NOCODEC);
     if (!profileTaken(params.profile) or !levelKnown(params.level)) return failed(code, vc.VCERR_UNSUPPORTED);
-    const options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
+    var options = optionsOf(params) orelse return failed(code, vc.VCERR_UNSUPPORTED);
     const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
     if (lib.revision < writing_revision and lib.version == 1) {
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOCODEC);
     }
     const vpb: *VideoParseBase = @ptrCast(lib);
+    const encode_lib = sys.OpenLibrary(ve.VIDEOENCODENAME, 1) orelse {
+        sys.CloseLibrary(lib);
+        return failed(code, vc.VCERR_NOCODEC);
+    };
+    const veb: *VideoEncodeBase = @ptrCast(encode_lib);
+    options.veb = veb;
     const env: hevc.Env = .{ .ctx = @ptrCast(sys), .alloc = Memory.alloc, .free = Memory.free };
     const core = hevc.Encoder.create(env, options) catch |failure| {
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, if (failure == error.NoMemory) vc.VCERR_NOMEMORY else vc.VCERR_UNSUPPORTED);
     };
     const memory = sys.AllocVec(@sizeOf(Encoder), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse {
         core.destroy();
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOMEMORY);
     };
@@ -205,6 +217,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     const rbsp = sys.AllocVec(rbsp_room, exec.MEMF_ANY) orelse {
         sys.FreeVec(memory);
         core.destroy();
+        sys.CloseLibrary(encode_lib);
         sys.CloseLibrary(lib);
         return failed(code, vc.VCERR_NOMEMORY);
     };
@@ -213,6 +226,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     enc.* = .{
         .sys = sys,
         .vpb = vpb,
+        .veb = veb,
         .core = core,
         .width = params.width,
         .height = params.height,
@@ -265,7 +279,8 @@ fn describe(enc: *Encoder, params: *const vcodec.VEncParams) void {
     sps.matrix = enc.matrix;
 }
 
-/// The encoder freed, with its buffers and videoparse.library.
+/// The encoder freed, with its buffers, videoparse.library and
+/// videoencode.library.
 pub fn CloseVEncoder(_: *Base, encoder: ?*vcodec.VCodecEncoder) void {
     close(of(encoder orelse return));
 }
@@ -273,6 +288,7 @@ pub fn CloseVEncoder(_: *Base, encoder: ?*vcodec.VCodecEncoder) void {
 fn close(enc: *Encoder) void {
     const sys = enc.sys;
     enc.core.destroy();
+    sys.CloseLibrary(enc.veb.lib());
     sys.CloseLibrary(enc.vpb.lib());
     sys.FreeVec(enc.rbsp);
     sys.FreeVec(enc.unit);

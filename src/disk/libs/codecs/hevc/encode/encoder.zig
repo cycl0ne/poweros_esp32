@@ -34,7 +34,10 @@
 //! are its own.
 //!
 //! **The QP**: under constant QP every CTU is coded at it. Under an
-//! average bit rate (rate.zig) the picture parameter set allows a
+//! average bit rate, chosen by videoencode.library's rate control from a
+//! model of a picture's bits - `coeff * complexity / step`, the
+//! complexity the SATD of a simple prediction measured before the
+//! picture is coded (`measure`) - the picture parameter set allows a
 //! cu_qp_delta in each CTU: a picture that takes more than the decoder's
 //! buffer holds is coded again coarser without a new slice header, and
 //! with `row_qp` each CTU row may move from the picture's QP. A coding
@@ -64,7 +67,8 @@ const analyse = @import("analyse.zig");
 const motion = @import("motion.zig");
 const sao = @import("sao.zig");
 const cost = @import("cost.zig");
-const rate = @import("rate.zig");
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 
 pub const Error = error{
     /// Memory ran out.
@@ -77,8 +81,17 @@ pub const Error = error{
     NoPicture,
 };
 
-pub const RateControl = rate.Mode;
+/// How the QP is chosen: every CTU at the QP given, or an average bit
+/// rate within a buffer.
+pub const RateControl = enum { constant_qp, average };
 pub const Preset = analyse.Preset;
+
+/// What a picture's model of bits starts from, bits times step over
+/// complexity, for I and for P pictures: a first guess, which the first
+/// picture of each kind replaces.
+const first_coeff = [2]f64{ 0.9, 0.7 };
+/// A complexity of nothing is still some bits: a floor per 16x16 area.
+const least_complexity: f64 = 64;
 
 /// What an encoder is made for.
 pub const Options = struct {
@@ -103,6 +116,9 @@ pub const Options = struct {
     row_qp: bool = false,
     /// How hard the decisions look (analyse.zig).
     preset: Preset = .medium,
+    /// What the decisions are weighed with and the QP chosen by: needed,
+    /// and open as long as the encoder is.
+    veb: ?*VideoEncodeBase = null,
 };
 
 pub const Kind = enum {
@@ -179,7 +195,16 @@ pub const Encoder = struct {
     reference: motion.Reference = .{},
     reference_memory: ?[*]u8 = null,
     reference_len: usize = 0,
-    control: rate.Control,
+    /// What the decisions are weighed with: the distortions, the motion
+    /// search, the rate control.
+    veb: *VideoEncodeBase,
+    control: ve.VeRateControl = undefined,
+    /// The multipliers of bits by QP, the quantiser's step by QP, and a
+    /// CABAC bin's bits by its context's byte and its value (cabac.zig's
+    /// `Estimate`): made once.
+    lambdas: cost.Lambdas = undefined,
+    steps: [52]f64 = undefined,
+    bin_costs: [128]u32 = undefined,
     since_idr: u32 = 0,
     poc: u32 = 0,
     plan: ?Plan = null,
@@ -191,6 +216,7 @@ pub const Encoder = struct {
             options.width > 8192 or options.height > 8192 or options.qp > 51 or options.gop == 0 or
             options.rate_num == 0 or options.rate_den == 0 or options.qp_min > options.qp_max or options.qp_max > 51) return error.Unsupported;
         if (options.rate_control == .average and options.bit_rate == 0) return error.Unsupported;
+        const veb = options.veb orelse return error.Unsupported;
         const bytes = env.alloc(env.ctx, @sizeOf(Encoder), false) orelse return error.NoMemory;
         const enc: *Encoder = @ptrCast(@alignCast(bytes));
         const bit_rate: f64 = @floatFromInt(options.bit_rate);
@@ -200,18 +226,25 @@ pub const Encoder = struct {
             .height = options.height,
             .gop = options.gop,
             .preset = options.preset,
-            .control = rate.Control.init(.{
-                .mode = options.rate_control,
-                .qp = options.qp,
-                .bit_rate = bit_rate,
-                .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
-                .rate = @as(f64, @floatFromInt(options.rate_num)) / @as(f64, @floatFromInt(options.rate_den)),
-                .gop = options.gop,
-                .qp_min = options.qp_min,
-                .qp_max = options.qp_max,
-                .rows = options.row_qp,
-            }),
+            .veb = veb,
         };
+        veb.InitRateControl(&enc.control, &.{
+            .mode = if (options.rate_control == .average) ve.VERATE_AVERAGE else ve.VERATE_CONSTANT,
+            .scale = ve.VERATE_QP,
+            .quantiser = options.qp,
+            .bit_rate = bit_rate,
+            .buffer = if (options.buffer_bits != 0) @floatFromInt(options.buffer_bits) else bit_rate,
+            .rate = @as(f64, @floatFromInt(options.rate_num)) / @as(f64, @floatFromInt(options.rate_den)),
+            .gop = options.gop,
+            .least = options.qp_min,
+            .most = options.qp_max,
+            .flags = if (options.row_qp) ve.VERATEF_ROWS else 0,
+            .first_coeff = first_coeff,
+            .least_complexity = least_complexity,
+        });
+        enc.lambdas = cost.lambdas(veb);
+        for (&enc.steps, 0..) |*step, qp| step.* = veb.QpStep(@floatFromInt(qp));
+        veb.CabacBinCosts(ve.VECABAC_IDEAL, encabac.one_bit, &enc.bin_costs);
         enc.describe(options);
         enc.scales.init(null);
         enc.allocate() catch |failure| {
@@ -402,7 +435,7 @@ pub const Encoder = struct {
         const kind: Kind = if (!enc.coded_any or enc.since_idr >= enc.gop) .idr else .p;
         const complexity = enc.measure(kind);
         const areas = ((enc.sps.width + 15) / 16) * ((enc.sps.height + 15) / 16);
-        const qp = enc.control.picture(if (kind == .idr) .i else .p, complexity, areas, enc.sps.heightCtbs());
+        const qp = enc.veb.RatePicture(&enc.control, complexity, if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER, areas, enc.sps.heightCtbs());
         const poc: u32 = if (kind == .idr) 0 else enc.poc;
         enc.slice = .{
             .nal_type = @intCast(if (kind == .idr) hevc.HEVC_NAL_IDR_N_LP else hevc.HEVC_NAL_TRAIL_R),
@@ -439,11 +472,11 @@ pub const Encoder = struct {
         enc.stores[enc.current].poc = @intCast(plan.poc);
         if (plan.kind == .p) enc.reference.make(&enc.stores[enc.current ^ 1], &enc.st.iw);
         var attempt = try enc.codePicture(plan, out, header_bits);
-        while (!enc.control.fits(attempt.bits)) {
-            if (!enc.control.coarser()) break;
+        while (!enc.veb.RateFits(&enc.control, attempt.bits)) {
+            if (!enc.veb.RateCoarser(&enc.control)) break;
             attempt = try enc.codePicture(plan, out, header_bits);
         }
-        enc.control.coded(attempt.bits, attempt.mean_step);
+        enc.veb.RateCoded(&enc.control, attempt.bits, attempt.mean_step);
         enc.current ^= 1;
         enc.coded_any = true;
         if (plan.kind == .idr) {
@@ -500,6 +533,8 @@ pub const Encoder = struct {
             .preset = enc.preset,
             .work = enc.work.?,
             .p_slice = p_slice,
+            .veb = enc.veb,
+            .bin_costs = &enc.bin_costs,
         };
         cabac.initContexts(&analysis.ctx, enc.slice.initType(), enc.slice.qp);
         const ctbs = sps.widthCtbs() * sps.heightCtbs();
@@ -508,7 +543,7 @@ pub const Encoder = struct {
         var qp_sum: i64 = 0;
         var step_sum: f64 = 0;
         var complexity_done: u64 = 0;
-        var row_qp: i32 = enc.control.qp;
+        var row_qp: i32 = enc.control.quantiser;
         var row_ctx: cabac.Contexts = analysis.ctx;
         var bits_so_far: u64 = 0;
         var row_units: usize = 0;
@@ -516,25 +551,25 @@ pub const Encoder = struct {
             const rs: u32 = @intCast(index);
             if (rs % wctb == 0) {
                 const row = rs / wctb;
-                if (row > 0 and enc.control.settings.rows) {
+                if (row > 0 and enc.control.settings.flags & ve.VERATEF_ROWS != 0) {
                     // The row before, counted with the contexts the slice
                     // will code it with.
                     bits_so_far += enc.estimateRow(row - 1, &row_ctx, &row_units);
                 }
-                row_qp = enc.control.row(row, complexity_done, bits_so_far + framing_bits);
+                row_qp = enc.veb.RateRow(&enc.control, complexity_done, bits_so_far + framing_bits, row);
                 complexity_done += enc.row_complexity[row];
             }
             const qp: i32 = if (enc.pps.cu_qp_delta_enabled) row_qp else enc.slice.qp;
             analysis.qp = qp;
             analysis.delta = qp - qp_prev;
-            analysis.lambda = cost.lambda(qp, p_slice);
-            analysis.rough = cost.lambdaRough(qp, p_slice);
+            analysis.lambda = enc.lambdas.full[@intFromBool(p_slice)][@intCast(qp)];
+            analysis.rough = enc.lambdas.rough[@intFromBool(p_slice)][@intCast(qp)];
             enc.ctu_deltas[rs] = analysis.delta;
             const first_unit = analysis.unit_count;
             analysis.codeCtu(rs);
             if (enc.pps.cu_qp_delta_enabled) qp_prev = enc.settleQp(enc.units[first_unit..analysis.unit_count], qp_prev, qp);
             qp_sum += qp;
-            step_sum += rate.qstep(@floatFromInt(qp));
+            step_sum += enc.steps[@intCast(qp)];
         }
         enc.filterPicture();
 
@@ -590,7 +625,7 @@ pub const Encoder = struct {
     /// code them, from the contexts `ctx` (moved on past the row) and
     /// the unit `index` (likewise).
     fn estimateRow(enc: *Encoder, row: u32, ctx: *cabac.Contexts, index: *usize) u64 {
-        var estimate: encabac.Estimate = .{};
+        var estimate: encabac.Estimate = .{ .costs = &enc.bin_costs };
         var writer = syntax.Writer(encabac.Estimate){ .sink = &estimate, .ctx = ctx, .st = &enc.st, .levels = enc.levels };
         const wctb = enc.sps.widthCtbs();
         for (0..wctb) |rx| {
@@ -615,7 +650,7 @@ pub const Encoder = struct {
             .source_stride = enc.source.stride,
         };
         const qp = enc.slice.qp;
-        sao.decide(&planes, enc.sps.width, enc.sps.height, &enc.info, enc.saos, cost.lambda(qp, enc.slice.slice_type != .i), enc.slice.sao_luma, enc.slice.sao_chroma);
+        sao.decide(&planes, enc.sps.width, enc.sps.height, &enc.info, enc.saos, enc.lambdas.full[@intFromBool(enc.slice.slice_type != .i)][@intCast(qp)], enc.slice.sao_luma, enc.slice.sao_chroma);
         for (0..rows) |row| Loop.saoBand(&enc.filter, @intCast(row));
         store.progress = enc.sps.height;
     }
@@ -642,8 +677,8 @@ pub const Encoder = struct {
                     for (source[row * stride ..][0..w]) |sample| sum += sample;
                 }
                 const flat: [16 * 16]u8 = @splat(@intCast(sum / (w * h)));
-                var least = cost.satd(source, stride, &flat, 16, w, h);
-                if (kind == .p) least = @min(least, cost.satd(source, stride, reference.planes[0] + y * reference.stride[0] + x, reference.stride[0], w, h));
+                var least = enc.veb.BlockDistortion(ve.VEDIST_SATD, source, stride, &flat, 16, w, h);
+                if (kind == .p) least = @min(least, enc.veb.BlockDistortion(ve.VEDIST_SATD, source, stride, reference.planes[0] + y * reference.stride[0] + x, reference.stride[0], w, h));
                 enc.row_complexity[y >> log2_ctb] += least;
                 total += least;
             }
@@ -695,6 +730,7 @@ pub const Encoder = struct {
 // tests/inter.zig and tests/rate.zig, which have videoparse.library.
 
 const testing = @import("std").testing;
+const videoencode = @import("videoencode");
 
 const TestMemory = struct {
     fn alloc(_: *anyopaque, len: usize, clear: bool) ?[*]u8 {
@@ -722,7 +758,9 @@ test "a picture not of whole units, coded as an IDR and a P picture, comes back 
     const frame: rtg.RtgYuv = .{ .y = &luma, .cb = &cb, .cr = &cr, .y_pitch = width, .c_pitch = width / 2, .layout = rtg.RTGYUV_I420 };
     var ctx: u8 = 0;
     const env: Env = .{ .ctx = &ctx, .alloc = TestMemory.alloc, .free = TestMemory.free };
-    const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = 22 });
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    const veb = videoencode.makeOnHost(&library);
+    const enc = try Encoder.create(env, .{ .width = width, .height = height, .qp = 22, .veb = veb });
     defer enc.destroy();
     try testing.expectEqual(@as(u32, 48), enc.sps.width);
     try testing.expectEqual(@as(u32, 1), enc.sps.conf_right);
@@ -742,5 +780,6 @@ test "a picture not of whole units, coded as an IDR and a P picture, comes back 
         try testing.expect(worst <= 4);
     }
     try testing.expectError(error.NoPicture, enc.encode(out, 0));
-    try testing.expectError(error.Unsupported, Encoder.create(env, .{ .width = 45, .height = 30 }));
+    try testing.expectError(error.Unsupported, Encoder.create(env, .{ .width = 45, .height = 30, .veb = veb }));
+    try testing.expectError(error.Unsupported, Encoder.create(env, .{ .width = width, .height = height }));
 }

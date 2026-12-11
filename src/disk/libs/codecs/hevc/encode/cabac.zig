@@ -19,7 +19,8 @@
 //! one bit for a bypass bin, and the context moved as the coder would
 //! move it. Its states' probabilities are those the standard's state
 //! machine was made from (9.3.4.3.2's design: p = 0.5 * a^state with a =
-//! (0.01875 / 0.5)^(1/63)).
+//! (0.01875 / 0.5)^(1/63)): videoencode.library's CabacBinCosts by
+//! `VECABAC_IDEAL`, made once with the encoder.
 //!
 //! The syntax writer (syntax.zig) takes either as its `sink`: the
 //! decisions run the same code with the estimate that the slice's data
@@ -29,31 +30,6 @@ const cabac = @import("../cabac.zig");
 
 /// One bit in the estimate's units.
 pub const one_bit: u32 = 1 << 15;
-
-/// What a bin costs by the context byte it is coded with and its value:
-/// [byte][bin], in 2^-15 of a bit.
-const bin_cost: [128][2]u32 = blk: {
-    @setEvalBranchQuota(100_000);
-    var table: [128][2]u32 = undefined;
-    const alpha: f64 = @exp2(@log2(0.01875 / 0.5) / 63.0);
-    for (0..128) |byte| {
-        const state = byte >> 1;
-        const mps = byte & 1;
-        var p_lps: f64 = 0.5;
-        for (0..state) |_| p_lps *= alpha;
-        const lps_bits = -@log2(p_lps);
-        const mps_bits = -@log2(1.0 - p_lps);
-        table[byte][mps] = @intFromFloat(@round(mps_bits * @as(f64, one_bit)));
-        table[byte][mps ^ 1] = @intFromFloat(@round(lps_bits * @as(f64, one_bit)));
-    }
-    break :blk table;
-};
-
-/// The cost of a bin `bin` coded with the context byte `context`, without
-/// moving it.
-pub inline fn cost(context: u8, bin: u1) u32 {
-    return bin_cost[context][bin];
-}
 
 /// The context byte after a bin `bin`.
 pub inline fn next(context: u8, bin: u1) u8 {
@@ -207,11 +183,15 @@ pub const Coder = struct {
 /// The bits bins would take, in 2^-15 of a bit, their contexts moved as
 /// the coder moves them.
 pub const Estimate = struct {
+    /// A bin's bits by its context's byte with the bin folded into the
+    /// low bit: an even index for the most probable symbol, an odd one
+    /// for the least.
+    costs: *const [128]u32,
     bits: u64 = 0,
 
     pub inline fn decision(estimate: *Estimate, context: *u8, bin: u1) void {
         const byte = context.*;
-        estimate.bits += bin_cost[byte][bin];
+        estimate.bits += estimate.costs[byte ^ bin];
         context.* = if (bin == byte & 1) cabac.after_mps[byte] else cabac.after_lps[byte];
     }
 
@@ -236,6 +216,8 @@ pub const Estimate = struct {
 
 const std = @import("std");
 const testing = std.testing;
+const sdk = @import("sdk");
+const videoencode = @import("videoencode");
 
 test "bins written by the coder are read back by the decoder's engine: decisions, bypass bins, a terminate of 0 and the last of 1" {
     var prng = std.Random.DefaultPrng.init(0x4845_5643);
@@ -286,16 +268,23 @@ test "bins written by the coder are read back by the decoder's engine: decisions
 }
 
 test "the estimate: a bin as likely as not is a bit; the most probable symbol of a sure context nearly nothing" {
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var costs: [128]u32 = undefined;
+    videoencode.makeOnHost(&library).CabacBinCosts(sdk.videoencode.VECABAC_IDEAL, one_bit, &costs);
     // State 0: p = 0.5 either way.
-    try testing.expectEqual(one_bit, cost(0, 0));
-    try testing.expectEqual(one_bit, cost(0, 1));
-    // State 62, most probable symbol 1.
-    const sure: u8 = 62 << 1 | 1;
-    try testing.expect(cost(sure, 1) < one_bit / 30);
-    try testing.expect(cost(sure, 0) > 5 * one_bit);
-    var estimate: Estimate = .{};
+    var estimate: Estimate = .{ .costs = &costs };
     var context: u8 = 0;
     estimate.decision(&context, 1);
     try testing.expectEqual(@as(u64, one_bit), estimate.bits);
     try testing.expectEqual(next(0, 1), context);
+    context = 0;
+    estimate.decision(&context, 0);
+    try testing.expectEqual(@as(u64, 2 * one_bit), estimate.bits);
+    // State 62, most probable symbol 1: its bin of 1 the even index.
+    const sure: u8 = 62 << 1 | 1;
+    try testing.expect(costs[sure ^ 1] < one_bit / 30);
+    try testing.expect(costs[sure] > 5 * one_bit);
+    context = sure;
+    estimate.decision(&context, 1);
+    try testing.expectEqual(@as(u64, 2 * one_bit) + costs[sure ^ 1], estimate.bits);
 }

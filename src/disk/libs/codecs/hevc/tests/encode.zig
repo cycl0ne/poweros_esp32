@@ -23,6 +23,7 @@ const hevc = @import("hevccore");
 const clip = @import("clip.zig");
 const pictures = @import("../../h264/tests/encode.zig");
 const test_options = @import("test_options");
+const videoencode = @import("videoencode");
 const VideoParseBase = sdk.interface.videoparse.VideoParseBase;
 
 const testing = std.testing;
@@ -77,7 +78,10 @@ pub fn codeWith(vpb: *VideoParseBase, sources: []const Frame, options: hevc.Enco
     const env: hevc.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
     const width = options.width;
     const height = options.height;
-    const enc = try hevc.Encoder.create(env, options);
+    var library: [videoencode.host_size]u8 align(8) = undefined;
+    var with_library = options;
+    with_library.veb = videoencode.makeOnHost(&library);
+    const enc = try hevc.Encoder.create(env, with_library);
     defer enc.destroy();
     const rbsp = try allocator.alloc(u8, enc.mostBytes());
     defer allocator.free(rbsp);

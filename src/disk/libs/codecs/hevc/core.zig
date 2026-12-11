@@ -46,7 +46,6 @@ test {
     _ = @import("encode/syntax.zig");
     _ = @import("encode/motion.zig");
     _ = @import("encode/sao.zig");
-    _ = @import("encode/rate.zig");
     _ = @import("encode/analyse.zig");
     _ = @import("encode/encoder.zig");
     _ = @import("encode/stream.zig");

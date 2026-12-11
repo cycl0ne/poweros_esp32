@@ -435,6 +435,7 @@ flowchart TB
     m_ftdi_device --> m_usb_library
     m_h264_vcodec --> m_videoencode_library
     m_h264_vcodec --> m_videoparse_library
+    m_hevc_vcodec --> m_videoencode_library
     m_hevc_vcodec --> m_videoparse_library
     m_hid_device --> m_hid_library
     m_hid_device --> m_usb_library

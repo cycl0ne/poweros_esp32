@@ -12,7 +12,8 @@
 //! makes of it - and its records (`Info`) filled in as the decoder fills
 //! them. Then its bits are counted by the CABAC estimate, with the
 //! contexts as the slice's coding will have them at that point, and its
-//! cost is J = SSE + lambda * bits (cost.zig). The best candidate's
+//! cost is J = SSE + lambda * bits (cost.zig). The distortions are
+//! videoencode.library's. The best candidate's
 //! samples, records, levels and contexts are kept aside (`Kept`) while
 //! the others and the four nodes below are tried, and put back if it
 //! wins.
@@ -49,6 +50,9 @@ const encabac = @import("cabac.zig");
 const transform = @import("transform.zig");
 const cost = @import("cost.zig");
 const motion = @import("motion.zig");
+const sdk = @import("sdk");
+const ve = sdk.videoencode;
+const VideoEncodeBase = sdk.interface.videoencode.VideoEncodeBase;
 
 const Dec = ctu.Decode(u8);
 const MvField = picture.MvField;
@@ -119,6 +123,10 @@ pub const Analysis = struct {
     preset: Preset,
     work: *Work,
     p_slice: bool,
+    /// What the distortions are measured by, and what a CABAC bin costs
+    /// (cabac.zig's `Estimate`).
+    veb: *VideoEncodeBase,
+    bin_costs: *const [128]u32,
 
     /// CTU `rs` decided, reconstructed and its units appended.
     pub fn codeCtu(a: *Analysis, rs: u32) void {
@@ -187,7 +195,7 @@ pub const Analysis = struct {
     /// The bits of a split_cu_flag of `split` with the contexts `ctx`,
     /// which it moves on.
     fn flagBits(a: *Analysis, ctx: *cabac.Contexts, x0: u32, y0: u32, depth: u8, split: bool) u64 {
-        var estimate: Estimate = .{};
+        var estimate: Estimate = .{ .costs = a.bin_costs };
         var writer = syntax.Writer(Estimate){ .sink = &estimate, .ctx = ctx, .st = a.st, .levels = a.levels };
         writer.splitFlag(x0, y0, depth, split);
         return estimate.bits;
@@ -255,7 +263,7 @@ pub const Analysis = struct {
             block.predictors[flag] = .{ predictor[0], predictor[1] };
         }
         // The merge candidates by SATD, the same vector once.
-        var starts: [8][2]i32 = undefined;
+        var starts: [motion.most_starts][2]i32 = undefined;
         var start_count: usize = 0;
         var best_merge: [2]?u8 = .{ null, null };
         var best_rough: [2]u32 = .{ ~@as(u32, 0), ~@as(u32, 0) };
@@ -274,7 +282,7 @@ pub const Analysis = struct {
             if (!motion.fits(ref, &block, mv)) continue;
             starts[start_count] = mv;
             start_count += 1;
-            const rough = motion.distortionAt(ref, &block, mv, &a.work.scratch) + ((a.rough * (@as(u32, @intCast(idx)) + 2)) >> 8);
+            const rough = motion.distortionAt(a.veb, ref, &block, mv, &a.work.scratch) + ((a.rough * (@as(u32, @intCast(idx)) + 2)) >> 8);
             if (rough < best_rough[0]) {
                 best_rough[1] = best_rough[0];
                 best_merge[1] = best_merge[0];
@@ -302,7 +310,7 @@ pub const Analysis = struct {
             starts[start_count] = mv;
             start_count += 1;
         }
-        const found = motion.search(ref, &block, starts[0..start_count], 32, &a.work.scratch);
+        const found = motion.search(a.veb, ref, &block, starts[0..start_count], 32, &a.work.scratch);
         var flag: u1 = 0;
         const bits0 = cost.mvdBits(found.mv[0] - block.predictors[0][0]) + cost.mvdBits(found.mv[1] - block.predictors[0][1]);
         const bits1 = cost.mvdBits(found.mv[0] - block.predictors[1][0]) + cost.mvdBits(found.mv[1] - block.predictors[1][1]);
@@ -355,7 +363,7 @@ pub const Analysis = struct {
                     block.predictors[flag] = .{ predictor[0], predictor[1] };
                 }
                 const starts = [3][2]i32{ whole, block.predictors[0], block.predictors[1] };
-                const found = motion.search(ref, &block, &starts, 16, &a.work.scratch);
+                const found = motion.search(a.veb, ref, &block, &starts, 16, &a.work.scratch);
                 const bits0 = cost.mvdBits(found.mv[0] - block.predictors[0][0]) + cost.mvdBits(found.mv[1] - block.predictors[0][1]);
                 const bits1 = cost.mvdBits(found.mv[0] - block.predictors[1][0]) + cost.mvdBits(found.mv[1] - block.predictors[1][1]);
                 const flag: u1 = @intFromBool(bits1 < bits0);
@@ -368,7 +376,7 @@ pub const Analysis = struct {
                     candidate.ref_id[0] = ref_id;
                     const mv = [2]i32{ candidate.mv[0][0], candidate.mv[0][1] };
                     if (!motion.fits(ref, &block, mv)) continue;
-                    const value = motion.distortionAt(ref, &block, mv, &a.work.scratch) + ((a.rough * (@as(u32, @intCast(idx)) + 2)) >> 8);
+                    const value = motion.distortionAt(a.veb, ref, &block, mv, &a.work.scratch) + ((a.rough * (@as(u32, @intCast(idx)) + 2)) >> 8);
                     if (value < least) {
                         least = value;
                         field = candidate;
@@ -425,7 +433,7 @@ pub const Analysis = struct {
         a.predictLuma(log2, mode, &a.work.prediction, n);
         const source = a.source.planes[0] + y * a.source.stride[0] + x;
         const bits: u32 = if (mode == mpm[0]) 2 else if (mode == mpm[1] or mode == mpm[2]) 3 else 6;
-        const value = cost.satd(source, a.source.stride[0], &a.work.prediction, n, n, n) + ((a.rough * bits) >> 8);
+        const value = a.veb.BlockDistortion(ve.VEDIST_SATD, source, a.source.stride[0], &a.work.prediction, n, n, n) + ((a.rough * bits) >> 8);
         ranked.add(mode, value);
     }
 
@@ -457,7 +465,7 @@ pub const Analysis = struct {
             for (0..2) |k| {
                 intra.predict(u8, &lines[k], log2c, mode, false, false, 8, &a.work.prediction, n);
                 const source = a.source.planes[k + 1] + yc * a.source.stride[k + 1] + xc;
-                value += cost.satd(source, a.source.stride[k + 1], &a.work.prediction, n, n, n);
+                value += a.veb.BlockDistortion(ve.VEDIST_SATD, source, a.source.stride[k + 1], &a.work.prediction, n, n, n);
             }
             if (value < best.cost) best = .{ .code = @intCast(code), .mode = mode, .cost = value };
         }
@@ -473,7 +481,7 @@ pub const Analysis = struct {
         a.level_count = node.level_start;
         a.delta_coded = node.delta_coded;
         const unit = a.codeUnit(node, plan);
-        var estimate: Estimate = .{};
+        var estimate: Estimate = .{ .costs = a.bin_costs };
         var writer = syntax.Writer(Estimate){ .sink = &estimate, .ctx = &a.ctx, .st = a.st, .levels = a.levels, .delta_coded = a.delta_coded, .delta = a.delta };
         writer.codingUnit(&unit);
         a.delta_coded = writer.delta_coded;
@@ -639,7 +647,7 @@ pub const Analysis = struct {
             const n = (@as(u32, 1) << log2) >> shift;
             const x = x0 >> shift;
             const y = y0 >> shift;
-            total += cost.sse(a.source.planes[c] + y * a.source.stride[c] + x, a.source.stride[c], store.planes[c] + y * store.stride[c] + x, store.stride[c], n, n);
+            total += a.veb.BlockSse(a.source.planes[c] + y * a.source.stride[c] + x, a.source.stride[c], store.planes[c] + y * store.stride[c] + x, store.stride[c], n, n);
         }
         return total;
     }
