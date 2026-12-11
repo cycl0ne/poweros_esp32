@@ -33,6 +33,10 @@ tags and constants, each with its doc comment.
   window of gadgets laid out by a layout and a window object; when a
   check fails, the system log, semaphores, spinlocks and exec's list
   locks, and what several cores change.
+- [Programs in C](guides/c.md) - a C program built against the SDK and
+  run on libc.library, on the 64-bit machines: the headers there are,
+  what `main` finds - its arguments, its three streams, its stack - what
+  the return code means, and where C here is not C elsewhere.
 - [Debugging](guides/debugging.md) - what a failure prints and asks, from
   an address to a line, the ROM debugger with its breakpoints and
   watchpoints, the serial console's commands, the log, memory debugging,
@@ -210,6 +214,7 @@ first time something opens it.
 | diskfont.library | `LIBS:` | fonts from `FONTS:`, bitmap and outline | [md](autodocs/diskfont.md) · [doc](autodocs/diskfont.doc) |
 | iffparse.library | `LIBS:` | reading and writing IFF | [md](autodocs/iffparse.md) · [doc](autodocs/iffparse.doc) |
 | json.library | `LIBS:` | JSON text read into a tree of values - numbers correctly rounded, whole ones kept exact - looked through by name, index or JSON Pointer, built and changed, and written out compact or indented, into memory or a file | [md](autodocs/json.md) · [doc](autodocs/json.doc), [`json.zig`](../libs/json/json.zig), [guide](guides/network.md#json-jsonlibrary) |
+| libc.library | `LIBS:` | the C library's calls for programs and libraries in C, on the 64-bit machines: a base for each opener with its own errno, heap and streams; memory from an exec pool, strings and character classes, numbers read correctly rounded, sorting, streams on dos's files, every conversion of `printf`, and what `atexit` keeps | [md](autodocs/libc.md) · [doc](autodocs/libc.doc), [`libc.zig`](../libs/libc/libc.zig), [guide](guides/c.md) |
 | pci.library | `LIBS:` | PCI Express: every function behind every bridge of the board's host bridges, their memory placed, found by class and claimed by a driver; MSI and MSI-X; a function reset (RISC-V 64 disk) | [md](autodocs/pci.md) · [doc](autodocs/pci.doc), [`pci.zig`](../libs/pci/pci.zig) |
 | rdb.library | `LIBS:` | a disk's RigidDiskBlock and partitions | [md](autodocs/rdb.md) · [doc](autodocs/rdb.doc) |
 | modbus.library | `LIBS:` | Modbus over RTU and TCP, as a client and as a server | [md](autodocs/modbus.md) · [doc](autodocs/modbus.doc) |

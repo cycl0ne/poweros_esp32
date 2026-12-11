@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+//! libc.library's functions: the C library's calls on what PowerOS has -
+//! memory from a pool of the opener's own, strings, numbers read and
+//! sorted, and streams on dos's files (sdk.libc). Open it with
+//! OpenLibrary("libc.library", 1): each opener gets a base of its own,
+//! with its own errno, heap and streams, which closing gives back. A C
+//! program does not call these itself: the SDK's start opens the library
+//! and its stubs make each call under its C name (sdk/libc). On the
+//! 64-bit machines alone. The functions come in the order they were
+//! written.
+##include libs/libc/libc as libc
+##basetype LibCBase
+##name libc.library
+##bias 4
+##public
+// The opener's context
+/// Where the opener's errno is: the same address for as long as the library is open.
+*c_int libc_errno()
+/// The opener's standard input (0), output (1) or error stream (2); null for another number.
+?*libc.FILE libc_stream(c_int which)
+/// An argument line made into argv, the program's name first, a null after the last; `count` is told how many. Null when there is no memory.
+?[*]?[*:0]u8 libc_arguments([*]const u8 line, usize length, *c_int count)
+// Memory
+/// `size` bytes from the opener's heap, aligned for anything; null, errno ENOMEM, when there are none.
+?*anyopaque malloc(usize size)
+/// `count` items of `size` bytes, cleared; null, errno ENOMEM, when there is no memory or the product does not fit.
+?*anyopaque calloc(usize count, usize size)
+/// A block made `size` bytes long, moved where it must be; null, the block as it was, when there is no memory.
+?*anyopaque realloc(?*anyopaque block, usize size)
+/// A block of malloc, calloc or realloc given back. Null does nothing.
+void free(?*anyopaque block)
+// Strings
+/// The first byte equal to `byte` among `length` bytes; null for none.
+?*anyopaque memchr(?*const anyopaque block, c_int byte, usize length)
+/// `length` bytes of two blocks compared as unsigned bytes: below 0, 0 or above.
+c_int memcmp(?*const anyopaque a, ?*const anyopaque b, usize length)
+/// How many bytes a string has before its NUL.
+usize strlen([*:0]const u8 text)
+/// How many bytes a string has before its NUL, `most` at most.
+usize strnlen([*]const u8 text, usize most)
+/// A string copied with its NUL; `to`.
+[*:0]u8 strcpy([*]u8 to, [*:0]const u8 from)
+/// At most `count` bytes of a string copied, the rest of `count` filled with NULs; `to`. No NUL when the string is longer.
+[*]u8 strncpy([*]u8 to, [*:0]const u8 from, usize count)
+/// A string added to the end of another; `to`.
+[*:0]u8 strcat([*:0]u8 to, [*:0]const u8 from)
+/// At most `count` bytes of a string added to the end of another, and a NUL; `to`.
+[*:0]u8 strncat([*:0]u8 to, [*]const u8 from, usize count)
+/// Two strings compared as unsigned bytes: below 0, 0 or above.
+c_int strcmp([*:0]const u8 a, [*:0]const u8 b)
+/// At most `count` bytes of two strings compared as unsigned bytes.
+c_int strncmp([*]const u8 a, [*]const u8 b, usize count)
+/// The first `byte` in a string, its NUL counted; null for none.
+?[*:0]u8 strchr([*:0]const u8 text, c_int byte)
+/// The last `byte` in a string, its NUL counted; null for none.
+?[*:0]u8 strrchr([*:0]const u8 text, c_int byte)
+/// The first place `part` stands in a string; null for none, the string itself for an empty part.
+?[*:0]u8 strstr([*:0]const u8 text, [*:0]const u8 part)
+/// How many bytes at the start of a string are all in `set`.
+usize strspn([*:0]const u8 text, [*:0]const u8 set)
+/// How many bytes at the start of a string are none of `set`.
+usize strcspn([*:0]const u8 text, [*:0]const u8 set)
+/// The first byte of a string that is in `set`; null for none.
+?[*:0]u8 strpbrk([*:0]const u8 text, [*:0]const u8 set)
+/// The next token of a string cut at `separators`, the place kept in `state`; null when there are no more.
+?[*:0]u8 strtok_r(?[*:0]u8 text, [*:0]const u8 separators, *?[*:0]u8 state)
+/// A copy of a string on the opener's heap, to be freed; null, errno ENOMEM, when there is no memory.
+?[*:0]u8 strdup([*:0]const u8 text)
+/// What an errno value means, in English: a text of the library's own.
+[*:0]const u8 strerror(c_int code)
+// Numbers and tables
+/// A whole number read from a string in base `radix` (0: by its prefix); `end` is told where it stopped. Out of range: the nearest limit, errno ERANGE.
+c_long strtol([*:0]const u8 text, ?*?[*:0]u8 end, c_int radix)
+/// An unsigned whole number read from a string in base `radix` (0: by its prefix); `end` is told where it stopped.
+c_ulong strtoul([*:0]const u8 text, ?*?[*:0]u8 end, c_int radix)
+/// A number read from a string to the double nearest it; `end` is told where it stopped.
+f64 strtod([*:0]const u8 text, ?*?[*:0]u8 end)
+/// `count` items of `size` bytes sorted in place by `compare`.
+void qsort(?*anyopaque items, usize count, usize size, libc.CompareFn compare)
+/// The item equal to `key` among `count` sorted items, by `compare`; null for none.
+?*anyopaque bsearch(*const anyopaque key, ?*const anyopaque items, usize count, usize size, libc.CompareFn compare)
+/// The next number of the opener's sequence, from 0 to RAND_MAX.
+c_int rand()
+/// The opener's sequence begun anew from `seed`.
+void srand(c_uint seed)
+/// A variable's value, the process's own or ENV:'s; null for none. The text is the opener's until the library is closed.
+?[*:0]u8 getenv([*:0]const u8 name)
+// Streams
+/// A file opened as a stream, by a mode of "r", "w" or "a", with "+" and "b"; null, errno saying why.
+?*libc.FILE fopen([*:0]const u8 name, [*:0]const u8 mode)
+/// A stream written out and closed; 0, or EOF when the last write failed.
+c_int fclose(?*libc.FILE stream)
+/// What a stream holds written out; null: every stream of the opener. 0, or EOF with errno.
+c_int fflush(?*libc.FILE stream)
+/// Up to `count` items of `size` bytes read; how many whole items were.
+usize fread(?*anyopaque items, usize size, usize count, *libc.FILE stream)
+/// `count` items of `size` bytes written; how many whole items were.
+usize fwrite(?*const anyopaque items, usize size, usize count, *libc.FILE stream)
+/// The next byte of a stream, or EOF at its end or on an error.
+c_int fgetc(*libc.FILE stream)
+/// A line read into `buffer`, at most `size` - 1 bytes, its newline kept; null at the end before any byte.
+?[*:0]u8 fgets([*]u8 buffer, c_int size, *libc.FILE stream)
+/// A byte written; the byte, or EOF on an error.
+c_int fputc(c_int byte, *libc.FILE stream)
+/// A string written without its NUL; 0 or above, or EOF on an error.
+c_int fputs([*:0]const u8 text, *libc.FILE stream)
+/// A byte pushed back to be read next; the byte, or EOF when it cannot be.
+c_int ungetc(c_int byte, *libc.FILE stream)
+/// The place in a stream set, from its start (SEEK_SET), the place it is at (SEEK_CUR) or its end (SEEK_END); 0, or -1 with errno.
+c_int fseek(*libc.FILE stream, c_long offset, c_int whence)
+/// The place in a stream, in bytes from its start; -1 with errno when it has none.
+c_long ftell(*libc.FILE stream)
+/// Whether a read came to the stream's end.
+c_int feof(*libc.FILE stream)
+/// Whether a read or a write of the stream failed.
+c_int ferror(*libc.FILE stream)
+/// The stream's end and error marks cleared.
+void clearerr(*libc.FILE stream)
+/// How a stream is buffered (_IOFBF, _IOLBF, _IONBF) and with what buffer; 0, or not 0 when it cannot be.
+c_int setvbuf(*libc.FILE stream, ?[*]u8 buffer, c_int mode, usize size)
+/// A file deleted; 0, or -1 with errno.
+c_int remove([*:0]const u8 name)
+/// A file given another name; 0, or -1 with errno.
+c_int rename([*:0]const u8 from, [*:0]const u8 to)
+/// Text made by a printf format and written to a stream, each argument asked of `arguments`; the bytes written, or below 0 on an error.
+c_int libc_print_stream(*libc.FILE stream, [*:0]const u8 format, *libc.Arguments arguments)
+/// Text made by a printf format into `buffer`, cut to `size` with a NUL, each argument asked of `arguments`; the bytes the whole text has.
+c_int libc_print_buffer(?[*]u8 buffer, usize size, [*:0]const u8 format, *libc.Arguments arguments)
+// Characters
+/// Whether a character is a letter or a digit of ASCII.
+c_int isalnum(c_int character)
+/// Whether a character is a letter of ASCII.
+c_int isalpha(c_int character)
+/// Whether a character is a space or a tab.
+c_int isblank(c_int character)
+/// Whether a character is a control character of ASCII.
+c_int iscntrl(c_int character)
+/// Whether a character is a decimal digit.
+c_int isdigit(c_int character)
+/// Whether a character is printed and is not the space.
+c_int isgraph(c_int character)
+/// Whether a character is a small letter of ASCII.
+c_int islower(c_int character)
+/// Whether a character is printed, the space among them.
+c_int isprint(c_int character)
+/// Whether a character is printed and is neither a letter, a digit nor the space.
+c_int ispunct(c_int character)
+/// Whether a character is white space: the space, a tab, a line feed, a vertical tab, a form feed or a carriage return.
+c_int isspace(c_int character)
+/// Whether a character is a capital letter of ASCII.
+c_int isupper(c_int character)
+/// Whether a character is a hexadecimal digit.
+c_int isxdigit(c_int character)
+/// A capital letter of ASCII as its small one; any other character as it is.
+c_int tolower(c_int character)
+/// A small letter of ASCII as its capital; any other character as it is.
+c_int toupper(c_int character)
+// Whole numbers and short ways
+/// A number without its sign.
+c_int abs(c_int number)
+/// A long number without its sign.
+c_long labs(c_long number)
+/// A division's quotient, cut towards zero, and its remainder.
+libc.div_t div(c_int numerator, c_int denominator)
+/// A long division's quotient, cut towards zero, and its remainder.
+libc.ldiv_t ldiv(c_long numerator, c_long denominator)
+/// A whole number read from a string in base 10, as strtol reads it; no word of an error.
+c_int atoi([*:0]const u8 text)
+/// A long whole number read from a string in base 10, as strtol reads it; no word of an error.
+c_long atol([*:0]const u8 text)
+/// A number read from a string, as strtod reads it; no word of where it stopped.
+f64 atof([*:0]const u8 text)
+/// A number read from a string to the float nearest it; `end` is told where it stopped.
+f32 strtof([*:0]const u8 text, ?*?[*:0]u8 end)
+/// A number read from a string as strtod reads it, answered as a long double.
+c_longdouble strtold([*:0]const u8 text, ?*?[*:0]u8 end)
+// Strings with a state
+/// The next token of a string cut at `separators`, the place kept in the opener's base; null when there are no more.
+?[*:0]u8 strtok(?[*:0]u8 text, [*:0]const u8 separators)
+/// A string made into one that strcmp orders as strcoll orders the first: a copy, at most `count` bytes with the NUL; the length the whole has.
+usize strxfrm(?[*]u8 to, [*:0]const u8 from, usize count)
+// The standard streams by name
+/// A string and a newline written to the standard output; 0 or above, or EOF on an error.
+c_int puts([*:0]const u8 text)
+/// A byte written to the standard output; the byte, or EOF on an error.
+c_int putchar(c_int byte)
+/// The next byte of the standard input, or EOF at its end or on an error.
+c_int getchar()
+/// A stream set back to its start, its error mark cleared.
+void rewind(*libc.FILE stream)
+/// What errno means written to the standard error stream, `text` and a colon in front where there is one.
+void perror(?[*:0]const u8 text)
+// Leaving
+/// A function to be called when the program ends through exit; 0, or not 0 when 32 are kept already.
+c_int atexit(libc.ExitFn handler)
+/// Every function atexit was handed called, the last first, and forgotten.
+void libc_exit_handlers()
+/// A line written to the standard error stream, the program's name and a colon in front of it.
+void libc_complain([*:0]const u8 text)
+/// A failed assertion written to the standard error stream: the file, the line, the function and the expression.
+void libc_assertion([*:0]const u8 expression, [*:0]const u8 file, c_uint line, ?[*:0]const u8 function)
+##end
