@@ -162,6 +162,7 @@ const LoadSeg = @import("program/loadseg.zig").LoadSeg;
 const UnLoadSeg = @import("program/unloadseg.zig").UnLoadSeg;
 const FindSegResident = @import("program/findsegresident.zig").FindSegResident;
 const FindLoadedCode = @import("program/findloadedcode.zig").FindLoadedCode;
+const DropArgStr = @import("process/dropargstr.zig").DropArgStr;
 const ErrorReport = @import("error/errorreport.zig").ErrorReport;
 const StartNotify = @import("notify/startnotify.zig").StartNotify;
 const EndNotify = @import("notify/endnotify.zig").EndNotify;
@@ -373,6 +374,7 @@ const contract_files = [_][]const u8{
     @embedFile("file/readpassword.zig"),
     @embedFile("program/findsegresident.zig"),
     @embedFile("program/findloadedcode.zig"),
+    @embedFile("process/dropargstr.zig"),
 };
 
 fn lvoDoPkt(db: *DosBase, port: *MsgPort, action: i32, arg1: isize, arg2: isize, arg3: isize, arg4: isize, arg5: isize) callconv(.c) isize {
@@ -777,6 +779,9 @@ fn lvoFindSegResident(db: *DosBase, seg_list: ?*dos.SegList, after: ?*const exec
 fn lvoFindLoadedCode(db: *DosBase, address: usize, name: [*]u8, size: u32, offset: *usize) callconv(.c) bool {
     return FindLoadedCode(db, address, name, size, offset);
 }
+fn lvoDropArgStr(db: *DosBase, file: ?*dos.FileHandle) callconv(.c) bool {
+    return DropArgStr(db, file);
+}
 
 fn lvoUnLoadSeg(db: *DosBase, seg_list: ?*dos.SegList) callconv(.c) void {
     UnLoadSeg(db, seg_list);
@@ -1020,6 +1025,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoReadPassword),
     vec(lvoFindSegResident),
     vec(lvoFindLoadedCode),
+    vec(lvoDropArgStr),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -1027,7 +1033,7 @@ pub const vectors = [_]*const anyopaque{
 const testing = std.testing;
 
 test "the jump table: the ROM's slots, every LVO at its function" {
-    try testing.expectEqual(@as(usize, 162), vectors.len);
+    try testing.expectEqual(@as(usize, 163), vectors.len);
     inline for (@typeInfo(LVO).@"struct".decls) |d| {
         const index: usize = @intCast(@divExact(-@field(LVO, d.name), exec.slot_size) - 1);
         try testing.expectEqual(vec(@field(@This(), "lvo" ++ d.name)), vectors[index]);

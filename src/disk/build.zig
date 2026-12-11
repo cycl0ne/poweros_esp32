@@ -350,6 +350,26 @@ const inner_commands = [_]Program{
 
 /// Test programs built with an inner module or code of their own for the
 /// graphics block's compute engine.
+/// A program in C: its place on the disk, its sources, the name of its
+/// load file and its set. Built for the 64-bit machines alone
+/// (`poweros_sdk.hasC`), where libc.library is.
+pub const CProgram = struct { disk: []const u8, sources: []const []const u8, name: []const u8, set: Set = .tests };
+
+/// The programs in C: the tests of libc.library, which are the first C
+/// in the tree.
+pub const c_programs = [_]CProgram{
+    .{ .disk = "c/test/chello", .sources = &.{"c/test/chello/hello.c"}, .name = "chello" },
+    // What the SDK's start gives a program: argv, the stack, exit and
+    // atexit, setjmp, ctype, errno, malloc.
+    .{ .disk = "c/test/cstart", .sources = &.{"c/test/cstart/cstart.c"}, .name = "cstart" },
+    // The library's calls from C, an area each.
+    .{ .disk = "c/test/cstring", .sources = &.{"c/test/cstring/cstring.c"}, .name = "cstring" },
+    .{ .disk = "c/test/cstdlib", .sources = &.{"c/test/cstdlib/cstdlib.c"}, .name = "cstdlib" },
+    .{ .disk = "c/test/cstdio", .sources = &.{"c/test/cstdio/cstdio.c"}, .name = "cstdio" },
+    // Every kind of argument through `...` and a va_list.
+    .{ .disk = "c/test/cprintf", .sources = &.{"c/test/cprintf/cprintf.c"}, .name = "cprintf" },
+};
+
 const inner_tests = [_]Program{
     .{ .disk = "c/test/gpu", .source = "c/test/gpu/gpu.zig", .name = "gpu", .set = .tests, .gpu_code = "c/test/gpu/kernels/fill.zig" },
     .{ .disk = "c/test/raster", .source = "c/test/raster/raster.zig", .name = "raster", .set = .@"3d", .imports = &.{"raster"} },
@@ -376,6 +396,9 @@ const modules = [_]Program{
     .{ .disk = "libs/crypto.library", .source = "libs/crypto/crypto.zig", .name = "crypto.library", .set = .net },
     .{ .disk = "libs/compression.library", .source = "libs/compression/compression.zig", .name = "compression.library" },
     .{ .disk = "libs/json.library", .source = "libs/json/json.zig", .name = "json.library", .set = .gui },
+    // The C library, for the programs and libraries in C: on the 64-bit
+    // machines alone (`rv64_only`).
+    .{ .disk = "libs/libc.library", .source = "libs/libc/libc.zig", .name = "libc.library", .set = .dev },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },
@@ -606,7 +629,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// says of each character, which only the 64-bit ROMs have the tables
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
-const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+const rv64_only = [_][]const u8{ "libc.library", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// Drivers of what only the Raspberry Pi CM5's BCM2712 has among the
 /// AArch64 machines and no other chip does: its V3D 7.1 - the BCM2711's
 /// is older.
@@ -1252,6 +1275,13 @@ pub fn build(b: *std.Build) void {
         b.addNamedLazyPath(program.disk, seg);
         b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("{s}.seg", .{program.name})).step);
     }
+    if (poweros_sdk.hasC(chip)) for (c_programs) |program| {
+        const sources = b.allocator.alloc(std.Build.LazyPath, program.sources.len) catch @panic("OOM");
+        for (program.sources, sources) |source, *path| path.* = b.path(source);
+        const seg = poweros_sdk.addCProgram(b, sdk, .{ .name = program.name, .sources = sources, .optimize = optimize, .chip = chip });
+        b.addNamedLazyPath(program.disk, seg);
+        b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("{s}.seg", .{program.name})).step);
+    };
     for (files) |file| b.addNamedLazyPath(file.disk, b.path(file.source));
     for (catalogs) |catalog| {
         b.addNamedLazyPath(catalog.disk, poweros_sdk.addCatalog(b, sdk, b.path(catalog.descriptor), b.path(catalog.translation), catalog.name));
