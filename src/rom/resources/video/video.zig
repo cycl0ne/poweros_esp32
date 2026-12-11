@@ -87,6 +87,7 @@ test {
     _ = @import("encoder/_videocore.zig");
     _ = @import("encoder/_vcn.zig");
     _ = @import("codec/_vcnenc.zig");
+    _ = @import("codec/_av1cdf.zig");
 }
 
 fn setUp() !*VideoBase {

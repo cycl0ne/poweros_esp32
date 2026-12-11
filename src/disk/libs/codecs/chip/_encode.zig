@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT
-//! chip.vcodec's encoder: frames in, H.264 or H.265 packets out, coded
-//! by the board's chip through video.resource's encoding calls - an AMD
-//! graphics device's video block on x86-64 (H.264 and H.265), the
-//! VideoCore's firmware on the BCM2711 (H.264). A machine whose
+//! chip.vcodec's encoder: frames in, H.264, H.265 or AV1 packets out,
+//! coded by the board's chip through video.resource's encoding calls - an
+//! AMD graphics device's video block on x86-64 (H.264, H.265 and AV1),
+//! the VideoCore's firmware on the BCM2711 (H.264). A machine whose
 //! video.resource does not encode the codec (or that has none) opens no
 //! encoder: VCERR_NOCODEC, and videocodec.library's writer goes on to
-//! h264.vcodec or hevc.vcodec, which encode in software. A film the chip
-//! refuses - a size outside its limits, a bit rate it does not hold - is
-//! VCERR_UNSUPPORTED, and the writer goes on the same way.
+//! h264.vcodec, hevc.vcodec or av1.vcodec, which encode in software. A
+//! film the chip refuses - a size outside its limits, a bit rate it does
+//! not hold - is VCERR_UNSUPPORTED, and the writer goes on the same way.
 //!
 //! **Opened**, the settings (`VEncParams`) become the chip's
 //! (`VideoEncParams`): a constant QP, a quality made a QP as h264.vcodec
-//! makes it, or an average bit rate with its buffer; a key picture every
+//! makes it - for AV1 the qindex whose step is nearest that QP's, as
+//! av1.vcodec takes a QP -, or an average bit rate with its buffer; a key picture every
 //! `key_interval` pictures, ten seconds' worth by default and at most
 //! 250, as h264.vcodec has it, so a film has the same shape whichever
 //! module codes it; the profile, the level and the preset as asked. The
@@ -46,6 +47,18 @@
 //! count the place in its group, with the marks of the fields the chip
 //! fills in.
 //!
+//! AV1's sequence header is written by `WriteAv1Sequence` and made an OBU
+//! (`WriteObu`), the av1C made of it: Main, the level, the size the chip
+//! codes at, 64 x 64 superblocks, CDEF and none of the tools the chip
+//! does not code, no order hints, the rate as its timing and the same
+//! colours. Each frame's OBU header and uncompressed header are written
+//! by `WriteAv1Frame`: a key frame at each key picture, into every
+//! reference slot, and inter frames between, each into slot 0 and
+//! referring to it alone - the frame before - with that frame's CDFs,
+//! the frame shown at the size it is coded at and its render size the
+//! film's, with the marks of the parts the chip writes. The sequence
+//! header OBU goes in front of each key frame.
+//!
 //! Where the chip writes them itself (VEINFO_OWN_HEADERS, the VideoCore's
 //! firmware), it writes them only in front of a key picture, and the
 //! container needs them at the open: so a black key picture is fed at
@@ -60,7 +73,10 @@
 //! **A packet** the chip hands out is its picture's units in Annex B;
 //! here each is put after its length in four bytes, as an MP4 or a
 //! Matroska track holds them, in a buffer of the encoder's that is lent
-//! until the next call, and the chip's packet is given back at once. Its
+//! until the next call, and the chip's packet is given back at once.
+//! AV1's is its OBUs, each with its size - the sequence header's before
+//! a key frame, then the frame's - as an MP4 sample or a Matroska block
+//! holds them, and is copied as it is. Its
 //! times are the frame's - the chip reorders nothing, so a packet's
 //! decoding time is its showing time - its length a frame's at the rate,
 //! and a key picture's packet is a key packet. A frame the chip has no
@@ -110,12 +126,25 @@ const log2_poc_lsb = 8;
 /// A packet's first room, grown when a picture needs more.
 const first_packet_room = 64 * 1024;
 
+/// The qindex of AV1's frame headers before the chip writes its own
+/// quantisers: any but 0, which would make the frame lossless and leave
+/// out the parts the chip writes.
+const av1_header_qindex = 128;
+
+/// The qindex for QP 0 to 51: the one whose AC step for 8 bits is nearest
+/// 0.625 x 2^(QP / 6), H.264's step for that QP.
+const av1_qindex_of_qp = [52]u8{
+    0,   0,   1,   1,   1,   2,   3,   4,   6,   7,   9,   11,  13,  15,  18,  21,  25,  29,
+    33,  38,  43,  50,  56,  64,  73,  83,  94,  101, 107, 115, 123, 129, 137, 143, 150, 156,
+    163, 169, 175, 182, 188, 194, 200, 206, 212, 218, 224, 231, 237, 242, 249, 254,
+};
+
 const Encoder = struct {
     sys: *ExecBase,
     vb: *VideoBase,
     vpb: *VideoParseBase,
     encoder: *video.VideoEncoder,
-    /// VCODEC_H264 or VCODEC_H265.
+    /// VCODEC_H264, VCODEC_H265 or VCODEC_AV1.
     codec: u32,
     /// What the chip codes to, as GetVideoEncoderInfo says it.
     chip: video.VideoEncInfo = .{},
@@ -146,6 +175,14 @@ const Encoder = struct {
     hevc_pps: vp.hevc.HevcPps = .{},
     hevc_slice: vp.hevc.HevcSliceHeader = .{},
     hevc_marks: vp.hevc.HevcSliceMarks = .{},
+    /// AV1's: the sequence header, the frame header written for the next
+    /// frame and the one of the frame before it - what an inter frame's
+    /// primary reference frame names -, and the marks of the parts the
+    /// chip writes.
+    av1_seq: vp.av1.Av1Sequence = .{},
+    av1_frame: vp.av1.Av1FrameHeader = .{},
+    av1_last: vp.av1.Av1FrameHeader = .{},
+    av1_marks: vp.av1.Av1FrameMarks = .{},
     header: [128]u8 = undefined,
     header_bits: u32 = 0,
     /// A parameter set's RBSP, written or read.
@@ -183,7 +220,7 @@ fn of(encoder: *vcodec.VCodecEncoder) *Encoder {
     return @ptrCast(@alignCast(encoder));
 }
 
-/// The chip's encoder opened for H.264 or H.265, and the stream's
+/// The chip's encoder opened for H.264, H.265 or AV1, and the stream's
 /// headers written or taken from the chip.
 pub fn OpenVEncoder(base: *Base, params: *const vcodec.VEncParams, err: ?*i32) ?*vcodec.VCodecEncoder {
     var code: i32 = vc.VCERR_OK;
@@ -203,6 +240,13 @@ fn intervalOf(params: *const vcodec.VEncParams) u32 {
     if (params.key_interval != 0) return params.key_interval;
     const seconds = @as(u64, interval_seconds) * params.rate_num / params.rate_den;
     return @intCast(@max(1, @min(seconds, most_interval)));
+}
+
+/// The quantiser the chip is told for QP `qp`: the QP, or AV1's qindex
+/// for it - 1 at the least, 0 being the chip's own choice.
+fn quantiserOf(chip_codec: u32, qp: u32) u32 {
+    if (chip_codec == video.VDCODEC_AV1) return @max(1, av1_qindex_of_qp[qp]);
+    return qp;
 }
 
 /// The chip's parameters for the settings, for its codec `chip_codec`
@@ -228,7 +272,7 @@ fn paramsOf(params: *const vcodec.VEncParams, chip_codec: u32) ?video.VideoEncPa
             if (params.qp > 51) return null;
             // 0 is the chip's own choice there: 1 is the finest it is told.
             wanted.rate_control = video.VERC_CQP;
-            wanted.qp_i = @max(1, params.qp);
+            wanted.qp_i = quantiserOf(chip_codec, @max(1, params.qp));
             wanted.qp_p = wanted.qp_i;
         },
         vcodec.VENC_RATE_QUALITY => {
@@ -236,7 +280,7 @@ fn paramsOf(params: *const vcodec.VEncParams, chip_codec: u32) ?video.VideoEncPa
             // 100 is QP 12, 1 is QP 51, as h264.vcodec and hevc.vcodec
             // have it.
             wanted.rate_control = video.VERC_CQP;
-            wanted.qp_i = 51 - (params.quality * 39 + 50) / 100;
+            wanted.qp_i = quantiserOf(chip_codec, 51 - (params.quality * 39 + 50) / 100);
             wanted.qp_p = wanted.qp_i;
         },
         vcodec.VENC_RATE_AVERAGE => {
@@ -254,6 +298,7 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     const chip_codec: u32 = switch (params.codec) {
         vc.VCODEC_H264 => video.VDCODEC_H264,
         vc.VCODEC_H265 => video.VDCODEC_H265,
+        vc.VCODEC_AV1 => video.VDCODEC_AV1,
         else => return failed(code, vc.VCERR_NOCODEC),
     };
     const found = sys.OpenResource(video.VIDEONAME) orelse return failed(code, vc.VCERR_NOCODEC);
@@ -300,10 +345,11 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     enc.own_headers = enc.chip.flags & video.VEINFO_OWN_HEADERS != 0;
     const made = if (enc.own_headers)
         takeHeaders(enc)
-    else if (enc.codec == vc.VCODEC_H265)
-        writeHevcHeaders(enc, params)
-    else
-        writeHeaders(enc, params);
+    else switch (enc.codec) {
+        vc.VCODEC_H265 => writeHevcHeaders(enc, params),
+        vc.VCODEC_AV1 => writeAv1Headers(enc, params),
+        else => writeHeaders(enc, params),
+    };
     if (made != vc.VCERR_OK) {
         close(enc);
         return failed(code, made);
@@ -521,10 +567,64 @@ fn writeHevcHeaders(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
     return makeConfig(enc);
 }
 
-/// The avcC or hvcC made of the parameter sets in `headers`.
+/// AV1's sequence header written from what the chip codes to - Main, its
+/// level, the size it codes at, 64 x 64 superblocks and CDEF, none of
+/// the tools it does not code, no order hints - with the rate as its
+/// timing, a tick a frame, and the colours; made an OBU in `headers`,
+/// and the av1C made of it.
+fn writeAv1Headers(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
+    const info = &enc.chip;
+    if (info.coded_width < enc.width or info.coded_height < enc.height or info.coded_width % 8 != 0 or info.coded_height % 2 != 0)
+        return vc.VCERR_CORRUPT;
+    if (info.bit_depth != 8 and info.bit_depth != 10) return vc.VCERR_CORRUPT;
+    describeColours(enc, params);
+    const seq = &enc.av1_seq;
+    seq.* = .{
+        .seq_profile = @intCast(info.profile),
+        .timing_info_present_flag = true,
+        .num_units_in_display_tick = enc.rate_den,
+        .time_scale = enc.rate_num,
+        .equal_picture_interval = true,
+        .num_ticks_per_picture = 1,
+        .operating_points = 1,
+        .frame_width_bits = bitsFor(info.coded_width - 1),
+        .frame_height_bits = bitsFor(info.coded_height - 1),
+        .max_frame_width = info.coded_width,
+        .max_frame_height = info.coded_height,
+        .seq_force_screen_content_tools = 0,
+        .enable_cdef = true,
+        .bit_depth = info.bit_depth,
+        .color_description_present_flag = true,
+        .color_primaries = enc.primaries,
+        .transfer_characteristics = enc.transfer,
+        .matrix_coefficients = enc.matrix,
+        .color_range = enc.range == 2,
+    };
+    seq.seq_level_idx[0] = @intCast(info.level);
+    const vpb = enc.vpb;
+    var bits: vp.VideoBits = .{ .buffer = &enc.rbsp, .size = headers_room };
+    if (vpb.WriteAv1Sequence(&bits, seq) != vp.VPERR_OK) return vc.VCERR_UNSUPPORTED;
+    var obu: vp.VideoBits = .{ .buffer = &enc.headers, .size = headers_room };
+    if (vpb.WriteObu(&obu, vp.av1.OBU_SEQUENCE_HEADER, 0, 0, &enc.rbsp, bits.bit_pos / 8, 0) != vp.VPERR_OK) return vc.VCERR_UNSUPPORTED;
+    enc.headers_size = obu.bit_pos / 8;
+    return makeConfig(enc);
+}
+
+/// The bits that hold `value`, 1 at the least.
+fn bitsFor(value: u32) u8 {
+    if (value == 0) return 1;
+    return @intCast(32 - @clz(value));
+}
+
+/// The avcC, hvcC or av1C made of the parameter sets or the sequence
+/// header in `headers`.
 fn makeConfig(enc: *Encoder) i32 {
     var record: vp.VideoBits = .{ .buffer = &enc.config, .size = config_room };
-    const kind = if (enc.codec == vc.VCODEC_H265) vp.VPCODEC_HEVC else vp.VPCODEC_H264;
+    const kind = switch (enc.codec) {
+        vc.VCODEC_H265 => vp.VPCODEC_HEVC,
+        vc.VCODEC_AV1 => vp.VPCODEC_AV1,
+        else => vp.VPCODEC_H264,
+    };
     return switch (enc.vpb.WriteVideoConfig(&record, kind, &enc.headers, enc.headers_size)) {
         vp.VPERR_OK => {
             enc.config_size = record.bit_pos / 8;
@@ -599,6 +699,83 @@ fn writeHevcSlice(enc: *Encoder, key: bool) bool {
     if (enc.vpb.WriteHevcSlice(&bits, slice, &enc.hevc_sps, pps, &enc.hevc_marks) != vp.VPERR_OK) return false;
     enc.header_bits = bits.bit_pos;
     return true;
+}
+
+/// The next AV1 frame's OBU up to its tile group: the OBU's header byte -
+/// a frame OBU with its size - then its uncompressed header, a key frame
+/// for a key picture and an inter frame from the frame before it
+/// otherwise, each shown, into slot 0 (a key frame into every slot), at
+/// the size the chip codes at and the film's render size, with the marks
+/// of the parts the chip writes: false where it cannot be written.
+fn writeAv1Frame(enc: *Encoder, key: bool) bool {
+    const info = &enc.chip;
+    const frame = &enc.av1_frame;
+    frame.* = .{
+        .frame_type = if (key) vp.av1.KEY_FRAME else vp.av1.INTER_FRAME,
+        .frame_is_intra = key,
+        .show_frame = true,
+        .error_resilient_mode = key,
+        // LAST_FRAME's slot, whose CDFs the chip starts from.
+        .primary_ref_frame = if (key) vp.av1.PRIMARY_REF_NONE else 0,
+        .refresh_frame_flags = if (key) 0xFF else 0x01,
+        .allow_high_precision_mv = !key,
+        .interpolation_filter = vp.av1.EIGHTTAP,
+        .disable_frame_end_update_cdf = false,
+        .frame_width = info.coded_width,
+        .frame_height = info.coded_height,
+        .upscaled_width = info.coded_width,
+        .render_width = enc.width,
+        .render_height = enc.height,
+        .mi_cols = 2 * ((info.coded_width + 7) >> 3),
+        .mi_rows = 2 * ((info.coded_height + 7) >> 3),
+        .base_q_idx = av1_header_qindex,
+        .tx_mode = vp.av1.TX_MODE_SELECT,
+    };
+    av1Tiles(frame);
+    // obu_type OBU_FRAME, obu_has_size_field.
+    enc.header[0] = @intCast(vp.av1.OBU_FRAME << 3 | 0x02);
+    var bits: vp.VideoBits = .{ .buffer = &enc.header, .size = enc.header.len, .bit_pos = 8 };
+    enc.av1_marks = .{};
+    const primary: ?*const vp.av1.Av1FrameHeader = if (key) null else &enc.av1_last;
+    if (enc.vpb.WriteAv1Frame(&bits, frame, &enc.av1_seq, primary, &enc.av1_marks) != vp.VPERR_OK) return false;
+    enc.header_bits = bits.bit_pos;
+    return true;
+}
+
+/// The uniform layout of the fewest tiles a frame of 64 x 64 superblocks
+/// may have (tile_info, 5.9.15) in `frame`'s fields, from its size in
+/// 4 x 4 units: what its header says before the chip writes its own.
+fn av1Tiles(frame: *vp.av1.Av1FrameHeader) void {
+    const sb_cols = (frame.mi_cols + 15) >> 4;
+    const sb_rows = (frame.mi_rows + 15) >> 4;
+    // A tile 4096 samples across at the most, 4096 x 2304 in all.
+    const cols_log2 = tileLog2(4096 >> 6, sb_cols);
+    const tiles_log2 = @max(cols_log2, tileLog2((4096 * 2304) >> 12, sb_cols * sb_rows));
+    frame.tile_cols_log2 = cols_log2;
+    frame.tile_rows_log2 = tiles_log2 - cols_log2;
+    frame.tile_cols = tileStarts(&frame.mi_col_starts, sb_cols, cols_log2, frame.mi_cols);
+    frame.tile_rows = tileStarts(&frame.mi_row_starts, sb_rows, tiles_log2 - cols_log2, frame.mi_rows);
+}
+
+/// tile_log2: the least k with `size` << k at least `target`.
+fn tileLog2(size: u32, target: u32) u8 {
+    var k: u8 = 0;
+    while ((size << @intCast(k)) < target) k += 1;
+    return k;
+}
+
+/// The starts of 2^`log2` tiles of even size over `count` superblocks,
+/// in 4 x 4 units, `mi_end` after the last: how many tiles they are.
+fn tileStarts(starts: []u32, count: u32, log2: u8, mi_end: u32) u32 {
+    const size = (count + (@as(u32, 1) << @intCast(log2)) - 1) >> @intCast(log2);
+    var tiles: u32 = 0;
+    var start: u32 = 0;
+    while (start < count) : (start += size) {
+        starts[tiles] = start << 4;
+        tiles += 1;
+    }
+    starts[tiles] = mi_end;
+    return tiles;
 }
 
 /// The parameter sets of a chip that writes its own: a black key picture
@@ -703,12 +880,21 @@ pub fn GetVEncoderInfo(_: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.V
     // The chip's largest picture, with the parameter sets that may stay in
     // front of it and a length a unit for its start code.
     const most = @as(u64, enc.chip.largest_packet) + enc.headers_size + 64;
-    const hevc = enc.codec == vc.VCODEC_H265;
+    const profile: u32 = switch (enc.codec) {
+        vc.VCODEC_H265 => enc.hevc_sps.profile_idc,
+        vc.VCODEC_AV1 => enc.av1_seq.seq_profile,
+        else => enc.sps.profile_idc,
+    };
+    const level: u32 = switch (enc.codec) {
+        vc.VCODEC_H265 => enc.hevc_sps.level_idc,
+        vc.VCODEC_AV1 => enc.av1_seq.seq_level_idx[0],
+        else => enc.sps.level_idc,
+    };
     info.* = .{
         .config = &enc.config,
         .config_size = enc.config_size,
-        .profile = if (hevc) enc.hevc_sps.profile_idc else enc.sps.profile_idc,
-        .level = if (hevc) enc.hevc_sps.level_idc else enc.sps.level_idc,
+        .profile = profile,
+        .level = level,
         .max_packet = @intCast(@min(most, 0xFFFF_FFFF)),
         .delay = 0,
         .matrix = enc.matrix,
@@ -748,8 +934,9 @@ fn weave(enc: *Encoder, picture: *const rtg.RtgYuv) ?[*]const u8 {
     return into;
 }
 
-/// A frame fed to the chip - with its slice header where the headers are
-/// written here - or the end of the film told it.
+/// A frame fed to the chip - with its slice header, or AV1's frame
+/// header, where the headers are written here - or the end of the film
+/// told it.
 pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*const vc.VideoFrame) i32 {
     const enc = of(encoder);
     if (enc.ended) return vc.VCERR_END;
@@ -779,16 +966,29 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         // The chip decides, at the period it was given.
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_AUTO;
     } else {
-        const hevc = enc.codec == vc.VCODEC_H265;
-        const written = if (hevc) writeHevcSlice(enc, key) else writeSlice(enc, key);
+        const written = switch (enc.codec) {
+            vc.VCODEC_H265 => writeHevcSlice(enc, key),
+            vc.VCODEC_AV1 => writeAv1Frame(enc, key),
+            else => writeSlice(enc, key),
+        };
         if (!written) return vc.VCERR_CORRUPT;
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY;
         picture.slice = &enc.header;
         picture.slice_bits = enc.header_bits;
-        picture.marks = if (hevc) .{ .hevc = enc.hevc_marks } else .{ .h264 = enc.marks };
+        picture.marks = switch (enc.codec) {
+            vc.VCODEC_H265 => .{ .hevc = enc.hevc_marks },
+            vc.VCODEC_AV1 => .{ .av1 = enc.av1_marks },
+            else => .{ .h264 = enc.marks },
+        };
+        // AV1's sequence header in front of each key frame.
+        if (enc.codec == vc.VCODEC_AV1 and key) {
+            picture.units = &enc.headers;
+            picture.unit_bytes = enc.headers_size;
+        }
     }
     const fed = enc.vb.FeedVideoEncoder(enc.encoder, &picture);
     if (fed != video.VDERR_OK) return chipCode(fed);
+    if (enc.codec == vc.VCODEC_AV1) enc.av1_last = enc.av1_frame;
     enc.fed +%= 1;
     if (key) enc.idr_count +%= 1;
     enc.next_key = false;
@@ -809,8 +1009,9 @@ fn inConfig(enc: *const Encoder, unit: []const u8) bool {
     return true;
 }
 
-/// A chip's packet in Annex B made units after their lengths, in the
-/// encoder's buffer: its size, or null without the memory.
+/// A chip's packet in Annex B made units after their lengths - AV1's
+/// OBUs copied as they are - in the encoder's buffer: its size, or null
+/// without the memory.
 fn repack(enc: *Encoder, units: []const u8) ?u32 {
     // A unit takes at least four bytes with its start code, and its
     // length one more than a start code of three.
@@ -824,6 +1025,10 @@ fn repack(enc: *Encoder, units: []const u8) ?u32 {
         enc.unit_room = room;
     }
     const into = enc.unit.?;
+    if (enc.codec == vc.VCODEC_AV1) {
+        @memcpy(into[0..units.len], units);
+        return @intCast(units.len);
+    }
     var size: usize = 0;
     var each: h264_nal.AnnexB = .{ .data = units };
     while (each.next()) |unit| {

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The encoder on an AMD graphics device: video block 4.0.2's, H.264 and
-//! H.265 on the decoder's unified queue (`codec/_vcn.zig`), its indirect
-//! buffers written by `codec/_vcnenc.zig`. A session of the firmware's
-//! encoder for each encoder opened.
+//! The encoder on an AMD graphics device: video block 4.0.2's, H.264,
+//! H.265 and AV1 on the decoder's unified queue (`codec/_vcn.zig`), its
+//! indirect buffers written by `codec/_vcnenc.zig`. A session of the
+//! firmware's encoder for each encoder opened.
 //!
 //! **Opening** wakes the video block as a decoder's first open does
 //! (`startVcn`, which reads the firmware and notes its version), checks
 //! that the firmware's encoder speaks interface 1.1 or later, takes the
 //! session's memory on the device and begins the session: its size, its
-//! rate control, its latency - one indirect buffer, waited for.
+//! rate control, its latency - one indirect buffer, waited for. An AV1
+//! session's memory holds the default CDF table too, copied in once.
 //!
 //! **Two places for a picture** (`slot_count`), each its own memory on
 //! the device: the picture's planes, as the firmware reads them -
@@ -35,7 +36,11 @@
 //! first_mb_in_slice and slice_qp_delta, H.265's first slice flag,
 //! segment address, SAO flags, slice_qp_delta and loop filter across
 //! slices -; the template it copies the rest from is made here. The
-//! firmware adds the start code and the emulation prevention.
+//! firmware adds the start code and the emulation prevention. AV1's
+//! frame comes as its OBU's header byte and its uncompressed header,
+//! with the places of the parts the firmware writes, and the OBU's
+//! instructions are made here; the firmware writes the OBU's size and
+//! its tile group.
 //!
 //! **H.265** is coded as the firmware's own features allow, by the minor
 //! of its encoder: sample adaptive offsets but at VEPRESET_SPEED, whose
@@ -45,6 +50,15 @@
 //! steers by; dependent slice segments in the picture parameter set
 //! before minor 23, whose slice segment instruction takes the flag with
 //! the address. Main from 8-bit pictures, Main 10 from P010.
+//!
+//! **AV1** is Main (seq_profile 0), 8-bit or 10-bit from P010: one frame
+//! OBU a picture, a key frame or an inter frame referring to the frame
+//! before it, which starts from that frame's CDFs - or from the default
+//! table where it is error resilient - at a base_q_idx from 8 to 255.
+//! It is coded 64 columns at a time across and 16 rows down, but two
+//! rows more where the height is a multiple of 8 alone, in one tile
+//! column up to 4096 across and two past it, with as many tile rows as
+//! keep a tile within 4096 x 2304 samples.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -55,6 +69,7 @@ const base = @import("../video_base.zig");
 const VideoBase = base.VideoBase;
 const vcn = @import("../codec/_vcn.zig");
 const enc = @import("../codec/_vcnenc.zig");
+const av1_cdf = @import("../codec/_av1cdf.zig");
 const encoding = @import("_encoder.zig");
 const opening = @import("../decoder/openvideodecoder.zig");
 
@@ -74,7 +89,8 @@ const least_bitstream: u32 = 256 * 1024;
 
 /// What the encoder takes: H.264 from 128 x 128 to 4096 x 2304, coded
 /// in whole macroblocks; H.265 from 130 x 128, 64 columns at a time
-/// across and 16 rows down, from P010 too.
+/// across and 16 rows down, from P010 too; AV1 likewise from 128 x 128
+/// to 8192 x 4352.
 const h264_limits: types.VideoEncLimits = .{
     .least_width = 128,
     .least_height = 128,
@@ -93,13 +109,25 @@ const h265_limits: types.VideoEncLimits = .{
     .align_height = 16,
     .formats = h264_limits.formats | 1 << types.VEFMT_P010,
 };
+const av1_limits: types.VideoEncLimits = .{
+    .least_width = 128,
+    .least_height = 128,
+    .most_width = 8192,
+    .most_height = 4352,
+    .align_width = 64,
+    .align_height = 16,
+    .formats = h265_limits.formats,
+};
 
 /// The codecs the encoder takes.
-const offered = types.VDCODEC_H264 | types.VDCODEC_H265;
+const offered = types.VDCODEC_H264 | types.VDCODEC_H265 | types.VDCODEC_AV1;
 
-/// The quantisers of I and P pictures without any asked for.
+/// The quantisers of I and P pictures without any asked for; AV1's
+/// qindexes, whose steps are about those of QP 22 and 24.
 const default_qp_i: u32 = 22;
 const default_qp_p: u32 = 24;
+const default_qindex_i: u32 = 56;
+const default_qindex_p: u32 = 73;
 
 /// A place for a picture.
 const Slot = struct {
@@ -132,9 +160,11 @@ pub const Vcn = struct {
     params: types.VideoEncParams,
     setup: enc.Setup,
     encoder_info: types.VideoEncInfo,
-    /// The session's own buffer and its context buffer.
+    /// The session's own buffer, its context buffer, and AV1's default
+    /// CDF table.
     session: amdgpu.GPUMemory = .{},
     context: amdgpu.GPUMemory = .{},
+    cdf: amdgpu.GPUMemory = .{},
     slots: [slot_count]Slot = @splat(.{}),
     packets: [packet_count]Packet = @splat(.{}),
     /// A picture's input: the rows `pitch` bytes apart, the colour plane
@@ -179,6 +209,7 @@ pub const Vcn = struct {
         if (limits) |into| switch (codec) {
             types.VDCODEC_H264 => into.* = h264_limits,
             types.VDCODEC_H265 => into.* = h265_limits,
+            types.VDCODEC_AV1 => into.* = av1_limits,
             else => {},
         };
         return offered;
@@ -211,10 +242,14 @@ pub const Vcn = struct {
             s.close();
             return error.NoEngine;
         }
+        const name: [*:0]const u8 = switch (setup.codec) {
+            .h264 => "H.264",
+            .hevc => "H.265",
+            .av1 => "AV1",
+        };
         exec.kprintf(sys, "%s: the AMD video encoder began a %u x %u stream, %s profile %u level %u, %u bits, interface %x\n", .{
-            types.VIDEONAME,                                                    params.width,  params.height,
-            @as([*:0]const u8, if (setup.codec == .h264) "H.264" else "H.265"), setup.profile, setup.level,
-            setup.bit_depth,                                                    interface,
+            types.VIDEONAME, params.width, params.height,   name,
+            setup.profile,   setup.level,  setup.bit_depth, interface,
         });
         return s;
     }
@@ -230,28 +265,27 @@ pub const Vcn = struct {
         if (slot.busy) return types.VDERR_FULL;
         if (!planesFit(&s.params, picture)) return types.VDERR_UNSUPPORTED;
 
-        // What the picture is, from its slice header.
+        // What the picture is, from its slice header or its frame's.
         const bits = picture.slice orelse return types.VDERR_UNSUPPORTED;
         const bit_count = picture.slice_bits;
         const bytes = bits[0 .. (bit_count + 7) / 8];
-        const made = switch (s.setup.codec) {
-            .h264 => enc.h264Template(bytes, bit_count, picture.marks.h264),
-            .hevc => enc.hevcTemplate(bytes, bit_count, picture.marks.hevc, s.setup.sao, s.setup.dependent_slices),
-        };
-        const template = made catch |why| return switch (why) {
-            error.Marks => types.VDERR_CORRUPT,
-            error.TooLong => types.VDERR_UNSUPPORTED,
-        };
         const found = switch (s.setup.codec) {
             .h264 => enc.h264SliceKind(bytes, bit_count, picture.marks.h264),
             .hevc => enc.hevcSliceKind(bytes, bit_count, picture.marks.hevc),
+            .av1 => enc.av1FrameKind(bytes, bit_count),
         };
         const kind = found orelse return types.VDERR_UNSUPPORTED;
+        var template: enc.Template = undefined;
+        var obu: enc.ObuTemplate = undefined;
+        makeHeader(&s.setup, bytes, bit_count, &picture.marks, kind.intra, &template, &obu) catch |why| return switch (why) {
+            error.Marks => types.VDERR_CORRUPT,
+            error.TooLong => types.VDERR_UNSUPPORTED,
+        };
         if (picture.kind == types.VEPIC_KEY and !kind.idr) return types.VDERR_CORRUPT;
         if (picture.kind == types.VEPIC_NOT_KEY and kind.idr) return types.VDERR_CORRUPT;
         // An IDR picture is intra: a P picture needs a reference before it.
         if (!kind.intra and s.ref_index == enc.NO_PICTURE) return types.VDERR_CORRUPT;
-        if (s.params.rate_control == types.VERC_CQP and picture.qp > enc.most_qp) return types.VDERR_UNSUPPORTED;
+        if (s.params.rate_control == types.VERC_CQP and picture.qp > s.setup.max_qp) return types.VDERR_UNSUPPORTED;
 
         // The units to go in front of it.
         if (picture.unit_bytes != 0) {
@@ -267,7 +301,10 @@ pub const Vcn = struct {
         }
 
         var wanted: enc.Quantisers = .{ .i = s.setup.qp_i, .p = s.setup.qp_p };
-        if (s.params.rate_control == types.VERC_CQP and picture.qp != 0) wanted = .{ .i = picture.qp, .p = picture.qp };
+        if (s.params.rate_control == types.VERC_CQP and picture.qp != 0) {
+            const qp = @max(picture.qp, s.setup.min_qp);
+            wanted = .{ .i = qp, .p = qp };
+        }
         const changed = wanted.i != s.quantisers.i or wanted.p != s.quantisers.p;
         s.quantisers = wanted;
 
@@ -296,7 +333,9 @@ pub const Vcn = struct {
             .bitstream_bytes = s.bitstream_bytes,
             .feedback = slot.control.device + feedback_at,
             .quantisers = if (changed) wanted else null,
-            .template = &template,
+            .template = if (s.setup.codec == .av1) null else &template,
+            .obu = if (s.setup.codec == .av1) &obu else null,
+            .default_cdf = kind.default_cdf,
         };
         const words = enc.encodeBuffer(&s.ib, &s.setup, &told);
         vcn.fillDevice(slot.control.cpu + feedback_at, 64, 0);
@@ -433,6 +472,11 @@ pub const Vcn = struct {
         if (!gpu.AllocGPUMemory(setup.context.bytes, 4096, &s.context)) return false;
         s.setup.session = s.session.device;
         s.setup.context.address = s.context.device;
+        if (setup.codec == .av1) {
+            if (!gpu.AllocGPUMemory(enc.av1_cdf_table_bytes, 4096, &s.cdf)) return false;
+            vcn.copyToDevice(s.cdf.cpu, av1_cdf.table);
+            s.setup.cdf_table = s.cdf.device;
+        }
         for (&s.slots) |*slot| {
             if (!gpu.AllocGPUMemory(control_bytes, 4096, &slot.control)) return false;
             if (!gpu.AllocGPUMemory(s.input_bytes, 4096, &slot.input)) return false;
@@ -468,7 +512,7 @@ pub const Vcn = struct {
 
     fn freeDevice(s: *Vcn) void {
         const gpu = s.vb.vcn.gpu orelse return;
-        for ([_]*amdgpu.GPUMemory{ &s.session, &s.context }) |piece| {
+        for ([_]*amdgpu.GPUMemory{ &s.session, &s.context, &s.cdf }) |piece| {
             if (piece.bytes != 0) gpu.FreeGPUMemory(piece);
         }
         for (&s.slots) |*slot| {
@@ -566,6 +610,17 @@ fn alignUp(value: u32, to: u32) u32 {
     return (value + to - 1) / to * to;
 }
 
+/// The picture's header as the firmware takes it, for `setup`'s codec:
+/// H.264's or H.265's slice header's template into `template`, AV1's
+/// frame OBU's instructions into `obu`.
+fn makeHeader(setup: *const enc.Setup, bytes: []const u8, bit_count: u32, marks: *const types.VideoEncMarks, intra: bool, template: *enc.Template, obu: *enc.ObuTemplate) enc.TemplateError!void {
+    switch (setup.codec) {
+        .h264 => template.* = try enc.h264Template(bytes, bit_count, marks.h264),
+        .hevc => template.* = try enc.hevcTemplate(bytes, bit_count, marks.hevc, setup.sao, setup.dependent_slices),
+        .av1 => obu.* = try enc.av1Template(bytes, bit_count, marks.av1, intra),
+    }
+}
+
 /// Whether `picture` has the planes the encoder's format has, each with
 /// a pitch that holds a row.
 fn planesFit(params: *const types.VideoEncParams, picture: *const types.VideoEncPicture) bool {
@@ -587,13 +642,16 @@ fn planesFit(params: *const types.VideoEncParams, picture: *const types.VideoEnc
 /// firmware whose encoder's minor is `minor`: null where it does not
 /// code the codec, the profile or the level asked for, or no level holds
 /// the size and the rate. H.264 is main profile unless asked; H.265
-/// Main, or Main 10 from P010 - the only one it is from.
+/// Main, or Main 10 from P010 - the only one it is from; AV1 Main, its
+/// qindexes raised to the least the chip codes at.
 pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
     const codec: enc.Codec = switch (params.codec) {
         types.VDCODEC_H264 => .h264,
         types.VDCODEC_H265 => .hevc,
+        types.VDCODEC_AV1 => .av1,
         else => return null,
     };
+    const av1 = codec == .av1;
     const deep = params.format == types.VEFMT_P010;
     const profile: u32 = switch (codec) {
         .h264 => switch (params.profile) {
@@ -607,11 +665,13 @@ pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
             2 => if (deep) 2 else return null,
             else => return null,
         },
+        // Main, seq_profile 0, for 8 bits and 10 alike.
+        .av1 => if (params.profile == 0) 0 else return null,
     };
     if (deep and codec == .h264) return null;
     const bit_depth: u32 = if (deep) 10 else 8;
-    const coded_width = alignUp(params.width, if (codec == .hevc) 64 else 16);
-    const coded_height = alignUp(params.height, 16);
+    const coded_width = alignUp(params.width, if (codec == .h264) 16 else 64);
+    const coded_height = if (av1) enc.av1CodedHeight(params.height) else alignUp(params.height, 16);
     var setup: enc.Setup = .{
         .codec = codec,
         .bit_depth = bit_depth,
@@ -623,11 +683,17 @@ pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
         .cabac = profile != 66,
         .rate_num = params.rate_num,
         .rate_den = params.rate_den,
-        .qp_i = if (params.qp_i != 0) params.qp_i else default_qp_i,
-        .qp_p = if (params.qp_p != 0) params.qp_p else default_qp_p,
+        .qp_i = if (params.qp_i != 0) params.qp_i else if (av1) default_qindex_i else default_qp_i,
+        .qp_p = if (params.qp_p != 0) params.qp_p else if (av1) default_qindex_p else default_qp_p,
         .preset = params.preset,
         .context = enc.contextFor(codec, coded_width, coded_height, bit_depth),
     };
+    if (av1) {
+        setup.min_qp = enc.av1_least_qindex;
+        setup.max_qp = enc.av1_most_qindex;
+        setup.qp_i = @max(setup.qp_i, setup.min_qp);
+        setup.qp_p = @max(setup.qp_p, setup.min_qp);
+    }
     // Without a rate to keep to, the rate control's values are nominal.
     switch (params.rate_control) {
         types.VERC_ABR => {
@@ -680,6 +746,16 @@ pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
             setup.cu_qp_delta = features.cu_qp_delta;
             setup.dependent_slices = features.dependent_slices;
         },
+        .av1 => {
+            const lowest = enc.av1Level(coded_width, coded_height, params.rate_num, params.rate_den, peak) orelse return null;
+            if (params.level == 0) {
+                setup.level = lowest;
+            } else {
+                if (params.level < lowest or params.level > enc.most_av1_level or !enc.isAv1Level(params.level)) return null;
+                setup.level = params.level;
+            }
+            setup.tiles = enc.av1Tiles(coded_width, coded_height);
+        },
     }
     // YUV goes in as it is; RGB is turned into it, full range in, video
     // range out unless asked otherwise.
@@ -706,7 +782,8 @@ pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
 /// picture parameter set the firmware codes against - init QP 26, no
 /// chroma offset, deblocking on with no offsets, CABAC's first tables;
 /// H.264's without 8x8 transforms, H.265's coding as the setup has it,
-/// its blocks the firmware's - one reference picture.
+/// its blocks the firmware's - one reference picture. AV1 has its
+/// profile, level, size, depth and reference alone.
 pub fn infoOf(setup: *const enc.Setup, params: *const types.VideoEncParams) types.VideoEncInfo {
     var info: types.VideoEncInfo = .{
         .profile = setup.profile,
@@ -743,6 +820,7 @@ pub fn infoOf(setup: *const enc.Setup, params: *const types.VideoEncParams) type
             info.depth_inter = enc.hevc_transform_depth;
             info.depth_intra = enc.hevc_transform_depth;
         },
+        .av1 => info.init_qp = 0,
     }
     return info;
 }
@@ -895,7 +973,54 @@ test "an H.265 session set up: profile, level, coding, colour" {
     try testing.expect(setupOf(&params, 24) == null);
     params.level = 150;
     try testing.expectEqual(@as(u32, 150), setupOf(&params, 24).?.level);
-    params = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080 };
+    params = .{ .codec = types.VDCODEC_VP9, .width = 1920, .height = 1080 };
+    try testing.expect(setupOf(&params, 24) == null);
+}
+
+test "an AV1 session set up: profile, level, size, qindexes, tiles" {
+    // 1080p at 30, constant quantisers: Main, coded 1920 x 1082
+    // (radeon_vcn_enc.c:904-911), level 4.0, the qindexes of QP 22 and
+    // 24, kept within 8 and 255 (ac_video.c:561-564), one tile.
+    var params: types.VideoEncParams = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080 };
+    var setup = setupOf(&params, 24).?;
+    try testing.expectEqual(enc.Codec.av1, setup.codec);
+    try testing.expectEqual(@as(u32, 0), setup.profile);
+    try testing.expectEqual(@as(u32, 8), setup.level);
+    try testing.expectEqual(@as(u32, 1920), setup.coded_width);
+    try testing.expectEqual(@as(u32, 1082), setup.coded_height);
+    try testing.expectEqual(@as(u32, 56), setup.qp_i);
+    try testing.expectEqual(@as(u32, 73), setup.qp_p);
+    try testing.expectEqual(@as(u32, 8), setup.min_qp);
+    try testing.expectEqual(@as(u32, 255), setup.max_qp);
+    try testing.expectEqual(@as(u32, 1), setup.tiles);
+    try testing.expectEqual(@as(u32, 947200), setup.context.intermediate_bytes);
+    const info = infoOf(&setup, &params);
+    try testing.expectEqual(@as(u32, 0), info.flags);
+    try testing.expectEqual(@as(i32, 0), info.init_qp);
+    try testing.expectEqual(@as(u32, 1082), info.coded_height);
+
+    // A qindex below the chip's least is raised to it; P010 is 10 bits;
+    // past 4096 across, two tile columns; a level asked for.
+    params = .{ .codec = types.VDCODEC_AV1, .width = 1280, .height = 720, .qp_i = 2, .qp_p = 200 };
+    setup = setupOf(&params, 24).?;
+    try testing.expectEqual(@as(u32, 8), setup.qp_i);
+    try testing.expectEqual(@as(u32, 200), setup.qp_p);
+    try testing.expectEqual(@as(u32, 720), setup.coded_height);
+    params = .{ .codec = types.VDCODEC_AV1, .width = 3840, .height = 2160, .format = types.VEFMT_P010 };
+    setup = setupOf(&params, 24).?;
+    try testing.expectEqual(@as(u32, 10), setup.bit_depth);
+    try testing.expectEqual(@as(u32, 12), setup.level);
+    try testing.expectEqual(enc.COLOR_PACKING_P010, setup.packing);
+    params = .{ .codec = types.VDCODEC_AV1, .width = 5120, .height = 1440 };
+    setup = setupOf(&params, 24).?;
+    try testing.expectEqual(@as(u32, 2), setup.tiles);
+    params = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080, .level = 9 };
+    try testing.expectEqual(@as(u32, 9), setupOf(&params, 24).?.level);
+    params.level = 4;
+    try testing.expect(setupOf(&params, 24) == null);
+    params.level = 2;
+    try testing.expect(setupOf(&params, 24) == null);
+    params = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080, .profile = 1 };
     try testing.expect(setupOf(&params, 24) == null);
 }
 

@@ -35,7 +35,10 @@ const Backend = encoding.Backend;
 /// parameter set that says otherwise makes a stream a decoder reads
 /// wrong. The VideoCore's firmware writes its own (VEINFO_OWN_HEADERS):
 /// what a header the caller writes would say is 0 there, and its
-/// parameter sets come with each key picture's packet.
+/// parameter sets come with each key picture's packet. For AV1 the
+/// profile and level are seq_profile and seq_level_idx, and the parts
+/// of a frame header that depend on the coding are the chip's: the
+/// rest is 0.
 ///
 /// CONTEXT:
 /// - Waits: no. - Interrupts: no.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! VideoEnc: pictures encoded by the chip's encoder into an H.264 or
-//! H.265 file, timed and checked. Built against the SDK only.
+//! VideoEnc: pictures encoded by the chip's encoder into an H.264, H.265
+//! or AV1 file, timed and checked. Built against the SDK only.
 //!
 //!   VideoEnc TO/A,FROM/K,WIDTH/K/N,HEIGHT/K/N,FRAMES/K/N,RATE/K/N,FORMAT/K,
 //!            QP/K/N,BITRATE/K/N,CBR/S,GOP/K/N,PROFILE/K/N,LEVEL/K/N,
@@ -8,10 +8,11 @@
 //!
 //! The pictures go to video.resource's encoder one at a time, and the
 //! packets it hands out into TO as they come: a stream in Annex B form
-//! of the CODEC asked for - H264 (the default) or H265 - which
-//! `ffprobe TO` and `ffmpeg -xerror -i TO -f null -` read on the PC. A
-//! machine whose chip does not encode it is told so, and nothing is
-//! written.
+//! of the CODEC asked for - H264 (the default) or H265 - or AV1's OBUs,
+//! each temporal unit after a temporal delimiter (the low overhead
+//! format, `-f obu`), which `ffprobe TO` and `ffmpeg -xerror -i TO -f
+//! null -` read on the PC. A machine whose chip does not encode it is
+//! told so, and nothing is written.
 //!
 //! The pictures are made here - WIDTH x HEIGHT (1280 x 720 unless given),
 //! FRAMES of them (300), RATE a second (30): eight colour bars moving
@@ -19,22 +20,26 @@
 //! and of colour down that changes with each picture. FORMAT says how
 //! they are laid out for the encoder: NV12 (the default), I420, BGRA,
 //! RGBA, or P010 - NV12's planes in 16 bits a sample, the pictures'
-//! 8-bit samples at the top, which H.265 codes as Main 10. FROM takes
+//! 8-bit samples at the top, which H.265 codes as Main 10 and AV1 in 10
+//! bits. FROM takes
 //! them from a film instead - its pictures as videocodec.library decodes
 //! them, at the film's size and rate, FRAMES of them at the most; a
 //! film's 10-bit pictures go in as P010, and FORMAT P010 has its 8-bit
 //! ones go in so too.
 //!
 //! The encoder codes at a quantiser (QP for every picture, or its own
-//! two), or at BITRATE kilobits a second on average - a constant rate
-//! with CBR - with a key picture every GOP pictures (two seconds'
-//! worth), the PROFILE and LEVEL asked for (H.264's numbers: 66, 77,
-//! 100; 31, 40, 51, ...; H.265's: 1 Main, 2 Main 10; 93, 120, 153, ...)
-//! and PRESET 0 (speed) to 3 (quality). The headers are written here
-//! with videoparse.library from what GetVideoEncoderInfo says: the
-//! parameter sets in front of each key picture (H.265's video parameter
-//! set first), each picture's slice header. Every picture is a
-//! reference: an IDR picture each GOP, P pictures between. A chip
+//! two; AV1's a qindex, 8 to 255), or at BITRATE kilobits a second on
+//! average - a constant rate with CBR - with a key picture every GOP
+//! pictures (two seconds' worth), the PROFILE and LEVEL asked for
+//! (H.264's numbers: 66, 77, 100; 31, 40, 51, ...; H.265's: 1 Main, 2
+//! Main 10; 93, 120, 153, ...; AV1's: 0 Main; seq_level_idx 8 for 4.0,
+//! 12 for 5.0, ...) and PRESET 0 (speed) to 3 (quality). The headers are
+//! written here with videoparse.library from what GetVideoEncoderInfo
+//! says: the parameter sets in front of each key picture (H.265's video
+//! parameter set first), each picture's slice header; AV1's sequence
+//! header in front of each key frame, each frame's header. Every picture
+//! is a reference: an IDR picture each GOP, P pictures between - AV1's
+//! key frames, and inter frames each from the frame before it. A chip
 //! that writes its own headers (the VideoCore's firmware) is fed the
 //! pictures alone, its key pictures every GOP pictures by its own count,
 //! and its packets carry the parameter sets.
@@ -57,6 +62,7 @@ const video = sdk.resources.video;
 const videoparse = sdk.videoparse;
 const h264 = videoparse.h264;
 const hevc = videoparse.hevc;
+const av1 = videoparse.av1;
 const videocodec = sdk.videocodec;
 const rtg = sdk.rtg;
 const TagItem = sdk.utility.TagItem;
@@ -70,7 +76,7 @@ const WatchdogBase = sdk.interface.watchdog.WatchdogBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "VideoEnc";
-const VERSION_STRING = "\x00$VER: VideoEnc 1.2 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: VideoEnc 1.3 (11.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "TO/A,FROM/K,WIDTH/K/N,HEIGHT/K/N,FRAMES/K/N,RATE/K/N,FORMAT/K,QP/K/N,BITRATE/K/N,CBR/S,GOP/K/N,PROFILE/K/N,LEVEL/K/N,PRESET/K/N,GRADIENT/S,WATCHDOG/K/N,CODEC/K";
@@ -104,6 +110,11 @@ const listed_packets = 8;
 const log2_frame_num = 8;
 const log2_poc_lsb = 8;
 
+/// The qindex of AV1's frame headers before the encoder writes its own
+/// quantisers: any but 0, which would make the frame lossless and leave
+/// out the parts it writes.
+const av1_header_qindex = 128;
+
 /// What is encoded, its headers and what came out.
 const State = struct {
     sys: *ExecBase,
@@ -113,7 +124,7 @@ const State = struct {
     encoder: ?*video.VideoEncoder = null,
     file: ?*dos.FileHandle = null,
     info: video.VideoEncInfo = .{},
-    /// VDCODEC_H264 or VDCODEC_H265.
+    /// VDCODEC_H264, VDCODEC_H265 or VDCODEC_AV1.
     codec: u32 = video.VDCODEC_H264,
     width: u32 = 0,
     height: u32 = 0,
@@ -130,10 +141,17 @@ const State = struct {
     hevc_sps: hevc.HevcSps = .{},
     hevc_pps: hevc.HevcPps = .{},
     hevc_slice: hevc.HevcSliceHeader = .{},
+    /// AV1's sequence header, the frame header written last - the next
+    /// inter frame's primary reference frame - and the next one.
+    av1_seq: av1.Av1Sequence = .{},
+    av1_frame: av1.Av1FrameHeader = .{},
+    av1_last: av1.Av1FrameHeader = .{},
     /// The parameter sets as NAL units after start codes, given with each
-    /// key picture.
+    /// key picture; AV1's temporal delimiter (`delimiter_bytes`, given
+    /// with every frame) and sequence header OBU.
     units: [384]u8 = undefined,
     unit_bytes: u32 = 0,
+    delimiter_bytes: u32 = 0,
     /// A parameter set's RBSP on its way.
     rbsp: [256]u8 = undefined,
     /// The picture's slice NAL unit up to its data: its header, then the
@@ -378,7 +396,11 @@ fn sampleAt(row: [*]const u8, x: usize, wide: bool) u16 {
 
 /// The parameter sets for the codec: false where they cannot be written.
 fn makeHeaders(s: *State) bool {
-    return if (s.codec == video.VDCODEC_H265) makeHevcHeaders(s) else makeH264Headers(s);
+    return switch (s.codec) {
+        video.VDCODEC_H265 => makeHevcHeaders(s),
+        video.VDCODEC_AV1 => makeAv1Headers(s),
+        else => makeH264Headers(s),
+    };
 }
 
 /// The sequence and picture parameter sets made from what the encoder
@@ -528,9 +550,138 @@ fn makeHevcHeaders(s: *State) bool {
     return true;
 }
 
-/// The slice NAL unit for the codec: false where it cannot be written.
+/// AV1's temporal delimiter and sequence header made from what the
+/// encoder codes to - its profile, level, size and bits, 64 x 64
+/// superblocks and CDEF, none of the tools it does not code, no order
+/// hints - and written as OBUs: false where they cannot be.
+fn makeAv1Headers(s: *State) bool {
+    const info = &s.info;
+    const seq = &s.av1_seq;
+    seq.* = .{
+        .seq_profile = @intCast(info.profile),
+        .timing_info_present_flag = true,
+        .num_units_in_display_tick = s.rate_den,
+        .time_scale = s.rate_num,
+        .equal_picture_interval = true,
+        .num_ticks_per_picture = 1,
+        .operating_points = 1,
+        .frame_width_bits = bitsFor(info.coded_width - 1),
+        .frame_height_bits = bitsFor(info.coded_height - 1),
+        .max_frame_width = info.coded_width,
+        .max_frame_height = info.coded_height,
+        .seq_force_screen_content_tools = 0,
+        .enable_cdef = true,
+        .bit_depth = info.bit_depth,
+        .color_description_present_flag = s.colour,
+        .color_primaries = if (s.colour) 1 else 2,
+        .transfer_characteristics = if (s.colour) 1 else 2,
+        .matrix_coefficients = if (s.colour) 1 else 2,
+    };
+    seq.seq_level_idx[0] = @intCast(info.level);
+    var out: videoparse.VideoBits = .{ .buffer = &s.units, .size = s.units.len };
+    if (s.vpb.WriteVideoDelimiter(&out, videoparse.VPCODEC_AV1, 0, 0) != videoparse.VPERR_OK) return false;
+    s.delimiter_bytes = out.bit_pos / 8;
+    var payload: videoparse.VideoBits = .{ .buffer = &s.rbsp, .size = s.rbsp.len };
+    if (s.vpb.WriteAv1Sequence(&payload, seq) != videoparse.VPERR_OK) return false;
+    if (s.vpb.WriteObu(&out, av1.OBU_SEQUENCE_HEADER, 0, 0, &s.rbsp, payload.bit_pos / 8, 0) != videoparse.VPERR_OK) return false;
+    s.unit_bytes = out.bit_pos / 8;
+    return true;
+}
+
+/// The bits that hold `value`, 1 at the least.
+fn bitsFor(value: u32) u8 {
+    if (value == 0) return 1;
+    return @intCast(32 - @clz(value));
+}
+
+/// The slice NAL unit for the codec, or AV1's frame header: false where
+/// it cannot be written.
 fn makeSlice(s: *State, place: u32) bool {
-    return if (s.codec == video.VDCODEC_H265) makeHevcSlice(s, place) else makeH264Slice(s, place);
+    return switch (s.codec) {
+        video.VDCODEC_H265 => makeHevcSlice(s, place),
+        video.VDCODEC_AV1 => makeAv1Frame(s, place),
+        else => makeH264Slice(s, place),
+    };
+}
+
+/// The OBU of frame `place` of its GOP up to its tile group: the OBU's
+/// header byte - a frame OBU with its size - and its uncompressed
+/// header, a key frame for the first, into every reference slot, an
+/// inter frame from the frame before it after, into slot 0, each shown
+/// at the size it is coded at and the pictures' render size; with the
+/// marks of the parts the encoder writes: false where it cannot be.
+fn makeAv1Frame(s: *State, place: u32) bool {
+    const key = place == 0;
+    const info = &s.info;
+    const frame = &s.av1_frame;
+    frame.* = .{
+        .frame_type = if (key) av1.KEY_FRAME else av1.INTER_FRAME,
+        .frame_is_intra = key,
+        .show_frame = true,
+        .error_resilient_mode = key,
+        // LAST_FRAME's slot, whose CDFs the encoder starts from.
+        .primary_ref_frame = if (key) av1.PRIMARY_REF_NONE else 0,
+        .refresh_frame_flags = if (key) 0xFF else 0x01,
+        .allow_high_precision_mv = !key,
+        .interpolation_filter = av1.EIGHTTAP,
+        .disable_frame_end_update_cdf = false,
+        .frame_width = info.coded_width,
+        .frame_height = info.coded_height,
+        .upscaled_width = info.coded_width,
+        .render_width = s.width,
+        .render_height = s.height,
+        .mi_cols = 2 * ((info.coded_width + 7) >> 3),
+        .mi_rows = 2 * ((info.coded_height + 7) >> 3),
+        .base_q_idx = av1_header_qindex,
+        .tx_mode = av1.TX_MODE_SELECT,
+    };
+    av1Tiles(frame);
+    // obu_type OBU_FRAME, obu_has_size_field.
+    s.header[0] = @intCast(av1.OBU_FRAME << 3 | 0x02);
+    var bits: videoparse.VideoBits = .{ .buffer = &s.header, .size = s.header.len, .bit_pos = 8 };
+    var marks: av1.Av1FrameMarks = .{};
+    const primary: ?*const av1.Av1FrameHeader = if (key) null else &s.av1_last;
+    if (s.vpb.WriteAv1Frame(&bits, frame, &s.av1_seq, primary, &marks) != videoparse.VPERR_OK) return false;
+    s.av1_last = frame.*;
+    s.marks = .{ .av1 = marks };
+    s.header_bits = bits.bit_pos;
+    return true;
+}
+
+/// The uniform layout of the fewest tiles a frame of 64 x 64 superblocks
+/// may have (tile_info, 5.9.15) in `frame`'s fields, from its size in
+/// 4 x 4 units: what its header says before the encoder writes its own.
+fn av1Tiles(frame: *av1.Av1FrameHeader) void {
+    const sb_cols = (frame.mi_cols + 15) >> 4;
+    const sb_rows = (frame.mi_rows + 15) >> 4;
+    // A tile 4096 samples across at the most, 4096 x 2304 in all.
+    const cols_log2 = tileLog2(4096 >> 6, sb_cols);
+    const tiles_log2 = @max(cols_log2, tileLog2((4096 * 2304) >> 12, sb_cols * sb_rows));
+    frame.tile_cols_log2 = cols_log2;
+    frame.tile_rows_log2 = tiles_log2 - cols_log2;
+    frame.tile_cols = tileStarts(&frame.mi_col_starts, sb_cols, cols_log2, frame.mi_cols);
+    frame.tile_rows = tileStarts(&frame.mi_row_starts, sb_rows, tiles_log2 - cols_log2, frame.mi_rows);
+}
+
+/// tile_log2: the least k with `size` << k at least `target`.
+fn tileLog2(size: u32, target: u32) u8 {
+    var k: u8 = 0;
+    while ((size << @intCast(k)) < target) k += 1;
+    return k;
+}
+
+/// The starts of 2^`log2` tiles of even size over `count` superblocks,
+/// in 4 x 4 units, `mi_end` after the last: how many tiles they are.
+fn tileStarts(starts: []u32, count: u32, log2: u8, mi_end: u32) u32 {
+    const size = (count + (@as(u32, 1) << @intCast(log2)) - 1) >> @intCast(log2);
+    var tiles: u32 = 0;
+    var start: u32 = 0;
+    while (start < count) : (start += size) {
+        starts[tiles] = start << 4;
+        tiles += 1;
+    }
+    starts[tiles] = mi_end;
+    return tiles;
 }
 
 /// The H.265 slice segment NAL unit of picture `place` of its GOP, up to
@@ -690,13 +841,17 @@ fn encodePicture(s: *State, given_planes: [3]?[*]const u8, given_pitches: [3]u32
         return if (got == video.VDERR_NEED_DATA) video.VDERR_OK else got;
     }
     if (!makeSlice(s, place)) return video.VDERR_UNSUPPORTED;
+    // The parameter sets in front of a key picture; AV1's temporal
+    // delimiter in front of every frame, its sequence header too in front
+    // of a key frame.
+    const unit_bytes = if (key) s.unit_bytes else s.delimiter_bytes;
     const picture: video.VideoEncPicture = .{
         .planes = planes,
         .pitches = pitches,
         .time = @as(u64, number) * 1_000_000 * s.rate_den / s.rate_num,
         .kind = if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY,
-        .units = if (key) &s.units else null,
-        .unit_bytes = if (key) s.unit_bytes else 0,
+        .units = if (unit_bytes != 0) &s.units else null,
+        .unit_bytes = unit_bytes,
         .slice = &s.header,
         .slice_bits = s.header_bits,
         .marks = s.marks,
@@ -741,7 +896,11 @@ fn formatName(format: u32) [*:0]const u8 {
 }
 
 fn codecName(codec: u32) [*:0]const u8 {
-    return if (codec == video.VDCODEC_H265) "H.265" else "H.264";
+    return switch (codec) {
+        video.VDCODEC_H265 => "H.265",
+        video.VDCODEC_AV1 => "AV1",
+        else => "H.264",
+    };
 }
 
 /// Whether `name` is `word`, the letters' case aside.
@@ -756,6 +915,7 @@ fn sameWord(name: [*:0]const u8, word: []const u8) bool {
 fn codecOf(name: [*:0]const u8) u32 {
     if (sameWord(name, "h264") or sameWord(name, "avc")) return video.VDCODEC_H264;
     if (sameWord(name, "h265") or sameWord(name, "hevc")) return video.VDCODEC_H265;
+    if (sameWord(name, "av1")) return video.VDCODEC_AV1;
     return 0;
 }
 
@@ -881,7 +1041,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (argv[arg_codec] != 0) {
         codec = codecOf(@ptrFromInt(argv[arg_codec]));
         if (codec == 0) {
-            _ = Printf(dl, "CODEC is H264 or H265\n", .{});
+            _ = Printf(dl, "CODEC is H264, H265 or AV1\n", .{});
             return dos.RETURN_ERROR;
         }
     }
@@ -998,7 +1158,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             s.rate_num = 25;
             s.rate_den = 1;
         }
-        _ = Printf(dl, "%s: %u x %u, %u/%u pictures a second, %u pictures\n", .{ name, frame.width, frame.height, s.rate_num, s.rate_den, info.frames });
+        _ = Printf(dl, "%s: %u x %u, %u/%u pictures a second, %u pictures\n", .{ name, s.width, s.height, s.rate_num, s.rate_den, info.frames });
         if (argv[arg_frames] == 0 and info.frames != 0) frames = info.frames;
         if (argv[arg_frames] == 0 and info.frames == 0) frames = 0xFFFF_FFFF;
     } else {
@@ -1059,9 +1219,11 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return dos.RETURN_FAIL;
     }
     const info = &s.info;
-    const coding: [*:0]const u8 = if (codec == video.VDCODEC_H265)
-        (if (info.flags & video.VEINFO_SAO != 0) "SAO" else "no SAO")
-    else if (info.flags & video.VEINFO_CABAC != 0) "CABAC" else "CAVLC";
+    const coding: [*:0]const u8 = switch (codec) {
+        video.VDCODEC_H265 => if (info.flags & video.VEINFO_SAO != 0) "SAO" else "no SAO",
+        video.VDCODEC_AV1 => "CDEF",
+        else => if (info.flags & video.VEINFO_CABAC != 0) "CABAC" else "CAVLC",
+    };
     _ = Printf(dl, "%u x %u (coded %u x %u), %s, %s profile %u, level %u, %u bits, %s, a key picture every %u, %u bytes a packet at the most\n", .{
         s.width,                   s.height,         info.coded_width, info.coded_height,
         formatName(params.format), codecName(codec), info.profile,     info.level,

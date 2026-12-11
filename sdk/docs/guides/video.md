@@ -20,8 +20,8 @@ holds what the software encoders weigh their choices with. videocodec.library
 writes films as well: frames, or pictures of red, green and blue,
 encoded by a codec module - chip.vcodec H.264 on the chip's encoder
 where video.resource has one (an AMD graphics device's, which codes
-H.265 too, the VideoCore's firmware on the Raspberry Pi 4B and the
-Compute Module 4), h264.vcodec
+H.265 and AV1 too, the VideoCore's firmware on the Raspberry Pi 4B and
+the Compute Module 4), h264.vcodec
 H.264, hevc.vcodec H.265 and av1.vcodec AV1 in software - and put into
 an MP4 or a Matroska file. A display's video layer (rtg's `ShowVideoFrame`)
 shows a frame as it comes out; graphics' `WriteYUVPixelArray` and
@@ -399,20 +399,22 @@ number the stream carries, which each codec counts its own way, and
 
 The chip's encoder is tried first: chip.vcodec encodes through
 video.resource where the chip has an encoder - an AMD graphics device's
-video block on x86-64 H.264 and H.265, the VideoCore's firmware on the
-Raspberry Pi 4B and the Compute Module 4 H.264 (see
+video block on x86-64 H.264, H.265 and AV1, the VideoCore's firmware
+on the Raspberry Pi 4B and the Compute Module 4 H.264 (see
 [Encoding on the chip](#encoding-on-the-chip)). Where it has none - the
 VisionFive 2, the Pi 5, QEMU - or the film is one the chip does not
 take (larger than it codes, a rate it does not hold), chip.vcodec opens
-no encoder, and h264.vcodec or hevc.vcodec encodes the film in
-software; a program that writes films need not know which.
+no encoder, and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
+in software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
 pairs on the way - with a key picture every `VCA_KeyInterval` frames,
 and its packets are its pictures' units after their lengths, as the
 file holds them. On the AMD device it writes the stream's headers
 itself with videoparse.library from what the chip says it codes to -
-the rate and the colours in the sequence as h264.vcodec and hevc.vcodec
-write them - and the avcC or the hvcC from them; the VideoCore's
+the rate and the colours in the sequence as h264.vcodec, hevc.vcodec
+and av1.vcodec write them - and the avcC, the hvcC or the av1C from
+them, AV1's packets its OBUs as the chip wrote them, the sequence
+header before each key frame; the VideoCore's
 firmware writes its own, so chip.vcodec codes one black picture when it
 opens and takes the avcC from that picture's parameter sets: the
 stream's profile, level and colours are what the firmware's sequence
@@ -1045,8 +1047,9 @@ bits, whether the chip writes the headers itself (`VEINFO_OWN_HEADERS`)
 and, where it does not, what the headers must say: CABAC or not, the
 PPS's initial quantiser and chroma offset, the deblocking; for H.265
 the sizes of its coding blocks and transforms, and the tools it codes
-with (`VEINFO_SAO`, `VEINFO_AMP`, ...). A stream's headers say exactly
-that, or a decoder reads it wrong.
+with (`VEINFO_SAO`, `VEINFO_AMP`, ...); for AV1 the sequence's profile,
+level, frame size and bits. A stream's headers say exactly that, or a
+decoder reads it wrong.
 
 **A picture** (`VideoEncPicture`) is its planes and their pitches, its
 time - which comes back with its packet - and its kind: a key picture,
@@ -1059,7 +1062,11 @@ it settles itself (H.264's first_mb_in_slice and slice_qp_delta),
 adds emulation prevention and the start code, and codes the data after
 them. `units` are whole NAL units in Annex B form
 - the parameter sets for a key picture, an access unit delimiter - put
-in front of the picture's slice in its packet. Everything a picture
+in front of the picture's slice in its packet. An AV1 frame is fed the
+same way: `slice` holds the frame OBU's header byte, then
+`WriteAv1Frame`'s bits with their marks, and the chip writes the OBU's
+size, the parts the marks name and the tile group; `units` are whole
+OBUs - a temporal delimiter, the sequence header. Everything a picture
 points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
 chip holds as many pictures as it takes, and a packet received makes
 room.
@@ -1142,6 +1149,35 @@ a 4K one in 4.7 to 6.1 ms, 7.9 from P010 with the pictures made 10-bit
 on one core on the way; a film is coded as fast as its pictures are
 decoded.
 
+And it encodes AV1 (1.18): Main, 8 bits from NV12, I420 or 32-bit RGB
+and 10 bits from P010, levels up to 6.1, from 128 x 128 to 8192 x 4352
+- 64 columns at a time across, 16 rows down, but two rows more where
+the height is a multiple of 8 alone (1080 is coded as 1082) - in one
+tile column up to 4096 across and two past it. One frame OBU a picture:
+key frames, and inter frames each referring to the frame before it and
+starting from that frame's CDFs (from the default ones where it is
+error resilient); 64 x 64 superblocks, CDEF, the deblocking filter;
+quantisers are qindexes, from 8 - one below 8 is coded at 8 - to 255.
+The sequence header is the caller's: the profile, level, frame size and
+bits `GetVideoEncoderInfo` says, CDEF on, the tools the chip does not
+code off - filter intra, the intra edge filter, inter-intra, masked and
+distance-weighted compound, warped motion, the dual filter, motion
+vectors from references, superres, loop restoration, screen content
+tools - order hints as the caller likes; and each frame's OBU header
+byte and uncompressed header, written by `WriteAv1Frame` with the frame
+size coded and the pictures' as its render size, whose parts the marks
+name - the precision of motion vectors, the interpolation filter, the
+tiles, the quantisers and their deltas, the loop filter, CDEF and the
+transform mode - the chip writes, with the OBU's size and the tile
+group. A frame with `disable_cdf_update`, an intra-only frame, one not
+shown or shown again is refused. On a Radeon 780M it codes a 1080p
+picture of made colour bars in 1.2 ms (`VEPRESET_SPEED`) to 4.5 ms
+(`VEPRESET_QUALITY`), a 4K one in 3.8 to 17 ms, and a film's 1080p
+pictures in 4.6 ms against H.265's 1.8 and H.264's 2.6 (`C:test/VidEnc
+... MEMORY`); at 8 Mbit/s that film comes out at PSNR 48.3 against
+H.265's 47.5 and H.264's 46.4 on the same chip and settings. 8192 x
+4352 takes more of the device's memory than there is room for.
+
 ## From the shell
 
 `C:Convert FROM TO` writes a film again - any film videocodec.library
@@ -1198,12 +1234,15 @@ encodes them with the machine to itself, so that the time is the
 encoder's alone.
 
 `C:test/VideoEnc TO` (x86-64) encodes pictures on the chip into an
-H.264 file in Annex B form, or H.265 with `CODEC H265`: colour bars
+H.264 file in Annex B form, or H.265 with `CODEC H265`, or AV1's OBUs
+with `CODEC AV1`, each temporal unit after a temporal delimiter (what
+`ffmpeg -f obu` reads): colour bars
 moving across, or a ramp (`GRADIENT`), `WIDTH` x `HEIGHT` at `RATE` a
 second, `FRAMES` of them, laid out as `FORMAT` says (NV12, I420, BGRA,
 RGBA, or P010 - their samples moved to the top of 16 bits, which H.265
-codes as Main 10) - or a film's pictures as videocodec.library decodes
-them (`FROM film`), 10-bit ones as P010. `QP n`
+codes as Main 10 and AV1 in 10 bits) - or a film's pictures as
+videocodec.library decodes them (`FROM film`), 10-bit ones as P010.
+`QP n` - for AV1 a qindex, 8 to 255 -
 codes every picture at one quantiser, `BITRATE kbit/s` at an average
 rate (`CBR` a constant one); `GOP`, `PROFILE`, `LEVEL` and `PRESET` go
 to `OpenVideoEncoder` as they are. It writes the headers with

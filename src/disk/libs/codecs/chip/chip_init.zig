@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! chip.vcodec's ROM tag: a library's, with what it decodes - H.264,
-//! H.265, VP9 and AV1, on the chip - and encodes - H.264 and H.265 -
+//! H.265, VP9 and AV1, on the chip - and encodes - H.264, H.265 and AV1 -
 //! read from its file by videocodec.library without loading it; and the
 //! calls of its jump table, the decoder's (_chip.zig) and the encoder's
 //! (_encode.zig).
@@ -16,7 +16,7 @@ const encoding = @import("_encode.zig");
 
 pub const LIBRARY_NAME = "chip.vcodec";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 9;
+pub const LIBRARY_REVISION = 10;
 const BUILD_DATE = "11.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -59,5 +59,5 @@ pub export const chip_vcodec_tag: vcodec.ResidentVCodec linksection(".resident")
     .kind = vcodec.VCMOD_CHIP,
     // What the tag says is what a chip may encode: whether this machine's
     // does is the open's to say (VCERR_NOCODEC where it does not).
-    .encodes = vcodec.codecBit(vc.VCODEC_H264) | vcodec.codecBit(vc.VCODEC_H265),
+    .encodes = vcodec.codecBit(vc.VCODEC_H264) | vcodec.codecBit(vc.VCODEC_H265) | vcodec.codecBit(vc.VCODEC_AV1),
 };

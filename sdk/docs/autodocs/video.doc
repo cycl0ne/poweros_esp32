@@ -275,8 +275,9 @@ video.resource/VideoEncCodecs
 	- `encoder` - the encoder.
 	- `picture` - the picture's planes in the encoder's format, its time
 	  and kind; where the chip does not write the headers, its slice
-	  header as bits with the places of the fields the chip fills in, and
-	  the units to put in front of it (see VideoEncPicture).
+	  header - or AV1's frame header - as bits with the places of the
+	  fields the chip fills in, and the units to put in front of it (see
+	  VideoEncPicture).
 
    RESULT
 	VDERR_OK; VDERR_FULL when every place for a picture holds one the
@@ -288,10 +289,12 @@ video.resource/VideoEncCodecs
 	VDERR_UNSUPPORTED for a picture the encoder does not take - a plane
 	missing, a pitch narrower than a row, no slice header where the chip
 	wants one, a slice kind other than I or P, a slice header longer
-	than the chip copies; VDERR_CORRUPT for a slice header whose marks do
-	not lie inside it in order, or whose kind is not the one `kind`
-	asks for, or a picture that refers to the one before where there is
-	none; or the error the encoder stopped on before (on the firmware
+	than the chip copies, an AV1 frame the chip does not code (see
+	below), a quantiser past the codec's; VDERR_CORRUPT for a slice
+	header whose marks do not lie inside it in order, or whose kind is
+	not the one `kind` asks for, or a picture that refers to the one
+	before where there is none; or the error the encoder stopped on
+	before (on the firmware
 	VDERR_CORRUPT when it reported an error or did not answer in time,
 	VDERR_NO_ENGINE when its service closed).
 
@@ -312,6 +315,15 @@ video.resource/VideoEncCodecs
 	its slice header's slice_qp_delta written by the chip to match. A
 	P010 picture's planes are copied as they are, their samples at the
 	top of their 16 bits.
+
+	An AV1 frame (SINCE 1.18) is a frame OBU, shown: a key frame, or an
+	inter frame referring to the frame before it, which it takes its CDFs
+	from (primary_ref_frame LAST_FRAME's) unless it is error resilient,
+	when it starts from the default ones. Every frame is a reference, and
+	one with disable_cdf_update, an intra-only frame, a frame shown again
+	or one not shown is VDERR_UNSUPPORTED. The chip writes the OBU's
+	size, the parts the marks name - from its own quantisers, loop
+	filter, CDEF and tiles - and the tile group; its `qp` is a qindex.
 
 	On the VideoCore's firmware, which writes the headers itself, the
 	picture's `slice` and `units` are not read and its `qp` neither: the
@@ -335,7 +347,12 @@ video.resource/VideoEncCodecs
    NOTES
 	A stream starts with a key picture. The headers a picture's slice
 	header is written against - its SPS and PPS - must say what
-	GetVideoEncoderInfo says.
+	GetVideoEncoderInfo says. AV1's sequence header must say the size,
+	profile, level and bits it says, 64 x 64 superblocks, CDEF, and none
+	of filter intra, the intra edge filter, inter-intra, masked or
+	distance-weighted compound, warped motion, the dual filter, motion
+	vectors from references, superres or loop restoration; screen
+	content tools 0.
 
    BUGS
 	None known.
@@ -524,7 +541,10 @@ video.resource/VideoEncCodecs
 	parameter set that says otherwise makes a stream a decoder reads
 	wrong. The VideoCore's firmware writes its own (VEINFO_OWN_HEADERS):
 	what a header the caller writes would say is 0 there, and its
-	parameter sets come with each key picture's packet.
+	parameter sets come with each key picture's packet. For AV1 the
+	profile and level are seq_profile and seq_level_idx, and the parts
+	of a frame header that depend on the coding are the chip's: the
+	rest is 0.
 
    CONTEXT
 	- Waits: no. - Interrupts: no.
@@ -682,8 +702,10 @@ video.resource/VideoEncCodecs
 	Unless `profile` and `level` are given, the encoder chooses them:
 	H.264's main profile on the AMD device's encoder, high on the
 	VideoCore's; H.265's Main, or Main 10 for P010 - the one format it
-	is coded from - and the lowest level whose limits hold the size and
-	the frame rate - and the bit rate, where one is kept to.
+	is coded from; AV1's Main, in 10 bits for P010 - and the lowest
+	level whose limits hold the size and the frame rate - and the bit
+	rate, where one is kept to. AV1's quantisers are qindexes, and one
+	below 8 is coded at 8, the finest the AMD device's encoder codes at.
 	GetVideoEncoderInfo says what was chosen, and what else the stream's
 	headers must say, or that the chip writes them itself.
 
@@ -950,7 +972,8 @@ video.resource/VideoEncCodecs
 	from NV12 or I420; the BCM2712 has no encoder. On x86-64 an AMD
 	graphics device's encodes H.264 from 128 x 128 to 4096 x 2304, from
 	NV12, I420 and 32-bit RGB, and from 1.17 on H.265 from 130 x 128 to
-	4096 x 2304, 64 columns at a time across, from P010 as well.
+	4096 x 2304, 64 columns at a time across, from P010 as well; from
+	1.18 on AV1 from 128 x 128 to 8192 x 4352, likewise.
 
    CONTEXT
 	- Waits: no. - Interrupts: no.

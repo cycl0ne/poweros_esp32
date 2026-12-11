@@ -73,8 +73,9 @@ pub fn handle(session: anytype) *types.VideoEncoder {
 
 /// Whether `params` are inside `limits`, which `codecs` gave for its
 /// codec: a size inside them and even both ways, a format among them, a
-/// frame rate, a way of spending bits and a preset the API has, and a
-/// bit rate where one is to be kept to.
+/// frame rate, a way of spending bits and a preset the API has, a bit
+/// rate where one is to be kept to, and quantisers of the codec's range
+/// - 0 to 51, AV1's qindexes 0 to 255.
 pub fn fits(params: *const types.VideoEncParams, limits: *const types.VideoEncLimits) bool {
     const w = params.width;
     const h = params.height;
@@ -85,7 +86,8 @@ pub fn fits(params: *const types.VideoEncParams, limits: *const types.VideoEncLi
     if (params.rate_num == 0 or params.rate_den == 0) return false;
     if (params.rate_control > types.VERC_CBR or params.preset > types.VEPRESET_HIGH_QUALITY) return false;
     if (params.rate_control != types.VERC_CQP and params.bit_rate == 0) return false;
-    if (params.qp_i > 51 or params.qp_p > 51) return false;
+    const most_qp: u32 = if (params.codec == types.VDCODEC_AV1) 255 else 51;
+    if (params.qp_i > most_qp or params.qp_p > most_qp) return false;
     return true;
 }
 

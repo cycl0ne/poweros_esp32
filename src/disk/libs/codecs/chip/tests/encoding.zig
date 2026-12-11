@@ -186,6 +186,17 @@ fn fakeFeed(base: *FakeVideo, _: *video.VideoEncoder, picture: *const video.Vide
         // A start code of three bytes, as a stream may have them.
         Chip.append(slot, if (key) &[_]u8{ 0, 0, 1, 0x65, 0xB8, 0x10 } else &[_]u8{ 0, 0, 0, 1, 0x41, 0x9A, 0x02 });
         slot.coded = slot.length - before;
+    } else if (chip.params.codec == video.VDCODEC_AV1) {
+        // The units fed, then the frame OBU: its header byte, its size,
+        // the rest of the header fed and two bytes of a tile.
+        slot.key = picture.kind == video.VEPIC_KEY;
+        if (picture.units) |units| Chip.append(slot, units[0..picture.unit_bytes]);
+        const before = slot.length;
+        const header_bytes = (picture.slice_bits + 7) / 8;
+        Chip.append(slot, &[_]u8{ picture.slice.?[0], @intCast(header_bytes - 1 + 2) });
+        Chip.append(slot, picture.slice.?[1..header_bytes]);
+        Chip.append(slot, &[_]u8{ 0xAB, 0xCD });
+        slot.coded = slot.length - before;
     } else {
         slot.key = picture.kind == video.VEPIC_KEY;
         Chip.append(slot, &[_]u8{ 0, 0, 1 });
@@ -255,6 +266,16 @@ fn fakeEncoderInfo(base: *FakeVideo, _: *video.VideoEncoder, info: *video.VideoE
         info.log2_max_tb = 5;
         info.depth_inter = 4;
         info.depth_intra = 4;
+    }
+    // AV1: Main at level 2.0, 64 columns at a time across, a height of
+    // 8 more than 16's coded 2 rows taller.
+    if (params.codec == video.VDCODEC_AV1) {
+        info.profile = 0;
+        info.level = 0;
+        info.coded_width = (params.width + 63) & ~@as(u32, 63);
+        if (params.height % 16 == 8) info.coded_height = params.height + 2;
+        info.flags = 0;
+        info.init_qp = 0;
     }
     return video.VDERR_OK;
 }
@@ -464,7 +485,7 @@ test "chip.vcodec encodes nothing without video.resource, nor where its chip has
     const sys = rig.sysLib();
     const vb = try openModule(&rig);
     defer sys.CloseLibrary(vb.lib());
-    try testing.expectEqual(@as(u32, 9), vb.lib().revision);
+    try testing.expectEqual(@as(u32, 10), vb.lib().revision);
 
     // No video.resource.
     var err: i32 = 0;
@@ -810,4 +831,108 @@ test "chip.vcodec writes H.265's headers from what the chip says: the hvcC, a sl
     try testing.expectEqual(@as(u32, 64), seen.width);
     try testing.expectEqual(@as(u32, 48), seen.height);
     try testing.expectEqual(@as(u32, 5), slices);
+}
+
+test "chip.vcodec writes AV1's headers from what the chip says: the av1C, the sequence header before each key frame, a frame header a frame, which the parser reads" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false, .codecs = video.VDCODEC_AV1 };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    // 64 x 40, which the chip codes as 64 x 42; QP 26 is qindex 94.
+    var params = small;
+    params.codec = vc.VCODEC_AV1;
+    params.height = 40;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    try testing.expectEqual(video.VDCODEC_AV1, chip.params.codec);
+    try testing.expectEqual(@as(u32, 94), chip.params.qp_i);
+
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    try testing.expectEqual(@as(u32, 0), info.profile);
+    try testing.expectEqual(@as(u32, 0), info.level);
+    // An av1C: its marker and version, Main at the level, 4:2:0; then the
+    // sequence header OBU with its size.
+    const config = info.config.?[0..info.config_size];
+    try testing.expectEqual(@as(u8, 0x81), config[0]);
+    try testing.expectEqual(@as(u8, 0), config[1]);
+    try testing.expectEqual(@as(u8, 0x0C), config[2] & 0x0C);
+    try testing.expectEqual(@as(u8, 0x0A), config[4]);
+    const sequence_obu = config[4..];
+
+    const vpb: *VideoParseBase = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoParser);
+    defer sys.CloseLibrary(vpb.lib());
+    const parser = vpb.OpenVideoParser(vp.VPCODEC_AV1, config.ptr, @intCast(config.len), null, &err) orelse return error.NoParser;
+    defer vpb.CloseVideoParser(parser);
+
+    var picture = try Picture.make(64, 40, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer picture.free();
+    var sequence: ?vp.VideoSequence = null;
+    var pictures: u32 = 0;
+    var tiles: u32 = 0;
+    for (0..5) |number| {
+        const frame = picture.frame(@as(i64, @intCast(number)) * 40_000);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &frame));
+        const key = number % 3 == 0;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+        try testing.expectEqual(key, chip.fed[number].had_units);
+        var packet: media.MediaPacket = .{};
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        // The OBUs as the chip wrote them: a key frame's after the
+        // sequence header, the av1C's.
+        const data = packet.data.?[0..packet.size];
+        const frame_at: usize = if (key) sequence_obu.len else 0;
+        if (key) try testing.expectEqualSlices(u8, sequence_obu, data[0..frame_at]);
+        try testing.expectEqual(@as(u8, 0x32), data[frame_at]);
+        try testing.expectEqual(@as(usize, frame_at + 2 + data[frame_at + 1]), data.len);
+
+        const given: vp.VideoPacket = .{ .data = packet.data, .bytes = packet.size, .flags = vp.VPPKT_ACCESS_UNIT, .time = packet.pts };
+        try testing.expectEqual(vp.VPERR_OK, vpb.ParseVideoPacket(parser, &given));
+        var event: vp.VideoEvent = .{};
+        while (true) {
+            const next = vpb.NextVideoEvent(parser, &event);
+            if (next == vp.VPERR_NEED_DATA) break;
+            try testing.expectEqual(vp.VPERR_OK, next);
+            switch (event.kind) {
+                vp.VPEV_SEQUENCE => sequence = event.sequence.?.*,
+                vp.VPEV_PICTURE => {
+                    // A key frame into every slot, an inter frame from
+                    // slot 0 into it with its CDFs, shown at 64 x 40.
+                    const header = event.picture.?.av1.?;
+                    pictures += 1;
+                    try testing.expectEqual(if (key) vp.av1.KEY_FRAME else vp.av1.INTER_FRAME, header.frame_type);
+                    try testing.expect(header.show_frame);
+                    try testing.expectEqual(@as(u8, if (key) 0xFF else 0x01), header.refresh_frame_flags);
+                    try testing.expectEqual(if (key) vp.av1.PRIMARY_REF_NONE else 0, header.primary_ref_frame);
+                    try testing.expect(!header.disable_frame_end_update_cdf);
+                    try testing.expectEqual(@as(u32, 42), header.frame_height);
+                    try testing.expectEqual(@as(u32, 64), header.render_width);
+                    try testing.expectEqual(@as(u32, 40), header.render_height);
+                },
+                vp.VPEV_SLICE => tiles += 1,
+                vp.VPEV_FREE => vpb.ReleaseVideoSlot(parser, event.slot),
+                else => {},
+            }
+        }
+    }
+    const seen = sequence orelse return error.NoSequence;
+    try testing.expectEqual(@as(u32, 64), seen.width);
+    try testing.expectEqual(@as(u32, 42), seen.height);
+    try testing.expectEqual(params.rate_num, seen.rate_num);
+    try testing.expectEqual(params.rate_den, seen.rate_den);
+    // The sequence: CDEF, without order hints or the tools the chip does
+    // not code.
+    const av1_seq = seen.av1.?;
+    try testing.expect(av1_seq.enable_cdef and !av1_seq.enable_order_hint and !av1_seq.enable_intra_edge_filter);
+    try testing.expect(!av1_seq.use_128x128_superblock and !av1_seq.enable_filter_intra and !av1_seq.enable_restoration);
+    try testing.expectEqual(@as(u32, 5), pictures);
+    try testing.expectEqual(@as(u32, 5), tiles);
 }

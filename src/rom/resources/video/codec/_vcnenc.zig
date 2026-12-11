@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! An AMD graphics device's video encoder, video block 4.0.2's: what its
 //! firmware is handed on the unified queue - the indirect buffers that
-//! begin a session, encode a picture and end the session - and the
-//! template it writes a slice's header from. Each builder writes words
+//! begin a session, encode a picture and end the session - the template
+//! it writes a slice's header from, and the instructions it writes an AV1
+//! frame's OBU by. Each builder writes words
 //! into the caller's array and touches nothing else; `encoder/_vcn.zig`
 //! puts them into the device's memory and on the ring (`codec/_vcn.zig`).
 //!
@@ -17,8 +18,9 @@
 //! is the operation - INITIALIZE, ENCODE, CLOSE_SESSION - which works
 //! with what the packages before it set.
 //!
-//! **A session begins** with its codec - H.264 or H.265 - its size and
-//! the padding inside it, one layer of rate control - the way of
+//! **A session begins** with its codec - H.264, H.265 or AV1 - its size
+//! and the padding inside it (AV1's with the workaround video block
+//! 4.0.2 needs for it), one layer of rate control - the way of
 //! spending bits and the buffer's level, the layer's rates, the
 //! quantisers for each kind of picture - and the encoding's latency.
 //! **A picture** names the slice layout (one slice for the picture), the
@@ -30,7 +32,11 @@
 //! context buffer - where the reconstructed pictures are kept - the
 //! bitstream and feedback buffers, and the input's and the output's
 //! colour and bits; a quantiser changed travels with it. The preset is
-//! set before each ENCODE.
+//! set before each ENCODE. An AV1 picture has no slices and no
+//! deblocking package: its own settings - palette off, motion to an
+//! eighth sample where the frame allows it, CDEF on, the CDFs updated,
+//! its tiles - its OBU's instructions, and the default CDF table, with
+//! whether the frame starts from it or from its reference's CDFs.
 //!
 //! **The slice header** is not handed over whole: the firmware fills in
 //! some of its fields itself - H.264's first_mb_in_slice and
@@ -43,12 +49,25 @@
 //! end. No emulation prevention is in it; the firmware adds it, and the
 //! start code in front of the unit.
 //!
+//! **An AV1 frame** is one frame OBU: its instructions start the OBU,
+//! copy its header byte, have the firmware write its size, copy the
+//! uncompressed header up to each part the firmware writes itself -
+//! allow_high_precision_mv and the interpolation filter of an inter
+//! frame, tile_info, quantization_params, delta_q_params,
+//! delta_lf_params, loop_filter_params, cdef_params and the tx mode -
+//! and after the last, then have it write the tile group and end the
+//! OBU. A copy is its bits' count and the bits from the top of its
+//! first word, in the instruction itself.
+//!
 //! **The context buffer** holds two reconstructed pictures - the one a
 //! P picture refers to and the one being made - each its brightness,
 //! then its colour, the rows a multiple of 256 bytes apart and at least
 //! 256 of them, in the firmware's 256-byte tiles (H.264's, and 8-bit
 //! H.265's) or its 8x8 tiles of 16-bit samples (10-bit). H.265's
-//! pictures are kept in whole coding tree blocks, 64 rows and columns.
+//! pictures are kept in whole coding tree blocks, 64 rows and columns,
+//! and AV1's in whole superblocks of the same size; AV1 keeps the
+//! firmware's intermediate context in front of the pictures, and each
+//! picture's CDFs and CDEF context after its colour.
 //!
 //! **A picture's planes** are linear. The pitches the firmware is told
 //! count the plane's elements: a sample of brightness (a byte, or 16
@@ -83,6 +102,7 @@ const PACKAGE_BITSTREAM: u32 = 0x12;
 const PACKAGE_QP_MAP: u32 = 0x14;
 const PACKAGE_FEEDBACK: u32 = 0x15;
 const PACKAGE_LATENCY: u32 = 0x18;
+const PACKAGE_CDF_DEFAULT_TABLE: u32 = 0x19;
 const PACKAGE_RC_PER_PICTURE: u32 = 0x1d;
 const PACKAGE_H264_SLICE_CONTROL: u32 = 0x00200001;
 const PACKAGE_H264_SPEC_MISC: u32 = 0x00200002;
@@ -91,6 +111,8 @@ const PACKAGE_H264_DEBLOCKING: u32 = 0x00200004;
 const PACKAGE_HEVC_SLICE_CONTROL: u32 = 0x00100001;
 const PACKAGE_HEVC_SPEC_MISC: u32 = 0x00100002;
 const PACKAGE_HEVC_DEBLOCKING: u32 = 0x00100003;
+const PACKAGE_AV1_SPEC_MISC: u32 = 0x00300001;
+const PACKAGE_AV1_BITSTREAM_INSTRUCTION: u32 = 0x00300002;
 
 /// The operations.
 const OP_INITIALIZE: u32 = 0x01000001;
@@ -102,7 +124,7 @@ const OP_INIT_RC_VBV_BUFFER_LEVEL: u32 = 0x01000005;
 const OP_SET_SPEED_ENCODING_MODE: u32 = 0x01000006;
 
 /// The codecs, as session_init names them.
-pub const Codec = enum(u32) { hevc = 0, h264 = 1 };
+pub const Codec = enum(u32) { hevc = 0, h264 = 1, av1 = 2 };
 
 /// The ways of spending bits.
 pub const RATE_CONTROL_NONE: u32 = 0;
@@ -157,6 +179,43 @@ const INSTRUCTION_HEVC_SLICE_QP_DELTA: u32 = 0x00010003;
 const INSTRUCTION_HEVC_SAO_ENABLE: u32 = 0x00010004;
 const INSTRUCTION_HEVC_LOOP_FILTER_ACROSS_SLICES: u32 = 0x00010005;
 const INSTRUCTION_HEVC_SLICE_SEGMENT_ADDRESS: u32 = 0x00010006;
+
+/// An AV1 frame OBU's instructions, their words at the most, and
+/// OBU_START's kind for a frame OBU.
+pub const obu_words = 96;
+const AV1_END: u32 = 0;
+const AV1_COPY: u32 = 1;
+const AV1_OBU_START: u32 = 2;
+const AV1_OBU_SIZE: u32 = 3;
+const AV1_OBU_END: u32 = 4;
+const AV1_ALLOW_HIGH_PRECISION_MV: u32 = 5;
+const AV1_DELTA_LF_PARAMS: u32 = 6;
+const AV1_READ_INTERPOLATION_FILTER: u32 = 7;
+const AV1_LOOP_FILTER_PARAMS: u32 = 8;
+const AV1_TILE_INFO: u32 = 9;
+const AV1_QUANTIZATION_PARAMS: u32 = 0x0a;
+const AV1_DELTA_Q_PARAMS: u32 = 0x0b;
+const AV1_CDEF_PARAMS: u32 = 0x0c;
+const AV1_READ_TX_MODE: u32 = 0x0d;
+const AV1_TILE_GROUP_OBU: u32 = 0x0e;
+const AV1_OBU_START_FRAME: u32 = 1;
+/// AV1 motion to an eighth sample where a frame's
+/// allow_high_precision_mv says so.
+const AV1_MV_PRECISION_ALLOW_HIGH: u32 = 0;
+/// session_init's workaround flag for AV1 on video block 4.0.2.
+const av1_workaround: u32 = 1;
+
+/// AV1's pieces of the context buffer: the firmware's intermediate
+/// context, and a picture's CDFs and CDEF context; the default CDF
+/// table's bytes.
+const av1_intermediate_bytes: u32 = 947200;
+const av1_cdf_context_bytes: u32 = 22528;
+const av1_cdef_context_bytes: u32 = 64 * 8 * 3;
+pub const av1_cdf_table_bytes: u32 = 81920;
+/// The qindexes AV1 is coded at on video block 4.0.2: base_q_idx from
+/// 8 on.
+pub const av1_least_qindex: u32 = 8;
+pub const av1_most_qindex: u32 = 255;
 
 /// The session's own buffer, which the firmware keeps the session in.
 pub const session_bytes: u32 = 128 * 1024;
@@ -221,9 +280,11 @@ pub fn hevcFeatures(minor: u32, kept: bool) HevcFeatures {
 }
 
 /// Where the context buffer keeps its reconstructed pictures: the rows
-/// `pitch` samples apart in the tiles `swizzle` says, each picture's
-/// brightness `luma_bytes`, then its colour `chroma_bytes`, `pictures`
-/// of them one after another, `bytes` in all.
+/// `pitch` samples apart in the tiles `swizzle` says, after
+/// `intermediate_bytes` (AV1's intermediate context), each picture's
+/// brightness `luma_bytes`, then its colour `chroma_bytes`, then
+/// `frame_context_bytes` (AV1's CDFs and CDEF context), `pictures` of
+/// them one after another, `bytes` in all.
 pub const Context = struct {
     address: u64 = 0,
     pitch: u32 = 0,
@@ -232,20 +293,32 @@ pub const Context = struct {
     swizzle: u32 = SWIZZLE_256B_D,
     pictures: u32 = 0,
     bytes: u32 = 0,
+    intermediate_bytes: u32 = 0,
+    frame_context_bytes: u32 = 0,
 
     pub fn lumaAt(c: Context, picture: u32) u32 {
-        return picture * (c.luma_bytes + c.chroma_bytes);
+        return c.intermediate_bytes + picture * (c.luma_bytes + c.chroma_bytes + c.frame_context_bytes);
     }
 
     pub fn chromaAt(c: Context, picture: u32) u32 {
         return c.lumaAt(picture) + c.luma_bytes;
     }
+
+    /// An AV1 picture's CDFs, and its CDEF context.
+    pub fn cdfAt(c: Context, picture: u32) u32 {
+        return c.chromaAt(picture) + c.chroma_bytes;
+    }
+
+    pub fn cdefAt(c: Context, picture: u32) u32 {
+        return c.cdfAt(picture) + av1_cdf_context_bytes;
+    }
 };
 
 /// The context buffer for `codec`'s pictures coded at `coded_width` x
 /// `coded_height` in `bit_depth` bits, with two reconstructed pictures:
-/// their size rounded up to H.264's macroblocks or H.265's coding tree
-/// blocks, twice the bytes for 10 bits.
+/// their size rounded up to H.264's macroblocks, or H.265's coding tree
+/// blocks and AV1's superblocks, twice the bytes for 10 bits; AV1's
+/// contexts besides.
 pub fn contextFor(codec: Codec, coded_width: u32, coded_height: u32, bit_depth: u32) Context {
     const blocks: u32 = if (codec == .h264) 16 else 64;
     const pitch = alignUp(alignUp(coded_width, blocks), 256);
@@ -253,14 +326,36 @@ pub fn contextFor(codec: Codec, coded_width: u32, coded_height: u32, bit_depth: 
     const wide: u32 = if (bit_depth > 8) 2 else 1;
     const luma = alignUp(pitch * rows, 256) * wide;
     const chroma = alignUp(alignUp(pitch * rows, 256) / 2, 256) * wide;
+    const av1 = codec == .av1;
+    const intermediate: u32 = if (av1) av1_intermediate_bytes else 0;
+    const frame_context: u32 = if (av1) av1_cdf_context_bytes + av1_cdef_context_bytes else 0;
     return .{
         .pitch = pitch,
         .luma_bytes = luma,
         .chroma_bytes = chroma,
         .swizzle = if (bit_depth > 8) SWIZZLE_8X8_THIN_16BIT else SWIZZLE_256B_D,
         .pictures = 2,
-        .bytes = 2 * (luma + chroma),
+        .bytes = intermediate + 2 * (luma + chroma + frame_context),
+        .intermediate_bytes = intermediate,
+        .frame_context_bytes = frame_context,
     };
+}
+
+/// The tiles of an AV1 frame coded at `coded_width` x `coded_height`:
+/// two columns past 4096 across, one otherwise, and as many rows as
+/// keep a tile within 4096 x 2304 samples.
+pub fn av1Tiles(coded_width: u32, coded_height: u32) u32 {
+    const columns: u32 = if (coded_width > 4096) 2 else 1;
+    const widest = (coded_width + columns - 1) / columns;
+    const tallest = 4096 * 2304 / widest;
+    return columns * ((coded_height + tallest - 1) / tallest);
+}
+
+/// The height an AV1 frame `height` rows high is coded at: a multiple of
+/// 16, but two rows more where it is a multiple of 8 alone.
+pub fn av1CodedHeight(height: u32) u32 {
+    if (height % 8 == 0 and height % 16 != 0) return height + 2;
+    return alignUp(height, 16);
 }
 
 fn alignUp(value: u32, to: u32) u32 {
@@ -375,6 +470,51 @@ pub fn hevcLevel(width: u32, height: u32, rate_num: u32, rate_den: u32, bit_rate
     return null;
 }
 
+/// An AV1 level's limits (the standard's Annex A, the main tier): its
+/// seq_level_idx, the samples of a picture, its width and its height,
+/// the samples shown a second and the bits a second.
+const Av1Level = struct { idx: u8, picture: u32, width: u32, height: u32, per_second: u64, bits: u64 };
+
+const av1_levels = [_]Av1Level{
+    .{ .idx = 0, .picture = 147_456, .width = 2048, .height = 1152, .per_second = 4_423_680, .bits = 1_500_000 },
+    .{ .idx = 1, .picture = 278_784, .width = 2816, .height = 1584, .per_second = 8_363_520, .bits = 3_000_000 },
+    .{ .idx = 4, .picture = 665_856, .width = 4352, .height = 2448, .per_second = 19_975_680, .bits = 6_000_000 },
+    .{ .idx = 5, .picture = 1_065_024, .width = 5504, .height = 3096, .per_second = 31_950_720, .bits = 10_000_000 },
+    .{ .idx = 8, .picture = 2_359_296, .width = 6144, .height = 3456, .per_second = 70_778_880, .bits = 12_000_000 },
+    .{ .idx = 9, .picture = 2_359_296, .width = 6144, .height = 3456, .per_second = 141_557_760, .bits = 20_000_000 },
+    .{ .idx = 12, .picture = 8_912_896, .width = 8192, .height = 4352, .per_second = 267_386_880, .bits = 30_000_000 },
+    .{ .idx = 13, .picture = 8_912_896, .width = 8192, .height = 4352, .per_second = 534_773_760, .bits = 40_000_000 },
+    .{ .idx = 14, .picture = 8_912_896, .width = 8192, .height = 4352, .per_second = 1_069_547_520, .bits = 60_000_000 },
+    .{ .idx = 15, .picture = 8_912_896, .width = 8192, .height = 4352, .per_second = 1_069_547_520, .bits = 60_000_000 },
+    .{ .idx = 16, .picture = 35_651_584, .width = 16384, .height = 8704, .per_second = 1_069_547_520, .bits = 60_000_000 },
+    .{ .idx = 17, .picture = 35_651_584, .width = 16384, .height = 8704, .per_second = 2_139_095_040, .bits = 100_000_000 },
+};
+
+/// The highest AV1 level the encoder codes to: 6.1.
+pub const most_av1_level: u32 = 17;
+
+/// Whether `idx` is one of the AV1 levels' seq_level_idx.
+pub fn isAv1Level(idx: u32) bool {
+    for (av1_levels) |level| {
+        if (level.idx == idx) return true;
+    }
+    return false;
+}
+
+/// The lowest AV1 level that holds frames `width` x `height` at
+/// `rate_num` / `rate_den` a second and a bit rate of `bit_rate` (0
+/// where the encoder keeps to none); null where none does.
+pub fn av1Level(width: u32, height: u32, rate_num: u32, rate_den: u32, bit_rate: u32) ?u32 {
+    const samples = @as(u64, width) * height;
+    const per_second = (samples * rate_num + rate_den - 1) / @max(1, rate_den);
+    for (av1_levels) |level| {
+        if (samples > level.picture or width > level.width or height > level.height) continue;
+        if (per_second > level.per_second or bit_rate > level.bits) continue;
+        return level.idx;
+    }
+    return null;
+}
+
 /// What a session is: told the firmware as it begins, and with each
 /// picture.
 pub const Setup = struct {
@@ -385,13 +525,15 @@ pub const Setup = struct {
     codec: Codec = .h264,
     bit_depth: u32 = 8,
     /// The pictures' size, and the size coded - a multiple of 16 each
-    /// way; H.265's of 64 across.
+    /// way; H.265's and AV1's of 64 across, AV1's two rows more down
+    /// where the height is a multiple of 8 alone.
     width: u32 = 0,
     height: u32 = 0,
     coded_width: u32 = 0,
     coded_height: u32 = 0,
     /// The profile and level (H.264's profile_idc and level_idc, H.265's
-    /// general_ ones), and whether CABAC codes H.264.
+    /// general_ ones, AV1's seq_profile and seq_level_idx), and whether
+    /// CABAC codes H.264.
     profile: u32 = 77,
     level: u32 = 40,
     cabac: bool = true,
@@ -414,9 +556,9 @@ pub const Setup = struct {
     buffer_bits: u32 = 0,
     rate_num: u32 = 30,
     rate_den: u32 = 1,
-    /// The quantisers of I and P pictures, those the rate control keeps
-    /// inside, whether it keeps to the buffer strictly and whether it
-    /// fills a picture up to its share of a constant rate.
+    /// The quantisers of I and P pictures - AV1's base_q_idx - those the
+    /// rate control keeps inside, whether it keeps to the buffer strictly
+    /// and whether it fills a picture up to its share of a constant rate.
     qp_i: u32 = 22,
     qp_p: u32 = 24,
     min_qp: u32 = 0,
@@ -425,6 +567,9 @@ pub const Setup = struct {
     filler: bool = false,
     /// VEPRESET_*.
     preset: u32 = 0,
+    /// AV1's tiles, and the default CDF table's address on the device.
+    tiles: u32 = 1,
+    cdf_table: u64 = 0,
     /// The input's colour: COLOR_PACKING_*, COLOR_SPACE_*,
     /// CHROMA_SUBSAMPLING_*, COLOR_RANGE_*; and the output's range.
     packing: u32 = COLOR_PACKING_NV12,
@@ -466,8 +611,13 @@ pub const Picture = struct {
     feedback: u64 = 0,
     /// Quantisers changed with it, or null.
     quantisers: ?Quantisers = null,
-    /// Its slice header.
-    template: *const Template,
+    /// Its header: H.264's and H.265's slice header's template, AV1's
+    /// frame OBU's instructions.
+    template: ?*const Template = null,
+    obu: ?*const ObuTemplate = null,
+    /// AV1's: the frame starts from the default CDFs, not from its
+    /// reference's.
+    default_cdf: bool = true,
 };
 
 /// An indirect buffer being written.
@@ -539,7 +689,7 @@ const Packages = struct {
     }
 
     /// One slice for the picture: H.264's macroblocks, H.265's coding
-    /// tree blocks, at least 4.
+    /// tree blocks, at least 4. AV1 has none.
     fn sliceControl(ib: *Packages, setup: *const Setup) void {
         switch (setup.codec) {
             .h264 => {
@@ -557,6 +707,7 @@ const Packages = struct {
                 ib.put(@max(4, blocks));
                 ib.end(start);
             },
+            .av1 => {},
         }
     }
 
@@ -631,8 +782,10 @@ pub fn beginBuffer(into: []u32, setup: *const Setup, task: u32) u32 {
     ib.put(setup.coded_width - setup.width);
     ib.put(setup.coded_height - setup.height);
     // No pre-encoding, so no pre-encoded colour; slices are not handed
-    // out one by one, nor is the display remote; no workarounds.
-    for (0..6) |_| ib.put(0);
+    // out one by one, nor is the display remote; AV1's workaround.
+    for (0..4) |_| ib.put(0);
+    ib.put(if (setup.codec == .av1) av1_workaround else 0);
+    ib.put(0);
     ib.end(start);
 
     ib.layerControl();
@@ -721,15 +874,41 @@ pub fn encodeBuffer(into: []u32, setup: *const Setup, picture: *const Picture) u
             ib.put(if (setup.sao) 0 else 1);
             ib.end(start);
         },
+        .av1 => {
+            // No palette, motion to an eighth sample where the frame
+            // says, CDEF, the CDFs updated and updated at the frame's
+            // end; the tiles; no screen content detected; the last two
+            // as radeonsi has them.
+            start = ib.begin(PACKAGE_AV1_SPEC_MISC);
+            ib.put(0);
+            ib.put(AV1_MV_PRECISION_ALLOW_HIGH);
+            ib.put(1);
+            ib.put(0);
+            ib.put(0);
+            ib.put(setup.tiles);
+            ib.put(0);
+            ib.put(0);
+            ib.put(0xFFFFFFFF);
+            ib.put(0xFFFFFFFF);
+            ib.end(start);
+        },
     }
 
-    start = ib.begin(PACKAGE_SLICE_HEADER);
-    for (picture.template.words) |value| ib.put(value);
-    for (picture.template.instructions) |one| {
-        ib.put(one[0]);
-        ib.put(one[1]);
+    if (setup.codec == .av1) {
+        const obu = picture.obu.?;
+        start = ib.begin(PACKAGE_AV1_BITSTREAM_INSTRUCTION);
+        for (obu.words[0..obu.count]) |value| ib.put(value);
+        ib.end(start);
+    } else {
+        const template = picture.template.?;
+        start = ib.begin(PACKAGE_SLICE_HEADER);
+        for (template.words) |value| ib.put(value);
+        for (template.instructions) |one| {
+            ib.put(one[0]);
+            ib.put(one[1]);
+        }
+        ib.end(start);
     }
-    ib.end(start);
 
     start = ib.begin(PACKAGE_ENCODE_PARAMS);
     ib.put(picture.kind);
@@ -760,6 +939,14 @@ pub fn encodeBuffer(into: []u32, setup: *const Setup, picture: *const Picture) u
         ib.put(if (picture.reference) 1 else 0);
         ib.end(start);
     }
+    if (setup.codec == .av1) {
+        // The table's address with its low word first.
+        start = ib.begin(PACKAGE_CDF_DEFAULT_TABLE);
+        ib.put(if (picture.default_cdf) 1 else 0);
+        ib.put(@truncate(setup.cdf_table));
+        ib.put(@truncate(setup.cdf_table >> 32));
+        ib.end(start);
+    }
 
     const context = setup.context;
     start = ib.begin(PACKAGE_CONTEXT);
@@ -768,16 +955,18 @@ pub fn encodeBuffer(into: []u32, setup: *const Setup, picture: *const Picture) u
     ib.put(context.pitch);
     ib.put(context.pitch);
     ib.put(context.pictures);
+    const av1 = setup.codec == .av1;
     for (0..most_pictures) |n| {
         const index: u32 = @intCast(n);
         const used = index < context.pictures;
         ib.put(if (used) context.lumaAt(index) else 0);
         ib.put(if (used) context.chromaAt(index) else 0);
-        ib.put(0);
-        ib.put(0);
+        ib.put(if (used and av1) context.cdfAt(index) else 0);
+        ib.put(if (used and av1) context.cdefAt(index) else 0);
     }
     // No pre-encoding: its pitches and pictures, the colour planes of
-    // its input; no two-pass map, no co-located buffer (no B pictures).
+    // its input; no two-pass map; no co-located buffer (no B pictures),
+    // or AV1's intermediate context, at the buffer's start.
     for (0..2 + most_pictures * 4 + 3 + 2) |_| ib.put(0);
     ib.end(start);
 
@@ -889,8 +1078,9 @@ pub fn h264Template(bits: []const u8, bit_count: u32, marks: vp.h264.H264SliceMa
 }
 
 /// What an H.264 slice's NAL unit says it is: an IDR picture's, one
-/// later pictures refer to (nal_ref_idc not 0), an intra one.
-pub const SliceKind = struct { idr: bool, reference: bool, intra: bool };
+/// later pictures refer to (nal_ref_idc not 0), an intra one; and an
+/// AV1 frame whether it starts from the default CDFs.
+pub const SliceKind = struct { idr: bool, reference: bool, intra: bool, default_cdf: bool = true };
 
 /// The kind of the slice whose first `bit_count` bits are `bits` - the
 /// NAL unit's header, then the slice header, `marks` where they are -
@@ -1062,6 +1252,143 @@ fn readUe(bits: []const u8, bit_count: u32, at: *u32) ?u32 {
         at.* += 1;
     }
     return @intCast(value - 1);
+}
+
+// --- the AV1 frame's instructions ---------------------------------------------
+
+/// An AV1 frame OBU's instructions: each its size in bytes and its kind -
+/// OBU_START with the OBU's kind, a copy with its bits' count and its
+/// bits from the top of its first word - `count` words in all.
+pub const ObuTemplate = struct {
+    words: [obu_words]u32 = @splat(0),
+    count: u32 = 0,
+};
+
+/// An OBU's instructions being made, and the bit of the header the next
+/// copy starts at.
+const ObuMaker = struct {
+    bits: []const u8,
+    template: ObuTemplate = .{},
+    from: u32 = 0,
+
+    fn put(m: *ObuMaker, value: u32) TemplateError!void {
+        if (m.template.count >= obu_words) return error.TooLong;
+        m.template.words[m.template.count] = value;
+        m.template.count += 1;
+    }
+
+    fn instruction(m: *ObuMaker, kind: u32) TemplateError!void {
+        try m.put(8);
+        try m.put(kind);
+    }
+
+    /// The header's bits up to `to` copied, where there are any.
+    fn copyTo(m: *ObuMaker, to: u32) TemplateError!void {
+        const copied = to - m.from;
+        if (copied == 0) return;
+        const words = (copied + 31) / 32;
+        if (m.template.count + 3 + words > obu_words) return error.TooLong;
+        try m.put(words * 4 + 12);
+        try m.put(AV1_COPY);
+        try m.put(copied);
+        const first = m.template.count;
+        for (0..words) |n| m.template.words[first + n] = 0;
+        for (0..copied) |k| {
+            const from = m.from + @as(u32, @intCast(k));
+            const bit = (m.bits[from / 8] >> @intCast(7 - from % 8)) & 1;
+            m.template.words[first + k / 32] |= @as(u32, bit) << @intCast(31 - k % 32);
+        }
+        m.template.count += words;
+        m.from = to;
+    }
+
+    /// One of the firmware's parts, where the header has `mark`: the bits
+    /// before it copied, the part's own passed by.
+    fn part(m: *ObuMaker, kind: u32, mark: vp.VideoMark) TemplateError!void {
+        try m.copyTo(mark.bit);
+        try m.instruction(kind);
+        m.from = endOf(mark);
+    }
+};
+
+/// The instructions of an AV1 frame OBU whose first `bit_count` bits are
+/// `bits` - its OBU header, then the uncompressed header as
+/// WriteAv1Frame writes it, ending at its last field - with the parts
+/// `marks` says the firmware writes itself: an inter frame's
+/// allow_high_precision_mv, a bit, and its interpolation filter (none of
+/// either where `intra`), then tile_info, quantization_params,
+/// delta_q_params, delta_lf_params, loop_filter_params, cdef_params and
+/// the tx mode, each where the header has it, in that order. The
+/// firmware writes the OBU's size after its header byte, and the tile
+/// group after the header, which it aligns to a byte.
+pub fn av1Template(bits: []const u8, bit_count: u32, marks: vp.av1.Av1FrameMarks, intra: bool) TemplateError!ObuTemplate {
+    if (bit_count > bits.len * 8 or bit_count < 16) return error.Marks;
+    const parts = [_]struct { u32, vp.VideoMark }{
+        .{ AV1_ALLOW_HIGH_PRECISION_MV, marks.allow_high_precision_mv },
+        .{ AV1_READ_INTERPOLATION_FILTER, marks.interpolation_filter },
+        .{ AV1_TILE_INFO, marks.tile_info },
+        .{ AV1_QUANTIZATION_PARAMS, marks.quantization_params },
+        .{ AV1_DELTA_Q_PARAMS, marks.delta_q_params },
+        .{ AV1_DELTA_LF_PARAMS, marks.delta_lf_params },
+        .{ AV1_LOOP_FILTER_PARAMS, marks.loop_filter_params },
+        .{ AV1_CDEF_PARAMS, marks.cdef_params },
+        .{ AV1_READ_TX_MODE, marks.tx_mode },
+    };
+    // Every frame has its tiles and its quantisers; an inter frame its
+    // precision flag and its filter.
+    if (marks.tile_info.bits == 0 or marks.quantization_params.bits == 0) return error.Marks;
+    if (!intra and (marks.allow_high_precision_mv.bits != 1 or marks.interpolation_filter.bits == 0)) return error.Marks;
+    var at: u32 = 8;
+    for (parts, 0..) |one, n| {
+        if (intra and n < 2) continue;
+        const mark = one[1];
+        if (mark.bit < at or endOf(mark) > bit_count) return error.Marks;
+        at = endOf(mark);
+    }
+
+    var m: ObuMaker = .{ .bits = bits };
+    try m.put(12);
+    try m.put(AV1_OBU_START);
+    try m.put(AV1_OBU_START_FRAME);
+    try m.copyTo(8);
+    try m.instruction(AV1_OBU_SIZE);
+    for (parts, 0..) |one, n| {
+        if (intra and n < 2) continue;
+        try m.part(one[0], one[1]);
+    }
+    try m.copyTo(bit_count);
+    try m.instruction(AV1_TILE_GROUP_OBU);
+    try m.instruction(AV1_OBU_END);
+    try m.instruction(AV1_END);
+    return m.template;
+}
+
+/// What the AV1 frame OBU whose first `bit_count` bits are `bits` says it
+/// is - a key frame's, or an inter frame's that refers to the frame
+/// before it - or null where it is not a frame OBU (obu_type 6) with its
+/// size and without an extension, or its frame is shown again, not shown
+/// at once, neither a key frame nor an inter frame, or keeps its CDFs as
+/// they are (disable_cdf_update). Every frame is a reference. A key
+/// frame starts from the default CDFs, an inter frame from its primary
+/// reference frame's but where it is error resilient.
+pub fn av1FrameKind(bits: []const u8, bit_count: u32) ?SliceKind {
+    if (bit_count < 16 or bits.len < 2 or bit_count > bits.len * 8) return null;
+    // obu_forbidden_bit, obu_type OBU_FRAME, no extension, a size, the
+    // reserved bit.
+    if (bits[0] != 0x32) return null;
+    const header = bits[1];
+    const show_existing = header & 0x80 != 0;
+    const frame_type = (header >> 5) & 3;
+    const show_frame = header & 0x10 != 0;
+    if (show_existing or !show_frame or frame_type > 1) return null;
+    const key = frame_type == 0;
+    // A shown key frame is error resilient without saying so: its
+    // disable_cdf_update follows show_frame; an inter frame's follows
+    // error_resilient_mode.
+    const error_resilient = key or header & 0x08 != 0;
+    const keeps_cdfs = if (key) header & 0x08 != 0 else header & 0x04 != 0;
+    if (keeps_cdfs) return null;
+    return .{ .idr = key, .reference = true, .intra = key, .default_cdf = error_resilient };
 }
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -1843,4 +2170,374 @@ test "the H.265 level, the firmware's features" {
     try testing.expectEqual(HevcFeatures{ .cu_qp_delta = true, .transform_skip = true, .dependent_slices = false }, hevcFeatures(24, true));
     try testing.expectEqual(HevcFeatures{ .cu_qp_delta = false, .transform_skip = true, .dependent_slices = true }, hevcFeatures(22, false));
     try testing.expectEqual(HevcFeatures{ .cu_qp_delta = false, .transform_skip = false, .dependent_slices = true }, hevcFeatures(1, false));
+}
+
+// --- AV1 ---------------------------------------------------------------------
+//
+// radeonsi's AV1 on video block 4: radeon_vcn_enc_4_0.c (the session's
+// size and padding at :41-61, the spec misc package at :63-120, the CDF
+// table at :121-136, the frame OBU's instructions at :138-395, the
+// encode parameters at :397-420, the context at :431-486 and the
+// headers' order at :488-495), radeon_vcn_enc.c (the size coded and the
+// workaround at :895-937, the context buffer's layout at :1210-1236 and
+// :1395-1430), ac_vcn_enc.h (the sizes and kinds) and ac_video.c's AV1
+// limits; RADV's tiles, radv_video_enc.c:866-876.
+
+fn testAv1Setup() Setup {
+    var setup = testSetup();
+    setup.codec = .av1;
+    setup.coded_height = 1082;
+    setup.profile = 0;
+    setup.level = 8;
+    setup.qp_i = 56;
+    setup.qp_p = 73;
+    setup.min_qp = av1_least_qindex;
+    setup.max_qp = av1_most_qindex;
+    setup.tiles = 1;
+    setup.cdf_table = 0x5_0000_1000;
+    setup.context = contextFor(.av1, 1920, 1082, 8);
+    return setup;
+}
+
+/// A shown key frame's OBU up to its tile group, as WriteAv1Frame writes
+/// the header after the OBU's header byte, in a sequence without order
+/// hints, frame ids or screen content tools and with CDEF: the frame
+/// size the sequence's, the render size 1920 x 1080, then the parts -
+/// the firmware's with values of their own - and the copied bits
+/// between them.
+fn testAv1Key(b: *TestBits, marks: *vp.av1.Av1FrameMarks) void {
+    b.fixed(0x32, 8);
+    b.fixed(0, 1); // show_existing_frame
+    b.fixed(0, 2); // KEY_FRAME
+    b.fixed(1, 1); // show_frame
+    b.fixed(0, 1); // disable_cdf_update
+    b.fixed(0, 1); // frame_size_override_flag
+    b.fixed(1, 1); // render_and_frame_size_different
+    b.fixed(1919, 16);
+    b.fixed(1079, 16);
+    marks.allow_high_precision_mv = .{ .bit = b.count };
+    marks.interpolation_filter = .{ .bit = b.count };
+    b.fixed(0, 1); // disable_frame_end_update_cdf
+    testAv1Parts(b, marks);
+    b.fixed(0, 1); // reduced_tx_set
+}
+
+/// The parts from tile_info to the tx mode, with segmentation_enabled 0
+/// between the quantisers and delta_q_params.
+fn testAv1Parts(b: *TestBits, marks: *vp.av1.Av1FrameMarks) void {
+    marks.tile_info = .{ .bit = b.count, .bits = 3 };
+    b.fixed(0b100, 3);
+    marks.quantization_params = .{ .bit = b.count, .bits = 12 };
+    b.fixed(56 << 4, 12);
+    b.fixed(0, 1); // segmentation_enabled
+    marks.delta_q_params = .{ .bit = b.count, .bits = 1 };
+    b.fixed(1, 1);
+    marks.delta_lf_params = .{ .bit = b.count, .bits = 0 };
+    marks.loop_filter_params = .{ .bit = b.count, .bits = 20 };
+    b.fixed(0xABCDE, 20);
+    marks.cdef_params = .{ .bit = b.count, .bits = 16 };
+    b.fixed(0x1234, 16);
+    marks.tx_mode = .{ .bit = b.count, .bits = 1 };
+    b.fixed(1, 1);
+}
+
+/// An inter frame's OBU likewise: not error resilient unless
+/// `error_resilient`, LAST_FRAME its primary reference frame, slot 0
+/// refreshed, every reference slot 0; its precision flag and its
+/// filter, is_motion_mode_switchable, reference_select, reduced_tx_set
+/// and seven is_global flags.
+fn testAv1Inter(b: *TestBits, marks: *vp.av1.Av1FrameMarks, error_resilient: u1) void {
+    b.fixed(0x32, 8);
+    b.fixed(0, 1); // show_existing_frame
+    b.fixed(1, 2); // INTER_FRAME
+    b.fixed(1, 1); // show_frame
+    b.fixed(error_resilient, 1);
+    b.fixed(0, 1); // disable_cdf_update
+    b.fixed(0, 1); // frame_size_override_flag
+    b.fixed(0, 3); // primary_ref_frame
+    b.fixed(1, 8); // refresh_frame_flags
+    b.fixed(0, 21); // ref_frame_idx
+    b.fixed(1, 1); // render_and_frame_size_different
+    b.fixed(1919, 16);
+    b.fixed(1079, 16);
+    marks.allow_high_precision_mv = .{ .bit = b.count, .bits = 1 };
+    b.fixed(1, 1);
+    marks.interpolation_filter = .{ .bit = b.count, .bits = 3 };
+    b.fixed(0b011, 3);
+    b.fixed(0, 1); // is_motion_mode_switchable
+    b.fixed(0, 1); // disable_frame_end_update_cdf
+    testAv1Parts(b, marks);
+    b.fixed(0, 1); // reference_select
+    b.fixed(0, 1); // reduced_tx_set
+    b.fixed(0, 7); // is_global
+}
+
+/// The instructions' kinds into `kinds`, how many; the bits they copy
+/// into `copied`. Each instruction's size is checked against what it
+/// holds.
+fn obuInstructions(template: *const ObuTemplate, kinds: []u32, copied: *TestBits) !usize {
+    var at: u32 = 0;
+    var count: usize = 0;
+    while (at < template.count) : (count += 1) {
+        const size = template.words[at];
+        const kind = template.words[at + 1];
+        kinds[count] = kind;
+        switch (kind) {
+            AV1_COPY => {
+                const bits = template.words[at + 2];
+                try testing.expect(bits > 0);
+                try testing.expectEqual((bits + 31) / 32 * 4 + 12, size);
+                for (0..bits) |k| {
+                    const word = template.words[at + 3 + k / 32];
+                    copied.bit(@intCast((word >> @intCast(31 - k % 32)) & 1));
+                }
+            },
+            AV1_OBU_START => try testing.expectEqual(@as(u32, 12), size),
+            else => try testing.expectEqual(@as(u32, 8), size),
+        }
+        at += size / 4;
+    }
+    try testing.expectEqual(template.count, at);
+    return count;
+}
+
+/// The bits of `b` but those of the firmware's parts `marks` names.
+fn bitsBesides(b: *const TestBits, marks: vp.av1.Av1FrameMarks, into: *TestBits) void {
+    const parts = [_]vp.VideoMark{
+        marks.allow_high_precision_mv, marks.interpolation_filter, marks.tile_info,
+        marks.quantization_params,     marks.delta_q_params,       marks.delta_lf_params,
+        marks.loop_filter_params,      marks.cdef_params,          marks.tx_mode,
+    };
+    for (0..b.count) |n| {
+        const at: u32 = @intCast(n);
+        const inside = for (parts) |mark| {
+            if (at >= mark.bit and at < endOf(mark)) break true;
+        } else false;
+        if (!inside) into.bit(b.get(at));
+    }
+}
+
+test "the AV1 frame's instructions: radeonsi's, every bit but the firmware's parts" {
+    // radeon_enc_obu_instruction() with a frame OBU: OBU_START, the OBU
+    // header, OBU_SIZE, radeon_enc_av1_frame_header(), TILE_GROUP_OBU,
+    // OBU_END, END (radeon_vcn_enc_4_0.c:370-395); a copy's size and bit
+    // count as radeon_enc_av1_bs_copy_end() writes them
+    // (radeon_vcn_enc.c:2420-2452).
+    var key: TestBits = .{};
+    var marks: vp.av1.Av1FrameMarks = .{};
+    testAv1Key(&key, &marks);
+    var template = try av1Template(&key.bytes, key.count, marks, true);
+    var kinds: [32]u32 = undefined;
+    var copied: TestBits = .{};
+    var count = try obuInstructions(&template, &kinds, &copied);
+    try testing.expectEqualSlices(u32, &.{
+        AV1_OBU_START,       AV1_COPY,                AV1_OBU_SIZE,    AV1_COPY,
+        AV1_TILE_INFO,       AV1_QUANTIZATION_PARAMS, AV1_COPY,        AV1_DELTA_Q_PARAMS,
+        AV1_DELTA_LF_PARAMS, AV1_LOOP_FILTER_PARAMS,  AV1_CDEF_PARAMS, AV1_READ_TX_MODE,
+        AV1_COPY,            AV1_TILE_GROUP_OBU,      AV1_OBU_END,     AV1_END,
+    }, kinds[0..count]);
+    try testing.expectEqual(AV1_OBU_START_FRAME, template.words[2]);
+    // The OBU header is a copy of its own, a byte.
+    try testing.expectEqual(@as(u32, 8), template.words[5]);
+    try testing.expectEqual(@as(u32, 0x32 << 24), template.words[6]);
+    var want: TestBits = .{};
+    bitsBesides(&key, marks, &want);
+    try testing.expectEqual(want.count, copied.count);
+    try testing.expectEqualSlices(u8, want.bytes[0 .. (want.count + 7) / 8], copied.bytes[0 .. (copied.count + 7) / 8]);
+
+    // An inter frame: its precision flag and its filter the firmware's
+    // too, the flags after the tx mode copied.
+    var inter: TestBits = .{};
+    marks = .{};
+    testAv1Inter(&inter, &marks, 0);
+    template = try av1Template(&inter.bytes, inter.count, marks, false);
+    copied = .{};
+    count = try obuInstructions(&template, &kinds, &copied);
+    try testing.expectEqualSlices(u32, &.{
+        AV1_OBU_START,               AV1_COPY,                      AV1_OBU_SIZE,       AV1_COPY,
+        AV1_ALLOW_HIGH_PRECISION_MV, AV1_READ_INTERPOLATION_FILTER, AV1_COPY,           AV1_TILE_INFO,
+        AV1_QUANTIZATION_PARAMS,     AV1_COPY,                      AV1_DELTA_Q_PARAMS, AV1_DELTA_LF_PARAMS,
+        AV1_LOOP_FILTER_PARAMS,      AV1_CDEF_PARAMS,               AV1_READ_TX_MODE,   AV1_COPY,
+        AV1_TILE_GROUP_OBU,          AV1_OBU_END,                   AV1_END,
+    }, kinds[0..count]);
+    want = .{};
+    bitsBesides(&inter, marks, &want);
+    try testing.expectEqual(want.count, copied.count);
+    try testing.expectEqualSlices(u8, want.bytes[0 .. (want.count + 7) / 8], copied.bytes[0 .. (copied.count + 7) / 8]);
+    try testing.expect(template.count <= obu_words);
+}
+
+test "the AV1 frame's instructions: marks out of order or past the end, an inter frame without its precision flag" {
+    var inter: TestBits = .{};
+    var marks: vp.av1.Av1FrameMarks = .{};
+    testAv1Inter(&inter, &marks, 0);
+    var wrong = marks;
+    wrong.cdef_params = .{ .bit = marks.tile_info.bit, .bits = 2 };
+    try testing.expectError(error.Marks, av1Template(&inter.bytes, inter.count, wrong, false));
+    wrong = marks;
+    wrong.tx_mode = .{ .bit = inter.count, .bits = 1 };
+    try testing.expectError(error.Marks, av1Template(&inter.bytes, inter.count, wrong, false));
+    wrong = marks;
+    wrong.allow_high_precision_mv.bits = 0;
+    try testing.expectError(error.Marks, av1Template(&inter.bytes, inter.count, wrong, false));
+    wrong = marks;
+    wrong.tile_info.bits = 0;
+    try testing.expectError(error.Marks, av1Template(&inter.bytes, inter.count, wrong, false));
+}
+
+test "an AV1 frame's kind, from its OBU header and its first fields" {
+    // use_cdf_default: radeon_vcn_enc_4_0.c:121-129.
+    var key: TestBits = .{};
+    var marks: vp.av1.Av1FrameMarks = .{};
+    testAv1Key(&key, &marks);
+    try testing.expectEqual(SliceKind{ .idr = true, .reference = true, .intra = true, .default_cdf = true }, av1FrameKind(&key.bytes, key.count).?);
+    var inter: TestBits = .{};
+    testAv1Inter(&inter, &marks, 0);
+    try testing.expectEqual(SliceKind{ .idr = false, .reference = true, .intra = false, .default_cdf = false }, av1FrameKind(&inter.bytes, inter.count).?);
+    var resilient: TestBits = .{};
+    testAv1Inter(&resilient, &marks, 1);
+    try testing.expectEqual(SliceKind{ .idr = false, .reference = true, .intra = false, .default_cdf = true }, av1FrameKind(&resilient.bytes, resilient.count).?);
+
+    // disable_cdf_update, a frame not shown, an intra-only frame, a
+    // frame header OBU, an OBU with an extension.
+    var bytes = inter.bytes;
+    bytes[1] |= 0x04;
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, inter.count));
+    bytes = key.bytes;
+    bytes[1] |= 0x08;
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, key.count));
+    bytes = inter.bytes;
+    bytes[1] &= ~@as(u8, 0x10);
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, inter.count));
+    bytes = inter.bytes;
+    bytes[1] = (bytes[1] & 0x9F) | 0x40;
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, inter.count));
+    bytes = inter.bytes;
+    bytes[0] = 0x1A;
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, inter.count));
+    bytes[0] = 0x36;
+    try testing.expectEqual(@as(?SliceKind, null), av1FrameKind(&bytes, inter.count));
+}
+
+test "an AV1 session: its standard, its size and padding, the workaround" {
+    // encode_standard 2 (ac_vcn_enc.h:53); 1080 rows coded as 1082
+    // (radeon_vcn_enc.c:909-910); WA_flags 1 on 4.0.2
+    // (radeon_vcn_enc.c:915-918).
+    const setup = testAv1Setup();
+    var words: [most_words]u32 = undefined;
+    const count = beginBuffer(&words, &setup, 1);
+    try testing.expectEqualSlices(u32, &.{ 2, 1920, 1082, 0, 2, 0, 0, 0, 0, 1, 0 }, fieldsOf(words[0..count], PACKAGE_SESSION_INIT));
+    // The rate control's quantisers in qindexes, 8 to 255.
+    try testing.expectEqualSlices(u32, &.{ 56, 73, 73, 8, 255, 8, 255, 8, 255 }, fieldsOf(words[0..count], PACKAGE_RC_PER_PICTURE)[0..9]);
+}
+
+test "an AV1 picture encoded: the packages in radeonsi's order and sizes, and their fields" {
+    // encode(): radeon_vcn_enc_1_2.c:952-1000 without the slice control
+    // and the deblocking (radeon_vcn_enc_4_0.c:513-525), the headers as
+    // radeon_enc_header_av1() orders them (:488-495).
+    const setup = testAv1Setup();
+    var key: TestBits = .{};
+    var marks: vp.av1.Av1FrameMarks = .{};
+    testAv1Key(&key, &marks);
+    const obu = try av1Template(&key.bytes, key.count, marks, true);
+    var picture: Picture = .{
+        .task = 3,
+        .kind = PICTURE_I,
+        .recon_index = 0,
+        .luma = 0x2_0000_0000,
+        .chroma = 0x2_0020_0000,
+        .luma_pitch = 2048,
+        .chroma_pitch = 1024,
+        .bitstream = 0x3_0000_0000,
+        .bitstream_bytes = 0x40_0000,
+        .feedback = 0x3_8000_1000,
+        .obu = &obu,
+        .default_cdf = true,
+    };
+    var words: [most_words]u32 = undefined;
+    var count = encodeBuffer(&words, &setup, &picture);
+    var ib = words[0..count];
+    try expectPackages(ib, &.{
+        .{ PACKAGE_SESSION_INFO, 6 },
+        .{ PACKAGE_TASK_INFO, 5 },
+        .{ PACKAGE_LAYER_SELECT, 3 },
+        .{ PACKAGE_QUALITY_PARAMS, 7 },
+        .{ PACKAGE_AV1_SPEC_MISC, 12 },
+        .{ PACKAGE_AV1_BITSTREAM_INSTRUCTION, 2 + obu.count },
+        .{ PACKAGE_ENCODE_PARAMS, 13 },
+        .{ PACKAGE_CDF_DEFAULT_TABLE, 5 },
+        .{ PACKAGE_CONTEXT, 2 + 285 },
+        .{ PACKAGE_BITSTREAM, 7 },
+        .{ PACKAGE_FEEDBACK, 7 },
+        .{ PACKAGE_INTRA_REFRESH, 5 },
+        .{ PACKAGE_QP_MAP, 6 },
+        .{ PACKAGE_INPUT_FORMAT, 9 },
+        .{ PACKAGE_OUTPUT_FORMAT, 6 },
+        .{ OP_SET_SPEED_ENCODING_MODE, 2 },
+        .{ OP_ENCODE, 2 },
+    });
+    // No palette, high precision motion allowed, CDEF, the CDFs updated,
+    // one tile (radeon_vcn_enc_4_0.c:107-117).
+    try testing.expectEqualSlices(u32, &.{ 0, 0, 1, 0, 0, 1, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF }, fieldsOf(ib, PACKAGE_AV1_SPEC_MISC));
+    try testing.expectEqualSlices(u32, obu.words[0..obu.count], fieldsOf(ib, PACKAGE_AV1_BITSTREAM_INSTRUCTION));
+    try testing.expectEqualSlices(u32, &.{
+        PICTURE_I, 0x40_0000, 0x2, 0x0, 0x2, 0x0020_0000, 2048, 1024, SWIZZLE_LINEAR, NO_PICTURE, 0,
+    }, fieldsOf(ib, PACKAGE_ENCODE_PARAMS));
+    // The default CDFs, the table's address low word first.
+    try testing.expectEqualSlices(u32, &.{ 1, 0x0000_1000, 0x5 }, fieldsOf(ib, PACKAGE_CDF_DEFAULT_TABLE));
+    // Each picture its planes, its CDFs and its CDEF context, after the
+    // intermediate context; the last word that context's place.
+    const context = fieldsOf(ib, PACKAGE_CONTEXT);
+    try testing.expectEqualSlices(u32, &.{ 0, 0, SWIZZLE_256B_D, 2048, 2048, 2 }, context[0..6]);
+    try testing.expectEqualSlices(u32, &.{ 947200, 3175424, 4289536, 4312064, 4313600, 6541824, 7655936, 7678464, 0 }, context[6..15]);
+    try testing.expectEqual(@as(u32, 0), context[context.len - 1]);
+
+    // An inter frame from its reference's CDFs.
+    picture.kind = PICTURE_P;
+    picture.ref_index = 0;
+    picture.recon_index = 1;
+    picture.default_cdf = false;
+    count = encodeBuffer(&words, &setup, &picture);
+    ib = words[0..count];
+    try testing.expectEqualSlices(u32, &.{ 0, 0x0000_1000, 0x5 }, fieldsOf(ib, PACKAGE_CDF_DEFAULT_TABLE));
+    try testing.expectEqual(PICTURE_P, fieldsOf(ib, PACKAGE_ENCODE_PARAMS)[0]);
+    try testing.expect(count <= most_words);
+}
+
+test "AV1's context buffer, its height coded, its tiles, its level" {
+    // The context: the intermediate context of 947200 bytes, then each
+    // picture's planes, CDFs (22528) and CDEF context (1536)
+    // (ac_vcn_enc.h:159-161, radeon_vcn_enc.c:1210-1236).
+    const context = contextFor(.av1, 1920, 1082, 8);
+    try testing.expectEqual(@as(u32, 2048), context.pitch);
+    try testing.expectEqual(@as(u32, 2048 * 1088), context.luma_bytes);
+    try testing.expectEqual(@as(u32, 947200), context.lumaAt(0));
+    try testing.expectEqual(context.cdefAt(0) + 1536, context.lumaAt(1));
+    try testing.expectEqual(@as(u32, 7680000), context.bytes);
+    try testing.expectEqual(SWIZZLE_8X8_THIN_16BIT, contextFor(.av1, 1920, 1082, 10).swizzle);
+
+    try testing.expectEqual(@as(u32, 1082), av1CodedHeight(1080));
+    try testing.expectEqual(@as(u32, 362), av1CodedHeight(360));
+    try testing.expectEqual(@as(u32, 720), av1CodedHeight(720));
+    try testing.expectEqual(@as(u32, 1088), av1CodedHeight(1084));
+    try testing.expectEqual(@as(u32, 2160), av1CodedHeight(2160));
+
+    // Two columns past 4096 across, rows to keep within 4096 x 2304.
+    try testing.expectEqual(@as(u32, 1), av1Tiles(1920, 1082));
+    try testing.expectEqual(@as(u32, 1), av1Tiles(4096, 2304));
+    try testing.expectEqual(@as(u32, 2), av1Tiles(4160, 2176));
+    try testing.expectEqual(@as(u32, 4), av1Tiles(8192, 4352));
+
+    // Annex A, the main tier: 1080p at 30 is 4.0, at 60 4.1; 2160p at 30
+    // 5.0, at 60 5.1; 8192 x 4352 is past 5's pictures; a rate of 25
+    // Mbit/s past 4.1's 20; a width past 3.0's.
+    try testing.expectEqual(@as(?u32, 8), av1Level(1920, 1082, 30, 1, 0));
+    try testing.expectEqual(@as(?u32, 9), av1Level(1920, 1082, 60, 1, 0));
+    try testing.expectEqual(@as(?u32, 12), av1Level(3840, 2160, 30, 1, 0));
+    try testing.expectEqual(@as(?u32, 13), av1Level(3840, 2160, 60, 1, 0));
+    try testing.expectEqual(@as(?u32, 16), av1Level(8192, 4352, 30, 1, 0));
+    try testing.expectEqual(@as(?u32, 12), av1Level(1920, 1082, 30, 1, 25_000_000));
+    try testing.expectEqual(@as(?u32, 5), av1Level(4416, 128, 30, 1, 0));
+    try testing.expectEqual(@as(?u32, null), av1Level(8192, 4352, 120, 1, 0));
+    try testing.expect(isAv1Level(0) and isAv1Level(17) and !isAv1Level(2) and !isAv1Level(18));
 }

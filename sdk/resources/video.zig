@@ -308,15 +308,17 @@ pub const VideoEncLimits = extern struct {
 /// `codec` is a VDCODEC_* bit; `width` x `height` the pictures' size,
 /// both even; `rate_num` / `rate_den` their frames a second; `format` a
 /// VEFMT_*. `rate_control` is a VERC_*: VERC_CQP codes intra pictures
-/// at `qp_i` and the others at `qp_p` (0: 22 and 24), VERC_ABR and
+/// at `qp_i` and the others at `qp_p` (0: 22 and 24; AV1's are
+/// qindexes, 0 to 255, 0: 56 and 73), VERC_ABR and
 /// VERC_CBR aim at `bit_rate` bits a second, VERC_ABR never above
 /// `peak_rate` (0: twice `bit_rate`), both within a buffer of
 /// `buffer_bits` (0: a second's bits). `gop` is how many pictures go
 /// from one key picture to the next where the encoder decides (0: two
 /// seconds' worth; 1: every one). `profile` and `level` are the codec's
 /// numbers wished for - H.264's profile_idc and level_idc, H.265's
-/// general_profile_idc and general_level_idc - 0 for the encoder's
-/// choice. `preset` is a VEPRESET_*, `flags` VEF_*.
+/// general_profile_idc and general_level_idc, AV1's seq_profile and
+/// seq_level_idx - 0 for the encoder's choice. `preset` is a
+/// VEPRESET_*, `flags` VEF_*.
 pub const VideoEncParams = extern struct {
     codec: u32 = VDCODEC_H264,
     width: u32 = 0,
@@ -342,9 +344,10 @@ pub const VideoEncParams = extern struct {
 ///
 /// `profile` and `level` are the codec's numbers the chip codes to
 /// (H.264's profile_idc and level_idc, H.265's general_profile_idc and
-/// general_level_idc); `coded_width` x `coded_height`
-/// the size it codes at, which the sequence parameter set crops back to
-/// the pictures' size; `references` how many pictures a picture may
+/// general_level_idc, AV1's seq_profile and seq_level_idx);
+/// `coded_width` x `coded_height` the size it codes at, which the
+/// sequence parameter set crops back to the pictures' size - AV1's
+/// frame size, the pictures' its render size; `references` how many pictures a picture may
 /// refer to (H.264: max_num_ref_frames, and num_ref_idx_l0 active);
 /// `gop` the pictures from one key picture to the next where the
 /// encoder decides; `largest_packet` the most bytes the chip writes for
@@ -365,7 +368,8 @@ pub const VideoEncParams = extern struct {
 /// max_transform_hierarchy_depth_inter and _intra (`depth_inter`,
 /// `depth_intra`); and the flags VEINFO_SAO to VEINFO_DEPENDENT_SLICES -
 /// each 0 for another codec. `bit_depth` is the samples' bits for every
-/// codec, BitDepthY and BitDepthC: 8, or 10 (H.265's Main 10).
+/// codec, BitDepthY and BitDepthC: 8, or 10 (H.265's Main 10, AV1's
+/// from P010).
 pub const VideoEncInfo = extern struct {
     profile: u32 = 0,
     level: u32 = 0,
@@ -395,10 +399,12 @@ pub const VideoEncInfo = extern struct {
 /// itself, as videoparse.library's writer says them: H.264's
 /// first_mb_in_slice and slice_qp_delta; H.265's first slice flag, the
 /// segment's address, the SAO flags, slice_qp_delta and the loop filter
-/// across slices.
+/// across slices; and the parts of an AV1 frame header it writes
+/// (SINCE 1.18).
 pub const VideoEncMarks = extern union {
     h264: videoparse.h264.H264SliceMarks,
     hevc: videoparse.hevc.HevcSliceMarks,
+    av1: videoparse.av1.Av1FrameMarks,
 };
 
 /// A picture FeedVideoEncoder takes.
@@ -418,7 +424,11 @@ pub const VideoEncMarks = extern union {
 /// them, counted from the first bit of `slice`. `units` holds
 /// `unit_bytes` of whole NAL units, each after a start code, that go in
 /// front of the picture's slice in its packet: the parameter sets, an
-/// access unit delimiter.
+/// access unit delimiter. For AV1 (SINCE 1.18) `slice` holds the frame
+/// OBU's header byte - OBU_FRAME, with its size, no extension - then
+/// the uncompressed header as WriteAv1Frame writes it, without the byte
+/// alignment, and `units` whole OBUs with their sizes: a temporal
+/// delimiter, the sequence header; `qp` is a qindex.
 pub const VideoEncPicture = extern struct {
     planes: [3]?[*]const u8 = .{ null, null, null },
     pitches: [3]u32 = .{ 0, 0, 0 },
