@@ -1323,10 +1323,12 @@ an MP4 of it, `.mka` a Matroska file, `.opus` (`.ogg`, `.oga`) an Ogg
 Opus file, or `KIND M4A`, `MKA` or `OGG` - with `NOPICTURES`, and from a
 FROM with no pictures, a song or a recording: decoded by
 audiocodec.library, one or two channels as it hands them out, coded as
-AAC (Opus in an Ogg file or a WebM, or with `SOUND OPUS`) at the rate
-the codec codes at, with the source's title, artist, album and the
-rest. `SOUNDRATE`, or `RATE`, is its bit rate; the file lasts as long
-as the sound, to the sample. While it works it says how far into the
+AAC (Opus in an Ogg file, or with `SOUND OPUS`) at the rate the codec
+codes at, with the source's title, artist, album and the rest.
+`SOUNDRATE`, or `RATE`, is its bit rate; the file lasts as long as the
+sound, to the sample. A WebM is a film's: the sound alone into one -
+`NOPICTURES`, or a FROM with no pictures - is refused, and an `.opus`
+or an `.mka` file named instead. While it works it says how far into the
 sound it is, how many times as fast as it plays and the time left.
 
 ```

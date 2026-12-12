@@ -2,8 +2,8 @@
 //! Convert: a film written again - its pictures as H.264, H.265 or AV1,
 //! its sound as AAC or Opus beside them, into an MP4, a Matroska file or
 //! a WebM - by videocodec.library's writer; or a sound written alone - a
-//! song, a film's sound - as AAC or Opus into an MP4, a Matroska file, a
-//! WebM or an Ogg Opus file, by audiocodec.library and media.library.
+//! song, a film's sound - as AAC or Opus into an MP4, a Matroska file or
+//! an Ogg Opus file, by audiocodec.library and media.library.
 //! Built against the SDK only.
 //!
 //!   Convert FROM/A,TO/A,KIND/K,CODEC/K,SOUND/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,NOPICTURES/S,SIZE/K,FRAMES/K/N,QUIET/S
@@ -13,8 +13,10 @@
 //! are an MP4 and a Matroska file of the sound alone. Without it, TO's
 //! name says: .mkv makes a Matroska file, .mka one of the sound alone,
 //! .webm a WebM, .m4a an MP4 of the sound alone, .opus, .ogg and .oga an
-//! Ogg Opus file, any other an MP4. A WebM holds AV1 pictures and Opus
-//! sound, an Ogg Opus file Opus sound alone. CODEC is H264 (the default),
+//! Ogg Opus file, any other an MP4. A WebM holds a film, AV1 pictures and
+//! Opus sound: the sound alone - NOPICTURES, or a FROM with no pictures -
+//! is refused for one, and an .opus or an .mka file named instead. An Ogg
+//! Opus file holds Opus sound alone. CODEC is H264 (the default),
 //! H265 or AV1 - AV1 in a WebM, which takes no other - as far as a module
 //! on the disk encodes it. SOUND is AAC (the default) or OPUS - Opus in a
 //! WebM and an Ogg file, which take no other. How fine: RATE an average
@@ -44,7 +46,8 @@
 //! out, what is heard after the last kept.
 //!
 //! **The sound alone** is written where TO's kind holds nothing else, with
-//! NOPICTURES, and from a FROM that has no pictures: decoded by
+//! NOPICTURES, and from a FROM that has no pictures - into anything but a
+//! WebM: decoded by
 //! audiocodec.library - one or two channels, as it hands them out - and
 //! coded as AAC or Opus, at the rate the codec codes at, the library
 //! converting the samples (Opus at 48 kHz, AAC at the nearest of its
@@ -81,7 +84,7 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Convert";
-const VERSION_STRING = "\x00$VER: Convert 1.4 (12.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Convert 1.5 (12.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FROM/A,TO/A,KIND/K,CODEC/K,SOUND/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,NOPICTURES/S,SIZE/K,FRAMES/K/N,QUIET/S";
@@ -1037,6 +1040,10 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
         _ = Printf(dl, "%s sound is Opus: SOUND OPUS, or KIND MP4 or MKV for AAC\n", .{@as([*:0]const u8, if (settings.kind == media.MEDIA_WEBM) "A WebM's" else "An Ogg file's")});
         return false;
     }
+    if (settings.kind == media.MEDIA_WEBM and settings.sound_alone) {
+        _ = Printf(dl, "A WebM holds a film, and NOPICTURES leaves no pictures: the sound alone goes into an .opus or an .mka file\n", .{});
+        return false;
+    }
     if (settings.sound_alone and !settings.sound) {
         if (argv[arg_nopictures] != 0) {
             _ = Printf(dl, "NOPICTURES and NOSOUND leave nothing to write\n", .{});
@@ -1166,7 +1173,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     if (!settings.sound_alone) {
         const result = film(sys, dl, tb, from, to, &settings);
         if (result != vc.VCERR_UNKNOWN) return result;
-        // No pictures: the sound alone, as AAC where the kind takes it.
+        // No pictures: the sound alone, as AAC where the kind takes it -
+        // never in a WebM, which is a film's.
+        if (settings.kind == media.MEDIA_WEBM) {
+            _ = Printf(dl, "%s has no pictures, and a WebM holds a film: the sound alone goes into an .opus or an .mka file\n", .{from});
+            return dos.RETURN_ERROR;
+        }
     }
     return soundAlone(sys, dl, tb, from, to, &settings);
 }

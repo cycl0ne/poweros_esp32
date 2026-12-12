@@ -1357,8 +1357,9 @@ system list names no pads for them.
 `C:Convert FROM TO` codes any sound audiocodec.library decodes - a
 song, a recording, a film's sound - into AAC or Opus: into an MP4 by a
 TO ending in `.m4a`, a Matroska file by `.mka`, an Ogg Opus file by
-`.opus`, or as `KIND` says (`M4A`, `MKA`, `OGG`). An Ogg file's sound is
-Opus, an MP4's and a Matroska file's AAC unless `SOUND OPUS` asks;
+`.opus`, or as `KIND` says (`M4A`, `MKA`, `OGG`); a WebM is a film's
+and takes no sound alone. An Ogg file's sound is Opus, an MP4's and a
+Matroska file's AAC unless `SOUND OPUS` asks;
 `RATE` is the bit rate in kbit/s, the encoder's choice without, and
 the source's tags go with it. It says how far it is, how many times as
 fast as the sound plays, and at the end what it wrote
