@@ -176,6 +176,7 @@ pub const LVO = struct {
     pub const ReadPassword = libraries.lvo(159);
     pub const FindSegResident = libraries.lvo(160);
     pub const FindLoadedCode = libraries.lvo(161);
+    pub const DropArgStr = libraries.lvo(162);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -339,6 +340,7 @@ pub const Fn = struct {
     pub const ReadPassword = *const fn (*DosBase, ?*dos.FileHandle, [*]u8, usize) callconv(.c) isize;
     pub const FindSegResident = *const fn (*DosBase, ?*dos.SegList, ?*const exec.Resident, exec.NodeType) callconv(.c) ?*const exec.Resident;
     pub const FindLoadedCode = *const fn (*DosBase, usize, [*]u8, u32, *usize) callconv(.c) bool;
+    pub const DropArgStr = *const fn (*DosBase, ?*dos.FileHandle) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -1332,5 +1334,13 @@ pub const DosBase = opaque {
     /// an address in no loaded code.
     pub fn FindLoadedCode(self: *DosBase, address: usize, name: [*]u8, size: u32, offset: *usize) bool {
         return libraries.call(self, LVO.FindLoadedCode, Fn.FindLoadedCode, .{ address, name, size, offset });
+    }
+
+    /// Take the argument line RunCommand lent a handle out of it (SINCE
+    /// 1.31): what is left of the line is not read, and the next read is the
+    /// file's or the console's. True when the handle held one; false, and
+    /// nothing changed, when it did not.
+    pub fn DropArgStr(self: *DosBase, file: ?*dos.FileHandle) bool {
+        return libraries.call(self, LVO.DropArgStr, Fn.DropArgStr, .{file});
     }
 };

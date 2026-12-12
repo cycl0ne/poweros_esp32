@@ -41,9 +41,10 @@
 # device tree and the VideoCore firmware it starts (start4.elf,
 # fixup4.dat, toolchain/cm4-boot); the Pi 4B's the same, and the overlay
 # that puts the PL011 on the header's pins (overlays/disable-bt.dtbo,
-# toolchain/rpi4b-boot) - copied there from Raspberry Pi's firmware.
-# Without them a package lacks them, and C:Update deletes them on the
-# machine, so the script refuses such a board.
+# toolchain/rpi4b-boot) - scripts/fetch-rpi-boot.sh fetches them from
+# Raspberry Pi's firmware, and scripts/setup.sh runs it. Without them a
+# package lacks them, and C:Update deletes them on the machine, so the
+# script refuses such a board.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -54,6 +55,7 @@ cm4_boot=$root/toolchain/cm4-boot
 cm4_files="bcm2711-rpi-cm4.dtb fixup4.dat start4.elf"
 pi4b_boot=$root/toolchain/rpi4b-boot
 pi4b_files="bcm2711-rpi-4-b.dtb fixup4.dat start4.elf overlays/disable-bt.dtbo"
+fetch="scripts/fetch-rpi-boot.sh fetches it"
 
 die() {
 	echo "publish-packages: $*" >&2
@@ -110,15 +112,15 @@ for board in $boards; do
 	*" $board "*) ;;
 	*) die "$board has no package; the boards that do: $packaged" ;;
 	esac
-	[ "$board" != rpi_cm5 ] || [ -f "$cm5_dtb" ] || die "rpi_cm5's package needs $cm5_dtb"
+	[ "$board" != rpi_cm5 ] || [ -f "$cm5_dtb" ] || die "rpi_cm5's package needs $cm5_dtb ($fetch)"
 	if [ "$board" = rpi_cm4 ]; then
 		for file in $cm4_files; do
-			[ -f "$cm4_boot/$file" ] || die "rpi_cm4's package needs $cm4_boot/$file"
+			[ -f "$cm4_boot/$file" ] || die "rpi_cm4's package needs $cm4_boot/$file ($fetch)"
 		done
 	fi
 	if [ "$board" = rpi4b ]; then
 		for file in $pi4b_files; do
-			[ -f "$pi4b_boot/$file" ] || die "rpi4b's package needs $pi4b_boot/$file"
+			[ -f "$pi4b_boot/$file" ] || die "rpi4b's package needs $pi4b_boot/$file ($fetch)"
 		done
 	fi
 done

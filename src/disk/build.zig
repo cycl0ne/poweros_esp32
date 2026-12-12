@@ -362,6 +362,51 @@ const inner_commands = [_]Program{
 
 /// Test programs built with an inner module or code of their own for the
 /// graphics block's compute engine.
+/// A program in C: its place on the disk, its sources, the name of its
+/// load file and its set. Built for the 64-bit machines alone
+/// (`poweros_sdk.hasC`), where libc.library is.
+pub const CProgram = struct { disk: []const u8, sources: []const []const u8, name: []const u8, set: Set = .tests };
+
+/// The programs in C: the tests of libc.library, which are the first C
+/// in the tree.
+pub const c_programs = [_]CProgram{
+    .{ .disk = "c/test/chello", .sources = &.{"c/test/chello/hello.c"}, .name = "chello" },
+    // What the SDK's start gives a program: argv, the stack, exit and
+    // atexit, setjmp, ctype, errno, malloc.
+    .{ .disk = "c/test/cstart", .sources = &.{"c/test/cstart/cstart.c"}, .name = "cstart" },
+    // The library's calls from C, an area each.
+    .{ .disk = "c/test/cstring", .sources = &.{"c/test/cstring/cstring.c"}, .name = "cstring" },
+    .{ .disk = "c/test/cstdlib", .sources = &.{"c/test/cstdlib/cstdlib.c"}, .name = "cstdlib" },
+    .{ .disk = "c/test/cstdio", .sources = &.{"c/test/cstdio/cstdio.c"}, .name = "cstdio" },
+    // Every kind of argument through `...` and a va_list.
+    .{ .disk = "c/test/cprintf", .sources = &.{"c/test/cprintf/cprintf.c"}, .name = "cprintf" },
+    // libc.library 1.1: math.h in its three forms; time.h, sys/time.h and
+    // locale.h; signal.h, a way of ending in each run.
+    .{ .disk = "c/test/cmath", .sources = &.{"c/test/cmath/cmath.c"}, .name = "cmath" },
+    .{ .disk = "c/test/ctime", .sources = &.{"c/test/ctime/ctime.c"}, .name = "ctime" },
+    .{ .disk = "c/test/csignal", .sources = &.{"c/test/csignal/csignal.c"}, .name = "csignal" },
+    // POSIX's files (libc.library 1.2): descriptors, stat, directories,
+    // links, record locks, and POSIX's paths - switched on by a call,
+    // and by a program that defines __posix_paths.
+    .{ .disk = "c/test/cposix", .sources = &.{"c/test/cposix/cposix.c"}, .name = "cposix" },
+    .{ .disk = "c/test/cpaths", .sources = &.{"c/test/cpaths/cpaths.c"}, .name = "cpaths" },
+    // Sockets (libc.library 1.3): the loopback interface, and a small
+    // HTTP/1.0 client for a server named on its command line.
+    .{ .disk = "c/test/chttp", .sources = &.{"c/test/chttp/chttp.c"}, .name = "chttp" },
+    // libc.library 1.1: the scanf family, wide characters, and what 1.0
+    // left out of string.h, stdio.h and stdlib.h.
+    .{ .disk = "c/test/cscanf", .sources = &.{"c/test/cscanf/cscanf.c"}, .name = "cscanf" },
+    .{ .disk = "c/test/cwchar", .sources = &.{"c/test/cwchar/cwchar.c"}, .name = "cwchar" },
+    .{ .disk = "c/test/cextra", .sources = &.{"c/test/cextra/cextra.c"}, .name = "cextra" },
+    // A program in several files; its Makefile builds the same with
+    // poweros-cc (sdk/tools/cc).
+    .{ .disk = "c/test/cparts", .sources = &.{ "c/test/cparts/main.c", "c/test/cparts/words.c", "c/test/cparts/numbers.c" }, .name = "cparts" },
+    // libc.library 1.4: sys/resource.h and memory.h.
+    .{ .disk = "c/test/cusage", .sources = &.{"c/test/cusage/cusage.c"}, .name = "cusage" },
+    // What a review of libc.library 1.1 to 1.3 found, on a machine.
+    .{ .disk = "c/test/creview", .sources = &.{"c/test/creview/creview.c"}, .name = "creview" },
+};
+
 const inner_tests = [_]Program{
     .{ .disk = "c/test/gpu", .source = "c/test/gpu/gpu.zig", .name = "gpu", .set = .tests, .gpu_code = "c/test/gpu/kernels/fill.zig" },
     .{ .disk = "c/test/raster", .source = "c/test/raster/raster.zig", .name = "raster", .set = .@"3d", .imports = &.{"raster"} },
@@ -393,6 +438,9 @@ const modules = [_]Program{
     // svg.datatype and obj.datatype, which write and read their numbers
     // with it, wherever they are.
     .{ .disk = "libs/numeral.library", .source = "libs/numeral/numeral.zig", .name = "numeral.library", .set = .gui, .with = &.{ .svg, .@"3d" } },
+    // The C library, for the programs and libraries in C: on the 64-bit
+    // machines alone (`rv64_only`).
+    .{ .disk = "libs/libc.library", .source = "libs/libc/libc.zig", .name = "libc.library", .set = .dev },
     .{ .disk = "libs/http.library", .source = "libs/http/http.zig", .name = "http.library", .set = .net, .strings = "libs/http/http.cd", .strings_as = "http_strings", .catalog = "sys/http.catalog" },
     .{ .disk = "libs/rdb.library", .source = "libs/rdb/rdb.zig", .name = "rdb.library", .set = .storage },
     .{ .disk = "libs/usb.library", .source = "libs/usb/usb.zig", .name = "usb.library", .set = .usb },
@@ -624,7 +672,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// says of each character, which only the 64-bit ROMs have the tables
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
-const rv64_only = [_][]const u8{ "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+const rv64_only = [_][]const u8{ "libc.library", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
 /// What only the chips whose video.resource encodes have - an x86-64
 /// machine's graphics device, the BCM2711's VideoCore firmware: the test
 /// of the chip's encoder.
@@ -1294,6 +1342,13 @@ pub fn build(b: *std.Build) void {
         b.addNamedLazyPath(program.disk, seg);
         b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("{s}.seg", .{program.name})).step);
     }
+    if (poweros_sdk.hasC(chip)) for (c_programs) |program| {
+        const sources = b.allocator.alloc(std.Build.LazyPath, program.sources.len) catch @panic("OOM");
+        for (program.sources, sources) |source, *path| path.* = b.path(source);
+        const seg = poweros_sdk.addCProgram(b, sdk, .{ .name = program.name, .sources = sources, .optimize = optimize, .chip = chip });
+        b.addNamedLazyPath(program.disk, seg);
+        b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("{s}.seg", .{program.name})).step);
+    };
     for (files) |file| b.addNamedLazyPath(file.disk, b.path(file.source));
     for (catalogs) |catalog| {
         b.addNamedLazyPath(catalog.disk, poweros_sdk.addCatalog(b, sdk, b.path(catalog.descriptor), b.path(catalog.translation), catalog.name));

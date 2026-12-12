@@ -48,6 +48,7 @@ pub const json = @import("libs/json/json.zig");
 pub const regexp = @import("libs/regexp/regexp.zig");
 /// Numbers written as text and read back, exactly, in any radix.
 pub const numeral = @import("libs/numeral/numeral.zig");
+pub const libc = @import("libs/libc/libc.zig");
 /// A keyboard's or a mouse's reports made into keys, moves and buttons.
 pub const hid = @import("libs/hid/hid.zig");
 /// LZ4's block format (sdk/libs/lz4).
@@ -163,6 +164,10 @@ comptime {
 fn checkAlignment(comptime Namespace: type, comptime depth: u32) void {
     if (depth > 4) return;
     for (@typeInfo(Namespace).@"struct".decls) |d| {
+        // libc.library's structures are C's own (`struct stat`, `struct
+        // flock`), laid out as a C compiler lays them out, and the
+        // library is on the 64-bit machines alone: not the chip's.
+        if (depth == 0 and @import("std").mem.eql(u8, d.name, "libc")) continue;
         const value = @field(Namespace, d.name);
         if (@TypeOf(value) != type) continue;
         switch (@typeInfo(value)) {
