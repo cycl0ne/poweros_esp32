@@ -4,7 +4,9 @@
 //! setups, every packet's bytes, flags and times the same - seeks in what
 //! was written, a file cut off, a file written through a function, a
 //! Matroska file's sound as long as what it presents, and what a writer
-//! refuses. A WebM's DocType, and the codecs it refuses.
+//! refuses. An Ogg Opus file's pages taken apart - their CRCs, numbers,
+//! flags and granule positions, the head's two, packets across pages, the
+//! end trimmed - and a WebM's DocType, and the codecs each refuses.
 //!
 //! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
 //! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
@@ -648,7 +650,84 @@ test "what a writer refuses: no place, no kind, no module, a track it cannot car
     try testing.expectEqual(media.MERR_WRITE, mb.CloseMediaWriter(failing));
 }
 
-// --- WebM -------------------------------------------------------------------------
+// --- Ogg Opus and WebM ------------------------------------------------------------
+
+/// A page of an Ogg stream as it lies in the file.
+const OggPage = struct {
+    flags: u8,
+    granule: i64,
+    serial: u32,
+    sequence: u32,
+    lacing: []const u8,
+    body: []const u8,
+};
+
+/// Ogg's CRC over a page, its own field taken as 0, worked out bit by
+/// bit.
+fn oggCrc(page: []const u8) u32 {
+    var crc: u32 = 0;
+    for (page, 0..) |value, at| {
+        const byte: u8 = if (at >= 22 and at < 26) 0 else value;
+        crc ^= @as(u32, byte) << 24;
+        for (0..8) |_| crc = if (crc & 0x8000_0000 != 0) (crc << 1) ^ 0x04C1_1DB7 else crc << 1;
+    }
+    return crc;
+}
+
+/// The pages of an Ogg file, each checked: its capture pattern, its
+/// version, its CRC, its length within the file.
+fn oggPages(bytes: []const u8, into: []OggPage) ![]OggPage {
+    var at: usize = 0;
+    var count: usize = 0;
+    while (at < bytes.len) {
+        try testing.expect(bytes.len - at >= 27);
+        try testing.expectEqualStrings("OggS", bytes[at..][0..4]);
+        try testing.expectEqual(@as(u8, 0), bytes[at + 4]);
+        const segments = bytes[at + 26];
+        const lacing = bytes[at + 27 ..][0..segments];
+        var body_length: usize = 0;
+        for (lacing) |value| body_length += value;
+        const length = 27 + @as(usize, segments) + body_length;
+        try testing.expect(at + length <= bytes.len);
+        const page = bytes[at..][0..length];
+        try testing.expectEqual(std.mem.readInt(u32, page[22..26], .little), oggCrc(page));
+        into[count] = .{
+            .flags = page[5],
+            .granule = std.mem.readInt(i64, page[6..14], .little),
+            .serial = std.mem.readInt(u32, page[14..18], .little),
+            .sequence = std.mem.readInt(u32, page[18..22], .little),
+            .lacing = lacing,
+            .body = page[27 + @as(usize, segments) ..],
+        };
+        count += 1;
+        at += length;
+    }
+    return into[0..count];
+}
+
+/// The packets the pages hold, joined across pages where one goes on, in
+/// `room`; their ends, as offsets in it.
+fn oggPackets(pages: []const OggPage, room: []u8, ends: []usize) ![]usize {
+    var length: usize = 0;
+    var count: usize = 0;
+    var open = false;
+    for (pages) |page| {
+        try testing.expectEqual(open, page.flags & 1 != 0);
+        var at: usize = 0;
+        for (page.lacing) |value| {
+            @memcpy(room[length..][0..value], page.body[at..][0..value]);
+            length += value;
+            at += value;
+            open = value == 255;
+            if (!open) {
+                ends[count] = length;
+                count += 1;
+            }
+        }
+    }
+    try testing.expect(!open);
+    return ends[0..count];
+}
 
 /// An Opus track's dOps: two channels, 312 frames of pre-skip, 48 kHz.
 const opus_setup = [_]u8{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
@@ -673,6 +752,151 @@ fn opusPacket(into: []u8, number: usize, size: usize) []const u8 {
     into[0] = 0xFC;
     for (into[1..size], 1..) |*byte, at| byte.* = @truncate(number *% 31 +% at);
     return into[0..size];
+}
+
+/// The sizes of the packets of the Ogg file: small ones, one of 600
+/// bytes, one of exactly 510 - two whole segments and an empty one - and
+/// one of 66000, which no page holds whole.
+fn oggSize(number: usize) usize {
+    return switch (number) {
+        5 => 600,
+        6 => 510,
+        7 => 66000,
+        else => 3 + number % 5,
+    };
+}
+
+var ogg_room: [512 * 1024]u8 = undefined;
+var ogg_ends: [256]usize = undefined;
+var ogg_pages: [64]OggPage = undefined;
+var ogg_packet: [66000]u8 = undefined;
+var ogg_wanted: [66000]u8 = undefined;
+
+test "an Ogg Opus file written: its head's pages, every page's number, CRC and granule position, packets across pages, the end trimmed" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:song.opus", media.MEDIA_OGG, "Opus Song") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(0)));
+    // 70 packets of 20 ms, the last 12 ms of it padding.
+    for (0..70) |n| {
+        const shown = @as(i64, @intCast(n)) * 20_000 - 6_500;
+        const bytes = opusPacket(&ogg_packet, n, oggSize(n));
+        const packet: media.MediaPacket = .{
+            .data = bytes.ptr,
+            .size = @intCast(bytes.len),
+            .flags = media.MPKT_KEY,
+            .pts = shown,
+            .dts = shown,
+            .duration = 20_000,
+            .padding_ns = if (n == 69) 12_000_000 else 0,
+        };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:song.opus", "song.opus");
+
+    const bytes = try readBack(&rig, "WORK:song.opus", &scratch);
+    const pages = try oggPages(bytes, &ogg_pages);
+    // The head's two pages; seven packets (11 segments) before the one no
+    // page holds whole; its first 255 segments, where no packet ends; its
+    // rest and a second of packets after it; the last 13, the end 12 ms
+    // short of their sound.
+    const Expected = struct { flags: u8, granule: i64, segments: usize };
+    const expected = [_]Expected{
+        .{ .flags = 0x02, .granule = 0, .segments = 1 },
+        .{ .flags = 0x00, .granule = 0, .segments = 1 },
+        .{ .flags = 0x00, .granule = 7 * 960, .segments = 11 },
+        .{ .flags = 0x00, .granule = -1, .segments = 255 },
+        .{ .flags = 0x01, .granule = 57 * 960, .segments = 4 + 49 },
+        .{ .flags = 0x04, .granule = 70 * 960 - 576, .segments = 13 },
+    };
+    try testing.expectEqual(expected.len, pages.len);
+    for (pages, expected, 0..) |page, want, number| {
+        try testing.expectEqual(want.flags, page.flags);
+        try testing.expectEqual(want.granule, page.granule);
+        try testing.expectEqual(want.segments, page.lacing.len);
+        try testing.expectEqual(pages[0].serial, page.serial);
+        try testing.expectEqual(@as(u32, @intCast(number)), page.sequence);
+    }
+    // The OpusHead: version 1, two channels, the pre-skip and the rate
+    // little-endian, no gain, family 0.
+    try testing.expectEqualSlices(u8, "OpusHead" ++ [_]u8{ 1, 2, 0x38, 0x01, 0x80, 0xBB, 0, 0, 0, 0, 0 }, pages[0].body);
+    // The OpusTags: the vendor, then the writer's tags.
+    const tags = pages[1].body;
+    try testing.expectEqualStrings("OpusTags", tags[0..8]);
+    const vendor_length = std.mem.readInt(u32, tags[8..12], .little);
+    try testing.expectEqualStrings("PowerOS media.library", tags[12..][0..vendor_length]);
+    var at: usize = 12 + vendor_length;
+    const count = std.mem.readInt(u32, tags[at..][0..4], .little);
+    at += 4;
+    const wanted = [_][]const u8{ "TITLE=Opus Song", "ARTIST=The Testers", "ALBUM=Small Films", "DATE=2026" };
+    try testing.expectEqual(@as(u32, wanted.len), count);
+    for (wanted) |field| {
+        const length = std.mem.readInt(u32, tags[at..][0..4], .little);
+        try testing.expectEqualStrings(field, tags[at + 4 ..][0..length]);
+        at += 4 + length;
+    }
+    try testing.expectEqual(tags.len, at);
+    // Every packet back whole, across the pages it lies on.
+    const ends = try oggPackets(pages, &ogg_room, &ogg_ends);
+    try testing.expectEqual(@as(usize, 72), ends.len);
+    var start = ends[1];
+    for (ends[2..], 0..) |end, n| {
+        try testing.expectEqualSlices(u8, opusPacket(&ogg_wanted, n, oggSize(n)), ogg_room[start..end]);
+        start = end;
+    }
+}
+
+test "an Ogg Opus file's end held to the track's length; what an Ogg file refuses; a file of no packet" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const dl = rig.dosLib();
+    var packet_bytes: [8]u8 = undefined;
+    // Three packets of 20 ms and no padding said: the track's length -
+    // 2000 frames after the pre-skip - ends it; a length that ends before
+    // the last packet begins ends it where that begins.
+    for ([_]u64{ 2000, 100 }, [_]i64{ 312 + 2000, 2 * 960 }) |length, end| {
+        const writer = writerTo(mb, "WORK:short.opus", media.MEDIA_OGG, "Short") orelse return error.NoWriter;
+        try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(length)));
+        for (0..3) |n| {
+            const bytes = opusPacket(&packet_bytes, n, 5);
+            const packet: media.MediaPacket = .{ .data = bytes.ptr, .size = 5, .flags = media.MPKT_KEY, .duration = 20_000 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+        }
+        try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+        const pages = try oggPages(try readBack(&rig, "WORK:short.opus", &scratch), &ogg_pages);
+        try testing.expectEqual(@as(usize, 3), pages.len);
+        try testing.expectEqual(@as(u8, 0x04), pages[2].flags);
+        try testing.expectEqual(end, pages[2].granule);
+    }
+
+    // One track of Opus, its dOps whole, and no other.
+    const writer = writerTo(mb, "WORK:refused.opus", media.MEDIA_OGG, "Refused") orelse return error.NoWriter;
+    var pictures: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 64, .height = 48 };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &pictures));
+    const aac_setup = [_]u8{ 0x12, 0x08 };
+    var aac: media.MediaTrack = .{ .kind = media.MTRACK_AUDIO, .codec = media.MCODEC_AAC, .rate = 44100, .channels = 1, .config = &aac_setup, .config_size = aac_setup.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &aac));
+    var short = opusTrack(0);
+    short.config_size = 10;
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &short));
+    const six = [_]u8{ 0, 6, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+    var surround = opusTrack(0);
+    surround.config = &six;
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &surround));
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(0)));
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &opusTrack(0)));
+    // Closed with no packet: its head, and an empty page that ends it.
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    const pages = try oggPages(try readBack(&rig, "WORK:refused.opus", &scratch), &ogg_pages);
+    try testing.expectEqual(@as(usize, 3), pages.len);
+    try testing.expectEqual(@as(u8, 0x04), pages[2].flags);
+    try testing.expectEqual(@as(usize, 0), pages[2].lacing.len);
+    try testing.expect(dl.DeleteFile("WORK:refused.opus"));
 }
 
 test "a WebM written: its DocType webm, read back as Matroska; a track of a codec WebM does not carry refused" {

@@ -347,7 +347,10 @@ A **WebM** (`MEDIA_WEBM`, 1.15) is a Matroska file that keeps to what a
 browser plays: VP8, VP9 or AV1 pictures and Opus or Vorbis sound.
 `AddMediaTrack` refuses a track of any other codec - H.264, AAC,
 subtitles - with `MERR_UNSUPPORTED`, so a program learns it before it
-codes anything, and the file read is a Matroska file, `MEDIA_MKV`.
+codes anything, and the file read is a Matroska file, `MEDIA_MKV`. An
+**Ogg Opus** file (`MEDIA_OGG`, 1.15) is one track of Opus in Ogg's
+pages, an `.opus` file, written by `ogg.container`; audiocodec.library
+reads it ([Sound](audio.md#into-an-ogg-opus-file)).
 
 ## Encoding a film
 
@@ -722,15 +725,19 @@ module.zig the base, init, Expunge and jump table every module there
 shares.
 
 media.library's containers are modules the same way (1.5):
-`mp4.container` and `mkv.container` in `LIBS:codecs/`, with the calls of
-`sdk.interface.mcontainer` ([md](../autodocs/mcontainer.md)) and the file
-they share, `sdk.mcontainer`; the kind names the file, and without its
-module a file is refused, `MERR_UNSUPPORTED`. A module that writes a
-kind says so in its tag's `writes` and has `OpenContainerWriter`,
+`mp4.container`, `mkv.container` and `ogg.container` in `LIBS:codecs/`,
+with the calls of `sdk.interface.mcontainer`
+([md](../autodocs/mcontainer.md)) and the file they share,
+`sdk.mcontainer`; the kind names the file, and without its module a
+file is refused, `MERR_UNSUPPORTED`. A module that writes a kind says so
+in its tag's `writes` and has `OpenContainerWriter`,
 `AddContainerTrack`, `WriteContainerPacket` and `CloseContainerWriter`
 (1.13): the library keeps where the bytes go and a buffer before it, the
-module lays out the file. audiocodec.library's kinds
-are `.acodec` modules there ([Sound](audio.md)).
+module lays out the file. One that only writes - ogg.container, whose
+files audiocodec.library reads - names no kind it reads (`kinds` 0),
+and its reading calls answer `MERR_UNSUPPORTED` (1.15).
+audiocodec.library's kinds are `.acodec` modules there
+([Sound](audio.md)).
 
 ## Reading a stream
 

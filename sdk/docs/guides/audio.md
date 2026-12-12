@@ -805,8 +805,9 @@ volume and mute of the output played through itself.
 
 audiocodec.library codes sound too (1.18): 16-bit samples in, packets
 out, each as media.library's `WriteMediaPacket` takes it - so a program
-that records, or converts a file, writes an `.m4a` or a film's sound
-track with the two libraries; videocodec.library's writer does the same
+that records, or converts a file, writes an `.m4a`, an `.opus` file
+([below](#into-an-ogg-opus-file)) or a film's sound track with the two
+libraries; videocodec.library's writer does the same
 for the sound of a film it encodes (`WriteVideoSound`,
 [Video](video.md#with-sound)). The kinds are AAC-LC, coded by
 `aac.acodec` (1.1) beside its decoder, in one or two channels at any of
@@ -967,6 +968,39 @@ of a current desktop machine codes stereo at 48 kHz some 150 to 200
 times as fast as it plays. `C:test/AacEnc FROM TO BITRATE CODEC OPUS`
 codes any file the library decodes into Opus, in an MP4 or a Matroska
 file.
+
+### Into an Ogg Opus file
+
+media.library writes an `.opus` file of the packets (1.15): `MDA_Kind`
+`MEDIA_OGG` - the module `ogg.container` - and one track of
+`MCODEC_OPUS`, the encoder's `dOps` as its setup. Its first page holds
+the stream's head (OpusHead) made of the setup - the channels, the
+pre-skip, the rate the sound came at, the channel mapping - and its
+second the tags (OpusTags): who wrote it, "PowerOS media.library", and
+the file's tags as `TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`,
+`COMPOSER`, `GENRE`, `DESCRIPTION`, `DATE`, `TRACKNUMBER` and
+`TRACKTOTAL`. The packets follow, each cut into Ogg's segments of 255
+bytes, a page ending where its 255 segments are full or it holds a
+second of sound; a packet too long for the page goes on on the next.
+Each page says the 48 kHz frames decoded once its last packet is -
+the pre-skip counted in - and carries its CRC; the stream's number is
+made new for each file. The last page ends the stream and says where
+the sound ends: its packet's padding (`padding_ns`) left out, so a
+reader trims the silence it was filled with. A track's `length`, given,
+holds the end to it.
+
+```zig
+const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
+    .{ .tag = media.MDA_Name, .data = @intFromPtr("RAM:song.opus") },
+    .{ .tag = media.MDA_Kind, .data = media.MEDIA_OGG },
+    .{ .tag = media.MDA_Title, .data = @intFromPtr("Song") },
+    .{},
+}, &err) orelse return;
+// one track of MCODEC_OPUS from the encoder's info, as above
+```
+
+audiocodec.library reads it back to the frame: as many as went in,
+from the first. ffmpeg and libopus play it too.
 
 ## Converting rates
 

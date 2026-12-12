@@ -416,6 +416,7 @@ const modules = [_]Program{
     .{ .disk = "libs/videoencode.library", .source = "libs/videoencode/videoencode.zig", .name = "videoencode.library", .set = .media },
     .{ .disk = "libs/codecs/mp4.container", .source = "libs/media/mp4.zig", .name = "mp4.container", .set = .media },
     .{ .disk = "libs/codecs/mkv.container", .source = "libs/media/mkv.zig", .name = "mkv.container", .set = .media },
+    .{ .disk = "libs/codecs/ogg.container", .source = "libs/media/ogg.zig", .name = "ogg.container", .set = .media },
     .{ .disk = "libs/videocodec.library", .source = "libs/videocodec/videocodec.zig", .name = "videocodec.library", .set = .media },
     .{ .disk = "libs/codecs/chip.vcodec", .source = "libs/codecs/chip.zig", .name = "chip.vcodec", .set = .media, .imports = &.{ "h264sets", "hevcsets", "vp9header", "av1header" } },
     .{ .disk = "libs/codecs/mjpeg.vcodec", .source = "libs/codecs/mjpeg.zig", .name = "mjpeg.vcodec", .set = .media, .imports = &.{"jpegdecode"} },

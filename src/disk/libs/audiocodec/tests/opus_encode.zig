@@ -21,7 +21,11 @@
 //! media.library and decoded again through the same file: every frame
 //! back, aligned, at their SNR; and a sound at 44.1 kHz, which the
 //! library converts to 48 kHz on its way in: as many frames as that
-//! makes, in step with what the resampler makes of it alone.
+//! makes, in step with what the resampler makes of it alone. Opus coded
+//! into an Ogg Opus file and a WebM by media.library and read by the
+//! library's own Ogg reader: the length its pages' granule positions say
+//! exact - the pre-skip left out, the last packet's padding trimmed - its
+//! title, and every frame back in step, from the start and after a seek.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -422,5 +426,77 @@ test "signals coded as Opus into a Matroska file and an MP4 and decoded again: e
             try testing.expect(encode_tests.snr(samples, decoded) >= case.least);
         }
         try testing.expect(rig.dosLib().DeleteFile(case.name));
+    }
+}
+
+test "Opus coded into an Ogg Opus file and a WebM and read back: exactly as long as the sound, its title, every frame in step, and after a seek" {
+    var rig: suite.Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const Case = struct { name: [*:0]const u8, rate: u32, channels: u32, frames: usize };
+    const cases = [_]Case{
+        // A second and a bit at 48 kHz, the last packet only part sound.
+        .{ .name = "WORK:sine.opus", .rate = 48000, .channels = 2, .frames = 48000 + 777 },
+        // At 44.1 kHz, converted on the way in: as many frames at 48 kHz,
+        // rounded up.
+        .{ .name = "WORK:cd.opus", .rate = 44100, .channels = 1, .frames = 2 * 44100 + 555 },
+        .{ .name = "WORK:sine.webm", .rate = 48000, .channels = 2, .frames = 48000 + 777 },
+    };
+    for (cases) |case| {
+        const made = (case.frames * 48000 + case.rate - 1) / case.rate;
+        const samples = try encode_tests.make(if (case.channels == 2) .stereo else .sweep, case.rate, case.channels, case.frames);
+        defer allocator.free(samples);
+        const coded = try encode_tests.encodeFileWith(&rig, case.name, samples, &[_]utility.TagItem{
+            .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_OPUS },
+            .{ .tag = ac.ACA_Rate, .data = case.rate },
+            .{ .tag = ac.ACA_Channels, .data = case.channels },
+            .{ .tag = ac.ACA_BitRate, .data = 64000 * case.channels },
+            .{},
+        }, 999);
+        try testing.expectEqual(@as(u32, @intCast((made + 312 + 959) / 960)), coded.packets);
+
+        // What the reader says before it decodes: the pages' positions
+        // less the pre-skip, to the frame.
+        var err: i32 = 0;
+        const stream = rig.acb.OpenAudioStream(&[_]utility.TagItem{
+            .{ .tag = ac.ACA_Name, .data = @intFromPtr(case.name) },
+            .{},
+        }, &err) orelse return error.NoStream;
+        defer rig.acb.CloseAudioStream(stream);
+        var info: ac.AudioStreamInfo = .{};
+        rig.acb.GetAudioStreamInfo(stream, &info);
+        try testing.expectEqual(ac.ACODEC_OPUS, info.codec);
+        try testing.expectEqual(@as(u32, 48000), info.rate);
+        try testing.expectEqual(case.channels, info.channels);
+        if (std.mem.endsWith(u8, std.mem.span(case.name), ".opus")) {
+            try testing.expectEqual(@as(u32, @intCast(made)), info.frames);
+        }
+        try testing.expectEqualStrings("Coded", std.mem.sliceTo(&info.title, 0));
+
+        // Every frame back, the first where the sound's first is.
+        const decoded = try encode_tests.decodeFileOf(&rig, case.name, ac.ACODEC_OPUS, case.channels);
+        defer allocator.free(decoded);
+        try testing.expectEqual(made * case.channels, decoded.len);
+        if (case.rate == 48000) {
+            try testing.expectEqual(@as(i32, 0), encode_tests.lag(samples, decoded, case.channels));
+            try testing.expect(encode_tests.snr(samples, decoded) >= 12);
+        }
+
+        // A seek to a frame: the frames from it come back as they did from
+        // the start - the decoder settled on what lies before it - and
+        // end where the sound does.
+        const target: u32 = 30000;
+        try testing.expectEqual(ac.ACERR_OK, rig.acb.SeekAudio(stream, target));
+        var after: std.ArrayList(i16) = .empty;
+        defer after.deinit(allocator);
+        var buffer: [2048 * 2]i16 = undefined;
+        while (true) {
+            const got = rig.acb.DecodeAudio(stream, &buffer, 2048);
+            try testing.expect(got >= 0);
+            if (got == 0) break;
+            try after.appendSlice(allocator, buffer[0 .. @as(usize, @intCast(got)) * case.channels]);
+        }
+        try testing.expectEqual((made - target) * case.channels, after.items.len);
+        try testing.expect(encode_tests.snr(decoded[target * case.channels ..], after.items) >= 30);
     }
 }

@@ -180,9 +180,18 @@ fn encodeFile(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, rate: 
     }, piece);
 }
 
+/// The kind of file a name says: `.mka` Matroska, `.webm` a WebM, `.opus`
+/// Ogg Opus, any other an MP4.
+fn kindOf(name: []const u8) u32 {
+    if (std.mem.endsWith(u8, name, ".mka")) return media.MEDIA_MKV;
+    if (std.mem.endsWith(u8, name, ".webm")) return media.MEDIA_WEBM;
+    if (std.mem.endsWith(u8, name, ".opus")) return media.MEDIA_OGG;
+    return media.MEDIA_MP4;
+}
+
 /// `samples` coded by the encoder `tags` open into a file at `name`, as
-/// `encodeFile` codes them: every packet's time and number checked on the
-/// way.
+/// `encodeFile` codes them, titled "Coded": every packet's time and
+/// number checked on the way.
 pub fn encodeFileWith(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16, tags: []const utility.TagItem, piece: u32) !Coded {
     const acb = rig.acb;
     const mb: *MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
@@ -200,7 +209,8 @@ pub fn encodeFileWith(rig: *suite.Rig, name: [*:0]const u8, samples: []const i16
     var opened: i32 = 0;
     const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
         .{ .tag = media.MDA_Name, .data = @intFromPtr(name) },
-        .{ .tag = media.MDA_Kind, .data = if (std.mem.endsWith(u8, std.mem.span(name), ".mka")) media.MEDIA_MKV else media.MEDIA_MP4 },
+        .{ .tag = media.MDA_Kind, .data = kindOf(std.mem.span(name)) },
+        .{ .tag = media.MDA_Title, .data = @intFromPtr("Coded") },
         .{},
     }, &opened) orelse return error.NoWriter;
     const channels = info.channels;
