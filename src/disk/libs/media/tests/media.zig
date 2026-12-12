@@ -30,7 +30,7 @@ const host = @import("host_rom");
 const kexec = host.exec;
 const media_init = @import("../media_init.zig");
 const container_modules = @import("modules.zig");
-const compression_init = @import("../../compression/compression_init.zig");
+pub const compression_init = @import("../../compression/compression_init.zig");
 const compression = sdk.compression;
 const CompressionBase = sdk.interface.compression.CompressionBase;
 

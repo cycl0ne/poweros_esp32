@@ -19,7 +19,9 @@
 //! over the next page, which says it continues one. Each page carries its
 //! number in the stream, the stream's serial number and its CRC: the
 //! polynomial 0x04C11DB7 over the whole page, the CRC's own field taken as
-//! 0.
+//! 0, by compression.library's Crc32Ogg - opened when the writer is taken
+//! and closed when the file is finished. Without compression.library 1.3
+//! the kind is not written: MERR_UNSUPPORTED.
 //!
 //! **The granule positions** count samples at 48 kHz from the stream's
 //! first, the pre-skip among them: a page's is where the last packet that
@@ -37,6 +39,8 @@
 const sdk = @import("sdk");
 const dos = sdk.dos;
 const media = sdk.media;
+const compression = sdk.compression;
+const CompressionBase = sdk.interface.compression.CompressionBase;
 const _writer = @import("../writer/_writer.zig");
 const Writer = _writer.Writer;
 const Grown = _writer.Grown;
@@ -52,8 +56,13 @@ const page_segments = 255;
 /// The vendor the OpusTags name.
 const vendor = "PowerOS media.library";
 
+/// The first revision of compression.library with Crc32Ogg.
+const ogg_crc_revision = 3;
+
 /// What the kind keeps of a file being written.
 pub const State = struct {
+    /// compression.library, whose Crc32Ogg sums each page.
+    compression_base: *CompressionBase,
     /// The Opus track, `none` until it is added.
     track: u32,
     head_written: bool,
@@ -89,11 +98,22 @@ fn stateOf(writer: *Writer) *State {
     return @ptrCast(@alignCast(writer.state.?));
 }
 
-/// The writer taken: an Ogg file is what this writes.
+/// The writer taken: an Ogg file is what this writes, and
+/// compression.library, which sums its pages, is there to open.
 pub fn startWriting(writer: *Writer) i32 {
     if (writer.kind != media.MEDIA_OGG) return media.MERR_UNSUPPORTED;
-    const state = _writer.stateOf(writer, State) orelse return media.MERR_NOMEMORY;
+    const sys = writer.base.sys_base;
+    const opened = sys.OpenLibrary(compression.COMPRESSIONNAME, 1) orelse return media.MERR_UNSUPPORTED;
+    if (opened.version == 1 and opened.revision < ogg_crc_revision) {
+        sys.CloseLibrary(opened);
+        return media.MERR_UNSUPPORTED;
+    }
+    const state = _writer.stateOf(writer, State) orelse {
+        sys.CloseLibrary(opened);
+        return media.MERR_NOMEMORY;
+    };
     state.* = .{
+        .compression_base = @ptrCast(opened),
         .track = none,
         .head_written = false,
         .heading = false,
@@ -250,7 +270,8 @@ fn endPage(writer: *Writer, last: bool) bool {
     @memcpy(head[27..][0..state.segments], state.lacing[0..state.segments]);
     const head_length = 27 + state.segments;
     const body = state.body.slice();
-    putLe32(head[22..26], crcOf(crcOf(0, head[0..head_length]), body));
+    const cb = state.compression_base;
+    putLe32(head[22..26], cb.Crc32Ogg(cb.Crc32Ogg(0, &head, head_length), body.ptr, @intCast(body.len)));
     const written = _writer.put(writer, head[0..head_length]) and _writer.put(writer, body);
     state.sequence +%= 1;
     state.segments = 0;
@@ -262,8 +283,8 @@ fn endPage(writer: *Writer, last: bool) bool {
 }
 
 /// The last page ended as the stream's end, its position trimmed, and
-/// what the kind holds given back. A file without its track is left
-/// empty.
+/// what the kind holds given back, compression.library closed. A file
+/// without its track is left empty.
 pub fn finishWriting(writer: *Writer) i32 {
     const state = stateOf(writer);
     const sys = writer.base.sys_base;
@@ -277,6 +298,7 @@ pub fn finishWriting(writer: *Writer) i32 {
     }
     state.body.free(sys);
     state.scratch.free(sys);
+    sys.CloseLibrary(state.compression_base.lib());
     if (result != media.MERR_OK) return result;
     return writer.failed;
 }
@@ -392,7 +414,7 @@ fn numberText(into: *[10]u8, value: u32) []const u8 {
     return into[at..];
 }
 
-// --- numbers and the CRC ------------------------------------------------------------
+// --- numbers ------------------------------------------------------------------------
 
 fn putLe32(into: []u8, value: u32) void {
     into[0] = @truncate(value);
@@ -404,24 +426,4 @@ fn putLe32(into: []u8, value: u32) void {
 fn putLe64(into: []u8, value: u64) void {
     putLe32(into[0..4], @truncate(value));
     putLe32(into[4..8], @truncate(value >> 32));
-}
-
-/// Ogg's CRC-32: the polynomial 0x04C11DB7, most significant bit first,
-/// from 0, nothing inverted.
-const crc_table = table: {
-    @setEvalBranchQuota(10_000);
-    var entries: [256]u32 = undefined;
-    for (&entries, 0..) |*entry, index| {
-        var crc: u32 = @as(u32, index) << 24;
-        for (0..8) |_| crc = if (crc & 0x8000_0000 != 0) (crc << 1) ^ 0x04C1_1DB7 else crc << 1;
-        entry.* = crc;
-    }
-    break :table entries;
-};
-
-/// The CRC carried on over `bytes`.
-fn crcOf(start: u32, bytes: []const u8) u32 {
-    var crc = start;
-    for (bytes) |value| crc = (crc << 8) ^ crc_table[(crc >> 24) ^ value];
-    return crc;
 }

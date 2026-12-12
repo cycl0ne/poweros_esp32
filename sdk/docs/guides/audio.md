@@ -1032,8 +1032,10 @@ the file's tags as `TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`,
 bytes, a page ending where its 255 segments are full or it holds a
 second of sound; a packet too long for the page goes on on the next.
 Each page says the 48 kHz frames decoded once its last packet is -
-the pre-skip counted in - and carries its CRC; the stream's number is
-made new for each file. The last page ends the stream and says where
+the pre-skip counted in - and carries its CRC, summed by
+compression.library's `Crc32Ogg`: without compression.library 1.3 on
+the disk an Ogg file is not written (MERR_UNSUPPORTED). The stream's
+number is made new for each file. The last page ends the stream and says where
 the sound ends: its packet's padding (`padding_ns`) left out, so a
 reader trims the silence it was filled with. A track's `length`, given,
 holds the end to it.

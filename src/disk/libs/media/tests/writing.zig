@@ -904,6 +904,25 @@ test "an Ogg Opus file's end held to the track's length; what an Ogg file refuse
     try testing.expect(dl.DeleteFile("WORK:refused.opus"));
 }
 
+test "no Ogg file without compression.library: MERR_UNSUPPORTED, and nothing left behind" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const sys = rig.sysLib();
+    _ = sys.RemLibrary(rig.packer);
+    try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, sdk.compression.COMPRESSIONNAME) == null);
+    var err: i32 = 0;
+    try testing.expect(rig.mb.OpenMediaWriter(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:none.opus") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_OGG },
+        .{},
+    }, &err) == null);
+    try testing.expectEqual(media.MERR_UNSUPPORTED, err);
+    const dl = rig.dosLib();
+    try testing.expect(dl.Lock("WORK:none.opus", dos.SHARED_LOCK) == null);
+    rig.packer = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &rigs.compression_init.compression_library_tag, null) orelse return error.NoCompression));
+}
+
 test "a WebM written: its DocType webm, read back as Matroska; a track of a codec WebM does not carry refused" {
     var rig: Rig = undefined;
     try rig.init();
