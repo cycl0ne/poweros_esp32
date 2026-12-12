@@ -19,7 +19,7 @@ otherwise.
 
 ## Starting it
 
-Double-click a `.mp4`, `.m4v`, `.mov` or `.mkv` file, or type in a shell:
+Double-click a `.mp4`, `.m4v`, `.mov`, `.mkv` or `.webm` file, or type in a shell:
 
 ```
 Movie FILE,VOLUME/K/N,FULL/S
