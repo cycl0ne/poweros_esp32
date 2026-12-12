@@ -600,10 +600,10 @@ const done = vcb.CloseVideoWriter(copy);
 (`VCA_SoundChannels`, two without), its codec (`VCA_SoundCodec`,
 audiocodec.library's `ACODEC_AAC`, or `ACODEC_OPUS` from
 audiocodec.library 1.21 - the ones there are encoders for; another is
-`VCERR_UNSUPPORTED`; Opus is coded at 48 kHz, the sound converted to it
-from another rate) and its bit rate (`VCA_SoundBitRate`,
-the encoder's choice without - 64 kbit/s a channel for AAC, 48 and 3
-more for Opus). The writer opens audiocodec.library's encoder and adds
+`VCERR_UNSUPPORTED`; Opus is coded at 48 kHz and AAC at the nearest of
+its rates, the sound converted to it from another) and its bit rate
+(`VCA_SoundBitRate`, the encoder's choice without - 64 kbit/s a channel
+for AAC, 48 and 3 more for Opus). The writer opens audiocodec.library's encoder and adds
 a second track: the encoder's setup (AAC's AudioSpecificConfig, Opus's
 dOps) as its setup, the encoder's priming as its delay, which the
 track's edit leaves out. `WriteVideoSound` takes

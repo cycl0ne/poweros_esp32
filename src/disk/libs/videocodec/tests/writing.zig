@@ -1111,11 +1111,11 @@ test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
     defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
     const vcb = rig.vcb;
     var err: i32 = 0;
-    // A codec no module encodes, a rate AAC is not coded at, three
+    // A codec no module encodes, a rate no sound is converted from, three
     // channels: no file left behind.
     const refused = [_][2]utility.TagItem{
         .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_MP3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
-        .{ .{ .tag = vc.VCA_SoundRate, .data = 12345 }, .{} },
+        .{ .{ .tag = vc.VCA_SoundRate, .data = 500 }, .{} },
         .{ .{ .tag = vc.VCA_SoundChannels, .data = 3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
         .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_WAV }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
     };

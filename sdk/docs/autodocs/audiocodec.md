@@ -902,7 +902,10 @@ was not plain ACERR_UNSUPPORTED.
 
 AAC is coded as AAC-LC by aac.acodec: one or two channels at 8000,
 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000,
-88200 or 96000 frames a second - 7350 as well. A bit rate is held to
+88200 or 96000 frames a second - 7350 as well. Samples at another
+rate are converted on their way in to the nearest of those, the
+higher of two as near (aac.acodec 1.4): 192000 to 96000, 12345 to
+12000; what the encoder says is at that rate. A bit rate is held to
 8000 bits a second a channel at the least, and at the most to what a
 packet may hold, 6144 bits a channel; the module's choice is 64000 a
 channel. Each packet codes 1024 frames and the packets begin with
@@ -958,8 +961,9 @@ model, three packets' samples of each channel, what each band costs in
 each codebook, and a packet. An Opus encoder takes about 140 KiB too:
 125 for its state - the samples kept for the look-ahead and the pitch
 filter, the room its transform, pitch search and band coding work in
-- and up to 15 for a 60 ms packet's samples and the packet; from
-another rate the resampler's as well, 99 KiB for 44.1 kHz in stereo.
+- and up to 15 for a 60 ms packet's samples and the packet. Either,
+from a rate it does not code, takes the resampler's as well: 99 KiB
+for 44.1 kHz into 48 in stereo.
 
 **BUGS**
 

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! AAC-LC encoded: 16-bit samples in, a packet - a raw data block - out
 //! for each 1024 frames, mono or stereo, at any of the thirteen rates the
-//! band tables have, at an average bit rate.
+//! band tables have, at an average bit rate. Sound at another rate is
+//! coded at the nearest of them - the higher of two as near - which the
+//! encoder says as its rate, and audiocodec.library converts the samples
+//! to it on their way in.
 //!
 //! **The frames**: packet k codes samples 1024 (k - 1) to 1024 (k + 1),
 //! and the decoder's frame k is the first half of that added to the second
@@ -116,11 +119,8 @@ pub const AacEncoder = struct {
 pub fn open(encoder: *ACodecEncoder) i32 {
     if (encoder.codec != ac.ACODEC_AAC) return ac.ACERR_UNSUPPORTED;
     if (encoder.channels == 0 or encoder.channels > 2) return ac.ACERR_UNSUPPORTED;
-    var rate_index: u8 = 0xFF;
-    for (tables.sample_rates, 0..) |rate, i| {
-        if (rate == encoder.rate) rate_index = @intCast(i);
-    }
-    if (rate_index == 0xFF) return ac.ACERR_UNSUPPORTED;
+    const rate_index = nearestRate(encoder.rate);
+    const rate = tables.sample_rates[rate_index];
     const channels: u8 = @intCast(encoder.channels);
     const sys = encoder.base.sys_base;
 
@@ -139,21 +139,21 @@ pub fn open(encoder: *ACodecEncoder) i32 {
         };
         state.coded[ch] = .{ .quant = setup.allocate(sys, pool, i32, frame_samples) orelse return ac.ACERR_NOMEMORY };
     }
-    psy.init(&state.model, rate_index, encoder.rate);
+    psy.init(&state.model, rate_index, rate);
 
     // The bit rate: the module's choice, or what was asked within what a
     // frame can take.
-    const most_rate: u64 = @as(u64, most_channel_bits) * encoder.rate / frame_samples * channels;
+    const most_rate: u64 = @as(u64, most_channel_bits) * rate / frame_samples * channels;
     var bitrate: u64 = if (encoder.bitrate != 0) encoder.bitrate else 64000 * @as(u64, channels);
     bitrate = @max(@as(u64, 8000) * channels, @min(bitrate, most_rate));
-    state.mean_bits = @as(f64, @floatFromInt(bitrate)) * frame_samples / @as(f64, @floatFromInt(encoder.rate));
+    state.mean_bits = @as(f64, @floatFromInt(bitrate)) * frame_samples / @as(f64, @floatFromInt(rate));
     state.reservoir_room = @max(0.0, @as(f64, @floatFromInt(@as(u32, most_channel_bits) * channels)) - state.mean_bits);
     state.reservoir = state.reservoir_room;
-    bandwidth(state, @intCast(bitrate), encoder.rate);
+    bandwidth(state, @intCast(bitrate), rate);
 
     encoder.info = .{
         .codec = ac.ACODEC_AAC,
-        .rate = encoder.rate,
+        .rate = rate,
         .channels = channels,
         .bitrate = @intCast(bitrate),
         .frame_size = frame_samples,
@@ -163,6 +163,17 @@ pub fn open(encoder: *ACodecEncoder) i32 {
         .config_size = syntax.audioSpecificConfig(&encoder.config, rate_index, channels),
     };
     return ac.ACERR_OK;
+}
+
+/// The band tables' rate nearest `rate`, the higher of two as near: the
+/// one the sound is coded at, its index the AudioSpecificConfig's.
+fn nearestRate(rate: u32) u8 {
+    var nearest: u8 = 0;
+    for (tables.sample_rates, 0..) |coded, index| {
+        const apart = @abs(@as(i64, coded) - rate);
+        if (apart < @abs(@as(i64, tables.sample_rates[nearest]) - rate)) nearest = @intCast(index);
+    }
+    return nearest;
 }
 
 /// The bands coded: those below a bandwidth that grows with the bits a

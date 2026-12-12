@@ -809,7 +809,8 @@ track with the two libraries; videocodec.library's writer does the same
 for the sound of a film it encodes (`WriteVideoSound`,
 [Video](video.md#with-sound)). The kinds are AAC-LC, coded by
 `aac.acodec` (1.1) beside its decoder, in one or two channels at any of
-AAC's rates from 7350 to 96000 Hz, and Opus (1.20), coded by
+AAC's rates from 7350 to 96000 Hz - a sound at another rate converted
+to the nearest of them (1.4) - and Opus (1.20), coded by
 `opus.acodec` (1.3) in one or two channels at 48 kHz. Which kinds this
 machine can code is `ACA_Encoders`, asked of `GetAudioStreamAttrs` with
 no stream; a module says in its tag what it encodes, as it says what it
@@ -876,6 +877,13 @@ hard and fewer where it is easy, held by a reservoir of the bits the
 decoder's buffer holds, and the bits a frame cannot use are padded, so
 a file comes out at its bit rate. A packet holds at most 6144 bits a
 channel, as every decoder's buffer takes.
+
+A sound at a rate AAC has no tables for is coded at the nearest rate
+it has - the higher of two as near, so 192 kHz at 96 and 12345 Hz at
+12 kHz - converted to it on its way in by the library's resampler at
+`ACRS_GOOD`, as Opus's is to 48 kHz ([Converting
+rates](#converting-rates)); what the encoder says - its rate, the
+priming, the packets' times - is at the rate it codes.
 
 An encoder takes about 140 KiB; one core of a current desktop machine
 codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM TO

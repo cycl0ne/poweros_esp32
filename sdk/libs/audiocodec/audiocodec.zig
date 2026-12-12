@@ -50,8 +50,8 @@
 //! `GetAudioEncoderInfo` says what a container's track of them is - the
 //! setup its decoder wants and the frames of priming it begins with. A
 //! kind's encoder is in its module, beside its decoder; one that codes at
-//! a rate of its own - Opus at 48 kHz - gets the samples converted to it
-//! on their way in (SINCE 1.21).
+//! a rate of its own - Opus at 48 kHz, AAC at the nearest of its rates -
+//! gets the samples converted to it on their way in (SINCE 1.21).
 //!
 //! **Converting rates** (SINCE 1.20): `OpenResampler` makes a converter
 //! from one rate to another (`ACA_Rate`, `ACA_ToRate`) for frames of 1 to
@@ -170,8 +170,9 @@ pub const ACA_MemorySize = ACA_Dummy + 0x0D;
 // (SINCE 1.21).
 
 /// `u32`: the frames a second of the samples handed in: 44100 by
-/// default, 48000 for Opus (SINCE 1.21). AAC is coded at that rate; Opus
-/// at 48000, the samples converted to it from another rate by the
+/// default, 48000 for Opus (SINCE 1.21). AAC is coded at that rate when
+/// it is one of AAC's, else at the nearest of them (aac.acodec 1.4);
+/// Opus at 48000; the samples are converted to the rate coded at by the
 /// library's resampler at ACRS_GOOD.
 pub const ACA_Rate = ACA_Dummy + 0x09;
 /// `u32`: the channels of the samples handed in, 1 or 2: 2 by default.
@@ -420,8 +421,9 @@ pub const AudioEncoderInfo = extern struct {
     codec: u32 = ACODEC_UNKNOWN,
     /// Frames a second and channels a frame of the sound coded: the
     /// samples' own, or the rate a kind codes at that they are converted
-    /// to - Opus's 48000 (SINCE 1.21) - at which `frame_size`, `delay`
-    /// and the packets' times are counted.
+    /// to - Opus's 48000 (SINCE 1.21), the nearest of AAC's (aac.acodec
+    /// 1.4) - at which `frame_size`, `delay` and the packets' times are
+    /// counted.
     rate: u32 = 0,
     channels: u32 = 0,
     /// Bits a second it is coded in, on average.

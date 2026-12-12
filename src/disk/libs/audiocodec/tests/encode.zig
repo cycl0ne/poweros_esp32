@@ -10,7 +10,9 @@
 //! at 128 kbit/s in stereo at 44.1 kHz and 64 kbit/s in mono at 48 kHz.
 //! Ten seconds are coded at their bit rate to within 2 %, no packet is
 //! larger than 6144 bits a channel, and every frame's elements are
-//! written in the bits that were counted for them.
+//! written in the bits that were counted for them. A rate AAC has no
+//! tables for is coded at the nearest it has, the sound converted to it
+//! and back in step.
 //!
 //! With `-Daac-dump=<dir>` each file is written there as
 //! `<signal>-<rate>-<channels>ch.m4a`, the samples coded as `.src.raw`
@@ -490,12 +492,14 @@ test "what is encoded: the kinds the modules say, and what an AAC encoder refuse
     }));
     try testing.expectEqual(@as(u32, 1) << @intCast(ac.ACODEC_AAC) | @as(u32, 1) << @intCast(ac.ACODEC_OPUS), kinds);
 
-    // A kind no module encodes, channels and rates AAC's module does not
-    // code: refused, and nothing left behind.
+    // A kind no module encodes, channels AAC's module does not code,
+    // rates the resampler does not convert from: refused, and nothing
+    // left behind.
     const refused = [_][3]u32{
         .{ ac.ACODEC_MP3, 44100, 2 },
         .{ ac.ACODEC_UNKNOWN, 44100, 2 },
-        .{ ac.ACODEC_AAC, 44000, 2 },
+        .{ ac.ACODEC_AAC, 500, 2 },
+        .{ ac.ACODEC_AAC, 800000, 2 },
         .{ ac.ACODEC_AAC, 48000, 3 },
         .{ ac.ACODEC_AAC, 48000, 0 },
     };
@@ -544,6 +548,30 @@ test "what is encoded: the kinds the modules say, and what an AAC encoder refuse
         }
     }
 
+    // A rate the tables do not have: coded at the nearest, the higher of
+    // two as near, which the encoder and its setup say.
+    const nearest = [_][2]u32{
+        .{ 44000, 44100 }, .{ 12345, 12000 }, .{ 192000, 96000 }, .{ 768000, 96000 },
+        .{ 1000, 7350 },   .{ 46050, 48000 }, .{ 9512, 8000 },    .{ 9513, 11025 },
+    };
+    for (nearest) |asked| {
+        var err: i32 = 0;
+        const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+            .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_AAC },
+            .{ .tag = ac.ACA_Rate, .data = asked[0] },
+            .{ .tag = ac.ACA_Channels, .data = 1 },
+            .{},
+        }, &err) orelse return error.NoEncoder;
+        defer acb.CloseAudioEncoder(encoder);
+        var info: ac.AudioEncoderInfo = .{};
+        acb.GetAudioEncoderInfo(encoder, &info);
+        try testing.expectEqual(asked[1], info.rate);
+        const index = std.mem.indexOfScalar(u32, &rates, asked[1]).?;
+        const config = info.config.?;
+        const word = @as(u32, config[0]) << 8 | config[1];
+        try testing.expectEqual(@as(u32, @intCast(index)), word >> 7 & 15);
+    }
+
     // The module's own choice: 44.1 kHz in stereo, 64 kbit/s a channel.
     var err: i32 = 0;
     const chosen = acb.OpenAudioEncoder(&[_]utility.TagItem{
@@ -586,6 +614,36 @@ test "a sine coded into a Matroska file and decoded again: every frame back, ali
     try testing.expectEqual(@as(i32, 0), lag(samples, decoded, 2));
     try testing.expect(snr(samples, decoded) >= 45);
     if (test_options.aac_dump.len > 0) try dump(&rig, name, samples, decoded);
+    try testing.expect(rig.dosLib().DeleteFile(name));
+}
+
+test "sound at a rate AAC has no tables for: coded at the nearest, every frame back at that rate, as long and in step" {
+    var rig: suite.Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    // A second and a bit at 30 kHz, coded at 32: as many frames at 32
+    // kHz, rounded up.
+    const frames = 30000 + 333;
+    const made = (frames * 32000 + 29999) / 30000;
+    const samples = try make(.sine, 30000, 2, frames);
+    defer allocator.free(samples);
+    const name = "WORK:thirty.m4a";
+    const coded = try encodeFile(&rig, name, samples, 30000, 2, 128000, 999);
+    try testing.expectEqual(@as(u32, 32000), coded.info.rate);
+    try testing.expectEqual(@as(u32, (made + 1023) / 1024 + 1), coded.packets);
+    try testing.expectEqual(@as(u32, 0), coded.miscounted);
+    const decoded = try decodeFile(&rig, name, 2);
+    defer allocator.free(decoded);
+    try testing.expectEqual(@as(usize, made * 2), decoded.len);
+    try expectDuration(&rig, name, frames, 30000);
+    // What was coded is the sine at 32 kHz, frame 0 where it was: a frame
+    // out of step would bring it down to some 14 dB. The first and last
+    // frames are left out, where the conversion starts and ends on
+    // silence.
+    const wanted = try make(.sine, 32000, 2, made);
+    defer allocator.free(wanted);
+    const edge = 512 * 2;
+    try testing.expect(snr(wanted[edge .. wanted.len - edge], decoded[edge .. decoded.len - edge]) >= 40);
     try testing.expect(rig.dosLib().DeleteFile(name));
 }
 
