@@ -824,11 +824,19 @@ pub const TextOrientation = enum(u8) { mixed, upright, sideways };
 /// and the blocks in the box are moved the same way, which the three
 /// without the prefix do not do - an HTML `<center>`'s, a cell's of
 /// MathML's `<mtd>`. A child inherits them as they are, and
-/// `match-parent` keeps them; an HTML `table`'s, its own or inherited,
+/// `-webkit-match-parent` keeps them; an HTML `table`'s, its own or inherited,
 /// is `start`, as Blink sets it back. Blink's `-webkit-match-parent` is
 /// read as `match-parent` and its `-webkit-auto` as `start` (since
-/// 1.26). `match_parent` is never a computed value.
+/// 1.26). `match_parent` is never a computed value. Since 1.32 a user
+/// agent's sheet may say Blink's `-internal-center`, a header cell's
+/// (HTML's `th`): `center` where the parent's is `start`, else the
+/// parent's; it has no value of its own here, and no other sheet may
+/// use it. Since 1.32 CSS Text 4's `match-parent` and `justify-all` are
+/// not read - a declaration of either is dropped -, as Chrome 158 takes
+/// neither: Blink's `-webkit-match-parent` is.
 pub const TextAlign = enum(u8) { start, end, left, right, center, justify, match_parent, webkit_left, webkit_right, webkit_center };
+/// `text-align-last`. Since 1.32 its `match-parent` is not read, as
+/// Chrome 158 takes none: `match_parent` is never a computed value.
 pub const TextAlignLast = enum(u8) { auto, start, end, left, right, center, justify, match_parent };
 /// `math_auto`: a word of one letter set in mathematical italic, as
 /// MathML's `<mi>` is.

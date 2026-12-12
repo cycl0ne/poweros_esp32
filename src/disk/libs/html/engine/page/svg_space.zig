@@ -14,8 +14,8 @@
 //! **Its place** (`place`): from its own space - CSS pixels, its border
 //! box's corner at 0, 0 - into the svg's content box: the outer svg's
 //! `viewBox` fitted into the content box as its `preserveAspectRatio`
-//! says (one with a width and a height of its own and no `viewBox`
-//! scaled from them, as svg.datatype draws it), its `transform` after
+//! says (one without a `viewBox` a unit a pixel, as Chrome draws it,
+//! since 1.61 - its file written so, `sizedByPage`), its `transform` after
 //! that; then, outermost first, the transform of each element it is in
 //! and each nested `<svg>`'s viewport - its `x`, `y`, `width` (100%
 //! where none), `height` and `viewBox` -; then its own transform, and
@@ -44,9 +44,7 @@
 //! an attribute are not read; a computed `width` or `height` that is a
 //! calculation of more than a sum - `min()`, a product - is taken as its
 //! pixels alone; past `max_clips` viewports that cut a foreignObject
-//! off, the inner ones are dropped. An svg drawn at another size than
-//! its own `width` and `height`, with no `viewBox`, is scaled from them,
-//! as svg.datatype draws it - Chrome draws it a unit a pixel.
+//! off, the inner ones are dropped.
 
 const std = @import("std");
 const mem = std.mem;
@@ -123,6 +121,54 @@ pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const N
     return placed;
 }
 
+/// An SVG element's own user space, as its `clip-path`, `mask` and
+/// `filter` are in it (`userSpace`, since 1.61): from its user units -
+/// after its own transform, before a nested `<svg>`'s viewport - into
+/// the svg's content box, in pixels; the viewport its percentages are
+/// of, in user units; and, for the foreignObject, its border box in
+/// them.
+pub const Space = struct {
+    matrix: Matrix,
+    viewport: [2]f32,
+    box: ?Rect = null,
+};
+
+/// The user space of `chain[k]` - the SVG elements between the `<svg>`
+/// `root` and the foreignObject `fo`, styled `fo_style`, as `place`
+/// takes them -, or of `fo` itself where `k` is `chain.len`; the svg's
+/// content box `content` - width, height - in pixels.
+pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize, fo: *const Node, fo_style: *const css.Style, content: [2]f32) Space {
+    const outer = outerView(root, content);
+    var m = outer.matrix;
+    var viewport = outer.viewport;
+    for (chain[0..@min(k, chain.len)]) |a| {
+        m = m.then(transformOf(a.node, a.style, viewport, null));
+        if (!tree.isNamed(a.node, tree.NS_SVG, "svg")) continue;
+        const em = a.style.font.size;
+        const x = lengthAttribute(a.node, "x", .x, viewport, em) orelse 0;
+        const y = lengthAttribute(a.node, "y", .y, viewport, em) orelse 0;
+        const w = lengthAttribute(a.node, "width", .x, viewport, em) orelse viewport[0];
+        const h = lengthAttribute(a.node, "height", .y, viewport, em) orelse viewport[1];
+        m = m.then(Matrix.translate(x, y));
+        viewport = .{ w, h };
+        if (viewBoxOf(tree.attributeValue(a.node, "viewBox"))) |box| {
+            m = m.then(fitted(box, tree.attributeValue(a.node, "preserveAspectRatio") orelse "", w, h));
+            viewport = .{ box[2], box[3] };
+        }
+    }
+    if (k < chain.len) {
+        const a = chain[k];
+        return .{ .matrix = m.then(transformOf(a.node, a.style, viewport, null)), .viewport = viewport };
+    }
+    const em = fo_style.font.size;
+    const width = sizeOf(fo_style.box.width, viewport[0]);
+    const height = sizeOf(fo_style.box.height, viewport[1]);
+    const x = lengthAttribute(fo, "x", .x, viewport, em) orelse 0;
+    const y = lengthAttribute(fo, "y", .y, viewport, em) orelse 0;
+    const own = transformOf(fo, fo_style, viewport, .{ x, y, width, height });
+    return .{ .matrix = m.then(own), .viewport = viewport, .box = .{ x, y, width, height } };
+}
+
 /// A viewport `rect` in `matrix` that cuts the foreignObject off; past
 /// `max_clips`, an empty one in the last's place, the others dropped.
 fn clip(placed: *Placed, clips: *[max_clips]box_mod.SvgClip, matrix: Matrix, rect: Rect) void {
@@ -163,20 +209,16 @@ const View = struct {
 };
 
 /// The outer `<svg>` drawn into its content box `content`, as
-/// svg.datatype draws a picture at a size (`intrinsicIn`): its `viewBox`
-/// - without one, its own `width` and `height` where it has both - fitted
-/// as its `preserveAspectRatio` says, its `transform` after that, about
-/// its `transform-origin` - by default its middle.
+/// svg.datatype draws its file at a size (`intrinsicIn`): its `viewBox`
+/// fitted as its `preserveAspectRatio` says - without one, a unit a
+/// pixel, as Chrome 158 draws an inline svg (since 1.61; its file is
+/// written without its `width` and `height`, `sizedByPage`) -, its
+/// `transform` after that, about its `transform-origin` - by default
+/// its middle.
 fn outerView(root: *const Node, content: [2]f32) View {
     const given = tree.attributeValue(root, "viewBox");
-    var box: ?Rect = viewBoxOf(given);
-    if (box == null) {
-        const w = absoluteAttribute(root, "width");
-        const h = absoluteAttribute(root, "height");
-        if (w != null and h != null) box = .{ 0, 0, w.?, h.? };
-    }
     var view = View{ .matrix = .{}, .viewport = content, .empty = isEmptyViewBox(given) };
-    if (box) |b| {
+    if (viewBoxOf(given)) |b| {
         view.matrix = fitted(b, tree.attributeValue(root, "preserveAspectRatio") orelse "", content[0], content[1]);
         view.viewport = .{ b[2], b[3] };
     }
@@ -186,12 +228,45 @@ fn outerView(root: *const Node, content: [2]f32) View {
     return view;
 }
 
+/// Whether an outer `<svg>` is drawn a unit a pixel whatever its box's
+/// size, as Chrome 158 draws an inline svg without a `viewBox` - one of
+/// four numbers, its width and height more than 0 - (since 1.61): its
+/// file is written without its `width` and `height` (`inline_svg`),
+/// which svg.datatype would stretch it from as Chrome stretches such a
+/// picture, and its natural size is worked out here (`natural`).
+pub fn sizedByPage(root: *const Node) bool {
+    return viewBoxOf(tree.attributeValue(root, "viewBox")) == null;
+}
+
+/// An outer `<svg>`'s natural size where its file is written without
+/// its `width` and `height` (`sizedByPage`, since 1.61), as svg.datatype
+/// reads a root's (`draw.natural`): each that is a length, not a
+/// percentage, more than 0 - an `em` of `em` -, in 64ths of a pixel, the
+/// nearest; its ratio theirs where it has both, as 16.16 fixed point
+/// over 1, else none. 0 for a side it has none of.
+pub fn natural(root: *const Node, em: f32) struct { width: i32 = 0, height: i32 = 0, ratio: ?[2]i64 = null } {
+    const w = absoluteAttribute(root, "width", em);
+    const h = absoluteAttribute(root, "height", em);
+    const sixty_fourths = struct {
+        fn of(side: ?f32) i32 {
+            const v: f64 = side orelse return 0;
+            return @intFromFloat(@round(@min(v, 1 << 20) * 64));
+        }
+    }.of;
+    var ratio: ?[2]i64 = null;
+    if (w != null and h != null) {
+        const r: f64 = w.? / h.?;
+        ratio = .{ @max(1, @as(i64, @intFromFloat(@min(r * 65536, 1 << 31)))), 1 << 16 };
+    }
+    return .{ .width = sixty_fourths(w), .height = sixty_fourths(h), .ratio = ratio };
+}
+
 /// A length attribute of more than 0 not of a percentage - the root's
-/// own size -, an em of 16 pixels; null where it is none.
-fn absoluteAttribute(node: *const Node, name: []const u8) ?f32 {
+/// own size -, an em of `em` pixels; null where it is none.
+fn absoluteAttribute(node: *const Node, name: []const u8, em: f32) ?f32 {
     const l = lengthOf(tree.attributeValue(node, name) orelse return null) orelse return null;
     if (l.unit == .percent) return null;
-    const v = l.resolve(.x, .{ 0, 0 }, 16);
+    const v = l.resolve(.x, .{ 0, 0 }, em);
     return if (v > 0) v else null;
 }
 
@@ -269,7 +344,7 @@ fn flatRotation(x: f32, y: f32, z: f32, degrees: f32) Matrix {
 const space_characters = " \t\n\r\x0C";
 
 /// Numbers and words one after another, spaces and commas between.
-const Scanner = struct {
+pub const Scanner = struct {
     text: []const u8,
     at: usize = 0,
 
@@ -278,13 +353,13 @@ const Scanner = struct {
     }
 
     /// Spaces, one comma if there is one, spaces.
-    fn skipSeparator(s: *Scanner) void {
+    pub fn skipSeparator(s: *Scanner) void {
         s.skipSpace();
         if (s.at < s.text.len and s.text[s.at] == ',') s.at += 1;
         s.skipSpace();
     }
 
-    fn done(s: *Scanner) bool {
+    pub fn done(s: *Scanner) bool {
         s.skipSpace();
         return s.at >= s.text.len;
     }
@@ -301,7 +376,7 @@ const Scanner = struct {
     }
 
     /// A number: a sign, digits with a point among them, an exponent.
-    fn number(s: *Scanner) ?f32 {
+    pub fn number(s: *Scanner) ?f32 {
         s.skipSpace();
         const t = s.text;
         var i = s.at;
@@ -345,16 +420,16 @@ const Scanner = struct {
     }
 };
 
-const Axis = enum { x, y };
+pub const Axis = enum { x, y };
 
 /// An SVG length: a number of a unit.
-const Length = struct {
+pub const Length = struct {
     value: f32,
     unit: enum { px, percent, em, ex, rem },
 
     /// In user units: a percentage of `viewport`'s side along `axis`,
     /// an em of `em`.
-    fn resolve(l: Length, axis: Axis, viewport: [2]f32, em: f32) f32 {
+    pub fn resolve(l: Length, axis: Axis, viewport: [2]f32, em: f32) f32 {
         return switch (l.unit) {
             .px => l.value,
             .percent => l.value * (if (axis == .x) viewport[0] else viewport[1]) / 100,
@@ -366,7 +441,7 @@ const Length = struct {
 };
 
 /// A value that is one length, spaces around it; null for another.
-fn lengthOf(text: []const u8) ?Length {
+pub fn lengthOf(text: []const u8) ?Length {
     var s = Scanner{ .text = text };
     const n = s.number() orelse return null;
     const u = s.unit();

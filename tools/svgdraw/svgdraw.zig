@@ -154,7 +154,8 @@ pub const Direct = @import("vectordirect").Direct(memory);
 /// What draws a file whose `foreignObject` holds something, as
 /// svg.datatype 1.18 has html.library draw it: `draw` is handed the
 /// file's text, the size of the picture in pixels and the `viewBox` its
-/// root is given where it has none (`svg.pageView`), and answers the
+/// root is given where it has none (`svg.pageView`) - its
+/// `preserveAspectRatio` then none, as svg.datatype 1.19 has it -, and answers the
 /// picture's pixels, R, G, B, A straight, `width` by `height`, in
 /// memory of `gpa`'s - laid out as a page of that size from the file
 /// read as XML, its root `svg` filling it, its links taken off, nothing
@@ -747,7 +748,8 @@ fn pageOf(gpa: std.mem.Allocator, hook: Foreign, doc: *const document.Document, 
     if (size.empty or pages_deep >= svg.foreign.max_depth) return null;
     pages_deep += 1;
     defer pages_deep -= 1;
-    const rgba = hook.draw(hook.context, gpa, text, width, height, svg.pageView(doc, boxed)) orelse return null;
+    const box: ?[2]f32 = if (boxed) .{ @floatFromInt(width), @floatFromInt(height) } else null;
+    const rgba = hook.draw(hook.context, gpa, text, width, height, svg.pageView(doc, box)) orelse return null;
     if (rgba.len != @as(usize, width) * height * 4) {
         gpa.free(rgba);
         return null;

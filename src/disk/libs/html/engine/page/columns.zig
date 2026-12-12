@@ -80,6 +80,7 @@ const box_mod = @import("box.zig");
 const tree = @import("../tree.zig");
 const flow = @import("flow.zig");
 const flex = @import("flex.zig");
+const position = @import("position.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -179,10 +180,16 @@ const Break = struct {
     /// too, a break past it not taken while it does not fit (since
     /// 1.56).
     reach: i32 = std.math.minInt(i32),
+    /// Between two boxes in a flow, the one after it where it begins
+    /// above where the one before it ends - a margin below zero between
+    /// them -: what the break moves is that box and those after it in the
+    /// flow's order, not what is below where it begins (since 1.61).
+    from: ?*Box = null,
 };
 
-/// A break taken.
-const Cut = struct { end: i32, start: i32 };
+/// A break taken: where its column ends, where what follows it begins -
+/// the box that does, where it begins above the end (`Break.from`).
+const Cut = struct { end: i32, start: i32, from: ?*Box = null };
 
 /// What the breaks inside a box are under: whether a box around it, or
 /// it, avoids a break in it, and the room the boxes around it that
@@ -347,6 +354,29 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     return .{ .height = shown -| y0, .empty = false, .held = held };
 }
 
+/// How far down a box in a flow - `cb` the block whose flow it is in -
+/// is from where the flow put it: positioned relatively, or put out of
+/// an inline box positioned so (`flow.flowTop`).
+fn offsetDown(l: *Layout, c: *const Box, cb: *const Box) i32 {
+    var dy: i32 = 0;
+    if (c.flags.positioned and c.style.layout.position == .relative) dy +|= offsetOf(l, c, cb);
+    var split = c.split_from;
+    while (split) |ib| : (split = ib.parent) {
+        if (ib.kind != .@"inline") break;
+        if (ib.flags.positioned and ib.style.layout.position == .relative) dy +|= offsetOf(l, ib, cb);
+    }
+    return dy;
+}
+
+/// How far down a box positioned relatively is moved in `cb`, the block
+/// its offsets are of: a percentage of its height where that is given.
+fn offsetOf(l: *Layout, b: *const Box, cb: *const Box) i32 {
+    const across = cb.border[left] +| cb.padding[left] +| cb.border[box_mod.right] +| cb.padding[box_mod.right];
+    const down = cb.border[top] +| cb.padding[top] +| cb.border[bottom] +| cb.padding[bottom];
+    const height: ?i32 = if (heightGiven(cb)) cb.height -| down else null;
+    return position.relative(l, b, cb.width -| across, height, cb.style.text.direction == .rtl)[1];
+}
+
 /// The places the flow of a multi-column container `box` may break, as
 /// it is laid out now, sorted by where they end: its own (`collect`) -
 /// those in what overflows a box where no box the flow is not broken in
@@ -377,14 +407,21 @@ fn gather(l: *Layout, list: *List(Break), box: *const Box) Error!bool {
     }
     var floats: List(Floated) = .{};
     defer floats.deinit(l.memory);
-    try floatsIn(l, &floats, box, 0, .{});
+    var scratch: List(Break) = .{};
+    defer scratch.deinit(l.memory);
+    try floatsIn(l, &floats, &scratch, box, 0, .{});
     const stretches = try joinStretches(l, seen.covered.items());
+    var tops: List(i32) = .{};
+    defer tops.deinit(l.memory);
     for (floats.items()) |f| {
-        if (f.from >= f.end) continue;
+        if (f.from >= f.end) {
+            if (!strictlyIn(stretches, f.top)) try tops.append(l.memory, f.top);
+            continue;
+        }
         try uncovered(l, list, stretches, f.from, f.end);
     }
     try sortStable(Break, l, list.items(), endsBefore);
-    const all = list.items();
+    var all = list.items();
     for (all, 0..) |*b, i| {
         if (b.slack == 0) continue;
         const room_end = b.end +| b.slack;
@@ -394,6 +431,18 @@ fn gather(l: *Layout, list: *List(Break), box: *const Box) Error!bool {
             if (o.end > room_end) break;
             if (o.end == room_end and o.slack == 0) b.open_end = false;
         }
+    }
+    // A float that may not break, the flow beside it not over its top:
+    // a break before it where no other is - none there yet -, the float
+    // pushed whole to the next column, as Chrome 158 breaks before it
+    // (since 1.61); a room that ends there open at its end still.
+    if (tops.len > 0) {
+        const n = list.len;
+        for (tops.items()) |at| {
+            if (!endsAt(list.items()[0..n], at)) try list.append(l.memory, .{ .end = at, .start = at, .last = true });
+        }
+        if (list.len > n) try sortStable(Break, l, list.items(), endsBefore);
+        all = list.items();
     }
     // Whether the flow is one of blocks and lines alone: nothing floated
     // in it, nothing overflowing a box.
@@ -426,6 +475,21 @@ const Seen = struct {
 fn strictlyIn(stretches: []const [2]i32, at: i32) bool {
     for (stretches) |st| {
         if (st[0] < at and at < st[1]) return true;
+    }
+    return false;
+}
+
+/// Whether one of `breaks`, sorted by where they end, that is no room
+/// ends at `at`.
+fn endsAt(breaks: []const Break, at: i32) bool {
+    var lo: usize = 0;
+    var hi: usize = breaks.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (breaks[mid].end < at) lo = mid + 1 else hi = mid;
+    }
+    while (lo < breaks.len and breaks[lo].end == at) : (lo += 1) {
+        if (breaks[lo].slack == 0) return true;
     }
     return false;
 }
@@ -508,21 +572,23 @@ pub fn lowestIn(box: *const Box, oy: i32) i32 {
 
 /// A float in a multi-column container's flow: from where down the
 /// container's border box it may break (`from`) to where its border box
-/// ends (`end`; `from` there where it may not break).
-const Floated = struct { from: i32, end: i32 };
+/// ends (`end`; `from` there where it may not break); where its border
+/// box begins (`top`).
+const Floated = struct { from: i32, end: i32, top: i32 };
 
 /// The floats in the flow of `box`, its border box `oy` down the
 /// container's: in it, in the blocks in it not monolithic, in the items
 /// of the boxes in it that lay theirs side by side, and in the inline
 /// boxes of its lines - placed in the block's border box. `u` what the
-/// breaks in `box` are under.
-fn floatsIn(l: *Layout, list: *List(Floated), box: *const Box, oy: i32, u: Under) Error!void {
+/// breaks in `box` are under; `scratch` the list each float's breaks are
+/// collected in, one for them all.
+fn floatsIn(l: *Layout, list: *List(Floated), scratch: *List(Break), box: *const Box, oy: i32, u: Under) Error!void {
     var child = box.first;
     while (child) |c| : (child = c.next) {
         switch (c.kind) {
             .text, .line_break => continue,
             .@"inline" => {
-                try floatsIn(l, list, c, oy, u);
+                try floatsIn(l, list, scratch, c, oy, u);
                 continue;
             },
             else => {},
@@ -530,11 +596,11 @@ fn floatsIn(l: *Layout, list: *List(Floated), box: *const Box, oy: i32, u: Under
         if (c.out.floats()) {
             const cy = oy +| c.y;
             const end = cy +| c.height;
-            const from = if (u.avoid) end else try firstBreakOf(l, c, cy, under(u, c, cy));
-            try list.append(l.memory, .{ .from = from, .end = end });
+            const from = if (u.avoid) end else (try firstBreaksIn(l, scratch, c, cy, under(u, c, cy)))[0];
+            try list.append(l.memory, .{ .from = from, .end = end, .top = cy });
             continue;
         }
-        if (breakable(c)) try floatsIn(l, list, c, oy +| c.y, under(u, c, oy +| c.y));
+        if (breakable(c)) try floatsIn(l, list, scratch, c, oy +| c.y, under(u, c, oy +| c.y));
     }
 }
 
@@ -550,6 +616,36 @@ fn spannersIn(l: *Layout, list: *List(*Box), box: *Box) Error!void {
             try spannersIn(l, list, c);
         }
     }
+}
+
+/// How high the spanners in the flow of `box` - a block in a
+/// multi-column container's flow, `given` the height its content box is
+/// given - are with their margins, which that height leaves out as
+/// Chrome 158 breaks the block at them: none where one begins past what
+/// the block's pieces before it are given, its height spent before it
+/// (`flow.zig`; since 1.61).
+pub fn spannedIn(box: *const Box, given: i32) i32 {
+    var sum: i32 = 0;
+    const edge = box.border[top] +| box.padding[top];
+    if (!spannersFit(box, -edge, given, &sum)) return 0;
+    return sum;
+}
+
+/// Adds to `sum` the spanners in the flow of `b`, its border box `dy`
+/// down from the content box of the block `spannedIn` measures; false
+/// where one begins past `given` and the spanners above it.
+fn spannersFit(b: *const Box, dy: i32, given: i32, sum: *i32) bool {
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != .block or c.out != .none) continue;
+        if (c.flags.spanner) {
+            if (dy +| c.y -| c.margin[top] > given +| sum.*) return false;
+            sum.* +|= c.margin[top] +| c.height +| c.margin[bottom];
+        } else if (!c.flags.flow_root and c.part == .none and !c.flags.replaced) {
+            if (!spannersFit(c, dy +| c.y, given, sum)) return false;
+        }
+    }
+    return true;
 }
 
 /// How far down a container's border box the border box of `b`, in its
@@ -693,11 +789,11 @@ const Set = struct {
                 .cut => |x| x.cut,
                 else => break,
             };
-            const c = Cut{ .end = at.end +| lift, .start = at.start +| lift };
-            if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner);
+            const c = Cut{ .end = at.end +| lift, .start = at.start +| lift, .from = at.from };
+            if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner, all[first..], lift);
             used = @max(used, @min(h, c.end -| t));
             const next = @max(t +| h, c.end);
-            var pusher = Pusher{ .l = l, .top = t, .over = next -| (t +| h), .gaps = s.gaps };
+            var pusher = Pusher{ .l = l, .top = t, .over = next -| (t +| h), .gaps = s.gaps, .from = c.from };
             const moved = try pusher.inside(s.box, 0, c.start, next, t +| h);
             short = @min(short, pusher.short);
             s.shift +|= moved.after;
@@ -709,6 +805,16 @@ const Set = struct {
                 lift +|= pushed;
                 to = @max(t, to +| pushed);
                 fit = @max(t, fit +| pushed);
+                fresh = false;
+            } else if (simple and pusher.uniform and c.start >= c.end and pusher.dirty != null and
+                try s.mend(&breaks, &first, lift +| moved.after, pusher.dirty.?))
+            {
+                // A row of boxes side by side broken, all else after the
+                // break moved alike: its breaks gathered again alone.
+                lift +|= moved.after;
+                const ends = s.endsOf(spanner);
+                to = @max(t, ends[0]);
+                fit = @max(t, ends[1]);
                 fresh = false;
             } else {
                 const ends = s.endsOf(spanner);
@@ -750,10 +856,36 @@ const Set = struct {
     /// That the breaks lifted (`lay`) cut the column from `t` the flow
     /// ending at `to` at `c`, as they would gathered again, and end it
     /// where it ends then - in a build that checks it (`check_lifted`).
-    fn checkLifted(s: *Set, t: i32, to: i32, fit: i32, h: i32, c: Cut, spanner: ?*Box) Error!void {
+    fn checkLifted(s: *Set, t: i32, to: i32, fit: i32, h: i32, c: Cut, spanner: ?*Box, lifted: []const Break, lift: i32) Error!void {
         var again: List(Break) = .{};
         defer again.deinit(s.l.memory);
         _ = try gather(s.l, &again, s.box);
+        // The breaks a column from `t` on may take, alike.
+        var a: usize = 0;
+        var b: usize = 0;
+        const fresh = again.items();
+        while (true) {
+            while (a < lifted.len and !liveAt(lifted[a], t -| lift)) a += 1;
+            while (b < fresh.len and !liveAt(fresh[b], t)) b += 1;
+            if (a >= lifted.len or b >= fresh.len) {
+                if (a < lifted.len or b < fresh.len) std.debug.panic("columns: {d} breaks lifted and {d} gathered again past {d}", .{ lifted.len -| a, fresh.len -| b, t });
+                break;
+            }
+            var x = lifted[a];
+            x.end +|= lift;
+            x.start +|= lift;
+            if (x.reach != std.math.minInt(i32)) x.reach +|= lift;
+            if (x.within != std.math.maxInt(i32)) x.within +|= lift;
+            var y = fresh[b];
+            // How far what is before it reaches matters past its end alone.
+            if (x.reach <= x.end and y.reach <= y.end) {
+                x.reach = 0;
+                y.reach = 0;
+            }
+            if (!std.meta.eql(x, y)) std.debug.panic("columns: a break lifted {any}, gathered again {any}", .{ x, y });
+            a += 1;
+            b += 1;
+        }
         const ends = s.endsOf(spanner);
         const want_to = @max(t, ends[0]);
         const want_fit = @max(t, ends[1]);
@@ -764,6 +896,112 @@ const Set = struct {
         if (want_to != to or want_fit != fit or want.end != c.end or want.start != c.start) {
             std.debug.panic("columns: the breaks lifted cut at {d}..{d} of a flow to {d}, gathered again at {d}..{d} of one to {d}", .{ c.end, c.start, to, want.end, want.start, want_to });
         }
+    }
+
+    /// The breaks lifted (`lay`), `lift` above where they are now, mended
+    /// after a push that broke a row of boxes side by side, `d`, and moved
+    /// all else after the break alike (`Pusher.uniform`): those of the
+    /// row - and those above it, which no column holds now - left out, and
+    /// the row's gathered again from where its boxes are now, in their
+    /// place; `first` the first of them. False where that cannot be - a
+    /// box of the row reaching past it, a cell spanning rows -: the flow
+    /// is to be gathered again (since 1.61's review: 2,000 flex items in
+    /// 78 columns laid out 6 times slower than without them).
+    fn mend(s: *Set, breaks: *List(Break), first: *usize, lift: i32, d: Dirty) Error!bool {
+        const l = s.l;
+        // What the breaks in the row are under, as `collect` has it.
+        var path: List(*Box) = .{};
+        defer path.deinit(l.memory);
+        var up: ?*Box = d.box;
+        while (up) |b| : (up = b.parent) {
+            if (b == s.box) break;
+            try path.append(l.memory, b);
+        } else return false;
+        var u: Under = .{};
+        var y: i32 = 0;
+        var k = path.len;
+        while (k > 0) {
+            k -= 1;
+            const b = path.items()[k];
+            y +|= b.y;
+            u = under(u, b, y);
+        }
+        if (y != d.oy) return false;
+        var kids: List(*Box) = .{};
+        defer kids.deinit(l.memory);
+        try inFlowOf(l, d.box, &kids);
+        const all = kids.items();
+        var i: usize = 0;
+        {
+            var hi = all.len;
+            while (i < hi) {
+                const mid = i + (hi - i) / 2;
+                if (d.oy +| all[mid].y < d.top) i = mid + 1 else hi = mid;
+            }
+        }
+        var again: List(Break) = .{};
+        defer again.deinit(l.memory);
+        var prev: ?Row = null;
+        while (i < all.len and d.oy +| all[i].y < d.bottom) {
+            const r = rowAt(all, i);
+            for (all[r.first..r.end]) |c| {
+                const cy = d.oy +| c.y;
+                if (c.part == .cell and c.cell.rows > 1) return false;
+                if (cy +| c.height > d.bottom) return false;
+                if (breakable(c) and lowestIn(c, cy) > d.bottom) return false;
+            }
+            if (prev) |p| try rowsBetween(l, &again, all, p, r, d.oy, u);
+            try rowInside(l, &again, d.box, all, r, d.oy, u, null);
+            prev = r;
+            i = r.end;
+        }
+        const p = prev orelse return false;
+        if (i < all.len) {
+            const n = d.next orelse return false;
+            if (d.oy +| all[i].y != n) return false;
+            try rowsBetween(l, &again, all, p, rowAt(all, i), d.oy, u);
+        } else if (d.next != null) return false;
+        for (again.items()) |*b| {
+            if (b.reach > b.end) return false;
+            b.end -|= lift;
+            b.start -|= lift;
+            if (b.reach != std.math.minInt(i32)) b.reach -|= lift;
+            if (b.within != std.math.maxInt(i32)) b.within -|= lift;
+        }
+        try sortStable(Break, l, again.items(), endsBefore);
+        // In place of those above the row's end - those of the row, and
+        // those of the columns before -, and of the break below the row.
+        const list = breaks.items();
+        const e = d.bottom -| lift;
+        var at = endingBefore(list, first.*, e);
+        for (list[first.*..at]) |b| {
+            if (b.slack > 0 and b.end +| b.slack > e) return false;
+        }
+        if (d.next) |n| {
+            var j = at;
+            while (j < list.len and list[j].end == e) : (j += 1) {
+                const b = list[j];
+                if (b.slack == 0 and !b.last and b.start == n -| lift) break;
+            } else return false;
+            if (j >= list.len or list[j].end != e) return false;
+            std.mem.copyBackwards(Break, list[at +| 1..j +| 1], list[at..j]);
+            at +|= 1;
+        }
+        const m = again.len;
+        if (m > at) return false;
+        const from = at - m;
+        @memcpy(list[from..at], again.items());
+        for (list[from..at], from..) |*b, x| {
+            if (b.slack == 0) continue;
+            const room_end = b.end +| b.slack;
+            b.open_end = true;
+            for (list[x +| 1..]) |o| {
+                if (o.end > room_end) break;
+                if (o.end == room_end and o.slack == 0) b.open_end = false;
+            }
+        }
+        first.* = from;
+        return true;
     }
 
     /// Where column `k` begins across the container's border box: as
@@ -801,6 +1039,11 @@ const Set = struct {
         });
     }
 };
+
+/// Whether a break may be taken by a column from `s` on (`nextCut`).
+fn liveAt(b: Break, s: i32) bool {
+    return if (b.slack > 0) b.end +| b.slack > s else b.start > s;
+}
 
 /// Whether the breaks lifted (`Set.lay`) are checked against those
 /// gathered again: in a debug build.
@@ -1031,7 +1274,7 @@ fn nextCut(breaks: []const Break, from_i: usize, s: i32, to: i32, h: i32, strict
     else
         return if (strict) .never else .fits;
     const b = breaks[take];
-    var cut = Cut{ .end = b.end, .start = b.start };
+    var cut = Cut{ .end = b.end, .start = b.start, .from = b.from };
     if (b.slack > 0) {
         const at = if (take == best) best_at else if (take == avoided) avoided_at else b.end;
         cut = .{ .end = at, .start = at };
@@ -1166,49 +1409,8 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
             if (prev == null and box_mod.isGridContainer(box) and oy +| r.top > begins) {
                 try list.append(l.memory, .{ .end = begins, .start = begins, .avoid = u.avoid, .slack = oy +| r.top -| begins, .reserve = u.reserve, .within = u.within });
             }
-            if (prev) |p| {
-                var forced = false;
-                var avoid = u.avoid;
-                for (all[p.first..p.end]) |a| {
-                    forced = forced or forces(a.style.columns.break_after);
-                    avoid = avoid or avoids(a.style.columns.break_after);
-                }
-                for (all[r.first..r.end]) |c| {
-                    forced = forced or forces(c.style.columns.break_before);
-                    avoid = avoid or avoids(c.style.columns.break_before);
-                }
-                var reach = oy +| p.bottom;
-                for (all[p.first..p.end]) |a| {
-                    if (breakable(a)) reach = @max(reach, lowestIn(a, oy +| a.y));
-                }
-                try list.append(l.memory, .{ .end = oy +| p.bottom, .start = oy +| r.top, .forced = forced, .avoid = avoid, .reserve = u.reserve, .within = u.within, .reach = reach });
-            }
-            // Inside it, below where each of its boxes may break first:
-            // in a grid, before an item that begins below the row's top
-            // - one spanning rows is beside it -, pushed whole then, as
-            // Chrome 158 breaks it (since 1.56).
-            const grid = box_mod.isGridContainer(box);
-            var lo = oy +| r.top;
-            for (all[r.first..r.end]) |c| {
-                const cy = oy +| c.y;
-                var first = if (grid and c.y > r.top and !u.avoid) cy else if (u.avoid) cy +| c.height else try firstBreakOf(l, c, cy, under(u, c, cy));
-                // A table cell's content where the row breaks at its top,
-                // not aligned down it (`Pusher.rows`; since 1.57).
-                if (box.part == .row and c.part == .cell and c.cell.aligned > 0 and first < cy +| c.height) first = @max(cy, first -| c.cell.aligned);
-                lo = @max(lo, first);
-            }
-            if (seen) |sn| try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
-            // In a table row, its cells as high as it, a break in a
-            // cell's block-end padding and border - or right before them
-            // - a last resort, as Blink has it (`FinishFragmentation`),
-            // the row pushed whole where another break is (since 1.57).
-            var whole = oy +| r.bottom;
-            if (box.part == .row) {
-                for (all[r.first..r.end]) |c| whole = @min(whole, oy +| c.y +| c.height -| c.border[bottom] -| c.padding[bottom]);
-            }
-            if (lo < whole) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = whole -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
-            const resort = @max(lo, whole);
-            if (resort < oy +| r.bottom) try list.append(l.memory, .{ .end = resort, .start = resort, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .last = true });
+            if (prev) |p| try rowsBetween(l, list, all, p, r, oy, u);
+            try rowInside(l, list, box, all, r, oy, u, seen);
             end = @max(end, oy +| r.bottom);
             prev = r;
             i = r.end;
@@ -1222,12 +1424,18 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 continue;
             }
             if (prev) |a| {
-                const forced = forcesAfter(a) or forcesBefore(c);
+                const asks = asksAfter(a).join(asksBefore(c));
+                const forced = asks == .forced;
+                const a_end = oy +| a.y +| a.height;
+                const c_start = oy +| c.y -| if (forced) c.margin[top] else 0;
                 try list.append(l.memory, .{
-                    .end = oy +| a.y +| a.height,
-                    .start = oy +| c.y -| if (forced) c.margin[top] else 0,
+                    .end = a_end,
+                    .start = c_start,
+                    // Where the flow put them, not moved where they are
+                    // positioned relatively (since 1.61).
+                    .from = if (c_start -| offsetDown(l, c, box) < a_end -| offsetDown(l, a, box)) c else null,
                     .forced = forced,
-                    .avoid = u.avoid or avoids(a.style.columns.break_after) or avoids(c.style.columns.break_before),
+                    .avoid = u.avoid or asks == .avoid,
                     .reserve = u.reserve,
                     .within = u.within,
                     .reach = if (a.part == .row) try rowReach(l, a, oy +| a.y) else if (breakable(a)) lowestIn(a, oy +| a.y) else std.math.minInt(i32),
@@ -1257,6 +1465,86 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
     // The multi-column container's own height is not yet known.
     if (box.flags.multicol) return;
     try roomOf(l, list, box, oy, end, u);
+}
+
+/// The break between two rows of boxes side by side in a box
+/// (`Lie.rows`), `p` above `r` of its boxes `all`, its border box `oy`
+/// down the container's: forced or avoided by any box of either, what
+/// the boxes of `p` that break hold reaching as far as it does.
+fn rowsBetween(l: *Layout, list: *List(Break), all: []const *Box, p: Row, r: Row, oy: i32, u: Under) Error!void {
+    var asks: Asks = .nothing;
+    for (all[p.first..p.end]) |a| asks = asks.join(asksAfter(a));
+    for (all[r.first..r.end]) |c| asks = asks.join(asksBefore(c));
+    const forced = asks == .forced;
+    const avoid = u.avoid or asks == .avoid;
+    var reach = oy +| p.bottom;
+    for (all[p.first..p.end]) |a| {
+        if (breakable(a)) reach = @max(reach, lowestIn(a, oy +| a.y));
+    }
+    try list.append(l.memory, .{ .end = oy +| p.bottom, .start = oy +| r.top, .forced = forced, .avoid = avoid, .reserve = u.reserve, .within = u.within, .reach = reach });
+}
+
+/// The breaks inside row `r` of the boxes side by side in `box`, `all`,
+/// its border box `oy` down the container's (`collect`): below where
+/// each of its boxes may break first - in a grid, before an item that
+/// begins below the row's top, one spanning rows beside it, pushed whole
+/// then, as Chrome 158 breaks it (since 1.56) -, anywhere down to its
+/// end; a table row's cells as high as it, a break in a cell's
+/// block-end padding and border - or right before them - a last resort,
+/// as Blink has it (`FinishFragmentation`), the row pushed whole where
+/// another break is (since 1.57). The stretch above them into `seen`.
+fn rowInside(l: *Layout, list: *List(Break), box: *const Box, all: []const *Box, r: Row, oy: i32, u: Under, seen: ?*Seen) Error!void {
+    const grid = box_mod.isGridContainer(box);
+    var lo = oy +| r.top;
+    // Where it may break taking breaks avoided in its boxes too.
+    var lo_any = lo;
+    for (all[r.first..r.end]) |c| {
+        const cy = oy +| c.y;
+        var first: [2]i32 = if (grid and c.y > r.top and !u.avoid) .{ cy, cy } else if (u.avoid) .{ cy +| c.height, cy +| c.height } else try firstBreaksOf(l, c, cy, under(u, c, cy));
+        // A table cell's content where the row breaks at its top, not
+        // aligned down it (`Pusher.rows`; since 1.57).
+        for (&first) |*f| {
+            if (box.part == .row and c.part == .cell and c.cell.aligned > 0 and f.* < cy +| c.height) f.* = @max(cy, f.* -| c.cell.aligned);
+        }
+        lo = @max(lo, first[0]);
+        lo_any = @max(lo_any, first[1]);
+        try forcedIn(l, list, c, cy, under(u, c, cy));
+    }
+    if (seen) |sn| try sn.covered.append(l.memory, .{ oy +| r.top, @min(lo, oy +| r.bottom) });
+    var whole = oy +| r.bottom;
+    if (box.part == .row) {
+        for (all[r.first..r.end]) |c| whole = @min(whole, oy +| c.y +| c.height -| c.border[bottom] -| c.padding[bottom]);
+    }
+    if (lo < whole) try list.append(l.memory, .{ .end = lo, .start = lo, .slack = whole -| lo, .avoid = u.avoid, .reserve = u.reserve, .within = u.within });
+    if (lo_any < @min(lo, whole)) try list.append(l.memory, .{ .end = lo_any, .start = lo_any, .slack = @min(lo, whole) -| lo_any, .avoid = true, .reserve = u.reserve, .within = u.within });
+    const resort = @max(lo, whole);
+    if (resort < oy +| r.bottom) try list.append(l.memory, .{ .end = resort, .start = resort, .avoid = u.avoid, .reserve = u.reserve, .within = u.within, .last = true });
+}
+
+/// The breaks forced in the flow of `c` - an item, a cell -, its border
+/// box `cy` down the container's: between two of its blocks, or two of
+/// a block's in its flow, where one of them asks for one (`asksAfter`,
+/// `asksBefore`) - the row broken there, the box pushed on from it and
+/// those beside it broken where they may at the column's end
+/// (`Pusher.rows`), as Chrome 158 breaks it (since 1.61).
+fn forcedIn(l: *Layout, list: *List(Break), c: *const Box, cy: i32, u: Under) Error!void {
+    if (c.lines != null or !breakable(c) or lieOf(c) != .flow) return;
+    var prev: ?*const Box = null;
+    var child = c.first;
+    while (child) |g| : (child = g.next) {
+        if (!inFlow(g)) continue;
+        if (prev) |a| {
+            if (asksAfter(a).join(asksBefore(g)) == .forced) try list.append(l.memory, .{
+                .end = cy +| a.y +| a.height,
+                .start = cy +| g.y -| g.margin[top],
+                .forced = true,
+                .reserve = u.reserve,
+                .within = u.within,
+            });
+        }
+        try forcedIn(l, list, g, cy +| g.y, under(u, g, cy +| g.y));
+        prev = g;
+    }
 }
 
 /// The breaks of `list` from `first` on that are past `end` moved to
@@ -1304,16 +1592,33 @@ fn roomOf(l: *Layout, list: *List(Break), box: *const Box, oy: i32, end: i32, u:
 /// box: its bottom where it may not, or where what it holds may not
 /// break before (since 1.56).
 fn firstBreakOf(l: *Layout, c: *const Box, cy: i32, u: Under) Error!i32 {
-    const end = cy +| c.height;
-    if (u.avoid or !breaksInside(c)) return end;
+    return (try firstBreaksOf(l, c, cy, u))[0];
+}
+
+/// Where a box may break first (`firstBreakOf`), and where it may if
+/// a break avoided is taken too - one `orphans` or `widows` avoid, as
+/// Chrome 158 takes it in a grid's item, a flex item, a cell, where no
+/// other is (since 1.61).
+fn firstBreaksOf(l: *Layout, c: *const Box, cy: i32, u: Under) Error![2]i32 {
     var list: List(Break) = .{};
     defer list.deinit(l.memory);
-    try collect(l, &list, c, cy, u, null);
+    return firstBreaksIn(l, &list, c, cy, u);
+}
+
+/// Where a box may break first (`firstBreaksOf`), its breaks collected
+/// in `scratch`, emptied first.
+fn firstBreaksIn(l: *Layout, scratch: *List(Break), c: *const Box, cy: i32, u: Under) Error![2]i32 {
+    const end = cy +| c.height;
+    if (u.avoid or !breaksInside(c)) return .{ end, end };
+    scratch.clear();
+    try collect(l, scratch, c, cy, u, null);
     var first = end;
-    for (list.items()) |b| {
+    var any = end;
+    for (scratch.items()) |b| {
         if (!b.avoid) first = @min(first, b.end);
+        any = @min(any, b.end);
     }
-    return first;
+    return .{ first, any };
 }
 
 /// How far down what a table row `r` - its border box `ry` down - holds
@@ -1391,47 +1696,68 @@ fn avoidsInside(v: css.BreakInside) bool {
     return v == .avoid or v == .avoid_column;
 }
 
-/// A break forced before a box: by its own `break-before`, or its first
-/// child's in the flow (CSS Fragmentation 3's 3.1) - any of a row's of
-/// boxes side by side, the first row's, as Chrome 158 has a flex
-/// container's and a grid's (since 1.56).
-fn forcesBefore(c: *const Box) bool {
-    if (forces(c.style.columns.break_before)) return true;
-    if (!breakable(c) or c.lines != null) return false;
+/// What a box's `break-before` or `break-after` asks of the break there:
+/// nothing, that it be avoided, or that it be taken; the strongest of
+/// two (Blink's `JoinFragmentainerBreakValues`).
+const Asks = enum(u2) {
+    nothing,
+    avoid,
+    forced,
+
+    fn of(v: css.BreakBetween) Asks {
+        return if (forces(v)) .forced else if (avoids(v)) .avoid else .nothing;
+    }
+
+    fn join(a: Asks, b: Asks) Asks {
+        return @enumFromInt(@max(@intFromEnum(a), @intFromEnum(b)));
+    }
+};
+
+/// What is asked of a break before a box: by its own `break-before`, and
+/// its first child's in the flow (CSS Fragmentation 3's 3.1) - any of a
+/// row's of boxes side by side, the first row's, as Chrome 158 has a
+/// flex container's and a grid's (since 1.56) -, a break forced over
+/// one avoided; avoided too since 1.61, as Blink joins them - a cell's
+/// `break-before: avoid` keeping its row with the one above it.
+fn asksBefore(c: *const Box) Asks {
+    const own = Asks.of(c.style.columns.break_before);
+    if (own == .forced or !breakable(c) or c.lines != null) return own;
     if (lieOf(c) == .flow) {
         var child = c.first;
         while (child) |g| : (child = g.next) {
-            if (inFlow(g)) return forcesBefore(g);
+            if (inFlow(g)) return own.join(asksBefore(g));
         }
-        return false;
+        return own;
     }
-    const r = edgeRow(c, true) orelse return false;
+    const r = edgeRow(c, true) orelse return own;
+    var v = own;
     var child = c.first;
     while (child) |g| : (child = g.next) {
-        if (inFlow(g) and g.y < r[1] and forcesBefore(g)) return true;
+        if (inFlow(g) and g.y < r[1]) v = v.join(asksBefore(g));
     }
-    return false;
+    return v;
 }
 
-/// A break forced after a box: by its own `break-after`, or its last
-/// child's in the flow - any of the last row's.
-fn forcesAfter(c: *const Box) bool {
-    if (forces(c.style.columns.break_after)) return true;
-    if (!breakable(c) or c.lines != null) return false;
+/// What is asked of a break after a box: by its own `break-after`, and
+/// its last child's in the flow - any of the last row's (`asksBefore`).
+fn asksAfter(c: *const Box) Asks {
+    const own = Asks.of(c.style.columns.break_after);
+    if (own == .forced or !breakable(c) or c.lines != null) return own;
     if (lieOf(c) == .flow) {
         var last: ?*const Box = null;
         var child = c.first;
         while (child) |g| : (child = g.next) {
             if (inFlow(g)) last = g;
         }
-        return if (last) |g| forcesAfter(g) else false;
+        return if (last) |g| own.join(asksAfter(g)) else own;
     }
-    const r = edgeRow(c, false) orelse return false;
+    const r = edgeRow(c, false) orelse return own;
+    var v = own;
     var child = c.first;
     while (child) |g| : (child = g.next) {
-        if (inFlow(g) and g.y +| g.height > r[0] and forcesAfter(g)) return true;
+        if (inFlow(g) and g.y +| g.height > r[0]) v = v.join(asksAfter(g));
     }
-    return false;
+    return v;
 }
 
 /// A box in the flow of its parent the columns break between
@@ -1535,6 +1861,12 @@ fn mostHeightOf(b: *const Box) ?i32 {
 /// follows the break in it was moved.
 const Moved = struct { end_old: i32, end_new: i32, after: i32 };
 
+/// The outermost row of boxes side by side a push broke (`Pusher.rows`):
+/// the box they are in, its border box `oy` down the container's, and
+/// where the row begins and - after the push - ends down it, and where
+/// the row after it begins, if one does.
+const Dirty = struct { box: *Box, oy: i32, top: i32, bottom: i32, next: ?i32 };
+
 /// A grid item stretched past what it holds, broken (`Pusher.rows`):
 /// its height kept and as what it holds grew it.
 const Held = struct { box: *Box, height: i32, grown: i32 };
@@ -1579,6 +1911,26 @@ const Pusher = struct {
     /// what it breaks grown by that - nothing side by side broken, no
     /// room nor height given taking the push (`Set.lay`).
     plain: bool = true,
+    /// Whether all that is at and after the break but the row of boxes
+    /// side by side broken (`dirty`) was moved by as much, what holds
+    /// it grown by that: the breaks gathered of all but that row lifted
+    /// by it, that row's gathered again (`Set.mend`; since 1.61).
+    uniform: bool = true,
+    /// The outermost row of boxes side by side the break is in, broken,
+    /// and how deep in such a row the push is now: what is pushed in it
+    /// is that row's alone.
+    dirty: ?Dirty = null,
+    in_row: u32 = 0,
+    /// The box the break is before, where it begins above the end of
+    /// the one before it (`Break.from`): it and those after it in the
+    /// flow's order moved, those before it not.
+    from: ?*Box = null,
+
+    /// What is pushed moved other than all after the break alike.
+    fn bend(p: *Pusher) void {
+        p.plain = false;
+        if (p.in_row == 0) p.uniform = false;
+    }
 
     /// What `b`, its border box `oy` down, holds at and after `at` moved
     /// to `to`, the column ending at `limit`; `b` grown as it grows,
@@ -1594,7 +1946,7 @@ const Pusher = struct {
         const after = b.border[bottom] +| b.padding[bottom];
         const content_end = oy +| old -| after;
         if (at >= content_end) {
-            p.plain = false;
+            p.bend();
             b.height = @max(old, to -| oy +| after);
             if (b.height > old) try p.gaps.append(p.l.memory, .{ .box = b, .top = content_end, .bottom = content_end +| (b.height -| old) });
             return b.height -| old;
@@ -1607,20 +1959,20 @@ const Pusher = struct {
         if (!clone and !heightGiven(b) and b.part == .none) {
             const margin_end = endIn(b, oy);
             if (at >= reachIn(b, oy, false) and at < margin_end) {
-                p.plain = false;
+                p.bend();
                 b.height = old +| to -| margin_end;
                 return b.height -| old;
             }
         }
         const before = b.border[top] +| b.padding[top];
         const outer_decor = p.decor;
-        if (clone) p.plain = false;
+        if (clone) p.bend();
         if (clone) p.decor = .{ limit -| after, to +| before };
         const m = try p.inside(b, oy, at, if (clone) to +| before else to, if (clone) limit -| after else limit);
         p.decor = outer_decor;
         var new = old;
         if (heightGiven(b) or rowsGiven(b) or m.end_old > content_end) {
-            p.plain = false;
+            p.bend();
             // The rest of it from where the next column begins - its
             // decorations again, but where they are within the height
             // given (`box-sizing: border-box`).
@@ -1637,7 +1989,27 @@ const Pusher = struct {
             if (mostHeightOf(b)) |most| new = @min(new, @max(old, most));
         }
         b.height = new;
+        // A table's row group broken between its rows: its piece ends
+        // with the last row above the break, as Chrome 158's fragment of
+        // a table section does - the strut none of it (since 1.61).
+        if (b.part == .row_group and new > old) {
+            var above: ?i32 = null;
+            var row = b.first;
+            while (row) |r| : (row = r.next) {
+                if (r.part != .row) continue;
+                const ry = oy +| r.y;
+                if (ry < at and ry +| r.height > at) {
+                    above = null;
+                    break;
+                }
+                if (ry +| r.height <= at) above = @max(above orelse ry +| r.height, ry +| r.height);
+            }
+            if (above) |a| {
+                if (to > a) try p.gaps.append(p.l.memory, .{ .box = b, .top = a, .bottom = to });
+            }
+        }
         if (new -| old != to -| at) p.plain = false;
+        if (new -| old != m.after and p.in_row == 0) p.uniform = false;
         // Broken where a box around it clones its decorations: those none
         // of it.
         if (!clone) {
@@ -1663,14 +2035,31 @@ const Pusher = struct {
             try p.lined(b, oy, at, to, limit);
             return m;
         }
-        if (lieOf(b) == .rows) {
-            p.plain = false;
-            return p.rows(b, oy, at, to, limit);
+        if (lieOf(b) == .rows) return p.rows(b, oy, at, to, limit);
+        // A break before a box that begins above where the box before it
+        // ends: it and those after it in the flow's order moved, those
+        // before it left where they are, as Chrome 158 breaks between
+        // them - a margin below zero cut off at the break (CSS
+        // Fragmentation 3's 5.2; since 1.61).
+        if (p.from) |f| {
+            if (f.parent == b) return p.flowOn(b, oy, f, at, to, limit);
         }
-        // The box in the flow the break is inside, broken.
+        // The box in the flow the break is inside, broken - the one that
+        // holds the box the break is before, where that begins above the
+        // end of the one before it.
         var straddler: ?*Box = null;
         var child = b.first;
-        while (child) |c| : (child = c.next) {
+        if (p.from) |f| {
+            var up: *Box = f;
+            while (up.parent) |par| : (up = par) {
+                if (par == b) {
+                    if (breakable(up)) straddler = up;
+                    break;
+                }
+            }
+        }
+        while (straddler == null and child != null) : (child = child.?.next) {
+            const c = child.?;
             if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
             const cy = oy +| c.y;
             if (cy < at and cy +| c.height > at and breakable(c)) {
@@ -1699,7 +2088,10 @@ const Pusher = struct {
             if (c == straddler) continue;
             const cy = oy +| c.y;
             // One the break is in that is not broken: left as it is.
-            if (cy < at and cy +| c.height > at) p.plain = false;
+            if (cy < at and cy +| c.height > at) p.bend();
+            // One beside the box broken - a margin below zero -, moved
+            // as the break alone moves it.
+            if (straddler != null and c.kind == .block and c.out == .none and cy < past and (cy >= at or cy +| c.height > at) and p.in_row == 0) p.uniform = false;
             const shift = if (cy >= past) after else to -| at;
             if (c.out.floats()) {
                 try p.float(c, oy, at, to, limit, shift);
@@ -1710,6 +2102,30 @@ const Pusher = struct {
         if (b.part == .row_group or b.part == .table) try p.spanning(b, oy, at, to, limit);
         if (b.part == .table) try regrid(p.l, b, at -| oy);
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
+    }
+
+    /// What is in `b`, its border box `oy` down, from its box `f` on in
+    /// the flow's order moved by as much as `f` is from `at` to `to`
+    /// (`inside`): what is before it left as it is.
+    fn flowOn(p: *Pusher, b: *Box, oy: i32, f: *Box, at: i32, to: i32, limit: i32) Error!Moved {
+        p.bend();
+        const end_old = endIn(b, oy);
+        var moving = false;
+        var child = b.first;
+        while (child) |c| : (child = c.next) {
+            if (c == f) moving = true;
+            if (!moving) continue;
+            switch (c.kind) {
+                .text, .line_break => continue,
+                .@"inline" => {
+                    try p.lined(c, oy, at, to, limit);
+                    continue;
+                },
+                else => {},
+            }
+            c.y +|= to -| at;
+        }
+        return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = to -| at };
     }
 
     /// The cells of the rows of `b` above the break that span rows
@@ -1727,7 +2143,7 @@ const Pusher = struct {
                 if (c.part != .cell or c.cell.rows < 2) continue;
                 const cy = ry +| c.y;
                 if (cy +| c.height <= at) continue;
-                p.plain = false;
+                p.bend();
                 changed(c);
                 if (c.cell.aligned > 0) {
                     flow.shiftContent(c, -c.cell.aligned);
@@ -1786,13 +2202,39 @@ const Pusher = struct {
             f.y +|= shift;
             return;
         }
-        if (fy +| f.height > at) p.plain = false;
-        if (fy +| f.height <= limit) return;
+        if (fy +| f.height > at) p.bend();
+        if (fy +| f.height <= limit) {
+            // Its border box in the column but not its block-end margin:
+            // pushed whole to the next column, as Chrome 158 pushes it
+            // (since 1.61).
+            if (fy +| f.height +| f.margin[bottom] > limit and fy > p.top and
+                f.height +| f.margin[top] +| f.margin[bottom] <= limit -| p.top)
+            {
+                p.bend();
+                f.y +|= to -| fy;
+            }
+            return;
+        }
         if (try p.cutIn(f, fy, limit)) |c| {
             _ = try p.box(f, fy, c.start, to, limit);
         } else if (fy > p.top and f.height +| f.margin[top] +| f.margin[bottom] <= limit -| p.top) {
             f.y +|= to -| fy;
         }
+    }
+
+    /// Whether a box side by side with others - an item, a cell -, its
+    /// border box `cy` down, holds a break forced in this column, above
+    /// `limit` (`forcedIn`): broken there though it fits the column, as
+    /// Chrome 158 breaks it (since 1.61).
+    fn forcesIn(p: *Pusher, c: *const Box, cy: i32, limit: i32) Error!bool {
+        var list: List(Break) = .{};
+        defer list.deinit(p.l.memory);
+        try forcedIn(p.l, &list, c, cy, .{});
+        const s = @max(cy, p.top);
+        for (list.items()) |b| {
+            if (b.start > s and b.end <= limit) return true;
+        }
+        return false;
     }
 
     /// Where a box side by side with others - an item, a cell, a float
@@ -1853,6 +2295,11 @@ const Pusher = struct {
                 continue;
             }
             if (rb <= at) continue;
+            // A row broken: what is pushed in it is its own (`dirty`).
+            p.plain = false;
+            const outermost = p.in_row == 0;
+            p.in_row +|= 1;
+            defer p.in_row -|= 1;
             held.clear();
             for (row) |c| {
                 // A table row broken: what its cells hold at their tops,
@@ -1864,7 +2311,7 @@ const Pusher = struct {
                     c.cell.aligned = 0;
                 }
                 const cy = oy +| c.y;
-                if (cy +| c.height <= limit) continue;
+                if (cy +| c.height <= limit and !try p.forcesIn(c, cy, limit)) continue;
                 if (try p.cutIn(c, cy, limit)) |cut| {
                     const old = c.height;
                     const c_end = cy +| old -| c.border[bottom] -| c.padding[bottom];
@@ -1895,6 +2342,10 @@ const Pusher = struct {
             }
             after = bottom_ -| r.bottom;
             past = rb;
+            if (outermost) {
+                if (p.dirty != null) p.uniform = false;
+                p.dirty = .{ .box = b, .oy = oy, .top = rt, .bottom = oy +| bottom_, .next = if (i < all.len) oy +| all[i].y +| after else null };
+            }
         }
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
     }

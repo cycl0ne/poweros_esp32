@@ -78,6 +78,10 @@ const _page = @import("_page.zig");
 /// in its `<svg>` and within what cuts it off there; the
 /// foreignObject's own area, where it holds nothing, is the
 /// foreignObject, and what an `<svg>` draws of its own the `<svg>`.
+/// Since 1.61 what a foreignObject holds is found in SVG's order, as
+/// Chrome 158 finds it: not where a graphic the svg draws after it is
+/// over it - by that graphic's alpha there -, nor past a clip by `url()`
+/// of an SVG element around it; the `<svg>` is found there.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -97,9 +101,10 @@ const _page = @import("_page.zig");
 /// scrolled as far as it goes.
 ///
 /// BUGS:
-/// What an `<svg>` draws after a `<foreignObject>`, over it, does not
-/// hide what the foreignObject holds from the pointer: a point there
-/// finds that, where Chrome finds the graphic (since 1.59). What
+/// Where an `<svg>`'s graphic is over what a `<foreignObject>` holds,
+/// the point finds the `<svg>`, where Chrome finds the graphic's
+/// element (since 1.61; until then it found what the foreignObject
+/// holds). What
 /// spills out of a foreignObject past an `<svg>` of `overflow:
 /// visible` is found as far as it is drawn; Chrome finds it only
 /// within the svg's box and its foreignObjects' own.

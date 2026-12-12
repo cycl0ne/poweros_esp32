@@ -920,7 +920,13 @@ fn naturalOf(box: *const Box) Natural {
         n.defaults = true;
         // The file's own under `image-orientation: none`; a drawn
         // picture's ratio its own, which it may have without a size.
-        const own = p.naturalAt(box.style.effects.image_orientation_none, box.density);
+        var own = p.naturalAt(box.style.effects.image_orientation_none, box.density);
+        // An inline `<svg>` without a `viewBox`, whose file is written
+        // without its `width` and `height`: theirs (since 1.61).
+        if (box.node) |node| if (tree.isNamed(node, tree.NS_SVG, "svg") and svg_space.sizedByPage(node)) {
+            const given = svg_space.natural(node, box.style.font.size);
+            own = .{ .width = given.width, .height = given.height, .ratio = given.ratio };
+        };
         if (own.width > 0) n.width = own.width;
         if (own.height > 0) n.height = own.height;
         n.ratio = own.ratio;
@@ -1857,7 +1863,9 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         } else if (box.flags.multicol) {
             // Its content in columns (`columns.zig`): balanced, or as
             // high as it is given.
-            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, height.? -| bars.h -| pushed) else null;
+            // Its height within its least and greatest, as Chrome 158
+            // fills the columns to it (since 1.61).
+            const known: ?i32 = if (height != null and definite and !ratio_grows) @max(0, @max(least, if (most) |m| @min(height.?, m) else height.?) -| bars.h -| pushed) else null;
             const made = try columns.layout(l, box, inner, known, if (most) |m| @max(0, m -| bars.h -| pushed) else null);
             content = made.height;
             if (!made.empty) held = made.held;
@@ -1919,10 +1927,15 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         if (!replaced and box_mod.heightContained(box) and !(box_mod.isGridContainer(box) and st.containment.intrinsic_height.none))
             content = box_mod.intrinsicOf(box, true);
         natural = content +| bars.h;
-        var used = height orelse content +| bars.h;
+        // A block in a multi-column container's flow that holds spanners:
+        // the heights it is given are those of its pieces in the columns
+        // alone, as Chrome 158 breaks it, higher by the spanners in its
+        // flow (since 1.61).
+        const spanned: i32 = if (inner.span_width != null and !box.flags.multicol and (height != null or least > 0 or most != null)) columns.spannedIn(box, height orelse if (least > 0) least else most.?) else 0;
+        var used = if (height) |h| h +| spanned else content +| bars.h;
         if (ratio_grows) used = @max(used, content +| bars.h);
-        if (most) |m| used = @min(used, m);
-        used = @max(used, least);
+        if (most) |m| used = @min(used, m +| spanned);
+        used = @max(used, least +| if (least > 0) spanned else 0);
         // A fieldset as high as its legend pushes its content at least,
         // whatever height it is given (as Chrome 158 has it) - but where
         // its size is contained.

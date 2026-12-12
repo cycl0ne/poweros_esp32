@@ -903,19 +903,31 @@ pub fn keywordInto(comptime group: Group, comptime name: []const u8) Slot {
     }.f);
 }
 
-/// `text-align`: `match-parent` - and Blink's `-webkit-match-parent`
-/// (1.26) - is the parent's value, a start or end in it made left or
-/// right by the parent's direction (CSS Text 3), a `-webkit-` one kept
-/// as it is; start at the root. (`text-align-last` keeps `match-parent`
-/// as specified.) Blink's `-webkit-left`, `-webkit-right` and
+/// `text-align`: Blink's `-webkit-match-parent` (1.26) is the parent's
+/// value, a start or end in it made left or right by the parent's
+/// direction (CSS Text 4's `match-parent`, which since 1.32 is not read,
+/// as Chrome 158 takes it not - nor `text-align-last`'s), a `-webkit-`
+/// one kept as it is; start at the root. Blink's `-webkit-left`, `-webkit-right` and
 /// `-webkit-center` keep their names, and a child inherits them so
 /// (1.26; 1.25 read them and left them out); its `-webkit-auto` is
-/// `start` (1.26).
+/// `start` (1.26). Its `-internal-center` - a header cell's in a user
+/// agent's sheet alone (`properties.Options.user_agent`), HTML's rule
+/// that centres a `<th>` only where what it is in leaves its alignment
+/// as it starts - is `center` where the parent's is `start`, its initial
+/// value, or there is no parent, and the parent's otherwise - `left`,
+/// `end`, `-webkit-right` ... -, as Blink's `TextAlign::ApplyValue`
+/// makes it (1.32): what is in the cell inherits that, and nothing sees
+/// the keyword.
 fn alignInto(comptime name: []const u8) Slot {
     return field(.text, name, struct {
         fn f(b: *Builder, s: Source) Error!void {
             const T = @FieldType(css.Text, name);
             const word = firstKeyword(s) orelse return;
+            if (std.ascii.eqlIgnoreCase(word, "-internal-center")) {
+                const inherited: T = if (b.context.parent) |parent| @field(parent.text, name) else .start;
+                @field(b.text, name) = if (inherited == .start) .center else inherited;
+                return;
+            }
             const value: T = if (std.ascii.eqlIgnoreCase(word, "-webkit-match-parent"))
                 .match_parent
             else if (std.ascii.eqlIgnoreCase(word, "-webkit-auto"))

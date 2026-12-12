@@ -2194,9 +2194,10 @@ test "inline SVG: its subtree written out as a picture, styled in the page's cas
             }
         }
     }.in;
-    // The root: its attributes but its opacity, which its box has, and
-    // the page's fill, `currentColor` worked out.
-    try has(file, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" id=\"i\" width=\"50\" height=\"30\" class=\"a\" style=\"fill:#123456;color:#123456;");
+    // The root: its attributes but its opacity, which its box has - and,
+    // without a viewBox, its width and height (1.61) -, and the page's
+    // fill, `currentColor` worked out.
+    try has(file, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" id=\"i\" class=\"a\" style=\"fill:#123456;color:#123456;");
     try testing.expect(mem.indexOf(u8, file, "opacity=") == null);
     // Its own declarations, then the computed values: a rule of its own
     // `<style>`, the page's now, and its attribute; the `<style>` left
@@ -4452,7 +4453,7 @@ test "animations and transitions (1.12): what is drawn alone painted again; a st
     try testing.expectApproxEqAbs(@as(f32, 0.1), recordStyle(&laid, "b").box.opacity, 1e-4);
 }
 
-test "animations and transitions (1.12): one on a scroll or a view timeline of a viewport that does not scroll not applied - the timeline inactive (1.14) -, and nothing to run" {
+test "animations and transitions (1.12): one on a scroll timeline of a viewport that does not scroll not applied - the timeline inactive (1.14) -, one on a view timeline of it applied as Chrome 158 applies it (1.61: 0.935 there), and nothing to run" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } @keyframes f { from { opacity: 0 } to { opacity: 0 } }
@@ -4467,7 +4468,7 @@ test "animations and transitions (1.12): one on a scroll or a view timeline of a
     try testing.expectEqual(@as(u64, 0), try laid.page.animate());
     try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);
     try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "s").box.opacity, 1e-5);
-    try testing.expectApproxEqAbs(@as(f32, 0.5), recordStyle(&laid, "v").box.opacity, 1e-5);
+    try testing.expectApproxEqAbs(@as(f32, 0), recordStyle(&laid, "v").box.opacity, 1e-5);
     clock.t = 1;
     try testing.expectEqual(@as(u64, 0), try laid.page.animate());
     try testing.expectEqual(page_mod.Redrawn.nothing, laid.page.redrawn);

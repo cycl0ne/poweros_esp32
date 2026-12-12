@@ -11,7 +11,11 @@
 //!
 //! An element in a namespace other than SVG's - `inkscape:`,
 //! `sodipodi:`, `rdf:` and the rest - is an element of no kind, which is
-//! never drawn and nor is anything in it. Since 1.7 a name's namespace
+//! never drawn and nor is anything in it; one of SVG's this reader has
+//! no use for - `title`, a name SVG does not have - is never drawn
+//! either, but is an element of SVG's (`#unknown`, since 1.19), which a
+//! `switch` may choose, as are the animation elements (`#animation`).
+//! Since 1.7 a name's namespace
 //! is the one its prefix is bound to by the `xmlns` attributes of the
 //! elements it is in (`Namespaces`): `s:rect` is a `rect` where `s` is
 //! bound to SVG's, and a `rect` is none where the default namespace is
@@ -115,6 +119,15 @@ pub const Tag = enum(u8) {
     /// html.library (since 1.18): a `switch`'s choice, drawing nothing by
     /// itself; what it holds is of other namespaces, of no kind.
     foreignObject,
+    /// An element of SVG's this reader draws nothing of, nor of what it
+    /// holds - `title`, `desc`, `metadata`, `script`, `view`, `mpath`, a
+    /// name SVG has none of - (since 1.19; before, one of no kind): a
+    /// `switch`'s choice all the same, as Chrome chooses one.
+    @"#unknown",
+    /// An animation element - `animate`, `set`, `animateMotion`,
+    /// `animateTransform` - (since 1.19), not run: the picture is still.
+    /// A `switch`'s choice where its conditions hold.
+    @"#animation",
 };
 
 /// The attributes and properties read, by number.
@@ -775,10 +788,15 @@ const Namespaces = struct {
 pub fn tagOf(full: []const u8) Tag {
     const name = if (std.mem.startsWith(u8, full, "svg:")) full[4..] else full;
     if (std.mem.indexOfScalar(u8, name, ':') != null) return .other;
-    if (std.meta.stringToEnum(Tag, name)) |tag| return if (tag == .@"#text") .other else tag;
+    // `#text` and the other kinds of `#` are no element's.
+    if (name.len == 0 or name[0] == '#') return .other;
+    if (std.meta.stringToEnum(Tag, name)) |tag| return if (tag == .other) .@"#unknown" else tag;
     // A filter primitive this reader does not make.
     if (name.len > 2 and name[0] == 'f' and name[1] == 'e' and std.ascii.isUpper(name[2])) return .feOther;
-    return .other;
+    for ([_][]const u8{ "animate", "set", "animateMotion", "animateTransform" }) |one| {
+        if (std.mem.eql(u8, name, one)) return .@"#animation";
+    }
+    return .@"#unknown";
 }
 
 /// An attribute's or a property's name by number.
@@ -1026,7 +1044,13 @@ test "a foreignObject an element of its kind, what it holds of none; whether one
     try testing.expectEqual(Tag.other, doc.nodes[doc.nodes[fo].first_child].tag);
     try testing.expectEqualStrings("http://www.w3.org/1999/xhtml", doc.get(fo, .requiredExtensions).?);
     try testing.expectEqual(Tag.foreignObject, tagOf("svg:foreignObject"));
-    try testing.expectEqual(Tag.other, tagOf("foreignobject"));
+    // Of SVG's all the same: one this reader has no use for (1.19).
+    try testing.expectEqual(Tag.@"#unknown", tagOf("foreignobject"));
+    try testing.expectEqual(Tag.@"#unknown", tagOf("title"));
+    try testing.expectEqual(Tag.@"#unknown", tagOf("other"));
+    try testing.expectEqual(Tag.@"#animation", tagOf("set"));
+    try testing.expectEqual(Tag.other, tagOf("#unknown"));
+    try testing.expectEqual(Tag.other, tagOf("inkscape:grid"));
 
     // Text that is not all blanks, straight in it, is something; blanks
     // and comments are not, nor is one empty or closed on itself.

@@ -88,6 +88,9 @@ pub const Declared = struct {
     /// The address of the sheet they are in, which their `url()`s are
     /// read against: the sheet's own copy; empty for none.
     address: []const u8 = "",
+    /// A user agent's sheet's, whose values may use Blink's `-internal-`
+    /// keywords (`properties.Options.user_agent`, since 1.32).
+    user_agent: bool = false,
 
     pub fn deinit(d: *Declared) void {
         d.customs.deinit(d.memory);
@@ -120,7 +123,7 @@ pub const Declared = struct {
         }
         const property = properties.lookup(name) orelse return;
         if (item.prelude.isEmpty()) return;
-        _ = try properties.parse(d.memory, &d.values, &d.store, property, item.prelude, item.important, &d.declarations);
+        _ = try properties.parseWith(d.memory, &d.values, &d.store, property, item.prelude, item.important, &d.declarations, .{ .user_agent = d.user_agent });
     }
 
     /// The text of a range of values, as written.
@@ -441,7 +444,7 @@ pub const Sheet = struct {
 /// only for memory.
 pub fn parse(m: Memory, bytes: []const u8, options: Options) Error!*Sheet {
     const sheet = m.create(Sheet) orelse return error.OutOfMemory;
-    sheet.* = .{ .declared = .{ .memory = m }, .origin = options.origin, .tree = options.tree };
+    sheet.* = .{ .declared = .{ .memory = m, .user_agent = options.origin == .user_agent }, .origin = options.origin, .tree = options.tree };
     errdefer {
         sheet.deinit();
         m.destroy(Sheet, sheet);

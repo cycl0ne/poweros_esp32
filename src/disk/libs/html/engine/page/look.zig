@@ -6,7 +6,11 @@
 //! the layout itself - the `align` attribute, a `body`'s margins - is
 //! `hints.zig`'s and the layout's; a `center`'s and a `caption`'s
 //! `text-align: -webkit-center` is Chrome's sheet's, here, which an
-//! `align` of `revert` goes back to (since 1.53).
+//! `align` of `revert` goes back to (since 1.53), and so is a `th`'s
+//! `text-align: -internal-center` (since 1.61; before, a hint of the
+//! page's): centred where what it is in leaves its alignment at `start`,
+//! else aligned as that is (css.library 1.32), a `revert` going back to
+//! it as in Chrome.
 //!
 //! The rules are the standard's, written out here, with the one CSS
 //! Lists asks of every user agent for a list's markers, and for ruby
@@ -231,6 +235,11 @@ pub const standard =
     \\rb { display: ruby-base; white-space: nowrap; }
     \\rt { display: ruby-text; }
     \\rtc { display: ruby-text-container; }
+    \\/* The standard's `line-height: 1` for the ruby text, not Blink's
+    \\   `rt { line-height: normal }`: Chrome 158 lays an annotation out as
+    \\   high as its font whatever its line height is (normal, 0, 2 alike),
+    \\   which 1 is nearest to here - normal would take a fallback font's
+    \\   gaps too. */
     \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: 1; text-emphasis: none; }
     \\rtc > rt { font-size: unset; }
     \\ruby, rb, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
@@ -279,7 +288,7 @@ pub const standard =
     \\
     \\/* 15.3.7 Lists */
     \\dir, dd, dl, dt, menu, ol, ul { display: block; }
-    \\li { display: list-item; text-align: match-parent; }
+    \\li { display: list-item; text-align: -webkit-match-parent; }
     \\dir, dl, menu, ol, ul { margin-block: 1em; }
     \\:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) {
     \\  margin-block: 0;
@@ -324,7 +333,7 @@ pub const standard =
     \\  text-indent: initial;
     \\}
     \\td, th { padding: 1px; }
-    \\th { font-weight: bold; }
+    \\th { font-weight: bold; text-align: -internal-center; }
     \\caption { text-align: -webkit-center; }
     \\thead, tbody, tfoot, table > tr { vertical-align: middle; }
     \\tr, td, th { vertical-align: inherit; }
@@ -552,11 +561,13 @@ pub const standard =
     \\::cue(|*:future) { color: gray; }
     \\/* WebVTT's bold, italic and underline objects and ruby text, in no
     \\   namespace, as HTML's `<b>`, `<i>`, `<u>` and `<rt>` are drawn
-    \\   (WebVTT 1's 7.4). */
+    \\   (WebVTT 1's 7.4) - the ruby text as high as its font makes it,
+    \\   its line height the cue's, as Chrome 158 has a cue's (since
+    \\   1.61). */
     \\::cue(|b) { font-weight: bold; }
     \\::cue(|i) { font-style: italic; }
     \\::cue(|u) { text-decoration: underline; }
-    \\::cue(|rt) { font-size: 50%; line-height: 1; text-wrap-mode: nowrap; }
+    \\::cue(|rt) { font-size: 50%; text-wrap-mode: nowrap; }
     \\/* A picture cut off at its content box, as the browsers have it
     \\   (CSS Overflow 3: overflow applies to replaced elements). */
     \\img, video, canvas, embed, object { overflow: clip; overflow-clip-margin: content-box; }

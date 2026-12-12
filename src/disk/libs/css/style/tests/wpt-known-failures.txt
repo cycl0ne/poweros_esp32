@@ -71,6 +71,11 @@ css/css-backgrounds/parsing/background-position-x-valid.html	x-end	not every bro
 css/css-backgrounds/parsing/background-position-y-valid.html	y-start	not every browser: background-position-y's y-start and y-end
 css/css-backgrounds/parsing/background-position-y-valid.html	y-end	not every browser: background-position-y's y-start and y-end
 css/css-values/urls/url-request-modifiers-serialize.sub.html	*	not every browser: url()'s request modifiers
+css/css-text/parsing/text-align-valid.html	"match-parent"	not every browser: text-align's match-parent, which Chrome 158 does not read (its -webkit-match-parent; css.library 1.32 follows it)
+css/css-text/parsing/text-align-valid.html	"justify-all"	not every browser: text-align's justify-all, which Chrome 158 does not read (css.library 1.32 follows it)
+css/css-text/parsing/text-align-computed.html	"match-parent"	not every browser: text-align's match-parent, which Chrome 158 does not read (its -webkit-match-parent; css.library 1.32 follows it)
+css/css-text/parsing/text-align-last-valid.html	"match-parent"	not every browser: text-align-last's match-parent, which Chrome 158 does not read (css.library 1.32 follows it)
+css/css-text/parsing/text-align-last-computed.html	"match-parent"	not every browser: text-align-last's match-parent, which Chrome 158 does not read (css.library 1.32 follows it)
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()

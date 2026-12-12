@@ -105,30 +105,18 @@ pub const Hints = struct {
     }
 };
 
-/// Whether the hints of `node` in an element styled `parent` are other
-/// than those `of` gives it in none: a header cell's, which is centred
-/// only where what it is in is aligned at its start. What an element
-/// whose hints were made before its parent was styled (an element
-/// gathered, `build.zig`) has made again (since 1.57).
-pub fn asksParent(node: *const Node, parent: ?*const css.Style) bool {
-    const p = parent orelse return false;
-    return p.text.text_align != .start and tree.tagIn(node) == .th;
-}
-
-/// The hints of `node`, an HTML element; `parent` the style of the
-/// element it is in, where it has one.
-pub fn of(node: *const Node, h: *Hints, parent: ?*const css.Style) void {
+/// The hints of `node`, an HTML element: none asks what it is in. A
+/// header cell's centring is the system's sheet's since 1.61 (`th {
+/// text-align: -internal-center }`, `look.zig`), as Chrome's; until then
+/// it was a hint here, made where what the cell is in was aligned at its
+/// start.
+pub fn of(node: *const Node, h: *Hints) void {
     h.count = 0;
     h.used = 0;
     const tag = tree.tagIn(node);
     switch (tag) {
         .table => tableHints(node, h),
         .td, .th => {
-            // A header cell is centred where what it is in says nothing
-            // of its text's alignment - Blink's sheet's
-            // `-internal-center` -, under an `align` it gives
-            // (`partHints`, after this).
-            if (tag == .th and (parent == null or parent.?.text.text_align == .start)) h.add("text-align", "center", .{});
             partHints(node, h);
             if (tree.attributeValue(node, "width")) |v| h.addDimension("width", v, false);
             if (tree.attributeValue(node, "height")) |v| h.addDimension("height", v, false);

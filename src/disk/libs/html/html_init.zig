@@ -288,8 +288,45 @@ pub const LIBRARY_VERSION = 1;
 /// for the picture of its new place, so a page laid out before the
 /// player puts it up draws it as it comes instead of showing the box
 /// empty until it is played.
-pub const LIBRARY_REVISION = 60;
-const BUILD_DATE = "11.12.2026";
+/// 61: SVG's clip-path, mask and filter by address on a foreignObject
+/// or on a g or svg around one reach what it holds as Chrome applies
+/// them - the group drawn through a coverage of the svg's own drawing,
+/// an SVG <filter> run as the page's filter primitives in the element's
+/// user space, a foreignObject's view-box the svg's viewport -, and SVG
+/// graphics drawn after a foreignObject hide it from the pointer, hit
+/// testing, :hover and the cursor following paint order. An `<svg>`
+/// that draws foreignObjects styled again as any element is, painted
+/// again where only what is drawn changes; RevealNode, the focus
+/// scrolled into view, view timelines and presses taken through the
+/// transforms a box is drawn with and the places of foreignObjects, as
+/// Chrome 158 has them; a view timeline of a box that cannot be
+/// scrolled active. A `th`'s centring the system sheet's `text-align:
+/// -internal-center` rather than a hint, and `li` saying
+/// `-webkit-match-parent` as Chrome's sheet does; an inline `<svg>`
+/// without a `viewBox` drawn a unit a pixel at whatever size its box
+/// is, its natural size and ratio its own `width` and `height`; a
+/// `<switch>` reading only the conditions of the elements that have
+/// them. A video's WebVTT cues shown only once it is played or moved; a
+/// track's STYLE rules over the page's in one box, matched against an
+/// element of no name outside the tree; a `<lang>` span's language its
+/// `lang`; a cue with ruby stepped by its first line without the
+/// annotations; a media fragment's `#t=` start and end kept as Chrome
+/// keeps them, the film fetched without its fragment. Columns broken as
+/// Chrome 158 breaks them at a margin below zero between blocks, at
+/// break-before/break-after avoid joined at a box's edges and a row's
+/// items, at breaks orphans and widows avoid and breaks forced inside
+/// grid items, flex items and cells, for a float pushed whole for its
+/// block-end margin, a row group ending with its last row, a block's
+/// given height without the spanners it holds, a multi-column
+/// container's height within min-height and max-height, and no overflow
+/// for table rows and row groups, a broken row of side-by-side boxes
+/// gathered again alone (2,000 flex items in columns 3.5 times faster).
+/// The display list's layers read into room kept in the page, and
+/// DrawPage's line text, stroked text and backdrop and an
+/// `offset-path`'s outline split into frames of their own, so a
+/// program's 32 KB stack holds them.
+pub const LIBRARY_REVISION = 61;
+const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

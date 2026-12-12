@@ -11,7 +11,11 @@
 //! media seam (`seam.Media`) as it is chosen, unless `preload="none"`
 //! says to wait - and `autoplay` does not -, and then when it is first
 //! played. Without a seam nothing is had: a page shows its posters and
-//! its controls standing, as Chrome shows a film it has not loaded.
+//! its controls standing, as Chrome shows a film it has not loaded. The
+//! address is fetched without its fragment; a media fragment's time
+//! (`#t=3`, `#t=npt:2,4`) moves the film to its start as it is had -
+//! one past 0, its poster then not shown - and pauses it at its end the
+//! first time it plays there, as Chrome reads and keeps it (since 1.61).
 //!
 //! **What a video shows** (HTML's §4.8.11.1, as Chrome shows it): its
 //! poster where it names one, until it is played or moved (the "show
@@ -131,6 +135,10 @@ pub const Player = struct {
     /// change, in seconds.
     drawn_second: i64 = -1,
     cue_due: f64 = std.math.inf(f64),
+    /// Where its address's media fragment (`#t=`) ends: it is paused
+    /// there the first time it plays to it; infinite for nowhere (since
+    /// 1.61).
+    fragment_end: f64 = std.math.inf(f64),
 
     /// Its controls are shown, or fading in or out: what the cues are
     /// lifted for.
@@ -367,7 +375,9 @@ fn load(page: *Page, p: *Player) void {
     var c = Candidates{ .node = p.node, .screen = screenOf(page) };
     while (c.next()) |address| {
         var info = seam.Media.Info{};
-        const h = s.open(address, page.base, &info) orelse continue;
+        // Fetched without its fragment, as a URL's is not.
+        const resource = address[0 .. mem.indexOfScalar(u8, address, '#') orelse address.len];
+        const h = s.open(resource, page.base, &info) orelse continue;
         p.handle = h;
         p.info = info;
         p.source = .ready;
@@ -386,9 +396,143 @@ fn load(page: *Page, p: *Player) void {
         // Its first picture is put up by the seam after this, on a
         // process of its own: waited for as a move's is (since 1.60).
         if (p.hasFilm() and st.pictures == 0) p.picture_until = page.clockNow() + picture_wait;
+        // Its address's media fragment: moved to its start where that
+        // is past 0 - its poster no longer shown -, paused at its end
+        // the first time it plays to it, each no later than its end
+        // (Chrome's `PrepareMediaFragmentURI`; since 1.61).
+        if (timeFragment(address)) |t| {
+            const duration = info.duration;
+            if (t.end) |e| {
+                if (e > 0 and e > t.start) p.fragment_end = if (std.math.isFinite(duration)) @min(e, duration) else e;
+            }
+            if (t.start > 0) seekTo(page, p, t.start);
+        }
         return;
     }
     p.source = .none;
+}
+
+/// The times of a media fragment's temporal dimension (Media Fragments
+/// URI 1.0's 4.2.1): a start, an end where it names one.
+const TimeSpan = struct { start: f64, end: ?f64 };
+
+/// The `t` of an address's fragment, as Chrome's
+/// `MediaFragmentURIParser` reads it: its fragment's `name=value`
+/// pairs, split at `&`, each decoded; of those named `t`, the last that
+/// reads as normal play time - `npt:` before it or not, a start, a
+/// comma and an end, or either (a start before its end) -; null for
+/// none.
+fn timeFragment(address: []const u8) ?TimeSpan {
+    const hash = mem.indexOfScalar(u8, address, '#') orelse return null;
+    var found: ?TimeSpan = null;
+    var pairs = mem.splitScalar(u8, address[hash + 1 ..], '&');
+    while (pairs.next()) |pair| {
+        const eq = mem.indexOfScalar(u8, pair, '=') orelse continue;
+        var name_room: [4]u8 = undefined;
+        const name = percentDecoded(pair[0..eq], &name_room) orelse continue;
+        if (!mem.eql(u8, name, "t")) continue;
+        var value_room: [64]u8 = undefined;
+        const value = percentDecoded(pair[eq + 1 ..], &value_room) orelse continue;
+        if (nptSpan(value)) |t| found = t;
+    }
+    return found;
+}
+
+/// `text` with its `%` escapes decoded into `room`; null where it does
+/// not fit.
+fn percentDecoded(text: []const u8, room: []u8) ?[]const u8 {
+    var n: usize = 0;
+    var i: usize = 0;
+    while (i < text.len) : (n += 1) {
+        if (n == room.len) return null;
+        if (text[i] == '%' and i + 3 <= text.len) {
+            if (std.fmt.parseInt(u8, text[i + 1 .. i + 3], 16)) |b| {
+                room[n] = b;
+                i += 3;
+                continue;
+            } else |_| {}
+        }
+        room[n] = text[i];
+        i += 1;
+    }
+    return room[0..n];
+}
+
+/// A start, an end, or both, in normal play time (`npt:` before them
+/// or not): a start alone, a comma and an end - from 0 -, or both, the
+/// start before the end.
+fn nptSpan(text: []const u8) ?TimeSpan {
+    var at: usize = if (mem.startsWith(u8, text, "npt:")) 4 else 0;
+    if (at == text.len) return null;
+    var start: f64 = 0;
+    if (text[at] != ',') start = nptTime(text, &at) orelse return null;
+    if (at == text.len) return .{ .start = start, .end = null };
+    if (text[at] != ',') return null;
+    at += 1;
+    if (at == text.len) return null;
+    const end = nptTime(text, &at) orelse return null;
+    if (at != text.len or start >= end) return null;
+    return .{ .start = start, .end = end };
+}
+
+/// A time in normal play time at `at`, which is moved past it: seconds
+/// (`5`, `4.5`), minutes and seconds (`01:05.5`) or hours, minutes and
+/// seconds (`1:02:05`) - minutes and seconds two digits each and under
+/// 60, a time of minutes two digits, one of hours with them -, as
+/// Chrome reads them; null for none.
+fn nptTime(text: []const u8, at: *usize) ?f64 {
+    if (at.* >= text.len or !std.ascii.isDigit(text[at.*])) return null;
+    var first_digits: usize = 0;
+    const first = digitsAt(text, at, &first_digits);
+    if (at.* >= text.len or text[at.*] == ',') return first;
+    if (text[at.*] == '.') return first + fractionAt(text, at);
+    if (first_digits < 2 or text[at.*] != ':') return null;
+    at.* += 1;
+    if (at.* >= text.len or !std.ascii.isDigit(text[at.*])) return null;
+    var second_digits: usize = 0;
+    const second = digitsAt(text, at, &second_digits);
+    if (second_digits != 2) return null;
+    var hours: f64 = 0;
+    var minutes = first;
+    var seconds = second;
+    if (at.* < text.len and text[at.*] == ':') {
+        at.* += 1;
+        if (at.* >= text.len or !std.ascii.isDigit(text[at.*])) return null;
+        var third_digits: usize = 0;
+        const third = digitsAt(text, at, &third_digits);
+        if (third_digits != 2) return null;
+        hours = first;
+        minutes = second;
+        seconds = third;
+    } else if (first_digits > 2) return null;
+    const fraction = if (at.* < text.len and text[at.*] == '.') fractionAt(text, at) else 0;
+    if (minutes >= 60 or seconds >= 60) return null;
+    return hours * 3600 + minutes * 60 + seconds + fraction;
+}
+
+/// The digits at `at`, as a number, `at` moved past them and `count`
+/// set to how many.
+fn digitsAt(text: []const u8, at: *usize, count: *usize) f64 {
+    var v: f64 = 0;
+    count.* = 0;
+    while (at.* < text.len and std.ascii.isDigit(text[at.*])) : (at.* += 1) {
+        v = v * 10 + @as(f64, @floatFromInt(text[at.*] - '0'));
+        count.* += 1;
+    }
+    return v;
+}
+
+/// The `.` at `at` and the digits after it, as a fraction, `at` moved
+/// past them.
+fn fractionAt(text: []const u8, at: *usize) f64 {
+    at.* += 1;
+    var v: f64 = 0;
+    var scale: f64 = 0.1;
+    while (at.* < text.len and std.ascii.isDigit(text[at.*])) : (at.* += 1) {
+        v += @as(f64, @floatFromInt(text[at.*] - '0')) * scale;
+        scale /= 10;
+    }
+    return v;
 }
 
 /// Played (`on`) or paused, through the seam where it has its film; a
@@ -745,6 +889,14 @@ pub fn tick(page: *Page) Tick {
                 p.hide_at = std.math.inf(f64);
                 out.relay = true;
             }
+            // Played to its media fragment's end: paused there, the
+            // first time (Chrome's `PlaybackProgressTimerFired`).
+            if (!p.paused and p.time >= p.fragment_end) {
+                p.fragment_end = std.math.inf(f64);
+                play(page, p, false);
+                out.relay = true;
+            }
+            if (!p.paused and std.math.isFinite(p.fragment_end)) next = @min(next, @max(0.001, p.fragment_end - p.time));
         };
         if (!hasControls(p.node)) {
             if (!p.paused and p.hasFilm()) next = @min(next, pictureStep(p));

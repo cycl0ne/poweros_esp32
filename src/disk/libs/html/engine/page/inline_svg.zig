@@ -16,7 +16,12 @@
 //! the others where they differ from the initial ones, and any it has an
 //! attribute for. The root keeps its `width`, `height` and `viewBox` for
 //! the picture's natural size; its opacity, filter, clip and mask are its
-//! box's, and are not written into the picture again.
+//! box's, and are not written into the picture again. A root without a
+//! `viewBox` is written without its `width` and `height` (since 1.61):
+//! it is drawn a unit a pixel at whatever size its box is, as Chrome
+//! draws an inline svg, where svg.datatype stretches a picture from
+//! them as Chrome stretches an `<img>`'s; its natural size is then its
+//! attributes' as the page reads them (`svg_space.natural`).
 //!
 //! **References.** An element outside the subtree named by a `#` address
 //! - a `<use>` of a sprite's `<symbol>`, a gradient of another `<svg>` -
@@ -35,18 +40,20 @@
 //! foreignObjects as slices - the file again with the graphics of the
 //! other stretches not displayed -, each foreignObject between them, and
 //! the opacity, blending and isolation of a group around one drawn by the
-//! page around them, taken out of the slices. Without one, the file is
-//! written as before 1.59, but for those switches. A foreignObject's `width`, `height` and
-//! `text-overflow` attributes are hints, as an outermost `<svg>`'s width
-//! and height are (`hintsOf`).
+//! page around them, taken out of the slices - since 1.61 its clip, mask
+//! and filter too, and a foreignObject's own, as Chrome 158 draws them
+//! on all the group holds at once (`Svg.Group`). Without one, the file
+//! is written as before 1.59, but for those switches. A foreignObject's
+//! `width`, `height` and `text-overflow` attributes are hints, as an
+//! outermost `<svg>`'s width and height are (`hintsOf`).
 //!
 //! Not yet: a graphic blended (`mix-blend-mode`) in a slice blends with
 //! what that slice draws alone, a slice being a picture of its own; a
-//! group's clip, mask and filter (`clip-path`, `mask`, `filter`) are
-//! drawn in each slice of what it holds apart, and do not reach the
-//! foreignObjects in it; past `Svg.max_slices` slices, all the graphics
-//! are drawn first and the foreignObjects after them, out of SVG's
-//! order.
+//! group's filter that holds a primitive the page does not run
+//! (`svg_filter.takes`: `feImage`, a lighting) is drawn in each slice of
+//! what it holds apart, and does not reach the foreignObjects in it;
+//! past `Svg.max_slices` slices, all the graphics are drawn first and
+//! the foreignObjects after them, out of SVG's order.
 
 const std = @import("std");
 const mem = std.mem;
@@ -57,6 +64,8 @@ const css = sdk.css;
 const tree = @import("../tree.zig");
 const memory_mod = @import("../memory.zig");
 const box_mod = @import("box.zig");
+const svg_filter = @import("svg_filter.zig");
+const svg_space = @import("svg_space.zig");
 
 const Node = tree.Node;
 const Memory = memory_mod.Memory;
@@ -221,6 +230,10 @@ pub const Out = struct {
         try o.raw("<");
         try o.raw(name);
         if (root) try o.raw(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+        // A root without a `viewBox` drawn a unit a pixel, as Chrome
+        // draws an inline svg: without its `width` and `height`, which
+        // svg.datatype stretches a picture from (since 1.61).
+        const unsized = root and svg_space.sizedByPage(node);
         for (tree.attributesOf(node)) |*a| {
             const local = mem.span(a.name);
             const value = a.value[0..a.length];
@@ -228,6 +241,7 @@ pub const Out = struct {
                 tree.NS_NONE => {
                     if (style != null and mem.eql(u8, local, "style")) continue;
                     if (root and isEffect(local)) continue;
+                    if (unsized and (mem.eql(u8, local, "width") or mem.eql(u8, local, "height"))) continue;
                     if (chosen and isConditional(local)) continue;
                     try o.raw(" ");
                     try o.raw(local);
@@ -637,6 +651,14 @@ pub const Out = struct {
 /// `mix-blend-mode` and `isolation` undone in the slices. Past
 /// `max_slices` slices, all graphics are one slice - the whole file -
 /// drawn first, the foreignObjects after it in their groups.
+///
+/// **Clips, masks and filters** (since 1.61). Such an element's - and a
+/// foreignObject's own - `clip-path` and `mask` by a `#` address and a
+/// `filter` list the page runs are drawn by the page too, around all it
+/// holds (`Group`): its filter list as primitives (`svg_filter`), its
+/// clip, mask and filter region as a coverage file - the file again,
+/// that element flooded white and all else not drawn -, whose alpha
+/// masks the group, and undone in the slices.
 pub const Svg = struct {
     out: Out,
     root: *const Node,
@@ -653,7 +675,12 @@ pub const Svg = struct {
     foreigns: u32 = 0,
     whole: ?[]u8 = null,
     slices: List([]u8) = .{},
+    /// The groups' coverage files (`Group.coverage`).
+    coverages: List([]u8) = .{},
     items: List(Item) = .{},
+    /// The filter primitives and `<filter>`s walked, as they were styled:
+    /// what their colours are (`Group.styled`, since 1.61).
+    styled: List(box_mod.SvgAncestor) = .{},
 
     /// The most slices an svg is cut into: past it, all its graphics
     /// are drawn first, its foreignObjects after them.
@@ -685,12 +712,60 @@ pub const Svg = struct {
         /// The foreignObject `enter` gave `.foreign` for this many times
         /// before it, counted from 0.
         foreign: u32,
-        /// An element that holds foreignObjects, as `enter` was given
-        /// its style: what follows, up to the `close` that matches it,
-        /// drawn as one group of its opacity, `mix-blend-mode` and
-        /// `isolation`.
-        open: *const css.Style,
+        /// An element that holds foreignObjects, or a foreignObject
+        /// (since 1.61), with effects the page draws (`Group`): what
+        /// follows, up to the `close` that matches it, drawn as one
+        /// group of them.
+        open: Group,
         close,
+    };
+
+    /// The effects of an SVG element the page draws around what it
+    /// draws of it (`Item.open`, since 1.61), as Chrome 158 draws them
+    /// on a group, all it holds - its graphics and the foreignObjects'
+    /// content - as one: an element that holds a drawn foreignObject
+    /// its `opacity`, `mix-blend-mode` and `isolation`; that element, or
+    /// a drawn foreignObject, its `clip-path` and `mask` - a `<clipPath>`
+    /// or `<mask>` by its `#` address, a group's basic shape as well -
+    /// and a `filter` list that names a `<filter>` the page runs
+    /// (`svg_filter.takes`) - a group's list of filter functions as well.
+    /// Taken by the page, they are undone in the slices.
+    pub const Group = struct {
+        /// The element's style, as `enter` was given it.
+        style: *const css.Style,
+        /// Where it clips, masks or its last `<filter>`'s region cuts
+        /// what it draws, as a `data:` address of an SVG file drawn as
+        /// the slices are: the element flooded white and the rest not
+        /// drawn - its alpha what shows. Null where none does.
+        coverage: ?[]u8 = null,
+        /// The coverage is its clip alone: what the pointer finds in it
+        /// is cut by it too.
+        clips: bool = false,
+        /// Its `filter` list is the page's.
+        filter: bool = false,
+        /// A foreignObject's own: its box draws its opacity, blending
+        /// and isolation, and its filter functions.
+        foreign_object: bool = false,
+        /// The foreignObject it is - or the first it holds -, by the
+        /// count `Item.foreign` has, and its place among the SVG
+        /// elements that one is in (`ancestors`), outermost 0; that
+        /// one's count of them for itself: where its user space is
+        /// (`svg_space.userSpace`).
+        foreign: u32 = 0,
+        depth: u32 = 0,
+        /// The filter primitives walked, as styled.
+        styled: []const box_mod.SvgAncestor = &.{},
+    };
+
+    /// What of an element's effects the page draws (`Group`).
+    const Taken = packed struct {
+        clip: bool = false,
+        mask: bool = false,
+        filter: bool = false,
+
+        fn any(t: Taken) bool {
+            return t.clip or t.mask or t.filter;
+        }
     };
 
     const none = std.math.maxInt(u32);
@@ -714,17 +789,27 @@ pub const Svg = struct {
     };
 
     const Record = struct {
+        node: *const Node,
         style: *const css.Style,
         /// The record of the group it is in; `none` for the root's.
         parent: u32,
-        /// Its bytes in the file, and where its `style` attribute ends.
+        /// Its bytes in the file, where its `style` attribute ends, and
+        /// where its start tag's `>` is.
         start: usize,
         end: usize = 0,
         style_end: usize,
+        tag_end: usize = 0,
+        /// Its place in `chain`.
+        depth: u32 = 0,
         /// A graphic, which a slice of another stretch wraps.
         graphic: bool,
-        /// A group less opaque, blended or isolated.
+        /// A group less opaque, blended, isolated or with effects the
+        /// page takes (`taken`): drawn as a group by the page where it
+        /// holds a foreignObject.
         effects: bool,
+        /// What of its clip, mask and filter the page draws: for a group,
+        /// where it holds a foreignObject; for a foreignObject, always.
+        taken: Taken = .{},
         /// It holds a drawn foreignObject.
         holds: bool = false,
         /// The foreignObject's number, or `none`.
@@ -740,7 +825,7 @@ pub const Svg = struct {
         var s = Svg{ .out = .{ .memory = memory }, .root = root, .languages = languages };
         errdefer s.deinit();
         try s.out.open(root, style, null, true);
-        try s.records.append(memory, .{ .style = style, .parent = none, .start = 0, .style_end = 0, .graphic = false, .effects = false });
+        try s.records.append(memory, .{ .node = root, .style = style, .parent = none, .start = 0, .style_end = 0, .graphic = false, .effects = false });
         // A root whose conditions do not hold draws nothing.
         try s.frames.append(memory, .{ .node = root, .group = conditionsHold(root, languages), .record = 0 });
         return s;
@@ -751,6 +836,9 @@ pub const Svg = struct {
         if (s.whole) |w| memory.free(u8, w);
         for (s.slices.items()) |one| memory.free(u8, one);
         s.slices.deinit(memory);
+        for (s.coverages.items()) |one| memory.free(u8, one);
+        s.coverages.deinit(memory);
+        s.styled.deinit(memory);
         s.items.deinit(memory);
         s.records.deinit(memory);
         s.chain.deinit(memory);
@@ -797,16 +885,23 @@ pub const Svg = struct {
         try s.out.openAs(node, if (frame.decided) "g" else tree.nameOf(node), style, parent, false, up.decided);
         if (in_group) {
             frame.record = @intCast(s.records.len);
+            const taken = if (frame.group or frame.foreign) takenOf(s.root, style, frame.foreign) else Taken{};
             try s.records.append(memory, .{
+                .node = node,
                 .style = style,
                 .parent = up.record,
                 .start = start,
                 .style_end = s.out.style_end,
+                .tag_end = s.out.bytes.len - 1,
+                .depth = @intCast(s.chain.len),
                 .graphic = isGraphic(node),
-                .effects = frame.group and hasEffects(style),
+                .effects = frame.group and (hasEffects(style) or taken.any()),
+                .taken = taken,
                 .foreign = if (frame.foreign) s.foreigns else none,
             });
         }
+        // A filter's primitives' colours are as their styles say.
+        if (isFilterPart(node)) try s.styled.append(memory, .{ .node = node, .style = style });
         try s.frames.append(memory, frame);
         try s.chain.append(memory, .{ .node = node, .style = style });
         if (!frame.foreign) return .written;
@@ -847,8 +942,9 @@ pub const Svg = struct {
         return .{ .whole = s.whole.?, .items = s.items.items() };
     }
 
-    /// What is drawn in order, before its slices are made.
-    const Step = union(enum) { slice: u32, foreign: u32, open: *const css.Style, close };
+    /// What is drawn in order, before its slices are made: a group by
+    /// its record.
+    const Step = union(enum) { slice: u32, foreign: u32, open: u32, close };
 
     /// The items: the graphics given their stretches, the groups that
     /// hold foreignObjects opened and closed around what they hold.
@@ -875,9 +971,38 @@ pub const Svg = struct {
         for (steps.items()) |step| try s.items.append(memory, switch (step) {
             .slice => |j| .{ .slice = s.slices.items()[j] },
             .foreign => |i| .{ .foreign = i },
-            .open => |style| .{ .open = style },
+            .open => |r| .{ .open = try s.groupOf(r) },
             .close => .close,
         });
+    }
+
+    /// The group of record `i`, its coverage file made where it needs
+    /// one.
+    fn groupOf(s: *Svg, i: u32) Error!Group {
+        const memory = s.out.memory;
+        const records = s.records.items();
+        const r = records[i];
+        var g = Group{ .style = r.style, .filter = r.taken.filter, .foreign_object = r.foreign != none, .depth = r.depth, .styled = s.styled.items() };
+        // The first foreignObject it is or holds.
+        var k = i;
+        while (k < records.len and (k == i or records[k].start < r.end)) : (k += 1) {
+            if (records[k].foreign != none) {
+                g.foreign = records[k].foreign;
+                break;
+            }
+        }
+        const top_node = topOf(s.root);
+        const cut_by_filter = r.taken.filter and svg_filter.lastNamed(top_node, filterList(r.style)) != null;
+        if (r.taken.clip or r.taken.mask or cut_by_filter) {
+            const one = try s.coverageOf(i);
+            s.coverages.append(memory, one) catch |err| {
+                memory.free(u8, one);
+                return err;
+            };
+            g.coverage = one;
+            g.clips = r.taken.clip and !r.taken.mask and !cut_by_filter;
+        }
+        return g;
     }
 
     /// The steps, `sliced` with the stretches of graphics between them;
@@ -902,11 +1027,15 @@ pub const Svg = struct {
             }
             if (r.foreign != none) {
                 try s.endStretch(steps, &count, &graphics);
+                // Its own clip, mask and filter around it.
+                const own = r.taken.any();
+                if (own) try steps.append(memory, .{ .open = @intCast(i) });
                 try steps.append(memory, .{ .foreign = r.foreign });
+                if (own) try steps.append(memory, .close);
             } else if (r.holds) {
                 if (r.effects) {
                     try s.endStretch(steps, &count, &graphics);
-                    try steps.append(memory, .{ .open = r.style });
+                    try steps.append(memory, .{ .open = @intCast(i) });
                 }
                 try open.append(memory, @intCast(i));
             } else if (r.graphic and sliced) {
@@ -941,17 +1070,12 @@ pub const Svg = struct {
         defer bytes.deinit(memory);
         try bytes.reserve(memory, whole.len + whole.len / 4);
         var from: usize = 0;
-        for (s.records.items()[1..]) |r| {
+        for (s.records.items()[1..]) |*r| {
             if (r.holds and r.effects) {
-                // Its effects are in its style attribute, always written
-                // where it has any.
-                if (r.style_end == 0) continue;
-                try bytes.appendSlice(memory, whole[from..r.style_end]);
-                from = r.style_end;
-                const box = r.style.box;
-                if (box.opacity != 1) try bytes.appendSlice(memory, ";opacity:1!important");
-                if (box.mix_blend_mode != .normal) try bytes.appendSlice(memory, ";mix-blend-mode:normal!important");
-                if (box.isolation != .auto) try bytes.appendSlice(memory, ";isolation:auto!important");
+                var undo: List(u8) = .{};
+                defer undo.deinit(memory);
+                try undone(memory, &undo, r, r.taken);
+                try styleInto(memory, &bytes, whole, &from, r, undo.items());
             } else if (r.stretch != none and r.stretch != j) {
                 try bytes.appendSlice(memory, whole[from..r.start]);
                 try bytes.appendSlice(memory, "<g style=\"display:none\">");
@@ -963,7 +1087,246 @@ pub const Svg = struct {
         try bytes.appendSlice(memory, whole[from..]);
         return addressOf(memory, bytes.items());
     }
+
+    /// The id of the filter a coverage file floods its element with.
+    const cover_id = "poweros-cover";
+
+    /// Record `e`'s coverage file as a `data:` address (`Group.coverage`):
+    /// the file with the element flooded white by a filter whose region
+    /// is that of the last `<filter>` its list names, where the page runs
+    /// it, else one past all it draws - a foreignObject, which draws
+    /// nothing in a picture, as a group of a rectangle of its box -,
+    /// clipped and masked as it is where the page takes those; the
+    /// elements it is in drawn with none of their effects, and the
+    /// graphics not in it nor holding it not at all.
+    fn coverageOf(s: *Svg, e: u32) Error![]u8 {
+        const memory = s.out.memory;
+        const whole = s.out.bytes.items();
+        const records = s.records.items();
+        const element = &records[e];
+        var bytes: List(u8) = .{};
+        defer bytes.deinit(memory);
+        try bytes.reserve(memory, whole.len + whole.len / 4 + 512);
+        var own: List(u8) = .{};
+        defer own.deinit(memory);
+        try ownCover(memory, &own, element);
+        var from: usize = 0;
+        for (records[1..], 1..) |*r, i| {
+            if (r.start < from) continue;
+            if (i == e) {
+                if (element.foreign == none) {
+                    try styleInto(memory, &bytes, whole, &from, r, own.items());
+                    continue;
+                }
+                // The foreignObject as a group of its attributes - its
+                // transform, its clip, its mask - around a rectangle of
+                // its box.
+                try bytes.appendSlice(memory, whole[from..r.start]);
+                try bytes.appendSlice(memory, "<g");
+                const attributes = r.start + 1 + tree.nameOf(r.node).len;
+                if (r.style_end > 0) {
+                    try bytes.appendSlice(memory, whole[attributes..r.style_end]);
+                    try bytes.appendSlice(memory, own.items());
+                    try bytes.appendSlice(memory, whole[r.style_end..r.tag_end]);
+                } else {
+                    try bytes.appendSlice(memory, whole[attributes..r.tag_end]);
+                    try bytes.appendSlice(memory, " style=\"");
+                    try bytes.appendSlice(memory, own.items()[1..]);
+                    try bytes.appendSlice(memory, "\"");
+                }
+                try bytes.appendSlice(memory, "><rect");
+                try rectOf(memory, &bytes, r.node, r.style);
+                try bytes.appendSlice(memory, " style=\"fill:#fff;stroke:none;opacity:1;visibility:visible;display:inline\"/></g>");
+                from = r.end;
+                continue;
+            }
+            // Those it is in: none of their effects.
+            if (r.start <= element.start and element.end <= r.end) {
+                var undo: List(u8) = .{};
+                defer undo.deinit(memory);
+                try undone(memory, &undo, r, .{ .clip = true, .mask = true, .filter = true });
+                try styleInto(memory, &bytes, whole, &from, r, undo.items());
+                continue;
+            }
+            // What it holds: flooded with it.
+            if (element.start <= r.start and r.end <= element.end) continue;
+            if (!r.graphic) continue;
+            try bytes.appendSlice(memory, whole[from..r.start]);
+            try bytes.appendSlice(memory, "<g style=\"display:none\">");
+            try bytes.appendSlice(memory, whole[r.start..r.end]);
+            try bytes.appendSlice(memory, "</g>");
+            from = r.end;
+        }
+        // The flood, in the root before its end tag.
+        const close_at = whole.len - (tree.nameOf(s.root).len + 3);
+        try bytes.appendSlice(memory, whole[from..close_at]);
+        try bytes.appendSlice(memory, "<filter id=\"" ++ cover_id ++ "\"");
+        const top_node = topOf(s.root);
+        const last = if (element.taken.filter) svg_filter.lastNamed(top_node, filterList(element.style)) else null;
+        if (last) |f| {
+            for ([_][]const u8{ "x", "y", "width", "height", "filterUnits" }) |name| {
+                const value = tree.attributeValue(f, name) orelse continue;
+                try bytes.appendSlice(memory, " ");
+                try bytes.appendSlice(memory, name);
+                try bytes.appendSlice(memory, "=\"");
+                try escapeInto(memory, &bytes, value);
+                try bytes.appendSlice(memory, "\"");
+            }
+        } else try bytes.appendSlice(memory, " filterUnits=\"userSpaceOnUse\" x=\"-1000000\" y=\"-1000000\" width=\"2000000\" height=\"2000000\"");
+        try bytes.appendSlice(memory, "><feFlood flood-color=\"#fff\" flood-opacity=\"1\"/></filter>");
+        try bytes.appendSlice(memory, whole[close_at..]);
+        return addressOf(memory, bytes.items());
+    }
 };
+
+/// What undoes an element's effects in a file - its opacity, blending
+/// and isolation, and of its clip, mask and filter those `taken` says -,
+/// as declarations each after a `;`, into `out`.
+fn undone(memory: Memory, out: *List(u8), r: anytype, taken: anytype) Error!void {
+    const box = r.style.box;
+    if (box.opacity != 1) try out.appendSlice(memory, ";opacity:1!important");
+    if (box.mix_blend_mode != .normal) try out.appendSlice(memory, ";mix-blend-mode:normal!important");
+    if (box.isolation != .auto) try out.appendSlice(memory, ";isolation:auto!important");
+    if (taken.clip) try out.appendSlice(memory, ";clip-path:none!important");
+    if (taken.mask) try out.appendSlice(memory, ";mask:none!important");
+    if (taken.filter) try out.appendSlice(memory, ";filter:none!important");
+}
+
+/// The declarations that make a coverage file's element (`coverageOf`)
+/// its flood: none of its opacity, blending, isolation, nor of the clip
+/// and mask the page does not take; shown; its clip and mask as they
+/// were computed where they name an element of the page by its address.
+fn ownCover(memory: Memory, out: *List(u8), r: anytype) Error!void {
+    try out.appendSlice(memory, ";opacity:1!important;mix-blend-mode:normal!important;isolation:auto!important;visibility:visible!important");
+    try out.appendSlice(memory, ";filter:url(#" ++ Svg.cover_id ++ ")!important");
+    const e = r.style.effects;
+    if (!r.taken.clip) {
+        try out.appendSlice(memory, ";clip-path:none!important");
+    } else if (e.clip_path.kind == .url) {
+        if (localAddress(e.clip_path.url)) |a| {
+            try out.appendSlice(memory, ";clip-path:url(");
+            try escapeInto(memory, out, a);
+            try out.appendSlice(memory, ")!important");
+        }
+    }
+    if (!r.taken.mask) {
+        try out.appendSlice(memory, ";mask:none!important");
+    } else if (maskAddress(r.style)) |a| {
+        try out.appendSlice(memory, ";mask:url(");
+        try escapeInto(memory, out, a);
+        try out.appendSlice(memory, ")!important");
+    }
+}
+
+/// A foreignObject's box as a rectangle's attributes: its `x` and `y`
+/// as they are written, its `width` and `height` as computed.
+fn rectOf(memory: Memory, out: *List(u8), node: *const Node, style: *const css.Style) Error!void {
+    for ([_][]const u8{ "x", "y" }) |name| {
+        const value = tree.attributeValue(node, name) orelse continue;
+        try out.appendSlice(memory, " ");
+        try out.appendSlice(memory, name);
+        try out.appendSlice(memory, "=\"");
+        try escapeInto(memory, out, value);
+        try out.appendSlice(memory, "\"");
+    }
+    const sizes = [2]css.Size{ style.box.width, style.box.height };
+    for (sizes, [_][]const u8{ " width=\"", " height=\"" }) |size, name| {
+        try out.appendSlice(memory, name);
+        var room: [64]u8 = undefined;
+        const lp = size.value;
+        const text: []const u8 = if (size.kind != .length_percentage)
+            "0"
+        else switch (lp.kind) {
+            .percentage => numeral.bufPrint(&room, "{d}%", .{lp.percent}) orelse "0",
+            else => numeral.bufPrint(&room, "{d}", .{@max(lp.px, 0)}) orelse "0",
+        };
+        try out.appendSlice(memory, text);
+        try out.appendSlice(memory, "\"");
+    }
+}
+
+/// Declarations - each after a `;` - put into record `r`'s `style`
+/// attribute, or into its start tag as one where it has none: the file
+/// up to there copied from `from` into `bytes` first.
+fn styleInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *usize, r: anytype, text: []const u8) Error!void {
+    if (text.len == 0) return;
+    if (r.style_end > 0) {
+        try bytes.appendSlice(memory, whole[from.*..r.style_end]);
+        try bytes.appendSlice(memory, text);
+        from.* = r.style_end;
+    } else {
+        try bytes.appendSlice(memory, whole[from.*..r.tag_end]);
+        try bytes.appendSlice(memory, " style=\"");
+        try bytes.appendSlice(memory, text[1..]);
+        try bytes.appendSlice(memory, "\"");
+        from.* = r.tag_end;
+    }
+}
+
+fn escapeInto(memory: Memory, out: *List(u8), text: []const u8) Error!void {
+    for (text) |c| switch (c) {
+        '&' => try out.appendSlice(memory, "&amp;"),
+        '<' => try out.appendSlice(memory, "&lt;"),
+        '>' => try out.appendSlice(memory, "&gt;"),
+        '"' => try out.appendSlice(memory, "&quot;"),
+        else => try out.append(memory, c),
+    };
+}
+
+/// An address that names an element of the page, `#id`; null for none
+/// or another file's.
+fn localAddress(url: ?[*:0]const u8) ?[]const u8 {
+    const text = mem.span(url orelse return null);
+    return if (text.len >= 2 and text[0] == '#') text else null;
+}
+
+/// The first mask layer's address that names an element of the page; null
+/// where none does.
+fn maskAddress(style: *const css.Style) ?[]const u8 {
+    const e = style.effects;
+    const list = (e.mask_images orelse return null)[0..e.mask_image_count];
+    for (list) |image| {
+        if (image.kind != .url) continue;
+        if (localAddress(image.url)) |a| return a;
+    }
+    return null;
+}
+
+fn filterList(style: *const css.Style) []const css.Filter {
+    const b = style.box;
+    return (b.filters orelse return &.{})[0..b.filter_count];
+}
+
+/// What of an element's clip, mask and filter the page draws around what
+/// it draws (`Svg.Group`): a foreignObject's - `foreign_object` -
+/// `clip-path` and `mask` by a `#` address, a group's any `clip-path`
+/// and `mask` by one; a `filter` list that names `<filter>`s the page
+/// runs, a group's list of functions alone as well.
+fn takenOf(root: *const Node, style: *const css.Style, foreign_object: bool) Svg.Taken {
+    const clip = style.effects.clip_path;
+    var t = Svg.Taken{};
+    t.clip = switch (clip.kind) {
+        .none => false,
+        .url => localAddress(clip.url) != null,
+        else => !foreign_object,
+    };
+    t.mask = maskAddress(style) != null;
+    const list = filterList(style);
+    if (list.len > 0) {
+        const named = for (list) |f| {
+            if (f.kind == .url) break true;
+        } else false;
+        t.filter = if (named) svg_filter.takesAll(topOf(root), list, foreign_object) else !foreign_object;
+    }
+    return t;
+}
+
+/// A `<filter>` or a filter primitive, whose style the page reads.
+fn isFilterPart(node: *const Node) bool {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_SVG) return false;
+    const name = tree.nameOf(node);
+    return mem.eql(u8, name, "filter") or (name.len > 2 and mem.startsWith(u8, name, "fe"));
+}
 
 /// Bytes as a `data:` address of an SVG file, in base64; the caller
 /// frees it.
@@ -1031,16 +1394,32 @@ fn holdsForeign(node: *const Node) bool {
 }
 
 /// A `<switch>`'s child drawn, as Chrome 158 chooses it: its first child
-/// of SVG's whose conditions hold, whatever its `display` and whether
-/// or not it is one that draws; text and elements of other namespaces
-/// passed over. Null where none.
+/// of SVG's whose conditions hold - those of one that has them
+/// (`isTested`; since 1.61, before any's) -, whatever its `display` and
+/// whether or not it is one that draws; text and elements of other
+/// namespaces passed over. Null where none.
 pub fn choiceOf(node: *const Node, languages: []const u8) ?*const Node {
     var at = node.first;
     while (at) |n| : (at = n.next) {
         if (n.kind != tree.ELEMENT or n.space != tree.NS_SVG) continue;
-        if (conditionsHold(n, languages)) return n;
+        if (!isTested(n) or conditionsHold(n, languages)) return n;
     }
     return null;
+}
+
+/// Whether Chrome 158 reads an SVG element's conditional processing
+/// attributes where a `<switch>` chooses (its `SVGTests`): the graphics
+/// and the groups, `<defs>`, `<symbol>`, `<foreignObject>`, a text's
+/// parts, `<mask>`, `<pattern>` and the animation elements - not a
+/// gradient's, a `<clipPath>`'s, a `<marker>`'s, a `<title>`'s, an
+/// unknown one's (since 1.61), as svg.datatype 1.19 has it.
+fn isTested(node: *const Node) bool {
+    const name = tree.nameOf(node);
+    const tested = [_][]const u8{ "svg", "g", "a", "switch", "defs", "symbol", "use", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "image", "text", "tspan", "textPath", "foreignObject", "mask", "pattern", "animate", "set", "animateMotion", "animateTransform" };
+    for (tested) |one| {
+        if (mem.eql(u8, name, one)) return true;
+    }
+    return false;
 }
 
 /// The namespaces `requiredExtensions` may name as Chrome 158 has them:

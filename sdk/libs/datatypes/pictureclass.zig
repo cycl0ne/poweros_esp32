@@ -120,8 +120,11 @@ pub const PDTA_NaturalHeight = PDTA_Dummy + 31;
 /// picture at its concrete size, a fraction of a pixel too. It fills
 /// it: an SVG root's own `width` and `height` give way, its `viewBox`
 /// fitted into the box as its `preserveAspectRatio` says - one without a
-/// `viewBox` and with both sides scaled from them -, and its percentages
-/// are of the box. Its pixels, and its source size, are the box's size
+/// `viewBox` stretched to it from its `width` by its `height`, each side
+/// apart, as Chrome draws one (since 1.19 of svg.datatype; a percentage
+/// of the box's side, the side itself where it has none) -, and its
+/// percentages are of the box, or of what it is stretched from. Its
+/// pixels, and its source size, are the box's size
 /// to the nearest whole pixel, the box stretched to them. Either alone:
 /// the other follows from the picture's ratio. `PDTA_WantedWidth` and
 /// `PDTA_WantedHeight` are passed by when they are given.

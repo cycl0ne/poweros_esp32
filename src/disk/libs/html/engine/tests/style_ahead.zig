@@ -259,7 +259,8 @@ fn expectSame(a: *Styled, b: *Styled) !void {
 }
 
 /// A page of more than `build.ahead_least` elements: header cells, one
-/// in a table aligned left - its hints made again in the walk -, an
+/// in a table aligned left - until 1.61 its hints made again in the
+/// walk, now the system sheet's `-internal-center` -, an
 /// inline `<svg>` whose siblings are matched, a shadow tree with a slot,
 /// generated content, a first line, a list of items with declarations;
 /// `has` asks `:has()` too.
@@ -309,16 +310,17 @@ test "a page styled ahead, gathered and none answered, none taken: drawn as one 
     for ([_]bool{ false, true }) |has| {
         const html = try pageText(has);
         defer testing.allocator.free(html);
-        // Parsed once: but the hints of the header cell in the table
-        // aligned left, made again in the walk.
-        const again: usize = 1;
+        // Parsed once: the header cell in the table aligned left too,
+        // whose hints were made again in the walk until 1.61.
+        const again: usize = 0;
         const ahead = try expectAsPlain(html, .ahead);
         // Every element gathered, but what the `<svg>` holds where
-        // nothing looks ahead; all answered but that header cell and
-        // what it holds, and what the `<svg>` holds - styled in the walk.
+        // nothing looks ahead; all answered but what the `<svg>` holds -
+        // styled in the walk (until 1.61 that header cell and what it
+        // holds as well).
         try testing.expect(ahead.gathered > build_mod.ahead_least);
         try testing.expect(ahead.answered > build_mod.ahead_least);
-        try testing.expectEqual(@as(usize, 4), ahead.in_walk);
+        try testing.expectEqual(@as(usize, 2), ahead.in_walk);
         try testing.expectEqual(ahead.plain_parsed + again, ahead.parsed);
         const unanswered = try expectAsPlain(html, .unanswered);
         try testing.expectEqual(@as(usize, 0), unanswered.answered);

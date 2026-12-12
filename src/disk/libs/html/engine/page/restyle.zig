@@ -46,6 +46,18 @@
 //! are found by their elements, as the first restyle after a layout put
 //! them (`Owned`): what an element that changed has, not every box.
 //!
+//! **An `<svg>` that draws `<foreignObject>`s** (since 1.61), as Chrome
+//! 158 restyles one - the foreignObject a layout root of its own, its
+//! svg's graphics drawn alone -: walked into (`SvgAgain`), its file
+//! written again as `Builder.inlineSvgOf` writes it, every element of it
+//! styled again; what each foreignObject holds walked as any element's,
+//! its box's style made again where its element, its svg or the SVG
+//! elements between changed (`foreignStyleOf`). Where what places it is
+//! as it was (`samePlace`) and what changed is drawn alone, the page is
+//! painted again: the stretches of its graphics given to the svg's box
+//! where they differ (`Box.svg_items`). A change that lays out otherwise
+//! lays the page out again whole, as anywhere else.
+//!
 //! **Moving.** Each element styled again keeps its animations up
 //! (`animate.zig`); where a state changed its style, its transitions
 //! start from its style before (`StartTransitions`). A frame of the
@@ -69,6 +81,7 @@ const fields = @import("fields.zig");
 const pictures_mod = @import("pictures.zig");
 const page_mod = @import("page.zig");
 const animate = @import("animate.zig");
+const inline_svg = @import("inline_svg.zig");
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -102,7 +115,7 @@ pub const Record = struct {
     /// An `<svg>` drawn as a picture of what it holds.
     svg: bool = false,
     /// One that draws `<foreignObject>`s, whose boxes it holds (since
-    /// 1.59): anything in it styled again lays the page out again whole.
+    /// 1.59): walked into as it is styled again (`SvgAgain`, since 1.61).
     foreign: bool = false,
 };
 
@@ -190,7 +203,38 @@ const Level = struct {
     /// Styled in the walk though what it reaches was styled ahead
     /// (`build.Builder.Styled.loose`): so is what it holds (since 1.57).
     loose: bool = false,
+    kind: LevelKind = .element,
 };
+
+/// What an element the walk is in is (since 1.61): one walked as the
+/// builder walks it; an `<svg>` that draws `<foreignObject>`s or an SVG
+/// element in one, whose file is written again as each child is walked
+/// (`SvgAgain`); a foreignObject it draws, what it holds walked as any
+/// element's.
+const LevelKind = enum { element, svg, graphic, foreign };
+
+/// An `<svg>` that draws `<foreignObject>`s styled again (since 1.61):
+/// its file written again as the walk goes through what it holds, each
+/// of its elements styled again as `Builder.inlineSvgOf` styles them -
+/// at its place counted from the svg's, `order` and `at` -, its
+/// foreignObjects' boxes met in order (`next`), the svg's box's
+/// children.
+const SvgAgain = struct {
+    svg: inline_svg.Svg,
+    box: *Box,
+    style: *const css.Style,
+    order: u32,
+    at: u32 = 1,
+    next: ?*Box,
+};
+
+/// What an `<svg>` that draws foreignObjects draws now (`Box.svg_items`),
+/// where it changed.
+const SvgSlot = struct { box: *Box, items: []const box_mod.SvgItem };
+
+/// A drawn foreignObject's SVG elements as they are styled now
+/// (`Foreign.chain`).
+const ChainSlot = struct { foreign: *box_mod.Foreign, chain: []const box_mod.SvgAncestor };
 
 /// The fewest elements a restyle styles before they are styled ahead on
 /// the cascade's workers (since 1.57), as many as css.library styles
@@ -209,6 +253,10 @@ const Change = struct {
     old: [4]?*const css.Style,
     new: [4]?*const css.Style,
     picture: ?*const pictures_mod.Picture = null,
+    /// The element's own style now, for its record, where its box's -
+    /// `old[0]` and `new[0]` - is made of it: a drawn foreignObject's
+    /// (since 1.61).
+    own: ?*const css.Style = null,
 
     /// The style a box or an item of the element's in the style `style`
     /// is in now; null for one not of these.
@@ -366,20 +414,53 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     defer changes.deinit(m);
     var levels: List(Level) = .{};
     defer levels.deinit(m);
+    // The `<svg>`s that draw foreignObjects the walk is in, the
+    // innermost last, and what they and their foreignObjects draw now
+    // (since 1.61).
+    var svgs: List(SvgAgain) = .{};
+    defer {
+        for (svgs.items()) |*a| a.svg.deinit();
+        svgs.deinit(m);
+    }
+    var svg_slots: List(SvgSlot) = .{};
+    defer svg_slots.deinit(m);
+    var chain_slots: List(ChainSlot) = .{};
+    defer chain_slots.deinit(m);
     // The flat tree, as the builder walked it: a shadow tree entered
     // where its host's children are walked.
     var w = try walk.Walk.initFlat(m, page.document.node);
     defer w.deinit();
     while (try w.next()) |event| switch (event) {
-        .text => {},
-        .leave => {
+        // An SVG element's text written into its file again.
+        .text => |n| if (levels.len > 0) switch (levels.items()[levels.len - 1].kind) {
+            .svg, .graphic => try svgs.items()[svgs.len - 1].svg.text(n),
+            .element, .foreign => {},
+        },
+        .leave => |n| {
             s.vtable.leave(s.context, cascade);
-            _ = levels.pop();
+            const done = levels.pop().?;
+            switch (done.kind) {
+                .element => {},
+                .graphic, .foreign => try svgs.items()[svgs.len - 1].svg.leave(n),
+                .svg => {
+                    const again = &svgs.items()[svgs.len - 1];
+                    const kept = try svgAgainDone(page, b, again, &svg_slots);
+                    again.svg.deinit();
+                    _ = svgs.pop();
+                    if (!kept) return .whole;
+                    if (svgs.len == 0) w.with_text = false;
+                },
+            }
         },
         .enter_shadow => if (!s.vtable.enterShadowTree(s.context, cascade)) return error.OutOfMemory,
         .leave_shadow => s.vtable.leaveShadowTree(s.context, cascade),
         .enter => |e| {
             const parent: ?*Level = if (levels.len > 0) &levels.items()[levels.len - 1] else null;
+            // An element of an `<svg>` written again (since 1.61).
+            if (parent) |p| if (p.kind == .svg or p.kind == .graphic) {
+                if (!try enterInSvg(page, b, &w, e.node, e.place, p.*, &svgs.items()[svgs.len - 1], &levels, flags, &changes, &chain_slots)) return .whole;
+                continue;
+            };
             const f: u8 = if (flags.get(e.node)) |v| v.* else 0;
             const wanted = if (parent) |p| !p.passed else f != 0;
             if (parent) |p| {
@@ -454,12 +535,21 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 }
             }
             const descend = within or own_changed or f & above != 0;
-            if (rec.svg) {
-                // What it holds is drawn as a picture: made again - but
-                // where it draws foreignObjects, whose boxes it holds, the
-                // page laid out again whole (since 1.59).
+            if (rec.svg and rec.foreign and descend) {
+                // What it holds drawn as a picture, but for the
+                // foreignObjects whose boxes it holds: walked into, its
+                // file written again as it is (since 1.61).
+                const box = (try svgBoxOf(page, e.node, rec)) orelse return .whole;
+                var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages);
+                svgs.append(m, .{ .svg = svg, .box = box, .style = style, .order = rec.order, .next = box.first }) catch |err| {
+                    svg.deinit();
+                    return err;
+                };
+                try levels.append(m, .{ .kind = .svg, .style = style, .within = within, .all = true, .last = null, .passed = false, .loose = st.loose });
+                w.with_text = true;
+            } else if (rec.svg) {
+                // What it holds is drawn as a picture: made again.
                 if (descend) {
-                    if (rec.foreign) return .whole;
                     change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0) orelse return .whole;
                     changed = true;
                 }
@@ -477,7 +567,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             if (changed) try changes.append(m, change);
         },
     };
-    if (changes.len == 0) return .unseen;
+    if (changes.len == 0 and svg_slots.len == 0 and chain_slots.len == 0) return .unseen;
 
     // The boxes and the items of lines in the old styles, each found in
     // its element's: all of them, or the page is laid out again.
@@ -542,14 +632,254 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     for (slots.items()) |slot| slot.at.* = slot.to;
     for (hides.items()) |box| box.flags.hidden = box.style.text.visibility != .visible;
     for (pictures.items()) |p| p.box.picture = p.to;
+    // What the `<svg>`s that draw foreignObjects draw, and what places
+    // their foreignObjects (since 1.61).
+    for (svg_slots.items()) |slot| {
+        slot.box.svg_items = slot.items;
+        try page.restyled.append(page.memory, slot.box);
+        page.restyled_moves = false;
+    }
+    for (chain_slots.items()) |slot| slot.foreign.chain = slot.chain;
     for (changes.items()) |c| {
         const r = page.records.get(c.node) orelse continue;
-        r.style = c.new[0].?;
+        r.style = c.own orelse c.new[0].?;
         r.before = c.new[1];
         r.after = c.new[2];
         r.marker = c.new[3];
     }
     return .painted;
+}
+
+/// The box of an `<svg>` that draws foreignObjects, with the record
+/// `rec`: its replaced box, which holds their boxes; null where it is
+/// not found (since 1.61).
+fn svgBoxOf(page: *Page, node: *const Node, rec: *const Record) Error!?*Box {
+    const owned = try ownedOf(page);
+    var link = owned.headsOf(rec).box;
+    while (link != none) : (link = owned.boxes.items()[link].next) {
+        const box = owned.boxes.items()[link].box;
+        if (box.node != node or box.pseudo != .none) continue;
+        const first = box.first orelse continue;
+        if (first.foreign != null) return box;
+    }
+    return null;
+}
+
+/// An element `walkTo` enters whose parent - `parent`, its level - is an
+/// `<svg>` written again (`again`) or an SVG element in it (since 1.61):
+/// styled again and written into the file - what it holds walked -, as
+/// `Builder.inlineSvgOf` does; one the file leaves out passed over. A
+/// drawn `<foreignObject>`, its box the svg box's next child: styled
+/// again as an element whose box's style is made of its own
+/// (`foreignStyleOf`), each of the SVG elements between it and the svg
+/// placing it as it did (`samePlace`), and what it holds walked as any
+/// element's. False where the page is to be laid out again whole.
+/// Apart from the walk, its element's description off its frame.
+noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: *const Node, place: walk.Place, parent: Level, again: *SvgAgain, levels: *List(Level), flags: *PointerMap(u8), changes: *List(Change), chains: *List(ChainSlot)) Error!bool {
+    const s = page.options.styler;
+    const cascade = page.cascade.?;
+    const m = page.memory;
+    if (!again.svg.admits(node)) {
+        w.skipChildren();
+        again.at +|= @intCast(try walk.countFlat(m, node));
+        return true;
+    }
+    const here = again.at;
+    again.at +|= 1;
+    const order = again.order +| here;
+    const marks: ?[*]u32 = if (page.mark_words > 0) page.has_marks[order * page.mark_words ..].ptr else null;
+    var element: css.Element = undefined;
+    const st = try b.styled(node, place, marks, &element, parent.style);
+    defer b.drop(st);
+    const style = st.style;
+    const f: u8 = if (flags.get(node)) |v| v.* else 0;
+    const within = parent.within or f & reached_within != 0;
+    if (try again.svg.enter(node, style, parent.style) == .written) {
+        try levels.append(m, .{ .kind = .graphic, .style = style, .within = within, .all = true, .last = null, .passed = false, .loose = st.loose });
+        return true;
+    }
+
+    // A drawn foreignObject: what it holds is counted, not written.
+    again.at = here +| @as(u32, @intCast(try walk.countFlat(m, node)));
+    const box = again.next orelse return false;
+    again.next = box.next;
+    const fo = box.foreign orelse return false;
+    if (box.node != node) return false;
+    const rec = page.records.get(node) orelse return false;
+    const own_changed = style != rec.style;
+    if (own_changed and !(paintOnly(rec.style, style) and samePlace(rec.style, style))) return false;
+    // The SVG elements between, placing it as they did.
+    const chain = again.svg.ancestors();
+    if (chain.len != fo.chain.len) return false;
+    for (chain, fo.chain) |now, was| {
+        if (now.node != was.node) return false;
+        if (now.style != was.style and !samePlace(was.style, now.style)) return false;
+    }
+    const made = try foreignStyleOf(b, box, rec.style, style, again.style, chain);
+    if (made.chain.ptr != fo.chain.ptr) try chains.append(m, .{ .foreign = fo, .chain = made.chain });
+    var change = Change{
+        .node = node,
+        .old = .{ box.style, rec.before, rec.after, rec.marker },
+        .new = .{ made.style.?, rec.before, rec.after, rec.marker },
+        .own = style,
+    };
+    // Its pseudo-elements asked again as the builder asked them (`build.
+    // foreignOf`): no first letter for an element of SVG's.
+    if (f & reached != 0 or parent.within or own_changed) {
+        if (rec.line and own_changed) return false;
+        if (rec.pseudos) {
+            change.new[1] = s.vtable.stylePseudo(s.context, cascade, .before);
+            change.new[2] = s.vtable.stylePseudo(s.context, cascade, .after);
+            if (s.vtable.styleOver(s.context, cascade, .selection, 0, style) != rec.selection) return false;
+            if (s.vtable.styleOver(s.context, cascade, .target_text, 0, style) != rec.target_text) return false;
+        }
+        if (rec.container) {
+            if (rec.own_firsts) return false;
+            if (s.vtable.styleOver(s.context, cascade, .first_line, 0, style) != null) return false;
+        }
+    }
+    var changed = own_changed;
+    for (change.old, change.new) |o, n| {
+        if (o == n) continue;
+        if (!paintOnly(o orelse return false, n orelse return false)) return false;
+        changed = true;
+    }
+    for (0..4) |i| {
+        for (i + 1..4) |j| {
+            if (change.old[i] != null and change.old[i] == change.old[j] and change.new[i] != change.new[j]) return false;
+        }
+    }
+    if (changed) try changes.append(m, change);
+    if (!(within or own_changed or f & above != 0)) {
+        // Nothing in it reached.
+        w.skipChildren();
+        try again.svg.leave(node);
+        s.vtable.leave(s.context, cascade);
+        return true;
+    }
+    const all = within or own_changed;
+    const last = if (all) null else lastAbove(node, flags);
+    try levels.append(m, .{ .kind = .foreign, .style = made.style.?, .within = within, .all = all, .last = last, .passed = !all and last == null, .loose = st.loose });
+    return true;
+}
+
+/// The style of a drawn foreignObject's box `box` as its element is
+/// styled `style` now, its svg `svg` and the SVG elements between
+/// `chain` (`Builder.foreignStyle`), with what that is made of: the
+/// box's own where they are as they were, one made before of the same
+/// (`Foreign.made`), else made - with the groups of the box's style
+/// where they come out the same, for what did not change to be the
+/// same pointer -, `chain` kept in the builder's pool (since 1.61).
+fn foreignStyleOf(b: *build_mod.Builder, box: *Box, own: *const css.Style, style: *const css.Style, svg: *const css.Style, chain: []const box_mod.SvgAncestor) Error!box_mod.ForeignMade {
+    const fo = box.foreign.?;
+    const now = box_mod.ForeignMade{ .style = box.style, .own = own, .svg = fo.svg.style, .chain = fo.chain };
+    for ([_]box_mod.ForeignMade{ now, fo.made[0], fo.made[1] }) |k| {
+        if (k.style != null and k.own == style and k.svg == svg and sameChain(k.chain, chain)) return k;
+    }
+    const was = box.style;
+    const made: *css.Style = @constCast(try b.foreignStyle(style, svg, chain));
+    if (sameGroup(css.Box, was.box, made.box)) made.box = was.box;
+    if (sameGroup(css.Layout, was.layout, made.layout)) made.layout = was.layout;
+    if (sameGroup(css.Containment, was.containment, made.containment)) made.containment = was.containment;
+    const kept = b.pool.alloc(box_mod.SvgAncestor, chain.len) orelse return error.OutOfMemory;
+    @memcpy(kept, chain);
+    const out = box_mod.ForeignMade{ .style = made, .own = style, .svg = svg, .chain = kept };
+    fo.made = .{ out, now };
+    return out;
+}
+
+fn sameChain(a: []const box_mod.SvgAncestor, z: []const box_mod.SvgAncestor) bool {
+    if (a.len != z.len) return false;
+    for (a, z) |x, y| {
+        if (x.node != y.node or x.style != y.style) return false;
+    }
+    return true;
+}
+
+/// Whether an SVG element styled `old`, and now `new`, places a
+/// `<foreignObject>` that it is or holds where it did (`svg_space.place`):
+/// its font's size, which its lengths' `em`s are of, its transforms and
+/// their origin and box, its `width`, `height` and `overflow` as they
+/// were (since 1.61).
+fn samePlace(old: *const css.Style, new: *const css.Style) bool {
+    if (old.font != new.font and !same(f32, &old.font.size, &new.font.size)) return false;
+    const a = old.box;
+    const z = new.box;
+    if (a != z) {
+        if (!same(@TypeOf(a.transform_count), &a.transform_count, &z.transform_count) or
+            !same(@TypeOf(a.transforms), &a.transforms, &z.transforms) or
+            !same(@TypeOf(a.transform_origin), &a.transform_origin, &z.transform_origin) or
+            !same(@TypeOf(a.width), &a.width, &z.width) or !same(@TypeOf(a.height), &a.height, &z.height) or
+            !same(@TypeOf(a.overflow_x), &a.overflow_x, &z.overflow_x)) return false;
+    }
+    const e = old.effects;
+    const g = new.effects;
+    if (e != g) {
+        if (!same(@TypeOf(e.translate), &e.translate, &g.translate) or !same(@TypeOf(e.rotate), &e.rotate, &g.rotate) or
+            !same(@TypeOf(e.scale), &e.scale, &g.scale) or !same(@TypeOf(e.transform_box), &e.transform_box, &g.transform_box)) return false;
+    }
+    return true;
+}
+
+/// An `<svg>` written again (`again`) left: its file finished and what
+/// it draws made of it (`Box.svg_items`) - each stretch of its graphics
+/// a picture, its foreignObjects their boxes, its groups' effects -,
+/// kept in `slots` for its box where any differs from what it has.
+/// False where it does not draw the same things in the same order - a
+/// foreignObject or a group more or less: the page laid out again whole
+/// (since 1.61). Apart from the walk, as `enterInSvg`.
+noinline fn svgAgainDone(page: *Page, b: *build_mod.Builder, again: *SvgAgain, slots: *List(SvgSlot)) Error!bool {
+    const box = again.box;
+    if (again.next != null or box.svg_items.len == 0) return false;
+    const written = try again.svg.finish();
+    const had = box.svg_items;
+    // Held against what it drew, item by item; made only where one
+    // differs.
+    var out: ?[]box_mod.SvgItem = null;
+    var k: usize = 0;
+    // The groups' filter primitives' styles (`SvgGroup.styled`).
+    var kept_styles = box_mod.styledOf(had);
+    for (written.items) |item| {
+        const now: box_mod.SvgItem = switch (item) {
+            .slice => |address| .{ .slice = (try page.pictures.find(address, null)) orelse continue },
+            .foreign => |i| .{ .foreign = foreignAt(box, i) orelse return false },
+            .open => |g| .{ .open = try b.svgGroupOf(g, foreignAt(box, g.foreign), &page.pictures, &kept_styles) },
+            .close => .close,
+        };
+        if (k == had.len or std.meta.activeTag(had[k]) != std.meta.activeTag(now)) return false;
+        const differs = switch (now) {
+            .slice => |p| p != had[k].slice,
+            .foreign => |fo| if (fo != had[k].foreign) return false else false,
+            .open => |g| !std.meta.eql(g, had[k].open),
+            .close => false,
+        };
+        if (differs and out == null) {
+            const room = b.pool.alloc(box_mod.SvgItem, had.len) orelse return error.OutOfMemory;
+            @memcpy(room, had);
+            out = room;
+        }
+        if (out) |o| o[k] = now;
+        k += 1;
+    }
+    if (k != had.len) return false;
+    // Its picture - the whole file - is not drawn while it draws items
+    // (`Painter.replacedContent`), and keeps its size while the svg's
+    // own style lays it out as before: left as it is, not made again
+    // for nothing.
+    try slots.append(page.memory, .{ .box = box, .items = out orelse return true });
+    return true;
+}
+
+/// The box of an `<svg>`'s foreignObject `i`, counted from 0: its box's
+/// child `i`.
+fn foreignAt(svg: *Box, i: u32) ?*Box {
+    var at = svg.first;
+    var k: u32 = 0;
+    while (at) |c| : (at = c.next) {
+        if (k == i) return c;
+        k += 1;
+    }
+    return null;
 }
 
 /// What `walkTo` will style that is known before it styles - the
