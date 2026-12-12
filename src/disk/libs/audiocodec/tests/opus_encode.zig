@@ -7,13 +7,20 @@
 //! decoder - at every duration a packet may have, one and two channels,
 //! each rate control and every complexity. The decoder's range coder ends
 //! each packet in the state the encoder's ended in, so every symbol was
-//! read as it was written; each TOC says CELT, the duration, the channels
-//! the stream has and how many frames; a packet at a constant rate has
-//! the bytes the rate gives it, one at a variable rate comes to it on
-//! average; the decoder makes a packet's samples of each, and the sound
-//! comes back at its SNR once the pre-skip is left out. At low rates the
-//! band narrows and two channels become one, as the TOC says; silence is
-//! decoded as silence.
+//! read as it was written; each TOC says CELT or SILK, the duration, the
+//! channels the stream has and how many frames; a packet at a constant
+//! rate has the bytes the rate gives it, one at a variable rate comes to
+//! it on average; the decoder makes a packet's samples of each, and the
+//! sound comes back at its SNR once the pre-skip is left out. At low
+//! rates the band narrows and two channels become one, as the TOC says;
+//! silence is decoded as silence.
+//!
+//! **SILK**: a vowel coded as voice at each internal rate (8, 12 and
+//! 16 kHz), in packets of 10, 20, 40 and 60 ms, VBR and CBR, one channel
+//! and two - mid and side, or mixed into one at the lowest rates - read
+//! back by the decoder as above; the side information and excitation of
+//! frames of random indices written and read back as they were; voice
+//! above SILK's rates or in packets under 10 ms is CELT.
 //!
 //! **The library**: what an Opus encoder says of itself - its dOps, the
 //! pre-skip, a packet's frames - and what it refuses; then signals coded
@@ -36,6 +43,8 @@ const suite = @import("audiocodec.zig");
 const encode_tests = @import("encode.zig");
 const encoder = @import("../opus/encode/encoder.zig");
 const decoder = @import("../opus/decoder.zig");
+const silk_frame = @import("../opus/silk_frame.zig");
+const range = @import("../opus/range.zig");
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -53,6 +62,8 @@ const Run = struct {
     stereo: bool = false,
     /// The packets whose (last) frame was coded in short blocks.
     transients: u32 = 0,
+    /// Every packet SILK.
+    silk: bool = true,
 };
 
 /// The bytes a packet has at a constant rate.
@@ -105,27 +116,49 @@ fn roundTrip(samples: []const i16, settings: encoder.Settings) !Run {
         const bytes = encoder.codePacket(st, pcm.ptr, out.ptr, @intCast(out.len));
         try testing.expect(bytes >= 2);
         const toc = out[0];
-        // CELT, the frame's duration, the channels the stream has; a
-        // packet of 40 or 60 ms in frames of 20.
-        try testing.expect(toc & 0x80 != 0);
-        const frame_size = if (packet_size > 960) 960 else packet_size;
-        try testing.expectEqual(period(frame_size), toc >> 3 & 3);
+        const silk = toc >> 3 < 12;
+        if (silk) {
+            // SILK: the whole packet one frame, padded only in CBR.
+            try testing.expectEqual(period(packet_size) - 2, toc >> 3 & 3);
+            if (settings.rate_control == ac.ACRATE_CBR) try testing.expect(toc & 3 == 0 or toc & 3 == 3) else try testing.expectEqual(@as(u8, 0), toc & 3);
+        } else {
+            // CELT, the frame's duration; a packet of 40 or 60 ms in
+            // frames of 20.
+            try testing.expect(toc & 0x80 != 0);
+            const frame_size = if (packet_size > 960) 960 else packet_size;
+            try testing.expectEqual(period(frame_size), toc >> 3 & 3);
+            if (packet_size > 960) try testing.expect(toc & 3 != 0) else try testing.expectEqual(@as(u8, 0), toc & 3);
+        }
         try testing.expectEqual(st.stream_channels == 2, toc & 4 != 0);
-        if (packet_size > 960) try testing.expect(toc & 3 != 0) else try testing.expectEqual(@as(u8, 0), toc & 3);
         if (settings.rate_control == ac.ACRATE_CBR) try testing.expectEqual(cbrBytes(st.bitrate, packet_size), bytes);
 
         const got = try dec.decode(out[0..bytes], sound, decoder.max_frame_size, false, false);
         try testing.expectEqual(packet_size, got.samples);
         try testing.expectEqual(bytes, got.packet_len);
-        try testing.expectEqual(st.celt.rng, dec.range_final);
+        try testing.expectEqual(st.range_final, dec.range_final);
+        run.silk = run.silk and silk;
         for (0..packet_size * channels) |i| decoded[run.packets * packet_size * channels + i] = decoder.toInt16(sound[i]);
         run.bytes += bytes;
         if (st.celt.consec_transient > 0) run.transients += 1;
         run.band = toc >> 5 & 3;
         run.stereo = toc & 4 != 0;
     }
-    run.snr = encode_tests.snr(samples, decoded[pre_skip * channels ..][0..samples.len]);
+    run.snr = if (run.silk) alignedSnr(samples, decoded[pre_skip * channels ..], channels) else encode_tests.snr(samples, decoded[pre_skip * channels ..][0..samples.len]);
     return run;
+}
+
+/// The SNR of `decoded` against `original` at the shift within 8 frames
+/// that matches best: SILK's resamplers bring its sound out a frame or
+/// two early.
+fn alignedSnr(original: []const i16, decoded: []const i16, channels: u32) f64 {
+    const margin = 8 * channels;
+    const length = original.len - 2 * margin;
+    var best: f64 = -std.math.inf(f64);
+    var shift: usize = 0;
+    while (shift <= 16) : (shift += 1) {
+        best = @max(best, encode_tests.snr(original[margin..][0..length], decoded[shift * channels ..][0..length]));
+    }
+    return best;
 }
 
 /// The bits a second `run` came to over `frames` of sound.
@@ -199,17 +232,20 @@ test "the signals at 20 ms: each back at its SNR, silence as silence, attacks in
 test "at low rates the band narrows and two channels become one; voice and the least delay" {
     const samples = try encode_tests.make(.stereo, 48000, 2, 24000);
     defer allocator.free(samples);
-    // The bit rate, and the band and channels the TOC says at it: the
-    // TOC's band 0 is 4 kHz, 1 8 kHz, 2 12 kHz and 3 the whole 20 kHz.
-    const Case = struct { bitrate: u32, application: u32, band: u8, stereo: bool };
+    // The bit rate, and the band and channels the TOC says at it: CELT's
+    // band 0 is 4 kHz, 1 8 kHz, 2 12 kHz and 3 the whole 20 kHz; SILK's
+    // 0 is 4 kHz, 1 6 kHz and 2 8 kHz.
+    const Case = struct { bitrate: u32, application: u32, band: u8, stereo: bool, silk: bool = false };
     const cases = [_]Case{
         .{ .bitrate = 8000, .application = ac.ACAPP_AUDIO, .band = 0, .stereo = false },
         .{ .bitrate = 10000, .application = ac.ACAPP_AUDIO, .band = 1, .stereo = false },
         .{ .bitrate = 12000, .application = ac.ACAPP_AUDIO, .band = 2, .stereo = false },
         .{ .bitrate = 16000, .application = ac.ACAPP_AUDIO, .band = 3, .stereo = false },
         .{ .bitrate = 24000, .application = ac.ACAPP_AUDIO, .band = 3, .stereo = true },
-        // Voice keeps the narrower band and one channel to higher rates.
-        .{ .bitrate = 12000, .application = ac.ACAPP_VOICE, .band = 1, .stereo = false },
+        // Voice is SILK at wideband up to some 13 kbit/s, and keeps one
+        // channel to higher rates.
+        .{ .bitrate = 8000, .application = ac.ACAPP_VOICE, .band = 0, .stereo = false, .silk = true },
+        .{ .bitrate = 12000, .application = ac.ACAPP_VOICE, .band = 2, .stereo = false, .silk = true },
         .{ .bitrate = 17000, .application = ac.ACAPP_VOICE, .band = 3, .stereo = false },
         .{ .bitrate = 17000, .application = ac.ACAPP_AUDIO, .band = 3, .stereo = true },
     };
@@ -217,10 +253,148 @@ test "at low rates the band narrows and two channels become one; voice and the l
         const run = try roundTrip(samples, .{ .channels = 2, .packet_size = 960, .bitrate = case.bitrate, .rate_control = ac.ACRATE_VBR, .complexity = 9, .application = case.application });
         try testing.expectEqual(case.band, run.band);
         try testing.expectEqual(case.stereo, run.stereo);
+        try testing.expectEqual(case.silk, run.silk);
     }
+    // Voice in packets of 5 ms is CELT whatever the rate.
+    const short = try roundTrip(samples, .{ .channels = 2, .packet_size = 240, .bitrate = 8000, .rate_control = ac.ACRATE_VBR, .complexity = 9, .application = ac.ACAPP_VOICE });
+    try testing.expect(!short.silk);
     // The least delay codes the same at 120 samples' pre-skip.
     const quick = try roundTrip(samples, .{ .channels = 2, .packet_size = 480, .bitrate = 96000, .rate_control = ac.ACRATE_VBR, .complexity = 9, .application = ac.ACAPP_LOWDELAY });
     try testing.expect(quick.snr >= 12);
+}
+
+test "voice as SILK: every internal rate, duration and rate control, one channel and two, read back at the rate and its SNR" {
+    const frames = 48000;
+    const Case = struct { bitrate: u32, max_bandwidth: encoder.Bandwidth, band: u8 };
+    // Narrowband (8 kHz) by the rate; mediumband (12) and wideband (16)
+    // where the band is held to them, at rates that are wideband or more
+    // at every duration, rate control and complexity - and that stay
+    // below CELT's for two channels at the highest complexity, which
+    // counts a rate as worth more.
+    const cases = [_]Case{
+        .{ .bitrate = 8000, .max_bandwidth = .full, .band = 0 },
+        .{ .bitrate = 20000, .max_bandwidth = .medium, .band = 1 },
+        .{ .bitrate = 20000, .max_bandwidth = .wide, .band = 2 },
+        .{ .bitrate = 28000, .max_bandwidth = .wide, .band = 2 },
+    };
+    const durations = [_]u32{ 480, 960, 1920, 2880 };
+    const controls = [_]u32{ ac.ACRATE_VBR, ac.ACRATE_CBR };
+    var complexity: u32 = 0;
+    for ([_]u32{ 1, 2 }) |channels| {
+        const samples = try encode_tests.make(.vowel, 48000, channels, frames);
+        defer allocator.free(samples);
+        for (cases) |case| {
+            for (durations) |packet_size| {
+                for (controls) |control| {
+                    // Every complexity in turn; narrowband at 8 kbit/s
+                    // whatever the channels, the others' rate a channel.
+                    complexity = (complexity + 1) % 11;
+                    const rate = if (case.band == 0) case.bitrate else case.bitrate * channels;
+                    const run = try roundTrip(samples, .{ .channels = channels, .packet_size = packet_size, .bitrate = rate, .rate_control = control, .complexity = complexity, .application = ac.ACAPP_VOICE, .max_bandwidth = case.max_bandwidth });
+                    // 10 ms at a constant 8 kbit/s is too few bytes for SILK.
+                    if (case.bitrate == 8000 and packet_size == 480 and control == ac.ACRATE_CBR) {
+                        try testing.expect(!run.silk);
+                        continue;
+                    }
+                    try testing.expect(run.silk);
+                    try testing.expectEqual(case.band, run.band);
+                    // Two channels stay two from 24 kbit/s.
+                    try testing.expectEqual(channels == 2 and rate >= 24000, run.stereo);
+                    const off = bitsSecond(run, frames) / @as(f64, @floatFromInt(rate)) - 1.0;
+                    if (control == ac.ACRATE_CBR) {
+                        try testing.expect(@abs(off) < 0.1);
+                    } else {
+                        try testing.expect(off < 0.25 and off > -0.6);
+                    }
+                    // Two channels mixed into one come back as their
+                    // middle, each side that far from what it was.
+                    const least: f64 = if (channels == 2 and !run.stereo) 2 else 3;
+                    try testing.expect(run.snr >= least);
+                }
+            }
+        }
+    }
+}
+
+test "SILK's side information and excitation read back as they were written" {
+    var prng = std.Random.DefaultPrng.init(0x51_1C);
+    const random = prng.random();
+    for ([_]u32{ 8, 12, 16 }) |fs_khz| {
+        for ([_]u32{ 2, 4 }) |nb_subfr| {
+            var writer: silk_frame.Channel = .{};
+            var reader: silk_frame.Channel = .{};
+            for ([_]*silk_frame.Channel{ &writer, &reader }) |ch| {
+                ch.reset();
+                ch.nb_subfr = nb_subfr;
+                ch.setFs(fs_khz, 48000);
+            }
+            const frame_length: usize = writer.frame_length;
+            const count = 3;
+            var written: [count]silk_frame.Indices = undefined;
+            var pulses: [count][silk_frame.max_frame_length + 16]i8 = undefined;
+            var bytes: [4000]u8 = undefined;
+            var enc = range.RangeEncoder.init(&bytes, bytes.len);
+            for (0..count) |f| {
+                const cond: silk_frame.CondCoding = if (f == 0) .independently else .conditionally;
+                var ind: silk_frame.Indices = .{};
+                ind.signal_type = random.intRangeAtMost(i8, 0, 2);
+                ind.quant_offset_type = random.intRangeAtMost(i8, 0, 1);
+                for (0..nb_subfr) |k| ind.gains[k] = if (k == 0 and cond != .conditionally) random.intRangeAtMost(i8, 0, 63) else random.intRangeAtMost(i8, 0, 40);
+                ind.nlsf[0] = random.intRangeLessThan(i8, 0, @intCast(writer.nlsf_cb.n_vectors));
+                for (0..writer.nlsf_cb.order) |k| ind.nlsf[k + 1] = random.intRangeAtMost(i8, -10, 10);
+                ind.nlsf_interp_coef_q2 = if (nb_subfr == 4) random.intRangeAtMost(i8, 0, 4) else 4;
+                if (ind.signal_type == silk_frame.type_voiced) {
+                    ind.lag_index = random.intRangeLessThan(i16, 0, @intCast(16 * fs_khz));
+                    const contours: i8 = switch (fs_khz) {
+                        8 => if (nb_subfr == 4) 11 else 3,
+                        else => if (nb_subfr == 4) 34 else 12,
+                    };
+                    ind.contour_index = random.intRangeLessThan(i8, 0, contours);
+                    ind.per_index = random.intRangeAtMost(i8, 0, 2);
+                    const vectors: i8 = @as(i8, 8) << @intCast(ind.per_index);
+                    for (0..nb_subfr) |k| ind.ltp[k] = random.intRangeLessThan(i8, 0, vectors);
+                    ind.ltp_scale_index = if (cond == .independently) random.intRangeAtMost(i8, 0, 2) else 0;
+                }
+                ind.seed = random.intRangeAtMost(i8, 0, 3);
+                written[f] = ind;
+                for (pulses[f][0..frame_length]) |*p| {
+                    // Mostly small, now and then large.
+                    p.* = if (random.uintLessThan(u32, 20) == 0) random.intRangeAtMost(i8, -100, 100) else random.intRangeAtMost(i8, -3, 3);
+                }
+                silk_frame.encodeIndices(&writer, &enc, &ind, cond);
+                var copy = pulses[f];
+                silk_frame.encodePulses(&enc, &copy, ind.signal_type, ind.quant_offset_type, @intCast(frame_length));
+            }
+            enc.done();
+            try testing.expect(!enc.failed);
+
+            var dec = range.Range.init(&bytes);
+            for (0..count) |f| {
+                const cond: silk_frame.CondCoding = if (f == 0) .independently else .conditionally;
+                const want = written[f];
+                reader.vad_flags[f] = want.signal_type != silk_frame.type_no_voice_activity;
+                silk_frame.decodeIndices(&reader, &dec, f, false, cond);
+                const got = reader.indices;
+                try testing.expectEqual(want.signal_type, got.signal_type);
+                try testing.expectEqual(want.quant_offset_type, got.quant_offset_type);
+                try testing.expectEqualSlices(i8, want.gains[0..nb_subfr], got.gains[0..nb_subfr]);
+                try testing.expectEqualSlices(i8, want.nlsf[0 .. writer.nlsf_cb.order + 1], got.nlsf[0 .. writer.nlsf_cb.order + 1]);
+                try testing.expectEqual(want.nlsf_interp_coef_q2, got.nlsf_interp_coef_q2);
+                if (want.signal_type == silk_frame.type_voiced) {
+                    try testing.expectEqual(want.lag_index, got.lag_index);
+                    try testing.expectEqual(want.contour_index, got.contour_index);
+                    try testing.expectEqual(want.per_index, got.per_index);
+                    try testing.expectEqualSlices(i8, want.ltp[0..nb_subfr], got.ltp[0..nb_subfr]);
+                    try testing.expectEqual(want.ltp_scale_index, got.ltp_scale_index);
+                }
+                try testing.expectEqual(want.seed, got.seed);
+                var read: [silk_frame.max_frame_length + 16]i16 = undefined;
+                silk_frame.decodePulses(&dec, &read, want.signal_type, want.quant_offset_type, @intCast(frame_length));
+                for (0..frame_length) |i| try testing.expectEqual(@as(i16, pulses[f][i]), read[i]);
+            }
+            try testing.expectEqual(enc.rng, dec.rng);
+        }
+    }
 }
 
 // --- the library ------------------------------------------------------------------
@@ -390,8 +564,11 @@ test "signals coded as Opus into a Matroska file and an MP4 and decoded again: e
         duration: u32,
         control: u32,
         least: f64,
+        application: u32 = ac.ACAPP_AUDIO,
     };
     const cases = [_]Case{
+        // Voice at 12 kbit/s is SILK.
+        .{ .name = "WORK:vowel.mka", .signal = .vowel, .channels = 1, .bitrate = 12000, .duration = 40000, .control = ac.ACRATE_VBR, .least = 3, .application = ac.ACAPP_VOICE },
         .{ .name = "WORK:sine.mka", .signal = .sine, .channels = 2, .bitrate = 128000, .duration = 20000, .control = ac.ACRATE_VBR, .least = 30 },
         .{ .name = "WORK:clicks.mka", .signal = .clicks, .channels = 1, .bitrate = 64000, .duration = 10000, .control = ac.ACRATE_CBR, .least = 15 },
         .{ .name = "WORK:stereo.m4a", .signal = .stereo, .channels = 2, .bitrate = 96000, .duration = 60000, .control = ac.ACRATE_CVBR, .least = 12 },
@@ -409,6 +586,7 @@ test "signals coded as Opus into a Matroska file and an MP4 and decoded again: e
             .{ .tag = ac.ACA_BitRate, .data = case.bitrate },
             .{ .tag = ac.ACA_FrameDuration, .data = case.duration },
             .{ .tag = ac.ACA_RateControl, .data = case.control },
+            .{ .tag = ac.ACA_Application, .data = case.application },
             .{},
         }, 999);
         const frame_size = case.duration * 48 / 1000;

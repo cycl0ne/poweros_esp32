@@ -807,16 +807,15 @@ audiocodec.library codes sound too (1.18): 16-bit samples in, packets
 out, each as media.library's `WriteMediaPacket` takes it - so a program
 that records, or converts a file, writes an `.m4a`, an `.opus` file
 ([below](#into-an-ogg-opus-file)) or a film's sound track with the two
-libraries; videocodec.library's writer does the same
-for the sound of a film it encodes (`WriteVideoSound`,
-[Video](video.md#with-sound)). The kinds are AAC-LC, coded by
-`aac.acodec` (1.1) beside its decoder, in one or two channels at any of
-AAC's rates from 7350 to 96000 Hz - a sound at another rate converted
-to the nearest of them (1.4) - and Opus (1.20), coded by
-`opus.acodec` (1.3) in one or two channels at 48 kHz. Which kinds this
-machine can code is `ACA_Encoders`, asked of `GetAudioStreamAttrs` with
-no stream; a module says in its tag what it encodes, as it says what it
-decodes.
+libraries; videocodec.library's writer does the same for the sound of a
+film it encodes (`WriteVideoSound`, [Video](video.md#with-sound)). The
+kinds are AAC-LC, coded by `aac.acodec` (1.1) beside its decoder, in one
+or two channels at any of AAC's rates from 7350 to 96000 Hz - a sound at
+another rate converted to the nearest of them (1.4) - and Opus (1.20),
+coded by `opus.acodec` (1.3; voice as SILK from 1.4) in one or two
+channels at 48 kHz. Which kinds this machine can code is `ACA_Encoders`,
+asked of `GetAudioStreamAttrs` with no stream; a module says in its tag
+what it encodes, as it says what it decodes.
 
 ```zig
 var err: i32 = 0;
@@ -917,10 +916,11 @@ const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
 }, &err) orelse return;
 ```
 
-Every frame is CELT, Opus's transform mode, which plays on every
-decoder: the sound is lifted in the highs (pre-emphasis), cut into
-frames of 2.5 to 20 ms on windows that overlap by 2.5 ms, and
-transformed; a frame where an attack comes is coded as short blocks,
+A stream is coded in one of Opus's two modes from its first packet to
+its last. CELT, the transform mode, codes music and every other sound,
+and voice at the rates SILK does not serve: the sound is lifted in the
+highs (pre-emphasis), cut into frames of 2.5 to 20 ms on windows that
+overlap by 2.5 ms, and transformed; a frame where an attack comes is coded as short blocks,
 two to eight, so its noise does not spread in front of it. Each band's
 energy is coded first, coarsely - predicted from the frame before and
 the band below, or from the band below alone, whichever is cheaper -
@@ -948,8 +948,9 @@ same bytes. At low rates the band is narrowed - below some 12 kbit/s
 for 20 ms frames - two channels are drawn together and below 17 kbit/s
 coded as one. 40 and 60 ms packets are two or three 20 ms frames in one
 packet, which saves a byte or two of each; at a constant rate the
-packet is padded to its size. `ACAPP_VOICE` leaves out what is below 60 Hz
-and keeps the narrower band and one channel up to higher rates;
+packet is padded to its size. `ACAPP_VOICE` leaves out what is below
+60 Hz - up to 100 Hz while SILK codes a high voice - and keeps the
+narrower band and one channel up to higher rates;
 `ACAPP_LOWDELAY` looks 2.5 ms ahead in place of 6.5, its pre-skip 120
 frames. The complexity trades time for quality: from 1 attacks are
 found, from 2 each band's resolution in time is chosen, from 3 its
@@ -957,15 +958,55 @@ spreading, from 4 the energies are coded both ways, from 5 the pitch is
 filtered, from 8 the bands of short blocks are measured in a long
 transform too and the stereo angle is chosen by trying it.
 
+SILK, the speech mode, codes `ACAPP_VOICE` in packets of 10 ms or more
+while the rate affords no more than wideband: up to some 13 kbit/s, a
+little more at a constant rate and in packets of 10 ms, whose overhead
+is counted against it - narrowband, the voice up to 4 kHz, below some 9
+kbit/s (12 in packets of 10 ms), wideband, up to 8 kHz, above. Two
+channels are mixed into one at these rates. A stream whose rate calls
+for a wider band is CELT. SILK models how a voice is made rather than
+what its spectrum is. The sound is taken down to SILK's own rate - 8 or
+16 kHz - by a resampler of its own and cut into frames of 20 ms (10 in
+packets of 10 ms) of 5 ms subframes. A detector of voice activity says
+how much each frame is worth. The pitch is searched, coarsely at 4 kHz,
+then finer, and its lag and how it moves across the subframes are
+coded; the spectral envelope is a linear predictor of order 10 (16 at
+wideband) found by Burg's method and coded as its line spectral
+frequencies - a vector of a codebook and what each differs from it by -
+the first half of a frame interpolated from the frame before where that
+is cheaper. A voiced frame's period is predicted from the frame before
+by five taps a subframe from a codebook. What is left, the excitation,
+is quantised to pulses by a quantiser that shapes its noise under the
+voice's spectrum and between its harmonics, and weighs the noise
+against the bits it costs, following up to four sequences of choices at
+once and keeping the best (delayed decision). The gains are coded a
+subframe each; where a frame comes out over the bits it may have it is
+coded again, up to six times, with the gains moved. A 40 or 60 ms
+packet is one SILK frame of two or three 20 ms frames. In VBR each
+frame takes the bits that reach an SNR set by its rate - fewer for
+silence and noise between words - and a packet that goes over is made
+up for over the next half second; `ACRATE_CVBR` codes as `ACRATE_VBR`
+does, and `ACRATE_CBR` pads each packet to its size. SILK's redundant
+copies of earlier frames, which serve a decoder that has lost packets,
+are not coded. The complexity sets how finely the pitch is searched
+(most finely from 8), the orders of the noise shaping (12 to 24) and of
+the filter that whitens the voice for the pitch search (6 to 16), how
+many codebook vectors are tried for the spectrum (2 to 16), and how
+many sequences the quantiser follows: one at 0 and 1, two from 2, three
+from 6, four from 8; from 4 the spectrum's halves are interpolated and
+the noise is shaped on a frequency scale warped like the ear's.
+
 The packets' setup is a `dOps` box - the channels, the pre-skip and the
 rate - as an MP4 keeps it; media.library's Matroska writer makes the
-file's OpusHead of it. ffmpeg decodes what it writes, packet for
-packet, and its decoder's samples are within about a fiftieth of a
-16-bit step of the library's own. An encoder takes about 140 KiB - 125
-for its state, the rest for a packet's samples and the packet - and,
-converting 44.1 kHz stereo, the resampler's 99 KiB besides; one core
-of a current desktop machine codes stereo at 48 kHz some 150 to 200
-times as fast as it plays. `C:test/AacEnc FROM TO BITRATE CODEC OPUS`
+file's OpusHead of it. ffmpeg decodes what it writes, packet for packet,
+and its decoder's samples are within about a fiftieth of a 16-bit step
+of the library's own, of SILK's within one step. An encoder takes about
+235 KiB - 220 for its state, SILK's 68 and CELT's 86 among it, the rest
+for a packet's samples and the packet - and, converting 44.1 kHz stereo,
+the resampler's 99 KiB besides; one core of a current desktop machine
+codes stereo at 48 kHz some 150 to 200 times as fast as it plays, and
+one channel of speech as SILK at wideband some 280 times as fast at
+complexity 5, 120 times at 9. `C:test/AacEnc FROM TO BITRATE CODEC OPUS`
 codes any file the library decodes into Opus, in an MP4 or a Matroska
 file.
 

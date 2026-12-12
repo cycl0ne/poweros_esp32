@@ -212,9 +212,10 @@ pub const ACRATE_CBR: u32 = 2;
 
 /// `ACA_Application`: music, and any sound.
 pub const ACAPP_AUDIO: u32 = 0;
-/// `ACA_Application`: speech - what is below 60 Hz left out, and a
-/// narrower band and one channel kept up to higher rates, for the bits
-/// to go to the voice.
+/// `ACA_Application`: speech - coded by the kind's speech mode where it
+/// has one (Opus's SILK, at low rates), what is below 60 Hz left out,
+/// and a narrower band and one channel kept up to higher rates, for the
+/// bits to go to the voice.
 pub const ACAPP_VOICE: u32 = 1;
 /// `ACA_Application`: the least delay the kind has - Opus's 2.5 ms
 /// look-ahead and no more.

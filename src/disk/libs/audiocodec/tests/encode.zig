@@ -112,17 +112,46 @@ pub fn noise(seed: *u32) f32 {
 
 // --- the signals ------------------------------------------------------------------
 
-pub const Signal = enum { sine, sweep, noise, silence, clicks, stereo };
+pub const Signal = enum { sine, sweep, noise, silence, clicks, stereo, vowel };
+
+/// One section of a two-pole resonator at `frequency`, `bandwidth` wide,
+/// its gain at DC about 1.
+fn resonate(state: *[2]f64, x: f64, frequency: f64, bandwidth: f64, hertz: f64) f64 {
+    const r = @exp(-std.math.pi * bandwidth / hertz);
+    const theta = 2.0 * std.math.pi * frequency / hertz;
+    const y = (1.0 - r) * x + 2.0 * r * @cos(theta) * state[0] - r * r * state[1];
+    state[1] = state[0];
+    state[0] = y;
+    return y;
+}
 
 /// `frames` frames of `signal` in `channels` channels at `rate`.
 pub fn make(signal: Signal, rate: u32, channels: u32, frames: usize) ![]i16 {
     const samples = try allocator.alloc(i16, frames * channels);
     const hertz: f64 = @floatFromInt(rate);
     var seed: u32 = 0x00AA_C0DE;
+    var glottis: f64 = 0;
+    var formant1: [2]f64 = .{ 0, 0 };
+    var formant2: [2]f64 = .{ 0, 0 };
     for (0..frames) |n| {
         const time = @as(f64, @floatFromInt(n)) / hertz;
         // The stereo signal's noise is the same on both sides.
         const shared: f64 = if (signal == .stereo) 2500.0 * noise(&seed) else 0;
+        // A voice's vowel: pulses at a pitch gliding between 110 and
+        // 170 Hz through two formants (700 and 1220 Hz), in syllables of
+        // 0.25 s with 0.1 s between, over a breath of noise.
+        const voice: f64 = if (signal == .vowel) vowel: {
+            glottis += (140.0 + 30.0 * @sin(2.0 * std.math.pi * 0.7 * time)) / hertz;
+            var pulse: f64 = 0;
+            if (glottis >= 1.0) {
+                glottis -= 1.0;
+                pulse = 1.0;
+            }
+            const sounding = @mod(time, 0.35) < 0.25;
+            const excitation = (if (sounding) pulse else 0) + 0.002 * noise(&seed);
+            const shaped = resonate(&formant2, resonate(&formant1, excitation, 700, 90, hertz), 1220, 110, hertz);
+            break :vowel 4.5e5 * shaped;
+        } else 0;
         for (0..channels) |ch| {
             const side: f64 = @floatFromInt(ch);
             const value: f64 = switch (signal) {
@@ -149,6 +178,9 @@ pub fn make(signal: Signal, rate: u32, channels: u32, frames: usize) ![]i16 {
                     const tone: f64 = if (ch == 0) 440.0 else 660.0;
                     break :apart 9000.0 * @sin(2.0 * std.math.pi * tone * time) + shared;
                 },
+                // The voice to the left of the middle, a tone of its own
+                // on the right.
+                .vowel => voice * (1.0 - 0.4 * side) + side * 1500.0 * @sin(2.0 * std.math.pi * 330.0 * time),
             };
             samples[n * channels + ch] = @intFromFloat(@round(@max(-32768.0, @min(32767.0, value))));
         }
