@@ -538,6 +538,7 @@ test "Matroska sound as long as it presents: its priming and its last packet's p
     }
     try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
     try leave(&rig, "WORK:padded.mka", "padded.mka");
+    const whole = (try readBack(&rig, "WORK:padded.mka", &scratch)).len;
 
     var err: i32 = -1;
     const file = rigs.openFile(mb, "WORK:padded.mka", &err) orelse return error.NoFile;
@@ -553,6 +554,10 @@ test "Matroska sound as long as it presents: its priming and its last packet's p
     try testing.expectEqual(@as(u32, 312), track.delay);
     try testing.expectEqual(@as(u64, 81_510), track.duration);
     try testing.expectEqual(@as(u64, 3912), track.length);
+    // No tag says its bit rate: the clusters' bytes over its 81.51 ms,
+    // more than its packets' 15 bytes and less than the whole file's.
+    try testing.expect(track.bitrate > 15 * 8 * 1_000_000 / 81_510);
+    try testing.expect(track.bitrate < whole * 8 * 1_000_000 / 81_510);
     // Each packet as long as its frame, the last with its padding: its
     // block says the 8 ms it presents.
     var packet: media.MediaPacket = .{};

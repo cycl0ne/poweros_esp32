@@ -30,6 +30,12 @@
 //! as long as its longest track of pictures or sound, the segment's
 //! length where it has neither - so a sound's priming does not make it
 //! longer.
+//!
+//! **A track's bit rate** is its BPS tag's. A file of one track whose tags
+//! do not say it - a song's, as most writers leave it - has it worked out:
+//! the bytes from its first cluster to the segment's end over how long the
+//! track lasts, the blocks' own bytes counted in as a file's size counts
+//! them.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -188,6 +194,7 @@ pub fn open(file: *File, _: bool) i32 {
     info.duration = lasts(file, segment_ns / 1000);
     tags.read(file, parts.tags.bytes(), parts.chapters.bytes(), &title);
     info.duration = lasts(file, segment_ns / 1000);
+    soleRate(file, m);
 
     info.tracks = file.track_count;
     for (file.tracks[0..file.track_count], 0..) |*track, n| {
@@ -212,6 +219,18 @@ fn lasts(file: *File, segment_us: u64) u64 {
         longest = @max(longest orelse 0, track.info.duration);
     }
     return longest orelse segment_us;
+}
+
+/// The bit rate of a file's only track, where its tags do not say it:
+/// the bytes from the first cluster to the segment's end over how long
+/// the track lasts. Nothing where the segment's end is not known.
+fn soleRate(file: *File, m: *const blocks.File) void {
+    if (file.track_count != 1) return;
+    const out = &file.tracks[0].info;
+    if (out.bitrate != 0 or out.duration == 0) return;
+    if (m.segment_end == std.math.maxInt(u64) or m.first_cluster >= m.segment_end) return;
+    const bits = @as(u128, m.segment_end - m.first_cluster) * 8 * 1_000_000;
+    out.bitrate = @intCast(@min(bits / out.duration, std.math.maxInt(u32)));
 }
 
 /// A track of its kind for the info: the first marked to be played,
