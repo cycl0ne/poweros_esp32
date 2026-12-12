@@ -771,7 +771,10 @@ leaves all of this to datatypes.library: a sound file is a
 (the [datatypes guide](datatypes.md#sounds)).
 
 `C:Play FILE` plays a file this way, with `VOLUME` and `START` (seconds
-in), a chained file song after song; Ctrl-C stops it. A FILE that is an
+in), a chained file song after song; Ctrl-C stops it. It first says
+what it plays: the names, the codec and the file it is a track of
+(`ACA_Container`) - Ogg Opus, or Opus in a Matroska file -, the rate,
+the channels, the bit rate and the length. A FILE that is an
 `http://` or `https://` address is a station - MP3 or Ogg Vorbis, read
 on a process of its own into a ring and decoded from it through
 `ACA_ReadFunc`, a few seconds behind - and Play prints its name and each

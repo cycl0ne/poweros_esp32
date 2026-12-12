@@ -8,8 +8,11 @@
 //!
 //!   Play FILE/A,VOLUME/K/N,START/K/N,QUIET/S
 //!
-//! It says what the file is - its names, its kind, rate and channels, how
-//! long it is - and plays it to the end, or until Ctrl-C. VOLUME is in
+//! It says what the file is - its names, its kind, rate, channels and bit
+//! rate, how long it is - and plays it to the end, or until Ctrl-C. Its
+//! kind is the codec, and the file the sound is a track of where it is one
+//! (audiocodec.library's ACA_Container): Opus in an Ogg file is Ogg Opus,
+//! in a Matroska file or a WebM "Opus in a Matroska file". VOLUME is in
 //! percent of as recorded (100), START how many seconds in to begin, QUIET
 //! leaves the lines about what plays out. A chained Ogg file plays song
 //! after song, each said as it begins.
@@ -34,6 +37,7 @@ const exec = sdk.exec;
 const audio = sdk.devices.audio;
 const audiocontrol = sdk.devices.audiocontrol;
 const ac = sdk.audiocodec;
+const media = sdk.media;
 const utility = sdk.utility;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
@@ -43,7 +47,7 @@ const station_zig = @import("station.zig");
 const Station = station_zig.Station;
 
 pub const COMMAND_NAME = "Play";
-const VERSION_STRING = "\x00$VER: Play 1.7 (10.11.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Play 1.8 (12.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,VOLUME/K/N,START/K/N,QUIET/S";
@@ -62,7 +66,7 @@ const MSG_NOLIBRARY = "%s: no %s\n";
 const MSG_NOMEMORY = "%s: no memory\n";
 const MSG_NOSOUND = "%s: no %s - this machine has no sound\n";
 const MSG_CANNOT = "%s: %s: %s\n";
-const MSG_WHAT = "%s%s%s%s%s%s\n%s, %u Hz, %s, %u kbit/s, %u:%02u\n";
+const MSG_WHAT = "%s%s%s%s%s%s\n%s%s, %u Hz, %s, %u kbit/s, %u:%02u\n";
 const MSG_STATION = "%s\n%s, %u Hz, %s, %u kbit/s\n";
 const MSG_NOW = "Now playing: %s%s%s\n";
 const MSG_NOFORMAT = "%s: audio.device does not take %u Hz %u channels\n";
@@ -74,18 +78,31 @@ fn numberAt(at: usize) i32 {
     return @as(*const i32, @ptrFromInt(at)).*;
 }
 
-fn kindName(codec: u32) [*:0]const u8 {
+/// The sound's codec: Vorbis and Opus with Ogg, whose pages carry them,
+/// unless the sound is a track of another kind of file.
+fn kindName(codec: u32, container: u32) [*:0]const u8 {
+    const in_pages = container == media.MEDIA_UNKNOWN;
     return switch (codec) {
         ac.ACODEC_WAV => "WAV",
         ac.ACODEC_MP3 => "MP3",
         ac.ACODEC_FLAC => "FLAC",
-        ac.ACODEC_VORBIS => "Ogg Vorbis",
+        ac.ACODEC_VORBIS => if (in_pages) "Ogg Vorbis" else "Vorbis",
         ac.ACODEC_AAC => "AAC",
         ac.ACODEC_AC3 => "AC-3",
         ac.ACODEC_EAC3 => "E-AC-3",
-        ac.ACODEC_OPUS => "Ogg Opus",
+        ac.ACODEC_OPUS => if (in_pages) "Ogg Opus" else "Opus",
         ac.ACODEC_DTS => "DTS",
         else => "sound",
+    };
+}
+
+/// The kind of file the sound is a track of, said after its codec.
+fn containerName(container: u32) [*:0]const u8 {
+    return switch (container) {
+        media.MEDIA_UNKNOWN => "",
+        media.MEDIA_MP4 => " in an MP4",
+        media.MEDIA_MKV => " in a Matroska file",
+        else => " in a container",
     };
 }
 
@@ -178,12 +195,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         if (station != null) {
             const name: [*:0]const u8 = if (facts.name[0] != 0) &facts.name else file;
             const kbps = if (facts.kbps != 0) facts.kbps else info.bitrate / 1000;
-            _ = Printf(dl, MSG_STATION, .{ name, kindName(info.codec), info.rate, channelsName(info.channels), kbps });
+            _ = Printf(dl, MSG_STATION, .{ name, kindName(info.codec, media.MEDIA_UNKNOWN), info.rate, channelsName(info.channels), kbps });
             // An Ogg station's song names itself; a title from the metadata
             // follows as it comes.
             if (info.title[0] != 0) sayNow(dl, &info);
         } else {
-            sayFile(dl, &info, file);
+            sayFile(acb, stream, dl, &info, file);
         }
     }
     if (start != 0 and station == null) _ = acb.SeekAudio(stream, start *| info.rate);
@@ -417,7 +434,7 @@ const Sound = struct {
             if (sound.station != null) {
                 if (info.title[0] != 0) sayNow(sound.dl, &info);
             } else {
-                sayFile(sound.dl, &info, sound.name);
+                sayFile(sound.acb, sound.stream, sound.dl, &info, sound.name);
             }
         }
         return info;
@@ -440,8 +457,14 @@ fn channelsName(channels: u32) [*:0]const u8 {
 }
 
 /// What a file - or a chained file's song - is: its names, or `file`
-/// without; its kind, rate, channels and length.
-fn sayFile(dl: *DosBase, info: *const ac.AudioStreamInfo, file: [*:0]const u8) void {
+/// without; its kind - the codec, and the file it is a track of - rate,
+/// channels, bit rate and length.
+fn sayFile(acb: *AudioCodecBase, stream: *ac.AudioStream, dl: *DosBase, info: *const ac.AudioStreamInfo, file: [*:0]const u8) void {
+    var container: u32 = media.MEDIA_UNKNOWN;
+    _ = acb.GetAudioStreamAttrs(stream, &[_]utility.TagItem{
+        .{ .tag = ac.ACA_Container, .data = @intFromPtr(&container) },
+        .{},
+    });
     const title: [*:0]const u8 = if (info.title[0] != 0) @ptrCast(&info.title) else file;
     const has_artist = info.artist[0] != 0;
     const has_album = info.album[0] != 0;
@@ -453,7 +476,8 @@ fn sayFile(dl: *DosBase, info: *const ac.AudioStreamInfo, file: [*:0]const u8) v
         @as([*:0]const u8, if (has_album) " (" else ""),
         @as([*:0]const u8, if (has_album) @ptrCast(&info.album) else ""),
         @as([*:0]const u8, if (has_album) ")" else ""),
-        kindName(info.codec),
+        kindName(info.codec, container),
+        containerName(container),
         info.rate,
         channelsName(info.channels),
         info.bitrate / 1000,
