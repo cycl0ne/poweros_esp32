@@ -19,6 +19,27 @@
 //! chip is fed NV12: an I420 frame's chroma is woven into a buffer of the
 //! encoder's first.
 //!
+//! **Pictures of RGB** (`VENCF_PICTURES`) go to a chip that converts
+//! them itself as they are (`SendVEncoderPicture`) - the AMD device takes
+//! `bgra32` and `rgba32` -, which spares the processor the conversion to
+//! NV12: where the chip's limits list the format, and the stream's
+//! colours are the chip's - BT.709, which the AMD device converts by,
+//! in video's range or the whole byte's (VEF_FULL_RANGE). A film of
+//! another matrix - BT.601, by default below 720 rows -, or a chip that
+//! does not take the format, is fed NV12, and SendVEncoderPicture
+//! answers VCERR_UNSUPPORTED: the writer converts. A chip opened for RGB
+//! takes no frames of NV12. Its pictures are not looked at for cuts:
+//! their brightness is the chip's to make.
+//!
+//! **Frames at times of their own** (`VENCF_FRAME_TIMES`) - a screen
+//! recorded only when it changed - have a key picture once
+//! `key_interval` pictures' time at the rate has passed, however few
+//! came, and the stream's timing says the rate is not fixed. The chip's
+//! rate control is told the rate and budgets each picture as one at it:
+//! pictures that come less often than the rate spend less than the bit
+//! rate, never more - a recording whose quality should hold however
+//! seldom the screen changes is better given a quality than a bit rate.
+//!
 //! **Where the scene changes** a picture is coded as a key picture too,
 //! as the software's modules code it, and the interval is counted from
 //! it: videoencode.library's MeasureCut is asked of each picture's
@@ -172,6 +193,14 @@ const Encoder = struct {
     frame_us: u32,
     /// The pictures from one key picture to the next.
     interval: u32,
+    /// Frames at times of their own: a key picture `interval_us` after
+    /// the last one too (`key_us`).
+    frame_times: bool = false,
+    interval_us: i64 = 0,
+    key_us: i64 = 0,
+    /// The chip takes pictures of RGB (VEFMT_BGRA32 or VEFMT_RGBA32), or
+    /// 0 for frames of NV12.
+    rgb: u32 = 0,
     /// The sequence the stream has - written here, or read from the
     /// chip's - the picture parameter set and the slice header written
     /// here, the marks of the slice header's two fields the chip fills
@@ -312,6 +341,30 @@ fn paramsOf(params: *const vcodec.VEncParams, chip_codec: u32) ?video.VideoEncPa
     return wanted;
 }
 
+/// The chip's format for the pictures the settings say come as
+/// surfaces (VENCF_PICTURES), where it converts them as the stream says
+/// its colours are - BT.709 -, else 0: frames of NV12.
+fn picturesOf(params: *const vcodec.VEncParams, limits: *const video.VideoEncLimits) u32 {
+    if (params.flags & vcodec.VENCF_PICTURES == 0) return 0;
+    const format: u32 = switch (params.picture_format) {
+        @intFromEnum(rtg.PixelFormat.bgra32) => video.VEFMT_BGRA32,
+        @intFromEnum(rtg.PixelFormat.rgba32) => video.VEFMT_RGBA32,
+        else => return 0,
+    };
+    if (limits.formats & (@as(u32, 1) << @intCast(format)) == 0) return 0;
+    const bt709 = params.matrix == 1 or (params.matrix == 2 and params.height >= 720);
+    return if (bt709) format else 0;
+}
+
+/// The surface's format as the chip's, or 0 for one it is not fed.
+fn chipFormatOf(format: rtg.PixelFormat) u32 {
+    return switch (format) {
+        .bgra32 => video.VEFMT_BGRA32,
+        .rgba32 => video.VEFMT_RGBA32,
+        else => 0,
+    };
+}
+
 fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.VCodecEncoder {
     const chip_codec: u32 = switch (params.codec) {
         vc.VCODEC_H264 => video.VDCODEC_H264,
@@ -323,8 +376,14 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
     const vb: *VideoBase = @ptrCast(@alignCast(found));
     const resource = vb.lib();
     if (resource.version == 1 and resource.revision < encoding_revision) return failed(code, vc.VCERR_NOCODEC);
-    if (vb.VideoEncCodecs(chip_codec, null) & chip_codec == 0) return failed(code, vc.VCERR_NOCODEC);
-    const wanted = paramsOf(params, chip_codec) orelse return failed(code, vc.VCERR_UNSUPPORTED);
+    var limits: video.VideoEncLimits = .{};
+    if (vb.VideoEncCodecs(chip_codec, &limits) & chip_codec == 0) return failed(code, vc.VCERR_NOCODEC);
+    var wanted = paramsOf(params, chip_codec) orelse return failed(code, vc.VCERR_UNSUPPORTED);
+    const rgb = picturesOf(params, &limits);
+    if (rgb != 0) {
+        wanted.format = rgb;
+        if (params.range == 2) wanted.flags |= video.VEF_FULL_RANGE;
+    }
 
     const lib = sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return failed(code, vc.VCERR_NOCODEC);
     if (lib.version == 1 and lib.revision < writing_revision) {
@@ -332,7 +391,16 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         return failed(code, vc.VCERR_NOCODEC);
     }
     var refused: u32 = video.VDERR_OK;
-    const chip_encoder = vb.OpenVideoEncoder(&wanted, &refused) orelse {
+    var taken_rgb = rgb;
+    const chip_encoder = vb.OpenVideoEncoder(&wanted, &refused) orelse retry: {
+        // Pictures of RGB the chip would not take after all: NV12, which
+        // the writer converts to.
+        if (rgb != 0 and refused == video.VDERR_UNSUPPORTED) {
+            wanted.format = video.VEFMT_NV12;
+            wanted.flags &= ~video.VEF_FULL_RANGE;
+            taken_rgb = 0;
+            if (vb.OpenVideoEncoder(&wanted, &refused)) |opened| break :retry opened;
+        }
         sys.CloseLibrary(lib);
         return failed(code, openCode(refused));
     };
@@ -355,6 +423,9 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
         .rate_den = params.rate_den,
         .frame_us = @intCast(@min(frame_us, 0xFFFF_FFFF)),
         .interval = wanted.gop,
+        .frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0,
+        .interval_us = @intCast(@as(u64, wanted.gop) * params.rate_den * 1_000_000 / params.rate_num),
+        .rgb = taken_rgb,
     };
     if (vb.GetVideoEncoderInfo(chip_encoder, &enc.chip) != video.VDERR_OK) {
         close(enc);
@@ -476,7 +547,7 @@ fn writeHeaders(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
         .timing = true,
         .num_units_in_tick = enc.rate_den,
         .time_scale = 2 * enc.rate_num,
-        .fixed_frame_rate = true,
+        .fixed_frame_rate = !enc.frame_times,
         .video_signal_present = true,
         .video_format = 5,
         .full_range = enc.range == 2,
@@ -626,7 +697,7 @@ fn writeAv1Headers(enc: *Encoder, params: *const vcodec.VEncParams) i32 {
         .timing_info_present_flag = true,
         .num_units_in_display_tick = enc.rate_den,
         .time_scale = enc.rate_num,
-        .equal_picture_interval = true,
+        .equal_picture_interval = !enc.frame_times,
         .num_ticks_per_picture = 1,
         .operating_points = 1,
         .frame_width_bits = bitsFor(info.coded_width - 1),
@@ -919,8 +990,9 @@ fn close(enc: *Encoder) void {
     sys.FreeVec(enc);
 }
 
-/// The avcC, the profile and level, the largest packet, the colours: all
-/// known once the encoder is open.
+/// The avcC, the profile and level, the largest packet, the colours,
+/// whether the chip takes the pictures as surfaces of RGB: all known once
+/// the encoder is open.
 pub fn GetVEncoderInfo(_: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.VEncInfo) i32 {
     const enc = of(encoder);
     // The chip's largest picture, with the parameter sets that may stay in
@@ -947,6 +1019,7 @@ pub fn GetVEncoderInfo(_: *Base, encoder: *vcodec.VCodecEncoder, info: *vcodec.V
         .transfer = enc.transfer,
         .primaries = enc.primaries,
         .range = enc.range,
+        .pictures = if (enc.rgb != 0) 1 else 0,
     };
     return vc.VCERR_OK;
 }
@@ -991,6 +1064,8 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         enc.ended = true;
         return vc.VCERR_OK;
     };
+    // A chip opened for pictures of RGB takes nothing else.
+    if (enc.rgb != 0) return vc.VCERR_UNSUPPORTED;
     if (given.width != enc.width or given.height != enc.height or given.picture.depth != 8) return vc.VCERR_UNSUPPORTED;
     const yuv = &given.picture;
     var picture: video.VideoEncPicture = .{ .time = @bitCast(given.time) };
@@ -1007,11 +1082,32 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         },
         else => return vc.VCERR_UNSUPPORTED,
     }
-    // A key picture where one is due - the first, and `interval` after
-    // the last - and where the scene changes; a chip that writes its own
-    // headers has its period count the others.
-    const due = if (enc.own_headers) enc.next_key else enc.fed == 0 or enc.place >= enc.interval;
-    const scene_cut = cut.next(&enc.cuts, yuv.y, yuv.y_pitch, !due);
+    return feed(enc, &picture, yuv.y, yuv.y_pitch, given.time);
+}
+
+/// A picture of RGB fed to the chip as it is, where the chip was opened
+/// for its format; VCERR_UNSUPPORTED where not, and the writer converts.
+pub fn SendVEncoderPicture(_: *Base, encoder: *vcodec.VCodecEncoder, surface: *const rtg.Surface, time: i64) i32 {
+    const enc = of(encoder);
+    if (enc.ended) return vc.VCERR_END;
+    if (enc.rgb == 0 or chipFormatOf(surface.format) != enc.rgb) return vc.VCERR_UNSUPPORTED;
+    if (surface.width != enc.width or surface.height != enc.height) return vc.VCERR_UNSUPPORTED;
+    const pixels = surface.pixels orelse return vc.VCERR_UNSUPPORTED;
+    var picture: video.VideoEncPicture = .{ .time = @bitCast(time) };
+    picture.planes = .{ pixels, null, null };
+    picture.pitches = .{ surface.pitch, 0, 0 };
+    return feed(enc, &picture, null, 0, time);
+}
+
+/// `picture` fed to the chip, shown at `time`: a key picture where one
+/// is due - the first, `interval` pictures after the last or under
+/// frame times as long after it, half a frame's leeway - and where the
+/// scene changes by `luma`, its brightness, where there is one; a chip
+/// that writes its own headers has its period count the others.
+fn feed(enc: *Encoder, picture: *video.VideoEncPicture, luma: ?[*]const u8, luma_pitch: usize, time: i64) i32 {
+    var due = if (enc.own_headers) enc.next_key else enc.fed == 0 or enc.place >= enc.interval;
+    if (enc.frame_times and enc.fed != 0 and time - enc.key_us + enc.frame_us / 2 >= enc.interval_us) due = true;
+    const scene_cut = if (luma) |samples| cut.next(&enc.cuts, samples, luma_pitch, !due) else false;
     const key = due or scene_cut;
     if (enc.own_headers) {
         picture.kind = if (key) video.VEPIC_KEY else video.VEPIC_AUTO;
@@ -1036,14 +1132,17 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
             picture.unit_bytes = enc.headers_size;
         }
     }
-    const fed = enc.vb.FeedVideoEncoder(enc.encoder, &picture);
+    const fed = enc.vb.FeedVideoEncoder(enc.encoder, picture);
     if (fed != video.VDERR_OK) return chipCode(fed);
     if (enc.codec == vc.VCODEC_AV1) enc.av1_last = enc.av1_frame;
     enc.fed +%= 1;
-    if (key) enc.idr_count +%= 1;
+    if (key) {
+        enc.idr_count +%= 1;
+        enc.key_us = time;
+    }
     enc.place = if (key) 1 else enc.place +% 1;
     enc.next_key = false;
-    cut.keep(&enc.cuts);
+    if (luma != null) cut.keep(&enc.cuts);
     return vc.VCERR_OK;
 }
 

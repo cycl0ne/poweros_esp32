@@ -16,7 +16,7 @@ const encoding = @import("_encode.zig");
 
 pub const LIBRARY_NAME = "chip.vcodec";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 12;
+pub const LIBRARY_REVISION = 13;
 const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
@@ -37,6 +37,7 @@ const calls = struct {
     pub const GetVEncoderInfo = encoding.GetVEncoderInfo;
     pub const SendVEncoderFrame = encoding.SendVEncoderFrame;
     pub const ReceiveVEncoderPacket = encoding.ReceiveVEncoderPacket;
+    pub const SendVEncoderPicture = encoding.SendVEncoderPicture;
 };
 
 pub const Module = module.Module(LIBRARY_REVISION, calls);
