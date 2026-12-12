@@ -23,6 +23,7 @@ const Compress = @import("deflate/compress.zig").Compress;
 const CompressBound = @import("deflate/compressbound.zig").CompressBound;
 const Crc32 = @import("checksum/crc32.zig").Crc32;
 const Adler32 = @import("checksum/adler32.zig").Adler32;
+const Crc32Ogg = @import("checksum/crc32ogg.zig").Crc32Ogg;
 
 /// compression.library's interface, as the SDK generates it from
 /// sdk/fd/compression_lib.fd.
@@ -58,6 +59,7 @@ const contract_files = [_][]const u8{
     @embedFile("deflate/compressbound.zig"),
     @embedFile("checksum/crc32.zig"),
     @embedFile("checksum/adler32.zig"),
+    @embedFile("checksum/crc32ogg.zig"),
 };
 
 fn lvoInitInflate(cb: *CompressionBase, stream: *compression.Stream, format: u32) callconv(.c) i32 {
@@ -93,6 +95,9 @@ fn lvoCrc32(cb: *CompressionBase, crc: u32, data: ?*const anyopaque, length: u32
 fn lvoAdler32(cb: *CompressionBase, adler: u32, data: ?*const anyopaque, length: u32) callconv(.c) u32 {
     return Adler32(cb, adler, data, length);
 }
+fn lvoCrc32Ogg(cb: *CompressionBase, crc: u32, data: ?*const anyopaque, length: u32) callconv(.c) u32 {
+    return Crc32Ogg(cb, crc, data, length);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -112,6 +117,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoCompressBound),
     vec(lvoCrc32),
     vec(lvoAdler32),
+    vec(lvoCrc32Ogg),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

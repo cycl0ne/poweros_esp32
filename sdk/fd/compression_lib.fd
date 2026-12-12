@@ -30,3 +30,5 @@ u32 CompressBound(u32 format, u32 length)
 u32 Crc32(u32 crc, ?*const anyopaque data, u32 length)
 /// `adler` carried on over `length` bytes of `data` (Adler-32, start with 1).
 u32 Adler32(u32 adler, ?*const anyopaque data, u32 length)
+/// `crc` carried on over `length` bytes of `data` (the CRC-32 an Ogg page carries, start with 0).
+u32 Crc32Ogg(u32 crc, ?*const anyopaque data, u32 length)

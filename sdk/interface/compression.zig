@@ -27,6 +27,7 @@ pub const LVO = struct {
     pub const CompressBound = libraries.lvo(12);
     pub const Crc32 = libraries.lvo(13);
     pub const Adler32 = libraries.lvo(14);
+    pub const Crc32Ogg = libraries.lvo(15);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -43,6 +44,7 @@ pub const Fn = struct {
     pub const CompressBound = *const fn (*CompressionBase, u32, u32) callconv(.c) u32;
     pub const Crc32 = *const fn (*CompressionBase, u32, ?*const anyopaque, u32) callconv(.c) u32;
     pub const Adler32 = *const fn (*CompressionBase, u32, ?*const anyopaque, u32) callconv(.c) u32;
+    pub const Crc32Ogg = *const fn (*CompressionBase, u32, ?*const anyopaque, u32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -106,5 +108,10 @@ pub const CompressionBase = opaque {
     /// `adler` carried on over `length` bytes of `data` (Adler-32, start with 1).
     pub fn Adler32(self: *CompressionBase, adler: u32, data: ?*const anyopaque, length: u32) u32 {
         return libraries.call(self, LVO.Adler32, Fn.Adler32, .{ adler, data, length });
+    }
+
+    /// `crc` carried on over `length` bytes of `data` (the CRC-32 an Ogg page carries, start with 0).
+    pub fn Crc32Ogg(self: *CompressionBase, crc: u32, data: ?*const anyopaque, length: u32) u32 {
+        return libraries.call(self, LVO.Crc32Ogg, Fn.Crc32Ogg, .{ crc, data, length });
     }
 };
