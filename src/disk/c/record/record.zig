@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: MIT
-//! Record: sound from the board's way in - its microphone - into a WAV
-//! file, through audio.device. Built against the SDK only.
+//! Record: sound from the machine's way in - its microphone, a USB
+//! microphone - into a WAV file, through audio.device. Built against the
+//! SDK only.
 //!
 //!   Record FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,QUIET/S
 //!
-//! It records until SECONDS have been recorded, or until Ctrl-C. RATE is
+//! It records until SECONDS have been recorded, until Ctrl-C, or until the
+//! way in goes - a USB microphone pulled out - when what was heard until
+//! then is kept, and it says so and ends with a warning. RATE is
 //! in frames a second - by default the rate the output runs at, which a
 //! way in of the same part runs at too, so nothing is converted; CHANNELS
 //! 1 or 2 - by default as many as the way in hears; BITS 8, 16 (the
@@ -28,7 +31,7 @@ const DosBase = sdk.interface.dos.DosBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Record";
-const VERSION_STRING = "\x00$VER: Record 1.3 (28.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Record 1.4 (12.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
 const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,QUIET/S";
@@ -59,6 +62,7 @@ const MSG_BADARG = "%s: CHANNELS is 1 or 2, BITS 8, 16 or 32\n";
 const MSG_WHAT = "Recording from %s, %u Hz, %s, %u bits, into %s\n";
 const MSG_DONE = "%u:%02u recorded";
 const MSG_LOST = ", %u buffers lost";
+const MSG_GONE = "%s: the way in went - what was heard until then is in the file\n";
 
 fn numberAt(at: usize) i32 {
     return @as(*const i32, @ptrFromInt(at)).*;
@@ -186,6 +190,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     var written: u64 = 0;
     var failed = false;
     var stopped = false;
+    var gone = false;
 
     for (0..read_count) |n| {
         if (!sendRead(sys, requests[n].?, buffers + n * each, each, &left)) break;
@@ -207,6 +212,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         outstanding -= 1;
         if (!keep(dl, file, io, bits, &written)) {
             failed = true;
+            break;
+        }
+        // Answered before it was full: the way in went, and the reads
+        // after it are answered so too.
+        if (io.std.req.err != 0) {
+            gone = true;
+            next = (next + 1) % read_count;
             break;
         }
         if (sendRead(sys, io, buffers + next * each, each, &left)) {
@@ -246,6 +258,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, "\n", .{});
     }
     if (failed) return dos.RETURN_ERROR;
+    if (gone) {
+        _ = Printf(dl, MSG_GONE, .{COMMAND_NAME});
+        return dos.RETURN_WARN;
+    }
     if (stopped and seconds != 0) {
         _ = dl.PrintFault(dos.ERROR_BREAK, COMMAND_NAME);
         return dos.RETURN_WARN;
