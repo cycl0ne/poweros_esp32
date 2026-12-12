@@ -714,9 +714,10 @@ unless `VCA_Profile` asks for another - and the level the size and
 rate need). The frames handed in so far, the
 packets written into the file, the key pictures among them and their
 bytes - what the pictures take of the file, its own boxes or elements
-apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
-channels and bit rate as its encoder says them, its frames handed in,
-and its packets written and their bytes.
+apart. The sound, where the film has it (SINCE 1.16): its codec,
+channels and bit rate as its encoder says them, its rate as it is
+handed in (`VCA_SoundRate`, SINCE 1.19), its frames handed in, and its
+packets written and their bytes.
 
 **CONTEXT**
 
@@ -1019,12 +1020,14 @@ whatever time it carries; with it each frame's own time is taken,
 counted from the first frame's, and must rise.
 
 With `VCA_SoundRate` the sound's encoder is opened as well, before the
-file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
-at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
-tags say. The file gets a second track after the pictures': the
-encoder's setup (AudioSpecificConfig), its rate as the track's
-timescale, its priming as the track's delay. `WriteVideoSound` takes
-the samples.
+file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
+opus.acodec, one or two channels at any rate from 1000 to 768000,
+the encoder's bit rate unless the tags say. A rate the kind does not
+code at is converted on the way in, to the nearest of AAC's or to
+Opus's 48000. The file gets a second track after the pictures': the
+encoder's setup (AAC's AudioSpecificConfig, Opus's dOps), the rate it
+codes at as the track's timescale, its priming as the track's delay.
+`WriteVideoSound` takes the samples at the rate handed in.
 
 **CONTEXT**
 

@@ -91,12 +91,14 @@ const default_qp = 23;
 /// counted from the first frame's, and must rise.
 ///
 /// With `VCA_SoundRate` the sound's encoder is opened as well, before the
-/// file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
-/// at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
-/// tags say. The file gets a second track after the pictures': the
-/// encoder's setup (AudioSpecificConfig), its rate as the track's
-/// timescale, its priming as the track's delay. `WriteVideoSound` takes
-/// the samples.
+/// file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
+/// opus.acodec, one or two channels at any rate from 1000 to 768000,
+/// the encoder's bit rate unless the tags say. A rate the kind does not
+/// code at is converted on the way in, to the nearest of AAC's or to
+/// Opus's 48000. The file gets a second track after the pictures': the
+/// encoder's setup (AAC's AudioSpecificConfig, Opus's dOps), the rate it
+/// codes at as the track's timescale, its priming as the track's delay.
+/// `WriteVideoSound` takes the samples at the rate handed in.
 ///
 /// CONTEXT:
 /// - Waits: yes, on the file and LIBS:codecs/.
@@ -223,10 +225,11 @@ fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_wr
         return vc.VCERR_OPEN;
     }
     const acb: *AudioCodecBase = @ptrCast(lib);
+    const rate: u32 = @truncate(ub.GetTagData(vc.VCA_SoundRate, 0, tags));
     var refused: i32 = ac.ACERR_OK;
     const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
         .{ .tag = ac.ACA_Codec, .data = codec },
-        .{ .tag = ac.ACA_Rate, .data = ub.GetTagData(vc.VCA_SoundRate, 0, tags) },
+        .{ .tag = ac.ACA_Rate, .data = rate },
         .{ .tag = ac.ACA_Channels, .data = ub.GetTagData(vc.VCA_SoundChannels, 2, tags) },
         .{ .tag = ac.ACA_BitRate, .data = ub.GetTagData(vc.VCA_SoundBitRate, 0, tags) },
         .{},
@@ -234,7 +237,7 @@ fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_wr
         sys.CloseLibrary(lib);
         return _writer.fromAudio(refused);
     };
-    sound.* = .{ .lib = lib, .acb = acb, .encoder = encoder };
+    sound.* = .{ .lib = lib, .acb = acb, .encoder = encoder, .rate = rate };
     acb.GetAudioEncoderInfo(encoder, &sound.info);
     return vc.VCERR_OK;
 }

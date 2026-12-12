@@ -380,8 +380,10 @@ pub const VideoWriterInfo = extern struct {
     keys: u32 = 0,
     bytes: u64 align(4) = 0,
     /// The sound (SINCE 1.16): its codec, audiocodec.library's
-    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second,
-    /// its channels and the bits a second it is coded in.
+    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second
+    /// as they are handed in (`VCA_SoundRate`, which the encoder may
+    /// convert to a rate it codes at; SINCE 1.19), its channels and the
+    /// bits a second it is coded in.
     sound_codec: u32 = 0,
     sound_rate: u32 = 0,
     sound_channels: u32 = 0,

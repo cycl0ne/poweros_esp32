@@ -94,6 +94,9 @@ pub const Sound = struct {
     acb: ?*AudioCodecBase = null,
     encoder: ?*ac.AudioEncoder = null,
     info: ac.AudioEncoderInfo = .{},
+    /// The frames a second handed in (`VCA_SoundRate`); the encoder's
+    /// `info.rate` is the one it codes at, the samples converted to it.
+    rate: u32 = 0,
     track: u32 = 0,
     /// Frames handed in; packets written and their bytes.
     frames: u64 = 0,

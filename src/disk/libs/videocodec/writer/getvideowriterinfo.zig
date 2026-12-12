@@ -37,9 +37,10 @@ const in_codecs = "codecs/";
 /// rate need). The frames handed in so far, the
 /// packets written into the file, the key pictures among them and their
 /// bytes - what the pictures take of the file, its own boxes or elements
-/// apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
-/// channels and bit rate as its encoder says them, its frames handed in,
-/// and its packets written and their bytes.
+/// apart. The sound, where the film has it (SINCE 1.16): its codec,
+/// channels and bit rate as its encoder says them, its rate as it is
+/// handed in (`VCA_SoundRate`, SINCE 1.19), its frames handed in, and its
+/// packets written and their bytes.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -87,7 +88,7 @@ pub fn GetVideoWriterInfo(_: *VideoCodecBase, writer: *vc.VideoWriter, info: *vc
     };
     if (film.sound.encoder != null) {
         info.sound_codec = film.sound.info.codec;
-        info.sound_rate = film.sound.info.rate;
+        info.sound_rate = film.sound.rate;
         info.sound_channels = film.sound.info.channels;
         info.sound_bitrate = film.sound.info.bitrate;
     }

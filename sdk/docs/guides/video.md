@@ -627,8 +627,9 @@ more than a packet. The sound's length is kept to the frame: its last
 packet, filled up with silence, says how much of it is played - a
 Matroska file's block with its padding, an MP4's edit with its length
 where the file can go back (mp4.container 1.6). `GetVideoWriterInfo`
-says the sound's codec, rate, channels and bit rate, and the frames,
-packets and bytes of it written so far.
+says the sound's codec, its rate as it is handed in (1.19), its
+channels and bit rate, and the frames, packets and bytes of it written
+so far.
 
 ## Codec modules
 
