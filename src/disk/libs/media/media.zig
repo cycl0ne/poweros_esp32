@@ -31,7 +31,8 @@
 //! bytes go and a buffer in front of it, the tracks as they were added and
 //! the tags (`writer/_writer.zig`); mp4.container lays out an MP4 in
 //! fragments (`mp4/writer.zig`), mkv.container a Matroska file's elements
-//! and clusters (`mkv/writer.zig`).
+//! and clusters (`mkv/writer.zig`), a WebM's among them, ogg.container an
+//! Ogg Opus file's pages (`ogg/writer.zig`).
 //!
 //! A file is its opener's: everything about it is in the file, and the
 //! base, shared by every opener, holds only the libraries it works

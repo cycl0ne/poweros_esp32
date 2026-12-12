@@ -39,7 +39,9 @@ const _writer = @import("_writer.zig");
 /// MP3, Opus, FLAC and ALAC sound. A Matroska file carries them all and
 /// VP8, VP9, MPEG-4 Part 2, Vorbis, AC-3, E-AC-3, DTS and the subtitles
 /// SubRip, SubStation Alpha and PGS; text tracks of an MP4's own form
-/// are not written.
+/// are not written. A WebM carries VP8, VP9 and AV1 pictures and Opus and
+/// Vorbis sound alone; an Ogg Opus file one track of Opus, whose setup is
+/// its dOps (SINCE 1.15).
 ///
 /// A timescale of 0 is made the sound's rate, or 90000 for pictures; an
 /// MP4's track counts in it, so a track copied from an MP4 keeps its

@@ -12,8 +12,8 @@ const _modules = @import("../modules/_modules.zig");
 const _file = @import("../file/_file.zig");
 const Writer = _writer.Writer;
 
-/// Opens a container file to be written - an MP4 or a Matroska file -
-/// with the tags it is to carry.
+/// Opens a container file to be written - an MP4, a Matroska file, a
+/// WebM or an Ogg Opus file - with the tags it is to carry.
 ///
 /// SYNOPSIS:
 /// ```zig
@@ -27,7 +27,8 @@ const Writer = _writer.Writer;
 ///   to write over), `MDA_FileHandle` (a file the program has open, the
 ///   container beginning where it is) or `MDA_WriteFunc` with
 ///   `MDA_WriteData` (a function of the program's) - and `MDA_Kind`,
-///   `MEDIA_MP4` (the default) or `MEDIA_MKV`. The texts `MDA_Title`,
+///   `MEDIA_MP4` (the default), `MEDIA_MKV`, or (SINCE 1.15) `MEDIA_WEBM`
+///   or `MEDIA_OGG`. The texts `MDA_Title`,
 ///   `MDA_Artist`, `MDA_Album`, `MDA_AlbumArtist`, `MDA_Composer`,
 ///   `MDA_Genre` and `MDA_Comment` (each a `[*:0]const u8`, UTF-8) and the
 ///   numbers `MDA_Year`, `MDA_Track` and `MDA_Tracks` are the file's tags.
@@ -43,8 +44,9 @@ const Writer = _writer.Writer;
 /// The kind's code is a module of its own in LIBS:codecs/, as for
 /// reading: the first that says in its tag that it writes the kind, the
 /// higher priority first - mp4.container writes MP4, mkv.container
-/// Matroska. Nothing is written yet: the file's head is written once its
-/// tracks are known, with the first packet or at `CloseMediaWriter`.
+/// Matroska and WebM, ogg.container Ogg Opus. Nothing is written yet: the
+/// file's head is written once its tracks are known, with the first
+/// packet or at `CloseMediaWriter`.
 ///
 /// An MP4 is written in fragments - a fragment at each key picture, or
 /// every two seconds of a file of sound - each its own index (`moof`)
@@ -55,7 +57,18 @@ const Writer = _writer.Writer;
 /// the sizes of its segment and its clusters and where the cues lie
 /// (`MDA_WriteFunc` cannot: they are left not known, which a reader of a
 /// recording takes). Matroska's DocType is "webm" for a file of VP8, VP9
-/// or AV1 with Opus or Vorbis.
+/// or AV1 with Opus or Vorbis. A WebM is such a Matroska file, which
+/// takes those codecs alone: `AddMediaTrack` refuses any other.
+///
+/// An Ogg Opus file (`.opus`, RFC 7845) holds one track of Opus - its
+/// setup the dOps - in Ogg's pages: the OpusHead and the OpusTags,
+/// which carry the file's tags, each on a page of its own, then the
+/// packets, a page ending once it holds a second of them. Its pages'
+/// granule positions count the sound's samples at 48 kHz, the pre-skip
+/// among them, and the last page's leaves out what the last packet was
+/// filled up with (its `padding_ns`) - or what lies past the track's
+/// `length` - so the sound is held to the sample. audiocodec.library
+/// reads it.
 ///
 /// CONTEXT:
 /// - Waits: yes, on the file.

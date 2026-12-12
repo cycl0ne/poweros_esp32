@@ -7,10 +7,10 @@
 //!
 //! A kind's file gives `open`, `read` and `seek`, and `free` where it has
 //! it; one that writes its kind gives `startWriting`, `addTrack`,
-//! `writePacket` and `finishWriting` as well - a module without them
-//! answers MERR_UNSUPPORTED to a writer. `Module(revision, Kind)` makes the
-//! rest. Every opener shares the one base; a file is its opener's, and so
-//! is a file being written.
+//! `writePacket` and `finishWriting` - a module without the first answers
+//! MERR_UNSUPPORTED to a file, one without the second to a writer.
+//! `Module(revision, Kind)` makes the rest. Every opener shares the one
+//! base; a file is its opener's, and so is a file being written.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -61,8 +61,10 @@ pub fn Module(comptime revision: u16, comptime Kind: type) type {
             return seg_list;
         }
 
+        const reads = @hasDecl(Kind, "open");
+
         fn lvoOpenContainer(_: *Base, file: *File, check: bool) callconv(.c) i32 {
-            if (file.layout != mcontainer.MCONTAINER_LAYOUT) return media.MERR_UNSUPPORTED;
+            if (!reads or file.layout != mcontainer.MCONTAINER_LAYOUT) return media.MERR_UNSUPPORTED;
             return Kind.open(file, check);
         }
         fn lvoCloseContainer(_: *Base, file: *File) callconv(.c) void {
@@ -72,9 +74,11 @@ pub fn Module(comptime revision: u16, comptime Kind: type) type {
             file.state = null;
         }
         fn lvoReadContainerPacket(_: *Base, file: *File, track: u32, packet: *media.MediaPacket) callconv(.c) i32 {
+            if (!reads) return media.MERR_UNSUPPORTED;
             return Kind.read(file, &file.tracks[track], packet);
         }
         fn lvoSeekContainer(_: *Base, file: *File, track: u32, time: i64) callconv(.c) i32 {
+            if (!reads) return media.MERR_UNSUPPORTED;
             return Kind.seek(file, &file.tracks[track], time);
         }
 
