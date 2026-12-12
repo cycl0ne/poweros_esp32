@@ -117,6 +117,13 @@ pub const Options = struct {
     qp_max: u8 = 51,
     /// Whether `average` moves the QP from one CTU row to the next.
     row_qp: bool = false,
+    /// The pictures come at times of their own, each told by `showAt` before
+    /// `begin` - a screen recorded only when it changed -, at most
+    /// `rate_num / rate_den` a second: under `average` the bit rate is
+    /// spent by the time between them, and a key picture comes once
+    /// `gop` pictures' time has passed as well (videoencode.library's
+    /// VERATEF_TIMES).
+    frame_times: bool = false,
     /// How hard the decisions look (analyse.zig).
     preset: Preset = .medium,
     /// What the decisions are weighed with and the QP chosen by: needed,
@@ -216,6 +223,10 @@ pub const Encoder = struct {
     since_idr: u32 = 0,
     poc: u32 = 0,
     plan: ?Plan = null,
+    /// Under `frame_times`: when the next picture is shown (`showAt`), and
+    /// when the last one planned was, in microseconds.
+    shown_us: i64 = 0,
+    planned_us: i64 = 0,
 
     /// An encoder for pictures of `options`' size, in memory `env`
     /// gives.
@@ -246,7 +257,7 @@ pub const Encoder = struct {
             .gop = options.gop,
             .least = options.qp_min,
             .most = options.qp_max,
-            .flags = if (options.row_qp) ve.VERATEF_ROWS else 0,
+            .flags = (if (options.row_qp) ve.VERATEF_ROWS else 0) | (if (options.frame_times) ve.VERATEF_TIMES else 0),
             .first_coeff = first_coeff,
             .least_complexity = least_complexity,
         });
@@ -435,17 +446,30 @@ pub const Encoder = struct {
         return .{ enc.control.least_fill, enc.control.most_fill };
     }
 
+    /// The picture `begin` takes next is shown at `time_us`, in
+    /// microseconds, under `frame_times`: its time from the one before
+    /// brings its bits, and decides with the pictures counted whether a
+    /// key picture is due.
+    pub fn showAt(enc: *Encoder, time_us: i64) void {
+        enc.shown_us = time_us;
+    }
+
     /// `picture` taken to be coded next: its kind - an IDR picture first,
     /// where the scene changes (MeasureCut, on its brightness reduced)
-    /// and `gop` pictures after the last, a P picture between - its QP
-    /// and its order count decided
+    /// and `gop` pictures after the last - or under `frame_times` `gop`
+    /// pictures' time (`showAt`) -, a P picture between - its QP and its
+    /// order count decided
     /// and said in `slice`. `picture` is the encoder's size, 8 bits deep,
     /// NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, frame: *const rtg.RtgYuv) Error!Plan {
         if (frame.depth != 8) return error.Unsupported;
         if (frame.layout != rtg.RTGYUV_NV12 and frame.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(frame);
-        const due = !enc.coded_any or enc.since_idr >= enc.gop;
+        var due = !enc.coded_any or enc.since_idr >= enc.gop;
+        if (enc.control.settings.flags & ve.VERATEF_TIMES != 0) {
+            if (enc.coded_any and enc.veb.RateElapsed(&enc.control, @as(f64, @floatFromInt(enc.shown_us - enc.planned_us)) / 1e6)) due = true;
+            enc.planned_us = enc.shown_us;
+        }
         const cut = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
         enc.veb.KeepCutPicture(&enc.cuts);
         const kind: Kind = if (due or cut) .idr else .p;
