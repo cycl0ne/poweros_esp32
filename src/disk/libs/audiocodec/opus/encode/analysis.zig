@@ -2,12 +2,22 @@
 //! What the CELT encoder decides about a frame before it codes it, from
 //! the signal and its spectrum.
 //!
+//! **Tones** (`toneDetect`): a two-pole predictor fitted to the frame,
+//! forwards and backwards; poles close to the unit circle are a single
+//! tone, their angle its frequency. A tone near DC is fitted again on
+//! every second sample, every fourth and so on, so its poles stand
+//! clear of each other. A pure tone misleads the pitch search, looks
+//! like an attack when it is low, and takes more bits in its band than
+//! the follower of the spectrum gives it: the pre-filter, the transient
+//! test and the boosts below take it from here instead.
+//!
 //! **Transients** (`transientAnalysis`): the signal high-passed, its
 //! energy smoothed forward (the masking that follows a sound, 6.7 dB/ms)
 //! and backward (that before it, 13.9 dB/ms); the frame's energy over the
 //! harmonic mean of that is a noise-to-mask ratio, and a frame above 200
-//! is coded in short blocks. `patchTransient` catches a jump in the band
-//! energies over the frame before that the time signal hid.
+//! is coded in short blocks - but for a pure tone below 200 Hz, whose
+//! partial cycle would pass for one. `patchTransient` catches a jump in
+//! the band energies over the frame before that the time signal hid.
 //!
 //! **Time-frequency resolution** (`tfAnalysis`): for each band the Haar
 //! steps that make its coefficients sparsest (the L1 norm, biased towards
@@ -22,8 +32,9 @@
 //!
 //! **Dynamic allocation** (`dynalloc`): bands that stand above a smoothed
 //! follower of the spectrum (and a median filter, so a single band does
-//! not) get extra bits; every band's importance for the time-frequency
-//! choice; the depth above a noise floor the VBR target is held to.
+//! not) get extra bits, a pure tone's band and its neighbours more;
+//! every band's importance for the time-frequency choice; the depth
+//! above a noise floor the VBR target is held to.
 //!
 //! **Trim and stereo**: the allocation tilted towards the low bands for a
 //! falling spectrum and for correlated channels (`allocTrim`); dual stereo
@@ -50,6 +61,104 @@ pub fn hysteresisDecision(value: f32, thresholds: []const f32, hysteresis: []con
     if (i > prev and value < thresholds[prev] + hysteresis[prev]) i = prev;
     if (i < prev and value > thresholds[prev - 1] - hysteresis[prev - 1]) i = prev;
     return i;
+}
+
+/// What `toneDetect` finds.
+pub const Tone = struct {
+    /// The tone's frequency in radians a sample (pi is 24 kHz), or -1
+    /// when the frame holds none.
+    freq: f32 = -1,
+    /// How pure the tone is, 0 to 1: the squared radius of the poles.
+    /// Above 0.98 the frame is taken for a tone.
+    toneishness: f32 = 0,
+};
+
+/// The predictor x[i] = a0 x[i-delay] + a1 x[i-2 delay] that fits the
+/// `len` samples of `x` best, forwards and backwards together, or null
+/// when they are too nearly a line for a fit.
+fn toneLpc(x: [*]const f32, len: usize, delay: usize) ?[2]f32 {
+    var r00: f32 = 0;
+    var r01: f32 = 0;
+    var r02: f32 = 0;
+    for (0..len - 2 * delay) |i| {
+        r00 += x[i] * x[i];
+        r01 += x[i] * x[i + delay];
+        r02 += x[i] * x[i + 2 * delay];
+    }
+    // The other sums differ from these only at the edges.
+    var edges: f32 = 0;
+    for (0..delay) |i| edges += x[len + i - 2 * delay] * x[len + i - 2 * delay] - x[i] * x[i];
+    const r11 = r00 + edges;
+    edges = 0;
+    for (0..delay) |i| edges += x[len + i - delay] * x[len + i - delay] - x[i + delay] * x[i + delay];
+    const r22 = r11 + edges;
+    edges = 0;
+    for (0..delay) |i| edges += x[len + i - 2 * delay] * x[len + i - delay] - x[i] * x[i + delay];
+    const r12 = r01 + edges;
+    // The backward prediction's sums added to the forward's.
+    const a00 = r00 + r22;
+    const a01 = r01 + r12;
+    const a11 = 2 * r11;
+    const b0 = 2 * r02;
+    const b1 = r12 + r01;
+    const den = a00 * a11 - a01 * a01;
+    if (den < 0.001 * a00 * a11) return null;
+    const num1 = b0 * a11 - a01 * b1;
+    const lpc1: f32 = if (num1 >= den) 1 else if (num1 <= -den) -1 else num1 / den;
+    const num0 = a00 * b1 - b0 * a01;
+    const lpc0: f32 = if (0.5 * num0 >= den) 1.999999 else if (0.5 * num0 <= -den) -1.999999 else num0 / den;
+    return .{ lpc0, lpc1 };
+}
+
+/// arccos(x) for x in -1..1, to well within a float's precision: the
+/// arcsine's series on an argument no larger than 1/2.
+fn acos(x: f32) f32 {
+    const half_pi: f64 = 1.5707963267948966;
+    const v: f64 = x;
+    if (v > 0.5) return @floatCast(2 * asinSeries(@sqrt(@max(0, (1 - v) / 2))));
+    if (v < -0.5) return @floatCast(2 * half_pi - 2 * asinSeries(@sqrt(@max(0, (1 + v) / 2))));
+    return @floatCast(half_pi - asinSeries(v));
+}
+
+/// arcsin(z) for |z| <= 1/2, its series to within 1e-10.
+fn asinSeries(z: f64) f64 {
+    const z2 = z * z;
+    var power = z;
+    var coefficient: f64 = 1;
+    var sum = z;
+    var k: f64 = 1;
+    while (k <= 16) : (k += 1) {
+        power *= z2;
+        coefficient *= (2 * k - 1) / (2 * k);
+        sum += coefficient * power / (2 * k + 1);
+    }
+    return sum;
+}
+
+/// Whether the `len` samples of each of `channels` (`len` apart in `in`)
+/// are a single tone, and which: the channels' average looked at. `x`
+/// holds `len` floats.
+pub fn toneDetect(in: [*]const f32, channels: u32, len: usize, x: [*]f32) Tone {
+    if (channels == 2) {
+        for (0..len) |i| x[i] = 0.5 * in[i] + 0.5 * in[i + len];
+    } else {
+        @memcpy(x[0..len], in[0..len]);
+    }
+    var delay: usize = 1;
+    var lpc = toneLpc(x, len, delay);
+    // Poles too near DC for the fit: again on every second sample, up to
+    // every 32nd (1.5 kHz).
+    while (delay <= 16) {
+        if (lpc) |found| {
+            if (!(found[0] > 1 and found[1] < 0)) break;
+        }
+        delay *= 2;
+        lpc = toneLpc(x, len, delay);
+    }
+    const found = lpc orelse return .{};
+    // Complex poles: a resonance, at their angle.
+    if (found[0] * found[0] + 3.999999 * found[1] >= 0) return .{};
+    return .{ .freq = acos(0.5 * found[0]) / @as(f32, @floatFromInt(delay)), .toneishness = -found[1] };
 }
 
 /// What `transientAnalysis` finds.
@@ -80,8 +189,9 @@ const inv_table = [128]u8{
 /// hold an attack that needs short blocks. `tmp` holds `len` floats.
 /// `allow_weak` (a hybrid frame of few bytes) lets the masking after a
 /// sound decay more slowly and calls a mild attack weak rather than a
-/// transient, so the energy of a fricative does not waver.
-pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f32, allow_weak: bool) Transient {
+/// transient, so the energy of a fricative does not waver. A pure `tone`
+/// below 200 Hz has no attack.
+pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f32, allow_weak: bool, tone: Tone) Transient {
     const forward_decay: f32 = if (allow_weak) 0.03125 else 0.0625;
     const len2 = len / 2;
     var mask_metric: i32 = 0;
@@ -136,6 +246,11 @@ pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f3
         }
     }
     var transient = mask_metric > 200;
+    // The partial cycle of a very low tone is no attack.
+    if (tone.toneishness > 0.98 and tone.freq < 0.026) {
+        transient = false;
+        mask_metric = 0;
+    }
     var weak = false;
     if (allow_weak and transient and mask_metric < 600) {
         transient = false;
@@ -535,8 +650,9 @@ pub const Dynalloc = struct {
 
 /// The bands' boosts into `offsets` (in eighths of a band's quanta, as
 /// the bitstream counts them), each band's `importance` for the time-
-/// frequency choice and its `spread_weight` for the spreading.
-pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32, old_band_e: *const [2 * nb]f32, start: u32, end: u32, channels: u32, offsets: *[nb]i32, lsb_depth: i32, transient: bool, vbr: bool, constrained_vbr: bool, lm: u32, effective_bytes: i32, importance: *[nb]i32, spread_weight: *[nb]i32, leak_boost: ?*const [leak_bands]u8) Dynalloc {
+/// frequency choice and its `spread_weight` for the spreading. A pure
+/// `tone` raises its band's boost and its neighbours'.
+pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32, old_band_e: *const [2 * nb]f32, start: u32, end: u32, channels: u32, offsets: *[nb]i32, lsb_depth: i32, transient: bool, vbr: bool, constrained_vbr: bool, lm: u32, effective_bytes: i32, importance: *[nb]i32, spread_weight: *[nb]i32, leak_boost: ?*const [leak_bands]u8, tone: Tone) Dynalloc {
     var follower: [2 * nb]f32 = undefined;
     var noise_floor: [nb]f32 = undefined;
     var band_log_e3: [nb]f32 = undefined;
@@ -623,6 +739,24 @@ pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32,
         for (start..end) |i| {
             if (i < 8) follower[i] *= 2;
             if (i >= 12) follower[i] = 0.5 * follower[i];
+        }
+        // A tone needs more than its level above the follower says: its
+        // band and those up to three bins away, the nearest the most.
+        if (tone.toneishness > 0.98) {
+            const bin: i32 = @intFromFloat(@floor(0.5 + @as(f64, tone.freq) * 120.0 / 3.141592653589793));
+            for (start..end) |i| {
+                const low: i32 = e[i];
+                const high: i32 = e[i + 1];
+                if (bin >= low and bin <= high) follower[i] += 2.0;
+                if (bin >= low - 1 and bin <= high + 1) follower[i] += 1.0;
+                if (bin >= low - 2 and bin <= high + 2) follower[i] += 1.0;
+                if (bin >= low - 3 and bin <= high + 3) follower[i] += 0.5;
+            }
+            // Above the bands coded: the last two.
+            if (bin >= e[end]) {
+                follower[end - 1] += 2.0;
+                follower[end - 2] += 1.0;
+            }
         }
         // The bands the signal analysis finds leaking into their
         // neighbours, or drowned by them, in 64ths of a step.

@@ -107,9 +107,10 @@ const Encoder = _encode.Encoder;
 /// is 9 when not given: from 1 attacks are found and coded in short
 /// blocks, from 2 each band's resolution in time is chosen, from 3 how
 /// widely its pulses are spread, from 4 the energies are coded two ways
-/// and the cheaper kept, from 5 the pitch is filtered, from 7 the sound
-/// is analysed, from 8 the bands of a frame of short blocks are measured
-/// in a long transform too and the stereo angle is chosen by trying it;
+/// and the cheaper kept, from 5 the pitch is searched for and filtered -
+/// a pure tone's at any complexity -, from 7 the sound is analysed, from
+/// 8 the bands of a frame of short blocks are measured in a long
+/// transform too and the stereo angle is chosen by trying it;
 /// SILK searches the pitch more finely and follows more choices of its
 /// quantiser as it rises. `ACAPP_VOICE` leaves out what is below 60 Hz
 /// - up to 100 Hz while SILK codes a high voice - and keeps the narrower

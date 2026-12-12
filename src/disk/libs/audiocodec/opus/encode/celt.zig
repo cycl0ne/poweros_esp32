@@ -4,18 +4,25 @@
 //! gives it, as celt.zig decodes them.
 //!
 //! **The signal** is pre-emphasised (the same filter the decoder undoes)
-//! and run through the pitch pre-filter: the pitch period of the frame
-//! and the gain at it, found over the frame and the 1024 samples before
-//! (pitch.zig), set a comb filter that takes the period out - the
+//! and looked at as it is - for a single tone and for an attack
+//! (analysis.zig) - before the pitch pre-filter: the pitch period of the
+//! frame and the gain at it, found over the frame and the 1024 samples
+//! before (pitch.zig), set a comb filter that takes the period out - the
 //! decoder's post-filter puts it back - when the gain is above a
-//! threshold that rises for a period that jumps and for few bytes. It is
-//! on from complexity 5.
+//! threshold that rises for a period that jumps and for few bytes. The
+//! search runs from complexity 5. A pure tone sets the filter at any
+//! complexity instead, without the search: a whole number of the tone's
+//! cycles, at the strongest gain. A filter that leaves the frame larger
+//! (its magnitudes summed) - or, in stereo, makes one channel clearly
+//! worse or neither clearly better - is taken back.
 //!
 //! **Short blocks**: a frame with an attack (analysis.zig) is
 //! transformed as 2.5 ms blocks, their coefficients interleaved, so the
 //! noise of the quantisation stays near the attack in time; one long
 //! transform otherwise. From complexity 8 a long transform is taken as
-//! well, its band energies what the dynamic allocation looks at.
+//! well, its band energies what the dynamic allocation looks at. A tone
+//! keeps the time-frequency resolution as the blocks have it, and gets
+//! more bits in its band.
 //!
 //! **The bands**: each band's energy (energy.zig: coarse, then fine) and
 //! its shape, the spectrum over that energy, coded as a pulse vector
@@ -245,8 +252,10 @@ const Prefilter = struct {
 
 /// The pitch pre-filter: the period and gain found (when `enabled`) and
 /// the comb filter run over each channel's frame in `in`, its overlap
-/// with the frame before put back in front.
-fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, available_bytes: i32) Prefilter {
+/// with the frame before put back in front. A pure `tone` sets the
+/// period; `tf_estimate`, how sharp an attack is, turns the filter off
+/// for a strong one that breaks the pitch.
+fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, tf_estimate: f32, available_bytes: i32, tone: analysis.Tone) Prefilter {
     const w = &st.work;
     const cc = st.channels;
     const stride = n + overlap;
@@ -258,7 +267,19 @@ fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, availabl
     }
     var pitch_index: i32 = min_period;
     var gain: f32 = 0;
-    if (enabled) {
+    if (enabled and tone.toneishness > 0.99) {
+        // A single tone misleads the search: a whole number of its
+        // cycles instead, as many as it takes to reach the shortest
+        // period the filter has - or the shortest itself for a tone too
+        // low for the longest, whose response near DC is close enough.
+        var multiple: f32 = 1;
+        while (tone.freq >= multiple * 0.39) multiple += 1;
+        if (tone.freq > 0.006148) {
+            const period: f64 = @floor(0.5 + 2.0 * 3.141592653589793 * @as(f64, multiple) / @as(f64, tone.freq));
+            pitch_index = @min(@as(i32, @intFromFloat(period)), max_period - 2);
+        }
+        gain = 0.75;
+    } else if (enabled and st.complexity >= 5) {
         var views: [2][*]const f32 = .{ pre[0], pre[1] };
         pitch.downsample(views[0..cc], &w.pitch_buf, max_period + n);
         // The last 1.5 octaves are not searched: short-term correlation
@@ -272,9 +293,13 @@ fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, availabl
     // No more than the pitch's share of the frame.
     if (st.analysis.valid) gain *= st.analysis.max_pitch_ratio;
     // The threshold, raised for a period that jumps and for few bytes,
-    // lowered while the filter was strong.
+    // lowered while the filter was strong; a period that jumps at a
+    // strong attack is not filtered at all.
     var threshold: f32 = 0.2;
-    if (@as(u32, @abs(pitch_index - st.prefilter_period)) * 10 > @as(u32, @intCast(pitch_index))) threshold += 0.2;
+    if (@as(u32, @abs(pitch_index - st.prefilter_period)) * 10 > @as(u32, @intCast(pitch_index))) {
+        threshold += 0.2;
+        if (tf_estimate > 0.98) gain = 0;
+    }
     if (available_bytes < 25) threshold += 0.1;
     if (available_bytes < 35) threshold += 0.1;
     if (st.prefilter_gain > 0.4) threshold -= 0.1;
@@ -288,11 +313,44 @@ fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, availabl
         result.gain = 0.09375 * @as(f32, @floatFromInt(result.qg + 1));
         result.on = true;
     }
+    // The frame's summed magnitudes before the filter and after it.
+    var before: [2]f32 = .{ 0, 0 };
+    var after: [2]f32 = .{ 0, 0 };
     for (0..cc) |c| {
         const chan: [*]f32 = @as([*]f32, &w.in) + c * stride;
         st.prefilter_period = @max(st.prefilter_period, min_period);
         @memcpy(chan[0..overlap], &st.in_mem[c]);
+        for (0..n) |i| before[c] += @abs(chan[overlap + i]);
         celt.combFilter(chan + overlap, pre[c] + max_period, st.prefilter_period, result.pitch_index, n, -st.prefilter_gain, -result.gain, st.prefilter_tapset, tapset, &tables.window, overlap);
+        for (0..n) |i| after[c] += @abs(chan[overlap + i]);
+    }
+    var cancel = false;
+    if (cc == 2) {
+        // Not when a channel gets clearly worse, nor unless one gets
+        // clearly better.
+        const limit: [2]f32 = .{
+            0.25 * result.gain * before[0] + 0.01 * before[1],
+            0.25 * result.gain * before[1] + 0.01 * before[0],
+        };
+        if (after[0] - before[0] > limit[0] or after[1] - before[1] > limit[1]) cancel = true;
+        if (before[0] - after[0] < limit[0] and before[1] - after[1] < limit[1]) cancel = true;
+    } else {
+        cancel = after[0] > before[0];
+    }
+    if (cancel) {
+        // The frame as it was, the last frame's filter faded out over
+        // the overlap.
+        for (0..cc) |c| {
+            const chan: [*]f32 = @as([*]f32, &w.in) + c * stride;
+            @memcpy(chan[overlap..][0..n], pre[c][max_period..][0..n]);
+            celt.combFilter(chan + overlap, pre[c] + max_period, st.prefilter_period, result.pitch_index, overlap, -st.prefilter_gain, 0, st.prefilter_tapset, tapset, &tables.window, overlap);
+        }
+        result.on = false;
+        result.gain = 0;
+        result.qg = 0;
+    }
+    for (0..cc) |c| {
+        const chan: [*]f32 = @as([*]f32, &w.in) + c * stride;
         @memcpy(&st.in_mem[c], chan[n..][0..overlap]);
         const mem = &st.prefilter_mem[c];
         if (n > max_period) {
@@ -437,8 +495,9 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var vbr_rate: i32 = 0;
     var effective_bytes: i32 = undefined;
     if (st.vbr and st.bitrate != bitrate_max) {
-        const den: i32 = 48000 >> bitres;
-        vbr_rate = @intCast(@divTrunc(@as(i64, st.bitrate) * frame_size + (den >> 1), den));
+        // Whole bits a frame, in eighths.
+        const frames_a_second: i32 = @intCast(6 * 48000 / frame_size);
+        vbr_rate = @divTrunc(st.bitrate * 6, frames_a_second) << bitres;
         effective_bytes = vbr_rate >> (3 + bitres);
     } else {
         if (st.bitrate != bitrate_max) {
@@ -487,12 +546,33 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
         tell = nb_compressed_bytes * 8;
         enc.nbits_total += tell - enc.tell();
     }
-    for (0..cc) |c| preemphasis(pcm + c, @as([*]f32, &w.in) + c * stride + overlap, n, cc, &st.preemph_mem[c]);
+    for (0..cc) |c| {
+        preemphasis(pcm + c, @as([*]f32, &w.in) + c * stride + overlap, n, cc, &st.preemph_mem[c]);
+        // The samples before the frame as they were before the pre-
+        // filter: the tone and the attack are looked for in the signal
+        // itself.
+        @memcpy(w.in[c * stride ..][0..overlap], st.prefilter_mem[c][max_period - overlap ..]);
+    }
+
+    // A single tone; an attack that needs short blocks.
+    var tone = analysis.toneDetect(&w.in, cc, stride, &w.transient);
+    var transient = false;
+    var short_blocks = false;
+    var found: analysis.Transient = .{ .transient = false, .tf_estimate = 0, .tf_chan = 0 };
+    if (st.complexity >= 1) {
+        // A hybrid frame of few bytes keeps a fricative's level steady,
+        // a vowel's attack still short.
+        const allow_weak = hybrid and effective_bytes < 15 and st.silk_info.signal_type != 2;
+        found = analysis.transientAnalysis(&w.in, stride, cc, &w.transient, allow_weak, tone);
+        transient = found.transient;
+    }
+    // An attack is no tone.
+    tone.toneishness = @min(tone.toneishness, 1.0 - found.tf_estimate);
 
     // The pitch pre-filter, not in a hybrid packet.
     const prefilter_tapset = st.spread.tapset_decision;
-    const pf_enabled = nb_available_bytes > 12 * ci and !hybrid and !silence and !st.disable_pf and st.complexity >= 5;
-    const pf = runPrefilter(st, n, prefilter_tapset, pf_enabled, nb_available_bytes);
+    const pf_enabled = nb_available_bytes > 12 * ci and !hybrid and !silence and tell + 16 <= total_bits and !st.disable_pf;
+    const pf = runPrefilter(st, n, prefilter_tapset, pf_enabled, found.tf_estimate, nb_available_bytes, tone);
     // A strong pitch that jumps, in a frame that is tonal or not known.
     const pitch_index_f: f32 = @floatFromInt(pf.pitch_index);
     const prev_period: f32 = @floatFromInt(st.prefilter_period);
@@ -511,16 +591,6 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     }
 
     // Short blocks for an attack.
-    var transient = false;
-    var short_blocks = false;
-    var found: analysis.Transient = .{ .transient = false, .tf_estimate = 0, .tf_chan = 0 };
-    if (st.complexity >= 1) {
-        // A hybrid frame of few bytes keeps a fricative's level steady,
-        // a vowel's attack still short.
-        const allow_weak = hybrid and effective_bytes < 15 and st.silk_info.signal_type != 2;
-        found = analysis.transientAnalysis(&w.in, stride, cc, &w.transient, allow_weak);
-        transient = found.transient;
-    }
     var tf_estimate = found.tf_estimate;
     var tf_chan = found.tf_chan;
     var transient_got_disabled = false;
@@ -589,10 +659,11 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var importance: [nb]i32 = undefined;
     var spread_weight: [nb]i32 = undefined;
     const leak: ?*const [analysis.leak_bands]u8 = if (st.analysis.valid) &st.analysis.leak_boost else null;
-    const dyn = analysis.dynalloc(&band_log_e, &band_log_e2, &st.old_band_e, start, end, c_stream, &offsets, 16, transient, st.vbr, st.constrained_vbr, lm, effective_bytes, &importance, &spread_weight, leak);
+    const dyn = analysis.dynalloc(&band_log_e, &band_log_e2, &st.old_band_e, start, end, c_stream, &offsets, 16, transient, st.vbr, st.constrained_vbr, lm, effective_bytes, &importance, &spread_weight, leak, tone);
     var tf_res: [nb]i32 = undefined;
     var tf_select: u32 = 0;
-    if (effective_bytes >= 15 * ci and !hybrid and st.complexity >= 2) {
+    // Not for a tone, whose resolution stays as the blocks have it.
+    if (effective_bytes >= 15 * ci and !hybrid and st.complexity >= 2 and tone.toneishness < 0.98) {
         const lambda = @max(80, @divTrunc(20480, effective_bytes) + 2);
         tf_select = analysis.tfAnalysis(eff_end, transient, &tf_res, lambda, &w.x, n, lm, tf_estimate, tf_chan, &importance, &w.tf);
         for (eff_end..end) |i| tf_res[i] = tf_res[eff_end - 1];
@@ -637,6 +708,9 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
             st.spread_decision = analysis.spreadingDecision(&w.x, &st.spread, st.spread_decision, pf.on and !short_blocks, eff_end, c_stream, @intCast(m), &spread_weight);
         }
         enc.icdf(st.spread_decision, &tables.spread_icdf, 5);
+    } else {
+        // What the decoder takes when there is no room to say.
+        st.spread_decision = pvq.spread_normal;
     }
 
     // The boosts written.

@@ -18,6 +18,11 @@
 //! from 24 kbit/s, CELT above, and CELT for voice in packets of 5 ms and
 //! for the least delay; silence is decoded as silence.
 //!
+//! **Tones**: a sine of 100 Hz to 15 kHz, alone and in two channels,
+//! taken for a pure tone, its frequency found to within a
+//! ten-thousandth; noise not. The sweep at 48 kbit/s in CBR, from
+//! complexity 0 up, back at 26 dB or more.
+//!
 //! **SILK and hybrid**: a vowel coded as voice at each internal rate (8,
 //! 12 and 16 kHz), in packets of 10, 20, 40 and 60 ms, VBR and CBR, one
 //! channel and two - mid and side, or mixed into one at the lowest rates
@@ -56,6 +61,7 @@ const suite = @import("audiocodec.zig");
 const encode_tests = @import("encode.zig");
 const analysis_tests = @import("opus_analysis.zig");
 const encoder = @import("../opus/encode/encoder.zig");
+const celt_analysis = @import("../opus/encode/analysis.zig");
 const decoder = @import("../opus/decoder.zig");
 const silk_frame = @import("../opus/silk_frame.zig");
 const range = @import("../opus/range.zig");
@@ -317,6 +323,47 @@ test "the signals at 20 ms: each back at its SNR, silence as silence, attacks in
         }
         // A click every 0.1 s: each in a frame of short blocks.
         if (case.signal == .clicks) try testing.expect(run.transients >= 9);
+    }
+}
+
+test "a sine from 100 Hz to 15 kHz is a pure tone at its frequency, noise is none" {
+    // A 20 ms frame and the overlap before it.
+    const len = 960 + 120;
+    var x: [len]f32 = undefined;
+    var scratch: [len]f32 = undefined;
+    for ([_]f64{ 100, 440, 1000, 5000, 15000 }) |hertz| {
+        const step = 2.0 * std.math.pi * hertz / 48000.0;
+        for (0..len) |i| x[i] = @floatCast(8000.0 * @sin(step * @as(f64, @floatFromInt(i)) + 0.4));
+        const tone = celt_analysis.toneDetect(&x, 1, len, &scratch);
+        try testing.expect(tone.toneishness > 0.99);
+        try testing.expect(@abs(tone.freq - step) < 1e-4 * step);
+    }
+    // The same tone a little later on the right: the two together.
+    var pair: [2 * len]f32 = undefined;
+    const step = 2.0 * std.math.pi * 2000.0 / 48000.0;
+    for (0..len) |i| {
+        const at: f64 = @floatFromInt(i);
+        pair[i] = @floatCast(8000.0 * @sin(step * at));
+        pair[len + i] = @floatCast(5000.0 * @sin(step * at - 0.3));
+    }
+    const both = celt_analysis.toneDetect(&pair, 2, len, &scratch);
+    try testing.expect(both.toneishness > 0.99);
+    try testing.expect(@abs(both.freq - step) < 1e-4 * step);
+    var seed: u32 = 0x5EED;
+    for (0..len) |i| {
+        seed = seed *% 1664525 +% 1013904223;
+        x[i] = @floatFromInt(@as(i32, @bitCast(seed)) >> 18);
+    }
+    try testing.expect(celt_analysis.toneDetect(&x, 1, len, &scratch).toneishness < 0.98);
+}
+
+test "a pure tone at 48 kbit/s in CBR: the sweep back at 26 dB from complexity 0 up" {
+    const samples = try encode_tests.make(.sweep, 48000, 1, 48000);
+    defer allocator.free(samples);
+    for ([_]u32{ 0, 3, 5 }) |complexity| {
+        const run = try roundTrip(samples, .{ .channels = 1, .packet_size = 960, .bitrate = 48000, .rate_control = ac.ACRATE_CBR, .complexity = complexity, .application = ac.ACAPP_AUDIO });
+        try testing.expectEqual(run.packets, run.modes[2]);
+        try testing.expect(run.snr >= 26);
     }
 }
 

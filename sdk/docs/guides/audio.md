@@ -967,8 +967,12 @@ band's shape is a vector of pulses (PVQ), spread wider for noise than
 for tones.
 A pitched sound has its period filtered out before it is coded and put
 back after it is decoded, so the bits go to what the pitch does not
-say. Two channels are coded as middle and side, as left and right where
-they have little in common, and above a band the rate decides as one
+say; a filter that makes the frame larger, or in stereo helps neither
+channel clearly, is not used. A pure tone - a sine, a sweep - is
+recognised as one: a whole number of its cycles is the period filtered,
+it keeps its resolution in time, the band it is in is given more bits,
+and a low one is not taken for an attack. Two channels are coded as
+middle and side, as left and right where they have little in common, and above a band the rate decides as one
 channel, each side at its own energy. Short blocks that come out silent
 are filled with noise at their energy rather than left as holes.
 
@@ -988,7 +992,8 @@ narrower band and one channel up to higher rates;
 frames. The complexity trades time for quality: from 1 attacks are
 found, from 2 each band's resolution in time is chosen, from 3 its
 spreading, from 4 the energies are coded both ways, from 5 the pitch is
-filtered, from 7 the sound is analysed first, from 8 the bands of
+searched for and filtered - a pure tone's at any complexity -, from 7
+the sound is analysed first, from 8 the bands of
 short blocks are measured in a long transform too and the stereo angle
 is chosen by trying it.
 
