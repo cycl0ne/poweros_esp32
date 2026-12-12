@@ -199,6 +199,15 @@ pub const ACA_Complexity = ACA_Dummy + 0x14;
 /// `ACAPP_AUDIO`, the default - music and any sound - `ACAPP_VOICE` or
 /// `ACAPP_LOWDELAY`.
 pub const ACA_Application = ACA_Dummy + 0x15;
+/// `u32`: the highest frequency the coded sound may reach, in hertz,
+/// where the kind has a choice (SINCE 1.23); 0, the default, as high as
+/// the rate and the sound call for; below 1000 or above 384000 refused.
+/// Opus codes up to 4000 as narrowband, up to 6000 as medium band, 8000
+/// as wideband, 12000 as superwideband and above that fullband: the band
+/// chosen is the narrowest that reaches the value, and the encoder
+/// chooses below it as it would without. A packet in CELT, which has no
+/// medium band, is wideband where medium band is asked for.
+pub const ACA_Bandwidth = ACA_Dummy + 0x16;
 
 /// `ACA_RateControl`: each packet takes what its sound needs, the
 /// average held to the bit rate.
@@ -213,7 +222,8 @@ pub const ACRATE_CBR: u32 = 2;
 /// `ACA_Application`: music, and any sound.
 pub const ACAPP_AUDIO: u32 = 0;
 /// `ACA_Application`: speech - coded by the kind's speech mode where it
-/// has one (Opus's SILK, at low rates), what is below 60 Hz left out,
+/// has one (Opus's SILK, and hybrid above its rates, up to some 64
+/// kbit/s unless the encoder hears music), what is below 60 Hz left out,
 /// and a narrower band and one channel kept up to higher rates, for the
 /// bits to go to the voice.
 pub const ACAPP_VOICE: u32 = 1;

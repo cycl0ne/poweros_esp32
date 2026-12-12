@@ -160,6 +160,7 @@ test {
     _ = @import("libs/audiocodec/tests/encode.zig");
     _ = @import("libs/audiocodec/tests/resample.zig");
     _ = @import("libs/audiocodec/tests/opus_encode.zig");
+    _ = @import("libs/audiocodec/tests/opus_analysis.zig");
     _ = @import("libs/media/tests/media.zig");
     _ = @import("libs/videoparse/tests/videoparse.zig");
     _ = @import("libs/codecs/h264/tests/clip.zig");

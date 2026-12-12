@@ -101,8 +101,10 @@ pub fn codecBit(codec: u32) u32 {
 /// `application`), the frames taken (`ACodecEncoder.taken`) and a rate of
 /// the module's own (`ACodecEncoder.info.rate`); 6 since audiocodec 1.22,
 /// which added compression.library to the libraries
-/// (`ACodecLibs.compression_base`).
-pub const ACODEC_LAYOUT: u32 = 6;
+/// (`ACodecLibs.compression_base`); 7 since audiocodec 1.23, which added
+/// the highest frequency coded (`ACodecEncoder.bandwidth`, after
+/// `application`).
+pub const ACODEC_LAYOUT: u32 = 7;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -276,6 +278,10 @@ pub const ACodecEncoder = extern struct {
     frame_duration: u32,
     complexity: i32,
     application: u32,
+    /// The highest frequency the coded sound may reach, in hertz, where
+    /// the kind has a choice - 0 for as high as the module chooses
+    /// (SINCE layout 7).
+    bandwidth: u32,
     /// What the module makes, filled in by OpenACodecEncoder: `info.config`
     /// points at `config`. A module that codes at a rate of its own sets
     /// `info.rate` to it, whatever `rate` asks (SINCE layout 5): the

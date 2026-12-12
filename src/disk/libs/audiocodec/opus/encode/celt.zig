@@ -37,6 +37,22 @@
 //! (`channels`) and codes the stream's (`stream_channels`), which the
 //! Opus layer may make one at low rates: the two then are averaged after
 //! the transform.
+//!
+//! **What the signal analysis found** (`analysis`, when valid) moves the
+//! bits: a tonal frame gets more in VBR and an inactive one fewer, a
+//! jump of the pitch more; the pre-filter's gain is held to the pitch's
+//! share of the frame; the trim leans to where the tonality rises; bands
+//! that leak are boosted; and the bands coded reach no further than the
+//! sound does, at the rate's least.
+//!
+//! **In a hybrid packet** (`start` 17) the frame follows SILK's in the
+//! same range coder (`encodeWith`): only the bands from 8 kHz up, no
+//! pre-filter, no time-frequency analysis - at the fewest bytes a mild
+//! attack is taken in a long block with its time resolution raised, and
+//! the spreading is aggressive but for an attack - and in VBR a target of
+//! its own: the rate less a smaller overhead, more for a tonal frame
+//! (SILK's quantisation offset says which) and for an attack, and room
+//! kept for the redundancy a change of mode may need.
 
 const tables = @import("../celt_tables.zig");
 const RangeEncoder = @import("../range.zig").RangeEncoder;
@@ -48,6 +64,7 @@ const pitch = @import("../pitch.zig");
 const celt = @import("../celt.zig");
 const analysis = @import("analysis.zig");
 const energy = @import("energy.zig");
+const tonality = @import("tonality.zig");
 
 const nb = tables.bands;
 const e = &tables.e_bands;
@@ -59,6 +76,14 @@ const max_frame = 960;
 
 /// A bit rate that is no limit: the frame fills the bytes it is given.
 pub const bitrate_max: i32 = -1;
+
+/// What SILK said of the frame a hybrid packet's CELT part follows.
+pub const SilkInfo = struct {
+    /// 0 inactive, 1 unvoiced, 2 voiced.
+    signal_type: i32 = 0,
+    /// The quantisation offset (Q10): under 100 for a tonal frame.
+    offset: i32 = 0,
+};
 
 /// Where intensity stereo starts, by the bit rate in kbit/s, and the
 /// hysteresis around each step.
@@ -90,8 +115,14 @@ pub const CeltEncoder = struct {
     stream_channels: u32,
     /// 0 to 10: what is tried. See the file's notes.
     complexity: u32,
-    /// The band coded last: 21 for the full band, fewer for a narrower.
+    /// The first band coded - 17 in a hybrid packet, 0 else - and the
+    /// last: 21 for the full band, fewer for a narrower.
+    start: u32,
     end: u32,
+    /// No pre-filter, and the energies coded intra: a frame that must not
+    /// lean on the one before.
+    disable_pf: bool,
+    force_intra: bool,
     vbr: bool,
     constrained_vbr: bool,
     /// Bits a second, or `bitrate_max`.
@@ -122,6 +153,10 @@ pub const CeltEncoder = struct {
     prefilter_mem: [2][max_period]f32,
     old_band_e: [2 * nb]f32,
     energy_error: [2 * nb]f32,
+    /// What the signal analysis and SILK found of the frame coded next;
+    /// a reset forgets them.
+    analysis: tonality.Info,
+    silk_info: SilkInfo,
     work: Work,
 
     /// An encoder of `channels` channels, as a stream begins.
@@ -129,7 +164,10 @@ pub const CeltEncoder = struct {
         st.channels = channels;
         st.stream_channels = channels;
         st.complexity = complexity;
+        st.start = 0;
         st.end = nb;
+        st.disable_pf = false;
+        st.force_intra = false;
         st.vbr = false;
         st.constrained_vbr = true;
         st.bitrate = bitrate_max;
@@ -160,13 +198,22 @@ pub const CeltEncoder = struct {
         st.prefilter_mem = @splat(@splat(0));
         st.old_band_e = @splat(0);
         st.energy_error = @splat(0);
+        st.analysis = .{};
+        st.silk_info = .{};
     }
 
     /// `frame_size` samples of each channel (interleaved, at 16-bit
     /// scale) coded into `out`, at most `room` bytes of it (2 to 1275):
     /// the bytes written.
     pub fn encode(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8, room: u32) u32 {
-        return encodeFrame(st, pcm, frame_size, out, room);
+        return encodeFrame(st, pcm, frame_size, out, room, null);
+    }
+
+    /// The same frame coded after what `enc` holds already - a hybrid
+    /// packet's SILK part - the packet `room` bytes at most, `enc` finished:
+    /// the bytes the packet came to.
+    pub fn encodeWith(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, enc: *RangeEncoder, room: u32) u32 {
+        return encodeFrame(st, pcm, frame_size, enc.buf, room, enc);
     }
 };
 
@@ -222,6 +269,8 @@ fn runPrefilter(st: *CeltEncoder, n: usize, tapset: u32, enabled: bool, availabl
         if (pitch_index > max_period - 2) pitch_index = max_period - 2;
         gain *= 0.7;
     }
+    // No more than the pitch's share of the frame.
+    if (st.analysis.valid) gain *= st.analysis.max_pitch_ratio;
     // The threshold, raised for a period that jumps and for few bytes,
     // lowered while the filter was strong.
     var threshold: f32 = 0.2;
@@ -313,12 +362,15 @@ fn normalise(freq: [*]const f32, x: [*]f32, band_e: *const [2 * nb]f32, end: u32
 
 /// The VBR target, in eighths of a bit for the frame: `base_target` moved
 /// by what the frame holds.
-fn computeVbr(st: *const CeltEncoder, base_target: i32, lm: u32, bitrate: i32, c_stream: u32, tot_boost: i32, tf_estimate: f32, max_depth: f32, temporal_vbr: f32) i32 {
+fn computeVbr(st: *const CeltEncoder, base_target: i32, lm: u32, bitrate: i32, c_stream: u32, tot_boost: i32, tf_estimate: f32, pitch_change: bool, max_depth: f32, temporal_vbr: f32) i32 {
     const lms: u5 = @intCast(lm);
     const coded_bands = if (st.last_coded_bands != 0) st.last_coded_bands else nb;
     var coded_bins: i32 = @as(i32, e[coded_bands]) << lms;
     if (c_stream == 2) coded_bins += @as(i32, e[@min(st.intensity, coded_bands)]) << lms;
+    const coded_bits: f32 = @floatFromInt(coded_bins << bitres);
     var target = base_target;
+    // Fewer for a frame with little going on.
+    if (st.analysis.valid and st.analysis.activity < 0.4) target -= @intFromFloat(coded_bits * (0.4 - st.analysis.activity));
     if (c_stream == 2) {
         // What correlated channels save: up to 80% of the stereo's bits.
         const coded_stereo_bands = @min(st.intensity, coded_bands);
@@ -331,6 +383,14 @@ fn computeVbr(st: *const CeltEncoder, base_target: i32, lm: u32, bitrate: i32, c
     // The boosts, less their average; the attack.
     target += tot_boost - (@as(i32, 19) << lms);
     target += @intFromFloat((tf_estimate - 0.044) * @as(f32, @floatFromInt(target)));
+    // More for a tonal frame, less the average, and for a jump of the
+    // pitch.
+    if (st.analysis.valid) {
+        const tonal = @max(0.0, st.analysis.tonality - 0.15) - 0.12;
+        var tonal_target = target + @as(i32, @intFromFloat(coded_bits * 1.2 * tonal));
+        if (pitch_change) tonal_target += @intFromFloat(coded_bits * 0.8);
+        target = tonal_target;
+    }
     // No more than the depth of the spectrum above its noise floor needs.
     const bins: i32 = @as(i32, e[nb - 2]) << lms;
     var floor_depth: i32 = @intFromFloat(@as(f32, @floatFromInt(@as(i32, @intCast(c_stream)) * bins << bitres)) * max_depth);
@@ -346,12 +406,13 @@ fn computeVbr(st: *const CeltEncoder, base_target: i32, lm: u32, bitrate: i32, c
     return @min(2 * base_target, target);
 }
 
-fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8, room_in: u32) u32 {
+fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8, room_in: u32, given: ?*RangeEncoder) u32 {
     const w = &st.work;
     const cc = st.channels;
     const c_stream = st.stream_channels;
     const ci: i32 = @intCast(c_stream);
-    const start: u32 = 0;
+    const start = st.start;
+    const hybrid = start != 0;
     const end = st.end;
     const eff_end = end;
     var lm: u32 = 0;
@@ -362,9 +423,16 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     const stride = n + overlap;
 
     var nb_compressed_bytes: i32 = @intCast(@min(room_in, 1275));
-    var enc = RangeEncoder.init(out, @intCast(nb_compressed_bytes));
+    // What the packet holds already: SILK's part of a hybrid one.
+    var own: RangeEncoder = undefined;
     var tell: i32 = 1;
-    const nb_filled_bytes: i32 = 0;
+    var tell0_frac: i32 = 1;
+    var nb_filled_bytes: i32 = 0;
+    if (given) |coder| {
+        tell0_frac = @intCast(coder.tellFrac());
+        tell = coder.tell();
+        nb_filled_bytes = (tell + 4) >> 3;
+    }
     var nb_available_bytes = nb_compressed_bytes - nb_filled_bytes;
     var vbr_rate: i32 = 0;
     var effective_bytes: i32 = undefined;
@@ -374,13 +442,16 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
         effective_bytes = vbr_rate >> (3 + bitres);
     } else {
         if (st.bitrate != bitrate_max) {
-            const bits_wanted: i64 = @as(i64, st.bitrate) * frame_size;
+            var bits_wanted: i64 = @as(i64, st.bitrate) * frame_size;
+            if (tell > 1) bits_wanted += @as(i64, tell) * 48000;
             const wanted: i32 = @intCast(@divTrunc(bits_wanted + 4 * 48000, 8 * 48000));
             nb_compressed_bytes = @max(2, @min(nb_compressed_bytes, wanted));
-            enc.shrink(@intCast(nb_compressed_bytes));
+            if (given) |coder| coder.shrink(@intCast(nb_compressed_bytes));
         }
         effective_bytes = nb_compressed_bytes - nb_filled_bytes;
     }
+    if (given == null) own = RangeEncoder.init(out, @intCast(nb_compressed_bytes));
+    const enc: *RangeEncoder = given orelse &own;
     const overhead: i32 = (40 * ci + 20) * ((@as(i32, 400) >> lms) - 50);
     var equiv_rate: i32 = ((nb_compressed_bytes * 8 * 50) << @intCast(3 - lm)) - overhead;
     if (st.bitrate != bitrate_max) equiv_rate = @min(equiv_rate, st.bitrate - overhead);
@@ -401,8 +472,9 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var sample_max = @max(st.overlap_max, maxAbs(pcm, c_stream * (n - overlap)));
     st.overlap_max = maxAbs(pcm + c_stream * (n - overlap), c_stream * overlap);
     sample_max = @max(sample_max, st.overlap_max);
-    const silence = sample_max <= 0.5;
-    enc.bitLogp(silence, 15);
+    // Silence is said only at the start of a packet.
+    var silence = sample_max <= 0.5;
+    if (tell == 1) enc.bitLogp(silence, 15) else silence = false;
     if (silence) {
         if (vbr_rate > 0) {
             nb_compressed_bytes = @min(nb_compressed_bytes, nb_filled_bytes + 2);
@@ -417,12 +489,17 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     }
     for (0..cc) |c| preemphasis(pcm + c, @as([*]f32, &w.in) + c * stride + overlap, n, cc, &st.preemph_mem[c]);
 
-    // The pitch pre-filter.
+    // The pitch pre-filter, not in a hybrid packet.
     const prefilter_tapset = st.spread.tapset_decision;
-    const pf_enabled = nb_available_bytes > 12 * ci and !silence and st.complexity >= 5;
+    const pf_enabled = nb_available_bytes > 12 * ci and !hybrid and !silence and !st.disable_pf and st.complexity >= 5;
     const pf = runPrefilter(st, n, prefilter_tapset, pf_enabled, nb_available_bytes);
+    // A strong pitch that jumps, in a frame that is tonal or not known.
+    const pitch_index_f: f32 = @floatFromInt(pf.pitch_index);
+    const prev_period: f32 = @floatFromInt(st.prefilter_period);
+    const pitch_change = (pf.gain > 0.4 or st.prefilter_gain > 0.4) and (!st.analysis.valid or st.analysis.tonality > 0.3) and
+        (pitch_index_f > 1.26 * prev_period or pitch_index_f < 0.79 * prev_period);
     if (!pf.on) {
-        if (tell + 16 <= total_bits) enc.bitLogp(false, 1);
+        if (!hybrid and tell + 16 <= total_bits) enc.bitLogp(false, 1);
     } else {
         enc.bitLogp(true, 1);
         const index: u32 = @intCast(pf.pitch_index + 1);
@@ -438,7 +515,10 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var short_blocks = false;
     var found: analysis.Transient = .{ .transient = false, .tf_estimate = 0, .tf_chan = 0 };
     if (st.complexity >= 1) {
-        found = analysis.transientAnalysis(&w.in, stride, cc, &w.transient);
+        // A hybrid frame of few bytes keeps a fricative's level steady,
+        // a vowel's attack still short.
+        const allow_weak = hybrid and effective_bytes < 15 and st.silk_info.signal_type != 2;
+        found = analysis.transientAnalysis(&w.in, stride, cc, &w.transient, allow_weak);
         transient = found.transient;
     }
     var tf_estimate = found.tf_estimate;
@@ -486,7 +566,7 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     if (!second_mdct) band_log_e2 = band_log_e;
 
     // An attack the time signal hid.
-    if (lm > 0 and enc.tell() + 3 <= total_bits and !transient and st.complexity >= 5) {
+    if (lm > 0 and enc.tell() + 3 <= total_bits and !transient and st.complexity >= 5 and !hybrid) {
         if (analysis.patchTransient(&band_log_e, &st.old_band_e, start, end, c_stream)) {
             transient = true;
             short_blocks = true;
@@ -508,13 +588,22 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var offsets: [nb]i32 = undefined;
     var importance: [nb]i32 = undefined;
     var spread_weight: [nb]i32 = undefined;
-    const dyn = analysis.dynalloc(&band_log_e, &band_log_e2, &st.old_band_e, start, end, c_stream, &offsets, 16, transient, st.vbr, st.constrained_vbr, lm, effective_bytes, &importance, &spread_weight);
+    const leak: ?*const [analysis.leak_bands]u8 = if (st.analysis.valid) &st.analysis.leak_boost else null;
+    const dyn = analysis.dynalloc(&band_log_e, &band_log_e2, &st.old_band_e, start, end, c_stream, &offsets, 16, transient, st.vbr, st.constrained_vbr, lm, effective_bytes, &importance, &spread_weight, leak);
     var tf_res: [nb]i32 = undefined;
     var tf_select: u32 = 0;
-    if (effective_bytes >= 15 * ci and st.complexity >= 2) {
+    if (effective_bytes >= 15 * ci and !hybrid and st.complexity >= 2) {
         const lambda = @max(80, @divTrunc(20480, effective_bytes) + 2);
         tf_select = analysis.tfAnalysis(eff_end, transient, &tf_res, lambda, &w.x, n, lm, tf_estimate, tf_chan, &importance, &w.tf);
         for (eff_end..end) |i| tf_res[i] = tf_res[eff_end - 1];
+    } else if (hybrid and found.weak) {
+        // A mild attack in a long block, its time resolution raised.
+        for (0..end) |i| tf_res[i] = 1;
+        tf_select = 0;
+    } else if (hybrid and effective_bytes < 15 and st.silk_info.signal_type != 2) {
+        // 5 ms rather than 2.5 at the fewest bytes.
+        for (0..end) |i| tf_res[i] = 0;
+        tf_select = @intFromBool(transient);
     } else {
         for (0..end) |i| tf_res[i] = @intFromBool(transient);
         tf_select = 0;
@@ -529,12 +618,20 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
             if (@abs(band_log_e[at] - st.old_band_e[at]) < 2.0) band_log_e[at] -= 0.25 * st.energy_error[at];
         }
     }
-    energy.coarse(start, end, eff_end, &band_log_e, &st.old_band_e, total_bits, &err, &enc, c_stream, lm, nb_available_bytes, st.complexity >= 4, &st.coarse, &w.coarse);
+    energy.coarse(start, end, eff_end, &band_log_e, &st.old_band_e, total_bits, &err, enc, c_stream, lm, nb_available_bytes, st.complexity >= 4, st.force_intra, &st.coarse, &w.coarse);
 
-    analysis.tfEncode(start, end, transient, &tf_res, lm, tf_select, &enc);
+    analysis.tfEncode(start, end, transient, &tf_res, lm, tf_select, enc);
 
     if (enc.tell() + 4 <= total_bits) {
-        if (short_blocks or st.complexity < 3 or nb_available_bytes < 10 * ci) {
+        if (hybrid) {
+            if (st.complexity == 0) {
+                st.spread_decision = pvq.spread_none;
+            } else if (transient) {
+                st.spread_decision = pvq.spread_normal;
+            } else {
+                st.spread_decision = pvq.spread_aggressive;
+            }
+        } else if (short_blocks or st.complexity < 3 or nb_available_bytes < 10 * ci) {
             st.spread_decision = if (st.complexity == 0) pvq.spread_none else pvq.spread_normal;
         } else {
             st.spread_decision = analysis.spreadingDecision(&w.x, &st.spread, st.spread_decision, pf.on and !short_blocks, eff_end, c_stream, @intCast(m), &spread_weight);
@@ -580,7 +677,12 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
 
     var alloc_trim: u32 = 5;
     if (tell_frac + (6 << bitres) <= total_bits - total_boost) {
-        alloc_trim = analysis.allocTrim(&w.x, &band_log_e, end, lm, c_stream, n, &st.stereo_saving, tf_estimate, st.intensity, equiv_rate);
+        if (start > 0) {
+            st.stereo_saving = 0;
+        } else {
+            const slope: ?f32 = if (st.analysis.valid) st.analysis.tonality_slope else null;
+            alloc_trim = analysis.allocTrim(&w.x, &band_log_e, end, lm, c_stream, n, &st.stereo_saving, tf_estimate, st.intensity, equiv_rate, slope);
+        }
         enc.icdf(alloc_trim, &tables.trim_icdf, 7);
         tell_frac = @intCast(enc.tellFrac());
     }
@@ -589,13 +691,27 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
         const lm_diff: u5 = @intCast(tables.max_lm - lm);
         // No more than 510 kbit/s, which is what the allocation can use.
         nb_compressed_bytes = @min(nb_compressed_bytes, @as(i32, 1275) >> @intCast(3 - lm));
-        var base_target: i32 = vbr_rate - ((40 * ci + 20) << bitres);
+        var base_target: i32 = if (hybrid) @max(0, vbr_rate - ((9 * ci + 4) << bitres)) else vbr_rate - ((40 * ci + 20) << bitres);
         if (st.constrained_vbr) base_target += st.vbr_offset >> lm_diff;
-        var target = computeVbr(st, base_target, lm, equiv_rate, c_stream, dyn.tot_boost, tf_estimate, dyn.max_depth, temporal_vbr);
+        var target: i32 = undefined;
+        if (!hybrid) {
+            target = computeVbr(st, base_target, lm, equiv_rate, c_stream, dyn.tot_boost, tf_estimate, pitch_change, dyn.max_depth, temporal_vbr);
+        } else {
+            // More for a tonal frame than for a noisy one, more for an
+            // attack - at least enough for the lowest two bands to fold.
+            target = base_target;
+            const step: u5 = @intCast(3 - lm);
+            if (st.silk_info.offset < 100) target += @as(i32, 12 << bitres) >> step;
+            if (st.silk_info.offset > 100) target -= @as(i32, 18 << bitres) >> step;
+            target += @intFromFloat((tf_estimate - 0.25) * (50 << bitres));
+            if (tf_estimate > 0.7) target = @max(target, 50 << bitres);
+        }
         target += tell_frac;
         // Two bytes beyond what is spent, so the decoder's guards do not
-        // trip.
-        const min_allowed = ((tell_frac + total_boost + (1 << (bitres + 3)) - 1) >> (bitres + 3)) + 2;
+        // trip; in a hybrid packet the 37 bits that say a redundant frame
+        // too.
+        var min_allowed = ((tell_frac + total_boost + (1 << (bitres + 3)) - 1) >> (bitres + 3)) + 2;
+        if (hybrid) min_allowed = @max(min_allowed, (tell0_frac + (37 << bitres) + total_boost + (1 << (bitres + 3)) - 1) >> (bitres + 3));
         nb_available_bytes = (target + (1 << (bitres + 2))) >> (bitres + 3);
         nb_available_bytes = @max(min_allowed, nb_available_bytes);
         nb_available_bytes = @min(nb_compressed_bytes, nb_available_bytes);
@@ -632,10 +748,16 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     var bits: i32 = ((nb_compressed_bytes * 8) << bitres) - @as(i32, @intCast(enc.tellFrac())) - 1;
     const anti_collapse_rsv: i32 = if (transient and lm >= 2 and bits >= (@as(i32, @intCast(lm)) + 2) << bitres) 1 << bitres else 0;
     bits -= anti_collapse_rsv;
+    // No further than the sound reaches, at the rate's least.
+    var signal_bandwidth: u32 = end - 1;
+    if (st.analysis.valid) {
+        const least: u32 = if (equiv_rate < 32000 * ci) 13 else if (equiv_rate < 48000 * ci) 16 else if (equiv_rate < 60000 * ci) 18 else if (equiv_rate < 80000 * ci) 19 else 20;
+        signal_bandwidth = @max(st.analysis.bandwidth, least);
+    }
     var allocation: alloc.Allocation = undefined;
-    alloc.compute(start, end, &offsets, &cap, @intCast(alloc_trim), bits, c_stream, lm, &enc, .{
+    alloc.compute(start, end, &offsets, &cap, @intCast(alloc_trim), bits, c_stream, lm, enc, .{
         .prev = st.last_coded_bands,
-        .signal_bandwidth = end - 1,
+        .signal_bandwidth = signal_bandwidth,
         .intensity = st.intensity,
         .dual_stereo = dual_stereo,
     }, &allocation);
@@ -646,7 +768,7 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
         st.last_coded_bands = allocation.coded_bands;
     }
 
-    energy.fine(start, end, &st.old_band_e, &err, &allocation.fine_bits, &enc, c_stream);
+    energy.fine(start, end, &st.old_band_e, &err, &allocation.fine_bits, enc, c_stream);
 
     // The shapes.
     var collapse_masks: [2 * nb]u8 = undefined;
@@ -667,10 +789,10 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
         .band_e = &band_e,
         .theta_rdo = c_stream == 2 and !allocation.dual_stereo and st.complexity >= 8,
     };
-    bands.encodeAll(&frame, &w.x, if (c_stream == 2) @as([*]f32, &w.x) + n else null, &collapse_masks, &w.bands, &enc, &st.rng);
+    bands.encodeAll(&frame, &w.x, if (c_stream == 2) @as([*]f32, &w.x) + n else null, &collapse_masks, &w.bands, enc, &st.rng);
 
     if (anti_collapse_rsv > 0) enc.bits(@intFromBool(st.consec_transient < 2), 1);
-    energy.finalise(start, end, &st.old_band_e, &err, &allocation.fine_bits, &allocation.fine_priority, nb_compressed_bytes * 8 - enc.tell(), &enc, c_stream);
+    energy.finalise(start, end, &st.old_band_e, &err, &allocation.fine_bits, &allocation.fine_priority, nb_compressed_bytes * 8 - enc.tell(), enc, c_stream);
     st.energy_error = @splat(0);
     for (0..c_stream) |c| {
         for (start..end) |i| st.energy_error[i + c * nb] = @max(-0.5, @min(0.5, err[i + c * nb]));
@@ -684,6 +806,7 @@ fn encodeFrame(st: *CeltEncoder, pcm: [*]const f32, frame_size: u32, out: [*]u8,
     st.prefilter_tapset = prefilter_tapset;
     if (cc == 2 and c_stream == 1) @memcpy(st.old_band_e[nb..], st.old_band_e[0..nb]);
     for (0..cc) |c| {
+        for (0..start) |i| st.old_band_e[c * nb + i] = 0;
         for (end..nb) |i| st.old_band_e[c * nb + i] = 0;
     }
     if (transient or transient_got_disabled) {

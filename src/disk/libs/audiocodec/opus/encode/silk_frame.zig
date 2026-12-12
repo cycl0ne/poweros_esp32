@@ -24,6 +24,12 @@
 //! **What a channel keeps** from frame to frame: the input before the
 //! frame, the quantiser's state, the NLSFs, the pitch lag and the gains
 //! the next frame's are coded against, and the VAD's noise levels.
+//!
+//! **A change of internal rate** is eased by a low-pass whose cutoff
+//! moves over 5.12 s (`LpState`): before a step down the band above the
+//! lower rate fades out, after a step up the new band fades in. A frame
+//! taken in to fill the history (`prefill`) is only moved through it,
+//! nothing analysed or written.
 
 const fix = @import("../silk_fix.zig");
 const tables = @import("../silk_tables.zig");
@@ -49,7 +55,37 @@ const la_pitch_max = la_pitch_ms * 16;
 const ltp_mem_ms = 20;
 const find_pitch_lpc_win_max = (20 + 2 * la_pitch_ms) * 16;
 /// The speech activity (Q8) below which a frame counts as inactive.
-const activity_threshold_q8 = 13;
+pub const activity_threshold_q8 = 13;
+/// The frames over which the low-pass of a change of rate moves, and the
+/// five filters it moves between (elliptic, from wide open to the lower
+/// rate's band; Q28).
+pub const transition_frames = 256;
+const transition_lp_b_q28 = [5][3]i32{
+    .{ 250767114, 501534038, 250767114 },
+    .{ 209867381, 419732057, 209867381 },
+    .{ 170987846, 341967853, 170987846 },
+    .{ 131531482, 263046905, 131531482 },
+    .{ 89306658, 178584282, 89306658 },
+};
+const transition_lp_a_q28 = [5][2]i32{
+    .{ 506393414, 239854379 },
+    .{ 411067935, 169683996 },
+    .{ 306733530, 116694253 },
+    .{ 185807084, 77959395 },
+    .{ 35497197, 57401098 },
+};
+
+/// The low-pass of a change of internal rate.
+pub const LpState = struct {
+    in_lp_state: [2]i32 = @splat(0),
+    /// How far the cutoff has come, 0 (the lower band) to
+    /// `transition_frames` (open).
+    transition_frame_no: i32 = 0,
+    /// 0 off, 1 opening, -2 closing (at twice the pace).
+    mode: i32 = 0,
+    /// The rate before a restart that keeps a change going.
+    saved_fs_khz: u32 = 0,
+};
 /// The most bytes a packet's frames are written into.
 const packet_bytes_max = 1275;
 
@@ -83,8 +119,11 @@ pub const Channel = struct {
     use_cbr: bool = false,
 
     // The input: the frame as it comes (two samples before it), and the
-    // frame with its history and look-ahead.
+    // frame with its history and look-ahead; the low-pass of a change of
+    // rate; whether frames only fill the history.
     resampler: resample.DownResampler = .{},
+    lp: LpState = .{},
+    prefill: bool = false,
     input_buf: [max_frame_length + 2]i16 = @splat(0),
     input_buf_ix: usize = 0,
     x_buf: [2 * max_frame_length + la_shape_max]f32 = @splat(0),
@@ -138,8 +177,59 @@ pub const Channel = struct {
         ch.last_gain_index = 10;
         ch.prev_signal_type = frame.type_no_voice_activity;
         ch.first_frame_after_reset = true;
+        ch.lp.in_lp_state = .{ 0, 0 };
     }
 };
+
+/// The low-pass of a change of rate run over `x` in place, while one is
+/// under way, its cutoff a step further on.
+pub fn lpVariableCutoff(lp: *LpState, x: []i16) void {
+    if (lp.mode == 0) return;
+    var fac_q16: i32 = (transition_frames - lp.transition_frame_no) << 10;
+    const ind: usize = @intCast(fac_q16 >> 16);
+    fac_q16 -= @as(i32, @intCast(ind)) << 16;
+    var b: [3]i32 = undefined;
+    var a: [2]i32 = undefined;
+    if (ind < 4 and fac_q16 > 0) {
+        const lo_b = &transition_lp_b_q28[ind];
+        const hi_b = &transition_lp_b_q28[ind + 1];
+        const lo_a = &transition_lp_a_q28[ind];
+        const hi_a = &transition_lp_a_q28[ind + 1];
+        // Between two filters, from the nearer one.
+        if (fac_q16 < 32768) {
+            for (0..3) |k| b[k] = fix.smlawb(lo_b[k], hi_b[k] - lo_b[k], fac_q16);
+            for (0..2) |k| a[k] = fix.smlawb(lo_a[k], hi_a[k] - lo_a[k], fac_q16);
+        } else {
+            for (0..3) |k| b[k] = fix.smlawb(hi_b[k], hi_b[k] - lo_b[k], fac_q16 - (1 << 16));
+            for (0..2) |k| a[k] = fix.smlawb(hi_a[k], hi_a[k] - lo_a[k], fac_q16 - (1 << 16));
+        }
+    } else {
+        b = transition_lp_b_q28[@min(ind, 4)];
+        a = transition_lp_a_q28[@min(ind, 4)];
+    }
+    lp.transition_frame_no = fix.limit(lp.transition_frame_no + lp.mode, 0, transition_frames);
+    biquad(x, &b, &a, &lp.in_lp_state);
+}
+
+/// A second-order filter in transposed direct form II over `x` in place,
+/// its feedback coefficients split in two for the precision.
+fn biquad(x: []i16, b_q28: *const [3]i32, a_q28: *const [2]i32, s: *[2]i32) void {
+    const a0_l = (-a_q28[0]) & 0x3FFF;
+    const a0_u = (-a_q28[0]) >> 14;
+    const a1_l = (-a_q28[1]) & 0x3FFF;
+    const a1_u = (-a_q28[1]) >> 14;
+    for (x) |*sample| {
+        const in: i32 = sample.*;
+        const out_q14 = fix.lshift(fix.smlawb(s[0], b_q28[0], in), 2);
+        s[0] = s[1] +% fix.rshiftRound(fix.smulwb(out_q14, a0_l), 14);
+        s[0] = fix.smlawb(s[0], out_q14, a0_u);
+        s[0] = fix.smlawb(s[0], b_q28[1], in);
+        s[1] = fix.rshiftRound(fix.smulwb(out_q14, a1_l), 14);
+        s[1] = fix.smlawb(s[1], out_q14, a1_u);
+        s[1] = fix.smlawb(s[1], b_q28[2], in);
+        sample.* = fix.sat16((out_q14 +% ((1 << 14) - 1)) >> 14);
+    }
+}
 
 /// A frame's analysis: what the quantiser and the coders are given.
 pub const Control = struct {
@@ -195,6 +285,13 @@ pub fn setupFs(ch: *Channel, fs_khz: u32, packet_size_ms: u32) void {
             ch.nb_subfr = 4;
             ch.frame_length = 20 * fs_khz;
             ch.pitch_lpc_win_length = (20 + 2 * la_pitch_ms) * fs_khz;
+        }
+        // The contours of the rate the channel has (a new rate sets its
+        // own below).
+        if (ch.fs_khz == 8) {
+            ch.pitch_contour_icdf = if (ch.nb_subfr == 4) &tables.pitch_contour_nb_icdf else &tables.pitch_contour_10_ms_nb_icdf;
+        } else {
+            ch.pitch_contour_icdf = if (ch.nb_subfr == 4) &tables.pitch_contour_icdf else &tables.pitch_contour_10_ms_icdf;
         }
         ch.packet_size_ms = packet_size_ms;
         ch.target_rate_bps = 0;
@@ -310,10 +407,13 @@ pub fn controlSnr(ch: *Channel, target_rate_bps: i32) void {
 }
 
 /// The VAD on the frame: its activity, tilt and bands' quality; an
-/// inactive frame is coded as such.
-pub fn doVad(ch: *Channel) void {
+/// inactive frame is coded as such. `inactive`: the signal analysis
+/// found nothing there, which holds the activity just under the
+/// threshold.
+pub fn doVad(ch: *Channel, inactive: bool) void {
     const found = vad.getSaQ8(&ch.vad, ch.input_buf[1..][0..ch.frame_length], ch.fs_khz);
     ch.speech_activity_q8 = found.speech_activity_q8;
+    if (inactive and ch.speech_activity_q8 >= activity_threshold_q8) ch.speech_activity_q8 = activity_threshold_q8 - 1;
     ch.input_tilt_q15 = found.input_tilt_q15;
     ch.input_quality_bands_q15 = found.input_quality_bands_q15;
     if (ch.speech_activity_q8 < activity_threshold_q8) {
@@ -499,19 +599,8 @@ pub fn encodeFrame(ch: *Channel, enc: *RangeEncoder, cond: frame.CondCoding, max
     const nb_subfr = ch.nb_subfr;
     const frame_length = ch.frame_length;
     const bits_margin: i32 = if (use_cbr) 5 else @divTrunc(max_bits, 4);
-    ch.indices.seed = @intCast(ch.frame_counter & 3);
-    ch.frame_counter +%= 1;
-
-    // The frame after the history, 5 ms of look-ahead in front of it;
-    // a trace of noise keeps silence from being exactly zero.
-    const x_frame = @as([*]f32, &ch.x_buf) + ch.ltp_mem_length;
+    const x_frame = takeFrame(ch);
     const res_pitch_frame = @as([*]f32, &s.res_pitch) + ch.ltp_mem_length;
-    const la = la_shape_ms * ch.fs_khz;
-    for (0..frame_length) |i| x_frame[la + i] = @floatFromInt(ch.input_buf[1 + i]);
-    for (0..8) |i| {
-        const sign: f32 = @floatFromInt(1 - @as(i32, @intCast(i & 2)));
-        x_frame[la + i * (frame_length >> 3)] += sign * 1e-6;
-    }
 
     findPitchLags(ch, ctrl, &s.res_pitch, x_frame, s);
     shape.analyze(ch, ctrl, res_pitch_frame, x_frame);
@@ -653,10 +742,39 @@ pub fn encodeFrame(ch: *Channel, enc: *RangeEncoder, cond: frame.CondCoding, max
         for (0..nb_subfr) |i| ctrl.gains[i] = @as(f32, @floatFromInt(gains_q16[i])) / 65536.0;
     }
 
-    // The history moved on by the frame.
-    const keep = ch.ltp_mem_length + la_shape_ms * ch.fs_khz;
-    for (0..keep) |i| ch.x_buf[i] = ch.x_buf[i + frame_length];
+    moveHistory(ch);
     ch.prev_lag = ctrl.pitch_l[nb_subfr - 1];
     ch.prev_signal_type = ch.indices.signal_type;
     ch.first_frame_after_reset = false;
+}
+
+/// The frame in `ch.input_buf` taken into the history with nothing
+/// analysed or written, as a stream that starts over fills it.
+pub fn prefillFrame(ch: *Channel) void {
+    _ = takeFrame(ch);
+    moveHistory(ch);
+}
+
+/// The frame in `ch.input_buf` - through the low-pass of a change of rate
+/// - put after the history with 5 ms of look-ahead in front of it, a
+/// trace of noise keeping silence from being exactly zero: where it lies.
+fn takeFrame(ch: *Channel) [*]f32 {
+    const frame_length = ch.frame_length;
+    ch.indices.seed = @intCast(ch.frame_counter & 3);
+    ch.frame_counter +%= 1;
+    lpVariableCutoff(&ch.lp, ch.input_buf[1..][0..frame_length]);
+    const x_frame = @as([*]f32, &ch.x_buf) + ch.ltp_mem_length;
+    const la = la_shape_ms * ch.fs_khz;
+    for (0..frame_length) |i| x_frame[la + i] = @floatFromInt(ch.input_buf[1 + i]);
+    for (0..8) |i| {
+        const sign: f32 = @floatFromInt(1 - @as(i32, @intCast(i & 2)));
+        x_frame[la + i * (frame_length >> 3)] += sign * 1e-6;
+    }
+    return x_frame;
+}
+
+/// The history moved on by the frame.
+fn moveHistory(ch: *Channel) void {
+    const keep = ch.ltp_mem_length + la_shape_ms * ch.fs_khz;
+    for (0..keep) |i| ch.x_buf[i] = ch.x_buf[i + ch.frame_length];
 }

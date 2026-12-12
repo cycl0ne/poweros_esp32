@@ -31,16 +31,20 @@
 //! there, an edit or CodecDelay, and a seek moves the track 160 ms early.
 //!
 //! **Encoding** (SINCE 1.3) is `encode/`: CELT frames of 2.5 to 20 ms in
-//! one or two channels at 48 kHz (`encode/celt.zig`) and (SINCE 1.4)
-//! SILK frames of 10 to 60 ms for voice, narrowband to wideband
-//! (`encode/silk.zig`), made packets with their TOC by
-//! `encode/encoder.zig`, whose `dOps` is the head a container keeps. The
-//! encoder shares with the decoder what both sides of the bitstream do
-//! alike - the range coder, the transform, the bands' allocation and
-//! their coding, the pitch search and the comb filter; SILK's tables,
-//! its fixed-point arithmetic, the NLSFs turned into a predictor and
-//! held stable, and the side information, gains and excitation coded
-//! both ways in `silk_frame.zig`.
+//! one or two channels at 48 kHz (`encode/celt.zig`), (SINCE 1.4) SILK
+//! frames of 10 to 60 ms, narrowband to wideband (`encode/silk.zig`),
+//! and (SINCE 1.6) hybrid frames of both in one range coder, SILK's
+//! wideband below CELT's highs. `encode/encoder.zig` chooses each
+//! packet's mode, band and channels by the rate and by what
+//! `encode/tonality.zig` hears in the sound - speech or music, its tones,
+//! its band - codes a redundant CELT frame across each change of mode or
+//! of SILK's rate, and makes the packets with their TOC; its `dOps` is
+//! the head a container keeps. The encoder shares with the decoder what
+//! both sides of the bitstream do alike - the range coder, the transform,
+//! the bands' allocation and their coding, the pitch search and the comb
+//! filter; SILK's tables, its fixed-point arithmetic, the NLSFs turned
+//! into a predictor and held stable, and the side information, gains and
+//! excitation coded both ways in `silk_frame.zig`.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;

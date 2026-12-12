@@ -198,6 +198,17 @@ pub fn forward(in: [*]const f32, out: [*]f32, shift: u2, stride: usize, scratch:
     }
 }
 
+/// The forward FFT of 480 points of `in` into `out`, each value a real
+/// and an imaginary part, scaled by 0.002083333 - 1/480 a unit of the
+/// last place under: the inputs put in the FFT's digit-reversed order on
+/// the way.
+pub fn fft480(in: *const [480][2]f32, out: *[480][2]f32) void {
+    const bitrev = &tables.fft_bitrev[0];
+    const scale: f32 = 0.002083333;
+    for (in, 0..) |value, i| out[bitrev[i]] = .{ scale * value[0], scale * value[1] };
+    fft(@ptrCast(out), 0);
+}
+
 /// The FFT of 480 >> shift points in place, its input digit-reversed.
 fn fft(data: [*]Complex, shift: u2) void {
     const factors = &tables.fft_factors[shift];

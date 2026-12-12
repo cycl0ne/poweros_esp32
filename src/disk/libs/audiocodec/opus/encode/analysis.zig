@@ -37,6 +37,8 @@ const alloc = @import("../celt_alloc.zig");
 const nb = tables.bands;
 const e = &tables.e_bands;
 const bitres = alloc.bitres;
+/// The bands the signal analysis says leak (`dynalloc`'s `leak_boost`).
+pub const leak_bands = 19;
 
 /// The first `i` whose threshold `value` is below, held at `prev` while
 /// within its hysteresis.
@@ -57,6 +59,9 @@ pub const Transient = struct {
     tf_estimate: f32,
     /// The channel with the sharpest attack.
     tf_chan: u32,
+    /// An attack too mild for short blocks at the few bits it has: coded
+    /// in a long block with its time resolution raised instead.
+    weak: bool = false,
 };
 
 /// 6*64/x, trained on real data to minimise the average error.
@@ -73,8 +78,11 @@ const inv_table = [128]u8{
 
 /// Whether the `len` samples of each of `channels` (`len` apart in `in`)
 /// hold an attack that needs short blocks. `tmp` holds `len` floats.
-pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f32) Transient {
-    const forward_decay: f32 = 0.0625;
+/// `allow_weak` (a hybrid frame of few bytes) lets the masking after a
+/// sound decay more slowly and calls a mild attack weak rather than a
+/// transient, so the energy of a fricative does not waver.
+pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f32, allow_weak: bool) Transient {
+    const forward_decay: f32 = if (allow_weak) 0.03125 else 0.0625;
     const len2 = len / 2;
     var mask_metric: i32 = 0;
     var tf_chan: u32 = 0;
@@ -127,11 +135,18 @@ pub fn transientAnalysis(in: [*]const f32, len: usize, channels: u32, tmp: [*]f3
             mask_metric = unmask;
         }
     }
+    var transient = mask_metric > 200;
+    var weak = false;
+    if (allow_weak and transient and mask_metric < 600) {
+        transient = false;
+        weak = true;
+    }
     const tf_max = @max(0, @sqrt(27 * @as(f32, @floatFromInt(mask_metric))) - 42);
     return .{
-        .transient = mask_metric > 200,
+        .transient = transient,
         .tf_estimate = @sqrt(@max(0, 0.0069 * @min(163, tf_max) - 0.139)),
         .tf_chan = tf_chan,
+        .weak = weak,
     };
 }
 
@@ -379,7 +394,7 @@ pub fn spreadingDecision(x: [*]const f32, state: *SpreadState, last_decision: u3
 /// The allocation trim, 0 to 10: lower gives the low bands more. `x` the
 /// normalised spectrum (a channel `n0` long), `stereo_saving` carried
 /// from frame to frame.
-pub fn allocTrim(x: [*]const f32, band_log_e: *const [2 * nb]f32, end: u32, lm: u32, channels: u32, n0: usize, stereo_saving: *f32, tf_estimate: f32, intensity: u32, equiv_rate: i32) u32 {
+pub fn allocTrim(x: [*]const f32, band_log_e: *const [2 * nb]f32, end: u32, lm: u32, channels: u32, n0: usize, stereo_saving: *f32, tf_estimate: f32, intensity: u32, equiv_rate: i32, tonality_slope: ?f32) u32 {
     const lms: u5 = @intCast(lm);
     var trim: f32 = 5.0;
     // Lower at low rates.
@@ -422,6 +437,8 @@ pub fn allocTrim(x: [*]const f32, band_log_e: *const [2 * nb]f32, end: u32, lm: 
     diff /= @floatFromInt(channels * (end - 1));
     trim -= @max(-2.0, @min(2.0, (diff + 1.0) / 6.0));
     trim -= 2 * tf_estimate;
+    // Tonality rising towards the highs wants the bits there.
+    if (tonality_slope) |slope| trim -= @max(-2.0, @min(2.0, 2.0 * (slope + 0.05)));
     const index: i32 = @intFromFloat(@floor(0.5 + trim));
     return @intCast(@max(0, @min(10, index)));
 }
@@ -519,7 +536,7 @@ pub const Dynalloc = struct {
 /// The bands' boosts into `offsets` (in eighths of a band's quanta, as
 /// the bitstream counts them), each band's `importance` for the time-
 /// frequency choice and its `spread_weight` for the spreading.
-pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32, old_band_e: *const [2 * nb]f32, start: u32, end: u32, channels: u32, offsets: *[nb]i32, lsb_depth: i32, transient: bool, vbr: bool, constrained_vbr: bool, lm: u32, effective_bytes: i32, importance: *[nb]i32, spread_weight: *[nb]i32) Dynalloc {
+pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32, old_band_e: *const [2 * nb]f32, start: u32, end: u32, channels: u32, offsets: *[nb]i32, lsb_depth: i32, transient: bool, vbr: bool, constrained_vbr: bool, lm: u32, effective_bytes: i32, importance: *[nb]i32, spread_weight: *[nb]i32, leak_boost: ?*const [leak_bands]u8) Dynalloc {
     var follower: [2 * nb]f32 = undefined;
     var noise_floor: [nb]f32 = undefined;
     var band_log_e3: [nb]f32 = undefined;
@@ -606,6 +623,11 @@ pub fn dynalloc(band_log_e: *const [2 * nb]f32, band_log_e2: *const [2 * nb]f32,
         for (start..end) |i| {
             if (i < 8) follower[i] *= 2;
             if (i >= 12) follower[i] = 0.5 * follower[i];
+        }
+        // The bands the signal analysis finds leaking into their
+        // neighbours, or drowned by them, in 64ths of a step.
+        if (leak_boost) |leak| {
+            for (start..@min(leak_bands, end)) |i| follower[i] += (1.0 / 64.0) * @as(f32, @floatFromInt(leak[i]));
         }
         for (start..end) |i| {
             follower[i] = @min(follower[i], 4.0);

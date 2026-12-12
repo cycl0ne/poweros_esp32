@@ -140,11 +140,12 @@ pub const CoarseScratch = struct {
 
 /// The coarse energies of bands start to end written; `old` becomes the
 /// decoder's, `err` what is left for the fine energies. `two_pass` tries
-/// intra too and keeps the better.
-pub fn coarse(start: u32, end: u32, eff_end: u32, band_log_e: *const [2 * nb]f32, old: *[2 * nb]f32, budget: i32, err: *[2 * nb]f32, enc: *RangeEncoder, channels: u32, lm: u32, available_bytes: i32, two_pass_in: bool, state: *CoarseState, scratch: *CoarseScratch) void {
+/// intra too and keeps the better; `force_intra` codes intra whatever it
+/// costs, for a frame that must not lean on the one before.
+pub fn coarse(start: u32, end: u32, eff_end: u32, band_log_e: *const [2 * nb]f32, old: *[2 * nb]f32, budget: i32, err: *[2 * nb]f32, enc: *RangeEncoder, channels: u32, lm: u32, available_bytes: i32, two_pass_in: bool, force_intra: bool, state: *CoarseState, scratch: *CoarseScratch) void {
     var two_pass = two_pass_in;
     const span: f32 = @floatFromInt(channels * (end - start));
-    var intra = !two_pass and state.delayed_intra > 2 * span and available_bytes > @as(i32, @intCast(channels * (end - start)));
+    var intra = force_intra or (!two_pass and state.delayed_intra > 2 * span and available_bytes > @as(i32, @intCast(channels * (end - start))));
     const new_distortion = lossDistortion(band_log_e, old, start, eff_end, channels);
     const tell = enc.tell();
     if (tell + 3 > budget) {
