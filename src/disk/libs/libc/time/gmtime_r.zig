@@ -23,7 +23,8 @@ const _time = @import("_time.zig");
 ///
 /// RESULT:
 /// `result`. Null, errno EOVERFLOW and `result` as it was, when the year
-/// is none an int holds - a time more than two billion years away.
+/// is none a `tm` holds - `tm_year`, the year less 1900, is an int: a
+/// time more than two billion years away.
 ///
 /// BEHAVIOR:
 /// The calendar is the Gregorian one, counted backwards before it was

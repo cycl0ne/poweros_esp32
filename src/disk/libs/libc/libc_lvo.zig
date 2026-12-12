@@ -474,6 +474,7 @@ pub const calls = struct {
     pub const select = @import("socket/select.zig").select;
     pub const poll = @import("socket/poll.zig").poll;
     pub const libc_ioctl = @import("socket/libc_ioctl.zig").libc_ioctl;
+    pub const getrusage = @import("time/getrusage.zig").getrusage;
 };
 
 /// The files whose call carries its contract, above `pub fn <name>`.
@@ -930,6 +931,7 @@ const contract_files = [_][]const u8{
     @embedFile("socket/select.zig"),
     @embedFile("socket/poll.zig"),
     @embedFile("socket/libc_ioctl.zig"),
+    @embedFile("time/getrusage.zig"),
 };
 
 const call_names = @typeInfo(LVO).@"struct".decls;

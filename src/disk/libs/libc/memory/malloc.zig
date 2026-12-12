@@ -25,13 +25,17 @@ const _errno = @import("../context/_errno.zig");
 /// errno ENOMEM, when there is no memory.
 ///
 /// BEHAVIOR:
-/// The heap is an exec pool the base was opened with: a block comes out
-/// of a puddle of 64 KiB, and one of 16 KiB or more is memory of its own.
+/// The heap is the base's own (`memory/_heap.zig`): a block is cut out
+/// of a region - 64 KiB the first, later ones up to 1 MiB - taken from
+/// an exec pool the base was opened with, and one of 32 KiB or more is
+/// memory of its own. A free block that is long enough is found in a
+/// time that does not grow with the heap: a program may keep hundreds
+/// of thousands of blocks.
 ///
 /// CONTEXT:
-/// - Waits: for the pool's lock while another task uses the heap.
+/// - Waits: for the heap's lock while another task uses the heap.
 /// - Interrupts: no; it allocates.
-/// - Locks: the pool's own, so two tasks may share a base's heap.
+/// - Locks: the heap's own, so two tasks may share a base's heap.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:

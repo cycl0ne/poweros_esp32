@@ -36,6 +36,15 @@
 # The sources are C and assembly (.c, .i, .s, .S); every other file on a
 # line that links is an object or an archive.
 #
+# One thing a linker is told is taken: the stack `main` runs on, which a
+# program in C names by defining `unsigned long __stack_size` (256 KiB
+# when it names none). A project that is built unchanged cannot, so a
+# line that links may say it as GNU's linker has it,
+#
+#     -Wl,-z,stack-size=1048576        (or: -z stack-size=1048576)
+#
+# and the program is linked with that definition.
+#
 # It is installed, with what it needs, by the SDK's build:
 #
 #     cd sdk && zig build cc          (into sdk/zig-out; -p <prefix> elsewhere)
@@ -148,6 +157,7 @@ all=      # every argument kept: the line, when it does not link
 cflags=   # what a source is compiled with
 linked=   # what is linked, in the order given: objects, archives, -L, -l
 sources=  # the sources of a line that links
+stack=    # -z stack-size=: the stack main runs on, in bytes
 count=0
 next=
 for arg in "$@"; do
@@ -162,6 +172,11 @@ for arg in "$@"; do
         link)
             all="$all $q"
             linked="$linked $q"
+            ;;
+        linker)
+            case $arg in
+            stack-size=*) stack=${arg#stack-size=} ;;
+            esac
             ;;
         esac
         next=
@@ -180,11 +195,13 @@ for arg in "$@"; do
     -o) next=output ;;
     -o?*) output=${arg#-o} ;;
     -lc | -lm | -ldl | -lpthread | -lrt | -lutil) ;;
+    -Wl,-z,stack-size=*) stack=${arg#-Wl,-z,stack-size=} ;;
     -Wl,* | -s | -static | -rdynamic | -pie | -no-pie | -pthread) ;;
     -fPIC | -fpic | -fPIE | -fpie | -fno-PIC | -fno-pic | -fno-PIE | -fno-pie) ;;
     -flto | -flto=* | -fno-lto | -ffat-lto-objects | -fuse-linker-plugin) ;;
     -fstack-protector | -fstack-protector-*) ;;
-    -Xlinker | -z) next=dropped ;;
+    -z) next=linker ;;
+    -Xlinker) next=dropped ;;
     -shared) fail "-shared: PowerOS has no shared objects; a library is a .a archive, or one of the system's" ;;
     -L | -l)
         next=link
@@ -252,6 +269,18 @@ for source in "$@"; do
     count=$((count + 1))
     eval "\"\$zig\" cc $flags $cflags $headers -c \"\$source\" -o \"\$objects/$count.o\"" || exit 1
 done
+
+# The stack the line named, as the definition the start looks for.
+if [ -n "$stack" ]; then
+    case $stack in
+    0[xX]*[!0-9a-fA-F]* | 0[xX]) fail "-z stack-size=$stack is no number of bytes" ;;
+    0[xX]*) ;;
+    *[!0-9]*) fail "-z stack-size=$stack is no number of bytes" ;;
+    esac
+    echo "unsigned long __stack_size = ${stack}UL;" > "$objects/stack-size.c"
+    eval "\"\$zig\" cc $flags -c \"\$objects/stack-size.c\" -o \"\$objects/stack-size.o\"" || exit 1
+    linked="$linked \"\$objects/stack-size.o\""
+fi
 
 # Linked by Zig itself, which keeps the relocations when asked to; its
 # cache goes with the objects, not into the folder of whoever called.

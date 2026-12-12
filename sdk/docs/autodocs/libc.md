@@ -8,9 +8,10 @@ OpenLibrary("libc.library", 1): each opener gets a base of its own,
 with its own errno, heap, streams and descriptors, which closing
 gives back. A C program does not call these itself: the SDK's start
 opens the library and its stubs make each call under its C name
-(sdk/libc). On the 64-bit machines alone. The functions stand by
-area - the folder a call's file is in -, sorted so with 1.3; a call
-that comes later goes behind the last of its area's.
+(sdk/libc). On the 64-bit machines alone. The functions of 1.0 to
+1.3 stand by area - the folder a call's file is in -, sorted so with
+1.3; a call that came later is at the end, under its version, so
+that every call keeps its slot.
 
 Generated from the source by `./zig build autodoc`.
 
@@ -174,6 +175,7 @@ Generated from the source by `./zig build autodoc`.
 - [getpid](#getpid) - A number that stands for the process that opened the library.
 - [getpwnam](#getpwnam) - The user called `name`.
 - [getpwuid](#getpwuid) - The user with the number `uid`.
+- [getrusage](#getrusage) - Tells what the program has used of the machine: the time since it began as its user time, and zeros for everything else.
 - [getsockname](#getsockname) - Answers a socket's own address and port.
 - [getsockopt](#getsockopt) - Reads one of a socket's options.
 - [gettimeofday](#gettimeofday) - Tells the time now in seconds since 1 January 1970, 00:00 UTC, and the microseconds of the second begun.
@@ -909,16 +911,16 @@ memory.
 **BEHAVIOR**
 
 A block of `malloc` with its address chosen: every block is aligned to
-16 bytes already, and one that wants more is cut out of a pool block
+16 bytes already, and one that wants more is cut out of a block
 that much longer. `free` takes it as any block. `realloc` takes it
 too, and a block it has to move is then aligned as `malloc`'s are - to
 16 bytes, not to `alignment`.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no; it allocates.
-- Locks: the pool's own, so two tasks may share a base's heap.
+- Locks: the heap's own, so two tasks may share a base's heap.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -2212,9 +2214,9 @@ does not fit a `size_t`.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no; it allocates.
-- Locks: the pool's own.
+- Locks: the heap's own.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -3378,8 +3380,8 @@ fn ctime(base: *LibCBase, when: *const libc.time_t) ?[*:0]u8
 
 **RESULT**
 
-The opener's text. Null, errno EOVERFLOW, when the year is none an
-int holds or the line does not fit in the text's 26 bytes.
+The opener's text. Null, errno EOVERFLOW, when the year is none a
+`tm` holds or the line does not fit in the text's 26 bytes.
 
 **BEHAVIOR**
 
@@ -3426,7 +3428,7 @@ fn ctime_r(base: *LibCBase, when: *const libc.time_t, text: *[26]u8) ?[*:0]u8
 
 **RESULT**
 
-`text`. Null, errno EOVERFLOW, when the year is none an int holds or
+`text`. Null, errno EOVERFLOW, when the year is none a `tm` holds or
 the line does not fit in 26 bytes - a year past 9999.
 
 **BEHAVIOR**
@@ -6304,15 +6306,19 @@ fn free(base: *LibCBase, block: ?*anyopaque) void
 
 **BEHAVIOR**
 
-The block goes back to the base's pool. A block of another base, one
-freed before, or an address `malloc` never answered is not noticed:
-the pool is handed whatever stands in front of it.
+The block is the heap's again, made one with the free bytes in front
+of it and behind it. A block of 32 KiB or more goes back to the
+system at once; a region of the heap does when nothing of it is in
+use any more, but for one that is kept for the next `malloc`. A
+block of another base, one freed before, or an address `malloc`
+never answered is not noticed: the heap takes what stands in front
+of it for a block's header.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no.
-- Locks: the pool's own.
+- Locks: the heap's own.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -7669,6 +7675,67 @@ The block is the opener's, and filled in anew by the next
 
 `getpwnam`, `getuid`, `getenv`
 
+## getrusage
+
+Tells what the program has used of the machine: the time since it began as its user time, and zeros for everything else.
+
+**SYNOPSIS**
+
+```zig
+fn getrusage(base: *LibCBase, who: c_int, usage: *libc.rusage) c_int
+```
+
+**SINCE**
+
+1.4. LVO -1828.
+
+**INPUTS**
+
+- `who`: RUSAGE_SELF (0), the program itself, or RUSAGE_CHILDREN
+  (-1), the programs it started and waited for.
+- `usage`: told what was used; every field is written.
+
+**RESULT**
+
+0. -1, errno EINVAL and `usage` as it was, for another `who`.
+
+**BEHAVIOR**
+
+For RUSAGE_SELF `ru_utime` is `clock`'s time in seconds and
+microseconds: exec's count since the machine came up (`UptimeUs`),
+less what it said when this opener opened the library - for a C
+program, when it started. Nothing sets that clock, so the difference
+of two answers is the time that passed between them. `ru_stime` and
+the fourteen counts after it are 0.
+
+For RUSAGE_CHILDREN everything is 0: what `system` started is not
+accounted for.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: safe.
+- Locks: none.
+- Process: a Task will do.
+
+**BUGS**
+
+POSIX has `ru_utime` and `ru_stime` count the processor time the
+program used, in its own code and in the system's for it. PowerOS
+does not count a task's processor time, so `ru_utime` is the time on
+the wall, as `clock`'s is: what the program spent waiting - for a
+key, for the disk, for other tasks to have their turn - is counted
+in, and nothing is told apart as the system's. A program that
+prints "real", "user" and "sys" prints the same time twice and a 0.
+
+The memory used, the faults, the blocks read and written and the
+switches of context (`ru_maxrss` to `ru_nivcsw`) are not counted
+either: they are 0, which says nothing about the program.
+
+**SEE ALSO**
+
+`clock`, `clock_gettime`, `gettimeofday`
+
 ## getsockname
 
 Answers a socket's own address and port.
@@ -7903,7 +7970,7 @@ fn gmtime(base: *LibCBase, when: *const libc.time_t) ?*libc.tm
 **RESULT**
 
 The opener's `tm`, filled in as `gmtime_r` fills one. Null, errno
-EOVERFLOW and the `tm` as it was, when the year is none an int holds.
+EOVERFLOW and the `tm` as it was, when the year is none a `tm` holds.
 
 **BEHAVIOR**
 
@@ -7949,7 +8016,8 @@ fn gmtime_r(base: *LibCBase, when: *const libc.time_t, result: *libc.tm) ?*libc.
 **RESULT**
 
 `result`. Null, errno EOVERFLOW and `result` as it was, when the year
-is none an int holds - a time more than two billion years away.
+is none a `tm` holds - `tm_year`, the year less 1900, is an int: a
+time more than two billion years away.
 
 **BEHAVIOR**
 
@@ -11036,7 +11104,7 @@ fn localtime(base: *LibCBase, when: *const libc.time_t) ?*libc.tm
 **RESULT**
 
 The opener's `tm`, filled in as `localtime_r` fills one. Null, errno
-EOVERFLOW and the `tm` as it was, when the year is none an int holds.
+EOVERFLOW and the `tm` as it was, when the year is none a `tm` holds.
 
 **BEHAVIOR**
 
@@ -11083,7 +11151,7 @@ fn localtime_r(base: *LibCBase, when: *const libc.time_t, result: *libc.tm) ?*li
 **RESULT**
 
 `result`. Null, errno EOVERFLOW and `result` as it was, when the year
-is none an int holds.
+is none a `tm` holds.
 
 **BEHAVIOR**
 
@@ -12183,14 +12251,18 @@ errno ENOMEM, when there is no memory.
 
 **BEHAVIOR**
 
-The heap is an exec pool the base was opened with: a block comes out
-of a puddle of 64 KiB, and one of 16 KiB or more is memory of its own.
+The heap is the base's own (`memory/_heap.zig`): a block is cut out
+of a region - 64 KiB the first, later ones up to 1 MiB - taken from
+an exec pool the base was opened with, and one of 32 KiB or more is
+memory of its own. A free block that is long enough is found in a
+time that does not grow with the heap: a program may keep hundreds
+of thousands of blocks.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no; it allocates.
-- Locks: the pool's own, so two tasks may share a base's heap.
+- Locks: the heap's own, so two tasks may share a base's heap.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -13572,9 +13644,9 @@ pointer.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no; it allocates.
-- Locks: the pool's own.
+- Locks: the heap's own.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -13735,7 +13807,8 @@ fn pread(base: *LibCBase, fd: c_int, buffer: ?*anyopaque, count: usize, offset: 
 **INPUTS**
 
 - `fd`: a file's descriptor.
-- `buffer`: where the bytes go.
+- `buffer`: where the bytes go. Null will do when `count` is 0; with
+  bytes wanted it is -1 and EFAULT.
 - `count`: how many are wanted.
 - `offset`: where to read, in bytes from the file's start.
 
@@ -13943,7 +14016,8 @@ fn pwrite(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, count: usize, o
 **INPUTS**
 
 - `fd`: a file's descriptor.
-- `buffer`: the bytes.
+- `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+  write it is -1 and EFAULT.
 - `count`: how many.
 - `offset`: where to write, in bytes from the file's start; past
   the file's end the gap is filled with zeros.
@@ -14142,7 +14216,8 @@ fn read(base: *LibCBase, fd: c_int, buffer: ?*anyopaque, count: usize) libc.ssiz
 **INPUTS**
 
 - `fd`: the descriptor.
-- `buffer`: where the bytes go; `count` bytes of room.
+- `buffer`: where the bytes go; `count` bytes of room. Null will do
+  when `count` is 0; with bytes wanted it is -1 and EFAULT.
 - `count`: how many are wanted. 0 reads nothing and answers 0.
 
 **RESULT**
@@ -14309,15 +14384,19 @@ untouched, for a `size` of 0: the block is freed.
 
 **BEHAVIOR**
 
-A block made shorter stays where it is, and the heap gets nothing
-back until it is freed. One made longer moves: a new block, the bytes
-copied, the old one freed.
+A block made shorter stays where it is, and what it gives up is
+free again. One made longer stays too when the bytes behind it are
+free; else it moves: a new block, the bytes copied, the old one
+freed. A block of 32 KiB or more is memory of its own: it moves
+when it grows, and when it is made shorter than half of what it
+was, so that the rest goes back to the system. A block of
+`aligned_alloc` made shorter stays as it is.
 
 **CONTEXT**
 
-- Waits: for the pool's lock while another task uses the heap.
+- Waits: for the heap's lock while another task uses the heap.
 - Interrupts: no; it allocates.
-- Locks: the pool's own.
+- Locks: the heap's own.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -15560,7 +15639,8 @@ fn send(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, length: usize, fl
 **INPUTS**
 
 - `fd`: a connected socket's descriptor.
-- `buffer`: the bytes.
+- `buffer`: the bytes. Null will do when `length` is 0; with bytes
+  to send it is -1 and EFAULT.
 - `length`: how many. 0 sends nothing on a stream socket and an
   empty datagram on a datagram socket.
 - `flags`: 0, or MSG_DONTWAIT (this call does not wait) and
@@ -15613,7 +15693,8 @@ fn sendto(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, length: usize, 
 **INPUTS**
 
 - `fd`: a socket's descriptor.
-- `buffer`, `length`: the bytes.
+- `buffer`, `length`: the bytes. A null `buffer` will do when
+  `length` is 0; with bytes to send it is -1 and EFAULT.
 - `flags`: as `send` takes them.
 - `to`: whom the datagram is for, or null for the peer of a
   connected socket.
@@ -21356,7 +21437,8 @@ fn write(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, count: usize) li
 **INPUTS**
 
 - `fd`: the descriptor.
-- `buffer`: the bytes.
+- `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+  write it is -1 and EFAULT.
 - `count`: how many. 0 writes nothing and answers 0.
 
 **RESULT**

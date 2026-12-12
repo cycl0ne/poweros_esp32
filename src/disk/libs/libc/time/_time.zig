@@ -354,9 +354,22 @@ pub fn fromLocal(base: *LibCBase, wall: i64, is_summer: c_int) i64 {
 
 // --- the calendar -------------------------------------------------------------
 
-/// The days a `tm` holds the year of: `tm_year` is an int.
+/// The calendar repeats every 400 years, which are this many days. The
+/// last 1900 years a `tm` holds are past what the calendar's arithmetic
+/// counts in (an i32 of years): they are counted as the years `turned`
+/// before them, and that many days added.
+const days_400_years = 146097;
+const turned = 2000;
+const turned_days = turned / 400 * days_400_years;
+
+/// The last year the calendar's arithmetic takes as it is.
+const plain_year = std.math.maxInt(i32);
+const plain_day = timezone.daysFromCivil(plain_year, 12, 31);
+
+/// The days a `tm` holds the year of: `tm_year` is an int, and the year
+/// 1900 more.
 const first_day = timezone.daysFromCivil(std.math.minInt(i32) + 1900, 1, 1);
-const last_day = timezone.daysFromCivil(std.math.maxInt(i32), 12, 31);
+const last_day = timezone.daysFromCivil(plain_year + 1900 - turned, 12, 31) + turned_days;
 
 /// A moment as the calendar has it, `offset` from UTC, under the zone's
 /// `name`. False, and `fields` as it was, when the year is none an int
@@ -366,17 +379,19 @@ pub fn split(seconds: i64, offset: Offset, name: ?[*:0]const u8, fields: *libc.t
     const days = @divFloor(local, 86400);
     if (days < first_day or days > last_day) return false;
     const rest = @mod(local, 86400);
-    const date = timezone.civilFromDays(days);
+    const late = days > plain_day;
+    const counted = if (late) days - turned_days else days;
+    const date = timezone.civilFromDays(counted);
     fields.* = .{
         .tm_sec = @intCast(@mod(rest, 60)),
         .tm_min = @intCast(@mod(@divFloor(rest, 60), 60)),
         .tm_hour = @intCast(@divFloor(rest, 3600)),
         .tm_mday = date.day,
         .tm_mon = @as(c_int, date.month) - 1,
-        .tm_year = @intCast(@as(i64, date.year) - 1900),
+        .tm_year = @intCast(@as(i64, date.year) - 1900 + @as(i64, if (late) turned else 0)),
         // 1.1.1970 was a Thursday.
         .tm_wday = @intCast(@mod(days + 4, 7)),
-        .tm_yday = @intCast(days - timezone.daysFromCivil(date.year, 1, 1)),
+        .tm_yday = @intCast(counted - timezone.daysFromCivil(date.year, 1, 1)),
         .tm_isdst = @intFromBool(offset.summer),
         .tm_gmtoff = offset.seconds,
         .tm_zone = name,
@@ -403,9 +418,11 @@ pub fn universal(seconds: i64, fields: *libc.tm) bool {
 /// beyond the calendar's arithmetic.
 pub fn join(fields: *const libc.tm) ?i64 {
     const year = @as(i64, fields.tm_year) + 1900 + @divFloor(@as(i64, fields.tm_mon), 12);
-    if (year <= std.math.minInt(i32) or year > std.math.maxInt(i32)) return null;
+    if (year <= std.math.minInt(i32) or year > plain_year + 1900) return null;
     const month: u8 = @intCast(@mod(fields.tm_mon, 12) + 1);
-    const days = timezone.daysFromCivil(@intCast(year), month, 1) + (@as(i64, fields.tm_mday) - 1);
+    const late = year > plain_year;
+    const counted: i32 = @intCast(if (late) year - turned else year);
+    const days = timezone.daysFromCivil(counted, month, 1) + @as(i64, if (late) turned_days else 0) + (@as(i64, fields.tm_mday) - 1);
     return days * 86400 + @as(i64, fields.tm_hour) * 3600 + @as(i64, fields.tm_min) * 60 + fields.tm_sec;
 }
 

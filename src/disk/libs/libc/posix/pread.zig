@@ -20,7 +20,8 @@ const _io = @import("_io.zig");
 ///
 /// INPUTS:
 /// - `fd`: a file's descriptor.
-/// - `buffer`: where the bytes go.
+/// - `buffer`: where the bytes go. Null will do when `count` is 0; with
+///   bytes wanted it is -1 and EFAULT.
 /// - `count`: how many are wanted.
 /// - `offset`: where to read, in bytes from the file's start.
 ///

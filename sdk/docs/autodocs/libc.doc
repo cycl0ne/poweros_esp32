@@ -158,6 +158,7 @@ libc.library/getpeername
 libc.library/getpid
 libc.library/getpwnam
 libc.library/getpwuid
+libc.library/getrusage
 libc.library/getsockname
 libc.library/getsockopt
 libc.library/gettimeofday
@@ -801,15 +802,15 @@ libc.library/write
 
    BEHAVIOR
 	A block of `malloc` with its address chosen: every block is aligned to
-	16 bytes already, and one that wants more is cut out of a pool block
+	16 bytes already, and one that wants more is cut out of a block
 	that much longer. `free` takes it as any block. `realloc` takes it
 	too, and a block it has to move is then aligned as `malloc`'s are - to
 	16 bytes, not to `alignment`.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no; it allocates.
-	- Locks: the pool's own, so two tasks may share a base's heap.
+	- Locks: the heap's own, so two tasks may share a base's heap.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -1832,9 +1833,9 @@ libc.library/write
 	does not fit a `size_t`.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no; it allocates.
-	- Locks: the pool's own.
+	- Locks: the heap's own.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -2758,8 +2759,8 @@ libc.library/write
 	- `when`: seconds since 1 January 1970, 00:00 UTC.
 
    RESULT
-	The opener's text. Null, errno EOVERFLOW, when the year is none an
-	int holds or the line does not fit in the text's 26 bytes.
+	The opener's text. Null, errno EOVERFLOW, when the year is none a
+	`tm` holds or the line does not fit in the text's 26 bytes.
 
    BEHAVIOR
 	`asctime(localtime(when))`, as C has it: both of the opener's own,
@@ -2796,7 +2797,7 @@ libc.library/write
 	- `text`: room for 26 bytes.
 
    RESULT
-	`text`. Null, errno EOVERFLOW, when the year is none an int holds or
+	`text`. Null, errno EOVERFLOW, when the year is none a `tm` holds or
 	the line does not fit in 26 bytes - a year past 9999.
 
    BEHAVIOR
@@ -5100,14 +5101,18 @@ libc.library/write
 	  this base; null does nothing.
 
    BEHAVIOR
-	The block goes back to the base's pool. A block of another base, one
-	freed before, or an address `malloc` never answered is not noticed:
-	the pool is handed whatever stands in front of it.
+	The block is the heap's again, made one with the free bytes in front
+	of it and behind it. A block of 32 KiB or more goes back to the
+	system at once; a region of the heap does when nothing of it is in
+	use any more, but for one that is kept for the next `malloc`. A
+	block of another base, one freed before, or an address `malloc`
+	never answered is not noticed: the heap takes what stands in front
+	of it for a block's header.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no.
-	- Locks: the pool's own.
+	- Locks: the heap's own.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -6202,6 +6207,57 @@ libc.library/write
 
    SEE ALSO
 	`getpwnam`, `getuid`, `getenv`
+libc.library/getrusage                                  libc.library/getrusage
+
+   NAME
+	getrusage -- Tells what the program has used of the machine: the time since it began as its user time, and zeros for everything else.
+
+   SYNOPSIS
+	    fn getrusage(base: *LibCBase, who: c_int, usage: *libc.rusage) c_int
+
+   SINCE
+	1.4. LVO -1828.
+
+   INPUTS
+	- `who`: RUSAGE_SELF (0), the program itself, or RUSAGE_CHILDREN
+	  (-1), the programs it started and waited for.
+	- `usage`: told what was used; every field is written.
+
+   RESULT
+	0. -1, errno EINVAL and `usage` as it was, for another `who`.
+
+   BEHAVIOR
+	For RUSAGE_SELF `ru_utime` is `clock`'s time in seconds and
+	microseconds: exec's count since the machine came up (`UptimeUs`),
+	less what it said when this opener opened the library - for a C
+	program, when it started. Nothing sets that clock, so the difference
+	of two answers is the time that passed between them. `ru_stime` and
+	the fourteen counts after it are 0.
+
+	For RUSAGE_CHILDREN everything is 0: what `system` started is not
+	accounted for.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: safe.
+	- Locks: none.
+	- Process: a Task will do.
+
+   BUGS
+	POSIX has `ru_utime` and `ru_stime` count the processor time the
+	program used, in its own code and in the system's for it. PowerOS
+	does not count a task's processor time, so `ru_utime` is the time on
+	the wall, as `clock`'s is: what the program spent waiting - for a
+	key, for the disk, for other tasks to have their turn - is counted
+	in, and nothing is told apart as the system's. A program that
+	prints "real", "user" and "sys" prints the same time twice and a 0.
+
+	The memory used, the faults, the blocks read and written and the
+	switches of context (`ru_maxrss` to `ru_nivcsw`) are not counted
+	either: they are 0, which says nothing about the program.
+
+   SEE ALSO
+	`clock`, `clock_gettime`, `gettimeofday`
 libc.library/getsockname                              libc.library/getsockname
 
    NAME
@@ -6386,7 +6442,7 @@ libc.library/write
 
    RESULT
 	The opener's `tm`, filled in as `gmtime_r` fills one. Null, errno
-	EOVERFLOW and the `tm` as it was, when the year is none an int holds.
+	EOVERFLOW and the `tm` as it was, when the year is none a `tm` holds.
 
    BEHAVIOR
 	As `gmtime_r`, into the one `tm` of the opener's base.
@@ -6422,7 +6478,8 @@ libc.library/write
 
    RESULT
 	`result`. Null, errno EOVERFLOW and `result` as it was, when the year
-	is none an int holds - a time more than two billion years away.
+	is none a `tm` holds - `tm_year`, the year less 1900, is an int: a
+	time more than two billion years away.
 
    BEHAVIOR
 	The calendar is the Gregorian one, counted backwards before it was
@@ -8905,7 +8962,7 @@ libc.library/write
 
    RESULT
 	The opener's `tm`, filled in as `localtime_r` fills one. Null, errno
-	EOVERFLOW and the `tm` as it was, when the year is none an int holds.
+	EOVERFLOW and the `tm` as it was, when the year is none a `tm` holds.
 
    BEHAVIOR
 	As `localtime_r`, into the one `tm` of the opener's base.
@@ -8942,7 +8999,7 @@ libc.library/write
 
    RESULT
 	`result`. Null, errno EOVERFLOW and `result` as it was, when the year
-	is none an int holds.
+	is none a `tm` holds.
 
    BEHAVIOR
 	The zone is the opener's, read at the first call that needs it and
@@ -9819,13 +9876,17 @@ libc.library/write
 	errno ENOMEM, when there is no memory.
 
    BEHAVIOR
-	The heap is an exec pool the base was opened with: a block comes out
-	of a puddle of 64 KiB, and one of 16 KiB or more is memory of its own.
+	The heap is the base's own (`memory/_heap.zig`): a block is cut out
+	of a region - 64 KiB the first, later ones up to 1 MiB - taken from
+	an exec pool the base was opened with, and one of 32 KiB or more is
+	memory of its own. A free block that is long enough is found in a
+	time that does not grow with the heap: a program may keep hundreds
+	of thousands of blocks.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no; it allocates.
-	- Locks: the pool's own, so two tasks may share a base's heap.
+	- Locks: the heap's own, so two tasks may share a base's heap.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -10935,9 +10996,9 @@ libc.library/write
 	pointer.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no; it allocates.
-	- Locks: the pool's own.
+	- Locks: the heap's own.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -11072,7 +11133,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: a file's descriptor.
-	- `buffer`: where the bytes go.
+	- `buffer`: where the bytes go. Null will do when `count` is 0; with
+	  bytes wanted it is -1 and EFAULT.
 	- `count`: how many are wanted.
 	- `offset`: where to read, in bytes from the file's start.
 
@@ -11234,7 +11296,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: a file's descriptor.
-	- `buffer`: the bytes.
+	- `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+	  write it is -1 and EFAULT.
 	- `count`: how many.
 	- `offset`: where to write, in bytes from the file's start; past
 	  the file's end the gap is filled with zeros.
@@ -11396,7 +11459,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: the descriptor.
-	- `buffer`: where the bytes go; `count` bytes of room.
+	- `buffer`: where the bytes go; `count` bytes of room. Null will do
+	  when `count` is 0; with bytes wanted it is -1 and EFAULT.
 	- `count`: how many are wanted. 0 reads nothing and answers 0.
 
    RESULT
@@ -11532,14 +11596,18 @@ libc.library/write
 	untouched, for a `size` of 0: the block is freed.
 
    BEHAVIOR
-	A block made shorter stays where it is, and the heap gets nothing
-	back until it is freed. One made longer moves: a new block, the bytes
-	copied, the old one freed.
+	A block made shorter stays where it is, and what it gives up is
+	free again. One made longer stays too when the bytes behind it are
+	free; else it moves: a new block, the bytes copied, the old one
+	freed. A block of 32 KiB or more is memory of its own: it moves
+	when it grows, and when it is made shorter than half of what it
+	was, so that the rest goes back to the system. A block of
+	`aligned_alloc` made shorter stays as it is.
 
    CONTEXT
-	- Waits: for the pool's lock while another task uses the heap.
+	- Waits: for the heap's lock while another task uses the heap.
 	- Interrupts: no; it allocates.
-	- Locks: the pool's own.
+	- Locks: the heap's own.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -12537,7 +12605,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: a connected socket's descriptor.
-	- `buffer`: the bytes.
+	- `buffer`: the bytes. Null will do when `length` is 0; with bytes
+	  to send it is -1 and EFAULT.
 	- `length`: how many. 0 sends nothing on a stream socket and an
 	  empty datagram on a datagram socket.
 	- `flags`: 0, or MSG_DONTWAIT (this call does not wait) and
@@ -12581,7 +12650,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: a socket's descriptor.
-	- `buffer`, `length`: the bytes.
+	- `buffer`, `length`: the bytes. A null `buffer` will do when
+	  `length` is 0; with bytes to send it is -1 and EFAULT.
 	- `flags`: as `send` takes them.
 	- `to`: whom the datagram is for, or null for the peer of a
 	  connected socket.
@@ -17171,7 +17241,8 @@ libc.library/write
 
    INPUTS
 	- `fd`: the descriptor.
-	- `buffer`: the bytes.
+	- `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+	  write it is -1 and EFAULT.
 	- `count`: how many. 0 writes nothing and answers 0.
 
    RESULT

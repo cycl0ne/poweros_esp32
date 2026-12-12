@@ -25,10 +25,13 @@ fn fail(base: *LibCBase, code: c_int) isize {
 /// How many: 0 at the file's end and past it, fewer than asked from a
 /// console, which gives the line typed. -1 with errno EBADF for a
 /// descriptor opened for writing alone, EAGAIN for a console with
-/// O_NONBLOCK that has nothing typed.
-pub fn readFile(base: *LibCBase, description: *_fd.Description, dest: [*]u8, count: usize) isize {
+/// O_NONBLOCK that has nothing typed, EFAULT for bytes asked of no
+/// buffer: a null one is looked at only when `count` is not 0.
+pub fn readFile(base: *LibCBase, description: *_fd.Description, buffer: ?[*]u8, count: usize) isize {
     if (!_fd.readable(description)) return fail(base, libc.EBADF);
-    if (count == 0 or description.beyond >= 0) return 0;
+    if (count == 0) return 0;
+    const dest = buffer orelse return fail(base, libc.EFAULT);
+    if (description.beyond >= 0) return 0;
     if (description.console) {
         if (description.status & libc.O_NONBLOCK != 0 and !base.dos.WaitForChar(description.handle, 0)) return fail(base, libc.EAGAIN);
         // Someone is about to be asked: what the program wrote for
@@ -47,10 +50,12 @@ pub fn readFile(base: *LibCBase, description: *_fd.Description, dest: [*]u8, cou
 /// when it stands past the end. How many were written: fewer than
 /// asked when the disk filled after some. -1 with errno EBADF for a
 /// descriptor opened for reading alone, ENOSPC when nothing could be
-/// written, EPIPE for a pipe nobody reads.
-pub fn writeFile(base: *LibCBase, description: *_fd.Description, bytes: [*]const u8, count: usize) isize {
+/// written, EPIPE for a pipe nobody reads, EFAULT for bytes of no
+/// buffer: a null one is looked at only when `count` is not 0.
+pub fn writeFile(base: *LibCBase, description: *_fd.Description, buffer: ?[*]const u8, count: usize) isize {
     if (!_fd.writable(description)) return fail(base, libc.EBADF);
     if (count == 0) return 0;
+    const bytes = buffer orelse return fail(base, libc.EFAULT);
     if (!description.console) {
         if (description.status & libc.O_APPEND != 0) {
             description.beyond = -1;

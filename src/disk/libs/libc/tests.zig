@@ -22,4 +22,7 @@ test {
     _ = @import("tests/wchar.zig");
     _ = @import("tests/scan.zig");
     _ = @import("tests/together.zig");
+    _ = @import("tests/resource.zig");
+    _ = @import("tests/review.zig");
+    _ = @import("tests/heap.zig");
 }

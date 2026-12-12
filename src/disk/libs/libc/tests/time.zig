@@ -139,8 +139,9 @@ test "libc: gmtime_r at the calendar's edges, and timegm back" {
     try testing.expect(lb.localtime(&when).? == shared);
     try testing.expectEqual(@as(c_int, 1), shared.tm_mday);
 
-    // The last year a tm holds, and the first it does not.
-    const last_year: c_int = std.math.maxInt(c_int) - 1900;
+    // The last year a tm holds - 1900 years past what an int counts -,
+    // and the first it does not.
+    const last_year: c_int = std.math.maxInt(c_int);
     var last = libc.tm{ .tm_year = last_year, .tm_mon = 11, .tm_mday = 31, .tm_hour = 23, .tm_min = 59, .tm_sec = 59 };
     lb.libc_errno().* = 0;
     const end = lb.timegm(&last);
@@ -150,6 +151,19 @@ test "libc: gmtime_r at the calendar's edges, and timegm back" {
     try testing.expect(lb.gmtime_r(&end, &tm) != null);
     try testing.expectEqual(last_year, tm.tm_year);
     try testing.expectEqual(@as(c_int, 31), tm.tm_mday);
+    try testing.expectEqual(@as(c_int, 11), tm.tm_mon);
+    try testing.expectEqual(@as(c_int, 364), tm.tm_yday);
+    // 2147485547 is 400 years times a whole number, and 347: the days
+    // of the week fall as in 2347, whose last day is a Wednesday.
+    try testing.expectEqual(@as(c_int, 3), tm.tm_wday);
+    try testing.expectEqual(@as(libc.time_t, 67768036191676799), end);
+    // The year an int still counts, and the one after it, a day apart.
+    var plain = libc.tm{ .tm_year = std.math.maxInt(c_int) - 1900, .tm_mon = 11, .tm_mday = 31 };
+    const plain_end = lb.timegm(&plain);
+    var next = libc.tm{ .tm_year = std.math.maxInt(c_int) - 1899, .tm_mon = 0, .tm_mday = 1 };
+    try testing.expectEqual(plain_end + 86400, lb.timegm(&next));
+    try testing.expectEqual(@as(c_int, 0), next.tm_yday);
+    try testing.expectEqual(@mod(plain.tm_wday + 1, 7), next.tm_wday);
     const beyond = end + 1;
     tm = .{ .tm_mday = 77 };
     try testing.expect(lb.gmtime_r(&beyond, &tm) == null);
@@ -172,7 +186,7 @@ test "libc: gmtime_r at the calendar's edges, and timegm back" {
     }
     // A year beyond it, asked of timegm and mktime: -1, and the tm as it
     // was.
-    var past = libc.tm{ .tm_year = std.math.maxInt(c_int), .tm_mon = 0, .tm_mday = 1 };
+    var past = libc.tm{ .tm_year = std.math.maxInt(c_int), .tm_mon = 12, .tm_mday = 1 };
     lb.libc_errno().* = 0;
     try testing.expectEqual(@as(libc.time_t, -1), lb.timegm(&past));
     try testing.expectEqual(libc.EOVERFLOW, errno(lb));

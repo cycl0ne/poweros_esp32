@@ -21,7 +21,7 @@ const _time = @import("_time.zig");
 ///
 /// RESULT:
 /// The opener's `tm`, filled in as `localtime_r` fills one. Null, errno
-/// EOVERFLOW and the `tm` as it was, when the year is none an int holds.
+/// EOVERFLOW and the `tm` as it was, when the year is none a `tm` holds.
 ///
 /// BEHAVIOR:
 /// As `localtime_r`, into the one `tm` of the opener's base.

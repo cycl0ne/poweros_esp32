@@ -20,7 +20,8 @@ const _io = @import("_io.zig");
 ///
 /// INPUTS:
 /// - `fd`: a file's descriptor.
-/// - `buffer`: the bytes.
+/// - `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+///   write it is -1 and EFAULT.
 /// - `count`: how many.
 /// - `offset`: where to write, in bytes from the file's start; past
 ///   the file's end the gap is filled with zeros.

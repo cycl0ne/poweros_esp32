@@ -163,18 +163,27 @@ pub fn closeSocket(base: *LibCBase, socket: i32) bool {
     return false;
 }
 
+/// Bytes asked of a null buffer, or to be sent from one: -1 with errno
+/// EFAULT. A null buffer goes with a length of 0 alone.
+pub fn noBuffer(base: *LibCBase) isize {
+    _errno.set(base, libc.EFAULT);
+    return -1;
+}
+
 /// `read` on a socket: `recv` without flags.
 pub fn read(base: *LibCBase, description: *_fd.Description, buffer: ?*anyopaque, count: usize) isize {
     const sb = base.posix.sockets.stack.?;
     if (count == 0) return 0;
-    return answer(base, sb, sb.Recv(description.socket, buffer.?, length(count), 0));
+    const room = buffer orelse return noBuffer(base);
+    return answer(base, sb, sb.Recv(description.socket, room, length(count), 0));
 }
 
 /// `write` on a socket: `send` without flags.
 pub fn write(base: *LibCBase, description: *_fd.Description, buffer: ?*const anyopaque, count: usize) isize {
     const sb = base.posix.sockets.stack.?;
     if (count == 0) return 0;
-    return answer(base, sb, sb.Send(description.socket, buffer.?, length(count), 0));
+    const bytes = buffer orelse return noBuffer(base);
+    return answer(base, sb, sb.Send(description.socket, bytes, length(count), 0));
 }
 
 /// O_NONBLOCK set or cleared on a socket: the stack is told (FIONBIO),

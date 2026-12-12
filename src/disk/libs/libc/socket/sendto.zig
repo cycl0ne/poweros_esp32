@@ -18,7 +18,8 @@ const _socket = @import("_socket.zig");
 ///
 /// INPUTS:
 /// - `fd`: a socket's descriptor.
-/// - `buffer`, `length`: the bytes.
+/// - `buffer`, `length`: the bytes. A null `buffer` will do when
+///   `length` is 0; with bytes to send it is -1 and EFAULT.
 /// - `flags`: as `send` takes them.
 /// - `to`: whom the datagram is for, or null for the peer of a
 ///   connected socket.
@@ -44,6 +45,8 @@ const _socket = @import("_socket.zig");
 /// `send`, `recvfrom`, bsdsocket.library's `SendTo`
 pub fn sendto(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, length: usize, flags: c_int, to: ?*const libc.sockaddr, to_length: libc.socklen_t) callconv(.c) libc.ssize_t {
     const named = _socket.of(base, fd) orelse return -1;
+    // A null buffer stands for no bytes, and for no others.
+    if (buffer == null and length != 0) return _socket.noBuffer(base);
     const bytes: *const anyopaque = buffer orelse @ptrCast(&nothing);
     return _socket.answer(base, named.sb, named.sb.SendTo(named.socket, bytes, _socket.length(length), @bitCast(flags), to, to_length));
 }

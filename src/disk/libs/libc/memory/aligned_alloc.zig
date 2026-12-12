@@ -32,15 +32,15 @@ const _errno = @import("../context/_errno.zig");
 ///
 /// BEHAVIOR:
 /// A block of `malloc` with its address chosen: every block is aligned to
-/// 16 bytes already, and one that wants more is cut out of a pool block
+/// 16 bytes already, and one that wants more is cut out of a block
 /// that much longer. `free` takes it as any block. `realloc` takes it
 /// too, and a block it has to move is then aligned as `malloc`'s are - to
 /// 16 bytes, not to `alignment`.
 ///
 /// CONTEXT:
-/// - Waits: for the pool's lock while another task uses the heap.
+/// - Waits: for the heap's lock while another task uses the heap.
 /// - Interrupts: no; it allocates.
-/// - Locks: the pool's own, so two tasks may share a base's heap.
+/// - Locks: the heap's own, so two tasks may share a base's heap.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:

@@ -35,9 +35,9 @@ const _heap = @import("_heap.zig");
 /// pointer.
 ///
 /// CONTEXT:
-/// - Waits: for the pool's lock while another task uses the heap.
+/// - Waits: for the heap's lock while another task uses the heap.
 /// - Interrupts: no; it allocates.
-/// - Locks: the pool's own.
+/// - Locks: the heap's own.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:

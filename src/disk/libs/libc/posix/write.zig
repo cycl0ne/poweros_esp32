@@ -20,7 +20,8 @@ const _socket = @import("../socket/_socket.zig");
 ///
 /// INPUTS:
 /// - `fd`: the descriptor.
-/// - `buffer`: the bytes.
+/// - `buffer`: the bytes. Null will do when `count` is 0; with bytes to
+///   write it is -1 and EFAULT.
 /// - `count`: how many. 0 writes nothing and answers 0.
 ///
 /// RESULT:

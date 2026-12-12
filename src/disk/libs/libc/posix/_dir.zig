@@ -78,7 +78,13 @@ pub fn close(base: *LibCBase, dir: *Dir) void {
         link.* = one.next;
         break;
     }
-    if (descriptor(base, dir)) |fd| _ = _fd.close(base, fd);
+    // The numbers that borrow the lock go before it does: `dirfd`'s,
+    // and every one `dup` made of it.
+    for (_fd.entriesOf(base), 0..) |entry, fd| {
+        const description = entry.description orelse continue;
+        if (description.kind != .directory or description.owned or description.lock != dir.lock) continue;
+        _ = _fd.close(base, @intCast(fd));
+    }
     base.dos.UnLock(dir.lock);
     forget(base, dir);
     _heap.release(base, @ptrCast(dir));

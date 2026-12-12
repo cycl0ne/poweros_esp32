@@ -17,7 +17,8 @@ const _socket = @import("_socket.zig");
 ///
 /// INPUTS:
 /// - `fd`: a connected socket's descriptor.
-/// - `buffer`: the bytes.
+/// - `buffer`: the bytes. Null will do when `length` is 0; with bytes
+///   to send it is -1 and EFAULT.
 /// - `length`: how many. 0 sends nothing on a stream socket and an
 ///   empty datagram on a datagram socket.
 /// - `flags`: 0, or MSG_DONTWAIT (this call does not wait) and
@@ -49,6 +50,8 @@ const _socket = @import("_socket.zig");
 /// `sendto`, `recv`, `write`, bsdsocket.library's `Send`
 pub fn send(base: *LibCBase, fd: c_int, buffer: ?*const anyopaque, length: usize, flags: c_int) callconv(.c) libc.ssize_t {
     const named = _socket.of(base, fd) orelse return -1;
+    // A null buffer stands for no bytes, and for no others.
+    if (buffer == null and length != 0) return _socket.noBuffer(base);
     const bytes: *const anyopaque = buffer orelse @ptrCast(&nothing);
     return _socket.answer(base, named.sb, named.sb.Send(named.socket, bytes, _socket.length(length), @bitCast(flags)));
 }

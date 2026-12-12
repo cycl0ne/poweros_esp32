@@ -28,7 +28,7 @@ pub const LIBCNAME = "libc.library";
 /// The revision of libc.library 1 whose table this SDK has: what the
 /// stubs of a C program (`sdk/libc`) are made for, and the least a
 /// program built with it runs on.
-pub const REVISION: u16 = 3;
+pub const REVISION: u16 = 4;
 
 /// A stream, as `fopen` makes one. What is in it is the library's.
 pub const FILE = opaque {};
@@ -675,3 +675,30 @@ pub const TMP_MAX: c_int = 0x7FFF_FFFF;
 pub const FOPEN_MAX: c_int = 20;
 /// What `at_quick_exit` is handed, and how many of them an opener keeps.
 pub const QUICK_EXIT_MAX: usize = 32;
+// What a program used of the machine, as `sys/resource.h` says it to C.
+/// `getrusage`'s `who`: the program itself, and the programs it started
+/// and waited for.
+pub const RUSAGE_SELF: c_int = 0;
+pub const RUSAGE_CHILDREN: c_int = -1;
+/// What `getrusage` tells: BSD's sixteen fields in BSD's order. This
+/// library fills `ru_utime` alone and leaves the rest 0.
+pub const rusage = extern struct {
+    /// The time spent running the program's own code.
+    ru_utime: timeval = .{},
+    /// The time the system spent working for it.
+    ru_stime: timeval = .{},
+    ru_maxrss: c_long = 0,
+    ru_ixrss: c_long = 0,
+    ru_idrss: c_long = 0,
+    ru_isrss: c_long = 0,
+    ru_minflt: c_long = 0,
+    ru_majflt: c_long = 0,
+    ru_nswap: c_long = 0,
+    ru_inblock: c_long = 0,
+    ru_oublock: c_long = 0,
+    ru_msgsnd: c_long = 0,
+    ru_msgrcv: c_long = 0,
+    ru_nsignals: c_long = 0,
+    ru_nvcsw: c_long = 0,
+    ru_nivcsw: c_long = 0,
+};

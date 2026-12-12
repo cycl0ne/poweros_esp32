@@ -20,8 +20,8 @@ const _time = @import("_time.zig");
 /// - `when`: seconds since 1 January 1970, 00:00 UTC.
 ///
 /// RESULT:
-/// The opener's text. Null, errno EOVERFLOW, when the year is none an
-/// int holds or the line does not fit in the text's 26 bytes.
+/// The opener's text. Null, errno EOVERFLOW, when the year is none a
+/// `tm` holds or the line does not fit in the text's 26 bytes.
 ///
 /// BEHAVIOR:
 /// `asctime(localtime(when))`, as C has it: both of the opener's own,

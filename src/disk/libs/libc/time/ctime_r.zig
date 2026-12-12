@@ -21,7 +21,7 @@ const _time = @import("_time.zig");
 /// - `text`: room for 26 bytes.
 ///
 /// RESULT:
-/// `text`. Null, errno EOVERFLOW, when the year is none an int holds or
+/// `text`. Null, errno EOVERFLOW, when the year is none a `tm` holds or
 /// the line does not fit in 26 bytes - a year past 9999.
 ///
 /// BEHAVIOR:

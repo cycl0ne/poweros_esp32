@@ -80,6 +80,26 @@ beside it. Everything is in the one library, so `-lc`, `-lm`, `-ldl`,
 `-s`, `-static`, `-fPIC` and `-flto`; `-shared` is refused. The example
 is `src/disk/c/test/cparts/Makefile`.
 
+A program that needs more stack than 256 KiB names it on the link line,
+`-Wl,-z,stack-size=1048576`, and the wrapper links the `__stack_size`
+for it: the project's sources stay as they are. A stack run past its end
+halts the machine, so a program that recurses deeply - an interpreter,
+a parser - is given one.
+
+Two real projects are built this way, unchanged, by scripts that fetch
+them into `toolchain/` and build them for a chip:
+
+- **Lua 5.4.7** (`scripts/build-lua.sh <rv64|a64|a64v80|x64> [disk]`):
+  `make -C src generic CC=poweros-<chip>-cc AR="poweros-ar rcu"
+  RANLIB=poweros-ranlib MYLDFLAGS=-Wl,-z,stack-size=1048576`. On the
+  machine `Set LUA_PATH ?.lua`, since dos has no `./`; a chunk on
+  `stdin` is `lua - <file`.
+- **SQLite 3.49.1** with its shell (`scripts/build-sqlite.sh <chip>`):
+  `-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL`,
+  `-DSQLITE_OMIT_POPEN` for the shell, and a small C file with
+  `__posix_paths` and a 1 MiB stack - SQLite makes a name absolute by
+  putting `getcwd` and a slash in front of it.
+
 ## What is there
 
 | Header | What it has |
@@ -94,6 +114,7 @@ is `src/disk/c/test/cparts/Makefile`.
 | `signal.h` | `signal` and `raise`, C's six signals |
 | `wchar.h`, `wctype.h` | wide strings and numbers, UTF-8 to and from wide characters, wide characters on streams, classes and case |
 | `setjmp.h` | `setjmp`, `longjmp` |
+| `sys/resource.h`, `memory.h` | `getrusage` - the time gone by as user time, the rest 0 -; `memory.h` is `string.h` by its old name |
 | `errno.h`, `assert.h`, `inttypes.h`, `limits.h` | `errno` and its values, `assert`, the `PRI` and `SCN` macros, the compiler's limits and POSIX's (`PATH_MAX`) |
 | `unistd.h`, `fcntl.h` | descriptors: `open`, `read`, `write`, `close`, `lseek`, `dup`, `dup2`, `fcntl` with record locks, `access`, `unlink`, `chdir`, `getcwd`, `ftruncate`, `fsync`, `isatty`, `sleep` |
 | `sys/stat.h`, `dirent.h`, `utime.h`, `pwd.h`, `sys/types.h` | `stat`, `fstat`, `mkdir`, `chmod`; `opendir`, `readdir`; `utime`; the one user there is |
@@ -102,8 +123,8 @@ is `src/disk/c/test/cparts/Makefile`.
 
 `stdarg.h`, `stddef.h`, `stdint.h`, `stdbool.h` and `float.h` are the
 compiler's own. Not there: `fenv.h`, `tgmath.h`, `complex.h`, the wide
-`printf` and `scanf` families, `strptime`, `sigaction`, threads,
-`mmap`, `fork`, `exec`, `popen`, `dlopen`. A header declares only what
+`printf` and `scanf` families, `strptime`, `sigaction`, `sys/wait.h`,
+threads, `mmap`, `fork`, `exec`, `popen`, `dlopen`. A header declares only what
 exists, so what is missing fails to compile, not to link.
 
 ## What a program finds
@@ -208,7 +229,8 @@ Nothing interrupts a program. Ctrl-C is `SIGINT`, looked for when a
 stream reads or writes and while `nanosleep` waits: a handler set by
 `signal` is called there, and without one the program ends with
 "***Break" and the code 5, as dos's commands do. A program that
-computes without reading, writing or sleeping does not see it. `raise`
+computes without reading, writing or sleeping does not see it, and one
+that waits at the console for a line sees it when the line is there. `raise`
 calls the handler at once; the other signals' default ends the program
 with a line on `stderr` and the code 20, the streams written out and
 `atexit`'s functions not called. A bad pointer raises no signal: that
@@ -233,6 +255,8 @@ stays exec's.
 - **Text is UTF-8 and a `wchar_t` a code point**, in every locale -
   there is one. The width and precision of `%ls` count bytes, and a
   stream takes bytes and wide characters alike.
+- **An asterisk in double quotes is dos's escape** on a command line:
+  `lua -e "print(6 ** 7)"` is `6*7` to the program, as `argv` has it.
 - **`setenv` sets a variable of the process's own**, gone when the
   program ends; what `system` starts sees it. The shell ends a bare
   `$name` at an underscore: a line for `system` writes `${MY_NAME}`.

@@ -389,6 +389,10 @@ pub const c_programs = [_]CProgram{
     // A program in several files; its Makefile builds the same with
     // poweros-cc (sdk/tools/cc).
     .{ .disk = "c/test/cparts", .sources = &.{ "c/test/cparts/main.c", "c/test/cparts/words.c", "c/test/cparts/numbers.c" }, .name = "cparts" },
+    // libc.library 1.4: sys/resource.h and memory.h.
+    .{ .disk = "c/test/cusage", .sources = &.{"c/test/cusage/cusage.c"}, .name = "cusage" },
+    // What a review of libc.library 1.1 to 1.3 found, on a machine.
+    .{ .disk = "c/test/creview", .sources = &.{"c/test/creview/creview.c"}, .name = "creview" },
 };
 
 const inner_tests = [_]Program{

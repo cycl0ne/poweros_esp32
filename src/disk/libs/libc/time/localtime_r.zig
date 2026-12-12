@@ -23,7 +23,7 @@ const _time = @import("_time.zig");
 ///
 /// RESULT:
 /// `result`. Null, errno EOVERFLOW and `result` as it was, when the year
-/// is none an int holds.
+/// is none a `tm` holds.
 ///
 /// BEHAVIOR:
 /// The zone is the opener's, read at the first call that needs it and

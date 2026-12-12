@@ -207,6 +207,13 @@ pub fn closeAll(base: *LibCBase) void {
         const handle = stream.handle orelse continue;
         if (ownedBy(base, handle)) _ = _stream.closeStandard(base, stream);
     }
+    // A file `freopen` put under a standard stream is closed with the
+    // stream: another standard stream that followed a number onto it
+    // is written out and lets go before that.
+    for (&base.streams.standard, 0..) |*stream, n| {
+        const handle = stream.handle orelse continue;
+        if (stream.flags & _stream.F_OWNED != 0) borrowersGo(base, handle, n);
+    }
     for (entriesOf(base)) |*entry| {
         const description = entry.description orelse continue;
         if (description.kind == .file) _record.closing(base, description);
@@ -408,6 +415,27 @@ fn letGo(base: *LibCBase, handle: *dos.FileHandle) void {
     }
 }
 
+/// A stream is about to close a handle that is its own to close - one
+/// `fopen` made, or `freopen` put under a standard stream: nothing may
+/// be left on it. Every number that borrowed the handle (`fileno`,
+/// `streamReopened`, and what `dup` made of those) is closed, but for
+/// number `but`, which the caller closes itself; a standard stream that
+/// followed such a number is written out and has no handle from now
+/// on, and so has every stream `fdopen` made on one.
+fn borrowersGo(base: *LibCBase, handle: *dos.FileHandle, but: ?usize) void {
+    for (entriesOf(base), 0..) |*entry, fd| {
+        const description = entry.description orelse continue;
+        if (description.kind != .file or description.owned or description.fixed or description.handle != handle) continue;
+        if (but != null and but.? == fd) continue;
+        _record.closing(base, description);
+        if (fd < 3) streamLeaves(base, fd);
+        entry.* = .{};
+        description.refs -= 1;
+        if (description.refs == 0) _heap.release(base, @ptrCast(description));
+    }
+    letGo(base, handle);
+}
+
 /// Before descriptor `n` (0, 1 or 2) is closed or given another file:
 /// its standard stream, when it is on the descriptor's handle, is
 /// written out and has no handle from now on. errno stays as it is.
@@ -417,6 +445,8 @@ fn streamLeaves(base: *LibCBase, n: usize) void {
     const description = entriesOf(base)[n].description orelse return;
     if (description.kind != .file or description.handle != handle) return;
     const kept = base.errno_value;
+    // The stream's own file (`freopen`) is closed with it.
+    if (stream.flags & _stream.F_OWNED != 0) borrowersGo(base, handle, n);
     _ = _stream.closeStandard(base, stream);
     base.errno_value = kept;
 }
@@ -463,8 +493,11 @@ pub fn streamCloses(base: *LibCBase, stream: *_stream.Stream) ?bool {
         const entry = &entriesOf(base)[n];
         const description = entry.description orelse return null;
         if (description.kind != .file or description.handle != handle) return null;
-        const written = _stream.closeStandard(base, stream);
+        // The locks first, and whatever else is on a file that is the
+        // stream's own (`freopen`): the handle may go with the stream.
         _record.closing(base, description);
+        if (stream.flags & _stream.F_OWNED != 0) borrowersGo(base, handle, n);
+        const written = _stream.closeStandard(base, stream);
         entry.* = .{};
         return release(base, description) and written;
     }
@@ -489,15 +522,7 @@ pub fn streamCloses(base: *LibCBase, stream: *_stream.Stream) ?bool {
         }
         return written;
     }
-    for (entriesOf(base), 0..) |*entry, fd| {
-        const description = entry.description orelse continue;
-        if (description.kind != .file or description.owned or description.fixed or description.handle != handle) continue;
-        _record.closing(base, description);
-        if (fd < 3) streamLeaves(base, fd);
-        entry.* = .{};
-        description.refs -= 1;
-        if (description.refs == 0) _heap.release(base, @ptrCast(description));
-    }
+    borrowersGo(base, handle, null);
     return null;
 }
 
@@ -522,6 +547,7 @@ pub fn streamReopens(base: *LibCBase, stream: *_stream.Stream) void {
     };
     if (_stream.isStandard(base, stream)) {
         const n = (@intFromPtr(stream) - @intFromPtr(&base.streams.standard)) / @sizeOf(_stream.Stream);
+        if (stream.flags & _stream.F_OWNED != 0) borrowersGo(base, handle, n);
         const entry = &entriesOf(base)[n];
         const description = entry.description orelse return;
         if (description.kind != .file or description.handle != handle or description.owned or description.fixed) return;
@@ -541,15 +567,7 @@ pub fn streamReopens(base: *LibCBase, stream: *_stream.Stream) void {
         }
         return;
     }
-    for (entriesOf(base), 0..) |*entry, fd| {
-        const description = entry.description orelse continue;
-        if (description.kind != .file or description.owned or description.fixed or description.handle != handle) continue;
-        _record.closing(base, description);
-        if (fd < 3) streamLeaves(base, fd);
-        entry.* = .{};
-        description.refs -= 1;
-        if (description.refs == 0) _heap.release(base, @ptrCast(description));
-    }
+    borrowersGo(base, handle, null);
 }
 
 /// After `freopen` put a file under a standard stream: the stream's

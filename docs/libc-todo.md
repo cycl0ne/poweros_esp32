@@ -49,7 +49,8 @@ What 1.0 left open:
   `fgetpos`, `fsetpos`, `system`, the multibyte calls.
 
 **1.1, 1.2 and 1.3 are written** (11.12.2026): 452 calls, the library
-is 1.3.
+was 1.3; with `getrusage` (12.12.2026) it is 1.4, 453 calls. Threads,
+the plan's next stage, are 1.5.
 
 - **1.1**: `math.h` whole, in three precisions (158 calls; errors
   through `errno`, no `fenv.h`); `time.h` and `sys/time.h` with the zone
@@ -78,15 +79,55 @@ is 1.3.
   card: `chttp` reaches the host (10.0.2.2) on `virt-display
   -Dvirt-ui=none`, `virt64-display -Dvirt-ui=none` and `q35`.
 
-What 1.1 to 1.3 left open:
+**The acceptance of 1.1 and 1.2** (12.12.2026), against the whole
+library, on RISC-V 64, AArch64 and x86-64 in QEMU:
 
-- The "done when" of 1.1 and 1.2: Lua and SQLite built and run against
-  the merged library (each stage was checked by compiling them against
-  stand-ins for the other stages' headers).
-- A `struct` handed by value through the table went wrong on AArch64
-  (`inet_ntoa`'s `struct in_addr`), cause not found: `inet_ntoa` is a
-  wrapper in `variadic.c` that hands the library the number. No other
-  call takes one; `div` and `ldiv` answer one and are tested.
+- **Lua 5.4.7 builds unchanged** (`scripts/fetch-lua.sh`,
+  `scripts/build-lua.sh <rv64|a64|a64v80|x64> [disk]`):
+  `make -C src generic CC=poweros-<chip>-cc AR="poweros-ar rcu"
+  RANLIB=poweros-ranlib MYLDFLAGS=-Wl,-z,stack-size=1048576`, without a
+  warning. `generic`, since `posix` wants `sys/wait.h`, `popen`,
+  `sigaction` and `_setjmp`. On the machine: `Set LUA_PATH ?.lua` (dos
+  has no `./`) and `Set PATH C:`. Its own suite, `all.lua`: in portable
+  mode (`_U=true`) 26 files pass, `files.lua:672` fails - it reads a
+  file another stream has open for "w", which `fopen` "w" refuses with
+  `EBUSY`; in full mode the same 26 pass (`big.lua` for `attrib.lua`),
+  and `main.lua:67` (wants an sh shell for `os.execute`) and
+  `attrib.lua:142` (wants a `./` component) fail as well.
+- **SQLite 3.49.1's amalgamation with `shell.c` builds unchanged**
+  (`scripts/fetch-sqlite.sh`, `scripts/build-sqlite.sh`) with
+  `-DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_WAL`
+  and for the shell `-DSQLITE_OMIT_POPEN`, and a C file of two lines
+  linked in: `__posix_paths = 1` and a stack of 1 MiB. It works as a
+  database: 418 statements give the database the host's build makes,
+  byte for byte; a crash under a transaction is rolled back at the next
+  boot; two shells on one file lock each other out as they should.
+- What the two found in the library, fixed: the heap was quadratic
+  (one pool allocation for every block; now segregated free lists in
+  regions), `mktime` and `gmtime` refused years a `tm` holds, and
+  `getrusage` (`sys/resource.h`) and `memory.h` were missing - the
+  library is 1.4 for `getrusage`. `poweros-cc` takes
+  `-Wl,-z,stack-size=N`.
+- A review of 1.1 to 1.3 found six defects, each shown by a test
+  (`tests/review.zig`, `creview`) and fixed: a handle used after it was
+  closed when `freopen`, `dup`, `fdopen` or `closedir` met (four ways),
+  `read` and `write` with a null buffer and no bytes trapped, and
+  `sendto` with a null buffer sent the library's own memory.
+
+What is open:
+
+- **`fopen` "w" is exclusive** (dos's `MODE_NEWFILE`): a file being
+  written cannot be read by another stream, unlike C elsewhere and
+  unlike the library's own `open(O_CREAT|O_TRUNC)`. Lua's `files.lua`
+  stops on it. To decide.
+- A `struct` smaller than 8 bytes handed **by value** to a
+  `callconv(.c)` function is lost on AArch64 in optimized builds: Zig
+  0.16 lowers it to an `i64` and drops it (returns are right, RISC-V 64
+  and x86-64 are right). No call of libc takes one - `inet_ntoa` is a
+  wrapper in `variadic.c` that hands the library the number -, but any
+  library of the tree that does is at risk on AArch64.
+- Ctrl-C at a console prompt acts only after the next line: the
+  library looks for it before a read, not while dos waits for one.
 - `inet_pton`, `inet_ntop`, `inet_addr`, `inet_ntoa` go through
   bsdsocket.library and need it on the disk, though no network.
 - Stream sockets are tested in QEMU alone (`chttp`): the host rig does
@@ -94,11 +135,11 @@ What 1.1 to 1.3 left open:
   IPv6 sockets, how long a timeout lasts.
 - `sleep` and `usleep` wait on dos's tick and are not broken off by
   Ctrl-C as `nanosleep` is.
-- Not there: the wide `printf` and `scanf` families, `wcsftime`,
+- Not there: `popen`, `sys/wait.h`, `sigaction`, `_setjmp`, `mmap`
+  (SQLite's WAL), the wide `printf` and `scanf` families, `wcsftime`,
   `strptime`, `%m` and `%N$` in `scanf`, `fenv.h`, `tgmath.h`, a
-  database of time zones, `sigaction`, `popen`, `getrusage`, `mmap`
-  (SQLite's WAL), `environ`, a true `long double`, `clock` as
-  processor time.
+  database of time zones, `environ`, a true `long double`, `clock` and
+  `getrusage` as processor time.
 - `poweros-a64v80-cc` is linked but was not run.
 
 ## The three parts
@@ -165,7 +206,7 @@ Not at all: `fork`, `exec`, `mmap` of files, signals that interrupt,
 | 1.1 | `math.h`, `time.h`, `scanf`, `locale.h` ("C" alone), `signal.h`, `wchar.h`; `poweros-cc`, a compiler wrapper for Makefiles | Lua builds unchanged and passes its tests |
 | 1.2 | POSIX's files: `unistd.h`, `fcntl.h`, `sys/stat.h`, `dirent.h`; paths translated | SQLite's amalgamation with `shell.c` builds unchanged |
 | 1.3 | sockets on bsdsocket: `sys/socket.h`, `netdb.h`, `select` and `poll` | a small HTTP client in C |
-| 1.4 | pthreads and C11's threads on exec's tasks, an `errno` for each task | libc-test's thread tests |
+| 1.5 | pthreads and C11's threads on exec's tasks, an `errno` for each task | libc-test's thread tests |
 | later | the ESP32s: RV32 on the P4, Xtensa on the S3 with its windowed `setjmp` | `hello.c` on every chip |
 
 With 1.2, way A of `docs/sql-todo.md` is small: `sqlite3.c` unchanged,
