@@ -112,6 +112,29 @@
 //! and while it records, the output is started again only in a mode at
 //! its rate.
 //!
+//! Unit 2 reads the mix back: each open is a reader, a recording as unit
+//! 1's is - its reads, its form and rate, its conversion - whose way in is
+//! the buffer the task has just mixed for the output, handed to every
+//! reader before the output is (`readMix`). So a reader hears what the
+//! output is handed, a buffer at a time on the output's clock - silence
+//! while nothing plays, and for each buffer the output played again
+//! because the task came late (`underruns_seen`) - at the rate the output
+//! runs at, which starting
+//! another output recomputes every reader's step for. What it gets is the
+//! mix at the master in force, whether the mix or the output's part
+//! carries it: the mix for an output with a volume of its own is made at
+//! what the part's range leaves over, and a reader takes the rest off
+//! (`heardGain`). While the output's sound is off the mix is made all the
+//! same, at the master, read, and the output handed silence: the sound off
+//! is for the room, not for a recording. While there is no output and the
+//! mix is read, a clock stands in for one (`Standin`): timer.device's
+//! E-clock wakes the task at the end of each buffer an output at the last
+//! one's rate would have played, counted from its start, and the readers
+//! are handed that buffer silent - so a reader's frames keep coming at its
+//! rate. The readers are under the device's lock with the rest; the mix
+//! hands them what it made and replies their reads, and never waits on
+//! one.
+//!
 //! Nothing is touched until the first OpenDevice. That starts the task,
 //! which starts the sink - its driver brings the part up - and from then
 //! on the sink raises the task's signal every time a buffer has been
@@ -131,13 +154,15 @@ const rta = sdk.rta;
 const ExecBase = sdk.interface.exec.ExecBase;
 const RtaBase = sdk.interface.rta.RtaBase;
 const IOAudio = audio.IOAudio;
+const timer = sdk.devices.timer;
+const TimerBase = sdk.interface.timer.TimerBase;
 
 const mixer = @import("mixer.zig");
 const recorder = @import("recorder.zig");
 
 pub const DEVICE_NAME = audio.AUDIONAME;
 const DEVICE_VERSION = 2;
-const DEVICE_REVISION = 19;
+const DEVICE_REVISION = 20;
 const BUILD_DATE = "12.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
@@ -183,6 +208,15 @@ const usual_rate: u32 = 48_000;
 /// second of 512 frames at 48 kHz.
 const look_every: u32 = 47;
 
+/// How many read the mix at once.
+const max_mix_readers: usize = audio.AUDIO_MAX_MIX_READERS;
+
+/// The buffer of the clock that stands in for an output: 512 frames, ten
+/// and two thirds milliseconds at 48 kHz - a wake for each, which an
+/// output's buffers make as often - and the silence it hands the readers.
+const standin_frames: u32 = 512;
+const standin_silence: [standin_frames * 2]i16 = @splat(0);
+
 /// What the table keeps of an output: its number (0 for an empty place),
 /// its volume when one was set, its equalizer's bands, and when it was
 /// last set, by the count of settings made.
@@ -220,8 +254,8 @@ const Stream = extern struct {
     pan: i32 = 0,
 };
 
-/// The recording: what the open of unit 1 made, and what every request on
-/// it points at.
+/// A recording: what the open of unit 1 made - or an open of unit 2, a
+/// reader of the mix - and what every request on it points at.
 const Recording = extern struct {
     unit: exec.Unit = .{},
     /// The reads, in the order they came; the first is the one filling.
@@ -240,8 +274,33 @@ const Recording = extern struct {
     /// Buffers heard since the last read was full with none waiting: a
     /// gap, once a read comes after them.
     starved: u32 = 0,
+    /// Buffers heard while no read waited, between two that did: each one
+    /// a gap in the recording.
+    lost: u32 = 0,
     /// Where the conversion stands in what the way in hears.
     recorder: recorder.Recorder = .{},
+};
+
+/// The clock that stands in for an output while there is none and the
+/// mix is read (`followMix`): timer.device's E-clock, asked to wake the
+/// task at the end of each of its buffers, `standin_frames` frames at
+/// the rate the last output ran at - each deadline counted from the
+/// start, so it does not drift - and every buffer ended by then handed to
+/// the readers as silence.
+const Standin = extern struct {
+    /// The port the request comes back to, raising the task's own signal,
+    /// and the request.
+    port: exec.MsgPort = .{},
+    timer_io: timer.TimeRequest = .{},
+    /// timer.device is open and the request with it.
+    running: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
+    /// The rate its buffers are at, the E-clock at its start and the
+    /// E-clock's rate, and the buffers it has handed out since.
+    rate: u32 = usual_rate,
+    start_ticks: u64 = 0,
+    eclock_hz: u64 = 0,
+    handed: u64 = 0,
 };
 
 const AudioBase = extern struct {
@@ -330,9 +389,15 @@ const AudioBase = extern struct {
     /// How many outputs stood on the list before the one played through
     /// at the last look: one more than that is one that came.
     sinks_before: u32 = 0,
-    /// Buffers heard while no read waited, between two that did: each
-    /// one a gap in the recording.
-    dropped: u32 = 0,
+    /// The readers of the mix, unit 2's opens.
+    mix_readers: [max_mix_readers]Recording = @splat(.{}),
+    /// The clock that stands in for an output while there is none, and
+    /// the task's signal its request raises.
+    standin: Standin = .{},
+    standin_mask: u32 = 0,
+    /// The output's count of buffers played again (`underruns`) at the
+    /// last mix: the ones since are the readers' silence.
+    underruns_seen: u32 = 0,
 };
 
 fn audioBase(dev: *exec.Device) *AudioBase {
@@ -380,6 +445,7 @@ fn attachSink(ab: *AudioBase, sink: *rta.AudioSink) bool {
     }
     const mode = rb.SinkMode(sink).?;
     ab.sink = sink;
+    ab.underruns_seen = sink.underruns;
     ab.sinks_before = sinksBefore(ab, sink);
     ab.rate = mode.rate;
     ab.sides = sidesOf(mode);
@@ -393,6 +459,13 @@ fn attachSink(ab: *AudioBase, sink: *rta.AudioSink) bool {
     }
     for (ab.triggers, 0..) |held, slot| {
         if (held) |ioa| ab.voices[max_streams + slot].step = mixer.stepFor(ioa.rate, ab.rate);
+    }
+    // The readers of the mix read it at this rate, as this output's halves
+    // carry it.
+    for (&ab.mix_readers) |*reader| {
+        if (reader.in_use == 0) continue;
+        reader.recorder.step = mixer.stepFor(ab.rate, reader.rate);
+        reader.recorder.heard = ab.sides;
     }
     exec.kprintf(sys, "%s: %s, %d Hz %s, up to %d streams mixed\n", .{
         DEVICE_NAME,
@@ -822,6 +895,7 @@ fn serveCommands(ab: *AudioBase) void {
         sys.ReplyIO(io);
     }
     followRecording(ab);
+    followMix(ab);
 }
 
 /// The output played through deleted by its driver: stopped, which gives
@@ -848,22 +922,32 @@ fn remode(ab: *AudioBase) void {
 /// The buffer the output has just played mixed again, and whatever that
 /// finished replied. A wake with no buffer played - the output's signal
 /// raised for something else - mixes nothing; one for an output deleted
-/// under the device moves it to the next. Now and then, a look for the
-/// preferred output.
+/// under the device moves it to the next. The buffers the output played
+/// again because the task came late are the readers of the mix's silence,
+/// before the buffer mixed now, so a recording keeps the output's clock.
+/// Now and then, a look for the preferred output.
 fn mixBuffer(ab: *AudioBase) void {
     const sink = ab.sink orelse return;
     if (sink.flags & rta.sinks.AUDIOSF_GONE != 0) return lostSink(ab);
     const rb = ab.rta_base;
     const frames = rb.SinkBuffer(sink) orelse return;
+    const missed = sink.underruns -% ab.underruns_seen;
+    ab.underruns_seen = sink.underruns;
+    if (missed != 0) readSilence(ab, @as(u64, missed) * sink.buffer_frames);
     mixInto(ab, frames[0 .. sink.buffer_frames * 2]);
     _ = rb.PlaySinkBuffer(sink, frames);
     lookForPreferred(ab);
 }
 
-/// `out` mixed from the streams, and the writes that played out replied.
-/// Under the device's lock.
+/// `out` mixed from the streams, handed to the readers of the mix, and the
+/// writes that played out replied. While the output's sound is off the mix
+/// is made all the same, at the master, for the readers, and `out` is
+/// silence. Under the device's lock.
 fn mixInto(ab: *AudioBase, out: []i16) void {
-    const done = mixer.fill(&ab.voices, out, ab.sides, mixer.masterGain(ab.gain), .{ .context = ab, .next = handNext }, &ab.equalizer);
+    const level = if (ab.muted != 0) ab.master else ab.gain;
+    const done = mixer.fill(&ab.voices, out, ab.sides, mixer.masterGain(level), .{ .context = ab, .next = handNext }, &ab.equalizer);
+    readMix(ab, out, level);
+    if (ab.muted != 0) @memset(out, 0);
     for (0..max_streams) |n| {
         for (0..done.ended[n]) |_| playedOut(ab, n);
     }
@@ -1061,9 +1145,15 @@ fn triggersPlaying(ab: *AudioBase) u32 {
 
 // --- the recording --------------------------------------------------------
 
-/// Whether a request was opened on the recording.
-fn isRecording(ab: *AudioBase, io: *IOAudio) bool {
-    return io.std.req.unit == &ab.record.unit and ab.record.in_use != 0;
+/// The recording a request was opened on - unit 1's, or a reader of the
+/// mix - or null for none.
+fn recordingOf(ab: *AudioBase, io: *IOAudio) ?*Recording {
+    const unit = io.std.req.unit orelse return null;
+    if (unit == &ab.record.unit) return if (ab.record.in_use != 0) &ab.record else null;
+    for (&ab.mix_readers) |*reader| {
+        if (unit == &reader.unit and reader.in_use != 0) return reader;
+    }
+    return null;
 }
 
 /// Whether a way in and an output are of one part - on one line, or of
@@ -1114,13 +1204,13 @@ fn startRecording(ab: *AudioBase) void {
     const sys = ab.sys_base;
     const rb = ab.rta_base;
     const source = rb.NextSource(null) orelse {
-        endReads(ab, audio.AUDIOERR_NOINPUT);
+        endReads(ab, &ab.record, audio.AUDIOERR_NOINPUT);
         return;
     };
     const code = rb.StartSource(source, sourceMode(ab, source), ab.feed_task.?, ab.record_mask);
     if (code != rta.errors.RTAERR_OK) {
         exec.kprintf(sys, "%s: %s: %s\n", .{ DEVICE_NAME, source.node.name orelse "?", rb.RtaErrorText(code) });
-        endReads(ab, audio.AUDIOERR_NOINPUT);
+        endReads(ab, &ab.record, audio.AUDIOERR_NOINPUT);
         return;
     }
     const mode = source.mode.?;
@@ -1144,23 +1234,34 @@ fn stopRecording(ab: *AudioBase) void {
     ab.source = null;
 }
 
-/// The buffer the way in has just filled recorded into the reads, from
-/// the front, each replied once it is full. One heard while the recording
-/// is held, or closed, is let go by; one heard while no read waits is
-/// lost - a gap, counted once a read comes after it. A wake with no
-/// buffer filled records nothing. Under the device's lock.
+/// The buffer the way in has just filled recorded into the recording's
+/// reads (`recordHeard`); let go by while the recording is closed. A wake
+/// with no buffer filled records nothing. Under the device's lock.
 fn recordBuffer(ab: *AudioBase) void {
     const source = ab.source orelse return;
     if (source.flags & rta.sources.AUDIOSRCF_GONE != 0) return lostSource(ab);
     const filled = ab.rta_base.SourceBuffer(source) orelse return;
     const heard = filled[0 .. source.buffer_frames * 2];
     const record = &ab.record;
+    if (record.in_use == 0) {
+        recorder.skip(&record.recorder, heard);
+        return;
+    }
+    recordHeard(ab, record, heard);
+}
+
+/// `heard` - a buffer of stereo frames - recorded into `record`'s reads,
+/// from the front, each replied once it is full. One heard while the
+/// recording is held is let go by; one heard while no read waits is lost
+/// - a gap, counted once a read comes after it. Under the device's lock.
+fn recordHeard(ab: *AudioBase, record: *Recording, heard: []const i16) void {
     const conversion = &record.recorder;
-    if (record.in_use == 0 or record.stopped != 0) {
+    if (record.stopped != 0) {
         recorder.skip(conversion, heard);
         return;
     }
-    while (!recorder.usedUp(conversion, source.buffer_frames)) {
+    const frames: u32 = @intCast(heard.len / 2);
+    while (!recorder.usedUp(conversion, frames)) {
         const front = firstRead(record) orelse {
             record.starved +%= 1;
             recorder.skip(conversion, heard);
@@ -1189,28 +1290,28 @@ fn lostSource(ab: *AudioBase) void {
     const source = ab.source orelse return;
     exec.kprintf(ab.sys_base, "%s: %s has gone\n", .{ DEVICE_NAME, source.node.name orelse "?" });
     stopRecording(ab);
-    endReads(ab, audio.AUDIOERR_NOINPUT);
+    endReads(ab, &ab.record, audio.AUDIOERR_NOINPUT);
 }
 
 fn firstRead(record: *Recording) ?*IOAudio {
     return ioOf(record.reads.first() orelse return null);
 }
 
-/// Every read waiting answered with `err`, each with the bytes it holds.
-fn endReads(ab: *AudioBase, err: i8) void {
-    while (ab.sys_base.RemHead(&ab.record.reads)) |node| {
+/// Every read waiting on `record` answered with `err`, each with the bytes
+/// it holds.
+fn endReads(ab: *AudioBase, record: *Recording, err: i8) void {
+    while (ab.sys_base.RemHead(&record.reads)) |node| {
         const io = ioOf(node);
         io.std.req.err = err;
         ab.sys_base.ReplyIO(&io.std.req);
     }
 }
 
-/// A command on the recording: true when the device keeps the request -
-/// a read queued - to reply it later; else its answer is in `io_Error`.
-/// Under the device's lock.
-fn recordCommand(ab: *AudioBase, ioa: *IOAudio) bool {
+/// A command on a recording - unit 1's, or a reader of the mix: true when
+/// the device keeps the request - a read queued - to reply it later; else
+/// its answer is in `io_Error`. Under the device's lock.
+fn recordCommand(ab: *AudioBase, record: *Recording, ioa: *IOAudio) bool {
     const io = &ioa.std.req;
-    const record = &ab.record;
     switch (io.command) {
         exec.CMD_READ => {
             const frame = audio.frameBytes(record.format, record.channels);
@@ -1226,24 +1327,24 @@ fn recordCommand(ab: *AudioBase, ioa: *IOAudio) bool {
             io.flags &= ~exec.IOF_QUICK;
             // What was heard while none waited is a gap now: the
             // recording goes on after it.
-            ab.dropped +%= record.starved;
+            record.lost +%= record.starved;
             record.starved = 0;
             ab.sys_base.AddTail(&record.reads, &io.message.node);
-            // The way in is the task's to start.
-            if (ab.source == null) ab.sys_base.Signal(ab.feed_task.?, ab.command_mask);
+            // The way in is the task's to start; the mix is there.
+            if (record == &ab.record and ab.source == null) ab.sys_base.Signal(ab.feed_task.?, ab.command_mask);
             return true;
         },
         // A held recording keeps its reads; what is heard meanwhile is not
         // recorded.
         exec.CMD_STOP => record.stopped = 1,
         exec.CMD_START => record.stopped = 0,
-        exec.CMD_FLUSH => endReads(ab, exec.IOERR_ABORTED),
+        exec.CMD_FLUSH => endReads(ab, record, exec.IOERR_ABORTED),
         exec.CMD_RESET => {
-            endReads(ab, exec.IOERR_ABORTED);
+            endReads(ab, record, exec.IOERR_ABORTED);
             record.stopped = 0;
         },
         audio.AUDIOCMD_SETPARAMS => {
-            if (paramsValid(ioa)) takeRecordParams(ab, ioa) else io.err = audio.AUDIOERR_BADFORMAT;
+            if (paramsValid(ioa)) takeRecordParams(ab, record, ioa) else io.err = audio.AUDIOERR_BADFORMAT;
         },
         else => io.err = exec.IOERR_NOCMD,
     }
@@ -1251,15 +1352,149 @@ fn recordCommand(ab: *AudioBase, ioa: *IOAudio) bool {
 }
 
 /// The request's form, rate and volume made the recording's: the rate and
-/// the volume at once, the form for the reads that follow.
-fn takeRecordParams(ab: *AudioBase, io: *const IOAudio) void {
-    const record = &ab.record;
+/// the volume at once, the form for the reads that follow. A reader of
+/// the mix is stepped from the rate the output runs at.
+fn takeRecordParams(ab: *AudioBase, record: *Recording, io: *const IOAudio) void {
     record.format = io.format;
     record.channels = io.channels;
     record.rate = io.rate;
     record.volume = io.volume;
     record.recorder.gain = mixer.masterGain(io.volume);
-    if (ab.source) |source| record.recorder.step = mixer.stepFor(source.mode.?.rate, io.rate);
+    if (record != &ab.record) {
+        record.recorder.step = mixer.stepFor(ab.rate, io.rate);
+    } else if (ab.source) |source| {
+        record.recorder.step = mixer.stepFor(source.mode.?.rate, io.rate);
+    }
+}
+
+// --- the mix read back ----------------------------------------------------
+
+/// How many read the mix.
+fn mixReaders(ab: *AudioBase) u32 {
+    var count: u32 = 0;
+    for (&ab.mix_readers) |*reader| count += reader.in_use;
+    return count;
+}
+
+/// `heard` - the mix as the output is handed it, made at the volume
+/// `mixed_at` - recorded into every reader of the mix, each at its own
+/// volume and at the master in force. Under the device's lock.
+fn readMix(ab: *AudioBase, heard: []const i16, mixed_at: u32) void {
+    for (&ab.mix_readers) |*reader| {
+        if (reader.in_use == 0) continue;
+        reader.recorder.gain = heardGain(reader.volume, ab.master, mixed_at);
+        recordHeard(ab, reader, heard);
+    }
+}
+
+/// A reader's gain over the mix made at `mixed_at`, in 4096ths: its
+/// `volume` - and, where the mix was made at another level than the
+/// `master`, what takes it there. An output with a volume of its own is
+/// handed the mix at what its part's range leaves over and turns it down
+/// to the master itself; the reader does the same. A mix made at nothing
+/// is silence at any gain.
+fn heardGain(volume: u32, master: u32, mixed_at: u32) i32 {
+    if (mixed_at == 0 or mixed_at == master) return mixer.masterGain(volume);
+    const scaled = @as(u64, volume) * master / mixed_at;
+    return mixer.masterGain(@intCast(@min(scaled, audio.AUDIO_VOLUME_MAX)));
+}
+
+/// On the task: the clock that stands in for an output started while the
+/// mix is read and there is no output, and stopped once there is one or
+/// none reads it. Under the device's lock.
+fn followMix(ab: *AudioBase) void {
+    const wanted = ab.sink == null and mixReaders(ab) != 0;
+    if (wanted and ab.standin.running == 0) standinStart(ab);
+    if (!wanted and ab.standin.running != 0) standinStop(ab);
+}
+
+/// The stand-in started on timer.device's E-clock, at the rate the last
+/// output ran at, its first wake asked for. Without timer.device it does
+/// not run.
+fn standinStart(ab: *AudioBase) void {
+    const sys = ab.sys_base;
+    const standin = &ab.standin;
+    standin.timer_io = .{};
+    standin.timer_io.node.message.reply_port = &standin.port;
+    standin.timer_io.node.message.length = @sizeOf(timer.TimeRequest);
+    if (sys.OpenDevice(timer.TIMERNAME, timer.UNIT_WAITECLOCK, &standin.timer_io.node, 0) != 0) return;
+    const device: *TimerBase = @ptrCast(standin.timer_io.node.device.?);
+    var now: timer.EClockVal = .{};
+    standin.eclock_hz = device.ReadEClock(&now);
+    standin.start_ticks = now.toTicks();
+    standin.rate = ab.rate;
+    standin.handed = 0;
+    standin.running = 1;
+    standinArm(ab);
+}
+
+/// The stand-in's request taken back and timer.device closed. The part of
+/// a buffer since its last wake is not handed out: the output that comes
+/// goes on from its first.
+fn standinStop(ab: *AudioBase) void {
+    const sys = ab.sys_base;
+    const standin = &ab.standin;
+    if (standin.running == 0) return;
+    _ = sys.AbortIO(&standin.timer_io.node);
+    _ = sys.WaitIO(&standin.timer_io.node);
+    sys.CloseDevice(&standin.timer_io.node);
+    standin.running = 0;
+}
+
+/// When the stand-in's buffer `n` ends, counted from its start, on the
+/// E-clock. Worked out wide: a fast E-clock times the frames of a year's
+/// buffers is past 64 bits.
+fn standinDeadline(standin: *const Standin, n: u64) u64 {
+    const since: u128 = @as(u128, n) * standin_frames * standin.eclock_hz / standin.rate;
+    return standin.start_ticks +% @as(u64, @truncate(since));
+}
+
+/// timer.device asked to wake the task once the stand-in's next buffer
+/// has ended.
+fn standinArm(ab: *AudioBase) void {
+    const standin = &ab.standin;
+    const eclock: *timer.EClockVal = @ptrCast(&standin.timer_io.time);
+    eclock.* = timer.EClockVal.fromTicks(standinDeadline(standin, standin.handed + 1));
+    standin.timer_io.node.command = timer.TR_ADDREQUEST;
+    ab.sys_base.SendIO(&standin.timer_io.node);
+}
+
+/// A wake of the stand-in's: every buffer that has ended by now handed to
+/// the readers, and the next wake asked for. A wake for something else
+/// does nothing. Under the device's lock.
+fn standinTick(ab: *AudioBase) void {
+    const standin = &ab.standin;
+    if (standin.running == 0) return;
+    if (ab.sys_base.GetMsg(&standin.port) == null) return;
+    const device: *TimerBase = @ptrCast(standin.timer_io.node.device.?);
+    var now: timer.EClockVal = .{};
+    _ = device.ReadEClock(&now);
+    standinUntil(ab, now.toTicks());
+    standinArm(ab);
+}
+
+/// Every buffer of the stand-in's that has ended by `now`, an E-clock
+/// count, handed to the readers of the mix: silence. One the task was
+/// late for is handed out all the same, so the readers' frames keep up
+/// with the clock. Under the device's lock.
+fn standinUntil(ab: *AudioBase, now: u64) void {
+    const standin = &ab.standin;
+    while (standinDeadline(standin, standin.handed + 1) <= now) {
+        standin.handed += 1;
+        readSilence(ab, standin_frames);
+    }
+}
+
+/// `frames` frames of silence handed to the readers of the mix, a
+/// stand-in's buffer at a time. Under the device's lock.
+fn readSilence(ab: *AudioBase, frames: u64) void {
+    if (mixReaders(ab) == 0) return;
+    var left = frames;
+    while (left != 0) {
+        const now: usize = @intCast(@min(left, standin_frames));
+        readMix(ab, standin_silence[0 .. now * 2], ab.master);
+        left -= now;
+    }
 }
 
 fn firstWrite(stream: *Stream) ?*IOAudio {
@@ -1295,13 +1530,18 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
     const quit = sys.AllocSignal(-1);
     const carry = sys.AllocSignal(-1);
     const heard = sys.AllocSignal(-1);
-    const ok = signal >= 0 and quit >= 0 and carry >= 0 and heard >= 0;
+    const tick = sys.AllocSignal(-1);
+    const ok = signal >= 0 and quit >= 0 and carry >= 0 and heard >= 0 and tick >= 0;
     if (ok) {
         ab.feed_task = &ab.task;
         ab.feed_mask = @as(u32, 1) << @intCast(signal);
         ab.quit_mask = @as(u32, 1) << @intCast(quit);
         ab.command_mask = @as(u32, 1) << @intCast(carry);
         ab.record_mask = @as(u32, 1) << @intCast(heard);
+        // The stand-in's request comes back on a port that raises this.
+        ab.standin_mask = @as(u32, 1) << @intCast(tick);
+        ab.standin.port = .{ .flags = exec.PA_SIGNAL, .sig_bit = @intCast(tick), .sig_task = &ab.task };
+        ab.standin.port.msg_list.init(.message);
         // With no output yet, or one that will not start yet, the first
         // write looks for one. The task runs either way: one that ended
         // here would be started again by the next open on the stack it
@@ -1327,26 +1567,31 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
     if (!ok) return;
 
     while (true) {
-        const got = sys.Wait(ab.feed_mask | ab.quit_mask | ab.command_mask | ab.record_mask | ab.boards_mask);
+        const got = sys.Wait(ab.feed_mask | ab.quit_mask | ab.command_mask | ab.record_mask | ab.boards_mask | ab.standin_mask);
         if (got & ab.quit_mask != 0) break;
         if (got & ab.boards_mask != 0) {
             sys.ObtainSemaphore(&ab.lock);
             firstChoiceAgain(ab);
+            followMix(ab);
             sys.ReleaseSemaphore(&ab.lock);
         }
         if (got & ab.command_mask != 0) serveCommands(ab);
-        if (got & (ab.feed_mask | ab.record_mask) != 0) {
+        if (got & (ab.feed_mask | ab.record_mask | ab.standin_mask) != 0) {
             sys.ObtainSemaphore(&ab.lock);
             if (got & ab.feed_mask != 0) mixBuffer(ab);
             if (got & ab.record_mask != 0) recordBuffer(ab);
+            if (got & ab.standin_mask != 0) standinTick(ab);
+            // An output gone, with none to take its place, or one come.
+            followMix(ab);
             sys.ReleaseSemaphore(&ab.lock);
         }
     }
-    // Expunged: the way in and the output given back, and rtg.library
-    // told no more.
+    // Expunged: the stand-in, the way in and the output given back, and
+    // rtg.library told no more.
     if (ab.rtg_base) |rb| rb.RemRtgNotify(ab.boards_notify);
     ab.boards_notify = null;
     ab.boards_mask = 0;
+    standinStop(ab);
     stopRecording(ab);
     detachSink(ab);
 }
@@ -1440,7 +1685,7 @@ fn infoOf(ab: *AudioBase) audio.AudioInfo {
         info.has_input = 1;
         info.input = source.node.name;
         info.input_id = source.id;
-        info.overruns = source.overruns +% ab.dropped;
+        info.overruns = source.overruns +% ab.record.lost;
         if (ab.source != null) info.input_rate = source.mode.?.rate;
         var it = source.modes.iterator();
         while (it.next()) |node| {
@@ -1476,9 +1721,9 @@ fn answer(ioa: *IOAudio, bytes: []const u8) void {
 
 /// BeginIO: every command under the device's lock, which the mixer holds
 /// for each buffer, so a command lands between two buffers. A command acts
-/// on the stream the request was opened on, or the recording; an open for
-/// triggers alone has neither, and takes only the commands that need
-/// none.
+/// on the stream the request was opened on, or the recording - unit 1's,
+/// or a reader of the mix; an open for triggers alone has neither, and
+/// takes only the commands that need none.
 fn beginIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) void {
     const ab = audioBase(dev);
     const ioa = ioAudio(io);
@@ -1490,8 +1735,8 @@ fn beginIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) void {
     defer sys.ReleaseSemaphore(&ab.lock);
 
     const n = streamOf(ab, ioa);
-    const recording = isRecording(ab, ioa);
-    if (n == null and !recording and io.unit != &ab.trigger_unit) {
+    const recording = recordingOf(ab, ioa);
+    if (n == null and recording == null and io.unit != &ab.trigger_unit) {
         io.err = exec.IOERR_OPENFAIL;
         sys.ReplyIO(io);
         return;
@@ -1502,9 +1747,13 @@ fn beginIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) void {
             io.err = startTrigger(ab, ioa) orelse return;
         },
         audio.AUDIOCMD_QUERY => {
-            ioa.position = if (n) |own| ab.voices[own].played else if (recording) ab.record.position else 0;
+            ioa.position = if (n) |own| ab.voices[own].played else if (recording) |record| record.position else 0;
             if (ioa.std.data != null) {
-                const info = infoOf(ab);
+                var info = infoOf(ab);
+                // A reader of the mix is told what it lost.
+                if (recording) |record| {
+                    if (record != &ab.record) info.mix_overruns = record.lost;
+                }
                 answer(ioa, std.mem.asBytes(&info));
             }
         },
@@ -1560,8 +1809,8 @@ fn beginIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) void {
         // Nothing is cached and nothing is buffered anywhere else.
         exec.CMD_CLEAR, exec.CMD_UPDATE => {},
         else => {
-            if (recording) {
-                if (recordCommand(ab, ioa)) return;
+            if (recording) |record| {
+                if (recordCommand(ab, record, ioa)) return;
             } else {
                 const own = n orelse {
                     io.err = exec.IOERR_NOCMD;
@@ -1646,8 +1895,8 @@ fn nextOutput(ab: *AudioBase, id: u32) ?*rta.AudioSink {
 
 /// AbortIO: a write answered IOERR_ABORTED - one waiting taken out, the
 /// one playing stopped and the one after it begun - a trigger, stopped,
-/// or a read, with the bytes it holds. -1 for a request the device does
-/// not hold.
+/// or a read - of the recording or of the mix - with the bytes it holds.
+/// -1 for a request the device does not hold.
 fn abortIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) i32 {
     const ab = audioBase(dev);
     const ioa = ioAudio(io);
@@ -1663,7 +1912,8 @@ fn abortIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) i32 {
         return -1;
     }
     if (io.command == exec.CMD_READ) {
-        if (!onList(&ab.record.reads, ioa)) return -1;
+        const record = recordingOf(ab, ioa) orelse return -1;
+        if (!onList(&record.reads, ioa)) return -1;
         sys.Remove(&io.message.node);
         io.err = exec.IOERR_ABORTED;
         sys.ReplyIO(io);
@@ -1706,16 +1956,17 @@ fn abortIO(dev: *exec.Device, io: *exec.IORequest) callconv(.c) i32 {
 
 /// OpenDevice: the device's task and hardware the first time, then on
 /// unit 0 a stream of the request's form, rate, volume and pan - or, with
-/// AUDIOF_TRIGGER, an open for triggers alone - and on unit 1 the
-/// recording, if the machine has a way in.
+/// AUDIOF_TRIGGER, an open for triggers alone - on unit 1 the recording,
+/// if the machine has a way in, and on unit 2 a reader of the mix.
 fn open(dev: *exec.Device, io: *exec.IORequest, unit_number: u32, flags: u32) callconv(.c) i32 {
     const ab = audioBase(dev);
-    if (unit_number != audio.AUDIO_UNIT_PLAY and unit_number != audio.AUDIO_UNIT_RECORD) return exec.IOERR_OPENFAIL;
+    if (unit_number != audio.AUDIO_UNIT_PLAY and unit_number != audio.AUDIO_UNIT_RECORD and unit_number != audio.AUDIO_UNIT_MIX) return exec.IOERR_OPENFAIL;
     if (io.message.length < audio.AUDIO_MIN_REQUEST) return exec.IOERR_OPENFAIL;
     // No way in is known before anything is started.
     if (unit_number == audio.AUDIO_UNIT_RECORD and ab.rta_base.NextSource(null) == null) return audio.AUDIOERR_NOINPUT;
     if (!start(ab)) return exec.IOERR_OPENFAIL;
     if (unit_number == audio.AUDIO_UNIT_RECORD) return openRecording(ab, ioAudio(io));
+    if (unit_number == audio.AUDIO_UNIT_MIX) return openMix(ab, ioAudio(io));
     if (flags & audio.AUDIOF_TRIGGER != 0) return openForTriggers(ab, ioAudio(io));
     return openStream(ab, ioAudio(io));
 }
@@ -1734,10 +1985,36 @@ fn openRecording(ab: *AudioBase, io: *IOAudio) i32 {
     record.stopped = 0;
     record.position = 0;
     record.starved = 0;
-    takeRecordParams(ab, io);
+    takeRecordParams(ab, record, io);
     io.std.req.unit = &record.unit;
     ab.dev.open_cnt += 1;
     ab.dev.flags &= ~exec.LIBF_DELEXP;
+    return 0;
+}
+
+/// A reader of the mix for the request, if its parameters are good and
+/// one is free: it reads from the next buffer mixed - or, with no output,
+/// the stand-in's next, which the task is told to start. Its volume is a
+/// gain on the mix; its pan is not used.
+fn openMix(ab: *AudioBase, io: *IOAudio) i32 {
+    const sys = ab.sys_base;
+    if (!paramsValid(io)) return audio.AUDIOERR_BADFORMAT;
+    sys.ObtainSemaphore(&ab.lock);
+    defer sys.ReleaseSemaphore(&ab.lock);
+    const reader = for (&ab.mix_readers) |*each| {
+        if (each.in_use == 0) break each;
+    } else return audio.AUDIOERR_NOSTREAM;
+    reader.in_use = 1;
+    reader.stopped = 0;
+    reader.position = 0;
+    reader.starved = 0;
+    reader.lost = 0;
+    reader.recorder = .{ .heard = ab.sides };
+    takeRecordParams(ab, reader, io);
+    io.std.req.unit = &reader.unit;
+    ab.dev.open_cnt += 1;
+    ab.dev.flags &= ~exec.LIBF_DELEXP;
+    if (ab.sink == null) sys.Signal(ab.feed_task.?, ab.command_mask);
     return 0;
 }
 
@@ -1776,8 +2053,9 @@ fn openStream(ab: *AudioBase, io: *IOAudio) i32 {
 /// CloseDevice: the stream's writes that are left answered IOERR_ABORTED -
 /// a program that forgot them gets them back - and the stream free again;
 /// the recording's reads the same, with the bytes each holds, and the task
-/// told to stop the way in. The triggers sent on it play on: their
-/// samples are the sender's until each is replied.
+/// told to stop the way in; a reader of the mix's reads the same, the
+/// stand-in stopped at its next wake once none reads. The triggers sent
+/// on it play on: their samples are the sender's until each is replied.
 fn close(dev: *exec.Device, io: *exec.IORequest) callconv(.c) ?*anyopaque {
     const ab = audioBase(dev);
     const sys = ab.sys_base;
@@ -1786,10 +2064,10 @@ fn close(dev: *exec.Device, io: *exec.IORequest) callconv(.c) ?*anyopaque {
         flushStream(ab, n, exec.IOERR_ABORTED);
         ab.voices[n] = .{};
         ab.streams[n].in_use = 0;
-    } else if (isRecording(ab, ioAudio(io))) {
-        endReads(ab, exec.IOERR_ABORTED);
-        ab.record.in_use = 0;
-        if (ab.source != null) sys.Signal(ab.feed_task.?, ab.command_mask);
+    } else if (recordingOf(ab, ioAudio(io))) |record| {
+        endReads(ab, record, exec.IOERR_ABORTED);
+        record.in_use = 0;
+        if (record == &ab.record and ab.source != null) sys.Signal(ab.feed_task.?, ab.command_mask);
     }
     sys.ReleaseSemaphore(&ab.lock);
     io.unit = null;
@@ -1848,6 +2126,11 @@ fn init(dev: *exec.Device, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(
     }
     ab.record.reads.init(.message);
     ab.record.unit.msg_port.msg_list.init(.message);
+    for (&ab.mix_readers) |*reader| {
+        reader.reads.init(.message);
+        reader.unit.msg_port.msg_list.init(.message);
+    }
+    ab.standin.port.msg_list.init(.message);
     return dev;
 }
 
@@ -1868,11 +2151,11 @@ const init_table = exec.InitTable{
 };
 
 /// What the device speaks, for ObtainDeviceUnits (expansion.library),
-/// and where its units come from: its two units, what is played and what
-/// is recorded; it is in the ROM of a board with sound, and of an
-/// emulator's.
+/// and where its units come from: its three units, what is played, what
+/// is recorded and the mix read back; it is in the ROM of a board with
+/// sound, and of an emulator's.
 const device_speaks = [_]u32{ sdk.expansion.devices.DEVIF_AUDIO, 0 };
-const unit_labels = [_][*:0]const u8{ "Play", "Record" };
+const unit_labels = [_][*:0]const u8{ "Play", "Record", "Mix" };
 
 /// Cold start at 26: after rta.library (33), which it opens, and the
 /// sound drivers (31, 32), whose sinks its first open plays through, and
@@ -1889,7 +2172,7 @@ export const audio_device_tag: exec.ResidentDevice linksection(".resident") = .{
         .init = &init_table,
     },
     .speaks = &device_speaks,
-    .units = 2,
+    .units = unit_labels.len,
     .unit_labels = &unit_labels,
 };
 
@@ -3100,11 +3383,11 @@ test "the recording is one open, on a machine with a way in; the way in starts w
     // goes on after it.
     capture.recorded(source, &heardFrom(25));
     recordBuffer(ab);
-    try testing.expectEqual(@as(u32, 0), ab.dropped);
+    try testing.expectEqual(@as(u32, 0), ab.record.lost);
     var c: [4]u8 = undefined;
     var third = requestFor(ab, port);
     sendRead(&third, &rec, &c);
-    try testing.expectEqual(@as(u32, 1), ab.dropped);
+    try testing.expectEqual(@as(u32, 1), ab.record.lost);
     capture.recorded(source, &heardFrom(33));
     recordBuffer(ab);
     try testing.expect(replied(port) == &third.std.req.message);
@@ -3183,7 +3466,7 @@ test "a recording is converted to its own rate and channels; a one-sided way in 
     try testing.expectEqual(@as(i32, 0), command(&control, &rec, exec.CMD_STOP));
     capture.recorded(source, &heardFrom(200));
     recordBuffer(ab);
-    try testing.expectEqual(@as(u32, 0), ab.dropped);
+    try testing.expectEqual(@as(u32, 0), ab.record.lost);
     try testing.expectEqual(@as(i32, 0), command(&control, &rec, exec.CMD_START));
     capture.recorded(source, &heardFrom(1000));
     recordBuffer(ab);
@@ -3327,5 +3610,384 @@ test "an output deleted while it plays leaves the device on the next; with none 
     try testing.expect(replied(port) == &later.std.req.message);
 
     _ = close(&ab.dev, &io.std.req);
+    try testDeviceGone(ab, &.{port});
+}
+
+/// A reader of the mix opened for the request: 16-bit, `channels`
+/// channels at `rate`.
+fn openReader(ab: *AudioBase, port: *exec.MsgPort, channels: u8, rate: u32) !IOAudio {
+    var io = requestFor(ab, port);
+    io.channels = channels;
+    io.rate = rate;
+    try testing.expectEqual(@as(i32, 0), openMix(ab, &io));
+    return io;
+}
+
+/// The query's answer on the request `from` was opened on: the position
+/// and the device's info.
+fn queried(ab: *AudioBase, port: *exec.MsgPort, from: *const IOAudio) !struct { position: u32, info: audio.AudioInfo } {
+    var info: audio.AudioInfo = .{};
+    var ask = requestFor(ab, port);
+    ask.std.data = &info;
+    ask.std.length = @sizeOf(audio.AudioInfo);
+    try testing.expectEqual(@as(i32, 0), command(&ask, from, audio.AUDIOCMD_QUERY));
+    return .{ .position = ask.position, .info = info };
+}
+
+test "a reader of the mix reads what the output is handed, in its own form, channels and rate; four read at once, each its own" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    const sink = ab.sink.?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+
+    // The output's rate in two channels; half of it in one, at half the
+    // volume; two more; a fifth is refused.
+    var whole = try openReader(ab, port, 2, capture.rate);
+    var half = try openReader(ab, port, 1, capture.rate / 2);
+    var params = requestFor(ab, port);
+    params.rate = capture.rate / 2;
+    params.volume = audio.AUDIO_VOLUME_UNITY / 2;
+    try testing.expectEqual(@as(i32, 0), command(&params, &half, audio.AUDIOCMD_SETPARAMS));
+    var third = try openReader(ab, port, 2, capture.rate);
+    var fourth = try openReader(ab, port, 2, capture.rate);
+    var fifth = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, audio.AUDIOERR_NOSTREAM), openMix(ab, &fifth));
+    try testing.expectEqual(@as(u32, max_mix_readers), mixReaders(ab));
+
+    // Two buffers of a tone counting up by 100.
+    var samples: [capture.buffer_frames * 2]i16 = undefined;
+    for (&samples, 0..) |*sample, k| sample.* = @intCast((k + 1) * 100);
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, std.mem.sliceAsBytes(&samples), 1);
+    var a: [capture.buffer_frames * 2 * 4]u8 = undefined;
+    var b: [capture.buffer_frames * 2]u8 = undefined;
+    var read_a = requestFor(ab, port);
+    var read_b = requestFor(ab, port);
+    sendRead(&read_a, &whole, &a);
+    sendRead(&read_b, &half, &b);
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == null);
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == &read_a.std.req.message);
+    try testing.expect(replied(port) == &read_b.std.req.message);
+    // Frame for frame what the output was handed; every other frame, at
+    // half.
+    try testing.expectEqualSlices(i16, capture.capturedOf(sink)[0 .. capture.buffer_frames * 4], &samples16(capture.buffer_frames * 4, &a));
+    const got = samples16(capture.buffer_frames, &b);
+    for (0..capture.buffer_frames) |k| try testing.expectEqual(@as(i16, @intCast((2 * k + 1) * 50)), got[k]);
+    try testing.expectEqual(@as(u32, 2 * capture.buffer_frames), (try queried(ab, port, &whole)).position);
+    try testing.expectEqual(@as(u32, capture.buffer_frames), (try queried(ab, port, &half)).position);
+
+    // Mixed while none of its reads waited: lost, said once a read comes
+    // after it, to that reader alone.
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == &write.std.req.message);
+    var c: [4]u8 = undefined;
+    var read_c = requestFor(ab, port);
+    sendRead(&read_c, &whole, &c);
+    try testing.expectEqual(@as(u32, 1), (try queried(ab, port, &whole)).info.mix_overruns);
+    try testing.expectEqual(@as(u32, 0), (try queried(ab, port, &half)).info.mix_overruns);
+    try testing.expectEqual(@as(u32, 0), (try queried(ab, port, &io)).info.mix_overruns);
+
+    // Held, a reader lets the mix go by; AbortIO and a flush give its
+    // reads back; a write is not for it.
+    var control = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), command(&control, &whole, exec.CMD_STOP));
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == null);
+    try testing.expectEqual(@as(i32, 0), command(&control, &whole, exec.CMD_START));
+    var d: [4]u8 = undefined;
+    var read_d = requestFor(ab, port);
+    sendRead(&read_d, &whole, &d);
+    try testing.expectEqual(@as(i32, 0), abortIO(&ab.dev, &read_c.std.req));
+    try testing.expect(replied(port) == &read_c.std.req.message);
+    try testing.expectEqual(exec.IOERR_ABORTED, read_c.std.req.err);
+    try testing.expectEqual(@as(i32, 0), command(&control, &whole, exec.CMD_FLUSH));
+    try testing.expect(replied(port) == &read_d.std.req.message);
+    try testing.expectEqual(@as(i32, exec.IOERR_NOCMD), command(&control, &whole, exec.CMD_WRITE));
+
+    // Closed, each is free again, and its reads come back.
+    var e: [64]u8 = undefined;
+    var read_e = requestFor(ab, port);
+    sendRead(&read_e, &third, &e);
+    _ = close(&ab.dev, &third.std.req);
+    try testing.expect(replied(port) == &read_e.std.req.message);
+    try testing.expectEqual(exec.IOERR_ABORTED, read_e.std.req.err);
+    try testing.expectEqual(@as(u32, max_mix_readers - 1), mixReaders(ab));
+    for ([_]*IOAudio{ &whole, &half, &fourth, &io }) |each| _ = close(&ab.dev, &each.std.req);
+    try testing.expectEqual(@as(u16, 0), ab.dev.open_cnt);
+    while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a reader hears the mix at the master, whether the mix or the output's own part turns it down, and an output's sound off as if on" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const rb = ab.rta_base;
+    const port = sys.CreateMsgPort().?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    var reader = try openReader(ab, port, 1, capture.rate);
+    const note = pcm16(&.{ 1000, 1000 });
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, &note, 0);
+    var heard: [2]u8 = undefined;
+    var read = requestFor(ab, port);
+
+    // The speaker at half: the mix carries it, and the reader hears what
+    // the speaker plays.
+    var master = requestFor(ab, port);
+    master.volume = audio.AUDIO_VOLUME_UNITY / 2;
+    try testing.expectEqual(@as(i32, 0), command(&master, &io, audio.AUDIOCMD_MASTER));
+    sendRead(&read, &reader, &heard);
+    try testing.expectEqual(@as(i16, 500), mix(ab, 1)[0]);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 500), samples16(1, &heard)[0]);
+
+    // An output with a volume of its own, at half: handed the mix at full
+    // scale, its part turns it down - and so does the reader.
+    const own_tags = [_]sdk.utility.TagItem{
+        .{ .tag = rta.tags.RTAA_Name, .data = @intFromPtr("USB speaker") },
+        .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(@as(isize, -1)) },
+        .{ .tag = capture.own_volume, .data = 1 },
+        .{},
+    };
+    const usb_speaker = rb.CreateSinkTagList(capture.DRIVER_NAME, &own_tags).?;
+    var ask = requestFor(ab, port);
+    try testing.expectEqual(@as(i8, 0), outputCommand(ab, &ask, &io, audio.AUDIOCMD_SETOUTPUT, usb_speaker.id, null));
+    try testing.expectEqual(audio.AUDIO_VOLUME_UNITY / 2, capture.instanceOf(usb_speaker).volume);
+    sendRead(&read, &reader, &heard);
+    try testing.expectEqual(@as(i16, 1000), mix(ab, 1)[0]);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 500), samples16(1, &heard)[0]);
+    // Twice as loud: the part at its most, the rest in the mix, which the
+    // reader reads as it is.
+    master.volume = 2 * audio.AUDIO_VOLUME_UNITY;
+    try testing.expectEqual(@as(i32, 0), command(&master, &io, audio.AUDIOCMD_MASTER));
+    sendRead(&read, &reader, &heard);
+    try testing.expectEqual(@as(i16, 2000), mix(ab, 1)[0]);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 2000), samples16(1, &heard)[0]);
+
+    // Its sound off: nothing leaves it, and the reader hears the mix at
+    // the master all the same; on again, as before.
+    var mute = requestFor(ab, port);
+    mute.std.length = 1;
+    try testing.expectEqual(@as(i32, 0), command(&mute, &io, audio.AUDIOCMD_MUTE));
+    sendRead(&read, &reader, &heard);
+    try testing.expectEqual(@as(i16, 0), mix(ab, 1)[0]);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 2000), samples16(1, &heard)[0]);
+    mute.std.length = 0;
+    try testing.expectEqual(@as(i32, 0), command(&mute, &io, audio.AUDIOCMD_MUTE));
+    sendRead(&read, &reader, &heard);
+    try testing.expectEqual(@as(i16, 2000), mix(ab, 1)[0]);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 2000), samples16(1, &heard)[0]);
+
+    // The reader's own volume over that.
+    var quieter = requestFor(ab, port);
+    quieter.volume = audio.AUDIO_VOLUME_UNITY / 4;
+    try testing.expectEqual(@as(i32, 0), command(&quieter, &reader, audio.AUDIOCMD_SETPARAMS));
+    sendRead(&read, &reader, &heard);
+    _ = mix(ab, 1);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(i16, 500), samples16(1, &heard)[0]);
+
+    _ = close(&ab.dev, &reader.std.req);
+    _ = close(&ab.dev, &io.std.req);
+    while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a reader follows a change of output, and of the rate it runs at, without a seam" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const rb = ab.rta_base;
+    const port = sys.CreateMsgPort().?;
+    const head_tags = [_]sdk.utility.TagItem{
+        .{ .tag = rta.tags.RTAA_Name, .data = @intFromPtr("Headphones") },
+        .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(@as(isize, -1)) },
+        .{},
+    };
+    const headphones = rb.CreateSinkTagList(capture.DRIVER_NAME, &head_tags).?;
+    const speaker = ab.sink.?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    const note = pcm16(&.{ 700, 700 });
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, &note, 0);
+    var reader = try openReader(ab, port, 2, capture.rate);
+    var into: [64 * 4]u8 = undefined;
+    var read = requestFor(ab, port);
+    sendRead(&read, &reader, &into);
+
+    // Two buffers on the speaker at 48 kHz, frame for frame.
+    for (0..2) |_| {
+        capture.played(speaker);
+        mixBuffer(ab);
+    }
+    try testing.expectEqual(@as(u32, 2 * capture.buffer_frames), (try queried(ab, port, &reader)).position);
+
+    // The stream at 44.1 kHz from now on, and over to the headphones,
+    // which run at its rate: the reader is stepped for it.
+    var params = requestFor(ab, port);
+    params.rate = capture.cd_rate;
+    try testing.expectEqual(@as(i32, 0), command(&params, &io, audio.AUDIOCMD_SETPARAMS));
+    var ask = requestFor(ab, port);
+    try testing.expectEqual(@as(i8, 0), outputCommand(ab, &ask, &io, audio.AUDIOCMD_SETOUTPUT, headphones.id, null));
+    try testing.expectEqual(headphones, ab.sink.?);
+    try testing.expectEqual(capture.cd_rate, ab.rate);
+    try testing.expectEqual(mixer.stepFor(capture.cd_rate, capture.rate), ab.mix_readers[0].recorder.step);
+    // 44.1 kHz frames read at 48 kHz: 43 frames from five buffers, and
+    // the read's last five in the sixth - every one the tone, across the
+    // change.
+    for (0..5) |_| {
+        capture.played(headphones);
+        mixBuffer(ab);
+    }
+    try testing.expect(replied(port) == null);
+    try testing.expectEqual(@as(u32, 2 * capture.buffer_frames + 43), (try queried(ab, port, &reader)).position);
+    capture.played(headphones);
+    mixBuffer(ab);
+    try testing.expect(replied(port) == &read.std.req.message);
+    for (samples16(128, &into)) |sample| try testing.expectEqual(@as(i16, 700), sample);
+
+    _ = close(&ab.dev, &reader.std.req);
+    _ = close(&ab.dev, &io.std.req);
+    while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a reader's frames keep coming by the clock: the output's while nothing plays, the stand-in's while there is no output" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const rb = ab.rta_base;
+    const port = sys.CreateMsgPort().?;
+    const speaker = ab.sink.?;
+    // A third of the output's rate, in one channel.
+    var reader = try openReader(ab, port, 1, capture.rate / 3);
+
+    // Nothing plays: three of the output's buffers are eight frames of
+    // silence.
+    var quiet_frames: [capture.buffer_frames * 2]u8 = @splat(0x55);
+    var read = requestFor(ab, port);
+    sendRead(&read, &reader, &quiet_frames);
+    for (0..3) |_| {
+        capture.played(speaker);
+        mixBuffer(ab);
+    }
+    try testing.expect(replied(port) == &read.std.req.message);
+    for (quiet_frames) |byte| try testing.expectEqual(@as(u8, 0), byte);
+
+    // The output goes, and none is left: the task would start the
+    // stand-in, which needs timer.device - there is none here, so it is
+    // driven by hand, one E-clock tick a frame at the last output's rate.
+    rb.DeleteSink(speaker);
+    mixBuffer(ab);
+    try testing.expect(ab.sink == null);
+    followMix(ab);
+    try testing.expectEqual(@as(u8, 0), ab.standin.running);
+    ab.standin.rate = ab.rate;
+    ab.standin.eclock_hz = ab.rate;
+    ab.standin.start_ticks = 1000;
+    ab.standin.handed = 0;
+    var stand_in_frames: [standin_frames * 2]u8 = @splat(0x55);
+    sendRead(&read, &reader, &stand_in_frames);
+    // Two buffers ended, the third not quite: two thirds of the read.
+    standinUntil(ab, 1000 + 3 * standin_frames - 1);
+    try testing.expectEqual(@as(u64, 2), ab.standin.handed);
+    try testing.expect(replied(port) == null);
+    // The third: 1536 frames at 48 kHz, 512 at 16 kHz.
+    standinUntil(ab, 1000 + 3 * standin_frames);
+    try testing.expect(replied(port) == &read.std.req.message);
+    for (stand_in_frames) |byte| try testing.expectEqual(@as(u8, 0), byte);
+    try testing.expectEqual(@as(u32, capture.buffer_frames + standin_frames), (try queried(ab, port, &reader)).position);
+    // A task late by several buffers hands out every one of them: four
+    // here, lost to a reader with no read waiting.
+    standinUntil(ab, 1000 + 7 * standin_frames + 5);
+    try testing.expectEqual(@as(u64, 7), ab.standin.handed);
+    sendRead(&read, &reader, &quiet_frames);
+    try testing.expectEqual(@as(u32, 4), (try queried(ab, port, &reader)).info.mix_overruns);
+
+    // The deadlines are counted from the start, at the E-clock's rate:
+    // none drifts over a day of buffers.
+    ab.standin.eclock_hz = 16_000_000;
+    ab.standin.start_ticks = 0;
+    const day: u64 = @as(u64, 86_400) * ab.standin.rate / standin_frames;
+    try testing.expectEqual(@as(u64, 86_400 * 16_000_000), standinDeadline(&ab.standin, day));
+
+    _ = close(&ab.dev, &reader.std.req);
+    try testing.expect(replied(port) == &read.std.req.message);
+    try testing.expectEqual(@as(u32, 0), mixReaders(ab));
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a buffer the output played again, the task late, is a reader's silence: its frames keep the output's clock" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    const sink = ab.sink.?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    var reader = try openReader(ab, port, 2, capture.rate);
+
+    // Two buffers of a tone counting up from 1, read in one go with room
+    // for three.
+    var samples: [capture.buffer_frames * 2]i16 = undefined;
+    for (&samples, 0..) |*sample, k| sample.* = @intCast(k + 1);
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, std.mem.sliceAsBytes(&samples), 1);
+    var heard: [capture.buffer_frames * 4 * 3]u8 = @splat(0x55);
+    var read = requestFor(ab, port);
+    sendRead(&read, &reader, &heard);
+    // The first in time; then the task late by a buffer, which the output
+    // played again.
+    capture.played(sink);
+    mixBuffer(ab);
+    capture.played(sink);
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expectEqual(@as(u32, 1), sink.underruns);
+    try testing.expect(replied(port) == &read.std.req.message);
+    // The first buffer, a buffer of silence where the output played the
+    // one before again, and the second - no frame of the tone lost or
+    // doubled, nothing counted lost.
+    const got = samples16(capture.buffer_frames * 6, &heard);
+    for (0..capture.buffer_frames) |frame| {
+        const value: i16 = @intCast(frame + 1);
+        try testing.expectEqual(value, got[frame * 2]);
+        try testing.expectEqual(value, got[frame * 2 + 1]);
+        try testing.expectEqual(@as(i16, 0), got[(capture.buffer_frames + frame) * 2]);
+        try testing.expectEqual(@as(i16, 0), got[(capture.buffer_frames + frame) * 2 + 1]);
+        const later: i16 = @intCast(capture.buffer_frames + frame + 1);
+        try testing.expectEqual(later, got[(2 * capture.buffer_frames + frame) * 2]);
+        try testing.expectEqual(later, got[(2 * capture.buffer_frames + frame) * 2 + 1]);
+    }
+    const asked = try queried(ab, port, &reader);
+    try testing.expectEqual(@as(u32, 3 * capture.buffer_frames), asked.position);
+    try testing.expectEqual(@as(u32, 0), asked.info.mix_overruns);
+
+    // Missed with no reader: nothing to hand, and the count kept.
+    _ = close(&ab.dev, &reader.std.req);
+    capture.played(sink);
+    capture.played(sink);
+    mixBuffer(ab);
+    try testing.expectEqual(@as(u32, 2), sink.underruns);
+    try testing.expectEqual(sink.underruns, ab.underruns_seen);
+
+    _ = close(&ab.dev, &io.std.req);
+    while (replied(port)) |_| {}
     try testDeviceGone(ab, &.{port});
 }

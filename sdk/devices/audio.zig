@@ -132,6 +132,29 @@
 //! master commands and AUDIOCMD_TRIGGER work on the recording's request
 //! as on a stream's.
 //!
+//! **Unit 2 reads the mix** (`AUDIO_UNIT_MIX`, since 2.20): what the
+//! device hands the output played through - every stream and trigger
+//! mixed, the master and the equalizer over them - as a recording, read
+//! with CMD_READ in the form, channels, rate and volume of the request
+//! at OpenDevice, with the commands, the conversion and the rules of
+//! unit 1. Up to `AUDIO_MAX_MIX_READERS` read at once, each with its own
+//! form and reads; another open is refused AUDIOERR_NOSTREAM. It is
+//! read as the output plays it: a buffer at a time, at the rate the
+//! output runs at - converted to the reader's, and followed when the
+//! output changes - silence while nothing plays and for each buffer the
+//! output plays again because the mix came late, and while there is no
+//! output at all, silence by the system's clock at the last output's
+//! rate, so a reader's frames keep coming at its rate whatever plays.
+//! What is read is the mix at the master volume of the output played
+//! through, whether the mix or the output's own part turns it down: an
+//! output with a volume of its own - a USB speaker's - is handed the mix
+//! louder and turns it down itself, and the reader gets it as turned
+//! down. An output whose sound is off (AUDIOCMD_MUTE) is read as if it
+//! were on: the sound off is for the room. An output that plays one
+//! side is read as it hears it, the same on both channels. What a reader
+//! loses while none of its reads waits is counted in the query's
+//! `mix_overruns`, on its own request.
+//!
 //! **A machine may have several outputs** - a jack and a speaker, a DAC
 //! plugged in - and the device plays through one at a time: the preferred
 //! one (AUDIOCMD_PREFEROUTPUT) when it is there, else the first on the
@@ -186,9 +209,14 @@ const IOStdReq = exec.IOStdReq;
 /// The device's name, for OpenDevice.
 pub const AUDIONAME = "audio.device";
 
-/// The units: what is played, and what is recorded (since 2.7).
+/// The units: what is played, what is recorded (since 2.7), and the mix
+/// read back (since 2.20).
 pub const AUDIO_UNIT_PLAY: u32 = 0;
 pub const AUDIO_UNIT_RECORD: u32 = 1;
+pub const AUDIO_UNIT_MIX: u32 = 2;
+
+/// How many read the mix at once. Since 2.20.
+pub const AUDIO_MAX_MIX_READERS: u32 = 4;
 
 /// How many streams play at once.
 pub const AUDIO_MAX_STREAMS: u32 = 16;
@@ -250,7 +278,8 @@ pub const AUDIO_EQ_RANGE: i8 = 12;
 /// A format, a channel count or a rate the device does not take; a
 /// volume past `AUDIO_VOLUME_MAX`, a band past `AUDIO_EQ_RANGE`.
 pub const AUDIOERR_BADFORMAT: i8 = -10;
-/// Every stream is playing already, or the recording is someone's.
+/// Every stream is playing already, the recording is someone's, or
+/// every reader of the mix is.
 pub const AUDIOERR_NOSTREAM: i8 = -11;
 /// There is no way in on this board, or it would not start, or it went
 /// while it recorded (since 2.19).
@@ -284,8 +313,9 @@ pub const IOAudio = extern struct {
     /// CMD_WRITE and AUDIOCMD_TRIGGER: how many times the samples play; 0
     /// until stopped.
     loops: u32 = 1,
-    /// AUDIOCMD_QUERY: the frames this stream has played - the recording
-    /// recorded - since it was opened, counted round at 2^32.
+    /// AUDIOCMD_QUERY: the frames this stream has played - the recording,
+    /// or a reader of the mix, recorded - since it was opened, counted
+    /// round at 2^32.
     position: u32 = 0,
     /// The output commands: an output's number (`AudioOutputInfo.id`);
     /// 0 for the first. Since 2.3. AUDIOCMD_MASTER: the output whose
@@ -346,6 +376,11 @@ pub const AudioInfo = extern struct {
     /// 1 while the sound of the output played through is off
     /// (AUDIOCMD_MUTE), `master` its volume all the same. Since 2.17.
     muted: u32 = 0,
+    /// Asked on a reader of the mix (unit 2): the buffers of the mix it
+    /// lost - handed to the output while none of its reads waited, between
+    /// two that did: each a gap in what it read - since it was opened; 0
+    /// on any other request. Since 2.20.
+    mix_overruns: u32 = 0,
 };
 
 /// How many of an output's rates `AudioOutputInfo` holds.

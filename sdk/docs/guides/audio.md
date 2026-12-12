@@ -9,12 +9,14 @@ the sound goes into nothing in time. A
 program opens a **stream**, says what its samples are, and writes buffers
 to it; the device mixes every stream into the output. Unit 1 is the way
 the other round: the **recording**, read from the codec's microphone
-input or a USB microphone in the form the program asks for.
+input or a USB microphone in the form the program asks for; unit 2
+reads the **mix** back, what the output is handed.
 
 This guide is a stream first, then writing to it as it plays, what the
 board has, the master volume, an output's equalizer, sound decoded from a file,
 coded into AAC and converted from one rate to another (audiocodec.library),
-the outputs and ways in underneath (rta.library), and recording.
+the outputs and ways in underneath (rta.library), and recording - from
+the way in, and the mix read back.
 
 ## A stream
 
@@ -1501,6 +1503,71 @@ recording is about 11 ms later than what was heard. Where two ways in
 share a converter, one records at a time and the other's start is
 refused; where a machine has two converters, two of its ways in record
 at once.
+### The mix read back
+
+Unit 2 (`AUDIO_UNIT_MIX`) reads what the device plays: every stream and
+every trigger mixed, the master volume and the equalizer over them, as
+the output played through is handed it - for a screen recorder, a level
+meter, a program that records what another plays. Each open is a reader
+of its own, up to four at once (`AUDIO_MAX_MIX_READERS`; the next is
+refused `AUDIOERR_NOSTREAM`), and reads it exactly as unit 1 records:
+the request at OpenDevice gives the form, the channels, the rate and the
+volume; `CMD_READ` fills a buffer, whole frames, and the reads queue
+without a gap; `CMD_STOP`, `CMD_START`, `CMD_FLUSH`, `CMD_RESET`,
+`AUDIOCMD_SETPARAMS`, `AbortIO` and the query's `position` are as they
+are there.
+
+```zig
+var mix: audio.IOAudio = .{ .format = audio.AUDIO_S16, .channels = 2, .rate = 48_000 };
+mix.std.req.message.reply_port = port;
+mix.std.req.message.length = @sizeOf(audio.IOAudio);
+if (sys.OpenDevice(audio.AUDIONAME, audio.AUDIO_UNIT_MIX, &mix.std.req, 0) != 0) return;
+defer sys.CloseDevice(&mix.std.req);
+```
+
+A reader is handed each buffer the moment it is mixed, before the
+output plays it, and converted from the rate the output runs at to its
+own, the line between two mixed frames as unit 1 follows a way in. What
+it gets:
+
+- **Frames by the clock.** While nothing plays, the output still plays
+  its buffers, and the reader gets them: silence, at its rate. While
+  there is no output at all - the last one unplugged, a machine whose
+  only output is a USB speaker not yet there - a clock stands in for
+  one: timer.device's E-clock, a buffer of 512 frames at the rate the
+  last output ran at, each handed to the readers as silence when its
+  time has ended. A buffer the output plays again because the device
+  came late with the next - an underrun, a stutter in the room - is
+  silence to the reader. So a recording neither stops nor bunches up
+  when the sound does, and its length is the time it took. Its frames
+  run on the clock of what plays them - an output on a clock of its own, a USB
+  speaker's, a few parts in a million off the system's - and at a change
+  of output the buffers the old one had been handed but not yet played
+  are in the recording, tens of milliseconds at most.
+- **The output followed.** A change of output - chosen, preferred, one
+  unplugged, a display's link that comes - goes on where the mix was,
+  stepped for the new output's rate from its first buffer; the reader
+  sees no seam.
+- **The master volume.** The mix is read at the master volume of the
+  output played through, whichever turns it down: an output with a
+  volume of its own - a USB speaker's feature unit, an HDA codec's
+  amplifier, a Bluetooth headphone's absolute volume - is handed the mix
+  louder and turns it down itself, and the reader gets it turned down
+  the same way, so a recording is as loud on every output. The reader's
+  own `volume` is a gain over that.
+- **The sound off is not.** An output whose sound is off
+  (`AUDIOCMD_MUTE`) plays nothing, and the reader gets the mix as if it
+  were on: the sound off is for the room, the recording is of what the
+  machine plays.
+- **One side as heard.** An output that plays one side - one speaker, a
+  codec with one output - is read as its one side, the same on both
+  channels of a two-channel reader.
+
+What a reader loses while none of its reads waits is lost to it alone,
+and the query on its own request counts it, a buffer of the output's at
+a time, in `AudioInfo.mix_overruns` once a read comes after it. The mix
+never waits on a reader: a slow one loses buffers, the sound is not
+held up.
 
 ## From the shell
 
@@ -1619,7 +1686,15 @@ Record RAM:mic.wav SECONDS 10 RATE 48000 CHANNELS 1
 ```
 
 It says where it records from and, at the end, how long it recorded and
-how many buffers were lost; `Play` plays the file back.
+how many buffers were lost; `Play` plays the file back. `MIX` records
+the mix instead - what the machine plays, unit 2 - by default at the
+rate the output runs at and with as many channels as it plays, silence
+included while nothing does:
+
+```
+Record RAM:mix.wav MIX SECONDS 60
+Record RAM:mix.wav MIX RATE 44100 CHANNELS 2
+```
 
 `C:test/Sound FILE` plays a file through datatypes.library with no
 window, waiting for the object's signal that it has played out:
