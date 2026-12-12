@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: MIT
-//! AacEnc: a sound file coded into AAC-LC and written into an MP4 - or a
-//! Matroska file - by audiocodec.library and media.library. Built against
-//! the SDK only.
+//! AacEnc: a sound file coded into AAC-LC or Opus and written into an MP4
+//! - or a Matroska file - by audiocodec.library and media.library. Built
+//! against the SDK only.
 //!
-//!   AacEnc FROM/A,TO/A,BITRATE/K/N,KIND/K
+//!   AacEnc FROM/A,TO/A,BITRATE/K/N,KIND/K,CODEC/K
 //!
 //! FROM is any sound audiocodec.library decodes - a WAV, an MP3, a FLAC,
-//! a film's sound track - in one or two channels; it is coded at its own
-//! rate, at BITRATE kbit/s on average (without it the encoder chooses: 64
-//! a channel). KIND is MP4 or MKV (MKA says MKV too); without it, TO's
-//! name says: .mkv and .mka make a Matroska file, any other an MP4. The
-//! source's title, artist and album go with it. What was written is said
-//! at the end - the frames, the packets, the bytes and the bit rate they
-//! came to - and how long the coding took, against how long the sound
-//! plays. Ctrl-C stops it, and the file written so far is finished.
+//! a film's sound track - in one or two channels. CODEC is AAC, the
+//! default, or OPUS. AAC is coded at the sound's own rate where AAC has
+//! it, else at the nearest it has; Opus at 48 kHz; the library converts
+//! the samples to the rate coded. BITRATE is the kbit/s it comes to on
+//! average (without it the encoder chooses: 64 a channel for AAC, 48 and
+//! 3 more for Opus). KIND is MP4 or MKV (MKA says MKV too); without it,
+//! TO's name says: .mkv and .mka make a Matroska file, any other an MP4.
+//! The source's title, artist and album go with it. What was written is
+//! said at the end - the frames, the packets, the bytes and the bit rate
+//! they came to - and how long the coding took, against how long the
+//! sound plays. Ctrl-C stops it, and the file written so far is finished.
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -30,17 +33,19 @@ const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "AacEnc";
-const VERSION_STRING = "\x00$VER: AacEnc 1.0 (10.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: AacEnc 1.1 (12.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FROM/A,TO/A,BITRATE/K/N,KIND/K";
+const template = "FROM/A,TO/A,BITRATE/K/N,KIND/K,CODEC/K";
 const arg_from = 0;
 const arg_to = 1;
 const arg_bitrate = 2;
 const arg_kind = 3;
+const arg_codec = 4;
 
-/// The revisions that encode and that write.
+/// The revisions that encode AAC, that encode Opus, and that write.
 const encoding_revision = 18;
+const opus_revision = 21;
 const writing_revision = 13;
 
 /// Frames decoded at a time: 4 KiB of samples, on the stack.
@@ -89,6 +94,27 @@ fn kindOf(kind: ?[*:0]const u8, to: []const u8) u32 {
     return media.MEDIA_MP4;
 }
 
+/// What a sound is coded into: its audiocodec.library kind, its
+/// media.library codec, its name and the revision that encodes it.
+const Codec = struct {
+    kind: u32,
+    track: u32,
+    name: [*:0]const u8,
+    revision: u32,
+};
+
+const aac: Codec = .{ .kind = ac.ACODEC_AAC, .track = media.MCODEC_AAC, .name = "AAC", .revision = encoding_revision };
+const opus: Codec = .{ .kind = ac.ACODEC_OPUS, .track = media.MCODEC_OPUS, .name = "Opus", .revision = opus_revision };
+
+/// The codec CODEC names, AAC without it; null for one it does not.
+fn codecOf(named: ?[*:0]const u8) ?*const Codec {
+    const given = named orelse return &aac;
+    const word = span(given);
+    if (sameWord(word, "aac")) return &aac;
+    if (sameWord(word, "opus")) return &opus;
+    return null;
+}
+
 /// What the libraries and the timer are.
 const Libraries = struct {
     sys: *ExecBase,
@@ -99,7 +125,7 @@ const Libraries = struct {
 };
 
 /// FROM decoded and coded into TO.
-fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind: u32, bitrate: u32) i32 {
+fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind: u32, codec: *const Codec, bitrate: u32) i32 {
     const dl = libs.dl;
     const acb = libs.acb;
     const mb = libs.mb;
@@ -116,13 +142,13 @@ fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind:
     acb.GetAudioStreamInfo(stream, &source);
 
     const encoder = acb.OpenAudioEncoder(&[_]TagItem{
-        .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_AAC },
+        .{ .tag = ac.ACA_Codec, .data = codec.kind },
         .{ .tag = ac.ACA_Rate, .data = source.rate },
         .{ .tag = ac.ACA_Channels, .data = source.channels },
         .{ .tag = ac.ACA_BitRate, .data = bitrate },
         .{},
     }, &err) orelse {
-        _ = Printf(dl, "AAC at %u Hz in %u channels: %s\n", .{ source.rate, source.channels, acb.AudioErrorText(err) });
+        _ = Printf(dl, "%s from %u Hz in %u channels: %s\n", .{ codec.name, source.rate, source.channels, acb.AudioErrorText(err) });
         return dos.RETURN_ERROR;
     };
     defer acb.CloseAudioEncoder(encoder);
@@ -140,16 +166,22 @@ fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind:
         _ = Printf(dl, "%s: %s\n", .{ to, mb.MediaErrorText(err) });
         return dos.RETURN_ERROR;
     };
+    // The sound's length at the rate it is coded at, converted to it
+    // where that is not its own, rounded up as the library rounds.
+    const length: u64 = if (source.rate != 0)
+        (@as(u64, source.frames) * info.rate + source.rate - 1) / source.rate
+    else
+        0;
     const track: media.MediaTrack = .{
         .kind = media.MTRACK_AUDIO,
-        .codec = media.MCODEC_AAC,
+        .codec = codec.track,
         .timescale = info.rate,
         .rate = info.rate,
         .channels = info.channels,
         .bitrate = info.bitrate,
         .max_packet = info.max_packet,
         .delay = info.delay,
-        .length = source.frames,
+        .length = length,
         .config = info.config,
         .config_size = info.config_size,
     };
@@ -159,7 +191,9 @@ fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind:
         _ = mb.CloseMediaWriter(writer);
         return dos.RETURN_ERROR;
     }
-    _ = Printf(dl, "%s: %u Hz, %u channels, coded at %u kbit/s\n", .{ from, info.rate, info.channels, info.bitrate / 1000 });
+    _ = Printf(dl, "%s: %u Hz, %u channels, coded as %s at %u Hz, %u kbit/s\n", .{
+        from, source.rate, info.channels, codec.name, info.rate, info.bitrate / 1000,
+    });
 
     const started = now(libs.tb);
     var buffer: [piece * 2]i16 = undefined;
@@ -217,7 +251,7 @@ fn convert(libs: *const Libraries, from: [*:0]const u8, to: [*:0]const u8, kind:
         return dos.RETURN_ERROR;
     }
     const took = @max(now(libs.tb) - started, 1);
-    const sound_us = if (info.rate != 0) frames * 1_000_000 / info.rate else 0;
+    const sound_us = if (source.rate != 0) frames * 1_000_000 / source.rate else 0;
     const kbits = if (sound_us != 0) bytes * 8 * 1000 / sound_us else 0;
     const times = sound_us * 10 / took;
     _ = Printf(dl, "%lu frames, %u packets, %lu bytes: %lu kbit/s\n", .{ frames, packets, bytes, kbits });
@@ -233,7 +267,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return dos.RETURN_FAIL;
     defer sys.CloseLibrary(lib);
     const dl: *DosBase = @ptrCast(lib);
-    var argv: [4]usize = @splat(0);
+    var argv: [5]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_ERROR;
@@ -247,6 +281,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         _ = Printf(dl, "KIND is MP4 or MKV\n", .{});
         return dos.RETURN_ERROR;
     }
+    const codec = codecOf(if (argv[arg_codec] != 0) @ptrFromInt(argv[arg_codec]) else null) orelse {
+        _ = Printf(dl, "CODEC is AAC or OPUS\n", .{});
+        return dos.RETURN_ERROR;
+    };
     var bitrate: u32 = 0;
     if (argv[arg_bitrate] != 0) {
         const given: *const i32 = @ptrFromInt(argv[arg_bitrate]);
@@ -262,8 +300,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         return dos.RETURN_FAIL;
     };
     defer sys.CloseLibrary(codec_lib);
-    if (codec_lib.revision < encoding_revision) {
-        _ = Printf(dl, "%s 1.%u does not encode; 1.%u does\n", .{ ac.AUDIOCODECNAME, @as(u32, codec_lib.revision), @as(u32, encoding_revision) });
+    if (codec_lib.revision < codec.revision) {
+        _ = Printf(dl, "%s 1.%u does not encode %s; 1.%u does\n", .{ ac.AUDIOCODECNAME, @as(u32, codec_lib.revision), codec.name, codec.revision });
         return dos.RETURN_FAIL;
     }
     const media_lib = sys.OpenLibrary(media.MEDIANAME, 1) orelse {
@@ -287,5 +325,5 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         .mb = @ptrCast(media_lib),
         .tb = @ptrCast(timer_req.node.device.?),
     };
-    return convert(&libs, from, to, kind, bitrate);
+    return convert(&libs, from, to, kind, codec, bitrate);
 }

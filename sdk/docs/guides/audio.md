@@ -888,7 +888,8 @@ priming, the packets' times - is at the rate it codes.
 An encoder takes about 140 KiB; one core of a current desktop machine
 codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM TO
 BITRATE` codes any file the library decodes into an MP4, or a Matroska
-file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went.
+file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went;
+`CODEC OPUS` codes it into Opus.
 
 ### Opus
 
@@ -962,7 +963,9 @@ packet, and its decoder's samples are within about a fiftieth of a
 for its state, the rest for a packet's samples and the packet - and,
 converting 44.1 kHz stereo, the resampler's 99 KiB besides; one core
 of a current desktop machine codes stereo at 48 kHz some 150 to 200
-times as fast as it plays.
+times as fast as it plays. `C:test/AacEnc FROM TO BITRATE CODEC OPUS`
+codes any file the library decodes into Opus, in an MP4 or a Matroska
+file.
 
 ## Converting rates
 
