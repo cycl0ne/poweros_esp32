@@ -9,7 +9,7 @@ the sound goes into nothing in time. A
 program opens a **stream**, says what its samples are, and writes buffers
 to it; the device mixes every stream into the output. Unit 1 is the way
 the other round: the **recording**, read from the codec's microphone
-input in the form the program asks for.
+input or a USB microphone in the form the program asks for.
 
 This guide is a stream first, then writing to it as it plays, what the
 board has, the master volume, an output's equalizer, sound decoded from a file,
@@ -1246,7 +1246,7 @@ its ring of buffers. No name of a part or a chip is in the device.
 | `hda` | sink, source | a machine's high definition audio controllers, found on PCI by their class: each codec read for its converters, its pins and what is between them, a source for every way in (Recording, below), and a sink for every pin that leaves the chip - named and ordered by what the pin is for, so the speakers come before a jack and a jack before a display link; a jack that can tell whether anything is plugged into it is asked as its sink is made, and one with nothing in it comes after the display links. The stream is the controller's own ring of buffers with an interrupt at the end of each; the volume is the output's own amplifier, as far as its steps reach. A display link is asked what is at the far end of it - the monitor's name, the channels and rates it takes - and told what is coming: its converter switched on as a digital one, which passes nothing until it is, which channel each of the link's slots carries, and the packet a link carries that in. The codec in front of an AMD display engine is asked and told the same through that vendor's own verbs - what the display engine was told of the monitor read a field at a time (its speakers, its uncompressed sound, its name), every slot that carries a channel switched on, one at a time on the codecs that take them so, and the speakers the packet names - and the engine builds the packet itself. A socket with nothing in it says there is no output, so the machine plays through the next one instead. A display link is listed only while something is at its far end: the driver looks at every link every two seconds, takes a link's sink off once nothing is there - a program playing through it is stopped - and makes it again, under the same name, when a monitor comes back. What such a pin answers is not the codec's to say but the display engine's: on a machine running on the picture its firmware lit, nothing has switched that link's audio side on, and the pin rightly answers that there is nothing at the far end. The display driver is what switches it on - `rtg_driver/amdboard/sound.zig` does it each time a board is put in a mode, telling the engine what the monitor's EDID says it plays, on the endpoint of its link's own number where no other board's link carries that one, so that each of the display's monitors is a sink of its own |
 | `null` | sink, source | a stream into nothing, kept in time by timer.device's E-clock: the emulators' output, at the bottom of the list; and a source that hears what it played, two buffers late |
 | `file` | sink | a WAV file, written in time as a speaker would play it; none until a program makes one (below) |
-| `uac` | sink | a USB speaker, headset or sound adapter of the audio class, made as it is plugged in and deleted as it goes (`DEVS:usb/uac.device`) |
+| `uac` | sink, source | a USB speaker, headset, microphone or sound adapter of the audio class - a sink for each way out, a source for each way in, a webcam's microphone among them - made as it is plugged in and deleted as it goes (`DEVS:usb/uac.device`) |
 | `btaudio` | sink | a Bluetooth headphone or speaker, made as its stream opens and deleted as it closes (`DEVS:bluetooth/btaudio.device`) |
 
 A sink for a part on I2S is made over a line (`RTAA_Transport`): the
@@ -1285,7 +1285,11 @@ A sink deleted while it plays is taken off the list at once and marked
 `AUDIOSF_GONE`, and the task playing through it is signalled with the
 mask it started it with; it is freed when that task stops it. A driver
 whose part goes - a USB speaker pulled out - deletes its sink and waits
-for its `destroy`.
+for its `destroy`. A source goes the same way (since rta.library 1.6):
+deleted while something records from it, it is taken off the list at
+once and marked `AUDIOSRCF_GONE`, the task recording from it is
+signalled with the mask it started it with, and it is freed when that
+task stops it - a USB microphone pulled out mid-recording.
 
 ### Into a file
 
@@ -1317,7 +1321,7 @@ written by a process of the sink's own, so the task that plays never
 waits on a disk; a buffer the disk is too slow for is lost, and the
 count is in the console's log as the file is closed.
 
-### USB speakers and headsets
+### USB speakers, headsets and microphones
 
 `DEVS:usb/uac.device` drives the USB audio class: a streaming interface
 with an isochronous OUT endpoint, linear PCM, one or two channels of 16,
@@ -1339,6 +1343,30 @@ A device on its own clock - an asynchronous endpoint with a feedback
 endpoint - has the rate it tells measured while it plays: at the stop
 the debug output has its average and how far it is from 48 kHz, in
 parts a million. The stream is not paced by it.
+
+A streaming interface with an isochronous IN endpoint of the same PCM is
+a **way in**: a headset's microphone beside its speaker, a webcam's, one
+on its own. Each is a source named as the device names its product, at
+priority 35 - before the board's own ways in and a machine's microphones
+and line in (30 and below), so the microphone plugged in is the one
+recorded from. Its modes are the rates it offers - each
+one its settings list, or of a range the usual rates within it, from 8
+to 96 kHz - 48 kHz first and the default, then the others from the
+highest down; it runs at the rate it is started in, and the device
+converts from that. Started, the interface is put in that mode's
+setting, its rate set where the endpoint has the control, its feature
+unit unmuted and set to 0 dB within the unit's range, and four
+isochronous transfers of ten milliseconds go round. A device's packets
+are taken as they come - an asynchronous one sends a frame more or less
+now and then, a rate of no whole frames a millisecond 44 and 45 at a
+time - and only whole frames of them, each sample's top 16 bits, into
+the source's ring of four buffers of 480 frames. A packet the controller
+lost is a packet's frames of silence, and the frames the endpoint went
+without before a transfer as many again, so the recording keeps its
+time; each such transfer counts in `overruns`. An endpoint that sends
+more often than every millisecond is not taken. Pulled out while it
+records, its source is deleted, and the reads waiting come back
+`AUDIOERR_NOINPUT` with what they hold.
 
 ### Bluetooth headphones and speakers
 
@@ -1381,10 +1409,11 @@ refused `RTAERR_BAD_MODE`. A line with no data-in pad has no way in
 
 ## Recording
 
-Unit 1 records: what the first way in on rta.library's list hears - the
-ES8311's microphone input, a machine's microphone or line in on its
-high definition audio codec, or in QEMU the null source, which hears
-what was played. One program records at a time; a second open is refused
+Unit 1 records: what the first way in on rta.library's list hears - a
+USB microphone while one is plugged in, the ES8311's microphone input, a
+machine's microphone or line in on its high definition audio codec, or
+in QEMU the null source, which hears what was played. One program
+records at a time; a second open is refused
 `AUDIOERR_NOSTREAM`, and on a board with no way in the open fails
 `AUDIOERR_NOINPUT`. The request at OpenDevice says what the program
 wants, as for a stream: the form, the channels, the rate - the device
@@ -1417,7 +1446,10 @@ nothing heard meanwhile is recorded - `CMD_FLUSH` and `AbortIO` give the
 reads back `IOERR_ABORTED` with the bytes each holds, and
 `AUDIOCMD_SETPARAMS` changes the rate and the volume at once and the
 form for the reads sent after it. The query's `position` is the frames
-recorded since the open.
+recorded since the open. A way in that goes while it records - a USB
+microphone pulled out - answers the reads waiting `AUDIOERR_NOINPUT`,
+each with the bytes it holds (since audio.device 2.19); a read after
+them starts the next way in on the list, if there is one.
 
 A way in of the output's own part - the two halves of one codec, on one
 line - runs at the rate the output runs at, and while it records, the
@@ -1440,9 +1472,11 @@ wired as a way in`). Each is named for what it is and where -
 in`, `Aux in`, a second of a name numbered - and the list puts them in
 the order a machine is recorded from: a microphone plugged into a jack
 at priority 30, one built into the machine at 25, a line in at 20, an
-aux input at 15. A jack that can tell whether anything is in it is asked
-as its source is made: an empty one drops 40, below the ways in that
-are there and above `null`. That is once, at the start: a plug put in
+aux input at 15. A USB microphone comes before them all, at 35
+(`uac`, above): one plugged in is one chosen, and is recorded from. A
+jack that can tell whether anything is in it is asked as its source is
+made: an empty one drops 40, below the ways in that are there and above
+`null`. That is once, at the start: a plug put in
 or pulled later moves nothing on the list, since rta.library has no
 call that orders a source again, and a recording goes on from the jack
 it started on. As a recording starts, the jack is asked again and the
@@ -1535,7 +1569,7 @@ plays runs as it would on a board, and `C:test/AudioTest BENCH`
 measures the mix; the ESP32s' USB controller carries no isochronous
 transfers, so uac.device takes no USB speaker on them. Every step of QEMU's virt machines plugs in QEMU's USB speaker
 (`-device usb-audio` on the xHCI controller), which uac.device plays
-through, and their system disks' audio.prefs prefers it, so what plays
+through - a speaker only: QEMU has no USB microphone to record from - and their system disks' audio.prefs prefers it, so what plays
 is heard on the host: through the first of QEMU's audio backends it
 has, or the one `-Daudio` names - `pa`, `pipewire`, `alsa`, `sdl`, or
 `-Daudio=wav,path=out.wav,out.frequency=48000,out.channels=2,out.format=s16`,
@@ -1570,14 +1604,18 @@ processor: `C:test/AudioTest CHORD TOFILE` gives the same file on the S3
 and on RISC-V 64.
 
 `C:Record FILE` records the way in into a WAV file until Ctrl-C, or for
-`SECONDS`; by default at the output's rate, with as many channels as the
-way in hears, in 16 bits:
+`SECONDS`, or until the way in goes - a USB microphone pulled out - when
+what was heard until then is kept and it ends with a warning; by default
+at the output's rate, with as many channels as the way in hears, in 16
+bits:
 
 ```
 Record RAM:take.wav SECONDS 10
 Record RAM:voice.wav RATE 16000 CHANNELS 1 VOLUME 200
 Run Play SYS:song.mp3
 Record RAM:loop.wav SECONDS 5     in QEMU: what Play plays, heard back
+Record RAM:mic.wav SECONDS 10 RATE 48000 CHANNELS 1
+                                  a USB microphone, at the rate it runs at
 ```
 
 It says where it records from and, at the end, how long it recorded and

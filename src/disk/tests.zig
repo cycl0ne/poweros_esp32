@@ -130,6 +130,7 @@ test {
     _ = @import("devs/nvme/tests/nvme.zig");
     _ = @import("libs/hid/tests/hid.zig");
     _ = @import("devs/usb/audio/stream.zig");
+    _ = @import("devs/usb/audio/tests/microphone.zig");
     _ = @import("devs/usb/disk/scsi.zig");
     _ = @import("devs/usb/disk/bot.zig");
     _ = @import("devs/usb/disk/uas.zig");
