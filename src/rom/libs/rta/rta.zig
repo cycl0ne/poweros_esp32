@@ -550,7 +550,7 @@ test "a source: named, on a list of its own by priority, numbered as a sink is, 
     try tearDownForTests(rb);
 }
 
-test "a started source: in the mode asked for, its latest buffer when one is filled, the ones missed counted, deletion refused" {
+test "a started source: in the mode asked for, its latest buffer when one is filled, the ones missed counted; deleted, it goes once it is stopped" {
     const rb = try setUpForTests();
     defer kexec.deinit();
     const state = captureOf(rb);
@@ -586,9 +586,6 @@ test "a started source: in the mode asked for, its latest buffer when one is fil
     try testing.expectEqual(@as(i16, -3), base(rb).SourceBuffer(source).?[0]);
     try testing.expectEqual(@as(u32, 2), source.overruns);
 
-    // Something records from it: it stays.
-    base(rb).DeleteSource(source);
-    try testing.expectEqual(err.RTAERR_IN_USE, base(rb).RtaLastError());
     base(rb).StopSource(source);
     base(rb).StopSource(source);
     try testing.expectEqual(@as(u32, 1), state.log.sources_started);
@@ -596,9 +593,26 @@ test "a started source: in the mode asked for, its latest buffer when one is fil
     // Null is its default again.
     try testing.expectEqual(err.RTAERR_OK, base(rb).StartSource(source, null, me, 0x100));
     try testing.expectEqual(first, source.mode.?);
+
+    // Something records from it and its part goes: it leaves the list at
+    // once, its recorder is told, and it goes when the recorder stops it.
+    const sys = kexec.SysBase.iface();
+    _ = sys.SetSignal(0, 0x100);
+    base(rb).DeleteSource(source);
+    try testing.expectEqual(other, base(rb).NextSource(null).?);
+    try testing.expect(base(rb).NextSource(other) == null);
+    try testing.expect(source.flags & rta.sources.AUDIOSRCF_GONE != 0);
+    try testing.expect(sys.SetSignal(0, 0x100) & 0x100 != 0);
+    try testing.expectEqual(@as(u32, 0), state.log.sources_destroyed);
+    capture.recorded(source, &heard);
+    try testing.expect(base(rb).SourceBuffer(source) != null);
+    try testing.expectEqual(@as(u16, 2), state.driver.open_cnt);
     base(rb).StopSource(source);
+    try testing.expectEqual(@as(u32, 2), state.log.sources_stopped);
+    try testing.expectEqual(@as(u32, 1), state.log.sources_destroyed);
+    try testing.expectEqual(@as(u16, 1), state.driver.open_cnt);
 
     base(rb).DeleteSource(other);
-    base(rb).DeleteSource(source);
+    try testing.expectEqual(@as(u32, 2), state.log.sources_destroyed);
     try tearDownForTests(rb);
 }

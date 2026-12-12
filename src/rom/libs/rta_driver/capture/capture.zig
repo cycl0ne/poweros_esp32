@@ -61,6 +61,7 @@ pub const Log = struct {
     last_mask: u32 = 0,
     sources_started: u32 = 0,
     sources_stopped: u32 = 0,
+    sources_destroyed: u32 = 0,
 };
 
 /// Everything the driver has that changes, allocated once by `create`.
@@ -317,7 +318,12 @@ fn sourceBuffer(source: *rta.AudioSource) callconv(.c) ?[*]const i16 {
     return &instance.ring[instance.filled];
 }
 
+fn destroySource(source: *rta.AudioSource) callconv(.c) void {
+    sourceState(source).log.sources_destroyed += 1;
+}
+
 const source_ops = rta.AudioSourceOps{
+    .destroy = &destroySource,
     .start = &startSource,
     .stop = &stopSource,
     .buffer = &sourceBuffer,

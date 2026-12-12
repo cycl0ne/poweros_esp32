@@ -2,11 +2,14 @@
 //! Sources: what a driver registers for sound coming in, and what
 //! audio.device records from.
 //!
-//! A source is one way in - a codec's microphone input, a stream that
-//! hears what the machine plays - and the modes it can run in. Once
-//! started it runs for ever on a ring of buffers: each time one has been
-//! filled the task that started it is signalled and takes it with
-//! SourceBuffer. The buffer is the caller's to read until the ring comes
+//! A source is one way in - a codec's microphone input, a USB
+//! microphone, a stream that hears what the machine plays - and the
+//! modes it can run in. Once started it runs on a ring of buffers until
+//! it is stopped: each time one has been filled the task that started it
+//! is signalled and takes it with SourceBuffer. A part that goes while
+//! it runs - a USB microphone pulled out - has its source deleted under
+//! the task: the source is marked AUDIOSRCF_GONE and the task signalled,
+//! and it is given back once the task stops it. The buffer is the caller's to read until the ring comes
 //! round to it again, `buffers - 1` buffers' time later; a buffer that is
 //! filled while the one before it has not been taken is lost, and the
 //! source counts those in `overruns`.
@@ -73,6 +76,10 @@ pub const AudioSource = extern struct {
 /// AudioSource.flags
 /// The source has been started and not stopped. The library's.
 pub const AUDIOSRCF_RUNNING: u32 = 1 << 0;
+/// Deleted while it was started: off the list already, and given back
+/// once it is stopped. The task recording from it was signalled, and
+/// stops it. The library's; since 1.6.
+pub const AUDIOSRCF_GONE: u32 = 1 << 1;
 
 /// What a driver fills in. Every slot may be null; a null slot is an
 /// operation the source has not got.

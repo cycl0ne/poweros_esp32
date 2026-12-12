@@ -24,9 +24,13 @@ const _source = @import("_source.zig");
 /// Nothing.
 ///
 /// BEHAVIOR:
-/// A source that is started is refused, with `RTAERR_IN_USE` in
-/// `RtaLastError`: something is recording from it. Otherwise the driver's
-/// `destroy` is called and the source leaves the list.
+/// The source leaves the list, the driver's `destroy` is called, and the
+/// source is freed. Since 1.6, one that is started - something records
+/// from it - leaves the list at once and is marked `AUDIOSRCF_GONE`, and
+/// the task that started it is signalled with the signal it gave
+/// `StartSource`; the rest happens when that task stops it
+/// (`StopSource`). Until then the driver's operations are still called.
+/// Before 1.6 a started source was refused, `RTAERR_IN_USE`.
 ///
 /// CONTEXT:
 /// - Waits: yes, while another task holds the list, and if the driver
@@ -36,8 +40,9 @@ const _source = @import("_source.zig");
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
-/// The source is gone; its driver, and the line it named, are one handle
-/// less.
+/// The source is the caller's no more: it may not be used after, though
+/// one that was started stays allocated until it is stopped. Its driver,
+/// and the line it named, are one handle less once it is freed.
 ///
 /// BUGS:
 /// None known.
@@ -52,16 +57,22 @@ const _source = @import("_source.zig");
 pub fn DeleteSource(rb: *RtaBase, source: ?*rta.AudioSource) void {
     const gone = source orelse return;
     const sys = rb.sys_base;
+    if (gone.flags & rta.sources.AUDIOSRCF_GONE == 0) {
+        sys.ObtainSemaphore(&rb.sink_lock);
+        sys.Remove(&gone.node);
+        sys.ReleaseSemaphore(&rb.sink_lock);
+    }
     if (_source.running(gone)) {
-        rb.last_error = err.RTAERR_IN_USE;
+        // Recorded from: it goes once its recorder stops it, and the
+        // recorder is told.
+        gone.flags |= rta.sources.AUDIOSRCF_GONE;
+        const private = _source.privateOf(gone);
+        if (private.task) |task| sys.Signal(task, private.signal_mask);
         return;
     }
     if (gone.ops) |ops| {
         if (ops.destroy) |destroy| destroy(gone);
     }
-    sys.ObtainSemaphore(&rb.sink_lock);
-    sys.Remove(&gone.node);
-    sys.ReleaseSemaphore(&rb.sink_lock);
 
     if (gone.transport) |io| {
         if (io.open_cnt != 0) io.open_cnt -= 1;
