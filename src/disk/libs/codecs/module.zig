@@ -11,6 +11,9 @@
 //! encodes has the five encoder calls among its `Calls` as well
 //! (`OpenVEncoder` to `ReceiveVEncoderPacket`); one without them encodes
 //! nothing, and its slots answer so - `OpenVEncoder` with VCERR_NOCODEC.
+//! An encoder that converts pictures of RGB itself has
+//! `SendVEncoderPicture` too; one without it answers that call with
+//! VCERR_UNSUPPORTED, and is sent frames.
 //! Every opener shares the one base; a decoder or an encoder opened is its
 //! opener's. A decoder or an encoder that works on every core has its
 //! workers from `Team`.
@@ -21,6 +24,7 @@ const exec = sdk.exec;
 const vc = sdk.videocodec;
 const vcodec = sdk.vcodec;
 const media = sdk.media;
+const rtg = sdk.rtg;
 const vec = exec.vec;
 const ExecBase = sdk.interface.exec.ExecBase;
 
@@ -54,10 +58,20 @@ const EncodesNothing = struct {
     }
 };
 
+/// `SendVEncoderPicture` of an encoder that converts no pictures itself:
+/// its caller converts them, and sends frames.
+const ConvertsNoPictures = struct {
+    fn SendVEncoderPicture(_: *Base, _: *vcodec.VCodecEncoder, _: *const rtg.Surface, _: i64) i32 {
+        return vc.VCERR_UNSUPPORTED;
+    }
+};
+
 /// A module's init, Expunge and jump table, over `Calls`' functions: the
-/// decoder's seven, and the encoder's five where it has them.
+/// decoder's seven, the encoder's five where it has them, and
+/// `SendVEncoderPicture` where its encoder takes pictures of RGB.
 pub fn Module(comptime revision: u16, comptime Calls: type) type {
     const Encodes = if (@hasDecl(Calls, "OpenVEncoder")) Calls else EncodesNothing;
+    const Pictures = if (@hasDecl(Calls, "SendVEncoderPicture")) Calls else ConvertsNoPictures;
     return struct {
         /// The base filled in. Nothing else is opened: a decoder opens
         /// what it needs for itself.
@@ -121,6 +135,9 @@ pub fn Module(comptime revision: u16, comptime Calls: type) type {
         fn lvoReceiveVEncoderPacket(base: *Base, encoder: *vcodec.VCodecEncoder, packet: *media.MediaPacket) callconv(.c) i32 {
             return Encodes.ReceiveVEncoderPacket(base, encoder, packet);
         }
+        fn lvoSendVEncoderPicture(base: *Base, encoder: *vcodec.VCodecEncoder, picture: *const rtg.Surface, time: i64) callconv(.c) i32 {
+            return Pictures.SendVEncoderPicture(base, encoder, picture, time);
+        }
 
         // Each wrapper is the type the SDK gives its slot.
         comptime {
@@ -152,6 +169,7 @@ pub fn Module(comptime revision: u16, comptime Calls: type) type {
             vec(lvoGetVEncoderInfo),
             vec(lvoSendVEncoderFrame),
             vec(lvoReceiveVEncoderPacket),
+            vec(lvoSendVEncoderPicture),
         };
 
         pub const init_table = exec.InitTable{
@@ -376,6 +394,9 @@ test "a module's jump table: the standard four, then the calls in the .fd's orde
     const params: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48 };
     try testing.expectEqual(@as(?*vcodec.VCodecEncoder, null), M.lvoOpenVEncoder(&base, &params, &err));
     try testing.expectEqual(vc.VCERR_NOCODEC, err);
+    // An encoder that converts no pictures itself is sent frames.
+    const surface: rtg.Surface = .{ .width = 64, .height = 48, .format = .bgra32 };
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, M.lvoSendVEncoderPicture(&base, @ptrFromInt(0x1000), &surface, 0));
 }
 
 test "the slots of the frames lent: the first free, and a frame's back by its mark" {

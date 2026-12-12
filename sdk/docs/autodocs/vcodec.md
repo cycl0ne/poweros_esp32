@@ -25,6 +25,7 @@ Generated from the source by `./zig build autodoc`.
 - [ReleaseVCodecFrame](#releasevcodecframe) - A frame the decoder lent given back, as ReceiveVCodecFrame filled it in; frames come back in any order.
 - [SendVCodecPacket](#sendvcodecpacket) - A packet of the track in, or its end (VCPKT_END): 0, or VCERR_FULL when it has no room for it yet - a frame is to be taken (ReceiveVCodecFrame) and the packet sent again - or VCERR_NOMEMORY, VCERR_CORRUPT.
 - [SendVEncoderFrame](#sendvencoderframe) - A frame in - NV12 or I420 in 8 bits, the encoder's size, `time` when it is shown, in microseconds, rising - or the end of the film (null), after which the frames held back come out: 0; VCERR_FULL while a packet waits to be taken (ReceiveVEncoderPacket), and the frame is to be sent again; VCERR_UNSUPPORTED for a frame of another size, layout or depth; VCERR_NOMEMORY; VCERR_END after the end.
+- [SendVEncoderPicture](#sendvencoderpicture) - A picture in as a surface (SINCE videocodec 1.21), of the pixel format VEncParams said with VENCF_PICTURES and the encoder's size, `time` when it is shown, in microseconds, rising: 0; VCERR_UNSUPPORTED where the module does not take pictures so - VEncInfo.pictures 0: it was opened without VENCF_PICTURES or converts no pictures itself; or the surface is of another format or size -, its caller then converting the pictures and sending frames (SendVEncoderFrame); VCERR_FULL, VCERR_NOMEMORY and VCERR_END as SendVEncoderFrame.
 
 ## CloseVCodec
 
@@ -187,3 +188,19 @@ i32 SendVEncoderFrame(*vcodec.VCodecEncoder encoder, ?*const videocodec.VideoFra
 
 The frame is the caller's for the call alone: the encoder copies what it
 keeps.
+
+## SendVEncoderPicture
+
+A picture in as a surface (SINCE videocodec 1.21), of the pixel format VEncParams said with VENCF_PICTURES and the encoder's size, `time` when it is shown, in microseconds, rising: 0; VCERR_UNSUPPORTED where the module does not take pictures so - VEncInfo.pictures 0: it was opened without VENCF_PICTURES or converts no pictures itself; or the surface is of another format or size -, its caller then converting the pictures and sending frames (SendVEncoderFrame); VCERR_FULL, VCERR_NOMEMORY and VCERR_END as SendVEncoderFrame.
+
+**SYNOPSIS**
+
+```zig
+i32 SendVEncoderPicture(*vcodec.VCodecEncoder encoder, *const rtg.Surface picture, i64 time)
+```
+
+**BEHAVIOR**
+
+The module converts the picture to the stream's colours as the matrix
+and range VEncParams and VEncInfo say. The surface is the caller's for
+the call alone.

@@ -55,6 +55,16 @@
 //! an encoder that holds frames back - B pictures, a chip's queue - is
 //! driven the same way. A module that encodes nothing answers
 //! `OpenVEncoder` with `VCERR_NOCODEC`.
+//!
+//! **A live source** (SINCE videocodec 1.21) - a screen recorded only
+//! when something changed - hands frames at times of their own, at most
+//! the rate a second (`VENCF_FRAME_TIMES`): a module then spends a bit
+//! rate by the time between them, keeps its key pictures apart by time,
+//! and the stream says no fixed rate. Its pictures may come as surfaces
+//! of RGB (`VENCF_PICTURES`, `SendVEncoderPicture`), which a module that
+//! converts them itself - a chip's encoder - takes as they are; one that
+//! does not answers `VCERR_UNSUPPORTED`, and they are converted to frames
+//! before they are sent.
 
 const exec = @import("../exec/exec.zig");
 const videocodec = @import("videocodec.zig");
@@ -172,6 +182,21 @@ pub const VENC_PRESET_FAST: u32 = 1;
 pub const VENC_PRESET_MEDIUM: u32 = 2;
 pub const VENC_PRESET_SLOWEST: u32 = 3;
 
+/// `VEncParams.flags`: the frames come at times of their own - a screen
+/// recorded only when something changed - at most `rate_num / rate_den`
+/// a second (SINCE videocodec 1.21). Under a bit rate a picture's budget
+/// is the time since the one before, the bits a still stretch brought
+/// held by the decoder's buffer and not owed after it; a key picture
+/// comes once `key_interval` pictures' time at the rate has passed,
+/// however few came; the stream says no fixed rate.
+pub const VENCF_FRAME_TIMES: u32 = 1 << 0;
+/// `VEncParams.flags`: the pictures come as surfaces of `picture_format`
+/// at the encoder's size (SINCE videocodec 1.21): a module that converts
+/// them to the stream's colours itself takes them so
+/// (`SendVEncoderPicture`), one that does not answers that call with
+/// VCERR_UNSUPPORTED and is sent frames.
+pub const VENCF_PICTURES: u32 = 1 << 1;
+
 /// What `OpenVEncoder` is given: the film to encode.
 pub const VEncParams = extern struct {
     /// VCODEC_*.
@@ -214,6 +239,11 @@ pub const VEncParams = extern struct {
     transfer: u8 = 2,
     primaries: u8 = 2,
     range: u8 = 0,
+    /// VENCF_* (SINCE videocodec 1.21).
+    flags: u32 = 0,
+    /// Under VENCF_PICTURES the surfaces' pixel format, an
+    /// `rtg.PixelFormat`: bgra32 or rgba32.
+    picture_format: u32 = 0,
 };
 
 /// What `GetVEncoderInfo` says of the stream an encoder makes.
@@ -236,4 +266,8 @@ pub const VEncInfo = extern struct {
     transfer: u8 = 2,
     primaries: u8 = 2,
     range: u8 = 0,
+    /// 1 where the encoder takes its pictures as surfaces of
+    /// `VEncParams.picture_format` (`SendVEncoderPicture`), 0 where it is
+    /// sent frames (SINCE videocodec 1.21).
+    pictures: u8 = 0,
 };
