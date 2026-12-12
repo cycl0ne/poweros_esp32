@@ -34,6 +34,8 @@ const _rate = @import("_rate.zig");
 /// picture's worth of the bit rate; it keeps the least it was left with
 /// and the most it would have held, and stops filling while it is full:
 /// a full buffer is no fault, only bits the stream could have used.
+/// Under `VERATEF_TIMES` it takes nothing here: `RateElapsed` brings each
+/// picture's bits before it is planned.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -51,7 +53,7 @@ const _rate = @import("_rate.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `RatePicture`, `RateRecount`, `QpStep`
+/// `RatePicture`, `RateRecount`, `RateElapsed`, `QpStep`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -73,9 +75,12 @@ pub fn RateCoded(_: *VideoEncodeBase, control: *ve.VeRateControl, bits: u64, mea
         control.after_cut = false;
     }
     control.spent += taken;
-    control.wanted += control.picture_bits;
     control.fill -= taken;
     control.least_fill = @min(control.least_fill, control.fill);
+    // Pictures at times of their own have their bits brought by
+    // RateElapsed, before each.
+    if (settings.flags & ve.VERATEF_TIMES != 0) return;
+    control.wanted += control.picture_bits;
     control.fill += control.picture_bits;
     control.most_fill = @max(control.most_fill, control.fill);
     // Bits stop coming while the buffer is full.

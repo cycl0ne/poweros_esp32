@@ -23,7 +23,10 @@ pub const LIBRARY_VERSION = 1;
 //    own quantiser where it took more than twice what was expected.
 // 3: InitCutMeasure, MeasureCut and KeepCutPicture, PictureCut asked of
 //    each picture's brightness reduced to some 480 samples across.
-pub const LIBRARY_REVISION = 3;
+// 4: RateElapsed and VERATEF_TIMES: pictures that come at times of their
+//    own - a screen recorded only when it changed - budgeted by the time
+//    since the one before, the buffer filled by the time.
+pub const LIBRARY_REVISION = 4;
 const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -33,6 +33,7 @@ const RateAgain = @import("rate/rateagain.zig").RateAgain;
 const InitCutMeasure = @import("rate/initcutmeasure.zig").InitCutMeasure;
 const MeasureCut = @import("rate/measurecut.zig").MeasureCut;
 const KeepCutPicture = @import("rate/keepcutpicture.zig").KeepCutPicture;
+const RateElapsed = @import("rate/rateelapsed.zig").RateElapsed;
 
 /// videoencode.library's interface, as the SDK generates it from
 /// sdk/fd/videoencode_lib.fd.
@@ -78,6 +79,7 @@ const contract_files = [_][]const u8{
     @embedFile("rate/initcutmeasure.zig"),
     @embedFile("rate/measurecut.zig"),
     @embedFile("rate/keepcutpicture.zig"),
+    @embedFile("rate/rateelapsed.zig"),
 };
 
 fn lvoBlockDistortion(base: *VideoEncodeBase, metric: u32, source: [*]const u8, source_stride: usize, prediction: [*]const u8, prediction_stride: usize, width: u32, height: u32) callconv(.c) u32 {
@@ -143,6 +145,9 @@ fn lvoMeasureCut(base: *VideoEncodeBase, measure: *ve.VeCutMeasure, luma: [*]con
 fn lvoKeepCutPicture(base: *VideoEncodeBase, measure: *ve.VeCutMeasure) callconv(.c) void {
     KeepCutPicture(base, measure);
 }
+fn lvoRateElapsed(base: *VideoEncodeBase, control: *ve.VeRateControl, seconds: f64) callconv(.c) bool {
+    return RateElapsed(base, control, seconds);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -172,6 +177,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoInitCutMeasure),
     vec(lvoMeasureCut),
     vec(lvoKeepCutPicture),
+    vec(lvoRateElapsed),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

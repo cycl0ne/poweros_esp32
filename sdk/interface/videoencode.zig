@@ -37,6 +37,7 @@ pub const LVO = struct {
     pub const InitCutMeasure = libraries.lvo(22);
     pub const MeasureCut = libraries.lvo(23);
     pub const KeepCutPicture = libraries.lvo(24);
+    pub const RateElapsed = libraries.lvo(25);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -63,6 +64,7 @@ pub const Fn = struct {
     pub const InitCutMeasure = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure, u32, u32) callconv(.c) usize;
     pub const MeasureCut = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure, [*]const u8, usize, bool) callconv(.c) bool;
     pub const KeepCutPicture = *const fn (*VideoEncodeBase, *videoencode.VeCutMeasure) callconv(.c) void;
+    pub const RateElapsed = *const fn (*VideoEncodeBase, *videoencode.VeRateControl, f64) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -176,5 +178,10 @@ pub const VideoEncodeBase = opaque {
     /// Keeps the picture MeasureCut reduced last as the reference of the next.
     pub fn KeepCutPicture(self: *VideoEncodeBase, measure: *videoencode.VeCutMeasure) void {
         return libraries.call(self, LVO.KeepCutPicture, Fn.KeepCutPicture, .{measure});
+    }
+
+    /// The picture about to be planned comes `seconds` after the one before it, under VERATEF_TIMES: the bits that time brought go into the buffer. Whether a key picture is due: `gop` pictures' time at `rate` passed since the last.
+    pub fn RateElapsed(self: *VideoEncodeBase, control: *videoencode.VeRateControl, seconds: f64) bool {
+        return libraries.call(self, LVO.RateElapsed, Fn.RateElapsed, .{ control, seconds });
     }
 };

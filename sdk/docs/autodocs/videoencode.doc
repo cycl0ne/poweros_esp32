@@ -15,6 +15,7 @@ videoencode.library/QpStep
 videoencode.library/RateAgain
 videoencode.library/RateCoarser
 videoencode.library/RateCoded
+videoencode.library/RateElapsed
 videoencode.library/RateFits
 videoencode.library/RatePicture
 videoencode.library/RateRecount
@@ -301,8 +302,9 @@ videoencode.library/StepIndex
 	- `settings` - what it works with, copied: the mode, the quantiser's
 	  scale, the bit rate, the buffer, the pictures a second and between
 	  key pictures, the quantisers allowed, the model's first
-	  coefficients and least complexity, and for `VERATE_TABLE` the table
-	  of steps.
+	  coefficients and least complexity, for `VERATE_TABLE` the table
+	  of steps, and the flags: `VERATEF_ROWS`, `VERATEF_TIMES` (SINCE
+	  1.4).
 
    RESULT
 	Nothing; `control` is ready for RatePicture.
@@ -317,6 +319,17 @@ videoencode.library/StepIndex
 	picture is due. It must never run dry - a picture's bits not all there
 	when it is due - and should never be full while bits are still
 	coming. It starts nine tenths full.
+
+	**Pictures at times of their own** (`VERATEF_TIMES`, SINCE 1.4) - a
+	screen recorded only when something changed, at most `rate` a second
+	- fill the buffer by the time between them rather than a picture's
+	worth each: the caller says before each picture but the first how
+	long after the one before it comes (`RateElapsed`). `rate` is then
+	the most pictures a second, the rate each is planned at; a picture
+	after a pause may take more of what the pause brought. The bit rate
+	is the most the stream takes: a full buffer is a still stretch, no
+	picture is coded finer to spend it, and what it had no room for is
+	not made up for afterwards.
 
 	**The model.** A picture of kind k (key or inter) takes
 	`coeff[k] * complexity / step` bits: `complexity` is what the encoder
@@ -347,7 +360,8 @@ videoencode.library/StepIndex
 
    NOTES
 	The calls to come: SceneCut or PictureCut where a picture's kind is
-	decided, RatePicture before it is coded, RateRow after each row of
+	decided, RateElapsed under `VERATEF_TIMES` before each picture but
+	the first, RatePicture before it is coded, RateRow after each row of
 	it with `VERATEF_ROWS`, RateFits and RateCoarser when it is coded
 	again, RateCoded after it, RateRecount when its bits turn out other
 	than told.
@@ -357,7 +371,7 @@ videoencode.library/StepIndex
 
    SEE ALSO
 	`RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
-	`RateRecount`, `QpStep`, `SceneCut`, `PictureCut`
+	`RateRecount`, `RateElapsed`, `QpStep`, `SceneCut`, `PictureCut`
 
    EXAMPLES
 	    var control: videoencode.VeRateControl = undefined;
@@ -879,6 +893,8 @@ videoencode.library/StepIndex
 	picture's worth of the bit rate; it keeps the least it was left with
 	and the most it would have held, and stops filling while it is full:
 	a full buffer is no fault, only bits the stream could have used.
+	Under `VERATEF_TIMES` it takes nothing here: `RateElapsed` brings each
+	picture's bits before it is planned.
 
    CONTEXT
 	- Waits: no.
@@ -896,10 +912,81 @@ videoencode.library/StepIndex
 	None known.
 
    SEE ALSO
-	`RatePicture`, `RateRecount`, `QpStep`
+	`RatePicture`, `RateRecount`, `RateElapsed`, `QpStep`
 
    EXAMPLES
 	    veb.RateCoded(&enc.control, coded.bits, step_sum / @as(f64, @floatFromInt(units)));
+videoencode.library/RateElapsed                videoencode.library/RateElapsed
+
+   NAME
+	RateElapsed -- Tells the control how long after the picture before the next one comes, and whether a key picture is due by the time.
+
+   SYNOPSIS
+	    fn RateElapsed(base: *VideoEncodeBase, control: *VeRateControl, seconds: f64) bool
+
+   SINCE
+	1.4. LVO -104.
+
+   INPUTS
+	- `control` - from InitRateControl, with `VERATEF_TIMES`.
+	- `seconds` - from the picture before to the one about to be planned
+	  (RatePicture), each at the time it is shown; below 0 taken as 0.
+
+   RESULT
+	True where `gop` pictures' time at `rate` has passed since the last
+	key picture was planned - half a picture's time sooner, for times
+	rounded to the microsecond -: the picture is to be a key picture.
+	False without `VERATEF_TIMES`.
+
+   BEHAVIOR
+	Under an average bit rate the buffer takes the bits the bit rate
+	brought in that time, as a decoder's buffer fills while it waits, up
+	to its size; bits it has no room for are not owed - the spending the
+	control makes up over two seconds counts only what the buffer held,
+	so a desktop still for a minute is not made up for by the pictures
+	after it.
+
+	RatePicture plans the next picture as if the pictures went on at
+	`rate`, since what follows a pause is not known: motion that goes on
+	after it would otherwise start from a quantiser the pictures after it
+	climb back from only slowly, overshooting the rate. A picture after a
+	pause - more than a picture's time at the rate - may then be finer
+	than that plan, by as much as an inter picture's quantiser moves from
+	the last (three QPs), where the bits its time brought and the buffer
+	allow (`picture_bits`, the time's bits or a picture's at the rate,
+	whichever is more). A picture that comes sooner than a picture's time
+	at the rate is planned as one at the rate; the buffer bounds it.
+
+	The time since the last key picture is counted under a constant
+	quantiser too; RatePicture of a key picture or a cut starts it again.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none needed: the control is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated or kept.
+
+   NOTES
+	It is called before every picture but the first, which is planned
+	with a picture's bits at the rate and a buffer nine tenths full. A
+	stream whose pictures come at most `rate` a second has its key
+	pictures `gop` pictures' time apart at most this way, however few
+	came between - and where they come at the rate, as many pictures
+	apart as counted.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`InitRateControl`, `RatePicture`, `RateCoded`
+
+   EXAMPLES
+	    var key = !enc.coded_any or enc.since_key >= enc.gop;
+	    if (enc.coded_any and veb.RateElapsed(&enc.control, @as(f64, @floatFromInt(time - enc.last_time)) / 1e6)) key = true;
+	    const qp = veb.RatePicture(&enc.control, complexity, if (key) ve.VERATE_KEY else ve.VERATE_INTER, mbs, mb_rows);
 videoencode.library/RateFits                      videoencode.library/RateFits
 
    NAME
@@ -987,8 +1074,16 @@ videoencode.library/StepIndex
 	- an inter picture's quantiser moves at most three QPs, or a factor
 	  of the square root of 2, from the last one's;
 	- the buffer comes first: no picture is expected to leave less than a
-	  tenth of it, and none so little that it would be full;
+	  tenth of it, and none so little that it would be full - but under
+	  `VERATEF_TIMES`, where a full buffer is a still stretch;
 	- the quantiser is held within `settings.least` and `settings.most`.
+
+	**Pictures at times of their own** (`VERATEF_TIMES`) are planned as
+	if the pictures went on at `rate`, since what follows a pause is not
+	known; a picture after a pause - more than a picture's time at the
+	rate since the one before (`RateElapsed`) - may be up to three QPs
+	finer than that, where the bits its time brought and the buffer
+	allow.
 
 	**A cut** (`VERATE_CUT`) is a key picture that ends the scene before
 	it as well: the inter pictures' running complexity is dropped - the
@@ -1019,7 +1114,8 @@ videoencode.library/StepIndex
 	None known.
 
    SEE ALSO
-	`InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `SceneCut`
+	`InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `RateElapsed`,
+	`SceneCut`
 
    EXAMPLES
 	    const qp = veb.RatePicture(&enc.control, complexity, videoencode.VERATE_INTER, mbs, mb_rows);

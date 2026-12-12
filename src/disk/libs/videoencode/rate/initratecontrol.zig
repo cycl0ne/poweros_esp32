@@ -20,8 +20,9 @@ const VideoEncodeBase = @import("../videoencode_base.zig").VideoEncodeBase;
 /// - `settings` - what it works with, copied: the mode, the quantiser's
 ///   scale, the bit rate, the buffer, the pictures a second and between
 ///   key pictures, the quantisers allowed, the model's first
-///   coefficients and least complexity, and for `VERATE_TABLE` the table
-///   of steps.
+///   coefficients and least complexity, for `VERATE_TABLE` the table
+///   of steps, and the flags: `VERATEF_ROWS`, `VERATEF_TIMES` (SINCE
+///   1.4).
 ///
 /// RESULT:
 /// Nothing; `control` is ready for RatePicture.
@@ -36,6 +37,17 @@ const VideoEncodeBase = @import("../videoencode_base.zig").VideoEncodeBase;
 /// picture is due. It must never run dry - a picture's bits not all there
 /// when it is due - and should never be full while bits are still
 /// coming. It starts nine tenths full.
+///
+/// **Pictures at times of their own** (`VERATEF_TIMES`, SINCE 1.4) - a
+/// screen recorded only when something changed, at most `rate` a second
+/// - fill the buffer by the time between them rather than a picture's
+/// worth each: the caller says before each picture but the first how
+/// long after the one before it comes (`RateElapsed`). `rate` is then
+/// the most pictures a second, the rate each is planned at; a picture
+/// after a pause may take more of what the pause brought. The bit rate
+/// is the most the stream takes: a full buffer is a still stretch, no
+/// picture is coded finer to spend it, and what it had no room for is
+/// not made up for afterwards.
 ///
 /// **The model.** A picture of kind k (key or inter) takes
 /// `coeff[k] * complexity / step` bits: `complexity` is what the encoder
@@ -66,7 +78,8 @@ const VideoEncodeBase = @import("../videoencode_base.zig").VideoEncodeBase;
 ///
 /// NOTES:
 /// The calls to come: SceneCut or PictureCut where a picture's kind is
-/// decided, RatePicture before it is coded, RateRow after each row of
+/// decided, RateElapsed under `VERATEF_TIMES` before each picture but
+/// the first, RatePicture before it is coded, RateRow after each row of
 /// it with `VERATEF_ROWS`, RateFits and RateCoarser when it is coded
 /// again, RateCoded after it, RateRecount when its bits turn out other
 /// than told.
@@ -76,7 +89,7 @@ const VideoEncodeBase = @import("../videoencode_base.zig").VideoEncodeBase;
 ///
 /// SEE ALSO:
 /// `RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
-/// `RateRecount`, `QpStep`, `SceneCut`, `PictureCut`
+/// `RateRecount`, `RateElapsed`, `QpStep`, `SceneCut`, `PictureCut`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -116,6 +129,7 @@ pub fn InitRateControl(_: *VideoEncodeBase, control: *ve.VeRateControl, settings
         .measured_inter = false,
         .have_inter = false,
         .after_cut = false,
+        .since_key = 0,
     };
     if (settings.mode == ve.VERATE_AVERAGE) {
         control.picture_bits = settings.bit_rate / settings.rate;

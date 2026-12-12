@@ -23,7 +23,10 @@
 //! (`VERATE_TABLE`) - for a constant one or for an average bit rate
 //! through a decoder's buffer, by a model of the bits a picture takes:
 //! `coeff[kind] * complexity / step`, the coefficient learned from each
-//! picture coded. See InitRateControl's autodoc.
+//! picture coded. See InitRateControl's autodoc. Pictures that come at
+//! times of their own - a screen recorded only when it changed - are
+//! budgeted by the time since the one before (`VERATEF_TIMES`,
+//! `RateElapsed`).
 //!
 //! **A scene cut** (`SceneCut`, `PictureCut`) is a picture its reference
 //! predicts hardly better than its own areas' means do, and lies further
@@ -95,6 +98,12 @@ pub const VERATE_CUT: u32 = 2;
 /// Under an average bit rate the QP of a picture moves from row to row
 /// (`RateRow`).
 pub const VERATEF_ROWS: u32 = 1 << 0;
+/// Each picture comes at a time of its own, as a live source sends one
+/// only when something changed: `RateElapsed` says before each but the
+/// first how long after the one before it comes - under an average bit
+/// rate the bits that time brought go into the buffer - and whether a
+/// key picture is due by the time (SINCE 1.4).
+pub const VERATEF_TIMES: u32 = 1 << 1;
 
 /// What a rate control is set up with (`InitRateControl`).
 pub const VeRateSettings = extern struct {
@@ -122,7 +131,8 @@ pub const VeRateSettings = extern struct {
     /// The quantisers an average keeps to, both included.
     least: i32 = 0,
     most: i32 = 51,
-    /// Pictures from one key picture to the next.
+    /// Pictures from one key picture to the next - under
+    /// `VERATEF_TIMES` the time of so many pictures at `rate`.
     gop: u32 = 250,
     /// VERATEF_*.
     flags: u32 = 0,
@@ -134,7 +144,8 @@ pub const VeRateSettings = extern struct {
 /// sets up and the other calls move on.
 pub const VeRateControl = extern struct {
     settings: VeRateSettings,
-    /// The bits of a picture at the bit rate.
+    /// The bits of a picture at the bit rate - under `VERATEF_TIMES` the
+    /// bits the time since the picture before brought, where more.
     picture_bits: f64 align(4),
     /// The buffer's bits when the next picture is due; the least it was
     /// left with after a picture, and the most it would have held had
@@ -170,6 +181,9 @@ pub const VeRateControl = extern struct {
     /// A cut was planned and no inter picture has been coded since: the
     /// next inter picture is the new scene's first (`RateAgain`).
     after_cut: bool,
+    /// Under `VERATEF_TIMES` the seconds since the last key picture was
+    /// planned (SINCE 1.4).
+    since_key: f64 align(4) = 0,
 };
 
 // --- scene cuts -------------------------------------------------------------

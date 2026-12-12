@@ -16,8 +16,14 @@
 //! reduction at every shift against each square's mean, and a fast pan
 //! it takes for no cut where PictureCut on the whole picture does;
 //! lambda and the step against their formulas as the encoders' tables
-//! had them at compile time; and a table's nearest step against a
-//! search of every step.
+//! had them at compile time; a table's nearest step against a search of
+//! every step; and pictures at times of their own (`VERATEF_TIMES`):
+//! the control against the model over runs of random times, stills of a
+//! minute and pictures at no distance among them, the buffer filled by
+//! the time and not owing what it had no room for, and a sparse
+//! desktop - motion, a still second, two pictures a second - kept to
+//! the bit rate second by second, the picture after the still second
+//! not starved.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -80,6 +86,7 @@ const QpModel = struct {
     mbs: u32 = 0,
     row_qp: i32 = 0,
     after_cut: bool = false,
+    times: bool = false,
 
     fn start(model: *QpModel) void {
         model.row_qp = model.qp;
@@ -113,11 +120,23 @@ const QpModel = struct {
         return model.choose(inter);
     }
 
+    fn elapsed(model: *QpModel, seconds: f64) void {
+        if (!model.average or !model.times) return;
+        const arrived = model.bit_rate * @max(0, seconds);
+        model.picture_bits = @max(arrived, model.bit_rate / model.rate);
+        model.fill += arrived;
+        model.most_fill = @max(model.most_fill, model.fill);
+        const spilled = @max(0, model.fill - model.buffer);
+        model.fill -= spilled;
+        model.wanted += arrived - spilled;
+    }
+
     fn choose(model: *QpModel, inter: bool) i32 {
+        const at_rate = model.bit_rate / model.rate;
         const gop: f64 = @floatFromInt(@max(1, model.gop));
         const complexity_i = if (!inter) model.complexity else model.complexity_p / first_share;
         const complexity_p = if (model.measured_p) model.complexity_p else model.complexity * first_share;
-        const gop_bits = gop * model.picture_bits;
+        const gop_bits = gop * at_rate;
         var step = (model.coeff[0] * complexity_i * ip_ratio + (gop - 1) * model.coeff[1] * complexity_p) / gop_bits;
         if (!inter) {
             step /= ip_ratio;
@@ -126,13 +145,18 @@ const QpModel = struct {
         }
         const over = (model.spent - model.wanted) / (2 * model.bit_rate);
         step *= @max(0.5, @min(2.0, 1 + over));
-        var qp = qpOf(step);
-        if (inter and model.have_p) qp = @max(model.last_qp_p - 3, @min(model.last_qp_p + 3, qp));
         const coeff = model.coeff[@intFromBool(inter)];
         const most_bits = model.fill - 0.1 * model.buffer;
-        const least_bits = model.fill + model.picture_bits - 0.95 * model.buffer;
+        const least_bits = if (model.times) 0 else model.fill + model.picture_bits - 0.95 * model.buffer;
+        const least_left = 0.1 * at_rate;
+        if (model.times and model.picture_bits > at_rate) {
+            const allowed = @min(model.picture_bits, most_bits);
+            if (allowed > 0) step = @min(step, @max(step / 1.4142135623730951, coeff * model.complexity / allowed));
+        }
+        var qp = qpOf(step);
+        if (inter and model.have_p) qp = @max(model.last_qp_p - 3, @min(model.last_qp_p + 3, qp));
         const bits = coeff * model.complexity / qstep(qp);
-        if (bits > most_bits) qp = qpOf(coeff * model.complexity / @max(most_bits, model.picture_bits * 0.1));
+        if (bits > most_bits) qp = qpOf(coeff * model.complexity / @max(most_bits, least_left));
         if (bits < least_bits) qp = @min(qp, qpOf(coeff * model.complexity / least_bits));
         const chosen: i32 = @intFromFloat(@round(@max(@as(f64, @floatFromInt(model.qp_min)), @min(@as(f64, @floatFromInt(model.qp_max)), qp))));
         model.qp = chosen;
@@ -204,9 +228,10 @@ const QpModel = struct {
             model.after_cut = false;
         }
         model.spent += taken;
-        model.wanted += model.picture_bits;
         model.fill -= taken;
         model.least_fill = @min(model.least_fill, model.fill);
+        if (model.times) return;
+        model.wanted += model.picture_bits;
         model.fill += model.picture_bits;
         model.most_fill = @max(model.most_fill, model.fill);
         model.fill = @min(model.fill, model.buffer);
@@ -548,6 +573,272 @@ test "in a table's scale the control is the model, frame by frame, its recounts 
         }
     }
     try testing.expect(recoded > 0);
+    try rig.deinit();
+}
+
+/// The time from one picture of a run to the next: none at all one time
+/// in ten, a still stretch of up to two minutes one in ten, one to four
+/// pictures' time at 30 a second otherwise.
+fn pictureGap(random: *Random) f64 {
+    return switch (random.within(0, 9)) {
+        0 => 0,
+        1 => @as(f64, @floatFromInt(random.within(1, 120_000))) / 1000,
+        else => @as(f64, @floatFromInt(random.within(1, 4))) / 30,
+    };
+}
+
+test "pictures at times of their own: the control is the model, picture by picture and row by row" {
+    var rig: Rig = .{};
+    try rig.init();
+    var random: Random = .{ .seed = 0x7135 };
+    for (0..12) |run| {
+        const average = run % 4 != 3;
+        const bit_rate: f64 = @floatFromInt(random.within(50, 4000) * 1000);
+        const buffer = if (run % 3 == 0) bit_rate else bit_rate / 4;
+        const rows_on = run % 2 == 1;
+        const gop: u32 = @intCast(random.within(1, 600));
+        var model: QpModel = .{ .average = average, .qp = 26, .bit_rate = bit_rate, .buffer = buffer, .rate = 30, .gop = gop, .qp_min = 10, .qp_max = 51, .rows_on = rows_on, .least_complexity = 64, .coeff = .{ 1.2, 1.0 }, .times = true };
+        model.start();
+        var control: ve.VeRateControl = undefined;
+        rig.veb.InitRateControl(&control, &.{
+            .mode = if (average) ve.VERATE_AVERAGE else ve.VERATE_CONSTANT,
+            .scale = ve.VERATE_QP,
+            .bit_rate = bit_rate,
+            .buffer = buffer,
+            .rate = 30,
+            .gop = gop,
+            .quantiser = 26,
+            .least = 10,
+            .most = 51,
+            .flags = ve.VERATEF_TIMES | if (rows_on) ve.VERATEF_ROWS else 0,
+            .first_coeff = .{ 1.2, 1.0 },
+            .least_complexity = 64,
+        });
+        for (0..300) |index| {
+            if (index != 0) {
+                const gap = pictureGap(&random);
+                model.elapsed(gap);
+                _ = rig.veb.RateElapsed(&control, gap);
+                try expectSame(model.fill, control.fill);
+                try expectSame(model.most_fill, control.most_fill);
+                try expectSame(model.picture_bits, control.picture_bits);
+            }
+            const kind = pictureKind(&random, index, @min(gop, 30));
+            const complexity: u64 = @intCast(random.within(0, 3_000_000));
+            const qp = model.picture(kind, complexity, 396, 18);
+            try testing.expectEqual(qp, rig.veb.RatePicture(&control, complexity, kind, 396, 18));
+            try expectSame(model.expected, control.expected);
+            var bits_so_far: u64 = 0;
+            var complexity_done: u64 = 0;
+            var step_sum: f64 = 0;
+            for (0..18) |row| {
+                const row_qp = model.row(@intCast(row), complexity_done, bits_so_far);
+                try testing.expectEqual(row_qp, rig.veb.RateRow(&control, complexity_done, bits_so_far, @intCast(row)));
+                step_sum += rig.veb.QpStep(@floatFromInt(row_qp));
+                complexity_done += complexity / 18;
+                bits_so_far += @intCast(random.within(0, @intFromFloat(@min(4e9, model.expected / 9 + 10))));
+            }
+            var bits = bits_so_far;
+            if (random.within(0, 3) == 0) bits = bits * 4 + @as(u64, @intFromFloat(@min(4e9, model.picture_bits)));
+            const mean_step = step_sum / 18;
+            try testing.expectEqual(model.again(bits, mean_step), rig.veb.RateAgain(&control, bits, mean_step));
+            try testing.expectEqual(model.qp, control.quantiser);
+            while (!model.fits(bits)) {
+                try testing.expect(!rig.veb.RateFits(&control, bits));
+                const again = model.coarser();
+                try testing.expectEqual(again, rig.veb.RateCoarser(&control));
+                try testing.expectEqual(model.qp, control.quantiser);
+                if (!again) break;
+                bits = bits * 2 / 3;
+            }
+            model.coded(bits, mean_step);
+            rig.veb.RateCoded(&control, bits, mean_step);
+            try expectSame(model.fill, control.fill);
+            try expectSame(model.least_fill, control.least_fill);
+            try expectSame(model.most_fill, control.most_fill);
+            try expectSame(model.coeff[0], control.coeff[0]);
+            try expectSame(model.coeff[1], control.coeff[1]);
+            try expectSame(model.spent, control.spent);
+            try expectSame(model.wanted, control.wanted);
+        }
+    }
+    try rig.deinit();
+}
+
+/// A control for a second's bits at 1 Mbit/s through a buffer as large,
+/// pictures at times of their own, at most 30 a second.
+fn timedControl(rig: *Rig, control: *ve.VeRateControl) void {
+    rig.veb.InitRateControl(control, &.{
+        .mode = ve.VERATE_AVERAGE,
+        .scale = ve.VERATE_QP,
+        .bit_rate = 1_000_000,
+        .buffer = 1_000_000,
+        .rate = 30,
+        .gop = 300,
+        .quantiser = 26,
+        .least = 10,
+        .most = 51,
+        .flags = ve.VERATEF_TIMES,
+        .first_coeff = .{ 1.0, 1.0 },
+        .least_complexity = 0,
+    });
+}
+
+test "RateElapsed: the time brings its bits into the buffer, up to its size, and only what it held is owed" {
+    var rig: Rig = .{};
+    try rig.init();
+    var control: ve.VeRateControl = undefined;
+    timedControl(&rig, &control);
+    try testing.expectEqual(@as(f64, 900_000), control.fill);
+    control.fill = 200_000;
+    try testing.expect(!rig.veb.RateElapsed(&control, 0.5));
+    try testing.expectEqual(@as(f64, 700_000), control.fill);
+    try testing.expectEqual(@as(f64, 500_000), control.wanted);
+    try testing.expectEqual(@as(f64, 500_000), control.picture_bits);
+    // A still minute: the buffer full, what it had room for owed - and a
+    // key picture due, 300 pictures' time at 30 a second passed.
+    try testing.expect(rig.veb.RateElapsed(&control, 60));
+    try testing.expectEqual(@as(f64, 1_000_000), control.fill);
+    try testing.expectEqual(@as(f64, 800_000), control.wanted);
+    try testing.expectEqual(@as(f64, 60_000_000), control.picture_bits);
+    try testing.expectEqual(@as(f64, 60_700_000), control.most_fill);
+    // A picture at no distance is budgeted as one at the rate, and so is
+    // one said to come before the last.
+    _ = rig.veb.RateElapsed(&control, 0);
+    try expectSame(1_000_000.0 / 30.0, control.picture_bits);
+    _ = rig.veb.RateElapsed(&control, -1);
+    try expectSame(1_000_000.0 / 30.0, control.picture_bits);
+    // Coded, the picture takes its bits and brings none; a key picture
+    // starts the time to the next again.
+    _ = rig.veb.RatePicture(&control, 100_000, ve.VERATE_KEY, 396, 18);
+    try testing.expectEqual(@as(f64, 0), control.since_key);
+    rig.veb.RateCoded(&control, 300_000, rig.veb.QpStep(@floatFromInt(control.quantiser)));
+    try testing.expectEqual(@as(f64, 700_000), control.fill);
+    try testing.expectEqual(@as(f64, 800_000), control.wanted);
+    // A key picture due 300 pictures' time at 30 a second after the
+    // last, to half a picture's time: 9.983 s is not yet, 9.984 s is.
+    try testing.expect(!rig.veb.RateElapsed(&control, 9.983));
+    _ = rig.veb.RatePicture(&control, 100_000, ve.VERATE_INTER, 396, 18);
+    try testing.expect(rig.veb.RateElapsed(&control, 0.001));
+    _ = rig.veb.RatePicture(&control, 100_000, ve.VERATE_CUT, 396, 18);
+    try testing.expect(!rig.veb.RateElapsed(&control, 9.9));
+    // Without VERATEF_TIMES the time changes nothing and no key picture
+    // is due by it; under a constant quantiser the buffer stays, the key
+    // pictures are counted in time all the same.
+    const fill = control.fill;
+    control.settings.flags = 0;
+    try testing.expect(!rig.veb.RateElapsed(&control, 30));
+    try testing.expectEqual(fill, control.fill);
+    control.settings.flags = ve.VERATEF_TIMES;
+    control.settings.mode = ve.VERATE_CONSTANT;
+    try testing.expect(rig.veb.RateElapsed(&control, 3));
+    try testing.expectEqual(fill, control.fill);
+    try rig.deinit();
+}
+
+/// What a sparse desktop made of the rate control: each second's bits,
+/// the quantiser of the picture after the still second and of the one
+/// before it, and the mean quantiser of the pictures at two a second and
+/// of those in motion around them.
+const Sparse = struct {
+    seconds: [20]f64 = @splat(0),
+    before_still: i32 = 0,
+    after_still: i32 = 0,
+    sparse_qp: f64 = 0,
+    motion_qp: f64 = 0,
+    least_fill: f64 = 0,
+    /// The tick of the second key picture.
+    second_key: u32 = 0,
+};
+
+/// A desktop recorded for 20 s at most 30 pictures a second, a picture
+/// only when something changed: motion for 3 s, a still second, motion
+/// for 4 s, 4 s of a small change twice a second, motion to the end; a
+/// key picture every 10 s of time - by RateElapsed where the control
+/// is given the times, by the ticks where not. Each picture takes the bits the
+/// model says at its quantiser with coefficients of its own, its detail
+/// varying by up to a fifth; a picture too large for the buffer coded
+/// again, coarser.
+fn sparseDesktop(rig: *Rig, flags: u32) Sparse {
+    var control: ve.VeRateControl = undefined;
+    timedControl(rig, &control);
+    control.settings.flags = flags;
+    var random: Random = .{ .seed = 0xDE5C };
+    var made: Sparse = .{};
+    var last_tick: ?u32 = null;
+    var last_key: u32 = 0;
+    var sparse: [2]f64 = .{ 0, 0 };
+    var motion: [2]f64 = .{ 0, 0 };
+    for (0..600) |tick_index| {
+        const tick: u32 = @intCast(tick_index);
+        const shown = (tick < 90) or (tick >= 120 and tick < 240) or (tick >= 240 and tick < 360 and tick % 15 == 0) or tick >= 360;
+        if (!shown) continue;
+        var key = last_tick == null;
+        if (last_tick) |before| {
+            const due = rig.veb.RateElapsed(&control, @as(f64, @floatFromInt(tick - before)) / 30);
+            // Counted in time where the pictures' times are the control's.
+            key = if (flags & ve.VERATEF_TIMES != 0) due else tick - last_key >= 300;
+        }
+        const detail: u64 = if (key) 3_000_000 else if (tick >= 240 and tick < 360) 300_000 else 1_500_000;
+        const complexity = detail * @as(u64, @intCast(random.within(80, 120))) / 100;
+        var qp = rig.veb.RatePicture(&control, complexity, if (key) ve.VERATE_KEY else ve.VERATE_INTER, 396, 18);
+        const coeff: f64 = if (key) 1.0 else 0.8;
+        var bits: u64 = @intFromFloat(coeff * @as(f64, @floatFromInt(complexity)) / rig.veb.QpStep(@floatFromInt(qp)));
+        while (!rig.veb.RateFits(&control, bits) and rig.veb.RateCoarser(&control)) {
+            qp = control.quantiser;
+            bits = @intFromFloat(coeff * @as(f64, @floatFromInt(complexity)) / rig.veb.QpStep(@floatFromInt(qp)));
+        }
+        rig.veb.RateCoded(&control, bits, rig.veb.QpStep(@floatFromInt(qp)));
+        made.seconds[tick / 30] += @floatFromInt(bits);
+        if (tick == 89) made.before_still = qp;
+        if (tick == 120) made.after_still = qp;
+        if (tick >= 240 and tick < 360) {
+            sparse[0] += @floatFromInt(qp);
+            sparse[1] += 1;
+        } else if (tick >= 150 and tick < 240 or tick >= 390 and tick < 480) {
+            motion[0] += @floatFromInt(qp);
+            motion[1] += 1;
+        }
+        last_tick = tick;
+        if (key and tick != 0 and made.second_key == 0) made.second_key = tick;
+        if (key) last_key = tick;
+    }
+    made.sparse_qp = sparse[0] / sparse[1];
+    made.motion_qp = motion[0] / motion[1];
+    made.least_fill = control.least_fill;
+    return made;
+}
+
+test "a sparse desktop at 1 Mbit/s: each second of motion near the rate, the sparse ones far below, the buffer never dry, the picture after a still second finer" {
+    var rig: Rig = .{};
+    try rig.init();
+    const timed = sparseDesktop(&rig, ve.VERATEF_TIMES);
+    const counted = sparseDesktop(&rig, 0);
+    // Measured: 1.07, 0.95, 0.98 Mbit in the first seconds, nothing in
+    // the still one, 1.04 to 1.00 after it; 0.02 to 0.07 in the sparse
+    // seconds but the key picture's; 1.15 in the second motion comes back
+    // in - the sparse pictures' fine quantiser climbed out of, three QPs
+    // a picture -, 0.97 to 1.01 after it.
+    var total: f64 = 0;
+    for (timed.seconds, 0..) |bits, second| {
+        total += bits;
+        switch (second) {
+            3 => try testing.expectEqual(@as(f64, 0), bits),
+            8, 9, 11 => try testing.expect(bits < 100_000),
+            10 => {},
+            else => try testing.expect(bits > 900_000 and bits < 1_200_000),
+        }
+    }
+    try testing.expect(total < 20 * 1_000_000);
+    try testing.expect(timed.least_fill > 500_000);
+    // The picture after the still second: finer than the one before it,
+    // which the pictures counted alone give no more bits than any.
+    try testing.expectEqual(@as(i32, 36), timed.before_still);
+    try testing.expectEqual(@as(i32, 33), timed.after_still);
+    try testing.expectEqual(@as(i32, 35), counted.after_still);
+    try testing.expect(timed.sparse_qp < timed.motion_qp - 8);
+    // The second key picture ten seconds in, by the time.
+    try testing.expectEqual(@as(u32, 300), timed.second_key);
     try rig.deinit();
 }
 

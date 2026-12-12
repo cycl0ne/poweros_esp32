@@ -46,8 +46,16 @@ const _rate = @import("_rate.zig");
 /// - an inter picture's quantiser moves at most three QPs, or a factor
 ///   of the square root of 2, from the last one's;
 /// - the buffer comes first: no picture is expected to leave less than a
-///   tenth of it, and none so little that it would be full;
+///   tenth of it, and none so little that it would be full - but under
+///   `VERATEF_TIMES`, where a full buffer is a still stretch;
 /// - the quantiser is held within `settings.least` and `settings.most`.
+///
+/// **Pictures at times of their own** (`VERATEF_TIMES`) are planned as
+/// if the pictures went on at `rate`, since what follows a pause is not
+/// known; a picture after a pause - more than a picture's time at the
+/// rate since the one before (`RateElapsed`) - may be up to three QPs
+/// finer than that, where the bits its time brought and the buffer
+/// allow.
 ///
 /// **A cut** (`VERATE_CUT`) is a key picture that ends the scene before
 /// it as well: the inter pictures' running complexity is dropped - the
@@ -78,7 +86,8 @@ const _rate = @import("_rate.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `SceneCut`
+/// `InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `RateElapsed`,
+/// `SceneCut`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -90,6 +99,7 @@ pub fn RatePicture(_: *VideoEncodeBase, control: *ve.VeRateControl, complexity: 
     control.rows = rows;
     control.units = units;
     control.complexity = @as(f64, @floatFromInt(complexity)) + settings.least_complexity * @as(f64, @floatFromInt(units));
+    if (kind != ve.VERATE_INTER) control.since_key = 0;
     if (settings.mode == ve.VERATE_CONSTANT) {
         control.quantiser = settings.quantiser;
         control.row_quantiser = settings.quantiser;

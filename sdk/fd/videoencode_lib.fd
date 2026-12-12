@@ -51,4 +51,6 @@ usize InitCutMeasure(*videoencode.VeCutMeasure measure, u32 width, u32 height)
 bool MeasureCut(*videoencode.VeCutMeasure measure, [*]const u8 luma, usize pitch, bool ask)
 /// Keeps the picture MeasureCut reduced last as the reference of the next.
 void KeepCutPicture(*videoencode.VeCutMeasure measure)
+/// The picture about to be planned comes `seconds` after the one before it, under VERATEF_TIMES: the bits that time brought go into the buffer. Whether a key picture is due: `gop` pictures' time at `rate` passed since the last.
+bool RateElapsed(*videoencode.VeRateControl control, f64 seconds)
 ##end
