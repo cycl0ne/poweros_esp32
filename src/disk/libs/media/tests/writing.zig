@@ -502,6 +502,53 @@ test "written through a function, which cannot go back: read again whole, and cu
     }
 }
 
+test "an MP4 of pictures at times of their own: the picture before a still stretch lasts until the key picture after it, across the fragments" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mp4", rigs.film_mp4);
+    var track: media.MediaTrack = .{};
+    {
+        var err: i32 = -1;
+        const film = rigs.openFile(mb, "WORK:film.mp4", &err) orelse return error.NoFilm;
+        defer mb.CloseMedia(film);
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 0, &track));
+        try testing.expectEqual(media.MTRACK_VIDEO, track.kind);
+        // A recording's: as long as its packets, from the start.
+        track.delay = 0;
+        track.length = 0;
+        track.duration = 0;
+        track.packets = 0;
+        const writer = writerTo(mb, "WORK:sparse.mp4", media.MEDIA_MP4, "Sparse") orelse return error.NoWriter;
+        try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &track));
+        // A key picture, two more, still until 5 s; a key picture and one
+        // more. Each says a frame's length at 25 a second.
+        const times = [_]i64{ 0, 40_000, 80_000, 5_000_000, 5_040_000 };
+        const keys = [_]bool{ true, false, false, true, false };
+        var bytes: [16]u8 = @splat(0x5A);
+        for (times, keys) |time, key| {
+            const packet: media.MediaPacket = .{ .data = &bytes, .size = bytes.len, .pts = time, .dts = time, .duration = 40_000, .flags = if (key) media.MPKT_KEY else 0 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+        }
+        try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    }
+    var err: i32 = -1;
+    const back = rigs.openFile(mb, "WORK:sparse.mp4", &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(back);
+    const lengths = [_]u32{ 40_000, 40_000, 4_920_000, 40_000, 40_000 };
+    const shown = [_]i64{ 0, 40_000, 80_000, 5_000_000, 5_040_000 };
+    var packet: media.MediaPacket = .{};
+    // To a tick of the track's.
+    const tick = @divFloor(1_000_000, @as(i64, track.timescale)) + 1;
+    for (lengths, shown) |length, time| {
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(back, 0, &packet));
+        try testing.expect(@abs(packet.pts - time) <= tick);
+        try testing.expect(@abs(@as(i64, packet.duration) - length) <= tick);
+    }
+    try testing.expect(mb.ReadMediaPacket(back, 0, &packet) != media.MERR_OK);
+}
+
 test "Matroska sound as long as it presents: its priming and its last packet's padding not in its length, each packet as long as it was" {
     var rig: Rig = undefined;
     try rig.init();
