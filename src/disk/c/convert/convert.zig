@@ -1,28 +1,38 @@
 // SPDX-License-Identifier: MIT
-//! Convert: a film written again - its pictures as H.264, its sound as
-//! AAC beside them, into an MP4 or a Matroska file - by
-//! videocodec.library's writer. Built against the SDK only.
+//! Convert: a film written again - its pictures as H.264, H.265 or AV1,
+//! its sound as AAC or Opus beside them, into an MP4, a Matroska file or
+//! a WebM - by videocodec.library's writer; or a sound written alone - a
+//! song, a film's sound - as AAC or Opus into an MP4, a Matroska file, a
+//! WebM or an Ogg Opus file, by audiocodec.library and media.library.
+//! Built against the SDK only.
 //!
-//!   Convert FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S
+//!   Convert FROM/A,TO/A,KIND/K,CODEC/K,SOUND/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,NOPICTURES/S,SIZE/K,FRAMES/K/N,QUIET/S
 //!
-//! FROM is any film videocodec.library opens. KIND is MP4 or MKV -
-//! without it, TO's name says: .mkv makes a Matroska file, any other an
-//! MP4. CODEC is H264 (the default), H265 or AV1, as far as a module on
-//! the disk encodes it. How fine: RATE an average bit rate in kbit/s,
-//! QUALITY from 1 to 100, or QP a quantiser kept for every picture (0 to
-//! 51) - the first of these given; none, QP 23. PRESET is how much work
-//! a picture is worth - FASTEST, FAST, MEDIUM or SLOWEST, or 0 to 3 -
-//! the slower the smaller the film for its quality; the encoder's
-//! MEDIUM without. PROFILE is the profile the stream keeps to: BASELINE,
-//! MAIN or HIGH for H.264, MAIN for H.265 and AV1; the encoder's choice
-//! without. CORES is how many of the machine's cores the encoder works
-//! on; 0, or none given, for all of them. SOUNDRATE is the sound's bit
-//! rate in kbit/s (the encoder's choice without: 64 a channel);
-//! NOSOUND leaves the sound out. SIZE, as 1280x720, makes the pictures
-//! that big - a side given as 0 is worked out from the other, keeping
-//! the film's shape, and both are taken down to even numbers. FRAMES
-//! stops after so many pictures, and the sound with them. QUIET says
-//! nothing but what goes wrong.
+//! FROM is any film videocodec.library opens, or any sound
+//! audiocodec.library decodes. KIND is MP4, MKV, WEBM or OGG; M4A and MKA
+//! are an MP4 and a Matroska file of the sound alone. Without it, TO's
+//! name says: .mkv makes a Matroska file, .mka one of the sound alone,
+//! .webm a WebM, .m4a an MP4 of the sound alone, .opus, .ogg and .oga an
+//! Ogg Opus file, any other an MP4. A WebM holds AV1 pictures and Opus
+//! sound, an Ogg Opus file Opus sound alone. CODEC is H264 (the default),
+//! H265 or AV1 - AV1 in a WebM, which takes no other - as far as a module
+//! on the disk encodes it. SOUND is AAC (the default) or OPUS - Opus in a
+//! WebM and an Ogg file, which take no other. How fine: RATE an average
+//! bit rate in kbit/s, QUALITY from 1 to 100, or QP a quantiser kept for
+//! every picture (0 to 51) - the first of these given; none, QP 23.
+//! PRESET is how much work a picture is worth - FASTEST, FAST, MEDIUM or
+//! SLOWEST, or 0 to 3 - the slower the smaller the film for its quality;
+//! the encoder's MEDIUM without. PROFILE is the profile the stream keeps
+//! to: BASELINE, MAIN or HIGH for H.264, MAIN for H.265 and AV1; the
+//! encoder's choice without. CORES is how many of the machine's cores
+//! the encoder works on; 0, or none given, for all of them. SOUNDRATE is
+//! the sound's bit rate in kbit/s (the encoder's choice without: 64 a
+//! channel for AAC, 48 and 3 more for Opus); NOSOUND leaves the sound
+//! out, NOPICTURES the pictures. SIZE, as 1280x720, makes the pictures
+//! that big - a side given as 0 is worked out from the other, keeping the
+//! film's shape, and both are taken down to even numbers. FRAMES stops
+//! after so many pictures, and the sound with them. QUIET says nothing
+//! but what goes wrong.
 //!
 //! The pictures go to the writer as they are decoded, at their own times.
 //! One the writer does not take as it is - another size than the film's,
@@ -33,11 +43,23 @@
 //! waits for the other; what is heard before the first picture is left
 //! out, what is heard after the last kept.
 //!
+//! **The sound alone** is written where TO's kind holds nothing else, with
+//! NOPICTURES, and from a FROM that has no pictures: decoded by
+//! audiocodec.library - one or two channels, as it hands them out - and
+//! coded as AAC or Opus, at the rate the codec codes at, the library
+//! converting the samples (Opus at 48 kHz, AAC at the nearest of its
+//! rates). RATE is the sound's bit rate there where SOUNDRATE is not
+//! given; the pictures' settings are not looked at. The source's tags -
+//! title, artist, album, its artist, composer, genre, comment, year and
+//! track - go with it. The last packet's padding is said, so the file
+//! lasts as long as the sound, to the sample.
+//!
 //! While it works, an interactive output gets a line each half second:
 //! the pictures written, where in the film that is, the pictures a
-//! second and the time left. At the end it says what it wrote. Ctrl-C
-//! stops it with a film that plays to where it got: the sound ended at
-//! the last picture, the file finished.
+//! second and the time left - or, for sound alone, where in the sound it
+//! is, how many times as fast as it plays and the time left. At the end it
+//! says what it wrote. Ctrl-C stops it with a file that plays to where it
+//! got: the sound ended at the last picture, the file finished.
 
 const sdk = @import("sdk");
 const dos = sdk.dos;
@@ -53,33 +75,42 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const GraphicsBase = sdk.interface.graphics.GraphicsBase;
 const VideoCodecBase = sdk.interface.videocodec.VideoCodecBase;
+const AudioCodecBase = sdk.interface.audiocodec.AudioCodecBase;
+const MediaBase = sdk.interface.media.MediaBase;
 const TimerBase = timer.TimerBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Convert";
-const VERSION_STRING = "\x00$VER: Convert 1.3 (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Convert 1.4 (12.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FROM/A,TO/A,KIND/K,CODEC/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,SIZE/K,FRAMES/K/N,QUIET/S";
+const template = "FROM/A,TO/A,KIND/K,CODEC/K,SOUND/K,RATE/K/N,QUALITY/K/N,QP/K/N,PRESET/K,PROFILE/K,CORES/K/N,SOUNDRATE/K/N,NOSOUND/S,NOPICTURES/S,SIZE/K,FRAMES/K/N,QUIET/S";
 const arg_from = 0;
 const arg_to = 1;
 const arg_kind = 2;
 const arg_codec = 3;
-const arg_rate = 4;
-const arg_quality = 5;
-const arg_qp = 6;
-const arg_preset = 7;
-const arg_profile = 8;
-const arg_cores = 9;
-const arg_soundrate = 10;
-const arg_nosound = 11;
-const arg_size = 12;
-const arg_frames = 13;
-const arg_quiet = 14;
-const arg_count = 15;
+const arg_sound = 4;
+const arg_rate = 5;
+const arg_quality = 6;
+const arg_qp = 7;
+const arg_preset = 8;
+const arg_profile = 9;
+const arg_cores = 10;
+const arg_soundrate = 11;
+const arg_nosound = 12;
+const arg_nopictures = 13;
+const arg_size = 14;
+const arg_frames = 15;
+const arg_quiet = 16;
+const arg_count = 17;
 
 /// videocodec.library's revision that writes a film's sound.
 const sound_revision = 16;
+/// audiocodec.library's revisions that encode AAC and Opus; media.library's
+/// that writes.
+const aac_revision = 18;
+const opus_revision = 21;
+const writing_revision = 13;
 /// Frames of sound decoded and handed over at a time.
 const sound_chunk = 1024;
 /// How often the line while it works is written again, in microseconds.
@@ -110,33 +141,73 @@ fn sameWord(text: []const u8, word: []const u8) bool {
     return true;
 }
 
+/// Whether `name` ends in `ending`, big or small letters alike.
+fn endsIn(name: []const u8, ending: []const u8) bool {
+    return name.len > ending.len and sameWord(name[name.len - ending.len ..], ending);
+}
+
 fn span(text: [*:0]const u8) []const u8 {
     var length: usize = 0;
     while (text[length] != 0) length += 1;
     return text[0..length];
 }
 
+/// What is written: the container's kind, and whether it holds the sound
+/// alone by its kind.
+const Kind = struct {
+    kind: u32,
+    sound_alone: bool = false,
+};
+
 /// The kind KIND names, or TO's name says; MEDIA_UNKNOWN for a KIND that
 /// is none.
-fn kindOf(kind: ?[*:0]const u8, to: []const u8) u32 {
+fn kindOf(kind: ?[*:0]const u8, to: []const u8) Kind {
     if (kind) |given| {
         const word = span(given);
-        if (sameWord(word, "mp4")) return media.MEDIA_MP4;
-        if (sameWord(word, "mkv")) return media.MEDIA_MKV;
-        return media.MEDIA_UNKNOWN;
+        if (sameWord(word, "mp4")) return .{ .kind = media.MEDIA_MP4 };
+        if (sameWord(word, "m4a")) return .{ .kind = media.MEDIA_MP4, .sound_alone = true };
+        if (sameWord(word, "mkv")) return .{ .kind = media.MEDIA_MKV };
+        if (sameWord(word, "mka")) return .{ .kind = media.MEDIA_MKV, .sound_alone = true };
+        if (sameWord(word, "webm")) return .{ .kind = media.MEDIA_WEBM };
+        if (sameWord(word, "ogg") or sameWord(word, "opus")) return .{ .kind = media.MEDIA_OGG, .sound_alone = true };
+        return .{ .kind = media.MEDIA_UNKNOWN };
     }
-    if (to.len > 4 and sameWord(to[to.len - 4 ..], ".mkv")) return media.MEDIA_MKV;
-    return media.MEDIA_MP4;
+    if (endsIn(to, ".mkv")) return .{ .kind = media.MEDIA_MKV };
+    if (endsIn(to, ".mka")) return .{ .kind = media.MEDIA_MKV, .sound_alone = true };
+    if (endsIn(to, ".webm")) return .{ .kind = media.MEDIA_WEBM };
+    if (endsIn(to, ".m4a")) return .{ .kind = media.MEDIA_MP4, .sound_alone = true };
+    for ([_][]const u8{ ".opus", ".ogg", ".oga" }) |ending| {
+        if (endsIn(to, ending)) return .{ .kind = media.MEDIA_OGG, .sound_alone = true };
+    }
+    return .{ .kind = media.MEDIA_MP4 };
 }
 
-/// The codec CODEC names - H.264 without it; VCODEC_UNKNOWN for one that
+/// The codec CODEC names - `usual` without it; VCODEC_UNKNOWN for one that
 /// is none.
-fn codecOf(codec: ?[*:0]const u8) u32 {
-    const word = span(codec orelse return vc.VCODEC_H264);
+fn codecOf(codec: ?[*:0]const u8, usual: u32) u32 {
+    const word = span(codec orelse return usual);
     if (sameWord(word, "h264") or sameWord(word, "avc")) return vc.VCODEC_H264;
     if (sameWord(word, "h265") or sameWord(word, "hevc")) return vc.VCODEC_H265;
     if (sameWord(word, "av1")) return vc.VCODEC_AV1;
     return vc.VCODEC_UNKNOWN;
+}
+
+/// The sound's codec SOUND names - `usual` without it; ACODEC_UNKNOWN for
+/// one that is none.
+fn soundCodecOf(sound: ?[*:0]const u8, usual: u32) u32 {
+    const word = span(sound orelse return usual);
+    if (sameWord(word, "aac")) return ac.ACODEC_AAC;
+    if (sameWord(word, "opus")) return ac.ACODEC_OPUS;
+    return ac.ACODEC_UNKNOWN;
+}
+
+/// A sound codec's name.
+fn soundName(codec: u32) [*:0]const u8 {
+    return switch (codec) {
+        ac.ACODEC_AAC => "AAC",
+        ac.ACODEC_OPUS => "Opus",
+        else => "sound",
+    };
 }
 
 /// The preset PRESET names, by its name or its number; null for one that
@@ -209,6 +280,8 @@ const TagList = struct {
 const Settings = struct {
     kind: u32,
     codec: u32,
+    /// The sound's codec, ACODEC_*.
+    sound_codec: u32,
     rate: ?u32,
     quality: ?u32,
     qp: ?u32,
@@ -219,6 +292,9 @@ const Settings = struct {
     cores: ?u32,
     sound_kbits: ?u32,
     sound: bool,
+    /// The sound is written alone: TO's kind holds nothing else, or
+    /// NOPICTURES said so.
+    sound_alone: bool,
     /// SIZE's sides, 0 where not given.
     size: [2]u32,
     frames: ?u32,
@@ -489,6 +565,7 @@ fn openWriter(job: *Job, first: *const vc.VideoFrame) bool {
     if (job.sound) {
         tags.add(vc.VCA_SoundRate, job.info.sound_rate);
         tags.add(vc.VCA_SoundChannels, job.kept_channels);
+        tags.add(vc.VCA_SoundCodec, settings.sound_codec);
         if (settings.sound_kbits) |kbits| tags.add(vc.VCA_SoundBitRate, @as(usize, kbits) * 1000);
     }
     if (job.info.title[0] != 0) tags.add(media.MDA_Title, @intFromPtr(&job.info.title));
@@ -496,7 +573,7 @@ fn openWriter(job: *Job, first: *const vc.VideoFrame) bool {
     job.writer = job.vcb.OpenVideoWriter(&tags.items, &err) orelse {
         _ = Printf(job.dl, "%s: %s\n", .{ job.to, job.vcb.VideoErrorText(err) });
         if (err == vc.VCERR_UNSUPPORTED and job.sound) {
-            _ = Printf(job.dl, "  (its sound would be AAC at %u Hz, ", .{job.info.sound_rate});
+            _ = Printf(job.dl, "  (its sound would be %s at %u Hz, ", .{ soundName(settings.sound_codec), job.info.sound_rate });
             sayChannels(job.dl, job.kept_channels);
             _ = Printf(job.dl, ": NOSOUND leaves it out)\n", .{});
         }
@@ -517,8 +594,7 @@ fn summary(job: *Job, done: *const vc.VideoWriterInfo, took: u64) void {
     if (job.scaled != 0) _ = Printf(dl, "; %u of them scaled", .{job.scaled});
     _ = Printf(dl, "\n", .{});
     if (done.sound_codec != 0) {
-        const codec: [*:0]const u8 = if (done.sound_codec == ac.ACODEC_AAC) "AAC" else "sound";
-        _ = Printf(dl, "  %s, %u Hz, ", .{ codec, done.sound_rate });
+        _ = Printf(dl, "  %s, %u Hz, ", .{ soundName(done.sound_codec), done.sound_rate });
         sayChannels(dl, done.sound_channels);
         _ = Printf(dl, ", %u kbit/s: %lu frames, %lu bytes\n", .{ done.sound_bitrate / 1000, done.sound_frames, done.sound_bytes });
     }
@@ -634,14 +710,300 @@ fn convert(job: *Job) i32 {
     return result;
 }
 
+// --- the sound alone ----------------------------------------------------------------
+
+/// A sound written alone: the libraries, the source, the encoder, the
+/// file, and how far it got.
+const SoundJob = struct {
+    sys: *ExecBase,
+    dl: *DosBase,
+    acb: *AudioCodecBase,
+    mb: *MediaBase,
+    tb: *TimerBase,
+    from: [*:0]const u8,
+    to: [*:0]const u8,
+    settings: *const Settings,
+    stream: *ac.AudioStream,
+    source: ac.AudioStreamInfo = .{},
+    info: ac.AudioEncoderInfo = .{},
+    /// The frames decoded, the packets written and their bytes.
+    frames: u64 = 0,
+    packets: u32 = 0,
+    bytes: u64 = 0,
+    live: bool = false,
+    shown_at: u64 = 0,
+};
+
+/// The source's tags, read for the file: its texts and its numbers.
+const SourceTags = struct {
+    texts: [7][*:0]const u8 = @splat(""),
+    year: u32 = 0,
+    track: u32 = 0,
+    tracks: u32 = 0,
+};
+
+/// The texts' tags, in the order of SourceTags.texts, as audiocodec and
+/// media.library name them.
+const text_tags = [_][2]u32{
+    .{ ac.ACA_Title, media.MDA_Title },
+    .{ ac.ACA_Artist, media.MDA_Artist },
+    .{ ac.ACA_Album, media.MDA_Album },
+    .{ ac.ACA_AlbumArtist, media.MDA_AlbumArtist },
+    .{ ac.ACA_Composer, media.MDA_Composer },
+    .{ ac.ACA_Genre, media.MDA_Genre },
+    .{ ac.ACA_Comment, media.MDA_Comment },
+};
+
+/// The writer for the sound alone, the source's tags with it: null, said,
+/// where it could not be opened.
+fn openSoundWriter(job: *SoundJob) ?*media.MediaWriter {
+    var kept: SourceTags = .{};
+    var asked: [text_tags.len + 4]TagItem = undefined;
+    for (text_tags, 0..) |pair, at| asked[at] = .{ .tag = pair[0], .data = @intFromPtr(&kept.texts[at]) };
+    asked[text_tags.len] = .{ .tag = ac.ACA_Year, .data = @intFromPtr(&kept.year) };
+    asked[text_tags.len + 1] = .{ .tag = ac.ACA_Track, .data = @intFromPtr(&kept.track) };
+    asked[text_tags.len + 2] = .{ .tag = ac.ACA_Tracks, .data = @intFromPtr(&kept.tracks) };
+    asked[text_tags.len + 3] = .{};
+    _ = job.acb.GetAudioStreamAttrs(job.stream, &asked);
+
+    var tags: TagList = .{};
+    tags.add(media.MDA_Name, @intFromPtr(job.to));
+    tags.add(media.MDA_Kind, job.settings.kind);
+    for (text_tags, kept.texts) |pair, text| {
+        if (text[0] != 0) tags.add(pair[1], @intFromPtr(text));
+    }
+    if (kept.year != 0) tags.add(media.MDA_Year, kept.year);
+    if (kept.track != 0) tags.add(media.MDA_Track, kept.track);
+    if (kept.tracks != 0) tags.add(media.MDA_Tracks, kept.tracks);
+    var err: i32 = 0;
+    return job.mb.OpenMediaWriter(&tags.items, &err) orelse {
+        _ = Printf(job.dl, "%s: %s\n", .{ job.to, job.mb.MediaErrorText(err) });
+        return null;
+    };
+}
+
+/// The line while the sound is written alone: how far into it, how many
+/// times as fast as it plays, and the time left where its length is
+/// known.
+fn soundProgress(job: *SoundJob, started: u64) void {
+    if (!job.live or job.source.rate == 0) return;
+    const at = now(job.tb);
+    if (at - job.shown_at < progress_every) return;
+    job.shown_at = at;
+    const took = @max(at - started, 1);
+    const done = @max(job.frames * 1_000_000 / job.source.rate, 1);
+    const tenths = done * 10 / took;
+    const total = @as(u64, job.source.frames) * 1_000_000 / job.source.rate;
+    if (total > done) {
+        const left = took * (total - done) / done;
+        _ = Printf(job.dl, "%lu:%02lu of %lu:%02lu, %lu.%lu times as fast as it plays, %lu:%02lu left\x1b[K\r", .{
+            minutes(done), seconds(done), minutes(total), seconds(total), tenths / 10, tenths % 10, minutes(left), seconds(left),
+        });
+    } else {
+        _ = Printf(job.dl, "%lu:%02lu, %lu.%lu times as fast as it plays\x1b[K\r", .{ minutes(done), seconds(done), tenths / 10, tenths % 10 });
+    }
+}
+
+/// What was written of the sound alone, said at the end.
+fn soundSummary(job: *SoundJob, took: u64) void {
+    const dl = job.dl;
+    const length_us = if (job.source.rate != 0) job.frames * 1_000_000 / job.source.rate else 0;
+    const length_ms = length_us / 1000;
+    const kbits = job.bytes * 8 / @max(length_ms, 1);
+    _ = Printf(dl, "%s: %lu:%02lu.%03lu of sound; %u packets, %lu bytes, %lu kbit/s\n", .{
+        job.to, minutes(length_us), seconds(length_us), length_ms % 1000, job.packets, job.bytes, kbits,
+    });
+    _ = Printf(dl, "  %s, %u Hz", .{ soundName(job.info.codec), job.info.rate });
+    if (job.info.rate != job.source.rate) _ = Printf(dl, " (from %u)", .{job.source.rate});
+    _ = Printf(dl, ", ", .{});
+    sayChannels(dl, job.info.channels);
+    _ = Printf(dl, ", %u kbit/s asked\n", .{job.info.bitrate / 1000});
+    const times = length_us * 10 / @max(took, 1);
+    _ = Printf(dl, "  in %lu.%lu s, %lu.%lu times as fast as it plays\n", .{ took / 1_000_000, took / 100_000 % 10, times / 10, times % 10 });
+}
+
+/// The source decoded and coded into the file, packet by packet: a
+/// RETURN_* code.
+fn convertSound(job: *SoundJob, encoder: *ac.AudioEncoder, writer: *media.MediaWriter, track: u32, samples: [*]i16) i32 {
+    const acb = job.acb;
+    const dl = job.dl;
+    const channels = job.info.channels;
+    const started = now(job.tb);
+    job.shown_at = started;
+    var result: i32 = dos.RETURN_OK;
+    var ended = false;
+    var packet: media.MediaPacket = .{};
+    while (!ended and result != dos.RETURN_ERROR) {
+        var got = acb.DecodeAudio(job.stream, samples, sound_chunk);
+        if (got < 0) {
+            _ = Printf(dl, "%s: %s\n", .{ job.from, acb.AudioErrorText(got) });
+            result = dos.RETURN_WARN;
+            got = 0;
+        }
+        if (result == dos.RETURN_OK and stopped(job.sys)) {
+            if (job.live) _ = Printf(dl, "\x1b[K", .{});
+            _ = Printf(dl, "***Break\n", .{});
+            result = dos.RETURN_WARN;
+            got = 0;
+        }
+        if (result != dos.RETURN_OK) got = 0;
+        const count: u32 = @intCast(got);
+        job.frames += count;
+        ended = count == 0;
+        // The frames handed in - the end when there are none - and the
+        // packets that are ready written after each hand.
+        var at: u32 = 0;
+        while (true) {
+            const took = acb.EncodeAudio(encoder, if (ended) null else samples + @as(usize, at) * channels, count - at);
+            if (took < 0) break;
+            at += @intCast(took);
+            while (true) {
+                const coded = acb.ReceiveAudioPacket(encoder, &packet);
+                if (coded == ac.ACERR_NEED_DATA or coded == ac.ACERR_END) break;
+                if (coded != ac.ACERR_OK) {
+                    _ = Printf(dl, "%s: coding: %s\n", .{ job.to, acb.AudioErrorText(coded) });
+                    result = dos.RETURN_ERROR;
+                    break;
+                }
+                const wrote = job.mb.WriteMediaPacket(writer, track, &packet);
+                if (wrote != media.MERR_OK) {
+                    _ = Printf(dl, "%s: %s\n", .{ job.to, job.mb.MediaErrorText(wrote) });
+                    result = dos.RETURN_ERROR;
+                    break;
+                }
+                job.packets += 1;
+                job.bytes += packet.size;
+            }
+            if (ended or at >= count or result == dos.RETURN_ERROR) break;
+        }
+        soundProgress(job, started);
+    }
+    const closed = job.mb.CloseMediaWriter(writer);
+    const took = @max(now(job.tb) - started, 1);
+    if (job.live) _ = Printf(dl, "\x1b[K", .{});
+    if (closed != media.MERR_OK) {
+        _ = Printf(dl, "%s: %s\n", .{ job.to, job.mb.MediaErrorText(closed) });
+        return dos.RETURN_ERROR;
+    }
+    if (!job.settings.quiet or result != dos.RETURN_OK) soundSummary(job, took);
+    return result;
+}
+
+/// FROM's sound written alone into TO: its libraries opened, then the
+/// source, the encoder and the file.
+fn soundAlone(sys: *ExecBase, dl: *DosBase, tb: *TimerBase, from: [*:0]const u8, to: [*:0]const u8, settings: *const Settings) i32 {
+    const needed: u32 = if (settings.sound_codec == ac.ACODEC_OPUS) opus_revision else aac_revision;
+    const codec_lib = sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse {
+        _ = Printf(dl, "No %s\n", .{ac.AUDIOCODECNAME});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(codec_lib);
+    if (codec_lib.version == 1 and codec_lib.revision < needed) {
+        _ = Printf(dl, "%s 1.%u does not encode %s; 1.%u does\n", .{ ac.AUDIOCODECNAME, @as(u32, codec_lib.revision), soundName(settings.sound_codec), needed });
+        return dos.RETURN_FAIL;
+    }
+    const media_lib = sys.OpenLibrary(media.MEDIANAME, 1) orelse {
+        _ = Printf(dl, "No %s\n", .{media.MEDIANAME});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(media_lib);
+    if (media_lib.version == 1 and media_lib.revision < writing_revision) {
+        _ = Printf(dl, "%s 1.%u does not write; 1.%u does\n", .{ media.MEDIANAME, @as(u32, media_lib.revision), @as(u32, writing_revision) });
+        return dos.RETURN_FAIL;
+    }
+    const acb: *AudioCodecBase = @ptrCast(codec_lib);
+    var err: i32 = 0;
+    const stream = acb.OpenAudioStream(&[_]TagItem{
+        .{ .tag = ac.ACA_Name, .data = @intFromPtr(from) },
+        .{},
+    }, &err) orelse {
+        _ = Printf(dl, "%s: %s\n", .{ from, acb.AudioErrorText(err) });
+        return dos.RETURN_ERROR;
+    };
+    defer acb.CloseAudioStream(stream);
+    var job: SoundJob = .{
+        .sys = sys,
+        .dl = dl,
+        .acb = acb,
+        .mb = @ptrCast(media_lib),
+        .tb = tb,
+        .from = from,
+        .to = to,
+        .settings = settings,
+        .stream = stream,
+        .live = !settings.quiet and dl.IsInteractive(dl.Output()),
+    };
+    acb.GetAudioStreamInfo(stream, &job.source);
+    const kbits = settings.sound_kbits orelse settings.rate orelse 0;
+    const encoder = acb.OpenAudioEncoder(&[_]TagItem{
+        .{ .tag = ac.ACA_Codec, .data = settings.sound_codec },
+        .{ .tag = ac.ACA_Rate, .data = job.source.rate },
+        .{ .tag = ac.ACA_Channels, .data = job.source.channels },
+        .{ .tag = ac.ACA_BitRate, .data = @as(usize, kbits) *| 1000 },
+        .{},
+    }, &err) orelse {
+        _ = Printf(dl, "%s from %u Hz, ", .{ soundName(settings.sound_codec), job.source.rate });
+        sayChannels(dl, job.source.channels);
+        _ = Printf(dl, ": %s\n", .{acb.AudioErrorText(err)});
+        return dos.RETURN_ERROR;
+    };
+    defer acb.CloseAudioEncoder(encoder);
+    acb.GetAudioEncoderInfo(encoder, &job.info);
+    if (!settings.quiet) {
+        _ = Printf(dl, "%s: %u Hz, ", .{ from, job.source.rate });
+        sayChannels(dl, job.source.channels);
+        if (job.source.frames != 0 and job.source.rate != 0) {
+            const length = @as(u64, job.source.frames) * 1_000_000 / job.source.rate;
+            _ = Printf(dl, ", %lu:%02lu", .{ minutes(length), seconds(length) });
+        }
+        _ = Printf(dl, "; the sound alone, as %s\n", .{soundName(job.info.codec)});
+    }
+
+    const writer = openSoundWriter(&job) orelse return dos.RETURN_ERROR;
+    // The track as the encoder describes it; how long it is, the writer
+    // learns from the last packet's padding.
+    const track: media.MediaTrack = .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = if (job.info.codec == ac.ACODEC_OPUS) media.MCODEC_OPUS else media.MCODEC_AAC,
+        .timescale = job.info.rate,
+        .rate = job.info.rate,
+        .channels = job.info.channels,
+        .bitrate = job.info.bitrate,
+        .max_packet = job.info.max_packet,
+        .delay = job.info.delay,
+        .config = job.info.config,
+        .config_size = job.info.config_size,
+    };
+    const number_in_file = job.mb.AddMediaTrack(writer, &track);
+    if (number_in_file < 0) {
+        _ = Printf(dl, "%s: %s\n", .{ to, job.mb.MediaErrorText(number_in_file) });
+        _ = job.mb.CloseMediaWriter(writer);
+        return dos.RETURN_ERROR;
+    }
+    const block = sys.AllocVec(sound_chunk * 2 * @sizeOf(i16), exec.MEMF_ANY) orelse {
+        _ = Printf(dl, "No memory\n", .{});
+        _ = job.mb.CloseMediaWriter(writer);
+        return dos.RETURN_FAIL;
+    };
+    defer sys.FreeVec(block);
+    return convertSound(&job, encoder, writer, @intCast(number_in_file), @ptrCast(@alignCast(block)));
+}
+
+// --- the arguments ------------------------------------------------------------------
+
 /// The arguments read into the settings: false, said, where one is wrong.
 fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
     const to: [*:0]const u8 = @ptrFromInt(argv[arg_to]);
-    const kind: ?[*:0]const u8 = if (argv[arg_kind] != 0) @ptrFromInt(argv[arg_kind]) else null;
-    const codec: ?[*:0]const u8 = if (argv[arg_codec] != 0) @ptrFromInt(argv[arg_codec]) else null;
+    const kind_word: ?[*:0]const u8 = if (argv[arg_kind] != 0) @ptrFromInt(argv[arg_kind]) else null;
+    const codec_word: ?[*:0]const u8 = if (argv[arg_codec] != 0) @ptrFromInt(argv[arg_codec]) else null;
+    const sound_word: ?[*:0]const u8 = if (argv[arg_sound] != 0) @ptrFromInt(argv[arg_sound]) else null;
+    const kind = kindOf(kind_word, span(to));
+    // A WebM takes AV1 and Opus, an Ogg file Opus: theirs by default.
+    const opus_only = kind.kind == media.MEDIA_WEBM or kind.kind == media.MEDIA_OGG;
     settings.* = .{
-        .kind = kindOf(kind, span(to)),
-        .codec = codecOf(codec),
+        .kind = kind.kind,
+        .codec = codecOf(codec_word, if (kind.kind == media.MEDIA_WEBM) vc.VCODEC_AV1 else vc.VCODEC_H264),
+        .sound_codec = soundCodecOf(sound_word, if (opus_only) ac.ACODEC_OPUS else ac.ACODEC_AAC),
         .rate = number(argv, arg_rate),
         .quality = number(argv, arg_quality),
         .qp = number(argv, arg_qp),
@@ -650,16 +1012,37 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
         .cores = number(argv, arg_cores),
         .sound_kbits = number(argv, arg_soundrate),
         .sound = argv[arg_nosound] == 0,
+        .sound_alone = kind.sound_alone or argv[arg_nopictures] != 0,
         .size = .{ 0, 0 },
         .frames = number(argv, arg_frames),
         .quiet = argv[arg_quiet] != 0,
     };
     if (settings.kind == media.MEDIA_UNKNOWN) {
-        _ = Printf(dl, "KIND is MP4 or MKV\n", .{});
+        _ = Printf(dl, "KIND is MP4, M4A, MKV, MKA, WEBM or OGG\n", .{});
         return false;
     }
     if (settings.codec == vc.VCODEC_UNKNOWN) {
         _ = Printf(dl, "CODEC is H264, H265 or AV1\n", .{});
+        return false;
+    }
+    if (settings.kind == media.MEDIA_WEBM and settings.codec != vc.VCODEC_AV1) {
+        _ = Printf(dl, "A WebM's pictures are AV1: CODEC AV1, or KIND MP4 or MKV for H.264 and H.265\n", .{});
+        return false;
+    }
+    if (settings.sound_codec == ac.ACODEC_UNKNOWN) {
+        _ = Printf(dl, "SOUND is AAC or OPUS\n", .{});
+        return false;
+    }
+    if (opus_only and settings.sound_codec != ac.ACODEC_OPUS) {
+        _ = Printf(dl, "%s sound is Opus: SOUND OPUS, or KIND MP4 or MKV for AAC\n", .{@as([*:0]const u8, if (settings.kind == media.MEDIA_WEBM) "A WebM's" else "An Ogg file's")});
+        return false;
+    }
+    if (settings.sound_alone and !settings.sound) {
+        if (argv[arg_nopictures] != 0) {
+            _ = Printf(dl, "NOPICTURES and NOSOUND leave nothing to write\n", .{});
+        } else {
+            _ = Printf(dl, "%s holds the sound alone: NOSOUND leaves nothing to write\n", .{to});
+        }
         return false;
     }
     if (argv[arg_preset] != 0) {
@@ -682,6 +1065,14 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
             return false;
         }
     }
+    for ([_]?u32{ settings.rate, settings.sound_kbits }) |given| {
+        if (given) |kbits| {
+            if (@as(i32, @bitCast(kbits)) <= 0) {
+                _ = Printf(dl, "RATE and SOUNDRATE are in kbit/s, above 0\n", .{});
+                return false;
+            }
+        }
+    }
     if (argv[arg_size] != 0) {
         const text: [*:0]const u8 = @ptrFromInt(argv[arg_size]);
         settings.size = sizeOf(span(text)) orelse {
@@ -693,6 +1084,61 @@ fn settingsOf(dl: *DosBase, argv: []const usize, settings: *Settings) bool {
         if (most == 0) settings.frames = null;
     }
     return true;
+}
+
+/// FROM converted as a film: VCERR_UNKNOWN, said nothing of, when it has
+/// no pictures - its sound is then written alone - else a RETURN_* code.
+fn film(sys: *ExecBase, dl: *DosBase, tb: *TimerBase, from: [*:0]const u8, to: [*:0]const u8, settings: *const Settings) i32 {
+    const codec_lib = sys.OpenLibrary(vc.VIDEOCODECNAME, 1) orelse {
+        _ = Printf(dl, "No %s\n", .{vc.VIDEOCODECNAME});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.CloseLibrary(codec_lib);
+    if (codec_lib.version == 1 and codec_lib.revision < sound_revision) {
+        _ = Printf(dl, "%s 1.%u does not write a film's sound; 1.%u does\n", .{ vc.VIDEOCODECNAME, @as(u32, codec_lib.revision), @as(u32, sound_revision) });
+        return dos.RETURN_FAIL;
+    }
+    const vcb: *VideoCodecBase = @ptrCast(codec_lib);
+    var err: i32 = 0;
+    const opened = vcb.OpenVideoStream(&[_]TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr(from) },
+        .{ .tag = vc.VCA_Sound, .data = @intFromBool(settings.sound) },
+        .{},
+    }, &err) orelse {
+        if (err == vc.VCERR_UNKNOWN and settings.sound) return vc.VCERR_UNKNOWN;
+        _ = Printf(dl, "%s: %s\n", .{ from, vcb.VideoErrorText(err) });
+        return dos.RETURN_ERROR;
+    };
+    defer vcb.CloseVideoStream(opened);
+    // Only a picture another size, or of more than 8 bits, needs it.
+    const graphics_lib = sys.OpenLibrary(graphics.GRAPHICSNAME, 0);
+    defer if (graphics_lib) |lib| sys.CloseLibrary(lib);
+
+    var job: Job = .{
+        .sys = sys,
+        .dl = dl,
+        .vcb = vcb,
+        .gb = if (graphics_lib) |lib| @ptrCast(lib) else null,
+        .tb = tb,
+        .from = from,
+        .to = to,
+        .settings = settings,
+        .film = opened,
+        .live = !settings.quiet and dl.IsInteractive(dl.Output()),
+    };
+    vcb.GetVideoStreamInfo(opened, &job.info);
+    // The sound decoded at a time: the film's channels, however many.
+    const sample_bytes = sound_chunk * @as(usize, @max(job.info.sound_channels, 2)) * @sizeOf(i16);
+    const block = sys.AllocVec(sample_bytes, exec.MEMF_ANY) orelse {
+        _ = Printf(dl, "No memory\n", .{});
+        return dos.RETURN_FAIL;
+    };
+    defer sys.FreeVec(block);
+    job.samples = @ptrCast(@alignCast(block));
+    // The picture scaled into, and its RastPort freed before it.
+    defer if (job.surface) |surface| job.gb.?.FreeBitMap(surface);
+    defer if (job.canvas) |canvas| job.gb.?.FreeRastPort(canvas);
+    return convert(&job);
 }
 
 export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
@@ -712,58 +1158,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const from: [*:0]const u8 = @ptrFromInt(argv[arg_from]);
     const to: [*:0]const u8 = @ptrFromInt(argv[arg_to]);
 
-    const codec_lib = sys.OpenLibrary(vc.VIDEOCODECNAME, 1) orelse {
-        _ = Printf(dl, "No %s\n", .{vc.VIDEOCODECNAME});
-        return dos.RETURN_FAIL;
-    };
-    defer sys.CloseLibrary(codec_lib);
-    if (codec_lib.revision < sound_revision) {
-        _ = Printf(dl, "%s 1.%u does not write a film's sound; 1.%u does\n", .{ vc.VIDEOCODECNAME, @as(u32, codec_lib.revision), @as(u32, sound_revision) });
-        return dos.RETURN_FAIL;
-    }
-    const vcb: *VideoCodecBase = @ptrCast(codec_lib);
-    // Only a picture another size, or of more than 8 bits, needs it.
-    const graphics_lib = sys.OpenLibrary(graphics.GRAPHICSNAME, 0);
-    defer if (graphics_lib) |opened| sys.CloseLibrary(opened);
-
     var timer_req: timer.TimeRequest = .{};
     if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &timer_req.node, 0) != 0) return dos.RETURN_FAIL;
     defer sys.CloseDevice(&timer_req.node);
+    const tb: *TimerBase = @ptrCast(timer_req.node.device.?);
 
-    var err: i32 = 0;
-    const film = vcb.OpenVideoStream(&[_]TagItem{
-        .{ .tag = vc.VCA_Name, .data = @intFromPtr(from) },
-        .{ .tag = vc.VCA_Sound, .data = @intFromBool(settings.sound) },
-        .{},
-    }, &err) orelse {
-        _ = Printf(dl, "%s: %s\n", .{ from, vcb.VideoErrorText(err) });
-        return dos.RETURN_ERROR;
-    };
-    defer vcb.CloseVideoStream(film);
-
-    var job: Job = .{
-        .sys = sys,
-        .dl = dl,
-        .vcb = vcb,
-        .gb = if (graphics_lib) |opened| @ptrCast(opened) else null,
-        .tb = @ptrCast(timer_req.node.device.?),
-        .from = from,
-        .to = to,
-        .settings = &settings,
-        .film = film,
-        .live = !settings.quiet and dl.IsInteractive(dl.Output()),
-    };
-    vcb.GetVideoStreamInfo(film, &job.info);
-    // The sound decoded at a time: the film's channels, however many.
-    const sample_bytes = sound_chunk * @as(usize, @max(job.info.sound_channels, 2)) * @sizeOf(i16);
-    const block = sys.AllocVec(sample_bytes, exec.MEMF_ANY) orelse {
-        _ = Printf(dl, "No memory\n", .{});
-        return dos.RETURN_FAIL;
-    };
-    defer sys.FreeVec(block);
-    job.samples = @ptrCast(@alignCast(block));
-    // The picture scaled into, and its RastPort freed before it.
-    defer if (job.surface) |surface| job.gb.?.FreeBitMap(surface);
-    defer if (job.canvas) |canvas| job.gb.?.FreeRastPort(canvas);
-    return convert(&job);
+    if (!settings.sound_alone) {
+        const result = film(sys, dl, tb, from, to, &settings);
+        if (result != vc.VCERR_UNKNOWN) return result;
+        // No pictures: the sound alone, as AAC where the kind takes it.
+    }
+    return soundAlone(sys, dl, tb, from, to, &settings);
 }

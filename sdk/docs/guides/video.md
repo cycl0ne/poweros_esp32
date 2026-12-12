@@ -1291,17 +1291,22 @@ about - 7040 x 3728 for P010 with all 384 MiB free.
 `C:Convert FROM TO` writes a film again - any film videocodec.library
 opens - its pictures as H.264 and its sound as AAC beside them, into an
 MP4, or a Matroska file with `KIND MKV` or a TO whose name ends in
-`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1
-to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP 23
-without any. `CODEC H265` or `AV1` asks for another codec, as far as a
-module on the disk encodes it. `PRESET` is how much work a picture is
+`.mkv`, or a WebM with `KIND WEBM` or a name ending in `.webm`. How
+fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1 to 100, or
+`QP` a quantiser (0 to 51) - the first of these given; QP 23 without
+any. `CODEC H265` or `AV1` asks for another codec, as far as a module on
+the disk encodes it, and `SOUND OPUS` codes the sound as Opus. A WebM's
+pictures are AV1 and its sound Opus without either asked for; it takes
+no other, and `CODEC H264` or `SOUND AAC` with it is refused before
+anything is read. `PRESET` is how much work a picture is
 worth - `FASTEST`, `FAST`, `MEDIUM` (the default) or `SLOWEST`, or 0 to
 3 -, the slower the smaller the film for its quality (`VCA_Preset`);
 `PROFILE` the profile the stream keeps to - `BASELINE`, `MAIN` or `HIGH`
 for H.264, `MAIN` for H.265 and AV1 -, the encoder's choice without
 (H.264's is High); `CORES` how many of the machine's cores the encoder
 works on, all of them without or with 0. `SOUNDRATE` is the sound's bit
-rate in kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the
+rate in kbit/s - 64 a channel for AAC and 48 and 3 more for Opus
+without - and `NOSOUND` leaves it out; the
 sound keeps its rate and two of its channels, the first two of a film
 that has more. `SIZE 640x360` makes the pictures that big, a side given
 as 0 worked out from the other: each picture is scaled smooth by
@@ -1313,9 +1318,24 @@ far into the film they reach, the pictures a second and the time left,
 and at the end what it wrote; `QUIET` says nothing but what goes wrong.
 Ctrl-C stops it with a film that plays to where it got.
 
+The sound alone is written where TO's kind holds nothing else - `.m4a`
+an MP4 of it, `.mka` a Matroska file, `.opus` (`.ogg`, `.oga`) an Ogg
+Opus file, or `KIND M4A`, `MKA` or `OGG` - with `NOPICTURES`, and from a
+FROM with no pictures, a song or a recording: decoded by
+audiocodec.library, one or two channels as it hands them out, coded as
+AAC (Opus in an Ogg file or a WebM, or with `SOUND OPUS`) at the rate
+the codec codes at, with the source's title, artist, album and the
+rest. `SOUNDRATE`, or `RATE`, is its bit rate; the file lasts as long
+as the sound, to the sample. While it works it says how far into the
+sound it is, how many times as fast as it plays and the time left.
+
 ```
 1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 RATE=2000 SIZE=1280x0
 1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 PROFILE=BASELINE PRESET=FASTEST
+1.System:> Convert SYS:films/trip.mkv RAM:trip.webm SIZE=640x0 PRESET=FASTEST
+1.System:> Convert Music:song.flac RAM:song.opus RATE=128
+1.System:> Convert Music:song.mp3 RAM:song.m4a
+1.System:> Convert SYS:films/trip.mkv RAM:trip.m4a SOUND=OPUS
 ```
 
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and
@@ -1326,7 +1346,8 @@ are decoded. `C:test/VideoDec` feeds the chip's decoder an elementary
 stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
 `C:test/Remux FROM TO KIND` copies a film's packets into an MP4 or a
 Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
-decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND CODEC`
+decoded, with its tags; `C:Convert` writes a WebM, an Ogg Opus file
+and the sound alone. `C:test/AacEnc FROM TO BITRATE KIND CODEC`
 decodes a sound - a film's included - and codes it into AAC, or Opus
 with `CODEC OPUS`, in the same two kinds of file ([Sound](audio.md#encoding-sound-into-aac-and-opus)). `C:test/VidEnc FROM
 TO` decodes a film and writes its pictures again as H.264, or as H.265

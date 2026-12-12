@@ -1000,7 +1000,8 @@ const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
 ```
 
 audiocodec.library reads it back to the frame: as many as went in,
-from the first. ffmpeg and libopus play it too.
+from the first. ffmpeg and libopus play it too. `C:Convert FROM
+RAM:song.opus` makes one of any sound ([From the shell](#from-the-shell)).
 
 ## Converting rates
 
@@ -1301,6 +1302,22 @@ The CrowPanel's two PDM microphones are not a way in yet: the board's
 system list names no pads for them.
 
 ## From the shell
+
+`C:Convert FROM TO` codes any sound audiocodec.library decodes - a
+song, a recording, a film's sound - into AAC or Opus: into an MP4 by a
+TO ending in `.m4a`, a Matroska file by `.mka`, an Ogg Opus file by
+`.opus`, or as `KIND` says (`M4A`, `MKA`, `OGG`). An Ogg file's sound is
+Opus, an MP4's and a Matroska file's AAC unless `SOUND OPUS` asks;
+`RATE` is the bit rate in kbit/s, the encoder's choice without, and
+the source's tags go with it. It says how far it is, how many times as
+fast as the sound plays, and at the end what it wrote
+([Video](video.md#from-the-shell) for films).
+
+```
+Convert Music:song.flac RAM:song.opus RATE 128
+Convert Music:song.mp3 RAM:song.m4a
+Convert Music:song.mp3 RAM:song.mka SOUND OPUS
+```
 
 `C:Audio` shows and sets the outputs:
 
