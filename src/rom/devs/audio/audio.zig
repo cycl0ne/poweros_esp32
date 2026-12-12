@@ -92,8 +92,9 @@
 //! is no stream.
 //!
 //! Unit 1 is the recording, one open at a time: what the first way in on
-//! rta.library's list of sources hears - a codec's microphone input, or
-//! the null source, which hears what the null sink played. Its reads
+//! rta.library's list of sources hears - a codec's microphone input, a
+//! USB microphone, or the null source, which hears what the null sink
+//! played. Its reads
 //! (CMD_READ) wait in the order they came. The task starts the way in
 //! when the first comes - its driver brings the part up on the task that
 //! starts it - and every buffer it fills is converted (`recorder.zig`)
@@ -101,7 +102,10 @@
 //! recording's, from its sides to the recording's channels, at the
 //! recording's volume. A read is replied when it is full. What is heard
 //! while no read waits is lost, and counted a buffer at a time. Once the
-//! recording is closed the task stops the way in.
+//! recording is closed the task stops the way in. A way in that goes while
+//! it records - a USB microphone pulled out - is stopped, which gives it
+//! back, and the reads waiting are answered AUDIOERR_NOINPUT with what
+//! they hold; the next read starts the next way in on the list.
 //!
 //! A way in and an output of one part - on one line, or of one driver -
 //! run at one rate: the way in is started at the rate the output runs at,
@@ -133,8 +137,8 @@ const recorder = @import("recorder.zig");
 
 pub const DEVICE_NAME = audio.AUDIONAME;
 const DEVICE_VERSION = 2;
-const DEVICE_REVISION = 18;
-const BUILD_DATE = "10.12.2026";
+const DEVICE_REVISION = 19;
+const BUILD_DATE = "12.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -1147,6 +1151,7 @@ fn stopRecording(ab: *AudioBase) void {
 /// buffer filled records nothing. Under the device's lock.
 fn recordBuffer(ab: *AudioBase) void {
     const source = ab.source orelse return;
+    if (source.flags & rta.sources.AUDIOSRCF_GONE != 0) return lostSource(ab);
     const filled = ab.rta_base.SourceBuffer(source) orelse return;
     const heard = filled[0 .. source.buffer_frames * 2];
     const record = &ab.record;
@@ -1175,6 +1180,16 @@ fn recordBuffer(ab: *AudioBase) void {
         }
     }
     recorder.passed(conversion, heard);
+}
+
+/// The way in deleted while it recorded - its part gone: stopped, which
+/// gives it back, and the reads waiting answered AUDIOERR_NOINPUT, each
+/// with the bytes it holds. Under the device's lock.
+fn lostSource(ab: *AudioBase) void {
+    const source = ab.source orelse return;
+    exec.kprintf(ab.sys_base, "%s: %s has gone\n", .{ DEVICE_NAME, source.node.name orelse "?" });
+    stopRecording(ab);
+    endReads(ab, audio.AUDIOERR_NOINPUT);
 }
 
 fn firstRead(record: *Recording) ?*IOAudio {
@@ -3194,6 +3209,61 @@ test "a recording is converted to its own rate and channels; a one-sided way in 
     try testing.expectEqual(@as(i32, -1), abortIO(&ab.dev, &flushed.std.req));
 
     _ = close(&ab.dev, &cd.std.req);
+    _ = close(&ab.dev, &rec.std.req);
+    serveCommands(ab);
+    try testDeviceGone(ab, &.{port});
+}
+
+test "a way in deleted while it records: the reads waiting come back AUDIOERR_NOINPUT with what they hold, it is given back, the next read finds none" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const rb = ab.rta_base;
+    const port = sys.CreateMsgPort().?;
+    const source = try testSource(ab, false);
+    const driver = source.driver.?;
+    const handles = driver.open_cnt;
+
+    var rec = requestFor(ab, port);
+    rec.channels = 2;
+    try testing.expectEqual(@as(i32, 0), openRecording(ab, &rec));
+    var a: [12 * 4]u8 = undefined;
+    var b: [12 * 4]u8 = undefined;
+    var first = requestFor(ab, port);
+    var second = requestFor(ab, port);
+    sendRead(&first, &rec, &a);
+    sendRead(&second, &rec, &b);
+    serveCommands(ab);
+    try testing.expectEqual(source, ab.source.?);
+    capture.recorded(source, &heardFrom(1));
+    recordBuffer(ab);
+    try testing.expect(replied(port) == null);
+
+    // Its part goes: off the list at once, the task told.
+    _ = sys.SetSignal(0, ab.record_mask);
+    rb.DeleteSource(source);
+    try testing.expect(rb.NextSource(null) == null);
+    try testing.expect(sys.SetSignal(0, ab.record_mask) & ab.record_mask != 0);
+    try testing.expectEqual(handles, driver.open_cnt);
+    recordBuffer(ab);
+    try testing.expect(ab.source == null);
+    try testing.expect(replied(port) == &first.std.req.message);
+    try testing.expectEqual(audio.AUDIOERR_NOINPUT, first.std.req.err);
+    try testing.expectEqual(@as(u64, capture.buffer_frames * 4), first.std.actual);
+    try testing.expectEqual(@as(i16, 8), samples16(16, &a)[14]);
+    try testing.expect(replied(port) == &second.std.req.message);
+    try testing.expectEqual(audio.AUDIOERR_NOINPUT, second.std.req.err);
+    try testing.expectEqual(@as(u64, 0), second.std.actual);
+    // Given back once stopped: its driver one handle less.
+    try testing.expectEqual(handles - 1, driver.open_cnt);
+
+    // The next read finds no way in.
+    var third = requestFor(ab, port);
+    sendRead(&third, &rec, &b);
+    serveCommands(ab);
+    try testing.expect(replied(port) == &third.std.req.message);
+    try testing.expectEqual(audio.AUDIOERR_NOINPUT, third.std.req.err);
+
     _ = close(&ab.dev, &rec.std.req);
     serveCommands(ab);
     try testDeviceGone(ab, &.{port});

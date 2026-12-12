@@ -97,7 +97,8 @@
 //! write and its being heard; whether the board has a way in, and which.
 //!
 //! **Unit 1 records** (`AUDIO_UNIT_RECORD`): the board's way in - a
-//! codec's microphone input - heard as one recording stream, one open at
+//! codec's microphone input, a USB microphone - heard as one recording
+//! stream, one open at
 //! a time (a second is refused AUDIOERR_NOSTREAM, and an open on a board
 //! with no way in AUDIOERR_NOINPUT). The request at OpenDevice gives its
 //! form and rate, as a playing stream's, and its volume, a gain on what
@@ -111,7 +112,10 @@
 //! recorded. What is heard while no read waits is lost - a program keeps
 //! two or three reads out, sending each again as it comes back - and once
 //! a read comes after it, the query counts it in `overruns`. The way in starts with the first read
-//! and stops at the close. The memory is the program's again once the
+//! and stops at the close. A way in that goes while it records - a USB
+//! microphone pulled out - answers the reads waiting AUDIOERR_NOINPUT,
+//! each with the bytes it holds (since 2.19); a read after them starts
+//! the next way in, if there is one. The memory is the program's again once the
 //! read is replied. On the recording:
 //!
 //!   CMD_STOP, CMD_START   hold the recording - what is heard meanwhile
@@ -248,7 +252,8 @@ pub const AUDIO_EQ_RANGE: i8 = 12;
 pub const AUDIOERR_BADFORMAT: i8 = -10;
 /// Every stream is playing already, or the recording is someone's.
 pub const AUDIOERR_NOSTREAM: i8 = -11;
-/// There is no way in on this board, or it would not start.
+/// There is no way in on this board, or it would not start, or it went
+/// while it recorded (since 2.19).
 pub const AUDIOERR_NOINPUT: i8 = -12;
 /// No output of that number, none after it, or one that would not start;
 /// for a write or a trigger, none at all: the last went (since 5.1).
