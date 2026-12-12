@@ -2,8 +2,9 @@
 //! media.library's host tests of writing: films copied packet by packet
 //! into an MP4 and a Matroska file and read back - the tracks, their
 //! setups, every packet's bytes, flags and times the same - seeks in what
-//! was written, a file cut off, a file written through a function, and
-//! what a writer refuses.
+//! was written, a file cut off, a file written through a function, a
+//! Matroska file's sound as long as what it presents, and what a writer
+//! refuses.
 //!
 //! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
 //! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
@@ -323,7 +324,9 @@ test "a Matroska file written from an MP4: every packet as it was, its times to 
     mb.GetMediaInfo(copy, &info);
     try testing.expectEqual(media.MEDIA_MKV, info.kind);
     // The segment lasts to the sound's last block's end, its priming with
-    // it - ffmpeg's own copy says 823 ms - and the sound presents 0.8 s.
+    // it - 823 ms, as in ffmpeg's own copy - and the pictures, with no
+    // DURATION tag of their own, are taken to last as long; the sound
+    // presents 0.8 s.
     try testing.expect(info.duration >= 822_000 and info.duration <= 824_000);
     var sound: media.MediaTrack = .{};
     try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 1, &sound));
@@ -495,6 +498,69 @@ test "written through a function, which cannot go back: read again whole, and cu
         try testing.expect(counts[0] >= 10);
         try testing.expect(counts[0] + counts[1] < 20 + 36);
     }
+}
+
+test "Matroska sound as long as it presents: its priming and its last packet's padding not in its length, each packet as long as it was" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:padded.mka", media.MEDIA_MKV, "Padded") orelse return error.NoWriter;
+    // Opus at 48 kHz: 312 frames of priming, 6.5 ms, and five packets of
+    // 20 ms, the last 12 ms of it padding - 3912 frames presented.
+    const setup = [_]u8{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+    const sound: media.MediaTrack = .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = media.MCODEC_OPUS,
+        .timescale = 48000,
+        .rate = 48000,
+        .channels = 2,
+        .delay = 312,
+        .config = &setup,
+        .config_size = setup.len,
+    };
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &sound));
+    const frame = [_]u8{ 0xFC, 0xFF, 0xFE };
+    for (0..5) |n| {
+        const shown = @as(i64, @intCast(n)) * 20_000 - 6_500;
+        const packet: media.MediaPacket = .{
+            .data = &frame,
+            .size = frame.len,
+            .flags = media.MPKT_KEY,
+            .pts = shown,
+            .dts = shown,
+            .duration = 20_000,
+            .padding_ns = if (n == 4) 12_000_000 else 0,
+        };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:padded.mka", "padded.mka");
+
+    var err: i32 = -1;
+    const file = rigs.openFile(mb, "WORK:padded.mka", &err) orelse return error.NoFile;
+    defer mb.CloseMedia(file);
+    // The segment ends 88 ms in, where the last packet's sound does, and
+    // half a frame past (10.4 us); less the priming, the sound and the
+    // file last 81.5 ms - 3912 frames.
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(file, &info);
+    try testing.expectEqual(@as(u64, 81_510), info.duration);
+    var track: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(file, 0, &track));
+    try testing.expectEqual(@as(u32, 312), track.delay);
+    try testing.expectEqual(@as(u64, 81_510), track.duration);
+    try testing.expectEqual(@as(u64, 3912), track.length);
+    // Each packet as long as its frame, the last with its padding: its
+    // block says the 8 ms it presents.
+    var packet: media.MediaPacket = .{};
+    for (0..5) |n| {
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(file, 0, &packet));
+        try testing.expectEqual(@as(i64, @intCast(n)) * 20_000 - 6_500, packet.pts);
+        try testing.expectEqual(@as(u32, 20_000), packet.duration);
+        try testing.expectEqual(@as(i64, if (n == 4) 12_000_000 else 0), packet.padding_ns);
+    }
+    try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(file, 0, &packet));
 }
 
 test "what a writer refuses: no place, no kind, no module, a track it cannot carry, a track late, a write that fails" {

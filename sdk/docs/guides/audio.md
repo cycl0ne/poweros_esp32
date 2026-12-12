@@ -590,7 +590,8 @@ ACERR_UNSUPPORTED, as is a DTS track with no core. A read function reads it fron
 seek. Matroska keeps its times in milliseconds, so: the first packet
 says where the sound begins and each after it begins where the one
 before ends; the priming its `CodecDelay` gives is left out; the length
-is the segment's, to the millisecond (a FLAC's STREAMINFO is exact); and
+is the segment's less the priming, to the millisecond (a FLAC's
+STREAMINFO is exact), and so is the file's (mkv.container 1.8); and
 a seek lands within a millisecond of the frame - FFmpeg's Vorbis up to
 three early, as its times run half a short block late. An MP3 in
 Matroska has no Info frame, so its encoder's delay plays, as it does

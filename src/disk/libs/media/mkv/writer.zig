@@ -20,14 +20,20 @@
 //! cluster in. The times are milliseconds (TimestampScale 1000000), a
 //! sound's priming counted in as its blocks have it. A packet whose
 //! length the track's frames do not all have, or whose sound ends early
-//! (`padding_ns`), is a BlockGroup that says so; every other a
-//! SimpleBlock. Each key picture - each cluster's first block, in a file
-//! of sound alone - is a cue point.
+//! (`padding_ns`), is a BlockGroup that says so - how long it lasts as
+//! what it presents, the padding left out as ffmpeg leaves it, and the
+//! padding as its DiscardPadding; every other a SimpleBlock. Each key
+//! picture - each cluster's first block, in a file of sound alone - is a
+//! cue point.
 //!
 //! **Going back**: a cluster is written with its size not known and the
 //! size put in when it ends; the segment's size, the length and the seek
 //! head's room at the end - each where the file can go back, else left
-//! as it was, which a reader of a recording takes.
+//! as it was, which a reader of a recording takes. The length runs to
+//! where the last block ends, its priming counted in as its time has it
+//! and a sound's padding at the end (`padding_ns`) left out, which is not
+//! presented - and, for sound, half a frame past it, which the
+//! microseconds its times are counted in may fall short by less than.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -97,7 +103,8 @@ pub const State = struct {
     cluster_ms: i64,
     cluster_blocks: u32,
     cluster_bytes: u64,
-    /// When the last block ends, in nanoseconds, its priming counted in.
+    /// Where the last block's sound or picture ends, in nanoseconds: its
+    /// priming counted in, its padding not.
     end_ns: i64,
     cues: List(Cue),
     scratch: Grown,
@@ -251,8 +258,19 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
     state.cluster_blocks += 1;
     state.cluster_bytes += packet.size;
     out.last_ms = ms;
-    state.end_ns = @max(state.end_ns, time_ns +| @as(i64, packet.duration) * 1000);
+    // A sound's times are whole microseconds, up to two short of where its
+    // frames lie: half a frame more, and the length a reader counts down
+    // to whole frames comes out at the sound's last.
+    var ends = time_ns +| presentedNs(packet);
+    if (info.kind == media.MTRACK_AUDIO and info.rate != 0) ends +|= @as(i64, 500_000_000 / info.rate);
+    state.end_ns = @max(state.end_ns, ends);
     return media.MERR_OK;
+}
+
+/// How long what a packet presents lasts, in nanoseconds: its duration,
+/// less its padding at the end, which is not presented.
+fn presentedNs(packet: *const media.MediaPacket) i64 {
+    return @max(0, @as(i64, packet.duration) * 1000 - @max(0, packet.padding_ns));
 }
 
 /// A block: a SimpleBlock - its track, its time from the cluster's, its
@@ -260,7 +278,7 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
 /// its sound is not presented, a BlockGroup of a Block and that.
 fn writeBlock(writer: *Writer, out: *const Out, packet: *const media.MediaPacket, relative: i16, ms: i64, key: bool) bool {
     const frame: []const u8 = if (packet.size != 0) packet.data.?[0..packet.size] else &.{};
-    const duration_ms = @divFloor(@as(i64, packet.duration) + 500, 1000);
+    const duration_ms = @divFloor(presentedNs(packet) + 500_000, 1_000_000);
     const usual = packet.duration == 0 or
         (out.default_ns != 0 and duration_ms == @as(i64, @intCast((out.default_ns + 500_000) / 1_000_000)));
     var head: [64]u8 = undefined;

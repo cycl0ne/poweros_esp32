@@ -21,6 +21,15 @@
 //! **The cues** are read into a table of their own: each point's time,
 //! the track it names, where its cluster begins and where in it the
 //! block lies.
+//!
+//! **How long it lasts**: the segment lasts to where its last block's
+//! sound or picture ends, counted as the blocks' times are - a sound's
+//! priming (its track's CodecDelay) in, a last packet's padding
+//! (DiscardPadding), which is not presented, out. A track lasts that
+//! long, or as long as its DURATION tag says, less its priming; the file
+//! as long as its longest track of pictures or sound, the segment's
+//! length where it has neither - so a sound's priming does not make it
+//! longer.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -172,14 +181,16 @@ pub fn open(file: *File, _: bool) i32 {
     const info = &file.info;
     info.kind = media.MEDIA_MKV;
     info.seekable = @intFromBool(_file.seekable(file));
-    info.duration = @intFromFloat(@max(0, @min(duration * @as(f64, @floatFromInt(m.scale)) / 1000, 1e18)));
-    readTracks(file, file.index.?[0..file.index_size], duration);
+    const segment_ns: u64 = @intFromFloat(@max(0, @min(duration * @as(f64, @floatFromInt(m.scale)), 1e18)));
+    readTracks(file, file.index.?[0..file.index_size], segment_ns);
     readCues(file, parts.cues.bytes());
+    // The chapters end in it; the tracks' tags may say more.
+    info.duration = lasts(file, segment_ns / 1000);
     tags.read(file, parts.tags.bytes(), parts.chapters.bytes(), &title);
+    info.duration = lasts(file, segment_ns / 1000);
 
     info.tracks = file.track_count;
     for (file.tracks[0..file.track_count], 0..) |*track, n| {
-        info.duration = @max(info.duration, track.info.duration);
         blocks.rewind(file, track);
         const number: u32 = @intCast(n);
         if (track.info.kind == media.MTRACK_VIDEO) choose(file, &info.video, number);
@@ -190,6 +201,17 @@ pub fn open(file: *File, _: bool) i32 {
     _file.copyName(&info.artist, &file.tags.artist);
     _file.copyName(&info.album, &file.tags.album);
     return media.MERR_OK;
+}
+
+/// How long the file lasts, in microseconds: its longest track of
+/// pictures or sound, or `segment_us` where it has neither.
+fn lasts(file: *File, segment_us: u64) u64 {
+    var longest: ?u64 = null;
+    for (file.tracks[0..file.track_count]) |*track| {
+        if (track.info.kind != media.MTRACK_VIDEO and track.info.kind != media.MTRACK_AUDIO) continue;
+        longest = @max(longest orelse 0, track.info.duration);
+    }
+    return longest orelse segment_us;
 }
 
 /// A track of its kind for the info: the first marked to be played,
@@ -323,13 +345,13 @@ fn readInfo(file: *File, info: []const u8, duration: *f64, title: *[_file.name_b
     };
 }
 
-/// The tracks out of the Tracks element.
-fn readTracks(file: *File, index: []const u8, duration: f64) void {
+/// The tracks out of the Tracks element; the segment lasts `segment_ns`.
+fn readTracks(file: *File, index: []const u8, segment_ns: u64) void {
     var elements = ebml.Elements{ .rest = index };
     while (elements.next()) |entry| {
         if (entry.id != ebml.TrackEntry or file.track_count == _file.max_tracks) continue;
         const track = &file.tracks[file.track_count];
-        if (makeTrack(file, entry.body, track, duration)) file.track_count += 1;
+        if (makeTrack(file, entry.body, track, segment_ns)) file.track_count += 1;
     }
 }
 
@@ -381,7 +403,7 @@ fn small(value: u64) u8 {
 }
 
 /// A track out of its TrackEntry: false for one with no number.
-fn makeTrack(file: *File, entry: []const u8, track: *Track, duration: f64) bool {
+fn makeTrack(file: *File, entry: []const u8, track: *Track, segment_ns: u64) bool {
     const m = blocks.fileOf(file);
     const own = blocks.trackOf(track);
     const out = &track.info;
@@ -467,8 +489,7 @@ fn makeTrack(file: *File, entry: []const u8, track: *Track, duration: f64) bool 
     out.delay = @intCast(@min(delay, std.math.maxInt(u32)));
     // The segment lasts to its last block's end, the priming with it:
     // what is presented is the rest.
-    const nanos = @max(0, @min(duration, 1e15)) * @as(f64, @floatFromInt(m.scale));
-    const presented = @as(u64, @intFromFloat(nanos)) -| own.delay_ns;
+    const presented = segment_ns -| own.delay_ns;
     out.length = blocks.ticksOf(presented, out.timescale);
     out.duration = presented / 1000;
     return true;

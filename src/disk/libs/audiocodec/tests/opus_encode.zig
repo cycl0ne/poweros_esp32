@@ -336,7 +336,7 @@ test "sound at 44.1 kHz coded as Opus: converted to 48 kHz on its way in, every 
         const decoded = try encode_tests.decodeFileOf(&rig, name, ac.ACODEC_OPUS, channels);
         defer allocator.free(decoded);
         try testing.expectEqual(@as(usize, made * channels), decoded.len);
-        if (std.mem.endsWith(u8, std.mem.span(name), ".m4a")) try encode_tests.expectDuration(&rig, name, frames, 44100);
+        try encode_tests.expectDuration(&rig, name, frames, 44100);
         // The same sound converted by the resampler alone: the encoder
         // converted it as that does, nothing moved.
         const wanted = try convert(&rig, samples, channels, made);
@@ -412,16 +412,9 @@ test "signals coded as Opus into a Matroska file and an MP4 and decoded again: e
         const decoded = try encode_tests.decodeFileOf(&rig, case.name, ac.ACODEC_OPUS, case.channels);
         defer allocator.free(decoded);
         try testing.expectEqual(samples.len, decoded.len);
-        // An MP4's edit says the frames to the one; a Matroska file lasts
-        // to its last packet's end, the priming and the last packet's
-        // padding with it.
-        const kind = std.mem.span(case.name);
-        if (std.mem.endsWith(u8, kind, ".m4a")) {
-            try encode_tests.expectDuration(&rig, case.name, frames, 48000);
-        } else {
-            const lasts = try encode_tests.durationOf(&rig, case.name);
-            try testing.expectEqual(@as(u64, coded.packets) * case.duration, lasts);
-        }
+        // An MP4's edit says the frames to the one; a Matroska file ends
+        // where the last packet's sound does, less the priming.
+        try encode_tests.expectDuration(&rig, case.name, frames, 48000);
         if (case.signal == .silence) {
             for (decoded) |sample| try testing.expect(sample == 0);
         } else {

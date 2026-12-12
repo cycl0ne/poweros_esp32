@@ -337,7 +337,11 @@ cues name at the end, and its DocType is `webm` for a film of VP8, VP9
 or AV1 with Opus or Vorbis. Where the file can go back, the sizes of its
 segment and its clusters, its length and where its cues lie are put in
 at the end; through a write function, which cannot, they are left as
-not known, which a reader of a recording takes.
+not known, which a reader of a recording takes. The length runs to where
+the last packet's sound or picture ends - a sound's padding at the end,
+its block's DiscardPadding, is not in it, nor in the block's duration -
+and a file read lasts as long as its longest track of pictures or
+sound, each less its priming (mkv.container 1.8).
 
 ## Encoding a film
 

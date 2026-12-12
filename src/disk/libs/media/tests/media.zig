@@ -609,7 +609,9 @@ test "Matroska: a film on a file - its tracks, every packet as ffmpeg wrote it, 
     mb.GetMediaInfo(film, &info);
     try testing.expectEqual(media.MEDIA_MKV, info.kind);
     try testing.expectEqual(@as(u32, 2), info.tracks);
-    try testing.expectEqual(@as(u64, 823_000), info.duration);
+    // As long as its pictures, as their DURATION tag says: the segment's
+    // 823 ms count the sound's priming in.
+    try testing.expectEqual(@as(u64, 800_000), info.duration);
     try testing.expectEqual(@as(u32, 1), info.seekable);
     try testing.expectEqual(@as(u32, 0), info.video);
     try testing.expectEqual(@as(u32, 1), info.audio);
@@ -668,14 +670,15 @@ test "Matroska: a film on a file - its tracks, every packet as ffmpeg wrote it, 
     try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(film, 0, &packet));
 
     // The sound, its priming before the start; the last block a group
-    // that says it lasts 11 ms.
+    // that says it presents 11 ms, with 12.698 ms of padding past them:
+    // the packet lasts both, its whole frame as the block rounds it.
     for (sound_sizes, sound_ms, 0..) |size, ms, n| {
         try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(film, 1, &packet));
         try testing.expectEqual(size, packet.size);
         try testing.expect(packet.flags & media.MPKT_KEY != 0);
         try testing.expectEqual(soundPts(ms), packet.pts);
         try testing.expectEqual(@as(u64, @intCast(@divFloor(ms * 44100, 1000))), packet.ticks);
-        try testing.expectEqual(@as(u32, if (n == 35) 11_000 else 23_219), packet.duration);
+        try testing.expectEqual(@as(u32, if (n == 35) 23_698 else 23_219), packet.duration);
     }
     try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(film, 1, &packet));
 

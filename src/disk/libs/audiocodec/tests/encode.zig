@@ -613,6 +613,9 @@ test "a sine coded into a Matroska file and decoded again: every frame back, ali
     try testing.expectEqual(@as(u32, 0), coded.miscounted);
     try testing.expectEqual(@as(i32, 0), lag(samples, decoded, 2));
     try testing.expect(snr(samples, decoded) >= 45);
+    // The file as long as the sound: its priming and its last packet's
+    // padding not in its length.
+    try expectDuration(&rig, name, frames, 44100);
     if (test_options.aac_dump.len > 0) try dump(&rig, name, samples, decoded);
     try testing.expect(rig.dosLib().DeleteFile(name));
 }
