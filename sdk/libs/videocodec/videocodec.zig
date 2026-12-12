@@ -71,6 +71,17 @@
 //! tracks' packets go into the file by when each is decoded, so a player
 //! reading it front to back finds the sound beside the pictures of the
 //! same moment.
+//!
+//! **A live source** (SINCE 1.21) - a screen recorded only when
+//! something changed - is written with `VCA_FrameTimes`: the encoder is
+//! told the pictures come at times of their own, at most the rate a
+//! second, spends a bit rate by the time between them and puts a key
+//! picture once a key interval's time has passed, however few pictures
+//! came. Its pictures, their format named at the open
+//! (`VCA_PictureFormat`), go as they are to an encoder that converts them
+//! itself - a chip's -, sparing the processor the conversion. A picture
+//! smaller than the film - a window of an odd size - fills its top left,
+//! its last column and row repeated to the film's edges.
 
 const utility = @import("../utility/utility.zig");
 const rtg = @import("../rtg/rtg.zig");
@@ -211,7 +222,12 @@ pub const VCA_Cores = VCA_Dummy + 0x2D;
 /// Bool: each frame's `time` is when it is shown - a film converted, a
 /// recording at the pace things happened - counted from the first
 /// frame's. FALSE by default: frame n is shown at n pictures of the rate,
-/// and the frames' `time` is not read.
+/// and the frames' `time` is not read. With it the encoder is told the
+/// frames come at times of their own, at most the rate a second (SINCE
+/// 1.21): under a bit rate a picture spends what the time since the one
+/// before brought, a still stretch's bits held by the decoder's buffer
+/// and not owed after it, and a key picture comes once
+/// `VCA_KeyInterval` pictures' time at the rate has passed.
 pub const VCA_FrameTimes = VCA_Dummy + 0x2E;
 /// `u32`: what the frames' numbers mean, as `rtg.RtgYuv` says it - its
 /// matrix (`RTGYUV_BT601`, `RTGYUV_BT709`, `RTGYUV_BT2020`), range
@@ -239,6 +255,15 @@ pub const VCA_SoundCodec = VCA_Dummy + 0x35;
 /// default, for the encoder's choice - AAC's 64000 a channel (SINCE
 /// 1.16).
 pub const VCA_SoundBitRate = VCA_Dummy + 0x36;
+/// `u32`: the `rtg.PixelFormat` of every picture `WriteVideoPicture` will
+/// be given - `bgra32`, a screen's, or `rgba32` - (SINCE 1.21). An
+/// encoder that converts such pictures to the stream's colours itself -
+/// the AMD chip's, for a film of BT.709 - is then handed them as they
+/// are, and the processor converts nothing; where the encoder takes them
+/// so (`VideoWriterInfo.unconverted` counts them), a picture of another
+/// format is refused. Without it, or where the encoder does not, every
+/// picture is converted.
+pub const VCA_PictureFormat = VCA_Dummy + 0x37;
 
 /// No track: `VCA_Subtitles` and `SelectVideoTrack` for subtitles off.
 pub const VIDEO_NO_TRACK: u32 = 0xFFFF_FFFF;
@@ -394,6 +419,10 @@ pub const VideoWriterInfo = extern struct {
     sound_frames: u64 align(4) = 0,
     sound_packets: u32 = 0,
     sound_bytes: u64 align(4) = 0,
+    /// The pictures of red, green and blue the encoder was handed as they
+    /// were (`VCA_PictureFormat`, SINCE 1.21) - of `frames`; the others
+    /// were converted here.
+    unconverted: u32 = 0,
 };
 
 // --- errors -----------------------------------------------------------------------

@@ -40,7 +40,8 @@ const in_codecs = "codecs/";
 /// apart. The sound, where the film has it (SINCE 1.16): its codec,
 /// channels and bit rate as its encoder says them, its rate as it is
 /// handed in (`VCA_SoundRate`, SINCE 1.19), its frames handed in, and its
-/// packets written and their bytes.
+/// packets written and their bytes. The pictures of red, green and blue
+/// the encoder took as they were (SINCE 1.21).
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -85,6 +86,7 @@ pub fn GetVideoWriterInfo(_: *VideoCodecBase, writer: *vc.VideoWriter, info: *vc
         .sound_frames = film.sound.frames,
         .sound_packets = film.sound.packets,
         .sound_bytes = film.sound.bytes,
+        .unconverted = film.unconverted,
     };
     if (film.sound.encoder != null) {
         info.sound_codec = film.sound.info.codec;

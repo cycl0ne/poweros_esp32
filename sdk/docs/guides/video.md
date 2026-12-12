@@ -398,7 +398,8 @@ bitmap is handed over as it is) in `rgba32`, `bgra32`, `rgb24`,
 `bgr24`, `rgb565`, `argb1555` or `gray8`, converted to NV12 by the
 library on every core. Frame n is shown at n frames of the rate;
 `VCA_FrameTimes` takes each frame's own time instead, counted from the
-first one's, and refuses one that does not rise (`VCERR_CORRUPT`). A
+first one's, and refuses one that does not rise (`VCERR_CORRUPT`) - and
+tells the encoder the frames come at times of their own (1.21, below). A
 frame refused - another size, a layout the encoder does not take - is
 answered at its call and the film goes on; what breaks the film - a
 file that cannot be written (`VCERR_WRITE`), an encoder that fails - is
@@ -644,6 +645,88 @@ where the file can go back (mp4.container 1.6). `GetVideoWriterInfo`
 says the sound's codec, its rate as it is handed in (1.19), its
 channels and bit rate, and the frames, packets and bytes of it written
 so far.
+
+### A live source
+
+```zig
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("Work:screen.mp4") },
+    .{ .tag = vc.VCA_Width, .data = screen.width },
+    .{ .tag = vc.VCA_Height, .data = screen.height },
+    .{ .tag = vc.VCA_RateNum, .data = 60 }, // at most 60 a second
+    .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+    .{ .tag = vc.VCA_FrameTimes, .data = 1 },
+    .{ .tag = vc.VCA_PictureFormat, .data = @intFromEnum(rtg.PixelFormat.bgra32) },
+    .{},
+}, &err) orelse return;
+// ... whenever the screen changed:
+_ = vcb.WriteVideoPicture(copy, screen, microseconds_since_start);
+```
+
+A screen recorder hands the writer a picture only when something
+changed, each with the time it was taken - nothing at all while the
+screen stands still, two a second while someone types, the rate's
+fill while a window is dragged. `VCA_FrameTimes` makes such a film
+(1.21): the rate (`VCA_RateNum` / `VCA_RateDen`) is the most pictures a
+second, the times say when each is shown, and the encoder is told the
+pictures come at times of their own. Under a bit rate h264.vcodec,
+hevc.vcodec and av1.vcodec then spend by the time
+(videoencode.library's `VERATEF_TIMES`, 1.4): the time since the
+picture before brings its bits into the decoder's buffer, what a
+still stretch brings above the buffer is spilled and not owed after
+it, and each picture is planned at the rate - up to 3 QP finer after a
+pause, so the first picture after a still second takes what the buffer
+holds, but the motion after it does not run over the rate. A key
+picture comes once `VCA_KeyInterval` pictures' time at the rate has
+passed - ten seconds without - however few pictures came, and at the
+scene changes as before; the stream's timing says no fixed rate (H.264's
+`fixed_frame_rate_flag`, AV1's `equal_picture_interval` 0). In an MP4 a
+picture lasts until the next one: a picture before a still stretch is
+shown until the next comes, across the fragments too (mp4.container
+1.8). In host tests a desktop at 1 Mbit/s - motion, a still second,
+motion again, then a picture every half second - spends each second of
+motion within 0.95 and 1.15 Mbit, the still one nothing, the sparse
+ones under 100 kbit at a QP ten finer, with a key picture at ten
+seconds of time.
+
+`VCA_PictureFormat` names the format of every picture
+`WriteVideoPicture` will be given - `bgra32`, a screen's, or `rgba32`
+(1.21). An encoder that converts such pictures to the stream's colours
+itself is then handed them as they are (`SendVEncoderPicture`), and the
+processor converts nothing: chip.vcodec on an AMD graphics device,
+whose converter takes `VEFMT_BGRA32` and `VEFMT_RGBA32` and makes BT.709
+- so a film of BT.709, the default from 720 rows, in video's range or
+with `VCA_Range` `RTGYUV_FULL` the whole byte's. A film of another
+matrix, the VideoCore (whose encoder takes NV12 and I420 alone), and
+the software encoders are fed NV12 converted by the library as before.
+`GetVideoWriterInfo`'s `unconverted` counts the pictures handed over
+as they were. Where the encoder takes them so, a picture of another
+format is refused (`VCERR_UNSUPPORTED`); the chip's encoder opened for
+RGB does not look for scene changes, which it would need the
+brightness for.
+
+A picture **smaller than the film** - a window of an odd size, recorded
+into a film whose size must be even - fills the film's top left, its
+last column repeated to the right edge and its last row to the bottom:
+converted so, or for an encoder that takes it as it is, copied into a
+picture of the film's size first. A larger one is refused.
+
+The chip's own rate control is told the rate and budgets each picture
+as one at it: under a bit rate pictures that come less often spend
+less than the bit rate, never more, and a still stretch's bits are not
+made up after it. A recording on the chip whose quality should hold
+however seldom the screen changes is better made with `VCA_Quality`
+or `VCA_QP` than with `VCA_BitRate`. chip.vcodec puts the key pictures
+by the time as the software encoders do.
+
+`C:test/LiveEnc TO <file>` records a desktop it draws itself - a window
+dragged across it, a still stretch, a line typed into it, a page
+scrolled - as a recorder would, and says each second's bits, the key
+pictures, the pictures the encoder took as they were and the
+milliseconds a picture took in the writer; `WIDTH`, `HEIGHT`,
+`SECONDS`, `FPS`, `RATE` or `QUALITY`, `KEY` and `CODEC` set it up, and
+`CONVERT` leaves `VCA_PictureFormat` out, so the processor converts
+every picture.
 
 ## Codec modules
 
@@ -1208,7 +1291,8 @@ its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8
 transforms), levels up to 5.2, from 128 x 128 to 4096 x 2304 in whole
 macroblocks. It takes NV12, I420 - interleaved on the way in - and
 32-bit RGB (`VEFMT_BGRA32`, `VEFMT_RGBA32`), which its converter turns
-into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set. It codes
+into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set - what a
+recorder's pictures are handed over as (`VCA_PictureFormat`). It codes
 one slice a picture, I and P pictures - a P picture refers to the last
 picture that is a reference, an IDR picture starts over - and no B
 pictures. Without a level asked for, the lowest one that holds the

@@ -48,7 +48,9 @@ const default_qp = 23;
 ///   (25 / 1 by default); how fine - `VCA_BitRate` with `VCA_BufferBits`,
 ///   else `VCA_Quality`, else `VCA_QP`, in that order, QP 23 with
 ///   none -; `VCA_KeyInterval`, `VCA_Preset`, `VCA_Profile`,
-///   `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; what the numbers mean
+///   `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; the format of the
+///   pictures WriteVideoPicture will be given (`VCA_PictureFormat`, SINCE
+///   1.21); what the numbers mean
 ///   (`VCA_Matrix`, `VCA_Range`, `VCA_Primaries`, `VCA_Transfer`, as
 ///   `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
 ///   has it: `VCA_SoundRate` - given, the film has sound - with
@@ -90,7 +92,13 @@ const default_qp = 23;
 ///
 /// Without `VCA_FrameTimes` frame n is shown at n pictures of the rate,
 /// whatever time it carries; with it each frame's own time is taken,
-/// counted from the first frame's, and must rise.
+/// counted from the first frame's, and must rise - and the encoder is
+/// told the frames come at times of their own (SINCE 1.21): a bit rate
+/// spent by the time between them, a key picture once the key interval's
+/// time has passed, the stream saying no fixed rate. With
+/// `VCA_PictureFormat` an encoder that converts such pictures itself -
+/// chip.vcodec on the AMD chip, `bgra32` or `rgba32` for a film of
+/// BT.709 - is asked to take them as they are.
 ///
 /// With `VCA_SoundRate` the sound's encoder is opened as well, before the
 /// file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
@@ -202,6 +210,11 @@ fn paramsOf(base: *VideoCodecBase, tags: ?[*]const utility.TagItem) vcodec.VEncP
     params.primaries = _writer.primariesCode(primaries, matrix);
     params.transfer = _writer.transferCode(transfer);
     params.range = if (rangeOf(base, tags) == rtg.RTGYUV_FULL) 2 else 1;
+    if (ub.GetTagData(vc.VCA_FrameTimes, 0, tags) != 0) params.flags |= vcodec.VENCF_FRAME_TIMES;
+    if (has(base, vc.VCA_PictureFormat, tags)) {
+        params.flags |= vcodec.VENCF_PICTURES;
+        params.picture_format = @truncate(ub.GetTagData(vc.VCA_PictureFormat, 0, tags));
+    }
     return params;
 }
 
@@ -360,7 +373,9 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
         .height = params.height,
         .rate_num = params.rate_num,
         .rate_den = params.rate_den,
-        .frame_times = ub.GetTagData(vc.VCA_FrameTimes, 0, tags) != 0,
+        .frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0,
+        .pictures = params.flags & vcodec.VENCF_PICTURES != 0 and info.pictures != 0,
+        .picture_format = @enumFromInt(@as(u8, @truncate(params.picture_format))),
         .matrix = matrixOf(base, tags, params.height),
         .range = rangeOf(base, tags),
         .profile = info.profile,

@@ -612,14 +612,14 @@ test "pictures of red, green and blue written at QP 10: read back in red, green 
     var surface: rtg.Surface = .{ .pixels = pixels.ptr, .width = width, .height = height, .pitch = width * 4, .size_bytes = pixels.len, .format = .bgra32 };
     try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &surface, 0));
     try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &surface, 0));
-    // A format it does not convert, another size: refused, the film as
-    // it was.
+    // A format it does not convert, a picture larger than the film:
+    // refused, the film as it was.
     var indexed = surface;
     indexed.format = .indexed8;
     try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &indexed, 0));
-    var narrow = surface;
-    narrow.width = width - 2;
-    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &narrow, 0));
+    var wide = surface;
+    wide.width = width + 2;
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &wide, 0));
     try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(film));
     try leave(&rig, "WORK:rgb.mp4", "rgb.mp4");
 
