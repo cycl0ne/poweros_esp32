@@ -23,6 +23,12 @@
 //! one rate: the side started second is started at the rate the line runs
 //! at, or not at all.
 //!
+//! A part that can tell what is plugged into it - a codec's microphone
+//! jack - moves its source on the list as a plug goes in and out
+//! (SetSourcePri) and says which it is (SetSourcePlugged,
+//! AUDIOSRCF_UNPLUGGED); what records from it is not told, and goes on
+//! recording from it until it stops it.
+//!
 //! A driver fills in `AudioSourceOps`. A slot left null is an operation
 //! the source has not got, and the call answers RTAERR_NOT_SUPPORTED.
 
@@ -80,6 +86,11 @@ pub const AUDIOSRCF_RUNNING: u32 = 1 << 0;
 /// once it is stopped. The task recording from it was signalled, and
 /// stops it. The library's; since 1.6.
 pub const AUDIOSRCF_GONE: u32 = 1 << 1;
+/// Nothing is plugged into the jack the source is on, as far as its part
+/// can tell: set and cleared by its driver (SetSourcePlugged). A source
+/// starts without it; one whose part has no jack never has it. Since
+/// 1.7.
+pub const AUDIOSRCF_UNPLUGGED: u32 = 1 << 2;
 
 /// What a driver fills in. Every slot may be null; a null slot is an
 /// operation the source has not got.

@@ -42,13 +42,17 @@
 //! way from it to a level a recording keeps; a line in is taken at no
 //! change. What a program records at is its own volume, on top.
 //!
-//! **What is plugged in is asked, not followed.** A jack that can tell
-//! is asked whether anything is in it as its source is made, which
-//! orders the sources, and again as a recording starts, which says so in
-//! the log; a plug pulled or put in later changes neither the list nor
-//! the recording.
+//! **What is plugged in is followed.** A jack that can tell is asked
+//! whether anything is in it as its source is made, which orders the
+//! sources, again as a recording starts, which says so in the log, and
+//! every two seconds by the driver's watch, which moves the source when
+//! a plug has gone in or come out (`rankOf`). A recording goes on from
+//! the jack it started on.
 
 const std = @import("std");
+const sdk = @import("sdk");
+const rta = sdk.rta;
+const RtaBase = sdk.interface.rta.RtaBase;
 const controller = @import("controller.zig");
 const Controller = controller.Controller;
 const codec_file = @import("codec.zig");
@@ -262,6 +266,16 @@ pub fn rankOf(input: *const Input, empty: bool) i8 {
         else => 15,
     };
     return if (empty) rank - empty_below else rank;
+}
+
+/// A way in's source moved for what its jack now sees: to the rank that
+/// gives it on rta's list, and said to be plugged in or not. The rank
+/// back.
+pub fn moveSource(rb: *RtaBase, source: *rta.AudioSource, input: *const Input, empty: bool) i8 {
+    const rank = rankOf(input, empty);
+    _ = rb.SetSourcePri(source, rank);
+    _ = rb.SetSourcePlugged(source, !empty);
+    return rank;
 }
 
 /// How far an empty jack drops: below zero from the highest rank there

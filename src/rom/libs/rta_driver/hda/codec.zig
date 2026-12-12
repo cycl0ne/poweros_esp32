@@ -381,12 +381,7 @@ pub fn pinEmpty(c: *Controller, codec: *Codec, node: u8, connectivity: u2) bool 
         note(c, "pin %d cannot tell what is plugged in (it can do %x): taken as in use", .{ pin, capability });
         return false;
     }
-    wake(c, address, codec.group);
-    wake(c, address, node);
-    if (capability & verbs.pin_cap_trigger != 0) {
-        _ = ask(c, address, node, verbs.pin_sense_trigger);
-    }
-    const sense = ask(c, address, node, verbs.pin_sense_get) orelse {
+    const sense = senseOf(c, codec, node, capability) orelse {
         note(c, "pin %d did not say what it sees: taken as in use", .{pin});
         return false;
     };
@@ -395,6 +390,37 @@ pub fn pinEmpty(c: *Controller, codec: *Codec, node: u8, connectivity: u2) bool 
         pin, sense, capability, @as([*:0]const u8, if (empty) "nothing plugged in" else "something plugged in"),
     });
     return empty;
+}
+
+/// Whether a pin is on a jack that can tell what is plugged into it,
+/// which `jackSense` can then ask as often as it likes.
+pub fn canSense(c: *Controller, codec: *Codec, node: u8, connectivity: u2) bool {
+    if (connectivity != verbs.connectivity_jack) return false;
+    const capability = ask(c, codec.address, node, verbs.parameter(verbs.param_pin_cap)) orelse return false;
+    return capability & verbs.pin_cap_presence != 0;
+}
+
+/// Whether anything is plugged into the jack of a pin that can tell
+/// (`canSense`), as it sees it now; null where it does not answer.
+/// Nothing is said in the log, so that a watch can ask every few
+/// seconds and say only what changed.
+pub fn jackSense(c: *Controller, codec: *Codec, node: u8) ?bool {
+    const capability = ask(c, codec.address, node, verbs.parameter(verbs.param_pin_cap)) orelse return null;
+    const sense = senseOf(c, codec, node, capability) orelse return null;
+    return sense & verbs.pin_sense_present != 0;
+}
+
+/// A pin that can tell asked what it sees: the group and the pin woken
+/// (`wake`), the pin told to look again where its capability says it
+/// needs telling, and its answer.
+fn senseOf(c: *Controller, codec: *Codec, node: u8, capability: u32) ?u32 {
+    const address = codec.address;
+    wake(c, address, codec.group);
+    wake(c, address, node);
+    if (capability & verbs.pin_cap_trigger != 0) {
+        _ = ask(c, address, node, verbs.pin_sense_trigger);
+    }
+    return ask(c, address, node, verbs.pin_sense_get);
 }
 
 /// The most a node is waited for to come awake, in microseconds.

@@ -56,7 +56,7 @@ pub fn StopSource(rb: *RtaBase, source: *rta.AudioSource) void {
     if (source.ops) |ops| {
         if (ops.stop) |stop| stop(source);
     }
-    source.flags &= ~rta.sources.AUDIOSRCF_RUNNING;
+    _ = @atomicRmw(u32, &source.flags, .And, ~rta.sources.AUDIOSRCF_RUNNING, .acq_rel);
     _source.privateOf(source).task = null;
     if (source.flags & rta.sources.AUDIOSRCF_GONE != 0) rb.iface().DeleteSource(source);
 }

@@ -75,7 +75,9 @@ pub fn StartSource(_: *RtaBase, source: *rta.AudioSource, mode: ?*rta.AudioMode,
     if (source.mode) |was| was.flags &= ~rta.sinks.AUDIOMF_CURRENT;
     wanted.flags |= rta.sinks.AUDIOMF_CURRENT;
     source.mode = wanted;
-    source.flags |= rta.sources.AUDIOSRCF_RUNNING;
+    // The flags are set from more than one task: the driver says what is
+    // plugged in (SetSourcePlugged) while the recorder starts it.
+    _ = @atomicRmw(u32, &source.flags, .Or, rta.sources.AUDIOSRCF_RUNNING, .acq_rel);
     const private = _source.privateOf(source);
     private.task = task;
     private.signal_mask = signal_mask;

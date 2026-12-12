@@ -1414,6 +1414,17 @@ that hears one side (`AUDIOSIDES_MONO`) has it in the first half of each
 frame. A source's number is worked out as a sink's, so a codec's way in
 and its way out have the same one.
 
+A part that can tell what is plugged into it moves its source as a plug
+goes in and comes out (since rta.library 1.7): `SetSourcePri` gives the
+source another priority, and with it its place on the list - before the
+sources of a lower one, after those of the same - and answers the one
+it had; `SetSourcePlugged` says whether anything is in the jack,
+`AUDIOSRCF_UNPLUGGED` set when nothing is. A source with nothing plugged
+in can still be started, and records silence. Neither tells a task that
+records from the source: it goes on recording from it until it stops
+it, and the first source on the list is the one the next recording
+takes.
+
 A line carries both ways at once - `StartAudioTransportInput` and
 `AudioTransportInput` beside the output's calls - at one rate: the way
 started second has to be started at the rate the first runs at, or is
@@ -1489,11 +1500,17 @@ aux input at 15. A USB microphone comes before them all, at 35
 (`uac`, above): one plugged in is one chosen, and is recorded from. A
 jack that can tell whether anything is in it is asked as its source is
 made: an empty one drops 40, below the ways in that are there and above
-`null`. That is once, at the start: a plug put in
-or pulled later moves nothing on the list, since rta.library has no
-call that orders a source again, and a recording goes on from the jack
-it started on. As a recording starts, the jack is asked again and the
-log says what it answered.
+`null`. The driver's watch looks at every such jack every two seconds,
+with the display links: a plug put in moves its source back up, one
+pulled out moves it 40 down, and the log says so (`rta-hda: Mic:
+something plugged in, now at priority 30`) - so a headset plugged in
+after the start is the microphone the next recording takes, before the
+one built into the machine, and pulled out, the built-in one is again.
+A recording already running goes on from the source it started on -
+audio.device takes the first source on the list as the recording's
+first read starts it, and keeps it until the recording is closed - and
+a jack pulled out under it records silence. As a recording starts, the
+jack is asked again and the log says what it answered.
 
 The way to the converter is the shortest the codec has, through its
 selectors and mixers, so that a mixer that also carries what the

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The codec walk on codecs recorded from machines: what is found of
-//! each, and what is sent to switch a way in on.
+//! each, what is sent to switch a way in on, and how a plug put into a
+//! jack and pulled out again moves its source on rta's list.
 //!
 //! **A recorded codec answers as the chip did.** Each file in `codecs/`
 //! is a listing of one codec's audio function group - every node with
@@ -19,6 +20,9 @@ const codec_file = @import("codec.zig");
 const Codec = codec_file.Codec;
 const input_file = @import("input.zig");
 const verbs = @import("verbs.zig");
+const sdk = @import("sdk");
+const rta = sdk.rta;
+const rta_library = @import("../../rta/rta.zig");
 
 const alc269vc = @embedFile("codecs/alc269vc.txt");
 const cx20590 = @embedFile("codecs/cx20590.txt");
@@ -399,5 +403,74 @@ test "an empty microphone jack is ranked below zero, and the one built in above 
     try testing.expect(!codec_file.pinEmpty(&hw, &codec, built_in.pin, built_in.connectivity));
     try testing.expect(input_file.rankOf(jack, empty) < 0);
     try testing.expect(input_file.rankOf(built_in, false) > input_file.rankOf(jack, empty));
+    try kexec.expectNoLeaks();
+}
+
+/// A source of rta's test driver at `rank`, standing in for one of this
+/// driver's: what is moved on the list is the same.
+fn sourceAt(lib: *sdk.interface.rta.RtaBase, rank: i8) *rta.AudioSource {
+    const tags = [_]sdk.utility.TagItem{ .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(@as(isize, rank)) }, .{} };
+    return lib.CreateSourceTagList("capture", &tags).?;
+}
+
+test "a microphone plugged in after the start rises above the one built in, and drops 40 pulled out" {
+    const rb = try rta_library.setUpForTests();
+    defer kexec.deinit();
+    const lib = rb.iface();
+    const recorded = Recorded.read(alc269vc);
+    var fake = Fake{ .codec = &recorded, .plugged = false };
+    var hw = Controller{ .sys = kexec.SysBase.iface(), .bench = &fake.bench };
+    var codec: Codec = undefined;
+    try testing.expect(codec_file.read(&hw, &codec, 0));
+    const jack = findInput(&codec, 0x18).?;
+    const built_in = findInput(&codec, 0x12).?;
+    // The jack is looked at; the microphone built in has nothing to say.
+    try testing.expect(codec_file.canSense(&hw, &codec, jack.pin, jack.connectivity));
+    try testing.expect(!codec_file.canSense(&hw, &codec, built_in.pin, built_in.connectivity));
+
+    // Made as the driver makes them at the start, with the jack empty.
+    const built_in_source = sourceAt(lib, input_file.rankOf(built_in, false));
+    const empty = codec_file.pinEmpty(&hw, &codec, jack.pin, jack.connectivity);
+    try testing.expect(empty);
+    const jack_source = sourceAt(lib, input_file.rankOf(jack, empty));
+    _ = lib.SetSourcePlugged(jack_source, false);
+    try testing.expectEqual(built_in_source, lib.NextSource(null).?);
+
+    // A plug goes in: the jack says so, and its source is the first.
+    fake.plugged = true;
+    try testing.expectEqual(@as(?bool, true), codec_file.jackSense(&hw, &codec, jack.pin));
+    try testing.expectEqual(@as(i8, 30), input_file.moveSource(lib, jack_source, jack, false));
+    try testing.expectEqual(jack_source, lib.NextSource(null).?);
+    try testing.expectEqual(built_in_source, lib.NextSource(jack_source).?);
+    try testing.expect(jack_source.flags & rta.sources.AUDIOSRCF_UNPLUGGED == 0);
+
+    // Pulled out: 40 down, below the microphone built in again.
+    fake.plugged = false;
+    try testing.expectEqual(@as(?bool, false), codec_file.jackSense(&hw, &codec, jack.pin));
+    try testing.expectEqual(@as(i8, -10), input_file.moveSource(lib, jack_source, jack, true));
+    try testing.expectEqual(built_in_source, lib.NextSource(null).?);
+    try testing.expectEqual(jack_source, lib.NextSource(built_in_source).?);
+    try testing.expect(jack_source.flags & rta.sources.AUDIOSRCF_UNPLUGGED != 0);
+
+    lib.DeleteSource(jack_source);
+    lib.DeleteSource(built_in_source);
+    try rta_library.tearDownForTests(rb);
+}
+
+test "a jack behind selectors is looked at the same" {
+    try kexec.setUp();
+    defer kexec.deinit();
+    const recorded = Recorded.read(cx20590);
+    var fake = Fake{ .codec = &recorded };
+    var hw = Controller{ .sys = kexec.SysBase.iface(), .bench = &fake.bench };
+    var codec: Codec = undefined;
+    try testing.expect(codec_file.read(&hw, &codec, 0));
+    const jack = findInput(&codec, 0x1b).?;
+    const built_in = findInput(&codec, 0x23).?;
+    try testing.expect(codec_file.canSense(&hw, &codec, jack.pin, jack.connectivity));
+    try testing.expect(!codec_file.canSense(&hw, &codec, built_in.pin, built_in.connectivity));
+    try testing.expectEqual(@as(?bool, true), codec_file.jackSense(&hw, &codec, jack.pin));
+    fake.plugged = false;
+    try testing.expectEqual(@as(?bool, false), codec_file.jackSense(&hw, &codec, jack.pin));
     try kexec.expectNoLeaks();
 }

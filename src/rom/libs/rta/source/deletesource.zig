@@ -65,7 +65,7 @@ pub fn DeleteSource(rb: *RtaBase, source: ?*rta.AudioSource) void {
     if (_source.running(gone)) {
         // Recorded from: it goes once its recorder stops it, and the
         // recorder is told.
-        gone.flags |= rta.sources.AUDIOSRCF_GONE;
+        _ = @atomicRmw(u32, &gone.flags, .Or, rta.sources.AUDIOSRCF_GONE, .acq_rel);
         const private = _source.privateOf(gone);
         if (private.task) |task| sys.Signal(task, private.signal_mask);
         return;

@@ -57,7 +57,12 @@
 //! the pin, `Mic`, `Front mic`, `Internal mic`, `Line in`, and ordered so
 //! that a microphone plugged into a jack is recorded before one built
 //! into the machine and both before a line in, a jack with nothing in it
-//! after them all. A started source takes an input stream descriptor of
+//! after them all. A jack that can tell is looked at by the same watch as
+//! the display links, every two seconds (`listen`): a plug put in or
+//! pulled out moves its source on rta's list (SetSourcePri) and says
+//! which it is (SetSourcePlugged), so a microphone plugged in after the
+//! start is the one the next recording takes. A recording already
+//! running goes on from the source it started on. A started source takes an input stream descriptor of
 //! the controller and runs on a ring of its own, eight buffers of 256
 //! frames, 16-bit stereo, at any rate its converter takes: the
 //! controller writes the converter's samples into it and raises the same
@@ -99,7 +104,7 @@ const err = rta.errors;
 const MODULE_NAME = "rta-hda";
 const DRIVER_NAME = "hda";
 const VERSION = 1;
-const REVISION = 10;
+const REVISION = 11;
 const BUILD_DATE = "12.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
@@ -228,7 +233,11 @@ const State = struct {
     /// The display links, which the watch looks at (`watch`).
     links: [max_sinks]Link = undefined,
     link_count: u32 = 0,
-    /// The task that looks at them, on a stack of its own.
+    /// How many of the sources are on a jack the watch looks at
+    /// (`listen`).
+    jacks: u32 = 0,
+    /// The task that looks at the links and the jacks, on a stack of its
+    /// own.
     watch_task: exec.Task = .{},
     watch_stack: ?*anyopaque = null,
     /// Which way out the sink now being made is for. A sink of this
@@ -762,11 +771,11 @@ fn makeSink(state: *State, rb: *RtaBase, making: Making, name: [*:0]const u8, ra
     return sink;
 }
 
-/// The watch started, where there is a display link to look at; on a
-/// stack of its own, for good. Without the memory the links keep the
-/// sinks they were made with.
+/// The watch started, where there is a display link or a jack to look
+/// at; on a stack of its own, for good. Without the memory the links
+/// keep the sinks they were made with, and the sources their places.
 fn startWatch(state: *State) void {
-    if (state.link_count == 0) return;
+    if (state.link_count == 0 and state.jacks == 0) return;
     const sys = state.sys;
     const stack = sys.AllocMem(watch_stack_size, exec.MEMF_ANY | exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return;
     state.watch_stack = stack;
@@ -778,9 +787,9 @@ fn startWatch(state: *State) void {
     _ = sys.AddTask(&state.watch_task, &watchTask, null);
 }
 
-/// The watch: every `watch_every_us`, each link looked at (`watch`), on
-/// a timer of its own - a request is answered to the task that opened
-/// it.
+/// The watch: every `watch_every_us`, each link looked at (`watch`) and
+/// each jack of a way in (`listen`), on a timer of its own - a request is
+/// answered to the task that opened it.
 fn watchTask(sys: *ExecBase) callconv(.c) void {
     const state: *State = @alignCast(@fieldParentPtr("watch_task", sys.FindTask(null).?));
     const rb = state.rb orelse return;
@@ -789,7 +798,7 @@ fn watchTask(sys: *ExecBase) callconv(.c) void {
     wait.node.message.reply_port = port;
     wait.node.message.length = @sizeOf(timer.TimeRequest);
     if (sys.OpenDevice(sdk.interface.timer.NAME, timer.UNIT_MICROHZ, &wait.node, 0) != 0) {
-        sdk.exec.kprintf(sys, "%s: no timer to watch the display links by\n", .{MODULE_NAME});
+        sdk.exec.kprintf(sys, "%s: no timer to watch the display links and jacks by\n", .{MODULE_NAME});
         sys.DeleteMsgPort(port);
         return;
     }
@@ -798,7 +807,34 @@ fn watchTask(sys: *ExecBase) callconv(.c) void {
         wait.time = timer.TimeVal.fromMicros(watch_every_us);
         _ = sys.DoIO(&wait.node);
         for (state.links[0..state.link_count]) |*link| watch(state, rb, link);
+        for (state.heard[0..state.heard_count]) |*each| {
+            const instance = @atomicLoad(?*SourceInstance, each, .acquire) orelse continue;
+            if (instance.watched) listen(state, rb, instance);
+        }
     }
+}
+
+/// One way in's jack looked at: where a plug has gone in or come out
+/// since the last look, its source is moved on rta's list to the rank
+/// that gives it - a microphone plugged in rises above the one built
+/// into the machine, and falls below it again pulled out - and said to
+/// be plugged in or not. A recording from it goes on as it was: what
+/// records takes the first source on the list when it starts, and keeps
+/// it until it stops.
+fn listen(state: *State, rb: *RtaBase, instance: *SourceInstance) void {
+    const input = instance.input;
+    const plugged = codec_file.jackSense(&instance.card.hw, instance.codec, input.pin) orelse return;
+    const empty = !plugged;
+    if (empty == instance.empty) return;
+    instance.empty = empty;
+    const source = instance.source orelse return;
+    const rank = input_file.moveSource(rb, source, input, empty);
+    sdk.exec.kprintf(state.sys, "%s: %s: %s, now at priority %d\n", .{
+        MODULE_NAME,
+        source.node.name orelse "?",
+        @as([*:0]const u8, if (plugged) "something plugged in" else "nothing in it any more"),
+        @as(i32, rank),
+    });
 }
 
 /// One link looked at: its sink taken off rta's list when nothing is at
@@ -1189,18 +1225,20 @@ fn makeSources(state: *State, rb: *RtaBase) void {
                 var text: [name_len]u8 = undefined;
                 const name = numbered(&text, called, number);
                 const empty = codec_file.pinEmpty(&card.hw, codec, input.pin, input.connectivity);
-                const rank: i32 = input_file.rankOf(input, empty);
-                makeSource(state, rb, .{ .card = card, .codec = codec, .input = input }, name, rank);
+                const watched = codec_file.canSense(&card.hw, codec, input.pin, input.connectivity);
+                makeSource(state, rb, .{ .card = card, .codec = codec, .input = input }, name, watched, empty);
             }
         }
     }
 }
 
-/// One source made for the way in `making` names, under `name` at
-/// `rank`, and kept among those made; said in the log where rta would
-/// not make it.
-fn makeSource(state: *State, rb: *RtaBase, making: MakingInput, name: [*:0]const u8, rank: i32) void {
+/// One source made for the way in `making` names, under `name`, at the
+/// rank what is plugged into it gives it (`empty`, where its jack can
+/// tell - `watched`, which has the watch look at it from then on), and
+/// kept among those made; said in the log where rta would not make it.
+fn makeSource(state: *State, rb: *RtaBase, making: MakingInput, name: [*:0]const u8, watched: bool, empty: bool) void {
     const sys = state.sys;
+    const rank: i32 = input_file.rankOf(making.input, empty);
     const source_tags = [_]TagItem{
         .{ .tag = rta.tags.RTAA_Name, .data = @intFromPtr(name) },
         .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(@as(isize, rank)) },
@@ -1215,7 +1253,14 @@ fn makeSource(state: *State, rb: *RtaBase, making: MakingInput, name: [*:0]const
         });
         return;
     };
-    @atomicStore(?*SourceInstance, &state.heard[state.heard_count], sourceInstanceOf(source), .release);
+    const instance = sourceInstanceOf(source);
+    instance.watched = watched;
+    instance.empty = empty;
+    if (watched) {
+        if (empty) _ = rb.SetSourcePlugged(source, false);
+        state.jacks += 1;
+    }
+    @atomicStore(?*SourceInstance, &state.heard[state.heard_count], instance, .release);
     state.heard_count += 1;
     sdk.exec.kprintf(sys, "%s: %s is a source at priority %d\n", .{
         MODULE_NAME, source.node.name orelse name, rank,
@@ -1246,6 +1291,12 @@ const SourceInstance = struct {
     signal_mask: u32 = 0,
     filled: u32 = 0,
     taken: u32 = 0,
+    /// The source this is the instance of, for the watch to move.
+    source: ?*rta.AudioSource = null,
+    /// Whether its jack can tell what is plugged in, which the watch then
+    /// looks at, and what it saw last.
+    watched: bool = false,
+    empty: bool = false,
 };
 
 fn sourceInstanceOf(source: *rta.AudioSource) *SourceInstance {
@@ -1281,6 +1332,7 @@ fn createSource(made_by: *rta.sinks.RtaDriver, source: *rta.AudioSource, tag_lis
         .codec = making.codec,
         .input = making.input,
         .in = .{ .hw = &making.card.hw, .count = in_buffers, .bytes = buffer_bytes },
+        .source = source,
     };
     if (addSourceModes(instance, source) == 0) return err.RTAERR_BAD_MODE;
     source.ops = &source_ops;
