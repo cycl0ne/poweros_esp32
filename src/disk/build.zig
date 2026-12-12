@@ -295,7 +295,7 @@ const tests = [_][]const u8{
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
     "regexp",      "numeral",     "remux",       "aacenc",       "videnc",
-    "videoenc",
+    "videoenc",    "capture",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.

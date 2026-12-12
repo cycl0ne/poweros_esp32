@@ -2453,6 +2453,12 @@ serial console.
   and after.
 - `C:test/Bands` shows three buffers in bands, one of them scaled, and
   draws into one while it is shown.
+- `C:test/Capture` reads the display back (`OpenDisplayCapture`) `TIMES`
+  times, `DELAY` ticks apart, and prints the rectangles that changed each
+  time and how long the read took; `TO` writes the picture as a PPM file,
+  `SUMS` prints a sum of it for each band of so many rows, to compare
+  with a picture taken outside the machine, `POINTER` lays the pointer
+  into it.
 - `C:test/Screens` double-buffers a screen and prints the frame rate;
   `SWITCH` puts two screens on the display to drag and switch; `MOVE`
   pulls a second screen half way down and back, which shows the bands;
