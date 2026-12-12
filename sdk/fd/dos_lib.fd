@@ -562,4 +562,10 @@ isize ReadPassword(?*dos.FileHandle file, [*]u8 buffer, usize size)
 /// into its linked code into `offset`. False for the ROM's code and for
 /// an address in no loaded code.
 bool FindLoadedCode(usize address, [*]u8 name, u32 size, *usize offset)
+// A command's argument line
+/// Take the argument line RunCommand lent a handle out of it (SINCE
+/// 1.31): what is left of the line is not read, and the next read is the
+/// file's or the console's. True when the handle held one; false, and
+/// nothing changed, when it did not.
+bool DropArgStr(?*dos.FileHandle file)
 ##end

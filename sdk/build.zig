@@ -127,7 +127,7 @@ pub fn programTargetQuery(chip: Chip) std.Target.Query {
 }
 
 /// The libraries with an `.fd` file, each made into `interface/<name>.zig`.
-const interfaces = [_][]const u8{ "exec", "utility", "unicode", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "video", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "css", "html", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile", "acpi", "regexp", "numeral", "videoencode" };
+const interfaces = [_][]const u8{ "exec", "utility", "unicode", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "video", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "css", "html", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile", "acpi", "libc", "regexp", "numeral", "videoencode" };
 
 pub fn build(b: *std.Build) void {
     const sdk = b.addModule("sdk", .{ .root_source_file = b.path("sdk.zig") });
@@ -260,6 +260,29 @@ pub fn build(b: *std.Build) void {
         check.addFileArg(b.path(interface));
         test_step.dependOn(&check.step);
     }
+
+    // poweros-cc, the C compiler a Makefile is handed (tools/cc), and
+    // what it finds beside itself: the headers, elf2seg, and for each
+    // chip the SDK's start and the C names as an archive, with the
+    // chip's linker script.
+    const cc_step = b.step("cc", "Install poweros-cc, the C compiler for Makefiles, with its headers and each chip's start");
+    for ([_][]const u8{ "poweros-cc", "poweros-rv64-cc", "poweros-a64-cc", "poweros-a64v80-cc", "poweros-x64-cc", "poweros-ar", "poweros-ranlib" }) |name| {
+        cc_step.dependOn(&b.addInstallBinFile(b.path("tools/cc/poweros-cc"), name).step);
+    }
+    cc_step.dependOn(&b.addInstallArtifact(elf2seg, .{}).step);
+    cc_step.dependOn(&b.addInstallDirectory(.{ .source_dir = b.path("include"), .install_dir = .prefix, .install_subdir = "include" }).step);
+    // The Zig that built the archives is the one that links with them.
+    cc_step.dependOn(&b.addInstallFileWithDir(b.addWriteFiles().add("zig", b.graph.zig_exe), .{ .custom = "lib/poweros" }, "zig").step);
+    for ([_]Chip{ .rv64sbi, .a64psci, .a64v80, .x64uefi }) |chip| {
+        const folder: std.Build.InstallDir = .{ .custom = b.fmt("lib/poweros/{s}", .{@tagName(chip)}) };
+        cc_step.dependOn(&b.addInstallArtifact(addCStart(b, sdk, chip), .{ .dest_dir = .{ .override = folder } }).step);
+        cc_step.dependOn(&b.addInstallFileWithDir(b.path(switch (chip) {
+            .rv64sbi => "program_rv64sbi.ld",
+            .a64psci, .a64v80 => "program_a64psci.ld",
+            .x64uefi => "program_x64uefi.ld",
+            else => unreachable,
+        }), folder, "program.ld").step);
+    }
 }
 
 /// A program's strings, from its catalog descriptor (`.cd`), as the module
@@ -336,7 +359,81 @@ pub const Program = struct {
     /// them by: code of the disk's own that a program shares with another
     /// rather than loading it.
     imports: []const std.Build.Module.Import = &.{},
+    /// C sources compiled into it beside its root, against the headers
+    /// of `include/`: a C program's own files (`addCProgram`), or C code
+    /// a library of Zig's carries. With them come `libc/variadic.c` (the
+    /// `printf` family) and, for the root to import, the module `crt`
+    /// (`libc/crt.zig`): the C names of libc.library's calls, each a jump
+    /// through its table, `setjmp`, and the small calls that stay in the
+    /// program. A C program's root is the SDK's start, which opens the
+    /// library and hands its base to those; a library of Zig's does that
+    /// itself in its init - `@import("crt").stubs.use(base)`.
+    c_sources: []const std.Build.LazyPath = &.{},
+    /// What the C compiler is told beside what the chip asks for:
+    /// `-DNAME`, `-std=c99`, `-Wno-...`.
+    c_flags: []const []const u8 = &.{},
+    /// Folders of headers the C sources include from, after the SDK's.
+    c_includes: []const std.Build.LazyPath = &.{},
 };
+
+/// A program in C: its sources, linked with the SDK's start
+/// (`libc/start.zig`), which opens libc.library, makes `argc` and `argv`
+/// from the argument line and calls `main`. For the 64-bit machines
+/// alone, as libc.library is.
+pub const CProgram = struct {
+    /// The load file's name.
+    name: []const u8,
+    /// Its C sources.
+    sources: []const std.Build.LazyPath,
+    /// What the C compiler is told beside what the chip asks for.
+    flags: []const []const u8 = &.{},
+    /// Folders of headers of its own.
+    includes: []const std.Build.LazyPath = &.{},
+    optimize: std.builtin.OptimizeMode = .ReleaseSafe,
+    /// The chip it runs on: one of the 64-bit ones.
+    chip: Chip = .rv64sbi,
+};
+
+/// Whether C code is built for `chip`: libc.library is on the 64-bit
+/// machines alone.
+pub fn hasC(chip: Chip) bool {
+    return switch (chip) {
+        .esp32s3, .esp32p4 => false,
+        .rv64sbi, .a64psci, .a64v80, .x64uefi => true,
+    };
+}
+
+/// A C program built for the chip and made into a load file, as
+/// `addProgram` makes one of Zig's.
+pub fn addCProgram(b: *std.Build, dep: *std.Build.Dependency, program: CProgram) std.Build.LazyPath {
+    if (!hasC(program.chip)) @panic("addCProgram: C programs are built for the 64-bit machines alone");
+    return addLoadFile(b, dep, .{
+        .name = program.name,
+        .root = dep.path("libc/start.zig"),
+        .optimize = program.optimize,
+        .chip = program.chip,
+        .c_sources = program.sources,
+        .c_flags = program.flags,
+        .c_includes = program.includes,
+    }, true);
+}
+
+/// What the C compiler is told for `chip` before a program's own flags.
+///
+/// On x86-64 every name is hidden, declarations of other files' names
+/// among them: a program is linked whole, nothing in it is ever looked
+/// up at run time, and code built to be placed anywhere (`-fPIC`) would
+/// otherwise reach each name of another file - `stdout`, `errno`'s
+/// pointer, a function whose address it takes - through an entry of the
+/// global offset table, a word the load file cannot name to the loader
+/// (elf2seg refuses it). Hidden, the reach is an offset from the
+/// instruction, as it is on the other chips without being asked.
+fn cFlags(chip: Chip) []const []const u8 {
+    return switch (chip) {
+        .x64uefi => &.{ "-fvisibility=hidden", "-Xclang", "-fapply-global-visibility-to-externs" },
+        else => &.{},
+    };
+}
 
 /// A program, library, device or handler built for the chip and made into
 /// a load file: the `.seg` dos's LoadSeg reads. What goes on the disk.
@@ -352,6 +449,12 @@ pub const Program = struct {
 /// `_program_entry`, which a command exports; a module's ROM tag is what
 /// ramlib or dos finds in it instead.
 pub fn addProgram(b: *std.Build, dep: *std.Build.Dependency, program: Program) std.Build.LazyPath {
+    return addLoadFile(b, dep, program, false);
+}
+
+/// `addProgram`; for a C program (`c_start`) with the part of the SDK's
+/// start that is written in C.
+fn addLoadFile(b: *std.Build, dep: *std.Build.Dependency, program: Program, c_start: bool) std.Build.LazyPath {
     const target = b.resolveTargetQuery(programTargetQuery(program.chip));
     const code_model: std.builtin.CodeModel = switch (program.chip) {
         .esp32s3 => .default,
@@ -392,6 +495,41 @@ pub fn addProgram(b: *std.Build, dep: *std.Build.Dependency, program: Program) s
     });
     module.addImport("sdk", dep.module("sdk"));
     module.addImport("program", own);
+    if (program.c_sources.len != 0) {
+        // C that is not ours is not held to what the compiler can prove
+        // undefined: a trap in the middle of somebody's hash function
+        // says nothing a Guru would not.
+        module.sanitize_c = .off;
+        module.stack_protector = false;
+        module.addIncludePath(dep.path("include"));
+        for (program.c_includes) |folder| module.addIncludePath(folder);
+        const chip_flags = cFlags(program.chip);
+        // `__FILE__`, which a failed `assert` prints, names a source by
+        // its place in the package that builds it, not by where that
+        // package lies on the machine it was built on.
+        const file_names: []const []const u8 = &.{b.fmt("-fmacro-prefix-map={s}/=", .{b.build_root.path orelse "."})};
+        const flags = std.mem.concat(b.allocator, []const u8, &.{ chip_flags, file_names, program.c_flags }) catch @panic("OOM");
+        for (program.c_sources) |source| module.addCSourceFile(.{ .file = source, .flags = flags });
+        // The SDK's own C: the printf family, which only a C compiler
+        // can write, and for a C program what its start says in C. Not
+        // held to the program's flags.
+        const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ chip_flags, &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
+        module.addCSourceFile(.{ .file = dep.path("libc/variadic.c"), .flags = sdk_flags });
+        if (c_start) module.addCSourceFile(.{ .file = dep.path("libc/start.c"), .flags = sdk_flags });
+        // What the root reaches the C library's names through.
+        const crt = b.createModule(.{
+            .root_source_file = dep.path("libc/crt.zig"),
+            .target = target,
+            .optimize = program.optimize,
+            .single_threaded = true,
+            .unwind_tables = .none,
+            .code_model = code_model,
+            .red_zone = red_zone,
+            .pic = pic,
+        });
+        crt.addImport("sdk", dep.module("sdk"));
+        own.addImport("crt", crt);
+    }
     const artifact_name = b.dupe(program.name);
     for (artifact_name) |*char| if (char.* == '.' or char.* == '-') {
         char.* = '_';
@@ -429,4 +567,66 @@ pub fn addProgram(b: *std.Build, dep: *std.Build.Dependency, program: Program) s
     const convert = b.addRunArtifact(dep.artifact("elf2seg"));
     convert.addArtifactArg(exe);
     return convert.addOutputFileArg(b.fmt("{s}.seg", .{program.name}));
+}
+
+/// What `poweros-cc` links every C program with (`libpoweros_c.a`): the
+/// SDK's start and the C names of libc.library, built for `chip` as
+/// `addLoadFile` builds them into a C program of the tree's - the same
+/// roots, the same code model, the same C of the SDK's own. Keep the two
+/// alike.
+fn addCStart(b: *std.Build, sdk: *std.Build.Module, chip: Chip) *std.Build.Step.Compile {
+    const target = b.resolveTargetQuery(programTargetQuery(chip));
+    const optimize: std.builtin.OptimizeMode = .ReleaseSafe;
+    const code_model: std.builtin.CodeModel = switch (chip) {
+        .rv64sbi => .medany,
+        else => .small,
+    };
+    const red_zone: ?bool = if (chip == .x64uefi) false else null;
+    const pic: ?bool = if (chip == .x64uefi) true else null;
+    const own = b.createModule(.{
+        .root_source_file = b.path("libc/start.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    own.addImport("sdk", sdk);
+    const module = b.createModule(.{
+        .root_source_file = b.path("program.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    module.addImport("sdk", sdk);
+    module.addImport("program", own);
+    module.sanitize_c = .off;
+    module.stack_protector = false;
+    module.addIncludePath(b.path("include"));
+    const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ cFlags(chip), &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
+    module.addCSourceFile(.{ .file = b.path("libc/variadic.c"), .flags = sdk_flags });
+    module.addCSourceFile(.{ .file = b.path("libc/start.c"), .flags = sdk_flags });
+    const crt = b.createModule(.{
+        .root_source_file = b.path("libc/crt.zig"),
+        .target = target,
+        .optimize = optimize,
+        .single_threaded = true,
+        .unwind_tables = .none,
+        .code_model = code_model,
+        .red_zone = red_zone,
+        .pic = pic,
+    });
+    crt.addImport("sdk", sdk);
+    own.addImport("crt", crt);
+    const library = b.addLibrary(.{ .linkage = .static, .name = "poweros_c", .root_module = module });
+    // A section for each function, so the linker keeps of the C names
+    // only the ones a program calls.
+    library.link_function_sections = true;
+    return library;
 }

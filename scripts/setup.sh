@@ -3,8 +3,9 @@
 # Set up a fresh checkout in one go: the Zig toolchain and everything
 # the boards' disks carry from outside the tree - the fonts, the icons,
 # the emoji's names, the root certificates and the firmware the drivers
-# load. Each step is a script of its own under scripts/, which pins and
-# checks what it fetches into toolchain/.
+# load -, with what a Raspberry Pi's package carries in boot/. Each step
+# is a script of its own under scripts/, which pins and checks what it
+# fetches into toolchain/.
 #
 #   scripts/setup.sh                  the toolchain and the disks' files
 #   scripts/setup.sh fonts icons      the steps named
@@ -47,6 +48,7 @@ certs	disk	scripts/fetch-certs.sh	toolchain/certs	sh scripts/fetch-certs.sh	the 
 wifi	disk	scripts/fetch-wifi.sh	toolchain/espressif-wifi	sh scripts/fetch-wifi.sh	the ESP32-S3 radio's vendor libraries
 aic8800	disk	scripts/fetch-aic8800.sh	toolchain/aic8800	sh scripts/fetch-aic8800.sh	the AIC8800 USB Wi-Fi stick's firmware
 cyw43455	disk	scripts/fetch-cyw43455.sh	toolchain/cyw43455	sh scripts/fetch-cyw43455.sh	the Raspberry Pis' Wi-Fi and Bluetooth firmware
+rpi-boot	disk	scripts/fetch-rpi-boot.sh	toolchain/rpi4b-boot	sh scripts/fetch-rpi-boot.sh	the Raspberry Pis' device trees and VideoCore firmware (their packages' boot/)
 mt7922	disk	scripts/fetch-mt7922.sh	toolchain/mt7922	sh scripts/fetch-mt7922.sh	the MT7922's Wi-Fi and Bluetooth firmware
 vpu	disk	scripts/fetch-vpu.sh	toolchain/wave511	sh scripts/fetch-vpu.sh	the JH7110's video decoder firmware
 amdgpu	disk	scripts/fetch-amdgpu.sh	toolchain/amdgpu	sh scripts/fetch-amdgpu.sh	the AMD graphics firmware

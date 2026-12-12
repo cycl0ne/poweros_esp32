@@ -603,7 +603,10 @@ for (rdargs.multi(argv[0])) |name| {
 
 The shell hands a command the rest of its line as the first bytes of
 `Input()`, and ReadArgs reads it from there; `GetArgStr()` is the line
-itself. A lone `?` prints the template and reads the line again. With
+itself. A command that cuts its arguments from the line itself, as a C
+program's `argv` is cut, calls `DropArgStr(Input())` so that it does not
+read them a second time as its input. A lone `?` prints the template and
+reads the line again. With
 `FROM/M,TO/A` the last word fills `TO` when no `TO` keyword came, so
 `Copy a b RAM:` reads as it looks. To parse text of its own, a program
 passes an `RDArgs` from `AllocDosObject(DOS_RDARGS)` with the text in

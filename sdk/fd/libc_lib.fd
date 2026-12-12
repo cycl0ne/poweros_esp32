@@ -1,0 +1,957 @@
+// SPDX-License-Identifier: MIT
+//! libc.library's functions: the C library's calls and POSIX's on what
+//! PowerOS has - memory from a pool of the opener's own, strings,
+//! numbers, mathematics, time, streams and descriptors on dos's files,
+//! sockets on bsdsocket.library (sdk.libc). Open it with
+//! OpenLibrary("libc.library", 1): each opener gets a base of its own,
+//! with its own errno, heap, streams and descriptors, which closing
+//! gives back. A C program does not call these itself: the SDK's start
+//! opens the library and its stubs make each call under its C name
+//! (sdk/libc). On the 64-bit machines alone. The functions of 1.0 to
+//! 1.3 stand by area - the folder a call's file is in -, sorted so with
+//! 1.3; a call that came later is at the end, under its version, so
+//! that every call keeps its slot.
+##include libs/libc/libc as libc
+##basetype LibCBase
+##name libc.library
+##bias 4
+##public
+// The opener's context
+/// Where the opener's errno is: the same address for as long as the library is open.
+*c_int libc_errno()
+/// The opener's standard input (0), output (1) or error stream (2); null for another number.
+?*libc.FILE libc_stream(c_int which)
+/// An argument line made into argv, the program's name first, a null after the last; `count` is told how many. Null when there is no memory.
+?[*]?[*:0]u8 libc_arguments([*]const u8 line, usize length, *c_int count)
+// Leaving
+/// A function to be called when the program ends through exit; 0, or not 0 when 32 are kept already.
+c_int atexit(libc.ExitFn handler)
+/// Every function atexit was handed called, the last first, and forgotten.
+void libc_exit_handlers()
+/// A line written to the standard error stream, the program's name and a colon in front of it.
+void libc_complain([*:0]const u8 text)
+/// A failed assertion written to the standard error stream: the file, the line, the function and the expression.
+void libc_assertion([*:0]const u8 expression, [*:0]const u8 file, c_uint line, ?[*:0]const u8 function)
+// Leaving quickly (1.1)
+/// A function to be called when the program ends through quick_exit; 0, or not 0 when 32 are kept already.
+c_int at_quick_exit(libc.ExitFn handler)
+/// Every function at_quick_exit was handed called, the last first, and forgotten.
+void libc_quick_exit_handlers()
+// Memory
+/// `size` bytes from the opener's heap, aligned for anything; null, errno ENOMEM, when there are none.
+?*anyopaque malloc(usize size)
+/// `count` items of `size` bytes, cleared; null, errno ENOMEM, when there is no memory or the product does not fit.
+?*anyopaque calloc(usize count, usize size)
+/// A block made `size` bytes long, moved where it must be; null, the block as it was, when there is no memory.
+?*anyopaque realloc(?*anyopaque block, usize size)
+/// A block of malloc, calloc or realloc given back. Null does nothing.
+void free(?*anyopaque block)
+// Blocks at an alignment (1.1)
+/// `size` bytes from the opener's heap at an address that is a multiple of `alignment`, a power of two; null with errno EINVAL or ENOMEM.
+?*anyopaque aligned_alloc(usize alignment, usize size)
+/// `size` bytes from the opener's heap at a multiple of `alignment` into `block`; 0, or EINVAL or ENOMEM as the answer.
+c_int posix_memalign(*?*anyopaque block, usize alignment, usize size)
+// Strings
+/// The first byte equal to `byte` among `length` bytes; null for none.
+?*anyopaque memchr(?*const anyopaque block, c_int byte, usize length)
+/// `length` bytes of two blocks compared as unsigned bytes: below 0, 0 or above.
+c_int memcmp(?*const anyopaque a, ?*const anyopaque b, usize length)
+/// How many bytes a string has before its NUL.
+usize strlen([*:0]const u8 text)
+/// How many bytes a string has before its NUL, `most` at most.
+usize strnlen([*]const u8 text, usize most)
+/// A string copied with its NUL; `to`.
+[*:0]u8 strcpy([*]u8 to, [*:0]const u8 from)
+/// At most `count` bytes of a string copied, the rest of `count` filled with NULs; `to`. No NUL when the string is longer.
+[*]u8 strncpy([*]u8 to, [*:0]const u8 from, usize count)
+/// A string added to the end of another; `to`.
+[*:0]u8 strcat([*:0]u8 to, [*:0]const u8 from)
+/// At most `count` bytes of a string added to the end of another, and a NUL; `to`.
+[*:0]u8 strncat([*:0]u8 to, [*]const u8 from, usize count)
+/// Two strings compared as unsigned bytes: below 0, 0 or above.
+c_int strcmp([*:0]const u8 a, [*:0]const u8 b)
+/// At most `count` bytes of two strings compared as unsigned bytes.
+c_int strncmp([*]const u8 a, [*]const u8 b, usize count)
+/// The first `byte` in a string, its NUL counted; null for none.
+?[*:0]u8 strchr([*:0]const u8 text, c_int byte)
+/// The last `byte` in a string, its NUL counted; null for none.
+?[*:0]u8 strrchr([*:0]const u8 text, c_int byte)
+/// The first place `part` stands in a string; null for none, the string itself for an empty part.
+?[*:0]u8 strstr([*:0]const u8 text, [*:0]const u8 part)
+/// How many bytes at the start of a string are all in `set`.
+usize strspn([*:0]const u8 text, [*:0]const u8 set)
+/// How many bytes at the start of a string are none of `set`.
+usize strcspn([*:0]const u8 text, [*:0]const u8 set)
+/// The first byte of a string that is in `set`; null for none.
+?[*:0]u8 strpbrk([*:0]const u8 text, [*:0]const u8 set)
+/// The next token of a string cut at `separators`, the place kept in `state`; null when there are no more.
+?[*:0]u8 strtok_r(?[*:0]u8 text, [*:0]const u8 separators, *?[*:0]u8 state)
+/// A copy of a string on the opener's heap, to be freed; null, errno ENOMEM, when there is no memory.
+?[*:0]u8 strdup([*:0]const u8 text)
+/// What an errno value means, in English: a text of the library's own.
+[*:0]const u8 strerror(c_int code)
+// Strings with a state
+/// The next token of a string cut at `separators`, the place kept in the opener's base; null when there are no more.
+?[*:0]u8 strtok(?[*:0]u8 text, [*:0]const u8 separators)
+/// A string made into one that strcmp orders as strcoll orders the first: a copy, at most `count` bytes with the NUL; the length the whole has.
+usize strxfrm(?[*]u8 to, [*:0]const u8 from, usize count)
+// Strings, further (1.1)
+/// Two strings compared with ASCII's capitals taken as small letters: below 0, 0 or above.
+c_int strcasecmp([*:0]const u8 a, [*:0]const u8 b)
+/// At most `count` bytes of two strings compared with ASCII's capitals taken as small letters.
+c_int strncasecmp([*]const u8 a, [*]const u8 b, usize count)
+/// A copy of at most `most` bytes of a string on the opener's heap, with a NUL, to be freed; null, errno ENOMEM, when there is no memory.
+?[*:0]u8 strndup([*]const u8 text, usize most)
+/// A string copied with its NUL; where the NUL stands in `to`.
+[*:0]u8 stpcpy([*]u8 to, [*:0]const u8 from)
+/// At most `count` bytes of a string copied, the rest of `count` filled with NULs; where the first NUL stands in `to`, or `to` + `count`.
+[*]u8 stpncpy([*]u8 to, [*:0]const u8 from, usize count)
+/// Bytes copied up to and with the first `byte`, `length` at most; the place behind that byte in `to`, or null when it was not among them.
+?*anyopaque memccpy(?*anyopaque to, ?*const anyopaque from, c_int byte, usize length)
+/// The first place the bytes of `part` stand in a block; null for none, the block itself for an empty part.
+?*anyopaque memmem(?*const anyopaque block, usize length, ?*const anyopaque part, usize part_length)
+/// The first place `part` stands in a string, ASCII's capitals taken as small letters; null for none, the string itself for an empty part.
+?[*:0]u8 strcasestr([*:0]const u8 text, [*:0]const u8 part)
+/// The next field of a string cut at the first of `separators`, `text` moved behind it; null when `text` holds null.
+?[*:0]u8 strsep(*?[*:0]u8 text, [*:0]const u8 separators)
+/// A string copied into `size` bytes, cut to fit and always with a NUL; the length of the string.
+usize strlcpy(?[*]u8 to, [*:0]const u8 from, usize size)
+/// A string added to the one in a buffer of `size` bytes, cut to fit and with a NUL; the length the whole would have.
+usize strlcat([*]u8 to, [*:0]const u8 from, usize size)
+/// What an errno value means, copied into `buffer`; 0, EINVAL for a number that is no errno value, ERANGE when the text was cut.
+c_int strerror_r(c_int code, [*]u8 buffer, usize size)
+/// `length` bytes set to 0.
+void bzero(?*anyopaque block, usize length)
+/// `length` bytes copied from `from` to `to`, which may overlap.
+void bcopy(?*const anyopaque from, ?*anyopaque to, usize length)
+/// Whether `length` bytes of two blocks differ: 0 when they are the same.
+c_int bcmp(?*const anyopaque a, ?*const anyopaque b, usize length)
+/// The place of the lowest bit set in a number, counted from 1; 0 for 0.
+c_int ffs(c_int number)
+// Characters
+/// Whether a character is a letter or a digit of ASCII.
+c_int isalnum(c_int character)
+/// Whether a character is a letter of ASCII.
+c_int isalpha(c_int character)
+/// Whether a character is a space or a tab.
+c_int isblank(c_int character)
+/// Whether a character is a control character of ASCII.
+c_int iscntrl(c_int character)
+/// Whether a character is a decimal digit.
+c_int isdigit(c_int character)
+/// Whether a character is printed and is not the space.
+c_int isgraph(c_int character)
+/// Whether a character is a small letter of ASCII.
+c_int islower(c_int character)
+/// Whether a character is printed, the space among them.
+c_int isprint(c_int character)
+/// Whether a character is printed and is neither a letter, a digit nor the space.
+c_int ispunct(c_int character)
+/// Whether a character is white space: the space, a tab, a line feed, a vertical tab, a form feed or a carriage return.
+c_int isspace(c_int character)
+/// Whether a character is a capital letter of ASCII.
+c_int isupper(c_int character)
+/// Whether a character is a hexadecimal digit.
+c_int isxdigit(c_int character)
+/// A capital letter of ASCII as its small one; any other character as it is.
+c_int tolower(c_int character)
+/// A small letter of ASCII as its capital; any other character as it is.
+c_int toupper(c_int character)
+// Numbers and tables
+/// A whole number read from a string in base `radix` (0: by its prefix); `end` is told where it stopped. Out of range: the nearest limit, errno ERANGE.
+c_long strtol([*:0]const u8 text, ?*?[*:0]u8 end, c_int radix)
+/// An unsigned whole number read from a string in base `radix` (0: by its prefix); `end` is told where it stopped.
+c_ulong strtoul([*:0]const u8 text, ?*?[*:0]u8 end, c_int radix)
+/// A number read from a string to the double nearest it; `end` is told where it stopped.
+f64 strtod([*:0]const u8 text, ?*?[*:0]u8 end)
+/// `count` items of `size` bytes sorted in place by `compare`.
+void qsort(?*anyopaque items, usize count, usize size, libc.CompareFn compare)
+/// The item equal to `key` among `count` sorted items, by `compare`; null for none.
+?*anyopaque bsearch(*const anyopaque key, ?*const anyopaque items, usize count, usize size, libc.CompareFn compare)
+/// The next number of the opener's sequence, from 0 to RAND_MAX.
+c_int rand()
+/// The opener's sequence begun anew from `seed`.
+void srand(c_uint seed)
+/// A variable's value, the process's own or ENV:'s; null for none. The text is the opener's until the library is closed.
+?[*:0]u8 getenv([*:0]const u8 name)
+// Whole numbers and short ways
+/// A number without its sign.
+c_int abs(c_int number)
+/// A long number without its sign.
+c_long labs(c_long number)
+/// A division's quotient, cut towards zero, and its remainder.
+libc.div_t div(c_int numerator, c_int denominator)
+/// A long division's quotient, cut towards zero, and its remainder.
+libc.ldiv_t ldiv(c_long numerator, c_long denominator)
+/// A whole number read from a string in base 10, as strtol reads it; no word of an error.
+c_int atoi([*:0]const u8 text)
+/// A long whole number read from a string in base 10, as strtol reads it; no word of an error.
+c_long atol([*:0]const u8 text)
+/// A number read from a string, as strtod reads it; no word of where it stopped.
+f64 atof([*:0]const u8 text)
+/// A number read from a string to the float nearest it; `end` is told where it stopped.
+f32 strtof([*:0]const u8 text, ?*?[*:0]u8 end)
+/// A number read from a string as strtod reads it, answered as a long double.
+c_longdouble strtold([*:0]const u8 text, ?*?[*:0]u8 end)
+// The environment and commands (1.1)
+/// A command line run by a shell, and waited for; its return code, -1 with errno when no shell could be started. Null asks whether there is a shell: not 0.
+c_int system(?[*:0]const u8 command)
+/// A variable of the process set to a value, or left alone when it is there and `overwrite` is 0; 0, or -1 with errno.
+c_int setenv([*:0]const u8 name, [*:0]const u8 value, c_int overwrite)
+/// A variable taken out of the program's environment; 0, or -1 with errno.
+c_int unsetenv([*:0]const u8 name)
+/// A variable set from a text of the form `name=value`, or taken away by a name alone; 0, or -1 with errno.
+c_int putenv([*:0]u8 text)
+// Streams
+/// A file opened as a stream, by a mode of "r", "w" or "a", with "+" and "b"; null, errno saying why.
+?*libc.FILE fopen([*:0]const u8 name, [*:0]const u8 mode)
+/// A stream written out and closed; 0, or EOF when the last write failed.
+c_int fclose(?*libc.FILE stream)
+/// What a stream holds written out; null: every stream of the opener. 0, or EOF with errno.
+c_int fflush(?*libc.FILE stream)
+/// Up to `count` items of `size` bytes read; how many whole items were.
+usize fread(?*anyopaque items, usize size, usize count, *libc.FILE stream)
+/// `count` items of `size` bytes written; how many whole items were.
+usize fwrite(?*const anyopaque items, usize size, usize count, *libc.FILE stream)
+/// The next byte of a stream, or EOF at its end or on an error.
+c_int fgetc(*libc.FILE stream)
+/// A line read into `buffer`, at most `size` - 1 bytes, its newline kept; null at the end before any byte.
+?[*:0]u8 fgets([*]u8 buffer, c_int size, *libc.FILE stream)
+/// A byte written; the byte, or EOF on an error.
+c_int fputc(c_int byte, *libc.FILE stream)
+/// A string written without its NUL; 0 or above, or EOF on an error.
+c_int fputs([*:0]const u8 text, *libc.FILE stream)
+/// A byte pushed back to be read next; the byte, or EOF when it cannot be.
+c_int ungetc(c_int byte, *libc.FILE stream)
+/// The place in a stream set, from its start (SEEK_SET), the place it is at (SEEK_CUR) or its end (SEEK_END); 0, or -1 with errno.
+c_int fseek(*libc.FILE stream, c_long offset, c_int whence)
+/// The place in a stream, in bytes from its start; -1 with errno when it has none.
+c_long ftell(*libc.FILE stream)
+/// Whether a read came to the stream's end.
+c_int feof(*libc.FILE stream)
+/// Whether a read or a write of the stream failed.
+c_int ferror(*libc.FILE stream)
+/// The stream's end and error marks cleared.
+void clearerr(*libc.FILE stream)
+/// How a stream is buffered (_IOFBF, _IOLBF, _IONBF) and with what buffer; 0, or not 0 when it cannot be.
+c_int setvbuf(*libc.FILE stream, ?[*]u8 buffer, c_int mode, usize size)
+/// A file deleted; 0, or -1 with errno.
+c_int remove([*:0]const u8 name)
+/// A file given another name; 0, or -1 with errno.
+c_int rename([*:0]const u8 from, [*:0]const u8 to)
+/// Text made by a printf format and written to a stream, each argument asked of `arguments`; the bytes written, or below 0 on an error.
+c_int libc_print_stream(*libc.FILE stream, [*:0]const u8 format, *libc.Arguments arguments)
+/// Text made by a printf format into `buffer`, cut to `size` with a NUL, each argument asked of `arguments`; the bytes the whole text has.
+c_int libc_print_buffer(?[*]u8 buffer, usize size, [*:0]const u8 format, *libc.Arguments arguments)
+// The standard streams by name
+/// A string and a newline written to the standard output; 0 or above, or EOF on an error.
+c_int puts([*:0]const u8 text)
+/// A byte written to the standard output; the byte, or EOF on an error.
+c_int putchar(c_int byte)
+/// The next byte of the standard input, or EOF at its end or on an error.
+c_int getchar()
+/// A stream set back to its start, its error mark cleared.
+void rewind(*libc.FILE stream)
+/// What errno means written to the standard error stream, `text` and a colon in front where there is one.
+void perror(?[*:0]const u8 text)
+// Streams, further (1.1)
+/// A stream closed and opened again on another file, or with a null name on its own, by a mode as fopen's; the stream, or null with errno, the stream closed.
+?*libc.FILE freopen(?[*:0]const u8 name, [*:0]const u8 mode, *libc.FILE stream)
+/// A new file in T: opened for reading and writing, deleted when its stream is closed; null with errno.
+?*libc.FILE tmpfile()
+/// A name in T: that no file has, written into `buffer` (L_tmpnam bytes) or into the opener's own; null when none was found.
+?[*:0]u8 tmpnam(?[*]u8 buffer)
+/// A stream buffered in `buffer` (BUFSIZ bytes), or not at all for null.
+void setbuf(*libc.FILE stream, ?[*]u8 buffer)
+/// The place a stream is at noted in `place`, for fsetpos; 0, or -1 with errno.
+c_int fgetpos(*libc.FILE stream, *libc.fpos_t place)
+/// A stream moved to a place fgetpos noted; 0, or -1 with errno.
+c_int fsetpos(*libc.FILE stream, *const libc.fpos_t place)
+/// A stream taken for the calling task alone: nothing here, where one opener's streams are one task's.
+void flockfile(*libc.FILE stream)
+/// A stream taken for the calling task if no other has it: always 0 here.
+c_int ftrylockfile(*libc.FILE stream)
+/// A stream given up again after flockfile: nothing here.
+void funlockfile(*libc.FILE stream)
+// Reading by a format: the scanf family (1.1)
+/// A string read by a scanf format, each item stored where the next of `arguments` points; how many were stored, or EOF when the string ended before the first.
+c_int libc_scan_buffer([*:0]const u8 text, [*:0]const u8 format, *libc.Arguments arguments)
+/// A stream read by a scanf format, each item stored where the next of `arguments` points; how many were stored, or EOF when the stream ended or failed before the first.
+c_int libc_scan_stream(*libc.FILE stream, [*:0]const u8 format, *libc.Arguments arguments)
+// Mathematics
+/// The angle whose cosine is `x`, from 0 to pi; a NaN, errno EDOM, for an `x` beyond -1 to 1.
+f64 acos(f64 x)
+/// `acos` for a float: computed in double precision and rounded once.
+f32 acosf(f32 x)
+/// `acos` for a long double, at the precision of a double.
+c_longdouble acosl(c_longdouble x)
+/// The angle whose sine is `x`, from -pi/2 to pi/2; a NaN, errno EDOM, for an `x` beyond -1 to 1.
+f64 asin(f64 x)
+/// `asin` for a float: computed in double precision and rounded once.
+f32 asinf(f32 x)
+/// `asin` for a long double, at the precision of a double.
+c_longdouble asinl(c_longdouble x)
+/// The angle whose tangent is `x`, from -pi/2 to pi/2.
+f64 atan(f64 x)
+/// `atan` for a float: computed in double precision and rounded once.
+f32 atanf(f32 x)
+/// `atan` for a long double, at the precision of a double.
+c_longdouble atanl(c_longdouble x)
+/// The angle of the point (`x`, `y`) seen from the origin, from -pi to pi: the angle whose tangent is `y` / `x`, in the quadrant the two signs name.
+f64 atan2(f64 y, f64 x)
+/// `atan2` for a float: computed in double precision and rounded once.
+f32 atan2f(f32 y, f32 x)
+/// `atan2` for a long double, at the precision of a double.
+c_longdouble atan2l(c_longdouble y, c_longdouble x)
+/// The cosine of an angle in radians; a NaN, errno EDOM, for an infinity.
+f64 cos(f64 x)
+/// `cos` for a float: computed in double precision and rounded once.
+f32 cosf(f32 x)
+/// `cos` for a long double, at the precision of a double.
+c_longdouble cosl(c_longdouble x)
+/// The sine of an angle in radians; a NaN, errno EDOM, for an infinity.
+f64 sin(f64 x)
+/// `sin` for a float: computed in double precision and rounded once.
+f32 sinf(f32 x)
+/// `sin` for a long double, at the precision of a double.
+c_longdouble sinl(c_longdouble x)
+/// The tangent of an angle in radians; a NaN, errno EDOM, for an infinity.
+f64 tan(f64 x)
+/// `tan` for a float: computed in double precision and rounded once.
+f32 tanf(f32 x)
+/// `tan` for a long double, at the precision of a double.
+c_longdouble tanl(c_longdouble x)
+/// The number whose hyperbolic cosine is `x`, 0 or above; a NaN, errno EDOM, for an `x` below 1.
+f64 acosh(f64 x)
+/// `acosh` for a float: computed in double precision and rounded once.
+f32 acoshf(f32 x)
+/// `acosh` for a long double, at the precision of a double.
+c_longdouble acoshl(c_longdouble x)
+/// The number whose hyperbolic sine is `x`.
+f64 asinh(f64 x)
+/// `asinh` for a float: computed in double precision and rounded once.
+f32 asinhf(f32 x)
+/// `asinh` for a long double, at the precision of a double.
+c_longdouble asinhl(c_longdouble x)
+/// The number whose hyperbolic tangent is `x`; a NaN, errno EDOM, for an `x` beyond -1 to 1, an infinity, errno ERANGE, for -1 and 1.
+f64 atanh(f64 x)
+/// `atanh` for a float: computed in double precision and rounded once.
+f32 atanhf(f32 x)
+/// `atanh` for a long double, at the precision of a double.
+c_longdouble atanhl(c_longdouble x)
+/// The hyperbolic cosine of `x`, (e^x + e^-x) / 2; an infinity, errno ERANGE, when it is too large for the type.
+f64 cosh(f64 x)
+/// `cosh` for a float: computed in double precision and rounded once.
+f32 coshf(f32 x)
+/// `cosh` for a long double, at the precision of a double.
+c_longdouble coshl(c_longdouble x)
+/// The hyperbolic sine of `x`, (e^x - e^-x) / 2; an infinity, errno ERANGE, when it is too large for the type.
+f64 sinh(f64 x)
+/// `sinh` for a float: computed in double precision and rounded once.
+f32 sinhf(f32 x)
+/// `sinh` for a long double, at the precision of a double.
+c_longdouble sinhl(c_longdouble x)
+/// The hyperbolic tangent of `x`, sinh(x) / cosh(x), between -1 and 1.
+f64 tanh(f64 x)
+/// `tanh` for a float: computed in double precision and rounded once.
+f32 tanhf(f32 x)
+/// `tanh` for a long double, at the precision of a double.
+c_longdouble tanhl(c_longdouble x)
+/// e to the power `x`; an infinity, or a 0 for a power too small, with errno ERANGE when the type cannot hold it.
+f64 exp(f64 x)
+/// `exp` for a float: computed in double precision and rounded once.
+f32 expf(f32 x)
+/// `exp` for a long double, at the precision of a double.
+c_longdouble expl(c_longdouble x)
+/// 2 to the power `x`; an infinity, or a 0 for a power too small, with errno ERANGE when the type cannot hold it.
+f64 exp2(f64 x)
+/// `exp2` for a float: computed in double precision and rounded once.
+f32 exp2f(f32 x)
+/// `exp2` for a long double, at the precision of a double.
+c_longdouble exp2l(c_longdouble x)
+/// e to the power `x`, less 1, without the loss of `exp(x) - 1` near 0; an infinity, errno ERANGE, when it is too large for the type.
+f64 expm1(f64 x)
+/// `expm1` for a float: computed in double precision and rounded once.
+f32 expm1f(f32 x)
+/// `expm1` for a long double, at the precision of a double.
+c_longdouble expm1l(c_longdouble x)
+/// A number as a mantissa from 0.5 up to 1 and a power of two, `x` = mantissa * 2^`exponent`; the mantissa.
+f64 frexp(f64 x, *c_int exponent)
+/// `frexp` for a float.
+f32 frexpf(f32 x, *c_int exponent)
+/// `frexp` for a long double, at the precision of a double.
+c_longdouble frexpl(c_longdouble x, *c_int exponent)
+/// A number's exponent of two as an int: FP_ILOGB0, INT_MAX or FP_ILOGBNAN, with errno EDOM, for 0, an infinity or a NaN.
+c_int ilogb(f64 x)
+/// `ilogb` for a float.
+c_int ilogbf(f32 x)
+/// `ilogb` for a long double, at the precision of a double.
+c_int ilogbl(c_longdouble x)
+/// The natural logarithm of `x`; a NaN, errno EDOM, below 0, minus infinity, errno ERANGE, for 0.
+f64 log(f64 x)
+/// `log` for a float: computed in double precision and rounded once.
+f32 logf(f32 x)
+/// `log` for a long double, at the precision of a double.
+c_longdouble logl(c_longdouble x)
+/// The logarithm of `x` to base 10; a NaN, errno EDOM, below 0, minus infinity, errno ERANGE, for 0.
+f64 log10(f64 x)
+/// `log10` for a float: computed in double precision and rounded once.
+f32 log10f(f32 x)
+/// `log10` for a long double, at the precision of a double.
+c_longdouble log10l(c_longdouble x)
+/// The logarithm of `x` to base 2; a NaN, errno EDOM, below 0, minus infinity, errno ERANGE, for 0.
+f64 log2(f64 x)
+/// `log2` for a float: computed in double precision and rounded once.
+f32 log2f(f32 x)
+/// `log2` for a long double, at the precision of a double.
+c_longdouble log2l(c_longdouble x)
+/// The natural logarithm of 1 + `x`, without the loss of `log(1 + x)` near 0; a NaN, errno EDOM, below -1, minus infinity, errno ERANGE, for -1.
+f64 log1p(f64 x)
+/// `log1p` for a float: computed in double precision and rounded once.
+f32 log1pf(f32 x)
+/// `log1p` for a long double, at the precision of a double.
+c_longdouble log1pl(c_longdouble x)
+/// A number's exponent of two as a floating-point number; minus infinity, errno ERANGE, for 0.
+f64 logb(f64 x)
+/// `logb` for a float.
+f32 logbf(f32 x)
+/// `logb` for a long double, at the precision of a double.
+c_longdouble logbl(c_longdouble x)
+/// A number's fraction, its whole part stored through `whole`; both have the sign of `x`.
+f64 modf(f64 x, *f64 whole)
+/// `modf` for a float.
+f32 modff(f32 x, *f32 whole)
+/// `modf` for a long double, at the precision of a double.
+c_longdouble modfl(c_longdouble x, *c_longdouble whole)
+/// `x` times 2 to the power `n`, exactly unless the type cannot hold it: then an infinity or a 0, errno ERANGE.
+f64 scalbn(f64 x, c_int n)
+/// `scalbn` for a float.
+f32 scalbnf(f32 x, c_int n)
+/// `scalbn` for a long double, at the precision of a double.
+c_longdouble scalbnl(c_longdouble x, c_int n)
+/// `x` times 2 to the power `n`, a long: exactly unless the type cannot hold it, then an infinity or a 0, errno ERANGE.
+f64 scalbln(f64 x, c_long n)
+/// `scalbln` for a float.
+f32 scalblnf(f32 x, c_long n)
+/// `scalbln` for a long double, at the precision of a double.
+c_longdouble scalblnl(c_longdouble x, c_long n)
+/// The square root of `x`, correctly rounded; a NaN, errno EDOM, below 0.
+f64 sqrt(f64 x)
+/// `sqrt` for a float.
+f32 sqrtf(f32 x)
+/// `sqrt` for a long double, at the precision of a double.
+c_longdouble sqrtl(c_longdouble x)
+/// The cube root of `x`, with its sign.
+f64 cbrt(f64 x)
+/// `cbrt` for a float: computed in double precision and rounded once.
+f32 cbrtf(f32 x)
+/// `cbrt` for a long double, at the precision of a double.
+c_longdouble cbrtl(c_longdouble x)
+/// `x` without its sign.
+f64 fabs(f64 x)
+/// `fabs` for a float.
+f32 fabsf(f32 x)
+/// `fabs` for a long double, at the precision of a double.
+c_longdouble fabsl(c_longdouble x)
+/// The square root of `x`*`x` + `y`*`y`, without the squares overflowing; an infinity, errno ERANGE, when the root itself is too large.
+f64 hypot(f64 x, f64 y)
+/// `hypot` for a float: computed in double precision and rounded once.
+f32 hypotf(f32 x, f32 y)
+/// `hypot` for a long double, at the precision of a double.
+c_longdouble hypotl(c_longdouble x, c_longdouble y)
+/// `x` to the power `y`; a NaN, errno EDOM, for a negative `x` with a `y` that is not whole; an infinity or a 0, errno ERANGE, when the type cannot hold the answer or `x` is 0 and `y` negative.
+f64 pow(f64 x, f64 y)
+/// `pow` for a float: computed in double precision and rounded once.
+f32 powf(f32 x, f32 y)
+/// `pow` for a long double, at the precision of a double.
+c_longdouble powl(c_longdouble x, c_longdouble y)
+/// The error function of `x`: 2/sqrt(pi) times the integral of e^(-t*t) from 0 to `x`, between -1 and 1.
+f64 erf(f64 x)
+/// `erf` for a float: computed in double precision and rounded once.
+f32 erff(f32 x)
+/// `erf` for a long double, at the precision of a double.
+c_longdouble erfl(c_longdouble x)
+/// 1 - erf(`x`), without the loss of that subtraction for a large `x`, from 0 to 2; 0, errno ERANGE, when it is too small for the type.
+f64 erfc(f64 x)
+/// `erfc` for a float: computed in double precision and rounded once.
+f32 erfcf(f32 x)
+/// `erfc` for a long double, at the precision of a double.
+c_longdouble erfcl(c_longdouble x)
+/// The natural logarithm of the absolute value of the gamma function of `x`; +inf, errno ERANGE, for 0 and the negative whole numbers, and when it is too large for the type.
+f64 lgamma(f64 x)
+/// `lgamma` for a float: computed in double precision and rounded once.
+f32 lgammaf(f32 x)
+/// `lgamma` for a long double, at the precision of a double.
+c_longdouble lgammal(c_longdouble x)
+/// The gamma function of `x`, (x - 1)! for a whole `x`; a NaN, errno EDOM, for a negative whole number; an infinity or a 0, errno ERANGE, for 0 and when the type cannot hold the answer.
+f64 tgamma(f64 x)
+/// `tgamma` for a float: computed in double precision and rounded once.
+f32 tgammaf(f32 x)
+/// `tgamma` for a long double, at the precision of a double.
+c_longdouble tgammal(c_longdouble x)
+/// The smallest whole number that is not below `x`.
+f64 ceil(f64 x)
+/// `ceil` for a float.
+f32 ceilf(f32 x)
+/// `ceil` for a long double, at the precision of a double.
+c_longdouble ceill(c_longdouble x)
+/// The largest whole number that is not above `x`.
+f64 floor(f64 x)
+/// `floor` for a float.
+f32 floorf(f32 x)
+/// `floor` for a long double, at the precision of a double.
+c_longdouble floorl(c_longdouble x)
+/// `x` cut to a whole number towards zero.
+f64 trunc(f64 x)
+/// `trunc` for a float.
+f32 truncf(f32 x)
+/// `trunc` for a long double, at the precision of a double.
+c_longdouble truncl(c_longdouble x)
+/// The whole number nearest `x`, a half rounded away from zero.
+f64 round(f64 x)
+/// `round` for a float.
+f32 roundf(f32 x)
+/// `round` for a long double, at the precision of a double.
+c_longdouble roundl(c_longdouble x)
+/// The whole number nearest `x`, a half rounded to the even one.
+f64 rint(f64 x)
+/// `rint` for a float.
+f32 rintf(f32 x)
+/// `rint` for a long double, at the precision of a double.
+c_longdouble rintl(c_longdouble x)
+/// The whole number nearest `x` as a long, a half rounded to the even one; the nearest limit, errno EDOM, when a long cannot hold it, 0 for a NaN.
+c_long lrint(f64 x)
+/// `lrint` for a float.
+c_long lrintf(f32 x)
+/// `lrint` for a long double, at the precision of a double.
+c_long lrintl(c_longdouble x)
+/// The whole number nearest `x` as a long, a half rounded away from zero; the nearest limit, errno EDOM, when a long cannot hold it, 0 for a NaN.
+c_long lround(f64 x)
+/// `lround` for a float.
+c_long lroundf(f32 x)
+/// `lround` for a long double, at the precision of a double.
+c_long lroundl(c_longdouble x)
+/// The remainder of `x` / `y` with the quotient cut towards zero: it has the sign of `x` and is smaller than `y`; a NaN, errno EDOM, for a `y` of 0 or an infinite `x`.
+f64 fmod(f64 x, f64 y)
+/// `fmod` for a float.
+f32 fmodf(f32 x, f32 y)
+/// `fmod` for a long double, at the precision of a double.
+c_longdouble fmodl(c_longdouble x, c_longdouble y)
+/// The remainder of `x` / `y` with the quotient rounded to the nearest whole number: at most half of `y`, of either sign; a NaN, errno EDOM, for a `y` of 0 or an infinite `x`.
+f64 remainder(f64 x, f64 y)
+/// `remainder` for a float.
+f32 remainderf(f32 x, f32 y)
+/// `remainder` for a long double, at the precision of a double.
+c_longdouble remainderl(c_longdouble x, c_longdouble y)
+/// The remainder as `remainder` answers it, and through `quotient` the sign and the low bits of the whole quotient.
+f64 remquo(f64 x, f64 y, *c_int quotient)
+/// `remquo` for a float.
+f32 remquof(f32 x, f32 y, *c_int quotient)
+/// `remquo` for a long double, at the precision of a double.
+c_longdouble remquol(c_longdouble x, c_longdouble y, *c_int quotient)
+/// The magnitude of `x` with the sign of `y`.
+f64 copysign(f64 x, f64 y)
+/// `copysign` for a float.
+f32 copysignf(f32 x, f32 y)
+/// `copysign` for a long double, at the precision of a double.
+c_longdouble copysignl(c_longdouble x, c_longdouble y)
+/// A quiet NaN; `tag` is not read.
+f64 nan([*:0]const u8 tag)
+/// `nan` for a float.
+f32 nanf([*:0]const u8 tag)
+/// `nan` for a long double, at the precision of a double.
+c_longdouble nanl([*:0]const u8 tag)
+/// The number of the type next to `x` on the way to `y`; `y` when they are equal; an infinity, errno ERANGE, past the largest number.
+f64 nextafter(f64 x, f64 y)
+/// `nextafter` for a float.
+f32 nextafterf(f32 x, f32 y)
+/// `nextafter` for a long double, at the precision of a double.
+c_longdouble nextafterl(c_longdouble x, c_longdouble y)
+/// The number of the type next to `x` on the way to the long double `y`; an infinity, errno ERANGE, past the largest number.
+f64 nexttoward(f64 x, c_longdouble y)
+/// `nexttoward` for a float.
+f32 nexttowardf(f32 x, c_longdouble y)
+/// `x` - `y` where `x` is the larger, +0 otherwise; an infinity, errno ERANGE, when the difference is too large for the type.
+f64 fdim(f64 x, f64 y)
+/// `fdim` for a float.
+f32 fdimf(f32 x, f32 y)
+/// `fdim` for a long double, at the precision of a double.
+c_longdouble fdiml(c_longdouble x, c_longdouble y)
+/// The larger of two numbers; the other one when one is a NaN.
+f64 fmax(f64 x, f64 y)
+/// `fmax` for a float.
+f32 fmaxf(f32 x, f32 y)
+/// `fmax` for a long double, at the precision of a double.
+c_longdouble fmaxl(c_longdouble x, c_longdouble y)
+/// The smaller of two numbers; the other one when one is a NaN.
+f64 fmin(f64 x, f64 y)
+/// `fmin` for a float.
+f32 fminf(f32 x, f32 y)
+/// `fmin` for a long double, at the precision of a double.
+c_longdouble fminl(c_longdouble x, c_longdouble y)
+/// `x` * `y` + `z` rounded once, as if the product had every bit; a NaN, errno EDOM, for 0 times an infinity; an infinity, errno ERANGE, when the type cannot hold the sum.
+f64 fma(f64 x, f64 y, f64 z)
+/// `fma` for a float.
+f32 fmaf(f32 x, f32 y, f32 z)
+/// `fma` for a long double, at the precision of a double.
+c_longdouble fmal(c_longdouble x, c_longdouble y, c_longdouble z)
+// Time
+/// The time now in seconds since 1.1.1970, 00:00 UTC; told to `result` too unless it is null.
+libc.time_t time(?*libc.time_t result)
+/// Microseconds since the opener's base was made: the time that passed, not the processor's.
+libc.clock_t clock()
+/// How many seconds `later` is after `earlier`.
+f64 difftime(libc.time_t later, libc.time_t earlier)
+/// The time a `tm` in the local zone names, its fields put right; -1, errno EOVERFLOW, beyond the calendar.
+libc.time_t mktime(*libc.tm fields)
+/// A time as year, month, day and time of day in UTC, in the opener's `tm`; null, errno EOVERFLOW, for a year no int holds.
+?*libc.tm gmtime(*const libc.time_t when)
+/// A time as year, month, day and time of day in the local zone, in the opener's `tm`.
+?*libc.tm localtime(*const libc.time_t when)
+/// `gmtime` into the caller's `tm`.
+?*libc.tm gmtime_r(*const libc.time_t when, *libc.tm result)
+/// `localtime` into the caller's `tm`.
+?*libc.tm localtime_r(*const libc.time_t when, *libc.tm result)
+/// A `tm` as "Thu Jan  1 00:00:00 1970\n", in the opener's text; null, errno EOVERFLOW, when that takes more than 26 bytes.
+?[*:0]u8 asctime(*const libc.tm fields)
+/// A time as `asctime` writes it, in the local zone, in the opener's text.
+?[*:0]u8 ctime(*const libc.time_t when)
+/// `asctime` into the caller's 26 bytes.
+?[*:0]u8 asctime_r(*const libc.tm fields, *[26]u8 text)
+/// `ctime` into the caller's 26 bytes.
+?[*:0]u8 ctime_r(*const libc.time_t when, *[26]u8 text)
+/// A `tm` written as `format` says, every conversion of C99; how many bytes, or 0 when they do not fit in `size`.
+usize strftime([*]u8 text, usize size, [*:0]const u8 format, *const libc.tm fields)
+/// The time a `tm` in UTC names, its fields put right; -1, errno EOVERFLOW, beyond the calendar.
+libc.time_t timegm(*libc.tm fields)
+/// The local zone read again: the variable TZ, else ENV:Sys/timezone, else the system clock's.
+void tzset()
+/// The time now in seconds and nanoseconds since 1.1.1970 UTC; `time_base`, or 0 when it is not TIME_UTC.
+c_int timespec_get(*libc.timespec now, c_int time_base)
+/// CLOCK_REALTIME, the time of day, or CLOCK_MONOTONIC, the time since the machine came up; -1, errno EINVAL, for another clock.
+c_int clock_gettime(libc.clockid_t which, *libc.timespec now)
+/// The smallest step of one of `clock_gettime`'s clocks.
+c_int clock_getres(libc.clockid_t which, ?*libc.timespec step)
+/// Waits the time given; -1, errno EINTR and what was left, when Ctrl-C broke the wait off.
+c_int nanosleep(*const libc.timespec wanted, ?*libc.timespec left)
+/// The time now in seconds and microseconds since 1.1.1970 UTC; `zone` is not looked at.
+c_int gettimeofday(?*libc.timeval now, ?*anyopaque zone)
+/// Where the opener's `tzname`, `timezone` and `daylight` are: the same address for as long as the library is open.
+*libc.TimeZone libc_timezone()
+// The locale
+/// "C" for the names "C", "POSIX" and "" and for a null name, which asks; null for any other: there is one locale.
+?[*:0]const u8 setlocale(c_int category, ?[*:0]const u8 name)
+/// How the "C" locale writes numbers: a decimal point, and nothing about money.
+*const libc.lconv localeconv()
+// Signals
+/// What a signal does from now on: a function's address, SIG_IGN or SIG_DFL. What it did before; SIG_ERR, errno EINVAL, for a number that is no signal.
+libc.SignalHandler signal(c_int number, libc.SignalHandler handler)
+/// A signal now: its handler called, or the default action, which ends the program. 0, or -1 when it could not be raised.
+c_int raise(c_int number)
+/// The function that ends the opener's program, for a signal's default action to end it through; the SDK's start hands it over.
+void libc_way_out(?libc.LeaveFn way)
+// Multibyte characters: UTF-8 (1.1)
+/// How many bytes the multibyte character at `text` takes, `most` looked at; 0 for the NUL, -1 with errno EILSEQ for none. Null asks whether the encoding has states: 0.
+c_int mblen(?[*]const u8 text, usize most)
+/// The multibyte character at `text` made a wide one in `to`, `most` bytes looked at; the bytes it took, 0 for the NUL, -1 with errno EILSEQ for none.
+c_int mbtowc(?*libc.wchar_t to, ?[*]const u8 text, usize most)
+/// A wide character written at `to` as a multibyte one; the bytes written, -1 with errno EILSEQ for a number that is no character. Null asks whether the encoding has states: 0.
+c_int wctomb(?[*]u8 to, libc.wchar_t character)
+/// A multibyte string made a wide one, `count` wide characters at most; how many were stored without the NUL, or (size_t)-1 with errno EILSEQ. A null `to` only counts.
+usize mbstowcs(?[*]libc.wchar_t to, [*:0]const u8 from, usize count)
+/// A wide string made a multibyte one, `count` bytes at most and no character in part; the bytes stored without the NUL, or (size_t)-1 with errno EILSEQ. A null `to` only counts.
+usize wcstombs(?[*]u8 to, [*:0]const libc.wchar_t from, usize count)
+/// The wide character a single byte is, for a byte of ASCII; WEOF for EOF and for any other byte.
+libc.wint_t btowc(c_int byte)
+/// The single byte a wide character is as a multibyte one, for a character of ASCII; EOF for any other.
+c_int wctob(libc.wint_t character)
+/// Whether a conversion state stands between two characters; not 0 for null too.
+c_int mbsinit(?*const libc.mbstate_t state)
+/// How many bytes the next multibyte character takes, gone on from `state`; 0 for the NUL, (size_t)-2 when `most` bytes end inside it, (size_t)-1 with errno EILSEQ for none.
+usize mbrlen(?[*]const u8 text, usize most, ?*libc.mbstate_t state)
+/// The next multibyte character made a wide one in `to`, gone on from `state`; the bytes it took, 0 for the NUL, (size_t)-2 when `most` bytes end inside it, (size_t)-1 with errno EILSEQ for none.
+usize mbrtowc(?*libc.wchar_t to, ?[*]const u8 text, usize most, ?*libc.mbstate_t state)
+/// A wide character written at `to` as a multibyte one; the bytes written, (size_t)-1 with errno EILSEQ for a number that is no character. A null `to` writes the NUL nowhere: 1.
+usize wcrtomb(?[*]u8 to, libc.wchar_t character, ?*libc.mbstate_t state)
+/// A multibyte string made a wide one, `count` wide characters at most, gone on from `state`, and `from` told where it stopped; how many were stored, or (size_t)-1 with errno EILSEQ.
+usize mbsrtowcs(?[*]libc.wchar_t to, *?[*:0]const u8 from, usize count, ?*libc.mbstate_t state)
+/// A wide string made a multibyte one, `count` bytes at most and no character in part, and `from` told where it stopped; the bytes stored, or (size_t)-1 with errno EILSEQ.
+usize wcsrtombs(?[*]u8 to, *?[*:0]const libc.wchar_t from, usize count, ?*libc.mbstate_t state)
+// Wide strings (1.1)
+/// How many wide characters a wide string has before its NUL.
+usize wcslen([*:0]const libc.wchar_t text)
+/// A wide string copied with its NUL; `to`.
+[*:0]libc.wchar_t wcscpy([*]libc.wchar_t to, [*:0]const libc.wchar_t from)
+/// At most `count` wide characters of a wide string copied, the rest of `count` filled with NULs; `to`. No NUL when the string is longer.
+[*]libc.wchar_t wcsncpy([*]libc.wchar_t to, [*:0]const libc.wchar_t from, usize count)
+/// A wide string added to the end of another; `to`.
+[*:0]libc.wchar_t wcscat([*:0]libc.wchar_t to, [*:0]const libc.wchar_t from)
+/// At most `count` wide characters of a wide string added to the end of another, and a NUL; `to`.
+[*:0]libc.wchar_t wcsncat([*:0]libc.wchar_t to, [*]const libc.wchar_t from, usize count)
+/// Two wide strings compared by their code points: below 0, 0 or above.
+c_int wcscmp([*:0]const libc.wchar_t a, [*:0]const libc.wchar_t b)
+/// At most `count` wide characters of two wide strings compared by their code points.
+c_int wcsncmp([*]const libc.wchar_t a, [*]const libc.wchar_t b, usize count)
+/// A wide string made into one that wcscmp orders as wcscoll orders the first: a copy, at most `count` wide characters with the NUL; the length the whole has.
+usize wcsxfrm(?[*]libc.wchar_t to, [*:0]const libc.wchar_t from, usize count)
+/// The first `character` in a wide string, its NUL counted; null for none.
+?[*:0]libc.wchar_t wcschr([*:0]const libc.wchar_t text, libc.wchar_t character)
+/// The last `character` in a wide string, its NUL counted; null for none.
+?[*:0]libc.wchar_t wcsrchr([*:0]const libc.wchar_t text, libc.wchar_t character)
+/// The first place `part` stands in a wide string; null for none, the string itself for an empty part.
+?[*:0]libc.wchar_t wcsstr([*:0]const libc.wchar_t text, [*:0]const libc.wchar_t part)
+/// How many wide characters at the start of a wide string are all in `set`.
+usize wcsspn([*:0]const libc.wchar_t text, [*:0]const libc.wchar_t set)
+/// How many wide characters at the start of a wide string are none of `set`.
+usize wcscspn([*:0]const libc.wchar_t text, [*:0]const libc.wchar_t set)
+/// The first wide character of a wide string that is in `set`; null for none.
+?[*:0]libc.wchar_t wcspbrk([*:0]const libc.wchar_t text, [*:0]const libc.wchar_t set)
+/// The next token of a wide string cut at `separators`, the place kept in `state`; null when there are no more.
+?[*:0]libc.wchar_t wcstok(?[*:0]libc.wchar_t text, [*:0]const libc.wchar_t separators, *?[*:0]libc.wchar_t state)
+/// The first wide character equal to `character` among `count`; null for none.
+?[*]libc.wchar_t wmemchr(?[*]const libc.wchar_t block, libc.wchar_t character, usize count)
+/// `count` wide characters of two blocks compared by their code points: below 0, 0 or above.
+c_int wmemcmp(?[*]const libc.wchar_t a, ?[*]const libc.wchar_t b, usize count)
+/// `count` wide characters copied; `to`. The two must not overlap.
+?[*]libc.wchar_t wmemcpy(?[*]libc.wchar_t to, ?[*]const libc.wchar_t from, usize count)
+/// `count` wide characters copied, also when the two blocks overlap; `to`.
+?[*]libc.wchar_t wmemmove(?[*]libc.wchar_t to, ?[*]const libc.wchar_t from, usize count)
+/// `count` wide characters set to `character`; `block`.
+?[*]libc.wchar_t wmemset(?[*]libc.wchar_t block, libc.wchar_t character, usize count)
+// Numbers read from wide strings (1.1)
+/// A whole number read from a wide string in base `radix`, as strtol reads it; `end` told where it stopped.
+c_long wcstol([*:0]const libc.wchar_t text, ?*?[*:0]libc.wchar_t end, c_int radix)
+/// An unsigned whole number read from a wide string in base `radix`, as strtoul reads it; `end` told where it stopped.
+c_ulong wcstoul([*:0]const libc.wchar_t text, ?*?[*:0]libc.wchar_t end, c_int radix)
+/// A number read from a wide string to the double nearest it, as strtod reads it; `end` told where it stopped.
+f64 wcstod([*:0]const libc.wchar_t text, ?*?[*:0]libc.wchar_t end)
+/// A number read from a wide string to the float nearest it, as strtof reads it; `end` told where it stopped.
+f32 wcstof([*:0]const libc.wchar_t text, ?*?[*:0]libc.wchar_t end)
+/// A number read from a wide string as wcstod reads it, answered as a long double.
+c_longdouble wcstold([*:0]const libc.wchar_t text, ?*?[*:0]libc.wchar_t end)
+// Wide characters on streams (1.1)
+/// The next wide character of a stream, read as UTF-8; WEOF at its end, and with errno EILSEQ for bytes that are no character.
+libc.wint_t fgetwc(*libc.FILE stream)
+/// The next wide character of the standard input, as fgetwc reads it.
+libc.wint_t getwchar()
+/// A wide character written to a stream as UTF-8; the character, or WEOF with errno.
+libc.wint_t fputwc(libc.wchar_t character, *libc.FILE stream)
+/// A wide character written to the standard output, as fputwc writes it.
+libc.wint_t putwchar(libc.wchar_t character)
+/// A line of a stream read as wide characters: at most `size` - 1 of them, up to and with the newline; `buffer`, or null at the end and on an error.
+?[*:0]libc.wchar_t fgetws([*]libc.wchar_t buffer, c_int size, *libc.FILE stream)
+/// A wide string written to a stream as UTF-8, without its NUL; not below 0, or -1 with errno.
+c_int fputws([*:0]const libc.wchar_t text, *libc.FILE stream)
+/// A wide character pushed back onto a stream, to be read next; the character, or WEOF.
+libc.wint_t ungetwc(libc.wint_t character, *libc.FILE stream)
+/// A stream's orientation asked for, and set when it has none: above 0 wide, below 0 bytes, 0 none.
+c_int fwide(*libc.FILE stream, c_int mode)
+// Wide characters' classes and case (1.1)
+/// Whether a wide character is a letter or a digit.
+c_int iswalnum(libc.wint_t character)
+/// Whether a wide character is a letter.
+c_int iswalpha(libc.wint_t character)
+/// Whether a wide character is a space within a line.
+c_int iswblank(libc.wint_t character)
+/// Whether a wide character is a control character.
+c_int iswcntrl(libc.wint_t character)
+/// Whether a wide character is one of the digits 0 to 9.
+c_int iswdigit(libc.wint_t character)
+/// Whether a wide character is a character that is printed and no space.
+c_int iswgraph(libc.wint_t character)
+/// Whether a wide character is a small letter.
+c_int iswlower(libc.wint_t character)
+/// Whether a wide character is a character that is printed.
+c_int iswprint(libc.wint_t character)
+/// Whether a wide character is punctuation or a symbol.
+c_int iswpunct(libc.wint_t character)
+/// Whether a wide character is white space.
+c_int iswspace(libc.wint_t character)
+/// Whether a wide character is a capital letter.
+c_int iswupper(libc.wint_t character)
+/// Whether a wide character is a hexadecimal digit.
+c_int iswxdigit(libc.wint_t character)
+/// A wide character's small letter; the character itself when it has none.
+libc.wint_t towlower(libc.wint_t character)
+/// A wide character's capital; the character itself when it has none.
+libc.wint_t towupper(libc.wint_t character)
+/// The number of a class of wide characters by its name ("alpha", "space" ...), for iswctype; 0 for a name that is none.
+libc.wctype_t wctype([*:0]const u8 name)
+/// Whether a wide character is in a class wctype answered.
+c_int iswctype(libc.wint_t character, libc.wctype_t class)
+/// The number of a mapping of wide characters by its name ("tolower", "toupper"), for towctrans; 0 for a name that is none.
+libc.wctrans_t wctrans([*:0]const u8 name)
+/// A wide character mapped by a mapping wctrans answered.
+libc.wint_t towctrans(libc.wint_t character, libc.wctrans_t mapping)
+// POSIX's files: descriptors (1.2)
+/// Whether the opener's paths are POSIX's (not 0: /Work/dir/file, /tmp, /dev/null) or PowerOS's own (0); what they were.
+c_int libc_posix_paths(c_int on)
+/// What C's open is: a file opened as a descriptor by O_* flags, `mode` the protection of one it makes; the descriptor, or -1 with errno.
+c_int libc_open([*:0]const u8 path, c_int flags, libc.mode_t mode)
+/// A file made or emptied and opened for writing; the descriptor, or -1 with errno.
+c_int creat([*:0]const u8 path, libc.mode_t mode)
+/// A descriptor closed, and what it had open with its last number; 0, or -1 with errno.
+c_int close(c_int fd)
+/// Up to `count` bytes read from a descriptor; how many, 0 at the end, or -1 with errno.
+libc.ssize_t read(c_int fd, ?*anyopaque buffer, usize count)
+/// `count` bytes written to a descriptor; how many, or -1 with errno.
+libc.ssize_t write(c_int fd, ?*const anyopaque buffer, usize count)
+/// A descriptor moved in its file, from the start, where it stands or the end; the place, or -1 with errno.
+libc.off_t lseek(c_int fd, libc.off_t offset, c_int whence)
+/// Up to `count` bytes read at `offset` of a file, the descriptor left where it stands.
+libc.ssize_t pread(c_int fd, ?*anyopaque buffer, usize count, libc.off_t offset)
+/// `count` bytes written at `offset` of a file, the descriptor left where it stands.
+libc.ssize_t pwrite(c_int fd, ?*const anyopaque buffer, usize count, libc.off_t offset)
+/// A second descriptor for what `fd` has open: the lowest free number, or -1 with errno.
+c_int dup(c_int fd)
+/// `to` made a descriptor for what `fd` has open, what it named before closed; `to`, or -1 with errno.
+c_int dup2(c_int fd, c_int to)
+/// What C's fcntl is: a descriptor's flags asked or set, another number for it, record locks; `argument` is an int or a struct flock's address.
+c_int libc_fcntl(c_int fd, c_int command, usize argument)
+/// 1 when a descriptor is a console; 0 with errno ENOTTY or EBADF.
+c_int isatty(c_int fd)
+/// What was written to a descriptor's file handed to its handler and written out by it; 0, or -1 with errno.
+c_int fsync(c_int fd)
+/// An open file made `length` bytes long, grown with zeros; 0, or -1 with errno.
+c_int ftruncate(c_int fd, libc.off_t length)
+/// A file made `length` bytes long, by its name; 0, or -1 with errno.
+c_int truncate([*:0]const u8 path, libc.off_t length)
+/// The descriptor of a stream, made at the first asking for one fopen opened; -1 with errno.
+c_int fileno(*libc.FILE stream)
+/// A stream on an open file's descriptor, which fclose closes with it; null with errno.
+?*libc.FILE fdopen(c_int fd, [*:0]const u8 mode)
+// POSIX's files: names (1.2)
+/// Whether a file is there (F_OK) and its protection allows reading, writing, executing; 0, or -1 with errno.
+c_int access([*:0]const u8 path, c_int mode)
+/// A file deleted - one the opener's descriptors have open when the last of them is closed; 0, or -1 with errno.
+c_int unlink([*:0]const u8 path)
+/// An empty directory deleted; 0, or -1 with errno.
+c_int rmdir([*:0]const u8 path)
+/// A directory made; 0, or -1 with errno.
+c_int mkdir([*:0]const u8 path, libc.mode_t mode)
+/// A directory made the process's current one, until the library is closed; 0, or -1 with errno.
+c_int chdir([*:0]const u8 path)
+/// The directory a descriptor has open made the process's current one; 0, or -1 with errno.
+c_int fchdir(c_int fd)
+/// The current directory's whole name, in `buffer` or in a block of the heap's for null; null with errno.
+?[*:0]u8 getcwd(?[*]u8 buffer, usize size)
+/// A second name for a file, where the file system has hard links; 0, or -1 with errno.
+c_int link([*:0]const u8 from, [*:0]const u8 to)
+/// A soft link `path` that leads to `target`, where the file system has them; 0, or -1 with errno.
+c_int symlink([*:0]const u8 target, [*:0]const u8 path)
+/// The path a soft link holds, without a NUL; its length, or -1 with errno.
+libc.ssize_t readlink([*:0]const u8 path, [*]u8 buffer, usize size)
+/// What dos says of a file, by its name: kind, protection as mode bits, size, date; 0, or -1 with errno.
+c_int stat([*:0]const u8 path, *libc.stat info)
+/// What dos says of the file a descriptor has open; 0, or -1 with errno.
+c_int fstat(c_int fd, *libc.stat info)
+/// A file's protection set from the user's mode bits; 0, or -1 with errno.
+c_int chmod([*:0]const u8 path, libc.mode_t mode)
+/// An open file's protection set from the user's mode bits; 0, or -1 with errno.
+c_int fchmod(c_int fd, libc.mode_t mode)
+/// The bits a new file's mode is made without, set; what they were.
+libc.mode_t umask(libc.mode_t mask)
+/// A file's date set to `times.modtime`, or to now for null; 0, or -1 with errno.
+c_int utime([*:0]const u8 path, ?*const libc.utimbuf times)
+/// A file's date set to the second of two times, or to now for null; 0, or -1 with errno.
+c_int utimes([*:0]const u8 path, ?[*]const libc.timeval times)
+/// A directory opened to have its names read; null with errno.
+?*libc.DIR opendir([*:0]const u8 path)
+/// The next entry of a directory, the directory's own; null after the last.
+?*libc.dirent readdir(*libc.DIR dir)
+/// A directory set back to its first entry, and listed anew.
+void rewinddir(*libc.DIR dir)
+/// A directory of opendir's closed; 0, or -1 with errno EBADF.
+c_int closedir(*libc.DIR dir)
+/// The descriptor of a directory of opendir's, which closedir closes; -1 with errno.
+c_int dirfd(*libc.DIR dir)
+/// A file made and opened under a name made from a template that ends in XXXXXX; the descriptor, or -1 with errno.
+c_int mkstemp([*:0]u8 template)
+/// The whole name of a file that is there, from its volume down, in `resolved` or in a block of the heap's; null with errno.
+?[*:0]u8 realpath([*:0]const u8 path, ?[*]u8 resolved)
+// POSIX's files: the user and the process (1.2)
+/// The one user there is, for number 0; null for any other.
+?*libc.passwd getpwuid(libc.uid_t uid)
+/// The one user there is, by its name; null for any other.
+?*libc.passwd getpwnam([*:0]const u8 name)
+/// A number that stands for the process: its CLI number, or one made from its address.
+libc.pid_t getpid()
+/// The user's number: 0, which geteuid, getgid and getegid answer as well.
+libc.uid_t getuid()
+/// The caller waits `seconds` seconds; 0.
+c_uint sleep(c_uint seconds)
+/// The caller waits at least `microseconds` millionths of a second, to dos's tick of 20 ms; 0.
+c_int usleep(libc.useconds_t microseconds)
+/// One of the system's limits or sizes by its _SC_* name; -1 for one that has none.
+c_long sysconf(c_int name)
+/// The user and group numbers a file system keeps with a file set, -1 for the one it has; 0, or -1 with errno.
+c_int chown([*:0]const u8 path, libc.uid_t owner, libc.gid_t group)
+/// The user and group numbers kept with an open file set; 0, or -1 with errno.
+c_int fchown(c_int fd, libc.uid_t owner, libc.gid_t group)
+// Sockets: on bsdsocket.library, under descriptors (1.3)
+/// A socket made, bsdsocket.library opened for the opener by the first; its descriptor, or -1 with errno.
+c_int socket(c_int domain, c_int kind, c_int protocol)
+/// A socket connected to an address; 0, or -1 with errno - EINPROGRESS for one with O_NONBLOCK.
+c_int connect(c_int fd, *const libc.sockaddr address, libc.socklen_t length)
+/// A socket given its own address and port; 0, or -1 with errno.
+c_int bind(c_int fd, *const libc.sockaddr address, libc.socklen_t length)
+/// A bound stream socket made to take connections; 0, or -1 with errno.
+c_int listen(c_int fd, c_int backlog)
+/// The next connection waiting at a listener, under a descriptor of its own; -1 with errno.
+c_int accept(c_int fd, ?*libc.sockaddr address, ?*libc.socklen_t length)
+/// Bytes sent to a connected socket's peer; how many were taken, or -1 with errno.
+libc.ssize_t send(c_int fd, ?*const anyopaque buffer, usize length, c_int flags)
+/// Bytes received from a socket; how many, 0 at a stream's end, or -1 with errno.
+libc.ssize_t recv(c_int fd, ?*anyopaque buffer, usize length, c_int flags)
+/// A datagram sent to an address, or bytes to the peer with a null one; how many were taken, or -1 with errno.
+libc.ssize_t sendto(c_int fd, ?*const anyopaque buffer, usize length, c_int flags, ?*const libc.sockaddr to, libc.socklen_t to_length)
+/// Bytes received and their sender's address; how many, or -1 with errno.
+libc.ssize_t recvfrom(c_int fd, ?*anyopaque buffer, usize length, c_int flags, ?*libc.sockaddr from, ?*libc.socklen_t from_length)
+/// The receiving, the sending or both of a socket ended, the descriptor kept; 0, or -1 with errno.
+c_int shutdown(c_int fd, c_int how)
+/// An option of a socket read; 0, or -1 with errno.
+c_int getsockopt(c_int fd, c_int level, c_int option, ?*anyopaque value, ?*libc.socklen_t length)
+/// An option of a socket set; 0, or -1 with errno.
+c_int setsockopt(c_int fd, c_int level, c_int option, ?*const anyopaque value, libc.socklen_t length)
+/// The address and port a socket is bound to; 0, or -1 with errno.
+c_int getsockname(c_int fd, *libc.sockaddr address, *libc.socklen_t length)
+/// The address and port of a connected socket's peer; 0, or -1 with errno.
+c_int getpeername(c_int fd, *libc.sockaddr address, *libc.socklen_t length)
+// Sockets: addresses and names (1.3)
+/// 32 bits from the machine's byte order to the network's, and back under the name ntohl.
+u32 htonl(u32 value)
+/// 16 bits from the machine's byte order to the network's, and back under the name ntohs.
+u16 htons(u16 value)
+/// An IPv4 or IPv6 address read from text; 1, 0 for text that is none, -1 with errno.
+c_int inet_pton(c_int family, [*:0]const u8 text, *anyopaque address)
+/// An IPv4 or IPv6 address written as text into the caller's buffer; the buffer, or null with errno.
+?[*:0]const u8 inet_ntop(c_int family, *const anyopaque address, [*]u8 text, libc.socklen_t size)
+/// An IPv4 address read from dotted text, in network order; INADDR_NONE for text that is none.
+libc.in_addr_t inet_addr([*:0]const u8 text)
+/// inet_ntoa's work, the address taken out of its struct by sdk/libc/variadic.c: dotted text in a buffer of the stack's for the opener.
+[*:0]const u8 libc_inet_ntoa(libc.in_addr_t address)
+/// A host's addresses and a service's port, as a list for connect or bind; 0, or an EAI_* code.
+c_int getaddrinfo(?[*:0]const u8 node, ?[*:0]const u8 service, ?*const libc.addrinfo hints, *?*libc.addrinfo result)
+/// A list of getaddrinfo's given back whole; null does nothing.
+void freeaddrinfo(?*libc.addrinfo list)
+/// What an EAI_* code means, in words of the library's own.
+[*:0]const u8 gai_strerror(c_int code)
+/// The name of an address's host and of its port's service, or both as numbers; 0, or an EAI_* code.
+c_int getnameinfo(*const libc.sockaddr address, libc.socklen_t length, ?[*]u8 host, libc.socklen_t host_size, ?[*]u8 service, libc.socklen_t service_size, c_int flags)
+/// A host's IPv4 addresses by its name, in a hostent of the stack's; null with h_errno.
+?*libc.hostent gethostbyname([*:0]const u8 name)
+/// Where the opener's h_errno is: netdb.h's h_errno is this, followed.
+*c_int libc_h_errno()
+/// The machine's host name written into the caller's buffer; 0, or -1 with errno ENAMETOOLONG.
+c_int gethostname([*]u8 name, usize size)
+// Sockets: waiting, for sockets, files and consoles together (1.3)
+/// Waits until a descriptor in the three sets is ready or the time passed; how many are, 0, or -1 with errno.
+c_int select(c_int count, ?*libc.fd_set readers, ?*libc.fd_set writers, ?*libc.fd_set exceptions, ?*libc.timeval timeout)
+/// Waits until a descriptor of the list is ready or `timeout` thousandths of a second passed; how many are, 0, or -1 with errno.
+c_int poll(?[*]libc.pollfd fds, libc.nfds_t count, c_int timeout)
+/// ioctl's work, its argument read by sdk/libc/variadic.c: FIONBIO and FIONREAD on any descriptor, the stack's requests on a socket; 0, or -1 with errno.
+c_int libc_ioctl(c_int fd, c_ulong request, ?*anyopaque argument)
+// Since 1.4
+/// What the program or the programs it waited for used of the machine: the time gone by as user time, the rest zeros; 0, or -1 with errno.
+c_int getrusage(c_int who, *libc.rusage usage)
+##end
