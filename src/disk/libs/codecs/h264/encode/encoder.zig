@@ -414,6 +414,11 @@ pub const Encoder = struct {
     /// complexity as an IDR picture's, and against the reference alone.
     row_complexity: []u64 = &.{},
     row_cut: [][2]u64 = &.{},
+    /// Each picture's brightness reduced, the one before kept, for the
+    /// scene cuts (MeasureCut), and the memory of the two: none where
+    /// every picture is an IDR picture.
+    cuts: ve.VeCutMeasure = .{},
+    cut_planes: []u8 = &.{},
     /// The number of the slice being coded, never given twice: a
     /// macroblock of an earlier picture is no neighbour.
     slice_id: u32 = 0,
@@ -652,6 +657,10 @@ pub const Encoder = struct {
         for (enc.infos) |*info| info.* = .{};
         enc.row_complexity = env.slice(u64, enc.height_mbs) orelse return error.NoMemory;
         enc.row_cut = env.slice([2]u64, enc.height_mbs) orelse return error.NoMemory;
+        if (enc.gop > 1) {
+            enc.cut_planes = env.slice(u8, enc.veb.InitCutMeasure(&enc.cuts, enc.width, enc.height)) orelse return error.NoMemory;
+            if (enc.cut_planes.len != 0) enc.cuts.planes = enc.cut_planes.ptr;
+        }
         enc.row_done = env.slice(u32, enc.height_mbs) orelse return error.NoMemory;
         enc.row_qps = env.slice(i32, enc.height_mbs) orelse return error.NoMemory;
         try enc.allocateLanes(1);
@@ -675,6 +684,7 @@ pub const Encoder = struct {
         env.freeSlice(MbInfo, enc.infos);
         env.freeSlice(u64, enc.row_complexity);
         env.freeSlice([2]u64, enc.row_cut);
+        env.freeSlice(u8, enc.cut_planes);
         env.freeSlice(u32, enc.row_done);
         env.freeSlice(i32, enc.row_qps);
         enc.freeLanes();
@@ -748,9 +758,10 @@ pub const Encoder = struct {
     }
 
     /// `picture` taken to be coded next: its kind decided - an IDR
-    /// picture first, where the scene changes (SceneCut, on the rows'
-    /// measures) and `gop` pictures after the last, a P picture between
-    /// - and its QP, and both said in `slice` for the header writer.
+    /// picture first, where the scene changes (MeasureCut, on its
+    /// brightness reduced, and SceneCut on the rows' measures both) and
+    /// `gop` pictures after the last, a P picture between - and its QP,
+    /// and both said in `slice` for the header writer.
     /// `picture` is the encoder's size, 8 bits deep, NV12 or I420; it is
     /// copied.
     pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
@@ -761,7 +772,10 @@ pub const Encoder = struct {
         enc.eachRow(if (due) .measure_i else .measure_p);
         var complexity: u64 = 0;
         for (enc.row_complexity) |row_complexity| complexity += row_complexity;
-        // A P picture that starts a new scene is coded as an IDR picture.
+        // A P picture that starts a new scene is coded as an IDR picture:
+        // its brightness reduced is a cut, and its own measures, against
+        // the reference where each macroblock lies and where its last
+        // motion points, say so too.
         var key_complexity: u64 = 0;
         var difference: u64 = 0;
         if (!due) {
@@ -770,7 +784,9 @@ pub const Encoder = struct {
                 difference += row_cut[1];
             }
         }
-        const cut = !due and enc.veb.SceneCut(key_complexity, complexity, difference);
+        const measured = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
+        enc.veb.KeepCutPicture(&enc.cuts);
+        const cut = measured and enc.veb.SceneCut(key_complexity, complexity, difference);
         if (cut) {
             for (enc.row_complexity, enc.row_cut) |*row_complexity, row_cut| row_complexity.* = row_cut[0];
             complexity = key_complexity;

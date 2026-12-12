@@ -973,22 +973,26 @@ to make.
   samples across - a sample the mean of a square of 2 to 16 -:
   `MeasureCut` asks PictureCut of a picture and the one kept before it,
   `KeepCutPicture` keeps it for the next. hevc.vcodec, av1.vcodec and
-  chip.vcodec measure their cuts so; h264.vcodec hands SceneCut its
-  own sums, measured on its lanes against the reference where each
-  macroblock lies and where its last motion points. Reduced, a picture
-  that pans or shakes fast is seldom taken for a cut: its areas still
-  lie near where they were. Of ten minutes of a feature film at 1080p,
-  111 cuts by ffmpeg's scene score, PictureCut on the whole pictures
-  found 107 and took 109 other pictures for cuts, the cut measure 106
-  and 8, h264.vcodec's sums 107 and 12; of ten minutes of an animated
-  film, 170 cuts, 165 and 1233, 158 and 224, 166 and 514. Of thirty
-  seconds of the animated film's fastest action at 720p and 2 Mbit/s,
-  H.265 at `VENC_PRESET_FASTEST` coded 138 key pictures where it coded
-  236 measuring the whole pictures, in 1.7% fewer bits and 0.21 dB
-  better, and AV1 138 where 232, 0.22 dB better; thirty seconds of its
-  more usual pictures came out within 0.03 dB. The encoder codes a cut
-  as a key picture and
-  gives `RatePicture` `VERATE_CUT`: the inter pictures' running
+  chip.vcodec measure their cuts so; h264.vcodec takes a cut where the
+  cut measure finds one and SceneCut on its own sums agrees - sums
+  measured on its lanes against the reference where each macroblock
+  lies and where its last motion points. Reduced, a picture that pans
+  or shakes fast is seldom taken for a cut: its areas still lie near
+  where they were. Of ten minutes of a feature film at 1080p, 111 cuts
+  by ffmpeg's scene score, PictureCut on the whole pictures found 107
+  and took 109 other pictures for cuts, the cut measure 106 and 8,
+  h264.vcodec's sums 107 and 12, those and the cut measure together 106
+  and 7; of ten minutes of an animated film, 170 cuts, 165 and 1233,
+  158 and 224, 166 and 515, 155 and 173. Of thirty seconds of the
+  animated film's fastest action at 720p and 2 Mbit/s, H.265 at
+  `VENC_PRESET_FASTEST` coded 138 key pictures where it coded 236
+  measuring the whole pictures, in 1.7% fewer bits and 0.21 dB better,
+  and AV1 138 where 232, 0.22 dB better; H.264 105 where it coded 143
+  on its own sums, 0.7% fewer bits and 0.06 dB better, and at
+  `VENC_PRESET_MEDIUM` 88 where 142, 0.19 dB better. Thirty seconds of
+  its more usual pictures came out within 0.03 dB. The encoder codes a
+  cut as a key picture and gives `RatePicture` `VERATE_CUT`: the inter
+  pictures' running
   complexity, and the bound on how far their quantiser moves, start
   afresh with the new scene, and what a complexity costs is kept. A
   busy scene after a still one is so coded at the quantiser its own
