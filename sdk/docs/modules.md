@@ -352,6 +352,7 @@ flowchart TB
     m_asl_library --> m_graphics_library
     m_asl_library --> m_intuition_library
     m_asl_library --> m_rtg_library
+    m_audiocodec_library --> m_compression_library
     m_audiocodec_library --> m_dos_library
     m_audiocodec_library --> m_media_library
     m_av1_vcodec --> m_videoencode_library

@@ -556,7 +556,10 @@ Decoding an MP3 takes about a tenth of a core at 44.1 kHz in stereo. A
 FLAC stream holds a block of samples for each channel, 32 KiB for the
 usual 4096 in stereo; an Ogg Vorbis one its codebooks and tables, about
 250 KiB. A FLAC frame whose CRC is wrong plays as silence; an Ogg page
-whose CRC is wrong is passed over.
+whose CRC is wrong is passed over. The pages' CRCs are summed by
+compression.library's `Crc32Ogg`, which audiocodec.library opens with
+its other libraries (1.22): on a disk without compression.library 1.3
+the library works all the same, and an Ogg file is ACERR_UNSUPPORTED.
 
 ### AAC and MP4
 
@@ -575,7 +578,12 @@ many frames the encoder put before the sound and how long it is, so the
 length is exact, the priming is left out, and `SeekAudio` lands on the
 very frame: the packet before it is decoded only to fill the overlap.
 The tags - iTunes's items - the cover and the chapters come from
-media.library and are the stream's like any others.
+media.library and are the stream's like any others. `ACA_Container`,
+asked of `GetAudioStreamAttrs` (1.22), says which kind of file the
+sound is a track of - `MEDIA_MP4`, `MEDIA_MKV` for Matroska and WebM -
+or `MEDIA_UNKNOWN` for sound in frames or pages of its own, so a
+program can say AAC in an MP4 apart from ADTS, Opus in Matroska apart
+from an Ogg file.
 
 ### Matroska
 

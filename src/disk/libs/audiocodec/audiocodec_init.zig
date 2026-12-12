@@ -13,15 +13,21 @@ const audiocodec_lvo = @import("audiocodec_lvo.zig");
 
 pub const LIBRARY_NAME = sdk.audiocodec.AUDIOCODECNAME;
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 21;
+pub const LIBRARY_REVISION = 22;
 const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
     " (" ++ BUILD_DATE ++ ")\r\n";
 
+/// The first revision of compression.library with Crc32Ogg.
+const ogg_crc_revision = 3;
+
 /// The base filled in, dos.library and utility.library opened. Without
 /// them there is no library: null, and exec frees the base.
+/// compression.library is opened after them when the disk has one that
+/// checks an Ogg page (1.3): without it the library is made all the same,
+/// and only an Ogg file is not read.
 fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv(.c) ?*exec.Library {
     const base = _base.audioCodecBase(lib);
     const header = lib.*;
@@ -30,12 +36,20 @@ fn init(lib: *exec.Library, seg_list: ?*anyopaque, sys_base: *ExecBase) callconv
         sys_base.CloseLibrary(utility_lib);
         return null;
     };
+    var compression_lib = sys_base.OpenLibrary(sdk.compression.COMPRESSIONNAME, 1);
+    if (compression_lib) |opened| {
+        if (opened.version == 1 and opened.revision < ogg_crc_revision) {
+            sys_base.CloseLibrary(opened);
+            compression_lib = null;
+        }
+    }
     base.* = .{
         .lib = header,
         .sys_base = sys_base,
         .seg_list = seg_list,
         .dos_base = @ptrCast(dos_lib),
         .utility_base = @ptrCast(utility_lib),
+        .compression_base = @ptrCast(compression_lib),
     };
     lib.revision = LIBRARY_REVISION;
     return lib;
@@ -55,6 +69,7 @@ fn expunge(lib: *exec.Library) callconv(.c) ?*anyopaque {
     _modules.forget(base);
     sys.CloseLibrary(@ptrCast(@alignCast(base.dos_base)));
     sys.CloseLibrary(@ptrCast(@alignCast(base.utility_base)));
+    if (base.compression_base) |opened| sys.CloseLibrary(opened.lib());
     sys.DetachLibrary(lib);
     const start: *anyopaque = @ptrFromInt(@intFromPtr(lib) - lib.neg_size);
     sys.FreeMem(start, @as(usize, lib.neg_size) + lib.pos_size);

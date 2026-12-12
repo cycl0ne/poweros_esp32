@@ -412,7 +412,8 @@ audiocodec.library/SeekAudio
 	  to: `ACA_Title`, `ACA_Artist`, `ACA_Album`, `ACA_AlbumArtist`,
 	  `ACA_Composer`, `ACA_Genre` and `ACA_Comment` a `*[*:0]const u8`;
 	  `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`,
-	  `ACA_Codecs` and `ACA_Encoders` a `*u32`; `ACA_Picture` a
+	  `ACA_Container`, `ACA_Codecs` and `ACA_Encoders` a `*u32`;
+	  `ACA_Picture` a
 	  `*?*const ac.AudioPicture`; `ACA_ChapterList` a
 	  `*?[*]const ac.AudioChapter`.
 
@@ -437,6 +438,13 @@ audiocodec.library/SeekAudio
 	decoded - its own comments, nothing of the link before - and
 	`ACA_Link` is which link that is, 0 for the first: a program that asks
 	for it after each `DecodeAudio` call knows when they changed.
+
+	`ACA_Container` (SINCE 1.22) is the kind of file the sound is a track
+	of, as media.library's GetMediaInfo says it: `media.MEDIA_MP4`,
+	`MEDIA_MKV` - a WebM's too - or `MEDIA_UNKNOWN` where the sound is in
+	frames or pages of its own, as a WAV, an MP3, a FLAC, an Ogg stream
+	and ADTS are. What a program names the sound by: Opus in an Ogg file
+	or in a Matroska file, AAC in ADTS or in an MP4.
 
 	`ACA_Codecs` is not a stream's: it says which kinds of sound this
 	machine decodes, a bit per `ACODEC_*`. A kind is in it when a module
@@ -899,7 +907,10 @@ audiocodec.library/SeekAudio
 	FLAC (SINCE 1.2) is decoded at 4 to 24 bits a sample; an Ogg Vorbis
 	stream (SINCE 1.2) of floor type 1, as every encoder writes. One or
 	two channels; more are refused, as is FLAC carried in Ogg. A chained
-	Ogg file - streams one after another - is played link by link.
+	Ogg file - streams one after another - is played link by link. An Ogg
+	page's CRC is checked by compression.library's Crc32Ogg: without
+	compression.library 1.3 on the disk an Ogg file is ACERR_UNSUPPORTED
+	(SINCE 1.22).
 
 	Opus (SINCE 1.9) is decoded at 48 kHz, whatever rate its head says it
 	was recorded at, its output gain applied: one stream of one or two

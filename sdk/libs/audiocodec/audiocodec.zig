@@ -291,6 +291,13 @@ pub const ACA_Codecs = ACA_Dummy + 0x2E;
 /// 1.18).
 pub const ACA_Encoders = ACA_Dummy + 0x2F;
 
+/// `*u32`: the kind of file (`media.MEDIA_*`) the stream's sound is a
+/// track of, as media.library reads it - `MEDIA_MP4`, or `MEDIA_MKV` for
+/// a Matroska file and a WebM - or `MEDIA_UNKNOWN` for sound in frames or
+/// pages of its own: a WAV, an MP3, a FLAC, an Ogg stream, ADTS (SINCE
+/// 1.22).
+pub const ACA_Container = ACA_Dummy + 0x30;
+
 /// Where the sound modules are, as dos is given it; `acodec.ACODEC_PREFIX`
 /// is the same place as OpenLibrary is given it.
 pub const ACODEC_DIR = "LIBS:codecs";

@@ -12,7 +12,7 @@ const kind = @import("_mp3.zig");
 
 pub const LIBRARY_NAME = "mp3.acodec";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 3;
+pub const LIBRARY_REVISION = 4;
 const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

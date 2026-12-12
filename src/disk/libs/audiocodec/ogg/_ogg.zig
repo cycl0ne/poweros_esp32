@@ -22,7 +22,9 @@
 //!
 //! **A page whose CRC is wrong is no page**: the next "OggS" is looked
 //! for. A page is checked when it lies whole in the read-ahead, as pages
-//! of sound do; a larger one is believed.
+//! of sound do; a larger one is believed. The CRC is compression.library's
+//! (Crc32Ogg, through the stream's libraries): a stream without it finds
+//! no page, and the kinds refuse such a stream before they look for one.
 //!
 //! **What a packet ends** is noted for the decoder: the page's granule
 //! position when it is the last packet to end on its page, and whether
@@ -117,25 +119,20 @@ pub fn again(ogg: *Ogg) void {
 
 // --- pages ------------------------------------------------------------------------
 
-const crc_table = blk: {
-    @setEvalBranchQuota(10_000);
-    var table: [256]u32 = undefined;
-    for (&table, 0..) |*entry, i| {
-        var crc: u32 = @as(u32, i) << 24;
-        for (0..8) |_| crc = if (crc & 0x8000_0000 != 0) (crc << 1) ^ 0x04C1_1DB7 else crc << 1;
-        entry.* = crc;
-    }
-    break :blk table;
-};
+/// Whether the stream can check a page: it has compression.library.
+pub fn canCheck(stream: *const Stream) bool {
+    return stream.base.compression_base != null;
+}
 
-/// A page's CRC: over all of it, the CRC's own four bytes as zeros.
-fn pageCrc(page: []const u8) u32 {
-    var crc: u32 = 0;
-    for (page, 0..) |byte, i| {
-        const value = if (i >= 22 and i < 26) 0 else byte;
-        crc = (crc << 8) ^ crc_table[(crc >> 24) ^ value];
-    }
-    return crc;
+/// Whether a whole page's CRC - over all of it, the CRC's own four bytes
+/// as zeros - is the one it carries; never without compression.library.
+fn crcRight(stream: *const Stream, page: []const u8) bool {
+    const cb = stream.base.compression_base orelse return false;
+    const zeros = [4]u8{ 0, 0, 0, 0 };
+    var crc = cb.Crc32Ogg(0, page.ptr, 22);
+    crc = cb.Crc32Ogg(crc, &zeros, zeros.len);
+    crc = cb.Crc32Ogg(crc, page.ptr + 26, @intCast(page.len - 26));
+    return crc == _stream.le32(page[22..26]);
 }
 
 /// What a page's header says.
@@ -151,7 +148,7 @@ pub const PageHead = struct {
 
 /// The page that begins `bytes`, when one does - its whole header there -
 /// and its CRC is right when the whole page is there too.
-pub fn pageAt(bytes: []const u8) ?PageHead {
+pub fn pageAt(stream: *const Stream, bytes: []const u8) ?PageHead {
     if (bytes.len < 27 or !_stream.same(bytes, "OggS") or bytes[4] != 0) return null;
     const count: usize = bytes[26];
     if (bytes.len < 27 + count) return null;
@@ -165,7 +162,7 @@ pub fn pageAt(bytes: []const u8) ?PageHead {
         .head_bytes = 27 + count,
         .bytes = 27 + count + body,
     };
-    if (bytes.len >= head.bytes and pageCrc(bytes[0..head.bytes]) != _stream.le32(bytes[22..26])) return null;
+    if (bytes.len >= head.bytes and !crcRight(stream, bytes[0..head.bytes])) return null;
     return head;
 }
 
@@ -190,7 +187,7 @@ pub fn nextPage(stream: *Stream, ogg: *Ogg) bool {
                 bytes = _stream.available(stream);
             }
         }
-        const head = pageAt(bytes) orelse {
+        const head = pageAt(stream, bytes) orelse {
             _stream.consume(stream, 1);
             continue;
         };

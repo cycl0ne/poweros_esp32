@@ -151,7 +151,7 @@ pub fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, 
     const encoder: *Encoder = @ptrCast(@alignCast(memory));
     encoder.* = .{ .coder = .{
         .layout = acodec.ACODEC_LAYOUT,
-        .base = .{ .sys_base = sys, .dos_base = base.dos_base, .utility_base = ub },
+        .base = .{ .sys_base = sys, .dos_base = base.dos_base, .utility_base = ub, .compression_base = base.compression_base },
         .codec = codec,
         .rate = rate,
         .channels = channels,

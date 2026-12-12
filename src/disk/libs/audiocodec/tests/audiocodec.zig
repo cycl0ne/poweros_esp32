@@ -72,6 +72,7 @@ const audiocodec_init = @import("../audiocodec_init.zig");
 const sound_modules = @import("modules.zig");
 const Bits = @import("../aac/bits.zig").Bits;
 const media_init = @import("../../media/media_init.zig");
+const compression_init = @import("../../compression/compression_init.zig");
 const container_modules = @import("../../media/tests/modules.zig");
 const media = sdk.media;
 
@@ -126,7 +127,7 @@ const Disk = struct {
 var lent: [3 * 1024 * 1024]u8 align(16) = undefined;
 
 /// exec, utility and dos with memory lent; a process with WORK: behind
-/// it; audiocodec.library made and opened.
+/// it; compression.library, then audiocodec.library, made and opened.
 pub const Rig = struct {
     db: *host.dos.DosBase,
     region: *exec.MemHeader = undefined,
@@ -134,6 +135,9 @@ pub const Rig = struct {
     saved: ?*kexec.Task = null,
     library: *exec.Library = undefined,
     media_library: *exec.Library = undefined,
+    /// compression.library, which audiocodec.library opens as it is made
+    /// to check an Ogg page's CRC.
+    packer: *exec.Library = undefined,
     modules: sound_modules.Made = undefined,
     containers: container_modules.Made = undefined,
     acb: *AudioCodecBase = undefined,
@@ -156,6 +160,8 @@ pub const Rig = struct {
         try testing.expect(dl.AddDosEntry(node));
         rig.proc.pkt_wait = &Disk.wait;
 
+        const packer = kexec.InitResident(kexec.SysBase, &compression_init.compression_library_tag, null) orelse return error.NoCompression;
+        rig.packer = @ptrCast(@alignCast(packer));
         const lib = kexec.InitResident(kexec.SysBase, &audiocodec_init.audiocodec_library_tag, null) orelse return error.NoLibrary;
         rig.library = @ptrCast(@alignCast(lib));
         // media.library, which an MP4 is opened through.
@@ -181,6 +187,7 @@ pub const Rig = struct {
         _ = rig.sysLib().RemLibrary(rig.library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, ac.AUDIOCODECNAME) == null);
         _ = rig.sysLib().RemLibrary(rig.media_library);
+        _ = rig.sysLib().RemLibrary(rig.packer);
         sound_modules.take(rig.sysLib(), &rig.modules);
         container_modules.take(rig.sysLib(), &rig.containers);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, media.MEDIANAME) == null);
@@ -1366,6 +1373,44 @@ test "Ogg Vorbis through a read function: within a step of libvorbis, to the exa
     acb.CloseAudioStream(mono);
 }
 
+test "without compression.library the library is made all the same, and only an Ogg file is refused" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const sys = rig.sysLib();
+    try rig.write("WORK:lossy.ogg", &.{lossy_ogg});
+    try rig.write("WORK:stereo.opus", &.{stereo_opus});
+    try rig.write("WORK:lossless.flac", &.{lossless_flac});
+
+    // The library made again with no compression.library to open.
+    sys.CloseLibrary(rig.acb.lib());
+    _ = sys.RemLibrary(rig.library);
+    _ = sys.RemLibrary(rig.packer);
+    try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, sdk.compression.COMPRESSIONNAME) == null);
+    rig.library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &audiocodec_init.audiocodec_library_tag, null) orelse return error.NoLibrary));
+    rig.acb = @ptrCast(sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return error.NoBase);
+
+    var err: i32 = 0;
+    for ([_][*:0]const u8{ "WORK:lossy.ogg", "WORK:stereo.opus" }) |name| {
+        try testing.expect(openFile(rig.acb, name, &err) == null);
+        try testing.expectEqual(ac.ACERR_UNSUPPORTED, err);
+    }
+    const flac = openFile(rig.acb, "WORK:lossless.flac", &err) orelse return error.NoStream;
+    var info: ac.AudioStreamInfo = .{};
+    rig.acb.GetAudioStreamInfo(flac, &info);
+    try testing.expectEqual(ac.ACODEC_FLAC, info.codec);
+    rig.acb.CloseAudioStream(flac);
+
+    // And back as the rig had it: an Ogg file read again.
+    sys.CloseLibrary(rig.acb.lib());
+    _ = sys.RemLibrary(rig.library);
+    rig.packer = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &compression_init.compression_library_tag, null) orelse return error.NoCompression));
+    rig.library = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &audiocodec_init.audiocodec_library_tag, null) orelse return error.NoLibrary));
+    rig.acb = @ptrCast(sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return error.NoBase);
+    const ogg = openFile(rig.acb, "WORK:lossy.ogg", &err) orelse return error.NoStream;
+    rig.acb.CloseAudioStream(ogg);
+}
+
 test "Ogg Vorbis on a file: its length from its last page, and exact seeks" {
     var rig: Rig = undefined;
     try rig.init();
@@ -1380,6 +1425,13 @@ test "Ogg Vorbis on a file: its length from its last page, and exact seeks" {
     acb.GetAudioStreamInfo(stream, &info);
     try testing.expectEqual(@as(u32, 1), info.seekable);
     try testing.expectEqual(@as(u32, 4500), info.frames);
+    // Sound in pages of its own: no container.
+    var container: u32 = 99;
+    try testing.expectEqual(@as(u32, 1), acb.GetAudioStreamAttrs(stream, &[_]utility.TagItem{
+        .{ .tag = ac.ACA_Container, .data = @intFromPtr(&container) },
+        .{},
+    }));
+    try testing.expectEqual(media.MEDIA_UNKNOWN, container);
 
     var straight: [4500 * 2]i16 = undefined;
     try testing.expectEqual(@as(u32, 4500), try decodeAll(acb, stream, 2, 1999, &straight));
@@ -1985,6 +2037,17 @@ test "Matroska sound on a file: seeks within a millisecond - and FFmpeg's Vorbis
 
     try rig.write("WORK:tone.mka", &.{tone_mka});
     const tone = openFile(acb, "WORK:tone.mka", &err) orelse return error.NoStream;
+    // A track of a Matroska file, its bit rate worked out by media.library
+    // where no tag gives it.
+    var container: u32 = media.MEDIA_UNKNOWN;
+    try testing.expectEqual(@as(u32, 1), acb.GetAudioStreamAttrs(tone, &[_]utility.TagItem{
+        .{ .tag = ac.ACA_Container, .data = @intFromPtr(&container) },
+        .{},
+    }));
+    try testing.expectEqual(media.MEDIA_MKV, container);
+    var tone_info: ac.AudioStreamInfo = .{};
+    acb.GetAudioStreamInfo(tone, &tone_info);
+    try testing.expect(tone_info.bitrate != 0);
     var tone_all: [14949 * 2]i16 = undefined;
     try testing.expectEqual(@as(u32, 14335), try decodeAll(acb, tone, 2, 1000, &tone_all));
     try expectLandings(acb, tone, &tone_all, 14949, &.{ 0, 1105, 7000, 12345, 14949 }, 22, true);

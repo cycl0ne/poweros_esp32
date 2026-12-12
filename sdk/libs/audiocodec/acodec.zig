@@ -47,6 +47,7 @@ const interface_exec = @import("../../interface/exec.zig");
 const interface_dos = @import("../../interface/dos.zig");
 const interface_utility = @import("../../interface/utility.zig");
 const interface_media = @import("../../interface/media.zig");
+const interface_compression = @import("../../interface/compression.zig");
 
 /// Where the modules are, as OpenLibrary is given it.
 pub const ACODEC_PREFIX = "codecs/";
@@ -98,8 +99,10 @@ pub fn codecBit(codec: u32) u32 {
 /// fields layout 3 has); 5 since audiocodec 1.21, which added the choices
 /// of how a kind is coded (`ACodecEncoder.rate_control` to
 /// `application`), the frames taken (`ACodecEncoder.taken`) and a rate of
-/// the module's own (`ACodecEncoder.info.rate`).
-pub const ACODEC_LAYOUT: u32 = 5;
+/// the module's own (`ACodecEncoder.info.rate`); 6 since audiocodec 1.22,
+/// which added compression.library to the libraries
+/// (`ACodecLibs.compression_base`).
+pub const ACODEC_LAYOUT: u32 = 6;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -116,6 +119,10 @@ pub const ACodecLibs = extern struct {
     sys_base: *interface_exec.ExecBase,
     dos_base: *interface_dos.DosBase,
     utility_base: *interface_utility.UtilityBase,
+    /// compression.library 1.3 or later, whose Crc32Ogg checks an Ogg
+    /// page; null where the disk has none, and an Ogg file is then not
+    /// read (SINCE audiocodec 1.22).
+    compression_base: ?*interface_compression.CompressionBase,
 };
 
 /// What the tags say, at full length, NUL-terminated.

@@ -160,6 +160,7 @@ fn fresh(stream: *Stream) ?*Opus {
 /// The head and the comments read: the info filled in, the stream at the
 /// first audio packet.
 pub fn open(stream: *Stream) i32 {
+    if (!ogg.canCheck(stream)) return ac.ACERR_UNSUPPORTED;
     const o = fresh(stream) orelse return ac.ACERR_NOMEMORY;
     ogg.begin(&o.ogg, null);
     const result = headers(stream, o);
@@ -477,7 +478,7 @@ fn startOffset(stream: *Stream, o: *const Opus) u64 {
     var inside = false;
     var pending: u32 = 0;
     while (at < bytes.len) {
-        const head = ogg.pageAt(bytes[at..]) orelse return 0;
+        const head = ogg.pageAt(stream, bytes[at..]) orelse return 0;
         if (at + head.bytes > bytes.len) return 0;
         if (head.serial == o.ogg.serial) {
             var offset = at + head.head_bytes;
