@@ -726,7 +726,14 @@ pictures, the pictures the encoder took as they were and the
 milliseconds a picture took in the writer; `WIDTH`, `HEIGHT`,
 `SECONDS`, `FPS`, `RATE` or `QUALITY`, `KEY` and `CODEC` set it up, and
 `CONVERT` leaves `VCA_PictureFormat` out, so the processor converts
-every picture.
+every picture. In QEMU (q35) its 1280 x 720 desktop at 1 Mbit/s in
+H.264 takes 0.61 to 0.66 Mbit in each second of the drag - its
+pictures too plain to need more -, nothing in the two still ones, 15
+kbit in each second of typing, 0.92 to 1.0 Mbit in each of scrolling
+but the one with a key picture, 1.78, and the one after it, 0.83; the
+key pictures come at 0, 8.5 and 16.8 s - the interval without
+`VCA_KeyInterval`, 250 pictures at 30 a second, is 8.3 s -, and a
+desktop of 641 x 361 makes a film of 642 x 362, its edges repeated.
 
 ## Codec modules
 
