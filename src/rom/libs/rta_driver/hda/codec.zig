@@ -35,6 +35,12 @@
 //! that neither raises nor lowers, and the pin is told to drive what is
 //! wired to it. A codec whose converter happens to sit straight on its
 //! pin has an empty list and the same code switches it on.
+//!
+//! **A pin meant for sound coming in is not a way out.** What its
+//! configuration default says it is for decides: a jack wired as a
+//! microphone's or a line in's is left to the ways in (`input.zig`) even
+//! where the pin could also drive something, so that one pin is never
+//! both a sink and a source.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -43,11 +49,12 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const controller = @import("controller.zig");
 const Controller = controller.Controller;
 const verbs = @import("verbs.zig");
+const input_file = @import("input.zig");
 
 /// How deep a search from a pin back to a converter goes. A codec puts a
 /// mixer or a selector or two between them; anything deeper than this is
 /// a graph with a loop in it, which is a codec that lied.
-const search_depth = 8;
+pub const search_depth = 8;
 
 /// How many outputs are kept. A codec has a handful of pins that leave
 /// the chip - a line out, headphones, a speaker, one or two display
@@ -108,6 +115,9 @@ pub const Codec = struct {
     group: u8 = 0,
     outputs: [max_outputs]Output = @splat(.{}),
     output_count: u32 = 0,
+    /// Its ways in (`input.zig`).
+    inputs: [input_file.max_inputs]input_file.Input = @splat(.{}),
+    input_count: u32 = 0,
 };
 
 /// A codec read: its root, its audio function group, and a way out for
@@ -149,6 +159,7 @@ pub fn read(c: *Controller, codec: *Codec, address: u4) bool {
     // The group is told to work before anything below it is asked to.
     _ = ask(c, address, codec.group, verbs.powerSet(verbs.power_d0));
     findOutputs(c, codec);
+    input_file.findInputs(c, codec);
     return true;
 }
 
@@ -178,6 +189,9 @@ fn findOutputs(c: *Controller, codec: *Codec) void {
         // A pin with nothing wired to it is not a way out of the machine,
         // whatever it can do.
         if (connectivity == verbs.connectivity_none) continue;
+        // A pin wired for sound coming in is a way in, whatever else it
+        // can do.
+        if (verbs.deviceIsInput(verbs.pinDevice(config))) continue;
         var path: [search_depth]Step = @splat(.{});
         var path_len: u8 = 0;
         const converter = converterFor(c, codec, node, search_depth, &path, &path_len) orelse continue;
@@ -205,7 +219,7 @@ fn findOutputs(c: *Controller, codec: *Codec) void {
 
 /// The rates and sizes a converter takes, which it answers for itself
 /// where it may and the function group answers for otherwise.
-fn convertersPcm(c: *Controller, codec: *Codec, converter: u8) u32 {
+pub fn convertersPcm(c: *Controller, codec: *Codec, converter: u8) u32 {
     const capability = ask(c, codec.address, converter, verbs.parameter(verbs.param_widget_cap)) orelse 0;
     if (capability & verbs.widget_format_override != 0) {
         const own = ask(c, codec.address, converter, verbs.parameter(verbs.param_pcm)) orelse 0;
@@ -250,7 +264,7 @@ fn converterFor(c: *Controller, codec: *Codec, node: u8, depth: u32, path: *[sea
 /// can. A node says for itself only where it overrides the function
 /// group; the rest take the group's answer, which is what applies to
 /// them. Zero for a node with no amplifier of that kind at all.
-fn outAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
+pub fn outAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
     const capability = ask(c, codec.address, node, verbs.parameter(verbs.param_widget_cap)) orelse return 0;
     if (capability & verbs.widget_out_amp == 0) return 0;
     if (capability & verbs.widget_amp_override != 0) {
@@ -259,7 +273,7 @@ fn outAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
     return ask(c, codec.address, codec.group, verbs.parameter(verbs.param_out_amp_cap)) orelse 0;
 }
 
-fn inAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
+pub fn inAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
     const capability = ask(c, codec.address, node, verbs.parameter(verbs.param_widget_cap)) orelse return 0;
     if (capability & verbs.widget_in_amp == 0) return 0;
     if (capability & verbs.widget_amp_override != 0) {
@@ -271,7 +285,7 @@ fn inAmpCap(c: *Controller, codec: *Codec, node: u8) u32 {
 /// Entry `index` of a node's connection list. The answer carries several
 /// entries at once - four bytes or two shorts - so the one wanted is
 /// picked out of the answer for the group it is in.
-fn connection(c: *Controller, codec: *Codec, node: u8, index: u8, long: bool) ?u8 {
+pub fn connection(c: *Controller, codec: *Codec, node: u8, index: u8, long: bool) ?u8 {
     const per_answer: u8 = if (long) 2 else 4;
     const group = (index / per_answer) * per_answer;
     const answer = ask(c, codec.address, node, verbs.connectionList(group)) orelse return null;
@@ -289,7 +303,7 @@ fn connection(c: *Controller, codec: *Codec, node: u8, index: u8, long: bool) ?u
 }
 
 /// A verb sent and its answer, with the codec's address filled in.
-fn ask(c: *Controller, address: u4, node: u8, payload: u20) ?u32 {
+pub fn ask(c: *Controller, address: u4, node: u8, payload: u20) ?u32 {
     return controller.verb(c, address, node, payload);
 }
 
@@ -297,7 +311,7 @@ fn ask(c: *Controller, address: u4, node: u8, payload: u20) ?u32 {
 /// expected: which nodes were there and what each said it was. Debug
 /// lines, so a kernel built to keep them has the whole graph and every
 /// other boot has none of it.
-fn trace(c: *Controller, comptime text: [:0]const u8, args: anytype) void {
+pub fn trace(c: *Controller, comptime text: [:0]const u8, args: anytype) void {
     sdk.exec.klog(c.sys, exec.LOG_DEBUG, "rta-hda: " ++ text ++ "\n", args);
 }
 
@@ -337,23 +351,29 @@ pub fn rankOf(output: *const Output, empty: bool) i8 {
 /// rank there is.
 const empty_below = 40 - 10 + 5;
 
-/// Whether a jack is seen to have nothing plugged into it. Only a pin on
-/// a jack that can tell is asked; any other - fixed inside the machine,
-/// a display link, a jack without the sense - counts as in use. The
+/// Whether a jack is seen to have nothing plugged into it: a display
+/// link never is, every other output's pin is asked (`pinEmpty`).
+pub fn jackEmpty(c: *Controller, codec: *Codec, output: *const Output) bool {
+    if (output.display) return false;
+    return pinEmpty(c, codec, output.pin, output.connectivity);
+}
+
+/// Whether the jack a pin is on is seen to have nothing plugged into it.
+/// Only a pin on a jack that can tell is asked; any other - fixed inside
+/// the machine, a jack without the sense - counts as in use. The
 /// function group and the pin are woken and waited for until they are
 /// awake (`wake`), since a pin that is still asleep answers what it saw
 /// when it last was awake, and the pin is told to look again where it
 /// needs that, as a display link's pin is (`display.look`). What it
-/// answered is said in the log, every analog output a line.
-pub fn jackEmpty(c: *Controller, codec: *Codec, output: *const Output) bool {
-    if (output.display) return false;
-    const pin: u32 = output.pin;
-    if (output.connectivity != verbs.connectivity_jack) {
-        note(c, "pin %d is not on a jack (connectivity %d): taken as in use", .{ pin, @as(u32, output.connectivity) });
+/// answered is said in the log, a line each time.
+pub fn pinEmpty(c: *Controller, codec: *Codec, node: u8, connectivity: u2) bool {
+    const pin: u32 = node;
+    if (connectivity != verbs.connectivity_jack) {
+        note(c, "pin %d is not on a jack (connectivity %d): taken as in use", .{ pin, @as(u32, connectivity) });
         return false;
     }
     const address = codec.address;
-    const capability = ask(c, address, output.pin, verbs.parameter(verbs.param_pin_cap)) orelse {
+    const capability = ask(c, address, node, verbs.parameter(verbs.param_pin_cap)) orelse {
         note(c, "pin %d did not say what it can do: taken as in use", .{pin});
         return false;
     };
@@ -362,11 +382,11 @@ pub fn jackEmpty(c: *Controller, codec: *Codec, output: *const Output) bool {
         return false;
     }
     wake(c, address, codec.group);
-    wake(c, address, output.pin);
+    wake(c, address, node);
     if (capability & verbs.pin_cap_trigger != 0) {
-        _ = ask(c, address, output.pin, verbs.pin_sense_trigger);
+        _ = ask(c, address, node, verbs.pin_sense_trigger);
     }
-    const sense = ask(c, address, output.pin, verbs.pin_sense_get) orelse {
+    const sense = ask(c, address, node, verbs.pin_sense_get) orelse {
         note(c, "pin %d did not say what it sees: taken as in use", .{pin});
         return false;
     };
@@ -384,7 +404,7 @@ const wake_most = 100_000;
 /// it was set to is the one asked for at once, the state it is in - the
 /// upper half of its answer - only once it has come up. At most
 /// `wake_most`; a node that does not answer is not waited for.
-fn wake(c: *Controller, address: u4, node: u8) void {
+pub fn wake(c: *Controller, address: u4, node: u8) void {
     _ = ask(c, address, node, verbs.powerSet(verbs.power_d0));
     var waited: u32 = 0;
     while (waited < wake_most) {
@@ -397,7 +417,7 @@ fn wake(c: *Controller, address: u4, node: u8) void {
 
 /// A line for the log at the info level, which is what a machine keeps
 /// from its start.
-fn note(c: *Controller, comptime text: [:0]const u8, args: anytype) void {
+pub fn note(c: *Controller, comptime text: [:0]const u8, args: anytype) void {
     sdk.exec.klog(c.sys, exec.LOG_INFO, "rta-hda: " ++ text ++ "\n", args);
 }
 

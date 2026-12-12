@@ -109,6 +109,20 @@ pub fn pinLocation(config: u32) u6 {
     return @truncate(config >> 24);
 }
 
+/// The two halves of `pinLocation`: whether the pin is on the machine's
+/// outside, inside it, or on a box of its own, and which side of that it
+/// is on.
+pub fn locationGross(location: u6) u2 {
+    return @truncate(location >> 4);
+}
+pub fn locationSide(location: u6) u4 {
+    return @truncate(location);
+}
+pub const location_external: u2 = 0;
+pub const location_internal: u2 = 1;
+pub const location_rear: u4 = 0x1;
+pub const location_front: u4 = 0x2;
+
 /// What `pinConnectivity` says: a jack on the outside of the machine,
 /// nothing at all, something fixed inside it, or both.
 pub const connectivity_jack: u2 = 0;
@@ -133,6 +147,15 @@ pub const device_spdif_in: u4 = 0xc;
 pub const device_digital_in: u4 = 0xd;
 pub const device_other: u4 = 0xf;
 
+/// Whether what a pin is for is sound coming into the machine: such a
+/// pin is a way in, whatever else it could do, and never a way out.
+pub fn deviceIsInput(device: u4) bool {
+    return switch (device) {
+        device_cd, device_line_in, device_aux, device_mic, device_spdif_in, device_digital_in => true,
+        else => false,
+    };
+}
+
 /// `param_pin_cap`'s bits: what a pin can do at all.
 pub const pin_cap_impedance: u32 = 1 << 0;
 pub const pin_cap_trigger: u32 = 1 << 1;
@@ -143,6 +166,15 @@ pub const pin_cap_input: u32 = 1 << 5;
 pub const pin_cap_balanced: u32 = 1 << 6;
 pub const pin_cap_hdmi: u32 = 1 << 7;
 pub const pin_cap_vref: u32 = 0x0000_ff00;
+/// The bias voltages a pin can put on what is plugged into it, inside
+/// `pin_cap_vref`: none, half the supply, ground, four fifths, all of it.
+/// A microphone with an amplifier of its own in the capsule is powered by
+/// it.
+pub const pin_cap_vref_hiz: u32 = 1 << 8;
+pub const pin_cap_vref_50: u32 = 1 << 9;
+pub const pin_cap_vref_ground: u32 = 1 << 10;
+pub const pin_cap_vref_80: u32 = 1 << 12;
+pub const pin_cap_vref_100: u32 = 1 << 13;
 pub const pin_cap_eapd: u32 = 1 << 16;
 pub const pin_cap_display_port: u32 = 1 << 24;
 pub const pin_cap_high_bit_rate: u32 = 1 << 27;
@@ -156,6 +188,13 @@ pub fn pinControlSet(bits: u8) u20 {
 pub const pin_control_out: u8 = 1 << 6;
 pub const pin_control_in: u8 = 1 << 5;
 pub const pin_control_headphone: u8 = 1 << 7;
+/// Which of the bias voltages of `pin_cap_vref_*` a pin taking sound in
+/// puts out, in the control's low three bits.
+pub const pin_control_vref_hiz: u8 = 0;
+pub const pin_control_vref_50: u8 = 1;
+pub const pin_control_vref_ground: u8 = 2;
+pub const pin_control_vref_80: u8 = 4;
+pub const pin_control_vref_100: u8 = 5;
 
 /// A pin's external amplifier, where it has one to power.
 pub const eapd_get: u20 = 0xf_0c00;

@@ -1232,7 +1232,7 @@ its outputs - sinks - at its own cold start, one for each part it can
 drive: from the parts the board's system list names
 (expansion.library's `FindBoardPart`), or, for a part on a bus that says
 what is on it, from the bus - `hda` finds its controllers on PCI by their
-class and reads each codec for the ways out it has. audio.device takes the first sink on the list when it
+class and reads each codec for the ways out and in it has. audio.device takes the first sink on the list when it
 is first opened and starts it; it reads only the sink's mode - its rate,
 whether one side or two is heard, which half of a frame is which - and
 its ring of buffers. No name of a part or a chip is in the device.
@@ -1243,7 +1243,7 @@ its ring of buffers. No name of a part or a chip is in the device.
 | `es8311` | sink, source | the ES8311 codec, set up over i2c.device, on a line of its own; its amplifier's enable pad; where the board wires its data out, its microphone input as a source on the same line |
 | `i2samp` | sink | an amplifier that takes I2S itself - the CrowPanel's pair, one part with two sides - on a line of its own |
 | `hdmi` | sink | the VisionFive 2's HDMI port: the JH7110's I2STX0 into the HDMI transmitter, a line inside the chip that the sink drives itself, fed by a channel of the DesignWare DMA controller that dma.resource hands out; 48000 Hz stereo, once the display is up - the transmitter's side of the sound is asked of the display's board (rtg.library's `SetBoardAudio`). On the Compute Modules 5 and 4 it is the first HDMI port's: IEC 958 subframes into the HDMI controller's MAI, fed by one of the chip's 40-bit DMA channels, 48000 Hz stereo; the controller's side - the MAI set up for the stream, the audio packets and their infoframe, N and CTS - asked of the display's board the same way, which on the Compute Module 4 measures the pixel clock the firmware set from the frames it counts |
-| `hda` | sink | a machine's high definition audio controllers, found on PCI by their class: each codec read for its converters, its pins and what is between them, and a sink for every pin that leaves the chip - named and ordered by what the pin is for, so the speakers come before a jack and a jack before a display link; a jack that can tell whether anything is plugged into it is asked as its sink is made, and one with nothing in it comes after the display links. The stream is the controller's own ring of buffers with an interrupt at the end of each; the volume is the output's own amplifier, as far as its steps reach. A display link is asked what is at the far end of it - the monitor's name, the channels and rates it takes - and told what is coming: its converter switched on as a digital one, which passes nothing until it is, which channel each of the link's slots carries, and the packet a link carries that in. The codec in front of an AMD display engine is asked and told the same through that vendor's own verbs - what the display engine was told of the monitor read a field at a time (its speakers, its uncompressed sound, its name), every slot that carries a channel switched on, one at a time on the codecs that take them so, and the speakers the packet names - and the engine builds the packet itself. A socket with nothing in it says there is no output, so the machine plays through the next one instead. A display link is listed only while something is at its far end: the driver looks at every link every two seconds, takes a link's sink off once nothing is there - a program playing through it is stopped - and makes it again, under the same name, when a monitor comes back. What such a pin answers is not the codec's to say but the display engine's: on a machine running on the picture its firmware lit, nothing has switched that link's audio side on, and the pin rightly answers that there is nothing at the far end. The display driver is what switches it on - `rtg_driver/amdboard/sound.zig` does it each time a board is put in a mode, telling the engine what the monitor's EDID says it plays, on the endpoint of its link's own number where no other board's link carries that one, so that each of the display's monitors is a sink of its own |
+| `hda` | sink, source | a machine's high definition audio controllers, found on PCI by their class: each codec read for its converters, its pins and what is between them, a source for every way in (Recording, below), and a sink for every pin that leaves the chip - named and ordered by what the pin is for, so the speakers come before a jack and a jack before a display link; a jack that can tell whether anything is plugged into it is asked as its sink is made, and one with nothing in it comes after the display links. The stream is the controller's own ring of buffers with an interrupt at the end of each; the volume is the output's own amplifier, as far as its steps reach. A display link is asked what is at the far end of it - the monitor's name, the channels and rates it takes - and told what is coming: its converter switched on as a digital one, which passes nothing until it is, which channel each of the link's slots carries, and the packet a link carries that in. The codec in front of an AMD display engine is asked and told the same through that vendor's own verbs - what the display engine was told of the monitor read a field at a time (its speakers, its uncompressed sound, its name), every slot that carries a channel switched on, one at a time on the codecs that take them so, and the speakers the packet names - and the engine builds the packet itself. A socket with nothing in it says there is no output, so the machine plays through the next one instead. A display link is listed only while something is at its far end: the driver looks at every link every two seconds, takes a link's sink off once nothing is there - a program playing through it is stopped - and makes it again, under the same name, when a monitor comes back. What such a pin answers is not the codec's to say but the display engine's: on a machine running on the picture its firmware lit, nothing has switched that link's audio side on, and the pin rightly answers that there is nothing at the far end. The display driver is what switches it on - `rtg_driver/amdboard/sound.zig` does it each time a board is put in a mode, telling the engine what the monitor's EDID says it plays, on the endpoint of its link's own number where no other board's link carries that one, so that each of the display's monitors is a sink of its own |
 | `null` | sink, source | a stream into nothing, kept in time by timer.device's E-clock: the emulators' output, at the bottom of the list; and a source that hears what it played, two buffers late |
 | `file` | sink | a WAV file, written in time as a speaker would play it; none until a program makes one (below) |
 | `uac` | sink | a USB speaker, headset or sound adapter of the audio class, made as it is plugged in and deleted as it goes (`DEVS:usb/uac.device`) |
@@ -1382,8 +1382,9 @@ refused `RTAERR_BAD_MODE`. A line with no data-in pad has no way in
 ## Recording
 
 Unit 1 records: what the first way in on rta.library's list hears - the
-ES8311's microphone input, or in QEMU the null source, which hears what
-was played. One program records at a time; a second open is refused
+ES8311's microphone input, a machine's microphone or line in on its
+high definition audio codec, or in QEMU the null source, which hears
+what was played. One program records at a time; a second open is refused
 `AUDIOERR_NOSTREAM`, and on a board with no way in the open fails
 `AUDIOERR_NOINPUT`. The request at OpenDevice says what the program
 wants, as for a stream: the form, the channels, the rate - the device
@@ -1427,6 +1428,45 @@ are their middle.
 
 The CrowPanel's two PDM microphones are not a way in yet: the board's
 system list names no pads for them.
+
+### A machine's microphone and line in
+
+`hda` makes a source of every pin its codec has wired as a way in - a
+microphone, a line in, an aux input - that an input converter reaches;
+a pin the machine's firmware says nothing is wired to is not one, and
+the start's log says so (`rta-hda: pin 25 can take sound in, but is not
+wired as a way in`). Each is named for what it is and where -
+`Mic`, `Front mic`, `Rear mic`, `Internal mic`, `Line in`, `Front line
+in`, `Aux in`, a second of a name numbered - and the list puts them in
+the order a machine is recorded from: a microphone plugged into a jack
+at priority 30, one built into the machine at 25, a line in at 20, an
+aux input at 15. A jack that can tell whether anything is in it is asked
+as its source is made: an empty one drops 40, below the ways in that
+are there and above `null`. That is once, at the start: a plug put in
+or pulled later moves nothing on the list, since rta.library has no
+call that orders a source again, and a recording goes on from the jack
+it started on. As a recording starts, the jack is asked again and the
+log says what it answered.
+
+The way to the converter is the shortest the codec has, through its
+selectors and mixers, so that a mixer that also carries what the
+machine plays is not recorded through; a mixer on the way lets the pin
+through and nothing else. The pin takes sound in with a microphone's
+bias - four fifths of the supply where it has it, else half or all of
+it; a line in has none - and the first amplifier from the pin that only
+raises, on the pin or on the selector behind it, boosts a microphone by
+20 dB, as near as its steps come without passing it; every other
+amplifier on the way is at no change. What the program records at is
+its own volume, on top: a source has no control of its own.
+
+A source records on an input stream of the controller with a tag of its
+own, beside the outputs, which play on: 16-bit stereo, at any rate its
+converter takes, 48000 Hz first. Its ring is eight buffers of 256
+frames, and the one handed on is a buffer behind the controller, so a
+recording is about 11 ms later than what was heard. Where two ways in
+share a converter, one records at a time and the other's start is
+refused; where a machine has two converters, two of its ways in record
+at once.
 
 ## From the shell
 
@@ -1510,6 +1550,14 @@ through `null`; `device_add usb-audio,id=speaker` puts it back, and it
 takes over again. QEMU's speaker plays its 0 dB at 240/255 of full scale
 and spreads its feature unit's volume over 255 steps: a volume of half,
 -6 dB at the unit, is 229/255.
+
+The q35 steps have the machine's own controller instead, with QEMU's
+line-out codec behind it. `-Dhda=duplex` puts one with a line in behind
+it too, and `-Dhda=micro` one with a microphone: `hda` makes a source of
+it, which C:Record records from the `-Daudio` backend's input - with
+`-Daudio=pa,in.name=tone.monitor` whatever plays into a null sink named
+`tone` on the host (`pactl load-module module-null-sink
+sink_name=tone`).
 
 `./zig build audio-bench` times the mixer on the host, for 1, 4, 8 and
 16 streams and for one stream through 5 and 10 bands of the equalizer;

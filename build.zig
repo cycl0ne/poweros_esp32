@@ -51,6 +51,7 @@ const display_telnet_port = build_qemu.display_telnet_port;
 const findQemu = build_qemu.findQemu;
 const q35Network = build_qemu.q35Network;
 const q35Speaker = build_qemu.q35Speaker;
+const Q35Codec = build_qemu.Q35Codec;
 const qemuNetwork = build_qemu.qemuNetwork;
 const qemuUsb = build_qemu.qemuUsb;
 const virtMonitor = build_qemu.virtMonitor;
@@ -117,7 +118,8 @@ pub fn build(b: *std.Build) void {
     const usb_devices = b.option([]const u8, "usb", "Plug these QEMU USB devices into the qemu steps' USB port, comma-separated (usb-hub,usb-kbd,usb-mouse); an item with '=' is a property of the device before it (usb-kbd,port=1,id=kbd)");
     const audio_backend = b.option([]const u8, "audio", "The sound of the virt, virt64 and q35 steps on this QEMU audio backend - an -audiodev's driver and options: pa, pipewire, alsa, sdl, none, wav,path=out.wav (default: QEMU's own choice among the backends it has)");
     const virt_speaker = virtSpeaker(b, audio_backend);
-    const q35_speaker = q35Speaker(b, audio_backend);
+    const q35_codec = b.option(Q35Codec, "hda", "The codec behind the q35 steps' audio controller: output, a line out; duplex, a line out and a line in; micro, a speaker and a microphone - the last two recorded from the -Daudio= backend's input (default: output)") orelse .output;
+    const q35_speaker = q35Speaker(b, audio_backend, q35_codec);
     const virt_ui = b.option([]const u8, "virt-ui", "QEMU's -display for the virt, virt64 and q35 display steps (default: gtk,show-cursor=off,zoom-to-fit=off - GTK's window at the picture's size, 1:1; default,show-cursor=off takes SDL, or VNC, where there is no GTK)") orelse "gtk,show-cursor=off,zoom-to-fit=off";
     const virt_monitor = virtMonitor(b, b.option([]const u8, "virt-qmp", "Open a QMP monitor on this Unix socket in the virt, virt64 and q35 display steps, which scripts/qemu-shot.py takes the running machine's picture through (such as /tmp/poweros.qmp)"));
     const usb_disk = b.option([]const u8, "usb-disk", "Plug a USB stick into the qemu steps' USB port whose blocks are this raw image file (-snapshot runs keep it unchanged)");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The machine's high definition audio controllers as sound outputs: a
-//! unit for each controller and a sink for each output its codec turns
-//! out to have.
+//! The machine's high definition audio controllers as sound outputs and
+//! inputs: a unit for each controller, a sink for each output its codec
+//! turns out to have and a source for each way in.
 //!
 //! **A controller is found, not described.** It is a function on PCI of
 //! class 04 03 00 - an audio device with this programming interface - so
@@ -51,6 +51,25 @@
 //! that started the sink, and the task fills the buffer just played.
 //! Nothing is ever started again and nothing reads a position.
 //!
+//! **A source is a way in, and an input stream.** Every pin the codec
+//! has wired as a microphone, a line in or an aux input, with the input
+//! converter that reaches it (`input.zig`), becomes a source - named for
+//! the pin, `Mic`, `Front mic`, `Internal mic`, `Line in`, and ordered so
+//! that a microphone plugged into a jack is recorded before one built
+//! into the machine and both before a line in, a jack with nothing in it
+//! after them all. A started source takes an input stream descriptor of
+//! the controller and runs on a ring of its own, eight buffers of 256
+//! frames, 16-bit stereo, at any rate its converter takes: the
+//! controller writes the converter's samples into it and raises the same
+//! interrupt at the end of each buffer, which signals the task that
+//! started the source. The buffer handed out is the one before the one
+//! just finished - a buffer's time later than it could be, which is
+//! room for a controller that raises its interrupt as the last bytes are
+//! still on their way to memory. Input streams carry tags of their own,
+//! after the outputs', so that no tag is two streams' on the link. A
+//! source and the sinks run side by side: the descriptors of the two
+//! kinds are separate, and so are their converters.
+//!
 //! **It comes up with the cold start**, as the other sound drivers do:
 //! it opens rta.library, hands in a driver of the sink kind, and makes
 //! its sinks. pci.library is in the ROM of a board that has this and
@@ -73,14 +92,15 @@ const Controller = controller.Controller;
 const codec_file = @import("codec.zig");
 const stream_file = @import("stream.zig");
 const display = @import("display.zig");
+const input_file = @import("input.zig");
 const verbs = @import("verbs.zig");
 const err = rta.errors;
 
 const MODULE_NAME = "rta-hda";
 const DRIVER_NAME = "hda";
 const VERSION = 1;
-const REVISION = 9;
-const BUILD_DATE = "10.12.2026";
+const REVISION = 10;
+const BUILD_DATE = "12.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -108,6 +128,16 @@ const buffer_samples: u32 = buffer_frames * 2;
 const buffer_bytes: u32 = buffer_samples * 2;
 const buffers: u32 = 4;
 const ring_bytes: u32 = buffer_bytes * buffers;
+
+/// The ring a started source runs on: buffers as a sink's, eight of
+/// them. The one handed out is a buffer behind the controller, so the
+/// caller has six buffers' time - 32 milliseconds at 48000 Hz - to take
+/// it before the controller comes round to it again.
+const in_buffers: u32 = 8;
+const in_ring_bytes: u32 = buffer_bytes * in_buffers;
+
+/// How many sources are made at most, over every controller and codec.
+const max_sources = 8;
 
 /// How many sinks are made at most, over every controller and every
 /// codec: a machine has a handful of ways out and this is past all of
@@ -147,6 +177,12 @@ const Card = struct {
     /// server to find from the bit that was raised. Written before a
     /// stream is started and cleared after it is stopped.
     playing: [max_descriptors]?*Instance = @splat(null),
+    /// Which of its input stream descriptors are taken, a bit each, as
+    /// `busy` for the outputs.
+    busy_in: u32 = 0,
+    /// Which source records on which input stream descriptor, as
+    /// `playing` for the sinks.
+    recording: [max_descriptors]?*SourceInstance = @splat(null),
 };
 
 /// How a controller's interrupt reaches the driver.
@@ -200,6 +236,12 @@ const State = struct {
     /// and holds the only pointer to; a create from anywhere else has no
     /// output to be made for and is refused.
     making: ?Making = null,
+    /// The sources made, so that a start can see whether another of them
+    /// is already recording through the converter it wants.
+    heard: [max_sources]?*SourceInstance = @splat(null),
+    heard_count: u32 = 0,
+    /// Which way in the source now being made is for, as `making`.
+    making_input: ?MakingInput = null,
 };
 
 /// A display link the watch looks at: the way out it is, the name its
@@ -224,6 +266,13 @@ const Making = struct {
     card: *Card,
     codec: *codec_file.Codec,
     output: *const codec_file.Output,
+};
+
+/// What the source now being made is a way in of.
+const MakingInput = struct {
+    card: *Card,
+    codec: *codec_file.Codec,
+    input: *const input_file.Input,
 };
 
 fn stateOf(driver: *rta.sinks.RtaDriver) *State {
@@ -274,7 +323,7 @@ const ops = rta.AudioSinkOps{
     .control = &controlSink,
 };
 
-const driver_ops = rta.sinks.RtaDriverOps{ .create_sink = &createSink };
+const driver_ops = rta.sinks.RtaDriverOps{ .create_sink = &createSink, .create_source = &createSource };
 
 /// **The hardware first.** A machine need have no audio controller of
 /// this kind at all, and one that has none wants no driver of this on
@@ -318,10 +367,10 @@ fn init(seg_list: ?*anyopaque, sys: *ExecBase) callconv(.c) ?*anyopaque {
         .version = VERSION,
         .revision = REVISION,
         .id_string = VERSION_STRING[1..],
-        .type = rta.sinks.RTADT_SINK,
+        .type = rta.sinks.RTADT_SINK | rta.sinks.RTADT_SOURCE,
         .flags = rta.sinks.RTADF_INTERNAL_INSTANCE,
         .ops = &driver_ops,
-        .instance_size = @sizeOf(Instance),
+        .instance_size = @max(@sizeOf(Instance), @sizeOf(SourceInstance)),
     };
     if (!rb.AddRtaDriver(&state.driver)) {
         step(sys, "rta.library would not take the driver");
@@ -332,6 +381,7 @@ fn init(seg_list: ?*anyopaque, sys: *ExecBase) callconv(.c) ?*anyopaque {
         return @ptrCast(sys);
     }
     makeSinks(state, rb);
+    makeSources(state, rb);
     releaseTimer(state);
     startWatch(state);
     // The libraries stay open and the state stays allocated: the
@@ -542,12 +592,13 @@ fn readCodecs(state: *State, card: *Card) void {
 /// What one codec turned out to be, and the way out of each of its pins.
 fn reportCodec(state: *State, codec: *const codec_file.Codec) void {
     const sys = state.sys;
-    sdk.exec.kprintf(sys, "%s: codec %d: %04lx:%04lx, %d output(s)\n", .{
+    sdk.exec.kprintf(sys, "%s: codec %d: %04lx:%04lx, %d output(s), %d input(s)\n", .{
         MODULE_NAME,
         @as(u32, codec.address),
         @as(i64, codec.vendor),
         @as(i64, codec.device),
         codec.output_count,
+        codec.input_count,
     });
     for (codec.outputs[0..codec.output_count]) |*output| {
         sdk.exec.kprintf(sys, "%s:   %s: converter %d through pin %d%s, %s\n", .{
@@ -557,6 +608,26 @@ fn reportCodec(state: *State, codec: *const codec_file.Codec) void {
             @as(u32, output.pin),
             @as([*:0]const u8, if (output.eapd) " with an amplifier to power" else ""),
             rates(output.pcm),
+        });
+    }
+    for (codec.inputs[0..codec.input_count]) |*input| {
+        var offered: [input_file.rates.len]u32 = undefined;
+        const count = input_file.ratesOf(input.pcm, &offered);
+        var lowest: u32 = 0;
+        var highest: u32 = 0;
+        for (offered[0..count]) |rate| {
+            if (lowest == 0 or rate < lowest) lowest = rate;
+            if (rate > highest) highest = rate;
+        }
+        sdk.exec.kprintf(sys, "%s:   %s: pin %d into converter %d through %d node(s), %d rate(s) from %d to %d Hz\n", .{
+            MODULE_NAME,
+            input_file.nameOf(input),
+            @as(u32, input.pin),
+            @as(u32, input.converter),
+            @as(u32, input.path_len),
+            count,
+            lowest,
+            highest,
         });
     }
 }
@@ -1012,7 +1083,8 @@ fn giveStream(card: *Card, which: u32) void {
 /// The controller's interrupt, which all of its streams share: which of
 /// them raised it is a bit in the controller's own register, and the
 /// sink playing on that one is signalled - a buffer has been played, so
-/// its task has one to fill.
+/// its task has one to fill - or the source recording on it - a buffer
+/// has been filled, so its task has one to take.
 ///
 /// What a stream raised is cleared here, and that is also the answer to
 /// whether the interrupt was this controller's at all, which an INTx
@@ -1026,9 +1098,18 @@ fn server(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
     var which: u32 = 0;
     while (which < max_descriptors) : (which += 1) {
         if (raised & (@as(u32, 1) << @intCast(which)) == 0) continue;
+        if (@atomicLoad(?*SourceInstance, &card.recording[which], .acquire)) |source| {
+            const heard = stream_file.served(&source.in);
+            if (heard.ended) {
+                _ = @atomicRmw(u32, &source.filled, .Add, 1, .release);
+                if (source.task) |task| source.sys.Signal(task, source.signal_mask);
+            }
+            if (heard.any()) answered = 1;
+            continue;
+        }
         const instance = @atomicLoad(?*Instance, &card.playing[which], .acquire) orelse continue;
         const what = stream_file.served(&instance.out);
-        if (what.played) {
+        if (what.ended) {
             _ = @atomicRmw(u32, &instance.ended, .Add, 1, .release);
             if (instance.task) |task| instance.sys.Signal(task, instance.signal_mask);
         }
@@ -1077,6 +1158,335 @@ fn controlSink(sink: *rta.AudioSink, what: u32, value: isize) callconv(.c) isize
     };
     instance.gain = gain;
     return @intCast(level.rest);
+}
+
+// --- the ways in ------------------------------------------------------------------
+
+/// A source for every way in of every codec of every controller, named
+/// for what its pin is and ordered so that the machine records from the
+/// one in front of the person using it. A second of a kind gets a number
+/// after its name, as a sink does. A jack that can tell is asked whether
+/// anything is plugged into it as its source is made.
+fn makeSources(state: *State, rb: *RtaBase) void {
+    const sys = state.sys;
+    var seen: [max_sources]?[*:0]const u8 = @splat(null);
+    var seen_count: u32 = 0;
+    for (state.cards[0..state.card_count]) |maybe| {
+        const card = maybe orelse continue;
+        for (card.read[0..card.read_count]) |*codec| {
+            for (codec.inputs[0..codec.input_count]) |*input| {
+                if (seen_count == max_sources) {
+                    sdk.exec.kprintf(sys, "%s: more ways in than sources; the rest are left alone\n", .{MODULE_NAME});
+                    return;
+                }
+                const called = input_file.nameOf(input);
+                var number: u32 = 1;
+                for (seen[0..seen_count]) |each| {
+                    if (each == called) number += 1;
+                }
+                seen[seen_count] = called;
+                seen_count += 1;
+                var text: [name_len]u8 = undefined;
+                const name = numbered(&text, called, number);
+                const empty = codec_file.pinEmpty(&card.hw, codec, input.pin, input.connectivity);
+                const rank: i32 = input_file.rankOf(input, empty);
+                makeSource(state, rb, .{ .card = card, .codec = codec, .input = input }, name, rank);
+            }
+        }
+    }
+}
+
+/// One source made for the way in `making` names, under `name` at
+/// `rank`, and kept among those made; said in the log where rta would
+/// not make it.
+fn makeSource(state: *State, rb: *RtaBase, making: MakingInput, name: [*:0]const u8, rank: i32) void {
+    const sys = state.sys;
+    const source_tags = [_]TagItem{
+        .{ .tag = rta.tags.RTAA_Name, .data = @intFromPtr(name) },
+        .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(@as(isize, rank)) },
+        .{},
+    };
+    state.making_input = making;
+    const made = rb.CreateSourceTagList(DRIVER_NAME, &source_tags);
+    state.making_input = null;
+    const source = made orelse {
+        sdk.exec.kprintf(sys, "%s: no source for %s: %s\n", .{
+            MODULE_NAME, name, rb.RtaErrorText(rb.RtaLastError()),
+        });
+        return;
+    };
+    @atomicStore(?*SourceInstance, &state.heard[state.heard_count], sourceInstanceOf(source), .release);
+    state.heard_count += 1;
+    sdk.exec.kprintf(sys, "%s: %s is a source at priority %d\n", .{
+        MODULE_NAME, source.node.name orelse name, rank,
+    });
+}
+
+/// A source's own instance, which rta.library allocates beside the
+/// source in internal memory: the interrupt reads it.
+const SourceInstance = struct {
+    sys: *ExecBase,
+    state: *State,
+    card: *Card,
+    codec: *codec_file.Codec,
+    input: *const input_file.Input,
+    modes: [input_file.rates.len]rta.AudioMode = @splat(.{}),
+    /// The input stream it records on, one only while it is started:
+    /// `held` says whether a descriptor is taken, `up` whether it runs.
+    in: stream_file.Stream,
+    held: bool = false,
+    up: bool = false,
+    /// The ring, as allocated and as the controller writes it.
+    memory: ?*anyopaque = null,
+    ring: usize = 0,
+    /// The task the interrupt signals and with what; the buffers the
+    /// controller has filled, and the count at the last take - more than
+    /// one between two takes is a buffer lost.
+    task: ?*exec.Task = null,
+    signal_mask: u32 = 0,
+    filled: u32 = 0,
+    taken: u32 = 0,
+};
+
+fn sourceInstanceOf(source: *rta.AudioSource) *SourceInstance {
+    return @ptrCast(@alignCast(source.instance.?));
+}
+
+const source_ops = rta.AudioSourceOps{
+    .destroy = &destroySource,
+    .start = &startSource,
+    .stop = &stopSource,
+    .buffer = &sourceBuffer,
+};
+
+/// A mode's name for each of `input_file.rates`, in the same order.
+const source_mode_names = names: {
+    var names: [input_file.rates.len][*:0]const u8 = undefined;
+    for (input_file.rates, 0..) |rate, n| names[n] = std.fmt.comptimePrint("{d} Hz stereo", .{rate});
+    break :names names;
+};
+
+/// The source filled in for the way in it is being made for: its ops,
+/// the rates its converter takes as its modes, and the ring's geometry.
+/// Nothing of the hardware is touched until it is started.
+fn createSource(made_by: *rta.sinks.RtaDriver, source: *rta.AudioSource, tag_list: ?[*]const TagItem) callconv(.c) i32 {
+    _ = tag_list;
+    const state = stateOf(made_by);
+    const making = state.making_input orelse return err.RTAERR_BAD_TAGS;
+    const instance = sourceInstanceOf(source);
+    instance.* = .{
+        .sys = state.sys,
+        .state = state,
+        .card = making.card,
+        .codec = making.codec,
+        .input = making.input,
+        .in = .{ .hw = &making.card.hw, .count = in_buffers, .bytes = buffer_bytes },
+    };
+    if (addSourceModes(instance, source) == 0) return err.RTAERR_BAD_MODE;
+    source.ops = &source_ops;
+    source.buffer_frames = buffer_frames;
+    // A buffer fewer than the ring has: the one handed out is a buffer
+    // behind the controller.
+    source.buffers = in_buffers - 1;
+    return err.RTAERR_OK;
+}
+
+/// Every rate of `input_file.rates` the converter takes, as the source's
+/// modes, 48000 first where it takes it: the one a source starts in
+/// when no mode is asked for. None where it takes no 16-bit samples.
+fn addSourceModes(instance: *SourceInstance, source: *rta.AudioSource) u32 {
+    var offered: [input_file.rates.len]u32 = undefined;
+    const count = input_file.ratesOf(instance.input.pcm, &offered);
+    for (offered[0..count], 0..) |rate, n| {
+        var name: [*:0]const u8 = source_mode_names[0];
+        for (input_file.rates, source_mode_names) |each, called| {
+            if (each == rate) name = called;
+        }
+        instance.modes[n] = .{
+            .node = .{ .name = name },
+            .id = rate,
+            .rate = rate,
+            .bits = 16,
+            .channels = 2,
+            .sides = rta.AUDIOSIDES_LEFT_FIRST,
+            .flags = if (n == 0) rta.sinks.AUDIOMF_DEFAULT else 0,
+        };
+        instance.sys.AddTail(&source.modes, &instance.modes[n].node);
+    }
+    return count;
+}
+
+/// The source gone: whatever it still holds given back, and its place
+/// among those made emptied. The instance is rta's memory and goes with
+/// the source.
+fn destroySource(source: *rta.AudioSource) callconv(.c) void {
+    const instance = sourceInstanceOf(source);
+    inputDown(instance);
+    const state = instance.state;
+    for (state.heard[0..state.heard_count]) |*each| {
+        if (@atomicLoad(?*SourceInstance, each, .acquire) == instance) @atomicStore(?*SourceInstance, each, null, .release);
+    }
+}
+
+fn startSource(source: *rta.AudioSource, asked: *const rta.AudioMode, task: *exec.Task, signal_mask: u32) callconv(.c) i32 {
+    const instance = sourceInstanceOf(source);
+    if (instance.up) return err.RTAERR_IN_USE;
+    const shape = stream_file.format(asked.rate, 16, 2) orelse return err.RTAERR_BAD_MODE;
+    if (busyInput(instance)) return err.RTAERR_IN_USE;
+    instance.task = task;
+    instance.signal_mask = signal_mask;
+    const code = inputUp(instance, shape);
+    if (code != err.RTAERR_OK) inputDown(instance);
+    return code;
+}
+
+fn stopSource(source: *rta.AudioSource) callconv(.c) void {
+    inputDown(sourceInstanceOf(source));
+}
+
+/// Whether another source of this driver is already recording through
+/// this one's converter: two ways in often share one, and a converter
+/// sends one stream at a time.
+fn busyInput(instance: *SourceInstance) bool {
+    const state = instance.state;
+    for (&state.heard) |*each| {
+        const other = @atomicLoad(?*SourceInstance, each, .acquire) orelse continue;
+        if (other == instance or !other.up) continue;
+        if (other.codec == instance.codec and other.input.converter == instance.input.converter) return true;
+    }
+    return false;
+}
+
+/// The input stream started: the ring's memory, an input stream
+/// descriptor of the controller, the way in switched on with its
+/// converter told which stream to send on, and the descriptor set going.
+fn inputUp(instance: *SourceInstance, shape: u16) i32 {
+    const sys = instance.sys;
+    const card = instance.card;
+    const input = instance.input;
+    // The buffers and the list after them, on the boundary the controller
+    // wants both on, as a sink's.
+    const size = in_ring_bytes + @sizeOf(stream_file.Entry) * in_buffers + stream_file.alignment;
+    const memory = sys.AllocVec(size, exec.MEMF_DMA | exec.MEMF_CLEAR) orelse return err.RTAERR_NO_MEMORY;
+    instance.memory = memory;
+    const ring = (@intFromPtr(memory) + stream_file.alignment - 1) & ~(stream_file.alignment - 1);
+    instance.ring = ring;
+
+    const which = takeInputStream(card) orelse {
+        sdk.exec.kprintf(sys, "%s: every input stream of the controller is taken\n", .{MODULE_NAME});
+        return err.RTAERR_NO_INPUT;
+    };
+    instance.held = true;
+    instance.in = .{
+        .hw = &card.hw,
+        .descriptor = which,
+        .tag = stream_file.inputTag(card.hw.out_streams, which).?,
+        .buffers = ring,
+        .count = in_buffers,
+        .bytes = buffer_bytes,
+        .list = @ptrFromInt(ring + in_ring_bytes),
+    };
+    instance.filled = 0;
+    instance.taken = 0;
+    stream_file.describe(&instance.in);
+    // Written back before the controller writes into it, so that no line
+    // the caches still hold of the memory lands on what it wrote.
+    card.hw.toDevice(ring, in_ring_bytes);
+    @atomicStore(?*SourceInstance, &card.recording[which], instance, .release);
+
+    // Whether anything is in the jack, said in the log: a recording of an
+    // empty jack is silence, and this is where it says why.
+    _ = codec_file.pinEmpty(&card.hw, instance.codec, input.pin, input.connectivity);
+    input_file.routeOn(&card.hw, instance.codec, input);
+    input_file.take(&card.hw, instance.codec, input, instance.in.tag, shape);
+    // Running before it is started, as a sink's: an interrupt between the
+    // two finds a source that answers for it.
+    instance.up = true;
+    if (!stream_file.up(&instance.in, shape)) {
+        instance.up = false;
+        sdk.exec.kprintf(sys, "%s: input stream %d does not come out of reset\n", .{ MODULE_NAME, which });
+        return err.RTAERR_NO_INPUT;
+    }
+    tellInput(instance);
+    return err.RTAERR_OK;
+}
+
+/// A line of what the codec answers for the way in a stream was just
+/// started on: the shape and the stream the converter holds, and what the
+/// pin was left taking. Debug: it is read every time a source starts.
+fn tellInput(instance: *SourceInstance) void {
+    const card = instance.card;
+    const codec = instance.codec;
+    const input = instance.input;
+    const shape = controller.verb(&card.hw, codec.address, input.converter, verbs.format_get) orelse 0;
+    const stream = controller.verb(&card.hw, codec.address, input.converter, verbs.stream_channel_get) orelse 0;
+    const pin = controller.verb(&card.hw, codec.address, input.pin, verbs.pin_control_get) orelse 0;
+    sdk.exec.klog(instance.sys, exec.LOG_DEBUG, "%s: converter %d holds shape %x, stream %x, on descriptor %d; pin %d takes %x\n", .{
+        MODULE_NAME,
+        @as(u32, input.converter),
+        shape,
+        stream,
+        instance.in.descriptor,
+        @as(u32, input.pin),
+        pin,
+    });
+}
+
+/// Everything the input stream took given back: the descriptor stopped,
+/// the way in switched off, the descriptor and the memory freed. Safe to
+/// call on a start that failed half way.
+fn inputDown(instance: *SourceInstance) void {
+    const sys = instance.sys;
+    const card = instance.card;
+    if (instance.held) stream_file.down(&instance.in);
+    if (instance.up) input_file.routeOff(&card.hw, instance.codec, instance.input);
+    instance.up = false;
+    if (instance.held) {
+        @atomicStore(?*SourceInstance, &card.recording[instance.in.descriptor], null, .release);
+        giveInputStream(card, instance.in.descriptor);
+    }
+    instance.held = false;
+    if (instance.memory) |memory| sys.FreeVec(memory);
+    instance.memory = null;
+    instance.ring = 0;
+    instance.task = null;
+}
+
+/// An input stream of the controller claimed, by its number, which is
+/// also its descriptor's. Null where they are all taken, or where its tag
+/// would be past what a tag can say.
+fn takeInputStream(card: *Card) ?u32 {
+    var which: u32 = 0;
+    while (which < card.hw.in_streams) : (which += 1) {
+        if (which >= max_descriptors or stream_file.inputTag(card.hw.out_streams, which) == null) return null;
+        const bit = @as(u32, 1) << @intCast(which);
+        if (@atomicRmw(u32, &card.busy_in, .Or, bit, .acq_rel) & bit == 0) return which;
+    }
+    return null;
+}
+
+fn giveInputStream(card: *Card, which: u32) void {
+    _ = @atomicRmw(u32, &card.busy_in, .And, ~(@as(u32, 1) << @intCast(which)), .acq_rel);
+}
+
+/// The buffer before the one the controller filled last, read past the
+/// processors' caches: it was whole a buffer's time ago, however early the
+/// controller raised the interrupt for the one after it. Null if none has
+/// been filled since the last ask - or only the first, which has no
+/// buffer before it - and more than one counted as buffers lost.
+fn sourceBuffer(source: *rta.AudioSource) callconv(.c) ?[*]const i16 {
+    const instance = sourceInstanceOf(source);
+    if (!instance.up) return null;
+    const count = @atomicLoad(u32, &instance.filled, .acquire);
+    const behind = count -% instance.taken;
+    if (behind == 0) return null;
+    if (behind > 1) source.overruns +%= behind - 1;
+    instance.taken = count;
+    if (count < 2) return null;
+    const which = (count -% 2) % in_buffers;
+    const at = instance.ring + which * buffer_bytes;
+    instance.card.hw.fromDevice(at, buffer_bytes);
+    return @ptrFromInt(at);
 }
 
 /// No library and no vectors: the tag's init is the whole of it.

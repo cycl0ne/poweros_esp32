@@ -226,18 +226,27 @@ pub fn virtSpeaker(b: *std.Build, backend: ?[]const u8) []const []const u8 {
     return b.dupeStrings(&.{ "-audiodev", b.fmt("{s},id=sound", .{named}), "-device", "usb-audio,id=speaker,audiodev=sound" });
 }
 
+/// The codec behind the q35 machine's audio controller: `output` a line
+/// out, `duplex` a line out and a line in, `micro` a speaker and a
+/// microphone. The last two give rta-hda a way in, which it makes a
+/// source of.
+pub const Q35Codec = enum { output, duplex, micro };
+
 /// The q35 machine's own sound, as QEMU's arguments: its ICH9 high
-/// definition audio controller with an output codec behind it, which
-/// rta-hda finds on PCI by its class and plays through - the same part a
-/// machine of this kind really has, rather than something plugged into
-/// it. `backend` is an `-audiodev`'s driver and its options, as the virt
-/// machines' speaker takes it.
-pub fn q35Speaker(b: *std.Build, backend: ?[]const u8) []const []const u8 {
+/// definition audio controller with `codec` behind it, which rta-hda
+/// finds on PCI by its class and plays through, and records from where
+/// the codec has a way in - the same part a machine of this kind really
+/// has, rather than something plugged into it. `backend` is an
+/// `-audiodev`'s driver and its options, as the virt machines' speaker
+/// takes it; a codec with a way in records from the same backend's
+/// input.
+pub fn q35Speaker(b: *std.Build, backend: ?[]const u8, codec: Q35Codec) []const []const u8 {
     const card = [_][]const u8{ "-device", "ich9-intel-hda,id=sound" };
-    const named = backend orelse return b.dupeStrings(&(card ++ [_][]const u8{ "-device", "hda-output,bus=sound.0,id=speaker" }));
+    const device = b.fmt("hda-{s},bus=sound.0,id=speaker", .{@tagName(codec)});
+    const named = backend orelse return b.dupeStrings(&(card ++ [_][]const u8{ "-device", device }));
     return b.dupeStrings(&(card ++ [_][]const u8{
         "-audiodev", b.fmt("{s},id=played", .{named}),
-        "-device",   "hda-output,bus=sound.0,id=speaker,audiodev=played",
+        "-device",   b.fmt("{s},audiodev=played", .{device}),
     }));
 }
 
