@@ -24,6 +24,7 @@ what its driver makes of it. The calls themselves are in the reference:
 - [Mirroring the picture](#mirroring-the-picture)
 - [The pointer and the overlay](#the-pointer-and-the-overlay)
 - [Video layers](#video-layers)
+- [Reading the display back](#reading-the-display-back)
 - [Asking a board about itself](#asking-a-board-about-itself)
 - [Settings: `display.prefs`](#settings-displayprefs)
 - [Errors](#errors)
@@ -773,7 +774,9 @@ if (rb.ShowVideoFrame(layer, &frame.picture, &all) != rtg.errors.RTGERR_OK) putT
   scaled into the place, from the next frame, and returns once the
   controller has taken it: the frame shown before may then be given
   back to the decoder. This one stays lent until the next is shown or
-  the layer closes. A picture the layer cannot take - its planes where
+  the layer closes - to the controller, and to a capture of the display
+  (below), which lays it where the layer is seen; the `RtgYuv` itself is
+  copied. A picture the layer cannot take - its planes where
   the controller does not reach, a scale past its limits - shows
   nothing and answers `RTGERR_BAD_ARG`, and goes through graphics
   instead.
@@ -789,6 +792,71 @@ and says so.
 
 The place follows a window only as fast as its program moves it:
 dragged, the film trails the window by about a frame.
+
+## Reading the display back
+
+A capture reads the picture as the monitor shows it - or one buffer of
+the board as it was drawn - and, from one read to the next, only what
+changed. It is how a recorder, a screenshot or a remote desktop sees
+the screen.
+
+```zig
+const capture = rb.OpenDisplayCapture(board, &[_]utility.TagItem{
+    .{ .tag = rtg.RTGCA_Pointer, .data = 1 },
+    .{},
+}) orelse return error.NoCapture;
+defer rb.CloseDisplayCapture(capture);
+const frame = rtg.Surface{ .pixels = memory, .width = capture.width, .height = capture.height, .pitch = capture.width * 4, .format = .bgra32 };
+var boxes: [rtg.RTG_CAPTURE_BOXES]rtg.RtgRect = undefined;
+while (recording) {
+    const changed = rb.ReadDisplayCapture(capture, &frame, &boxes, 0);
+    if (changed > 0) encode(&frame, boxes[0..@intCast(changed)]);
+    waitForTheNextFrame();
+}
+```
+
+- `OpenDisplayCapture(board, tags)` reads the whole display, or the part
+  `RTGCA_Box` names; `RTGCA_BitMap` reads one of the board's buffers
+  instead - a window's own, covered or not. `RTGCA_Pointer` lays the
+  pointer into the picture. Its fields say what it reads: `width` by
+  `height` from (`left`, `top`).
+- `ReadDisplayCapture(capture, into, boxes, flags)` writes the
+  rectangles that changed since the last read into the caller's picture
+  and lists them, `RTG_CAPTURE_BOXES` at most - merged past that - and
+  answers how many: all of it at the first read, none for a still
+  screen. `into` is kept from read to read, in the picture's own format
+  or, converted, in `bgra32`, `rgba32`, `bgr24`, `rgb24`, `rgb565`,
+  `argb1555` or `gray8`. `RTGCRF_WHOLE` reads all of it again.
+- `MoveDisplayCapture(capture, left, top)` moves the part of the display
+  read, or says where the buffer read is seen, for the pointer and the
+  films over it.
+- `CloseDisplayCapture(capture)` gives it back; before the board is
+  deleted.
+
+**What a capture of the display reads** is what the glass shows: the
+bands - a screen scaled, or flipped between its two buffers - each video
+layer's film where the picture has its key, the overlay, and the
+pointer when asked, whoever lays them, black while the board is blank.
+Only the rectangles that changed are composed, on several cores where
+they are large. A draw changes the rectangles of the display that show
+it; a screen that moves, comes to the front or flips its buffers changes
+the rows it covers; another mode, a blank or a mirror changes all of
+it; the pointer, the overlay and a film change where each was and is. A
+capture whose mode is gone - another size than the whole display it
+read - answers `RTGERR_BOUNDS`, and is opened again.
+
+**What a capture of a buffer reads** is the buffer, every draw handed on
+with `RefreshRect` a change of it, whether the window is covered or
+not, with the pointer and the films laid where they are seen with the
+buffer at the capture's place. A buffer freed is read no more: the next
+read answers `RTGERR_NO_DISPLAY`.
+
+Several captures may be open on a board at once, each with what changed
+since its own last read, and each read from its own task while others
+draw: what they draw meanwhile is in this read or the next. A board
+with no capture open is not slowed by them. `C:test/Capture` reads the
+display a number of times, says what changed each time and how long it
+took, and writes the picture as a PPM file.
 
 ## Asking a board about itself
 

@@ -185,8 +185,13 @@ pub const LIBRARY_VERSION = 1;
 /// 54: a settings line that names another mode raises the board's
 /// changes, as one that moves its place does: intuition.library puts the
 /// display in the mode at once.
-pub const LIBRARY_REVISION = 54;
-const BUILD_DATE = "02.12.2026";
+/// 55: captures - `OpenDisplayCapture`, `ReadDisplayCapture`,
+/// `MoveDisplayCapture`, `CloseDisplayCapture`: the display read back as
+/// it is seen, or a buffer of the board, with what changed since the last
+/// read; a video layer keeps the frame it shows, its part and its place,
+/// for them.
+pub const LIBRARY_REVISION = 55;
+const BUILD_DATE = "12.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

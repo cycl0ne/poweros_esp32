@@ -251,4 +251,20 @@ void RemRtgNotify(?*rtg.RtgNotify notify)
 /// is shown scaled by the widths, on a board with RTGBC_SCALE_BANDS.
 /// `count` 0 shows nothing. One step: a show that fails changes nothing.
 i32 ShowBoard(*rtg.RtgBoard board, u32 mode_id, ?[*]const rtg.RtgBand bands, u32 count)
+/// Read back what the board's display shows, as it is seen - or one of
+/// its buffers (RTGCA_BitMap) - with what changed since each read. Tags:
+/// RTGCA_BitMap, RTGCA_Pointer, RTGCA_Box. Null without memory, for a
+/// board in no mode, a box not inside the display or a buffer not the
+/// board's.
+?*rtg.RtgCapture OpenDisplayCapture(*rtg.RtgBoard board, ?[*]const utility.TagItem tag_list)
+/// Write into `into` what changed of the picture since the last read
+/// (all of it with RTGCRF_WHOLE) and list those rectangles in `boxes`
+/// (room for RTG_CAPTURE_BOXES, or null). Answers how many, 0 for a still
+/// picture, or an error below 0.
+i32 ReadDisplayCapture(*rtg.RtgCapture capture, *const rtg.Surface into, ?[*]rtg.RtgRect boxes, u32 flags)
+/// Where the capture's top left lies on the display: a display capture's
+/// box moved there, a buffer's place for the pointer and a video layer.
+i32 MoveDisplayCapture(*rtg.RtgCapture capture, i32 left, i32 top)
+/// Give a capture back. Null does nothing.
+void CloseDisplayCapture(?*rtg.RtgCapture capture)
 ##end

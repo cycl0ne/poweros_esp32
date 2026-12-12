@@ -88,8 +88,22 @@ pub const Private = struct {
     /// The frames its driver says ended, and who waits for one
     /// (`frame/_frame.zig`).
     frames: frames.State = .{},
-    /// Video layers open on it (OpenVideoLayer).
+    /// Video layers open on it (OpenVideoLayer), and the list of them
+    /// with what each shows (`video/_video.zig`), changed with
+    /// `kept_lock` held.
     video_layers: u32 = 0,
+    video_list: exec.List = .{},
+    /// The captures open on it (`capture/_capture.zig`): their list, and
+    /// how many - read without a lock, so that a board with none tells
+    /// none - under the capture lock, a spinlock that what changed of each
+    /// is noted under too.
+    captures: exec.List = .{},
+    capture_count: u32 = 0,
+    capture_lock: exec.Lock = .{},
+    /// Held by a capture's read for as long as it reads, and by whatever
+    /// changes or takes away what a read reads that is not the board's
+    /// own: a video layer's frame and place, a buffer captured.
+    kept_lock: exec.SignalSemaphore = .{},
     /// Where its settings line put its display on the desk the last time
     /// the line was applied (`settings/_settings.zig`): a line that moves
     /// it raises the board's changes.

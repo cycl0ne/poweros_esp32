@@ -9,6 +9,7 @@ const Tag = sdk.utility.Tag;
 const RtgBase = @import("../rtg.zig").RtgBase;
 const err = rtg.errors;
 const privateOf = @import("../board/_board.zig").privateOf;
+const layers = @import("_video.zig");
 
 /// Takes one of a board's video layers: a plane of its controller that
 /// shows a picture in YUV itself, scaled into a place on the display.
@@ -91,8 +92,12 @@ pub fn OpenVideoLayer(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]const Ta
     const sys = rb.sys_base;
     const ops = board.ops orelse return null;
     const video = ops.video orelse return null;
-    const memory = sys.AllocVec(@sizeOf(rtg.RtgVideoLayer), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return null;
-    const layer: *rtg.RtgVideoLayer = @ptrCast(@alignCast(memory));
+    // The handle is the first of what the library keeps of the layer: the
+    // last picture shown on it, for the board's captures.
+    const memory = sys.AllocVec(@sizeOf(layers.Layer), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return null;
+    const kept: *layers.Layer = @ptrCast(@alignCast(memory));
+    kept.* = .{ .layer = .{ .board = board } };
+    const layer = &kept.layer;
     const under = rb.utility_base.GetTagData(rtg.RTGVA_Under, 1, tag_list) != 0;
     layer.* = .{
         .board = board,
@@ -109,7 +114,11 @@ pub fn OpenVideoLayer(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]const Ta
         return null;
     }
     if (layer.flags & rtg.RTGVLF_UNDER == 0) layer.key = 0;
-    _ = @atomicRmw(u32, &privateOf(board).video_layers, .Add, 1, .monotonic);
+    const private = privateOf(board);
+    sys.ObtainSemaphore(&private.kept_lock);
+    sys.AddTail(&private.video_list, &kept.node);
+    sys.ReleaseSemaphore(&private.kept_lock);
+    _ = @atomicRmw(u32, &private.video_layers, .Add, 1, .monotonic);
     return layer;
 }
 

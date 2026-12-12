@@ -4,12 +4,16 @@
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
 const RtgBase = @import("../rtg.zig").RtgBase;
+const err = rtg.errors;
+const privateOf = @import("../board/_board.zig").privateOf;
+const video = @import("_video.zig");
+const captures = @import("../capture/_capture.zig");
 
 /// Puts a video layer somewhere on the display, or hides it.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn MoveVideoLayer(_: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32
+/// fn MoveVideoLayer(rb: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32
 /// ```
 ///
 /// SINCE: 1.10. LVO -192.
@@ -37,7 +41,8 @@ const RtgBase = @import("../rtg.zig").RtgBase;
 /// top edge (`SA_Top`) added.
 ///
 /// CONTEXT:
-/// - Waits: only if the driver does.
+/// - Waits: if the driver does, and for a capture's read that lays the
+///   picture (`ReadDisplayCapture`).
 /// - Interrupts: no.
 /// - Locks: no spinlock may be held.
 /// - Process: a Task will do.
@@ -56,7 +61,20 @@ const RtgBase = @import("../rtg.zig").RtgBase;
 /// const place = rtg.RtgRect{ .x = left + box.min_x, .y = top + box.min_y, .width = box.width(), .height = box.height() };
 /// _ = rb.MoveVideoLayer(layer, &place);
 /// ```
-pub fn MoveVideoLayer(_: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32 {
+pub fn MoveVideoLayer(rb: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32 {
     const board = layer.board;
-    return board.ops.?.video.?.move(board, layer, place);
+    const code = board.ops.?.video.?.move(board, layer, place);
+    // Where the layer is now, kept for the captures; a place the picture
+    // cannot be scaled into hides it.
+    const sys = rb.sys_base;
+    const private = privateOf(board);
+    const kept = video.of(layer);
+    sys.ObtainSemaphore(&private.kept_lock);
+    const was = video.seen(kept);
+    kept.place = place.*;
+    kept.refused = code != err.RTGERR_OK;
+    const is = video.seen(kept);
+    sys.ReleaseSemaphore(&private.kept_lock);
+    captures.videoChanged(rb, board, was, is);
+    return code;
 }

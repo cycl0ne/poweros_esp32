@@ -121,7 +121,8 @@ pub const State = struct {
     /// The flip lock.
     lock: exec.SignalSemaphore = .{},
     /// The damage lock: `fresh`, `written`, and the board's bands while
-    /// what was written is turned into the display's rectangles.
+    /// what was written is turned into the display's rectangles - on
+    /// every board, for its captures (`capture/_capture.zig`).
     damage_lock: exec.Lock = .{},
     /// The read lock: held while a picture is fetched from the bands,
     /// and while the engine copies into a buffer a band shows.
@@ -217,15 +218,16 @@ pub fn release(rb: *RtgBase, board: *rtg.RtgBoard) void {
     rb.sys_base.ReleaseSemaphore(&state.lock);
 }
 
-/// Takes the damage lock of a flipped board, around a change to its
-/// bands: what is written meanwhile is turned into rectangles through
-/// the bands before or after.
+/// Takes a board's damage lock, around a change to its bands: what is
+/// written meanwhile is turned into rectangles through the bands before
+/// or after - for the next picture of a flipped board, and for the
+/// board's captures.
 ///
 /// INPUTS:
 /// - `rb` - the library.
 /// - `board` - the board.
 pub fn holdBands(rb: *RtgBase, board: *rtg.RtgBoard) void {
-    if (flipped(board)) rb.sys_base.AcquireLock(&stateOf(board).damage_lock);
+    rb.sys_base.AcquireLock(&stateOf(board).damage_lock);
 }
 
 /// Gives the damage lock back.
@@ -234,7 +236,7 @@ pub fn holdBands(rb: *RtgBase, board: *rtg.RtgBoard) void {
 /// - `rb` - the library.
 /// - `board` - the board, its damage lock taken by `holdBands`.
 pub fn letBands(rb: *RtgBase, board: *rtg.RtgBoard) void {
-    if (flipped(board)) rb.sys_base.ReleaseLock(&stateOf(board).damage_lock);
+    rb.sys_base.ReleaseLock(&stateOf(board).damage_lock);
 }
 
 /// Before the board's engine copies into `dest`: where a band of a

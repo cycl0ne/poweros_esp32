@@ -15,7 +15,7 @@ const settings = @import("../settings/_settings.zig");
 /// fn AddBoardMode(rb: *RtgBase, board: *rtg.RtgBoard, timings: *const rtg.RtgTimings, format: u32, flags: u32) u32
 /// ```
 ///
-/// SINCE: 1.19. LVO -300.
+/// SINCE: 1.19. LVO -316.
 ///
 /// INPUTS:
 /// - `board` - the board, one of the caller's own.

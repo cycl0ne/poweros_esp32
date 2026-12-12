@@ -14,7 +14,7 @@ const err = rtg.errors;
 /// fn RxParam(_: *RtgBase, io: *rtg.RtgTransport, cmd: i32, buffer: ?*anyopaque, size: u32) i32
 /// ```
 ///
-/// SINCE: 1.0. LVO -268.
+/// SINCE: 1.0. LVO -284.
 ///
 /// INPUTS:
 /// - `io` - the transport.

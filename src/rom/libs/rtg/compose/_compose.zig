@@ -62,6 +62,13 @@
 //! same, into the frame it is not reading: what changes is noted, and a
 //! task of the board's makes the next picture of it (`_flip.zig`).
 //!
+//! A capture of the display (`capture/`) is composed the same way too,
+//! with what it asks laid over the bands (`linesWith`): a film on a video
+//! layer where the picture has the layer's key, the overlay, the pointer
+//! where it wants it - whoever lays them on the glass. Every change to
+//! the picture made here is told to the board's captures as well, as the
+//! rectangles it touched.
+//!
 //! Locks: the board's lock is taken before its compose lock, and on a
 //! flipped board the flip lock between the two. A show holds them all.
 //! A pointer or an overlay set or shown may change how the board is
@@ -78,6 +85,8 @@ const boards = @import("../board/_board.zig");
 const shows = @import("../display/_display.zig");
 const flips = @import("_flip.zig");
 const scaling = @import("_scale.zig");
+const captures = @import("../capture/_capture.zig");
+const video = @import("../video/_video.zig");
 
 /// What the library keeps for a board's picture, beside the bands
 /// (`Private.bands`), the pointer and the overlay (`RtgBoard`).
@@ -381,8 +390,9 @@ pub fn place(rb: *RtgBase, board: *rtg.RtgBoard, mode: *const rtg.RtgMode, bands
     const state = &private.compose;
     var kept = Kept{ .count = private.band_count, .direct = state.direct, .width = state.width, .height = state.height, .bytes = state.bytes, .format = state.format };
     for (private.bands[0..private.band_count], 0..) |band, i| kept.bands[i] = band;
-    // On a flipped board what is written meanwhile is turned into the
-    // display's rectangles through the bands, with no lock but this.
+    // What is written meanwhile is turned into the display's rectangles
+    // through the bands - a flipped board's and the captures' - with no
+    // lock but this.
     flips.holdBands(rb, board);
     for (bands, 0..) |band, i| private.bands[i] = band;
     private.band_count = @intCast(bands.len);
@@ -440,11 +450,11 @@ fn bandAt(bands: []const rtg.RtgBand, y: u32) ?*const rtg.RtgBand {
 
 /// Where a rectangle goes: its rows from the first, each a stride on -
 /// back, for a picture fetched last row first.
-const Target = struct {
+pub const Target = struct {
     first: [*]u8,
     stride: isize,
 
-    fn row(target: Target, index: u32) [*]u8 {
+    pub fn row(target: Target, index: u32) [*]u8 {
         const from: isize = @bitCast(@intFromPtr(target.first));
         return @ptrFromInt(@as(usize, @bitCast(from + target.stride * @as(isize, @intCast(index)))));
     }
@@ -471,6 +481,31 @@ const Target = struct {
 /// inside the picture; RTGERR_BAD_FORMAT in a mode whose pixels are not
 /// whole bytes, and on a board in no mode.
 pub fn lines(rb: *RtgBase, board: *rtg.RtgBoard, area: *const rtg.RtgRect, into: [*]u8, pitch: u32) i32 {
+    return linesWith(rb, board, area, into, pitch, .{ .overlay = laysOverlay(board), .pointer = laysPointer(board) });
+}
+
+/// What is laid over the bands as a rectangle is composed.
+pub const Over = struct {
+    /// The overlay.
+    overlay: bool = false,
+    /// The pointer, where it is shown.
+    pointer: bool = false,
+    /// The film of each of the board's video layers, where the picture has
+    /// its key; the caller holds the board's `kept_lock`.
+    video: bool = false,
+};
+
+/// The pixels of a rectangle of the board's display as `lines` makes
+/// them, with what `over` names laid over the bands - whoever lays it on
+/// the glass: what a capture reads.
+///
+/// INPUTS:
+/// - `rb`, `board`, `area`, `into`, `pitch` - as `lines`.
+/// - `over` - what is laid over the bands.
+///
+/// RESULT:
+/// As `lines`.
+pub fn linesWith(rb: *RtgBase, board: *rtg.RtgBoard, area: *const rtg.RtgRect, into: [*]u8, pitch: u32, over: Over) i32 {
     const sys = rb.sys_base;
     const private = boards.privateOf(board);
     const state = &private.compose;
@@ -522,9 +557,22 @@ pub fn lines(rb: *RtgBase, board: *rtg.RtgBoard, area: *const rtg.RtgRect, into:
         sys.CopyMem(from, out, row_bytes);
     }
 
-    if (laysOverlay(board)) lay(state, board.overlay, board.overlay_x, board.overlay_y, &of_picture, target);
-    if (laysPointer(board) and board.info.flags & rtg.boards.RTGBF_POINTER != 0) {
-        lay(state, board.pointer, board.pointer_x, board.pointer_y, &of_picture, target);
+    // A film under the picture shows where the bands have its key; one
+    // over it covers them. Either is under the overlay and the pointer.
+    if (over.video) {
+        const map = video.Map{
+            .turn_width = if (state.mirror_x) state.width else 0,
+            .turn_height = if (state.mirror_y) state.height else 0,
+        };
+        var node = private.video_list.first();
+        while (node) |n| : (node = n.next()) {
+            row = 0;
+            while (row < rows) : (row += 1) video.layRow(video.ofNode(n), state.format, map, top + row, left, columns, target.row(row));
+        }
+    }
+    if (over.overlay) lay(state.format, state.bytes, board.overlay, board.overlay_x, board.overlay_y, &of_picture, target);
+    if (over.pointer and board.info.flags & rtg.boards.RTGBF_POINTER != 0) {
+        lay(state.format, state.bytes, board.pointer, board.pointer_x, board.pointer_y, &of_picture, target);
     }
     // Left to right: each row turned round, with what was laid in it.
     if (state.mirror_x) {
@@ -568,13 +616,19 @@ pub fn onGlass(state: *const State, rect: rtg.RtgRect) rtg.RtgRect {
 
 /// One image laid over the pixels of a rectangle: a masked copy of the
 /// part of it that is inside.
-fn lay(state: *const State, given: ?*const rtg.RtgPointerImage, x: i32, y: i32, area: *const rtg.RtgRect, target: Target) void {
+///
+/// INPUTS:
+/// - `format`, `bytes` - the pixels' format, and the bytes one takes.
+/// - `given` - the image, or null for none.
+/// - `x`, `y` - where its point is, in the rectangle's coordinates.
+/// - `area` - the rectangle.
+/// - `target` - where its rows are.
+pub fn lay(format: rtg.PixelFormat, bytes: u32, given: ?*const rtg.RtgPointerImage, x: i32, y: i32, area: *const rtg.RtgRect, target: Target) void {
     const image = given orelse return;
     const where = cutTo(imageRect(image, x, y), area) orelse return;
     // An image made for another format than the picture's is in none the
     // picture can take: it comes back with the next set.
-    if (image.format != state.format) return;
-    const bytes = state.bytes;
+    if (image.format != format) return;
     const image_left: i64 = @as(i64, x) - image.hot_x;
     const image_top: i64 = @as(i64, y) - image.hot_y;
     var row: i32 = 0;
@@ -599,17 +653,25 @@ fn lay(state: *const State, given: ?*const rtg.RtgPointerImage, x: i32, y: i32, 
 
 /// A rectangle as wide numbers, so a place a caller put anywhere cannot
 /// wrap.
-const Wide = struct { left: i64, top: i64, right: i64, bottom: i64 };
+pub const Wide = struct { left: i64, top: i64, right: i64, bottom: i64 };
 
 /// The rectangle an image covers with its point at (x, y).
-fn imageRect(image: *const rtg.RtgPointerImage, x: i32, y: i32) Wide {
+///
+/// INPUTS:
+/// - `image` - the image.
+/// - `x`, `y` - where its point is.
+pub fn imageRect(image: *const rtg.RtgPointerImage, x: i32, y: i32) Wide {
     const left = @as(i64, x) - image.hot_x;
     const top = @as(i64, y) - image.hot_y;
     return .{ .left = left, .top = top, .right = left + image.width, .bottom = top + image.height };
 }
 
 /// The part of a rectangle inside another, or null when none of it is.
-fn cutTo(wide: Wide, area: *const rtg.RtgRect) ?rtg.RtgRect {
+///
+/// INPUTS:
+/// - `wide` - the rectangle.
+/// - `area` - the one it is cut to.
+pub fn cutTo(wide: Wide, area: *const rtg.RtgRect) ?rtg.RtgRect {
     const left = @max(wide.left, area.x);
     const top = @max(wide.top, area.y);
     const right = @min(wide.right, @as(i64, area.x) + area.width);
@@ -777,7 +839,11 @@ pub fn darken(rb: *RtgBase, board: *rtg.RtgBoard, dark: bool) i32 {
     if (state.dark == dark) return err.RTGERR_OK;
     state.dark = dark;
     const code = repaint(rb, board);
-    if (code != err.RTGERR_OK) state.dark = !dark;
+    if (code != err.RTGERR_OK) {
+        state.dark = !dark;
+        return code;
+    }
+    captures.everything(rb, board);
     return code;
 }
 
@@ -842,6 +908,7 @@ pub fn mirror(rb: *RtgBase, board: *rtg.RtgBoard, x: bool, y: bool) i32 {
     if (ends) planes(board, true);
     board.info.mirror_x = @intFromBool(x);
     board.info.mirror_y = @intFromBool(y);
+    captures.everything(rb, board);
     boards.changed(rb, board);
     return err.RTGERR_OK;
 }
@@ -985,6 +1052,25 @@ pub fn shownOf(state: *const State, band: *const rtg.RtgBand, band_end: u32, cut
 
 // --- the pointer and the overlay ---------------------------------------------------
 
+/// Where the pointer's image lies with its point at (x, y), for the
+/// captures: null where none is shown.
+fn pointerAt(board: *const rtg.RtgBoard, image: ?*const rtg.RtgPointerImage, x: i32, y: i32) ?Wide {
+    if (board.info.flags & rtg.boards.RTGBF_POINTER == 0) return null;
+    return imageRect(image orelse return null, x, y);
+}
+
+/// Where the overlay's image lies with its point at (x, y), for the
+/// captures: null for none. It is seen whether the pointer is or not.
+fn overlayAt(image: ?*const rtg.RtgPointerImage, x: i32, y: i32) ?Wide {
+    return imageRect(image orelse return null, x, y);
+}
+
+/// The board's captures told where an image was and where it is, in the
+/// picture's coordinates: the pointer's, or the overlay's.
+fn tell(rb: *RtgBase, board: *rtg.RtgBoard, was: ?Wide, is: ?Wide, pointer: bool) void {
+    captures.overlaid(rb, board, &.{ was, is }, pointer);
+}
+
 /// The locks a pointer's or an overlay's change is made under: the
 /// compose lock - and, where the library lays the image (`own`), the
 /// board's lock and a flipped board's flip lock before it, as the board
@@ -1030,6 +1116,7 @@ pub fn setPointer(rb: *RtgBase, board: *rtg.RtgBoard, made: ?*rtg.RtgPointerImag
     defer letGo(rb, board, own);
 
     const old = board.pointer;
+    const was = pointerAt(board, old, board.pointer_x, board.pointer_y);
     if (own) {
         var changed = Changed{};
         changed.add(pointerRect(board));
@@ -1047,8 +1134,10 @@ pub fn setPointer(rb: *RtgBase, board: *rtg.RtgBoard, made: ?*rtg.RtgPointerImag
         board.pointer = made;
         if (made) |now| group.move(board, board.pointer_x - @as(i32, @intCast(now.hot_x)), board.pointer_y - @as(i32, @intCast(now.hot_y)));
     }
+    tell(rb, board, was, pointerAt(board, made, board.pointer_x, board.pointer_y), true);
     // Nothing reads the old one any more: the driver's set has returned,
-    // and the library's picture is made of the new.
+    // the library's picture is made of the new, and a capture reads it
+    // under the compose lock, which is held.
     if (old) |gone| sys.FreeVec(gone);
     return err.RTGERR_OK;
 }
@@ -1069,17 +1158,26 @@ pub fn showPointer(rb: *RtgBase, board: *rtg.RtgBoard, show: bool) i32 {
 
     const flag: u32 = rtg.boards.RTGBF_POINTER;
     if ((board.info.flags & flag != 0) == show) return err.RTGERR_OK;
+    // Where it is seen, or will be: the captures that lay it are told.
+    const where = if (board.pointer) |image| imageRect(image, board.pointer_x, board.pointer_y) else null;
     if (own) {
         var changed = Changed{};
         changed.add(pointerRect(board));
         board.info.flags ^= flag;
         changed.add(pointerRect(board));
         const code = settle(rb, board, &changed);
-        if (code != err.RTGERR_OK) board.info.flags ^= flag;
+        if (code != err.RTGERR_OK) {
+            board.info.flags ^= flag;
+            return code;
+        }
+        tell(rb, board, where, null, true);
         return code;
     }
     const code = board.ops.?.pointer.?.show(board, show);
-    if (code == err.RTGERR_OK) board.info.flags ^= flag;
+    if (code == err.RTGERR_OK) {
+        board.info.flags ^= flag;
+        tell(rb, board, where, null, true);
+    }
     return code;
 }
 
@@ -1100,11 +1198,15 @@ pub fn movePointer(rb: *RtgBase, board: *rtg.RtgBoard, x: i32, y: i32) void {
         return;
     };
     const follows = board.overlay_follows != 0;
+    const pointer_was = pointerAt(board, board.pointer, board.pointer_x, board.pointer_y);
+    const overlay_was = if (follows) overlayAt(board.overlay, board.overlay_x, board.overlay_y) else null;
     var changed = Changed{};
     changed.add(pointerRect(board));
     if (follows) changed.add(overlayRect(board));
     board.pointer_x = x;
     board.pointer_y = y;
+    tell(rb, board, pointer_was, pointerAt(board, board.pointer, x, y), true);
+    if (follows) tell(rb, board, overlay_was, overlayAt(board.overlay, x, y), false);
     if (follows) {
         board.overlay_x = x;
         board.overlay_y = y;
@@ -1141,6 +1243,7 @@ pub fn setOverlay(rb: *RtgBase, board: *rtg.RtgBoard, made: ?*rtg.RtgPointerImag
     defer letGo(rb, board, own);
 
     const old = board.overlay;
+    const was = overlayAt(old, board.overlay_x, board.overlay_y);
     if (own) {
         const was_x = board.overlay_x;
         const was_y = board.overlay_y;
@@ -1172,6 +1275,7 @@ pub fn setOverlay(rb: *RtgBase, board: *rtg.RtgBoard, made: ?*rtg.RtgPointerImag
         if (code != err.RTGERR_OK) return code;
         board.overlay = made;
     }
+    tell(rb, board, was, overlayAt(made, board.overlay_x, board.overlay_y), false);
     if (old) |gone| sys.FreeVec(gone);
     return err.RTGERR_OK;
 }
@@ -1189,10 +1293,12 @@ pub fn moveOverlay(rb: *RtgBase, board: *rtg.RtgBoard, x: i32, y: i32) void {
     const was_following = board.overlay_follows != 0;
     board.overlay_follows = 0;
     if (!was_following and board.overlay_x == x and board.overlay_y == y) return;
+    const was = overlayAt(board.overlay, board.overlay_x, board.overlay_y);
     var changed = Changed{};
     changed.add(overlayRect(board));
     board.overlay_x = x;
     board.overlay_y = y;
+    tell(rb, board, was, overlayAt(board.overlay, x, y), false);
     const image = board.overlay orelse return;
     const ops = board.ops orelse return;
     if (!laysOverlay(board)) {

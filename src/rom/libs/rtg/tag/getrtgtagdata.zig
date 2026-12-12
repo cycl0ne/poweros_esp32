@@ -15,7 +15,7 @@ const RtgBase = @import("../rtg.zig").RtgBase;
 /// fn GetRtgTagData(rb: *RtgBase, tag_value: Tag, default_value: usize, tag_list: ?[*]const TagItem) usize
 /// ```
 ///
-/// SINCE: 1.0. LVO -272.
+/// SINCE: 1.0. LVO -288.
 ///
 /// INPUTS:
 /// - `tag_value` - the tag.

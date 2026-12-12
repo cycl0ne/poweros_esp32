@@ -107,6 +107,10 @@ const SetBoardSettings = @import("settings/setboardsettings.zig").SetBoardSettin
 const SetRtgDeviceDriver = @import("settings/setrtgdevicedriver.zig").SetRtgDeviceDriver;
 const LoadRtgDrivers = @import("load/loadrtgdrivers.zig").LoadRtgDrivers;
 const RehomeBitMap = @import("bitmap/rehomebitmap.zig").RehomeBitMap;
+const OpenDisplayCapture = @import("capture/opendisplaycapture.zig").OpenDisplayCapture;
+const ReadDisplayCapture = @import("capture/readdisplaycapture.zig").ReadDisplayCapture;
+const MoveDisplayCapture = @import("capture/movedisplaycapture.zig").MoveDisplayCapture;
+const CloseDisplayCapture = @import("capture/closedisplaycapture.zig").CloseDisplayCapture;
 
 /// rtg.library's two interfaces, as the SDK generates them: the programs'
 /// from sdk/fd/rtg_lib.fd, the drivers' from sdk/fd/rtgdriver_lib.fd.
@@ -235,6 +239,10 @@ const contract_files = [_][]const u8{
     @embedFile("bitmap/rtgformatbits.zig"),
     @embedFile("bitmap/rtgrowbytes.zig"),
     @embedFile("video/rtgcicp.zig"),
+    @embedFile("capture/opendisplaycapture.zig"),
+    @embedFile("capture/readdisplaycapture.zig"),
+    @embedFile("capture/movedisplaycapture.zig"),
+    @embedFile("capture/closedisplaycapture.zig"),
 };
 
 fn lvoAddRtgDriver(rb: *RtgBase, spec: *const rtg.RtgDriverSpec, seg_list: ?*anyopaque) callconv(.c) ?*rtg.RtgDriver {
@@ -438,6 +446,18 @@ fn lvoShowBoardPointer(rb: *RtgBase, board: *rtg.RtgBoard, show: bool) callconv(
 fn lvoShowBoard(rb: *RtgBase, board: *rtg.RtgBoard, mode_id: u32, bands: ?[*]const rtg.RtgBand, count: u32) callconv(.c) i32 {
     return ShowBoard(rb, board, mode_id, bands, count);
 }
+fn lvoOpenDisplayCapture(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]const TagItem) callconv(.c) ?*rtg.RtgCapture {
+    return OpenDisplayCapture(rb, board, tag_list);
+}
+fn lvoReadDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, into: *const rtg.Surface, boxes: ?[*]rtg.RtgRect, flags: u32) callconv(.c) i32 {
+    return ReadDisplayCapture(rb, capture, into, boxes, flags);
+}
+fn lvoMoveDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, left: i32, top: i32) callconv(.c) i32 {
+    return MoveDisplayCapture(rb, capture, left, top);
+}
+fn lvoCloseDisplayCapture(rb: *RtgBase, capture: ?*rtg.RtgCapture) callconv(.c) void {
+    return CloseDisplayCapture(rb, capture);
+}
 fn lvoSetBoardOverlay(rb: *RtgBase, board: *rtg.RtgBoard, image: ?*const rtg.Surface, hot_x: u32, hot_y: u32) callconv(.c) i32 {
     return SetBoardOverlay(rb, board, image, hot_x, hot_y);
 }
@@ -551,6 +571,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoAddRtgNotify),
     vec(lvoRemRtgNotify),
     vec(lvoShowBoard),
+    vec(lvoOpenDisplayCapture),
+    vec(lvoReadDisplayCapture),
+    vec(lvoMoveDisplayCapture),
+    vec(lvoCloseDisplayCapture),
     // The drivers' interface.
     vec(lvoAddRtgDriver),
     vec(lvoRemRtgDriver),
@@ -589,7 +613,7 @@ test "the jump table: the ROM's slots, every LVO of both interfaces at its funct
     // No slot is kept free: the table is the standard vectors and the
     // two interfaces' calls.
     try testing.expectEqual(exec.libraries.standard_vectors + call_count, vectors.len);
-    try testing.expectEqual(@as(usize, 85), vectors.len);
+    try testing.expectEqual(@as(usize, 89), vectors.len);
     inline for (interfaces) |one| {
         inline for (@typeInfo(one.lvo).@"struct".decls) |d| {
             const index: usize = @intCast(@divExact(-@field(one.lvo, d.name), exec.slot_size) - 1);
