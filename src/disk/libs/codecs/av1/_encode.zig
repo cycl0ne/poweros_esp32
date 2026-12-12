@@ -11,11 +11,15 @@
 //! 1 to 100 is made a QP as h264.vcodec makes it, and an average bit rate
 //! is met with its buffer. A key frame comes where the scene changes
 //! and at least every `key_interval` frames, ten seconds' worth by
-//! default and at most 250. The presets
+//! default and at most 250; frames at times of their own
+//! (`VENCF_FRAME_TIMES`) - a screen recorded only when it changed - have
+//! the bit rate spent by the time between them and a key frame once that
+//! many frames' time at the rate has passed, however few came. The presets
 //! are the encoder's: the fastest two its fast one, the slowest its slow
 //! one. The encoder says what the stream is - Main, 4:2:0 in 8 bits, its
 //! level - and the sequence written is that with the level raised to the
-//! one asked for, the rate as its timing (a tick a frame), and what the
+//! one asked for, the rate as its timing (a tick a frame, each frame one
+//! unless the frames come at times of their own), and what the
 //! numbers mean: BT.709 at 720 rows and more, BT.601 below, unless the
 //! settings say. The sequence header is written by `WriteAv1Sequence`,
 //! made an OBU by `WriteObu`, and the av1C made of it
@@ -155,6 +159,7 @@ fn optionsOf(veb: *VideoEncodeBase, params: *const vcodec.VEncParams) ?av1.Encod
     if (params.rate_num == 0 or params.rate_den == 0 or params.rate_num > 0x7FFF_FFFF) return null;
     const seconds = @as(u64, interval_seconds) * params.rate_num / params.rate_den;
     options.gop = if (params.key_interval != 0) params.key_interval else @intCast(@max(1, @min(seconds, most_interval)));
+    options.frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0;
     switch (params.rate_control) {
         vcodec.VENC_RATE_QP => {
             if (params.qp > 51) return null;
@@ -242,8 +247,8 @@ fn open(sys: *ExecBase, params: *const vcodec.VEncParams, code: *i32) ?*vcodec.V
 }
 
 /// The sequence as it is written: the encoder's, the level raised to the
-/// one asked for, the timing - a tick a frame, the rate fixed - and the
-/// colours.
+/// one asked for, the timing - a tick a frame, the rate fixed unless the
+/// frames come at times of their own - and the colours.
 fn describe(enc: *Encoder, params: *const vcodec.VEncParams) void {
     const seq = &enc.sequence;
     seq.* = enc.core.sequence;
@@ -272,7 +277,7 @@ fn describe(enc: *Encoder, params: *const vcodec.VEncParams) void {
     seq.timing_info_present_flag = true;
     seq.num_units_in_display_tick = params.rate_den;
     seq.time_scale = params.rate_num;
-    seq.equal_picture_interval = true;
+    seq.equal_picture_interval = params.flags & vcodec.VENCF_FRAME_TIMES == 0;
     seq.num_ticks_per_picture = 1;
 }
 
@@ -343,6 +348,7 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
     };
     if (given.width != enc.width or given.height != enc.height) return vc.VCERR_UNSUPPORTED;
     const core = enc.core;
+    core.showAt(given.time);
     const plan = core.begin(&given.picture) catch |failure| return switch (failure) {
         error.NoMemory => vc.VCERR_NOMEMORY,
         else => vc.VCERR_UNSUPPORTED,

@@ -15,7 +15,7 @@ const encoding = @import("_encode.zig");
 
 pub const LIBRARY_NAME = "av1.vcodec";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 15;
+pub const LIBRARY_REVISION = 16;
 const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
