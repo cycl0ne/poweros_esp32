@@ -1105,7 +1105,7 @@ test "a flash and a click at the same moment come back together, the sound as lo
     }
 }
 
-test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
+test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound; a WebM's sound Opus" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
@@ -1186,6 +1186,33 @@ test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
     try testing.expectEqual(@as(u32, 44100), info.sound_rate);
     try testing.expectEqual(@as(u64, 64), info.sound_frames);
     try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(opus));
+
+    // A WebM: H.264 refused, and nothing left of it; AV1 with sound of no
+    // codec named coded as Opus, which a WebM carries.
+    try testing.expect(vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:none.webm") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_WEBM },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+        .{},
+    }, &err) == null);
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, err);
+    const webm = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:clip.webm") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_WEBM },
+        .{ .tag = vc.VCA_Codec, .data = vc.VCODEC_AV1 },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+        .{ .tag = vc.VCA_SoundChannels, .data = 1 },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(webm, &samples, 64));
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(webm, null, 0));
+    vcb.GetVideoWriterInfo(webm, &info);
+    try testing.expectEqual(ac.ACODEC_OPUS, info.sound_codec);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(webm));
 
     // AAC from a rate it has no tables for: coded at the nearest, 12000,
     // the writer saying the rate handed in.

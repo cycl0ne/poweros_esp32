@@ -54,8 +54,8 @@
 //! media.library's, and `GetVideoStreamAttrs` answers its `MDA_*` tags.
 //!
 //! **Writing** (SINCE 1.15) is the other way round: `OpenVideoWriter`
-//! makes a film of a container kind - an MP4 by default, or Matroska -
-//! with pictures of a codec - H.264 by default - at a size, a rate and a
+//! makes a film of a container kind - an MP4 by default, Matroska, or a
+//! WebM - with pictures of a codec - H.264 by default - at a size, a rate and a
 //! quality or a bit rate, and finds an encoder for them among the codec
 //! modules as a player finds a decoder: a chip's first, then software.
 //! `WriteVideoFrame` takes frames as `DecodeVideoFrame` hands them out -
@@ -67,7 +67,7 @@
 //! (`VCA_FrameTimes`). A film written with sound (SINCE 1.16) is opened
 //! with its rate (`VCA_SoundRate`) and channels, and `WriteVideoSound`
 //! takes the samples as `DecodeVideoSound` hands them out: they are coded
-//! by audiocodec.library - AAC - into a second track, and the two
+//! by audiocodec.library - AAC or Opus - into a second track, and the two
 //! tracks' packets go into the file by when each is decoded, so a player
 //! reading it front to back finds the sound beside the pictures of the
 //! same moment.
@@ -169,9 +169,10 @@ pub const VIDEO_MOST_AHEAD: u32 = 4;
 // Where the film goes is `VCA_Name` - a file made, closed with the
 // writer - or `VCA_FileHandle` - a file the program has open, written from
 // where it is and left open - or media.library's `MDA_WriteFunc` with
-// `MDA_WriteData`. media.library's `MDA_Kind` (MEDIA_MP4 by default) and
-// its tags of the file - `MDA_Title` to `MDA_Tracks`, the texts and
-// numbers themselves - are handed on to `OpenMediaWriter` as they are.
+// `MDA_WriteData`. media.library's `MDA_Kind` (MEDIA_MP4 by default;
+// MEDIA_MKV, or MEDIA_WEBM for a WebM of AV1 and Opus) and its tags of
+// the file - `MDA_Title` to `MDA_Tracks`, the texts and numbers
+// themselves - are handed on to `OpenMediaWriter` as they are.
 
 /// `u32`: the pictures' codec, VCODEC_*; VCODEC_H264 by default.
 pub const VCA_Codec = VCA_Dummy + 0x20;
@@ -230,8 +231,9 @@ pub const VCA_SoundRate = VCA_Dummy + 0x33;
 /// `u32`: the sound's channels, 1 or 2; 2 by default (SINCE 1.16).
 pub const VCA_SoundChannels = VCA_Dummy + 0x34;
 /// `u32`: the codec the sound is coded in, audiocodec.library's
-/// `ACODEC_*` - `ACODEC_AAC`, the default, is the one kind a module
-/// encodes so far (SINCE 1.16).
+/// `ACODEC_*`: `ACODEC_AAC`, the default, or `ACODEC_OPUS` (from
+/// audiocodec.library 1.21) - the default in a WebM (`MDA_Kind`
+/// MEDIA_WEBM, SINCE 1.20) (SINCE 1.16).
 pub const VCA_SoundCodec = VCA_Dummy + 0x35;
 /// `u32`: the bits a second the sound is coded in, on average; 0, the
 /// default, for the encoder's choice - AAC's 64000 a channel (SINCE

@@ -53,10 +53,12 @@ const default_qp = 23;
 ///   `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
 ///   has it: `VCA_SoundRate` - given, the film has sound - with
 ///   `VCA_SoundChannels` (2 by default), `VCA_SoundCodec` (audiocodec's
-///   `ACODEC_AAC` by default) and `VCA_SoundBitRate` (the encoder's
-///   choice by default). media.library's `MDA_Kind` - MEDIA_MP4 by
-///   default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
-///   `MDA_Tracks`, are handed on to `OpenMediaWriter` as they are.
+///   `ACODEC_AAC` by default, `ACODEC_OPUS` in a WebM - SINCE 1.20) and
+///   `VCA_SoundBitRate` (the encoder's choice by default). media.library's
+///   `MDA_Kind` - MEDIA_MP4 by default, MEDIA_MKV, or MEDIA_WEBM
+///   (media.library 1.15), which takes AV1 pictures and Opus sound alone -
+///   and its tags of the file, `MDA_Title` to `MDA_Tracks`, are handed on
+///   to `OpenMediaWriter` as they are.
 /// - `err`: where why it failed goes (VCERR_*), or null.
 ///
 /// RESULT:
@@ -92,7 +94,8 @@ const default_qp = 23;
 ///
 /// With `VCA_SoundRate` the sound's encoder is opened as well, before the
 /// file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
-/// opus.acodec, one or two channels at any rate from 1000 to 768000,
+/// opus.acodec - Opus unless the tags say otherwise in a WebM, which
+/// carries no AAC - one or two channels at any rate from 1000 to 768000,
 /// the encoder's bit rate unless the tags say. A rate the kind does not
 /// code at is converted on the way in, to the nearest of AAC's or to
 /// Opus's 48000. The file gets a second track after the pictures': the
@@ -217,7 +220,11 @@ fn rangeOf(base: *VideoCodecBase, tags: ?[*]const utility.TagItem) u8 {
 fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_writer.Sound) i32 {
     const sys = base.sys_base;
     const ub = base.utility_base;
-    const codec: u32 = @truncate(ub.GetTagData(vc.VCA_SoundCodec, ac.ACODEC_AAC, tags));
+    // A WebM's sound is Opus where nothing else is asked for: it carries
+    // no AAC.
+    const webm = ub.GetTagData(media.MDA_Kind, media.MEDIA_MP4, tags) == media.MEDIA_WEBM;
+    const usual: u32 = if (webm) ac.ACODEC_OPUS else ac.ACODEC_AAC;
+    const codec: u32 = @truncate(ub.GetTagData(vc.VCA_SoundCodec, usual, tags));
     if (_writer.soundCodec(codec) == media.MCODEC_UNKNOWN) return vc.VCERR_UNSUPPORTED;
     const lib = sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return vc.VCERR_OPEN;
     if (lib.version == 1 and lib.revision < encoding_revision) {

@@ -387,9 +387,9 @@ every ten seconds without, 250 frames at most -, and h264.vcodec,
 hevc.vcodec, av1.vcodec and chip.vcodec put one where the scene changes
 too (`SceneCut`, below), counting the interval from it; the key pictures
 are where an MP4's fragments and a Matroska file's clusters start.
-media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska - and its tags of
-the file, `MDA_Title` and the rest, are handed on to `OpenMediaWriter`
-as they are.
+media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska, `MEDIA_WEBM` for
+a WebM of AV1 and Opus - and its tags of the file, `MDA_Title` and the
+rest, are handed on to `OpenMediaWriter` as they are.
 
 `WriteVideoFrame` takes a frame as `DecodeVideoFrame` hands one out -
 NV12 or I420 in 8 bits, the film's size - and `WriteVideoPicture` a
@@ -614,7 +614,8 @@ const done = vcb.CloseVideoWriter(copy);
 audiocodec.library's `ACODEC_AAC`, or `ACODEC_OPUS` from
 audiocodec.library 1.21 - the ones there are encoders for; another is
 `VCERR_UNSUPPORTED`; Opus is coded at 48 kHz and AAC at the nearest of
-its rates, the sound converted to it from another) and its bit rate
+its rates, the sound converted to it from another; AAC without the
+tag, Opus in a WebM, which carries no AAC (1.20)) and its bit rate
 (`VCA_SoundBitRate`, the encoder's choice without - 64 kbit/s a channel
 for AAC, 48 and 3 more for Opus). The writer opens audiocodec.library's encoder and adds
 a second track: the encoder's setup (AAC's AudioSpecificConfig, Opus's
