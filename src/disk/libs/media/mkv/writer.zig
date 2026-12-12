@@ -4,6 +4,11 @@
 //! tracks and the tags, the clusters of the packets as they come, and the
 //! cues at the end.
 //!
+//! **A WebM** asked for (`MEDIA_WEBM`) takes those codecs alone and
+//! refuses a track of any other - an H.264 picture, AAC, subtitles - so a
+//! file that says it is one is one; its DocType is "webm" whatever its
+//! tracks. A Matroska file of those codecs alone gets it as well.
+//!
 //! **The head** is written with the first packet, when every track is
 //! known. The seek head has a room of its own, written again at the end
 //! to name the cues as well; the info leaves a place for the length (a
@@ -114,9 +119,9 @@ fn stateOf(writer: *Writer) *State {
     return @ptrCast(@alignCast(writer.state.?));
 }
 
-/// The writer taken: a Matroska file is what this writes.
+/// The writer taken: a Matroska file, or a WebM, is what this writes.
 pub fn startWriting(writer: *Writer) i32 {
-    if (writer.kind != media.MEDIA_MKV) return media.MERR_UNSUPPORTED;
+    if (writer.kind != media.MEDIA_MKV and writer.kind != media.MEDIA_WEBM) return media.MERR_UNSUPPORTED;
     const state = _writer.stateOf(writer, State) orelse return media.MERR_NOMEMORY;
     state.* = .{
         .tracks = @splat(.{}),
@@ -186,12 +191,13 @@ fn frameSamples(info: *const media.MediaTrack) u64 {
     };
 }
 
-/// A track taken, when Matroska has a name for its codec and it has the
-/// setup its codec must have.
+/// A track taken, when Matroska has a name for its codec - one of WebM's
+/// in a WebM - and it has the setup its codec must have.
 pub fn addTrack(writer: *Writer, track: u32) i32 {
     const state = stateOf(writer);
     const info = &writer.tracks[track].info;
     if (codecId(info.codec) == null) return media.MERR_UNSUPPORTED;
+    if (writer.kind == media.MEDIA_WEBM and !webmCodec(info.codec)) return media.MERR_UNSUPPORTED;
     if (needsSetup(info.codec) and info.config == null) return media.MERR_UNSUPPORTED;
     if (info.codec == media.MCODEC_OPUS and info.config_size < 11) return media.MERR_UNSUPPORTED;
     const out = &state.tracks[track];
@@ -405,14 +411,21 @@ pub fn finishWriting(writer: *Writer) i32 {
 
 // --- the head -----------------------------------------------------------------------
 
-/// Whether the file is a WebM: pictures of VP8, VP9 or AV1, sound of Opus
-/// or Vorbis, and nothing else.
+/// Whether a codec is one a WebM carries: pictures of VP8, VP9 or AV1,
+/// sound of Opus or Vorbis.
+fn webmCodec(codec: u32) bool {
+    return switch (codec) {
+        media.MCODEC_VP8, media.MCODEC_VP9, media.MCODEC_AV1, media.MCODEC_OPUS, media.MCODEC_VORBIS => true,
+        else => false,
+    };
+}
+
+/// Whether the file is a WebM: asked for as one, or of WebM's codecs and
+/// nothing else.
 fn webm(writer: *const Writer) bool {
+    if (writer.kind == media.MEDIA_WEBM) return true;
     for (writer.tracks[0..writer.track_count]) |*track| {
-        switch (track.info.codec) {
-            media.MCODEC_VP8, media.MCODEC_VP9, media.MCODEC_AV1, media.MCODEC_OPUS, media.MCODEC_VORBIS => {},
-            else => return false,
-        }
+        if (!webmCodec(track.info.codec)) return false;
     }
     return writer.track_count != 0;
 }

@@ -343,6 +343,12 @@ its block's DiscardPadding, is not in it, nor in the block's duration -
 and a file read lasts as long as its longest track of pictures or
 sound, each less its priming (mkv.container 1.8).
 
+A **WebM** (`MEDIA_WEBM`, 1.15) is a Matroska file that keeps to what a
+browser plays: VP8, VP9 or AV1 pictures and Opus or Vorbis sound.
+`AddMediaTrack` refuses a track of any other codec - H.264, AAC,
+subtitles - with `MERR_UNSUPPORTED`, so a program learns it before it
+codes anything, and the file read is a Matroska file, `MEDIA_MKV`.
+
 ## Encoding a film
 
 ```zig

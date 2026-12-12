@@ -4,7 +4,7 @@
 //! setups, every packet's bytes, flags and times the same - seeks in what
 //! was written, a file cut off, a file written through a function, a
 //! Matroska file's sound as long as what it presents, and what a writer
-//! refuses.
+//! refuses. A WebM's DocType, and the codecs it refuses.
 //!
 //! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
 //! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
@@ -646,6 +646,93 @@ test "what a writer refuses: no place, no kind, no module, a track it cannot car
     try testing.expectEqual(media.MERR_WRITE, answer);
     try testing.expectEqual(media.MERR_WRITE, mb.WriteMediaPacket(failing, 0, &packet));
     try testing.expectEqual(media.MERR_WRITE, mb.CloseMediaWriter(failing));
+}
+
+// --- WebM -------------------------------------------------------------------------
+
+/// An Opus track's dOps: two channels, 312 frames of pre-skip, 48 kHz.
+const opus_setup = [_]u8{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+
+fn opusTrack(length: u64) media.MediaTrack {
+    return .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = media.MCODEC_OPUS,
+        .timescale = 48000,
+        .rate = 48000,
+        .channels = 2,
+        .delay = 312,
+        .length = length,
+        .config = &opus_setup,
+        .config_size = opus_setup.len,
+    };
+}
+
+/// A packet of `size` bytes of CELT at 20 ms (TOC 0xFC), the rest of its
+/// bytes counted from its number.
+fn opusPacket(into: []u8, number: usize, size: usize) []const u8 {
+    into[0] = 0xFC;
+    for (into[1..size], 1..) |*byte, at| byte.* = @truncate(number *% 31 +% at);
+    return into[0..size];
+}
+
+test "a WebM written: its DocType webm, read back as Matroska; a track of a codec WebM does not carry refused" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:clip.webm", media.MEDIA_WEBM, "Clip") orelse return error.NoWriter;
+    const avc = [_]u8{ 1, 0x42, 0xC0, 0x1E, 0xFF, 0xE0, 0, 0xE0 };
+    var h264: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_H264, .width = 64, .height = 48, .config = &avc, .config_size = avc.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &h264));
+    const aac_setup = [_]u8{ 0x12, 0x08 };
+    var aac: media.MediaTrack = .{ .kind = media.MTRACK_AUDIO, .codec = media.MCODEC_AAC, .rate = 44100, .channels = 1, .config = &aac_setup, .config_size = aac_setup.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &aac));
+    var text: media.MediaTrack = .{ .kind = media.MTRACK_TEXT, .codec = media.MCODEC_SRT };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &text));
+    var av1: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 64, .height = 48, .frame_rate = 25000 };
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &av1));
+    try testing.expectEqual(@as(i32, 1), mb.AddMediaTrack(writer, &opusTrack(0)));
+    const picture = [_]u8{ 0x12, 0x00, 0x0A, 0x0B };
+    var sound_bytes: [8]u8 = undefined;
+    const sound = opusPacket(&sound_bytes, 0, 5);
+    for (0..3) |n| {
+        const at = @as(i64, @intCast(n)) * 40_000;
+        const frame: media.MediaPacket = .{ .data = &picture, .size = picture.len, .flags = if (n == 0) media.MPKT_KEY else 0, .pts = at, .dts = at, .duration = 40_000 };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &frame));
+        for (0..2) |half| {
+            const heard = at + @as(i64, @intCast(half)) * 20_000 - 6_500;
+            const packet: media.MediaPacket = .{ .data = sound.ptr, .size = 5, .flags = media.MPKT_KEY, .pts = heard, .dts = heard, .duration = 20_000 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 1, &packet));
+        }
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:clip.webm", "clip.webm");
+    const doc_type: []const u8 = &([_]u8{ 0x42, 0x82, 0x84 } ++ "webm".*);
+    const bytes = try readBack(&rig, "WORK:clip.webm", &scratch);
+    try testing.expect(std.mem.indexOf(u8, bytes[0..64], doc_type) != null);
+    // Read as what it is, Matroska - found by its bytes or asked for as a
+    // WebM.
+    var err: i32 = -1;
+    for ([_]u32{ media.MEDIA_UNKNOWN, media.MEDIA_WEBM }) |kind| {
+        const file = mb.OpenMedia(&[_]utility.TagItem{
+            .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:clip.webm") },
+            .{ .tag = media.MDA_Kind, .data = kind },
+            .{},
+        }, &err) orelse return error.NoFile;
+        defer mb.CloseMedia(file);
+        var info: media.MediaInfo = .{};
+        mb.GetMediaInfo(file, &info);
+        try testing.expectEqual(media.MEDIA_MKV, info.kind);
+        try testing.expectEqual(@as(u32, 2), info.tracks);
+        var packet: media.MediaPacket = .{};
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(file, 0, &packet));
+        try testing.expectEqualSlices(u8, &picture, packet.data.?[0..packet.size]);
+    }
+    // Opus alone, asked for as Matroska: a WebM too, by its codecs.
+    const sound_only = writerTo(mb, "WORK:sound.mka", media.MEDIA_MKV, "Sound") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(sound_only, &opusTrack(0)));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(sound_only));
+    try testing.expect(std.mem.indexOf(u8, (try readBack(&rig, "WORK:sound.mka", &scratch))[0..64], doc_type) != null);
 }
 
 /// More memory for a film of the host's, lent only when one is asked
