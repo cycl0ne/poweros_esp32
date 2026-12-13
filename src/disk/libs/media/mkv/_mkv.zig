@@ -12,7 +12,9 @@
 //! FLAC's metadata blocks come behind "fLaC", which is left out; Opus's
 //! OpusHead is made the dOps an MP4 has; an old file's AAC that names its
 //! profile in its codec and has no setup is given one, made from the
-//! profile, the rate and the channels. Each track's number, its unique
+//! profile, the rate and the channels. A picture's size is the size it
+//! is shown at: its PixelCrop taken off PixelWidth and PixelHeight, and
+//! kept as the track's crop. Each track's number, its unique
 //! number and how long its frames last are kept for its walk
 //! (`blocks.zig`). A track whose frames leave out the bytes each begins
 //! with keeps them; one compressed otherwise, or encrypted, is listed and
@@ -374,6 +376,22 @@ fn readTracks(file: *File, index: []const u8, segment_ns: u64) void {
     }
 }
 
+/// The stored pictures' sides that are not shown (PixelCropLeft, Top,
+/// Right, Bottom) taken off the size and kept as the crop - where they
+/// leave a picture to show; else the whole picture is shown.
+fn cropped(out: *media.MediaTrack, crop: [4]u64) void {
+    const across = crop[0] + crop[2];
+    const down = crop[1] + crop[3];
+    if (across == 0 and down == 0) return;
+    if (across >= out.width or down >= out.height) return;
+    out.crop_left = @intCast(crop[0]);
+    out.crop_top = @intCast(crop[1]);
+    out.crop_right = @intCast(crop[2]);
+    out.crop_bottom = @intCast(crop[3]);
+    out.width -= @intCast(across);
+    out.height -= @intCast(down);
+}
+
 /// The Colour element of a picture track: what its numbers mean, and
 /// the light it was mastered for. The three descriptions are H.273's
 /// numbers, as `MediaTrack` keeps them; VP8 and VP9 say none of this in
@@ -453,13 +471,19 @@ fn makeTrack(file: *File, entry: []const u8, track: *Track, segment_ns: u64) boo
         ebml.CodecPrivate => private = element.body,
         ebml.CodecDelay => delay_ns = ebml.uint(element.body),
         ebml.Video => {
+            var crop: [4]u64 = @splat(0);
             var video = ebml.Elements{ .rest = element.body };
             while (video.next()) |item| switch (item.id) {
                 ebml.PixelWidth => out.width = @truncate(ebml.uint(item.body)),
                 ebml.PixelHeight => out.height = @truncate(ebml.uint(item.body)),
+                ebml.PixelCropLeft => crop[0] = ebml.uint(item.body),
+                ebml.PixelCropTop => crop[1] = ebml.uint(item.body),
+                ebml.PixelCropRight => crop[2] = ebml.uint(item.body),
+                ebml.PixelCropBottom => crop[3] = ebml.uint(item.body),
                 ebml.Colour => colour(out, item.body),
                 else => {},
             };
+            cropped(out, crop);
         },
         ebml.Audio => {
             var audio = ebml.Elements{ .rest = element.body };

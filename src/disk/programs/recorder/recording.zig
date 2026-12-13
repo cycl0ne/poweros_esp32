@@ -21,15 +21,20 @@
 //! at before each read: moved, the capture is told where it is seen, so
 //! the pointer lands right; sized, the capture is made again for the new
 //! size, the film keeping its own (a window grown past it is cut, one
-//! shrunk shown on black); closed, the recording ends. A window whose
+//! shrunk shown on black) - also when the buffer is made smaller between
+//! the look and the read, which the read answers with `RTGERR_BOUNDS`
+//! and nothing read; closed, the recording ends. A window whose
 //! screen is not composed has no buffer of its own, and the display's box
 //! under it is read instead.
 //!
 //! **The sound** is one stream from the first picture on, made by the
 //! sound's task on the same clock as the pictures' times; between
 //! pictures what it made is handed to the writer. At the end a last
-//! picture is written at the moment the recording stopped, and the sound
-//! made up to the same moment, so the film's two tracks are as long.
+//! picture is written at the moment the recording stopped - unless that
+//! comes less than a picture's time after the one before, which then
+//! stands for the rest, so no two pictures lie closer than the film's
+//! rate - and the sound made for as long as the last picture lasts, so
+//! the film's two tracks are as long.
 //!
 //! The recording runs on the task that calls `run`: the shell's, or a
 //! process of the window's own. `halt`, from any task, ends it; the
@@ -570,7 +575,14 @@ pub const Recording = struct {
             const changed = rec.rb.ReadDisplayCapture(capture, &rec.surfaceOf(capture.width, capture.height), &boxes, if (rec.whole) rtg.RTGCRF_WHOLE else 0);
             if (changed < 0) {
                 switch (changed) {
-                    rtg.errors.RTGERR_BOUNDS, rtg.errors.RTGERR_NO_MODE => rec.fail(.display_changed, changed),
+                    rtg.errors.RTGERR_BOUNDS => if (rec.plan.what == .window and rec.own_buffer) {
+                        // The window's buffer was made smaller between the
+                        // look at the window and the read: the capture is
+                        // made again, at its size, on the next tick.
+                        rec.seen.bitmap = 0;
+                        continue;
+                    } else rec.fail(.display_changed, changed),
+                    rtg.errors.RTGERR_NO_MODE => rec.fail(.display_changed, changed),
                     rtg.errors.RTGERR_NO_DISPLAY => if (rec.plan.what == .window) {
                         // The buffer went with a sizing: the window is
                         // looked at again on the next tick.
@@ -646,24 +658,26 @@ pub const Recording = struct {
         return rec.handSound();
     }
 
-    /// The film's end: a last picture at the moment it stopped, the sound
-    /// made up to the same moment and its end told.
+    /// The film's end: a last picture at the moment it stopped - where
+    /// that is a picture's time after the one before (`ending`) -, the
+    /// sound made for as long as the last picture lasts and its end told.
     fn finish(rec: *Recording) void {
         if (rec.last_time < 0 or rec.writer == null) return;
-        const end_time: i64 = @max(@as(i64, @intCast(rec.film_us)), rec.last_time + 1);
-        if (rec.failure == .none and rec.capture != null) {
+        const period: i64 = 1_000_000 / @max(rec.plan.fps, 1);
+        const stop: i64 = @intCast(rec.film_us);
+        const end = ending(rec.last_time, stop, period);
+        if (end.picture and rec.failure == .none and rec.capture != null) {
             const capture = rec.capture.?;
             var boxes: [rtg.RTG_CAPTURE_BOXES]rtg.RtgRect = undefined;
             _ = rec.rb.ReadDisplayCapture(capture, &rec.surfaceOf(capture.width, capture.height), &boxes, 0);
-            const wrote = rec.vcb.WriteVideoPicture(rec.writer.?, &rec.surfaceOf(rec.width, rec.height), end_time);
+            const wrote = rec.vcb.WriteVideoPicture(rec.writer.?, &rec.surfaceOf(rec.width, rec.height), end.time);
             if (wrote != vc.VCERR_OK) rec.fail(.writing, wrote) else rec.progress.pictures += 1;
         }
-        rec.film_us = @intCast(end_time);
+        rec.film_us = @intCast(@max(stop, end.time));
         if (rec.sound) |sound| {
             if (rec.has_sound) {
                 // The sound as long as the last picture lasts: a tick.
-                const period: u64 = 1_000_000 / @max(rec.plan.fps, 1);
-                const end_frame = (@as(u64, @intCast(end_time)) + period) * sound_file.rate / 1_000_000;
+                const end_frame = @as(u64, @intCast(end.time + period)) * sound_file.rate / 1_000_000;
                 sound.finish(end_frame, rec, drain);
                 if (rec.failure == .none) {
                     const wrote = rec.vcb.WriteVideoSound(rec.writer.?, null, 0);
@@ -673,6 +687,31 @@ pub const Recording = struct {
         }
     }
 };
+
+/// How a film ends: the time of its last picture, and whether that is
+/// one more picture, made as the recording stopped.
+pub const Ending = struct {
+    picture: bool,
+    time: i64,
+};
+
+/// How a film that stopped at `stop` ends, its last picture written at
+/// `last_time` (microseconds into the film) and a picture's time being
+/// `period`: a picture at the stop where the stop is at least a
+/// picture's time after the last; else none, the last standing for the
+/// rest - the writer gives a film's last picture a picture's time. So no
+/// two pictures lie closer than the film's rate, and a player or a
+/// converter that puts each picture on a tick of the rate never puts two
+/// on one.
+///
+/// INPUTS:
+/// - `last_time` - when the last picture written is shown.
+/// - `stop` - when the recording stopped, on the same clock.
+/// - `period` - a picture's time at the film's rate.
+pub fn ending(last_time: i64, stop: i64, period: i64) Ending {
+    if (stop - last_time >= period) return .{ .picture = true, .time = stop };
+    return .{ .picture = false, .time = last_time };
+}
 
 /// A recording made and filled in: its memory the caller's to give back
 /// with `sys.FreeVec`. Null without memory.

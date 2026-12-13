@@ -168,9 +168,10 @@ pub const MediaTrack = extern struct {
     length: u64 align(4) = 0,
     /// How long it lasts, in microseconds.
     duration: u64 align(4) = 0,
-    /// Pictures: their size in pixels, and how many a second times 1000 -
-    /// 29970 for NTSC's - from the track's packets on average; 0 when not
-    /// known.
+    /// Pictures: their size in pixels as they are shown - the container's
+    /// crop (`crop_left` ...) taken off -, and how many a second times
+    /// 1000 - 29970 for NTSC's - from the track's packets on average; 0
+    /// when not known.
     width: u32 = 0,
     height: u32 = 0,
     frame_rate: u32 = 0,
@@ -212,6 +213,19 @@ pub const MediaTrack = extern struct {
     /// Its name, as the container gives it, NUL-terminated; empty when it
     /// has none.
     name: [64]u8 = @splat(0),
+    /// Pictures: what of each side of the pictures as the codec makes
+    /// them is not shown, in pixels (SINCE 1.16) - a Matroska file's
+    /// PixelCrop, an MP4's clean aperture (`clap`). The pictures a
+    /// decoder makes are `width` + `crop_left` + `crop_right` across and
+    /// as much more down; 0 each where nothing is cropped, which is most
+    /// files. Written, a track of AV1 whose sequence header codes its
+    /// frames larger than that - by less than 64 each way, an encoder's
+    /// padding to whole blocks - has the rest cropped at the right and
+    /// the bottom (AddMediaTrack).
+    crop_left: u32 = 0,
+    crop_top: u32 = 0,
+    crop_right: u32 = 0,
+    crop_bottom: u32 = 0,
 };
 
 /// A packet as `ReadMediaPacket` hands it out.

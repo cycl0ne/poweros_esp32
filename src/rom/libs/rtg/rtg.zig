@@ -125,6 +125,7 @@ test {
     _ = @import("bitmap/rehomebitmap.zig");
     _ = @import("bitmap/rtgformatbits.zig");
     _ = @import("bitmap/rtgrowbytes.zig");
+    _ = @import("bitmap/swapbitmapmemory.zig");
     _ = @import("bitmap/unlockbitmap.zig");
     _ = @import("board/_board.zig");
     _ = @import("board/addrtgnotify.zig");

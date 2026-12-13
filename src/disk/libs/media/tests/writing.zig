@@ -6,7 +6,10 @@
 //! Matroska file's sound as long as what it presents, and what a writer
 //! refuses. An Ogg Opus file's pages taken apart - their CRCs, numbers,
 //! flags and granule positions, the head's two, packets across pages, the
-//! end trimmed - and a WebM's DocType, and the codecs each refuses.
+//! end trimmed - and a WebM's DocType, and the codecs each refuses. A
+//! picture cropped: AV1 coded larger than the film, as its sequence
+//! header says, written at the size coded with the rest its crop, and
+//! read back and copied at the film's size.
 //!
 //! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
 //! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
@@ -1028,6 +1031,262 @@ test "a WebM written: its DocType webm, read back as Matroska; a track of a code
     try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(sound_only, &opusTrack(0)));
     try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(sound_only));
     try testing.expect(std.mem.indexOf(u8, (try readBack(&rig, "WORK:sound.mka", &scratch))[0..64], doc_type) != null);
+}
+
+// --- a picture cropped ----------------------------------------------------------------
+
+/// Bits written from the top of each byte on, for a sequence header made
+/// by hand.
+const TestBits = struct {
+    bytes: [64]u8 = @splat(0),
+    at: usize = 0,
+
+    fn put(bits: *TestBits, value: u64, count: u6) void {
+        var left = count;
+        while (left > 0) {
+            left -= 1;
+            if ((value >> left) & 1 != 0) bits.bytes[bits.at / 8] |= @as(u8, 0x80) >> @intCast(bits.at % 8);
+            bits.at += 1;
+        }
+    }
+
+    fn bitsFor(value: u32) u6 {
+        return @intCast(@max(1, 32 - @clz(value)));
+    }
+};
+
+/// An av1C whose sequence header codes frames `width` x `height`: Main,
+/// one operating point - or, `timed`, with its timing, a decoder model
+/// and two operating points that say their delays, a picture's ticks
+/// as uvlc() writes them.
+fn av1Config(into: []u8, width: u32, height: u32, timed: bool) []const u8 {
+    var bits: TestBits = .{};
+    bits.put(0, 3); // seq_profile
+    bits.put(0, 1); // still_picture
+    bits.put(0, 1); // reduced_still_picture_header
+    bits.put(@intFromBool(timed), 1); // timing_info_present_flag
+    if (timed) {
+        bits.put(1001, 32);
+        bits.put(30000, 32);
+        bits.put(1, 1); // equal_picture_interval
+        bits.put(0b00100, 5); // uvlc: 3
+        bits.put(1, 1); // decoder_model_info_present_flag
+        bits.put(9, 5); // buffer_delay_length_minus_1
+        bits.put(1, 32);
+        bits.put(0, 5);
+        bits.put(0, 5);
+    }
+    bits.put(@intFromBool(timed), 1); // initial_display_delay_present_flag
+    bits.put(if (timed) 1 else 0, 5); // operating_points_cnt_minus_1
+    for (0..@as(usize, if (timed) 2 else 1)) |_| {
+        bits.put(0, 12);
+        bits.put(if (timed) 9 else 5, 5); // seq_level_idx, a tier past 7
+        if (timed) {
+            bits.put(0, 1);
+            bits.put(1, 1); // decoder_model_present_for_this_op
+            bits.put(0x155, 10);
+            bits.put(0x2AA, 10);
+            bits.put(0, 1);
+            bits.put(1, 1); // initial_display_delay_present_for_this_op
+            bits.put(3, 4);
+        }
+    }
+    const width_bits = TestBits.bitsFor(width - 1);
+    const height_bits = TestBits.bitsFor(height - 1);
+    bits.put(width_bits - 1, 4);
+    bits.put(height_bits - 1, 4);
+    bits.put(width - 1, width_bits);
+    bits.put(height - 1, height_bits);
+    // The rest, 22 bits of zeros: no frame ids, 64 x 64 superblocks,
+    // every tool off, 8 bits, 4:2:0 in video's range, no film grain.
+    bits.at += 22;
+    const payload = (bits.at + 7) / 8;
+    into[0] = 0x81;
+    into[1] = 0x08;
+    into[2] = 0x0C;
+    into[3] = 0;
+    into[4] = 0x0A; // OBU_SEQUENCE_HEADER, its size given
+    into[5] = @intCast(payload);
+    @memcpy(into[6..][0..payload], bits.bytes[0..payload]);
+    return into[0 .. 6 + payload];
+}
+
+/// A Matroska file of one AV1 track - `track`, with no packet - written
+/// and read back: the track as the reader describes it.
+fn writtenTrack(rig: *Rig, track: *const media.MediaTrack) !media.MediaTrack {
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:crop.mkv", media.MEDIA_MKV, "Crop") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, track));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    var err: i32 = -1;
+    const file = rigs.openFile(mb, "WORK:crop.mkv", &err) orelse return error.NoFile;
+    var read: media.MediaTrack = .{};
+    const got = mb.GetMediaTrack(file, 0, &read);
+    mb.CloseMedia(file);
+    try testing.expectEqual(media.MERR_OK, got);
+    try testing.expect(rig.dosLib().DeleteFile("WORK:crop.mkv"));
+    // Its setup was the file's: gone with it.
+    read.config = null;
+    read.config_size = 0;
+    return read;
+}
+
+test "AV1 coded larger than the film, as its sequence header says: written at the size coded, the rest cropped; read back and copied at the film's size" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:av1.mp4", av1_flac_mp4);
+    var err: i32 = -1;
+    const film = rigs.openFile(mb, "WORK:av1.mp4", &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(film);
+    var coded: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 0, &coded));
+    try testing.expectEqual(media.MCODEC_AV1, coded.codec);
+    try testing.expectEqual(@as(u32, 64), coded.width);
+    try testing.expectEqual(@as(u32, 48), coded.height);
+    try testing.expectEqual(@as(u32, 0), coded.crop_right);
+
+    // The film 58 x 44, its frames coded 64 x 48 as its av1C's sequence
+    // header says: each kind writes 64 x 48 and the crop, and reads back
+    // 58 x 44 with 6 columns and 4 rows cropped.
+    const cases = [_]struct { name: [*:0]const u8, copy: [*:0]const u8, kind: u32, left: []const u8 }{
+        .{ .name = "WORK:crop.mp4", .copy = "WORK:crop2.mp4", .kind = media.MEDIA_MP4, .left = "av1-cropped.mp4" },
+        .{ .name = "WORK:crop.mkv", .copy = "WORK:crop2.mkv", .kind = media.MEDIA_MKV, .left = "av1-cropped.mkv" },
+        .{ .name = "WORK:crop.webm", .copy = "WORK:crop2.webm", .kind = media.MEDIA_WEBM, .left = "av1-cropped.webm" },
+    };
+    for (cases) |case| {
+        const writer = writerTo(mb, case.name, case.kind, "Crop") orelse return error.NoWriter;
+        var track = coded;
+        track.width = 58;
+        track.height = 44;
+        try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &track));
+        try testing.expectEqual(@as(i64, 0), mb.SeekMedia(film, 0, 0));
+        var packet: media.MediaPacket = .{};
+        var count: u32 = 0;
+        while (mb.ReadMediaPacket(film, 0, &packet) == media.MERR_OK) : (count += 1) {
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+        }
+        try testing.expectEqual(@as(u32, 20), count);
+        try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+        try leave(&rig, case.name, case.left);
+
+        const bytes = try readBack(&rig, case.name, &scratch);
+        if (case.kind == media.MEDIA_MP4) {
+            // The sample entry 64 x 48, its pixels square, the clean
+            // aperture 58 x 44 a centre 3 columns and 2 rows left and up
+            // of the picture's - the box next -, the track's header 64 x
+            // 48.
+            const entry = std.mem.indexOfPos(u8, bytes, std.mem.indexOf(u8, bytes, "stsd").?, "av01").?;
+            try testing.expectEqualSlices(u8, &.{ 0, 64, 0, 48 }, bytes[entry + 4 + 24 ..][0..4]);
+            const pasp = std.mem.indexOf(u8, bytes, "pasp").?;
+            try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 40 }, bytes[pasp + 4 ..][0..12]);
+            const clap = std.mem.indexOf(u8, bytes, "clap").?;
+            try testing.expectEqualSlices(u8, &.{ 0, 0, 0, 58, 0, 0, 0, 1, 0, 0, 0, 44, 0, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFA, 0, 0, 0, 2, 0xFF, 0xFF, 0xFF, 0xFC, 0, 0, 0, 2 }, bytes[clap + 4 ..][0..32]);
+            const tkhd = std.mem.indexOf(u8, bytes, "tkhd").?;
+            try testing.expectEqualSlices(u8, &.{ 0, 64, 0, 0, 0, 48, 0, 0 }, bytes[tkhd + 4 + 76 ..][0..8]);
+        } else {
+            // PixelWidth 64, PixelHeight 48, PixelCropBottom 4,
+            // PixelCropRight 6, and no display size.
+            const sizes = [_]u8{ 0xB0, 0x81, 64, 0xBA, 0x81, 48, 0x54, 0xAA, 0x81, 4, 0x54, 0xDD, 0x81, 6 };
+            const at = std.mem.indexOf(u8, bytes, &sizes).?;
+            try testing.expect(!std.mem.eql(u8, bytes[at + sizes.len ..][0..2], &.{ 0x54, 0xB0 }));
+        }
+
+        const copy = rigs.openFile(mb, case.name, &err) orelse return error.NoCopy;
+        var read: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 0, &read));
+        mb.CloseMedia(copy);
+        try testing.expectEqual(@as(u32, 58), read.width);
+        try testing.expectEqual(@as(u32, 44), read.height);
+        try testing.expectEqual(@as(u32, 0), read.crop_left);
+        try testing.expectEqual(@as(u32, 0), read.crop_top);
+        try testing.expectEqual(@as(u32, 6), read.crop_right);
+        try testing.expectEqual(@as(u32, 4), read.crop_bottom);
+        try testing.expectEqualSlices(u8, coded.config.?[0..coded.config_size], read.config.?[0..read.config_size]);
+
+        // Copied as it was read: the crop kept, every packet the same.
+        const copied = try copyFile(mb, case.name, case.copy, if (case.kind == media.MEDIA_WEBM) media.MEDIA_MKV else case.kind);
+        const again = rigs.openFile(mb, case.copy, &err) orelse return error.NoCopy;
+        var kept: media.MediaTrack = .{};
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(again, 0, &kept));
+        mb.CloseMedia(again);
+        try testing.expectEqual(@as(u32, 58), kept.width);
+        try testing.expectEqual(@as(u32, 6), kept.crop_right);
+        try testing.expectEqual(@as(u32, 4), kept.crop_bottom);
+        try expectFilesAlike(mb, case.name, case.copy, copied, if (case.kind == media.MEDIA_MP4) .same else .milliseconds, case.kind == media.MEDIA_MP4);
+        try testing.expect(rig.dosLib().DeleteFile(case.name));
+        try testing.expect(rig.dosLib().DeleteFile(case.copy));
+    }
+}
+
+test "a crop given, and the sequence header read past its timing, its decoder model and its operating points; no crop where the frames are 64 or more larger" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    var room: [96]u8 = undefined;
+
+    // 1234 x 644 coded 1280 x 656, a header with all its parts: 46
+    // columns and 12 rows cropped.
+    var track: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 1234, .height = 644, .frame_rate = 30000 };
+    var config = av1Config(&room, 1280, 656, true);
+    track.config = config.ptr;
+    track.config_size = @intCast(config.len);
+    var read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 1234), read.width);
+    try testing.expectEqual(@as(u32, 644), read.height);
+    try testing.expectEqual(@as(u32, 46), read.crop_right);
+    try testing.expectEqual(@as(u32, 12), read.crop_bottom);
+
+    // 1920 x 1080 coded 1920 x 1082: two rows.
+    config = av1Config(&room, 1920, 1082, false);
+    track = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 1920, .height = 1080, .config = config.ptr, .config_size = @intCast(config.len) };
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 1080), read.height);
+    try testing.expectEqual(@as(u32, 0), read.crop_right);
+    try testing.expectEqual(@as(u32, 2), read.crop_bottom);
+
+    // A crop given - a letterbox - and the frames two rows taller still:
+    // the two rows added at the bottom.
+    track.height = 800;
+    track.crop_top = 140;
+    track.crop_bottom = 140;
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 800), read.height);
+    try testing.expectEqual(@as(u32, 140), read.crop_top);
+    try testing.expectEqual(@as(u32, 142), read.crop_bottom);
+
+    // Frames 64 columns wider than the film - another size, not an
+    // encoder's padding - or smaller: nothing cropped.
+    config = av1Config(&room, 1344, 656, false);
+    track = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 1280, .height = 650, .config = config.ptr, .config_size = @intCast(config.len) };
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 1280), read.width);
+    try testing.expectEqual(@as(u32, 650), read.height);
+    try testing.expectEqual(@as(u32, 0), read.crop_right + read.crop_bottom);
+    config = av1Config(&room, 1200, 640, false);
+    track.config = config.ptr;
+    track.config_size = @intCast(config.len);
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 1280), read.width);
+    try testing.expectEqual(@as(u32, 0), read.crop_right + read.crop_bottom);
+    // A sequence header cut short, and an av1C without one: nothing.
+    config = av1Config(&room, 1280, 656, true);
+    room[5] = 12;
+    track.config_size = 6 + 12;
+    track.width = 1234;
+    track.config = config.ptr;
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 0), read.crop_right + read.crop_bottom);
+    track.config_size = 4;
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 0), read.crop_right + read.crop_bottom);
+    // Not AV1: as given.
+    const avc = [_]u8{ 1, 0x42, 0xC0, 0x1E, 0xFF, 0xE0, 0, 0xE0 };
+    track = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_H264, .width = 1234, .height = 644, .config = &avc, .config_size = avc.len };
+    read = try writtenTrack(&rig, &track);
+    try testing.expectEqual(@as(u32, 1234), read.width);
+    try testing.expectEqual(@as(u32, 0), read.crop_right + read.crop_bottom);
 }
 
 /// More memory for a film of the host's, lent only when one is asked

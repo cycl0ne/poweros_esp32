@@ -11,6 +11,13 @@
 //! decoded ahead; its number is in the frame's `private`, which
 //! ReleaseVideoFrame reads back.
 //!
+//! **The container's crop** (SINCE 1.22: media.library's
+//! `MediaTrack.crop_left` ..., a Matroska file's PixelCrop, an MP4's
+//! clean aperture) is taken off each frame handed out (`cropFrame`) and
+//! off the size the stream says it has: a film whose stream is coded
+//! larger than its pictures - AV1 from an AMD graphics device's encoder,
+//! 64 columns at a time - is shown at its own size.
+//!
 //! **Decoded ahead** (SINCE 1.14, `VCA_DecodeAhead`), the pictures are
 //! decoded by a process of the library's into a queue (`ahead/`), and
 //! DecodeVideoFrame takes them from it; the caller still holds no more
@@ -128,6 +135,54 @@ pub fn tellColours(base: *VideoCodecBase, track: *const media.MediaTrack, pictur
     }
     if (track.range != 0) picture.range = if (track.range == 2) rtg.RTGYUV_FULL else rtg.RTGYUV_LIMITED;
     if (track.peak != 0) picture.peak = track.peak;
+}
+
+/// The size of the track's pictures as the stream codes them: the
+/// container's crop put back on the size it shows.
+pub fn storedSize(track: *const media.MediaTrack) [2]u32 {
+    return .{ track.width + track.crop_left + track.crop_right, track.height + track.crop_top + track.crop_bottom };
+}
+
+/// The size `width` x `height` - a frame's as the decoder made it - with
+/// the container's crop taken off, where it leaves a picture to show; a
+/// crop at the left or the top whole pairs of pixels, as far as 4:2:0's
+/// colour lets a picture start, the pixel left over shown.
+pub fn shownSize(track: *const media.MediaTrack, width: u32, height: u32) [2]u32 {
+    const left = track.crop_left & ~@as(u32, 1);
+    const top = track.crop_top & ~@as(u32, 1);
+    const across = left + track.crop_right;
+    const down = top + track.crop_bottom;
+    if (across >= width or down >= height) return .{ width, height };
+    return .{ width - across, height - down };
+}
+
+/// A frame as the decoder made it cropped as the container says: its
+/// size the part shown (`shownSize`), its planes starting at that part's
+/// top left. A frame the crop leaves nothing of is left whole.
+///
+/// INPUTS:
+/// - `track` - the track, as the container described it.
+/// - `frame` - the frame, its planes the decoder's.
+pub fn cropFrame(track: *const media.MediaTrack, frame: *vc.VideoFrame) void {
+    const shown = shownSize(track, frame.width, frame.height);
+    if (shown[0] == frame.width and shown[1] == frame.height) return;
+    frame.width = shown[0];
+    frame.height = shown[1];
+    const left: usize = track.crop_left & ~@as(u32, 1);
+    const top: usize = track.crop_top & ~@as(u32, 1);
+    if (left == 0 and top == 0) return;
+    const picture = &frame.picture;
+    const sample: usize = if (picture.depth > 8) 2 else 1;
+    picture.y += top * picture.y_pitch + left * sample;
+    // The colour at half the size each way: a pair of samples for each
+    // two pixels across in NV12, a sample in each of I420's two planes.
+    const colour_at = top / 2 * picture.c_pitch + left / 2 * sample;
+    if (picture.layout == rtg.RTGYUV_NV12) {
+        picture.cb += colour_at + left / 2 * sample;
+    } else {
+        picture.cb += colour_at;
+        if (picture.cr) |cr| picture.cr = cr + colour_at;
+    }
 }
 
 pub fn of(stream: *vc.VideoStream) *Stream {

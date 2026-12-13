@@ -82,6 +82,7 @@ pub const LVO = struct {
     pub const ReadDisplayCapture = libraries.lvo(62);
     pub const MoveDisplayCapture = libraries.lvo(63);
     pub const CloseDisplayCapture = libraries.lvo(64);
+    pub const SwapBitMapMemory = libraries.lvo(65);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -148,6 +149,7 @@ pub const Fn = struct {
     pub const ReadDisplayCapture = *const fn (*RtgBase, *rtg.RtgCapture, *const rtg.Surface, ?[*]rtg.RtgRect, u32) callconv(.c) i32;
     pub const MoveDisplayCapture = *const fn (*RtgBase, *rtg.RtgCapture, i32, i32) callconv(.c) i32;
     pub const CloseDisplayCapture = *const fn (*RtgBase, ?*rtg.RtgCapture) callconv(.c) void;
+    pub const SwapBitMapMemory = *const fn (*RtgBase, *rtg.RtgBitMap, *rtg.RtgBitMap) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -592,5 +594,14 @@ pub const RtgBase = opaque {
     /// Give a capture back. Null does nothing.
     pub fn CloseDisplayCapture(self: *RtgBase, capture: ?*rtg.RtgCapture) void {
         return libraries.call(self, LVO.CloseDisplayCapture, Fn.CloseDisplayCapture, .{capture});
+    }
+
+    /// Two buffers of one board and one format exchange their memory and
+    /// its shape in one step, each handle keeping the rest of what it is:
+    /// a window's buffer given new memory of a new size. Every capture of
+    /// either has all of its picture changed. RTGERR_IN_USE while the board
+    /// shows either.
+    pub fn SwapBitMapMemory(self: *RtgBase, bitmap: *rtg.RtgBitMap, other: *rtg.RtgBitMap) i32 {
+        return libraries.call(self, LVO.SwapBitMapMemory, Fn.SwapBitMapMemory, .{ bitmap, other });
     }
 };

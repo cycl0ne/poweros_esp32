@@ -28,7 +28,9 @@ const _config = @import("_config.zig");
 /// BEHAVIOR:
 /// One write of the register, as wide as asked: the bytes beside it are
 /// not touched, so a status's write-one-to-clear bits stay as they are
-/// when its command is written.
+/// when its command is written. Nothing is written to a function behind
+/// a root port whose link is down; the Broadcom bridges read their link
+/// at each call (2.11).
 ///
 /// CONTEXT:
 /// - Waits: no.

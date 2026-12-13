@@ -61,7 +61,7 @@ const vl805 = @import("vl805.zig");
 
 pub const DEVICE_NAME = _xhci.DEVICE_NAME;
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 19;
+const DEVICE_REVISION = 20;
 const BUILD_DATE = "29.11.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
@@ -174,6 +174,11 @@ fn start(host: *Host) bool {
         return false;
     }
     vl805.load(host);
+    // Asked again: the firmware's load may have left it off its link.
+    if (!answers(host)) {
+        sdk.exec.kprintf(host.sys, "%s: unit %d: the controller does not answer on its bus after its code was loaded\n", .{ DEVICE_NAME, host.number });
+        return false;
+    }
     if (!controller.bringUp(host)) return false;
     host.int = .{
         .node = .{ .type = .interrupt, .pri = 0, .name = DEVICE_NAME },

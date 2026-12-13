@@ -23,7 +23,10 @@ const _config = @import("_config.zig");
 ///
 /// RESULT:
 /// The register's value; all ones for a size or an offset that is not
-/// one, as a function that is not there answers.
+/// one, as a function that is not there answers - and for a function
+/// behind a root port whose link is down: the Broadcom bridges read
+/// their link at each call (2.11), so one that has dropped off its link
+/// since it was found reads so too.
 ///
 /// BEHAVIOR:
 /// One read of the register, as wide as asked: a register that changes

@@ -873,9 +873,15 @@ firmware has the code instead: before the controller is reset,
 xhci.device reads the version of the code the function runs (its
 configuration space at 0x50, 0 for none) and, where it runs none, asks
 the firmware through its mailbox to load it (NOTIFY_XHCI_RESET with the
-function's address) and waits up to a second for the version. PERST#
-takes the code away, so this is done at each start of the unit,
-`UHCMD_USBRESET`'s too.
+function's address) and waits up to a second for the version, and a
+millisecond more while the code starts - a controller register read
+sooner goes unanswered, and the bridge makes that an error the
+processor stops at - then asks the function again before it touches
+the controller. PERST# takes the code away, so this is done at each
+start of the unit, `UHCMD_USBRESET`'s too. pci.library reads the link
+at each configuration access on the Broadcom bridges, so a VL805 that
+has dropped off its link reads all ones, and the unit says the
+controller does not answer instead of stopping the machine.
 
 ## In QEMU
 

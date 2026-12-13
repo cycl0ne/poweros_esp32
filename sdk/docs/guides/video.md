@@ -92,6 +92,15 @@ the frames handed out. `VCERR_CORRUPT` is one picture the decoder
 stopped on: calling again goes on with the next. `VCERR_END` follows the
 last.
 
+`width` and `height` are the picture as it is shown: what the stream
+crops off its coded size - H.264's and H.265's cropping window - taken
+off, and since videocodec.library 1.22 what the container crops as well,
+a Matroska file's PixelCrop or an MP4's clean aperture (`clap`, see
+[Writing a film](#writing-a-film)), the planes starting where the part
+shown does; a crop at the left or the top is taken in whole pairs of
+pixels, as far as 4:2:0's colour lets a picture start.
+`GetVideoStreamInfo` says the same size.
+
 ### Decoded ahead
 
 ```zig
@@ -352,6 +361,27 @@ codes anything, and the file read is a Matroska file, `MEDIA_MKV`. An
 pages, an `.opus` file, written by `ogg.container`; audiocodec.library
 reads it ([Sound](audio.md#into-an-ogg-opus-file)).
 
+A picture's track can be **cropped** (1.16): `crop_left`, `crop_top`,
+`crop_right` and `crop_bottom` are the edges of the stored pictures
+not shown, and `width` and `height` the part that is. A Matroska file
+writes its pictures' whole size as PixelWidth and PixelHeight and the
+edges as PixelCrop, its display size left to the default, the part
+shown; an MP4 the whole size in the sample entry and the track's
+header, the part shown as its clean aperture (`clap`) and its pixels
+as square (`pasp`) - so a player that sets a display size, a track's
+size or an AV1 frame's render size against the whole picture finds
+them square. Both read it back the same way, and a track copied keeps
+it. A track of **AV1** whose av1C's sequence
+header codes frames larger than the track's size - by less than 64
+each way, an encoder's padding to whole blocks - is given the rest as
+its crop at the right and the bottom when it is added: an AV1 frame
+says its size for showing as its render size, which some players pass
+over, and the container's crop most honour: a film coded at 1280 x
+656 for a picture of 1234 x 644 is shown at 1234 x 644 by ffmpeg from
+either kind and by mpv from Matroska and WebM. mpv 0.42 takes no clean
+aperture from an MP4, and shows the whole frame - the edge continued
+where an encoder filled its padding so (below).
+
 ## Encoding a film
 
 ```zig
@@ -440,6 +470,19 @@ stream's profile, level and colours are what the firmware's sequence
 says. Its packets that repeat the avcC's sets leave them out. The
 firmware places the key pictures of its period itself, and is asked
 for one where the scene changes (`VEPIC_KEY`).
+
+A film the chip cannot code at its own size - the AMD device codes 64
+columns at a time across and 16 rows down, H.264 whole macroblocks -
+is coded at the next size it can, the rest filled with the picture's
+last column and last row repeated: a player shows the film at its size
+by the stream's crop - H.264's and H.265's cropping window - or, for
+AV1, by the container's crop media.library writes from the sequence
+header (above), and one that ignores every crop shows the edge
+continued. A recording of a window of 1234 x 644 in AV1 is coded at
+1280 x 656, its frames' render size 1234 x 644, its file cropped by 46
+columns and 12 rows. AV1 at a height that is a multiple of 8 and not
+of 16 - 1080 rows - is coded two rows taller, which the chip fills
+itself, in black, and the container crops.
 
 What the numbers mean is said in the stream and in the container alike,
 so a player shows the colours right: BT.709 at 720 rows and more,
@@ -769,7 +812,11 @@ too, so that a second of reads answered late moves nothing. A frame a source has
 over by the time it is due, 200 ms behind the clock, is silence. The
 sound is made on a task of its own, a step above the encoding, and
 handed to the writer between pictures; at the end both tracks are made
-up to the moment the recording stopped. At the end the shell form says
+up to the moment the recording stopped - a last picture then, unless
+that comes less than a picture's time after the one before, which
+stands for the rest, so no two pictures lie closer than the film's
+rate, and the sound for as long as the last picture lasts. At the end
+the shell form says
 the pictures and key pictures written, their bytes, the sound's frames,
 what was dropped and repeated, how much of it was silent where a source
 came late, the encoder and how busy the cores were.
@@ -1312,9 +1359,12 @@ same way: `slice` holds the frame OBU's header byte, then
 `WriteAv1Frame`'s bits with their marks, and the chip writes the OBU's
 size, the parts the marks name and the tile group; `units` are whole
 OBUs - a temporal delimiter, the sequence header. Everything a picture
-points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
-chip holds as many pictures as it takes, and a packet received makes
-room.
+points at is copied, the AMD device's planes at the size coded: each
+row's last pixel repeated out to the coded width and the last row down
+to the coded height (video.resource 1.24), so a frame's edge carries on
+into the padding where a player shows it. `FeedVideoEncoder` answers
+`VDERR_FULL` when the chip holds as many pictures as it takes, and a
+packet received makes room.
 
 **A packet** (`VideoEncPacket`) is the picture's units in Annex B form,
 ready for a `.h264` file or, through `WriteVideoConfig` and
@@ -1335,8 +1385,12 @@ refused (`VDERR_UNSUPPORTED`), and chip.vcodec leaves a baseline film
 to h264.vcodec. It codes levels up to 5.1, from 32 x 32 to 1920 x 1920
 in whole macroblocks, from NV12 or I420; a quantiser for each kind of
 picture, or a bit rate from 25 kbit/s to 25 Mbit/s held on average
-(`VERC_ABR`) or picture by picture (`VERC_CBR`), every quantiser from 0
-to 51 open to it. It writes its own headers (`VEINFO_OWN_HEADERS`): a
+(`VERC_ABR`) or picture by picture (`VERC_CBR`), at the most: the
+firmware's quantiser stops at 20, so a calm film stays under its rate
+(a 1080p one at 8 Mbit/s comes to some 6). A lower floor reaches the
+rate and makes the film worse - the calm pictures take the rate and the
+hard ones after them go short - so video.resource leaves the floor at
+the firmware's (1.25). It writes its own headers (`VEINFO_OWN_HEADERS`): a
 picture is fed without `slice` and `units`,
 and the sequence and picture parameter sets the firmware writes before
 each key picture come in front of that picture's units in its packet -

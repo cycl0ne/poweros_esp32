@@ -91,7 +91,7 @@ const Codec = settings_file.Codec;
 const What = settings_file.What;
 
 pub const COMMAND_NAME = "Recorder";
-const VERSION = "1.0";
+const VERSION = "1.1";
 const DATE = "13.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;

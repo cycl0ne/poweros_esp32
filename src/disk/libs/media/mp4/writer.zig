@@ -12,6 +12,12 @@
 //! edit where the track begins later than its first packet - then `mvex`,
 //! which says the packets are in fragments, and the tags (`udta`). It is
 //! written with the first fragment, when every track's start is known.
+//! A picture cropped (`MediaTrack.crop_left` ...) - an AV1 film coded at
+//! a size larger than its own - has the size coded in its sample entry
+//! and in its track's header, the part shown as its clean aperture
+//! (`clap`), and its pixels said square (`pasp`): a reader that sets the
+//! header's size against the entry's, or an AV1 frame's render size
+//! against its frame size, for the shape of a pixel finds it square.
 //!
 //! **A fragment** is a `moof` - for each track that has packets in it a
 //! `traf`: its decode time at the start (`tfdt`) and a run (`trun`) of
@@ -584,8 +590,9 @@ fn trak(writer: *Writer, b: *Boxes, number: u32) void {
     b.be16(if (pictures) 0 else 0x0100);
     b.be16(0);
     matrix(b);
-    b.be32(if (pictures) info.width << 16 else 0);
-    b.be32(if (pictures) info.height << 16 else 0);
+    // The size coded: the clean aperture in the sample entry crops it.
+    b.be32(if (pictures) (info.width + info.crop_left + info.crop_right) << 16 else 0);
+    b.be32(if (pictures) (info.height + info.crop_top + info.crop_bottom) << 16 else 0);
     b.end(tkhd);
 
     if (out.edit != 0) {
@@ -671,8 +678,8 @@ fn sampleEntry(b: *Boxes, info: *const media.MediaTrack) void {
     b.be16(1);
     if (info.kind == media.MTRACK_VIDEO) {
         b.zeros(16);
-        b.be16(@truncate(info.width));
-        b.be16(@truncate(info.height));
+        b.be16(@truncate(info.width + info.crop_left + info.crop_right));
+        b.be16(@truncate(info.height + info.crop_top + info.crop_bottom));
         b.be32(0x0048_0000);
         b.be32(0x0048_0000);
         b.be32(0);
@@ -687,6 +694,7 @@ fn sampleEntry(b: *Boxes, info: *const media.MediaTrack) void {
             else => {},
         }
         colours(b, info);
+        aperture(b, info);
     } else {
         b.zeros(8);
         b.be16(@truncate(@max(info.channels, 1)));
@@ -733,6 +741,30 @@ fn colours(b: *Boxes, info: *const media.MediaTrack) void {
         b.be16(0);
         b.end(clli);
     }
+}
+
+/// A cropped picture's pixels said square (`pasp`) - its AV1 frames'
+/// render size is the part shown, which a decoder sets against the
+/// frame size for the shape of a pixel where the container says none -
+/// and the part shown (`clap`): its width and height, and how far its
+/// centre lies from the whole picture's - half the difference of the
+/// crops on the two sides, in halves.
+fn aperture(b: *Boxes, info: *const media.MediaTrack) void {
+    if (info.crop_left == 0 and info.crop_top == 0 and info.crop_right == 0 and info.crop_bottom == 0) return;
+    const pasp = b.begin("pasp");
+    b.be32(1);
+    b.be32(1);
+    b.end(pasp);
+    const clap = b.begin("clap");
+    b.be32(info.width);
+    b.be32(1);
+    b.be32(info.height);
+    b.be32(1);
+    b.be32(@bitCast(@as(i32, @intCast(info.crop_left)) - @as(i32, @intCast(info.crop_right))));
+    b.be32(2);
+    b.be32(@bitCast(@as(i32, @intCast(info.crop_top)) - @as(i32, @intCast(info.crop_bottom))));
+    b.be32(2);
+    b.end(clap);
 }
 
 /// An `esds`: the elementary stream's descriptor, its decoder's config -

@@ -40,7 +40,11 @@
 //! then going through the 4 KiB data window (EXT_CFG_DATA). The two are
 //! one register pair for every caller, so an access is made under
 //! Disable. Behind a link that is down nothing is asked - the bridge
-//! would abort - and a function that is not there reads all ones.
+//! would abort - and a function that is not there reads all ones. The
+//! link is read from the bridge's status at each access (`linkLive`),
+//! not only once it was brought up: a function that drops off its link
+//! later - a VL805 that stops, a card that goes - reads all ones, and a
+//! write to it is not made.
 //!
 //! **What the walk does not see**: the root port's BAR0 and BAR1, as on
 //! the JH7110.
@@ -262,11 +266,18 @@ pub fn hold(host: *Host) void {
 /// and L1 sub-states are not offered.
 pub fn linkUp(host: *const Host) bool {
     const r = host.registers;
-    const both = STATUS_PHYLINKUP | STATUS_DL_ACTIVE;
-    if (reg(r + PCIE_MISC_PCIE_STATUS).* & both != both) return false;
+    if (!linkLive(r)) return false;
     update(r + HARD_DEBUG, HARD_DEBUG_CLKREQ_MASK, HARD_DEBUG_REFCLK_OVRD_OUT | HARD_DEBUG_REFCLK_OVRD_ENABLE);
     update(r + PCIE_RC_CFG_PRIV1_ROOT_CAP, ROOT_CAP_L1SS_MODE_MASK, ROOT_CAP_L1SS_MODE_NONE);
     return true;
+}
+
+/// Whether the link below the bridge at `r` is up now, its PHY and its
+/// data link layer: the bridge's own status register, which answers
+/// whatever the link does. The BCM2711's port has it too.
+pub fn linkLive(r: usize) bool {
+    const both = STATUS_PHYLINKUP | STATUS_DL_ACTIVE;
+    return reg(r + PCIE_MISC_PCIE_STATUS).* & both == both;
 }
 
 /// Port `unit`'s bridge held in reset, or let go.
@@ -345,11 +356,12 @@ pub fn write(host: *Host, at: Address, offset: u32, size: u32, value: u32) void 
 
 /// Where `offset` of a function's configuration space is: the root
 /// port's in the bridge's registers, nothing else on its bus; a
-/// function behind it through the data window, once the index names it.
-/// Under Disable.
-fn configAddress(host: *Host, at: Address, offset: u32) ?usize {
+/// function behind it through the data window, once the index names it
+/// - while the link is up, and nowhere while it is down. Under Disable.
+pub fn configAddress(host: *const Host, at: Address, offset: u32) ?usize {
     const r = host.registers;
     if (at.bus == 0) return if (at.device == 0 and at.function == 0) r + (offset & 0xFFF) else null;
+    if (!linkLive(r)) return null;
     reg(r + EXT_CFG_INDEX).* = @as(u32, at.bus) << 20 | @as(u32, at.device) << 15 | @as(u32, at.function) << 12;
     return r + EXT_CFG_DATA + (offset & 0xFFF);
 }

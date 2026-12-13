@@ -585,11 +585,13 @@ pub const Session = struct {
                 const mode = if (params.rate_control == .average) mmal.VIDEO_RATECONTROL_VARIABLE else mmal.VIDEO_RATECONTROL_CONSTANT;
                 try session.required("the rate control", session.client.setParameter32(session.component, port, mmal.PARAMETER_RATECONTROL, mode));
                 try session.required("the bit rate", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_BIT_RATE, params.bit_rate));
-                // Every quantiser open to the rate: the firmware's own
-                // floor, 20, leaves a calm film under the rate it was
-                // given (6 of 8 Mbit/s for a 1080p one).
-                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT, 0);
-                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT, 51);
+                // The quantisers left to the firmware: its floor, 20,
+                // keeps a calm film under the rate, and a lower one is
+                // worse - the rate spent on the calm pictures, the hard
+                // ones after them left short. 120 pictures of a 1080p
+                // film at 8 Mbit/s: floor 20, 6.2 Mbit/s and 42.8 dB;
+                // 16, 8.0 and 41.0; 10, 8.2 and 38.3, its QP up to 44.
+                // A least QP of 0 is the firmware's floor too.
             },
         }
         const rate: mmal.Fraction = .{ .num = @intCast(params.rate_num), .den = @intCast(params.rate_den) };
@@ -2354,10 +2356,10 @@ test "open and feed: the messages to the firmware, laid out as MMAL has them" {
     const rate = fw.param(output, mmal.PARAMETER_VIDEO_FRAME_RATE).?;
     try testing.expectEqual(@as(u32, 16), rate.size);
     try testing.expectEqual([2]u32{ 25, 1 }, rate.value);
-    // A bit rate held: every QP open to it, none to start from, and
-    // CABAC as the firmware has it.
-    try testing.expectEqual(@as(u32, 0), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT).?.value[0]);
-    try testing.expectEqual(@as(u32, 51), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT).?.value[0]);
+    // A bit rate held: the quantisers the firmware's own, none to start
+    // from, and CABAC as the firmware has it.
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT));
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_INITIAL_QUANT));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC));
 
