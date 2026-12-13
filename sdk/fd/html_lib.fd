@@ -128,3 +128,7 @@ bool ResizeNode(*html.Page page, i32 x, i32 y, u32 how, *graphics.Rect damage)
 // A part of a box's scroll bars pressed (since 1.49)
 /// The state (HTMLBS_*) of `part` (HTMLHP_*) of the bars of `node`'s box that scrolls - pressed: its thumb or arrow drawn as Chrome draws it held -; HTMLHP_CONTENT with HTMLBS_NONE takes every state from them. What must be drawn again into `damage`; false where nothing drawn changed.
 bool SetBarState(*html.Page page, ?*const html.Node node, u32 part, u32 state, *graphics.Rect damage)
+
+// The pointer over a page (since 1.62)
+/// The pointer at (x, y) in the page's coordinates, as HitPage takes them - (-1, -1) where it left the page -: what it is over of the page's own controls drawn as Chrome draws it under the pointer - a media element's button its circle behind it, its timeline its thumb, its mute button its volume slider opened beside it, which a press then sets the volume on -. What must be drawn again - the parts whose look changed alone - into `damage`; false where nothing drawn changed.
+bool PointPage(*html.Page page, i32 x, i32 y, *graphics.Rect damage)

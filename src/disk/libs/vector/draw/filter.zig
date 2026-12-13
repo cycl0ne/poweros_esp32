@@ -74,24 +74,40 @@ pub const Area = struct {
 };
 
 /// The canvas pixels `rect` covers - from the pixel its left and top
-/// edges are in, as many whole pixels as it is wide and high - cut to
-/// `width` by `height`; null for none. A region and a subregion keep
-/// their size in whole pixels wherever they lie.
+/// edges are in to the one its right and bottom edges are in, an edge
+/// within `edge_slack` of a pixel's side taken to be on it - cut to
+/// `width` by `height`; null for none. As Chrome 159 takes a filter's
+/// region and a primitive's subregion (Skia's crop rectangles, rounded
+/// out but for 1/1000 of a pixel, since 1.9): 150 pixels wide from 74.4
+/// covers 151, and 120 % of 100, 120.0000076 as a float, 120. Before,
+/// as resvg rounds one, from the pixel its corner is in, as many whole
+/// pixels as it is wide: 150 from 74.4 covered 150, 120.0000076 121.
 pub fn areaOf(rect: vector.Rect, width: u32, height: u32) ?Area {
     const box = boxOf(rect, 0, 0, width, height);
     if (box.empty()) return null;
     return .{ .x = box.left, .y = box.top, .width = box.right - box.left, .height = box.bottom - box.top };
 }
 
+/// How far within a pixel's side a region's edge may be and still be
+/// taken to be on it (`areaOf`): Chrome 159's 1/1000, as measured - a
+/// right edge at 60.00099 ends at 60, one at 60.00101 covers the pixel
+/// from 60; a left edge at 9.9991 begins at 10, one at 9.9989 at 9.
+const edge_slack: f32 = 1.0 / 1000.0;
+
 /// The pixels a rectangle of the canvas covers, as `areaOf` takes them,
 /// made relative to the region at (`x`, `y`) and held to its `width` by
 /// `height`.
 fn boxOf(rect: vector.Rect, x: u32, y: u32, width: u32, height: u32) Box {
     const limit: f32 = 1 << 24;
-    const left = @floor(@min(@max(rect.x, -limit), limit)) - @as(f32, @floatFromInt(x));
-    const top = @floor(@min(@max(rect.y, -limit), limit)) - @as(f32, @floatFromInt(y));
-    const right = left + @ceil(@min(@max(rect.width, 0), 2 * limit));
-    const bottom = top + @ceil(@min(@max(rect.height, 0), 2 * limit));
+    const wide = @min(@max(rect.width, 0), 2 * limit);
+    const high = @min(@max(rect.height, 0), 2 * limit);
+    if (!(wide > 0) or !(high > 0)) return .{};
+    const at_x = @min(@max(rect.x, -limit), limit);
+    const at_y = @min(@max(rect.y, -limit), limit);
+    const left = @floor(at_x + edge_slack) - @as(f32, @floatFromInt(x));
+    const top = @floor(at_y + edge_slack) - @as(f32, @floatFromInt(y));
+    const right = @ceil(at_x + wide - edge_slack) - @as(f32, @floatFromInt(x));
+    const bottom = @ceil(at_y + high - edge_slack) - @as(f32, @floatFromInt(y));
     if (!(right > left) or !(bottom > top)) return .{};
     const most_x: f32 = @floatFromInt(width);
     const most_y: f32 = @floatFromInt(height);
@@ -1126,13 +1142,63 @@ fn runOn(layer: []Pen, width: u32, height: u32, primitives: []const vector.Filte
 
 const everywhere = vector.Rect{ .width = 8, .height = 8 };
 
-test "a region's pixels: from the one its corner is in, its size in whole pixels" {
+test "a region's pixels: from the one its left edge is in to the one its right edge is in (1.9)" {
     const area = areaOf(.{ .x = 1.6, .y = 0.2, .width = 2.2, .height = 1 }, 8, 8).?;
     try testing.expectEqual(@as(u32, 1), area.x);
     try testing.expectEqual(@as(u32, 0), area.y);
     try testing.expectEqual(@as(u32, 3), area.width);
-    try testing.expectEqual(@as(u32, 1), area.height);
+    // From 0.2 to 1.2: the pixels 0 and 1, as Chrome 159 takes them -
+    // resvg's whole pixels from the corner's took 0 alone.
+    try testing.expectEqual(@as(u32, 2), area.height);
     try testing.expect(areaOf(.{ .x = 9, .y = 0, .width = 2, .height = 2 }, 8, 8) == null);
+    try testing.expect(areaOf(.{ .x = 2, .y = 2, .width = 0, .height = 2 }, 8, 8) == null);
+}
+
+test "a region's pixels as Chrome 159 has them: 150 wide from 74.4 covers 151, 120 % of 100 as a float 120, an edge within 1/1000 of a pixel's side on it (1.9)" {
+    const wide = areaOf(.{ .x = 74.4, .y = 0, .width = 150, .height = 10 }, 400, 20).?;
+    try testing.expectEqual(@as(u32, 74), wide.x);
+    try testing.expectEqual(@as(u32, 151), wide.width);
+    // A filter's default region on a box 100 wide at 50: from -10 %, 120 %
+    // wide, worked out in floats.
+    const w: f32 = 100;
+    const start: f32 = 50 + w * -0.1;
+    const across: f32 = w * 1.2;
+    try testing.expect(across > 120);
+    const region = areaOf(.{ .x = start, .y = start, .width = across, .height = across }, 400, 400).?;
+    try testing.expectEqual(@as(u32, 40), region.x);
+    try testing.expectEqual(@as(u32, 120), region.width);
+    try testing.expectEqual(@as(u32, 120), region.height);
+    // The edges Chrome 159 was measured at, a right edge at 60 and a
+    // left one at 10, each moved a little.
+    const Case = struct { x: f32, width: f32, left: u32, right: u32 };
+    const cases = [_]Case{
+        .{ .x = 10, .width = 50.0009, .left = 10, .right = 60 },
+        .{ .x = 10, .width = 50.0011, .left = 10, .right = 61 },
+        .{ .x = 10, .width = 50.01, .left = 10, .right = 61 },
+        .{ .x = 9.9991, .width = 50.0009, .left = 10, .right = 60 },
+        .{ .x = 9.9989, .width = 50.0011, .left = 9, .right = 60 },
+        .{ .x = 10.01, .width = 49.99, .left = 10, .right = 60 },
+        .{ .x = 40.3, .width = 120, .left = 40, .right = 161 },
+    };
+    for (cases) |c| {
+        const a = areaOf(.{ .x = c.x, .y = 0, .width = c.width, .height = 10 }, 400, 20).?;
+        try testing.expectEqual(c.left, a.x);
+        try testing.expectEqual(c.right, a.x + a.width);
+    }
+}
+
+test "a subregion's pixels in the region: from its left edge's to its right edge's, the region's own cut off (1.9)" {
+    // A region from 3 to 13; a subregion from 4.5 to 6.5 covers the
+    // pixels 4 to 6, from the region's 1 to 4.
+    const box = boxOf(.{ .x = 4.5, .y = 3.2, .width = 2, .height = 0.6 }, 3, 3, 10, 10);
+    try testing.expectEqual(@as(u32, 1), box.left);
+    try testing.expectEqual(@as(u32, 4), box.right);
+    try testing.expectEqual(@as(u32, 0), box.top);
+    try testing.expectEqual(@as(u32, 1), box.bottom);
+    // One past the region's right is held to it.
+    const past = boxOf(.{ .x = 11.5, .y = 3, .width = 5, .height = 2 }, 3, 3, 10, 10);
+    try testing.expectEqual(@as(u32, 8), past.left);
+    try testing.expectEqual(@as(u32, 10), past.right);
 }
 
 test "a flood, an offset and a merge: the source moved and laid over a colour" {

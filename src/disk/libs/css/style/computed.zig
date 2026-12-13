@@ -122,6 +122,15 @@ pub const Context = struct {
     /// `-webkit-` `text-align` it is given or inherits is `start` there,
     /// as Blink's style adjuster has it (1.26).
     html_table: bool = false,
+    /// The parent's effective zoom: its `zoom` times its parent's, on up
+    /// to the root (1.33, `zoom.zig`). `parent` is its style unzoomed -
+    /// its lengths divided by it -, and the element's values are worked
+    /// out unzoomed against it, then multiplied by the element's own
+    /// effective zoom (`Builder.zoom`).
+    parent_zoom: f64 = 1,
+    /// An element in an `<svg>` whose lengths are user units: its own
+    /// `zoom` scales none of them, its effective zoom 1 (1.33).
+    zoom_ignored: bool = false,
 };
 
 /// The strings and lists a cascade's styles point to, each kept once, so
@@ -406,6 +415,10 @@ pub const Builder = struct {
     /// an animation's or a transition's -: the colours made from
     /// `currentcolor` are worked out again with it (1.29).
     recoloured: bool = false,
+    /// The element's effective zoom: its `zoom` times the parent's
+    /// effective zoom (1.33); its lengths are multiplied by it once
+    /// worked out (`zoom.zoomBuilder`).
+    zoom: f64 = 1,
 
     /// The inherited groups as the parent's, the others initial.
     pub fn init(context: *const Context) Builder {
@@ -428,6 +441,7 @@ pub const Builder = struct {
             .containment = initial.containment,
             .columns = initial.columns,
             .animations = initial.animations,
+            .zoom = context.parent_zoom,
         };
         if (context.parent) |parent| {
             b.font = parent.font.*;
@@ -537,6 +551,13 @@ pub const Builder = struct {
         b.font.size_absolute = if (b.context.parent) |p| p.font.size_absolute else false;
         b.settleFontSize();
         b.fontChanged();
+    }
+
+    /// The effective zoom as the element's `zoom` makes it now: its own
+    /// times its parent's (1.33). Before the widths that snap zoomed
+    /// (`borderWidth`) are worked out.
+    pub fn settleZoom(b: *Builder) void {
+        b.zoom = if (b.context.zoom_ignored) 1 else b.context.parent_zoom * b.box.zoom;
     }
 
     pub fn bytes(b: *Builder, group: Group) []u8 {
@@ -653,8 +674,11 @@ pub const Builder = struct {
 
     fn environmentAt(b: *Builder, size: f32, font: u8, line_height: f64) calc.Environment {
         const root_font: ?*const css.Font = if (b.context.root) |r| r.font else null;
-        const rem: f64 = if (root_font) |f| f.size else size;
-        const rlh: f64 = if (root_font) |f| lineHeightOf(f) else line_height;
+        // The root's as it is unzoomed (1.33): its effective zoom is its
+        // own `zoom`.
+        const root_zoom: f64 = if (b.context.root) |r| r.box.zoom else 1;
+        const rem: f64 = if (root_font) |f| f.size / root_zoom else size;
+        const rlh: f64 = if (root_font) |f| lineHeightOf(f) / root_zoom else line_height;
         const view = b.context.viewport;
         return .{
             .em = size,
@@ -684,7 +708,11 @@ pub const Builder = struct {
         var upright = false;
         const m = if (root and b.context.root != null) m: {
             upright = setUpright(b.context.root.?.text);
-            break :m b.rootMetrics(b.context.root.?.font);
+            // The root's font's measures unzoomed (1.33).
+            const r = b.rootMetrics(b.context.root.?.font);
+            const z = b.context.root.?.box.zoom;
+            if (z == 1) break :m r;
+            break :m Metrics{ .ex = r.ex / z, .cap = r.cap / z, .ch = r.ch / z, .ic = r.ic / z, .ch_upright = r.ch_upright / z };
         } else if (font == own_font) m: {
             upright = setUpright(&b.text);
             break :m b.ownMetrics();
@@ -1454,8 +1482,13 @@ pub fn keep(b: *Builder, text: []const u8) Error![*:0]const u8 {
 }
 
 pub fn keepSlice(b: *Builder, comptime T: type, items: []const T) Error![*]const T {
-    if (b.context.kept) |k| return (try k.listOf(T).intern(k.table, k.lock, b.context.memory, items)).ptr;
-    const copy = b.context.memory.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
+    return keepSliceIn(b.context, T, items);
+}
+
+/// `keepSlice` in the memory of `context` (1.33).
+pub fn keepSliceIn(context: *const Context, comptime T: type, items: []const T) Error![*]const T {
+    if (context.kept) |k| return (try k.listOf(T).intern(k.table, k.lock, context.memory, items)).ptr;
+    const copy = context.memory.alloc(T, @max(items.len, 1)) orelse return error.OutOfMemory;
     @memcpy(copy[0..items.len], items);
     return copy.ptr;
 }
@@ -1577,9 +1610,14 @@ pub fn calcLength(b: *Builder, s: Source, m: Match, env: *const calc.Environment
 /// compare the same, and an element styled again is answered the style
 /// it had.
 fn keepTree(b: *Builder, tree: *calc.Tree, root: u32) Error!*const Expression {
-    const memory = b.context.memory;
+    return keepTreeIn(b.context, tree, root);
+}
+
+/// `keepTree` in the memory of `context` (1.33).
+pub fn keepTreeIn(context: *const Context, tree: *calc.Tree, root: u32) Error!*const Expression {
+    const memory = context.memory;
     const depth = calc.depthOf(tree, root);
-    if (b.context.kept) |k| {
+    if (context.kept) |k| {
         defer tree.deinit(memory);
         const nodes = try k.calc_nodes.intern(k.table, k.lock, memory, tree.nodes.items());
         const kids = try k.calc_kids.intern(k.table, k.lock, memory, tree.kids.items());
@@ -1900,6 +1938,9 @@ pub fn borderWidth(b: *Builder, s: Source) Error!f32 {
         const env = b.environment();
         px = try pixels(b, s, m, &env);
     }
+    // Snapped as it is drawn, zoomed, and kept unzoomed (1.33): Blink's
+    // width at a zoom of 0.5 of `medium` is one pixel, two unzoomed.
+    if (b.zoom != 1) return @floatCast(snapBorder(px * b.zoom) / b.zoom);
     return @floatCast(snapBorder(px));
 }
 
@@ -2774,7 +2815,11 @@ fn lineHeightHandler(b: *Builder, s: Source) Error!void {
         b.font.line_height = .{ .kind = .number, .value = @floatCast(try numberOf(b, s, m)) };
         return;
     }
-    const lp = try lengthPercentage(b, s, m);
+    // `lh` of the parent's line height (CSS Values 4's 6.1.1), as
+    // Chrome 159 has it: 2lh under one of 20px is 40px (1.33).
+    var env = b.environment();
+    env.lh = if (b.context.parent) |p| lineHeightOf(p.font) else b.context.medium * 1.2;
+    const lp = try lengthPercentageIn(b, s, m, &env);
     const px: f64 = switch (lp.kind) {
         .length => lp.px,
         .percentage, .both => lp.px + lp.percent * b.font.size / 100,
@@ -3236,11 +3281,13 @@ fn zoom(b: *Builder, s: Source) Error!void {
     const m = s.matches[0];
     if (m.node.kind == .keyword) {
         b.box.zoom = 1;
+        b.settleZoom();
         return;
     }
     var n = try numberOf(b, s, m);
     if (m.node.basic == .percentage) n /= 100;
     b.box.zoom = @floatCast(if (n == 0) 1 else n);
+    b.settleZoom();
 }
 
 /// `align-content`: `flow-start` and `flow-end` kept as they are, as

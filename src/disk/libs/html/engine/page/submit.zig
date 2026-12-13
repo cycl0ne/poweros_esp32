@@ -96,7 +96,9 @@ pub const Sender = struct {
         out.clear();
         out.action = sdk_html.HTMLACT_LINK;
         out.node = anchor;
-        const href = mem.trim(u8, tree.attributeValue(anchor, "href") orelse "", " \t\n\r\x0C");
+        // An SVG link's XLink address too (since 1.62).
+        const written = tree.attributeValue(anchor, "href") orelse states.svgLinkAddress(anchor) orelse "";
+        const href = mem.trim(u8, written, " \t\n\r\x0C");
         if (!try s.address(href, &out.address)) return;
         const hash = mem.indexOfScalar(u8, href, '#') orelse return;
         // The address read has no place of its own: the NUL after it

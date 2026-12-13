@@ -117,6 +117,9 @@ pub const Record = struct {
     /// One that draws `<foreignObject>`s, whose boxes it holds (since
     /// 1.59): walked into as it is styled again (`SvgAgain`, since 1.61).
     foreign: bool = false,
+    /// Such an `<svg>`'s effective zoom (`Box.zoom`, since 1.62), what
+    /// its file is written at again.
+    zoom: f32 = 1,
 };
 
 pub const Records = PointerMap(Record);
@@ -229,8 +232,9 @@ const SvgAgain = struct {
 };
 
 /// What an `<svg>` that draws foreignObjects draws now (`Box.svg_items`),
-/// where it changed.
-const SvgSlot = struct { box: *Box, items: []const box_mod.SvgItem };
+/// null where it did not change, and what the pointer finds in it
+/// (`Box.svg_hit`, since 1.62).
+const SvgSlot = struct { box: *Box, items: ?[]const box_mod.SvgItem, hit: *pictures_mod.SvgHit };
 
 /// A drawn foreignObject's SVG elements as they are styled now
 /// (`Foreign.chain`).
@@ -253,6 +257,8 @@ const Change = struct {
     old: [4]?*const css.Style,
     new: [4]?*const css.Style,
     picture: ?*const pictures_mod.Picture = null,
+    /// What the pointer finds in that picture (since 1.62).
+    svg_hit: ?*pictures_mod.SvgHit = null,
     /// The element's own style now, for its record, where its box's -
     /// `old[0]` and `new[0]` - is made of it: a drawn foreignObject's
     /// (since 1.61).
@@ -285,6 +291,7 @@ fn restyledOf(b: *build_mod.Builder, c: *const Change, box: *const Box, style: *
 
 const Slot = struct { at: *(*const css.Style), to: *const css.Style };
 const PictureSlot = struct { box: *Box, to: *const pictures_mod.Picture };
+const HitSlot = struct { box: *Box, hit: *pictures_mod.SvgHit };
 
 /// The page styled again for its states, as they were `was` and are
 /// now (`page.user`), where it was laid out and the styler can tell
@@ -367,6 +374,9 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.describer.motions = &page.motions;
     b.describer.time = page.time;
     b.pictures = &page.pictures;
+    // The ids as the tree has them now (since 1.62).
+    page.svg_ids.forget(page.memory);
+    b.svg_ids = &page.svg_ids;
     b.themed = &page.themed;
     b.media = &page.media;
     b.describer.media = &page.media;
@@ -540,7 +550,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 // foreignObjects whose boxes it holds: walked into, its
                 // file written again as it is (since 1.61).
                 const box = (try svgBoxOf(page, e.node, rec)) orelse return .whole;
-                var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages);
+                var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages, rec.zoom);
+                svg.ids = b.svg_ids;
                 svgs.append(m, .{ .svg = svg, .box = box, .style = style, .order = rec.order, .next = box.first }) catch |err| {
                     svg.deinit();
                     return err;
@@ -550,7 +561,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             } else if (rec.svg) {
                 // What it holds is drawn as a picture: made again.
                 if (descend) {
-                    change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0) orelse return .whole;
+                    change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0, rec.zoom) orelse return .whole;
+                    change.svg_hit = b.svg_hit;
                     changed = true;
                 }
                 s.vtable.leave(s.context, cascade);
@@ -567,7 +579,15 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             if (changed) try changes.append(m, change);
         },
     };
-    if (changes.len == 0 and svg_slots.len == 0 and chain_slots.len == 0) return .unseen;
+    // What the pointer finds in each svg written again, as it is styled
+    // now - a graphic's `cursor` too - (since 1.62); nothing else of it
+    // drawn otherwise where its items are as they were.
+    var drawn_slots: usize = 0;
+    for (svg_slots.items()) |slot| {
+        slot.box.svg_hit = slot.hit;
+        if (slot.items != null) drawn_slots += 1;
+    }
+    if (changes.len == 0 and drawn_slots == 0 and chain_slots.len == 0) return .unseen;
 
     // The boxes and the items of lines in the old styles, each found in
     // its element's: all of them, or the page is laid out again.
@@ -578,6 +598,8 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     defer pictures.deinit(m);
     var hides: List(*Box) = .{};
     defer hides.deinit(m);
+    var hits: List(HitSlot) = .{};
+    defer hits.deinit(m);
     // Those given new styles or pictures kept for the page painted
     // again: what alone may be drawn otherwise (`damage.ofBoxes`); and
     // whether each changed in its opacity and its transform alone.
@@ -597,6 +619,9 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 try page.restyled_own.append(page.memory, box);
                 if (!movesOnly(box.style, to)) page.restyled_moves = false;
                 if (hiddenByStyle(box)) try hides.append(m, box);
+            }
+            if (c.svg_hit) |hit| {
+                if (box.svg_hit != null) try hits.append(m, .{ .box = box, .hit = hit });
             }
             if (c.picture) |picture| {
                 if (box.picture) |had| {
@@ -632,10 +657,11 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     for (slots.items()) |slot| slot.at.* = slot.to;
     for (hides.items()) |box| box.flags.hidden = box.style.text.visibility != .visible;
     for (pictures.items()) |p| p.box.picture = p.to;
+    for (hits.items()) |h| h.box.svg_hit = h.hit;
     // What the `<svg>`s that draw foreignObjects draw, and what places
     // their foreignObjects (since 1.61).
     for (svg_slots.items()) |slot| {
-        slot.box.svg_items = slot.items;
+        slot.box.svg_items = slot.items orelse continue;
         try page.restyled.append(page.memory, slot.box);
         page.restyled_moves = false;
     }
@@ -824,7 +850,8 @@ fn samePlace(old: *const css.Style, new: *const css.Style) bool {
 /// An `<svg>` written again (`again`) left: its file finished and what
 /// it draws made of it (`Box.svg_items`) - each stretch of its graphics
 /// a picture, its foreignObjects their boxes, its groups' effects -,
-/// kept in `slots` for its box where any differs from what it has.
+/// kept in `slots` for its box where any differs from what it has, with
+/// what the pointer finds in it (since 1.62).
 /// False where it does not draw the same things in the same order - a
 /// foreignObject or a group more or less: the page laid out again whole
 /// (since 1.61). Apart from the walk, as `enterInSvg`.
@@ -832,6 +859,8 @@ noinline fn svgAgainDone(page: *Page, b: *build_mod.Builder, again: *SvgAgain, s
     const box = again.box;
     if (again.next != null or box.svg_items.len == 0) return false;
     const written = try again.svg.finish();
+    const h = written.hit;
+    const hit = try page.pictures.keepHit(again.svg.root, h.file, h.split, h.close, h.targets);
     const had = box.svg_items;
     // Held against what it drew, item by item; made only where one
     // differs.
@@ -841,7 +870,7 @@ noinline fn svgAgainDone(page: *Page, b: *build_mod.Builder, again: *SvgAgain, s
     var kept_styles = box_mod.styledOf(had);
     for (written.items) |item| {
         const now: box_mod.SvgItem = switch (item) {
-            .slice => |address| .{ .slice = (try page.pictures.find(address, null)) orelse continue },
+            .slice => |address| .{ .slice = (try page.pictures.findWritten(address)) orelse continue },
             .foreign => |i| .{ .foreign = foreignAt(box, i) orelse return false },
             .open => |g| .{ .open = try b.svgGroupOf(g, foreignAt(box, g.foreign), &page.pictures, &kept_styles) },
             .close => .close,
@@ -866,7 +895,7 @@ noinline fn svgAgainDone(page: *Page, b: *build_mod.Builder, again: *SvgAgain, s
     // (`Painter.replacedContent`), and keeps its size while the svg's
     // own style lays it out as before: left as it is, not made again
     // for nothing.
-    try slots.append(page.memory, .{ .box = box, .items = out orelse return true });
+    try slots.append(page.memory, .{ .box = box, .items = out, .hit = hit });
     return true;
 }
 

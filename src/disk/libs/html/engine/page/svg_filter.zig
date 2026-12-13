@@ -75,13 +75,103 @@ pub const Element = struct {
     styles: Styles = &.{},
 };
 
-/// The `<filter>` element of the page `url` names - `#id` -; null
-/// where it names none, or one of another file.
-pub fn filterNamed(top: *const Node, url: ?[*:0]const u8) ?*const Node {
+/// The `<filter>` element of the page `url` names - `#id` -, found by
+/// the page's index of ids where there is one (`Ids`); null where it
+/// names none, or one of another file.
+pub fn filterNamed(ids: ?*Ids, top: *const Node, url: ?[*:0]const u8) ?*const Node {
     const text = mem.span(url orelse return null);
     if (text.len < 2 or text[0] != '#') return null;
-    const found = byId(top, text[1..]) orelse return null;
+    const found = (if (ids) |index| index.find(top, text[1..]) else byId(top, text[1..])) orelse return null;
     return if (tree.isNamed(found, tree.NS_SVG, "filter")) found else null;
+}
+
+/// The page's elements by their `id`s, made the first time one is
+/// looked for after the page is laid out or styled again - not each
+/// time a filter is painted, its tree walked from the top (since 1.62).
+/// A node, not its id, is kept, by its id's hash: an id changed since
+/// is not found by its old name.
+pub const Ids = struct {
+    /// None until the page sets it: each id looked for in the tree.
+    memory: ?Memory = null,
+    /// The top the ids are of; null where there are none.
+    top: ?*const Node = null,
+    /// By hash, those of a hash in the page's order.
+    entries: memory_mod.List(Entry) = .{},
+
+    const Entry = struct {
+        hash: u64,
+        order: u32,
+        node: *const Node,
+
+        fn before(_: void, a: Entry, b: Entry) bool {
+            return if (a.hash != b.hash) a.hash < b.hash else a.order < b.order;
+        }
+    };
+
+    pub fn deinit(ids: *Ids) void {
+        if (ids.memory) |memory| ids.entries.deinit(memory);
+        ids.top = null;
+    }
+
+    /// The page laid out or styled again, in `memory`: the ids made
+    /// again when one is next looked for.
+    pub fn forget(ids: *Ids, memory: Memory) void {
+        ids.memory = memory;
+        ids.top = null;
+    }
+
+    /// The element of the page from `top` whose id is `id`, the first in
+    /// the page's order; null for none.
+    pub fn find(ids: *Ids, top: *const Node, id: []const u8) ?*const Node {
+        if (ids.top != top) ids.make(top) catch return byId(top, id);
+        const hash = std.hash.Wyhash.hash(0, id);
+        const all = ids.entries.items();
+        var low: usize = 0;
+        var high = all.len;
+        while (low < high) {
+            const middle = low + (high - low) / 2;
+            if (all[middle].hash < hash) low = middle + 1 else high = middle;
+        }
+        while (low < all.len and all[low].hash == hash) : (low += 1) {
+            const n = all[low].node;
+            if (tree.attributeValue(n, "id")) |v| {
+                if (mem.eql(u8, v, id)) return n;
+            }
+        }
+        return null;
+    }
+
+    fn make(ids: *Ids, top: *const Node) Error!void {
+        const memory = ids.memory orelse return error.OutOfMemory;
+        ids.top = null;
+        ids.entries.clear();
+        var order: u32 = 0;
+        var at: ?*const Node = top;
+        while (at) |n| {
+            if (n.kind == tree.ELEMENT) {
+                if (tree.attributeValue(n, "id")) |v| {
+                    try ids.entries.append(memory, .{ .hash = std.hash.Wyhash.hash(0, v), .order = order, .node = n });
+                    order +%= 1;
+                }
+            }
+            at = following(top, n);
+        }
+        // No two alike: sorted in place.
+        std.sort.heap(Entry, ids.entries.items(), {}, Entry.before);
+        ids.top = top;
+    }
+};
+
+/// The node after `n` in the page's order from `top`; null past the
+/// last.
+fn following(top: *const Node, n: *const Node) ?*const Node {
+    if (n.first) |child| return child;
+    var up: ?*const Node = n;
+    while (up) |u| : (up = u.parent) {
+        if (u == top) return null;
+        if (u.next) |next| return next;
+    }
+    return null;
 }
 
 /// Whether the page runs `filter` itself for an element: each primitive
@@ -108,11 +198,11 @@ pub fn takes(filter: *const Node, boxed: bool) bool {
 /// that names a `<filter>`: each entry a filter function, or a
 /// `<filter>` it takes (`takes`), and one at least of those; false for
 /// none, or one that names an address of another file or no filter.
-pub fn takesAll(top: *const Node, list: []const css.Filter, boxed: bool) bool {
+pub fn takesAll(ids: ?*Ids, top: *const Node, list: []const css.Filter, boxed: bool) bool {
     var any = false;
     for (list) |f| {
         if (f.kind != .url) continue;
-        const filter = filterNamed(top, f.url) orelse return false;
+        const filter = filterNamed(ids, top, f.url) orelse return false;
         if (!takes(filter, boxed)) return false;
         any = true;
     }
@@ -121,11 +211,11 @@ pub fn takesAll(top: *const Node, list: []const css.Filter, boxed: bool) bool {
 
 /// The last `<filter>` an element's `filter` list names, whose region
 /// cuts what the list makes (`inline_svg`'s coverage); null for none.
-pub fn lastNamed(top: *const Node, list: []const css.Filter) ?*const Node {
+pub fn lastNamed(ids: ?*Ids, top: *const Node, list: []const css.Filter) ?*const Node {
     var i = list.len;
     while (i > 0) {
         i -= 1;
-        if (list[i].kind == .url) return filterNamed(top, list[i].url);
+        if (list[i].kind == .url) return filterNamed(ids, top, list[i].url);
     }
     return null;
 }
@@ -244,9 +334,10 @@ pub fn stretchOf(m: Matrix) [2]f32 {
 
 /// The box round a rectangle through a matrix, an edge within a hair of
 /// a whole pixel put on it: what floats make of a region Chrome takes
-/// whole - 120% of 100 pixels from -10% is 120 pixels, not 121 -, the
-/// layer taking a region from the pixel its corner is in, as many whole
-/// pixels as it is wide.
+/// whole - 120% of 100 pixels from -10% is 120 pixels, not 121. The
+/// layer takes a region from the pixel its left and top edges are in to
+/// the one its right and bottom edges are in, an edge within 1/1000 of a
+/// pixel's side on it (vector.library 1.9, as Chrome 159).
 pub fn through(m: Matrix, r: Rect) [4]f32 {
     const corners = [4]vector.Point{
         m.apply(.{ .x = r[0], .y = r[1] }),
@@ -804,26 +895,13 @@ fn colourOf(text: []const u8, current: u32) ?u32 {
 }
 
 /// The element of the page from `top` whose id is `id`, in the page's
-/// order; null where there is none.
-fn byId(top: *const Node, id: []const u8) ?*const Node {
+/// order, the tree walked; null where there is none.
+pub fn byId(top: *const Node, id: []const u8) ?*const Node {
     var at: ?*const Node = top;
-    while (at) |n| {
+    while (at) |n| : (at = following(top, n)) {
         if (n.kind == tree.ELEMENT) {
             if (tree.attributeValue(n, "id")) |v| {
                 if (mem.eql(u8, v, id)) return n;
-            }
-        }
-        if (n.first) |child| {
-            at = child;
-            continue;
-        }
-        var up: ?*const Node = n;
-        at = null;
-        while (up) |u| : (up = u.parent) {
-            if (u == top) break;
-            if (u.next) |next| {
-                at = next;
-                break;
             }
         }
     }

@@ -97,13 +97,42 @@ pub const Metrics = struct {
     /// what they read apart less what they read together, as a browser
     /// sets a word and its space closer by it (since 1.51).
     kerned: bool = false,
+    /// The part of the em above the baseline, in 64ths: the font's
+    /// typographic ascender (`OS/2`'s `sTypoAscender`) of its typographic
+    /// ascender and descender together, times the em, on the nearest
+    /// 64th (`emAscentOf`) - its em box, as Blink normalizes it
+    /// (`NormalizedTypoAscentAndDescent`), what a ruby annotation is set
+    /// on and sized by. 0 where the font tells none: the box is then
+    /// split as its ascent and descent split (`emBox`). Since 1.62.
+    em_ascent: i32 = 0,
 
     /// `line-height: normal`: the ascent, the descent and the gap, each
     /// in whole pixels.
     pub fn normalLineHeight(m: *const Metrics) i32 {
         return m.ascent + m.descent + roundPixels(m.line_gap);
     }
+
+    /// The font's em box at an em of `size` 64ths, from its baseline up
+    /// and down, in 64ths (`em_ascent`); the size's own 64ths together.
+    pub fn emBox(m: *const Metrics, size: i32) [2]i32 {
+        const above = if (m.em_ascent > 0) m.em_ascent else emAscentOf(m.ascent, -m.descent, size);
+        return .{ above, size - above };
+    }
 };
+
+/// The part of an em of `size` 64ths above the baseline of a font whose
+/// typographic line is `ascender` up and `descender` (negative) down,
+/// in its units: `size` times the ascender over the two together, on the
+/// nearest 64th, the half away from 0, as Blink normalizes the em box
+/// (`TrySetNormalizedTypoAscentAndDescent`); 0 for a line that is no
+/// such split - none, or one whose ascender is below the baseline or
+/// above the line's top. Since 1.62.
+pub fn emAscentOf(ascender: i32, descender: i32, size: i32) i32 {
+    const height: i64 = @as(i64, ascender) - descender;
+    if (ascender <= 0 or height <= 0 or ascender > height) return 0;
+    const scaled = @as(i64, ascender) * size;
+    return @intCast(@divFloor(2 * scaled + height, 2 * height));
+}
 
 /// What a font's `OS/2` and `head` tables, as its file has them, say of
 /// its widths, in its units (`Metrics.average`, `Metrics.widest`): 0
@@ -112,6 +141,17 @@ pub fn tableWidths(os2: []const u8, head: []const u8) [2]i32 {
     const average: i32 = if (os2.len >= 4) std.mem.readInt(i16, os2[2..4], .big) else 0;
     const widest: i32 = if (head.len >= 42) @as(i32, std.mem.readInt(i16, head[40..42], .big)) - std.mem.readInt(i16, head[36..38], .big) else 0;
     return .{ @max(average, 0), @max(widest, 0) };
+}
+
+/// What a font's `OS/2` table, as its file has it, says of its
+/// typographic line: its ascender and its descender (`sTypoAscender`,
+/// `sTypoDescender`, negative below the baseline), in its units, whether
+/// or not it asks to be set by them - what its em box is split by
+/// (`emAscentOf`, since 1.62); 0s where the table is missing or too
+/// short.
+pub fn typoSplit(os2: []const u8) [2]i32 {
+    if (os2.len < 72) return .{ 0, 0 };
+    return .{ std.mem.readInt(i16, os2[68..70], .big), std.mem.readInt(i16, os2[70..72], .big) };
 }
 
 /// 64ths of a pixel rounded to whole pixels, the half away from zero.
@@ -257,6 +297,10 @@ pub const Fonts = struct {
         ascent: i32 = 0,
         descent: i32 = 0,
         line_gap: i32 = 0,
+        /// The part of its em above the baseline, at the em of the font
+        /// it stands in for (`Metrics.em_ascent`); 0 where it tells
+        /// none. Since 1.62.
+        em_ascent: i32 = 0,
     };
 
     /// How far the ink of a text reaches (`VTable.ink`), in 64ths of a
@@ -409,6 +453,12 @@ pub const Pictures = struct {
         /// graphics hide of the page under them is found by (since
         /// 1.61). Null: none is opaque anywhere.
         alphaAt: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32, x: i32, y: i32) u8 = null,
+        /// A picture's pixel at (`x`, `y`), as `alphaAt` finds it, as
+        /// alpha, red, green and blue from the top byte down, not
+        /// premultiplied; 0 off it. Which graphic of an inline `<svg>`
+        /// the pointer is on is found by it (since 1.62,
+        /// `inline_svg.Hit`). Null: none is anywhere.
+        pixelAt: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32, x: i32, y: i32) u32 = null,
     };
 };
 
@@ -721,6 +771,14 @@ pub const Styler = struct {
         /// it, a cue's nodes are styled as its root is
         /// (`cues.zig`).
         styleCue: ?*const fn (context: *anyopaque, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style = null,
+        /// A track's own sheets - its file's `STYLE` blocks - attached to
+        /// the cues of the element entered last till it is left or this
+        /// is called again (css.library 1.33's `AttachCueSheets`, since
+        /// 1.62): its cues' roots and nodes are styled with them, where a
+        /// style attribute's declarations stand; none for an empty slice.
+        /// False where the cascade cannot. Without it, a track's own
+        /// sheets are passed over (`cues.zig`).
+        attachCueSheets: ?*const fn (context: *anyopaque, cascade: *css.Cascade, sheets: []const *css.Sheet) bool = null,
     };
 };
 
@@ -744,6 +802,10 @@ pub const Fixed = struct {
     /// An ellipsis (U+2026) twice as wide as the others, an em at the
     /// share of half of it - as Liberation Serif's is beside its `b`.
     wide_ellipsis: bool = false,
+    /// The em box's part above the baseline as a share of the size in
+    /// 64ths of it (`Metrics.em_ascent`, since 1.62); 0 for the font's
+    /// line, four fifths of the size.
+    em_share: i32 = 0,
     /// The fonts opened and not yet closed.
     open_count: usize = 0,
 
@@ -783,6 +845,7 @@ pub const Fixed = struct {
             .zero = f.advance(size),
             .ideograph = roundPixels(size),
             .kerned = f.kerning != 0,
+            .em_ascent = @divTrunc(size * f.em_share, unit),
         };
         return face;
     }

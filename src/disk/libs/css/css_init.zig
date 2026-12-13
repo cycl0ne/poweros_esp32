@@ -303,8 +303,28 @@ pub const LIBRARY_VERSION = 1;
 /// `match-parent` and `justify-all` and `text-align-last`'s
 /// `match-parent` no longer read - a declaration of them is dropped -,
 /// as Chrome 158 reads neither (its `-webkit-match-parent` is).
-pub const LIBRARY_REVISION = 32;
-const BUILD_DATE = "12.12.2026";
+/// 33: AttachCueSheets (LVO -172): a WebVTT track's own sheets - its
+/// STYLE blocks - attached to the cues of the media element entered
+/// last until it is left, cascaded with the page's ::cue and ::cue()
+/// rules as Chrome 159 cascades them: where a style attribute's
+/// declarations stand - over the page's rules of any layer and
+/// specificity, under the page's !important but for their own -, in no
+/// layer, @media, @supports and @container asked, rules under @scope and
+/// @starting-style left out, what is before ::cue matched against an
+/// element of no name outside the tree; StyleOver of CSSPE_CUE over the
+/// element's own style after StyleAheadTagList a style (1.31 and 1.32
+/// answered null). `zoom` applied as Chrome 159 applies it: each
+/// element's lengths worked out unzoomed and multiplied by its effective
+/// zoom, its `zoom` times its parent's - fonts, line heights, borders
+/// (snapped zoomed), margins, paddings, sizes, insets, gaps, transforms,
+/// shadows, filters, backgrounds, masks, shapes, grid tracks, columns,
+/// text spacing -, `rem`/`rlh` of the root unzoomed, viewport units
+/// zoomed, container queries and units in CSS pixels, `zoom: 0` and
+/// `normal` as 1, an SVG element in an `<svg>` in user units; `lh` in
+/// `line-height` the parent's line height; `-webkit-border-radius` and
+/// the -webkit- corner longhands read.
+pub const LIBRARY_REVISION = 33;
+const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

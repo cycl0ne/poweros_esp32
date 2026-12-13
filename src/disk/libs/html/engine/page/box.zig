@@ -568,6 +568,13 @@ pub const Box = struct {
     /// The pixels of its file to a CSS pixel it is had at (`srcset`'s,
     /// `image-set()`'s): its natural size is its file's divided by it.
     density: f32 = 1,
+    /// Its element's effective zoom (CSS Viewport 1's 5, since 1.62):
+    /// its `zoom` times its parent's, on up to the root. Its style's
+    /// lengths are zoomed already (css.library 1.33); what is not of its
+    /// style - a picture's natural size, the 300 by 150 a replaced
+    /// element is without one, an inline svg's user units - is
+    /// multiplied by it, as Chrome 159 lays them out.
+    zoom: f32 = 1,
     /// Floated, or positioned absolutely: out of the flow.
     out: Out = .none,
     /// A block put out of inline boxes (CSS 2's 9.2.1.1): the innermost
@@ -637,6 +644,10 @@ pub const Box = struct {
     /// place of `picture`, which is its whole file then, its natural
     /// size. Empty for any other box.
     svg_items: []const SvgItem = &.{},
+    /// An inline `<svg>`'s replaced box (since 1.62): its graphics as
+    /// the pointer finds them, kept by the page's pictures while a box
+    /// has it (`pictures.SvgHit`); null for any other box.
+    svg_hit: ?*pictures.SvgHit = null,
 
     pub fn append(parent: *Box, child: *Box) void {
         child.parent = parent;

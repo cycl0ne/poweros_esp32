@@ -58,11 +58,14 @@ const act = @import("act.zig");
 const look = @import("look.zig");
 const line = @import("line.zig");
 const pictures_mod = @import("pictures.zig");
+const inline_svg = @import("inline_svg.zig");
+const svg_filter = @import("svg_filter.zig");
 const media_mod = @import("media.zig");
 const cues_mod = @import("cues.zig");
 const walk = @import("../walk.zig");
 const flat = @import("../flat.zig");
 const position = @import("position.zig");
+const columns_mod = @import("columns.zig");
 const restyle = @import("restyle.zig");
 const animate_mod = @import("animate.zig");
 const timelines = @import("timelines.zig");
@@ -195,6 +198,9 @@ pub const Page = struct {
     in_system_look: bool = false,
     /// The pictures it names, kept for its life.
     pictures: pictures_mod.Pictures,
+    /// Its elements by their ids, an inline `<svg>`'s references and
+    /// filters found by (since 1.62).
+    svg_ids: svg_filter.Ids = .{},
     /// Its media elements' players (`media.zig`, since 1.58), kept for
     /// its life.
     media: media_mod.Players = .{},
@@ -403,6 +409,7 @@ pub const Page = struct {
         page.boxes.deinit();
         page.results.deinit();
         page.pictures.deinit();
+        page.svg_ids.deinit();
         page.cues.deinit();
         page.media.deinit(page.memory, page.options.media);
         if (page.cascade) |c| s.vtable.disposeCascade(s.context, c);
@@ -577,6 +584,9 @@ pub const Page = struct {
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;
+        // The ids as the tree has them now (since 1.62).
+        page.svg_ids.forget(page.memory);
+        b.svg_ids = &page.svg_ids;
         // The elements' records as they were, for their transitions.
         var old_records = page.records;
         page.records = .{};
@@ -700,6 +710,9 @@ pub const Page = struct {
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
         page.restoreScrolls(root);
         try page.paintBoxes(root, w, h);
+        // The pictures of its inline `<svg>`s no box has given back
+        // (since 1.62).
+        inline_svg.sweep(page.memory, &page.pictures, page.root);
         if (clock) |c| page.took = .{ styled - started, laid - styled, c() - laid };
         page.holdView(w, h);
         page.laid = true;
@@ -829,7 +842,12 @@ pub const Page = struct {
         defer targets.deinit(m);
         for (page.motions.list.items()) |motion| {
             if (!motion.live) continue;
-            const rec = page.records.get(motion.node) orelse continue;
+            // An element of an inline `<svg>` has no record: its svg's
+            // file written again for it (since 1.62).
+            const rec = page.records.get(motion.node) orelse {
+                if (motion.node.space == tree.NS_SVG) try targets.append(m, motion.node);
+                continue;
+            };
             // Its transitions done by now ended.
             if (motion.transitions != null) if (s.vtable.startTransitions) |start| if (page.cascade) |c| {
                 var e = css.Element{ .name = "", .time = page.time, .transitions = motion.transitions };
@@ -1007,6 +1025,9 @@ pub const Page = struct {
         page.width = @max(w, root.x + root.width + root.margin[box_mod.right]);
         page.height = @max(h, root.y + root.height + root.margin[box_mod.bottom]);
         try page.paintBoxes(root, w, h);
+        // The pictures of its inline `<svg>`s no box has given back once
+        // the lists are compared (since 1.62).
+        defer inline_svg.sweep(page.memory, &page.pictures, page.root);
         page.holdView(w, h);
         page.laid = true;
         if (page.mark) |m| try page.findMarks(m, &page.marks, .selection);
@@ -1228,6 +1249,7 @@ pub const Page = struct {
             .list = &page.display,
             .dark = page.options.settings.dark,
             .pictures = &page.pictures,
+            .svg_ids = &page.svg_ids,
             .media = &page.media,
             .cues = &page.cues,
             .time = page.time,
@@ -1253,11 +1275,13 @@ pub const Page = struct {
         page.canvas_from = p.canvas_from;
         page.drawing +%= 1;
         page.moved_apart = false;
-        page.reachOfDisplay();
+        // Each apart, their scratch not on a program's stack with the
+        // painter's (since 1.62).
+        @call(.never_inline, reachOfDisplay, .{page});
         page.growCanvas(p.canvas_items, canvas_size);
         page.inkOfGroups();
         if (page.fx.backdrops) page.markIsolating();
-        page.markMoving();
+        @call(.never_inline, markMoving, .{page});
         const v = page.viewportRect();
         page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] }, &page.layers_room);
         page.options.fonts.painted();
@@ -1689,6 +1713,28 @@ pub const Page = struct {
             const r = Rect{ .x = item.x + shifts.x, .y = item.y + shifts.y, .width = item.width, .height = item.height };
             area = if (area) |a| join(a, r) else r;
         }
+        return area;
+    }
+
+    /// The pointer at (`x`, `y`), in 64ths, over the page - off it, over
+    /// nothing -: what of its media elements' controls is under it,
+    /// drawn as Chrome draws it hovered (`media.point`, since 1.62;
+    /// `PointPage`), the page painted again where that changed. Where on
+    /// the page, in 64ths, what is drawn changed; null where nothing did.
+    pub fn point(page: *Page, x: i32, y: i32) Error!?Rect {
+        if (!page.laid or page.media.list.len == 0) return null;
+        page.time = page.clockNow();
+        var over: ?*const Node = null;
+        if (page.hit(x, y)) |h| {
+            if (h.part == sdk_html.HTMLHP_CONTENT) over = media_mod.withControls(h.node);
+        }
+        const area = media_mod.point(page, over, x, y) orelse return null;
+        page.restyled.clear();
+        page.restyled_own.clear();
+        page.restyled_moves = false;
+        try page.repaint();
+        page.redrawn = .painted;
+        page.changed = .{ .part = .{ @divFloor(area.x, seam.unit), @divFloor(area.y, seam.unit), @divFloor(area.x +| area.width +| seam.unit - 1, seam.unit), @divFloor(area.y +| area.height +| seam.unit - 1, seam.unit) } };
         return area;
     }
 
@@ -2129,7 +2175,7 @@ pub const Page = struct {
         // around a slot holds what is put in the slot.
         var at: ?*const Node = node;
         while (at) |n| : (at = flat.parentOf(n)) {
-            if ((tree.isHtml(n, .a) or tree.isHtml(n, .area)) and tree.attributeValue(n, "href") != null) {
+            if ((tree.isHtml(n, .a) or tree.isHtml(n, .area)) and tree.attributeValue(n, "href") != null or inline_svg.isLink(n)) {
                 out.link = n;
                 break;
             }
@@ -2644,10 +2690,11 @@ const Finder = struct {
     found: ?Rect = null,
     /// A box of the node's own was found: nothing more is looked for.
     done: bool = false,
-    /// It is positioned absolutely: in a multi-column container a column
-    /// of which is higher than its columns are, broken by their height
-    /// alone (`spreadShown`, since 1.56).
-    abs: bool = false,
+    /// The box found, where it is positioned absolutely: in a
+    /// multi-column container, broken by its columns' height alone where
+    /// its containing block is in their flow (`spreadShown`, since 1.56;
+    /// `columns.brokenBy`, since 1.62).
+    abs: ?*const Box = null,
     /// What the ellipsis a line ends with is measured in, for it to be
     /// one of the node's rectangles (`endMark`); null for none. And
     /// whether the node is a `<br>`, which has no box but that.
@@ -2755,7 +2802,7 @@ const Finder = struct {
             f.takeTurn();
             f.found = f.seen(.{ .x = x, .y = y, .width = box.width, .height = box.height });
             f.done = true;
-            f.abs = box.out.absolutely();
+            f.abs = if (box.out.absolutely()) box else null;
             return;
         }
         if (box.kind == .block and splits(box, f.node)) f.add(.{ .x = x, .y = y, .width = box.width, .height = box.height });
@@ -2777,9 +2824,14 @@ const Finder = struct {
             f.found = null;
             f.inside(box, x, y);
             if (f.found) |r| {
-                const spread = if (f.abs) spreadShown(m, r, y) else null;
-                f.abs = false;
-                const shown = spread orelse shownPieces(m, r, x, y, f.node);
+                const spread = if (f.abs) |a| (if (columns_mod.brokenBy(box, a)) spreadShown(m, r, y) else null) else null;
+                // Positioned against the container or a block around it:
+                // where it is placed, in no column (`columns.cbInFlow`) -
+                // in those of a container around it, where it is in that
+                // one's flow.
+                const placed = if (f.abs) |a| !columns_mod.cbInFlow(box, a) else false;
+                if (!placed) f.abs = null;
+                const shown = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node);
                 f.found = if (before) |b| join(b, shown) else shown;
             } else f.found = before;
             return;
@@ -2978,6 +3030,28 @@ const Hitter = struct {
         h.part = s.part;
     }
 
+    /// The point on `box` itself, its border box at (`x`, `y`): on an
+    /// inline `<svg>`, on the graphic it draws there, as Chrome 159
+    /// finds it - the element, and its style for its `cursor` (since
+    /// 1.62).
+    fn markSelf(h: *Hitter, box: *const Box, x: i32, y: i32) void {
+        h.mark(box);
+        if (box.svg_hit == null) return;
+        const t = h.svgTarget(box, x, y) orelse return;
+        h.node = t.node;
+        h.style = t.style;
+    }
+
+    /// The graphic of an inline `<svg>`'s box at the point, its border
+    /// box at (`x`, `y`) (`inline_svg.hitAt`); null for none. Apart from
+    /// `nodeAt`, which is called again for each box deeper.
+    noinline fn svgTarget(h: *Hitter, box: *const Box, x: i32, y: i32) ?pictures_mod.SvgHit.Target {
+        const hit = box.svg_hit orelse return null;
+        const lx = h.x -| (x +| box.border[box_mod.left] +| box.padding[box_mod.left]);
+        const ly = h.y -| (y +| box.border[box_mod.top] +| box.padding[box_mod.top]);
+        return inline_svg.hitAt(h.page.memory, &h.page.pictures, hit, box.contentWidth(), box.contentHeight(), lx, ly);
+    }
+
     /// The point on `box` itself.
     fn mark(h: *Hitter, box: *const Box) void {
         h.node = elementOf(box);
@@ -3034,7 +3108,9 @@ const Hitter = struct {
             }
         }
         const own: Phase = if (box.flags.replaced and box.field == .none) .foreground else .background;
-        const self = in and shown and phase == own and elementOf(box) != null;
+        // An inline `<svg>` is found where it draws a graphic whatever its
+        // own `visibility` and `pointer-events` say (since 1.62).
+        const self = in and phase == own and elementOf(box) != null and (shown or (box.svg_hit != null and h.svgTarget(box, x, y) != null));
         const kept = [2]i32{ h.x, h.y };
         const kept_scroller = h.scroller;
         const kept_part = h.part;
@@ -3070,7 +3146,7 @@ const Hitter = struct {
             h.cols = was_cols;
             if (found) return true;
             if (self) {
-                h.mark(box);
+                h.markSelf(box, x, y);
                 if (box.lines) |ls| h.lines(box, ls, x, y);
                 return true;
             }
@@ -3088,7 +3164,7 @@ const Hitter = struct {
             }
         }
         if (!self) return false;
-        h.mark(box);
+        h.markSelf(box, x, y);
         if (box.scroll) |s| _ = h.onBars(box, s, x, y, true);
         return true;
     }
@@ -3593,38 +3669,30 @@ fn shownPieces(m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, node: *const
 }
 
 /// Where a rectangle `r` of a box positioned absolutely in the flow of a
-/// multi-column container whose border box is `y` down is shown
-/// where a column of it is higher than its columns are
-/// (`Multicol.overflows`): broken by their height alone from the column
-/// its top is in on, as it is painted (`paint.Painter.spreadOver`), its
-/// parts joined; null where its columns hold what is in them (since
-/// 1.56).
+/// multi-column container whose border box is `y` down is shown: broken
+/// by its columns' height alone from the column its top is in on, as it
+/// is painted (`paint.Painter.spreadOver`, `columns.Spread`), its parts
+/// joined; null where it is within that column (since 1.56; every
+/// container since 1.62).
 fn spreadShown(m: *const box_mod.Multicol, r: Rect, y: i32) ?Rect {
-    if (!m.overflows or m.across or m.pieces.len == 0 or r.height <= 0) return null;
+    if (r.height <= 0) return null;
     const a = r.y -| y;
     const b = a +| r.height;
-    var k: usize = m.pieces.len - 1;
-    for (m.pieces, 0..) |p, i| {
-        if (a < p.bottom) {
-            k = i;
-            break;
-        }
-    }
-    const from = m.pieces[k];
-    if (from.height <= 0) return null;
+    var sp = columns_mod.spread(m, a) orelse return null;
     var out: ?Rect = null;
-    var j: i32 = 0;
+    var n: u32 = 0;
     // No more than so many, as it is painted.
-    while (j < 512) : (j += 1) {
-        const t = from.top +| j *| from.height;
-        const e = t +| from.height;
-        const lo = if (j == 0) a else @max(a, t);
-        const hi = @min(b, e);
+    while (n < columns_mod.most_spread) : (n += 1) {
+        const p = sp.next();
+        const lo = if (n == 0) a else @max(a, p.top);
+        const hi = @min(b, p.bottom);
+        // Within the column its top is in: shown as the flow is there.
+        if (n == 0 and b <= p.bottom) return null;
         if (hi > lo) {
-            const part = Rect{ .x = r.x +| from.dx +| j *| from.step, .y = y +| lo +| from.dy -| j *| from.height, .width = r.width, .height = hi -| lo };
+            const part = Rect{ .x = r.x +| p.dx, .y = y +| lo +| p.dy, .width = r.width, .height = hi -| lo };
             out = if (out) |o| (if (o.width <= 0) part else if (part.width <= 0) o else join(o, part)) else part;
         }
-        if (e >= b) break;
+        if (p.bottom >= b) break;
     }
     return out;
 }

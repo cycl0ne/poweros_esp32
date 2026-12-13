@@ -76,6 +76,13 @@ const Outline = union(enum) {
     const Data = struct { text: []const u8, closed: bool };
 };
 
+/// Where an outline is built (`alongOutline`): its path data's room and
+/// the outline, taken from the page's memory (since 1.62).
+const OutlineRoom = struct {
+    room: [2048]u8,
+    outline: Outline,
+};
+
 /// A line from `a` to `b`, or an arc of the ellipse round `a` with the
 /// radii `b`, from the angle `t[0]` to `t[1]` (clockwise, y down).
 const Piece = struct {
@@ -236,37 +243,40 @@ pub fn offsetOf(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, origin: [2
 
 /// Where `box`'s `offset-distance` comes to along the outline its
 /// `offset-path` - a `url()`, a shape or a box - draws in `ref`, and
-/// which way it goes there: null where there is none. Apart from
-/// `offsetOf`, which every box with a transform goes through, its frame
-/// some 6 KB with the room for the outline: only a box with such a path
-/// takes that much of the stack (since 1.61).
+/// which way it goes there: null where there is none - nor where the
+/// room for the outline cannot be had. Apart from `offsetOf`, which every
+/// box with a transform goes through; the room for the outline, 4 KB,
+/// taken from the page's memory, not from the stack - a program's, where
+/// it hit-tests a page (since 1.62; its frame was some 6 KB).
 noinline fn alongOutline(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, ref: Reference) ?struct { place: [2]f32, way: f32 } {
     const e = box.style.effects;
     const op = e.offset_path;
     const reference = ref.rect;
-    var room: [2048]u8 = undefined;
+    const scratch = l.memory.create(OutlineRoom) orelse return null;
+    defer l.memory.destroy(OutlineRoom, scratch);
+    const room = &scratch.room;
+    const outline = &scratch.outline;
     // From the box's corner but for `url()`'s, from the reference box's.
     var from = [2]f32{ 0, 0 };
-    var outline: Outline = undefined;
     switch (op.kind) {
         .url => {
             const element = elementOf(box, op.url) orelse return null;
             // What is no SVG shape is as `path("m 0 0")`.
-            if (svgOutline(element, &room, &outline)) {
+            if (svgOutline(element, room, outline)) {
                 from = .{ reference.x, reference.y };
-            } else outline = .{ .data = .{ .text = "M 0 0", .closed = false } };
+            } else outline.* = .{ .data = .{ .text = "M 0 0", .closed = false } };
         },
         .shape => {
             if (op.shape.kind == .path) {
                 const text = mem.span(op.shape.path orelse return null);
-                outline = .{ .data = .{ .text = text, .closed = isClosed(text) } };
+                outline.* = .{ .data = .{ .text = text, .closed = isClosed(text) } };
             } else if (op.shape.kind == .shape) {
-                outline = .{ .data = commandsOutline(l, op.shape, reference, &room) orelse return null };
-            } else if (!shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, &room, &outline)) return null;
+                outline.* = .{ .data = commandsOutline(l, op.shape, reference, room) orelse return null };
+            } else if (!shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, room, outline)) return null;
         },
-        else => if (!shapeOutline(l, box, .{ .kind = .box }, op.box, ref, &room, &outline)) return null,
+        else => if (!shapeOutline(l, box, .{ .kind = .box }, op.box, ref, room, outline)) return null,
     }
-    const found = switch (outline) {
+    const found = switch (outline.*) {
         .data => |d| measure(l, paths orelse return null, d.text, e.offset_distance, d.closed) orelse return null,
         .pieces => |*ps| ps.placeAlong(l, e.offset_distance),
     };

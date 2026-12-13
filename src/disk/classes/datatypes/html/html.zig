@@ -110,7 +110,13 @@
 //! the pointer moves over it (`SetNodeState`), which shows its controls
 //! for 2.5 seconds more. The frames come as `AnimatePage` asks - a
 //! film's next picture, its controls' fade -, a tick apart at least and
-//! five at most.
+//! five at most. Since 2.21, with html.library 1.62, where the pointer is
+//! over one with controls - and once more as it leaves it, or the page -
+//! the page is told where it is (`PointPage`) on the layout process: the
+//! part of its controls under it is drawn as Chrome draws it - a
+//! button's circle, the timeline's thumb, the volume slider opened
+//! beside the mute button, which a press then sets the volume on -, and
+//! only what changed is drawn again.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -318,8 +324,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 20,
-    .date = "11.12.2026",
+    .revision = 21,
+    .date = "13.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -388,6 +394,9 @@ const BARS_REVISION = 49;
 /// html.library 1.58: films and sounds played (`HPA_Media`), their
 /// controls worked by presses, drags, keys and `:hover` (since 2.20).
 const MEDIA_REVISION = 58;
+/// html.library 1.62: the pointer told the page (`PointPage`): the parts
+/// of a film's controls under it drawn hovered (since 2.21).
+const POINT_REVISION = 62;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -583,6 +592,11 @@ pub const Data = extern struct {
     bars: bool = false,
     /// html.library 1.58's films and sounds (`HPA_Media`, since 2.20).
     media: bool = false,
+    /// Whether html.library is told where the pointer is (`PointPage`,
+    /// 1.62); and whether it was last told a place over a media element
+    /// with controls, by the input task (since 2.21).
+    points: bool = false,
+    pointed: bool = false,
     /// The press was on a `<video>` or an `<audio>` with controls, done
     /// as it went down: each place the pointer is dragged to with the
     /// button held is pressed too, and nothing more is done where it is
@@ -694,6 +708,11 @@ const Work = extern struct {
     /// `:hover` asked for again for the element that has it: a media
     /// element the pointer moved over while it plays (since 2.20).
     hover_again: bool = false,
+    /// Where the pointer is, to be told the page (`PointPage`, since
+    /// 2.21): the last place asked; (-1, -1) gone from it.
+    point: bool = false,
+    point_x: i32 = 0,
+    point_y: i32 = 0,
     /// The keys typed, in order.
     keys: [key_most]u32 = @splat(0),
     key_count: u32 = 0,
@@ -775,6 +794,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
     own.focus_told = hb.lib().revision >= FOCUS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.bars = hb.lib().revision >= BARS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.media = hb.lib().revision >= MEDIA_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.points = hb.lib().revision >= POINT_REVISION or hb.lib().version > html.HTML_VERSION;
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -1626,6 +1646,9 @@ const WorkJob = struct {
     hover: ?*const html.Node = null,
     hover_new: bool = false,
     hover_again: bool = false,
+    point: bool = false,
+    point_x: i32 = 0,
+    point_y: i32 = 0,
     active: ?*const html.Node = null,
     active_new: bool = false,
     press: bool = false,
@@ -1673,7 +1696,7 @@ const WorkJob = struct {
     moved: bool = true,
 
     fn any(job: *const WorkJob) bool {
-        return job.hover_new or job.active_new or job.press or job.key_count > 0 or job.unit or job.extend or job.resize_start or job.resize;
+        return job.hover_new or job.point or job.active_new or job.press or job.key_count > 0 or job.unit or job.extend or job.resize_start or job.resize;
     }
 
     /// The keys from `from` up to `to` given to the page, in order; where
@@ -1731,6 +1754,9 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
     job.hover = work.hover;
     job.hover_new = work.hover_new;
     job.hover_again = work.hover_again;
+    job.point = work.point;
+    job.point_x = work.point_x;
+    job.point_y = work.point_y;
     job.active = work.active;
     job.active_new = work.active_new;
     job.press = work.press;
@@ -1760,6 +1786,7 @@ fn takeWork(sys: *sdk.interface.exec.ExecBase, own: *Data, job: *WorkJob) void {
         @intFromBool(work.resize_start) + @intFromBool(work.resize);
     work.hover_new = false;
     work.hover_again = false;
+    work.point = false;
     work.active_new = false;
     work.press = false;
     work.press_drag = false;
@@ -1805,6 +1832,16 @@ fn workOn(arg: ?*anyopaque) callconv(.c) i32 {
         job.movedAlone(damage);
         job.damage = joined(job.damage, damage);
         own.hovered = job.hover;
+    }
+    // Where the pointer is, told the page after `:hover`, which may have
+    // shown a film's controls: the part of them under it drawn hovered,
+    // only what changed drawn again (since 2.21).
+    if (job.point) {
+        var pointed: graphics.Rect = .{};
+        if (hb.PointPage(page, job.point_x, job.point_y, &pointed)) {
+            job.movedAlone(pointed);
+            job.damage = joined(job.damage, pointed);
+        }
     }
     // The pointer dragged on a media element: pressed there while it is
     // still held, before `:active` is taken away as the button is let
@@ -2064,6 +2101,19 @@ fn askHover(base: *Base, o: *Object, own: *Data, node: ?*const html.Node, again:
     own.work.hover = node;
     own.work.hover_new = true;
     if (again) own.work.hover_again = true;
+    sys.ReleaseSemaphore(&own.work.lock);
+    kick(base, o, info);
+}
+
+/// The pointer's place on the page asked to be told it (`PointPage`,
+/// since 2.21): the last one in place of one not yet told; (-1, -1)
+/// for gone from it.
+fn askPoint(base: *Base, o: *Object, own: *Data, x: i32, y: i32, info: ?*classusr.GadgetInfo) void {
+    const sys = base.sys_base;
+    sys.ObtainSemaphore(&own.work.lock);
+    own.work.point = true;
+    own.work.point_x = x;
+    own.work.point_y = y;
     sys.ReleaseSemaphore(&own.work.lock);
     kick(base, o, info);
 }
@@ -2454,6 +2504,10 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     if (!own.forms) return 0;
     if (h.flags & gc.GMHF_LEAVE != 0) {
         askHover(base, o, own, null, false, h.gadget_info);
+        // Gone from the page: what it was over of a film's controls
+        // drawn as without it (since 2.21).
+        if (own.pointed) askPoint(base, o, own, -1, -1, h.gadget_info);
+        own.pointed = false;
         return 0;
     }
     const at = placeIn(base, cl, o, h.mouse);
@@ -2465,8 +2519,14 @@ fn hover(base: *Base, cl: *Class, o: *Object, h: *gc.GpHover) usize {
     const target = if (over) hoverTarget(own, hit) else null;
     // Over a film or a sound that plays, `:hover` given again as the
     // pointer moves: its controls shown 2.5 seconds more (since 2.20).
-    const again = own.media and own.moving and target != null and mediaOf(htmlOf(base), target) != null;
+    const on_media = own.media and target != null and mediaOf(htmlOf(base), target) != null;
+    const again = own.moving and on_media;
     askHover(base, o, own, target, again, h.gadget_info);
+    // Over a film's or a sound's controls, the page told where the
+    // pointer is - and once more as it leaves them -: the part under it
+    // drawn hovered (`PointPage`, since 2.21).
+    if (own.points and (on_media or own.pointed)) askPoint(base, o, own, at.x, at.y, h.gadget_info);
+    own.pointed = own.points and on_media;
     return own.pointer_type;
 }
 

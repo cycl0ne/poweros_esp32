@@ -847,6 +847,46 @@ const Content = struct {
         return reach;
     }
 
+    /// How far the em boxes of the fonts the text from `start` to `end`
+    /// of text item `item` is drawn in reach above the line it stands on
+    /// and below it, as Blink measures a ruby's base and annotation by
+    /// them (`ComputeEmHeight`), whatever its line height: those of its
+    /// own font, where any of its characters is in it, and of the
+    /// fallbacks the rest is drawn in (`seam.Fonts.fallbacks`), each
+    /// split as its typographic line splits it (`Metrics.emBox`) - about
+    /// the central baseline in a column of mixed or upright text, half
+    /// and half -, each side up to a whole pixel and no further than its
+    /// own font's content area reaches there. Since 1.62.
+    pub fn emReach(c: *const Content, item: Item, start: u32, end: u32) [2]i32 {
+        const face = item.face orelse return .{ 0, 0 };
+        const text = c.text.items()[@min(start, c.text.len)..@min(end, c.text.len)];
+        return emSides(c.l.fonts, face, text, c.columnOf(item.style));
+    }
+
+    /// How far the em boxes of the text of the base of the ruby column
+    /// whose `open` item is `column` - the items put in after it - reach
+    /// from the block's baseline, up and down (`emReach`): what Blink
+    /// sets the column's annotations on (`RubyBlockPositionCalculator`);
+    /// the column's own font's em box where the base holds no text.
+    /// Since 1.62.
+    fn baseEm(c: *const Content, column: u32) [2]i32 {
+        const items = c.items.items();
+        const verticals = c.vertical.items();
+        var reach: ?[2]i32 = null;
+        for (items[column + 1 ..], verticals[column + 1 ..]) |item, v| {
+            if (item.kind != .text or item.end <= item.start) continue;
+            const em = c.emReach(item, item.start, item.end);
+            const at: [2]i32 = .{ em[0] - v.shift, em[1] + v.shift };
+            reach = if (reach) |r| .{ @max(r[0], at[0]), @max(r[1], at[1]) } else at;
+        }
+        if (reach) |r| return r;
+        const cv = verticals[column];
+        const face = items[column].face orelse return .{ cv.font_ascent - cv.shift, cv.font_descent + cv.shift };
+        const own: [2]i32 = if (c.columnOf(items[column].style)) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
+        const box = face.metrics.emBox(face.size);
+        return .{ @min(box[0], own[0]) - cv.shift, @min(box[1], own[1]) + cv.shift };
+    }
+
     /// How a text in `style` stands in the block's columns; null where
     /// its lines run across.
     fn columnOf(c: *const Content, style: *const css.Style) ?seam.Orientation {
@@ -859,7 +899,8 @@ const Content = struct {
     /// stands on as its orientation splits it - the central baseline for
     /// mixed and upright text (`seam.Orientation.sides`). Its emphasis
     /// marks' band beside its font's line in it (`node` its box's), as
-    /// a ruby's annotation is (since 1.33).
+    /// a ruby's annotation is (since 1.33) - since 1.62 beside its
+    /// font's em box (`emSides`), as Blink grows a line for them.
     fn verticalIn(c: *const Content, style: *const css.Style, face: *const Face, node: ?*const tree.Node) Vertical {
         var v = if (c.columnOf(style)) |o| blk: {
             const sides = o.sides(&face.metrics);
@@ -867,11 +908,26 @@ const Content = struct {
         } else if (c.menuLine(style)) verticalLed(face.metrics.ascent + face.metrics.descent, face.metrics.ascent, face.metrics.descent) else verticalOf(c.l, style, face);
         if (emphasis.markOf(c.l.unicode_base, style) != null) {
             const band = emphasis.room(style);
+            const em = emSides(c.l.fonts, face, "", c.columnOf(style));
             if (emphasis.overSide(style, c.block.style.text.writing_mode, node)) {
-                v.ascent = @max(v.ascent, v.font_ascent + band);
-            } else v.descent = @max(v.descent, v.font_descent + band);
+                v.ascent = @max(v.ascent, em[0] + band);
+            } else v.descent = @max(v.descent, em[1] + band);
         }
         return v;
+    }
+
+    /// How far the picture of the block's marker outside it - a list
+    /// item's `list-style-image` or its `::marker`'s `content` - reaches
+    /// above its first line's baseline: its height, as `placeMarker`
+    /// sizes it; 0 without one, or in a column of a vertical block.
+    fn markerReach(c: *const Content) i32 {
+        if (c.column or !c.block.flags.marker_outside or c.block.flags.ruby_annotation) return 0;
+        const marker = c.block.marker orelse return 0;
+        const run = marker.first orelse return 0;
+        const picture = run.picture orelse return 0;
+        const em = seam.fromPx(run.style.font.size);
+        const size = pictures_mod.concrete(picture.naturalAt(run.style.effects.image_orientation_none, run.density / run.zoom), null, null, .{ em, em });
+        return size[1];
     }
 
     /// The first line's content in: from here on the boxes' own styles,
@@ -1071,7 +1127,7 @@ const Content = struct {
             const outer = if (collapsed) 0 else ruby.outerOf(b);
             if (v.parent != none) {
                 const under = c.styleOf(b).text.ruby_position == .under;
-                v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, b, outer, under);
+                v = ruby.vertical(c.items.items(), c.vertical.items(), v.parent, b, outer, under, c.baseEm(v.parent));
                 // Flush with its level's in the ruby's other columns.
                 ruby.alignLevel(c.items.items(), c.vertical.items(), &v, b, under);
                 // The annotations of later levels in the bases it spans
@@ -1184,7 +1240,13 @@ const Content = struct {
                 while (next_capital < capitals.len and capitals.items()[next_capital] < i) next_capital += 1;
             }
             const ch = text[i];
-            if (!isSpace(ch)) {
+            if (ignoredIn(collapse, ch)) {
+                // Blink's control item that is not shaped: no room,
+                // nothing drawn (since 1.62).
+                i += 1;
+                continue;
+            }
+            if (!spaceIn(collapse, ch)) {
                 c.after_space = false;
                 const presents = mayPresent(st.font.variant_emoji, ch);
                 if (!transforming and !presents) {
@@ -1411,6 +1473,22 @@ const Content = struct {
 
 fn isSpace(ch: u8) bool {
     return ch == ' ' or ch == '\t' or ch == '\n' or ch == '\r' or ch == '\x0C';
+}
+
+/// Whether `ch` is white space to a text whose white space is set as
+/// `collapse`: a form feed is no white space where white space
+/// collapses, but a character of its own - drawn as one the font lacks
+/// -, as Blink keeps it (since 1.62).
+fn spaceIn(collapse: css.WhiteSpaceCollapse, ch: u8) bool {
+    if (ch == '\x0C' and (collapse == .collapse or collapse == .preserve_breaks)) return false;
+    return isSpace(ch);
+}
+
+/// Whether `ch` is left out of a text whose white space is set as
+/// `collapse`: a carriage return and a form feed where spaces are kept,
+/// which Blink neither shapes nor draws (`ShouldIgnore`, since 1.62).
+fn ignoredIn(collapse: css.WhiteSpaceCollapse, ch: u8) bool {
+    return (ch == '\r' or ch == '\x0C') and (collapse == .preserve or collapse == .break_spaces);
 }
 
 /// Which sides of a piece of a block's text join the letters beside it
@@ -1670,7 +1748,11 @@ pub const Walk = struct {
             return .{ .from = from, .to = w.i, .start = start, .end = w.out, .space = isSpace(w.src[from]), .anchored = true };
         }
         const ch = w.src[from];
-        if (!isSpace(ch)) {
+        if (ignoredIn(w.collapse, ch)) {
+            w.i += 1;
+            return .{ .from = from, .to = w.i, .start = start, .end = w.out, .space = true };
+        }
+        if (!spaceIn(w.collapse, ch)) {
             w.i += 1;
             w.out += 1;
             w.after = false;
@@ -1707,9 +1789,97 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
     }
     // Past the spaces that went, to the character the place is at.
     if (w.collapse == .collapse or w.collapse == .preserve_breaks) {
-        while (w.i < w.src.len and w.after and isSpace(w.src[w.i]) and w.src[w.i] != '\n') w.i += 1;
+        while (w.i < w.src.len and w.after and spaceIn(w.collapse, w.src[w.i]) and w.src[w.i] != '\n') w.i += 1;
     }
     return @intCast(w.i);
+}
+
+/// Whether a ruby annotation (`Flags.ruby_annotation`) has a padding, a
+/// border or a margin on the sides its lines are stacked to: its line
+/// then as high as its font's content area (`heightOf`), as Blink then
+/// takes its box's height for its own (`AnnotationBoxBlockAxisMargins`).
+/// Since 1.62.
+fn boxedAnnotation(b: *const Box) bool {
+    return b.padding[top] != 0 or b.padding[bottom] != 0 or b.border[top] != 0 or b.border[bottom] != 0 or b.margin[top] != 0 or b.margin[bottom] != 0;
+}
+
+/// How far the em boxes of `text` set in `face` reach from its
+/// baseline, over and under - down a column as `orientation` turns it,
+/// about the central line for upright text -, in 64ths: those of the
+/// fonts its glyphs come from (the face's own where it has one of
+/// them, the fallbacks' - `seam.Fonts.fallbacks` - for the rest), each
+/// side up to a whole pixel but no further than the face's own line
+/// reaches. What Blink sets a ruby's annotations on and its emphasis
+/// marks beside (`ComputeEmHeight`, `AdjustTextOverUnderOffsetsForEmHeight`).
+/// Since 1.62.
+pub fn emSides(fonts: seam.Fonts, face: *const Face, text: []const u8, orientation: ?seam.Orientation) [2]i32 {
+    const size = face.size;
+    const central = if (orientation) |o| o.central() else false;
+    const own: [2]i32 = if (orientation) |o| o.sides(&face.metrics) else .{ face.metrics.ascent, face.metrics.descent };
+    const half: [2]i32 = .{ size - @divTrunc(size, 2), @divTrunc(size, 2) };
+    var ascii = true;
+    for (text) |byte| {
+        if (byte >= 0x80) ascii = false;
+    }
+    var used = false;
+    var em: [2]i32 = .{ 0, 0 };
+    if (ascii or fonts.vtable.glyph == null or ownGlyphIn(fonts, face.font, text)) {
+        used = true;
+        em = if (central) half else face.metrics.emBox(size);
+    }
+    if (!ascii) {
+        var lines: [8]seam.Fonts.Line = undefined;
+        const n = fonts.fallbacks(face.font, text, &lines);
+        for (lines[0..n]) |line| {
+            const m = seam.Metrics{ .ascent = line.ascent, .descent = line.descent, .em_ascent = line.em_ascent };
+            const box = if (central) half else m.emBox(size);
+            em = if (used) .{ @max(em[0], box[0]), @max(em[1], box[1]) } else box;
+            used = true;
+        }
+    }
+    if (!used) em = if (central) half else face.metrics.emBox(size);
+    return .{ @min(wholeUp(em[0]), own[0]), @min(wholeUp(em[1]), own[1]) };
+}
+
+/// The em box of the font emphasis mark `mark` is drawn in, over and
+/// under its baseline, in 64ths not rounded: `face`'s own -
+/// the text's font at half its size - where it has the mark's glyph, else
+/// the first fallback's that has (Blink's `EmphasisMarkAscent` and
+/// `EmphasisMarkDescent`, a normalized typo ascent and descent); its
+/// middle where `central`. Since 1.62.
+pub fn markEm(fonts: seam.Fonts, face: *const Face, mark: []const u8, central: bool) [2]i32 {
+    const size = face.size;
+    if (central) return .{ size - @divTrunc(size, 2), @divTrunc(size, 2) };
+    var ascii = true;
+    for (mark) |byte| {
+        if (byte >= 0x80) ascii = false;
+    }
+    if (ascii or fonts.vtable.glyph == null or ownGlyphIn(fonts, face.font, mark)) return face.metrics.emBox(size);
+    var lines: [8]seam.Fonts.Line = undefined;
+    const n = fonts.fallbacks(face.font, mark, &lines);
+    if (n == 0) return face.metrics.emBox(size);
+    const m = seam.Metrics{ .ascent = lines[0].ascent, .descent = lines[0].descent, .em_ascent = lines[0].em_ascent };
+    return m.emBox(size);
+}
+
+/// `v` (64ths) up to a whole pixel.
+pub fn wholeUp(v: i32) i32 {
+    return @divFloor(v + seam.unit - 1, seam.unit) * seam.unit;
+}
+
+/// Whether any character of `text` (UTF-8) is in `font`
+/// (`seam.Fonts.glyph`): whether the font is one the text is drawn in,
+/// not its fallbacks alone (`emSides`).
+fn ownGlyphIn(fonts: seam.Fonts, font: *anyopaque, text: []const u8) bool {
+    var at: usize = 0;
+    while (at < text.len) {
+        const r = utf8.read(text[at..]);
+        at += r.length;
+        // The separators are the font's space (truetypeshaping 1.16).
+        if (r.char == 0x2028 or r.char == 0x2029) return true;
+        if (fonts.glyph(font, r.char) != 0) return true;
+    }
+    return false;
 }
 
 /// Whether an overflow is no scroll container's: `visible` or `clip`.
@@ -3132,7 +3302,7 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             if (on_first) {
                 for (frags) |*f| f.first_line = true;
             } else if (styled_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
-            const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first);
+            const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach());
             if (taken) {
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
@@ -3411,7 +3581,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const frags = fragments.items()[ln.first..];
             const on_first = styled_first and index == 0;
-            const taken = heightOf(c, units.items()[start..end], frags, &ln, on_first);
+            const taken = heightOf(c, units.items()[start..end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach());
             // Where it does not fit: lower, or in less room.
             var lower: ?i32 = null;
             var higher: ?i32 = null;
@@ -4096,8 +4266,9 @@ fn takenOut(char: u32) bool {
 }
 
 /// A line's height and baseline from what is on it; false for a line
-/// that takes no room.
-fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line, first: bool) bool {
+/// that takes no room. `marker`: how far an outside marker's picture
+/// reaches above the first line's baseline (`Content.markerReach`).
+fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line, first: bool, marker: i32) bool {
     const items = c.items.items();
     const root = if (first) c.root_first else c.root;
     var taken = false;
@@ -4119,8 +4290,16 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         for (frags) |*f| f.y = 0;
         return false;
     }
-    var above: i32 = root.ascent;
-    var below: i32 = root.descent;
+    // A ruby annotation's line as high as the em boxes of its text and
+    // its atomic boxes reach, its line heights and its inline boxes
+    // counting nothing; one with a padding, a border or a margin above or
+    // below as high as its own font's content area - as Blink sizes one
+    // by its em boxes, or by its box where it has those (`emReach`,
+    // `AnnotationBoxBlockAxisMargins`, since 1.62).
+    const annotation = c.block.flags.ruby_annotation;
+    const boxed = annotation and boxedAnnotation(c.block);
+    var above: i32 = if (boxed) root.font_ascent else if (annotation) 0 else root.ascent;
+    var below: i32 = if (boxed) root.font_descent else if (annotation) 0 else root.descent;
     var edge_height: i32 = 0;
     // The same without the ruby annotations (`Line.annotation_room`).
     var plain_above = above;
@@ -4128,10 +4307,11 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     for (frags) |f| {
         const v = c.verticalAt(f.item, first);
         if (f.kind == .out) continue;
+        if (annotation and (f.kind == .box or (boxed and f.kind == .text))) continue;
         if (f.kind == .text) {
             // The fallback fonts its text is drawn in, counted with its
             // box's own font where its line height is `normal` (1.57).
-            const reach = c.fallbackReach(items[f.item], f.start, f.end) orelse continue;
+            const reach = if (annotation) c.emReach(items[f.item], f.start, f.end) else c.fallbackReach(items[f.item], f.start, f.end) orelse continue;
             const parent = c.verticalAt(v.parent, first);
             if (parent.edge != .no) {
                 edge_height = @max(edge_height, @max(parent.ascent, reach[0]) +| @max(parent.descent, reach[1]));
@@ -4153,6 +4333,11 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         plain_above = @max(plain_above, v.ascent -| v.shift);
         plain_below = @max(plain_below, v.descent +| v.shift);
     }
+    // An outside marker's picture on the first line, its bottom on the
+    // baseline: the line as high as it reaches, as Blink lays the
+    // marker out in the line (since 1.62).
+    above = @max(above, marker);
+    plain_above = @max(plain_above, marker);
     ln.height = @max(above +| below, edge_height);
     ln.annotation_room = @max(0, ln.height -| @max(plain_above +| plain_below, edge_height));
     if (edge_height > above +| below) {
@@ -4317,7 +4502,7 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
         // A drawn picture without a size an em square by default (CSS
         // Lists 3's 3.1).
         const em = seam.fromPx(run.style.font.size);
-        const size = pictures_mod.concrete(picture.naturalAt(run.style.effects.image_orientation_none, run.density), null, null, .{ em, em });
+        const size = pictures_mod.concrete(picture.naturalAt(run.style.effects.image_orientation_none, run.density / run.zoom), null, null, .{ em, em });
         run.x = 0;
         run.y = 0;
         run.width = size[0];
@@ -4327,10 +4512,11 @@ pub fn placeMarker(l: *Layout, item: *Box) Error!void {
         const offset = size[0] + if (marker.style.generated.content == .normal) 7 * seam.unit else 0;
         marker.x = if (item.style.text.direction == .rtl) item.width - item.border[right] - item.padding[right] + offset - size[0] else content_start - offset;
         // Without a line of its own, on the baseline of the empty line
-        // the marker makes, its strut's.
+        // the marker makes, its strut's - lowered as a line is where the
+        // picture reaches higher (`Content.markerReach`, since 1.62).
         const baseline = item.first_baseline orelse blk: {
             const strut = try l.face(item.style.font);
-            break :blk item.border[top] + item.padding[top] + verticalOf(l, item.style, strut).ascent;
+            break :blk item.border[top] + item.padding[top] + @max(verticalOf(l, item.style, strut).ascent, size[1]);
         };
         marker.y = baseline - size[1];
         marker.first_baseline = size[1];

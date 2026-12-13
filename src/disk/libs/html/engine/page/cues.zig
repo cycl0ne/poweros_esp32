@@ -39,20 +39,19 @@
 //!   it is at or before the video's time or after it. The page's sheet
 //!   greys the future (`::cue(:future)`).
 //!
-//! The rules of the file's `STYLE` blocks are its track's own: matched
-//! in a cascade of the track's alone (`Loaded.cascade`), against an
-//! element of no name for the root's `::cue` - outside the tree, not the
-//! root, as Chrome 158 matches what is before `::cue` there (since
-//! 1.61) -, over the style the page's
-//! rules give each box - what they set wins over the page's whatever its
-//! specificity, as Chrome has a `style` attribute's win, and the rest is
-//! the page's: one box, one opacity and one background (since 1.61; a
-//! box of their own inside the page's before). What they set of the
-//! properties not inherited is told by a sheet under them that sets each
-//! to a value none writes (`unset_sheet`, `overTrack`). **Not done**:
-//! Chrome has the page's `!important` win over what the track sets
-//! without it - the track's wins here, which of the page's are important
-//! not being told.
+//! The rules of the file's `STYLE` blocks are its track's own: attached
+//! to the video's cues in the page's cascade as its cues are styled
+//! (css.library 1.33's `AttachCueSheets`, since 1.62), once for each
+//! track, and cascaded with the page's as Chrome 159 cascades them
+//! (Blink's `MatchVTTRules`): where a `style` attribute's declarations
+//! stand - over the page's `::cue` rules whatever their layer and
+//! specificity, under the page's `!important` but for their own -, in no
+//! layer, what is before their `::cue` matched against an element of no
+//! name outside the tree (`video::cue` and `:root::cue` match nothing,
+//! `*::cue` and `:empty::cue` do). One box for both, one opacity and one
+//! background. With css.library 1.32 or older they are passed over: it
+//! cannot put them where Chrome does (1.61 styled them in a cascade of
+//! their own, the page's `!important` losing to them).
 //!
 //! The page's cascade styles a cue where the video is: its walk begun
 //! again (`RestartCascade`), the elements down to the video entered as
@@ -100,7 +99,6 @@
 const std = @import("std");
 const mem = std.mem;
 const css = @import("sdk").css;
-const sdk_html = @import("sdk").html;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -160,8 +158,8 @@ pub const Overlays = struct {
         return ov.gens[ov.current].shown.items();
     }
 
-    /// Everything given back: the tracks read, their cascades and
-    /// sheets, what was laid out. As the page is destroyed.
+    /// Everything given back: the tracks read and their sheets, what was
+    /// laid out. As the page is destroyed.
     pub fn deinit(o: *Overlays) void {
         const page = o.pageOf();
         for (o.list.items()) |ov| ov.destroy(page);
@@ -172,16 +170,13 @@ pub const Overlays = struct {
     /// overlay laid out given back - its boxes are in the old styles,
     /// their lines in the old fonts' faces -; and where the cascade is
     /// reset, not begun again with its styles kept (`kept`), the styles
-    /// made for it and the tracks' own cascades too, as their addresses
-    /// may be another style's from now on.
+    /// made for it too, as their addresses may be another style's from
+    /// now on.
     pub fn restyled(o: *Overlays, kept: bool) void {
         const page = o.pageOf();
         for (o.list.items()) |ov| {
             ov.dropLaid(page.memory);
-            if (!kept) {
-                ov.dropMade(page);
-                for (ov.tracks.items()) |*t| t.dropCascade(page);
-            }
+            if (!kept) ov.dropMade(page);
         }
     }
 
@@ -417,8 +412,8 @@ const PastMarks = struct {
     }
 };
 
-/// A `<track>`'s file, read once: its cues and their trees, its
-/// `STYLE` blocks' sheets, and the cascade of those.
+/// A `<track>`'s file, read once: its cues and their trees, and its
+/// `STYLE` blocks' sheets.
 const Loaded = struct {
     node: *const Node,
     /// The `src` it was read from: read again where it changes.
@@ -428,12 +423,10 @@ const Loaded = struct {
     /// Each cue's text made a tree, the first time it is shown.
     texts: []?webvtt.CueText = &.{},
     sheets: List(*css.Sheet) = .{},
-    cascade: ?*css.Cascade = null,
 
     fn deinit(l: *Loaded, page: *Page) void {
         const m = page.memory;
         const s = page.options.styler;
-        l.dropCascade(page);
         for (l.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
         l.sheets.deinit(m);
         for (l.texts) |*t| if (t.*) |*text| text.deinit(m);
@@ -441,12 +434,6 @@ const Loaded = struct {
         if (l.track) |*t| t.deinit(m);
         m.free(u8, l.src);
         l.* = .{ .node = l.node };
-    }
-
-    fn dropCascade(l: *Loaded, page: *Page) void {
-        const s = page.options.styler;
-        if (l.cascade) |c| s.vtable.disposeCascade(s.context, c);
-        l.cascade = null;
     }
 
     /// Cue `i`'s tree, made the first time.
@@ -472,7 +459,8 @@ const Loaded = struct {
         @memset(texts, null);
         l.texts = texts;
         l.track = track;
-        // The file's `STYLE` blocks, each a sheet of its own.
+        // The file's `STYLE` blocks, each a sheet of its own, in its
+        // order: attached to the video's cues as they are styled.
         const s = page.options.styler;
         for (track.styles) |text| {
             const sheet = s.vtable.parseSheet(s.context, text, .author, null, null, 0) orelse continue;
@@ -481,40 +469,6 @@ const Loaded = struct {
                 return e;
             };
         }
-        // Under them, the values that tell what they set.
-        if (l.sheets.len == 0) return;
-        const unset = s.vtable.parseSheet(s.context, unset_sheet, .user_agent, null, null, 0) orelse {
-            for (l.sheets.items()) |sheet| s.vtable.disposeSheet(s.context, sheet);
-            l.sheets.clear();
-            return;
-        };
-        l.sheets.append(m, unset) catch |e| {
-            s.vtable.disposeSheet(s.context, unset);
-            return e;
-        };
-    }
-
-    /// The cascade of the file's own sheets, made where it has any.
-    fn cascadeOf(l: *Loaded, page: *Page) ?*css.Cascade {
-        if (l.sheets.len == 0) return null;
-        if (l.cascade) |c| return c;
-        const s = page.options.styler;
-        var settings = page.options.settings;
-        if (page.viewport) |v| {
-            settings.width = @floatFromInt(v[0]);
-            settings.height = @floatFromInt(v[1]);
-        }
-        settings.quirks = page.document.quirks == sdk_html.HTMLQ_QUIRKS;
-        settings.workers = 1;
-        const c = s.vtable.createCascade(s.context, &settings) orelse return null;
-        for (l.sheets.items()) |sheet| {
-            if (!s.vtable.addSheet(s.context, c, sheet)) {
-                s.vtable.disposeCascade(s.context, c);
-                return null;
-            }
-        }
-        l.cascade = c;
-        return c;
     }
 };
 
@@ -733,8 +687,7 @@ fn inRubyText(text: *const webvtt.CueText, i: u32) bool {
 }
 
 /// A cue made ready to be laid out: its tree and the style of each node
-/// - the page's rules' and its track's own as one (`overTrack`) -, null
-/// for none.
+/// - by the page's rules and its track's own -, null for none.
 const Prepared = struct {
     loaded: *Loaded,
     cue: *const webvtt.Cue,
@@ -1018,8 +971,9 @@ fn candidate(placed: []const Shown, ctl: ?Rect, i: usize, own: i64, extent: i64,
     return if ((i - 1) % 2 == 0) start - extent else start + length;
 }
 
-/// The cues' styles, by the page's cascade where the video is and by
-/// their track's own: each prepared cue's root's and nodes'.
+/// The cues' styles, by the page's cascade where the video is, each
+/// track's own sheets attached to it while its cues are styled
+/// (`AttachCueSheets`): each prepared cue's root's and nodes'.
 fn styleCues(page: *Page, video: *const Node, g: *Generation, made: *const Made, cues: []Prepared, time: f64) Error!void {
     const s = page.options.styler;
     const cascade = page.cascade orelse return;
@@ -1032,30 +986,16 @@ fn styleCues(page: *Page, video: *const Node, g: *Generation, made: *const Made,
     defer leaveAll(page, cascade, &entered);
     var video_element: css.Element = undefined;
     if (!try walkTo(page, &b, video, &entered, &video_element)) return;
-    // Each track's own sheets, matched against an element of no name,
-    // outside the tree - not the root: `:root::cue(b)` and
-    // `video::cue(b)` match nothing there, `*`, `:not(video)`, `:empty`
-    // and `:first-child` before `::cue` match it, as Chrome 158 matches
-    // them (since 1.61).
-    var nameless = css.Element{ .name = "", .namespace = "", .flags = .{ .not_html = true, .empty = true } };
-    var own: ?*css.Cascade = null;
-    var own_of: ?*Loaded = null;
-    defer if (own) |c| s.vtable.leave(s.context, c);
+    // Each track's own sheets attached as its cues come - they are in
+    // the order of the tracks -, none for one without.
+    var attached: ?*Loaded = null;
     for (cues) |*p| {
-        if (own_of != p.loaded) {
-            if (own) |c| s.vtable.leave(s.context, c);
-            own = null;
-            own_of = p.loaded;
-            if (p.loaded.cascadeOf(page)) |c| {
-                if (s.vtable.restart) |r| r(s.context, c);
-                if (s.vtable.style(s.context, c, &nameless) != null) own = c;
-            }
+        if (attached != p.loaded) {
+            attached = p.loaded;
+            if (s.vtable.attachCueSheets) |attach| _ = attach(s.context, cascade, p.loaded.sheets.items());
         }
         const mode = made.modes[@intFromEnum(p.cue.vertical)];
-        var root = s.vtable.styleOver(s.context, cascade, .cue, 0, mode.base) orelse mode.root;
-        if (own) |c| {
-            if (s.vtable.styleOver(s.context, c, .cue, 0, root)) |track| root = try overTrack(&g.pool, root, track);
-        }
+        const root = s.vtable.styleOver(s.context, cascade, .cue, 0, mode.base) orelse mode.root;
         p.styles[0] = root;
         const styleCue = s.vtable.styleCue orelse continue;
         const places = try placesOf(&g.pool, p.text);
@@ -1066,102 +1006,9 @@ fn styleCues(page: *Page, video: *const Node, g: *Generation, made: *const Made,
             if (i == 0 or !isElement(n.kind)) continue;
             const parent = styleOfNode(p, n.parent);
             var e = try elementOf(&g.pool, &n, id, past, places[i]);
-            var st = styleCue(s.context, cascade, &e, parent);
-            if (own) |c| {
-                if (st) |page_style| {
-                    if (styleCue(s.context, c, &e, page_style)) |track| st = try overTrack(&g.pool, page_style, track);
-                }
-            }
-            p.styles[i] = st;
+            p.styles[i] = styleCue(s.context, cascade, &e, parent);
         }
     }
-}
-
-/// A sheet of a track with sheets of its own, matched under them in its
-/// cascade (`Loaded.cascadeOf`): for each of the properties a cue takes
-/// that are not inherited, a value no sheet writes, so that the style it
-/// leaves tells the ones the track's rules set (`overTrack`).
-const unset_sheet =
-    \\::cue, ::cue(*) {
-    \\  opacity: 0.0123;
-    \\  background-color: rgb(1 2 3);
-    \\  outline-style: outset; outline-width: 7px; outline-color: rgb(1 2 3); outline-offset: 7px;
-    \\  text-decoration-line: blink; text-decoration-style: wavy;
-    \\  text-decoration-color: rgb(1 2 3); text-decoration-thickness: 7px;
-    \\}
-;
-
-/// The colour `unset_sheet` writes.
-fn isUnsetColour(c: css.Colour) bool {
-    return !c.current and c.argb == 0xFF010203;
-}
-
-/// The length `unset_sheet` writes.
-fn isUnsetLength(v: f32) bool {
-    return @abs(v - 7) < 0.01;
-}
-
-/// A cue's root or node styled by the page's rules (`page_style`) and
-/// by its track's own (`track`, styled over `page_style`) as one, as
-/// Chrome 158 styles it (Blink's `MatchVTTRules`): what the track's rules
-/// set wins - over the page's rules whatever their specificity, as a
-/// `style` attribute's do -, the rest is the page's. The inherited
-/// properties are `track`'s, which inherited the page's; of those not
-/// inherited - the opacity, the backgrounds, the outline and the text's
-/// decorations -, each that `track` holds as `unset_sheet` writes it is
-/// the page's. Made in `pool`.
-fn overTrack(pool: *Pool, page_style: *const css.Style, track: *const css.Style) memory_mod.Error!*const css.Style {
-    const st = pool.create(css.Style) orelse return error.OutOfMemory;
-    st.* = track.*;
-    const fx = pool.create(css.Effects) orelse return error.OutOfMemory;
-    fx.* = track.effects.*;
-    // The backgrounds: the page's unless the track's set the colour or
-    // a picture (a picture alone over the page's colour).
-    const tb = track.background;
-    if (isUnsetColour(tb.color)) {
-        if (tb.image_count == 0) {
-            st.background = page_style.background;
-            const pf = page_style.effects;
-            fx.background_image_count = pf.background_image_count;
-            fx.background_images = pf.background_images;
-            fx.background_blend_mode_count = pf.background_blend_mode_count;
-            fx.background_blend_modes = pf.background_blend_modes;
-            fx.background_clip_count = pf.background_clip_count;
-            fx.background_clips = pf.background_clips;
-        } else {
-            const b = pool.create(css.Background) orelse return error.OutOfMemory;
-            b.* = tb.*;
-            b.color = page_style.background.color;
-            st.background = b;
-        }
-    }
-    // The opacity and the decorations, on the page's box group.
-    const tx = track.box;
-    const bx = pool.create(css.Box) orelse return error.OutOfMemory;
-    bx.* = page_style.box.*;
-    if (@abs(tx.opacity - 0.0123) >= 0.00001) bx.opacity = tx.opacity;
-    const blink_only = css.DecorationLine{ .blink = true };
-    if (@as(u8, @bitCast(tx.text_decoration_line)) != @as(u8, @bitCast(blink_only))) bx.text_decoration_line = tx.text_decoration_line;
-    if (tx.text_decoration_style != .wavy) bx.text_decoration_style = tx.text_decoration_style;
-    if (!isUnsetColour(tx.text_decoration_color)) bx.text_decoration_color = tx.text_decoration_color;
-    const thickness = tx.text_decoration_thickness;
-    if (!(thickness.kind == .length and thickness.value.expression == null and isUnsetLength(thickness.value.px))) bx.text_decoration_thickness = thickness;
-    st.box = bx;
-    // The outline.
-    const tf = track.effects;
-    const pf = page_style.effects;
-    if (tf.outline_style == .outset) fx.outline_style = pf.outline_style;
-    if (isUnsetLength(tf.outline_width)) fx.outline_width = pf.outline_width;
-    if (isUnsetColour(tf.outline_color)) {
-        fx.outline_color = pf.outline_color;
-        fx.outline_color_auto = pf.outline_color_auto;
-    }
-    if (isUnsetLength(tf.outline_offset)) {
-        fx.outline_offset = pf.outline_offset;
-        fx.outline_offset_inset = pf.outline_offset_inset;
-    }
-    st.effects = fx;
-    return st;
 }
 
 /// The page's cascade walked down to `video` as its last walk walked

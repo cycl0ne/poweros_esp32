@@ -503,7 +503,8 @@ pub const Hit = extern struct {
     /// The place in the text the point is nearest, on the line it is at:
     /// where a selection made from there begins.
     place: Place = .{},
-    /// The link it is in, an `<a>` with an `href`; null for none.
+    /// The link it is in, an `<a>` with an `href` - an SVG one's XLink
+    /// `href` too, since 1.62 -; null for none.
     link: ?*const Node = null,
     /// The innermost box under the point that scrolls what it holds, its
     /// element; null for none but the viewport. Since 1.2.
@@ -631,7 +632,9 @@ pub const HPA_ReducedMotion = HPA_Dummy + 5;
 /// `bool`: the page plays the films and sounds its `<video>` and
 /// `<audio>` elements name, fetched through `HPA_Fetch` (since 1.58).
 /// Without it none is played: a video shows its poster, and controls
-/// stand still. Default false.
+/// stand still. Their parts under the pointer are drawn as Chrome draws
+/// them as a program tells the page where it is (`PointPage`, since
+/// 1.62). Default false.
 pub const HPA_Media = HPA_Dummy + 6;
 
 /// `DrawPageTagList`'s tags (since 1.15).

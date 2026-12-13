@@ -57,7 +57,9 @@ const CSSBase = _base.CSSBase;
 /// text's decorations and shadows, the backgrounds, the outline, the
 /// fonts but `font-variant`, `line-height` and `white-space`. Its cues
 /// are laid out in a box of the element's own in Chrome, which
-/// `StyleOver` styles them over.
+/// `StyleOver` styles them over. Since 1.33 with the rules of the sheets
+/// `AttachCueSheets` attached to them, where a style attribute's
+/// declarations stand.
 ///
 /// Since 1.15 its `@container` conditions and `cq` units ask the
 /// containers from its element on: the element may be its
@@ -79,13 +81,15 @@ const CSSBase = _base.CSSBase;
 ///
 /// In the walk after `StyleAheadTagList` (1.30), a pseudo-element it
 /// styled ahead (`CSSA_Pseudos`) is answered as it was styled; any other
-/// is styled here, the element's rules matched then.
+/// is styled here, the element's rules matched then - and so is a cue's
+/// root with a track's sheets attached (1.33).
 ///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
-/// `StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`
+/// `StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`,
+/// `AttachCueSheets`
 ///
 /// EXAMPLES:
 /// ```zig

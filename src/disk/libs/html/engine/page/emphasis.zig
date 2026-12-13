@@ -5,20 +5,21 @@
 //!
 //! **The mark** is the shape's character as the spec lists them, filled
 //! or open - or the first cluster of a string -, drawn in the text's
-//! font at half its size (`flow.Layout.variant`) and in
+//! font at half its size - to the nearest pixel since 1.62, as Blink
+//! makes it - (`flow.Layout.variant`) and in
 //! `text-emphasis-color`. Each character - each cluster - gets one but
 //! word separators and the other spaces (Z*), controls, format
 //! characters and those unassigned (Cc, Cf, Cn), and punctuation (P*)
 //! but the few the spec names (`marked`).
 //!
-//! **Where:** the spec draws the marks as if each character had its
-//! mark for a ruby annotation, centred: as `ruby.zig` sets an `rt` of
-//! the system's sheet (half the size, `line-height: 1`). Each mark is
-//! centred on its cluster along the line, in a band half an em thick
-//! (`room`) on the line's over or under side of the text's font's line
-//! (`overSide`), its own font's line in it as an `rt`'s line box has it
-//! (`inset`); the line grows where the band reaches past the text's
-//! half-leading (`line.zig`), as ruby's annotations grow it. In a
+//! **Where:** as Blink draws them (since 1.62; before, as an `rt` of
+//! line height 1 over the text's font's line): each mark centred on
+//! its cluster along the line, on the line's over or under side
+//! (`overSide`) past the em box of the text's fonts (`line.emSides`) by
+//! the em box of the mark's font, out to a whole pixel
+//! (`line.markEm`); the line grows where a band half an em thick
+//! (`room`) beside that em box reaches past the text's half-leading
+//! (`line.zig`), as ruby's annotations grow it. In a
 //! column the marks stand upright, right or left of it - since 1.39
 //! turned with the text where it is set sideways. Since 1.39 marks
 //! beside a ruby's base go past its annotations on their side, the line
@@ -119,24 +120,9 @@ fn chinese(node: ?*const tree.Node) bool {
 }
 
 /// How thick the band the marks of a text in `style` take beside it
-/// is, in 64ths: the line box of an `rt` of the system's sheet over it,
-/// half the font's size with a `line-height` of 1.
+/// is, in 64ths: the em box of the marks' font, half the text's size
+/// to the nearest pixel (Blink's `EmphasisMarkHeight` of the font
+/// `CreateScaledFontData` makes; rounded since 1.62).
 pub fn room(style: *const css.Style) i32 {
-    return seam.fromPx(style.font.size * 0.5);
-}
-
-/// Where in a band `band` thick the line a mark stands on is, from the
-/// band's over edge, its font's line reaching `over` toward that side
-/// of it and `under` toward the other: its leading split as a line
-/// box's (`line.verticalAbout`), the half on the over side down to a
-/// whole pixel.
-pub fn inset(band: i32, over: i32, under: i32) i32 {
-    const lead = band - (over + under);
-    return over + @divFloor(@divTrunc(lead, 2), seam.unit) * seam.unit;
-}
-
-test "a mark's line in its band" {
-    // Liberation's 8-pixel line, 7 over and 2 under, in a band of 8.
-    try std.testing.expectEqual(@as(i32, 6 * 64), inset(8 * 64, 7 * 64, 2 * 64));
-    try std.testing.expectEqual(@as(i32, 16 * 64), inset(20 * 64, 16 * 64, 4 * 64));
+    return seam.fromPx(@round(style.font.size * 0.5));
 }

@@ -58,6 +58,11 @@ const CSSBase = _base.CSSBase;
 /// declarations of any other property are passed over, as they are on
 /// `::cue`.
 ///
+/// Since 1.33 the rules of the sheets `AttachCueSheets` attached to the
+/// element's cues are cascaded with the page's, where a style
+/// attribute's declarations stand, what is before their `::cue` matched
+/// against an element with no name outside the tree.
+///
 /// CONTEXT:
 /// - Waits: only if the font hook waits.
 /// - Interrupts: no.
@@ -76,7 +81,8 @@ const CSSBase = _base.CSSBase;
 /// None known.
 ///
 /// SEE ALSO:
-/// `StylePseudo`, `StyleOver`, `css.CSSPE_CUE`, `css.ElementState`
+/// `StylePseudo`, `StyleOver`, `AttachCueSheets`, `css.CSSPE_CUE`,
+/// `css.ElementState`
 ///
 /// EXAMPLES:
 /// ```zig

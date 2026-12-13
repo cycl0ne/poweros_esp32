@@ -17,8 +17,10 @@ pub const LIBRARY_NAME = diskfont.DISKFONTNAME;
 pub const LIBRARY_VERSION = 1;
 /// 23: the generic family `math` (`GENERIC_MATH`), font.prefs' MATH,
 /// `math.font` when it names none.
-pub const LIBRARY_REVISION = 23;
-const BUILD_DATE = "10.12.2026";
+/// 24: a size's glyph hook answers U+2028 and U+2029 with the space's
+/// glyph, as Blink's shaper maps them.
+pub const LIBRARY_REVISION = 24;
+const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

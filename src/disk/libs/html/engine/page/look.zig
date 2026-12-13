@@ -40,11 +40,14 @@ const Node = tree.Node;
 /// (its appendix): each but an `<svg>` turned about its own 0 0, and an
 /// `<svg>` in another's too; an `<svg>` that is not the root, a symbol,
 /// a picture, a marker, a pattern and a `<foreignObject>` cut off at
-/// their viewports, as Blink's `svg.css` has them (since 1.59).
+/// their viewports, as Blink's `svg.css` has them (since 1.59); a link
+/// - an `<a>` with an `href`, XLink's too - shows the pointing hand, as
+/// Chrome 159 has it (since 1.62).
 pub const svg =
     \\@namespace "http://www.w3.org/2000/svg";
     \\*:not(svg), *:not(foreignObject) > svg { transform-origin: 0 0 }
     \\svg:not(:root), symbol, image, marker, pattern, foreignObject { overflow: hidden }
+    \\a:any-link { cursor: pointer }
 ;
 
 /// The rules for MathML's elements in every page (since 1.53): MathML
@@ -235,12 +238,10 @@ pub const standard =
     \\rb { display: ruby-base; white-space: nowrap; }
     \\rt { display: ruby-text; }
     \\rtc { display: ruby-text-container; }
-    \\/* The standard's `line-height: 1` for the ruby text, not Blink's
-    \\   `rt { line-height: normal }`: Chrome 158 lays an annotation out as
-    \\   high as its font whatever its line height is (normal, 0, 2 alike),
-    \\   which 1 is nearest to here - normal would take a fallback font's
-    \\   gaps too. */
-    \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: 1; text-emphasis: none; }
+    \\/* Blink's `rt { line-height: normal }`, not the standard's 1: an
+    \\   annotation is as high as the em boxes of its text, whatever its
+    \\   line height (line.zig's `heightOf`), as Chrome 159 lays one out. */
+    \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: normal; text-emphasis: none; }
     \\rtc > rt { font-size: unset; }
     \\ruby, rb, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
     \\:link { color: #0000EE; }

@@ -352,7 +352,7 @@ fn targetOf(start: *const Node) Target {
     while (at) |a| : (at = flat.parentOf(a)) {
         if (a.kind != tree.ELEMENT) continue;
         if (a.space == tree.NS_SVG) {
-            if (mem.eql(u8, tree.nameOf(a), "a") and tree.attribute(a, "href") != null) return .{ .kind = .link, .node = a };
+            if (states.svgLinkAddress(a) != null) return .{ .kind = .link, .node = a };
             continue;
         }
         if (a.space != tree.NS_HTML) continue;
@@ -443,7 +443,7 @@ fn buttonType(node: *const Node) []const u8 {
 /// `tabindex`, an element whose text may be edited.
 fn focusable(node: *const Node) bool {
     if (node.kind != tree.ELEMENT) return false;
-    if (node.space == tree.NS_SVG) return mem.eql(u8, tree.nameOf(node), "a") and tree.attribute(node, "href") != null;
+    if (node.space == tree.NS_SVG) return states.svgLinkAddress(node) != null;
     if (node.space != tree.NS_HTML) return false;
     const tag = tree.tagIn(node);
     const is_control = tag == .input or tag == .button or tag == .select or tag == .textarea;

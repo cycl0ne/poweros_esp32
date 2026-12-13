@@ -634,27 +634,26 @@ fn annotationOf(item: Item, column: *const Box) bool {
 
 /// How an annotation `a` sits on its line: on the base of the column it
 /// is in, whose `open` item is `column` and whose content is the items
-/// after it - over their content areas, the column's own font among
-/// them, the annotations of rubies in it and those before it in the
-/// column too, or under them -; `outer` its margin box's height. Of the
+/// after it - over the em boxes of their text, `base`, how far they
+/// reach from the block's baseline up and down (`line.Content.baseEm`,
+/// as Blink sets an annotation on them since 1.62; their content areas
+/// and the column's own font's before), the annotations of rubies in it
+/// and those before it in the column too, or under them -; `outer` its
+/// margin box's height, as high as its own text's em boxes reach. Of the
 /// columns of the bases a spanning annotation spans, it goes over their
 /// annotations of the levels before its own alone (since 1.39,
 /// `stackOutside`).
-pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u32, a: *const Box, outer: i32, under: bool) line.Vertical {
+pub fn vertical(items: []const Item, verticals: []const line.Vertical, column: u32, a: *const Box, outer: i32, under: bool, base: [2]i32) line.Vertical {
     const cv = verticals[column];
     // From the block's baseline, up and down.
-    var above: i32 = cv.font_ascent - cv.shift;
-    var below: i32 = cv.font_descent + cv.shift;
+    var above: i32 = base[0];
+    var below: i32 = base[1];
     // The tallest of its inline blocks at the line's top, and at its
     // bottom.
     var top: i32 = 0;
     var bottom: i32 = 0;
     for (items[column + 1 ..], verticals[column + 1 ..]) |item, v| {
         switch (item.kind) {
-            .text, .open => {
-                above = @max(above, v.font_ascent - v.shift);
-                below = @max(below, v.font_descent + v.shift);
-            },
             .atomic => switch (v.edge) {
                 .no => {
                     if (outside(item.box, a, under)) continue;

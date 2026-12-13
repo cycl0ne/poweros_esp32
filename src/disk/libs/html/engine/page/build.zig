@@ -124,6 +124,7 @@ const counters_mod = @import("counters.zig");
 const pictures_mod = @import("pictures.zig");
 const media_mod = @import("media.zig");
 const inline_svg = @import("inline_svg.zig");
+const svg_filter = @import("svg_filter.zig");
 const fields = @import("fields.zig");
 const forms_mod = @import("forms.zig");
 const top_mod = @import("top.zig");
@@ -184,6 +185,10 @@ pub const max_foreign_depth = 2;
 const Open = struct {
     node: *const Node,
     style: *const css.Style,
+    /// Its effective zoom (`Box.zoom`, since 1.62): its `zoom` times
+    /// its parent's; 1 for a `<foreignObject>`, whose content's zoom is
+    /// its svg's drawing's.
+    zoom: f32 = 1,
     /// Its box; null for one with none of its own.
     box: ?*Box,
     /// The box what it holds goes into.
@@ -293,6 +298,12 @@ pub const Builder = struct {
     settings: *const seam.Settings,
     /// The page's pictures; none, and every picture is missing.
     pictures: ?*pictures_mod.Pictures = null,
+    /// The page's index of ids, what an inline `<svg>` names is found by
+    /// (since 1.62); none, and the tree is walked for each.
+    svg_ids: ?*svg_filter.Ids = null,
+    /// What the pointer finds in the last inline `<svg>` written
+    /// (`svgDone`, since 1.62): a restyle's, which gives it to the box.
+    svg_hit: ?*pictures_mod.SvgHit = null,
     /// The page's films and sounds (`media.zig`, since 1.58): what a
     /// video shows, its poster or its film's picture.
     media: ?*media_mod.Players = null,
@@ -781,6 +792,9 @@ pub const Builder = struct {
             if (p.into.math == .space) return false;
         }
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
+        // Its effective zoom (since 1.62), as css.library 1.33 zoomed
+        // its style's lengths by it.
+        const zoom: f32 = (if (parent) |p| p.zoom else 1) * style.box.zoom;
         try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
         // Style containment: the counters and quotes in it its own - not
         // where it makes no box (`display: contents`).
@@ -807,6 +821,7 @@ pub const Builder = struct {
         } else {
             made = try b.newBox(kindOf(display), node, style);
             const box = made.?;
+            box.zoom = zoom;
             // A MathML element of `display: math` (MathML Core's 2.1) is
             // a math box, laid out by `math/layout.zig`: `<math>` inline
             // an atomic box, as an inline block is placed; an `<mtd>`'s
@@ -872,10 +887,11 @@ pub const Builder = struct {
             if (replaced and node.space == tree.NS_SVG) {
                 // An `<svg>`: what it holds styled and drawn as a picture,
                 // its drawn foreignObjects boxes of its own (since 1.59).
-                box.picture = try b.inlineSvgOf(node, style, marks, walk_order, box, depth);
+                box.picture = try b.inlineSvgOf(node, style, marks, walk_order, box, depth, zoom);
                 parent = if (parent_at) |at| &b.open.items()[at] else null;
                 if (b.record) |r| {
                     r.svg = true;
+                    r.zoom = zoom;
                     r.foreign = box.first != null;
                 }
             } else if (tag == .img) {
@@ -1027,7 +1043,7 @@ pub const Builder = struct {
             if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
+        var opened = Open{ .node = node, .style = style, .zoom = zoom, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -1618,10 +1634,11 @@ pub const Builder = struct {
     /// (`Box.svg_items`). Without `into` none is made: null where it
     /// draws one. A restyle walks such an svg itself (`restyle.zig`,
     /// since 1.61).
-    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32, order: u32, into: ?*Box, depth: u32) Error!?*const pictures_mod.Picture {
+    pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32, order: u32, into: ?*Box, depth: u32, zoom: f32) Error!?*const pictures_mod.Picture {
         const s = b.styler;
-        var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages);
+        var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages, zoom);
         defer svg.deinit();
+        svg.ids = b.svg_ids;
         var w = try walk.Walk.initUnder(b.memory, node);
         defer w.deinit();
         w.with_text = true;
@@ -1655,6 +1672,12 @@ pub const Builder = struct {
                 var element: css.Element = undefined;
                 const st = try b.styled(e.node, e.place, element_marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
                 b.entered += 1;
+                // Its animations run, as Chrome 159 runs them, a frame
+                // writing its svg's file again (`Page.frame`, since 1.62).
+                if (b.describer.motions) |ms| ms.styled(b.memory, e.node, st.style, b.describer.time, element.transitions) catch |err| {
+                    b.drop(st);
+                    return err;
+                };
                 styles.append(b.memory, st) catch |err| {
                     b.drop(st);
                     return err;
@@ -1700,7 +1723,11 @@ pub const Builder = struct {
             if (written.items.len > 0) box.svg_items = try b.svgItemsOf(written.items, foreigns);
         }
         const p = b.pictures orelse return null;
-        return p.find(written.whole, null);
+        // What the pointer finds in it (since 1.62).
+        const h = written.hit;
+        b.svg_hit = try p.keepHit(svg.root, h.file, h.split, h.close, h.targets);
+        if (into) |box| box.svg_hit = b.svg_hit;
+        return p.findWritten(written.whole);
     }
 
     /// What an `<svg>` that draws foreignObjects draws (`Box.svg_items`,
@@ -1717,7 +1744,7 @@ pub const Builder = struct {
             out[n] = switch (item) {
                 .slice => |address| blk: {
                     const p = b.pictures orelse continue;
-                    break :blk .{ .slice = (try p.find(address, null)) orelse continue };
+                    break :blk .{ .slice = (try p.findWritten(address)) orelse continue };
                 },
                 .foreign => |k| if (k < foreigns.len) .{ .foreign = foreigns[k] } else continue,
                 .open => |g| .{ .open = try b.svgGroupOf(g, if (g.foreign < foreigns.len) foreigns[g.foreign] else null, b.pictures, &kept_styles) },
@@ -1750,7 +1777,7 @@ pub const Builder = struct {
             .styled = kept.*,
         };
         if (g.coverage) |address| {
-            if (pictures) |p| out.coverage = try p.find(address, null);
+            if (pictures) |p| out.coverage = try p.findWritten(address);
         }
         return out;
     }
@@ -1772,6 +1799,9 @@ pub const Builder = struct {
         const style = st.style;
         const own = try b.foreignStyle(style, svg.style, chain);
         const box = try b.newBox(.block, node, own);
+        // Laid out in its svg's user units, which its svg's zoom draws
+        // (since 1.62).
+        box.zoom = 1;
         layerFlags(box, own, false, true);
         box.flags.flow_root = true;
         box.flags.stacking = true;
@@ -1954,8 +1984,19 @@ pub const Builder = struct {
 
     fn newBox(b: *Builder, kind: box_mod.Kind, node: ?*const Node, style: *const css.Style) Error!*Box {
         const box = b.pool.create(Box) orelse return error.OutOfMemory;
-        box.* = .{ .kind = kind, .node = node, .style = style };
+        box.* = .{ .kind = kind, .node = node, .style = style, .zoom = b.zoomOf(style) };
         return box;
+    }
+
+    /// The effective zoom of a box made now in `style` (`Box.zoom`,
+    /// since 1.62): the element entered last's for its own style - a
+    /// text's -, else that times the style's `zoom` - a pseudo-element's,
+    /// the element's own as it is entered (`enter` sets it again), an
+    /// anonymous box's, 1 in its style. Without one open, the style's.
+    fn zoomOf(b: *Builder, style: *const css.Style) f32 {
+        if (b.open.len == 0) return style.box.zoom;
+        const top = &b.open.items()[b.open.len - 1];
+        return if (style == top.style) top.zoom else top.zoom * style.box.zoom;
     }
 
     /// `child` put into `parent`; a block into an inline box splits the
@@ -1992,7 +2033,7 @@ pub const Builder = struct {
             const first_part = chain[i];
             try b.wrapTables(first_part, .inline_block);
             const second = b.pool.create(Box) orelse return error.OutOfMemory;
-            second.* = .{ .kind = .@"inline", .node = first_part.node, .style = first_part.style, .flags = first_part.flags, .pseudo = first_part.pseudo };
+            second.* = .{ .kind = .@"inline", .node = first_part.node, .style = first_part.style, .zoom = first_part.zoom, .flags = first_part.flags, .pseudo = first_part.pseudo };
             second.flags.split_start = true;
             first_part.flags.split_end = true;
             into.append(second);
@@ -2316,7 +2357,10 @@ pub const Builder = struct {
             if (try b.markerPicture(style)) |chosen| {
                 const marker = try b.newBox(.@"inline", node, style);
                 marker.pseudo = .marker;
+                // Its item's zoom, its own `::marker`'s too (since 1.62).
+                marker.zoom = item.zoom * (if (own) |st| st.box.zoom else 1);
                 const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, if (item.flags.marker_outside) 0 else 7));
+                shown.zoom = marker.zoom;
                 shown.flags.anonymous = true;
                 shown.flags.replaced = true;
                 shown.pseudo = .marker;
@@ -2351,6 +2395,7 @@ pub const Builder = struct {
     fn markerOfContent(b: *Builder, item: *Box, node: *const Node, style: *const css.Style) Error!void {
         const marker = try b.newBox(.@"inline", node, style);
         marker.pseudo = .marker;
+        marker.zoom = item.zoom * (if (style != item.style) style.box.zoom else 1);
         const g = style.generated;
         var from: usize = 0;
         for (0..g.content_count + 1) |i| {
@@ -2371,6 +2416,7 @@ pub const Builder = struct {
             from = i + 1;
             if (try b.pictureOfItem(style, i)) |had| {
                 const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+                shown.zoom = marker.zoom;
                 shown.flags.anonymous = true;
                 shown.flags.replaced = true;
                 shown.pseudo = .marker;
@@ -2804,6 +2850,7 @@ pub const Builder = struct {
         const sheet: ?[]const u8 = if (chosen.image.base) |s| mem.span(s) else null;
         const had = try p.find(address, sheet) orelse return;
         const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, 0));
+        shown.zoom = box.zoom;
         shown.flags.anonymous = true;
         shown.flags.replaced = true;
         shown.pseudo = which;

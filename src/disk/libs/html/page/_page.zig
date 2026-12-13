@@ -120,6 +120,10 @@ pub const AHEAD_REVISION = 30;
 /// `::cue()` (`CSSPE_CUE`, `StyleCue`, 1.31); with one before it a
 /// cue's text is drawn in the system's look for cues alone.
 pub const CUE_REVISION = 31;
+/// The first css.library that cascades a track's own sheets with the
+/// page's (`AttachCueSheets`, 1.33); with one before it they are passed
+/// over.
+pub const CUE_SHEETS_REVISION = 33;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -290,6 +294,9 @@ pub const Held = struct {
     clock_start: u64 = 0,
     /// The user wants less motion (`HPA_ReducedMotion`).
     reduced_motion: bool = false,
+    /// Its faces at the sizes its layers drawn at a scale draw them
+    /// (`_zoom.zig`, since 1.62).
+    zoomed: @import("_zoom.zig").Zoomed = .{},
     /// The page plays its films and sounds (`HPA_Media`, since 1.58).
     media: bool = false,
 };
@@ -456,6 +463,7 @@ const styler_vtable = seam.Styler.VTable{
     .gather = gather,
     .styleAhead = styleAhead,
     .styleCue = styleCue,
+    .attachCueSheets = attachCueSheets,
 };
 
 /// How many tasks may style a page's cascade at once (`CSSA_Workers`):
@@ -571,6 +579,13 @@ fn styleCue(context: *anyopaque, c: *css.Cascade, node: *const css.Element, pare
 }
 fn cuesStyled(cb: *CSSBase) bool {
     return !(cb.lib().version == css.CSS_VERSION and cb.lib().revision < CUE_REVISION);
+}
+/// css.library 1.33's: with an older one a track's own sheets are passed
+/// over.
+fn attachCueSheets(context: *anyopaque, c: *css.Cascade, sheets: []const *css.Sheet) bool {
+    const cb = cssOf(context);
+    if (cb.lib().version == css.CSS_VERSION and cb.lib().revision < CUE_SHEETS_REVISION) return false;
+    return cb.AttachCueSheets(c, sheets.ptr, @intCast(sheets.len));
 }
 fn leave(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveElement(c);
@@ -895,7 +910,8 @@ fn fallbacksFound(h: *Held, face: *const Face, text: []const u8, lines: []seam.F
                 const em: i32 = @intCast(o.em);
                 outlineMeasures(fm, em, &metrics);
                 if (typoLine(tb, o.held.?.outline)) |typo| typoMeasures(typo, fm.units_per_em, em, &metrics);
-                line = .{ .ascent = metrics.ascent, .descent = metrics.descent, .line_gap = metrics.line_gap };
+                const em_line = emLine(tb, o.held.?.outline);
+                line = .{ .ascent = metrics.ascent, .descent = metrics.descent, .line_gap = metrics.line_gap, .em_ascent = seam.emAscentOf(em_line[0], em_line[1], em) };
             }
             lines[count] = line;
             count += 1;
@@ -1066,6 +1082,9 @@ pub const Found = struct {
         typo: ?[3]i32,
         /// What `font-size: math` scales by in it (`Face.scales`).
         scales: [2]f32,
+        /// Its typographic ascender and descender (`seam.typoSplit`):
+        /// what its em box is split by (since 1.62).
+        em_line: [2]i32 = .{ 0, 0 },
     };
 
     /// The contents file's name of the family `name` gives, or of the
@@ -1104,11 +1123,12 @@ pub const Found = struct {
     /// The measures of the outline `file` names at `tags`' weight, width
     /// and slant (given again as the key they are kept under); null for
     /// a face that is no outline.
-    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32, typo: *?[3]i32, scales: *[2]f32) ?truetype.FontMetrics {
+    fn outline(found: *Found, h: *Held, file: [*:0]const u8, tags: [*]const utility.TagItem, weight: usize, stretch: usize, italic: usize, colour: *bool, widths: *[2]i32, typo: *?[3]i32, scales: *[2]f32, em_line: *[2]i32) ?truetype.FontMetrics {
         colour.* = false;
         widths.* = .{ 0, 0 };
         typo.* = null;
         scales.* = .{ 0, 0 };
+        em_line.* = .{ 0, 0 };
         const tb = h.tb orelse return null;
         const name = mem.span(file);
         for (found.outlines[0..found.outline_count]) |*o| {
@@ -1117,6 +1137,7 @@ pub const Found = struct {
                 widths.* = o.widths;
                 typo.* = o.typo;
                 scales.* = o.scales;
+                em_line.* = o.em_line;
                 return if (o.has) o.metrics else null;
             }
         }
@@ -1129,6 +1150,7 @@ pub const Found = struct {
             widths.* = outlineWidths(tb, opened.outline);
             typo.* = typoLine(tb, opened.outline);
             scales.* = outlineScales(tb, opened.outline);
+            em_line.* = emLine(tb, opened.outline);
             has = true;
         }
         if (found.outline_count < most and name.len <= file_most) {
@@ -1144,6 +1166,7 @@ pub const Found = struct {
             o.colour = colour.*;
             o.typo = typo.*;
             o.scales = scales.*;
+            o.em_line = em_line.*;
             found.outline_count += 1;
         }
         return if (has) fm else null;
@@ -1186,12 +1209,15 @@ pub fn freeWebFonts(h: *Held) void {
 /// layout has let them go.
 pub fn closeFaces(h: *Held) void {
     const memory = _base.memoryOf(h.hb);
+    // Those at other sizes first (1.62).
+    @import("_zoom.zig").closeAll(h);
     h.outlines.closeAll(h);
     h.math_outlines.closeAll(h);
     h.measures.deinit(memory);
     h.fallbacks.deinit(memory);
     for (h.found.faces[0..h.found.face_count]) |f| {
         h.gb.CloseFont(f.font);
+        if (f.look) |l| memory.destroy(_look.Look, l);
         memory.destroy(Face, f);
     }
     h.found.face_count = 0;
@@ -1230,6 +1256,11 @@ pub const Face = struct {
     /// `scriptScriptPercentScaleDown` over 100 (`scaleDowns`), read once
     /// as the face is opened; 0 for a font that has none.
     scales: [2]f32 = .{ 0, 0 },
+    /// Its look where it asks diskfont for more than the face's own -
+    /// features, a language, a palette, axes -, the face's: kept to open
+    /// it again at another size (`_zoom.zig`, since 1.62). Its `key` and
+    /// `file` say the rest, kept or not.
+    look: ?*_look.Look = null,
 
     /// A face as `openFace` asks for it: the contents file, the em in
     /// 64ths, and the weight, width and slant diskfont is given.
@@ -1275,7 +1306,9 @@ fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face 
     }
     plain.variant_caps = .normal;
     var small_metrics: seam.Metrics = undefined;
-    const small = openFace(h, &plain, font.size * _runs.small_scale, &small_metrics) orelse return base;
+    // Seven tenths of the size to the nearest pixel, as Blink makes
+    // the face (`CreateScaledFontData`, since 1.62).
+    const small = openFace(h, &plain, @round(font.size * _runs.small_scale), &small_metrics) orelse return base;
     const memory = _base.memoryOf(h.hb);
     const split_caps = memory.create(_runs.Caps) orelse {
         closeFace(h, small);
@@ -1357,6 +1390,19 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     };
     face.* = .{ .font = tf, .none = none };
     face.soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
+    // What it was opened as, to open it again at another size (1.62).
+    if (key.file.len <= Found.file_most) {
+        @memcpy(face.file[0..key.file.len], key.file);
+        face.file_len = key.file.len;
+        face.key = key;
+        face.key.file = face.file[0..key.file.len];
+        if (!look.plain()) {
+            if (memory.create(_look.Look)) |kept| {
+                kept.* = look;
+                face.look = kept;
+            }
+        }
+    }
     const image = tf.image;
     metrics.* = .{
         .ascent = @as(i32, image.baseline) * seam.unit,
@@ -1372,10 +1418,12 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     var widths: [2]i32 = undefined;
     var typo: ?[3]i32 = null;
     var scales: [2]f32 = .{ 0, 0 };
-    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths, &typo, &scales)) |fm| {
+    var em_line: [2]i32 = .{ 0, 0 };
+    if (h.found.outline(h, @ptrCast(&name), &dfa, dfa[0].data, dfa[1].data, dfa[2].data, &colour, &widths, &typo, &scales, &em_line)) |fm| {
         outlineMeasures(fm, em, metrics);
         widthMeasures(fm, widths, metrics);
         if (typo) |line| typoMeasures(line, fm.units_per_em, em, metrics);
+        metrics.em_ascent = seam.emAscentOf(em_line[0], em_line[1], em);
     }
     face.colour = colour;
     face.scales = scales;
@@ -1436,6 +1484,15 @@ pub fn typoLine(tb: *TrueTypeBase, outline: *truetype.Outline) ?[3]i32 {
     var length: u32 = 0;
     const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &length) orelse return null;
     return typoOf(os2[0..length]);
+}
+
+/// An outline's typographic ascender and descender, whatever it asks
+/// its line to be set by (`seam.typoSplit`): what its em box is split by
+/// (`seam.Metrics.em_ascent`, since 1.62); 0s where it has no `OS/2`.
+pub fn emLine(tb: *TrueTypeBase, outline: *truetype.Outline) [2]i32 {
+    var length: u32 = 0;
+    const os2 = tb.FontTable(outline, truetype.tableTag("OS/2"), &length) orelse return .{ 0, 0 };
+    return seam.typoSplit(os2[0..length]);
 }
 
 /// `typoLine` of an `OS/2` table's bytes.
@@ -1523,6 +1580,7 @@ fn closeFont(context: *anyopaque, font: *anyopaque) void {
 /// own font with its parts and the rest of its list.
 pub fn closeFace(h: *Held, face: *Face) void {
     if (face.kept) return;
+    if (face.look) |l| _base.memoryOf(h.hb).destroy(_look.Look, l);
     if (face.caps) |c| {
         closeFace(h, c.base);
         closeFace(h, c.small);
@@ -2060,7 +2118,7 @@ pub fn pictures(h: *Held) ?seam.Pictures {
     return .{ .context = h, .vtable = &pictures_vtable };
 }
 
-const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt };
+const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt, .pixelAt = picturePixelAt };
 
 /// The paths boxes are moved along, measured by vector.library: none
 /// where it cannot be opened.
@@ -2368,6 +2426,25 @@ fn pictureAlphaAt(context: *anyopaque, handle: *anyopaque, width: i32, height: i
     const at = @as(usize, @min(py, picture.height - 1)) * picture.pitch + @as(usize, @min(px, picture.width - 1)) * 4;
     // `bgra32`: its alpha the fourth byte.
     return picture.pixels[at + 3];
+}
+
+/// A picture's pixel at (`x`, `y`) of it shown `width` by `height`, in
+/// 64ths, as `pictureAlphaAt` finds it: alpha, red, green and blue, from
+/// the top byte down, as kept - not premultiplied (since 1.62).
+fn picturePixelAt(context: *anyopaque, handle: *anyopaque, width: i32, height: i32, x: i32, y: i32) u32 {
+    _ = context;
+    const picture: *const Picture = @ptrCast(@alignCast(handle));
+    if (width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height) return 0;
+    if (picture.width == 0 or picture.height == 0) return 0;
+    const px: u32 = @intCast(@divFloor(@as(i64, x) * picture.width, width));
+    const py: u32 = @intCast(@divFloor(@as(i64, y) * picture.height, height));
+    const at = @as(usize, @min(py, picture.height - 1)) * picture.pitch + @as(usize, @min(px, picture.width - 1)) * 4;
+    // `bgra32`.
+    const b: u32 = picture.pixels[at];
+    const g: u32 = picture.pixels[at + 1];
+    const r: u32 = picture.pixels[at + 2];
+    const a: u32 = picture.pixels[at + 3];
+    return a << 24 | r << 16 | g << 8 | b;
 }
 
 fn closePicture(context: *anyopaque, handle: *anyopaque) void {

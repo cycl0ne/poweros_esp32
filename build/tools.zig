@@ -114,7 +114,7 @@ const reftest_folders = [_][]const u8{
     "css/css-animations",         "css/css-transitions",           "css/css-writing-modes",
     "css/css-ruby",               "css/css-shadow",                "shadow-dom",
     "mathml",                     "webvtt/rendering",              "svg/extensibility",
-    "svg/render",
+    "svg/render",                 "css/css-viewport",
 };
 
 /// The `wpt-reftests` step: an `htmlcompare --report` for each folder of

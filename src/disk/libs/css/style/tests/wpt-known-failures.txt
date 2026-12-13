@@ -108,6 +108,7 @@ css/css-fonts/parsing/font-size-adjust-computed.html	cqw	row 13: container units
 css/css-fonts/parsing/font-feature-settings-computed.html	cqw	row 13: container units
 css/css-fonts/parsing/font-style-computed.html	cqw	row 13: container units
 css/css-fonts/parsing/font-weight-computed.html	cqw	row 13: container units
+css/css-viewport/zoom/parsing/zoom-computed-with-sign-expression.html	2cqw - 10px	row 13: container units (the test's container is 100px across)
 css/css-inline/parsing/line-height-computed.html	cqw	row 13: container units
 css/css-lists/parsing/counter-increment-computed.html	cqw	row 13: container units
 css/css-lists/parsing/counter-reset-computed.html	cqw	row 13: container units

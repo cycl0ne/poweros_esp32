@@ -51,6 +51,7 @@ const FreeTransitions = @import("cascade/freetransitions.zig").FreeTransitions;
 const GatherElement = @import("cascade/gatherelement.zig").GatherElement;
 const StyleAheadTagList = @import("cascade/styleahead.zig").StyleAheadTagList;
 const StyleCue = @import("cascade/stylecue.zig").StyleCue;
+const AttachCueSheets = @import("cascade/attachcuesheets.zig").AttachCueSheets;
 
 /// css.library's interface, as the SDK generates it from sdk/fd/css_lib.fd.
 const interface = sdk.interface.css;
@@ -112,6 +113,7 @@ const contract_files = [_][]const u8{
     @embedFile("cascade/gatherelement.zig"),
     @embedFile("cascade/styleahead.zig"),
     @embedFile("cascade/stylecue.zig"),
+    @embedFile("cascade/attachcuesheets.zig"),
 };
 
 fn lvoParseSheetTagList(cb: *CSSBase, text: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*css.Sheet {
@@ -228,6 +230,9 @@ fn lvoStyleAheadTagList(cb: *CSSBase, cascade: *css.Cascade, tags: ?[*]const uti
 fn lvoStyleCue(cb: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) callconv(.c) ?*const css.Style {
     return StyleCue(cb, cascade, node, parent);
 }
+fn lvoAttachCueSheets(cb: *CSSBase, cascade: *css.Cascade, sheets: ?[*]const *css.Sheet, count: u32) callconv(.c) bool {
+    return AttachCueSheets(cb, cascade, sheets, count);
+}
 
 pub const vectors = [_]*const anyopaque{
     vec(css_init.openCSS),
@@ -272,6 +277,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoGatherElement),
     vec(lvoStyleAheadTagList),
     vec(lvoStyleCue),
+    vec(lvoAttachCueSheets),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

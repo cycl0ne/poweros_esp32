@@ -30,6 +30,20 @@
 //! What is shown with no film to play: the play button and the time
 //! played; the length only once the film is had; the buttons that do
 //! nothing at 30% (Chrome's disabled ones).
+//!
+//! **Under the pointer** (`Look.hover`, since 1.62; Chrome 159's): a
+//! button that does something has a circle behind its icon - a video's
+//! 36 across in the middle of its 48, rgba(32, 33, 36, 0.71); an
+//! audio's its whole 32, rgba(32, 33, 36, 0.06) -; the timeline shows
+//! its thumb, 12 across, where the film is; the mute button of a film
+//! with sound opens its volume slider at its left (`Look.open`): a pill
+//! as dark under both, the slider 52 wide 16 in from the pill's left
+//! end - its track 4 high, the volume over it -, its thumb shown while
+//! the pointer is on the slider. A video's open slider takes its room
+//! from the gap in the middle of the row, then from the length, wrapped
+//! to its last line (`0:10` without its `/ `) and no narrower than that,
+//! then pushes the parts at its right past the box's edge, as Chrome's
+//! row of flex items does; an audio's takes its room from the timeline.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -48,6 +62,17 @@ pub const Look = struct {
     /// Where it is and how long it is, in seconds; NaN for not known.
     time: f64 = 0,
     duration: f64 = std.math.nan(f64),
+    /// Its volume as the slider shows it, 0 to 1: 0 where it is muted
+    /// (since 1.62).
+    volume: f32 = 1,
+    /// The volume slider open beside the mute button (since 1.62).
+    open: bool = false,
+    /// The part under the pointer, drawn as Chrome draws it hovered
+    /// (since 1.62).
+    hover: Part = .none,
+    /// The length's own text's width - `0:10`, without its `/ ` -,
+    /// what an open slider squeezes it to at the least (since 1.62).
+    length_width: f32 = 0,
 };
 
 /// What an element has to play.
@@ -60,7 +85,9 @@ pub const Source = enum {
     ready,
 };
 
-pub const Part = enum(u8) { none, play, timeline, mute, fullscreen, overflow, picture };
+/// A part of the controls; `volume` the volume slider, open (since
+/// 1.62).
+pub const Part = enum(u8) { none, play, timeline, mute, fullscreen, overflow, picture, volume };
 
 /// A rectangle in the content box, in pixels.
 pub const Rect = struct {
@@ -93,6 +120,18 @@ pub const Bar = struct {
     track: ?Rect = null,
     /// The text's baseline, from the top of the content box.
     baseline: f32 = 0,
+    /// What keeps the volume slider open under the pointer: the mute
+    /// button, and with the slider open the pill under both and the
+    /// room at its left (since 1.62).
+    volume_area: ?Rect = null,
+    /// The volume slider, open: the pill drawn under it and the mute
+    /// button, its box - pressed anywhere in it -, and its track.
+    volume_ground: ?Rect = null,
+    volume: ?Rect = null,
+    volume_track: ?Rect = null,
+    /// The length's text wrapped, its last line - `0:10` - alone shown:
+    /// an open slider left it less room than its whole.
+    duration_cut: bool = false,
 };
 
 /// The video panel's height and the timeline's, as Chrome's
@@ -105,6 +144,16 @@ pub const lift: f32 = panel_height + timeline_height;
 pub const gradient_height: f32 = 112;
 /// An audio's pill at its highest.
 pub const pill_height: f32 = 54;
+/// The mute button's room with its volume slider open: a video's 48
+/// and an audio's 32, each with the slider's 52 and 16 at its left.
+pub const volume_room_video: f32 = 116;
+pub const volume_room_audio: f32 = 100;
+/// The volume slider's width, and the thumb's of it and the timeline.
+pub const slider_width: f32 = 52;
+pub const thumb_size: f32 = 12;
+/// How far an audio's thumb's glow - a box shadow 10 pixels blurred -
+/// reaches past it, drawn.
+pub const glow_reach: f32 = 16;
 
 /// The text's size (Chrome's 14px Roboto, here the system's sans-serif)
 /// and the menu's.
@@ -221,17 +270,45 @@ fn videoBar(look: Look, current_width: f32, duration_width: f32) Bar {
     if (row.current) {
         bar.current = .{ .x = x, .y = py, .width = current_width, .height = 48 };
         x += current_width;
-        if (row.duration) bar.duration = .{ .x = x + 4, .y = py, .width = duration_width, .height = 48 };
+        if (row.duration) {
+            bar.duration = .{ .x = x + 4, .y = py, .width = duration_width, .height = 48 };
+            x += 4 + duration_width;
+        }
     }
-    // From the right: more, full screen, mute.
-    var r = w;
-    bar.overflow = .{ .x = r - 48, .y = py, .width = 48, .height = 48 };
-    r -= 48;
+    // At the right: the mute button - with its volume slider at its
+    // left where that is open -, full screen, more.
+    const open = look.open and row.mute;
+    const volume_width: f32 = if (open) volume_room_video else 48;
+    var r = w - 48 - (if (row.fullscreen) @as(f32, 48) else 0) - (if (row.mute) volume_width else 0);
+    if (open) {
+        // The open slider's room taken from the gap, then from the
+        // length - wrapped to its last line, no narrower than that -,
+        // then the parts at its right pushed past the box's edge.
+        if (bar.duration) |*d| if (r < d.x + d.width) {
+            const cut = @max(look.length_width, r - d.x);
+            if (cut < d.width) {
+                d.width = cut;
+                bar.duration_cut = true;
+            }
+            x = d.x + d.width;
+        };
+        r = @max(r, x);
+        bar.volume_area = .{ .x = r, .y = py, .width = volume_width, .height = 48 };
+        bar.volume_ground = .{ .x = r, .y = py + 6, .width = volume_width - 4, .height = 36 };
+        bar.volume = .{ .x = r + 16, .y = py, .width = slider_width, .height = 48 };
+        bar.volume_track = .{ .x = r + 16, .y = py + 22, .width = slider_width, .height = 4 };
+        bar.mute = .{ .x = r + 16 + slider_width, .y = py, .width = 48, .height = 48 };
+        r += volume_width;
+    } else if (row.mute) {
+        bar.mute = .{ .x = r, .y = py, .width = 48, .height = 48 };
+        bar.volume_area = bar.mute;
+        r += 48;
+    }
     if (row.fullscreen) {
-        bar.fullscreen = .{ .x = r - 48, .y = py, .width = 48, .height = 48 };
-        r -= 48;
+        bar.fullscreen = .{ .x = r, .y = py, .width = 48, .height = 48 };
+        r += 48;
     }
-    if (row.mute) bar.mute = .{ .x = r - 48, .y = py, .width = 48, .height = 48 };
+    bar.overflow = .{ .x = r, .y = py, .width = 48, .height = 48 };
     bar.baseline = py;
     return bar;
 }
@@ -263,8 +340,12 @@ fn audioBar(look: Look, current_width: f32, duration_width: f32) Bar {
     var r = w - 10;
     bar.overflow = .{ .x = r - 32, .y = by, .width = 32, .height = 32 };
     r -= 32;
-    if (row.mute) {
+    const open = look.open and row.mute;
+    if (open) {
+        r -= volume_room_audio;
+    } else if (row.mute) {
         bar.mute = .{ .x = r - 32, .y = by, .width = 32, .height = 32 };
+        bar.volume_area = bar.mute;
         r -= 32;
     }
     // The timeline takes what is left, 32 at least, its track 16 in
@@ -273,6 +354,18 @@ fn audioBar(look: Look, current_width: f32, duration_width: f32) Bar {
     bar.timeline = .{ .x = x, .y = by, .width = tw, .height = 32 };
     bar.track = .{ .x = x + 16, .y = top + (ph - 4) / 2, .width = @max(0, tw - 32), .height = 4 };
     bar.baseline = top + (ph - 16) / 2;
+    if (open) {
+        // The open slider after the timeline, its room taken from it;
+        // where the timeline has no more to give, it and more pushed
+        // past the box's edge.
+        const v = x + tw;
+        bar.volume_area = .{ .x = v, .y = by, .width = volume_room_audio, .height = 32 };
+        bar.volume_ground = bar.volume_area;
+        bar.volume = .{ .x = v + 16, .y = by, .width = slider_width, .height = 32 };
+        bar.volume_track = .{ .x = v + 16, .y = top + (ph - 4) / 2, .width = slider_width, .height = 4 };
+        bar.mute = .{ .x = v + 16 + slider_width, .y = by, .width = 32, .height = 32 };
+        bar.overflow.?.x = @max(bar.overflow.?.x, v + volume_room_audio);
+    }
     return bar;
 }
 
@@ -282,6 +375,7 @@ pub fn partAt(bar: Bar, look: Look, x: f32, y: f32) Part {
     const parts = [_]struct { r: ?Rect, part: Part }{
         .{ .r = bar.play, .part = .play },
         .{ .r = bar.mute, .part = .mute },
+        .{ .r = bar.volume, .part = .volume },
         .{ .r = bar.fullscreen, .part = .fullscreen },
         .{ .r = bar.overflow, .part = .overflow },
         .{ .r = bar.timeline, .part = .timeline },
@@ -294,10 +388,71 @@ pub fn partAt(bar: Bar, look: Look, x: f32, y: f32) Part {
 /// How far along its track a press at `x` puts the timeline, 0 to 1:
 /// the thumb's middle, 12 wide, under the point.
 pub fn shareAt(bar: Bar, x: f32) f64 {
-    const t = bar.track orelse return 0;
-    const span = t.width - 12;
+    return along(bar.track orelse return 0, x);
+}
+
+/// The volume a press at `x` on the open volume slider sets, 0 to 1:
+/// the thumb's middle under the point, as on the timeline (since 1.62).
+pub fn volumeAt(bar: Bar, x: f32) f32 {
+    return @floatCast(along(bar.volume_track orelse return 0, x));
+}
+
+fn along(t: Rect, x: f32) f64 {
+    const span = t.width - thumb_size;
     if (span <= 0) return 0;
-    return std.math.clamp((x - t.x - 6) / span, 0, 1);
+    return std.math.clamp((x - t.x - thumb_size / 2) / span, 0, 1);
+}
+
+/// A thumb 12 across on track `t`, `share` along it, in the middle of
+/// its height.
+pub fn thumbOn(t: Rect, share: f64) Rect {
+    const s: f32 = @floatCast(std.math.clamp(share, 0, 1));
+    return .{ .x = t.x + s * @max(0, t.width - thumb_size), .y = t.y + t.height / 2 - thumb_size / 2, .width = thumb_size, .height = thumb_size };
+}
+
+/// Where the timeline's thumb is: as far along as the film; null where
+/// it has none to show - no film had, its length not known.
+pub fn timelineThumb(bar: Bar, look: Look) ?Rect {
+    const t = bar.track orelse return null;
+    if (look.source != .ready or !std.math.isFinite(look.duration) or look.duration <= 0) return null;
+    return thumbOn(t, look.time / look.duration);
+}
+
+/// Where the volume slider's thumb is: as far along as the volume.
+pub fn volumeThumb(bar: Bar, look: Look) ?Rect {
+    return thumbOn(bar.volume_track orelse return null, look.volume);
+}
+
+/// Whether `part` does something now, and is drawn hovered as Chrome
+/// draws it: the play and more buttons with something to play, full
+/// screen with a film had, the mute button and the slider with sound.
+pub fn enabled(look: Look, part: Part) bool {
+    return switch (part) {
+        .play, .overflow => look.source != .none,
+        .fullscreen => look.source == .ready,
+        .mute, .volume => muteEnabled(look),
+        .timeline => look.source == .ready and std.math.isFinite(look.duration) and look.duration > 0,
+        .none, .picture => false,
+    };
+}
+
+/// What is drawn otherwise while `part` is under the pointer, in the
+/// content box: a button's circle, a thumb - an audio's with its glow
+/// -; null for nothing. The volume slider's opening is a change of
+/// where the parts are, not of this.
+pub fn hoverArea(bar: Bar, look: Look, part: Part) ?Rect {
+    if (!enabled(look, part)) return null;
+    const glow: f32 = if (look.audio) glow_reach else 0;
+    const r = switch (part) {
+        .play => bar.play,
+        .fullscreen => bar.fullscreen,
+        .overflow => bar.overflow,
+        .timeline => timelineThumb(bar, look),
+        .volume => volumeThumb(bar, look),
+        else => null,
+    } orelse return null;
+    const grow: f32 = if (part == .timeline or part == .volume) glow else 0;
+    return .{ .x = r.x - grow, .y = r.y - grow, .width = r.width + 2 * grow, .height = r.height + 2 * grow };
 }
 
 /// The overflow menu (`⋮`): 200 wide, its right edge 4 in from the

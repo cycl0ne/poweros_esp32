@@ -62,6 +62,7 @@ pub const LVO = struct {
     pub const FocusNode = libraries.lvo(46);
     pub const ResizeNode = libraries.lvo(47);
     pub const SetBarState = libraries.lvo(48);
+    pub const PointPage = libraries.lvo(49);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -112,6 +113,7 @@ pub const Fn = struct {
     pub const FocusNode = *const fn (*HTMLBase, *html.Page) callconv(.c) ?*const html.Node;
     pub const ResizeNode = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
     pub const SetBarState = *const fn (*HTMLBase, *html.Page, ?*const html.Node, u32, u32, *graphics.Rect) callconv(.c) bool;
+    pub const PointPage = *const fn (*HTMLBase, *html.Page, i32, i32, *graphics.Rect) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -345,5 +347,10 @@ pub const HTMLBase = opaque {
     /// The state (HTMLBS_*) of `part` (HTMLHP_*) of the bars of `node`'s box that scrolls - pressed: its thumb or arrow drawn as Chrome draws it held -; HTMLHP_CONTENT with HTMLBS_NONE takes every state from them. What must be drawn again into `damage`; false where nothing drawn changed.
     pub fn SetBarState(self: *HTMLBase, page: *html.Page, node: ?*const html.Node, part: u32, state: u32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.SetBarState, Fn.SetBarState, .{ page, node, part, state, damage });
+    }
+
+    /// The pointer at (x, y) in the page's coordinates, as HitPage takes them - (-1, -1) where it left the page -: what it is over of the page's own controls drawn as Chrome draws it under the pointer - a media element's button its circle behind it, its timeline its thumb, its mute button its volume slider opened beside it, which a press then sets the volume on -. What must be drawn again - the parts whose look changed alone - into `damage`; false where nothing drawn changed.
+    pub fn PointPage(self: *HTMLBase, page: *html.Page, x: i32, y: i32, damage: *graphics.Rect) bool {
+        return libraries.call(self, LVO.PointPage, Fn.PointPage, .{ page, x, y, damage });
     }
 };

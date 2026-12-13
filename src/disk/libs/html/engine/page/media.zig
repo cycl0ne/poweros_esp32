@@ -42,6 +42,16 @@
 //! seconds after the pointer last moved over it (`pointer`); faded out
 //! over a second, in over a quarter. Paused, they are shown.
 //!
+//! **Under the pointer** (`point`, since 1.62; `PointPage`): the part of
+//! its controls the pointer is over drawn as Chrome 159 draws it - a
+//! button's circle, the timeline's thumb (`controls.zig`) -; its volume
+//! slider open while the pointer is over the mute button or the slider,
+//! and while the focus is within them after a press there, until a
+//! press elsewhere: a press on it sets the volume - the thumb's middle
+//! under the point - and unmutes it, a drag goes on setting it. The
+//! list of captions has the row the pointer was last over marked, its
+//! header as it opens; the menu its one row, which has the focus.
+//!
 //! **Its time** (`tick`): each frame of the page (`Page.animate`) asks
 //! the seam where each film is; a new picture draws the film again, a
 //! new second the controls; one that ended is paused at its end unless
@@ -82,8 +92,8 @@ pub const hide_after: f64 = 2.5;
 pub const Menu = enum(u8) { closed, main, captions };
 
 /// What a press held began on (`Player.drag`): nothing held, the
-/// timeline, anything else.
-pub const Drag = enum(u8) { none, timeline, other };
+/// timeline, the volume slider (since 1.62), anything else.
+pub const Drag = enum(u8) { none, timeline, volume, other };
 
 /// A media element's player.
 pub const Player = struct {
@@ -125,9 +135,24 @@ pub const Player = struct {
     /// subtitles; null for none.
     captions: ?u32 = null,
     /// Its content box as last painted, in 64ths on the page, and the
-    /// time texts' widths, in pixels: where a press lands.
+    /// time texts' widths, in pixels - the time played, the length after
+    /// its slash, the length alone -: where a press lands.
     content: [4]i32 = .{ 0, 0, 0, 0 },
-    widths: [2]f32 = .{ 0, 0 },
+    widths: [3]f32 = .{ 0, 0, 0 },
+    /// The part of its controls under the pointer, and whether the
+    /// pointer is over what keeps its volume slider open (`point`,
+    /// since 1.62).
+    over: controls.Part = .none,
+    over_volume: bool = false,
+    /// A press on its mute button or its slider since the last one
+    /// elsewhere: the slider kept open while it has the focus, as
+    /// Chrome's is while the focus is within it.
+    volume_held: bool = false,
+    /// The row of its list of captions marked: the one the pointer was
+    /// last over, its header as it opens.
+    menu_row: u32 = 0,
+    /// The page's element with the focus.
+    focus: ?*const ?*const Node = null,
     /// The texts its controls draw, kept for the display list - two
     /// rooms, one for each of the last two paints, which are compared.
     texts: [2][2][24]u8 = undefined,
@@ -187,7 +212,7 @@ pub const Player = struct {
     /// What its controls are laid out from, in a content box `w` by `h`
     /// pixels.
     pub fn look(p: *const Player, w: f32, h: f32) controls.Look {
-        return .{
+        var lk: controls.Look = .{
             .audio = p.audio,
             .width = w,
             .height = h,
@@ -197,7 +222,28 @@ pub const Player = struct {
             .muted = p.muted,
             .time = p.time,
             .duration = if (p.source == .ready) p.info.duration else std.math.nan(f64),
+            .volume = if (p.muted) 0 else p.volume,
+            .hover = p.over,
+            .length_width = p.widths[2],
         };
+        lk.open = p.volumeOpen(lk);
+        return lk;
+    }
+
+    /// Its volume slider open (since 1.62): its film has sound, and the
+    /// pointer is over the mute button or the slider, or the focus is
+    /// within them since a press there.
+    pub fn volumeOpen(p: *const Player, lk: controls.Look) bool {
+        if (!controls.muteEnabled(lk)) return false;
+        if (p.over_volume) return true;
+        const focus = p.focus orelse return false;
+        return p.volume_held and focus.* == p.node;
+    }
+
+    /// Its controls laid out in a content box `w` by `h` pixels, as they
+    /// are now.
+    pub fn bar(p: *const Player, w: f32, h: f32) controls.Bar {
+        return controls.layout(p.look(w, h), p.widths[0], p.widths[1]);
     }
 
     /// The room for its time texts at the page's paint `paint_count`.
@@ -344,7 +390,7 @@ pub fn gather(page: *Page) Error!void {
 fn make(page: *Page, node: *const Node) Error!void {
     const m = page.memory;
     const p = m.create(Player) orelse return error.OutOfMemory;
-    p.* = .{ .node = node, .audio = tree.isHtml(node, .audio), .muted = tree.attribute(node, "muted") != null };
+    p.* = .{ .node = node, .audio = tree.isHtml(node, .audio), .muted = tree.attribute(node, "muted") != null, .focus = &page.user.focus };
     page.media.list.append(m, p) catch {
         m.destroy(Player, p);
         return error.OutOfMemory;
@@ -640,8 +686,11 @@ pub fn defaultPoster(p: *const Player, node: *const Node) bool {
 /// in it since then, which a program takes away as the button is let go
 /// - is the pointer dragged with the button held: where the press began
 /// on the timeline, it is moved to the point across it, wherever the
-/// pointer is up or down, as Chrome's timeline follows a drag; else
-/// nothing is done.
+/// pointer is up or down, as Chrome's timeline follows a drag - and the
+/// volume slider's (since 1.62) -; else nothing is done.
+///
+/// The point is taken where the element's box is drawn now: moved as
+/// the boxes it is in are scrolled (since 1.62).
 pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
     const p = page.media.of(node) orelse return false;
     if (!hasControls(node)) return false;
@@ -649,23 +698,34 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
     // page's last frame.
     page.time = page.clockNow();
     const unit: f32 = @floatFromInt(seam.unit);
-    const lx = @as(f32, @floatFromInt(x - p.content[0])) / unit;
-    const ly = @as(f32, @floatFromInt(y - p.content[1])) / unit;
+    const origin = drawnOrigin(page, p);
+    const lx = @as(f32, @floatFromInt(x -| origin[0])) / unit;
+    const ly = @as(f32, @floatFromInt(y -| origin[1])) / unit;
     const w = @as(f32, @floatFromInt(p.content[2])) / unit;
     const h = @as(f32, @floatFromInt(p.content[3])) / unit;
     show(p, page.time);
     if (!p.paused) p.hide_at = page.time + hide_after;
     const held = if (page.user.active) |a| holds(node, a) else false;
     if (held and p.drag != .none) {
-        if (p.drag != .timeline or p.source != .ready or !std.math.isFinite(p.info.duration)) return false;
-        const lk = p.look(w, h);
-        seekTo(page, p, controls.shareAt(controls.layout(lk, p.widths[0], p.widths[1]), lx) * p.info.duration);
-        return true;
+        switch (p.drag) {
+            .timeline => {
+                if (p.source != .ready or !std.math.isFinite(p.info.duration)) return false;
+                seekTo(page, p, controls.shareAt(p.bar(w, h), lx) * p.info.duration);
+                return true;
+            },
+            .volume => {
+                setVolume(page, p, controls.volumeAt(p.bar(w, h), lx));
+                return true;
+            },
+            else => return false,
+        }
     }
     p.drag = .none;
     defer if (held and p.drag == .none) {
         p.drag = .other;
     };
+    // The focus taken from the volume slider by a press anywhere else.
+    p.volume_held = false;
     // The menu open: a press on a row does what it says, one elsewhere
     // closes it.
     if (p.menu != .closed) {
@@ -678,6 +738,7 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
         };
         if (p.menu == .main) {
             p.menu = .captions;
+            p.menu_row = 0;
         } else if (row == 0) {
             p.menu = .main;
         } else {
@@ -688,7 +749,10 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
     }
     const lk = p.look(w, h);
     const bar = controls.layout(lk, p.widths[0], p.widths[1]);
-    switch (controls.partAt(bar, lk, lx, ly)) {
+    const part = controls.partAt(bar, lk, lx, ly);
+    // The focus within the volume slider's room: it stays open.
+    p.volume_held = part == .mute or part == .volume;
+    switch (part) {
         .none, .fullscreen => return true,
         .play, .picture => {
             if (p.source == .none) return true;
@@ -697,6 +761,10 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
         .mute => {
             if (!controls.muteEnabled(lk)) return true;
             setMuted(page, p, !p.muted);
+        },
+        .volume => {
+            if (held) p.drag = .volume;
+            setVolume(page, p, controls.volumeAt(bar, lx));
         },
         .timeline => {
             if (held) p.drag = .timeline;
@@ -720,6 +788,13 @@ pub fn letGo(page: *Page) void {
 fn setMuted(page: *Page, p: *Player, muted: bool) void {
     p.muted = muted;
     if (page.options.media) |s| if (p.handle) |h| s.volume(h, if (muted) 0 else p.volume);
+}
+
+/// The volume set by its slider: unmuted, as Chrome's slider unmutes it
+/// (since 1.62).
+fn setVolume(page: *Page, p: *Player, volume: f32) void {
+    p.volume = std.math.clamp(volume, 0, 1);
+    setMuted(page, p, false);
 }
 
 /// The rows of the menu open: its Captions row; the list's header, Off
@@ -804,6 +879,12 @@ pub fn pointer(page: *Page, was: ?*const Node, now: ?*const Node) bool {
         const over = if (now) |n| holds(p.node, n) else false;
         const before = p.hovered;
         p.hovered = over;
+        // Left: no part of its controls under the pointer (`point`).
+        if (!over and (p.over != .none or p.over_volume)) {
+            p.over = .none;
+            p.over_volume = false;
+            changed = true;
+        }
         if (over) {
             if (!p.paused) {
                 if (!p.shown) changed = true;
@@ -825,6 +906,175 @@ fn holds(media: *const Node, n: *const Node) bool {
         if (a == media) return true;
     }
     return false;
+}
+
+/// The media element with controls `node` is or is in; null for none
+/// (since 1.62).
+pub fn withControls(node: ?*const Node) ?*const Node {
+    var at = node;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind == tree.ELEMENT and isMedia(a)) return if (hasControls(a)) a else null;
+    }
+    return null;
+}
+
+/// Where a player's content box is drawn now, in 64ths on the page: as
+/// it was painted, moved as the boxes it is in are scrolled - the shift
+/// in force at its first item in the display list (since 1.62).
+fn drawnOrigin(page: *const Page, p: *const Player) [2]i32 {
+    var shifts = paint.Shifts{ .viewport = page.viewportRect() };
+    for (page.display.items()) |*item| {
+        if (shifts.take(item)) continue;
+        // The ends of groups and clips are of no box.
+        switch (item.kind) {
+            .unclip, .ungroup => continue,
+            else => {},
+        }
+        const node = item.box.node orelse continue;
+        if (node == p.node) return .{ p.content[0] +| shifts.x, p.content[1] +| shifts.y };
+    }
+    return .{ p.content[0], p.content[1] };
+}
+
+/// A rectangle in a content box, in pixels, as an area of the page in
+/// 64ths from `origin`: grown to whole 64ths.
+const Area = struct { x0: i32, y0: i32, x1: i32, y1: i32 };
+
+fn areaOf(origin: [2]i32, r: controls.Rect, w: f32, h: f32) ?Area {
+    // Cut to the content box: what an open slider pushes past its edge
+    // is not drawn.
+    const x0 = @max(0, r.x);
+    const y0 = @max(0, r.y);
+    const x1 = @min(w, r.x + r.width);
+    const y1 = @min(h, r.y + r.height);
+    if (x1 <= x0 or y1 <= y0) return null;
+    const u: f32 = @floatFromInt(seam.unit);
+    return .{
+        .x0 = origin[0] +| @as(i32, @intFromFloat(@floor(x0 * u))),
+        .y0 = origin[1] +| @as(i32, @intFromFloat(@floor(y0 * u))),
+        .x1 = origin[0] +| @as(i32, @intFromFloat(@ceil(x1 * u))),
+        .y1 = origin[1] +| @as(i32, @intFromFloat(@ceil(y1 * u))),
+    };
+}
+
+fn joinArea(a: ?Area, b: ?Area) ?Area {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return .{ .x0 = @min(x.x0, y.x0), .y0 = @min(x.y0, y.y0), .x1 = @max(x.x1, y.x1), .y1 = @max(x.y1, y.y1) };
+}
+
+fn joinRect(a: ?controls.Rect, b: ?controls.Rect) ?controls.Rect {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    const x0 = @min(x.x, y.x);
+    const y0 = @min(x.y, y.y);
+    return .{ .x = x0, .y = y0, .width = @max(x.x + x.width, y.x + y.width) - x0, .height = @max(x.y + x.height, y.y + y.height) - y0 };
+}
+
+/// Where two layouts of the controls differ: each part placed otherwise,
+/// where it was and is; the length's text cut or whole.
+fn movedParts(a: controls.Bar, b: controls.Bar) ?controls.Rect {
+    var out: ?controls.Rect = null;
+    inline for (.{ "play", "current", "duration", "mute", "fullscreen", "overflow", "timeline", "track", "volume_area" }) |name| {
+        const ra = @field(a, name);
+        const rb = @field(b, name);
+        if (!std.meta.eql(ra, rb)) out = joinRect(out, joinRect(ra, rb));
+    }
+    if (a.duration_cut != b.duration_cut) out = joinRect(out, joinRect(a.duration, b.duration));
+    return out;
+}
+
+/// What a player's look under the pointer is made of, kept to be
+/// compared.
+const Pointed = struct {
+    over: controls.Part,
+    open: bool,
+    menu_row: u32,
+};
+
+/// The part of its controls a player's pointer is over at (`lx`,
+/// `ly`) in its content box `w` by `h`: its volume slider opened or
+/// closed by it first, then the part found where the parts are then;
+/// over its menu, none of them, but the row of a list of captions.
+fn aim(p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
+    if (p.menu != .closed) {
+        const main = p.menu == .main;
+        const row_height = if (main) controls.captions_row_height else controls.list_row_height;
+        const m = controls.menuIn(w, h, menuRows(p), row_height);
+        if (lx >= m.x and ly >= m.y and lx < m.x + m.width and ly < m.y + m.height) {
+            p.over = .none;
+            p.over_volume = false;
+            if (!main) if (m.rowAt(row_height, lx, ly)) |row| {
+                p.menu_row = row;
+            };
+            return;
+        }
+    }
+    var lk = p.look(w, h);
+    var b = controls.layout(lk, p.widths[0], p.widths[1]);
+    p.over_volume = if (b.volume_area) |a| a.holds(lx, ly) else false;
+    const now = p.look(w, h);
+    if (now.open != lk.open) {
+        lk = now;
+        b = controls.layout(lk, p.widths[0], p.widths[1]);
+        p.over_volume = if (b.volume_area) |a| a.holds(lx, ly) else false;
+    }
+    p.over = controls.partAt(b, lk, lx, ly);
+}
+
+/// The pointer at (`x`, `y`), in 64ths on the page, over the media
+/// element `over` - the one with controls the page's hit finds there;
+/// none for none, or the pointer gone from the page -: the part of each
+/// player's controls under it (`Player.over`), its volume slider opened
+/// or closed by that, the row of its list of captions under it (since
+/// 1.62). Where on the page, in 64ths as drawn now, what is drawn
+/// changed: the parts whose look or place changed, where they were and
+/// are - a button's circle, a thumb, the row of parts the slider pushes
+/// -; null where nothing drawn changed. A player whose controls are
+/// hidden keeps what is under the pointer for when they show.
+pub fn point(page: *Page, over: ?*const Node, x: i32, y: i32) ?page_mod.Rect {
+    var out: ?Area = null;
+    const unit: f32 = @floatFromInt(seam.unit);
+    for (page.media.list.items()) |p| {
+        if (!hasControls(p.node)) continue;
+        const w = @as(f32, @floatFromInt(p.content[2])) / unit;
+        const h = @as(f32, @floatFromInt(p.content[3])) / unit;
+        // The focus left: no press within the slider's room holds it.
+        if (p.volume_held) if (p.focus) |f| if (f.* != p.node) {
+            p.volume_held = false;
+        };
+        const was_look = p.look(w, h);
+        const was_bar = controls.layout(was_look, p.widths[0], p.widths[1]);
+        const was = Pointed{ .over = p.over, .open = was_look.open, .menu_row = p.menu_row };
+        const origin = drawnOrigin(page, p);
+        if (over == p.node and w > 0 and h > 0) {
+            aim(p, @as(f32, @floatFromInt(x -| origin[0])) / unit, @as(f32, @floatFromInt(y -| origin[1])) / unit, w, h);
+        } else {
+            p.over = .none;
+            p.over_volume = false;
+        }
+        const now_look = p.look(w, h);
+        const now_bar = controls.layout(now_look, p.widths[0], p.widths[1]);
+        const now = Pointed{ .over = p.over, .open = now_look.open, .menu_row = p.menu_row };
+        if (std.meta.eql(was, now)) continue;
+        // Hidden: nothing of it drawn changed.
+        if (p.opacity(page.time)[1] <= 0) continue;
+        var area = movedParts(was_bar, now_bar);
+        if (was.over != now.over or was.open != now.open) {
+            area = joinRect(area, controls.hoverArea(was_bar, was_look, was.over));
+            area = joinRect(area, controls.hoverArea(now_bar, now_look, now.over));
+        }
+        if (was.menu_row != now.menu_row and p.menu == .captions) {
+            const m = controls.menuIn(w, h, menuRows(p), controls.list_row_height);
+            for ([2]u32{ was.menu_row, now.menu_row }) |row| {
+                const ry = m.y + @as(f32, @floatFromInt(row)) * controls.list_row_height;
+                area = joinRect(area, .{ .x = m.x, .y = ry, .width = m.width, .height = controls.list_row_height });
+            }
+        }
+        if (area) |a| out = joinArea(out, areaOf(origin, a, w, h));
+    }
+    const a = out orelse return null;
+    return .{ .x = a.x0, .y = a.y0, .width = a.x1 - a.x0, .height = a.y1 - a.y0 };
 }
 
 /// Whether its controls may be hidden now, as Chrome's

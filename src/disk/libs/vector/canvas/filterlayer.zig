@@ -21,7 +21,10 @@ const VectorBase = _base.VectorBase;
 ///   one's kind (`FILTER_*`), inputs, subregion, flags and what it reads.
 /// - `count` - how many; at most `MAX_FILTER_PRIMITIVES`.
 /// - `region` - the filter region, in the canvas's pixels: from the pixel
-///   its corner is in, as many whole pixels as it is wide and high. A
+///   its left and top edges are in to the one its right and bottom edges
+///   are in, an edge within 1/1000 of a pixel's side on it, as Chrome
+///   takes a filter's region (since 1.9; before, from the pixel its
+///   corner is in, as many whole pixels as it is wide and high). A
 ///   primitive's subregion likewise.
 ///
 /// RESULT:

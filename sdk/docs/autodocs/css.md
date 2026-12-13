@@ -10,6 +10,7 @@ Generated from the source by `./zig build autodoc`.
 
 - [AddSelector](#addselector) - A selector list whose questions about what comes after an element the walk that looks ahead answers with the sheets', so that `MatchSelector` answers them.
 - [AddSheet](#addsheet) - A sheet added after those added before it; false without the memory.
+- [AttachCueSheets](#attachcuesheets) - The sheets of a WebVTT track - its file's `STYLE` blocks - attached to the cues of the element entered last until it is left or this is called again: `StyleCue`, and `StylePseudo` and `StyleOver` with `CSSPE_CUE`, cascade their rules where a style attribute's declarations stand.
 - [CalcValue](#calcvalue) - A calculation of a style worked out, its percentages of `basis`, in pixels.
 - [CascadeMarkWords](#cascademarkwords) - The words of marks each element keeps for the walk that looks ahead.
 - [CascadeUsesHas](#cascadeuseshas) - Whether the sheets added ask what only a look ahead tells - `:has()` and the like -, or the selectors added, so that a tree is walked twice.
@@ -198,6 +199,109 @@ None known.
 ```zig
 if (!cb.AddSheet(cascade, system_sheet)) return error.NoMemory;
 if (!cb.AddSheet(cascade, page_sheet)) return error.NoMemory;
+```
+
+## AttachCueSheets
+
+The sheets of a WebVTT track - its file's `STYLE` blocks - attached to the cues of the element entered last until it is left or this is called again: `StyleCue`, and `StylePseudo` and `StyleOver` with `CSSPE_CUE`, cascade their rules where a style attribute's declarations stand.
+
+**SYNOPSIS**
+
+```zig
+fn AttachCueSheets(cb: *CSSBase, cascade: *css.Cascade, sheets: ?[*]const *css.Sheet, count: u32) bool
+```
+
+**SINCE**
+
+1.33. LVO -172.
+
+**INPUTS**
+
+- `cascade` - the cascade, the `<video>` whose track it is entered
+  and not yet left.
+- `sheets` - the track's sheets (`ParseSheetTagList`), in the order
+  of its file; null with `count` 0.
+- `count` - how many; 0 attaches none, and lets those attached
+  before go.
+
+**RESULT**
+
+True where they are attached; false with no element entered, in a
+walk that looks ahead (`MarkElement`) or gathers (`GatherElement`),
+and without the memory - none attached then.
+
+**BEHAVIOR**
+
+As Chrome cascades a track's rules (Blink's `MatchVTTRules`): the
+author's, matched after the page's `::cue` and `::cue()` rules, with
+the bit a style attribute sets. So for a cue's root and its nodes,
+from the weakest up: the user agent's sheet; the page's rules -
+layered, then unlayered, by specificity - `::cue()`'s compound adds
+none -, then order; the track's; the page's `!important` - unlayered,
+then layered -; the track's `!important`; the user agent's
+`!important`. A track's rule set wins over a page's whatever its
+layer and specificity, and loses to a page's `!important` - but for
+its own `!important`.
+
+The track's rules are in one level: every `@layer` of theirs is
+passed over, their rules in none - `revert-layer` in them goes back
+to the page's rules -, and among them the higher specificity wins,
+then the later sheet, then the later rule. `revert` goes back to the
+user agent's: they are the page's origin. `@media` and `@supports`
+are asked as the page's are; a rule under `@container` is asked of
+each cue, as the page's `::cue` rules are; those under `@scope` or
+`@starting-style` are left out, and `@import`, `@font-face`,
+`@property` and `@keyframes` are not read. A sheet's own
+`CSSA_Origin` and `CSSA_Tree` are not read: its rules are cascaded
+as the page's, in the media element's tree.
+
+Their rules' subjects are `::cue` and `::cue()`, as the page's; what
+is before `::cue` is matched against an element with no name, in no
+namespace and outside the tree - not the root, with no parent, no
+siblings and no children -, as Chrome matches it: `video::cue` and
+`:root::cue` match nothing there, `::cue`, `*::cue`,
+`:not(video)::cue`, `:empty::cue` and `:first-child::cue` match;
+`:has()` matches nothing.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none needed.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+The sheets stay the caller's: they must last until the element is
+left or this is called again. The styles made of them are the
+cascade's, as `StyleElement`'s are; they hold nothing of the sheets.
+
+**NOTES**
+
+It runs on the cascade's own stack, through exec's `StackRun`, as
+`StyleElement` does. Call it once for a track, before its cues are
+styled, and again for the next track of the same element; its rules
+are filed once then, not for each cue. A cue's root or node styled
+with rules of a track is not shared with another's style.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`StyleCue`, `StylePseudo`, `StyleOver`, `css.CSSPE_CUE`,
+`ParseSheetTagList`
+
+**EXAMPLES**
+
+```zig
+// <video> entered; the track's two STYLE blocks read.
+const sheets = [_]*css.Sheet{ first, second };
+_ = cb.AttachCueSheets(cascade, &sheets, sheets.len);
+const root = cb.StyleOver(cascade, css.CSSPE_CUE, 0, display_style).?;
+const bold = cb.StyleCue(cascade, &b, root);
+_ = cb.AttachCueSheets(cascade, null, 0);
 ```
 
 ## CalcValue
@@ -2672,6 +2776,11 @@ decorations and `text-shadow`, the backgrounds, the outline,
 declarations of any other property are passed over, as they are on
 `::cue`.
 
+Since 1.33 the rules of the sheets `AttachCueSheets` attached to the
+element's cues are cascaded with the page's, where a style
+attribute's declarations stand, what is before their `::cue` matched
+against an element with no name outside the tree.
+
 **CONTEXT**
 
 - Waits: only if the font hook waits.
@@ -2695,7 +2804,8 @@ None known.
 
 **SEE ALSO**
 
-`StylePseudo`, `StyleOver`, `css.CSSPE_CUE`, `css.ElementState`
+`StylePseudo`, `StyleOver`, `AttachCueSheets`, `css.CSSPE_CUE`,
+`css.ElementState`
 
 **EXAMPLES**
 
@@ -2914,7 +3024,8 @@ Since 1.31 `CSSPE_CUE` styles the root of each WebVTT cue of the
 media element entered last, as `StylePseudo` does, over `parent`: the
 style of the box its cues are laid out in, which Chrome makes of the
 element's, with the font 5% of the smaller side of its content box,
-`sans-serif`, white. Always a style, as `StylePseudo`'s.
+`sans-serif`, white. Always a style, as `StylePseudo`'s. Since 1.33
+with the rules of the sheets `AttachCueSheets` attached to the cues.
 
 `::after` is styled as the element is entered, as `StylePseudo`
 styles it: what the element holds is entered and left before its
@@ -2939,8 +3050,10 @@ It runs on the cascade's own stack, through exec's `StackRun`, as
 `StyleElement` does.
 
 In the walk after `StyleAheadTagList` (1.30), a pseudo-element styled
-ahead over the element's own style is answered as it was styled; any
-other is styled here, the element's rules matched then.
+ahead over the element's own style is answered as it was styled - a
+cue's root too since 1.33, which 1.30 to 1.32 answered null; one
+with a track's sheets attached is styled here -; any other is styled
+here, the element's rules matched then.
 
 **BUGS**
 
@@ -2948,7 +3061,7 @@ None known.
 
 **SEE ALSO**
 
-`StyleElement`, `StylePseudo`, `StyleCue`
+`StyleElement`, `StylePseudo`, `StyleCue`, `AttachCueSheets`
 
 **EXAMPLES**
 
@@ -3016,7 +3129,9 @@ takes, as Chrome applies it: the colour, opacity, visibility, the
 text's decorations and shadows, the backgrounds, the outline, the
 fonts but `font-variant`, `line-height` and `white-space`. Its cues
 are laid out in a box of the element's own in Chrome, which
-`StyleOver` styles them over.
+`StyleOver` styles them over. Since 1.33 with the rules of the sheets
+`AttachCueSheets` attached to them, where a style attribute's
+declarations stand.
 
 Since 1.15 its `@container` conditions and `cq` units ask the
 containers from its element on: the element may be its
@@ -3041,7 +3156,8 @@ there too.
 
 In the walk after `StyleAheadTagList` (1.30), a pseudo-element it
 styled ahead (`CSSA_Pseudos`) is answered as it was styled; any other
-is styled here, the element's rules matched then.
+is styled here, the element's rules matched then - and so is a cue's
+root with a track's sheets attached (1.33).
 
 **BUGS**
 
@@ -3049,7 +3165,8 @@ None known.
 
 **SEE ALSO**
 
-`StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`
+`StyleElement`, `LeaveElement`, `StyleOver`, `StyleCue`,
+`AttachCueSheets`
 
 **EXAMPLES**
 

@@ -81,6 +81,7 @@ const tree = @import("../tree.zig");
 const flow = @import("flow.zig");
 const flex = @import("flex.zig");
 const position = @import("position.zig");
+const float_mod = @import("float.zig");
 
 const Box = box_mod.Box;
 const Layout = flow.Layout;
@@ -220,6 +221,153 @@ fn under(u: Under, c: *const Box, cy: i32) Under {
 /// stretches them by the least space short (`most_tries` times at
 /// most; since 1.56's review).
 pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32) Error!Made {
+    return layIn(l, box, inner, known, most, null);
+}
+
+/// The rows a multi-column container's columns are laid out in where a
+/// multi-column container it is in breaks it (`relay`): the first no
+/// higher than `first`, the rest than `each` - the columns of that
+/// container from its own on.
+const Rows = struct { first: i32, each: i32 };
+
+/// The most rows of columns a multi-column container is laid out in.
+const most_rows = 256;
+
+/// What a multi-column container was laid out in, kept with what laying
+/// it out made (`Box.multicol`, its `m`): for it to be laid out again in
+/// rows, where a multi-column container it is in breaks it (`relay`;
+/// since 1.62).
+const Kept = struct {
+    m: box_mod.Multicol = .{},
+    inner: flow.Containing,
+    known: ?i32,
+    most: ?i32,
+    rows: ?Rows = null,
+    /// How much of its flow its first column holds at the least, from
+    /// its content box's top (`firstNeed`); null till asked.
+    need: ?i32 = null,
+};
+
+/// How much of a multi-column container's flow the first column of its
+/// first row must hold, from its content box's top (`fragmentable`):
+/// to its first break not avoided, all of it where it has none - less,
+/// and it is pushed whole, as Chrome 159 breaks it.
+fn firstNeed(l: *Layout, c: *const Box) Error!i32 {
+    const kept = keptOf(c.multicol.?);
+    if (kept.need) |n| return n;
+    var list: List(Break) = .{};
+    defer list.deinit(l.memory);
+    try collect(l, &list, c, 0, .{}, null);
+    const top_ = c.border[top] +| c.padding[top];
+    var first: i32 = std.math.maxInt(i32);
+    for (list.items()) |b| {
+        if (b.avoid and !b.forced) continue;
+        // A break anywhere in a room (`Break.slack`): right below its top.
+        if (b.slack > 0 and b.end +| b.slack > top_) {
+            first = @min(first, @max(b.end, top_ +| 1));
+        } else if (b.end > top_) first = @min(first, b.end);
+    }
+    const n = if (first == std.math.maxInt(i32)) std.math.maxInt(i32) else first -| top_;
+    kept.need = n;
+    return n;
+}
+
+/// What a multi-column container's columns (`Box.multicol`) are kept
+/// with: each is made in a `Kept` (`layOnce`).
+fn keptOf(m: *box_mod.Multicol) *Kept {
+    return @fieldParentPtr("m", m);
+}
+
+/// Whether a multi-column container in another's flow is broken across
+/// that one's columns, its own laid out in rows (`relay`), as Chrome 159
+/// breaks it: one in the flow, not monolithic for any other reason, with
+/// no spanner in it - laid out whole and pushed or shown overflowing
+/// else, as before 1.62.
+fn fragmentable(c: *const Box) bool {
+    if (c.kind != .block or c.out != .none or !c.flags.multicol) return false;
+    const m = c.multicol orelse return false;
+    if (m.across) return false;
+    for (m.pieces) |p| {
+        if (p.height <= 0) return false;
+    }
+    const f = c.flags;
+    if (f.replaced or f.scrolls or f.skipped or f.spanner or f.clamps or f.legend) return false;
+    if (c.parent) |p| {
+        if (c.frame.vertical() != p.frame.vertical()) return false;
+    }
+    if (c.field != .none or c.part != .none) return false;
+    return box_mod.containOf(c) & css.CSSCN_SIZE == 0;
+}
+
+/// Whether a multi-column container is broken across the columns of one
+/// it is in (`relay`): painted as the blocks in that one's flow are, in
+/// each piece of it, not whole in the first (since 1.62).
+pub fn brokenAcross(b: *const Box) bool {
+    const m = b.multicol orelse return false;
+    return keptOf(m).rows != null;
+}
+
+/// A multi-column container `b` in another's flow laid out again in
+/// `rows` of columns, each in a column of that one (`Rows`), as Chrome
+/// 159 breaks it there: its height - where it is not given - as high as
+/// they are; how much higher it is now the answer. Nothing where it was
+/// laid out in those rows already.
+fn relay(l: *Layout, b: *Box, rows: Rows) Error!i32 {
+    const m = b.multicol orelse return 0;
+    const kept = keptOf(m);
+    if (kept.rows) |was| {
+        if (was.first == rows.first and was.each == rows.each) return 0;
+    }
+    const inner = kept.inner;
+    const known = kept.known;
+    const most = kept.most;
+    // In a formatting context of its own, as it was laid out.
+    var own_floats = float_mod.Context{};
+    const outer_floats = l.bfc;
+    l.bfc = &own_floats;
+    defer {
+        own_floats.deinit(l.memory);
+        l.bfc = outer_floats;
+    }
+    const clamp_was = l.webkit_clamp;
+    l.webkit_clamp = .{};
+    defer l.webkit_clamp = clamp_was;
+    // What is positioned in it laid out again with it - what waits for a
+    // block around it in the flow of the container it is broken in, laid
+    // out already, placed again against it; what waits for one further
+    // out, as it was put aside first.
+    const waiting_mark = l.waiting.len;
+    const made = try layIn(l, b, inner, known, most, rows);
+    try position.layOutWaiting(l, b, waiting_mark, false);
+    var outer = b.parent;
+    while (outer) |o| : (outer = o.parent) {
+        if (o.flags.multicol) break;
+    }
+    if (outer) |o| {
+        var i = l.waiting.len;
+        while (i > waiting_mark) {
+            i -= 1;
+            if (i >= l.waiting.len) continue;
+            const cb = l.waiting.items()[i].cb orelse continue;
+            if (cb == o or !isInside(cb, o)) continue;
+            try position.layOutWaiting(l, cb, waiting_mark, false);
+        }
+    }
+    l.waiting.len = waiting_mark;
+    if (b.multicol) |now| keptOf(now).rows = rows;
+    const old = b.height;
+    if (known == null) {
+        const edges = b.border[top] +| b.padding[top] +| b.border[bottom] +| b.padding[bottom];
+        var h = made.height;
+        if (most) |mo| h = @min(h, mo);
+        b.height = @max(old, edges +| h);
+    }
+    return b.height -| old;
+}
+
+/// A multi-column container laid out (`layout`), in `rows` where another
+/// it is in breaks it (`relay`).
+fn layIn(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32, rows: ?Rows) Error!Made {
     var floors: List(i32) = .{};
     defer floors.deinit(l.memory);
     const floats_mark = l.bfc.mark();
@@ -228,7 +376,7 @@ pub fn layout(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: 
     var tries: u32 = 0;
     while (true) : (tries += 1) {
         var again = false;
-        const made = try layOnce(l, box, inner, known, most, &floors, if (tries < most_tries) &again else null);
+        const made = try layOnce(l, box, inner, known, most, rows, &floors, if (tries < most_tries and rows == null) &again else null);
         if (!again) return made;
         l.bfc.reset(floats_mark);
         l.waiting.len = waiting_mark;
@@ -243,7 +391,7 @@ const most_tries = 8;
 /// The container laid out once (`layout`): its sets balanced no lower
 /// than `floors` has them, by their order; `again` set where one comes
 /// out in more columns than it has, its floor raised.
-fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32, floors: *List(i32), again: ?*bool) Error!Made {
+fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i32, rows: ?Rows, floors: *List(i32), again: ?*bool) Error!Made {
     box.multicol = null;
     const st = box.style;
     const room = inner.width;
@@ -267,7 +415,12 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     const lowest = lowestIn(box, 0);
     flow_end = @max(flow_end, lowest);
     held_end = @max(held_end, lowest);
-    if (laid.empty and flow_end <= y0) return .{};
+    // What is positioned absolutely in it, broken across its columns
+    // (`Spread`): in them where it holds nothing else too.
+    var positioned: List(*Box) = .{};
+    defer positioned.deinit(l.memory);
+    try positionedIn(l, &positioned, box, box);
+    if (laid.empty and flow_end <= y0 and positioned.len == 0) return .{};
 
     // Where it may break, as it is laid out first: what its column sets
     // are balanced by.
@@ -299,6 +452,7 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         .trail = flow_end -| held_end,
         .floors = floors,
         .again = again,
+        .positioned = positioned.items(),
     };
     // Column set by column set, a spanner between two.
     var from = y0;
@@ -308,7 +462,36 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
     var last_shown = shown;
     var last_given = false;
     var next: usize = 0;
-    while (true) {
+    // In rows, each in a column of a multi-column container it is in
+    // (`relay`): as many columns as it has in each, as high as there is
+    // room for them there - its height given less what the rows before
+    // took -, and the last, where what is left fits it, balanced or
+    // filled as its `column-fill` says, as Chrome 159 lays it out.
+    if (rows) |rw| if (spanners.len == 0) {
+        var t = y0;
+        var row: u32 = 0;
+        while (row < most_rows) : (row += 1) {
+            var avail = if (row == 0) rw.first else rw.each;
+            if (known) |k| avail = @min(avail, y0 +| k -| shown);
+            if (most) |mo| avail = @min(avail, y0 +| mo -| shown);
+            avail = @max(avail, 1);
+            const to = set.endOf(null);
+            last_shown = shown;
+            if (row + 1 == most_rows or set.fitsIn(t, to, avail)) {
+                const fill: Fill = if (st.columns.fill != .auto) .balance else if (known != null) .given else .most;
+                last_given = fill == .given;
+                shown +|= try set.lay(t, @max(t, to), null, shown, avail, fill, known != null, null);
+                break;
+            }
+            set.row_soft = row == 0 and rw.first < rw.each;
+            _ = try set.lay(t, @max(t, to), null, shown, avail, .given, false, set.shape.count);
+            set.row_soft = false;
+            shown +|= avail;
+            t = set.row_end orelse break;
+        }
+        next = spanners.len;
+    };
+    while (rows == null or spanners.len > 0) {
         const spanner: ?*Box = if (next < spanners.len) spanners.items()[next] else null;
         const to = set.endOf(spanner);
         const left_room: ?i32 = if (known) |k| @max(0, y0 +| k -| shown) else if (most) |m| @max(0, y0 +| m -| shown) else null;
@@ -320,7 +503,7 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         const stretch = spanner == null and known != null;
         last_shown = shown;
         last_given = fill == .given;
-        shown +|= try set.lay(from, @max(from, to), spanner, shown, left_room, fill, stretch);
+        shown +|= try set.lay(from, @max(from, to), spanner, shown, left_room, fill, stretch, null);
         set.index +|= 1;
         const sp = spanner orelse break;
         // Where the set's struts have pushed it.
@@ -332,8 +515,10 @@ fn layOnce(l: *Layout, box: *Box, inner: flow.Containing, known: ?i32, most: ?i3
         next +|= 1;
     }
 
-    const kept = l.pool.create(box_mod.Multicol) orelse return error.OutOfMemory;
-    kept.* = .{};
+    if (positioned.len > 0) try breakPositioned(l, box, &box_mod.Multicol{ .pieces = pieces.items() }, positioned.items(), &gaps);
+    const keeps = l.pool.create(Kept) orelse return error.OutOfMemory;
+    keeps.* = .{ .inner = inner, .known = known, .most = most };
+    const kept = &keeps.m;
     if (pieces.len > 0) {
         kept.pieces = l.pool.alloc(box_mod.Piece, pieces.len) orelse return error.OutOfMemory;
         @memcpy(kept.pieces, pieces.items());
@@ -570,6 +755,198 @@ pub fn lowestIn(box: *const Box, oy: i32) i32 {
     return low;
 }
 
+/// The columns what is positioned absolutely in a multi-column
+/// container's flow - its containing block in the flow - is broken
+/// across, as Chrome 159 breaks what is out of the flow: by its
+/// fragmentainers' height alone, from the column its top is in on, in
+/// the columns of that set after it, then in more columns past the
+/// set's last - made for it in that set's row, as high and as far
+/// apart -, whatever the flow does (since 1.62; where a column was
+/// higher than the columns alone before, `Multicol.overflows`). `next`
+/// gives them one after another, each along the flow as long as its
+/// column is high from where the one before ends, shown where its
+/// column is.
+pub const Spread = struct {
+    pieces: []const box_mod.Piece,
+    /// The column now, how many columns past the set's last, and where
+    /// along the flow the next piece begins.
+    i: usize,
+    extra: i32 = 0,
+    at: i32,
+
+    pub fn next(s: *Spread) box_mod.Piece {
+        const c = s.pieces[s.i];
+        const h = @max(1, c.height);
+        const across = s.extra *| c.step;
+        const p = box_mod.Piece{
+            .top = s.at,
+            .bottom = s.at +| h,
+            .dx = c.dx +| across,
+            .dy = c.top +| c.dy -| s.at,
+            .left = c.left +| across,
+            .width = c.width,
+            .height = h,
+            .step = c.step,
+        };
+        s.at = p.bottom;
+        // The next column of the set - a spanner's piece is none -, or
+        // one past its last.
+        if (s.extra == 0 and s.i + 1 < s.pieces.len and s.pieces[s.i + 1].height > 0) s.i += 1 else s.extra +|= 1;
+        return p;
+    }
+};
+
+/// Where what is positioned absolutely from `y` down the flow of a
+/// multi-column container is broken (`Spread`): from the piece `y` is
+/// in, as the flow is shown (`box.shiftOf`); null where that is a
+/// spanner's, or where the flow runs across. `first` the index of that
+/// piece.
+pub fn spread(m: *const box_mod.Multicol, y: i32) ?Spread {
+    if (m.across or m.pieces.len == 0) return null;
+    var k: usize = m.pieces.len - 1;
+    for (m.pieces, 0..) |p, i| {
+        if (y < p.bottom) {
+            k = i;
+            break;
+        }
+    }
+    const c = m.pieces[k];
+    if (c.height <= 0) return null;
+    return .{ .pieces = m.pieces, .i = k, .at = c.top };
+}
+
+/// How far down the flow what a box positioned absolutely, its border
+/// box `y` down, holds reaches: its border box, and what overflows it
+/// where it does not cut that off - in the columns it is broken across
+/// too (`Spread`), as Chrome 159 breaks it.
+pub fn reachOf(b: *const Box, y: i32) i32 {
+    var end = y +| b.height;
+    if (!b.flags.clips) end = @max(end, lowestIn(b, y));
+    return end;
+}
+
+/// How far down the flow of the multi-column container `container` what
+/// a box positioned absolutely in it, `a` - its border box `ay` down -,
+/// is broken across its columns (`Spread`): as far as it reaches
+/// (`reachOf`), but not past the end of a box around it in the flow that
+/// cuts what it holds off down it, which Chrome 159 makes no fragment of
+/// past its own last.
+pub fn spreadEnd(container: *const Box, a: *const Box, ay: i32) i32 {
+    var end = reachOf(a, ay);
+    var at = a.parent;
+    while (at) |x| : (at = x.parent) {
+        if (x == container) break;
+        if (x.kind == .block and x.flags.clips and x.style.box.overflow_y != .visible) end = @min(end, downIn(container, x) +| x.height);
+    }
+    return end;
+}
+
+/// The boxes positioned absolutely in the flow of `b` - inside the
+/// multi-column container `container` - whose containing block is in
+/// that flow (`Spread`), in its order - those in another such box after
+/// it, broken each on its own as Chrome 159 breaks them: not those in a
+/// spanner, nor in a multi-column container in it, which breaks its own.
+fn positionedIn(l: *Layout, list: *List(*Box), container: *const Box, b: *const Box) Error!void {
+    var child = b.first;
+    while (child) |c| : (child = c.next) {
+        switch (c.kind) {
+            .text, .line_break => continue,
+            else => {},
+        }
+        if (c.out.absolutely() and cbInFlow(container, c)) try list.append(l.memory, c);
+        if (c.flags.spanner or c.flags.multicol or c.flags.clamped or c.flags.skipped) continue;
+        try positionedIn(l, list, container, c);
+    }
+}
+
+/// Whether a box positioned absolutely in a multi-column container's
+/// flow is broken across its columns: its containing block is in the
+/// flow - one that is the container, or outside it, is not -, and it may
+/// break inside, as Chrome 159 lays it out (since 1.62).
+pub fn brokenBy(container: *const Box, a: *const Box) bool {
+    return cbInFlow(container, a) and breaksInside(a);
+}
+
+/// Whether the containing block of a box positioned absolutely in a
+/// multi-column container is in its flow (`brokenBy`): what may not
+/// break in it - monolithic - shown whole, its columns as high as it;
+/// one whose containing block is not shown where it is placed, as
+/// Chrome 159 lays it out, not in a column (since 1.62).
+pub fn cbInFlow(container: *const Box, a: *const Box) bool {
+    const cb = position.containingBlockOf(a) orelse return false;
+    return cb != container and isInside(cb, container);
+}
+
+/// Whether `b` is inside `container`.
+fn isInside(b: *const Box, container: *const Box) bool {
+    var at = b.parent;
+    while (at) |a| : (at = a.parent) {
+        if (a == container) return true;
+    }
+    return false;
+}
+
+/// What the boxes positioned absolutely in the flow of `box`, broken
+/// across its columns (`Spread`), hold pushed down at the end of each
+/// column they are broken at where it may not break there - as the flow
+/// is (`Pusher`), a box broken reaching to its column's end -, each
+/// grown with it where its height is not given, as Chrome 159 lays out
+/// what is out of the flow in its fragmentainers (since 1.62).
+fn breakPositioned(l: *Layout, box: *Box, m: *const box_mod.Multicol, boxes: []const *Box, gaps: *List(box_mod.Gap)) Error!void {
+    var list: List(Break) = .{};
+    defer list.deinit(l.memory);
+    for (boxes) |a| {
+        const u = under(.{}, a, 0);
+        if (u.avoid or !breaksInside(a)) continue;
+        const ay = downIn(box, a);
+        var sp = spread(m, ay) orelse continue;
+        var columns_left: u32 = most_spread;
+        while (columns_left > 0) : (columns_left -= 1) {
+            const w = sp.next();
+            const end = spreadEnd(box, a, ay);
+            if (w.bottom >= end) break;
+            if (w.bottom <= ay) continue;
+            list.clear();
+            try collect(l, &list, a, ay, under(.{}, a, ay), null);
+            try sortStable(Break, l, list.items(), endsBefore);
+            openEnds(list.items());
+            const s = @max(ay, w.top);
+            const cut = switch (nextCut(list.items(), 0, s, end, w.bottom -| s, false, null)) {
+                .cut => |x| x.cut,
+                else => continue,
+            };
+            // What may not break higher than the column: shown sliced.
+            if (cut.end > w.bottom or cut.start >= w.bottom) continue;
+            var pusher = Pusher{ .l = l, .top = s, .over = 0, .gaps = gaps, .from = cut.from };
+            const content_end = ay +| a.height -| a.border[bottom] -| a.padding[bottom];
+            if (cut.start >= content_end) {
+                _ = try pusher.inside(a, ay, cut.start, w.bottom, w.bottom);
+            } else {
+                _ = try pusher.box(a, ay, cut.start, w.bottom, w.bottom);
+            }
+        }
+    }
+}
+
+/// How many columns at most what is positioned absolutely is broken
+/// across (`Spread`), the last reaching on without end - as it is
+/// painted.
+pub const most_spread = 512;
+
+/// Of breaks sorted by where they end, each room - a break anywhere in
+/// it (`Break.slack`) - open at its end where no other break is there.
+fn openEnds(all: []Break) void {
+    for (all, 0..) |*b, i| {
+        if (b.slack == 0) continue;
+        const room_end = b.end +| b.slack;
+        b.open_end = true;
+        for (all[i +| 1..]) |o| {
+            if (o.end > room_end) break;
+            if (o.end == room_end and o.slack == 0) b.open_end = false;
+        }
+    }
+}
+
 /// A float in a multi-column container's flow: from where down the
 /// container's border box it may break (`from`) to where its border box
 /// ends (`end`; `from` there where it may not break); where its border
@@ -648,6 +1025,12 @@ fn spannersFit(b: *const Box, dy: i32, given: i32, sum: *i32) bool {
     return true;
 }
 
+/// How far down a multi-column container's border box the border box
+/// of `b`, in its flow, is - as it is laid out, along its flow.
+pub fn flowTop(container: *const Box, b: *const Box) i32 {
+    return downIn(container, b);
+}
+
 /// How far down a container's border box the border box of `b`, in its
 /// flow, is.
 fn downIn(container: *const Box, b: *const Box) i32 {
@@ -697,6 +1080,53 @@ const Set = struct {
     floors: *List(i32),
     index: usize = 0,
     again: ?*bool = null,
+    /// The boxes positioned absolutely in its flow that its columns
+    /// break (`Spread`): a set balanced high enough for those whose top
+    /// is in it to fit its columns, as Chrome 159 balances it (since
+    /// 1.62).
+    positioned: []const *Box = &.{},
+    /// Where the row of columns laid out last ends along the flow, what
+    /// is left of it to the next row (`lay`'s `cap`); null where all of
+    /// it was in that row.
+    row_end: ?i32 = null,
+    /// The row is below the top of the column of the multi-column
+    /// container it is in: what may not break and is higher than the
+    /// row begins the next row, not shown overflowing it, as Chrome 159
+    /// pushes it (`lay`'s `cap`).
+    row_soft: bool = false,
+
+    /// Whether the flow from `from` to `to` fits the set's columns `h`
+    /// high, as it was laid out first: what may not break in a column.
+    fn fitsIn(s: *const Set, from: i32, to: i32, h: i32) bool {
+        const os = from -| s.shift;
+        const oe = to -| s.shift;
+        if (oe <= os) return true;
+        const own = within(s.breaks, os, oe);
+        return cutsOf(own, os, oe -| s.trail, h, null) <= s.shape.count;
+    }
+
+    /// How high the columns of the set of the flow from `from` to `to`
+    /// - the last, unless `last` is not - must be for each box
+    /// positioned absolutely whose top is in it to fit them, all of it
+    /// from where it is on (`Spread`) - one that may not break whole in a
+    /// column, as high as it reaches from the set's top where it begins
+    /// above its own height, else as high as it -, as Chrome 159 balances
+    /// them; 0 where none is.
+    fn positionedNeed(s: *const Set, from: i32, to: i32, last: bool) i32 {
+        var need: i32 = 0;
+        const n: i32 = @intCast(@max(1, s.shape.count));
+        for (s.positioned) |a| {
+            const ay = downIn(s.box, a);
+            if (ay < from or (ay >= to and !last)) continue;
+            const reach = reachOf(a, ay) -| from;
+            if (!breaksInside(a)) {
+                need = @max(need, if (ay -| from < a.height) reach else a.height);
+                continue;
+            }
+            if (reach > 0) need = @max(need, std.math.divCeil(i32, reach, n) catch 0);
+        }
+        return need;
+    }
 
     /// Where the set before `spanner` ends, as the struts so far left
     /// the flow: at its top; where the flow ends after the last.
@@ -727,9 +1157,11 @@ const Set = struct {
     /// container's border box, in `left_room` at most where that is
     /// known - all of it where it is filled (`fill`): its columns'
     /// pieces and rules kept, its height the answer.
-    fn lay(s: *Set, from: i32, to_in: i32, spanner: ?*Box, shown: i32, left_room: ?i32, fill: Fill, stretch: bool) Error!i32 {
+    fn lay(s: *Set, from: i32, to_in: i32, spanner: ?*Box, shown: i32, left_room: ?i32, fill: Fill, stretch: bool, cap: ?u32) Error!i32 {
         s.used = 0;
-        if (to_in <= from) return 0;
+        s.row_end = null;
+        const need = s.positionedNeed(from, to_in, spanner == null);
+        if (to_in <= from and need == 0) return 0;
         const l = s.l;
         // Where what the columns are to hold ends (`endsOf`).
         var fit = @max(from, @min(to_in, s.endsOf(spanner)[1]));
@@ -741,7 +1173,7 @@ const Set = struct {
         if (fill != .balance) {
             h = left_room.?;
         } else {
-            h = try balance(own, os, oe, fit -| s.shift, s.shape.count);
+            h = @max(try balance(own, os, oe, fit -| s.shift, s.shape.count), need);
             if (s.index < s.floors.len) h = @max(h, s.floors.items()[s.index]);
             if (left_room) |r| h = @min(h, r);
         }
@@ -773,7 +1205,16 @@ const Set = struct {
         var first: usize = 0;
         // No more columns than so many: what is left is in the last.
         var columns_left: u32 = most_columns * 4;
+        // A row of so many columns (`cap`) laid out: the rest of the flow
+        // to the next row.
+        var capped = false;
         while (columns_left > 0) : (columns_left -= 1) {
+            if (cap) |most| {
+                if (k_col >= most) {
+                    capped = true;
+                    break;
+                }
+            }
             if (fresh) {
                 breaks.clear();
                 simple = try gather(l, &breaks, s.box);
@@ -789,6 +1230,13 @@ const Set = struct {
                 .cut => |x| x.cut,
                 else => break,
             };
+            // In a row below the top of the column it is in, what does not
+            // fit a column but overflowing it or broken where a break is
+            // avoided begins the next row.
+            if (s.row_soft and nextCut(mine, 0, ot, fit -| lift, h, true, null) == .never) {
+                capped = true;
+                break;
+            }
             const c = Cut{ .end = at.end +| lift, .start = at.start +| lift, .from = at.from };
             if (check_lifted and !fresh) try s.checkLifted(t, to, fit, h, c, spanner, all[first..], lift);
             used = @max(used, @min(h, c.end -| t));
@@ -823,8 +1271,12 @@ const Set = struct {
                 fresh = true;
             }
         }
-        try s.column(k_col, t, to, fit, shown, h);
-        used = @max(used, @min(h, to -| t));
+        if (capped) {
+            s.row_end = t;
+        } else {
+            try s.column(k_col, t, to, fit, shown, h);
+            used = @max(used, @min(h, to -| t));
+        }
         s.used = used;
         // Balanced, but in more columns than it has: to be laid out again
         // as much higher as a column lacked the least.
@@ -845,7 +1297,8 @@ const Set = struct {
             const w = seam.fromPx(st.rule_width);
             const rule_h = if (stretch and left_room != null) @max(h, left_room.?) else h;
             var k: u32 = 0;
-            while (k < k_col) : (k +|= 1) {
+            const ruled = if (capped) k_col -| 1 else k_col;
+            while (k < ruled) : (k +|= 1) {
                 const middle = s.columnLeft(k) +| if (s.rtl) -@divTrunc(s.shape.gap, 2) else s.shape.width +| @divTrunc(s.shape.gap, 2);
                 try s.rules.append(l.memory, .{ .x = middle -| @divTrunc(w, 2), .y = shown, .width = w, .height = rule_h });
             }
@@ -1455,6 +1908,20 @@ fn collect(l: *Layout, list: *List(Break), box: *const Box, oy: i32, u: Under, s
                 if (seen) |sn| {
                     if (!box.flags.multicol) try spillOver(l, list, first, oy +| box.height, &sn.spill);
                 }
+            } else if (fragmentable(c)) {
+                // A multi-column container: broken anywhere in its content
+                // box, its columns laid out again in rows there (`relay`).
+                const a = cy +| c.border[top] +| c.padding[top];
+                const e = cy +| c.height -| c.border[bottom] -| c.padding[bottom];
+                const avoid = u.avoid or avoidsInside(c.style.columns.break_inside);
+                const from = a +| try firstNeed(l, c);
+                if (e > from) {
+                    try list.append(l.memory, .{ .end = from, .start = from, .avoid = avoid, .reserve = u.reserve, .within = u.within });
+                    try list.append(l.memory, .{ .end = from, .start = from, .slack = e -| from, .avoid = avoid, .reserve = u.reserve, .within = u.within });
+                }
+                if (seen) |sn| {
+                    if (avoid and !u.avoid) try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
+                }
             } else if (seen) |sn| {
                 try sn.covered.append(l.memory, .{ cy, cy +| c.height });
                 try sn.blocked.append(l.memory, .{ cy, cy +| c.height });
@@ -1871,6 +2338,29 @@ const Dirty = struct { box: *Box, oy: i32, top: i32, bottom: i32, next: ?i32 };
 /// its height kept and as what it holds grew it.
 const Held = struct { box: *Box, height: i32, grown: i32 };
 
+/// Whether a grid item is stretched down its area as `grid.zig` lays it
+/// out (its `stretchesDown`): its `align-self` - its grid's `align-items`
+/// for `auto` - `stretch`, or `normal` for one without a ratio, its
+/// height and its margins down not `auto`.
+fn stretchedDown(g: *const Box, c: *const Box) bool {
+    if (c.flags.anonymous) return true;
+    var al = c.style.layout.align_self;
+    if (al.kind == .auto) {
+        al = g.style.layout.align_items;
+        if (al.kind == .legacy) al = .{ .kind = .normal };
+    }
+    const ratio = (c.flags.replaced and (c.field == .none or flow.naturalRatio(c) != null)) or flow.ratioOf(c) != null;
+    const stretches = switch (al.kind) {
+        .normal => !ratio,
+        .stretch => true,
+        else => false,
+    };
+    if (!stretches) return false;
+    const st = c.style;
+    if (st.box.height.kind != .auto) return false;
+    return st.edges.margin[top].kind != .auto and st.edges.margin[bottom].kind != .auto;
+}
+
 /// Where what `b`, its border box `oy` down, holds ends: its lines' or
 /// its boxes' (`endIn`).
 fn heldEnd(b: *const Box, oy: i32) i32 {
@@ -1942,6 +2432,17 @@ const Pusher = struct {
     /// break before its block-end border and padding moves those alone.
     fn box(p: *Pusher, b: *Box, oy: i32, at: i32, to: i32, limit: i32) Error!i32 {
         changed(b);
+        // A multi-column container: its columns in rows, the first to the
+        // column's end, each after it in a column after it (`relay`).
+        // One begun in a column before: its first row as it was.
+        if (fragmentable(b)) {
+            p.bend();
+            const content_top = oy +| b.border[top] +| b.padding[top];
+            const each = limit -| p.top;
+            const first = if (content_top >= p.top) limit -| content_top else if (keptOf(b.multicol.?).rows) |r| r.first else return 0;
+            if (first <= 0 or each <= 0) return 0;
+            return relay(p.l, b, .{ .first = first, .each = each });
+        }
         const old = b.height;
         const after = b.border[bottom] +| b.padding[bottom];
         const content_end = oy +| old -| after;
@@ -2062,7 +2563,7 @@ const Pusher = struct {
             const c = child.?;
             if (c.kind != .block or c.out != .none or c.flags.clamped) continue;
             const cy = oy +| c.y;
-            if (cy < at and cy +| c.height > at and breakable(c)) {
+            if (cy < at and cy +| c.height > at and (breakable(c) or fragmentable(c))) {
                 straddler = c;
                 break;
             }
@@ -2075,6 +2576,17 @@ const Pusher = struct {
             past = sy +| s.height;
             after = try p.box(s, sy, at, to, limit);
         }
+        // A box in a block's flow beginning past the column's end, not
+        // clearing floats, the one before it in the flow ending in the
+        // column above the break and not moved - the break is in a flow
+        // beside it, what overflows a box -: broken
+        // before, its margin cut off, the next column beginning with it
+        // and what follows it in the flow moved as much, as Chrome 159
+        // breaks each flow at the column's end (CSS Fragmentation 3's
+        // 5.2; since 1.62). How far that moves them, from it on.
+        var cut_off: ?i32 = null;
+        var before_ends = false;
+        const block_flow = b.part == .none and lieOf(b) == .flow;
         child = b.first;
         while (child) |c| : (child = c.next) {
             switch (c.kind) {
@@ -2085,20 +2597,32 @@ const Pusher = struct {
                 },
                 else => {},
             }
-            if (c == straddler) continue;
+            const in_flow = c.kind == .block and c.out == .none and !c.flags.clamped;
+            if (c == straddler) {
+                before_ends = false;
+                continue;
+            }
             const cy = oy +| c.y;
+            if (in_flow and block_flow and cut_off == null and before_ends and cy >= at and cy > limit and to < cy and
+                p.from == null and !c.flags.spanner and c.style.layout.clear == .none)
+            {
+                p.bend();
+                cut_off = to -| cy;
+            }
+            if (in_flow) before_ends = cy < at and cy +| c.height <= limit and cy +| c.height < at;
             // One the break is in that is not broken: left as it is.
             if (cy < at and cy +| c.height > at) p.bend();
             // One beside the box broken - a margin below zero -, moved
             // as the break alone moves it.
             if (straddler != null and c.kind == .block and c.out == .none and cy < past and (cy >= at or cy +| c.height > at) and p.in_row == 0) p.uniform = false;
-            const shift = if (cy >= past) after else to -| at;
+            const shift = if (cut_off) |o| o else if (cy >= past) after else to -| at;
             if (c.out.floats()) {
                 try p.float(c, oy, at, to, limit, shift);
             } else if (cy >= at) {
                 c.y +|= shift;
             }
         }
+        if (cut_off) |o| after = o;
         if (b.part == .row_group or b.part == .table) try p.spanning(b, oy, at, to, limit);
         if (b.part == .table) try regrid(p.l, b, at -| oy);
         return .{ .end_old = end_old, .end_new = endIn(b, oy), .after = after };
@@ -2249,15 +2773,7 @@ const Pusher = struct {
         try collect(p.l, &list, c, cy, u, null);
         try sortStable(Break, p.l, list.items(), endsBefore);
         const all = list.items();
-        for (all, 0..) |*b, i| {
-            if (b.slack == 0) continue;
-            const room_end = b.end +| b.slack;
-            b.open_end = true;
-            for (all[i +| 1..]) |o| {
-                if (o.end > room_end) break;
-                if (o.end == room_end and o.slack == 0) b.open_end = false;
-            }
-        }
+        openEnds(all);
         const s = @max(cy, p.top);
         if (limit <= s) return null;
         return switch (nextCut(all, 0, s, cy +| c.height, limit -| s, false, &p.short)) {
@@ -2301,6 +2817,15 @@ const Pusher = struct {
             p.in_row +|= 1;
             defer p.in_row -|= 1;
             held.clear();
+            // The grid items stretched down their area to the row's end
+            // (`stretchedDown`).
+            var stretched: List(*Box) = .{};
+            defer stretched.deinit(p.l.memory);
+            if (grid) {
+                for (row) |c| {
+                    if (c.y +| c.height +| c.margin[bottom] >= r.bottom and stretchedDown(b, c)) try stretched.append(p.l.memory, c);
+                }
+            }
             for (row) |c| {
                 // A table row broken: what its cells hold at their tops,
                 // as Chrome 158 aligns it (Blink's
@@ -2339,6 +2864,14 @@ const Pusher = struct {
             for (row) |c| bottom_ = @max(bottom_, c.y +| c.height);
             if (b.part == .row) {
                 for (row) |c| c.height = @max(c.height, bottom_ -| c.y);
+            }
+            // A grid item stretched down its area, to the row grown by
+            // what is pushed in it, as Chrome 159 stretches it again
+            // (since 1.62).
+            for (stretched.items()) |c| {
+                if (bottom_ <= r.bottom) break;
+                changed(c);
+                c.height = @max(c.height, bottom_ -| c.y -| c.margin[bottom]);
             }
             after = bottom_ -| r.bottom;
             past = rb;

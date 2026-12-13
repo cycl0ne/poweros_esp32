@@ -353,6 +353,7 @@ const Styler = struct {
         .gather = gather,
         .styleAhead = styleAhead,
         .styleCue = styleCue,
+        .attachCueSheets = attachCueSheets,
     };
 
     fn cascadeOf(c: *css.Cascade) *style_.cascade.Cascade {
@@ -455,6 +456,10 @@ const Styler = struct {
     }
     fn styleCue(_: *anyopaque, c: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
         return cascadeOf(c).styleCue(node, parent) catch null;
+    }
+    fn attachCueSheets(_: *anyopaque, c: *css.Cascade, sheets: []const *css.Sheet) bool {
+        const list: [*]const *const style_.sheet.Sheet = @ptrCast(sheets.ptr);
+        return cascadeOf(c).attachCueSheets(list[0..sheets.len]) catch false;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -654,7 +659,7 @@ const Composite = struct {
         for (c.parts[0..c.count], 0..) |*part, i| {
             if (!holds(part.rule, char)) continue;
             const face = c.fonts.openPart(c, part) orelse continue;
-            if (unseen(char) or tt.outline.glyphIndex(&face.font, char) != 0) return i;
+            if (unseen(char) or drawnGlyph(&face.font, char) != 0) return i;
             if (first == null) first = i;
         }
         if (first) |i| {
@@ -672,7 +677,7 @@ fn hasChar(face: *const Face, char: u32) bool {
             for (c.parts[0..c.count]) |*part| {
                 if (!holds(part.rule, char)) continue;
                 const opened = c.fonts.openPart(c, part) orelse continue;
-                if (tt.outline.glyphIndex(&opened.font, char) != 0) return true;
+                if (drawnGlyph(&opened.font, char) != 0) return true;
             }
             return hasChar(c.rest, char);
         },
@@ -680,7 +685,7 @@ fn hasChar(face: *const Face, char: u32) bool {
     };
     var at: ?*const Face = face;
     while (at) |one| : (at = one.fallback) {
-        if (tt.outline.glyphIndex(&one.font, char) != 0) return true;
+        if (drawnGlyph(&one.font, char) != 0) return true;
     }
     return false;
 }
@@ -740,7 +745,7 @@ fn asksForms(text: []const u8) bool {
 /// shaping makes, or with no shaping any character's -, else a picture
 /// for a font of colour pictures and the pen for any other.
 fn drawnBy(face: *const Face, cluster: []const u8) Form {
-    if (tt.outline.glyphIndex(&face.font, utf8.read(cluster).char) == 0) return .any;
+    if (drawnGlyph(&face.font, utf8.read(cluster).char) == 0) return .any;
     if (machineShaping(face)) |how| {
         const glyphs = shape(face, how, cluster, .{}, false) orelse return .any;
         defer gpa.free(glyphs);
@@ -750,7 +755,7 @@ fn drawnBy(face: *const Face, cluster: []const u8) Form {
     } else {
         var at: usize = 0;
         while (at < cluster.len) {
-            if (tt.outline.glyphIndex(&face.font, decodeAt(cluster, &at)) == 0) return .any;
+            if (drawnGlyph(&face.font, decodeAt(cluster, &at)) == 0) return .any;
         }
     }
     return if (face.font.strikes.colour) .picture else .text;
@@ -774,9 +779,16 @@ fn hasEach(face: *const Face, cluster: []const u8) bool {
             at = after;
         }
         if (char < 0x20 or (char >= 0x7F and char <= 0x9F) or unseen(char)) continue;
-        if (tt.outline.glyphIndex(&face.font, char) == 0) return false;
+        if (drawnGlyph(&face.font, char) == 0) return false;
     }
     return true;
+}
+
+/// The glyph `font` draws `char` with, as diskfont.library 1.24's glyph
+/// hook and truetypeshaping.library 1.16 take it: the line and the
+/// paragraph separator are the font's space, as Blink draws them.
+fn drawnGlyph(font: *const tt.outline.Font, char: u32) u32 {
+    return tt.outline.glyphIndex(font, if (char == 0x2028 or char == 0x2029) ' ' else char);
 }
 
 /// Whether a face that lacks one of the cluster's characters may draw it
@@ -840,7 +852,7 @@ fn hasCluster(face: *const Face, cluster: []const u8) bool {
     while (at < cluster.len) {
         const char = decodeAt(cluster, &at);
         if (char < 0x20 or (char >= 0x7F and char <= 0x9F) or unseen(char)) continue;
-        if (tt.outline.glyphIndex(&face.font, char) == 0) return false;
+        if (drawnGlyph(&face.font, char) == 0) return false;
     }
     return true;
 }
@@ -1043,6 +1055,40 @@ const Fonts = struct {
     made: std.ArrayList(Made) = .empty,
     /// The texts measured down a column, kept (`columnLength`).
     columns: ColumnMeasures = .{},
+    /// The faces at the sizes rasters drawn at a scale draw them, made as
+    /// they are drawn (`zoomedFace`).
+    zoomed: std.ArrayList(ZoomedFace) = .empty,
+
+    const ZoomedFace = struct { face: *const Face, zoom: f32, scaled: *const Face };
+
+    /// `face` as drawn on a raster drawn at `zoom`, as html.library 1.62
+    /// opens it (`page/_zoom.zig`): at that many times its em - a page's
+    /// own font's group at that size, small capitals made of their two
+    /// faces each so -, made the first time, kept for the run.
+    fn zoomedFace(f: *Fonts, face: *const Face, zoom: f32) *const Face {
+        if (zoom == 1 or face.em <= 0) return face;
+        for (f.zoomed.items) |z| {
+            if (z.face == face and z.zoom == zoom) return z.scaled;
+        }
+        // A page's own font: its font group at that size.
+        if (face.split) |split| if (split == .web) {
+            const c = split.web;
+            const made = f.webFaceOf(&c.font, @as(f32, @floatFromInt(c.em)) / unit * zoom) orelse return face;
+            f.zoomed.append(gpa, .{ .face = face, .zoom = zoom, .scaled = made }) catch {};
+            return made;
+        };
+        const out = gpa.create(Face) catch return face;
+        out.* = face.*;
+        const em = @round(@as(f64, @floatFromInt(face.em)) * zoom);
+        out.em = @intFromFloat(std.math.clamp(em, 1, 1 << 24));
+        if (face.fallback) |fb| out.fallback = f.zoomedFace(fb, zoom);
+        if (face.split) |split| switch (split) {
+            .caps => |c| out.split = .{ .caps = .{ .base = f.zoomedFace(c.base, zoom), .small = f.zoomedFace(c.small, zoom), .all = c.all } },
+            .web => {},
+        };
+        f.zoomed.append(gpa, .{ .face = face, .zoom = zoom, .scaled = out }) catch {};
+        return out;
+    }
 
     const Loaded = struct { key: u64, bytes: ?[]const u8 };
     const Made = struct { key: u64, face: *Face };
@@ -1472,7 +1518,9 @@ const Fonts = struct {
             return f.faceAt(&plain, font.size);
         }
         plain.variant_caps = .normal;
-        const small = f.faceAt(&plain, font.size * small_scale) orelse return base;
+        // To the nearest pixel, as Blink makes the face
+        // (`CreateScaledFontData`).
+        const small = f.faceAt(&plain, @round(font.size * small_scale)) orelse return base;
         const key = std.hash.Wyhash.hash(1, mem.asBytes(&[_]usize{ @intFromPtr(base), @intFromPtr(small), @intFromBool(all) }));
         for (f.made.items) |m| {
             if (m.key == key) return m.face;
@@ -1534,6 +1582,10 @@ const Fonts = struct {
             .strikeout_offset = scaled(font.strikeout_position, em, upem),
             .strikeout_thickness = scaled(font.strikeout_thickness, em, upem),
         };
+        // Its em box split by its typographic line, as html.library 1.62
+        // splits it (`page/_page.zig`'s `emLine`).
+        const em_line = seam.typoSplit(tableOf(font, "OS/2"));
+        face.metrics.em_ascent = seam.emAscentOf(em_line[0], em_line[1], em);
         // Its widths from its tables, as the machine reads them
         // (`page/_page.zig`'s `outlineWidths`).
         const widths = seam.tableWidths(tableOf(font, "OS/2"), tableOf(font, "head"));
@@ -1924,13 +1976,16 @@ const Fonts = struct {
     /// as DrawPage draws them: their outlines filled in the item's
     /// colour, each glyph's origin on the whole pixel its place rounds
     /// to.
-    fn drawGlyphs(f: *Fonts, r: *Raster, face: *const Face, item: *const paint.Item) void {
+    fn drawGlyphs(f: *Fonts, r: *Raster, face: *const Face, item: *const paint.Item, zoom: f32) void {
         if (face.em <= 0 or item.colour >> 24 == 0) return;
         const ink = solidOf(item.colour);
         const how = GlyphPaint{ .face = face, .paint = &ink, .stroke = null, .s = face.scale(), .baseline = 0 };
         for (item.glyphs) |g| {
-            const x: f32 = @floatFromInt(wholePixels(item.x + item.glyph_origin[0] + g.x));
-            const y: f32 = @floatFromInt(wholePixels(item.y + item.glyph_origin[1] + g.y));
+            // On a layer drawn at a scale, its place as far there (1.62).
+            const gx: i32 = if (zoom == 1) g.x else @intFromFloat(@round(@as(f64, @floatFromInt(g.x)) * zoom));
+            const gy: i32 = if (zoom == 1) g.y else @intFromFloat(@round(@as(f64, @floatFromInt(g.y)) * zoom));
+            const x: f32 = @floatFromInt(wholePixels(item.x + item.glyph_origin[0] + gx));
+            const y: f32 = @floatFromInt(wholePixels(item.y + item.glyph_origin[1] + gy));
             f.paintGlyph(r, &how, g.id, x, -y);
         }
     }
@@ -2368,7 +2423,7 @@ fn aroundOf(face: *const Face, item: *const paint.Item) [2][]const u8 {
 /// or up it -, its glyphs filled or with `stroke` stroked; the runs of
 /// it marked in their marks' ink alone over their ground, the rest in
 /// its own colour between them, as far across as its glyphs reach.
-fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, stroke: ?i32) void {
+fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, stroke: ?i32, zoom: f32) void {
     const handle = item.font orelse return;
     const face: *const Face = @ptrCast(@alignCast(handle));
     const o: seam.Orientation = @enumFromInt(item.column);
@@ -2382,7 +2437,7 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
         while (at.* < list.len and list[at.*].index < index) at.* += 1;
         while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
             if (count == spans.len) continue;
-            spans[count] = list[at.*];
+            spans[count] = scaledMark(list[at.*], zoom);
             count += 1;
         }
     }
@@ -2452,7 +2507,7 @@ const Using = struct {
             if (one == face) return;
         }
         u.seen[u.count] = face;
-        u.lines[u.count] = .{ .ascent = face.metrics.ascent, .descent = face.metrics.descent, .line_gap = face.metrics.line_gap };
+        u.lines[u.count] = .{ .ascent = face.metrics.ascent, .descent = face.metrics.descent, .line_gap = face.metrics.line_gap, .em_ascent = face.metrics.em_ascent };
         u.count += 1;
     }
 };
@@ -2470,7 +2525,7 @@ const Inking = struct {
             const read = utf8.read(text[at..]);
             at += @max(read.length, 1);
             if (unseen(read.char)) continue;
-            var index = tt.outline.glyphIndex(&face.font, read.char);
+            var index = drawnGlyph(&face.font, read.char);
             if (i.rtl) {
                 if (unicode.mirrorOf(read.char)) |mirror| {
                     const other = tt.outline.glyphIndex(&face.font, mirror);
@@ -2970,7 +3025,7 @@ const Walk = struct {
         var step = Step{ .glyph = null, .advance = 0 };
         if (!unseen(read.char)) {
             w.seen = true;
-            var index = tt.outline.glyphIndex(&face.font, read.char);
+            var index = drawnGlyph(&face.font, read.char);
             if (w.rtl) {
                 if (unicode.mirrorOf(read.char)) |mirror| {
                     const other = tt.outline.glyphIndex(&face.font, mirror);
@@ -3335,6 +3390,13 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
     // Pictures as pens, for vector's module.
     var images: Images = .{};
     defer images.deinit();
+    // The scale each group's layer is drawn at, as html.library 1.62
+    // has it as the page is painted (`paint.rasterScales`); and where the
+    // raster drawn on is drawn at one, or a fraction of a pixel along,
+    // how the page's pixels land on it - the page's corner then at (0,
+    // 0) of them (`ox`, `oy`).
+    paint.rasterScales(items, @constCast(store), AllScale{});
+    var zoom: ?effects.Zoom = null;
     var ox: i32 = 0;
     var oy: i32 = 0;
     var group_depth: usize = 0;
@@ -3370,6 +3432,12 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
         item.baseline +|= if (item.column != 0) dx else dy;
         item.tile.x +|= dx;
         item.tile.y +|= dy;
+        // On a raster drawn at a scale, or a fraction along, as DrawPage
+        // draws it there (html.library 1.62).
+        if (zoom) |z| if (paint.draws(item.kind)) {
+            drawZoomed(fonts, r, z, &item, &item_in, index, marks, &mark_at, store, &images);
+            continue;
+        };
         if (item.kind == .thumb) {
             // A bar's arrows and thumb, as DrawPage draws them.
             const Bar = struct {
@@ -3380,129 +3448,28 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
             paint.drawBar(&item_in, pixels(item.x), pixels(item.y), r, Bar.fill);
             continue;
         }
-        const left = pixels(item.x);
-        const top = pixels(item.y);
-        const right = pixels(item.x +| item.width);
-        const bottom = pixels(item.y +| item.height);
+        var left = pixels(item.x);
+        var top = pixels(item.y);
+        var right = pixels(item.x +| item.width);
+        var bottom = pixels(item.y +| item.height);
+        // A clip's edges where they land on a raster drawn at a scale.
+        if (zoom) |z| if (item.kind == .clip) {
+            left = z.whole(0, left);
+            top = z.whole(1, top);
+            right = z.whole(0, right);
+            bottom = z.whole(1, bottom);
+        };
         switch (item.kind) {
             .rect => r.fillRect(left, top, right, bottom, item.colour),
             .text => {
-                const handle = item.font orelse continue;
                 // Beyond the canvas: passed by, as DrawPage culls it - a
                 // page as long as one may be ends where the places
                 // saturate.
                 const text_reach = @divTrunc(bottom -| top, 2) +| 1;
                 if (right +| text_reach <= 0 or left -| text_reach >= @as(i32, @intCast(r.width)) or bottom +| text_reach <= 0 or top -| text_reach >= @as(i32, @intCast(r.height))) continue;
-                // A MathML operator's glyphs by their numbers, as
-                // DrawPage draws them (html.library 1.53).
-                if (item.glyphs.len > 0) {
-                    fonts.drawGlyphs(r, @ptrCast(@alignCast(handle)), &item);
-                    continue;
-                }
-                if (item.column != 0) {
-                    drawColumnItem(fonts, r, &item, index, marks, &mark_at, null);
-                    continue;
-                }
-                // A run read from right to left from its right end; in
-                // 64ths where text is set from advances in them, each
-                // glyph on the whole pixel its place on the page rounds
-                // to.
-                const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
-                // The runs of it marked, as DrawPage draws them: in their
-                // marks' ink alone, the rest in its own colour between
-                // them, as far up and down as its glyphs reach.
-                var spans: [16]page_mod.Mark = undefined;
-                var count: usize = 0;
-                for (marks, &mark_at) |list, *at| {
-                    while (at.* < list.len and list[at.*].index < index) at.* += 1;
-                    while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
-                        if (count == spans.len) continue;
-                        spans[count] = list[at.*];
-                        count += 1;
-                    }
-                }
-                // Shaped with the text of its run beside it, and with the
-                // zero width joiners its letters join the text beside it
-                // with on another side, as DrawPage draws it (html.library
-                // 1.57).
-                const beside = aroundOf(@ptrCast(@alignCast(handle)), &item);
-                const joined = joinedOf(&item, beside[0].len == 0, beside[1].len == 0) orelse item.text;
-                defer if (joined.ptr != item.text.ptr) page_memory.free(u8, @constCast(joined));
-                var whole_room: ?[]u8 = null;
-                defer if (whole_room) |room| gpa.free(room);
-                const was_around = around;
-                defer around = was_around;
-                const shown = if (beside[0].len == 0 and beside[1].len == 0) joined else shown: {
-                    const room = gpa.alloc(u8, beside[0].len + joined.len + beside[1].len) catch break :shown joined;
-                    whole_room = room;
-                    @memcpy(room[0..beside[0].len], beside[0]);
-                    @memcpy(room[beside[0].len..][0..joined.len], joined);
-                    @memcpy(room[beside[0].len + joined.len ..], beside[1]);
-                    around = .{ .whole = room, .from = beside[0].len, .to = beside[0].len + joined.len };
-                    break :shown room;
-                };
-                if (count == 0) {
-                    fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
-                    continue;
-                }
-                const far = 1 << 28;
-                var order: [16]u8 = undefined;
-                for (0..count) |i| order[i] = @intCast(i);
-                std.mem.sort(u8, order[0..count], spans[0..count], struct {
-                    fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
-                        return all[a].x0 < all[b].x0;
-                    }
-                }.less);
-                var from: i32 = -far;
-                for (0..count + 1) |k| {
-                    const x0: i32 = if (k == count) far else pixels(item.x + spans[order[k]].x0);
-                    if (x0 > from) {
-                        r.pushClip(from, -far, x0, far);
-                        fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
-                        r.popClip();
-                    }
-                    if (k < count) from = @max(from, pixels(item.x + spans[order[k]].x1));
-                }
-                for (spans[0..count]) |m| {
-                    const x0 = pixels(item.x + m.x0);
-                    const x1 = pixels(item.x + m.x1);
-                    if (x1 <= x0) continue;
-                    r.fillRect(x0, top, x1, bottom, m.ground);
-                    r.pushClip(x0, -far, x1, far);
-                    fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), m.ink, item.spacing, item.rtl, null);
-                    r.popClip();
-                }
+                drawTextItem(fonts, r, &item, index, marks, &mark_at, 1);
             },
-
-            .stroke => {
-                const handle = item.font orelse continue;
-                if (item.column != 0) {
-                    var none = [2]usize{ 0, 0 };
-                    drawColumnItem(fonts, r, &item, index, .{ &.{}, &.{} }, &none, item.stroke);
-                    continue;
-                }
-                const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
-                // Shaped as its fill is, as DrawPage strokes it
-                // (html.library 1.57): with the text of its run beside
-                // it, and the zero width joiners on another side.
-                const beside = aroundOf(@ptrCast(@alignCast(handle)), &item);
-                const joined = joinedOf(&item, beside[0].len == 0, beside[1].len == 0) orelse item.text;
-                defer if (joined.ptr != item.text.ptr) page_memory.free(u8, @constCast(joined));
-                var whole_room: ?[]u8 = null;
-                defer if (whole_room) |room| gpa.free(room);
-                const was_around = around;
-                defer around = was_around;
-                const shown = if (beside[0].len == 0 and beside[1].len == 0) joined else shown: {
-                    const room = gpa.alloc(u8, beside[0].len + joined.len + beside[1].len) catch break :shown joined;
-                    whole_room = room;
-                    @memcpy(room[0..beside[0].len], beside[0]);
-                    @memcpy(room[beside[0].len..][0..joined.len], joined);
-                    @memcpy(room[beside[0].len + joined.len ..], beside[1]);
-                    around = .{ .whole = room, .from = beside[0].len, .to = beside[0].len + joined.len };
-                    break :shown room;
-                };
-                fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
-            },
+            .stroke => drawStrokeItem(fonts, r, &item, index),
             .picture => {
                 const handle = item.picture orelse continue;
                 r.scaled(turnedPicture(handle, item.turn) orelse continue, left, top, right, bottom, item.smooth);
@@ -3550,12 +3517,20 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     grp = effects.ownPlane(grp, sp);
                     depth_of = null;
                 };
-                const source = (if (depth_of != null) keptSourceOf(store, grp, left - ox, top - oy, base) else groupSourceOf(r, store, grp, left, top, left - ox, top - oy, base)) orelse {
+                // Where its corner lands on the raster it is drawn on -
+                // which may be drawn at a scale -, and it as laid there.
+                const seat = effects.seatOf(zoom, 0, 0, left, top);
+                const laid = effects.laidOf(grp, seat.pre);
+                const source = (if (depth_of != null) keptSourceOf(store, grp, left - ox, top - oy, base) else groupSourceOf(r, store, laid, seat.corner[0], seat.corner[1], left - ox, top - oy, base)) orelse {
                     hidden += 1;
                     continue;
                 };
-                const width: u32 = @intCast(source[2] - source[0]);
-                const height: u32 = @intCast(source[3] - source[1]);
+                // Its raster drawn at its scale where that is not too
+                // large, else at the page's.
+                var plan = effects.planOf(laid, grp.raster, source, grp.fixed);
+                if (plan.r != 1 and plan.pixels() > 4096 * 4096) plan = effects.planOf(laid, 1, source, grp.fixed);
+                const width: u32 = @intCast(plan.span[2] - plan.span[0]);
+                const height: u32 = @intCast(plan.span[3] - plan.span[1]);
                 if (@as(u64, width) * height > 4096 * 4096) {
                     group_beyond += 1;
                     continue;
@@ -3584,12 +3559,19 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     var direct: Direct = .{};
                     effects.drawBackdrop(&direct, copy.canvas(), @ptrCast(inner.canvas), copy.path(), store, grp, copy.pens.ptr, copy.width, copy.height, copy.width * 4, @floatFromInt(b[0] - spread - left), @floatFromInt(b[1] - spread - top), @floatFromInt(source[0]), @floatFromInt(source[1]));
                 }
-                groups[group_depth] = .{ .raster = inner, .under = r, .left = left, .top = top, .group = grp, .effect = item.effect, .source = source, .ox = ox, .oy = oy };
+                groups[group_depth] = .{ .raster = inner, .under = r, .left = seat.corner[0], .top = seat.corner[1], .group = grp, .effect = item.effect, .source = source, .ox = ox, .oy = oy, .zoom = zoom, .pre = seat.pre, .scale = plan.r, .at = if (plan.zoomed()) plan.at() else null };
                 group_depth += 1;
                 if (depth_of) |sp| planes3d.open(group_depth - 1, sp, left - ox, top - oy);
                 r = &groups[group_depth - 1].raster;
-                ox -= left + source[0];
-                oy -= top + source[1];
+                if (plan.zoomed()) {
+                    zoom = .{ .r = plan.r, .a = .{ left - ox, top - oy }, .b = .{ plan.phase[0] - @as(f32, @floatFromInt(plan.span[0])), plan.phase[1] - @as(f32, @floatFromInt(plan.span[1])) } };
+                    ox = 0;
+                    oy = 0;
+                } else {
+                    zoom = null;
+                    ox -= left + source[0];
+                    oy -= top + source[1];
+                }
             },
             .ungroup => {
                 if (group_beyond > 0) {
@@ -3605,6 +3587,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                 r = g.under;
                 ox = g.ox;
                 oy = g.oy;
+                zoom = g.zoom;
                 // A box of a 3D rendering context: kept, filtered, for
                 // the context's end, where they are laid down in order.
                 if (in_depth) {
@@ -3614,6 +3597,11 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     continue;
                 }
                 if (store.spaceOf(g.group)) |sp| g.group = effects.ownPlane(g.group, sp);
+                // As it is laid on what it is in, its raster drawn at its
+                // scale (html.library 1.62).
+                g.group = effects.laidOf(g.group, g.pre);
+                g.group.raster = g.scale;
+                const pen_at = g.pensAt();
                 // Its pixels laid down where they land within the clip,
                 // as DrawPage lays them.
                 const clip = effects.Span{ r.clip[0] - g.left, r.clip[1] - g.top, r.clip[2] - g.left, r.clip[3] - g.top };
@@ -3627,24 +3615,165 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
                     const made_path = module.Path.create(draw_memory) orelse break :filtered;
                     defer made_path.destroy();
-                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(g.source[0]), @floatFromInt(g.source[1]));
+                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, pen_at[0], pen_at[1]);
                 }
                 // Blended: drawn onto what is under it, in its place.
                 if (g.group.blend != vector.BLEND_NORMAL) {
                     var over = Over.init(r, .{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
                     defer over.deinit();
-                    effects.drawGroup(&direct, over.canvas(), over.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                    effects.drawGroup(&direct, over.canvas(), over.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, pen_at[0], pen_at[1], g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                     continue;
                 }
+                // Drawn at its scale, or a fraction along, and moved by
+                // whole pixels as it was drawn: laid down from its raster
+                // itself, as DrawPage lays it.
+                if (g.pre != null or g.at != null) if (effects.laidWhole(g.group, pen_at[0], pen_at[1])) |k| {
+                    if (layWhole(r, &g.raster, .{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }, .{ dest[0] - k[0], dest[1] - k[1] })) continue;
+                };
                 var layer = Layer.init(.{ dest[0] + g.left, dest[1] + g.top, dest[2] + g.left, dest[3] + g.top }) orelse continue;
                 defer layer.deinit();
                 // The source: its raster's pens, from `source`'s corner.
-                effects.drawGroup(&direct, layer.canvas(), layer.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(source[0]), @floatFromInt(source[1]), g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
+                effects.drawGroup(&direct, layer.canvas(), layer.path(), store, &images, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, pen_at[0], pen_at[1], g.group, @floatFromInt(dest[0]), @floatFromInt(dest[1]));
                 layer.lay(r);
             },
             .scroll, .fixed, .sticky, .unshift, .thumb => {},
         }
     }
+}
+
+/// A `text` item on a line - or a column's, or a MathML operator's
+/// glyphs - drawn as DrawPage draws it; on a layer drawn at `zoom` (1.62)
+/// its marks' runs as far along there. `item` is moved as it is drawn,
+/// and in the face it is drawn in there.
+fn drawTextItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, zoom: f32) void {
+    const handle = item.font orelse return;
+    const left = pixels(item.x);
+    const top = pixels(item.y);
+    const right = pixels(item.x +| item.width);
+    const bottom = pixels(item.y +| item.height);
+    // A MathML operator's glyphs by their numbers, as
+    // DrawPage draws them (html.library 1.53).
+    if (item.glyphs.len > 0) {
+        fonts.drawGlyphs(r, @ptrCast(@alignCast(handle)), item, zoom);
+        return;
+    }
+    if (item.column != 0) {
+        drawColumnItem(fonts, r, item, index, marks, mark_at, null, zoom);
+        return;
+    }
+    // A run read from right to left from its right end; in
+    // 64ths where text is set from advances in them, each
+    // glyph on the whole pixel its place on the page rounds
+    // to.
+    const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
+    // The runs of it marked, as DrawPage draws them: in their
+    // marks' ink alone, the rest in its own colour between
+    // them, as far up and down as its glyphs reach.
+    var spans: [16]page_mod.Mark = undefined;
+    var count: usize = 0;
+    for (marks, mark_at) |list, *at| {
+        while (at.* < list.len and list[at.*].index < index) at.* += 1;
+        while (at.* < list.len and list[at.*].index == index) : (at.* += 1) {
+            if (count == spans.len) continue;
+            spans[count] = scaledMark(list[at.*], zoom);
+            count += 1;
+        }
+    }
+    // Shaped with the text of its run beside it, and with the
+    // zero width joiners its letters join the text beside it
+    // with on another side, as DrawPage draws it (html.library
+    // 1.57).
+    const beside = aroundOf(@ptrCast(@alignCast(handle)), item);
+    const joined = joinedOf(item, beside[0].len == 0, beside[1].len == 0) orelse item.text;
+    defer if (joined.ptr != item.text.ptr) page_memory.free(u8, @constCast(joined));
+    var whole_room: ?[]u8 = null;
+    defer if (whole_room) |room| gpa.free(room);
+    const was_around = around;
+    defer around = was_around;
+    const shown = if (beside[0].len == 0 and beside[1].len == 0) joined else shown: {
+        const room = gpa.alloc(u8, beside[0].len + joined.len + beside[1].len) catch break :shown joined;
+        whole_room = room;
+        @memcpy(room[0..beside[0].len], beside[0]);
+        @memcpy(room[beside[0].len..][0..joined.len], joined);
+        @memcpy(room[beside[0].len + joined.len ..], beside[1]);
+        around = .{ .whole = room, .from = beside[0].len, .to = beside[0].len + joined.len };
+        break :shown room;
+    };
+    if (count == 0) {
+        fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+        return;
+    }
+    const far = 1 << 28;
+    var order: [16]u8 = undefined;
+    for (0..count) |i| order[i] = @intCast(i);
+    std.mem.sort(u8, order[0..count], spans[0..count], struct {
+        fn less(all: []const page_mod.Mark, a: u8, b: u8) bool {
+            return all[a].x0 < all[b].x0;
+        }
+    }.less);
+    var from: i32 = -far;
+    for (0..count + 1) |k| {
+        const x0: i32 = if (k == count) far else pixels(item.x + spans[order[k]].x0);
+        if (x0 > from) {
+            r.pushClip(from, -far, x0, far);
+            fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, null);
+            r.popClip();
+        }
+        if (k < count) from = @max(from, pixels(item.x + spans[order[k]].x1));
+    }
+    for (spans[0..count]) |m| {
+        const x0 = pixels(item.x + m.x0);
+        const x1 = pixels(item.x + m.x1);
+        if (x1 <= x0) continue;
+        r.fillRect(x0, top, x1, bottom, m.ground);
+        r.pushClip(x0, -far, x1, far);
+        fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), m.ink, item.spacing, item.rtl, null);
+        r.popClip();
+    }
+}
+
+/// A mark's run of a text item drawn on a layer at `zoom`, as DrawPage's
+/// `scaledMark`.
+fn scaledMark(m: page_mod.Mark, zoom: f32) page_mod.Mark {
+    if (zoom == 1) return m;
+    var out = m;
+    out.x0 = @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(m.x0)) * zoom), -2147483647.0, 2147483647.0));
+    out.x1 = @intFromFloat(std.math.clamp(@round(@as(f64, @floatFromInt(m.x1)) * zoom), -2147483647.0, 2147483647.0));
+    return out;
+}
+
+/// A `stroke` item drawn as DrawPage draws it, `item` moved as it is
+/// drawn and in the face it is drawn in.
+fn drawStrokeItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize) void {
+    const handle = item.font orelse return;
+    const left = pixels(item.x);
+    const right = pixels(item.x +| item.width);
+    if (item.column != 0) {
+        var none = [2]usize{ 0, 0 };
+        drawColumnItem(fonts, r, item, index, .{ &.{}, &.{} }, &none, item.stroke, 1);
+        return;
+    }
+    const at_x = if (fonts.fractional) (if (item.rtl) item.x +| item.width else item.x) else (if (item.rtl) right else left) * unit;
+    // Shaped as its fill is, as DrawPage strokes it
+    // (html.library 1.57): with the text of its run beside
+    // it, and the zero width joiners on another side.
+    const beside = aroundOf(@ptrCast(@alignCast(handle)), item);
+    const joined = joinedOf(item, beside[0].len == 0, beside[1].len == 0) orelse item.text;
+    defer if (joined.ptr != item.text.ptr) page_memory.free(u8, @constCast(joined));
+    var whole_room: ?[]u8 = null;
+    defer if (whole_room) |room| gpa.free(room);
+    const was_around = around;
+    defer around = was_around;
+    const shown = if (beside[0].len == 0 and beside[1].len == 0) joined else shown: {
+        const room = gpa.alloc(u8, beside[0].len + joined.len + beside[1].len) catch break :shown joined;
+        whole_room = room;
+        @memcpy(room[0..beside[0].len], beside[0]);
+        @memcpy(room[beside[0].len..][0..joined.len], joined);
+        @memcpy(room[beside[0].len + joined.len ..], beside[1]);
+        around = .{ .whole = room, .from = beside[0].len, .to = beside[0].len + joined.len };
+        break :shown room;
+    };
+    fonts.draw(r, @ptrCast(@alignCast(handle)), shown, at_x, pixels(item.baseline), item.colour, item.spacing, item.rtl, item.stroke);
 }
 
 /// How deep groups are drawn in each other.
@@ -3685,7 +3814,160 @@ const Group = struct {
     /// Where the page's corner was on `under`.
     ox: i32,
     oy: i32,
+    /// How the page's pixels landed on `under`, where that is drawn at a
+    /// scale or a fraction along; what moves and scales it past its
+    /// corner there, before its own transform; the scale its raster is
+    /// drawn at, its pen (0, 0) at `at` of its pixels - `source`'s
+    /// corner where null (html.library 1.62's DrawPage).
+    zoom: ?effects.Zoom = null,
+    pre: ?vector.Matrix = null,
+    scale: f32 = 1,
+    at: ?[2]f32 = null,
+
+    fn pensAt(g: *const Group) [2]f32 {
+        return g.at orelse .{ @floatFromInt(g.source[0]), @floatFromInt(g.source[1]) };
+    }
 };
+
+/// `from`'s pens from (`at[0]`, `at[1]`) laid over `r`'s in `span` -
+/// left, top, right, bottom -, each by its own coverage, as DrawPage
+/// blends a layer's pixels as they are (`BlendPixelArray`); false where
+/// they are not all in it.
+fn layWhole(r: *Raster, from: *const Raster, span: effects.Span, at: [2]i32) bool {
+    const w = span[2] - span[0];
+    const h = span[3] - span[1];
+    if (at[0] < 0 or at[1] < 0 or at[0] + w > @as(i32, @intCast(from.width)) or at[1] + h > @as(i32, @intCast(from.height))) return false;
+    const x0 = @max(span[0], r.clip[0]);
+    const y0 = @max(span[1], r.clip[1]);
+    const x1 = @min(span[2], r.clip[2]);
+    const y1 = @min(span[3], r.clip[3]);
+    var y = y0;
+    while (y < y1) : (y += 1) {
+        var x = x0;
+        while (x < x1) : (x += 1) {
+            const sx: usize = @intCast(x - span[0] + at[0]);
+            const sy: usize = @intCast(y - span[1] + at[1]);
+            r.blend(@as(usize, @intCast(y)) * r.width + @as(usize, @intCast(x)), from.pens[sy * from.width + sx]);
+        }
+    }
+    return true;
+}
+
+/// htmlcompare's faces, each of which is opened at any size: what
+/// `paint.rasterScales` is told of them (`Fonts.zoomedFace` makes them as
+/// they are drawn).
+const AllScale = struct {
+    pub fn scalable(_: AllScale, _: *const paint.Item) bool {
+        return true;
+    }
+    pub fn need(_: AllScale, _: *const paint.Item, _: f32) bool {
+        return true;
+    }
+};
+
+/// An item that draws, on a raster drawn at a scale or a fraction of a
+/// pixel along (`z`), as html.library 1.62's DrawPage draws it there
+/// (`drawZoomed`): a box's edges on the page's whole pixels made that much
+/// larger, the pixels its edges fall within covered by as much as they
+/// hold; a picture in the box they make, rounded; a text from its point
+/// as far along there, in its face at that size; an effect drawn that
+/// much larger. `item` is `listed` moved as it is drawn - the page's
+/// corner at (0, 0) of its pixels.
+fn drawZoomed(fonts: *Fonts, r: *Raster, z: effects.Zoom, item: *const paint.Item, listed: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, store: *const effects.Store, images: *Images) void {
+    const left = pixels(item.x);
+    const top = pixels(item.y);
+    const right = pixels(item.x +| item.width);
+    const bottom = pixels(item.y +| item.height);
+    const edges = [4]f32{ z.at(0, @floatFromInt(left)), z.at(1, @floatFromInt(top)), z.at(0, @floatFromInt(right)), z.at(1, @floatFromInt(bottom)) };
+    const whole = [4]i32{ roundOf(edges[0]), roundOf(edges[1]), roundOf(edges[2]), roundOf(edges[3]) };
+    switch (item.kind) {
+        .rect => coverRect(r, edges, item.colour),
+        .text, .stroke => {
+            const handle = item.font orelse return;
+            const face: *const Face = @ptrCast(@alignCast(handle));
+            var zi = paint.zoomedItem(z, item);
+            zi.font = @ptrCast(@constCast(fonts.zoomedFace(face, z.r)));
+            if (item.kind == .text) return drawTextItem(fonts, r, &zi, index, marks, mark_at, z.r);
+            drawStrokeItem(fonts, r, &zi, index);
+        },
+        .picture => {
+            const handle = item.picture orelse return;
+            r.scaled(turnedPicture(handle, item.turn) orelse return, whole[0], whole[1], whole[2], whole[3], item.smooth);
+        },
+        .film => {
+            const handle = item.picture orelse return;
+            const shown: *const film.Film = @ptrCast(@alignCast(handle));
+            if (shown.pictures == 0 or shown.rgba.len == 0) return;
+            const picture = pictures.Picture{ .width = shown.width, .height = shown.height, .rgba = shown.rgba };
+            r.scaled(&picture, whole[0], whole[1], whole[2], whole[3], item.smooth);
+        },
+        .tiles => {
+            const handle = item.picture orelse return;
+            const zi = paint.zoomedItem(z, item);
+            r.tiled(turnedPicture(handle, item.turn) orelse return, whole[0], whole[1], whole[2], whole[3], zi.tile, item.smooth, item.source);
+        },
+        .thumb => {
+            const Bar = struct {
+                r: *Raster,
+                z: effects.Zoom,
+                left: i32,
+                top: i32,
+                fn fill(b: @This(), x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+                    if (x1 <= x0 or y1 <= y0) return;
+                    coverRect(b.r, .{ b.z.at(0, @floatFromInt(b.left + x0)), b.z.at(1, @floatFromInt(b.top + y0)), b.z.at(0, @floatFromInt(b.left + x1)), b.z.at(1, @floatFromInt(b.top + y1)) }, colour);
+                }
+            };
+            paint.drawBar(listed, 0, 0, Bar{ .r = r, .z = z, .left = left, .top = top }, Bar.fill);
+        },
+        .effect => {
+            const span = effects.Span{ @max(floorOf(edges[0]), r.clip[0]), @max(floorOf(edges[1]), r.clip[1]), @min(ceilOf(edges[2]), r.clip[2]), @min(ceilOf(edges[3]), r.clip[3]) };
+            if (span[2] <= span[0] or span[3] <= span[1]) return;
+            var layer = Layer.init(span) orelse return;
+            defer layer.deinit();
+            var direct: Direct = .{};
+            var zoomed = effects.Zoomed(*Direct){ .vb = &direct, .r = z.r };
+            const across: u32 = @intFromFloat(@min(@ceil(@as(f32, @floatFromInt(layer.width)) / z.r) + 2, 1 << 24));
+            const down: u32 = @intFromFloat(@min(@ceil(@as(f32, @floatFromInt(layer.height)) / z.r) + 2, 1 << 24));
+            effects.draw(&zoomed, layer.canvas(), layer.path(), store, images, store.effects.items()[item.effect], (@as(f32, @floatFromInt(span[0])) - edges[0]) / z.r, (@as(f32, @floatFromInt(span[1])) - edges[1]) / z.r, across, down);
+            layer.lay(r);
+        },
+        else => {},
+    }
+}
+
+fn roundOf(v: f32) i32 {
+    return @intFromFloat(std.math.clamp(@round(v), -(1 << 24), 1 << 24));
+}
+
+fn floorOf(v: f32) i32 {
+    return @intFromFloat(std.math.clamp(@floor(v), -(1 << 24), 1 << 24));
+}
+
+fn ceilOf(v: f32) i32 {
+    return @intFromFloat(std.math.clamp(@ceil(v), -(1 << 24), 1 << 24));
+}
+
+/// A box from (`at[0]`, `at[1]`) to (`at[2]`, `at[3]`) filled with
+/// `colour`, the pixels its edges cross covered by as much as they hold
+/// of each, as DrawPage's `coverRect` fills it.
+fn coverRect(r: *Raster, at: [4]f32, colour: u32) void {
+    if (colour >> 24 == 0) return;
+    const x0 = @max(at[0], @as(f32, @floatFromInt(r.clip[0])));
+    const y0 = @max(at[1], @as(f32, @floatFromInt(r.clip[1])));
+    const x1 = @min(at[2], @as(f32, @floatFromInt(r.clip[2])));
+    const y1 = @min(at[3], @as(f32, @floatFromInt(r.clip[3])));
+    if (!(x1 > x0) or !(y1 > y0)) return;
+    var across: [3]effects.Strip = undefined;
+    var down: [3]effects.Strip = undefined;
+    const na = effects.strips(x0, x1, &across);
+    const nd = effects.strips(y0, y1, &down);
+    const alpha: f32 = @floatFromInt(colour >> 24);
+    for (down[0..nd]) |d| for (across[0..na]) |a| {
+        const value: u32 = @intFromFloat(@min(@round(alpha * a.cover * d.cover), 255));
+        if (value == 0) continue;
+        r.fillRect(a.from, d.from, a.to, d.to, (colour & 0x00FF_FFFF) | value << 24);
+    };
+}
 
 /// A group's filter run over its raster's pens.
 fn filterRaster(store: *const effects.Store, g: *const Group) void {
@@ -3988,7 +4270,7 @@ const Context = struct {
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
-        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt } };
+        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt, .pixelAt = picturePixelAt } };
     }
 
     /// A picture's alpha at (`x`, `y`) of it shown `width` by `height`,
@@ -4001,6 +4283,19 @@ const Context = struct {
         const py: u32 = @intCast(@divFloor(@as(i64, y) * picture.height, height));
         const at = @as(usize, @min(py, picture.height - 1)) * picture.width + @min(px, picture.width - 1);
         return picture.rgba[at * 4 + 3];
+    }
+
+    /// A picture's pixel at (`x`, `y`) of it shown `width` by `height`, in
+    /// 64ths, as html.library's seam finds it: alpha, red, green, blue.
+    fn picturePixelAt(_: *anyopaque, handle: *anyopaque, width: i32, height: i32, x: i32, y: i32) u32 {
+        const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+        if (width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height) return 0;
+        if (picture.width == 0 or picture.height == 0) return 0;
+        const px: u32 = @intCast(@divFloor(@as(i64, x) * picture.width, width));
+        const py: u32 = @intCast(@divFloor(@as(i64, y) * picture.height, height));
+        const at = (@as(usize, @min(py, picture.height - 1)) * picture.width + @min(px, picture.width - 1)) * 4;
+        const c = picture.rgba[at..][0..4];
+        return @as(u32, c[3]) << 24 | @as(u32, c[0]) << 16 | @as(u32, c[1]) << 8 | c[2];
     }
 
     /// The paths boxes are moved along, measured by vector's module as

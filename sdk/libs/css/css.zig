@@ -395,7 +395,8 @@ pub const Pseudo = enum(u32) {
     spelling_error,
     grammar_error,
     /// The WebVTT cues of a `<video>`: the root of each cue it shows
-    /// (`::cue`). Since 1.31.
+    /// (`::cue`). Since 1.31; the rules of a track's own sheets with
+    /// them since 1.33 (`AttachCueSheets`).
     cue,
 };
 
@@ -414,7 +415,9 @@ pub const CSSPE_SPELLING_ERROR: u32 = @intFromEnum(Pseudo.spelling_error);
 pub const CSSPE_GRAMMAR_ERROR: u32 = @intFromEnum(Pseudo.grammar_error);
 /// A cue's root (`::cue`) of the media element: `StylePseudo`, or
 /// `StyleOver` over the style of the box the cues are laid out in; its
-/// nodes are styled by `StyleCue`. Since 1.31.
+/// nodes are styled by `StyleCue`. Since 1.31. The sheets of the track
+/// it is of - its file's `STYLE` blocks - are cascaded with the page's
+/// where `AttachCueSheets` attached them (1.33).
 pub const CSSPE_CUE: u32 = @intFromEnum(Pseudo.cue);
 /// `StyleOver`'s: the element itself, no pseudo-element of it. Since 1.7.
 pub const CSSPE_NONE: u32 = 0xFFFF_FFFF;

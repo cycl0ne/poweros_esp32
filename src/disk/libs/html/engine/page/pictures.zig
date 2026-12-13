@@ -15,6 +15,17 @@
 //! size it is shown at (`Pictures.in`), as a browser draws it at its
 //! concrete size: the sizes it is made at are kept with it, at most
 //! `max_sizes`.
+//!
+//! **Pictures a page writes** (since 1.62): those of its inline `<svg>`s
+//! (`inline_svg.zig`) - the file of each, its slices, coverages and the
+//! file the pointer finds its graphics in (`SvgHit`) - are made again
+//! whenever the svg is written otherwise, each frame of one that moves.
+//! They are kept while a box has them (`findWritten`, `sweep`): after
+//! the page is painted, one no box has had at two paintings is given
+//! back - the display list painted before the last, which the page
+//! keeps to paint into and to compare with, may still name it until the
+//! next. One the page also names by its address - a style's `url()` -
+//! is kept for its life, as any other.
 
 const std = @import("std");
 const mem = std.mem;
@@ -23,6 +34,8 @@ const Memory = memory_mod.Memory;
 const List = memory_mod.List;
 const Error = memory_mod.Error;
 const seam = @import("seam.zig");
+const css = @import("sdk").css;
+const tree = @import("../tree.zig");
 
 /// A picture as a box has it.
 pub const Picture = struct {
@@ -144,6 +157,39 @@ const Kept = struct {
     /// A drawn picture made again at the sizes it is shown at.
     sized: [max_sizes]Sized = undefined,
     sized_count: u32 = 0,
+    /// Written by the page and had by boxes alone (`findWritten`): given
+    /// back where no box has it (`sweep`), at the second painting it is
+    /// not had at (`unseen`).
+    written: bool = false,
+    unseen: u8 = 0,
+};
+
+/// An inline `<svg>`'s graphics as the pointer finds them, as Chrome 159
+/// finds them (`Box.svg_hit`, since 1.62): its file written again with
+/// each graphic the pointer may be on drawn in a colour of its own,
+/// which names it (`inline_svg.Svg.Written.hit`), and those graphics.
+/// Kept by the page's pictures (`keepHit`) while a box has it
+/// (`sweep`), its picture made the first time a point is looked for in
+/// it (`inline_svg.hitAt`).
+pub const SvgHit = struct {
+    /// The svg's element.
+    root: *const tree.Node,
+    /// The file: `file[0..split]` its root's start tag and what comes
+    /// before all it draws, `file[close..]` its root's end tag.
+    file: []u8,
+    split: usize,
+    close: usize,
+    /// The graphics, the first named by the colour numbered 1, each with
+    /// its style.
+    targets: []Target,
+    /// The file's two pictures as they were last made
+    /// (`inline_svg.hitAt`), the size of the content box they were made
+    /// for and where in a pixel the point looked for was, in 64ths.
+    pictures: [2]?*const Picture = .{ null, null },
+    size: [2]i32 = .{ 0, 0 },
+    phase: [2]i32 = .{ -1, -1 },
+
+    pub const Target = struct { node: *const tree.Node, style: *const css.Style };
 };
 
 pub const Pictures = struct {
@@ -153,6 +199,10 @@ pub const Pictures = struct {
     /// The page's `<base href>`, what its addresses are read against.
     base: ?[]const u8 = null,
     kept: List(*Kept) = .{},
+    /// What the pointer finds in the inline `<svg>`s (`keepHit`).
+    hits: List(*SvgHit) = .{},
+    /// A picture was written, or one is not had: the next `sweep` looks.
+    unswept: bool = false,
 
     /// The picture at `address`, as the page writes it, read against
     /// `sheet` - the address of the style sheet it is written in, which
@@ -160,9 +210,22 @@ pub const Pictures = struct {
     /// its `<base>` where null: the one kept, or fetched and made now;
     /// null where it cannot be had.
     pub fn find(p: *Pictures, address: []const u8, sheet: ?[]const u8) Error!?*const Picture {
+        return p.findAs(address, sheet, false);
+    }
+
+    /// The picture of a file the page writes (since 1.62), at its `data:`
+    /// address, as `find` has it: kept while a box has it (`sweep`).
+    pub fn findWritten(p: *Pictures, address: []const u8) Error!?*const Picture {
+        return p.findAs(address, null, true);
+    }
+
+    fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, written: bool) Error!?*const Picture {
         for (p.kept.items()) |k| {
             if (!mem.eql(u8, k.address, address)) continue;
             if (k.sheet == null and sheet == null or k.sheet != null and sheet != null and mem.eql(u8, k.sheet.?, sheet.?)) {
+                // Named by the page too: kept for its life.
+                if (!written) k.written = false;
+                k.unseen = 0;
                 return if (k.picture) |*picture| picture else null;
             }
         }
@@ -172,8 +235,9 @@ pub const Pictures = struct {
         errdefer p.memory.free(u8, copy);
         const sheet_copy: ?[]u8 = if (sheet) |a| try p.copyOf(a) else null;
         errdefer if (sheet_copy) |a| p.memory.free(u8, a);
-        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null };
+        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written };
         try p.kept.append(p.memory, k);
+        if (written) p.unswept = true;
         const s = p.seam orelse return null;
         var size = seam.Pictures.Size{};
         const handle = s.vtable.open(s.context, address, sheet orelse p.base, &size) orelse return null;
@@ -240,6 +304,106 @@ pub const Pictures = struct {
         return alpha_at(s.context, p.in(picture, width, height), width, height, x, y);
     }
 
+    /// The pixel of `picture` - one `find` gave - shown `width` by
+    /// `height` at (`x`, `y`) from its corner, all in 64ths, as `in`
+    /// draws it: alpha, red, green and blue, not premultiplied; 0 off
+    /// it, and where the seam cannot tell (since 1.62).
+    pub fn pixelAt(p: *Pictures, picture: *const Picture, width: i32, height: i32, x: i32, y: i32) u32 {
+        if (x < 0 or y < 0 or x >= width or y >= height) return 0;
+        const s = p.seam orelse return 0;
+        const pixel_at = s.vtable.pixelAt orelse return 0;
+        return pixel_at(s.context, p.in(picture, width, height), width, height, x, y);
+    }
+
+    /// What the pointer finds in an inline `<svg>` kept (`SvgHit`): the
+    /// file - `split` and `close` as there - and the targets copied. Its
+    /// picture is made as a point is first looked for in it - one of the
+    /// same file found by its address where it is still kept.
+    pub fn keepHit(p: *Pictures, root: *const tree.Node, file: []const u8, split: usize, close: usize, targets: []const SvgHit.Target) Error!*SvgHit {
+        // The same again - a restyle that changed nothing of the svg -:
+        // the one kept, its pictures with it, not one more till the page
+        // is painted and they are swept.
+        for (p.hits.items()) |had| {
+            if (had.root == root and had.split == split and had.close == close and sameTargets(had.targets, targets) and mem.eql(u8, had.file, file)) return had;
+        }
+        const h = p.memory.create(SvgHit) orelse return error.OutOfMemory;
+        errdefer p.memory.destroy(SvgHit, h);
+        const bytes = try p.copyOf(file);
+        errdefer p.memory.free(u8, bytes);
+        const list = p.memory.alloc(SvgHit.Target, targets.len) orelse return error.OutOfMemory;
+        errdefer p.memory.free(SvgHit.Target, list);
+        @memcpy(list, targets);
+        h.* = .{ .root = root, .file = bytes, .split = split, .close = close, .targets = list };
+        try p.hits.append(p.memory, h);
+        p.unswept = true;
+        return h;
+    }
+
+    fn sameTargets(a: []const SvgHit.Target, b: []const SvgHit.Target) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| {
+            if (x.node != y.node or x.style != y.style) return false;
+        }
+        return true;
+    }
+
+    fn dropHit(p: *Pictures, h: *SvgHit) void {
+        p.memory.free(u8, h.file);
+        p.memory.free(SvgHit.Target, h.targets);
+        p.memory.destroy(SvgHit, h);
+    }
+
+    /// The pictures written and the `SvgHit`s no box has given back:
+    /// `used` the pictures and hits the boxes have (`inline_svg.sweep`),
+    /// after the page is painted. A hit at once - only the boxes have
+    /// one -, a picture at the second painting no box has it at: the
+    /// display list painted before the last may name it till the next.
+    pub fn sweep(p: *Pictures, used: *const memory_mod.PointerMap(u8)) void {
+        var left = false;
+        var n: usize = 0;
+        for (p.hits.items()) |h| {
+            if (used.get(h) == null) {
+                p.dropHit(h);
+                continue;
+            }
+            p.hits.items()[n] = h;
+            n += 1;
+        }
+        p.hits.len = n;
+        n = 0;
+        for (p.kept.items()) |k| {
+            if (k.written) {
+                const had = if (k.picture) |*picture| used.get(picture) != null else false;
+                if (had) {
+                    k.unseen = 0;
+                } else {
+                    k.unseen +|= 1;
+                    // One not had: none can name it; given back at once.
+                    if (k.unseen >= 2 or k.picture == null) {
+                        p.drop(k);
+                        continue;
+                    }
+                    left = true;
+                }
+            }
+            p.kept.items()[n] = k;
+            n += 1;
+        }
+        p.kept.len = n;
+        p.unswept = left;
+    }
+
+    fn drop(p: *Pictures, k: *Kept) void {
+        if (k.picture) |picture| {
+            const s = p.seam.?;
+            for (k.sized[0..k.sized_count]) |one| s.vtable.close(s.context, one.handle);
+            s.vtable.close(s.context, picture.handle);
+        }
+        p.memory.free(u8, k.address);
+        if (k.sheet) |a| p.memory.free(u8, a);
+        p.memory.destroy(Kept, k);
+    }
+
     fn copyOf(p: *Pictures, text: []const u8) Error![]u8 {
         const copy = p.memory.alloc(u8, text.len) orelse return error.OutOfMemory;
         @memcpy(copy, text);
@@ -248,16 +412,9 @@ pub const Pictures = struct {
 
     /// Every picture given back to the seam.
     pub fn deinit(p: *Pictures) void {
-        for (p.kept.items()) |k| {
-            if (k.picture) |picture| {
-                const s = p.seam.?;
-                for (k.sized[0..k.sized_count]) |one| s.vtable.close(s.context, one.handle);
-                s.vtable.close(s.context, picture.handle);
-            }
-            p.memory.free(u8, k.address);
-            if (k.sheet) |a| p.memory.free(u8, a);
-            p.memory.destroy(Kept, k);
-        }
+        for (p.kept.items()) |k| p.drop(k);
         p.kept.deinit(p.memory);
+        for (p.hits.items()) |h| p.dropHit(h);
+        p.hits.deinit(p.memory);
     }
 };

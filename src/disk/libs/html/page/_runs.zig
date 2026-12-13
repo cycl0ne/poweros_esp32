@@ -27,7 +27,8 @@ const Held = _page.Held;
 const Face = _page.Face;
 const seam = _page.seam;
 
-/// What a made small capital is of the em.
+/// What a made small capital is of the em - its size rounded to the
+/// nearest pixel since 1.62, as Blink makes the face.
 pub const small_scale: f32 = 0.7;
 
 /// A face whose small capitals are made: its text in `base`, its small

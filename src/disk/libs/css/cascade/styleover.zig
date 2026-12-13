@@ -83,7 +83,8 @@ const CSSBase = _base.CSSBase;
 /// media element entered last, as `StylePseudo` does, over `parent`: the
 /// style of the box its cues are laid out in, which Chrome makes of the
 /// element's, with the font 5% of the smaller side of its content box,
-/// `sans-serif`, white. Always a style, as `StylePseudo`'s.
+/// `sans-serif`, white. Always a style, as `StylePseudo`'s. Since 1.33
+/// with the rules of the sheets `AttachCueSheets` attached to the cues.
 ///
 /// `::after` is styled as the element is entered, as `StylePseudo`
 /// styles it: what the element holds is entered and left before its
@@ -105,14 +106,16 @@ const CSSBase = _base.CSSBase;
 /// `StyleElement` does.
 ///
 /// In the walk after `StyleAheadTagList` (1.30), a pseudo-element styled
-/// ahead over the element's own style is answered as it was styled; any
-/// other is styled here, the element's rules matched then.
+/// ahead over the element's own style is answered as it was styled - a
+/// cue's root too since 1.33, which 1.30 to 1.32 answered null; one
+/// with a track's sheets attached is styled here -; any other is styled
+/// here, the element's rules matched then.
 ///
 /// BUGS:
 /// None known.
 ///
 /// SEE ALSO:
-/// `StyleElement`, `StylePseudo`, `StyleCue`
+/// `StyleElement`, `StylePseudo`, `StyleCue`, `AttachCueSheets`
 ///
 /// EXAMPLES:
 /// ```zig

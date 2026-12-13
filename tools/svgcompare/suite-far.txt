@@ -7,7 +7,36 @@ filters/feDiffuseLighting/tiny-element-with-spot-light.svg
 filters/feImage/svg.svg
 filters/feTile/complex-transform.svg
 filters/feTurbulence/stitchTiles=stitch.svg
-filters/filter/with-region-and-skew-on-intermediate-result.svg
+# A filter's region and a primitive's subregion in pixels from the one
+# the left edge is in to the one the right edge is in, an edge within
+# 1/1000 of a pixel's side on it, as Chrome 159 takes them (vector.library
+# 1.9): resvg takes as many whole pixels as the region is wide from the
+# one its corner is in, a pixel short where it begins inside one. Checked
+# 2026-12-13 in Chrome 159 at the suite's size: no pixel a quarter apart
+# from ours (22 to 436 from resvg's), or for those through a
+# skew and a turn far fewer than before (feFlood 563 -> 245, feSpotLight
+# 975 -> 508, transform-on-shape-with-filter-region 876 -> 631, against
+# resvg's 567, 979 and 1012).
+filters/feDiffuseLighting/complex-transform.svg
+filters/feFlood/complex-transform.svg
+filters/feOffset/complex-transform.svg
+filters/fePointLight/complex-transform.svg
+filters/feSpotLight/complex-transform.svg
+filters/filter/path-bbox.svg
+filters/filter/subregion-and-primitiveUnits=objectBoundingBox-3.svg
+filters/filter/transform-on-shape-with-filter-region.svg
+filters/filter/with-subregion-1.svg
+# The same, with what else differs from Chrome 159 after it: a wrap
+# that the suite calls undefined - Chrome's copy from 160 to 168, ours
+# from 162, resvg's from 161 to 167: the region's last column, 168, is
+# Chrome's and ours -; and a text's box a row taller below than Chrome's
+# (rows 47 to 178 against Chrome's 47 to 177; 98 to 164 against 99 to
+# 163, which also takes the last letter's spacing in), whose font's
+# ascent and descent are rounded at the size drawn - its columns are
+# Chrome's.
+filters/feConvolveMatrix/edgeMode=wrap-with-matrix-larger-than-target.svg
+text/letter-spacing/filter-bbox.svg
+text/text/filter-bbox.svg
 # clip-path's basic shapes, which resvg does not read: its pictures show
 # the rectangle not clipped. svg.datatype clips it to the circle since 1.11
 # - `circle()` closest-side in the middle of the box, stroke-box for no box

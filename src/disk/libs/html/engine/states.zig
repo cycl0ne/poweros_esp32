@@ -49,7 +49,7 @@ pub fn of(node: *const Node) css.ElementState {
     if (node.kind != tree.ELEMENT) return state;
     state.defined = isDefined(node);
     if (node.space == tree.NS_SVG) {
-        state.link = mem.eql(u8, tree.nameOf(node), "a") and (has(node, "href") or xlinkHref(node));
+        state.link = svgLinkAddress(node) != null;
     }
     if (node.space != tree.NS_HTML) {
         state.read_write = isEditable(node);
@@ -95,11 +95,16 @@ pub fn of(node: *const Node) css.ElementState {
     return state;
 }
 
-fn xlinkHref(node: *const Node) bool {
+/// An SVG `<a>`'s address, as Chrome 159 follows it: its `href`, else
+/// XLink's (SVG 2's 16.2); null for none, or another element (since
+/// 1.62, which follows it and gives it the focus).
+pub fn svgLinkAddress(node: *const Node) ?[]const u8 {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_SVG or !mem.eql(u8, tree.nameOf(node), "a")) return null;
+    if (tree.attributeValue(node, "href")) |v| return v;
     for (tree.attributesOf(node)) |a| {
-        if (a.space == tree.NS_XLINK and mem.eql(u8, mem.span(a.name), "href")) return true;
+        if (a.space == tree.NS_XLINK and mem.eql(u8, mem.span(a.name), "href")) return a.value[0..a.length];
     }
-    return false;
+    return null;
 }
 
 /// `:disabled` and `:enabled` of a button, an input, a select, a

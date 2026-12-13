@@ -325,8 +325,47 @@ pub const LIBRARY_VERSION = 1;
 /// DrawPage's line text, stroked text and backdrop and an
 /// `offset-path`'s outline split into frames of their own, so a
 /// program's 32 KB stack holds them.
-pub const LIBRARY_REVISION = 61;
-const BUILD_DATE = "12.12.2026";
+/// 62: PointPage (LVO -200): the pointer told the page, a film's and a
+/// sound's controls drawn under it as Chrome 159 draws them - a button's
+/// circle, the timeline's thumb, the volume slider opened beside the mute
+/// button, a press or drag on it setting the volume -, only what changed
+/// drawn again; a press on a film in a scrolled box taken where it is
+/// drawn. A track's STYLE rules cascaded through css.library 1.33's
+/// AttachCueSheets, the page's !important over the track's normal rules
+/// as in Chrome (passed over with css.library 1.32 or older). A
+/// transformed box - a CSS transform, a foreignObject under its svg's
+/// viewBox - drawn at the scale its transform shows it at: its text
+/// through its font opened again at that size, edges, pictures, films,
+/// gradients and shadows drawn that large, the layer laid down through
+/// its transform times 1/scale. `zoom` laid out and drawn as Chrome 159
+/// does: pictures', canvases' and fields' natural sizes, backgrounds,
+/// masks, border images and list markers zoomed, an inline svg's user
+/// units scaled with its foreignObjects; a picture drawn once along a
+/// side snapped to whole pixels there; an outside list marker's picture
+/// raising the item's first line. Ruby annotations as high as the em
+/// boxes of their text whatever their line-height, with the system
+/// sheet's `rt { line-height: normal }` as Chrome's; emphasis marks past
+/// the em box of their text by the mark font's em box; the marks' font
+/// and made small capitals at half and seven tenths of the size rounded
+/// to a pixel, as Blink makes them; U+2028 and U+2029 drawn as the
+/// font's space, a carriage return and a form feed left out where spaces
+/// are kept. The pointer on an inline `<svg>` finds the graphic under it
+/// as Chrome 159 does - by fill and stroke as `pointer-events` says,
+/// clipped as drawn -, so `:hover`, `cursor` and SVG `<a>` links (XLink
+/// `href` too) work on it; an inline svg's elements' CSS animations run;
+/// the pictures an svg's restyles and frames write given back once
+/// nothing holds them; the ids an svg's references are found by indexed.
+/// Columns as Chrome 159 breaks them: a margin at a column's end
+/// truncated; absolutely positioned boxes whose containing block is in
+/// the flow broken across the columns, one positioned against the
+/// container or monolithic left whole; a multi-column container in
+/// another's flow laid out again in rows there; a grid item stretched
+/// again to a row grown by what is pushed in it; a table's row groups as
+/// high as their `height`. No frame of a program's stack over 4 KB:
+/// DrawPage's drawPart 12.6 -> 3.0 KB, depthOf 5.6 -> 3.6, paintBoxes
+/// 5.1 -> 1.9, an `offset-path`'s outline 5.7 -> 2.0.
+pub const LIBRARY_REVISION = 62;
+const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

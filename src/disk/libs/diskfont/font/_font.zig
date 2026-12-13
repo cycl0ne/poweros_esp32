@@ -742,7 +742,8 @@ fn hasLayout(tb: *sdk.interface.truetype.TrueTypeBase, outline: *truetype.Outlin
 ///   `GLYPHREQ_NUMBER` a glyph's number in the outline.
 ///
 /// RESULT:
-/// `GLYPH_OK` with the glyph in the request; `GLYPH_NONE` for a
+/// `GLYPH_OK` with the glyph in the request - the space's for the line
+/// and the paragraph separator (since 1.24) -; `GLYPH_NONE` for a
 /// character the outline has no glyph for or a number it does not
 /// have; `GLYPH_ROOM` with the bytes needed when the pixels did not fit;
 /// `GLYPH_LATER` without the memory to render in.
@@ -757,8 +758,11 @@ fn makeGlyph(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
     var number = request.which;
     if (request.flags & graphics.GLYPHREQ_NUMBER == 0) {
         // Glyph 0 is the outline's own missing glyph: the character is
-        // the fallbacks' to draw, not this font's.
-        number = tb.GlyphIndex(held.outline, request.which);
+        // the fallbacks' to draw, not this font's. The line and the
+        // paragraph separator are the font's space, as truetypeshaping
+        // shapes them (since 1.24).
+        const char = if (request.which == 0x2028 or request.which == 0x2029) ' ' else request.which;
+        number = tb.GlyphIndex(held.outline, char);
         if (number == 0) return graphics.GLYPH_NONE;
     }
     var image = truetype.GlyphImage{ .pixels = request.pixels, .room = request.room };

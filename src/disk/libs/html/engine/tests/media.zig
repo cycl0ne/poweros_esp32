@@ -27,7 +27,7 @@ const unit = seam.unit;
 const Node = tree.Node;
 
 /// A test's clock.
-const Clock = struct {
+pub const Clock = struct {
     t: f64 = 0,
     fn now(context: ?*anyopaque) f64 {
         const clock: *Clock = @ptrCast(@alignCast(context.?));
@@ -39,7 +39,7 @@ const Clock = struct {
 /// seconds long, with sound, at 25 pictures a second; "sound.ogg" a
 /// sound of four seconds; anything else none to be had. A film plays at
 /// the clock's time from where it was played.
-const FakeMedia = struct {
+pub const FakeMedia = struct {
     clock: *Clock,
     films: [4]Film = @splat(.{}),
     opened: u32 = 0,
@@ -157,8 +157,9 @@ const FakeMedia = struct {
     }
 };
 
-/// A page laid out with the test's media seam and clock.
-const Laid = struct {
+/// A page laid out with the test's media seam and clock (`media_hover.zig`'s
+/// too).
+pub const Laid = struct {
     doc: *tree.Doc,
     page: *page_mod.Page,
     styler: page_tests.HostStyler = .{},
@@ -166,7 +167,7 @@ const Laid = struct {
     clock: Clock = .{},
     media: FakeMedia = undefined,
 
-    fn init(laid: *Laid, html: []const u8, width: u32, height: u32, with_media: bool) !void {
+    pub fn init(laid: *Laid, html: []const u8, width: u32, height: u32, with_media: bool) !void {
         return laid.initWith(html, width, height, with_media, false);
     }
 
@@ -188,32 +189,32 @@ const Laid = struct {
         try laid.page.layOut(width, height);
     }
 
-    fn deinit(laid: *Laid) void {
+    pub fn deinit(laid: *Laid) void {
         laid.page.destroy();
         laid.doc.destroy();
         testing.expectEqual(laid.media.opened, laid.media.closed) catch unreachable;
     }
 
-    fn byId(laid: *Laid, id: []const u8) *const Node {
+    pub fn byId(laid: *Laid, id: []const u8) *const Node {
         return tree.findId(laid.doc.public.node, id).?;
     }
 
     /// The element's border box, in pixels: x, y, width, height; null
     /// where it has none.
-    fn rectOf(laid: *Laid, id: []const u8) ?[4]i32 {
+    pub fn rectOf(laid: *Laid, id: []const u8) ?[4]i32 {
         const r = laid.page.nodeBox(laid.byId(id)) orelse return null;
         return .{ @divTrunc(r.x, unit), @divTrunc(r.y, unit), @divTrunc(r.width, unit), @divTrunc(r.height, unit) };
     }
 
     /// A press at (`x`, `y`) pixels in the element `id`'s box.
-    fn pressAt(laid: *Laid, id: []const u8, x: i32, y: i32) !u32 {
+    pub fn pressAt(laid: *Laid, id: []const u8, x: i32, y: i32) !u32 {
         const node = laid.byId(id);
         const r = laid.page.nodeBox(node).?;
         return laid.page.activate(node, r.x + x * unit, r.y + y * unit);
     }
 
     /// The first text item of the element `id` that says `text`.
-    fn textItem(laid: *Laid, id: []const u8, text: []const u8) ?paint.Item {
+    pub fn textItem(laid: *Laid, id: []const u8, text: []const u8) ?paint.Item {
         const node = laid.byId(id);
         for (laid.page.display.items()) |item| {
             if (item.kind == .text and item.box.node == node and mem.eql(u8, item.text, text)) return item;
@@ -221,7 +222,7 @@ const Laid = struct {
         return null;
     }
 
-    fn count(laid: *Laid, id: []const u8, kind: paint.Kind) usize {
+    pub fn count(laid: *Laid, id: []const u8, kind: paint.Kind) usize {
         const node = laid.byId(id);
         var n: usize = 0;
         for (laid.page.display.items()) |item| {
@@ -230,7 +231,7 @@ const Laid = struct {
         return n;
     }
 
-    fn player(laid: *Laid, id: []const u8) *@import("../page/media.zig").Player {
+    pub fn player(laid: *Laid, id: []const u8) *@import("../page/media.zig").Player {
         return laid.page.media.of(laid.byId(id)).?;
     }
 };

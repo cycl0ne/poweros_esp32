@@ -88,8 +88,10 @@ test {
     _ = @import("tests/linebreak_cjk.zig");
     _ = @import("tests/textalign_webkit.zig");
     _ = @import("tests/media.zig");
+    _ = @import("tests/media_hover.zig");
     _ = @import("tests/cues.zig");
     _ = @import("tests/vttreg.zig");
+    _ = @import("tests/cue_sheets.zig");
     _ = @import("tests/text_joining.zig");
     _ = @import("tests/justify_block.zig");
     _ = @import("tests/flow_start.zig");
@@ -100,6 +102,7 @@ test {
     _ = @import("tests/fieldset_chrome.zig");
     _ = @import("tests/fragment_columns.zig");
     _ = @import("tests/columns_breaks.zig");
+    _ = @import("tests/columns_parallel.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
     _ = @import("tests/paint_order.zig");
@@ -112,5 +115,9 @@ test {
     _ = @import("tests/fopaint.zig");
     _ = @import("tests/th_center.zig");
     _ = @import("tests/svg_natural.zig");
+    _ = @import("tests/zoom.zig");
+    _ = @import("tests/svg_hit.zig");
+    _ = @import("tests/rt_em.zig");
+    _ = @import("tests/raster_scale.zig");
     _ = @import("tests/page.zig");
 }

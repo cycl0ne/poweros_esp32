@@ -277,7 +277,9 @@ pub const Layout = struct {
         var made = font.*;
         var features: []css.FeatureSetting = &.{};
         switch (which) {
-            .mark => made.size = font.size * 0.5,
+            // Half the size to the nearest pixel, as Blink makes the
+            // marks' font (`CreateScaledFontData`, since 1.62).
+            .mark => made.size = @round(font.size * 0.5),
             .half_width, .third_width, .quarter_width => {
                 // The font group's own after it, which win (`_look.zig`).
                 const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
@@ -893,9 +895,20 @@ const default_height: i32 = 150 *| seam.unit;
 const no_limit: i32 = std.math.maxInt(i32) / 2;
 
 /// That size across and down in the frame a box is laid out in: its
-/// width along the blocks of a vertical one (`frame.zig`).
+/// width along the blocks of a vertical one (`frame.zig`); times its
+/// zoom (`Box.zoom`, since 1.62), as Chrome 159 sizes one zoomed.
 fn defaultSize(box: *const Box) [2]i32 {
-    return if (box.frame.vertical()) .{ default_height, default_width } else .{ default_width, default_height };
+    const w = zoomed(default_width, box.zoom);
+    const h = zoomed(default_height, box.zoom);
+    return if (box.frame.vertical()) .{ h, w } else .{ w, h };
+}
+
+/// A natural size in 64ths times a box's zoom (`Box.zoom`, since 1.62),
+/// to the nearest 64th.
+fn zoomed(v: i32, zoom: f32) i32 {
+    if (zoom == 1) return v;
+    const z = @round(@as(f64, @floatFromInt(v)) * zoom);
+    return @intFromFloat(std.math.clamp(z, 0, @as(f64, @floatFromInt(no_limit))));
 }
 
 /// A replaced box's natural size and ratio, in 64ths.
@@ -924,11 +937,13 @@ fn naturalOf(box: *const Box) Natural {
         // An inline `<svg>` without a `viewBox`, whose file is written
         // without its `width` and `height`: theirs (since 1.61).
         if (box.node) |node| if (tree.isNamed(node, tree.NS_SVG, "svg") and svg_space.sizedByPage(node)) {
-            const given = svg_space.natural(node, box.style.font.size);
+            // Its user units, an em of its font unzoomed (since 1.62).
+            const given = svg_space.natural(node, box.style.font.size / box.zoom);
             own = .{ .width = given.width, .height = given.height, .ratio = given.ratio };
         };
-        if (own.width > 0) n.width = own.width;
-        if (own.height > 0) n.height = own.height;
+        // Zoomed, as its style's lengths are (since 1.62).
+        if (own.width > 0) n.width = zoomed(own.width, box.zoom);
+        if (own.height > 0) n.height = zoomed(own.height, box.zoom);
         n.ratio = own.ratio;
     } else if (box.field != .none) {
         // A checkbox's, a radio button's, a range's, a colour's
@@ -950,8 +965,8 @@ fn naturalOf(box: *const Box) Natural {
                 // seen in the frame it is laid out in.
                 const own = box_mod.Frame.of(box.style.text.writing_mode);
                 const across = own.vertical() != box.frame.vertical();
-                n.width = size[if (across) 1 else 0];
-                n.height = size[if (across) 0 else 1];
+                n.width = zoomed(size[if (across) 1 else 0], box.zoom);
+                n.height = zoomed(size[if (across) 0 else 1], box.zoom);
             }
         }
         const ar = box.style.box.aspect_ratio;
@@ -963,8 +978,8 @@ fn naturalOf(box: *const Box) Natural {
                 n.defaults = true;
                 const w = if (tree.attributeValue(node, "width")) |v| hints.nonNegative(v) orelse 300 else 300;
                 const h = if (tree.attributeValue(node, "height")) |v| hints.nonNegative(v) orelse 150 else 150;
-                n.width = @as(i32, @intCast(@min(w, 1 << 20))) *| seam.unit;
-                n.height = @as(i32, @intCast(@min(h, 1 << 20))) *| seam.unit;
+                n.width = zoomed(@as(i32, @intCast(@min(w, 1 << 20))) *| seam.unit, box.zoom);
+                n.height = zoomed(@as(i32, @intCast(@min(h, 1 << 20))) *| seam.unit, box.zoom);
             },
             // A picture that is not there has no size of its own: what
             // the page gives it, or none (Blink's).
@@ -1331,7 +1346,7 @@ fn layOutForeign(l: *Layout, svg: *Box, fo: *Box) Error!void {
         pxOf(@max(0, svg.height -| cy -| svg.border[bottom] -| svg.padding[bottom])),
     };
     var clips: [svg_space.max_clips]box_mod.SvgClip = undefined;
-    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, &clips);
+    const placed = svg_space.place(svg.node.?, f.chain, fo.node.?, fo.style, content, svg.zoom, &clips);
     f.matrix = placed.matrix;
     f.clips = &.{};
     if (placed.clip_count > 0) {

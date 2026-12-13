@@ -27,6 +27,11 @@
 //! its width once the glyphs have their advances. The non-breaking
 //! hyphen (U+2011) is the hyphen (U+2010).
 //!
+//! The line and the paragraph separator (U+2028, U+2029) are the
+//! font's space, whatever glyph the font has for them, as Blink reads
+//! them (`HarfBuzzFontData`'s glyph: Unicode's advice for characters a
+//! text does not show; since 1.16).
+//!
 //! A character with a variation selector among the marks behind it is
 //! left as it is, and so are its marks: the glyph the font has for the
 //! character and the selector stands for both.
@@ -167,6 +172,12 @@ fn partsOf(unicode_base: *UnicodeBase, char: u32) ?Parts {
     };
 }
 
+/// Whether `char` is the line or the paragraph separator, drawn as the
+/// font's space.
+pub fn separator(char: u32) bool {
+    return char == 0x2028 or char == 0x2029;
+}
+
 /// The width the space `char` gets where the font lacks its glyph.
 fn spaceOf(char: u32) u8 {
     return switch (char) {
@@ -279,7 +290,7 @@ pub const List = struct {
 
     fn glyphOf(list: *const List, char: u32) u32 {
         const glyphFn = list.font.glyphFn orelse return 0;
-        return glyphFn(list.font.context, char);
+        return glyphFn(list.font.context, if (separator(char)) blank else char);
     }
 
     fn push(list: *List, entry: Entry) void {

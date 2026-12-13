@@ -79,11 +79,12 @@ const Rect = [4]f32;
 
 /// Where the foreignObject `fo`, styled `fo_style`, in the `<svg>`
 /// `root` through the SVG elements `chain` (`Foreign.chain`), is placed,
-/// the svg's content box `content` - width, height - in pixels: its size
-/// and matrix, and the viewports that cut it off in `clips`.
-pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const Node, fo_style: *const css.Style, content: [2]f32, clips: *[max_clips]box_mod.SvgClip) Placed {
+/// the svg's content box `content` - width, height - in pixels, its
+/// effective zoom `zoom` (`outerView`): its size and matrix, and the
+/// viewports that cut it off in `clips`.
+pub fn place(root: *const Node, chain: []const box_mod.SvgAncestor, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32, clips: *[max_clips]box_mod.SvgClip) Placed {
     var placed = Placed{};
-    const outer = outerView(root, content);
+    const outer = outerView(root, content, zoom);
     var m = outer.matrix;
     var viewport = outer.viewport;
     if (outer.empty) clip(&placed, clips, .{}, .{ 0, 0, 0, 0 });
@@ -136,9 +137,10 @@ pub const Space = struct {
 /// The user space of `chain[k]` - the SVG elements between the `<svg>`
 /// `root` and the foreignObject `fo`, styled `fo_style`, as `place`
 /// takes them -, or of `fo` itself where `k` is `chain.len`; the svg's
-/// content box `content` - width, height - in pixels.
-pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize, fo: *const Node, fo_style: *const css.Style, content: [2]f32) Space {
-    const outer = outerView(root, content);
+/// content box `content` - width, height - in pixels, its effective
+/// zoom `zoom`.
+pub fn userSpace(root: *const Node, chain: []const box_mod.SvgAncestor, k: usize, fo: *const Node, fo_style: *const css.Style, content: [2]f32, zoom: f32) Space {
+    const outer = outerView(root, content, zoom);
     var m = outer.matrix;
     var viewport = outer.viewport;
     for (chain[0..@min(k, chain.len)]) |a| {
@@ -212,12 +214,18 @@ const View = struct {
 /// svg.datatype draws its file at a size (`intrinsicIn`): its `viewBox`
 /// fitted as its `preserveAspectRatio` says - without one, a unit a
 /// pixel, as Chrome 158 draws an inline svg (since 1.61; its file is
-/// written without its `width` and `height`, `sizedByPage`) -, its
-/// `transform` after that, about its `transform-origin` - by default
-/// its middle.
-fn outerView(root: *const Node, content: [2]f32) View {
+/// written without its `width` and `height`, `sizedByPage`), a unit
+/// `zoom` pixels - its effective zoom - as Chrome 159 draws one zoomed
+/// (since 1.62; its file holds what it draws scaled by it,
+/// `inline_svg.Svg.init`) -, its `transform` after that, about its
+/// `transform-origin` - by default its middle.
+fn outerView(root: *const Node, content: [2]f32, zoom: f32) View {
     const given = tree.attributeValue(root, "viewBox");
     var view = View{ .matrix = .{}, .viewport = content, .empty = isEmptyViewBox(given) };
+    if (zoom != 1 and zoom > 0) {
+        view.matrix = Matrix.scale(zoom, zoom);
+        view.viewport = .{ content[0] / zoom, content[1] / zoom };
+    }
     if (viewBoxOf(given)) |b| {
         view.matrix = fitted(b, tree.attributeValue(root, "preserveAspectRatio") orelse "", content[0], content[1]);
         view.viewport = .{ b[2], b[3] };
@@ -226,6 +234,14 @@ fn outerView(root: *const Node, content: [2]f32) View {
     const origin = originOf(tree.attributeValue(root, "transform-origin") orelse "50% 50%", content) orelse [2]f32{ content[0] / 2, content[1] / 2 };
     view.matrix = Matrix.translate(origin[0], origin[1]).then(turned).then(Matrix.translate(-origin[0], -origin[1])).then(view.matrix);
     return view;
+}
+
+/// From the outer `<svg>` `root`'s user units to its content box's
+/// pixels, the box `content` - width, height - in pixels, as `place`
+/// begins (since 1.62: where the file the pointer finds its graphics in
+/// is drawn half a pixel over, `inline_svg.hitAt`).
+pub fn outerMatrix(root: *const Node, content: [2]f32) Matrix {
+    return outerView(root, content, 1).matrix;
 }
 
 /// Whether an outer `<svg>` is drawn a unit a pixel whatever its box's

@@ -718,6 +718,10 @@ pub const table = [_]Property{
         .{ .from = "border-top-color", .to = &.{ "border-inline-start-color", "border-inline-end-color" } },
     }),
     short("border-radius", "<length-percentage [0,∞]>{1,4} [ / <length-percentage [0,∞]>{1,4} ]?", radii, .special),
+    // The radii's names before CSS Backgrounds 3, as every browser still
+    // reads them (the Compatibility Standard's): two values without a
+    // slash each corner's horizontal and vertical radius (1.33).
+    short("-webkit-border-radius", "<length-percentage [0,∞]>{1,4} [ / <length-percentage [0,∞]>{1,4} ]?", radii, .special),
     short("text-decoration", "<'text-decoration-line'> || <'text-decoration-thickness'> || <'text-decoration-style'> || <'text-decoration-color'>", &.{
         "text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color",
     }, .parts),
@@ -814,6 +818,10 @@ pub const table = [_]Property{
     alias("-webkit-column-rule-color", "column-rule-color"),
     alias("-webkit-column-span", "column-span"),
     alias("-webkit-box-decoration-break", "box-decoration-break"),
+    alias("-webkit-border-top-left-radius", "border-top-left-radius"),
+    alias("-webkit-border-top-right-radius", "border-top-right-radius"),
+    alias("-webkit-border-bottom-right-radius", "border-bottom-right-radius"),
+    alias("-webkit-border-bottom-left-radius", "border-bottom-left-radius"),
     // The -webkit- names of animations and transitions, as every
     // browser still reads them.
     alias("-webkit-animation", "animation"),
@@ -1418,7 +1426,7 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
             unreachable;
         }
     };
-    if (std.mem.eql(u8, name, "border-radius")) {
+    if (std.mem.eql(u8, name, "border-radius") or std.mem.eql(u8, name, "-webkit-border-radius")) {
         // Horizontal radii, then after a slash the vertical ones; each
         // corner's pair kept as two matches of the store.
         var horizontal: [4]u32 = undefined;
@@ -1440,6 +1448,13 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 horizontal[h] = at;
                 h += 1;
             }
+        }
+        // `-webkit-border-radius: 1px 2px`: 1px / 2px (Blink's legacy
+        // parsing of it).
+        if (h == 2 and v == 0 and name[0] == '-') {
+            vertical[0] = horizontal[1];
+            h = 1;
+            v = 1;
         }
         const corners = [4][4]usize{ .{ 0, 0, 0, 0 }, .{ 0, 1, 0, 1 }, .{ 0, 1, 2, 1 }, .{ 0, 1, 2, 3 } };
         for (0..4) |corner| {

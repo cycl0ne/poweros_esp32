@@ -68,6 +68,7 @@ const values_module = @import("values.zig");
 const animations = @import("animations.zig");
 const interpolate = @import("interpolate.zig");
 const transitions = @import("transitions.zig");
+const zoom_module = @import("zoom.zig");
 
 pub const Error = error{OutOfMemory};
 
@@ -785,9 +786,12 @@ const ShareKey = struct {
     customs: *const CustomMap,
     query: [2]u64,
     bits: u32,
+    /// The parent's effective zoom, as bits (1.33): two parents of one
+    /// style may be of two zooms.
+    zoom: u64 = @bitCast(@as(f64, 1)),
 
     fn hash(k: *const ShareKey, parts: []const Part) u64 {
-        var h = CustomMaps.mix(@intFromPtr(k.parent), @intFromPtr(k.layout_parent));
+        var h = CustomMaps.mix(@intFromPtr(k.parent), @intFromPtr(k.layout_parent) ^ k.zoom);
         h = CustomMaps.mix(h, @intFromPtr(k.root));
         h = CustomMaps.mix(h, @intFromPtr(k.customs));
         h = CustomMaps.mix(h, k.query[0] ^ (k.query[1] << 1));
@@ -798,7 +802,7 @@ const ShareKey = struct {
 
     fn same(a: *const ShareKey, b: *const ShareKey) bool {
         return a.parent == b.parent and a.layout_parent == b.layout_parent and a.root == b.root and
-            a.customs == b.customs and a.query[0] == b.query[0] and a.query[1] == b.query[1] and a.bits == b.bits;
+            a.customs == b.customs and a.query[0] == b.query[0] and a.query[1] == b.query[1] and a.bits == b.bits and a.zoom == b.zoom;
     }
 };
 
@@ -1012,6 +1016,9 @@ const Level = struct {
     /// What was styled ahead for it, where it was answered from that
     /// (1.30, `Ahead`).
     answer: ?*const Answer = null,
+    /// Its effective zoom: its `zoom` times its parent's on up (1.33,
+    /// `zoom.zig`), what its children's values are unzoomed by.
+    zoom: f64 = 1,
 };
 
 /// A shadow tree the walk is in (`enterShadow`): the elements entered
@@ -1040,6 +1047,8 @@ const Shadow = struct {
     /// (`css.Element.shadow_tree`); `none` for a tree entered with a
     /// host style or after an element that hosts none.
     host_level: u32 = none,
+    /// The host's effective zoom (1.33): its top elements' parent's.
+    host_zoom: f64 = 1,
 };
 
 /// A tree as the selectors read it, made in the cascade's memory (row
@@ -1130,6 +1139,33 @@ const GroupLasts = struct {
     animations: ?*const css.Animations = null,
     custom: ?*const css.Custom = null,
     style: ?*const css.Style = null,
+};
+
+/// The effective zoom of `kept`, styled `style`, its parent `parent`
+/// of the effective zoom `parent_zoom` (1.33): its `zoom` times that -
+/// but for an element of an `<svg>`'s (`inSvg`), whose lengths are
+/// its user units, 1.
+fn zoomOf(kept: *const element.Element, parent: ?*const element.Element, parent_zoom: f64, style: ?*const css.Style) f64 {
+    if (inSvg(kept, parent)) return 1;
+    return parent_zoom * (if (style) |st| st.box.zoom else 1);
+}
+
+/// Whether `kept`, its parent `parent`, is an SVG element in an
+/// `<svg>` - not one straight in a `<foreignObject>`, nor the outermost
+/// `<svg>` -: its lengths are user units, the outermost svg's zoom its
+/// whole drawing's, as Chrome 159 draws it - `zoom` on a `<g>`, a shape
+/// or a foreignObject scales nothing it draws (1.33).
+fn inSvg(kept: *const element.Element, parent: ?*const element.Element) bool {
+    if (!std.mem.eql(u8, kept.namespace, element.svg_namespace)) return false;
+    const up = parent orelse return false;
+    return std.mem.eql(u8, up.namespace, element.svg_namespace) and !std.mem.eql(u8, up.name, "foreignObject");
+}
+
+/// A style unzoomed (`Walk.unzoomedOf`, 1.33).
+const Unzoomed = struct {
+    style: ?*const css.Style = null,
+    zoom: f64 = 1,
+    copy: ?*const css.Style = null,
 };
 
 /// A rule an element matched.
@@ -1504,6 +1540,69 @@ const Pass = struct {
     cue: ?selectors.Target = null,
 };
 
+/// The sheets of a WebVTT track - its file's `STYLE` blocks - attached
+/// to the cues of an open element (`Walk.attachCueSheets`, 1.33), and
+/// their rules that may style a cue, filed once: as Blink's
+/// `MatchVTTRules` collects them, cascaded where a style attribute's
+/// declarations stand (`Walk.gatherCueParts`).
+const CueSheets = struct {
+    /// The level they are attached at: `depth` with their element
+    /// entered last; 0 for none attached.
+    depth: usize = 0,
+    sheets: List(*const Sheet) = .{},
+    entries: List(CueEntry) = .{},
+    /// The rules a cue's root or node matched, while it is styled.
+    found: List(CueFound) = .{},
+
+    fn deinit(cs: *CueSheets, m: Memory) void {
+        cs.sheets.deinit(m);
+        cs.entries.deinit(m);
+        cs.found.deinit(m);
+        cs.depth = 0;
+    }
+
+    fn clear(cs: *CueSheets) void {
+        cs.sheets.clear();
+        cs.entries.clear();
+        cs.found.clear();
+        cs.depth = 0;
+    }
+};
+
+/// A complex selector of a rule of a sheet attached to the cues whose
+/// subject is `::cue` or `::cue()`.
+const CueEntry = struct {
+    sheet: u32,
+    rule: u32,
+    complex: u32,
+    specificity: u32,
+    /// The rule's place among the attached sheets' rules, in the order
+    /// of the sheets and of their rules.
+    order: u32,
+    /// The rule is under an `@container` condition, asked of each cue.
+    container: bool,
+};
+
+/// A rule of a sheet attached to the cues that matched: the highest
+/// specificity of its selectors that did.
+const CueFound = struct {
+    sheet: u32,
+    rule: u32,
+    order: u32,
+    specificity: u32,
+};
+
+/// Whether a condition of a sheet is, or is in, a condition of that
+/// kind.
+fn sheetUnder(sheet: *const Sheet, first: u32, kind: @FieldType(sheet_module.Condition, "kind")) bool {
+    var at = first;
+    const conditions = sheet.conditions.items();
+    while (at != none) : (at = conditions[at].parent) {
+        if (conditions[at].kind == kind) return true;
+    }
+    return false;
+}
+
 /// `css.Element` as the selectors read it, kept in the walk's memory:
 /// its strings copied, one after another in one piece - the caller's
 /// last only the call, and `MatchSelector` may ask of any attribute.
@@ -1638,6 +1737,9 @@ fn wideOfText(text: []const u8) ?properties.Wide {
 /// `currentcolor`, the writing mode for the logical units -, and
 /// `math-depth` before the size `font-size: math` scales by it.
 const early = [_]properties.Id{
+    // The effective zoom before the widths that are snapped zoomed
+    // (1.33).
+    properties.id("zoom"),
     properties.id("color-scheme"),     properties.id("writing-mode"),     properties.id("direction"),
     properties.id("text-orientation"), properties.id("font-family"),      properties.id("font-style"),
     properties.id("font-weight"),      properties.id("font-width"),       properties.id("math-depth"),
@@ -1688,7 +1790,7 @@ fn shareKeyOf(context: *const computed.Context, customs: *const CustomMap, pseud
             query[axis] = @bitCast(size);
         }
     }
-    return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits };
+    return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits, .zoom = @as(u64, @bitCast(context.parent_zoom)) ^ @intFromBool(context.zoom_ignored) };
 }
 
 /// Whether the element's style runs animations, which its times
@@ -1921,6 +2023,7 @@ pub const Cascade = struct {
         c.dropAhead();
         c.groups.clear(c.tables);
         c.walk.lasts = .{};
+        c.walk.unzoomed = @splat(.{});
         c.kept.clear();
         c.kept_names.clear();
         // The custom properties' maps they were read with are given
@@ -1930,6 +2033,7 @@ pub const Cascade = struct {
         for (c.workers) |slot| if (slot) |worker| {
             worker.arena.reset();
             worker.walk.lasts = .{};
+            worker.walk.unzoomed = @splat(.{});
             worker.walk.root_style = null;
         };
         c.initials.clear();
@@ -2047,6 +2151,30 @@ pub const Cascade = struct {
     /// 1.31).
     pub fn styleCue(c: *Cascade, node: *const css.Element, parent: *const css.Style) Error!?*const css.Style {
         return c.walk.styleCue(node, parent);
+    }
+
+    /// A track's sheets attached to the cues of the element entered last
+    /// (`AttachCueSheets`, 1.33; `Walk.attachCueSheets`).
+    pub fn attachCueSheets(c: *Cascade, sheets: []const *const Sheet) Error!bool {
+        if (c.ahead.gathering) return false;
+        return c.walk.attachCueSheets(sheets);
+    }
+
+    /// Whether the conditions a rule of a sheet attached to the cues is
+    /// under hold as far as they are known once: its `@media`; never
+    /// `@starting-style`, as no cue is styled for its starting style;
+    /// `@container` is asked of each cue (`Walk.containersOf`).
+    fn cueConditionsHold(c: *const Cascade, sheet: *const Sheet, first: u32) Error!bool {
+        const conditions = sheet.conditions.items();
+        var at = first;
+        while (at != none) : (at = conditions[at].parent) {
+            switch (conditions[at].kind) {
+                .media => if (!try c.mediaHolds(conditions[at].queries.?)) return false,
+                .container => {},
+                .starting_style => return false,
+            }
+        }
+        return true;
     }
 
     // --- styled ahead, on several cores (1.30) ------------------------------------------
@@ -3045,6 +3173,15 @@ pub const Walk = struct {
     /// What `styleCue` matches a cue's node by, kept apart from the
     /// element's own pseudo-elements' (1.31).
     cue_matched: List(Matched) = .{},
+    /// The sheets of a track attached to the cues of an open element
+    /// (`attachCueSheets`, 1.33).
+    cue_sheets: CueSheets = .{},
+    /// The node of a cue `styleCue` is styling; null for a cue's root.
+    cue_node: ?selectors.Target = null,
+    /// The parts gathered last hold the declarations of a sheet attached
+    /// to the cues: a style made of them is not shared, as their keys
+    /// tell their places among those sheets alone.
+    cue_parts: bool = false,
     /// The element entered last as it was given, for `styleOver` to read
     /// its `style` and hints again; null once an element is left.
     last_given: ?*const css.Element = null,
@@ -3097,6 +3234,9 @@ pub const Walk = struct {
     own_key: List(OwnCustom) = .{},
     /// The groups it was given back last (1.30).
     lasts: GroupLasts = .{},
+    /// Styles unzoomed (`unzoomedOf`, 1.33), each by the style and the
+    /// zoom it was made of; forgotten as its arena is emptied.
+    unzoomed: [16]Unzoomed = @splat(.{}),
     /// The font hook its styles ask; null for the settings' (1.30: a
     /// helper's asks the caller's task, `FontDesk`).
     font_hook: ?*const css.FontHook = null,
@@ -3144,6 +3284,7 @@ pub const Walk = struct {
         w.matched.deinit(m);
         w.pseudo_matched.deinit(m);
         w.cue_matched.deinit(m);
+        w.cue_sheets.deinit(m);
         w.parts.deinit(m);
         w.stamps.deinit(m);
         w.scope_roots.deinit(m);
@@ -3212,8 +3353,13 @@ pub const Walk = struct {
     fn containersHold(w: *Walk, found: Matched, pseudo: u8) Error!bool {
         const occurrence = &w.cascade.index.occurrences.items()[found.occurrence];
         const rule = &occurrence.sheet.rules.items()[found.rule];
-        const conditions = occurrence.sheet.conditions.items();
-        var at = rule.condition;
+        return w.containersOf(occurrence.sheet, rule.condition, pseudo);
+    }
+
+    /// `containersHold` of the conditions from `first` out of a sheet.
+    fn containersOf(w: *Walk, sheet: *const Sheet, first: u32, pseudo: u8) Error!bool {
+        const conditions = sheet.conditions.items();
+        var at = first;
         while (at != none) : (at = conditions[at].parent) {
             const condition = conditions[at];
             if (condition.kind != .container) continue;
@@ -3253,11 +3399,13 @@ pub const Walk = struct {
                 w.asked_container = true;
                 if (!level.container_laid) return .unknown;
             }
+            // In CSS pixels, its zoom taken off (1.33): Chrome asks a
+            // container of `zoom: 2` and 100 pixels for 100.
             const env = media.Environment{
-                .width = level.container_size[0],
-                .height = level.container_size[1],
+                .width = level.container_size[0] / level.zoom,
+                .height = level.container_size[1] / level.zoom,
                 .vertical = vertical,
-                .font_size = style.font.size,
+                .font_size = style.font.size / level.zoom,
             };
             var probe = StyleProbe{ .walk = w, .level = level };
             return media.evaluateContainer(list, index, &env, probe.hook(), w.memory);
@@ -3282,7 +3430,7 @@ pub const Walk = struct {
                 // An inline-size container's inline axis alone.
                 if (kind == .inline_size and (axis == 0) == vertical) continue;
                 context.query_found[axis] = true;
-                if (level.container_laid) context.query[axis] = level.container_size[axis];
+                if (level.container_laid) context.query[axis] = level.container_size[axis] / level.zoom;
             }
         }
     }
@@ -3525,12 +3673,13 @@ pub const Walk = struct {
         var host: Level = undefined;
         const shadow = w.shadowAt(w.depth - 1);
         const parent: ?*const Level = if (shadow != null and shadow.?.base == w.depth - 1) blk: {
-            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = w.stack.mark() };
+            host = .{ .element = &nobody, .style = shadow.?.host, .customs = shadow.?.customs, .mark = w.stack.mark(), .zoom = shadow.?.host_zoom };
             break :blk &host;
         } else if (w.depth >= 2) &w.levels.items()[w.depth - 2] else null;
         if (shadow == null and w.depth == 1) w.root_style = null;
         const style = try w.styleOf(given, kept, parent, w.matched.items(), 0);
         w.levels.items()[w.depth - 1].style = style;
+        w.levels.items()[w.depth - 1].zoom = zoomOf(kept, if (parent) |p| p.element else null, if (parent) |p| p.zoom else 1, style);
         if (shadow == null and w.depth == 1) w.root_style = style;
         return style;
     }
@@ -3609,6 +3758,7 @@ pub const Walk = struct {
         for (answer.firsts) |found| _ = level.firsts.append(m, found);
         level.answer = answer;
         level.style = answer.style;
+        level.zoom = zoomOf(kept, w.parentAt(d), w.parentZoomAt(d), answer.style);
         level.customs = answer.customs;
         if (w.shadowAt(d) == null and w.depth == 1) w.root_style = answer.style;
         return level;
@@ -3836,6 +3986,8 @@ pub const Walk = struct {
         _ = w.open.pop();
         if (w.scope_level == w.depth) w.scope_level = 0;
         w.depth -= 1;
+        // The sheets attached to its cues (1.33) with it.
+        if (w.cue_sheets.depth > w.depth) w.cue_sheets.clear();
         // One that could not be kept is no sibling the selectors see.
         if (level.element == &nobody) return;
         if (level.slotted) {
@@ -3906,6 +4058,12 @@ pub const Walk = struct {
         s.lost = 0;
         s.tree = tree_of;
         s.host_level = host_level;
+        // The host's effective zoom: the element entered last's, or a
+        // style given for none of the open ones its own `zoom` (1.33).
+        s.host_zoom = 1;
+        if (w.depth > 0 and (host == null or w.levels.items()[w.depth - 1].style == host)) {
+            s.host_zoom = w.levels.items()[w.depth - 1].zoom;
+        } else if (style) |st| s.host_zoom = st.box.zoom;
         w.shadow_depth += 1;
     }
 
@@ -4341,6 +4499,10 @@ pub const Walk = struct {
                 }
             }
         }
+        // A cue's root or node of the element whose cues have a track's
+        // sheets attached (1.33): theirs too.
+        w.cue_parts = false;
+        if (pseudo == cue_code and w.cueSheetsHere()) try w.gatherCueParts();
         // Every key ends in its rule's place, so no two parts that differ
         // compare alike: any sort puts them in the same order. An element's
         // are a few, put in their places one by one; many go through the
@@ -4360,6 +4522,79 @@ pub const Walk = struct {
             var j = i;
             while (j > 0 and part.key.less(parts[j - 1].key)) : (j -= 1) parts[j] = parts[j - 1];
             parts[j] = part;
+        }
+    }
+
+    /// The parts of the rules of the sheets attached to the cues
+    /// (`attachCueSheets`, 1.33) that the cue's root - or `cue_node` -
+    /// matches, as Blink's `MatchVTTRules` sorts them in
+    /// (`SortAndTransferMatchedRules` with `is_vtt_embedded_style`): the
+    /// author's, with the bit a style attribute sets - over the page's
+    /// rules of any layer and specificity, under the page's `!important`
+    /// but for their own -, in the element's own context, in no layer
+    /// (`attribute_layer`, which `revert-layer` passes over to the
+    /// page's), by specificity, then the order of the sheets and their
+    /// rules after every rule of the page's.
+    fn gatherCueParts(w: *Walk) Error!void {
+        const m = w.memory;
+        try w.matchCueSheets(w.cue_node);
+        const tree_of = w.levels.items()[w.depth - 1].tree;
+        const sheets = w.cue_sheets.sheets.items();
+        for (w.cue_sheets.found.items()) |found| {
+            const sheet = sheets[found.sheet];
+            const rule = &sheet.rules.items()[found.rule];
+            const global = w.cascade.index.rule_count + found.order;
+            for ([_]bool{ false, true }) |important| {
+                if (important and !rule.block.important) continue;
+                if (!w.parts.append(m, .{
+                    .key = makeKey(.author, important, true, own_context, null, std.math.maxInt(u32), found.specificity, global),
+                    .declared = &sheet.declared,
+                    .block = rule.block,
+                    .important = important,
+                    .origin = .author,
+                    .layer = attribute_layer,
+                    .rule = global,
+                    .tree = tree_of,
+                })) return error.OutOfMemory;
+                w.cue_parts = true;
+            }
+        }
+    }
+
+    /// The rules of the sheets attached to the cues whose selectors
+    /// match a cue's root - `node` null - or a node of it, into
+    /// `cue_sheets.found`: `::cue()`'s compound asked of the node, and
+    /// what is before `::cue` of an element with no name and in no
+    /// namespace, outside the tree - no root, with no parent, no
+    /// siblings and no children -, as Chrome matches a track's rules
+    /// (measured in Chrome 158 and 159: `video::cue` and `:root::cue`
+    /// match nothing there, `*`, `:not(video)`, `:empty` and
+    /// `:first-child` before `::cue` match). `:has()` matches nothing
+    /// there either.
+    fn matchCueSheets(w: *Walk, node: ?selectors.Target) Error!void {
+        const found = &w.cue_sheets.found;
+        found.clear();
+        const nameless = element.Element{ .name = "", .namespace = "", .html = false, .empty = true };
+        const alone = [_]*const element.Element{&nameless};
+        const no_siblings = [_][]const *const element.Element{&.{}};
+        const t = element.Tree{ .open = &alone, .before = &no_siblings, .quirks = w.cascade.settings.quirks, .document_lang = w.cascade.settings.language };
+        const context = selectors.MatchContext{ .pseudo = .{ .element = .cue }, .cue = node };
+        const sheets = w.cue_sheets.sheets.items();
+        for (w.cue_sheets.entries.items()) |entry| {
+            const sheet = sheets[entry.sheet];
+            const rule = &sheet.rules.items()[entry.rule];
+            if (!selectors.matchesSelector(rule.selectors, entry.complex, &t, .{ .depth = 0 }, context)) continue;
+            // Another selector of the rule matched: the entries of a
+            // rule are filed one after another.
+            if (found.len > 0) {
+                const last = &found.items()[found.len - 1];
+                if (last.order == entry.order) {
+                    last.specificity = @max(last.specificity, entry.specificity);
+                    continue;
+                }
+            }
+            if (entry.container and !try w.containersOf(sheet, rule.condition, cue_code)) continue;
+            if (!found.append(w.memory, .{ .sheet = entry.sheet, .rule = entry.rule, .order = entry.order, .specificity = entry.specificity })) return error.OutOfMemory;
         }
     }
 
@@ -4509,6 +4744,34 @@ pub const Walk = struct {
         return null;
     }
 
+    /// The element the open element at `d` inherits from: the one
+    /// above it; none for a shadow tree's top or the root.
+    fn parentAt(w: *Walk, d: usize) ?*const element.Element {
+        if (w.shadowAt(d)) |sh| if (sh.base == d) return null;
+        return if (d > 0) w.levels.items()[d - 1].element else null;
+    }
+
+    /// The effective zoom of the parent of the open element at `d`: the
+    /// level above it, or its shadow tree's host (1.33).
+    fn parentZoomAt(w: *Walk, d: usize) f64 {
+        if (w.shadowAt(d)) |sh| if (sh.base == d) return sh.host_zoom;
+        return if (d > 0) w.levels.items()[d - 1].zoom else 1;
+    }
+
+    /// `style` unzoomed - its lengths divided by `zoom`, its effective
+    /// zoom - in the walk's arena: what a child inherits and works its
+    /// values out against (`computed.Context.parent_zoom`, 1.33). Made
+    /// once for a style and a zoom while it is kept (`unzoomed`).
+    fn unzoomedOf(w: *Walk, style: *const css.Style, zoom: f64) Error!*const css.Style {
+        const h = (@intFromPtr(style) >> 4) ^ @as(usize, @truncate(@as(u64, @bitCast(zoom)) >> 32));
+        const slot = &w.unzoomed[h % w.unzoomed.len];
+        if (slot.style == style and slot.zoom == zoom) if (slot.copy) |copy| return copy;
+        const context = computed.Context{ .memory = w.arena.memory(), .kept = &w.cascade.kept };
+        const copy = try zoom_module.scaledStyle(&context, style, 1 / zoom);
+        slot.* = .{ .style = style, .zoom = zoom, .copy = copy };
+        return copy;
+    }
+
     fn styleOf(w: *Walk, given: ?*const css.Element, kept: *const element.Element, parent: ?*const Level, matched: []const Matched, pseudo: u8) Error!?*const css.Style {
         w.asked_container = false;
         try w.gatherParts(given, matched, pseudo);
@@ -4535,6 +4798,8 @@ pub const Walk = struct {
             .fonts = &w.cascade.font_rules,
             .mathml = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.mathml_namespace),
             .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
+            .parent_zoom = if (parent) |p| p.zoom else 1,
+            .zoom_ignored = inSvg(kept, if (parent) |p| p.element else null),
         };
         if (pseudo == 0) {
             const e = w.open.items()[w.depth - 1];
@@ -4549,7 +4814,7 @@ pub const Walk = struct {
         // The style worked out before from the same declarations and the
         // same of everything else it is worked out of: that one.
         var share: ?ShareKey = null;
-        if (w.cascade.shortcuts and mayShare(given, pseudo)) {
+        if (w.cascade.shortcuts and mayShare(given, pseudo) and !w.cue_parts) {
             share = shareKeyOf(&context, parent_customs, pseudo, w.asked_container);
             if (w.cascade.shared.find(&share.?, w.parts.items())) |hit| {
                 if (own_level) w.levels.items()[w.depth - 1].customs = hit.customs;
@@ -4560,6 +4825,11 @@ pub const Walk = struct {
         // is not shared, as the font may be another once it is loaded.
         var hook = HookProbe{ .real = w.fontHook() };
         if (share != null and context.font_hook != null) context.font_hook = &hook.hook;
+        // What it inherits and works its values out against unzoomed
+        // (1.33): the parent's lengths divided by its effective zoom.
+        if (context.parent_zoom != 1) if (parent_style) |ps| {
+            context.parent = try w.unzoomedOf(ps, context.parent_zoom);
+        };
         var b = computed.Builder.init(&context);
         var customs: *const CustomMap = parent_customs;
         const style = try w.workOut(given, parent_customs, own_level, pseudo, &b, &customs);
@@ -4592,6 +4862,8 @@ pub const Walk = struct {
             // line height and the units of the rest are worked out.
             if (property == properties.id("font-size")) b.settleFontSize();
         }
+        // Its effective zoom, `zoom` inherited or initial too (1.33).
+        b.settleZoom();
         // The registered properties the element declares computed as
         // their syntaxes say, now that its font and colour are known, and
         // those that name them put together again: what the rest of its
@@ -4612,6 +4884,9 @@ pub const Walk = struct {
         // Its animations and transitions at its time (1.17).
         if (pseudo == 0) if (given) |g| try w.animate(b, g, customs.*);
         try b.finish();
+        // Its lengths zoomed, as the layout takes them (1.33).
+        b.settleZoom();
+        try zoom_module.zoomBuilder(b);
         // A size container's size asked by a rule's condition.
         if (w.asked_container) b.containment.queried = true;
         if (pseudo == before_code or pseudo == after_code) {
@@ -4749,9 +5024,23 @@ pub const Walk = struct {
         work.* = b.*;
         try work.finish();
         var animated = Allowed.initEmpty();
-        // The transitions whose end is still the value.
+        // The transitions whose end is still the value: held against the
+        // values zoomed, as the styles they were taken from keep them
+        // (1.33).
+        var zoomed: ?*computed.Builder = null;
+        defer if (zoomed) |z| m.destroy(computed.Builder, z);
+        if (transitioning) {
+            work.settleZoom();
+            if (work.zoom != 1) {
+                const z = m.create(computed.Builder) orelse return error.OutOfMemory;
+                z.* = work.*;
+                zoomed = z;
+                try zoom_module.zoomBuilder(z);
+            }
+        }
         if (set) |s| for (s.list.items()) |t| {
-            t.applied = if (interpolate.valueOf(work, t.property)) |v| interpolate.same(t.property, v, t.to.value()) else false;
+            const seen = zoomed orelse work;
+            t.applied = if (interpolate.valueOf(seen, t.property)) |v| interpolate.same(t.property, v, t.to.value()) else false;
         };
         // The tree of the declaration that names them: its `@keyframes`
         // (row 19).
@@ -4771,6 +5060,8 @@ pub const Walk = struct {
             if (!t.applied) continue;
             const p = transitions.progressOf(t, given.time) orelse continue;
             _ = try interpolate.mix(work, t.property, t.from.value(), t.to.value(), p, true);
+            // Mixed of zoomed values: unzoomed, as the rest is (1.33).
+            if (zoomed != null) try zoom_module.scaleProperty(work, t.property, 1 / work.zoom);
             animated.set(t.property);
         };
         var it = animated.iterator(.{});
@@ -5347,7 +5638,9 @@ pub const Walk = struct {
         if (w.depth == 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering) return null;
         const level = &w.levels.items()[w.depth - 1];
         const code: u8 = @intCast(@intFromEnum(pseudo) + 1);
-        if (level.answer) |a| if (w.last_given != null and a.knows(code)) {
+        // A cue's root with a track's sheets attached (1.33) is styled
+        // here: what was styled ahead knew none.
+        if (level.answer) |a| if (w.last_given != null and a.knows(code) and !(code == cue_code and w.cueSheetsHere())) {
             const answered = a.pseudoOf(code);
             if (!w.cascade.ahead.check) return answered;
             const fresh = try w.pseudoMatched(level, pseudo, code);
@@ -5366,7 +5659,7 @@ pub const Walk = struct {
         }
         if (!any and (pseudo == .before or pseudo == .after)) return null;
         // Its parent is its element.
-        const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark };
+        const as_parent = Level{ .element = level.element, .style = level.style, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
         return w.styleOf(null, level.element, &as_parent, w.pseudo_matched.items(), code);
     }
 
@@ -5391,6 +5684,7 @@ pub const Walk = struct {
         // A pseudo-element over the element's own style: as it was styled
         // ahead.
         if (last.answer) |a| if (w.last_given != null and up == 0 and parent == last.style) if (pseudo) |which| {
+            if (which == .cue and w.cueSheetsHere()) return w.overMatched(last, pseudo, up, parent);
             if (a.over(which)) |answered| {
                 if (!w.cascade.ahead.check) return answered;
                 const fresh = try w.overMatched(last, pseudo, up, parent);
@@ -5428,8 +5722,65 @@ pub const Walk = struct {
         const pass = Pass{ .page = level.tree, .cue = .{ .tree = &cue_tree, .place = .{ .depth = 0 } } };
         try w.matchFiled(&w.cascade.index.every, own, place, pass);
         if (w.cascade.index.filedOf(level.tree)) |filed| try w.matchFiled(filed, own, place, pass);
-        const over = Level{ .element = level.element, .style = parent, .customs = level.customs, .mark = level.mark };
+        const over = Level{ .element = level.element, .style = parent, .customs = level.customs, .mark = level.mark, .zoom = level.zoom };
+        // The rules of a track's sheets attached (1.33) asked of it too.
+        w.cue_node = pass.cue;
+        defer w.cue_node = null;
         return w.styleOf(null, level.element, &over, w.pseudo_matched.items(), cue_code);
+    }
+
+    /// The sheets of a WebVTT track - its file's `STYLE` blocks -
+    /// attached to the cues of the element entered last (1.33,
+    /// `AttachCueSheets`) until it is left or this is called again;
+    /// those attached before let go. Their rules whose subject is `::cue`
+    /// or `::cue()` are filed, in the order of the sheets and of their
+    /// rules: every `@layer` of theirs passed over - their rules are in
+    /// none -, those under `@media` that does not hold, `@scope` or
+    /// `@starting-style` left out, those under `@container` asked of each
+    /// cue; their `@import`s, `@font-face`, `@property` and `@keyframes`
+    /// not read. A sheet's own origin and tree are not read: they are
+    /// the page's, in the element's tree. False with no element entered,
+    /// in a walk that looks ahead or gathers, and without the memory -
+    /// none attached then.
+    pub fn attachCueSheets(w: *Walk, sheets: []const *const Sheet) Error!bool {
+        w.cue_sheets.clear();
+        if (w.depth == 0 or w.lost > 0 or w.cascade.settings.mark_walk or w.cascade.ahead.gathering) return false;
+        const m = w.memory;
+        const cues = &w.cue_sheets;
+        errdefer cues.clear();
+        var order: u32 = 0;
+        for (sheets, 0..) |sheet, s| {
+            defer order += @intCast(sheet.rules.len);
+            if (!cues.sheets.append(m, sheet)) return error.OutOfMemory;
+            if (sheet.queries) |q| if (!try w.cascade.mediaHolds(q)) continue;
+            for (sheet.rules.items(), 0..) |*rule, r| {
+                if (rule.scope != none) continue;
+                if (!try w.cascade.cueConditionsHold(sheet, rule.condition)) continue;
+                const container = sheetUnder(sheet, rule.condition, .container);
+                const list = rule.selectors;
+                for (list.items(), 0..) |*complex, i| {
+                    if (complex.invalid) continue;
+                    const subject = selectors.subjectOf(list, complex);
+                    if (subject.reach != .element or pseudoCode(subject.pseudo) != cue_code) continue;
+                    if (!cues.entries.append(m, .{
+                        .sheet = @intCast(s),
+                        .rule = @intCast(r),
+                        .complex = @intCast(i),
+                        .specificity = complex.specificity,
+                        .order = order + @as(u32, @intCast(r)),
+                        .container = container,
+                    })) return error.OutOfMemory;
+                }
+            }
+        }
+        cues.depth = w.depth;
+        return true;
+    }
+
+    /// Whether a track's sheets are attached to the cues of the element
+    /// entered last, and nothing is open inside it.
+    fn cueSheetsHere(w: *const Walk) bool {
+        return w.depth > 0 and w.cue_sheets.depth == w.depth;
     }
 
     /// `styleOver` worked out from the rules.
@@ -5459,14 +5810,14 @@ pub const Walk = struct {
                 w.levels.items()[w.depth - 2].customs
             else
                 &empty_customs;
-            const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark };
+            const over = Level{ .element = last.element, .style = parent, .customs = customs, .mark = last.mark, .zoom = w.parentZoomAt(w.depth - 1) };
             return w.styleOf(given, last.element, &over, w.matched.items(), 0);
         };
         // A cue's root (1.31) as `::before` and `::after`: over the box
         // its cues are laid out in.
         if (which == .before or which == .after or which == .cue) {
             if (up != 0) return null;
-            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark, .zoom = last.zoom };
             return w.styleOf(null, last.element, &over, w.pseudo_matched.items(), @intCast(@intFromEnum(which) + 1));
         }
         // The highlights: what is marked, and a fragment's text found
@@ -5479,7 +5830,7 @@ pub const Walk = struct {
                 if (found.pseudo == code) named = true;
             }
             if (!named) return null;
-            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark };
+            const over = Level{ .element = last.element, .style = parent, .customs = last.customs, .mark = last.mark, .zoom = last.zoom };
             return w.styleOf(null, last.element, &over, w.pseudo_matched.items(), code);
         }
         if (which != .first_line and which != .first_letter) return null;
@@ -5492,7 +5843,7 @@ pub const Walk = struct {
         if (!any) return null;
         // It is inside the element entered last, whose custom
         // properties it sees.
-        const over = Level{ .element = level.element, .style = parent, .customs = last.customs, .mark = last.mark };
+        const over = Level{ .element = level.element, .style = parent, .customs = last.customs, .mark = last.mark, .zoom = last.zoom };
         return w.styleOf(null, level.element, &over, level.firsts.items(), code);
     }
 };
@@ -5923,7 +6274,8 @@ const Answer = struct {
     fn over(a: *const Answer, which: css.Pseudo) ??*const css.Style {
         const code: u8 = @intCast(@intFromEnum(which) + 1);
         switch (which) {
-            .before, .after => {},
+            // A cue's root is always a style, as `stylePseudo` has it.
+            .before, .after, .cue => {},
             .selection, .target_text, .first_line, .first_letter => if (a.named & bit(code) == 0) return @as(?*const css.Style, null),
             else => return @as(?*const css.Style, null),
         }
@@ -6334,5 +6686,7 @@ test {
     _ = @import("tests/shared_styles.zig");
     _ = @import("tests/styled_ahead.zig");
     _ = @import("tests/cues.zig");
+    _ = @import("tests/cue_sheets.zig");
     _ = @import("tests/internal_center.zig");
+    _ = @import("tests/zoom.zig");
 }

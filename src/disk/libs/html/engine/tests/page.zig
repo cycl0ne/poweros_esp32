@@ -62,6 +62,7 @@ pub const HostStyler = struct {
         .startTransitions = startTransitions,
         .freeTransitions = freeTransitions,
         .styleCue = styleCue,
+        .attachCueSheets = attachCueSheets,
     };
 
     fn cascadeOf(c: *css.Cascade) *css_module.cascade.Cascade {
@@ -142,6 +143,10 @@ pub const HostStyler = struct {
     }
     fn styleCue(_: *anyopaque, c: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
         return cascadeOf(c).styleCue(node, parent) catch null;
+    }
+    fn attachCueSheets(_: *anyopaque, c: *css.Cascade, sheets: []const *css.Sheet) bool {
+        const list: [*]const *const css_module.sheet.Sheet = @ptrCast(sheets.ptr);
+        return cascadeOf(c).attachCueSheets(list[0..sheets.len]) catch false;
     }
     fn leave(_: *anyopaque, c: *css.Cascade) void {
         cascadeOf(c).leave();
@@ -1750,9 +1755,10 @@ test "backgrounds' pictures: sized, placed and repeated as their properties say,
         if (item.kind == .rect and item.colour == 0xFFFF0000) red = item.x == 0 and item.y == 0 and item.width == u(220) and item.height == u(120);
     }
     try testing.expect(red);
-    // Half the content box across, the height by its ratio; across only,
-    // within the content box.
-    try expectTiles(tiles[1], "wide.png", .{ u(10), u(130), u(200), u(100) }, .{ u(10), u(130), u(100), 4266, u(100), 0 });
+    // Half the content box across, the height by its ratio - drawn once
+    // down, so to whole pixels, 67 for 66.7, as Chrome 159 draws it
+    // (since 1.62); across only, within the content box.
+    try expectTiles(tiles[1], "wide.png", .{ u(10), u(130), u(200), u(100) }, .{ u(10), u(130), u(100), u(67), u(100), 0 });
     // The bottom layer first: two copies spaced to fill 312 pixels, one
     // down where two do not fit; then the top one.
     try expectTiles(tiles[2], "wide.png", .{ 0, u(240), u(320), u(120) }, .{ u(4), u(244), u(120), u(80), u(192), 0 });
@@ -1761,10 +1767,11 @@ test "backgrounds' pictures: sized, placed and repeated as their properties say,
     try expectTiles(tiles[4], "square.png", .{ 0, u(360), u(220), u(120) }, .{ u(4), u(364), 13568 / 7, u(28), 13568 / 7, u(28) });
     // Contained: as high as the room, centred across.
     try expectTiles(tiles[5], "wide.png", .{ 0, u(480), u(220), u(120) }, .{ u(26), u(484), u(168), u(112), 0, 0 });
-    // Covering: as wide as the room, centred down - at a whole pixel, as
-    // Blink snaps a picture drawn once.
+    // Covering: as wide as the room, centred down - at whole pixels, as
+    // Blink snaps a picture drawn once: 589.3 to 730.7 drawn from 589 to
+    // 731 (since 1.62).
     try testing.expectEqual(@as(i32, u(212)), tiles[6].tile.width);
-    try testing.expectEqual(@as(i32, 9045), tiles[6].tile.height);
+    try testing.expectEqual(@as(i32, u(142)), tiles[6].tile.height);
     try testing.expectEqual(@as(i32, u(589)), tiles[6].tile.y);
     // A layer 0 across is not drawn; one placed in the padding box drawn
     // within the content box.

@@ -53,6 +53,7 @@ pub const LVO = struct {
     pub const GatherElement = libraries.lvo(39);
     pub const StyleAheadTagList = libraries.lvo(40);
     pub const StyleCue = libraries.lvo(41);
+    pub const AttachCueSheets = libraries.lvo(42);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -96,6 +97,7 @@ pub const Fn = struct {
     pub const GatherElement = *const fn (*CSSBase, *css.Cascade, *const css.Element) callconv(.c) bool;
     pub const StyleAheadTagList = *const fn (*CSSBase, *css.Cascade, ?[*]const utility.TagItem) callconv(.c) u32;
     pub const StyleCue = *const fn (*CSSBase, *css.Cascade, *const css.Element, *const css.Style) callconv(.c) ?*const css.Style;
+    pub const AttachCueSheets = *const fn (*CSSBase, *css.Cascade, ?[*]const *css.Sheet, u32) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -294,5 +296,10 @@ pub const CSSBase = opaque {
     /// A node of a WebVTT cue of the media element entered last (`c`, `i`, `b`, `u`, `v`, `lang`, `ruby`, `rt`: its classes, the cue's identifier as `id`, `voice`, `lang`, `past`/`future` in its state) styled by the `::cue()` rules whose compound matches it and whose part before `::cue` matches the element, over `parent` - the cue's root (`StyleOver` with `CSSPE_CUE`) or the node it is in; null without the memory.
     pub fn StyleCue(self: *CSSBase, cascade: *css.Cascade, node: *const css.Element, parent: *const css.Style) ?*const css.Style {
         return libraries.call(self, LVO.StyleCue, Fn.StyleCue, .{ cascade, node, parent });
+    }
+
+    /// The sheets of a WebVTT track - its file's STYLE blocks - attached to the cues of the element entered last until it is left or this is called again: StyleCue, and StylePseudo and StyleOver with CSSPE_CUE, cascade their rules where a style attribute's declarations stand - over the page's of any layer and specificity, under the page's `!important` but for their own; none (`count` 0) attaches none. False without the memory, with no element entered, and in a walk that looks ahead or gathers.
+    pub fn AttachCueSheets(self: *CSSBase, cascade: *css.Cascade, sheets: ?[*]const *css.Sheet, count: u32) bool {
+        return libraries.call(self, LVO.AttachCueSheets, Fn.AttachCueSheets, .{ cascade, sheets, count });
     }
 };

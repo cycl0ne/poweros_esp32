@@ -330,7 +330,352 @@ pub const Group = struct {
     /// (`backdrop`): on a page that does either (`Store.backdrops`), a
     /// layer of its own (`drawnBare`).
     isolates: bool = false,
+    /// The scale its layer is drawn at (since html.library 1.62): what it
+    /// holds drawn that much larger - its text in its fonts at that size,
+    /// its edges where they fall then -, and the layer laid down through
+    /// its transform made that much smaller, so that what a transform
+    /// scales up is as sharp as Chrome draws it. Of the page, from the
+    /// groups it is in (`rasterOf`); set as the page is painted
+    /// (`paint.rasterScales`), 1 for one drawn at the page's own.
+    raster: f32 = 1,
+    /// Its layer is drawn at the page's scale and on the page's pixels,
+    /// whatever its transform (since 1.62): it holds what cannot be drawn
+    /// at another (`paint.rasterScales`).
+    fixed: bool = false,
 };
+
+/// The most and the least a group's layer is drawn scaled by
+/// (`Group.raster`): past them, the layer is scaled when it is laid down.
+pub const most_raster: f32 = 16;
+pub const least_raster: f32 = 1.0 / 16.0;
+
+/// The scale a group's layer is drawn at (`Group.raster`) where what it
+/// is in is drawn at `parent`'s: what its transform does to a pixel
+/// across and down - the lengths of its matrix's columns, as cc's
+/// `gfx::TryComputeTransform2dScaleComponents` has them - times
+/// `parent`'s. Chrome draws a box that is not composited - a 2D
+/// transform alone does not make one - through its transform, every
+/// edge and every text where it lands, as large as it lands. One that
+/// scales alike across and down - a turn with it - is drawn that much
+/// larger or smaller: as sharp as Chrome draws it. One that scales more
+/// one way than the other (`rotateX()` flattened, a skew) is drawn at
+/// the smaller, but never smaller than the page's pixel, so that the
+/// layer laid down through its transform is made larger no way it need
+/// not be and the edges it keeps on rows and columns stay sharp (cc
+/// draws a composited layer at the larger of the two,
+/// `LayerImpl::GetIdealContentsScale`, at most five times the smaller).
+/// Within `least_raster` and `most_raster`; a transform that scales by
+/// nothing is drawn as what it is in is. A plane seen with depth
+/// (`Group.seen`) that is seen as large everywhere - `perspective()`
+/// with `translateZ()` alone - is drawn as the 2D transform it is seen
+/// through (`seenFlat`); one seen larger nearer the eye is drawn at the
+/// page's (`scalesWithin`).
+pub fn rasterOf(parent: f32, g: Group) f32 {
+    const m = if (g.seen) |p| seenFlat(p) orelse return 1 else g.matrix orelse return parent;
+    const across = std.math.hypot(m.a, m.b);
+    const down = std.math.hypot(m.c, m.d);
+    const lower = @min(across, down);
+    if (!(lower > 0) or !std.math.isFinite(across) or !std.math.isFinite(down)) return parent;
+    const higher = @max(across, down);
+    const alike = higher - lower <= higher * (1.0 / 1024.0);
+    const s = std.math.clamp(parent * lower, if (alike) least_raster else 1, most_raster);
+    // A turn, or what rounds to none.
+    return if (@abs(s - 1) < 1.0 / 1024.0) 1 else s;
+}
+
+/// The 2D transform a plane seen with depth is seen through where it is
+/// seen as large everywhere - its W the same at every point, in front
+/// of the eye -; null where it is not.
+fn seenFlat(p: vector.Projective) ?vector.Matrix {
+    if (p.m[6] != 0 or p.m[7] != 0 or !(p.m[8] > 0)) return null;
+    const k = 1 / p.m[8];
+    return .{ .a = p.m[0] * k, .b = p.m[3] * k, .c = p.m[1] * k, .d = p.m[4] * k, .e = p.m[2] * k, .f = p.m[5] * k };
+}
+
+/// Whether a group may be drawn at a scale (`Group.raster`), and laid on
+/// a layer drawn at one: not a box of a 3D rendering context, laid down
+/// plane by plane, nor a plane seen larger nearer the eye; not one that
+/// reads what is under it (`backdrop-filter`), runs an SVG `<filter>`,
+/// or moves apart. (cc draws a plane seen with depth at the larger side
+/// of what its transform makes of a pixel at its corner, rounded -
+/// `ComputeApproximateMaxScale` -, its layer no larger than so many
+/// tiles; a layer of ours holds all its plane may show, which may be
+/// far more, and is drawn at the page's.)
+pub fn scalesWithin(store: *const Store, g: Group) bool {
+    if (g.space != 0 or g.moving or g.backdrop[1] > 0) return false;
+    if (g.seen) |p| if (seenFlat(p) == null) return false;
+    for (store.filtersOf(g)) |f| {
+        if (f.kind == .url) return false;
+    }
+    return true;
+}
+
+/// Where a page's pixels are drawn on a layer drawn at a scale
+/// (`Group.raster`, since html.library 1.62): the page's pixel `a` -
+/// its group's corner - at the layer's (`b`), every pixel `r` of the
+/// layer's.
+pub const Zoom = struct {
+    r: f32,
+    a: [2]i32,
+    b: [2]f32,
+
+    /// Where the page's `p` along `axis` (0 across, 1 down), in pixels,
+    /// is on the layer.
+    pub fn at(z: Zoom, axis: u1, p: f32) f32 {
+        return z.r * (p - @as(f32, @floatFromInt(z.a[axis]))) + z.b[axis];
+    }
+
+    /// The same, of a place in 64ths, in 64ths: saturated.
+    pub fn at64(z: Zoom, axis: u1, p: i32) i32 {
+        const v = @as(f64, z.r) * (@as(f64, @floatFromInt(p)) - @as(f64, @floatFromInt(z.a[axis])) * 64) + @as(f64, z.b[axis]) * 64;
+        return saturated(v);
+    }
+
+    /// A length in 64ths, as long on the layer.
+    pub fn len64(z: Zoom, v: i32) i32 {
+        return saturated(@as(f64, z.r) * @as(f64, @floatFromInt(v)));
+    }
+
+    /// The page's whole pixel `p` along `axis` on the layer, rounded to
+    /// its nearest.
+    pub fn whole(z: Zoom, axis: u1, p: i32) i32 {
+        return saturated(@round(@as(f64, z.at(axis, @floatFromInt(p)))));
+    }
+
+    fn saturated(v: f64) i32 {
+        const big: f64 = @floatFromInt(std.math.maxInt(i32));
+        return @intFromFloat(std.math.clamp(@round(v), -big, big));
+    }
+};
+
+/// Where a group whose corner is the page's pixel (`left`, `top`) lands
+/// on what it is drawn in - `zoom` its, or the page's corner at (`ox`,
+/// `oy`) -: its corner there, in whole pixels, and what moves it on past
+/// them and scales it as that is drawn, before its own transform; none
+/// where it is drawn as it is (since 1.62).
+pub const Seat = struct { corner: [2]i32, pre: ?vector.Matrix };
+
+pub fn seatOf(zoom: ?Zoom, ox: i32, oy: i32, left: i32, top: i32) Seat {
+    const z = zoom orelse return .{ .corner = .{ ox + left, oy + top }, .pre = null };
+    const tx = z.at(0, @floatFromInt(left));
+    const ty = z.at(1, @floatFromInt(top));
+    const big: f32 = 1 << 24;
+    const cx = std.math.clamp(@floor(tx), -big, big);
+    const cy = std.math.clamp(@floor(ty), -big, big);
+    return .{ .corner = .{ @intFromFloat(cx), @intFromFloat(cy) }, .pre = vector.Matrix.translate(tx - cx, ty - cy).then(vector.Matrix.scale(z.r, z.r)) };
+}
+
+/// A group as it is laid where `seatOf` put it: its transform after
+/// `pre`.
+pub fn laidOf(g: Group, pre: ?vector.Matrix) Group {
+    const p = pre orelse return g;
+    var out = g;
+    if (g.seen) |seen| {
+        out.seen = vector.Projective.fromMatrix(p).then(seen);
+        return out;
+    }
+    out.matrix = if (g.matrix) |m| p.then(m) else p;
+    return out;
+}
+
+/// A group's layer: drawn `r` times its pixels (`Group.raster`), its
+/// pixel `u` at the layer's `r * u + phase` from the group's corner -
+/// the fraction that puts what it holds on the pixels it lands on, where
+/// its transform moves it by whole pixels then -, `span` of it held, in
+/// the layer's pixels from the group's corner (since 1.62).
+pub const Plan = struct {
+    r: f32,
+    phase: [2]f32,
+    span: Span,
+
+    pub fn pixels(p: Plan) u64 {
+        return @as(u64, @intCast(p.span[2] - p.span[0])) * @as(u64, @intCast(p.span[3] - p.span[1]));
+    }
+
+    /// Drawn at a scale or a fraction along: what it holds is drawn
+    /// through a `Zoom`.
+    pub fn zoomed(p: Plan) bool {
+        return p.r != 1 or p.phase[0] != 0 or p.phase[1] != 0;
+    }
+
+    /// Its pen (0, 0), in the group's pixels.
+    pub fn at(p: Plan) [2]f32 {
+        return .{ (@as(f32, @floatFromInt(p.span[0])) - p.phase[0]) / p.r, (@as(f32, @floatFromInt(p.span[1])) - p.phase[1]) / p.r };
+    }
+
+    /// The page's pixels its layer holds, the group's corner at the
+    /// page's (`left`, `top`): what is drawn there.
+    pub fn cullOf(p: Plan, left: i32, top: i32) Span {
+        const big: f32 = 1 << 24;
+        const x0 = (@as(f32, @floatFromInt(p.span[0])) - p.phase[0]) / p.r;
+        const y0 = (@as(f32, @floatFromInt(p.span[1])) - p.phase[1]) / p.r;
+        const x1 = (@as(f32, @floatFromInt(p.span[2])) - p.phase[0]) / p.r;
+        const y1 = (@as(f32, @floatFromInt(p.span[3])) - p.phase[1]) / p.r;
+        return .{
+            left +| @as(i32, @intFromFloat(std.math.clamp(@floor(x0), -big, big))),
+            top +| @as(i32, @intFromFloat(std.math.clamp(@floor(y0), -big, big))),
+            left +| @as(i32, @intFromFloat(std.math.clamp(@ceil(x1), -big, big))),
+            top +| @as(i32, @intFromFloat(std.math.clamp(@ceil(y1), -big, big))),
+        };
+    }
+};
+
+/// How far past a whole pixel `v` is - none within a 256th of one, as
+/// `laidWhole` takes it.
+fn fractionOf(v: f32) f32 {
+    if (@abs(v - @round(v)) <= 1.0 / 256.0) return 0;
+    return v - @floor(v);
+}
+
+/// The layer of group `g` - as it is laid (`laidOf`) - drawn at
+/// `raster`, to hold its pixels `source`: the fraction along that lands
+/// what it holds on whole pixels where its transform moves and scales
+/// it as the layer is drawn and by no more - the axes it does not turn,
+/// each scaled by `raster` -, none along another.
+pub fn planOf(g: Group, raster: f32, source: Span, fixed: bool) Plan {
+    const m = g.matrix orelse vector.Matrix{};
+    const near = 1.0 / 4096.0;
+    const straight = !fixed and @abs(m.b) < near and @abs(m.c) < near;
+    var phase = [2]f32{ 0, 0 };
+    if (straight and @abs(m.a - raster) < near * raster) phase[0] = fractionOf(m.e);
+    if (straight and @abs(m.d - raster) < near * raster) phase[1] = fractionOf(m.f);
+    const big: f32 = 1 << 24;
+    var span: Span = undefined;
+    for (0..4) |i| {
+        const v = raster * @as(f32, @floatFromInt(source[i])) + phase[i % 2];
+        const edge = if (i < 2) @floor(v) else @ceil(v);
+        span[i] = @intFromFloat(std.math.clamp(edge, -big, big));
+    }
+    if (span[2] <= span[0]) span[2] = span[0] + 1;
+    if (span[3] <= span[1]) span[3] = span[1] + 1;
+    return .{ .r = raster, .phase = phase, .span = span };
+}
+
+/// A run of whole pixels along an edge of a box drawn on a layer at a
+/// scale (`DrawPage`'s `coverRect`), and how much of each it holds.
+pub const Strip = struct { from: i32, to: i32, cover: f32 };
+
+/// The pixels from `lo` to `hi` - fractions of them - in at most three
+/// strips: the first pixel's part, those held whole, the last's part.
+pub fn strips(lo: f32, hi: f32, out: *[3]Strip) usize {
+    const near = 1.0 / 128.0;
+    var a = @floor(lo);
+    if (lo - a > 1 - near) a += 1;
+    var b = @ceil(hi);
+    if (b - hi > 1 - near) b -= 1;
+    const first: i32 = @intFromFloat(a);
+    const last: i32 = @intFromFloat(b);
+    if (last - first <= 1) {
+        out[0] = .{ .from = first, .to = first + 1, .cover = @min(hi - lo, 1) };
+        return 1;
+    }
+    var n: usize = 0;
+    var from = first;
+    var to = last;
+    const head = (a + 1) - lo;
+    if (head < 1 - near) {
+        out[n] = .{ .from = first, .to = first + 1, .cover = head };
+        n += 1;
+        from += 1;
+    }
+    const tail = hi - (b - 1);
+    var tail_strip: ?Strip = null;
+    if (tail < 1 - near) {
+        tail_strip = .{ .from = last - 1, .to = last, .cover = tail };
+        to -= 1;
+    }
+    if (to > from) {
+        out[n] = .{ .from = from, .to = to, .cover = 1 };
+        n += 1;
+    }
+    if (tail_strip) |t| {
+        out[n] = t;
+        n += 1;
+    }
+    return n;
+}
+
+/// `vb` - vector.library's calls by their names - drawing all it draws
+/// `r` times as large: each matrix it is given scaled after, a blur's
+/// deviation with it. What an item of the page draws on a layer drawn at
+/// a scale (`Group.raster`, since html.library 1.62).
+pub fn Zoomed(comptime VB: type) type {
+    return struct {
+        vb: VB,
+        r: f32,
+
+        const Z = @This();
+
+        fn scaled(z: Z, matrix: ?*const vector.Matrix) vector.Matrix {
+            const s = vector.Matrix.scale(z.r, z.r);
+            return if (matrix) |m| s.then(m.*) else s;
+        }
+
+        pub fn FillPath(z: Z, canvas: *vector.Canvas, path: *vector.Path, matrix: ?*const vector.Matrix, paint: *const vector.Paint, rule: u32) i32 {
+            const m = z.scaled(matrix);
+            return z.vb.FillPath(canvas, path, &m, paint, rule);
+        }
+        pub fn StrokePath(z: Z, canvas: *vector.Canvas, path: *vector.Path, matrix: ?*const vector.Matrix, paint: *const vector.Paint, stroke: *const vector.Stroke) i32 {
+            const m = z.scaled(matrix);
+            return z.vb.StrokePath(canvas, path, &m, paint, stroke);
+        }
+        pub fn PushClip(z: Z, canvas: *vector.Canvas, path: *vector.Path, matrix: ?*const vector.Matrix, rule: u32) i32 {
+            const m = z.scaled(matrix);
+            return z.vb.PushClip(canvas, path, &m, rule);
+        }
+        pub fn BlurLayer(z: Z, canvas: *vector.Canvas, deviation_x: f32, deviation_y: f32) i32 {
+            return z.vb.BlurLayer(canvas, deviation_x * z.r, deviation_y * z.r);
+        }
+        pub fn PopClip(z: Z, canvas: *vector.Canvas) void {
+            z.vb.PopClip(canvas);
+        }
+        pub fn PushLayer(z: Z, canvas: *vector.Canvas, opacity: f32) i32 {
+            return z.vb.PushLayer(canvas, opacity);
+        }
+        pub fn PushBlendLayer(z: Z, canvas: *vector.Canvas, opacity: f32, mode: u32) i32 {
+            return z.vb.PushBlendLayer(canvas, opacity, mode);
+        }
+        pub fn PopLayer(z: Z, canvas: *vector.Canvas) void {
+            z.vb.PopLayer(canvas);
+        }
+        pub fn BeginMask(z: Z, canvas: *vector.Canvas) i32 {
+            return z.vb.BeginMask(canvas);
+        }
+        pub fn EndMask(z: Z, canvas: *vector.Canvas, kind: u32) i32 {
+            return z.vb.EndMask(canvas, kind);
+        }
+        pub fn FilterLayer(z: Z, canvas: *vector.Canvas, primitives: [*]const vector.FilterPrimitive, count: u32, region: *const vector.Rect) i32 {
+            return z.vb.FilterLayer(canvas, primitives, count, region);
+        }
+        pub fn ClearPath(z: Z, path: *vector.Path) void {
+            z.vb.ClearPath(path);
+        }
+        pub fn MoveTo(z: Z, path: *vector.Path, x: f32, y: f32) void {
+            z.vb.MoveTo(path, x, y);
+        }
+        pub fn LineTo(z: Z, path: *vector.Path, x: f32, y: f32) void {
+            z.vb.LineTo(path, x, y);
+        }
+        pub fn QuadTo(z: Z, path: *vector.Path, x1: f32, y1: f32, x: f32, y: f32) void {
+            z.vb.QuadTo(path, x1, y1, x, y);
+        }
+        pub fn CubicTo(z: Z, path: *vector.Path, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) void {
+            z.vb.CubicTo(path, x1, y1, x2, y2, x, y);
+        }
+        pub fn ClosePath(z: Z, path: *vector.Path) void {
+            z.vb.ClosePath(path);
+        }
+        pub fn AddRect(z: Z, path: *vector.Path, rect: *const vector.Rect, rx: f32, ry: f32) void {
+            z.vb.AddRect(path, rect, rx, ry);
+        }
+        pub fn AddEllipse(z: Z, path: *vector.Path, cx: f32, cy: f32, rx: f32, ry: f32) void {
+            z.vb.AddEllipse(path, cx, cy, rx, ry);
+        }
+        pub fn AddPathData(z: Z, path: *vector.Path, text: [*]const u8, length: u32) i32 {
+            return z.vb.AddPathData(path, text, length);
+        }
+    };
+}
 
 /// A box's place in a 3D rendering context (`Group.space`).
 pub const Space = struct {
@@ -3028,6 +3373,26 @@ pub fn laidAsItIs(g: Group) bool {
         g.clip_path == null and g.masks[1] == 0;
 }
 
+/// Where the pen (0, 0) of a group's layer - drawn at its scale
+/// (`Group.raster`), that pen at (`sx`, `sy`) of its pixels - lands from
+/// its corner where its pens go down as they are under its transform:
+/// moved by whole pixels and scaled as the layer was drawn, opaque,
+/// blended normally and cut by nothing; null where they do not (since
+/// html.library 1.62).
+pub fn laidWhole(g: Group, sx: f32, sy: f32) ?[2]i32 {
+    if (g.opacity < 1 or g.seen != null or g.turned_away or g.space != 0 or g.blend != vector.BLEND_NORMAL or
+        g.clip != null or g.clip_path != null or g.masks[1] != 0) return null;
+    const m = g.matrix orelse vector.Matrix{};
+    const k = 1 / g.raster;
+    const near = 1.0 / 4096.0;
+    if (@abs(m.b) > near or @abs(m.c) > near or @abs(m.a * k - 1) > near or @abs(m.d * k - 1) > near) return null;
+    const tx = m.a * sx + m.e;
+    const ty = m.d * sy + m.f;
+    if (@abs(tx - @round(tx)) > 1.0 / 256.0 or @abs(ty - @round(ty)) > 1.0 / 256.0) return null;
+    if (@abs(tx) > 1 << 24 or @abs(ty) > 1 << 24) return null;
+    return .{ @intFromFloat(@round(tx)), @intFromFloat(@round(ty)) };
+}
+
 /// The pieces of `dest` - a span of a group from its corner - where its
 /// pens go down as they are (`laidAsItIs`): those its rounded box `clip`
 /// holds whole, in `whole`; those along its edges and in its corners,
@@ -3106,7 +3471,8 @@ pub const Pieces = struct {
 };
 
 /// A group's pens - `width` by `height`, `bytes_per_row` from one row
-/// to the next, their (0, 0) at (`sx`, `sy`) from the group's corner -
+/// to the next, their (0, 0) at (`sx`, `sy`) from the group's corner,
+/// in its pixels, each pen `1 / g.raster` of them (`Group.raster`) -
 /// laid onto `canvas`, whose (0, 0) is at (`ox`, `oy`) from it: cut to
 /// its rounded box, transformed, as opaque as it says, in its blend
 /// mode - `canvas` holding what is under it, for one other than
@@ -3136,21 +3502,25 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
     defer if (blended) vb.PopLayer(canvas);
     // Made larger: read where it drew alone, its edges kept - what is
     // clear round it is not mixed into them (since html.library 1.21).
+    // A pen of a layer drawn at a scale is that much less of the group's
+    // pixel (1.62).
+    const k = 1 / g.raster;
+    const r2 = g.raster * g.raster * 1.0001;
     var pens = source;
     var w = width;
     var h = height;
     var x0 = sx;
     var y0 = sy;
-    if (g.matrix) |m| if (m.a * m.a + m.b * m.b > 1.0001 or m.c * m.c + m.d * m.d > 1.0001) {
+    if (g.matrix) |m| if (m.a * m.a + m.b * m.b > r2 or m.c * m.c + m.d * m.d > r2) {
         const at = inkedSpan(source, width, height, bytes_per_row / 4) orelse return;
         pens = source + @as(usize, @intCast(at[1])) * (bytes_per_row / 4) + @as(usize, @intCast(at[0]));
         w = @intCast(at[2] - at[0]);
         h = @intCast(at[3] - at[1]);
-        x0 = sx + @as(f32, @floatFromInt(at[0]));
-        y0 = sy + @as(f32, @floatFromInt(at[1]));
+        x0 = sx + @as(f32, @floatFromInt(at[0])) * k;
+        y0 = sy + @as(f32, @floatFromInt(at[1])) * k;
     };
     vb.ClearPath(path);
-    vb.AddRect(path, &.{ .x = x0, .y = y0, .width = @floatFromInt(w), .height = @floatFromInt(h) }, 0, 0);
+    vb.AddRect(path, &.{ .x = x0, .y = y0, .width = @as(f32, @floatFromInt(w)) * k, .height = @as(f32, @floatFromInt(h)) * k }, 0, 0);
     const paint = vector.Paint{
         .kind = vector.PAINT_IMAGE,
         .opacity = g.opacity,
@@ -3158,7 +3528,7 @@ pub fn drawGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store:
         .image_width = w,
         .image_height = h,
         .image_bytes_per_row = bytes_per_row,
-        .matrix = vector.Matrix.translate(x0, y0),
+        .matrix = if (k == 1) vector.Matrix.translate(x0, y0) else vector.Matrix.translate(x0, y0).then(vector.Matrix.scale(k, k)),
     };
     _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
 }
@@ -3188,15 +3558,18 @@ fn drawSeen(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]
     const blended = g.blend != vector.BLEND_NORMAL and layerPushed(vb, canvas, vb.PushBlendLayer(canvas, 1, g.blend));
     defer if (blended) vb.PopLayer(canvas);
     // Read where it drew alone, its edges kept: made larger, what is
-    // clear round it is not mixed into them.
+    // clear round it is not mixed into them. A pen of a layer drawn at a
+    // scale is that much less of the group's pixel (1.62).
     const at = inkedSpan(source, width, height, bytes_per_row / 4) orelse return;
     const pens = source + @as(usize, @intCast(at[1])) * (bytes_per_row / 4) + @as(usize, @intCast(at[0]));
     const w: u32 = @intCast(at[2] - at[0]);
     const h: u32 = @intCast(at[3] - at[1]);
-    const x0 = sx + @as(f32, @floatFromInt(at[0]));
-    const y0 = sy + @as(f32, @floatFromInt(at[1]));
+    const k = 1 / g.raster;
+    const x0 = sx + @as(f32, @floatFromInt(at[0])) * k;
+    const y0 = sy + @as(f32, @floatFromInt(at[1])) * k;
+    const placed = if (k == 1) vector.Matrix.translate(x0, y0) else vector.Matrix.translate(x0, y0).then(vector.Matrix.scale(k, k));
     var seen: [8][2]f64 = undefined;
-    const n = space_mod.seenFlat(p, x0, y0, @floatFromInt(w), @floatFromInt(h), &seen);
+    const n = space_mod.seenFlat(p, x0, y0, @as(f32, @floatFromInt(w)) * k, @as(f32, @floatFromInt(h)) * k, &seen);
     if (n < 3) return;
     vb.ClearPath(path);
     for (seen[0..n], 0..) |q, i| {
@@ -3212,9 +3585,9 @@ fn drawSeen(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, source: [*]
         .image_width = w,
         .image_height = h,
         .image_bytes_per_row = bytes_per_row,
-        .matrix = vector.Matrix.translate(x0, y0),
+        .matrix = placed,
         .flags = vector.PAINTF_PROJECTIVE,
-        .projective = p.then(vector.Projective.fromMatrix(vector.Matrix.translate(x0, y0))),
+        .projective = p.then(vector.Projective.fromMatrix(placed)),
     };
     _ = vb.FillPath(canvas, path, &to_canvas, &paint, vector.RULE_NONZERO);
 }
@@ -3632,7 +4005,9 @@ pub fn graphSpan(store: *const Store, g: Group) ?Span {
 /// the colours as written; an SVG filter's primitives as they are, within
 /// its region (since html.library 1.61).
 pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32) void {
-    runFilters(vb, canvas, path, store, store.filtersOf(g), pens, width, height, bytes_per_row, null, null, sx, sy);
+    // On a layer drawn at a scale, its lengths as long there (1.62).
+    const scaled: ?vector.Matrix = if (g.raster != 1) vector.Matrix.scale(g.raster, g.raster) else null;
+    runFilters(vb, canvas, path, store, store.filtersOf(g), pens, width, height, bytes_per_row, null, scaled, sx, sy);
 }
 
 /// A group's backdrop (`backdrop-filter`): `under` - a copy of what is

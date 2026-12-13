@@ -1304,6 +1304,72 @@ fn distribute(rows: []Row, want: i32, spacing: i32, rowspan: bool, basis: ?i32) 
     if (last) |i| rows[i].height +|= room -| given;
 }
 
+/// Where the rows of the group the row `at` is in end in `rows`, which
+/// holds each group's rows one after another.
+fn groupEnd(rows: []const Row, at: usize) usize {
+    var end = at;
+    while (end < rows.len and rows[end].group == rows[at].group) end += 1;
+    return end;
+}
+
+/// The height a row group's style gives it: its `height` where that is
+/// a length - as Chrome 159 lays a table section out, its `min-height`
+/// and `max-height` not, its borders and padding none of it.
+fn groupHeight(l: *Layout, group: *const Box) ?i32 {
+    if (group.flags.anonymous) return null;
+    const size = group.style.box.height;
+    if (size.kind != .length_percentage or size.value.kind != .length) return null;
+    return fixedOf(l, size, 0, .content_box);
+}
+
+/// `extra` shared out among the row groups of a table of a set height,
+/// where one of them has one of its own (`groupHeight`): among those of
+/// none, by their heights - among all of them where each has one -, and
+/// each group's among its rows (`distribute`), as Chrome 159 does
+/// (Blink's `DistributeTableBlockSizeToSections`; since 1.62).
+fn distributeGroups(l: *Layout, rows: []Row, extra: i32, spacing: i32, basis: i32) void {
+    var free_total: i32 = 0;
+    var free_count: i32 = 0;
+    var all_total: i32 = 0;
+    var at: usize = 0;
+    while (at < rows.len) {
+        const end = groupEnd(rows, at);
+        const h = groupRowsHeight(rows[at..end], spacing);
+        all_total +|= h;
+        if (groupHeight(l, rows[at].group) == null) {
+            free_total +|= h;
+            free_count +|= 1;
+        }
+        at = end;
+    }
+    const only_free = free_count > 0;
+    const total = if (only_free) free_total else all_total;
+    var given: i32 = 0;
+    var last: ?[2]usize = null;
+    at = 0;
+    while (at < rows.len) {
+        const end = groupEnd(rows, at);
+        defer at = end;
+        if (only_free and groupHeight(l, rows[at].group) != null) continue;
+        const h = groupRowsHeight(rows[at..end], spacing);
+        const share = if (total > 0) mulDiv(extra, h, total) else @divTrunc(extra, @max(1, if (only_free) free_count else @as(i32, @intCast(rows.len))));
+        given +|= share;
+        distribute(rows[at..end], h +| share, spacing, false, basis);
+        last = .{ at, end };
+    }
+    if (last) |r| {
+        const left_over = extra -| given;
+        if (left_over > 0) distribute(rows[r[0]..r[1]], groupRowsHeight(rows[r[0]..r[1]], spacing) +| left_over, spacing, false, basis);
+    }
+}
+
+/// How high a group's rows are with the spacing between them.
+fn groupRowsHeight(rows: []const Row, spacing: i32) i32 {
+    var h: i32 = 0;
+    for (rows) |r| h +|= r.height;
+    return h +| spacing *| @as(i32, @intCast(rows.len -| 1));
+}
+
 /// The borders and paddings of a wrapper's table box, across and down,
 /// as its grid has them: what a table that is a flex item is sized
 /// without.
@@ -1587,6 +1653,23 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
         const s = g.cells.items()[i];
         distribute(rows[s.row..][0..s.rows], s.height, g.spacing[1], true, null);
     }
+    // A row group of a set height - a length; not its `min-height` nor
+    // `max-height`, nor a percentage -: what its rows and the spacing
+    // between them lack of it shared out among its rows, as Chrome 159
+    // does (Blink's `DistributeSectionFixedBlockSizeToRows`; since
+    // 1.62).
+    var any_set = false;
+    {
+        var at: usize = 0;
+        while (at < rows.len) {
+            const end = groupEnd(rows, at);
+            if (groupHeight(l, rows[at].group)) |want| {
+                any_set = true;
+                distribute(rows[at..end], want, g.spacing[1], false, null);
+            }
+            at = end;
+        }
+    }
     // A table of a set height: what is left over to its rows.
     const n_rows: i32 = @intCast(rows.len);
     const spacing_down = if (n_rows > 0) g.spacing[1] *| (n_rows +| 1) else 0;
@@ -1613,7 +1696,11 @@ fn layOutGrid(g: *Grid, before: i32, width: i32, cb: flow.Containing) Error!void
     if (given) |h| {
         const want = h -| bp_block -| spacing_down;
         if (want > rows_total and rows.len > 0) {
-            distribute(rows, want +| g.spacing[1] *| (n_rows -| 1), g.spacing[1], false, @max(0, h -| bp_block));
+            if (any_set) {
+                distributeGroups(l, rows, want -| rows_total, g.spacing[1], @max(0, h -| bp_block));
+            } else {
+                distribute(rows, want +| g.spacing[1] *| (n_rows -| 1), g.spacing[1], false, @max(0, h -| bp_block));
+            }
         }
     }
     // Collapsed rows have no height, and take what they had, and a

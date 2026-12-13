@@ -41,6 +41,7 @@ Generated from the source by `./zig build autodoc`.
 - [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out; or a scroll moved what an animation on a scroll or view timeline shows (since 1.14).
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
 - [ParseHTMLTagList](#parsehtmltaglist) - `length` bytes read into a new document, as the HTML standard reads a page with scripting off, or as XML.
+- [PointPage](#pointpage) - The pointer told the page as it moves over it: what it is over of the controls the page draws itself - a `<video>`'s or an `<audio>`'s - drawn as Chrome draws it under the pointer.
 - [QueryHTML](#queryhtml) - The first element at or under `from` that a CSS selector names, as `querySelector()` finds it.
 - [QueryHTMLAll](#queryhtmlall) - The elements at or under `from` that a CSS selector names, in the order of the page, as `querySelectorAll()` finds them.
 - [ReadHTMLFile](#readhtmlfile) - A file read into a new document, as `ParseHTMLTagList` reads bytes.
@@ -894,7 +895,13 @@ box's shadows outside it and inset (`box-shadow`), and a stacking
 context less opaque (`opacity`, `::first-letter`'s and
 `::first-line`'s too) or moved, turned, scaled and skewed
 (`transform`, `translate`, `rotate`, `scale`) is drawn as one: on a
-layer of its own, as much of it as can show, then laid down. A
+layer of its own, as much of it as can show, then laid down. Since
+1.62 a layer is drawn at the scale its transform shows it at - an
+`<svg>`'s `viewBox` its `<foreignObject>` is enlarged by, CSS's
+`scale()`, nested ones multiplied -, its text through its font at
+that size, its edges, pictures, gradients and shadows that large,
+as sharp as Chrome draws it; one that scales more one way than the
+other at the smaller, at least the page's pixel. A
 picture is sized and placed in its box by `object-fit` and
 `object-position`, cut off at its content box as `overflow` says.
 A box's outline is drawn round it after its content (`outline`,
@@ -1027,10 +1034,13 @@ of the SVG elements it is in, a group's also where its
 `primitiveUnits` are `objectBoundingBox` -, where Chrome filters it: the svg's
 graphics alone are, as svg.datatype draws them (since 1.61; until
 then no `clip-path`, `mask` nor `filter` by `url()` reached it).
-What a transform scales up - an `<svg>`'s `viewBox` its
-`<foreignObject>` is enlarged by, CSS's `scale()` - is drawn at its
-own size and then scaled, its text softer than Chrome's, which
-draws it at the size it is shown.
+What a transform scales up is drawn at its own size and then scaled,
+softer than Chrome draws it, where it cannot be drawn at another: a
+text in a font of the ROM, a box of a 3D rendering context, a group
+that reads what is under it (`backdrop-filter`), is filtered by an
+SVG `<filter>` or is drawn apart as it is animated, and the groups
+it is in; and the larger way of one that scales more one way than
+the other (`scale(2, 1)`).
 
 **SEE ALSO**
 
@@ -3132,6 +3142,95 @@ const tags = [_]utility.TagItem{
 };
 const document = hb.ParseHTMLTagList(body.ptr, body.len, &tags) orelse return error.NoMemory;
 defer hb.DisposeHTMLDocument(document);
+```
+
+## PointPage
+
+The pointer told the page as it moves over it: what it is over of the controls the page draws itself - a `<video>`'s or an `<audio>`'s - drawn as Chrome draws it under the pointer.
+
+**SYNOPSIS**
+
+```zig
+fn PointPage(hb: *HTMLBase, page: *html.Page, x: i32, y: i32, damage: *graphics.Rect) bool
+```
+
+**SINCE**
+
+1.62. LVO -200.
+
+**INPUTS**
+
+- `page`: a page `LayoutPage` laid out.
+- `x`, `y`: where the pointer is, in pixels on the page, as `HitPage`
+  takes them; (-1, -1) where it left the page.
+- `damage`: where what must be drawn again goes, in pixels.
+
+**RESULT**
+
+True where what is drawn changed, `damage` the parts whose look
+changed - a button's circle, a thumb, the row of buttons an opened
+volume slider moved -, where they were and are, not the whole of the
+element; false where nothing drawn changed, `damage` empty.
+
+**BEHAVIOR**
+
+The media elements with controls (`controls`) the page plays
+(`HPA_Media`) keep the part of their controls the pointer is over,
+drawn as Chrome 159 draws it: behind a button that does something -
+the play, full screen and more buttons - a dark circle, a video's 36
+pixels across at rgba(32, 33, 36, 0.71), an audio's 32 at 0.06; the
+timeline's thumb, 12 across, where the film is, shown only while the
+pointer is over it; over the mute button of a film with sound, the
+volume slider opened at its left - 52 pixels, on a pill as dark as a
+button's circle under both, the parts beside it moved as Chrome's
+row moves them -, its thumb shown while the pointer is on the
+slider. The slider stays open while the pointer is over it or the
+mute button, and after a press on either while the element has the
+focus, until a press elsewhere. A press on it (`ActivateNode`) sets
+the volume where the thumb's middle falls and unmutes the element; a
+press held and dragged goes on setting it. In the list of captions
+the overflow menu opens, the row the pointer was last over is marked.
+The pointer leaving an element - over another, or (-1, -1) - takes
+what it was over away. Controls hidden while their film plays keep
+what is under the pointer for when they are shown again; nothing is
+drawn otherwise till then. A page without media elements with
+controls answers at once.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page.
+- Process: a Task will do, on a stack as deep as `DrawPage`'s: what
+  changed is painted again.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+A program calls it as the pointer moves over the page - with
+`SetNodeState`'s `HTMLSTATE_HOVER` for the element under it, which
+shows a playing film's controls -, and with (-1, -1) as it leaves.
+`HitPage` finds the element; this finds the part of its controls,
+which `HitPage` does not tell.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`HitPage`, `SetNodeState`, `ActivateNode`, `DrawPage`
+
+**EXAMPLES**
+
+```zig
+var damage: graphics.Rect = .{};
+if (hb.PointPage(page, x, y, &damage)) redraw(damage);
+// The pointer gone from the page:
+if (hb.PointPage(page, -1, -1, &damage)) redraw(damage);
 ```
 
 ## QueryHTML

@@ -47,6 +47,31 @@
 //! `width`, `height` and `text-overflow` attributes are hints, as an
 //! outermost `<svg>`'s width and height are (`hintsOf`).
 //!
+//! **What the pointer finds** (since 1.62; `Svg.Written.hit`, `hitAt`):
+//! the graphic it is on, as Chrome 159 finds it - a shape by its fill
+//! and its stroke as `pointer-events`, `visibility`, `fill` and `stroke`
+//! say, clipped as it is drawn, its markers, mask, filter and opacity
+//! not counted; a `<text>` and an `<image>` by their boxes, a `<use>` by
+//! what it draws, found as itself -, not the svg. The file is written
+//! again with each such graphic drawn in a colour of its own, every
+//! edge sharp, the rest in none (`hit_sheet`), moved so that a pixel's
+//! middle is a point's place - twice, a 32nd of a pixel up and left and
+//! down and right, as Chrome finds a point on an edge on either side -;
+//! the colour of the pixel at the point names it. What is painted alone
+//! - a colour, an opacity, a filter - is left out of that file
+//! (`hitStyleInto`): a hover that only colours a graphic finds the
+//! pictures of the file as they were, not drawn again.
+//!
+//! A group of `pointer-events: bounding-box` is found in its box where
+//! none of what it holds is. Not yet: a `<tspan>` is found as its
+//! `<text>`; what a `<use>` draws is found where it is drawn opaque; a
+//! point on a corner of a graphic exactly is not on it.
+//!
+//! **Animated** (since 1.62): its elements' CSS animations run as an
+//! element's of a box do (`animate.zig`), each frame writing the file
+//! again; the pictures of frames past given back (`sweep`). Not yet:
+//! their transitions.
+//!
 //! Not yet: a graphic blended (`mix-blend-mode`) in a slice blends with
 //! what that slice draws alone, a slice being a picture of its own; a
 //! group's filter that holds a primitive the page does not run
@@ -62,8 +87,10 @@ const sdk = @import("sdk");
 const css = sdk.css;
 
 const tree = @import("../tree.zig");
+const states = @import("../states.zig");
 const memory_mod = @import("../memory.zig");
 const box_mod = @import("box.zig");
+const pictures_mod = @import("pictures.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_space = @import("svg_space.zig");
 
@@ -161,6 +188,11 @@ pub const Out = struct {
     /// Where the last start tag's `style` attribute ends, before its
     /// closing quote; 0 where it has none (since 1.59).
     style_end: usize = 0,
+    /// What the lengths written are divided by: the root's effective
+    /// zoom as it is written (since 1.62) - its style's lengths zoomed,
+    /// its file's in user units -, else 1; what it holds is styled in
+    /// user units (css.library 1.33).
+    unzoom: f32 = 1,
 
     pub fn deinit(o: *Out) void {
         o.bytes.deinit(o.memory);
@@ -320,15 +352,16 @@ pub const Out = struct {
 
     /// The elements outside the subtree its `#` addresses name, found in
     /// the page from `top` and written into a `<defs>` with what they
-    /// hold - and those they name in turn, up to `max_referenced`.
-    pub fn referenced(o: *Out, top: *const Node) Error!void {
+    /// hold - and those they name in turn, up to `max_referenced`; by
+    /// the page's index of ids, where given (since 1.62).
+    pub fn referenced(o: *Out, ids: ?*svg_filter.Ids, top: *const Node) Error!void {
         var written: usize = 0;
         var i: usize = 0;
         var opened = false;
         while (i < o.named.len and written < max_referenced) : (i += 1) {
             const id = o.named.items()[i];
             if (o.has(id)) continue;
-            const found = byId(top, id) orelse {
+            const found = (if (ids) |index| index.find(top, id) else byId(top, id)) orelse {
                 // Not looked for again.
                 try o.ids.append(o.memory, id);
                 continue;
@@ -554,9 +587,9 @@ pub const Out = struct {
 
     fn lengthValue(o: *Out, lp: css.LengthPercentage) Error!void {
         switch (lp.kind) {
-            .length, .expression => try o.print("{d}px", .{lp.px}),
+            .length, .expression => try o.print("{d}px", .{lp.px / o.unzoom}),
             .percentage => try o.print("{d}%", .{lp.percent}),
-            .both => try o.print("calc({d}px + {d}%)", .{ lp.px, lp.percent }),
+            .both => try o.print("calc({d}px + {d}%)", .{ lp.px / o.unzoom, lp.percent }),
         }
     }
 
@@ -600,7 +633,7 @@ pub const Out = struct {
             try o.raw("&quot;");
         }
         try o.raw(";font-size:");
-        try o.print("{d}px", .{f.size});
+        try o.print("{d}px", .{f.size / o.unzoom});
         try o.raw(";font-weight:");
         try o.print("{d}", .{f.weight});
         try o.raw(";font-style:");
@@ -664,6 +697,9 @@ pub const Svg = struct {
     root: *const Node,
     /// The user's languages (`init`).
     languages: []const u8,
+    /// The page's index of ids, what the file names found by (since
+    /// 1.62); none, and the tree is walked for each.
+    ids: ?*svg_filter.Ids = null,
     /// The elements open, the root first.
     frames: List(Frame) = .{},
     /// The SVG elements open but the root, as `ancestors` gives them.
@@ -673,6 +709,9 @@ pub const Svg = struct {
     records: List(Record) = .{},
     /// How many foreignObjects `enter` gave `.foreign` for.
     foreigns: u32 = 0,
+    /// What the root holds is in a group scaled by its zoom (`init`,
+    /// since 1.62).
+    zoomed: bool = false,
     whole: ?[]u8 = null,
     slices: List([]u8) = .{},
     /// The groups' coverage files (`Group.coverage`).
@@ -681,6 +720,10 @@ pub const Svg = struct {
     /// The filter primitives and `<filter>`s walked, as they were styled:
     /// what their colours are (`Group.styled`, since 1.61).
     styled: List(box_mod.SvgAncestor) = .{},
+    /// The file the pointer finds the graphics in, and those graphics
+    /// (`Written.hit`, since 1.62).
+    hit_bytes: List(u8) = .{},
+    hit_targets: List(pictures_mod.SvgHit.Target) = .{},
 
     /// The most slices an svg is cut into: past it, all its graphics
     /// are drawn first, its foreignObjects after them.
@@ -702,6 +745,27 @@ pub const Svg = struct {
         /// What the svg draws, in order (`box.SvgItem`), where it has
         /// drawn foreignObjects; empty where it has none.
         items: []const Item = &.{},
+        /// The file the pointer finds its graphics in (since 1.62).
+        hit: Hit,
+    };
+
+    /// The file the pointer finds an svg's graphics in (`Written.hit`,
+    /// since 1.62): the file written again, each graphic the pointer may
+    /// be on - a shape, a `<text>`, an `<image>`, a `<use>` straight in
+    /// the root or in a group drawn - drawn in a colour of its own that
+    /// names it (`hitColour`), as `pointer-events` says where it is
+    /// found: a shape's fill and stroke where they are, a `<text>`'s and
+    /// an `<image>`'s box - and a shape's of `bounding-box` - flooded,
+    /// what a `<use>` draws flooded where it draws; the rest in none
+    /// (`hit_sheet`). Raw: `file[0..split]` the root's start tag and the
+    /// sheet, `file[close..]` its end tag, between them what is drawn
+    /// moved (`hitAt`). `targets` the graphics, the first
+    /// named by the colour numbered 1.
+    pub const Hit = struct {
+        file: []const u8,
+        split: usize,
+        close: usize,
+        targets: []const pictures_mod.SvgHit.Target,
     };
 
     pub const Item = union(enum) {
@@ -820,12 +884,20 @@ pub const Svg = struct {
 
     /// `root`, styled `style`, begun. `languages`: the user's, by
     /// commas, most wanted first, which `systemLanguage` is held
-    /// against (`seam.Settings.languages`).
-    pub fn init(memory: Memory, root: *const Node, style: *const css.Style, languages: []const u8) Error!Svg {
-        var s = Svg{ .out = .{ .memory = memory }, .root = root, .languages = languages };
+    /// against (`seam.Settings.languages`). `zoom`: its effective zoom
+    /// (`Box.zoom`, since 1.62) - one without a `viewBox`, drawn a unit
+    /// a pixel, has what it holds in a group scaled by it (`zoomed`),
+    /// as Chrome 159 draws its user units zoomed.
+    pub fn init(memory: Memory, root: *const Node, style: *const css.Style, languages: []const u8, zoom: f32) Error!Svg {
+        var s = Svg{ .out = .{ .memory = memory, .unzoom = zoom }, .root = root, .languages = languages };
         errdefer s.deinit();
         try s.out.open(root, style, null, true);
-        try s.records.append(memory, .{ .node = root, .style = style, .parent = none, .start = 0, .style_end = 0, .graphic = false, .effects = false });
+        s.out.unzoom = 1;
+        try s.records.append(memory, .{ .node = root, .style = style, .parent = none, .start = 0, .style_end = 0, .tag_end = s.out.bytes.len - 1, .graphic = false, .effects = false });
+        if (zoom != 1 and svg_space.sizedByPage(root)) {
+            s.zoomed = true;
+            try s.out.print("<g transform=\"scale({d})\">", .{zoom});
+        }
         // A root whose conditions do not hold draws nothing.
         try s.frames.append(memory, .{ .node = root, .group = conditionsHold(root, languages), .record = 0 });
         return s;
@@ -839,6 +911,8 @@ pub const Svg = struct {
         for (s.coverages.items()) |one| memory.free(u8, one);
         s.coverages.deinit(memory);
         s.styled.deinit(memory);
+        s.hit_bytes.deinit(memory);
+        s.hit_targets.deinit(memory);
         s.items.deinit(memory);
         s.records.deinit(memory);
         s.chain.deinit(memory);
@@ -885,7 +959,7 @@ pub const Svg = struct {
         try s.out.openAs(node, if (frame.decided) "g" else tree.nameOf(node), style, parent, false, up.decided);
         if (in_group) {
             frame.record = @intCast(s.records.len);
-            const taken = if (frame.group or frame.foreign) takenOf(s.root, style, frame.foreign) else Taken{};
+            const taken = if (frame.group or frame.foreign) takenOf(s.ids, s.root, style, frame.foreign) else Taken{};
             try s.records.append(memory, .{
                 .node = node,
                 .style = style,
@@ -935,11 +1009,109 @@ pub const Svg = struct {
     /// The file finished: what it names outside the root copied in, and
     /// where it has drawn foreignObjects, its slices.
     pub fn finish(s: *Svg) Error!Written {
-        try s.out.referenced(topOf(s.root));
+        try s.out.referenced(s.ids, topOf(s.root));
+        if (s.zoomed) try s.out.raw("</g>");
         try s.out.close(s.root);
         s.whole = try s.out.address();
         if (s.foreigns > 0) try s.cut();
-        return .{ .whole = s.whole.?, .items = s.items.items() };
+        const hit = try s.hitFile();
+        return .{ .whole = s.whole.?, .items = s.items.items(), .hit = hit };
+    }
+
+    /// The file the pointer finds the graphics in (`Hit`): the file
+    /// with the sheet after the root's start tag, each graphic of a
+    /// record given its colour - or none -, the filters that flood the
+    /// boxes and what the uses draw before the root's end tag.
+    fn hitFile(s: *Svg) Error!Hit {
+        const memory = s.out.memory;
+        const whole = s.out.bytes.items();
+        const records = s.records.items();
+        const bytes = &s.hit_bytes;
+        bytes.clear();
+        s.hit_targets.clear();
+        try bytes.reserve(memory, whole.len + whole.len / 4 + hit_sheet.len + 64);
+        const root_end = records[0].tag_end + 1;
+        var from: usize = 0;
+        try hitStyleInto(memory, bytes, whole, &from, 0, records[0].tag_end, "");
+        try bytes.appendSlice(memory, whole[from..root_end]);
+        from = root_end;
+        try bytes.appendSlice(memory, "<style>" ++ hit_sheet ++ "</style>");
+        const split = bytes.len;
+        var filters: List(u8) = .{};
+        defer filters.deinit(memory);
+        var own: List(u8) = .{};
+        defer own.deinit(memory);
+        for (records[1..]) |*r| {
+            if (r.foreign != none) continue;
+            own.clear();
+            const kind = targetKind(r.node);
+            // A group is found by its box alone, and drawn as it is
+            // otherwise.
+            if (kind != .none and (kind != .group or hitParts(r.style, kind).box)) {
+                try s.hitDeclarations(&own, &filters, r.node, r.style, kind);
+            }
+            try hitStyleInto(memory, bytes, whole, &from, r.start, r.tag_end, own.items());
+        }
+        const close_at = whole.len - (tree.nameOf(s.root).len + 3);
+        try bytes.appendSlice(memory, whole[from..close_at]);
+        try bytes.appendSlice(memory, filters.items());
+        const close = bytes.len;
+        try bytes.appendSlice(memory, whole[close_at..]);
+        return .{ .file = bytes.items(), .split = split, .close = close, .targets = s.hit_targets.items() };
+    }
+
+    /// A graphic's declarations in the file the pointer finds it in,
+    /// into `own`, each after a `;`: its colour where the pointer finds
+    /// it - its number the next in `hit_targets` -, its filter into
+    /// `filters` where its box or what it draws is flooded; where it is
+    /// not found, nothing of it drawn.
+    fn hitDeclarations(s: *Svg, own: *List(u8), filters: *List(u8), node: *const Node, style: *const css.Style, kind: TargetKind) Error!void {
+        const memory = s.out.memory;
+        const parts = hitParts(style, kind);
+        const n = s.hit_targets.len + 1;
+        if (!(parts.fill or parts.stroke or parts.box) or n > max_targets) {
+            try own.appendSlice(memory, if (kind == .shape) ";fill:none!important;stroke:none!important" else ";display:none!important");
+            return;
+        }
+        try s.hit_targets.append(memory, .{ .node = node, .style = style });
+        var room: [7]u8 = undefined;
+        const colour = hitColour(@intCast(n), &room);
+        var number: [12]u8 = undefined;
+        const id = std.fmt.bufPrint(&number, "{d}", .{n}) catch unreachable;
+        if (kind == .shape and !parts.box) {
+            try own.appendSlice(memory, ";visibility:visible!important;fill:");
+            try own.appendSlice(memory, if (parts.fill) colour else "none");
+            try own.appendSlice(memory, "!important;stroke:");
+            try own.appendSlice(memory, if (parts.stroke) colour else "none");
+            try own.appendSlice(memory, "!important");
+            return;
+        }
+        // Its box flooded whatever it draws: drawn in the colour, so that
+        // it is drawn at all.
+        if (kind == .shape or kind == .text) {
+            try own.appendSlice(memory, ";fill:");
+            try own.appendSlice(memory, colour);
+            try own.appendSlice(memory, "!important;stroke:none!important");
+        }
+        // A group's own visibility its graphics inherit: left as it is.
+        try own.appendSlice(memory, if (kind == .use or kind == .group) ";filter:url(#" ++ hit_id else ";visibility:visible!important;filter:url(#" ++ hit_id);
+        try own.appendSlice(memory, id);
+        try own.appendSlice(memory, ")!important");
+        try filters.appendSlice(memory, "<filter id=\"" ++ hit_id);
+        try filters.appendSlice(memory, id);
+        // A box flooded: the box of what it draws; what a use draws
+        // flooded where it draws, in a region past all it may draw.
+        try filters.appendSlice(memory, if (kind == .use)
+            "\" filterUnits=\"userSpaceOnUse\" x=\"-1000000\" y=\"-1000000\" width=\"2000000\" height=\"2000000\" color-interpolation-filters=\"sRGB\"><feFlood flood-opacity=\"1\" flood-color=\""
+        else
+            "\" x=\"0\" y=\"0\" width=\"1\" height=\"1\" color-interpolation-filters=\"sRGB\"><feFlood flood-opacity=\"1\" flood-color=\"");
+        try filters.appendSlice(memory, colour);
+        // A group's box under what it holds.
+        try filters.appendSlice(memory, switch (kind) {
+            .use => "\"/><feComposite in2=\"SourceAlpha\" operator=\"in\"/></filter>",
+            .group => "\"/><feMerge><feMergeNode/><feMergeNode in=\"SourceGraphic\"/></feMerge></filter>",
+            else => "\"/></filter>",
+        });
     }
 
     /// What is drawn in order, before its slices are made: a group by
@@ -992,7 +1164,7 @@ pub const Svg = struct {
             }
         }
         const top_node = topOf(s.root);
-        const cut_by_filter = r.taken.filter and svg_filter.lastNamed(top_node, filterList(r.style)) != null;
+        const cut_by_filter = r.taken.filter and svg_filter.lastNamed(s.ids, top_node, filterList(r.style)) != null;
         if (r.taken.clip or r.taken.mask or cut_by_filter) {
             const one = try s.coverageOf(i);
             s.coverages.append(memory, one) catch |err| {
@@ -1162,7 +1334,7 @@ pub const Svg = struct {
         try bytes.appendSlice(memory, whole[from..close_at]);
         try bytes.appendSlice(memory, "<filter id=\"" ++ cover_id ++ "\"");
         const top_node = topOf(s.root);
-        const last = if (element.taken.filter) svg_filter.lastNamed(top_node, filterList(element.style)) else null;
+        const last = if (element.taken.filter) svg_filter.lastNamed(s.ids, top_node, filterList(element.style)) else null;
         if (last) |f| {
             for ([_][]const u8{ "x", "y", "width", "height", "filterUnits" }) |name| {
                 const value = tree.attributeValue(f, name) orelse continue;
@@ -1178,6 +1350,214 @@ pub const Svg = struct {
         return addressOf(memory, bytes.items());
     }
 };
+
+/// The most graphics the pointer finds in one svg: as many as the
+/// colours `hitColour` gives.
+pub const max_targets = (1 << 15) - 1;
+
+/// The id of the filters of the file the pointer finds the graphics in,
+/// before each one's number.
+const hit_id = "poweros-hit-";
+
+/// What every element of the file the pointer finds the graphics in is
+/// drawn with (`Svg.Hit`): opaque, unfiltered, unmasked, unblended, with
+/// no markers - Chrome 159 finds none of those -, every edge sharp, so
+/// that a pixel is one graphic's colour or none.
+pub const hit_sheet = "*{opacity:1!important;fill-opacity:1!important;stroke-opacity:1!important;filter:none!important;" ++
+    "mask:none!important;mix-blend-mode:normal!important;isolation:auto!important;marker-start:none!important;" ++
+    "marker-mid:none!important;marker-end:none!important;shape-rendering:crispEdges!important;text-rendering:optimizeSpeed!important}";
+
+/// How the pointer finds a graphic (`Svg.Hit`): a shape by its fill and
+/// stroke; a text and an image by their boxes; a use by what it draws; a
+/// group by its box, where it is of `pointer-events: bounding-box`.
+const TargetKind = enum { none, shape, text, image, use, group };
+
+fn targetKind(node: *const Node) TargetKind {
+    const name = tree.nameOf(node);
+    for ([_][]const u8{ "rect", "circle", "ellipse", "line", "polyline", "polygon", "path" }) |one| {
+        if (mem.eql(u8, name, one)) return .shape;
+    }
+    if (mem.eql(u8, name, "text")) return .text;
+    if (mem.eql(u8, name, "image")) return .image;
+    if (mem.eql(u8, name, "use")) return .use;
+    return if (isGroup(node)) .group else .none;
+}
+
+/// What of a graphic the pointer finds, as Chrome 159 has its
+/// `pointer-events` (Blink's `PointerEventsHitRules`): its fill, its
+/// stroke, or its box. A text and an image are found by their boxes
+/// where either part is; an image's parts whatever its paints, a use's
+/// wherever it is not `none`.
+const Parts = struct { fill: bool = false, stroke: bool = false, box: bool = false };
+
+fn hitParts(style: *const css.Style, kind: TargetKind) Parts {
+    const visible = style.text.visibility == .visible;
+    const p = style.painting;
+    const image = kind == .image or kind == .use;
+    const fill_painted = image or p.fill.kind != .none;
+    const stroke_painted = image or p.stroke.kind != .none;
+    var out: Parts = switch (style.layout.pointer_events) {
+        .none => return .{},
+        .bounding_box => return .{ .box = true },
+        .auto, .visiblepainted => .{ .fill = visible and fill_painted, .stroke = visible and stroke_painted },
+        .visiblefill => .{ .fill = visible },
+        .visiblestroke => .{ .stroke = visible },
+        .visible => .{ .fill = visible, .stroke = visible },
+        .painted => .{ .fill = fill_painted, .stroke = stroke_painted },
+        .fill => .{ .fill = true },
+        .stroke => .{ .stroke = true },
+        .all => .{ .fill = true, .stroke = true },
+    };
+    if (kind == .group) {
+        // By its box alone.
+        out = .{};
+    } else if (kind == .use) {
+        // What it draws is found as it is drawn.
+        out = .{ .box = true };
+    } else if (kind != .shape) {
+        out = .{ .box = out.fill or out.stroke };
+    }
+    return out;
+}
+
+/// The colour numbered `n` - 1 up to `max_targets` -, as `#rrggbb`: five
+/// bits of the number in each of red, green and blue, each the middle of
+/// eight values, so that a value a little off still names it
+/// (`numberOf`).
+pub fn hitColour(n: u32, room: *[7]u8) []const u8 {
+    const digits = "0123456789abcdef";
+    room[0] = '#';
+    for (0..3) |i| {
+        const shift: u5 = @intCast(10 - 5 * i);
+        const v: u8 = @intCast(((n >> shift) & 31) * 8 + 4);
+        room[1 + 2 * i] = digits[v >> 4];
+        room[2 + 2 * i] = digits[v & 15];
+    }
+    return room;
+}
+
+/// The number of the colour of a pixel - alpha, red, green, blue, not
+/// premultiplied -, as `hitColour` gave it; null for a pixel less than
+/// half opaque, and for none.
+pub fn numberOf(argb: u32) ?u32 {
+    if (argb >> 24 < 128) return null;
+    const r = (argb >> 16) & 0xFF;
+    const g = (argb >> 8) & 0xFF;
+    const b = argb & 0xFF;
+    const n = (r >> 3) << 10 | (g >> 3) << 5 | (b >> 3);
+    return if (n == 0) null else n;
+}
+
+/// The graphic of an inline `<svg>` at (`x`, `y`) of its content box,
+/// `width` by `height`, all in 64ths, as Chrome 159 finds it
+/// (`Svg.Hit`, since 1.62): the one whose colour the pixel there is in
+/// the file `hit` keeps, drawn at that size moved - its user units
+/// through its `viewBox` - so that a pixel's middle is the point's
+/// place, of the two pictures (`hit_slack`) the one drawn later where
+/// both have one. Made the first time it is looked in at a size and a
+/// place in a pixel, by `pictures`; null where the point is on none, or
+/// the file cannot be drawn.
+pub fn hitAt(memory: Memory, pictures: *pictures_mod.Pictures, hit: *pictures_mod.SvgHit, width: i32, height: i32, x: i32, y: i32) ?pictures_mod.SvgHit.Target {
+    if (hit.targets.len == 0 or width <= 0 or height <= 0) return null;
+    const phase = [2]i32{ @mod(x, 64), @mod(y, 64) };
+    if (hit.size[0] != width or hit.size[1] != height or hit.phase[0] != phase[0] or hit.phase[1] != phase[1]) {
+        hit.size = .{ width, height };
+        hit.phase = phase;
+        for (&hit.pictures, [2]f32{ -hit_slack, hit_slack }) |*picture, slack| {
+            picture.* = hitPicture(memory, pictures, hit, width, height, phase, slack) catch null;
+        }
+    }
+    // Of the graphics either finds there, the one drawn last.
+    var found: u32 = 0;
+    for (hit.pictures) |one| {
+        const picture = one orelse continue;
+        const n = numberOf(pictures.pixelAt(picture, width, height, x, y)) orelse continue;
+        if (n <= hit.targets.len) found = @max(found, n);
+    }
+    if (found == 0) return null;
+    return hit.targets[found - 1];
+}
+
+/// How far each of a hit's two pictures has what it draws moved from
+/// where its pixels' middles are the points looked for, in pixels: one
+/// up and left, one down and right, an edge on such a point found on
+/// both sides (`hitAt`). More than vector.library's unsmoothed edges
+/// are moved (1/256).
+const hit_slack: f32 = 1.0 / 32.0;
+
+/// The picture of `hit`'s file drawn into a content box `width` by
+/// `height`, in 64ths, what it draws moved so that each pixel's middle
+/// is a point `phase` 64ths right of and below a corner of a pixel of
+/// the box, and by `slack` pixels more.
+fn hitPicture(memory: Memory, pictures: *pictures_mod.Pictures, hit: *const pictures_mod.SvgHit, width: i32, height: i32, phase: [2]i32, slack: f32) Error!?*const pictures_mod.Picture {
+    const content = [2]f32{ @as(f32, @floatFromInt(width)) / 64, @as(f32, @floatFromInt(height)) / 64 };
+    const m = svg_space.outerMatrix(hit.root, content);
+    const det = m.a * m.d - m.b * m.c;
+    // The move in pixels, in the root's user space.
+    const by = [2]f32{
+        0.5 - @as(f32, @floatFromInt(phase[0])) / 64 + slack,
+        0.5 - @as(f32, @floatFromInt(phase[1])) / 64 + slack,
+    };
+    var shift = [2]f32{ 0, 0 };
+    if (det != 0 and std.math.isFinite(det)) {
+        shift = .{ (m.d * by[0] - m.c * by[1]) / det, (m.a * by[1] - m.b * by[0]) / det };
+        if (!std.math.isFinite(shift[0]) or !std.math.isFinite(shift[1])) shift = .{ 0, 0 };
+    }
+    var bytes: List(u8) = .{};
+    defer bytes.deinit(memory);
+    try bytes.reserve(memory, hit.file.len + 96);
+    try bytes.appendSlice(memory, hit.file[0..hit.split]);
+    var room: [160]u8 = undefined;
+    try bytes.appendSlice(memory, numeral.bufPrint(&room, "<g transform=\"translate({d},{d})\">", .{ shift[0], shift[1] }) orelse "<g>");
+    try bytes.appendSlice(memory, hit.file[hit.split..hit.close]);
+    try bytes.appendSlice(memory, "</g>");
+    try bytes.appendSlice(memory, hit.file[hit.close..]);
+    const address = try addressOf(memory, bytes.items());
+    defer memory.free(u8, address);
+    return pictures.findWritten(address);
+}
+
+/// Whether an element is a link SVG's way: an `<a>` with an `href` -
+/// XLink's too (since 1.62), as Chrome 159 follows it.
+pub fn isLink(node: *const Node) bool {
+    return states.svgLinkAddress(node) != null;
+}
+
+/// The pictures the page wrote that no box has, and the `SvgHit`s,
+/// given back after it is painted (`pictures.Pictures.sweep`), the
+/// boxes from `root` looked through for those they have; none where
+/// that cannot be done.
+pub fn sweep(memory: Memory, pictures: *pictures_mod.Pictures, root: ?*const box_mod.Box) void {
+    if (!pictures.unswept) return;
+    var used: memory_mod.PointerMap(u8) = .{};
+    defer used.deinit(memory);
+    var stack: List(*const box_mod.Box) = .{};
+    defer stack.deinit(memory);
+    if (root) |top| {
+        markUsed(memory, top, &used, &stack) catch return;
+    }
+    pictures.sweep(&used);
+}
+
+/// The pictures and `SvgHit`s the boxes from `top` have, into `used`.
+fn markUsed(memory: Memory, top: *const box_mod.Box, used: *memory_mod.PointerMap(u8), stack: *List(*const box_mod.Box)) Error!void {
+    try stack.append(memory, top);
+    while (stack.pop()) |b| {
+        if (b.picture) |p| try used.put(memory, p, 1);
+        for (b.svg_items) |item| switch (item) {
+            .slice => |p| try used.put(memory, p, 1),
+            .open => |g| if (g.coverage) |p| try used.put(memory, p, 1),
+            else => {},
+        };
+        if (b.svg_hit) |h| {
+            try used.put(memory, h, 1);
+            for (h.pictures) |one| if (one) |p| try used.put(memory, p, 1);
+        }
+        if (b.marker) |m| try stack.append(memory, m);
+        var child = b.first;
+        while (child) |c| : (child = c.next) try stack.append(memory, c);
+    }
+}
 
 /// What undoes an element's effects in a file - its opacity, blending
 /// and isolation, and of its clip, mask and filter those `taken` says -,
@@ -1263,6 +1643,95 @@ fn styleInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *usize, 
     }
 }
 
+/// `whole` from `from` to the end of the `style` of the element whose
+/// start tag is `whole[start..tag_end]` - its `>` at `tag_end` - into
+/// `bytes`, its declarations of what is painted alone left out
+/// (`withoutPaints`), then `own`'s, each after a `;`: the file the
+/// pointer finds the graphics in, the same whatever colour a state
+/// gives one, its pictures found again (`Svg.Hit`, since 1.62).
+fn hitStyleInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *usize, start: usize, tag_end: usize, own: []const u8) Error!void {
+    // Its `style` is its last attribute, a quote never in a value.
+    const tag = whole[start..tag_end];
+    if (mem.lastIndexOf(u8, tag, " style=\"")) |at| {
+        const value = start + at + 8;
+        const end = tag_end - 1;
+        if (end >= value and whole[end] == '"' and value >= from.*) {
+            try bytes.appendSlice(memory, whole[from.*..value]);
+            const before = bytes.len;
+            try withoutPaints(memory, bytes, whole[value..end]);
+            if (own.len > 0) try bytes.appendSlice(memory, if (bytes.len == before) own[1..] else own);
+            from.* = end;
+            return;
+        }
+    }
+    if (own.len == 0) return;
+    try bytes.appendSlice(memory, whole[from.*..tag_end]);
+    try bytes.appendSlice(memory, " style=\"");
+    try bytes.appendSlice(memory, own[1..]);
+    try bytes.appendSlice(memory, "\"");
+    from.* = tag_end;
+}
+
+/// The properties of what is painted alone, the shapes as they are
+/// whatever they say: left out of the file the pointer finds the
+/// graphics in (`hitStyleInto`).
+const paint_only = [_][]const u8{
+    "fill",           "stroke",        "color",         "fill-opacity", "stroke-opacity", "opacity",
+    "stop-color",     "stop-opacity",  "flood-color",   "flood-opacity", "lighting-color", "mix-blend-mode",
+    "isolation",      "filter",        "mask",          "paint-order",  "color-interpolation", "color-interpolation-filters",
+    "shape-rendering", "text-rendering", "marker-start", "marker-mid",   "marker-end",
+};
+
+/// A `style` value as a file has it - escaped - into `out`, its
+/// declarations of `paint_only` left out: each to a `;` outside brackets
+/// and quotes, an entity - `&quot;` - whole.
+fn withoutPaints(memory: Memory, out: *List(u8), text: []const u8) Error!void {
+    var at: usize = 0;
+    var first = true;
+    while (at < text.len) {
+        var end = at;
+        var depth: u32 = 0;
+        var quoted: u8 = 0;
+        while (end < text.len) {
+            const c = text[end];
+            if (c == '&') {
+                const semi = mem.indexOfScalarPos(u8, text, end, ';') orelse text.len - 1;
+                if (mem.startsWith(u8, text[end..], "&quot;")) {
+                    if (quoted == 0) quoted = '"' else if (quoted == '"') quoted = 0;
+                }
+                end = semi + 1;
+                continue;
+            }
+            if (quoted != 0) {
+                if (c == quoted) quoted = 0;
+            } else switch (c) {
+                '\'' => quoted = '\'',
+                '(' => depth += 1,
+                ')' => depth -|= 1,
+                ';' => if (depth == 0) break,
+                else => {},
+            }
+            end += 1;
+        }
+        const one = text[at..@min(end, text.len)];
+        if (!isPaintOnly(one)) {
+            if (!first) try out.append(memory, ';');
+            try out.appendSlice(memory, one);
+            first = false;
+        }
+        at = end + 1;
+    }
+}
+
+fn isPaintOnly(declaration: []const u8) bool {
+    const colon = mem.indexOfScalar(u8, declaration, ':') orelse return false;
+    const name = mem.trim(u8, declaration[0..colon], " \t\n\r\x0C");
+    for (paint_only) |one| {
+        if (std.ascii.eqlIgnoreCase(name, one)) return true;
+    }
+    return false;
+}
+
 fn escapeInto(memory: Memory, out: *List(u8), text: []const u8) Error!void {
     for (text) |c| switch (c) {
         '&' => try out.appendSlice(memory, "&amp;"),
@@ -1302,7 +1771,7 @@ fn filterList(style: *const css.Style) []const css.Filter {
 /// `clip-path` and `mask` by a `#` address, a group's any `clip-path`
 /// and `mask` by one; a `filter` list that names `<filter>`s the page
 /// runs, a group's list of functions alone as well.
-fn takenOf(root: *const Node, style: *const css.Style, foreign_object: bool) Svg.Taken {
+fn takenOf(ids: ?*svg_filter.Ids, root: *const Node, style: *const css.Style, foreign_object: bool) Svg.Taken {
     const clip = style.effects.clip_path;
     var t = Svg.Taken{};
     t.clip = switch (clip.kind) {
@@ -1316,7 +1785,7 @@ fn takenOf(root: *const Node, style: *const css.Style, foreign_object: bool) Svg
         const named = for (list) |f| {
             if (f.kind == .url) break true;
         } else false;
-        t.filter = if (named) svg_filter.takesAll(topOf(root), list, foreign_object) else !foreign_object;
+        t.filter = if (named) svg_filter.takesAll(ids, topOf(root), list, foreign_object) else !foreign_object;
     }
     return t;
 }
@@ -1528,31 +1997,8 @@ fn sameFont(a: *const css.Font, b: *const css.Font) bool {
 }
 
 /// The element of the page from `top` whose id is `id`, in the page's
-/// order; null where there is none.
-pub fn byId(top: *const Node, id: []const u8) ?*const Node {
-    var at: ?*const Node = top;
-    while (at) |n| {
-        if (n.kind == tree.ELEMENT) {
-            if (tree.attributeValue(n, "id")) |v| {
-                if (mem.eql(u8, v, id)) return n;
-            }
-        }
-        if (n.first) |child| {
-            at = child;
-            continue;
-        }
-        var up: ?*const Node = n;
-        at = null;
-        while (up) |u| : (up = u.parent) {
-            if (u == top) break;
-            if (u.next) |next| {
-                at = next;
-                break;
-            }
-        }
-    }
-    return null;
-}
+/// order, the tree walked; null where there is none.
+pub const byId = svg_filter.byId;
 
 /// The page's top: the node above every other `node` is in.
 pub fn topOf(node: *const Node) *const Node {

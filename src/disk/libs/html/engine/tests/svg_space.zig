@@ -150,7 +150,7 @@ const Written = struct {
         errdefer w.doc.destroy();
         const root = inline_svg.byId(w.doc.public.node, "s").?;
         const style = w.kit.with(Kit.plain_box);
-        w.svg = try Svg.init(memory, root, style, languages);
+        w.svg = try Svg.init(memory, root, style, languages, 1);
         errdefer w.svg.deinit();
         try walkUnder(&w.svg, &w.kit, root, style, &w.found);
         w.out = try w.svg.finish();
@@ -244,7 +244,7 @@ test "an svg with no foreignObject drawn written byte for byte as before 1.59, n
         }
     };
     try Before.under(&out, &kit, root, style);
-    try out.referenced(inline_svg.topOf(root));
+    try out.referenced(null, inline_svg.topOf(root));
     try out.close(root);
     const before = try out.address();
     defer memory.free(u8, before);
@@ -497,7 +497,7 @@ const Scene = struct {
             chain[i] = .{ .node = up, .style = styleOf(&kit, up, looks) };
         }
         var scene: Scene = undefined;
-        scene.placed = svg_space.place(root, chain[0..count], fo, styleOf(&kit, fo, looks), content, &scene.clips);
+        scene.placed = svg_space.place(root, chain[0..count], fo, styleOf(&kit, fo, looks), content, 1, &scene.clips);
         const m = scene.placed.matrix;
         const w = scene.placed.width;
         const h = scene.placed.height;
