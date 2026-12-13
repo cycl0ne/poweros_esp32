@@ -51,7 +51,7 @@ const describe = @import("host/describe.zig");
 
 pub const LIBRARY_NAME = pci.PCINAME;
 pub const LIBRARY_VERSION = 2;
-pub const LIBRARY_REVISION = 10;
+pub const LIBRARY_REVISION = 11;
 const BUILD_DATE = "10.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -12,8 +12,12 @@
 //! The version of the code it runs is in the function's configuration
 //! space at 0x50, 0 while it runs none: a VL805 that has its code - from
 //! its EEPROM, or from an earlier start - is left alone, and one given it
-//! is waited for until it says so. Nothing is done for any other
-//! function, or on a board without the firmware (CHIP_RPI_FIRMWARE).
+//! is waited for until it says so, and a millisecond more while the code
+//! starts: a register of its controller read sooner is not answered, and
+//! the bridge takes that for an error the processor cannot carry on
+//! past. All ones there is a function not answering yet, not a version.
+//! Nothing is done for any other function, or on a board without the
+//! firmware (CHIP_RPI_FIRMWARE).
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -28,9 +32,13 @@ const VL805_CODE_VERSION: u32 = 0x50;
 /// The firmware's tag that loads it.
 const TAG_NOTIFY_XHCI_RESET: u32 = 0x0003_0058;
 /// How long the function is given to run the code once the firmware was
-/// told, asked every `step_ms`.
+/// told, asked every `step_ms`; and how long the code is given to start
+/// once the function says it runs it.
 const load_ms: u32 = 1000;
 const step_ms: u32 = 10;
+const start_ms: u32 = 1;
+/// What a function that does not answer reads.
+const not_answering: u32 = 0xFFFF_FFFF;
 
 /// The unit's function given its code where it is a VL805 that runs none
 /// and the board's firmware has it (see the top), and waited for until it
@@ -53,7 +61,8 @@ pub fn load(host: *Host) void {
     var waited: u32 = 0;
     while (true) : (waited += step_ms) {
         const version = pb.ReadPCIConfig(function, VL805_CODE_VERSION, 4);
-        if (version != 0) {
+        if (version != 0 and version != not_answering) {
+            _xhci.delay(host, start_ms);
             sdk.exec.klog(sys, exec.LOG_DEBUG, "%s: unit %d: the VL805 runs the firmware's code, version %08x\n", .{ _xhci.DEVICE_NAME, host.number, version });
             return;
         }
