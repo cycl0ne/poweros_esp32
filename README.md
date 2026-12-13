@@ -30,6 +30,8 @@ AArch64 `virt` machines and in its x86-64 q35 machine.
 <a href="docs/screenshots/README.md#on-the-board"><img src="docs/screenshots/board-es3c35p.jpg" width="49%" alt="The ES3C35P's 3.5-inch panel with the shell after boot"></a>
 </p>
 
+[![A film of the NucBox K6's whole display, made by the Recorder while Weather, the Clock and the Dashboard open: 2560×1440, AV1 from the chip's video engine](docs/screenshots/recorder-desktop.jpg)](docs/screenshots/README.md#recording-the-screen-sysprogramsrecorder)
+
 ## Contents
 
 | | |
