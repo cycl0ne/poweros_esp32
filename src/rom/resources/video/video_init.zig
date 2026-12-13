@@ -42,7 +42,7 @@ const videocore = @import("encoder/_videocore.zig");
 /// The name it is opened by. The SDK's.
 pub const RESOURCE_NAME = types.VIDEONAME;
 pub const RESOURCE_VERSION = 1;
-pub const RESOURCE_REVISION = 24;
+pub const RESOURCE_REVISION = 25;
 const BUILD_DATE = "13.12.2026";
 const RESOURCE_VERSION_STRING =
     "\x00$VER: " ++ RESOURCE_NAME ++ " " ++
