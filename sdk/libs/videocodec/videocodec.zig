@@ -277,9 +277,10 @@ pub const ReadFn = *const fn (data: ?*anyopaque, buffer: [*]u8, length: u32) cal
 
 /// What GetVideoStreamInfo fills in.
 pub const VideoStreamInfo = extern struct {
-    /// The pictures: VCODEC_*, their size in pixels as shown, how many a
-    /// second as `rate_num` / `rate_den` (both 0 when the film does not
-    /// say).
+    /// The pictures: VCODEC_*, their size in pixels as shown - cropped
+    /// as the stream says and, since 1.22, as the container says -, how
+    /// many a second as `rate_num` / `rate_den` (both 0 when the film
+    /// does not say).
     codec: u32 = VCODEC_UNKNOWN,
     width: u32 = 0,
     height: u32 = 0,
@@ -312,7 +313,8 @@ pub const VideoFrame = extern struct {
     /// nothing of it left in the caches. The decoder's memory, lent until
     /// ReleaseVideoFrame.
     picture: rtg.RtgYuv = .{ .y = undefined, .cb = undefined, .y_pitch = 0, .c_pitch = 0 },
-    /// The picture as it is shown, in pixels.
+    /// The picture as it is shown, in pixels: since 1.22 the container's
+    /// crop taken off too, the planes starting where the part shown does.
     width: u32 = 0,
     height: u32 = 0,
     /// When it is due, in microseconds from the start of what the film

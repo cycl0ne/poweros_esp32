@@ -22,7 +22,8 @@
 //! `yuv420p`): `clip_ref.yuv` frames 0 and 9, `tiny_ref.yuv` all five,
 //! the others frame 0.
 //! `av1.mp4` is five AV1 pictures of 64 x 48 by libaom, its setup an
-//! `av1C`, and `grey_av1.mp4` three without colour; `av1_ref.yuv` and
+//! `av1C` - written again by media.library with a crop, read as the part
+//! shown -, and `grey_av1.mp4` three without colour; `av1_ref.yuv` and
 //! `grey_av1_ref.y` are dav1d's decode of them (through ffmpeg).
 //! `hevc.mp4` is five H.265 pictures of 62 x 46 by x265 (three B
 //! pictures, its entry `hvc1`, its setup an `hvcC`), coded as 64 x 48
@@ -780,6 +781,81 @@ test "AV1 in software, from an MP4 with its av1C: every frame as dav1d's, at its
         vcb.ReleaseVideoFrame(grey, &frame);
     }
     try testing.expectEqual(vc.VCERR_END, vcb.DecodeVideoFrame(grey, &frame));
+}
+
+/// av1.mp4's pictures written by media.library into a file of `kind`
+/// at `name`, as a track of `width` x `height` with `crop_left` and
+/// `crop_top` cropped: the rest of the 64 x 48 its sequence header codes
+/// cropped at the right and the bottom as AddMediaTrack finds it.
+fn writeCropped(rig: *Rig, name: [*:0]const u8, kind: u32, width: u32, height: u32, crop_left: u32, crop_top: u32) !void {
+    const sys = rig.sysLib();
+    const mb: *sdk.interface.media.MediaBase = @ptrCast(sys.OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
+    defer sys.CloseLibrary(mb.lib());
+    var err: i32 = -1;
+    const film = mb.OpenMedia(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:av1.mp4") },
+        .{},
+    }, &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(film);
+    var track: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 0, &track));
+    track.width = width;
+    track.height = height;
+    track.crop_left = crop_left;
+    track.crop_top = crop_top;
+    const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr(name) },
+        .{ .tag = media.MDA_Kind, .data = kind },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &track));
+    var packet: media.MediaPacket = .{};
+    while (mb.ReadMediaPacket(film, 0, &packet) == media.MERR_OK) try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+}
+
+test "AV1 cropped by its container - Matroska's PixelCrop, an MP4's clean aperture: every frame the part shown of dav1d's, its size the stream's too" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |e| std.debug.panic("deinit: {}", .{e});
+    const vcb = rig.vcb;
+    try rig.write("WORK:av1.mp4", av1_mp4);
+    // 64 x 48 coded, 56 x 40 shown from 4 across and 4 down; and 59 x 45
+    // from 3 across and 1 down, whose left and top are taken in whole
+    // pairs - 2 and 0 - the pixel left over shown: 60 x 46.
+    const cases = [_]struct { name: [*:0]const u8, kind: u32, width: u32, height: u32, left: u32, top: u32, shown_width: u32, shown_height: u32, from_x: usize, from_y: usize }{
+        .{ .name = "WORK:crop.mkv", .kind = media.MEDIA_MKV, .width = 56, .height = 40, .left = 4, .top = 4, .shown_width = 56, .shown_height = 40, .from_x = 4, .from_y = 4 },
+        .{ .name = "WORK:crop.mp4", .kind = media.MEDIA_MP4, .width = 56, .height = 40, .left = 4, .top = 4, .shown_width = 56, .shown_height = 40, .from_x = 4, .from_y = 4 },
+        .{ .name = "WORK:odd.mkv", .kind = media.MEDIA_MKV, .width = 59, .height = 45, .left = 3, .top = 1, .shown_width = 60, .shown_height = 46, .from_x = 2, .from_y = 0 },
+    };
+    const frame_bytes = 64 * 48 * 3 / 2;
+    for (cases) |case| {
+        try writeCropped(&rig, case.name, case.kind, case.width, case.height, case.left, case.top);
+        var err: i32 = -99;
+        const film = rig.open(case.name, &err) orelse return error.NoStream;
+        defer vcb.CloseVideoStream(film);
+        var info: vc.VideoStreamInfo = .{};
+        vcb.GetVideoStreamInfo(film, &info);
+        try testing.expectEqual(case.shown_width, info.width);
+        try testing.expectEqual(case.shown_height, info.height);
+        var frame: vc.VideoFrame = .{};
+        for (0..5) |n| {
+            try testing.expectEqual(vc.VCERR_OK, vcb.DecodeVideoFrame(film, &frame));
+            try testing.expectEqual(case.shown_width, frame.width);
+            try testing.expectEqual(case.shown_height, frame.height);
+            const p = frame.picture;
+            const reference = av1_ref[n * frame_bytes ..][0..frame_bytes];
+            const w = case.shown_width;
+            for (0..case.shown_height) |y| try testing.expectEqualSlices(u8, reference[(y + case.from_y) * 64 + case.from_x ..][0..w], p.y[y * p.y_pitch ..][0..w]);
+            for (0..case.shown_height / 2) |y| {
+                const at = (y + case.from_y / 2) * 32 + case.from_x / 2;
+                try testing.expectEqualSlices(u8, reference[64 * 48 + at ..][0 .. w / 2], p.cb[y * p.c_pitch ..][0 .. w / 2]);
+                try testing.expectEqualSlices(u8, reference[64 * 48 * 5 / 4 + at ..][0 .. w / 2], p.cr.?[y * p.c_pitch ..][0 .. w / 2]);
+            }
+            vcb.ReleaseVideoFrame(film, &frame);
+        }
+        try testing.expectEqual(vc.VCERR_END, vcb.DecodeVideoFrame(film, &frame));
+    }
 }
 
 test "H.265 in software, from an MP4 with its hvcC: every frame as ffmpeg's, in the order shown, at its time, its window cut out; a seek back to the start" {

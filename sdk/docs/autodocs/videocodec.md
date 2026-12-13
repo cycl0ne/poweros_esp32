@@ -206,6 +206,15 @@ when it refuses a packet sent; not for a film read through a
 function). The frame's `time` is when it is due, and `number`
 counts the frames handed out since the stream was opened or moved.
 
+Where the container crops the pictures (SINCE 1.22: a Matroska
+file's PixelCrop, an MP4's clean aperture, media.library's
+`MediaTrack.crop_left` ...), the frame is the part shown - its width
+and height that much less, its planes starting at the part's top
+left, at the left and the top by whole pairs of pixels -, as a film
+whose stream is coded larger than its pictures is shown at its own
+size: AV1 from an AMD graphics device's encoder, coded 64 columns at
+a time.
+
 A stream opened with VCA_DecodeAhead (SINCE 1.14) has its pictures
 decoded by a process of the library's into a queue: the frame is
 taken from its front, and the call waits only while it is empty - for
@@ -484,7 +493,9 @@ The pictures' codec and size and the number of them come from the
 film's index; their rate from it too - the frames a second on average,
 to a thousandth - or else from the stream, once the decoder has read
 it. Where the decoder has read the stream, its size as shown - cropped -
-is the one given. The length is the picture track's,
+is the one given, less what the container crops off it as well (SINCE
+1.22: a Matroska file's PixelCrop, an MP4's clean aperture), as the
+frames are. The length is the picture track's,
 or the film's. The sound is audiocodec's stream on the film's sound
 track: its codec, rate and channels, as DecodeVideoSound hands it out.
 

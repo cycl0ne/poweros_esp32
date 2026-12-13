@@ -45,7 +45,8 @@ fn AddMediaTrack(base: *MediaBase, writer: *media.MediaWriter, track: *const med
   `codec`, `config` and `config_size` - the setup in the form
   GetMediaTrack hands it out for the codec (the avcC, hvcC or av1C
   record, the AudioSpecificConfig, Opus's dOps, FLAC's metadata blocks)
-  - `timescale`, a picture's `width`, `height` and `frame_rate`, a
+  - `timescale`, a picture's `width`, `height` - the size shown -,
+  `frame_rate` and crop (`crop_left` ...), a
   sound's `rate`, `channels` and `bits`, the ticks of priming before
   what is presented (`delay`) and how many are presented (`length`, 0
   for all of it), `bitrate`, `max_packet`, the colours, `language` and
@@ -72,6 +73,19 @@ A timescale of 0 is made the sound's rate, or 90000 for pictures; an
 MP4's track counts in it, so a track copied from an MP4 keeps its
 ticks. A Matroska file counts in milliseconds, its sound's priming as
 the track's CodecDelay.
+
+A picture's crop is written as the kind says one (SINCE 1.16): a
+Matroska file's PixelCrop with the size coded, an MP4's clean
+aperture (`clap`) with the size coded in the sample entry and the
+track's header and its pixels said square (`pasp`) - square to a
+reader that sets a size against the whole picture.
+A track of AV1 whose av1C's sequence header says its frames are
+larger than the track's size with its crop - by less than 64 each
+way, an encoder's padding to whole blocks, as an AMD graphics
+device's encoder codes 64 columns at a time - is given the rest as
+its crop at the right and the bottom, so a player that crops as the
+container says shows the film at its size whatever it makes of the
+stream's render size.
 
 **CONTEXT**
 

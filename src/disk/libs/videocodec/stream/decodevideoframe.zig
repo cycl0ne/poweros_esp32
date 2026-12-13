@@ -42,6 +42,15 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// function). The frame's `time` is when it is due, and `number`
 /// counts the frames handed out since the stream was opened or moved.
 ///
+/// Where the container crops the pictures (SINCE 1.22: a Matroska
+/// file's PixelCrop, an MP4's clean aperture, media.library's
+/// `MediaTrack.crop_left` ...), the frame is the part shown - its width
+/// and height that much less, its planes starting at the part's top
+/// left, at the left and the top by whole pairs of pixels -, as a film
+/// whose stream is coded larger than its pictures is shown at its own
+/// size: AV1 from an AMD graphics device's encoder, coded 64 columns at
+/// a time.
+///
 /// A stream opened with VCA_DecodeAhead (SINCE 1.14) has its pictures
 /// decoded by a process of the library's into a queue: the frame is
 /// taken from its front, and the call waits only while it is empty - for
@@ -98,6 +107,7 @@ pub fn DecodeVideoFrame(base: *VideoCodecBase, stream: *vc.VideoStream, frame: *
         if (result != vc.VCERR_OK) return result;
     }
     _stream.tellColours(base, &s.picture, &frame.picture);
+    _stream.cropFrame(&s.picture, frame);
     s.held[slot] = true;
     frame.number = s.number;
     frame.private = .{ slot + 1, _stream.frame_mark, 0 };

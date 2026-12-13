@@ -15,7 +15,9 @@
 //! **A track** (`trak`) is its header (`tkhd`: its number, a picture's
 //! size), its media's header (`mdhd`: its timescale, its language), its
 //! handler (`hdlr`: pictures, sound or text), its first sample entry
-//! (`stsd`: the codec and the setup it wants), its sample tables
+//! (`stsd`: the codec and the setup it wants, a picture's size coded and
+//! the part of it shown - its clean aperture, `clap` -, which is the
+//! track's size, the rest its crop), its sample tables
 //! (`cursor.zig`) and its edits (`elst`): where presenting starts in the
 //! track - past an encoder's priming - for how long, and the time of
 //! nothing before it. Only the first edit that shows the track is used.
@@ -547,6 +549,49 @@ fn pictureEntry(out: *media.MediaTrack, format: u32, body: []const u8) void {
         else => {},
     }
     colours(out, children);
+    if (child(children, kind("clap"))) |clap| aperture(out, clap);
+}
+
+/// The clean aperture (`clap`, ISO 14496-12 12.1.4): the part of the
+/// picture shown, its width and height, and its centre's offset from the
+/// picture's, each a fraction. The track's size becomes the part's, the
+/// rest its crop - where the part lies on whole pixels inside the
+/// picture; else the whole picture is shown.
+fn aperture(out: *media.MediaTrack, clap: []const u8) void {
+    if (clap.len < 32) return;
+    const width = whole(be32(clap[0..4]), be32(clap[4..8])) orelse return;
+    const height = whole(be32(clap[8..12]), be32(clap[12..16])) orelse return;
+    if (width == 0 or height == 0 or width > out.width or height > out.height) return;
+    // The left edge, in halves: twice the offset, and the width left
+    // over.
+    const left = halves(be32(clap[16..20]), be32(clap[20..24])) orelse return;
+    const top = halves(be32(clap[24..28]), be32(clap[28..32])) orelse return;
+    const left_twice = left + (@as(i64, out.width) - width);
+    const top_twice = top + (@as(i64, out.height) - height);
+    if (left_twice < 0 or top_twice < 0 or @rem(left_twice, 2) != 0 or @rem(top_twice, 2) != 0) return;
+    const crop_left: u32 = @intCast(@divExact(left_twice, 2));
+    const crop_top: u32 = @intCast(@divExact(top_twice, 2));
+    if (crop_left + width > out.width or crop_top + height > out.height) return;
+    out.crop_left = crop_left;
+    out.crop_top = crop_top;
+    out.crop_right = out.width - width - crop_left;
+    out.crop_bottom = out.height - height - crop_top;
+    out.width = width;
+    out.height = height;
+}
+
+/// A fraction that is a whole number of pixels, or null.
+fn whole(numerator: u32, denominator: u32) ?u32 {
+    if (denominator == 0 or numerator % denominator != 0) return null;
+    return numerator / denominator;
+}
+
+/// Twice a signed fraction, where that is whole, or null.
+fn halves(numerator: u32, denominator: u32) ?i64 {
+    const signed: i64 = @as(i32, @bitCast(numerator));
+    const below: i64 = denominator;
+    if (below == 0 or @rem(2 * signed, below) != 0) return null;
+    return @divExact(2 * signed, below);
 }
 
 /// What the sample entry says its numbers mean: the `colr` box (ISO

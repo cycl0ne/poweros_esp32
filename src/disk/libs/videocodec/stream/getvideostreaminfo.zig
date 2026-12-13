@@ -30,7 +30,9 @@ const _ahead = @import("../ahead/_ahead.zig");
 /// film's index; their rate from it too - the frames a second on average,
 /// to a thousandth - or else from the stream, once the decoder has read
 /// it. Where the decoder has read the stream, its size as shown - cropped -
-/// is the one given. The length is the picture track's,
+/// is the one given, less what the container crops off it as well (SINCE
+/// 1.22: a Matroska file's PixelCrop, an MP4's clean aperture), as the
+/// frames are. The length is the picture track's,
 /// or the film's. The sound is audiocodec's stream on the film's sound
 /// track: its codec, rate and channels, as DecodeVideoSound hands it out.
 ///
@@ -61,10 +63,12 @@ const _ahead = @import("../ahead/_ahead.zig");
 pub fn GetVideoStreamInfo(_: *VideoCodecBase, stream: *vc.VideoStream, info: *vc.VideoStreamInfo) void {
     const s = _stream.of(stream);
     const track = &s.picture;
+    const stored = _stream.storedSize(track);
+    const shown = _stream.shownSize(track, stored[0], stored[1]);
     info.* = .{
         .codec = s.codec,
-        .width = track.width,
-        .height = track.height,
+        .width = shown[0],
+        .height = shown[1],
         .duration = if (track.duration != 0) track.duration else s.file_info.duration,
         .frames = track.packets,
         .seekable = s.file_info.seekable,
@@ -81,8 +85,9 @@ pub fn GetVideoStreamInfo(_: *VideoCodecBase, stream: *vc.VideoStream, info: *vc
     if (s.ahead) |ahead| _ahead.letGo(ahead);
     if (known) {
         if (read.width != 0) {
-            info.width = read.width;
-            info.height = read.height;
+            const decoded = _stream.shownSize(track, read.width, read.height);
+            info.width = decoded[0];
+            info.height = decoded[1];
         }
         if (info.rate_num == 0 and read.rate_num != 0) {
             info.rate_num = read.rate_num;

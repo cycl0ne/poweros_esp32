@@ -8,7 +8,8 @@
 //!
 //! The pictures are made here, smooth patterns that move from frame to
 //! frame. A film at QP 22 comes back within 40 dB of them, each frame at
-//! its time; one at an average bit rate within 5% of it.
+//! its time - one of a size no block divides as well, coded at its own
+//! size -; one at an average bit rate within 5% of it.
 //!
 //! With VIDEO_WRITE_DIR set, the films are left there too, for ffprobe
 //! and ffmpeg.
@@ -362,6 +363,37 @@ test "films written at QP 22 into MP4 and Matroska and read back: every frame wi
         const worst = try readFilm(&rig, kind.name, width, height, count, 40_000);
         try testing.expect(worst >= 40);
     }
+}
+
+test "a film of a size no block divides - 154 x 86 - into a WebM: coded at that size, nothing cropped, every frame within 40 dB" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const width = 154;
+    const height = 86;
+    const count = 10;
+    _ = try writeFilm(&rig, "WORK:odd.webm", width, height, count, &.{
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_WEBM },
+        .{ .tag = vc.VCA_QP, .data = 22 },
+    });
+    try leave(&rig, "WORK:odd.webm", "av1-154x86.webm");
+    // The sequence header's frames the film's size: the container crops
+    // nothing.
+    const mb: *sdk.interface.media.MediaBase = @ptrCast(rig.sysLib().OpenLibrary(media.MEDIANAME, 1) orelse return error.NoMedia);
+    defer rig.sysLib().CloseLibrary(mb.lib());
+    var err: i32 = -1;
+    const file = mb.OpenMedia(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:odd.webm") },
+        .{},
+    }, &err) orelse return error.NoFilm;
+    var track: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(file, 0, &track));
+    mb.CloseMedia(file);
+    try testing.expectEqual(@as(u32, width), track.width);
+    try testing.expectEqual(@as(u32, height), track.height);
+    try testing.expectEqual(@as(u32, 0), track.crop_right + track.crop_bottom);
+    const worst = try readFilm(&rig, "WORK:odd.webm", width, height, count, 40_000);
+    try testing.expect(worst >= 40);
 }
 
 test "a film at an average bit rate: within 5% of it" {

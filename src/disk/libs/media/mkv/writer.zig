@@ -18,6 +18,12 @@
 //! behind "fLaC", Opus's dOps made its OpusHead again - its sound's
 //! priming as its CodecDelay, how long its frames last where they all do,
 //! and its picture's size and colours or its sound's rate and channels.
+//! A picture cropped (`MediaTrack.crop_left` ...) - an AV1 film coded at
+//! a size larger than its own - is written at the size coded
+//! (PixelWidth, PixelHeight), what is not shown as its PixelCrop, which a
+//! player takes as it decodes. Its display size is left out: by default
+//! the part shown, its pixels square, where a reader that sets a display
+//! size against the whole picture would find them not.
 //!
 //! **The clusters** begin at a key picture of the first track of
 //! pictures - every two seconds in a file of sound alone - and whenever a
@@ -550,8 +556,14 @@ fn trackEntry(writer: *Writer, e: *Elements, number: u32) void {
     switch (info.kind) {
         media.MTRACK_VIDEO => {
             const video = e.begin(ebml.Video);
-            e.uint(ebml.PixelWidth, info.width);
-            e.uint(ebml.PixelHeight, info.height);
+            const across = info.crop_left + info.crop_right;
+            const down = info.crop_top + info.crop_bottom;
+            e.uint(ebml.PixelWidth, info.width + across);
+            e.uint(ebml.PixelHeight, info.height + down);
+            if (info.crop_bottom != 0) e.uint(ebml.PixelCropBottom, info.crop_bottom);
+            if (info.crop_top != 0) e.uint(ebml.PixelCropTop, info.crop_top);
+            if (info.crop_left != 0) e.uint(ebml.PixelCropLeft, info.crop_left);
+            if (info.crop_right != 0) e.uint(ebml.PixelCropRight, info.crop_right);
             if (info.matrix != 2 or info.transfer != 2 or info.primaries != 2 or info.range != 0 or info.peak != 0) {
                 const colour = e.begin(ebml.Colour);
                 e.uint(ebml.MatrixCoefficients, info.matrix);
