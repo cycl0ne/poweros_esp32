@@ -769,7 +769,11 @@ too, so that a second of reads answered late moves nothing. A frame a source has
 over by the time it is due, 200 ms behind the clock, is silence. The
 sound is made on a task of its own, a step above the encoding, and
 handed to the writer between pictures; at the end both tracks are made
-up to the moment the recording stopped. At the end the shell form says
+up to the moment the recording stopped - a last picture then, unless
+that comes less than a picture's time after the one before, which
+stands for the rest, so no two pictures lie closer than the film's
+rate, and the sound for as long as the last picture lasts. At the end
+the shell form says
 the pictures and key pictures written, their bytes, the sound's frames,
 what was dropped and repeated, how much of it was silent where a source
 came late, the encoder and how busy the cores were.

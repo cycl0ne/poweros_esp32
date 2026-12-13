@@ -2,8 +2,9 @@
 //! Host tests of the Recorder's arithmetic and words: a source of sound
 //! kept in step with the pictures' clock (keeper.zig) - its place found
 //! from reads answered late, a clock that runs fast or slow put right a
-//! frame at a time, a stall caught up at once - and Recorder.prefs' line
-//! read and written back, and a recording's file name (settings.zig).
+//! frame at a time, a stall caught up at once - Recorder.prefs' line
+//! read and written back, a recording's file name (settings.zig), and
+//! how a film ends (recording.zig).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -12,6 +13,7 @@ const kexec = @import("host_rom").exec;
 const utility_library = @import("host_rom").utility;
 const keeper_file = @import("../keeper.zig");
 const settings_file = @import("../settings.zig");
+const recording_file = @import("../recording.zig");
 const Keeper = keeper_file.Keeper;
 
 const testing = std.testing;
@@ -137,6 +139,19 @@ test "the film's frame by the clock" {
     try testing.expectEqual(@as(i64, 0), Keeper.filmFrame(5_000_000, 5_000_000));
     try testing.expectEqual(@as(i64, 48_000), Keeper.filmFrame(6_000_000, 5_000_000));
     try testing.expectEqual(@as(i64, -48), Keeper.filmFrame(4_999_000, 5_000_000));
+}
+
+test "a film's end: a picture at the stop a picture's time after the last, else the last stands for the rest" {
+    const period: i64 = 1_000_000 / 30;
+    // 9 ms after the last picture: none, the last is the end.
+    try testing.expectEqual(recording_file.Ending{ .picture = false, .time = 33_733_000 }, recording_file.ending(33_733_000, 33_742_000, period));
+    // A moment short of a picture's time: none.
+    try testing.expectEqual(recording_file.Ending{ .picture = false, .time = 1_000_000 }, recording_file.ending(1_000_000, 1_000_000 + period - 1, period));
+    // A picture's time after it, or more: one at the stop.
+    try testing.expectEqual(recording_file.Ending{ .picture = true, .time = 1_000_000 + period }, recording_file.ending(1_000_000, 1_000_000 + period, period));
+    try testing.expectEqual(recording_file.Ending{ .picture = true, .time = 5_000_000 }, recording_file.ending(1_000_000, 5_000_000, period));
+    // A stop at the last picture's own time: none.
+    try testing.expectEqual(recording_file.Ending{ .picture = false, .time = 0 }, recording_file.ending(0, 0, period));
 }
 
 fn utilityUp() !*UtilityBase {
