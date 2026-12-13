@@ -1331,9 +1331,12 @@ with an isochronous OUT endpoint, linear PCM, one or two channels of 16,
 product, at the bottom of the board's own outputs. Started, its
 interface is put in its setting and its rate set where the endpoint has
 the control; then three buffers of ten milliseconds go round as
-isochronous transfers. A buffer with a packet the controller could not
-send, or with frames before it that went without - the ring ran dry -
-counts in `underruns`. It needs a controller with isochronous transfers -
+isochronous transfers. The frames the endpoint went without before a
+buffer - the ring ran dry - count in `underruns` in whole buffers, the
+rest carried to the next gap: the time the speaker played nothing, as
+an output's buffers played again are counted. A packet the controller
+could not send took its own buffer's time and counts nothing. It needs
+a controller with isochronous transfers -
 xhci.device - and declines a device on any other.
 
 Its volume is the feature unit's: `AUDIOCTRL_VOLUME` sets every channel

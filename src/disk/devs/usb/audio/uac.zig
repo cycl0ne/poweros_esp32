@@ -23,10 +23,14 @@
 //! isochronous transfer of ten packets on a pipe of its own, all sent at
 //! the start: the controller plays them one after the other, and each
 //! one's reply - on a port that raises the playing task's signal - is a
-//! buffer played, filled again and sent again. A buffer with a packet the
-//! controller could not send, or with frames before it that the endpoint
-//! went without - the ring ran dry - is an underrun; the frames before
-//! the first after a start are only the stream starting. Started, the
+//! buffer played, filled again and sent again. The frames the endpoint
+//! went without before a buffer - the ring ran dry - are the time the
+//! speaker played nothing, and are counted in `underruns` as rta.library
+//! counts an output's buffers played again: in whole buffers, the part of
+//! one left carried to the next gap (`countGap`). A packet the controller
+//! could not send took its own time in its buffer and counts nothing, and
+//! the frames before the first after a start are only the stream
+//! starting. Started, the
 //! interface is put in its setting and its rate set where the endpoint
 //! has the control. Stopped, the transfers are taken back and the
 //! interface goes back to its empty setting.
@@ -70,7 +74,7 @@ const microphone = @import("microphone.zig");
 pub const DEVICE_NAME = "uac.device";
 pub const DRIVER_NAME = "uac";
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 2;
+const DEVICE_REVISION = 3;
 const BUILD_DATE = "12.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
@@ -150,6 +154,9 @@ const Speaker = struct {
     ready: ?u32 = null,
     /// Set until the first transfer after a start has come back.
     first: u8 = 0,
+    /// The frames of the gaps since the start that make no whole buffer
+    /// yet (`countGap`).
+    gap_frames: u32 = 0,
     /// The gain handed over last, and the feature unit's range.
     volume: u32 = rta.sinks.AUDIOGAIN_UNITY,
     range: ?Range = null,
@@ -540,6 +547,7 @@ fn start(sink: *rta.AudioSink, mode: *const rta.AudioMode, task: *exec.Task, sig
     speaker.in_flight = 0;
     speaker.ready = null;
     speaker.first = 1;
+    speaker.gap_frames = 0;
     speaker.measure = .{};
     var n: u32 = 0;
     while (n < ring) : (n += 1) {
@@ -599,11 +607,24 @@ fn buffer(sink: *rta.AudioSink) callconv(.c) ?[*]i16 {
         if (@atomicLoad(u8, &speaker.leaving, .acquire) != 0) continue;
         const first = speaker.first != 0;
         speaker.first = 0;
-        if (io.iso_lost != 0 or (io.iso_gap != 0 and !first)) sink.underruns +%= 1;
+        if (!first) countGap(&speaker.gap_frames, sink, io.iso_gap);
         speaker.ready = n;
         return &speaker.frames;
     }
     return null;
+}
+
+/// The frames the endpoint went without before a buffer - `gap` USB
+/// frames of a millisecond - counted in the sink's `underruns` in whole
+/// buffers, as rta.library counts an output's buffers played again: the
+/// time the speaker played nothing, which a reader of the mix hears as
+/// silence. What makes no whole buffer is kept in `carried` and added to
+/// the next gap, so the count keeps up with the time over any run.
+pub fn countGap(carried: *u32, sink: *rta.AudioSink, gap: u16) void {
+    if (gap == 0 or sink.buffer_frames == 0) return;
+    const owed = carried.* + @as(u32, gap) * (rate / 1000);
+    sink.underruns +%= owed / sink.buffer_frames;
+    carried.* = owed % sink.buffer_frames;
 }
 
 /// The buffer as the setting's samples, sent again.

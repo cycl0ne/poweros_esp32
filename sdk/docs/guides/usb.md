@@ -716,10 +716,12 @@ The binding's unit is 0 for a speaker, 1 for a microphone.
 Started, the interface is put in its setting and its rate set where
 the endpoint has that control. Three transfers of ten milliseconds go
 round, each refilled as it comes back. What became of each is the
-controller's to say: a transfer with a packet lost (`iso_lost`), or
-with frames before it that the endpoint went without (`iso_gap`, the
-ring ran dry), is counted as a gap (`underruns`) - all but the frames
-before the first transfer after a start. Pulled out while it plays, its
+controller's to say: the frames the endpoint went without before a
+transfer (`iso_gap`, the ring ran dry) are the time the speaker played
+nothing, counted in `underruns` in whole buffers, the rest carried to
+the next gap - all but the frames before the first transfer after a
+start; a packet lost (`iso_lost`) took its own transfer's time and
+counts nothing. Pulled out while it plays, its
 sink is deleted, and audio.device goes on through the next output on
 the list.
 
