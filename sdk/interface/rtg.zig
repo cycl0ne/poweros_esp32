@@ -78,6 +78,10 @@ pub const LVO = struct {
     pub const AddRtgNotify = libraries.lvo(58);
     pub const RemRtgNotify = libraries.lvo(59);
     pub const ShowBoard = libraries.lvo(60);
+    pub const OpenDisplayCapture = libraries.lvo(61);
+    pub const ReadDisplayCapture = libraries.lvo(62);
+    pub const MoveDisplayCapture = libraries.lvo(63);
+    pub const CloseDisplayCapture = libraries.lvo(64);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -140,6 +144,10 @@ pub const Fn = struct {
     pub const AddRtgNotify = *const fn (*RtgBase, *exec.Task, u32) callconv(.c) ?*rtg.RtgNotify;
     pub const RemRtgNotify = *const fn (*RtgBase, ?*rtg.RtgNotify) callconv(.c) void;
     pub const ShowBoard = *const fn (*RtgBase, *rtg.RtgBoard, u32, ?[*]const rtg.RtgBand, u32) callconv(.c) i32;
+    pub const OpenDisplayCapture = *const fn (*RtgBase, *rtg.RtgBoard, ?[*]const utility.TagItem) callconv(.c) ?*rtg.RtgCapture;
+    pub const ReadDisplayCapture = *const fn (*RtgBase, *rtg.RtgCapture, *const rtg.Surface, ?[*]rtg.RtgRect, u32) callconv(.c) i32;
+    pub const MoveDisplayCapture = *const fn (*RtgBase, *rtg.RtgCapture, i32, i32) callconv(.c) i32;
+    pub const CloseDisplayCapture = *const fn (*RtgBase, ?*rtg.RtgCapture) callconv(.c) void;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -556,5 +564,33 @@ pub const RtgBase = opaque {
     /// `count` 0 shows nothing. One step: a show that fails changes nothing.
     pub fn ShowBoard(self: *RtgBase, board: *rtg.RtgBoard, mode_id: u32, bands: ?[*]const rtg.RtgBand, count: u32) i32 {
         return libraries.call(self, LVO.ShowBoard, Fn.ShowBoard, .{ board, mode_id, bands, count });
+    }
+
+    /// Read back what the board's display shows, as it is seen - or one of
+    /// its buffers (RTGCA_BitMap) - with what changed since each read. Tags:
+    /// RTGCA_BitMap, RTGCA_Pointer, RTGCA_Box. Null without memory, for a
+    /// board in no mode, a box not inside the display or a buffer not the
+    /// board's.
+    pub fn OpenDisplayCapture(self: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]const utility.TagItem) ?*rtg.RtgCapture {
+        return libraries.call(self, LVO.OpenDisplayCapture, Fn.OpenDisplayCapture, .{ board, tag_list });
+    }
+
+    /// Write into `into` what changed of the picture since the last read
+    /// (all of it with RTGCRF_WHOLE) and list those rectangles in `boxes`
+    /// (room for RTG_CAPTURE_BOXES, or null). Answers how many, 0 for a still
+    /// picture, or an error below 0.
+    pub fn ReadDisplayCapture(self: *RtgBase, capture: *rtg.RtgCapture, into: *const rtg.Surface, boxes: ?[*]rtg.RtgRect, flags: u32) i32 {
+        return libraries.call(self, LVO.ReadDisplayCapture, Fn.ReadDisplayCapture, .{ capture, into, boxes, flags });
+    }
+
+    /// Where the capture's top left lies on the display: a display capture's
+    /// box moved there, a buffer's place for the pointer and a video layer.
+    pub fn MoveDisplayCapture(self: *RtgBase, capture: *rtg.RtgCapture, left: i32, top: i32) i32 {
+        return libraries.call(self, LVO.MoveDisplayCapture, Fn.MoveDisplayCapture, .{ capture, left, top });
+    }
+
+    /// Give a capture back. Null does nothing.
+    pub fn CloseDisplayCapture(self: *RtgBase, capture: ?*rtg.RtgCapture) void {
+        return libraries.call(self, LVO.CloseDisplayCapture, Fn.CloseDisplayCapture, .{capture});
     }
 };

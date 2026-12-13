@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language eesti
+## codeset 106
+; The Recorder's strings in Estonian.
+MSG_WINDOW_TITLE
+Salvesti
+MSG_WHAT
+_Salvesta
+MSG_WHAT_DISPLAY
+Kogu ekraan
+MSG_WHAT_WINDOW
+Aken
+MSG_WHAT_PART
+Osa ekraanist
+MSG_KIND
+_Vorming
+MSG_CODEC
+Koo_dek
+MSG_CODEC_CHIP
+%s, kiibiga
+MSG_QUALITY
+Kva_liteet
+MSG_FPS
+_Pilti sekundis
+MSG_POINTER
+_Hiirekursor
+MSG_SOUND
+Mida _masin mängib
+MSG_SOUND_AS_PLAYED
+Nagu mängib, helitugevuse ja ekvalaiseriga
+MSG_SOUND_FLAT
+Lame, enne helitugevust ja ekvalaiserit
+MSG_MIC
+Mikro_fon
+MSG_MIC_LEVEL
+_Tase
+MSG_DRAWER
+Salvesta _kausta
+MSG_DRAWER_TITLE
+Kuhu salvestused talletatakse?
+MSG_HOTKEY
+Kii_rklahv
+MSG_RECORD
+Salvesta
+MSG_STOP
+Peata
+MSG_CX_DESCR
+Salvestab ekraani, akna või osa sellest
+MSG_READY
+Valmis. %s alustab ja lõpetab salvestuse.
+MSG_READY_NO_KEY
+Valmis.
+MSG_PICK_WINDOW
+Klõpsa salvestataval aknal. Esc loobub.
+MSG_PICK_PART
+Lohista kast üle salvestatava ala. Esc loobub.
+MSG_RECORDING
+Salvestan: %s, %s, %lu pilti sekundis
+MSG_FINISHING
+Lõpetan filmi...
+MSG_SAVED
+Salvestatud %s: %s, %s.
+MSG_SAVED_SILENT
+Salvestatud %s: %s, %s, ilma helita: heli ei õnnestunud lugeda.
+MSG_BAD_HOTKEY
+„%s“ ei ole kiirklahv: jääb %s.
+MSG_FAIL_MEMORY
+Salvestamiseks pole mälu.
+MSG_FAIL_CAPTURE
+Ekraani ei õnnestunud lugeda: %s
+MSG_FAIL_WRITER
+Filmi ei õnnestunud luua: %s
+MSG_FAIL_WRITING
+Filmi ei õnnestunud kirjutada: %s
+MSG_FAIL_DISPLAY
+Ekraan muutis režiimi.
+MSG_FAIL_WINDOW
+Aken suleti.
+MSG_FAIL_TIMER
+Salvestamiseks pole taimerit.
+MSG_FAIL_NO_SCREEN
+Pole ekraani, mida salvestada.
+MSG_FILE_WORD
+Salvestus
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Peida
+MSG_MENU_ABOUT
+Teave...
+MSG_MENU_QUIT
+Välju
+MSG_ABOUT_TITLE
+Teave: Salvesti
+MSG_ABOUT
+%s\n\nSalvestab ekraani, akna või osa sellest\nfilmina, koos heliga, mida masin mängib,\nja mikrofoniga.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: ei saa avada teeki %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu ei salvesta; %lu.%lu salvestab\n
+MSG_NOMEMORY
+%s: mälu ei jätku\n
+MSG_NOWINDOW
+%s: akent pole\n
+MSG_NO_SUCH_WINDOW
+%s: ühegi akna nimi pole „%s“\n
+MSG_BAD_BOX
+%s: BOX on left,top,width,height ekraani piires\n
+MSG_BAD_PICK
+%s: PICK on WINDOW või BOX\n
+MSG_BAD_KIND
+%s: KIND on MP4, MKV või WEBM\n
+MSG_BAD_CODEC
+%s: CODEC on H264, H265 või AV1\n
+MSG_BAD_NUMBER
+%s: %s on %lu kuni %lu\n
+MSG_STARTED
+Salvestan %s, %lu x %lu, faili %s: Ctrl-C peatab\n
+MSG_STARTED_WINDOW
+Salvestan akna faili %s: Ctrl-C peatab\n
+MSG_SAID_DISPLAY
+ekraani
+MSG_SAID_WINDOW
+akna
+MSG_SAID_PART
+osa ekraanist
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu pilti, %lu võtmepilti, %lu baiti\n
+MSG_SUMMARY_SOUND
+Heli: %lu kaadrit, %lu baiti; %lu kaadrit vahele jäetud, %lu korratud sammu pidamiseks\n
+MSG_SUMMARY_SILENT
+Heli: pole\n
+MSG_SUMMARY_LATE
+Heli: %lu,%03lu s vaikust, kus see tuli hilja\n
+MSG_SUMMARY_ENCODER
+Kodeeris %s %lu.%lu; %lu tuuma %lu,%lu %% hõivatud\n
+MSG_FAILED
+%s: %s\n

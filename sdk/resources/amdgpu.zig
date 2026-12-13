@@ -408,6 +408,11 @@ pub const GPUMemory = extern struct {
     bytes: u32 = 0,
 };
 
+/// AvailGPUMemory's flags: the largest piece free rather than all that
+/// is, or all the device's memory the resource hands out, free or not.
+pub const GPUAVAIL_LARGEST: u32 = 1 << 0;
+pub const GPUAVAIL_TOTAL: u32 = 1 << 1;
+
 /// MapGPUMemory's flags: a range of the machine's memory cached in the
 /// graphics block's second level, rather than uncached in the block -
 /// what a compute job writes there is the CPU's once the job is done,

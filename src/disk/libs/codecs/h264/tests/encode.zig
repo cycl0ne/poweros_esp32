@@ -235,6 +235,16 @@ pub fn codeWith(sources: []const Frame, options: h264.EncoderOptions) !Coded {
 
 /// `codeWith`, the macroblocks analysed on `cores` too when given.
 pub fn codeOn(sources: []const Frame, options: h264.EncoderOptions, cores: ?*const h264.Cores) !Coded {
+    return codeEach(sources, null, options, cores);
+}
+
+/// `codeWith`, each picture shown at its time in `times`, in
+/// microseconds (`frame_times`).
+pub fn codeTimed(sources: []const Frame, times: []const i64, options: h264.EncoderOptions) !Coded {
+    return codeEach(sources, times, options, null);
+}
+
+fn codeEach(sources: []const Frame, times: ?[]const i64, options: h264.EncoderOptions, cores: ?*const h264.Cores) !Coded {
     var ctx: u8 = 0;
     const env: h264.Env = .{ .ctx = &ctx, .alloc = clip.TestMemory.alloc, .free = clip.TestMemory.free };
     const width = options.width;
@@ -258,6 +268,7 @@ pub fn codeOn(sources: []const Frame, options: h264.EncoderOptions, cores: ?*con
     var luma_total: f64 = 0;
     for (sources, 0..) |*source, index| {
         const picture = source.yuv();
+        if (times) |shown| enc.showAt(shown[index]);
         coded.pictures[index] = try headers.codedPicture(&coded.stream, allocator, enc, &picture);
         coded.slice_bits += 8 * coded.pictures[index].bytes;
         coded.reconstructions[index] = try Frame.ofStore(enc.reconstruction(), width, height);

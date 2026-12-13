@@ -4,13 +4,18 @@ videoencode.library/BlockDistortion
 videoencode.library/BlockSse
 videoencode.library/CabacBinCosts
 videoencode.library/CandidateDistortions
+videoencode.library/InitCutMeasure
 videoencode.library/InitRateControl
+videoencode.library/KeepCutPicture
+videoencode.library/MeasureCut
 videoencode.library/MotionSearch
 videoencode.library/PictureCut
 videoencode.library/QpLambda
 videoencode.library/QpStep
+videoencode.library/RateAgain
 videoencode.library/RateCoarser
 videoencode.library/RateCoded
+videoencode.library/RateElapsed
 videoencode.library/RateFits
 videoencode.library/RatePicture
 videoencode.library/RateRecount
@@ -231,6 +236,56 @@ videoencode.library/StepIndex
 	    // Nine 4x4 predictions, 16 bytes each, the allowed ones in `allowed`.
 	    var satds: [9]u32 = undefined;
 	    veb.CandidateDistortions(videoencode.VEDIST_SATD4, source, stride, &pred4[0], 4, 16, 9, allowed, 4, 4, &satds);
+videoencode.library/InitCutMeasure          videoencode.library/InitCutMeasure
+
+   NAME
+	InitCutMeasure -- A cut measure set up for pictures `width` x `height`.
+
+   SYNOPSIS
+	    fn InitCutMeasure(base: *VideoEncodeBase, measure: *VeCutMeasure, width: u32, height: u32) usize
+
+   SINCE
+	1.3. LVO -92.
+
+   INPUTS
+	- `measure` - the caller's; set up whole.
+	- `width`, `height` - the pictures' brightness, in samples.
+
+   RESULT
+	The bytes of the two reduced pictures, for the caller to allocate and
+	set `measure.planes` to; 0 where a reduced picture holds no 16x16
+	area - `planes` then stays null, and no cut is measured.
+
+   BEHAVIOR
+	A picture is reduced by the largest square, 2, 4, 8 or 16 samples
+	across, that leaves it at least `VECUT_WIDTH` samples wide: 1080p and
+	4K to 480 x 270, 720p to 640 x 360; a picture under 960 samples wide
+	is measured whole. PictureCut's 16x16 areas then span a thirtieth to
+	a sixtieth of the picture's width, whatever its size. Nothing is
+	kept yet: the first picture `MeasureCut` is given has no reference.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none needed: the measure is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated: the memory `planes` points to is the caller's,
+	and freed by the caller once the measure is done with.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`MeasureCut`, `KeepCutPicture`, `PictureCut`
+
+   EXAMPLES
+	    const bytes = veb.InitCutMeasure(&enc.cuts, width, height);
+	    if (bytes != 0) enc.cuts.planes = @ptrCast(sys.AllocVec(bytes, exec.MEMF_ANY) orelse return error.NoMemory);
 videoencode.library/InitRateControl        videoencode.library/InitRateControl
 
    NAME
@@ -247,8 +302,9 @@ videoencode.library/StepIndex
 	- `settings` - what it works with, copied: the mode, the quantiser's
 	  scale, the bit rate, the buffer, the pictures a second and between
 	  key pictures, the quantisers allowed, the model's first
-	  coefficients and least complexity, and for `VERATE_TABLE` the table
-	  of steps.
+	  coefficients and least complexity, for `VERATE_TABLE` the table
+	  of steps, and the flags: `VERATEF_ROWS`, `VERATEF_TIMES` (SINCE
+	  1.4).
 
    RESULT
 	Nothing; `control` is ready for RatePicture.
@@ -263,6 +319,17 @@ videoencode.library/StepIndex
 	picture is due. It must never run dry - a picture's bits not all there
 	when it is due - and should never be full while bits are still
 	coming. It starts nine tenths full.
+
+	**Pictures at times of their own** (`VERATEF_TIMES`, SINCE 1.4) - a
+	screen recorded only when something changed, at most `rate` a second
+	- fill the buffer by the time between them rather than a picture's
+	worth each: the caller says before each picture but the first how
+	long after the one before it comes (`RateElapsed`). `rate` is then
+	the most pictures a second, the rate each is planned at; a picture
+	after a pause may take more of what the pause brought. The bit rate
+	is the most the stream takes: a full buffer is a still stretch, no
+	picture is coded finer to spend it, and what it had no room for is
+	not made up for afterwards.
 
 	**The model.** A picture of kind k (key or inter) takes
 	`coeff[k] * complexity / step` bits: `complexity` is what the encoder
@@ -293,7 +360,8 @@ videoencode.library/StepIndex
 
    NOTES
 	The calls to come: SceneCut or PictureCut where a picture's kind is
-	decided, RatePicture before it is coded, RateRow after each row of
+	decided, RateElapsed under `VERATEF_TIMES` before each picture but
+	the first, RatePicture before it is coded, RateRow after each row of
 	it with `VERATEF_ROWS`, RateFits and RateCoarser when it is coded
 	again, RateCoded after it, RateRecount when its bits turn out other
 	than told.
@@ -303,7 +371,7 @@ videoencode.library/StepIndex
 
    SEE ALSO
 	`RatePicture`, `RateRow`, `RateFits`, `RateCoarser`, `RateCoded`,
-	`RateRecount`, `QpStep`, `SceneCut`, `PictureCut`
+	`RateRecount`, `RateElapsed`, `QpStep`, `SceneCut`, `PictureCut`
 
    EXAMPLES
 	    var control: videoencode.VeRateControl = undefined;
@@ -318,6 +386,116 @@ videoencode.library/StepIndex
 	        .least = 10,
 	        .most = 51,
 	    });
+videoencode.library/KeepCutPicture          videoencode.library/KeepCutPicture
+
+   NAME
+	KeepCutPicture -- The picture `MeasureCut` reduced last kept as the next one's reference.
+
+   SYNOPSIS
+	    fn KeepCutPicture(base: *VideoEncodeBase, measure: *VeCutMeasure) void
+
+   SINCE
+	1.3. LVO -100.
+
+   INPUTS
+	- `measure` - set up by `InitCutMeasure`, a picture measured since.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	The half of `planes` the picture was reduced into becomes the
+	reference, and the other one takes the next picture. Without
+	`planes` nothing changes.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none needed: the measure is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated or freed.
+
+   NOTES
+	An encoder keeps each picture it codes; one that may be refused a
+	picture keeps it only once it is taken, so that the picture given
+	again is weighed against the same reference.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`MeasureCut`, `InitCutMeasure`
+
+   EXAMPLES
+	    const cut = veb.MeasureCut(&enc.cuts, source.planes[0], source.stride[0], !due);
+	    veb.KeepCutPicture(&enc.cuts);
+videoencode.library/MeasureCut                  videoencode.library/MeasureCut
+
+   NAME
+	MeasureCut -- Whether a picture starts a new scene after the one kept before it, both reduced.
+
+   SYNOPSIS
+	    fn MeasureCut(base: *VideoEncodeBase, measure: *VeCutMeasure, luma: [*]const u8, pitch: usize, ask: bool) bool
+
+   SINCE
+	1.3. LVO -96.
+
+   INPUTS
+	- `measure` - set up by `InitCutMeasure`.
+	- `luma`, `pitch` - the picture's brightness, of the size
+	  InitCutMeasure was given, a sample a byte, rows `pitch` bytes
+	  apart.
+	- `ask` - whether a cut is asked for: false for a picture coded as a
+	  key picture anyway, which is only reduced.
+
+   RESULT
+	PictureCut's answer of the reduced picture after the one kept: true
+	where it starts a new scene. False where `ask` is false, no picture
+	was kept yet, or `measure.planes` is null.
+
+   BEHAVIOR
+	The picture is reduced into the half of `planes` that is not the
+	reference, each sample the rounded mean of its square of the
+	picture's; the columns and rows past the last whole square are left
+	out. It becomes the next one's reference only by `KeepCutPicture`.
+
+	Reduced, a picture that pans or shakes fast is seldom taken for a
+	cut: its areas still lie near where they were, while a new scene's
+	do not. Of ten minutes of a feature film at 1080p - 111 cuts by
+	ffmpeg's scene score - PictureCut on the whole pictures found 107 and
+	took 109 pictures that are none for cuts besides; reduced it found
+	106 and took 8. Of ten minutes of an animated film, 170 cuts, it
+	found 165 and took 1233, reduced 158 and 224.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no: it reads a whole picture.
+	- Locks: none needed: the measure is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated; `luma` is only read.
+
+   NOTES
+	It reads the brightness once and measures a sixteenth of the areas
+	at 1080p: 0.13 to 0.2 ms a 720p or 1080p picture on a Zen 5 core,
+	against 0.6 and 1.4 ms for PictureCut on the whole picture.
+
+   BUGS
+	A cut between two scenes alike in their coarse shapes is missed more
+	often than on the whole picture: 12 of the animated film's 170 where
+	the whole picture missed 5. A flash is a cut as PictureCut takes it
+	(SceneCut's BUGS).
+
+   SEE ALSO
+	`InitCutMeasure`, `KeepCutPicture`, `PictureCut`, `SceneCut`
+
+   EXAMPLES
+	    const due = since_key >= gop;
+	    const cut = veb.MeasureCut(&enc.cuts, source.planes[0], source.stride[0], !due);
+	    veb.KeepCutPicture(&enc.cuts);
 videoencode.library/MotionSearch              videoencode.library/MotionSearch
 
    NAME
@@ -449,15 +627,18 @@ videoencode.library/StepIndex
 
    NOTES
 	It costs two 16x16 SATDs an area, some sixteen thousand on a 1080p
-	picture, and runs on the caller's core. An encoder that measures its
-	pictures this way already - by 16x16 areas and `VEDIST_SATD4` -
-	hands its own sums to SceneCut instead.
+	picture, and runs on the caller's core: on one core of a Ryzen 9
+	9950X 0.63 ms a 720p picture and 1.4 ms a 1080p one, a quarter of a
+	percent of a picture's encode in H.265 at `VENC_PRESET_FASTEST` or
+	less, a tenth of one in AV1. An encoder that measures its pictures
+	this way already - by 16x16 areas and `VEDIST_SATD4` - hands its own
+	sums to SceneCut instead.
 
    BUGS
 	None known.
 
    SEE ALSO
-	`SceneCut`, `BlockDistortion`, `RatePicture`
+	`SceneCut`, `MeasureCut`, `BlockDistortion`, `RatePicture`
 
    EXAMPLES
 	    const due = since_key >= gop;
@@ -552,6 +733,93 @@ videoencode.library/StepIndex
 
    EXAMPLES
 	    step_sum += veb.QpStep(@floatFromInt(unit_qp));
+videoencode.library/RateAgain                    videoencode.library/RateAgain
+
+   NAME
+	RateAgain -- Whether the picture just coded is coded again, at the quantiser set.
+
+   SYNOPSIS
+	    fn RateAgain(base: *VideoEncodeBase, control: *VeRateControl, bits: u64, mean_step: f64) bool
+
+   SINCE
+	1.2. LVO -88.
+
+   INPUTS
+	- `control` - after RatePicture for the picture, before RateCoded.
+	- `bits` - the picture's bits as coded.
+	- `mean_step` - under `VERATE_QP` the mean of its units' steps, as
+	  RateCoded takes it; under `VERATE_TABLE` not read.
+
+   RESULT
+	True where the picture is to be coded again, at `control.quantiser`
+	(and `control.row_quantiser`, `control.expected` with it); false
+	where it is kept as it is.
+
+   BEHAVIOR
+	Only the first inter picture after a cut (`VERATE_CUT`) is weighed,
+	and once: it is planned with the inter coefficient learned on the
+	scene before, which may say nothing of the new one. Where it took
+	more than twice the bits expected and more than its share of the
+	bit rate, the inter coefficient becomes the one its bits show -
+	`bits * step / complexity` - and its quantiser is chosen again as
+	RatePicture chooses it, with that coefficient. A quantiser no
+	coarser than the one it was coded at is no reason to code it again:
+	the picture is kept and the quantiser left as it was, the
+	coefficient its bits show kept with them.
+
+	A still scene - its inter pictures coded mostly skipped, a few bits
+	each - teaches a coefficient a fourth (H.264) to a thirteenth (H.265)
+	of what a busy scene's inter pictures take: coded at the still
+	scene's quantiser, the busy scene's first inter picture took up to
+	half the buffer, and the pictures after it were starved. Measured on
+	a 1080p film and two 720p clips, the first inter pictures after a cut
+	took 0.1 to 1.4 times what was expected, and are kept; those of a
+	busy scene after a quiet one 1.9 to 13 times. Kept as well: every
+	picture under a constant quantiser, every key picture, and every
+	inter picture but a cut's first.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none needed: the control is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated or kept.
+
+   NOTES
+	It is asked before RateFits: the picture coded again is then held to
+	the buffer as any other is, and told to RateCoded once, as it is
+	kept.
+
+   BUGS
+	The picture coded again teaches RateCoded the coefficient of its
+	coarser quantiser, which runs higher: where the buffer held enough
+	anyway, the pictures after it come out coarser than they need to.
+	After the film's last cut H.264 at MEDIUM coded the first three 6 QPs
+	coarser, the worst of the ten 2.7 dB worse, where H.265 and AV1,
+	their buffers near empty, kept 9 and 12 dB more in theirs.
+
+	Where the cut was a flash and the first inter picture after it is
+	the old scene back, predicted from the flash alone, it is coded again
+	coarse, and the still pictures that copy it stay so: H.264, whose P
+	pictures code it almost all in Intra_16x16 macroblocks, took 3.5
+	times what was expected for it, and coded again it was 5.6 dB worse
+	at FASTEST and 5.5 at MEDIUM than kept. H.265 and AV1 coded it within
+	what was expected. Of H.264's film the worst picture gained 0.5 and
+	0.7 dB: h264.vcodec does not ask it.
+
+   SEE ALSO
+	`RatePicture`, `RateFits`, `RateCoded`, `SceneCut`
+
+   EXAMPLES
+	    var coded = try enc.codePicture(enc.control.quantiser);
+	    if (veb.RateAgain(&enc.control, coded.bits, coded.mean_step)) coded = try enc.codePicture(enc.control.quantiser);
+	    while (!veb.RateFits(&enc.control, coded.bits)) {
+	        if (!veb.RateCoarser(&enc.control)) break;
+	        coded = try enc.codePicture(enc.control.quantiser);
+	    }
+	    veb.RateCoded(&enc.control, coded.bits, coded.mean_step);
 videoencode.library/RateCoarser                videoencode.library/RateCoarser
 
    NAME
@@ -625,6 +893,8 @@ videoencode.library/StepIndex
 	picture's worth of the bit rate; it keeps the least it was left with
 	and the most it would have held, and stops filling while it is full:
 	a full buffer is no fault, only bits the stream could have used.
+	Under `VERATEF_TIMES` it takes nothing here: `RateElapsed` brings each
+	picture's bits before it is planned.
 
    CONTEXT
 	- Waits: no.
@@ -642,10 +912,81 @@ videoencode.library/StepIndex
 	None known.
 
    SEE ALSO
-	`RatePicture`, `RateRecount`, `QpStep`
+	`RatePicture`, `RateRecount`, `RateElapsed`, `QpStep`
 
    EXAMPLES
 	    veb.RateCoded(&enc.control, coded.bits, step_sum / @as(f64, @floatFromInt(units)));
+videoencode.library/RateElapsed                videoencode.library/RateElapsed
+
+   NAME
+	RateElapsed -- Tells the control how long after the picture before the next one comes, and whether a key picture is due by the time.
+
+   SYNOPSIS
+	    fn RateElapsed(base: *VideoEncodeBase, control: *VeRateControl, seconds: f64) bool
+
+   SINCE
+	1.4. LVO -104.
+
+   INPUTS
+	- `control` - from InitRateControl, with `VERATEF_TIMES`.
+	- `seconds` - from the picture before to the one about to be planned
+	  (RatePicture), each at the time it is shown; below 0 taken as 0.
+
+   RESULT
+	True where `gop` pictures' time at `rate` has passed since the last
+	key picture was planned - half a picture's time sooner, for times
+	rounded to the microsecond -: the picture is to be a key picture.
+	False without `VERATEF_TIMES`.
+
+   BEHAVIOR
+	Under an average bit rate the buffer takes the bits the bit rate
+	brought in that time, as a decoder's buffer fills while it waits, up
+	to its size; bits it has no room for are not owed - the spending the
+	control makes up over two seconds counts only what the buffer held,
+	so a desktop still for a minute is not made up for by the pictures
+	after it.
+
+	RatePicture plans the next picture as if the pictures went on at
+	`rate`, since what follows a pause is not known: motion that goes on
+	after it would otherwise start from a quantiser the pictures after it
+	climb back from only slowly, overshooting the rate. A picture after a
+	pause - more than a picture's time at the rate - may then be finer
+	than that plan, by as much as an inter picture's quantiser moves from
+	the last (three QPs), where the bits its time brought and the buffer
+	allow (`picture_bits`, the time's bits or a picture's at the rate,
+	whichever is more). A picture that comes sooner than a picture's time
+	at the rate is planned as one at the rate; the buffer bounds it.
+
+	The time since the last key picture is counted under a constant
+	quantiser too; RatePicture of a key picture or a cut starts it again.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: yes.
+	- Locks: none needed: the control is the caller's.
+	- Process: a task will do.
+
+   OWNERSHIP
+	Nothing is allocated or kept.
+
+   NOTES
+	It is called before every picture but the first, which is planned
+	with a picture's bits at the rate and a buffer nine tenths full. A
+	stream whose pictures come at most `rate` a second has its key
+	pictures `gop` pictures' time apart at most this way, however few
+	came between - and where they come at the rate, as many pictures
+	apart as counted.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`InitRateControl`, `RatePicture`, `RateCoded`
+
+   EXAMPLES
+	    var key = !enc.coded_any or enc.since_key >= enc.gop;
+	    if (enc.coded_any and veb.RateElapsed(&enc.control, @as(f64, @floatFromInt(time - enc.last_time)) / 1e6)) key = true;
+	    const qp = veb.RatePicture(&enc.control, complexity, if (key) ve.VERATE_KEY else ve.VERATE_INTER, mbs, mb_rows);
 videoencode.library/RateFits                      videoencode.library/RateFits
 
    NAME
@@ -733,8 +1074,16 @@ videoencode.library/StepIndex
 	- an inter picture's quantiser moves at most three QPs, or a factor
 	  of the square root of 2, from the last one's;
 	- the buffer comes first: no picture is expected to leave less than a
-	  tenth of it, and none so little that it would be full;
+	  tenth of it, and none so little that it would be full - but under
+	  `VERATEF_TIMES`, where a full buffer is a still stretch;
 	- the quantiser is held within `settings.least` and `settings.most`.
+
+	**Pictures at times of their own** (`VERATEF_TIMES`) are planned as
+	if the pictures went on at `rate`, since what follows a pause is not
+	known; a picture after a pause - more than a picture's time at the
+	rate since the one before (`RateElapsed`) - may be up to three QPs
+	finer than that, where the bits its time brought and the buffer
+	allow.
 
 	**A cut** (`VERATE_CUT`) is a key picture that ends the scene before
 	it as well: the inter pictures' running complexity is dropped - the
@@ -744,7 +1093,9 @@ videoencode.library/StepIndex
 	still scene's fine quantiser, three QPs a picture, the busy pictures
 	after a cut would take the buffer in a few pictures and starve those
 	after them. The coefficients the model learned are kept: they say
-	what a picture's complexity costs, whatever its scene.
+	what a picture's complexity costs, whatever its scene; the encoder
+	may weigh the first inter picture after the cut once more as it is
+	coded (`RateAgain`).
 
    CONTEXT
 	- Waits: no.
@@ -763,7 +1114,8 @@ videoencode.library/StepIndex
 	None known.
 
    SEE ALSO
-	`InitRateControl`, `RateRow`, `RateCoded`, `SceneCut`
+	`InitRateControl`, `RateRow`, `RateCoded`, `RateAgain`, `RateElapsed`,
+	`SceneCut`
 
    EXAMPLES
 	    const qp = veb.RatePicture(&enc.control, complexity, videoencode.VERATE_INTER, mbs, mb_rows);
@@ -924,9 +1276,26 @@ videoencode.library/StepIndex
    BUGS
 	A picture lit very differently all over from the last - a flash, a
 	fade of a few pictures - may be taken for a cut: the means leave the
-	light out, the reference does not. The made-up pictures of the tests,
-	24 levels of 255 brighter than the last, came out at 1.0 and 1.7
-	times; at 4 levels brighter at 0.57 and 0.57.
+	light out, the reference does not. Measured with flashes put into
+	the 1080p film and a 720p clip: a white picture, with no detail, is
+	no cut; a picture whose every sample is lit half the way to white is
+	one (1.0, 9.7 and 6.7 times); one 60 levels brighter came out at
+	0.980 and 0.982, 3.5 and 2.9 times, one 30 levels brighter at 0.91
+	and 0.90 - neither a cut. A flash picture taken for a cut is coded as
+	a key picture: that it is a moment of other light and not a new
+	scene shows only in the pictures after it, which an encoder that
+	codes each picture as it comes has not seen.
+
+	The picture after a flash, the old scene back, is a cut too - after
+	the white and the halfway ones and after one of those 60 levels
+	brighter, at 0.995 to 1.0 and 3.4 to 10.4 times - though against the
+	picture before the flash it is none (0.06 to 0.97). It is coded as a
+	key picture all the same: the flash, its only reference, predicts it
+	no better than its own areas do, and coded as an inter picture it
+	took as many bits or more for a picture no better - within 0.1 dB
+	in H.265 and AV1, 0.13 to 0.32 dB worse in H.264 at FASTEST, whose
+	inter pictures code intra macroblocks with fewer modes. The picture
+	before the flash, as a second reference, would predict it.
 
    SEE ALSO
 	`PictureCut`, `RatePicture`, `InitRateControl`

@@ -7,14 +7,14 @@
  * When a signal happens: when the program raises it (raise, and abort
  * for SIGABRT), and - SIGINT alone - when Ctrl-C was pressed at the
  * console. Ctrl-C is exec's break signal, and the library looks for it
- * before a stream is read or written (fgets, printf, fwrite ...) and
- * while nanosleep waits. Nothing interrupts the program: a handler is
- * called by the library from where it looked, on the program's own
- * stack, between two steps of the program. So a handler may call
- * anything and may leave by longjmp, and a program that neither reads,
- * writes nor sleeps does not see Ctrl-C until it does - nor one that
- * waits at the console for a line, until the line is there. A bad pointer is no SIGSEGV and a
- * division by 0 no SIGFPE: those are exec's to answer.
+ * before a stream is read or written (fgets, printf, fwrite ...), while
+ * a read waits at the console for a line, and while nanosleep waits.
+ * Nothing interrupts the program: a handler is called by the library
+ * from where it looked, on the program's own stack, between two steps
+ * of the program. So a handler may call anything and may leave by
+ * longjmp, and a program that neither reads, writes nor sleeps does not
+ * see Ctrl-C until it does. A bad pointer is no SIGSEGV and a division
+ * by 0 no SIGFPE: those are exec's to answer.
  *
  * What a signal does: the default action (SIG_DFL) ends the program -
  * SIGINT as dos's own commands end at Ctrl-C, with the line "***Break"

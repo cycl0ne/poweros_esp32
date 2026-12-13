@@ -102,6 +102,13 @@ pub const ActionCode = enum(i32) {
     queue = 2003,
     /// Whatever was handed in that way and not yet read is thrown away.
     drop = 2004,
+    /// A packet sent to the handler before and not yet answered (dp_Arg1)
+    /// answered now, as far as the handler can (AbortPkt): a console's
+    /// waiting READ with -1 and ERROR_BREAK, its WAIT_CHAR with DOSFALSE.
+    /// DOSTRUE when it was given back; DOSFALSE when the handler has it no
+    /// more, or cannot give it back; ERROR_ACTION_NOT_KNOWN from a handler
+    /// that knows no such thing.
+    abort = 2010,
     lock_record = 2008,
     free_record = 2009,
     add_notify = 4097,

@@ -337,7 +337,20 @@ cues name at the end, and its DocType is `webm` for a film of VP8, VP9
 or AV1 with Opus or Vorbis. Where the file can go back, the sizes of its
 segment and its clusters, its length and where its cues lie are put in
 at the end; through a write function, which cannot, they are left as
-not known, which a reader of a recording takes.
+not known, which a reader of a recording takes. The length runs to where
+the last packet's sound or picture ends - a sound's padding at the end,
+its block's DiscardPadding, is not in it, nor in the block's duration -
+and a file read lasts as long as its longest track of pictures or
+sound, each less its priming (mkv.container 1.8).
+
+A **WebM** (`MEDIA_WEBM`, 1.15) is a Matroska file that keeps to what a
+browser plays: VP8, VP9 or AV1 pictures and Opus or Vorbis sound.
+`AddMediaTrack` refuses a track of any other codec - H.264, AAC,
+subtitles - with `MERR_UNSUPPORTED`, so a program learns it before it
+codes anything, and the file read is a Matroska file, `MEDIA_MKV`. An
+**Ogg Opus** file (`MEDIA_OGG`, 1.15) is one track of Opus in Ogg's
+pages, an `.opus` file, written by `ogg.container`; audiocodec.library
+reads it ([Sound](audio.md#into-an-ogg-opus-file)).
 
 ## Encoding a film
 
@@ -371,12 +384,12 @@ buffer a player holds, a second's worth without), a quality from 1 to
 to 51, 23 without any of them) - the first of these the tags have.
 `VCA_KeyInterval` puts a key picture at least every so many frames -
 every ten seconds without, 250 frames at most -, and h264.vcodec,
-hevc.vcodec and av1.vcodec put one where the scene changes too
-(`SceneCut`, below), counting the interval from it; the key pictures
+hevc.vcodec, av1.vcodec and chip.vcodec put one where the scene changes
+too (`SceneCut`, below), counting the interval from it; the key pictures
 are where an MP4's fragments and a Matroska file's clusters start.
-media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska - and its tags of
-the file, `MDA_Title` and the rest, are handed on to `OpenMediaWriter`
-as they are.
+media.library's `MDA_Kind` - `MEDIA_MKV` for Matroska, `MEDIA_WEBM` for
+a WebM of AV1 and Opus - and its tags of the file, `MDA_Title` and the
+rest, are handed on to `OpenMediaWriter` as they are.
 
 `WriteVideoFrame` takes a frame as `DecodeVideoFrame` hands one out -
 NV12 or I420 in 8 bits, the film's size - and `WriteVideoPicture` a
@@ -385,7 +398,8 @@ bitmap is handed over as it is) in `rgba32`, `bgra32`, `rgb24`,
 `bgr24`, `rgb565`, `argb1555` or `gray8`, converted to NV12 by the
 library on every core. Frame n is shown at n frames of the rate;
 `VCA_FrameTimes` takes each frame's own time instead, counted from the
-first one's, and refuses one that does not rise (`VCERR_CORRUPT`). A
+first one's, and refuses one that does not rise (`VCERR_CORRUPT`) - and
+tells the encoder the frames come at times of their own (1.21, below). A
 frame refused - another size, a layout the encoder does not take - is
 answered at its call and the film goes on; what breaks the film - a
 file that cannot be written (`VCERR_WRITE`), an encoder that fails - is
@@ -403,13 +417,18 @@ video block on x86-64 H.264, H.265 and AV1, the VideoCore's firmware
 on the Raspberry Pi 4B and the Compute Module 4 H.264 (see
 [Encoding on the chip](#encoding-on-the-chip)). Where it has none - the
 VisionFive 2, the Pi 5, QEMU - or the film is one the chip does not
-take (larger than it codes, a rate it does not hold), chip.vcodec opens
-no encoder, and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
+take (larger than it codes, a rate it does not hold, a profile it does
+not code - baseline on the VideoCore), chip.vcodec opens no encoder,
+and h264.vcodec, hevc.vcodec or av1.vcodec encodes the film
 in software; a program that writes films need not know which.
 chip.vcodec feeds the chip NV12 - an I420 frame's chroma is woven into
-pairs on the way - with a key picture every `VCA_KeyInterval` frames,
-and its packets are its pictures' units after their lengths, as the
-file holds them. On the AMD device it writes the stream's headers
+pairs on the way - with a key picture every `VCA_KeyInterval` frames
+and one where the scene changes, the interval counted from it, and its
+packets are its pictures' units after their lengths, as the file holds
+them. A cut is found as hevc.vcodec and av1.vcodec find it, by
+videoencode.library's cut measure of each picture's brightness
+(`MeasureCut`, below), while the chip codes the picture before. Without
+videoencode.library no cut is looked for. On the AMD device it writes the stream's headers
 itself with videoparse.library from what the chip says it codes to -
 the rate and the colours in the sequence as h264.vcodec, hevc.vcodec
 and av1.vcodec write them - and the avcC, the hvcC or the av1C from
@@ -418,7 +437,9 @@ header before each key frame; the VideoCore's
 firmware writes its own, so chip.vcodec codes one black picture when it
 opens and takes the avcC from that picture's parameter sets: the
 stream's profile, level and colours are what the firmware's sequence
-says. Its packets that repeat the avcC's sets leave them out.
+says. Its packets that repeat the avcC's sets leave them out. The
+firmware places the key pictures of its period itself, and is asked
+for one where the scene changes (`VEPIC_KEY`).
 
 What the numbers mean is said in the stream and in the container alike,
 so a player shows the colours right: BT.709 at 720 rows and more,
@@ -591,12 +612,16 @@ const done = vcb.CloseVideoWriter(copy);
 
 `VCA_SoundRate` gives the film a sound track (1.16): its channels
 (`VCA_SoundChannels`, two without), its codec (`VCA_SoundCodec`,
-audiocodec.library's `ACODEC_AAC` - the one there is an encoder for;
-another is `VCERR_UNSUPPORTED`) and its bit rate (`VCA_SoundBitRate`,
-the encoder's choice without - 64 kbit/s a channel for AAC). The writer
-opens audiocodec.library's encoder and adds a second track: the
-encoder's AudioSpecificConfig as its setup, the encoder's priming as
-its delay, which the track's edit leaves out. `WriteVideoSound` takes
+audiocodec.library's `ACODEC_AAC`, or `ACODEC_OPUS` from
+audiocodec.library 1.21 - the ones there are encoders for; another is
+`VCERR_UNSUPPORTED`; Opus is coded at 48 kHz and AAC at the nearest of
+its rates, the sound converted to it from another; AAC without the
+tag, Opus in a WebM, which carries no AAC (1.20)) and its bit rate
+(`VCA_SoundBitRate`, the encoder's choice without - 64 kbit/s a channel
+for AAC, 48 and 3 more for Opus). The writer opens audiocodec.library's encoder and adds
+a second track: the encoder's setup (AAC's AudioSpecificConfig, Opus's
+dOps) as its setup, the encoder's priming as its delay, which the
+track's edit leaves out. `WriteVideoSound` takes
 16-bit samples, the channels interleaved, as `DecodeVideoSound` hands
 them out, any number at a time, and null for the end; `CloseVideoWriter`
 ends a sound that was not ended. A film opened without sound answers it
@@ -617,8 +642,159 @@ more than a packet. The sound's length is kept to the frame: its last
 packet, filled up with silence, says how much of it is played - a
 Matroska file's block with its padding, an MP4's edit with its length
 where the file can go back (mp4.container 1.6). `GetVideoWriterInfo`
-says the sound's codec, rate, channels and bit rate, and the frames,
-packets and bytes of it written so far.
+says the sound's codec, its rate as it is handed in (1.19), its
+channels and bit rate, and the frames, packets and bytes of it written
+so far.
+
+### A live source
+
+```zig
+const copy = vcb.OpenVideoWriter(&[_]TagItem{
+    .{ .tag = vc.VCA_Name, .data = @intFromPtr("Work:screen.mp4") },
+    .{ .tag = vc.VCA_Width, .data = screen.width },
+    .{ .tag = vc.VCA_Height, .data = screen.height },
+    .{ .tag = vc.VCA_RateNum, .data = 60 }, // at most 60 a second
+    .{ .tag = vc.VCA_BitRate, .data = 4_000_000 },
+    .{ .tag = vc.VCA_FrameTimes, .data = 1 },
+    .{ .tag = vc.VCA_PictureFormat, .data = @intFromEnum(rtg.PixelFormat.bgra32) },
+    .{},
+}, &err) orelse return;
+// ... whenever the screen changed:
+_ = vcb.WriteVideoPicture(copy, screen, microseconds_since_start);
+```
+
+A screen recorder hands the writer a picture only when something
+changed, each with the time it was taken - nothing at all while the
+screen stands still, two a second while someone types, the rate's
+fill while a window is dragged. `VCA_FrameTimes` makes such a film
+(1.21): the rate (`VCA_RateNum` / `VCA_RateDen`) is the most pictures a
+second, the times say when each is shown, and the encoder is told the
+pictures come at times of their own. Under a bit rate h264.vcodec,
+hevc.vcodec and av1.vcodec then spend by the time
+(videoencode.library's `VERATEF_TIMES`, 1.4): the time since the
+picture before brings its bits into the decoder's buffer, what a
+still stretch brings above the buffer is spilled and not owed after
+it, and each picture is planned at the rate - up to 3 QP finer after a
+pause, so the first picture after a still second takes what the buffer
+holds, but the motion after it does not run over the rate. A key
+picture comes once `VCA_KeyInterval` pictures' time at the rate has
+passed - ten seconds without - however few pictures came, and at the
+scene changes as before; the stream's timing says no fixed rate (H.264's
+`fixed_frame_rate_flag`, AV1's `equal_picture_interval` 0). In an MP4 a
+picture lasts until the next one: a picture before a still stretch is
+shown until the next comes, across the fragments too (mp4.container
+1.8). In host tests a desktop at 1 Mbit/s - motion, a still second,
+motion again, then a picture every half second - spends each second of
+motion within 0.95 and 1.15 Mbit, the still one nothing, the sparse
+ones under 100 kbit at a QP ten finer, with a key picture at ten
+seconds of time.
+
+`VCA_PictureFormat` names the format of every picture
+`WriteVideoPicture` will be given - `bgra32`, a screen's, or `rgba32`
+(1.21). An encoder that converts such pictures to the stream's colours
+itself is then handed them as they are (`SendVEncoderPicture`), and the
+processor converts nothing: chip.vcodec on an AMD graphics device,
+whose converter takes `VEFMT_BGRA32` and `VEFMT_RGBA32` and makes BT.709
+- so a film of BT.709, the default from 720 rows, in video's range or
+with `VCA_Range` `RTGYUV_FULL` the whole byte's. A film of another
+matrix, the VideoCore (whose encoder takes NV12 and I420 alone), and
+the software encoders are fed NV12 converted by the library as before.
+`GetVideoWriterInfo`'s `unconverted` counts the pictures handed over
+as they were. Where the encoder takes them so, a picture of another
+format is refused (`VCERR_UNSUPPORTED`); the chip's encoder opened for
+RGB does not look for scene changes, which it would need the
+brightness for.
+
+A picture **smaller than the film** - a window of an odd size, recorded
+into a film whose size must be even - fills the film's top left, its
+last column repeated to the right edge and its last row to the bottom:
+converted so, or for an encoder that takes it as it is, copied into a
+picture of the film's size first. A larger one is refused.
+
+The chip's own rate control is told the rate and budgets each picture
+as one at it: under a bit rate pictures that come less often spend
+less than the bit rate, never more, and a still stretch's bits are not
+made up after it. A recording on the chip whose quality should hold
+however seldom the screen changes is better made with `VCA_Quality`
+or `VCA_QP` than with `VCA_BitRate`. chip.vcodec puts the key pictures
+by the time as the software encoders do.
+
+`C:test/LiveEnc TO <file>` records a desktop it draws itself - a window
+dragged across it, a still stretch, a line typed into it, a page
+scrolled - as a recorder would, and says each second's bits, the key
+pictures, the pictures the encoder took as they were and the
+milliseconds a picture took in the writer; `WIDTH`, `HEIGHT`,
+`SECONDS`, `FPS`, `RATE` or `QUALITY`, `KEY` and `CODEC` set it up, and
+`CONVERT` leaves `VCA_PictureFormat` out, so the processor converts
+every picture. In QEMU (q35) its 1280 x 720 desktop at 1 Mbit/s in
+H.264 takes 0.61 to 0.66 Mbit in each second of the drag - its
+pictures too plain to need more -, nothing in the two still ones, 15
+kbit in each second of typing, 0.92 to 1.0 Mbit in each of scrolling
+but the one with a key picture, 1.78, and the one after it, 0.83; the
+key pictures come at 0, 8.5 and 16.8 s - the interval without
+`VCA_KeyInterval`, 250 pictures at 30 a second, is 8.3 s -, and a
+desktop of 641 x 361 makes a film of 642 x 362, its edges repeated.
+
+### Recording the screen
+
+`SYS:Programs/Recorder` puts a live source and the machine's sound
+together: what the display shows, a window or a part of the display,
+with what the machine plays and the microphone, into an MP4, a
+Matroska file or a WebM. Its pictures come from a capture
+([rtg](rtg.md#reading-the-display-back)) - `OpenDisplayCapture` on the
+board of the front screen, with `RTGCA_Box` for a part and
+`RTGCA_BitMap` for a window's own buffer, whole where others lie over
+it (layers.library's `LATAG_GetBitMap` on the window's layer; where the
+display's windows are not composed, the box of the display it lies
+in) -, read at each tick of the pictures a second asked for: a read that
+answers nothing changed writes nothing, and one that does hands the
+picture, BGRA as the display has it, to the writer with the time it
+was read (`VCA_FrameTimes`, `VCA_PictureFormat`, `VCA_Quality`). A
+still display costs a picture's worth of bits at the start and next to
+nothing after.
+
+Its sound comes from audio.device: unit 2 (`AUDIO_UNIT_MIX`) hands back
+what the output is handed - every program's sound, after the volume and
+the equalizer as the listener hears it, or with the Recorder's `FLAT`
+as it is mixed, before them -, unit 1 (`AUDIO_UNIT_RECORD`) the microphone, each on
+its own clock. The film's sound is one stream from the first picture,
+its frame `p` heard `p / 48000` seconds after it by the system's clock;
+each read's answer says which of its source's frames was heard about
+then - the mix's the output's latency (`AUDIOCMD_QUERY`'s `latency`)
+later -, and the Recorder keeps each source on that place: the highest
+lead of each second is half put right over the next, a frame dropped or
+repeated at a time and 48 in a second at most, and a lead past 10 ms -
+a source that stalled - goes in one step once the next second says so
+too, so that a second of reads answered late moves nothing. A frame a source has not handed
+over by the time it is due, 200 ms behind the clock, is silence. The
+sound is made on a task of its own, a step above the encoding, and
+handed to the writer between pictures; at the end both tracks are made
+up to the moment the recording stopped. At the end the shell form says
+the pictures and key pictures written, their bytes, the sound's frames,
+what was dropped and repeated, how much of it was silent where a source
+came late, the encoder and how busy the cores were.
+
+`C:test/AVSync` plays a click once a second and flashes its window
+white for 100 ms as each is heard - by the output's position less its
+latency -, so a recording of it shows how far the pictures and the
+sound are apart; `SECONDS` and `SIZE` (the window's inside, 160 pixels
+without) set it up, and it says how many it flashed, the clicks that
+went by before it could and how long it took. In QEMU (q35, eight
+cores, an HDA output at 48000 Hz with 1024 frames of latency, H.264 by
+the processor) a recording of the display, 1280 x 720, while a window
+was dragged across it and `C:Play` played a song, took 20 s: 137
+pictures - 20 to 22 a second while the window moved, one or two
+otherwise -, 4 to 6 kbit in each still second and 45 to 63 in each
+second of the drag, under a third of the eight cores. Its sound is the
+song's, from where the recording began, each half second within 10
+frames of it, the drags included, for as long as the emulated output
+kept its time; where the host's own load held the emulator back, the
+song comes as late in the film as it was played. A part of the display
+that stood still for 10 s took two pictures and 174 bytes. A window
+recorded while the clock lay over part of it shows each flash white to
+its edges, 26 to 30 ms after its click; a recording of the whole
+display 2 to 37 ms - the flash is read at the next tick of 30 a
+second, 33 ms apart.
 
 ## Codec modules
 
@@ -701,15 +877,19 @@ module.zig the base, init, Expunge and jump table every module there
 shares.
 
 media.library's containers are modules the same way (1.5):
-`mp4.container` and `mkv.container` in `LIBS:codecs/`, with the calls of
-`sdk.interface.mcontainer` ([md](../autodocs/mcontainer.md)) and the file
-they share, `sdk.mcontainer`; the kind names the file, and without its
-module a file is refused, `MERR_UNSUPPORTED`. A module that writes a
-kind says so in its tag's `writes` and has `OpenContainerWriter`,
+`mp4.container`, `mkv.container` and `ogg.container` in `LIBS:codecs/`,
+with the calls of `sdk.interface.mcontainer`
+([md](../autodocs/mcontainer.md)) and the file they share,
+`sdk.mcontainer`; the kind names the file, and without its module a
+file is refused, `MERR_UNSUPPORTED`. A module that writes a kind says so
+in its tag's `writes` and has `OpenContainerWriter`,
 `AddContainerTrack`, `WriteContainerPacket` and `CloseContainerWriter`
 (1.13): the library keeps where the bytes go and a buffer before it, the
-module lays out the file. audiocodec.library's kinds
-are `.acodec` modules there ([Sound](audio.md)).
+module lays out the file. One that only writes - ogg.container, whose
+files audiocodec.library reads - names no kind it reads (`kinds` 0),
+and its reading calls answer `MERR_UNSUPPORTED` (1.15).
+audiocodec.library's kinds are `.acodec` modules there
+([Sound](audio.md)).
 
 ## Reading a stream
 
@@ -946,6 +1126,9 @@ to make.
   picture by picture - and the buffer; `RateRow` moves it from row to
   row (`VERATEF_ROWS`); `RateFits` says whether the buffer holds the
   picture as coded and `RateCoarser` makes it coarser to code it again;
+  `RateAgain` says whether a new scene's first inter picture, which took
+  more than twice what the model expected, is coded once more at the
+  quantiser its own bits call for (hevc.vcodec and av1.vcodec ask it);
   `RateCoded` tells the model what the picture took, `RateRecount` what
   was written beside it later.
 - **Scene cuts.** `SceneCut` says whether a picture starts a new scene
@@ -955,18 +1138,71 @@ to make.
   hardly better than the means do (the less at least 0.985 of the
   means') and lies further from than noise would (twice the means' or
   more). `PictureCut` measures the sums itself from the picture's and
-  the reference's brightness, for an encoder whose own measure is
-  another (hevc.vcodec and av1.vcodec); h264.vcodec hands over its own,
-  measured on its lanes. The encoder codes a cut as a key picture and
-  gives `RatePicture` `VERATE_CUT`: the inter pictures' running
+  the reference's brightness. A cut measure (`VeCutMeasure`, from
+  `InitCutMeasure`) keeps each picture's brightness reduced to some 480
+  samples across - a sample the mean of a square of 2 to 16 -:
+  `MeasureCut` asks PictureCut of a picture and the one kept before it,
+  `KeepCutPicture` keeps it for the next. hevc.vcodec, av1.vcodec and
+  chip.vcodec measure their cuts so; h264.vcodec takes a cut where the
+  cut measure finds one and SceneCut on its own sums agrees - sums
+  measured on its lanes against the reference where each macroblock
+  lies and where its last motion points. Reduced, a picture that pans
+  or shakes fast is seldom taken for a cut: its areas still lie near
+  where they were. Of ten minutes of a feature film at 1080p, 111 cuts
+  by ffmpeg's scene score, PictureCut on the whole pictures found 107
+  and took 109 other pictures for cuts, the cut measure 106 and 8,
+  h264.vcodec's sums 107 and 12, those and the cut measure together 106
+  and 7; of ten minutes of an animated film, 170 cuts, 165 and 1233,
+  158 and 224, 166 and 515, 155 and 173. Of thirty seconds of the
+  animated film's fastest action at 720p and 2 Mbit/s, H.265 at
+  `VENC_PRESET_FASTEST` coded 138 key pictures where it coded 236
+  measuring the whole pictures, in 1.7% fewer bits and 0.21 dB better,
+  and AV1 138 where 232, 0.22 dB better; H.264 105 where it coded 143
+  on its own sums, 0.7% fewer bits and 0.06 dB better, and at
+  `VENC_PRESET_MEDIUM` 88 where 142, 0.19 dB better. Thirty seconds of
+  its more usual pictures came out within 0.03 dB. The encoder codes a
+  cut as a key picture and gives `RatePicture` `VERATE_CUT`: the inter
+  pictures' running
   complexity, and the bound on how far their quantiser moves, start
   afresh with the new scene, and what a complexity costs is kept. A
   busy scene after a still one is so coded at the quantiser its own
   pictures need: held to the still scene's, three QPs a picture, its
   first pictures would empty the buffer and starve those after them.
+  What a complexity costs in an inter picture was learned on the still
+  scene, though, whose pictures are mostly skipped - in H.265 nine
+  tenths of the film's first scene, a thirteenth of what the busy
+  scene's inter pictures cost; in H.264 a third, a fourth -: the busy
+  scene's first inter picture took 3.8 to 13 times what was expected and
+  the pictures after it were starved all the same. hevc.vcodec and
+  av1.vcodec code the first inter picture after a cut that takes more
+  than twice what was expected, and more than a picture's share of the
+  rate, again at the quantiser its own bits call for (`RateAgain`);
+  the first inter pictures after the film's next three cuts took 0.1 to
+  1.4 times, after its last - a busy scene after a quieter one - 1.9 to
+  2.5. On the
+  1080p film at 6 Mbit/s the ten pictures after its first cut keep 40.0
+  dB and more in H.265 at FASTEST and 40.1 at MEDIUM where they fell to
+  33.4 and 34.5, after its last 41.5 and 41.1 where they fell to 32.2
+  and 39.1, and AV1's after its last 41.7 and 42.6 where they fell to
+  29.2 and 30.0; H.265 and AV1 code the film 0.1 to 0.2 dB better at
+  the same rate. h264.vcodec does not ask it: a still scene teaches its
+  model a fourth of what a busy one costs, and coded again its pictures
+  after the film's cuts gained 0.7 dB at worst and lost 2.7 dB after
+  another cut, 5.6 dB after a flash (`RateAgain`'s BUGS).
   Under a constant quantiser a cut costs about what it would as an
   inter picture - its areas are coded intra either way - and gives a
-  player a place to start.
+  player a place to start. A flash - a picture or two lit very
+  differently - may be taken for a cut, and the picture after it, the
+  old scene back, mostly is one: both are coded as key pictures
+  (SceneCut's BUGS give the figures). That a picture is a flash and no
+  new scene shows only in the pictures after it, which an encoder that
+  codes each picture as it comes has not seen; and the picture after a
+  flash, predicted from the flash alone, costs as much coded as an
+  inter picture. `PictureCut` takes 0.63 ms a 720p picture and 1.4 ms
+  a 1080p one on one core of a Ryzen 9 9950X, the cut measure 0.13 to
+  0.2 ms either: 0.27 and 0.17% of a picture's encode in H.265 at
+  `VENC_PRESET_FASTEST` (233 and 809 ms) and 0.1% in AV1 (650 and 1220
+  ms) the one, under a tenth of that the other.
 - **The motion search.** `MotionSearch` takes a `VeMotionSearch`: the
   block and the reference's planes, the vectors to start from, stages
   of points weighed round the best so far - a hexagon, a diamond, a
@@ -1008,7 +1244,12 @@ same order. `VideoEncCodecs` says which codecs the chip encodes - a
 `VDCODEC_*` bit each, none on a machine whose chip has no encoder - and,
 for one of them, what its encoder takes (`VideoEncLimits`): the least
 and the most size, the size it rounds a picture up to, the picture
-formats (`1 << VEFMT_*`).
+formats (`1 << VEFMT_*`). The most size is as far as the chip's memory
+holds a session of it, for the formats the limits' `formats` names
+when they are given - 0 for all of them: on an AMD graphics device it
+is shrunk, width and height in proportion, until the largest piece of
+the device's memory free holds the pictures, packets and reconstructed
+pictures a session takes (1.23).
 
 ```zig
 const vb: *video.VideoBase = @ptrCast(sys.OpenResource(video.VIDEONAME) orelse return);
@@ -1088,27 +1329,38 @@ feeding and receiving in turn keeps the chip busy; after
 
 The VideoCore's firmware on the BCM2711 - the Raspberry Pi 4B and the
 Compute Module 4 - encodes H.264 (1.16), where the board's system tags
-list its queue (vchiq.resource): baseline, main and high - high without
-a profile asked for - CAVLC at `VEPRESET_SPEED` and with baseline,
-CABAC otherwise, levels up to 5.1, from 32 x 32 to 1920 x 1920 in whole
-macroblocks, from NV12 or I420; a quantiser for each kind of picture,
-or a bit rate from 25 kbit/s to 25 Mbit/s held on average (`VERC_ABR`)
-or picture by picture (`VERC_CBR`). It writes its own headers
-(`VEINFO_OWN_HEADERS`): a picture is fed without `slice` and `units`,
+list its queue (vchiq.resource): main and high - high without a
+profile asked for - always with CABAC, at every preset; baseline is
+refused (`VDERR_UNSUPPORTED`), and chip.vcodec leaves a baseline film
+to h264.vcodec. It codes levels up to 5.1, from 32 x 32 to 1920 x 1920
+in whole macroblocks, from NV12 or I420; a quantiser for each kind of
+picture, or a bit rate from 25 kbit/s to 25 Mbit/s held on average
+(`VERC_ABR`) or picture by picture (`VERC_CBR`), every quantiser from 0
+to 51 open to it. It writes its own headers (`VEINFO_OWN_HEADERS`): a
+picture is fed without `slice` and `units`,
 and the sequence and picture parameter sets the firmware writes before
 each key picture come in front of that picture's units in its packet -
 `coded` is the picture's own bytes. Its packets are taken from the
 firmware as they come; `FlushVideoEncoder` hands it the end of the
 stream, and a picture fed after that starts the stream again, a key
-picture with its sets. The BCM2712 - the Pi 5, the Compute Module 5 -
-has no encoder.
+picture with its sets. The firmware codes in the VideoCore's own memory
+(`gpu_mem` in config.txt): two input buffers of a picture each, three
+output buffers and the pictures it codes from - under 30 MiB at 1080p,
+and its decoder's some 42 MiB beside it while a film decoded on the
+chip is encoded on it. The Raspberry Pi 4B's config.txt gives it 128
+MiB, which holds both; an encoder the firmware has no room for is
+refused (`VDERR_NO_ENGINE`), and h264.vcodec encodes in software.
+There `C:Convert` writes a 1080p film again at 41 pictures a second,
+its pictures decoded and encoded on the chip at once. The BCM2712 -
+the Pi 5, the Compute Module 5 - has no encoder.
 
 An AMD graphics device's video block encodes H.264 (1.15), on the queue
 its decoder uses: baseline (CAVLC), main and high (CABAC, without 8x8
 transforms), levels up to 5.2, from 128 x 128 to 4096 x 2304 in whole
 macroblocks. It takes NV12, I420 - interleaved on the way in - and
 32-bit RGB (`VEFMT_BGRA32`, `VEFMT_RGBA32`), which its converter turns
-into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set. It codes
+into BT.709 4:2:0, video range unless `VEF_FULL_RANGE` is set - what a
+recorder's pictures are handed over as (`VCA_PictureFormat`). It codes
 one slice a picture, I and P pictures - a P picture refers to the last
 picture that is a reference, an IDR picture starts over - and no B
 pictures. Without a level asked for, the lowest one that holds the
@@ -1179,25 +1431,34 @@ picture of made colour bars in 1.2 ms (`VEPRESET_SPEED`) to 4.5 ms
 (`VEPRESET_QUALITY`), a 4K one in 3.8 to 17 ms, and a film's 1080p
 pictures in 4.6 ms against H.265's 1.8 and H.264's 2.6 (`C:test/VidEnc
 ... MEMORY`); at 8 Mbit/s that film comes out at PSNR 48.3 against
-H.265's 47.5 and H.264's 46.4 on the same chip and settings. 8192 x
-4352 takes more of the device's memory than there is room for.
+H.265's 47.5 and H.264's 46.4 on the same chip and settings. At 8192
+x 4352 a session takes 307 MiB of the device's memory from NV12 and
+511 from P010, of the 384 MiB a Radeon 780M's 512 have to hand out
+and less as decoders and screens take theirs: `VideoEncCodecs` says
+the size that fits at the time it is asked, for the formats asked
+about - 7040 x 3728 for P010 with all 384 MiB free.
 
 ## From the shell
 
 `C:Convert FROM TO` writes a film again - any film videocodec.library
 opens - its pictures as H.264 and its sound as AAC beside them, into an
 MP4, or a Matroska file with `KIND MKV` or a TO whose name ends in
-`.mkv`. How fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1
-to 100, or `QP` a quantiser (0 to 51) - the first of these given; QP 23
-without any. `CODEC H265` or `AV1` asks for another codec, as far as a
-module on the disk encodes it. `PRESET` is how much work a picture is
+`.mkv`, or a WebM with `KIND WEBM` or a name ending in `.webm`. How
+fine: `RATE` an average bit rate in kbit/s, `QUALITY` from 1 to 100, or
+`QP` a quantiser (0 to 51) - the first of these given; QP 23 without
+any. `CODEC H265` or `AV1` asks for another codec, as far as a module on
+the disk encodes it, and `SOUND OPUS` codes the sound as Opus. A WebM's
+pictures are AV1 and its sound Opus without either asked for; it takes
+no other, and `CODEC H264` or `SOUND AAC` with it is refused before
+anything is read. `PRESET` is how much work a picture is
 worth - `FASTEST`, `FAST`, `MEDIUM` (the default) or `SLOWEST`, or 0 to
 3 -, the slower the smaller the film for its quality (`VCA_Preset`);
 `PROFILE` the profile the stream keeps to - `BASELINE`, `MAIN` or `HIGH`
 for H.264, `MAIN` for H.265 and AV1 -, the encoder's choice without
 (H.264's is High); `CORES` how many of the machine's cores the encoder
 works on, all of them without or with 0. `SOUNDRATE` is the sound's bit
-rate in kbit/s - 64 a channel without - and `NOSOUND` leaves it out; the
+rate in kbit/s - 64 a channel for AAC and 48 and 3 more for Opus
+without - and `NOSOUND` leaves it out; the
 sound keeps its rate and two of its channels, the first two of a film
 that has more. `SIZE 640x360` makes the pictures that big, a side given
 as 0 worked out from the other: each picture is scaled smooth by
@@ -1209,9 +1470,26 @@ far into the film they reach, the pictures a second and the time left,
 and at the end what it wrote; `QUIET` says nothing but what goes wrong.
 Ctrl-C stops it with a film that plays to where it got.
 
+The sound alone is written where TO's kind holds nothing else - `.m4a`
+an MP4 of it, `.mka` a Matroska file, `.opus` (`.ogg`, `.oga`) an Ogg
+Opus file, or `KIND M4A`, `MKA` or `OGG` - with `NOPICTURES`, and from a
+FROM with no pictures, a song or a recording: decoded by
+audiocodec.library, one or two channels as it hands them out, coded as
+AAC (Opus in an Ogg file, or with `SOUND OPUS`) at the rate the codec
+codes at, with the source's title, artist, album and the rest.
+`SOUNDRATE`, or `RATE`, is its bit rate; the file lasts as long as the
+sound, to the sample. A WebM is a film's: the sound alone into one -
+`NOPICTURES`, or a FROM with no pictures - is refused, and an `.opus`
+or an `.mka` file named instead. While it works it says how far into the
+sound it is, how many times as fast as it plays and the time left.
+
 ```
 1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 RATE=2000 SIZE=1280x0
 1.System:> Convert SYS:films/trip.mkv RAM:trip.mp4 PROFILE=BASELINE PRESET=FASTEST
+1.System:> Convert SYS:films/trip.mkv RAM:trip.webm SIZE=640x0 PRESET=FASTEST
+1.System:> Convert Music:song.flac RAM:song.opus RATE=128
+1.System:> Convert Music:song.mp3 RAM:song.m4a
+1.System:> Convert SYS:films/trip.mkv RAM:trip.m4a SOUND=OPUS
 ```
 
 `C:test/Film FILE` decodes a film as fast as it goes, shows nothing and
@@ -1222,9 +1500,10 @@ are decoded. `C:test/VideoDec` feeds the chip's decoder an elementary
 stream (Annex B) without a container, or VP9 or AV1 in an IVF file.
 `C:test/Remux FROM TO KIND` copies a film's packets into an MP4 or a
 Matroska file (`KIND MP4` or `MKV`; without it TO's name says), nothing
-decoded, with its tags. `C:test/AacEnc FROM TO BITRATE KIND` decodes a
-sound - a film's included - and codes it into AAC in the same two kinds
-of file ([Sound](audio.md#encoding-sound-into-aac)). `C:test/VidEnc FROM
+decoded, with its tags; `C:Convert` writes a WebM, an Ogg Opus file
+and the sound alone. `C:test/AacEnc FROM TO BITRATE KIND CODEC`
+decodes a sound - a film's included - and codes it into AAC, or Opus
+with `CODEC OPUS`, in the same two kinds of file ([Sound](audio.md#encoding-sound-into-aac-and-opus)). `C:test/VidEnc FROM
 TO` decodes a film and writes its pictures again as H.264, or as H.265
 or AV1 with `CODEC H265` or `AV1` - `RATE` an average bit rate in
 kbit/s, or `QP` a quantiser, `KEY` a key picture every so many frames,

@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language slovenscina
+## codeset 106
+; The Recorder's strings in Slovene.
+MSG_WINDOW_TITLE
+Snemalnik
+MSG_WHAT
+_Snemaj
+MSG_WHAT_DISPLAY
+Ves zaslon
+MSG_WHAT_WINDOW
+Okno
+MSG_WHAT_PART
+Del zaslona
+MSG_KIND
+_Oblika
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, s čipom
+MSG_QUALITY
+K_akovost
+MSG_FPS
+Sličic _na sekundo
+MSG_POINTER
+Ka_zalec
+MSG_SOUND
+Kar _predvaja računalnik
+MSG_SOUND_AS_PLAYED
+Kot se predvaja, z glasnostjo in izenačevalnikom
+MSG_SOUND_FLAT
+Ravno, pred glasnostjo in izenačevalnikom
+MSG_MIC
+_Mikrofon
+MSG_MIC_LEVEL
+_Raven
+MSG_DRAWER
+Shrani _v
+MSG_DRAWER_TITLE
+Kam se shranjujejo posnetki?
+MSG_HOTKEY
+_Bližnjica
+MSG_RECORD
+Snemaj
+MSG_STOP
+Ustavi
+MSG_CX_DESCR
+Snema zaslon, okno ali del zaslona
+MSG_READY
+Pripravljeno. %s začne in ustavi snemanje.
+MSG_READY_NO_KEY
+Pripravljeno.
+MSG_PICK_WINDOW
+Kliknite okno, ki ga želite posneti. Esc prekliče.
+MSG_PICK_PART
+Povlecite okvir čez tisto, kar želite posneti. Esc prekliče.
+MSG_RECORDING
+Snemanje: %s, %s, %lu sličic na sekundo
+MSG_FINISHING
+Dokončevanje filma...
+MSG_SAVED
+Shranjeno %s: %s, %s.
+MSG_SAVED_SILENT
+Shranjeno %s: %s, %s, brez zvoka: nobenega ni bilo mogoče prebrati.
+MSG_BAD_HOTKEY
+»%s« ni bližnjica: ostane %s.
+MSG_FAIL_MEMORY
+Za snemanje ni dovolj pomnilnika.
+MSG_FAIL_CAPTURE
+Zaslona ni bilo mogoče prebrati: %s
+MSG_FAIL_WRITER
+Filma ni bilo mogoče ustvariti: %s
+MSG_FAIL_WRITING
+Filma ni bilo mogoče zapisati: %s
+MSG_FAIL_DISPLAY
+Zaslon je zamenjal način.
+MSG_FAIL_WINDOW
+Okno je bilo zaprto.
+MSG_FAIL_TIMER
+Ni časovnika za snemanje.
+MSG_FAIL_NO_SCREEN
+Ni zaslona za snemanje.
+MSG_FILE_WORD
+Posnetek
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Skrij
+MSG_MENU_ABOUT
+O programu...
+MSG_MENU_QUIT
+Končaj
+MSG_ABOUT_TITLE
+O Snemalniku
+MSG_ABOUT
+%s\n\nSnema zaslon, okno ali del zaslona\nkot film, z zvokom, ki ga predvaja računalnik,\nin mikrofonom.
+MSG_OK
+V redu
+MSG_NOLIBRARY
+%s: ni mogoče odpreti %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu ne snema; %lu.%lu snema\n
+MSG_NOMEMORY
+%s: ni pomnilnika\n
+MSG_NOWINDOW
+%s: ni okna\n
+MSG_NO_SUCH_WINDOW
+%s: nobeno okno se ne imenuje »%s«\n
+MSG_BAD_BOX
+%s: BOX je left,top,width,height znotraj zaslona\n
+MSG_BAD_PICK
+%s: PICK je WINDOW ali BOX\n
+MSG_BAD_KIND
+%s: KIND je MP4, MKV ali WEBM\n
+MSG_BAD_CODEC
+%s: CODEC je H264, H265 ali AV1\n
+MSG_BAD_NUMBER
+%s: %s je od %lu do %lu\n
+MSG_STARTED
+Snemanje: %s, %lu x %lu, v %s: Ctrl-C ustavi\n
+MSG_STARTED_WINDOW
+Snemanje okna v %s: Ctrl-C ustavi\n
+MSG_SAID_DISPLAY
+zaslon
+MSG_SAID_WINDOW
+okno
+MSG_SAID_PART
+del zaslona
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu sličic, %lu ključnih, %lu bajtov\n
+MSG_SUMMARY_SOUND
+Zvok: %lu okvirjev, %lu bajtov; %lu okvirjev izpuščenih, %lu ponovljenih za usklajenost\n
+MSG_SUMMARY_SILENT
+Zvok: brez\n
+MSG_SUMMARY_LATE
+Zvok: %lu,%03lu s tišine, kjer je prišel prepozno\n
+MSG_SUMMARY_ENCODER
+Kodiral %s %lu.%lu; %lu jeder zasedenih %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

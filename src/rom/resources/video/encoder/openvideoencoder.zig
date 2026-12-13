@@ -40,7 +40,8 @@ const Backend = encoding.Backend;
 ///
 /// BEHAVIOR:
 /// The parameters are checked against what VideoEncCodecs says of the
-/// codec. The first encoder or decoder opened wakes the chip and starts
+/// codec for their format - on an AMD graphics device the most size its
+/// memory free holds. The first encoder or decoder opened wakes the chip and starts
 /// its firmware, read from the disk as a decoder's first open does. The
 /// encoder's memory on the chip's side - its pictures, its packets, its
 /// reference pictures - is taken here, and the session begun on the
@@ -96,7 +97,8 @@ pub fn OpenVideoEncoder(vb: *VideoBase, params: *const types.VideoEncParams, err
 /// - `B` - the backend (`_encoder.zig`'s shape).
 /// - `vb` - the resource's base; `params` and `err` as OpenVideoEncoder's.
 pub fn openWith(comptime B: type, vb: *VideoBase, params: *const types.VideoEncParams, err: ?*u32) ?*types.VideoEncoder {
-    var limits: types.VideoEncLimits = .{};
+    // The limits of the parameters' format alone.
+    var limits: types.VideoEncLimits = .{ .formats = if (params.format < 32) @as(u32, 1) << @intCast(params.format) else 0 };
     const codec = params.codec;
     if (codec == 0 or codec & (codec - 1) != 0 or B.codecs(vb, codec, &limits) & codec == 0)
         return failed(err, types.VDERR_UNSUPPORTED);

@@ -1,0 +1,141 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language nihongo
+## codeset 106
+; The Recorder's strings in Japanese. A draft: it waits for a reader of
+; Japanese to go through it.
+MSG_WINDOW_TITLE
+レコーダー
+MSG_WHAT
+録画対象(_R)
+MSG_WHAT_DISPLAY
+画面全体
+MSG_WHAT_WINDOW
+ウィンドウ
+MSG_WHAT_PART
+画面の一部
+MSG_KIND
+形式(_K)
+MSG_CODEC
+コーデック(_C)
+MSG_CODEC_CHIP
+%s (チップ)
+MSG_QUALITY
+画質(_Q)
+MSG_FPS
+毎秒フレーム数(_F)
+MSG_POINTER
+ポインター(_T)
+MSG_SOUND
+マシンが再生する音(_S)
+MSG_SOUND_AS_PLAYED
+再生どおり（音量とイコライザー込み）
+MSG_SOUND_FLAT
+フラット（音量とイコライザーの前）
+MSG_MIC
+マイク(_M)
+MSG_MIC_LEVEL
+レベル(_L)
+MSG_DRAWER
+保存先(_I)
+MSG_DRAWER_TITLE
+録画をどこに保存しますか?
+MSG_HOTKEY
+ホットキー(_H)
+MSG_RECORD
+録画
+MSG_STOP
+停止
+MSG_CX_DESCR
+画面全体、ウィンドウ、または画面の一部を録画します
+MSG_READY
+準備完了。%s で録画を開始・停止します。
+MSG_READY_NO_KEY
+準備完了。
+MSG_PICK_WINDOW
+録画するウィンドウをクリックしてください。Esc で中止します。
+MSG_PICK_PART
+録画する範囲をドラッグで囲んでください。Esc で中止します。
+MSG_RECORDING
+録画中: %s、%s、毎秒 %lu フレーム
+MSG_FINISHING
+動画を仕上げています...
+MSG_SAVED
+%s を保存しました: %s、%s。
+MSG_SAVED_SILENT
+%s を保存しました: %s、%s、音声なし (音声を読み取れませんでした)。
+MSG_BAD_HOTKEY
+「%s」はホットキーではありません: %s のままです。
+MSG_FAIL_MEMORY
+録画するためのメモリがありません。
+MSG_FAIL_CAPTURE
+画面を読み取れませんでした: %s
+MSG_FAIL_WRITER
+動画を作成できませんでした: %s
+MSG_FAIL_WRITING
+動画を書き込めませんでした: %s
+MSG_FAIL_DISPLAY
+画面のモードが変わりました。
+MSG_FAIL_WINDOW
+ウィンドウが閉じられました。
+MSG_FAIL_TIMER
+録画に使うタイマーがありません。
+MSG_FAIL_NO_SCREEN
+録画するスクリーンがありません。
+MSG_FILE_WORD
+録画
+MSG_MENU_PROJECT
+プロジェクト
+MSG_MENU_HIDE
+隠す
+MSG_MENU_ABOUT
+レコーダーについて...
+MSG_MENU_QUIT
+終了
+MSG_ABOUT_TITLE
+レコーダーについて
+MSG_ABOUT
+%s\n\n画面全体、ウィンドウ、または画面の一部を\nマシンが再生する音とマイクの音と一緒に\n動画として録画します。
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: %s を開けません\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu では録画できません。%lu.%lu なら録画できます\n
+MSG_NOMEMORY
+%s: メモリが足りません\n
+MSG_NOWINDOW
+%s: ウィンドウがありません\n
+MSG_NO_SUCH_WINDOW
+%s: 「%s」という名前のウィンドウはありません\n
+MSG_BAD_BOX
+%s: BOX は画面内の left,top,width,height です\n
+MSG_BAD_PICK
+%s: PICK は WINDOW か BOX です\n
+MSG_BAD_KIND
+%s: KIND は MP4、MKV、WEBM のいずれかです\n
+MSG_BAD_CODEC
+%s: CODEC は H264、H265、AV1 のいずれかです\n
+MSG_BAD_NUMBER
+%s: %s は %lu から %lu までです\n
+MSG_STARTED
+%s を録画中、%lu x %lu、保存先 %s: Ctrl-C で停止\n
+MSG_STARTED_WINDOW
+ウィンドウを録画中、保存先 %s: Ctrl-C で停止\n
+MSG_SAID_DISPLAY
+画面
+MSG_SAID_WINDOW
+ウィンドウ
+MSG_SAID_PART
+画面の一部
+MSG_SUMMARY
+%s: %lu.%03lu 秒、%lu フレーム、キーフレーム %lu、%lu バイト\n
+MSG_SUMMARY_SOUND
+音声: %lu フレーム、%lu バイト。%lu フレームを破棄、同期のため %lu フレームを繰り返し\n
+MSG_SUMMARY_SILENT
+音声: なし\n
+MSG_SUMMARY_LATE
+音声: 遅れて届いたため %lu.%03lu 秒が無音\n
+MSG_SUMMARY_ENCODER
+エンコード: %s %lu.%lu。%lu コアの使用率 %lu.%lu%%\n
+MSG_FAILED
+%s: %s\n

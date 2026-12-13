@@ -307,7 +307,12 @@ pub fn read(base: *LibCBase, stream: *Stream, dest: [*]u8, want: usize) usize {
     if (stream.flags & F_CONSOLE != 0) flushOutput(base);
     stream.flags &= ~F_AT_END;
     while (got < want) {
-        const count = base.dos.FRead(handle, dest + got, @intCast(@min(want - got, call_max)));
+        const chunk: isize = @intCast(@min(want - got, call_max));
+        // At a console a break does not wait for the line (`consoleRead`).
+        const count = if (stream.flags & F_CONSOLE != 0)
+            @import("../signal/_signal.zig").consoleRead(base, handle, dest + got, chunk)
+        else
+            base.dos.FRead(handle, dest + got, chunk);
         if (count < 0) {
             fail(base, stream, dosError(base));
             break;

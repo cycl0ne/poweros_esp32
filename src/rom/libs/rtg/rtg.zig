@@ -136,9 +136,15 @@ test {
     _ = @import("board/getboardstats.zig");
     _ = @import("board/nextboard.zig");
     _ = @import("board/remrtgnotify.zig");
+    _ = @import("capture/_capture.zig");
+    _ = @import("capture/closedisplaycapture.zig");
+    _ = @import("capture/movedisplaycapture.zig");
+    _ = @import("capture/opendisplaycapture.zig");
+    _ = @import("capture/readdisplaycapture.zig");
     _ = @import("compose/_compose.zig");
     _ = @import("compose/_damage.zig");
     _ = @import("compose/_flip.zig");
+    _ = @import("compose/_pixels.zig");
     _ = @import("compose/_scale.zig");
     _ = @import("compose/composelines.zig");
     _ = @import("device/_device.zig");
@@ -214,6 +220,7 @@ test {
     _ = @import("transport/rxparam.zig");
     _ = @import("transport/txcolor.zig");
     _ = @import("transport/txparam.zig");
+    _ = @import("video/_video.zig");
     _ = @import("video/closevideolayer.zig");
     _ = @import("video/movevideolayer.zig");
     _ = @import("video/openvideolayer.zig");

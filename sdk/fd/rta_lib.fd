@@ -111,4 +111,12 @@ i32 StartAudioTransportInput(*rta.AudioTransport io, *const rta.AudioMode mode, 
 void StopAudioTransportInput(*rta.AudioTransport io)
 /// The way in's buffer filled last, or null when none is due.
 ?[*]const i16 AudioTransportInput(*rta.AudioTransport io)
+/// Move a source to where `pri` places it on the list, after those of the
+/// same priority; the priority it had back. Its driver's, as what is
+/// plugged into its part changes.
+i8 SetSourcePri(*rta.AudioSource source, i8 pri)
+/// Say whether something is plugged into the jack a source is on:
+/// AUDIOSRCF_UNPLUGGED cleared or set. Whether it was before back. Its
+/// driver's.
+bool SetSourcePlugged(*rta.AudioSource source, bool plugged)
 ##end

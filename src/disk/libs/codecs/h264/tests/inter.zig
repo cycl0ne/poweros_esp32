@@ -6,7 +6,9 @@
 //! samples, whose macroblocks' vectors must be the motion; a still
 //! picture, whose P pictures come down to P_Skip alone; a cut to another
 //! picture, coded as an IDR picture, half a picture new, coded intra in
-//! a P slice, and noise at QP 0, coded I_PCM in one; `rows.h264`'s
+//! a P slice, and noise at QP 0, coded I_PCM in one; broad stripes
+//! panned fast at 1920 samples across, no cut, and another picture after
+//! them, one; `rows.h264`'s
 //! pictures as P pictures against IDR pictures alone;
 //! a GOP's IDR pictures and frame_num; and the same stream from one lane
 //! and from several, at every speed.
@@ -251,6 +253,46 @@ test "a cut codes an IDR picture, half a picture new intra macroblocks in a P sl
             try run.check(rig.vpb, width, height);
         }
     }
+}
+
+/// `frame`'s brightness broad stripes across, 64 samples apart, moved
+/// `pan` samples left, over waves down; `scene` 1 another picture: slow
+/// waves, without the stripes. Its colour grey.
+fn striped(frame: *const Frame, pan: f64, scene: u32) void {
+    const width = frame.widthOf(0);
+    for (0..frame.heightOf(0)) |y| {
+        for (0..width) |x| {
+            const across = @as(f64, @floatFromInt(x)) + pan;
+            const down: f64 = @floatFromInt(y);
+            const wave = if (scene == 0)
+                60 * @sin(across * 2 * std.math.pi / 64) + 20 * @sin(down / 9)
+            else
+                70 * @sin(down / 37 + across / 151) + 25 * @cos(across / 53);
+            frame.planes[0][y * width + x] = @intFromFloat(@round(128 + wave));
+        }
+    }
+    @memset(frame.planes[1], 128);
+    @memset(frame.planes[2], 128);
+}
+
+test "broad stripes panned a quarter of their spacing a picture at 1920 samples across are P pictures, another picture after them an IDR picture" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var ctx: u8 = 0;
+    const width = 1920;
+    const height = 64;
+    var frames: [4]Frame = undefined;
+    for (&frames, 0..) |*frame, index| {
+        frame.* = try Frame.make(width, height);
+        striped(frame, @floatFromInt(16 * index), if (index == 3) 1 else 0);
+    }
+    defer for (&frames) |*frame| frame.free();
+    var run = try Run.start(.{ .width = width, .height = height, .qp = 30, .profile = .high }, frames.len, testEnv(&ctx));
+    defer run.stop();
+    const kinds = [_]h264.EncoderKind{ .idr, .p, .p, .idr };
+    for (&frames, kinds) |*frame, kind| try testing.expectEqual(kind, (try run.add(frame)).kind);
+    try run.check(rig.vpb, width, height);
 }
 
 test "rows.h264's pictures as P pictures: a fraction of IDR pictures' bits at the same QP, fewer bits and a better PSNR than six QPs coarser; fewer still with CABAC" {

@@ -3,12 +3,14 @@
 //! whatever the codec - a block's distortion against a prediction, the
 //! lambda that turns bits into distortion and the quantiser's step of a
 //! QP, the rate control that chooses each picture's quantiser for a bit
-//! rate, the motion search, and what a CABAC bin costs. It lives in
-//! LIBS:; h264.vcodec, hevc.vcodec and av1.vcodec open it to encode.
+//! rate, where the scene changes, the motion search, and what a CABAC
+//! bin costs. It lives in LIBS:; h264.vcodec, hevc.vcodec and av1.vcodec
+//! open it to encode, chip.vcodec to find where the scene changes.
 //!
 //! Every call works in the caller's memory and keeps nothing: a rate
-//! control's state is a `VeRateControl` the caller holds, a motion
-//! search's description a `VeMotionSearch`. The codec's own parts - its
+//! control's state is a `VeRateControl` the caller holds, a cut
+//! measure's a `VeCutMeasure`, a motion search's description a
+//! `VeMotionSearch`. The codec's own parts - its
 //! interpolation, its syntax's bits - come in as tables or through
 //! hooks.
 //!

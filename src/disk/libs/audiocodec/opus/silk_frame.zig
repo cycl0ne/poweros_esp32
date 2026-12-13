@@ -8,12 +8,18 @@
 //! **A lost frame** is made from the last good one's pitch and noise
 //! (`silk_plc.zig`); comfort noise follows the background while frames
 //! are inactive.
+//!
+//! **The encoder** (`encode/silk_frame.zig`) writes with the same tables
+//! what is read here: `encodeIndices` the side information,
+//! `encodePulses` the excitation, `gainsQuant` the gains it quantises as
+//! `decodeIndices` and the gains' dequantisation take them back.
 
 const fix = @import("silk_fix.zig");
 const lpc = @import("silk_lpc.zig");
 const tables = @import("silk_tables.zig");
 const plc = @import("silk_plc.zig");
 const Range = @import("range.zig").Range;
+const RangeEncoder = @import("range.zig").RangeEncoder;
 const Resampler = @import("silk_resampler.zig").Resampler;
 
 pub const max_frame_length = 320;
@@ -333,6 +339,231 @@ fn split(child1: *i16, child2: *i16, dec: *Range, p: i32, table: []const u8) voi
         child1.* = 0;
         child2.* = 0;
     }
+}
+
+/// The side information of a frame written, as `decodeIndices` reads it.
+/// `ch` is the encoder's channel: its rate, subframes, NLSF codebook and
+/// pitch tables, and the signal type and lag index of the frame before,
+/// under the decoder's names.
+pub fn encodeIndices(ch: anytype, enc: *RangeEncoder, ind: *const Indices, cond: CondCoding) void {
+    const type_offset: u32 = @intCast(2 * @as(i32, ind.signal_type) + ind.quant_offset_type);
+    if (type_offset >= 2) {
+        enc.icdf(type_offset - 2, &tables.type_offset_vad_icdf, 8);
+    } else {
+        enc.icdf(type_offset, &tables.type_offset_no_vad_icdf, 8);
+    }
+    const signal_type: u32 = @intCast(ind.signal_type);
+    if (cond == .conditionally) {
+        enc.icdf(@intCast(ind.gains[0]), &tables.delta_gain_icdf, 8);
+    } else {
+        enc.icdf(@intCast(ind.gains[0] >> 3), &tables.gain_icdf[signal_type], 8);
+        enc.icdf(@intCast(ind.gains[0] & 7), &tables.uniform8_icdf, 8);
+    }
+    for (1..ch.nb_subfr) |i| enc.icdf(@intCast(ind.gains[i]), &tables.delta_gain_icdf, 8);
+
+    const cb = ch.nlsf_cb;
+    const cb1: u32 = @intCast(ind.nlsf[0]);
+    enc.icdf(cb1, cb.cb1_icdf[(signal_type >> 1) * cb.n_vectors ..], 8);
+    var ec_ix: [max_lpc_order]i16 = undefined;
+    var pred_q8: [max_lpc_order]u8 = undefined;
+    lpc.nlsfUnpack(&ec_ix, &pred_q8, cb, cb1);
+    for (0..cb.order) |i| {
+        const v: i32 = ind.nlsf[i + 1];
+        const table = cb.ec_icdf[@intCast(ec_ix[i])..];
+        if (v >= 4) {
+            enc.icdf(8, table, 8);
+            enc.icdf(@intCast(v - 4), &tables.nlsf_ext_icdf, 8);
+        } else if (v <= -4) {
+            enc.icdf(0, table, 8);
+            enc.icdf(@intCast(-v - 4), &tables.nlsf_ext_icdf, 8);
+        } else {
+            enc.icdf(@intCast(v + 4), table, 8);
+        }
+    }
+    if (ch.nb_subfr == max_nb_subfr) enc.icdf(@intCast(ind.nlsf_interp_coef_q2), &tables.nlsf_interpolation_factor_icdf, 8);
+
+    if (signal_type == type_voiced) {
+        var absolute = true;
+        if (cond == .conditionally and ch.ec_prev_signal_type == type_voiced) {
+            var delta: i32 = @as(i32, ind.lag_index) - ch.ec_prev_lag_index;
+            if (delta < -8 or delta > 11) {
+                delta = 0;
+            } else {
+                delta += 9;
+                absolute = false;
+            }
+            enc.icdf(@intCast(delta), &tables.pitch_delta_icdf, 8);
+        }
+        if (absolute) {
+            const half: i32 = @intCast(ch.fs_khz >> 1);
+            const high = @divTrunc(@as(i32, ind.lag_index), half);
+            enc.icdf(@intCast(high), &tables.pitch_lag_icdf, 8);
+            enc.icdf(@intCast(ind.lag_index - high * half), ch.pitch_lag_low_bits_icdf, 8);
+        }
+        ch.ec_prev_lag_index = ind.lag_index;
+        enc.icdf(@intCast(ind.contour_index), ch.pitch_contour_icdf, 8);
+        const per: usize = @intCast(ind.per_index);
+        enc.icdf(@intCast(per), &tables.ltp_per_index_icdf, 8);
+        for (0..ch.nb_subfr) |k| enc.icdf(@intCast(ind.ltp[k]), tables.ltp_gain_icdf[per], 8);
+        if (cond == .independently) enc.icdf(@intCast(ind.ltp_scale_index), &tables.ltp_scale_icdf, 8);
+    }
+    ch.ec_prev_signal_type = ind.signal_type;
+    enc.icdf(@intCast(ind.seed), &tables.uniform4_icdf, 8);
+}
+
+/// The excitation written, as `decodePulses` reads it: each block's
+/// count (the block shifted down a bit at a time until the shell tree
+/// holds it, the shifted bits sent apart), the rate level that codes the
+/// counts in the fewest bits, the counts split down the tree, the low
+/// bits and the signs. `pulses` has room for a whole last block.
+pub fn encodePulses(enc: *RangeEncoder, pulses: []i8, signal_type: i32, quant_offset_type: i32, frame_length: u32) void {
+    var iter = frame_length >> 4;
+    if (iter * 16 < frame_length) {
+        iter += 1;
+        @memset(pulses[frame_length..][0..16], 0);
+    }
+    var abs_pulses: [max_frame_length + 16]i32 = undefined;
+    for (0..iter * 16) |i| abs_pulses[i] = @intCast(@abs(@as(i32, pulses[i])));
+
+    var sum_pulses: [max_frame_length / 16 + 1]i32 = undefined;
+    var n_rshifts: [max_frame_length / 16 + 1]u32 = undefined;
+    var comb: [8]i32 = @splat(0);
+    for (0..iter) |i| {
+        const block = abs_pulses[i * 16 ..][0..16];
+        n_rshifts[i] = 0;
+        while (true) {
+            var scale_down = combineAndCheck(&comb, block, tables.max_pulses_table[0], 8);
+            scale_down = combineAndCheck(&comb, &comb, tables.max_pulses_table[1], 4) or scale_down;
+            scale_down = combineAndCheck(&comb, &comb, tables.max_pulses_table[2], 2) or scale_down;
+            scale_down = combineAndCheck(sum_pulses[i..], &comb, tables.max_pulses_table[3], 1) or scale_down;
+            if (!scale_down) break;
+            n_rshifts[i] += 1;
+            for (block) |*v| v.* >>= 1;
+        }
+    }
+
+    // The rate level whose tables code the counts in the fewest bits.
+    var min_sum_bits: i32 = 0x7FFF_FFFF;
+    var rate_level: usize = 0;
+    const st: usize = @intCast(signal_type >> 1);
+    for (0..9 - 1) |k| {
+        const n_bits = tables.pulses_per_block_bits_q5[k];
+        var sum_bits: i32 = tables.rate_levels_bits_q5[st][k];
+        for (0..iter) |i| {
+            sum_bits += if (n_rshifts[i] > 0) n_bits[17] else n_bits[@intCast(sum_pulses[i])];
+        }
+        if (sum_bits < min_sum_bits) {
+            min_sum_bits = sum_bits;
+            rate_level = k;
+        }
+    }
+    enc.icdf(@intCast(rate_level), &tables.rate_levels_icdf[st], 8);
+
+    for (0..iter) |i| {
+        if (n_rshifts[i] == 0) {
+            enc.icdf(@intCast(sum_pulses[i]), &tables.pulses_per_block_icdf[rate_level], 8);
+        } else {
+            enc.icdf(17, &tables.pulses_per_block_icdf[rate_level], 8);
+            for (0..n_rshifts[i] - 1) |_| enc.icdf(17, &tables.pulses_per_block_icdf[9], 8);
+            enc.icdf(@intCast(sum_pulses[i]), &tables.pulses_per_block_icdf[9], 8);
+        }
+    }
+    for (0..iter) |i| {
+        if (sum_pulses[i] > 0) shellEncode(enc, abs_pulses[i * 16 ..][0..16]);
+    }
+    for (0..iter) |i| {
+        const nls = n_rshifts[i];
+        if (nls == 0) continue;
+        for (pulses[i * 16 ..][0..16]) |q| {
+            const abs_q: u32 = @abs(@as(i32, q));
+            var j = nls - 1;
+            while (j > 0) : (j -= 1) enc.icdf((abs_q >> @intCast(j)) & 1, &tables.lsb_icdf, 8);
+            enc.icdf(abs_q & 1, &tables.lsb_icdf, 8);
+        }
+    }
+
+    // The signs, by the pulses in the block.
+    var icdf = [2]u8{ 0, 0 };
+    const sign = tables.sign_icdf[@intCast(7 * (quant_offset_type + (signal_type << 1)))..];
+    const blocks = (frame_length + 8) >> 4;
+    for (0..blocks) |i| {
+        const p = sum_pulses[i];
+        if (p <= 0) continue;
+        icdf[0] = sign[@intCast(@min(p & 0x1F, 6))];
+        for (pulses[i * 16 ..][0..16]) |q| {
+            if (q != 0) enc.icdf(@intCast((@as(i32, q) >> 15) + 1), &icdf, 8);
+        }
+    }
+}
+
+/// Pairs of `in` summed into `out`; true when one is above `max`.
+fn combineAndCheck(out: []i32, in: []const i32, max: u8, len: usize) bool {
+    for (0..len) |k| {
+        const sum = in[2 * k] + in[2 * k + 1];
+        if (sum > max) return true;
+        out[k] = sum;
+    }
+    return false;
+}
+
+/// 16 pulse counts written down the tree `shellDecode` reads them from.
+fn shellEncode(enc: *RangeEncoder, p0: *const [16]i32) void {
+    var p1: [8]i32 = undefined;
+    var p2: [4]i32 = undefined;
+    var p3: [2]i32 = undefined;
+    for (0..8) |k| p1[k] = p0[2 * k] + p0[2 * k + 1];
+    for (0..4) |k| p2[k] = p1[2 * k] + p1[2 * k + 1];
+    for (0..2) |k| p3[k] = p2[2 * k] + p2[2 * k + 1];
+    const p4 = p3[0] + p3[1];
+    encodeSplit(enc, p3[0], p4, &tables.shell_code_table3);
+    encodeSplit(enc, p2[0], p3[0], &tables.shell_code_table2);
+    encodeSplit(enc, p1[0], p2[0], &tables.shell_code_table1);
+    encodeSplit(enc, p0[0], p1[0], &tables.shell_code_table0);
+    encodeSplit(enc, p0[2], p1[1], &tables.shell_code_table0);
+    encodeSplit(enc, p1[2], p2[1], &tables.shell_code_table1);
+    encodeSplit(enc, p0[4], p1[2], &tables.shell_code_table0);
+    encodeSplit(enc, p0[6], p1[3], &tables.shell_code_table0);
+    encodeSplit(enc, p2[2], p3[1], &tables.shell_code_table2);
+    encodeSplit(enc, p1[4], p2[2], &tables.shell_code_table1);
+    encodeSplit(enc, p0[8], p1[4], &tables.shell_code_table0);
+    encodeSplit(enc, p0[10], p1[5], &tables.shell_code_table0);
+    encodeSplit(enc, p1[6], p2[3], &tables.shell_code_table1);
+    encodeSplit(enc, p0[12], p1[6], &tables.shell_code_table0);
+    encodeSplit(enc, p0[14], p1[7], &tables.shell_code_table0);
+}
+
+fn encodeSplit(enc: *RangeEncoder, child1: i32, p: i32, table: []const u8) void {
+    if (p > 0) enc.icdf(@intCast(child1), table[tables.shell_code_table_offsets[@intCast(p)]..], 8);
+}
+
+/// The gains quantised to their indices (as `gainsDequant` reads them),
+/// and `gain_q16` set to what they decode to.
+pub fn gainsQuant(ind: []i8, gain_q16: []i32, prev_ind: *i8, conditional: bool) void {
+    var prev: i32 = prev_ind.*;
+    for (gain_q16, 0..) |*g, k| {
+        var index = fix.smulwb(2251, fix.lin2log(g.*) - 2090);
+        if (index < prev) index += 1;
+        index = fix.limit(index, 0, 63);
+        if (k == 0 and !conditional) {
+            index = fix.limit(index, prev - 4, 63);
+            prev = index;
+            ind[k] = @intCast(index);
+        } else {
+            index -= prev;
+            const threshold = 2 * 36 - 64 + prev;
+            if (index > threshold) index = threshold + ((index - threshold + 1) >> 1);
+            index = fix.limit(index, -4, 36);
+            if (index > threshold) {
+                prev += (index << 1) - threshold;
+                prev = @min(prev, 63);
+            } else {
+                prev += index;
+            }
+            ind[k] = @intCast(index + 4);
+        }
+        g.* = fix.log2lin(@min(fix.smulwb(1907825, prev) + 2090, 3967));
+    }
+    prev_ind.* = @intCast(prev);
 }
 
 /// The gains in Q16 from their indices: the first absolute (no more than

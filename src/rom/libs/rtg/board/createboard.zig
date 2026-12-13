@@ -10,6 +10,7 @@ const registry = @import("../driver/_driver.zig");
 const devices = @import("../device/_device.zig");
 const _board = @import("_board.zig");
 const flips = @import("../compose/_flip.zig");
+const captures = @import("../capture/_capture.zig");
 
 /// Makes a board for one output of a device.
 ///
@@ -18,7 +19,7 @@ const flips = @import("../compose/_flip.zig");
 /// fn CreateBoard(rb: *RtgBase, driver: *rtg.RtgDriver, device: *rtg.RtgDevice, spec: *const rtg.RtgBoardSpec) ?*rtg.RtgBoard
 /// ```
 ///
-/// SINCE: 1.18. LVO -276.
+/// SINCE: 1.18. LVO -292.
 ///
 /// INPUTS:
 /// - `driver` - the driver that makes it: the one whose `attach` is
@@ -107,6 +108,7 @@ pub fn CreateBoard(rb: *RtgBase, driver: *rtg.RtgDriver, device: *rtg.RtgDevice,
     sys.InitSemaphore(&private.compose.lock);
     const board = &private.board;
     flips.setUp(rb, board);
+    captures.setUp(rb, board);
 
     board.node.type = .graphics;
     board.rtg_base = @ptrCast(rb);

@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language svenska
+## codeset 106
+; The Recorder's strings in Swedish.
+MSG_WINDOW_TITLE
+Inspelare
+MSG_WHAT
+_Spela in
+MSG_WHAT_DISPLAY
+Hela skärmen
+MSG_WHAT_WINDOW
+Ett fönster
+MSG_WHAT_PART
+En del av skärmen
+MSG_KIND
+_Format
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, av kretsen
+MSG_QUALITY
+K_valitet
+MSG_FPS
+_Bilder per sekund
+MSG_POINTER
+_Pekaren
+MSG_SOUND
+Det maskinen spe_lar
+MSG_SOUND_AS_PLAYED
+Som spelat, med volym och equalizer
+MSG_SOUND_FLAT
+Platt, före volym och equalizer
+MSG_MIC
+_Mikrofonen
+MSG_MIC_LEVEL
+_Nivå
+MSG_DRAWER
+Spara _i
+MSG_DRAWER_TITLE
+Var sparas inspelningarna?
+MSG_HOTKEY
+Snabb_tangent
+MSG_RECORD
+Spela in
+MSG_STOP
+Stoppa
+MSG_CX_DESCR
+Spelar in skärmen, ett fönster eller en del av den
+MSG_READY
+Klar. %s startar och stoppar en inspelning.
+MSG_READY_NO_KEY
+Klar.
+MSG_PICK_WINDOW
+Klicka på fönstret som ska spelas in. Esc avbryter.
+MSG_PICK_PART
+Dra en ram över det som ska spelas in. Esc avbryter.
+MSG_RECORDING
+Spelar in: %s, %s, %lu bilder per sekund
+MSG_FINISHING
+Gör klart filmen...
+MSG_SAVED
+Sparade %s: %s, %s.
+MSG_SAVED_SILENT
+Sparade %s: %s, %s, utan ljud: inget kunde läsas.
+MSG_BAD_HOTKEY
+"%s" är ingen snabbtangent: %s behålls.
+MSG_FAIL_MEMORY
+Det finns inte minne nog att spela in.
+MSG_FAIL_CAPTURE
+Skärmen kunde inte läsas: %s
+MSG_FAIL_WRITER
+Filmen kunde inte skapas: %s
+MSG_FAIL_WRITING
+Filmen kunde inte skrivas: %s
+MSG_FAIL_DISPLAY
+Skärmen bytte läge.
+MSG_FAIL_WINDOW
+Fönstret stängdes.
+MSG_FAIL_TIMER
+Det finns ingen timer att spela in efter.
+MSG_FAIL_NO_SCREEN
+Det finns ingen skärm att spela in.
+MSG_FILE_WORD
+Inspelning
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Dölj
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Avsluta
+MSG_ABOUT_TITLE
+Om Inspelare
+MSG_ABOUT
+%s\n\nSpelar in skärmen, ett fönster eller en del av den\nsom film, med ljudet maskinen spelar\noch mikrofonen.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: kan inte öppna %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu spelar inte in; %lu.%lu gör det\n
+MSG_NOMEMORY
+%s: inget minne\n
+MSG_NOWINDOW
+%s: inget fönster\n
+MSG_NO_SUCH_WINDOW
+%s: inget fönster heter "%s"\n
+MSG_BAD_BOX
+%s: BOX är left,top,width,height inom skärmen\n
+MSG_BAD_PICK
+%s: PICK är WINDOW eller BOX\n
+MSG_BAD_KIND
+%s: KIND är MP4, MKV eller WEBM\n
+MSG_BAD_CODEC
+%s: CODEC är H264, H265 eller AV1\n
+MSG_BAD_NUMBER
+%s: %s är %lu till %lu\n
+MSG_STARTED
+Spelar in %s, %lu x %lu, till %s: Ctrl-C stoppar\n
+MSG_STARTED_WINDOW
+Spelar in fönstret till %s: Ctrl-C stoppar\n
+MSG_SAID_DISPLAY
+skärmen
+MSG_SAID_WINDOW
+fönstret
+MSG_SAID_PART
+en del av skärmen
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu bilder, %lu nyckelbilder, %lu byte\n
+MSG_SUMMARY_SOUND
+Ljud: %lu ramar, %lu byte; %lu ramar tappade, %lu upprepade för att hålla takten\n
+MSG_SUMMARY_SILENT
+Ljud: inget\n
+MSG_SUMMARY_LATE
+Ljud: %lu,%03lu s tystnad, där det kom för sent\n
+MSG_SUMMARY_ENCODER
+Kodad av %s %lu.%lu; de %lu kärnorna %lu,%lu%% upptagna\n
+MSG_FAILED
+%s: %s\n

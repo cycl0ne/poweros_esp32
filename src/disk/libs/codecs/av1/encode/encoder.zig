@@ -29,7 +29,9 @@
 //! frame is filtered with the best; then the tile is written from the
 //! records (syntax.zig), its CDFs adapting as the decoder's do. Under an
 //! average bit rate a frame that takes more than the decoder's buffer
-//! holds is coded again, coarser (`encode`).
+//! holds is coded again, coarser, and so is a new scene's first inter
+//! frame that took far more than the rate control expected, at the
+//! qindex its own bits call for (`encode`, RateAgain).
 //!
 //! Memory is the caller's (`Env`), most of it made when the encoder is:
 //! two frames - the one being coded and its reference, which swap - the
@@ -126,6 +128,13 @@ pub const Options = struct {
     /// The qindexes `average` keeps to.
     qindex_min: u8 = 20,
     qindex_max: u8 = 255,
+    /// The pictures come at times of their own, each told by `showAt` before
+    /// `begin` - a screen recorded only when it changed -, at most
+    /// `rate_num / rate_den` a second: under `average` the bit rate is
+    /// spent by the time between them, and a key frame comes once
+    /// `gop` pictures' time has passed as well (videoencode.library's
+    /// VERATEF_TIMES).
+    frame_times: bool = false,
     preset: Preset = .medium,
     /// What the choices are weighed with and the qindex chosen by:
     /// needed, and open as long as the encoder is.
@@ -244,8 +253,17 @@ pub const Encoder = struct {
     /// search, the rate control.
     veb: *VideoEncodeBase,
     control: ve.VeRateControl = undefined,
+    /// Each frame's brightness reduced, the one before kept, for the
+    /// scene cuts (MeasureCut), and the memory of the two: none where
+    /// every frame is a key frame.
+    cuts: ve.VeCutMeasure = .{},
+    cut_planes: []u8 = &.{},
     /// Frames coded since the last key frame.
     since_key: u32 = 0,
+    /// Under `frame_times`: when the next picture is shown (`showAt`), and
+    /// when the last one planned was, in microseconds.
+    shown_us: i64 = 0,
+    planned_us: i64 = 0,
     /// The bits around a key frame's and an inter frame's tile, and the
     /// last frame's kind and tile bits, until `wrapped` says how many
     /// there were.
@@ -291,6 +309,7 @@ pub const Encoder = struct {
             .gop = options.gop,
             .least = options.qindex_min,
             .most = options.qindex_max,
+            .flags = if (options.frame_times) ve.VERATEF_TIMES else 0,
             .first_coeff = first_coeff,
             .least_complexity = least_complexity,
         });
@@ -424,6 +443,10 @@ pub const Encoder = struct {
         };
         try enc.reference.make(env, enc.width, enc.height);
         enc.rc.prepare(env) catch return error.NoMemory;
+        if (enc.gop > 1) {
+            enc.cut_planes = env.slice(u8, enc.veb.InitCutMeasure(&enc.cuts, enc.width, enc.height)) orelse return error.NoMemory;
+            if (enc.cut_planes.len != 0) enc.cuts.planes = enc.cut_planes.ptr;
+        }
     }
 
     pub fn destroy(enc: *Encoder) void {
@@ -431,6 +454,7 @@ pub const Encoder = struct {
         for (&enc.frames) |*f| env.freeSlice(u8, f.memory);
         env.freeSlice(u8, enc.unfiltered);
         env.freeSlice(u8, enc.source_memory);
+        env.freeSlice(u8, enc.cut_planes);
         enc.reference.free(env);
         enc.ps.deinit();
         enc.out.free(env);
@@ -476,17 +500,31 @@ pub const Encoder = struct {
         enc.framing[index] = @intCast(@min(around, 0xFFFF_FFFF));
     }
 
+    /// The picture `begin` takes next is shown at `time_us`, in
+    /// microseconds, under `frame_times`: its time from the one before
+    /// brings its bits, and decides with the pictures counted whether a
+    /// key frame is due.
+    pub fn showAt(enc: *Encoder, time_us: i64) void {
+        enc.shown_us = time_us;
+    }
+
     /// `picture` taken to be coded next: its kind decided - a key frame
-    /// first, where the scene changes (PictureCut) and `gop` frames after
-    /// the last, an inter frame between - and its qindex. `picture` is
+    /// first, where the scene changes (MeasureCut, on its brightness
+    /// reduced) and `gop` frames after the last - or under `frame_times`
+    /// `gop` frames' time (`showAt`) -, an inter frame between - and its
+    /// qindex. `picture` is
     /// the encoder's size, 8 bits deep, NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, picture: *const rtg.RtgYuv) Error!Plan {
         if (picture.depth != 8) return error.Unsupported;
         if (picture.layout != rtg.RTGYUV_NV12 and picture.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(picture);
-        const due = !enc.coded_any or enc.since_key >= enc.gop;
-        const reference = &enc.frames[enc.current ^ 1];
-        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.width, enc.height);
+        var due = !enc.coded_any or enc.since_key >= enc.gop;
+        if (enc.control.settings.flags & ve.VERATEF_TIMES != 0) {
+            if (enc.coded_any and enc.veb.RateElapsed(&enc.control, @as(f64, @floatFromInt(enc.shown_us - enc.planned_us)) / 1e6)) due = true;
+            enc.planned_us = enc.shown_us;
+        }
+        const cut = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
+        enc.veb.KeepCutPicture(&enc.cuts);
         const kind: Kind = if (due or cut) .key else .inter;
         const complexity = enc.measure(kind);
         const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .key) ve.VERATE_KEY else ve.VERATE_INTER;
@@ -502,14 +540,17 @@ pub const Encoder = struct {
     /// `frame` the header to write before them. The frame is then the
     /// next one's reference.
     ///
-    /// Under an average bit rate a frame that takes more bits than the
-    /// buffer holds is coded again, coarser, until it fits or is at the
-    /// coarsest qindex.
+    /// Under an average bit rate the first inter frame after a cut that
+    /// took far more bits than expected is coded once more, at the qindex
+    /// its bits call for (RateAgain), and a frame that takes more bits than
+    /// the buffer holds is coded again, coarser, until it fits or is at
+    /// the coarsest qindex.
     pub fn encode(enc: *Encoder, out: []u8) Error!Coded {
         const plan = enc.plan orelse return error.NoPicture;
         enc.plan = null;
         const framing = enc.framing[@intFromEnum(plan.kind)];
         var coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
+        if (enc.veb.RateAgain(&enc.control, coded.bytes * 8 + framing, stepOf(@intCast(enc.control.quantiser)))) coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);
         while (!enc.veb.RateFits(&enc.control, coded.bytes * 8 + framing)) {
             if (!enc.veb.RateCoarser(&enc.control)) break;
             coded = try enc.codeFrame(plan.kind, @intCast(enc.control.quantiser), out);

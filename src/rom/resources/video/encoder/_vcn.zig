@@ -11,6 +11,15 @@
 //! rate control, its latency - one indirect buffer, waited for. An AV1
 //! session's memory holds the default CDF table too, copied in once.
 //!
+//! **The limits** are each codec's most size as far as the device's
+//! memory holds a session of it: `deviceBytes` counts every piece
+//! `allocate` takes, and where the largest piece of the device's memory
+//! free (amdgpu.resource's AvailGPUMemory) does not hold a session of
+//! the most size in every format asked about, the most size is shrunk,
+//! width and height in proportion, until it does (`limitsIn`). AV1 at
+//! 8192 x 4352 takes 307 MiB from NV12 and 511 from P010, of the 384
+//! MiB the resource hands out of a Radeon 780M's 512.
+//!
 //! **Two places for a picture** (`slot_count`), each its own memory on
 //! the device: the picture's planes, as the firmware reads them -
 //! linear, NV12, P010 or 32-bit RGB, the rows 256 bytes apart - the bytes it
@@ -87,10 +96,10 @@ const look_us: u32 = 200;
 /// The least room for a picture's bytes.
 const least_bitstream: u32 = 256 * 1024;
 
-/// What the encoder takes: H.264 from 128 x 128 to 4096 x 2304, coded
-/// in whole macroblocks; H.265 from 130 x 128, 64 columns at a time
-/// across and 16 rows down, from P010 too; AV1 likewise from 128 x 128
-/// to 8192 x 4352.
+/// What the encoder takes, where the device's memory holds it: H.264
+/// from 128 x 128 to 4096 x 2304, coded in whole macroblocks; H.265 from
+/// 130 x 128, 64 columns at a time across and 16 rows down, from P010
+/// too; AV1 likewise from 128 x 128 to 8192 x 4352.
 const h264_limits: types.VideoEncLimits = .{
     .least_width = 128,
     .least_height = 128,
@@ -121,6 +130,10 @@ const av1_limits: types.VideoEncLimits = .{
 
 /// The codecs the encoder takes.
 const offered = types.VDCODEC_H264 | types.VDCODEC_H265 | types.VDCODEC_AV1;
+
+/// amdgpu.resource's first revision that says what of the device's
+/// memory is free.
+const avail_revision = 28;
 
 /// The quantisers of I and P pictures without any asked for; AV1's
 /// qindexes, whose steps are about those of QP 22 and 24.
@@ -204,14 +217,20 @@ pub const Vcn = struct {
     // --- the backend's functions ---------------------------------------------
 
     pub fn codecs(vb: *VideoBase, codec: u32, limits: ?*types.VideoEncLimits) u32 {
-        if (vb.vcn.gpu == null or vb.state == base.STATE_DEAD) return 0;
+        const gpu = vb.vcn.gpu orelse return 0;
+        if (vb.state == base.STATE_DEAD) return 0;
         if (vb.state == base.STATE_RUNNING and enc.interfaceVersion(vb.vcn.ucode) == null) return 0;
-        if (limits) |into| switch (codec) {
-            types.VDCODEC_H264 => into.* = h264_limits,
-            types.VDCODEC_H265 => into.* = h265_limits,
-            types.VDCODEC_AV1 => into.* = av1_limits,
-            else => {},
+        const into = limits orelse return offered;
+        const fixed: types.VideoEncLimits, const kind: enc.Codec = switch (codec) {
+            types.VDCODEC_H264 => .{ h264_limits, .h264 },
+            types.VDCODEC_H265 => .{ h265_limits, .hevc },
+            types.VDCODEC_AV1 => .{ av1_limits, .av1 },
+            else => return offered,
         };
+        // amdgpu.resource says what is free from 1.28 on.
+        const lib = gpu.lib();
+        const room = if (lib.version > 1 or lib.revision >= avail_revision) gpu.AvailGPUMemory(amdgpu.GPUAVAIL_LARGEST) else ~@as(u64, 0);
+        into.* = limitsIn(kind, fixed, into.formats, room);
         return offered;
     }
 
@@ -461,12 +480,11 @@ pub const Vcn = struct {
         const sys = vb.sys_base;
         const gpu = vb.vcn.gpu orelse return false;
         const setup = &s.setup;
-        const rgb = setup.space == enc.COLOR_SPACE_RGB;
-        const sample: u32 = if (rgb) 4 else if (setup.bit_depth > 8) 2 else 1;
-        s.pitch = alignUp(s.params.width * sample, 256);
-        s.chroma_at = s.pitch * setup.coded_height;
-        s.input_bytes = if (rgb) s.chroma_at else s.chroma_at + s.pitch * (setup.coded_height / 2);
-        s.bitstream_bytes = alignUp(@max(least_bitstream, setup.coded_width * setup.coded_height * 3 / 2), 4096);
+        const sizes = sizesOf(s.params.width, setup.coded_width, setup.coded_height, s.params.format);
+        s.pitch = sizes.pitch;
+        s.chroma_at = sizes.chroma_at;
+        s.input_bytes = sizes.input_bytes;
+        s.bitstream_bytes = sizes.bitstream_bytes;
         s.encoder_info.largest_packet = s.bitstream_bytes;
         if (!gpu.AllocGPUMemory(enc.session_bytes, 4096, &s.session)) return false;
         if (!gpu.AllocGPUMemory(setup.context.bytes, 4096, &s.context)) return false;
@@ -610,6 +628,111 @@ fn alignUp(value: u32, to: u32) u32 {
     return (value + to - 1) / to * to;
 }
 
+/// What a session's pictures take on the device: the bytes from one row
+/// of a picture's planes to the next, where its colour plane starts, a
+/// picture's bytes and the room for its packet.
+const Sizes = struct {
+    pitch: u32,
+    chroma_at: u32,
+    input_bytes: u32,
+    bitstream_bytes: u32,
+};
+
+/// The sizes for pictures `width` across of `format` (VEFMT_*), coded
+/// `coded_width` x `coded_height`: 32-bit RGB one plane of four bytes a
+/// sample, P010 two of two, the others NV12's two of one - I420's
+/// colour is woven into pairs on its way.
+fn sizesOf(width: u32, coded_width: u32, coded_height: u32, format: u32) Sizes {
+    const sample: u32 = switch (format) {
+        types.VEFMT_BGRA32, types.VEFMT_RGBA32 => 4,
+        types.VEFMT_P010 => 2,
+        else => 1,
+    };
+    const pitch = alignUp(width * sample, 256);
+    const chroma_at = pitch * coded_height;
+    return .{
+        .pitch = pitch,
+        .chroma_at = chroma_at,
+        .input_bytes = if (sample == 4) chroma_at else chroma_at + pitch * (coded_height / 2),
+        .bitstream_bytes = alignUp(@max(least_bitstream, coded_width * coded_height * 3 / 2), 4096),
+    };
+}
+
+/// The size `codec` codes a picture `width` x `height` at: H.264's whole
+/// macroblocks, 64 columns at a time across for the others, 16 rows
+/// down - AV1's two more where the height is a multiple of 8 alone.
+fn codedSize(codec: enc.Codec, width: u32, height: u32) [2]u32 {
+    return .{
+        alignUp(width, if (codec == .h264) 16 else 64),
+        if (codec == .av1) enc.av1CodedHeight(height) else alignUp(height, 16),
+    };
+}
+
+/// `bytes` in whole pages, as amdgpu.resource hands them out.
+fn pages(bytes: u32) u64 {
+    return (@as(u64, bytes) + 4095) & ~@as(u64, 4095);
+}
+
+/// The device's memory a session of `codec` takes for pictures `width`
+/// x `height` of `format`: every piece `allocate` asks for, in whole
+/// pages - the session, the context with its reconstructed pictures,
+/// AV1's CDF table, and each place's control piece, picture and packet.
+pub fn deviceBytes(codec: enc.Codec, width: u32, height: u32, format: u32) u64 {
+    const coded = codedSize(codec, width, height);
+    const sizes = sizesOf(width, coded[0], coded[1], format);
+    const bit_depth: u32 = if (format == types.VEFMT_P010) 10 else 8;
+    const context = enc.contextFor(codec, coded[0], coded[1], bit_depth);
+    var bytes = pages(enc.session_bytes) + pages(context.bytes);
+    if (codec == .av1) bytes += pages(enc.av1_cdf_table_bytes);
+    return bytes + slot_count * (pages(control_bytes) + pages(sizes.input_bytes) + pages(sizes.bitstream_bytes));
+}
+
+/// Whether `room` bytes hold a session of `codec` for pictures `width` x
+/// `height` in each format `formats` has a bit for.
+fn holds(codec: enc.Codec, width: u32, height: u32, formats: u32, room: u64) bool {
+    for (0..32) |format| {
+        if (formats & (@as(u32, 1) << @intCast(format)) == 0) continue;
+        if (deviceBytes(codec, width, height, @intCast(format)) > room) return false;
+    }
+    return true;
+}
+
+/// `fixed`, a codec's limits, with the most size the largest that `room`
+/// bytes of the device's memory hold in each of `formats` - all of
+/// `fixed`'s where 0 - the most width and height shrunk in proportion,
+/// each to its alignment; both 0 where not even the least size fits.
+pub fn limitsIn(codec: enc.Codec, fixed: types.VideoEncLimits, formats: u32, room: u64) types.VideoEncLimits {
+    const asked = if (formats & fixed.formats != 0) formats & fixed.formats else fixed.formats;
+    var limits = fixed;
+    if (holds(codec, fixed.most_width, fixed.most_height, asked, room)) return limits;
+    // The widths in steps of the alignment from the least on, each with
+    // the height in proportion: the last step that fits, by halves.
+    const step = fixed.align_width;
+    const first = @max(1, (fixed.least_width + step - 1) / step);
+    var fits: u32 = first - 1;
+    var fails: u32 = fixed.most_width / step;
+    while (fails - fits > 1) {
+        const middle = fits + (fails - fits) / 2;
+        const width = middle * step;
+        if (holds(codec, width, heightFor(fixed, width), asked, room)) fits = middle else fails = middle;
+    }
+    if (fits < first) {
+        limits.most_width = 0;
+        limits.most_height = 0;
+    } else {
+        limits.most_width = fits * step;
+        limits.most_height = heightFor(fixed, limits.most_width);
+    }
+    return limits;
+}
+
+/// The height in proportion to `width` of `fixed`'s most size, down to
+/// its alignment, and not below its least height.
+fn heightFor(fixed: types.VideoEncLimits, width: u32) u32 {
+    const height: u32 = @intCast(@as(u64, fixed.most_height) * width / fixed.most_width);
+    return @max(fixed.least_height, height / fixed.align_height * fixed.align_height);
+}
+
 /// The picture's header as the firmware takes it, for `setup`'s codec:
 /// H.264's or H.265's slice header's template into `template`, AV1's
 /// frame OBU's instructions into `obu`.
@@ -670,8 +793,9 @@ pub fn setupOf(params: *const types.VideoEncParams, minor: u32) ?enc.Setup {
     };
     if (deep and codec == .h264) return null;
     const bit_depth: u32 = if (deep) 10 else 8;
-    const coded_width = alignUp(params.width, if (codec == .h264) 16 else 64);
-    const coded_height = if (av1) enc.av1CodedHeight(params.height) else alignUp(params.height, 16);
+    const coded = codedSize(codec, params.width, params.height);
+    const coded_width = coded[0];
+    const coded_height = coded[1];
     var setup: enc.Setup = .{
         .codec = codec,
         .bit_depth = bit_depth,
@@ -1022,6 +1146,70 @@ test "an AV1 session set up: profile, level, size, qindexes, tiles" {
     try testing.expect(setupOf(&params, 24) == null);
     params = .{ .codec = types.VDCODEC_AV1, .width = 1920, .height = 1080, .profile = 1 };
     try testing.expect(setupOf(&params, 24) == null);
+}
+
+test "the most size as far as the device's memory holds a session: shrunk in proportion where it does not" {
+    const mib: u64 = 1024 * 1024;
+    // AV1 at 8192 x 4352: two places of a picture and its packet, the
+    // context's two reconstructed pictures - 307 MiB from NV12, 511 from
+    // P010, 477 from 32-bit RGB.
+    const nv12 = deviceBytes(.av1, 8192, 4352, types.VEFMT_NV12);
+    try testing.expect(nv12 > 306 * mib and nv12 < 308 * mib);
+    try testing.expectEqual(nv12, deviceBytes(.av1, 8192, 4352, types.VEFMT_I420));
+    const deep = deviceBytes(.av1, 8192, 4352, types.VEFMT_P010);
+    try testing.expect(deep > 510 * mib and deep < 512 * mib);
+    const rgb = deviceBytes(.av1, 8192, 4352, types.VEFMT_BGRA32);
+    try testing.expect(rgb > 476 * mib and rgb < 478 * mib);
+
+    // Room for it all: the limits as they are.
+    var limits = limitsIn(.av1, av1_limits, 0, 600 * mib);
+    try testing.expectEqual(av1_limits, limits);
+    // The 384 MiB a Radeon 780M hands out, nothing else taken: NV12 to
+    // the most, every format to what P010 fits in it.
+    limits = limitsIn(.av1, av1_limits, 1 << types.VEFMT_NV12, 384 * mib);
+    try testing.expectEqual(@as(u32, 8192), limits.most_width);
+    try testing.expectEqual(@as(u32, 4352), limits.most_height);
+    limits = limitsIn(.av1, av1_limits, 0, 384 * mib);
+    try testing.expect(limits.most_width < 8192 and limits.most_width % 64 == 0 and limits.most_height % 16 == 0);
+    try testing.expect(deviceBytes(.av1, limits.most_width, limits.most_height, types.VEFMT_P010) <= 384 * mib);
+    try testing.expect(deviceBytes(.av1, limits.most_width + 64, heightFor(av1_limits, limits.most_width + 64), types.VEFMT_P010) > 384 * mib);
+    try testing.expectEqual(@as(u32, 7040), limits.most_width);
+    try testing.expectEqual(@as(u32, 3728), limits.most_height);
+    try testing.expectEqual(av1_limits.formats, limits.formats);
+    // 250 MiB free: NV12 shrunk too, the least size and the steps kept.
+    limits = limitsIn(.av1, av1_limits, 1 << types.VEFMT_NV12, 250 * mib);
+    try testing.expectEqual(@as(u32, 7360), limits.most_width);
+    try testing.expectEqual(@as(u32, 3904), limits.most_height);
+    try testing.expect(deviceBytes(.av1, 7360, 3904, types.VEFMT_NV12) <= 250 * mib);
+    try testing.expectEqual(av1_limits.least_width, limits.least_width);
+    try testing.expectEqual(av1_limits.align_width, limits.align_width);
+    // H.264's 4096 x 2304 fits in far less; a format the codec does not
+    // take is no format asked about.
+    limits = limitsIn(.h264, h264_limits, 1 << types.VEFMT_P010, 160 * mib);
+    try testing.expectEqual(h264_limits, limits);
+    // Not even the least size: none. H.265's least, 130 across, is past
+    // the first step: room for 192 x 128 alone is that.
+    limits = limitsIn(.hevc, h265_limits, 0, 1 * mib);
+    try testing.expectEqual(@as(u32, 0), limits.most_width);
+    try testing.expectEqual(@as(u32, 0), limits.most_height);
+    const least = deviceBytes(.hevc, 192, 128, types.VEFMT_P010);
+    limits = limitsIn(.hevc, h265_limits, 1 << types.VEFMT_P010, least);
+    try testing.expectEqual(@as(u32, 192), limits.most_width);
+    try testing.expectEqual(@as(u32, 128), limits.most_height);
+}
+
+test "a session's pieces as allocate takes them: the sizes the limits count" {
+    const params: types.VideoEncParams = .{ .codec = types.VDCODEC_H265, .width = 1920, .height = 1080, .format = types.VEFMT_P010 };
+    const setup = setupOf(&params, 24).?;
+    const sizes = sizesOf(params.width, setup.coded_width, setup.coded_height, params.format);
+    try testing.expectEqual(@as(u32, 3840), sizes.pitch);
+    try testing.expectEqual(@as(u32, 3840 * 1088), sizes.chroma_at);
+    try testing.expectEqual(@as(u32, 3840 * 1088 * 3 / 2), sizes.input_bytes);
+    try testing.expectEqual(@as(u32, 1920 * 1088 * 3 / 2), sizes.bitstream_bytes);
+    try testing.expectEqual(pages(enc.session_bytes) + pages(setup.context.bytes) + 2 * (8192 + pages(sizes.input_bytes) + pages(sizes.bitstream_bytes)), deviceBytes(.hevc, 1920, 1080, types.VEFMT_P010));
+    // RGB: one plane of four bytes a sample.
+    const rgb = sizesOf(1280, 1280, 720, types.VEFMT_BGRA32);
+    try testing.expectEqual(@as(u32, 5120 * 720), rgb.input_bytes);
 }
 
 test "a P010 picture's planes: two, each pitch two bytes a sample" {

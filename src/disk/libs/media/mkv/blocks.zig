@@ -8,7 +8,9 @@
 //! long it lasts, whether it needs another block, and what of its sound
 //! is not presented (DiscardPadding, handed out as the packet's
 //! `padding_ns` - the last frame's where several are laced into one
-//! block). A block names its track by number and its time from the
+//! block). How long a block lasts is what it presents, as ffmpeg writes
+//! it; a packet lasts its whole frame, so the padding is added back to
+//! it. A block names its track by number and its time from the
 //! cluster's; it holds one frame, or several laced together - their
 //! sizes Xiph's way, EBML's, or all the same.
 //!
@@ -381,7 +383,10 @@ fn block(file: *_file.File, track: *_file.Track, at: u64, h: ebml.Head, load: bo
     w.key = key;
     w.padding_ns = padding_ns;
     w.each_ns = own.frame_ns;
-    if (duration) |ticks| w.each_ns = @min(ticks, max_ticks) * m.scale / w.frames;
+    // The block lasts what it presents; its frames that and the padding
+    // past it as well.
+    const padded: u64 = @intCast(@max(0, padding_ns));
+    if (duration) |ticks| w.each_ns = (@min(ticks, max_ticks) * m.scale + padded) / w.frames;
     return found;
 }
 

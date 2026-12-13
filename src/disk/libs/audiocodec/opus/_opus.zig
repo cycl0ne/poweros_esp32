@@ -29,6 +29,22 @@
 //! **A container's track** brings the head as an MP4's `dOps` (media.library
 //! makes a Matroska file's OpusHead one): the pre-skip is the track's delay
 //! there, an edit or CodecDelay, and a seek moves the track 160 ms early.
+//!
+//! **Encoding** (SINCE 1.3) is `encode/`: CELT frames of 2.5 to 20 ms in
+//! one or two channels at 48 kHz (`encode/celt.zig`), (SINCE 1.4) SILK
+//! frames of 10 to 60 ms, narrowband to wideband (`encode/silk.zig`),
+//! and (SINCE 1.6) hybrid frames of both in one range coder, SILK's
+//! wideband below CELT's highs. `encode/encoder.zig` chooses each
+//! packet's mode, band and channels by the rate and by what
+//! `encode/tonality.zig` hears in the sound - speech or music, its tones,
+//! its band - codes a redundant CELT frame across each change of mode or
+//! of SILK's rate, and makes the packets with their TOC; its `dOps` is
+//! the head a container keeps. The encoder shares with the decoder what
+//! both sides of the bitstream do alike - the range coder, the transform,
+//! the bands' allocation and their coding, the pitch search and the comb
+//! filter; SILK's tables, its fixed-point arithmetic, the NLSFs turned
+//! into a predictor and held stable, and the side information, gains and
+//! excitation coded both ways in `silk_frame.zig`.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -42,6 +58,14 @@ const link = @import("../ogg/link.zig");
 const comments = @import("../vorbis/comments.zig");
 const setup = @import("../vorbis/setup.zig");
 const decoder = @import("decoder.zig");
+
+/// The encoder (encode/encoder.zig): its state, made at OpenACodecEncoder,
+/// and its calls.
+const encoder = @import("encode/encoder.zig");
+pub const Encoder = encoder.OpusEncoder;
+pub const openEncoder = encoder.open;
+pub const freeEncoder = encoder.free;
+pub const encode = encoder.encode;
 
 const max_frames = decoder.max_frame_size;
 /// The most streams a packet is decoded in: family 1's eight channels
@@ -140,6 +164,7 @@ fn fresh(stream: *Stream) ?*Opus {
 /// The head and the comments read: the info filled in, the stream at the
 /// first audio packet.
 pub fn open(stream: *Stream) i32 {
+    if (!ogg.canCheck(stream)) return ac.ACERR_UNSUPPORTED;
     const o = fresh(stream) orelse return ac.ACERR_NOMEMORY;
     ogg.begin(&o.ogg, null);
     const result = headers(stream, o);
@@ -457,7 +482,7 @@ fn startOffset(stream: *Stream, o: *const Opus) u64 {
     var inside = false;
     var pending: u32 = 0;
     while (at < bytes.len) {
-        const head = ogg.pageAt(bytes[at..]) orelse return 0;
+        const head = ogg.pageAt(stream, bytes[at..]) orelse return 0;
         if (at + head.bytes > bytes.len) return 0;
         if (head.serial == o.ogg.serial) {
             var offset = at + head.head_bytes;

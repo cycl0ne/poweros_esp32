@@ -17,6 +17,7 @@ Generated from the source by `./zig build autodoc`.
 
 - [AddGPUIntServer](#addgpuintserver) - A server for one of the device's interrupts: run for each entry the interrupt block writes for `client` and `source`.
 - [AllocGPUMemory](#allocgpumemory) - A piece of the device's own memory, for its blocks to read and write.
+- [AvailGPUMemory](#availgpumemory) - How much of the device's own memory AllocGPUMemory has to hand out.
 - [FindGPUBlock](#findgpublock) - One of the device's blocks: its version and where its registers are.
 - [FindGPUKernel](#findgpukernel) - The kernel `name` of a loaded code object, as SendGPUKernel runs it.
 - [FreeGPUCode](#freegpucode) - A code object from LoadGPUCode taken out of the device's memory.
@@ -198,6 +199,74 @@ tables, which are not read: 64 MiB is kept clear of it on trust.
 var ring: amdgpu.GPUMemory = .{};
 if (!ab.AllocGPUMemory(4096, 4096, &ring)) return error.NoMemory;
 defer ab.FreeGPUMemory(&ring);
+```
+
+## AvailGPUMemory
+
+How much of the device's own memory AllocGPUMemory has to hand out.
+
+**SYNOPSIS**
+
+```zig
+fn AvailGPUMemory(ab: *AMDGPUBase, flags: u32) u64
+```
+
+**SINCE**
+
+1.28. LVO -116.
+
+**INPUTS**
+
+- `flags` - 0 for the bytes free in all, `GPUAVAIL_LARGEST` for the
+  largest piece free, `GPUAVAIL_TOTAL` for the part of the device's
+  memory the resource hands out, free or not.
+
+**RESULT**
+
+The bytes, in whole pages; 0 on a machine without the device, or
+where the device's memory is too small to hand any out - and, but
+for `GPUAVAIL_TOTAL`, where the resource holds as many pieces as it
+keeps, so that nothing more is handed out.
+
+**BEHAVIOR**
+
+The free bytes are the gaps between the pieces handed out - of the
+part between the kept bottom and top 64 MiB, as AllocGPUMemory hands
+them out. A piece of `GPUAVAIL_LARGEST` bytes or less, or several
+whose pages add up to it, are handed out by the AllocGPUMemory calls
+that follow while nothing else is, each on a page: they all fit in
+the largest gap, one after the other. With both flags,
+`GPUAVAIL_TOTAL` is answered.
+
+**CONTEXT**
+
+- Waits: for another task handing out or giving back.
+- Interrupts: no.
+- Locks: takes the resource's memory lock.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing.
+
+**NOTES**
+
+What is free may be handed out to another task the moment after:
+the answer is a guide, AllocGPUMemory's the word. The resource holds
+64 pieces at most.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AllocGPUMemory`, `FreeGPUMemory`, `GetGPUInfo`
+
+**EXAMPLES**
+
+```zig
+if (ab.AvailGPUMemory(amdgpu.GPUAVAIL_LARGEST) < needed) return error.NoRoom;
 ```
 
 ## FindGPUBlock

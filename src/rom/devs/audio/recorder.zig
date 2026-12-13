@@ -12,7 +12,9 @@
 //!
 //! **The rate is converted** the way the mixer converts it: a position in
 //! the heard frames, a whole frame and a fraction of one in 65536ths, and
-//! a step to add to it for each frame recorded; what is recorded is the
+//! a step to add to it for each frame recorded, the part of a 65536th the
+//! rates leave over carried (`mixer.Step`), so a recording keeps its rate
+//! exactly over any length; what is recorded is the
 //! line between the heard frame under the position and the one after it,
 //! to 32768ths of the way and rounded. The position counts from the last
 //! frame of the buffer before, so the line runs on from one buffer into
@@ -47,9 +49,11 @@ pub const Recorder = extern struct {
     /// Heard frames for each frame recorded, in 65536ths
     /// (`mixer.stepFor`), and the next recorded frame's place: whole
     /// frames past the last frame of the buffer before - 1 is the first of
-    /// this one - and a fraction.
-    step: u32 = one,
+    /// this one - a fraction, and the part of a 65536th the step carries
+    /// (`mixer.stepOn`).
+    step: mixer.Step = .{ .whole = one },
     position: u32 = one,
+    owed: u32 = 0,
     /// The last frame of the buffer before, its two sides; silence at the
     /// start.
     last: [2]i32 = .{ 0, 0 },
@@ -106,7 +110,7 @@ pub fn take(r: *Recorder, heard: []const i16, into: []u8) usize {
         }
         put(r, into[written..], sides);
         written += bytes;
-        r.position += r.step;
+        r.position = mixer.stepOn(r.position, &r.owed, r.step);
     }
     return written;
 }
@@ -247,6 +251,18 @@ test "half the source's rate takes every other frame; double it puts the middle 
     const next = [_]i16{ 4000, 0 };
     const more = take(&double, &next, &into);
     try testing.expectEqualSlices(i16, &.{ 3500, 4000 }, samplesOf(into[0..more])[0..2]);
+}
+
+test "a minute heard at 48 kHz recorded at 44.1 kHz is a minute of frames, to the frame" {
+    var r: Recorder = .{ .step = mixer.stepFor(48_000, 44_100), .channels = 1, .heard = .mono };
+    const heard: [480 * 2]i16 = @splat(0);
+    var into: [480 * 2]u8 = undefined;
+    var recorded: u64 = 0;
+    for (0..100 * 60) |_| {
+        while (!usedUp(&r, 480)) recorded += take(&r, &heard, &into) / 2;
+        passed(&r, &heard);
+    }
+    try testing.expectEqual(@as(u64, 44_100 * 60), recorded);
 }
 
 test "one side heard is recorded on both; 8- and 32-bit forms; the volume is a rounded gain, clipped" {

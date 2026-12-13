@@ -48,15 +48,19 @@ const default_qp = 23;
 ///   (25 / 1 by default); how fine - `VCA_BitRate` with `VCA_BufferBits`,
 ///   else `VCA_Quality`, else `VCA_QP`, in that order, QP 23 with
 ///   none -; `VCA_KeyInterval`, `VCA_Preset`, `VCA_Profile`,
-///   `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; what the numbers mean
+///   `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; the format of the
+///   pictures WriteVideoPicture will be given (`VCA_PictureFormat`, SINCE
+///   1.21); what the numbers mean
 ///   (`VCA_Matrix`, `VCA_Range`, `VCA_Primaries`, `VCA_Transfer`, as
 ///   `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
 ///   has it: `VCA_SoundRate` - given, the film has sound - with
 ///   `VCA_SoundChannels` (2 by default), `VCA_SoundCodec` (audiocodec's
-///   `ACODEC_AAC` by default) and `VCA_SoundBitRate` (the encoder's
-///   choice by default). media.library's `MDA_Kind` - MEDIA_MP4 by
-///   default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
-///   `MDA_Tracks`, are handed on to `OpenMediaWriter` as they are.
+///   `ACODEC_AAC` by default, `ACODEC_OPUS` in a WebM - SINCE 1.20) and
+///   `VCA_SoundBitRate` (the encoder's choice by default). media.library's
+///   `MDA_Kind` - MEDIA_MP4 by default, MEDIA_MKV, or MEDIA_WEBM
+///   (media.library 1.15), which takes AV1 pictures and Opus sound alone -
+///   and its tags of the file, `MDA_Title` to `MDA_Tracks`, are handed on
+///   to `OpenMediaWriter` as they are.
 /// - `err`: where why it failed goes (VCERR_*), or null.
 ///
 /// RESULT:
@@ -65,8 +69,8 @@ const default_qp = 23;
 /// or for sound audiocodec.library 1.18 - could not be opened;
 /// VCERR_UNSUPPORTED without a size, for a size or setting no encoder
 /// takes, a container that cannot carry the codec, or a sound no module
-/// encodes - a codec other than AAC, a rate or channels AAC is not coded
-/// at; VCERR_NOCODEC when no codec module encodes the codec here;
+/// encodes - a codec other than AAC and Opus, a rate or channels its
+/// encoder does not take; VCERR_NOCODEC when no codec module encodes the codec here;
 /// VCERR_BUSY when the chip's encoders are all in use and no other module
 /// takes the film; VCERR_WRITE, VCERR_NOMEMORY.
 ///
@@ -88,15 +92,24 @@ const default_qp = 23;
 ///
 /// Without `VCA_FrameTimes` frame n is shown at n pictures of the rate,
 /// whatever time it carries; with it each frame's own time is taken,
-/// counted from the first frame's, and must rise.
+/// counted from the first frame's, and must rise - and the encoder is
+/// told the frames come at times of their own (SINCE 1.21): a bit rate
+/// spent by the time between them, a key picture once the key interval's
+/// time has passed, the stream saying no fixed rate. With
+/// `VCA_PictureFormat` an encoder that converts such pictures itself -
+/// chip.vcodec on the AMD chip, `bgra32` or `rgba32` for a film of
+/// BT.709 - is asked to take them as they are.
 ///
 /// With `VCA_SoundRate` the sound's encoder is opened as well, before the
-/// file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
-/// at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
-/// tags say. The file gets a second track after the pictures': the
-/// encoder's setup (AudioSpecificConfig), its rate as the track's
-/// timescale, its priming as the track's delay. `WriteVideoSound` takes
-/// the samples.
+/// file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
+/// opus.acodec - Opus unless the tags say otherwise in a WebM, which
+/// carries no AAC - one or two channels at any rate from 1000 to 768000,
+/// the encoder's bit rate unless the tags say. A rate the kind does not
+/// code at is converted on the way in, to the nearest of AAC's or to
+/// Opus's 48000. The file gets a second track after the pictures': the
+/// encoder's setup (AAC's AudioSpecificConfig, Opus's dOps), the rate it
+/// codes at as the track's timescale, its priming as the track's delay.
+/// `WriteVideoSound` takes the samples at the rate handed in.
 ///
 /// CONTEXT:
 /// - Waits: yes, on the file and LIBS:codecs/.
@@ -197,6 +210,11 @@ fn paramsOf(base: *VideoCodecBase, tags: ?[*]const utility.TagItem) vcodec.VEncP
     params.primaries = _writer.primariesCode(primaries, matrix);
     params.transfer = _writer.transferCode(transfer);
     params.range = if (rangeOf(base, tags) == rtg.RTGYUV_FULL) 2 else 1;
+    if (ub.GetTagData(vc.VCA_FrameTimes, 0, tags) != 0) params.flags |= vcodec.VENCF_FRAME_TIMES;
+    if (has(base, vc.VCA_PictureFormat, tags)) {
+        params.flags |= vcodec.VENCF_PICTURES;
+        params.picture_format = @truncate(ub.GetTagData(vc.VCA_PictureFormat, 0, tags));
+    }
     return params;
 }
 
@@ -215,7 +233,11 @@ fn rangeOf(base: *VideoCodecBase, tags: ?[*]const utility.TagItem) u8 {
 fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_writer.Sound) i32 {
     const sys = base.sys_base;
     const ub = base.utility_base;
-    const codec: u32 = @truncate(ub.GetTagData(vc.VCA_SoundCodec, ac.ACODEC_AAC, tags));
+    // A WebM's sound is Opus where nothing else is asked for: it carries
+    // no AAC.
+    const webm = ub.GetTagData(media.MDA_Kind, media.MEDIA_MP4, tags) == media.MEDIA_WEBM;
+    const usual: u32 = if (webm) ac.ACODEC_OPUS else ac.ACODEC_AAC;
+    const codec: u32 = @truncate(ub.GetTagData(vc.VCA_SoundCodec, usual, tags));
     if (_writer.soundCodec(codec) == media.MCODEC_UNKNOWN) return vc.VCERR_UNSUPPORTED;
     const lib = sys.OpenLibrary(ac.AUDIOCODECNAME, 1) orelse return vc.VCERR_OPEN;
     if (lib.version == 1 and lib.revision < encoding_revision) {
@@ -223,10 +245,11 @@ fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_wr
         return vc.VCERR_OPEN;
     }
     const acb: *AudioCodecBase = @ptrCast(lib);
+    const rate: u32 = @truncate(ub.GetTagData(vc.VCA_SoundRate, 0, tags));
     var refused: i32 = ac.ACERR_OK;
     const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
         .{ .tag = ac.ACA_Codec, .data = codec },
-        .{ .tag = ac.ACA_Rate, .data = ub.GetTagData(vc.VCA_SoundRate, 0, tags) },
+        .{ .tag = ac.ACA_Rate, .data = rate },
         .{ .tag = ac.ACA_Channels, .data = ub.GetTagData(vc.VCA_SoundChannels, 2, tags) },
         .{ .tag = ac.ACA_BitRate, .data = ub.GetTagData(vc.VCA_SoundBitRate, 0, tags) },
         .{},
@@ -234,7 +257,7 @@ fn openSound(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, sound: *_wr
         sys.CloseLibrary(lib);
         return _writer.fromAudio(refused);
     };
-    sound.* = .{ .lib = lib, .acb = acb, .encoder = encoder };
+    sound.* = .{ .lib = lib, .acb = acb, .encoder = encoder, .rate = rate };
     acb.GetAudioEncoderInfo(encoder, &sound.info);
     return vc.VCERR_OK;
 }
@@ -350,7 +373,9 @@ fn open(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, code: *i32) ?*vc
         .height = params.height,
         .rate_num = params.rate_num,
         .rate_den = params.rate_den,
-        .frame_times = ub.GetTagData(vc.VCA_FrameTimes, 0, tags) != 0,
+        .frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0,
+        .pictures = params.flags & vcodec.VENCF_PICTURES != 0 and info.pictures != 0,
+        .picture_format = @enumFromInt(@as(u8, @truncate(params.picture_format))),
         .matrix = matrixOf(base, tags, params.height),
         .range = rangeOf(base, tags),
         .profile = info.profile,

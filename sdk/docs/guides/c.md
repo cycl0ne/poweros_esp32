@@ -226,11 +226,12 @@ the program began, not the processor's time for it.
 ## Signals
 
 Nothing interrupts a program. Ctrl-C is `SIGINT`, looked for when a
-stream reads or writes and while `nanosleep` waits: a handler set by
-`signal` is called there, and without one the program ends with
-"***Break" and the code 5, as dos's commands do. A program that
-computes without reading, writing or sleeping does not see it, and one
-that waits at the console for a line sees it when the line is there. `raise`
+stream reads or writes, while a read waits at the console for a line,
+and while `nanosleep` waits: a handler set by `signal` is called there,
+and without one the program ends with "***Break" and the code 5, as
+dos's commands do. A read the handler lets go on waits for its line
+again, with what was typed of it. A program that computes without
+reading, writing or sleeping does not see it. `raise`
 calls the handler at once; the other signals' default ends the program
 with a line on `stderr` and the code 20, the streams written out and
 `atexit`'s functions not called. A bad pointer raises no signal: that
@@ -241,9 +242,9 @@ stays exec's.
 - **Paths are dos's**: `Work:notes/today.txt`, a `/` in front for the
   parent, `T:` for temporary files - unless the program asks for
   POSIX's (above). `tmpfile` and `tmpnam` are in `T:`.
-- **A file open for writing is open once**: a second `fopen` of a file
-  opened with `"w"` fails with `EBUSY`. `"x"` looks and then makes the
-  file: two programs at the same instant may both succeed.
+- **`"x"` looks and then makes the file**: two programs at the same
+  instant may both succeed. A file opened with `"w"` is shared, as
+  elsewhere (since 1.5): another stream can read it while it is written.
 - **A seek past the end grows the file** at once on a stream that may
   write, zeros between; on one that only reads it fails with `EINVAL`.
 - **`rename` does not replace**: onto a name that exists it fails with

@@ -17,7 +17,7 @@ const RtgBase = @import("../rtg.zig").RtgBase;
 /// fn RtgDelay(rb: *RtgBase, micros: u32) void
 /// ```
 ///
-/// SINCE: 1.40. LVO -332.
+/// SINCE: 1.40. LVO -348.
 ///
 /// INPUTS:
 /// - `micros` - how long, in microseconds; 0 comes back at once.

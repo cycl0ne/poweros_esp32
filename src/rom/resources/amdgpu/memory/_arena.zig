@@ -14,6 +14,10 @@
 //!
 //! **The list** holds at most `max_pieces`, so a driver keeps few and
 //! large: a ring, the buffers of the work under way.
+//!
+//! **What is free** is the gaps between the pieces, in whole pages:
+//! all of them (`free`), the largest (`largest`) - nothing once the list
+//! is full - and the part handed out of (`total`).
 
 /// The bottom and the top of the device's memory that are left alone.
 pub const kept_bottom: u64 = 64 * 1024 * 1024;
@@ -80,6 +84,41 @@ pub fn place(arena: *Arena, bytes: u64, alignment: u32) ?u64 {
     }
 }
 
+/// The gap before the `index`th piece - after the last, for `count` -
+/// in whole pages.
+fn gapAt(arena: *const Arena, index: u32) u64 {
+    const from = if (index == 0) arena.start else arena.pieces[index - 1].offset + arena.pieces[index - 1].bytes;
+    const until = if (index < arena.count) arena.pieces[index].offset else arena.end;
+    const first = alignUp(from, least_alignment);
+    const last = until & ~@as(u64, least_alignment - 1);
+    return if (last > first) last - first else 0;
+}
+
+/// The bytes free between the pieces, in all: 0 where nothing can be
+/// handed out.
+pub fn free(arena: *const Arena) u64 {
+    if (arena.end == 0 or arena.count >= max_pieces) return 0;
+    var bytes: u64 = 0;
+    var index: u32 = 0;
+    while (index <= arena.count) : (index += 1) bytes += gapAt(arena, index);
+    return bytes;
+}
+
+/// The largest gap between the pieces: what one piece, or several one
+/// after the other, can have; 0 where nothing can be handed out.
+pub fn largest(arena: *const Arena) u64 {
+    if (arena.end == 0 or arena.count >= max_pieces) return 0;
+    var bytes: u64 = 0;
+    var index: u32 = 0;
+    while (index <= arena.count) : (index += 1) bytes = @max(bytes, gapAt(arena, index));
+    return bytes;
+}
+
+/// The bytes the arena hands out of, free or not.
+pub fn total(arena: *const Arena) u64 {
+    return arena.end - arena.start;
+}
+
 /// The piece at `offset` taken off the list: false where none starts
 /// there.
 pub fn remove(arena: *Arena, offset: u64) bool {
@@ -131,6 +170,9 @@ test "a device with too little memory has nothing handed out" {
     var arena = of(128 * 1024 * 1024);
     try testing.expectEqual(@as(u64, 0), arena.end);
     try testing.expect(place(&arena, 4096, 4096) == null);
+    try testing.expectEqual(@as(u64, 0), free(&arena));
+    try testing.expectEqual(@as(u64, 0), largest(&arena));
+    try testing.expectEqual(@as(u64, 0), total(&arena));
 }
 
 test "the list holds so many pieces and no more" {
@@ -138,4 +180,40 @@ test "the list holds so many pieces and no more" {
     var made: u32 = 0;
     while (place(&arena, 4096, 4096) != null) made += 1;
     try testing.expectEqual(@as(u32, max_pieces), made);
+    // Nothing more is handed out, free as the rest is.
+    try testing.expectEqual(@as(u64, 0), free(&arena));
+    try testing.expectEqual(@as(u64, 0), largest(&arena));
+    try testing.expectEqual(@as(u64, 384 * 1024 * 1024), total(&arena));
+}
+
+test "what is free: the gaps in all, the largest, and all the arena holds" {
+    const mib = 1024 * 1024;
+    var arena = of(512 * mib);
+    try testing.expectEqual(@as(u64, 384 * mib), free(&arena));
+    try testing.expectEqual(@as(u64, 384 * mib), largest(&arena));
+    try testing.expectEqual(@as(u64, 384 * mib), total(&arena));
+
+    // A page at the bottom, three MiB on two MiB's step: the gap the step
+    // left, and the rest above.
+    _ = place(&arena, 100, 4096).?;
+    _ = place(&arena, 3 * mib, 2 * mib).?;
+    try testing.expectEqual(@as(u64, 2 * mib - 4096 + 379 * mib), free(&arena));
+    try testing.expectEqual(@as(u64, 379 * mib), largest(&arena));
+    try testing.expectEqual(@as(u64, 384 * mib), total(&arena));
+
+    // Pieces whose pages add up to the largest gap all fit in it, one
+    // after the other: nothing is left.
+    arena = of(512 * mib);
+    var handed: u64 = 0;
+    for ([_]u64{ 300 * mib, 8192, 51 * mib, 128 * 1024 }) |bytes| {
+        _ = place(&arena, bytes, 4096).?;
+        handed += bytes;
+    }
+    const last = place(&arena, 384 * mib - handed, 4096).?;
+    try testing.expectEqual(@as(u64, 0), largest(&arena));
+    try testing.expectEqual(@as(u64, 0), free(&arena));
+    try testing.expect(place(&arena, 4096, 4096) == null);
+    // A piece given back is free again.
+    try testing.expect(remove(&arena, last));
+    try testing.expectEqual(384 * mib - handed, largest(&arena));
 }

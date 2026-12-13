@@ -1,0 +1,141 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language hindi
+## codeset 106
+; The Recorder's strings in Hindi. A draft: it waits for a reader of
+; Hindi to go through it.
+MSG_WINDOW_TITLE
+रिकॉर्डर
+MSG_WHAT
+_रिकॉर्ड करें
+MSG_WHAT_DISPLAY
+पूरी स्क्रीन
+MSG_WHAT_WINDOW
+एक विंडो
+MSG_WHAT_PART
+स्क्रीन का एक भाग
+MSG_KIND
+_फ़ॉर्मेट
+MSG_CODEC
+_कोडेक
+MSG_CODEC_CHIP
+%s, चिप द्वारा
+MSG_QUALITY
+_गुणवत्ता
+MSG_FPS
+_चित्र प्रति सेकंड
+MSG_POINTER
+_पॉइंटर
+MSG_SOUND
+मशीन की _ध्वनि
+MSG_SOUND_AS_PLAYED
+जैसा बजता है, आवाज़ और इक्वलाइज़र के साथ
+MSG_SOUND_FLAT
+सपाट, आवाज़ और इक्वलाइज़र से पहले
+MSG_MIC
+_माइक्रोफ़ोन
+MSG_MIC_LEVEL
+_स्तर
+MSG_DRAWER
+_इसमें सहेजें
+MSG_DRAWER_TITLE
+रिकॉर्डिंग कहाँ सहेजी जाती हैं?
+MSG_HOTKEY
+_हॉटकी
+MSG_RECORD
+रिकॉर्ड करें
+MSG_STOP
+रोकें
+MSG_CX_DESCR
+स्क्रीन, कोई विंडो या उसका एक भाग रिकॉर्ड करता है
+MSG_READY
+तैयार। %s रिकॉर्डिंग शुरू और बंद करता है।
+MSG_READY_NO_KEY
+तैयार।
+MSG_PICK_WINDOW
+रिकॉर्ड करने के लिए विंडो पर क्लिक करें। Esc रद्द करता है।
+MSG_PICK_PART
+जो रिकॉर्ड करना है, उस पर एक बॉक्स खींचें। Esc रद्द करता है।
+MSG_RECORDING
+रिकॉर्डिंग: %s, %s, %lu चित्र प्रति सेकंड
+MSG_FINISHING
+फ़िल्म पूरी की जा रही है...
+MSG_SAVED
+%s सहेजी गई: %s, %s।
+MSG_SAVED_SILENT
+%s सहेजी गई: %s, %s, बिना ध्वनि के: कोई ध्वनि पढ़ी नहीं जा सकी।
+MSG_BAD_HOTKEY
+"%s" हॉटकी नहीं है: %s बनी रहती है।
+MSG_FAIL_MEMORY
+रिकॉर्ड करने के लिए मेमोरी नहीं है।
+MSG_FAIL_CAPTURE
+स्क्रीन पढ़ी नहीं जा सकी: %s
+MSG_FAIL_WRITER
+फ़िल्म बनाई नहीं जा सकी: %s
+MSG_FAIL_WRITING
+फ़िल्म लिखी नहीं जा सकी: %s
+MSG_FAIL_DISPLAY
+स्क्रीन का मोड बदल गया।
+MSG_FAIL_WINDOW
+विंडो बंद हो गई।
+MSG_FAIL_TIMER
+रिकॉर्ड करने के लिए कोई टाइमर नहीं है।
+MSG_FAIL_NO_SCREEN
+रिकॉर्ड करने के लिए कोई स्क्रीन नहीं है।
+MSG_FILE_WORD
+रिकॉर्डिंग
+MSG_MENU_PROJECT
+प्रोजेक्ट
+MSG_MENU_HIDE
+छिपाएँ
+MSG_MENU_ABOUT
+परिचय...
+MSG_MENU_QUIT
+बाहर निकलें
+MSG_ABOUT_TITLE
+रिकॉर्डर का परिचय
+MSG_ABOUT
+%s\n\nस्क्रीन, कोई विंडो या उसका एक भाग\nफ़िल्म के रूप में रिकॉर्ड करता है, मशीन की ध्वनि\nऔर माइक्रोफ़ोन के साथ।
+MSG_OK
+ठीक है
+MSG_NOLIBRARY
+%s: %s नहीं खुल सका\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu रिकॉर्ड नहीं करता; %lu.%lu करता है\n
+MSG_NOMEMORY
+%s: पर्याप्त मेमोरी नहीं\n
+MSG_NOWINDOW
+%s: कोई विंडो नहीं\n
+MSG_NO_SUCH_WINDOW
+%s: "%s" नाम की कोई विंडो नहीं\n
+MSG_BAD_BOX
+%s: BOX स्क्रीन के भीतर left,top,width,height है\n
+MSG_BAD_PICK
+%s: PICK WINDOW या BOX है\n
+MSG_BAD_KIND
+%s: KIND MP4, MKV या WEBM है\n
+MSG_BAD_CODEC
+%s: CODEC H264, H265 या AV1 है\n
+MSG_BAD_NUMBER
+%s: %s %lu से %lu तक है\n
+MSG_STARTED
+रिकॉर्डिंग: %s, %lu x %lu, %s में: Ctrl-C रोकता है\n
+MSG_STARTED_WINDOW
+विंडो की रिकॉर्डिंग %s में: Ctrl-C रोकता है\n
+MSG_SAID_DISPLAY
+पूरी स्क्रीन
+MSG_SAID_WINDOW
+विंडो
+MSG_SAID_PART
+स्क्रीन का एक भाग
+MSG_SUMMARY
+%s: %lu.%03lu सेकंड, %lu चित्र, %lu कुंजी चित्र, %lu बाइट\n
+MSG_SUMMARY_SOUND
+ध्वनि: %lu फ़्रेम, %lu बाइट; %lu फ़्रेम छोड़े गए, %lu तालमेल बनाए रखने के लिए दोहराए गए\n
+MSG_SUMMARY_SILENT
+ध्वनि: कोई नहीं\n
+MSG_SUMMARY_LATE
+ध्वनि: %lu.%03lu सेकंड चुप, जहाँ वह देर से आई\n
+MSG_SUMMARY_ENCODER
+%s %lu.%lu द्वारा एन्कोड किया गया; %lu कोर %lu.%lu%% व्यस्त\n
+MSG_FAILED
+%s: %s\n

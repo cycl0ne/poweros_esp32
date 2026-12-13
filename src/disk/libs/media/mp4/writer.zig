@@ -25,7 +25,12 @@
 //! **The times** are each track's ticks. A time a reader made of ticks,
 //! rounded down to the microsecond, is turned back into the very ticks
 //! (`_writer.ticksUp`); the track's priming (`delay`) is added, and the
-//! edit starts the track past it. A track whose packets come with decode
+//! edit starts the track past it. A packet lasts until the next is
+//! decoded - the last of a fragment until the packet that ended the
+//! fragment, where one did, so a recording's picture before a still
+//! stretch is shown until the next picture comes, and the track's
+//! fragments follow each other without a gap -, the last of the file as
+//! long as it says. A track whose packets come with decode
 //! times that go back - a Matroska file's pictures, which keep only when
 //! each is shown - is decoded at the times its pictures are shown, in
 //! order, and shown that much later as it needs so no picture is shown
@@ -109,6 +114,10 @@ const Out = struct {
     /// edit.
     padding: i64 = 0,
     edit_length_at: u64 = 0,
+    /// When the packet that ends its held packets' fragment is decoded,
+    /// in its ticks - the next fragment's first -, or null where none
+    /// came after them.
+    following: ?i64 = null,
 };
 
 /// What the kind keeps of a file being written.
@@ -199,18 +208,6 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
     const info = &writer.tracks[track].info;
     const out = &state.tracks[track];
     const key = packet.flags & media.MPKT_KEY != 0;
-    if (state.held_count != 0) {
-        // A key picture begins the next fragment once the pictures have
-        // one begun: the sound before the first picture goes with it.
-        const next = if (state.pictures != none)
-            track == state.pictures and key and state.tracks[track].held.count() != 0
-        else
-            packet.dts - state.first_us >= sound_fragment_us;
-        if (next or state.held_bytes + packet.size > fragment_most) {
-            const result = flushFragment(writer);
-            if (result != media.MERR_OK) return result;
-        }
-    }
     const timescale = info.timescale;
     const delay: i64 = info.delay;
     const held = Held{
@@ -220,6 +217,20 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
         .dts = ticksUp(packet.dts, timescale) + delay,
         .duration = ticksUp(packet.duration, timescale),
     };
+    if (state.held_count != 0) {
+        // A key picture begins the next fragment once the pictures have
+        // one begun: the sound before the first picture goes with it.
+        const next = if (state.pictures != none)
+            track == state.pictures and key and state.tracks[track].held.count() != 0
+        else
+            packet.dts - state.first_us >= sound_fragment_us;
+        if (next or state.held_bytes + packet.size > fragment_most) {
+            // Its track's last packet held lasts until this one.
+            if (out.held.count() != 0) out.following = held.dts;
+            const result = flushFragment(writer);
+            if (result != media.MERR_OK) return result;
+        }
+    }
     if (packet.size != 0) {
         if (!out.data.add(sys, packet.data.?[0..packet.size])) return media.MERR_NOMEMORY;
     }
@@ -387,13 +398,16 @@ fn flushFragment(writer: *Writer) i32 {
 }
 
 /// A track's held packets given their lengths and how much later each is
-/// shown in the run, from their own decode times - or, for a track whose
-/// decode times go back, from the times they are shown, in order. Its
-/// first fragment decides which; before the head is written (`first`) it
-/// also decides how much later the pictures are shown, which the edit
-/// adds. False without the memory.
+/// shown in the run, from their own decode times - the last until the
+/// packet that ended the fragment is (`following`) - or, for a track
+/// whose decode times go back, from the times they are shown, in order.
+/// Its first fragment decides which; before the head is written
+/// (`first`) it also decides how much later the pictures are shown,
+/// which the edit adds. False without the memory.
 fn settle(sys: *ExecBase, out: *Out, first: bool) bool {
     const held = out.held.items();
+    const following = out.following;
+    out.following = null;
     var decoded = true;
     if (out.written and held[0].dts < out.last_dts) decoded = false;
     for (held[1..], held[0 .. held.len - 1]) |one, before| {
@@ -405,7 +419,7 @@ fn settle(sys: *ExecBase, out: *Out, first: bool) bool {
     }
     if (out.order == .decoded) {
         for (held, 0..) |*one, n| {
-            const length = if (n + 1 < held.len) held[n + 1].dts - one.dts else lastLength(held, n);
+            const length = if (n + 1 < held.len) held[n + 1].dts - one.dts else untilFollowing(held, n, following);
             one.run_duration = @intCast(@max(0, @min(length, ~@as(u32, 0))));
             one.run_offset = @intCast(@max(-0x8000_0000, @min(one.pts - one.dts, 0x7FFF_FFFF)));
         }
@@ -442,6 +456,15 @@ fn settle(sys: *ExecBase, out: *Out, first: bool) bool {
     out.last_dts = held[held.len - 1].dts;
     out.end = dts;
     return true;
+}
+
+/// The last held packet's length: until the packet after it is decoded,
+/// where one came, else `lastLength`.
+fn untilFollowing(held: []const Held, n: usize, following: ?i64) i64 {
+    if (following) |next| {
+        if (next > held[n].dts) return next - held[n].dts;
+    }
+    return lastLength(held, n);
 }
 
 /// The last held packet's length: its own, else the one before's.

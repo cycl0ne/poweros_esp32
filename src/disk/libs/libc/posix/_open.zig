@@ -10,7 +10,8 @@
 //! uses it: O_CREAT is MODE_READWRITE, O_TRUNC cuts the open file to
 //! nothing (`SetFileSize`), and O_EXCL looks first whether the name is
 //! taken. Every file a descriptor has open is shared: it can be opened
-//! again, and looked at with `stat`.
+//! again, and looked at with `stat`. `fopen`'s "w" opens a file on a
+//! file system the same way.
 //!
 //! **Protection.** dos's handlers look at a file's protection bits when
 //! they like: one at every read and write, another never. `open` looks
@@ -54,8 +55,8 @@ fn exists(base: *LibCBase, name: [*:0]const u8) bool {
 /// or never (the RAM disk writes a file protected from writing) - so
 /// `open` looks itself, and a program is told when it opens the file,
 /// as POSIX tells it. What cannot be examined (a console, NIL:) is
-/// allowed.
-fn forbidden(base: *LibCBase, handle: *dos.FileHandle, access: c_int) bool {
+/// allowed. `fopen`'s "w" looks the same way.
+pub fn forbidden(base: *LibCBase, handle: *dos.FileHandle, access: c_int) bool {
     var fib: dos.FileInfoBlock = .{};
     if (!base.dos.ExamineFH(handle, &fib)) return false;
     if (access != libc.O_RDONLY and fib.protection & dos.FIBF_WRITE != 0) return true;

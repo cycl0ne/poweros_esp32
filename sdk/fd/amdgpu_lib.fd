@@ -131,4 +131,8 @@ u32 GetGPUClock(u32 clock)
 /// job given up; 0 where none was: `job` done, the queue not running, or
 /// not reset - then it stays stopped.
 u32 ResetGPUCompute(u32 job, u32 flags)
+/// How many bytes of the device's own memory AllocGPUMemory has free:
+/// in all, or the largest piece (`GPUAVAIL_LARGEST`), or how many it
+/// hands out of, free or not (`GPUAVAIL_TOTAL`); 0 without a device.
+u64 AvailGPUMemory(u32 flags)
 ##end

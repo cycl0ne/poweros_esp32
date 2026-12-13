@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language magyar
+## codeset 106
+; The Recorder's strings in Hungarian.
+MSG_WINDOW_TITLE
+Felvevő
+MSG_WHAT
+_Felvétel
+MSG_WHAT_DISPLAY
+A teljes kijelző
+MSG_WHAT_WINDOW
+Egy ablak
+MSG_WHAT_PART
+A kijelző egy része
+MSG_KIND
+_Típus
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, a chippel
+MSG_QUALITY
+_Minőség
+MSG_FPS
+Képkocka/másod_perc
+MSG_POINTER
+Az _egérmutató
+MSG_SOUND
+Amit a gép _lejátszik
+MSG_SOUND_AS_PLAYED
+Ahogy szól, hangerővel és hangszínszabályzóval
+MSG_SOUND_FLAT
+Nyersen, a hangerő és a hangszínszabályzó előtt
+MSG_MIC
+A mik_rofon
+MSG_MIC_LEVEL
+_Szint
+MSG_DRAWER
+Mentés _ide
+MSG_DRAWER_TITLE
+Hová kerüljenek a felvételek?
+MSG_HOTKEY
+_Gyorsbillentyű
+MSG_RECORD
+Felvétel
+MSG_STOP
+Leállítás
+MSG_CX_DESCR
+Felveszi a kijelzőt, egy ablakot vagy annak egy részét
+MSG_READY
+Kész. %s indítja és leállítja a felvételt.
+MSG_READY_NO_KEY
+Kész.
+MSG_PICK_WINDOW
+Kattintson a felveendő ablakra. Az Esc megszakítja.
+MSG_PICK_PART
+Húzzon keretet a felveendő rész fölé. Az Esc megszakítja.
+MSG_RECORDING
+Felvétel: %s, %s, %lu képkocka/s
+MSG_FINISHING
+A film befejezése...
+MSG_SAVED
+%s mentve: %s, %s.
+MSG_SAVED_SILENT
+%s mentve: %s, %s, hang nélkül: hang nem volt olvasható.
+MSG_BAD_HOTKEY
+„%s” nem gyorsbillentyű: marad a(z) %s.
+MSG_FAIL_MEMORY
+Nincs elég memória a felvételhez.
+MSG_FAIL_CAPTURE
+A kijelző nem olvasható: %s
+MSG_FAIL_WRITER
+A film nem hozható létre: %s
+MSG_FAIL_WRITING
+A film nem írható: %s
+MSG_FAIL_DISPLAY
+A kijelző módot váltott.
+MSG_FAIL_WINDOW
+Az ablakot bezárták.
+MSG_FAIL_TIMER
+Nincs időzítő a felvételhez.
+MSG_FAIL_NO_SCREEN
+Nincs felvehető képernyő.
+MSG_FILE_WORD
+Felvétel
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Elrejtés
+MSG_MENU_ABOUT
+Névjegy...
+MSG_MENU_QUIT
+Kilépés
+MSG_ABOUT_TITLE
+A Felvevő névjegye
+MSG_ABOUT
+%s\n\nFelveszi a kijelzőt, egy ablakot vagy annak egy részét\nfilmként, a gép által lejátszott hanggal\nés a mikrofonnal.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: %s nem nyitható meg\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu nem tud felvenni; %lu.%lu igen\n
+MSG_NOMEMORY
+%s: nincs memória\n
+MSG_NOWINDOW
+%s: nincs ablak\n
+MSG_NO_SUCH_WINDOW
+%s: nincs „%s” nevű ablak\n
+MSG_BAD_BOX
+%s: BOX értéke left,top,width,height a kijelzőn belül\n
+MSG_BAD_PICK
+%s: PICK értéke WINDOW vagy BOX\n
+MSG_BAD_KIND
+%s: KIND értéke MP4, MKV vagy WEBM\n
+MSG_BAD_CODEC
+%s: CODEC értéke H264, H265 vagy AV1\n
+MSG_BAD_NUMBER
+%s: %s értéke %lu és %lu között\n
+MSG_STARTED
+Felvétel: %s, %lu x %lu, ide: %s - a Ctrl-C leállítja\n
+MSG_STARTED_WINDOW
+Felvétel: az ablak, ide: %s - a Ctrl-C leállítja\n
+MSG_SAID_DISPLAY
+a kijelző
+MSG_SAID_WINDOW
+az ablak
+MSG_SAID_PART
+a kijelző egy része
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu képkocka, %lu kulcskép, %lu bájt\n
+MSG_SUMMARY_SOUND
+Hang: %lu keret, %lu bájt; %lu keret eldobva, %lu megismételve a szinkronhoz\n
+MSG_SUMMARY_SILENT
+Hang: nincs\n
+MSG_SUMMARY_LATE
+Hang: %lu,%03lu s csend, ahol későn érkezett\n
+MSG_SUMMARY_ENCODER
+Kódolta: %s %lu.%lu; a %lu mag terhelése %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

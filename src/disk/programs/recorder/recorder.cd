@@ -1,0 +1,156 @@
+; The Recorder's strings, in English: the program is built with these,
+; and a translation in LOCALE:Catalogs/<language>/programs/Recorder.catalog
+; stands in for them. A text with values is written by RawDoFmt, which
+; takes them in order: a translation keeps them so. An underscore marks
+; the key a gadget is reached by.
+#version 1
+;
+; The window.
+MSG_WINDOW_TITLE (1//)
+Recorder
+MSG_WHAT (//)
+_Record
+MSG_WHAT_DISPLAY (//)
+The whole display
+MSG_WHAT_WINDOW (//)
+A window
+MSG_WHAT_PART (//)
+A part of the display
+MSG_KIND (//)
+_Kind
+MSG_CODEC (//)
+_Codec
+MSG_CODEC_CHIP (//)
+%s, by the chip
+MSG_QUALITY (//)
+_Quality
+MSG_FPS (//)
+_Pictures a second
+MSG_POINTER (//)
+The poin_ter
+MSG_SOUND (//)
+What the machine _plays
+MSG_SOUND_AS_PLAYED (//)
+As played, with the volume and the equalizer
+MSG_SOUND_FLAT (//)
+Flat, before the volume and the equalizer
+MSG_MIC (//)
+The _microphone
+MSG_MIC_LEVEL (//)
+_Level
+MSG_DRAWER (//)
+Save _into
+MSG_DRAWER_TITLE (//)
+Where are recordings saved?
+MSG_HOTKEY (//)
+_Hot key
+MSG_RECORD (//)
+Record
+MSG_STOP (//)
+Stop
+MSG_CX_DESCR (//)
+Records the display, a window or a part of it
+;
+; What the window says.
+MSG_READY (//)
+Ready. %s starts and stops a recording.
+MSG_READY_NO_KEY (//)
+Ready.
+MSG_PICK_WINDOW (//)
+Click the window to record. Esc gives up.
+MSG_PICK_PART (//)
+Drag a box over what to record. Esc gives up.
+MSG_RECORDING (//)
+Recording: %s, %s, %lu pictures a second
+MSG_FINISHING (//)
+Finishing the film...
+MSG_SAVED (//)
+Saved %s: %s, %s.
+MSG_SAVED_SILENT (//)
+Saved %s: %s, %s, without sound: none could be read.
+MSG_BAD_HOTKEY (//)
+"%s" is not a hot key: %s stays.
+;
+; Why a recording did not start, or ended early.
+MSG_FAIL_MEMORY (//)
+There is not the memory to record.
+MSG_FAIL_CAPTURE (//)
+The display could not be read: %s
+MSG_FAIL_WRITER (//)
+The film could not be made: %s
+MSG_FAIL_WRITING (//)
+The film could not be written: %s
+MSG_FAIL_DISPLAY (//)
+The display changed its mode.
+MSG_FAIL_WINDOW (//)
+The window was closed.
+MSG_FAIL_TIMER (//)
+There is no timer to record by.
+MSG_FAIL_NO_SCREEN (//)
+There is no screen to record.
+;
+; A recording's file: this word, the date and the time.
+MSG_FILE_WORD (//)
+Recording
+;
+; The menus.
+MSG_MENU_PROJECT (//)
+Project
+MSG_MENU_HIDE (//)
+Hide
+MSG_MENU_ABOUT (//)
+About...
+MSG_MENU_QUIT (//)
+Quit
+;
+; The requesters.
+MSG_ABOUT_TITLE (//)
+About the Recorder
+MSG_ABOUT (//)
+%s\n\nRecords the display, a window or a part of it\nas a film, with the sound the machine plays\nand the microphone.
+MSG_OK (//)
+OK
+;
+; Started from a shell.
+MSG_NOLIBRARY (//)
+%s: can't open %s\n
+MSG_OLDLIBRARY (//)
+%s: %s %lu.%lu does not record; %lu.%lu does\n
+MSG_NOMEMORY (//)
+%s: no memory\n
+MSG_NOWINDOW (//)
+%s: no window\n
+MSG_NO_SUCH_WINDOW (//)
+%s: no window is called "%s"\n
+MSG_BAD_BOX (//)
+%s: BOX is left,top,width,height inside the display\n
+MSG_BAD_PICK (//)
+%s: PICK is WINDOW or BOX\n
+MSG_BAD_KIND (//)
+%s: KIND is MP4, MKV or WEBM\n
+MSG_BAD_CODEC (//)
+%s: CODEC is H264, H265 or AV1\n
+MSG_BAD_NUMBER (//)
+%s: %s is %lu to %lu\n
+MSG_STARTED (//)
+Recording %s, %lu x %lu, into %s: Ctrl-C stops\n
+MSG_STARTED_WINDOW (//)
+Recording the window into %s: Ctrl-C stops\n
+MSG_SAID_DISPLAY (//)
+the display
+MSG_SAID_WINDOW (//)
+the window
+MSG_SAID_PART (//)
+a part of the display
+MSG_SUMMARY (//)
+%s: %lu.%03lu s, %lu pictures, %lu key, %lu bytes\n
+MSG_SUMMARY_SOUND (//)
+Sound: %lu frames, %lu bytes; %lu frames dropped, %lu repeated to keep in step\n
+MSG_SUMMARY_SILENT (//)
+Sound: none\n
+MSG_SUMMARY_LATE (//)
+Sound: %lu.%03lu s of it silent, where it came late\n
+MSG_SUMMARY_ENCODER (//)
+Encoded by %s %lu.%lu; the %lu cores %lu.%lu%% busy\n
+MSG_FAILED (//)
+%s: %s\n

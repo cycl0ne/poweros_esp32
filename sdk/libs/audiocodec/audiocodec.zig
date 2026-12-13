@@ -40,14 +40,27 @@
 //! at the rate and channels the info gives.
 //!
 //! **Encoding** (SINCE 1.18) is the other way round. `OpenAudioEncoder`
-//! makes an encoder of a kind (`ACA_Codec`; AAC-LC so far) for samples of
-//! a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit rate
-//! (`ACA_BitRate`); `EncodeAudio` takes 16-bit samples as `DecodeAudio`
+//! makes an encoder of a kind (`ACA_Codec`: AAC-LC, Opus SINCE 1.21) for
+//! samples of a rate and channels (`ACA_Rate`, `ACA_Channels`) at a bit
+//! rate (`ACA_BitRate`) - and, where the kind has a choice, the rate
+//! control, a packet's duration, the effort and what the sound is
+//! (SINCE 1.21); `EncodeAudio` takes 16-bit samples as `DecodeAudio`
 //! hands them out, the end with them; `ReceiveAudioPacket` hands out the
 //! packets coded, each as media.library's `WriteMediaPacket` takes it;
 //! `GetAudioEncoderInfo` says what a container's track of them is - the
 //! setup its decoder wants and the frames of priming it begins with. A
-//! kind's encoder is in its module, beside its decoder.
+//! kind's encoder is in its module, beside its decoder; one that codes at
+//! a rate of its own - Opus at 48 kHz, AAC at the nearest of its rates -
+//! gets the samples converted to it on their way in (SINCE 1.21).
+//!
+//! **Converting rates** (SINCE 1.20): `OpenResampler` makes a converter
+//! from one rate to another (`ACA_Rate`, `ACA_ToRate`) for frames of 1 to
+//! 8 channels in 16-bit, 32-bit or float samples (`ACA_Form`,
+//! `ACA_ToForm`) at a quality (`ACA_Quality`); `Resample` takes frames at
+//! the one rate and makes them at the other, a block of any size at a
+//! time, and lets the last out at the end; `GetResamplerInfo` says its
+//! band and how far its frames out lag behind the frames in. Frame 0 out
+//! is frame 0 in: the conversion shifts nothing in time.
 
 const utility = @import("../utility/utility.zig");
 
@@ -153,18 +166,85 @@ pub const ACA_MemorySize = ACA_Dummy + 0x0D;
 
 // --- OpenAudioEncoder's tags (SINCE 1.18) -----------------------------------------
 
-// `ACA_Codec` names the kind to encode into: ACODEC_AAC, the one kind a
-// module encodes so far.
+// `ACA_Codec` names the kind to encode into: ACODEC_AAC or ACODEC_OPUS
+// (SINCE 1.21).
 
-/// `u32`: the frames a second of the samples handed in, which the sound
-/// is coded at: 44100 by default.
+/// `u32`: the frames a second of the samples handed in: 44100 by
+/// default, 48000 for Opus (SINCE 1.21). AAC is coded at that rate when
+/// it is one of AAC's, else at the nearest of them (aac.acodec 1.4);
+/// Opus at 48000; the samples are converted to the rate coded at by the
+/// library's resampler at ACRS_GOOD.
 pub const ACA_Rate = ACA_Dummy + 0x09;
 /// `u32`: the channels of the samples handed in, 1 or 2: 2 by default.
 pub const ACA_Channels = ACA_Dummy + 0x0A;
 /// `u32`: the bits a second the sound is coded in, on average; 0, the
 /// default, lets the module choose by the channels and the rate - AAC's
-/// 64000 a channel.
+/// 64000 a channel, Opus's 48000 a channel and 60 bits a packet.
 pub const ACA_BitRate = ACA_Dummy + 0x0B;
+/// `u32`: how the bits follow the sound, where the kind has a choice
+/// (SINCE 1.21): `ACRATE_VBR`, the default, `ACRATE_CVBR` or
+/// `ACRATE_CBR`. A kind without one codes as it does: AAC from a bit
+/// reservoir.
+pub const ACA_RateControl = ACA_Dummy + 0x12;
+/// `u32`: the time a packet codes, in microseconds, where the kind has a
+/// choice (SINCE 1.21); 0, the default, the module's - Opus 2500, 5000,
+/// 10000, 20000 (its default), 40000 or 60000. A kind that has none
+/// passes over it.
+pub const ACA_FrameDuration = ACA_Dummy + 0x13;
+/// `i32`: how much the encoder tries for the quality, from 0 (the least,
+/// the fastest) to 10, where the kind has a choice (SINCE 1.21); -1, the
+/// default, the module's - Opus 9.
+pub const ACA_Complexity = ACA_Dummy + 0x14;
+/// `u32`: what the sound is, where the kind tunes for it (SINCE 1.21):
+/// `ACAPP_AUDIO`, the default - music and any sound - `ACAPP_VOICE` or
+/// `ACAPP_LOWDELAY`.
+pub const ACA_Application = ACA_Dummy + 0x15;
+/// `u32`: the highest frequency the coded sound may reach, in hertz,
+/// where the kind has a choice (SINCE 1.23); 0, the default, as high as
+/// the rate and the sound call for; below 1000 or above 384000 refused.
+/// Opus codes up to 4000 as narrowband, up to 6000 as medium band, 8000
+/// as wideband, 12000 as superwideband and above that fullband: the band
+/// chosen is the narrowest that reaches the value, and the encoder
+/// chooses below it as it would without. A packet in CELT, which has no
+/// medium band, is wideband where medium band is asked for.
+pub const ACA_Bandwidth = ACA_Dummy + 0x16;
+
+/// `ACA_RateControl`: each packet takes what its sound needs, the
+/// average held to the bit rate.
+pub const ACRATE_VBR: u32 = 0;
+/// `ACA_RateControl`: the same, but a packet held to twice the average,
+/// less what the packets before it spent above it - for a stream sent as
+/// it is coded.
+pub const ACRATE_CVBR: u32 = 1;
+/// `ACA_RateControl`: every packet the same size.
+pub const ACRATE_CBR: u32 = 2;
+
+/// `ACA_Application`: music, and any sound.
+pub const ACAPP_AUDIO: u32 = 0;
+/// `ACA_Application`: speech - coded by the kind's speech mode where it
+/// has one (Opus's SILK, and hybrid above its rates, up to some 64
+/// kbit/s unless the encoder hears music), what is below 60 Hz left out,
+/// and a narrower band and one channel kept up to higher rates, for the
+/// bits to go to the voice.
+pub const ACAPP_VOICE: u32 = 1;
+/// `ACA_Application`: the least delay the kind has - Opus's 2.5 ms
+/// look-ahead and no more.
+pub const ACAPP_LOWDELAY: u32 = 2;
+
+// --- OpenResampler's tags (SINCE 1.20) --------------------------------------------
+
+// `ACA_Rate` is the rate the samples come in at and has no default here;
+// `ACA_Channels` how many channels a frame has, 1 to 8, 2 by default.
+
+/// `u32`: the frames a second the samples go out at. No default.
+pub const ACA_ToRate = ACA_Dummy + 0x0E;
+/// `u32`: the form the samples come in (ACFORM_*): ACFORM_S16 by default.
+pub const ACA_Form = ACA_Dummy + 0x0F;
+/// `u32`: the form the samples go out in (ACFORM_*): `ACA_Form`'s by
+/// default.
+pub const ACA_ToForm = ACA_Dummy + 0x10;
+/// `u32`: how closely the sound is kept (ACRS_*): ACRS_GOOD by default.
+pub const ACA_Quality = ACA_Dummy + 0x11;
 
 // --- GetAudioStreamAttrs's tags ---------------------------------------------------
 
@@ -220,6 +300,13 @@ pub const ACA_Codecs = ACA_Dummy + 0x2E;
 /// encodes. The library's own, answered with no stream as well (SINCE
 /// 1.18).
 pub const ACA_Encoders = ACA_Dummy + 0x2F;
+
+/// `*u32`: the kind of file (`media.MEDIA_*`) the stream's sound is a
+/// track of, as media.library reads it - `MEDIA_MP4`, or `MEDIA_MKV` for
+/// a Matroska file and a WebM - or `MEDIA_UNKNOWN` for sound in frames or
+/// pages of its own: a WAV, an MP3, a FLAC, an Ogg stream, ADTS (SINCE
+/// 1.22).
+pub const ACA_Container = ACA_Dummy + 0x30;
 
 /// Where the sound modules are, as dos is given it; `acodec.ACODEC_PREFIX`
 /// is the same place as OpenLibrary is given it.
@@ -292,6 +379,29 @@ pub const ACERR_NEED_DATA: i32 = -8;
 /// (SINCE 1.18).
 pub const ACERR_END: i32 = -9;
 
+// --- converting rates (SINCE 1.20) ------------------------------------------------
+
+/// A converter of sound from one rate to another: the library's own,
+/// opened by OpenResampler and given back with CloseResampler.
+pub const Resampler = opaque {};
+
+/// A sample's form in memory, signed ones in the machine's own byte
+/// order: 16 bits, as `DecodeAudio` hands them out and `EncodeAudio`
+/// takes them; 32 bits; a 32-bit float, full scale at 1.0. The first
+/// two have audio.device's numbers (`AUDIO_S16`, `AUDIO_S32`), so a
+/// stream's form is handed on as it is.
+pub const ACFORM_S16: u32 = 2;
+pub const ACFORM_S32: u32 = 3;
+pub const ACFORM_F32: u32 = 4;
+
+/// `ACA_Quality`: how closely the sound is kept - the passband flat to
+/// 0.8, 0.9 or 0.95 of the lower rate's half, and everything above that
+/// half at least 70, 100 or 120 dB down - and what it costs in time and
+/// memory, which grows with each.
+pub const ACRS_FAST: u32 = 0;
+pub const ACRS_GOOD: u32 = 1;
+pub const ACRS_BEST: u32 = 2;
+
 // --- what a stream is, in full ----------------------------------------------------
 
 /// What GetAudioStreamInfo fills in.
@@ -327,22 +437,61 @@ pub const AudioStreamInfo = extern struct {
 pub const AudioEncoderInfo = extern struct {
     /// ACODEC_*.
     codec: u32 = ACODEC_UNKNOWN,
-    /// Frames a second and channels a frame: the samples taken in, and
-    /// the sound coded.
+    /// Frames a second and channels a frame of the sound coded: the
+    /// samples' own, or the rate a kind codes at that they are converted
+    /// to - Opus's 48000 (SINCE 1.21), the nearest of AAC's (aac.acodec
+    /// 1.4) - at which `frame_size`, `delay` and the packets' times are
+    /// counted.
     rate: u32 = 0,
     channels: u32 = 0,
     /// Bits a second it is coded in, on average.
     bitrate: u32 = 0,
-    /// The frames each packet codes: 1024 for AAC.
+    /// The frames each packet codes: 1024 for AAC; for Opus 48 a
+    /// millisecond of `ACA_FrameDuration`, 960 by default.
     frame_size: u32 = 0,
     /// The frames of priming the packets begin with - which a decoder
-    /// makes and does not play, the track's `delay`: 1024 for AAC.
+    /// makes and does not play, the track's `delay`: 1024 for AAC; for
+    /// Opus the pre-skip, 312 (120 for `ACAPP_LOWDELAY`).
     delay: u32 = 0,
     /// The largest packet, in bytes.
     max_packet: u32 = 0,
     /// The setup a decoder wants before the first packet - AAC's
-    /// AudioSpecificConfig - and its size: the encoder's own, good until
-    /// it is closed.
+    /// AudioSpecificConfig, Opus's `dOps` box (its version 0, the
+    /// channels, the pre-skip and 48000 big-endian, no gain, mapping
+    /// family 0: 11 bytes, which media.library's writers turn into a
+    /// Matroska file's OpusHead) - and its size: the encoder's own, good
+    /// until it is closed.
     config: ?[*]const u8 = null,
     config_size: u32 = 0,
+};
+
+/// What GetResamplerInfo fills in (SINCE 1.20).
+pub const ResamplerInfo = extern struct {
+    /// Frames a second in and out, channels a frame, and the forms in
+    /// and out (ACFORM_*).
+    rate: u32 = 0,
+    to_rate: u32 = 0,
+    channels: u32 = 0,
+    form: u32 = 0,
+    to_form: u32 = 0,
+    /// ACRS_*.
+    quality: u32 = 0,
+    /// Frequencies in Hz: up to `passband` the sound keeps its level;
+    /// from `stopband` on it is `attenuation` dB down at least. 0 for
+    /// equal rates, which are a copy.
+    passband: u32 = 0,
+    stopband: u32 = 0,
+    attenuation: u32 = 0,
+    /// The frames in each frame out is made from.
+    taps: u32 = 0,
+    /// The frames in held back: a frame out is made once this many have
+    /// come after its moment, so this is how far the frames out lag
+    /// behind the frames handed in. Not a delay in the sound: frame 0 out
+    /// is frame 0 in.
+    latency: u32 = 0,
+    /// The bytes the resampler takes.
+    memory: u32 = 0,
+    /// Frames taken in and made since the open, or since the last end.
+    frames_in: u64 align(4) = 0,
+    frames_out: u64 align(4) = 0,
 };

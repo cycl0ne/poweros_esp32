@@ -41,7 +41,14 @@
 //! need a moment to announce themselves on the link before `statests`
 //! says which of them are there - the specification allows them 521
 //! microseconds.
+//!
+//! **A host test talks to a codec recorded from a machine.** The test
+//! build's controller has a `bench` that answers each verb in place of
+//! a link, so that a codec's walk, and what is sent to switch a way on,
+//! are tested on a real codec's widgets; a machine's controller has no
+//! such field.
 
+const builtin = @import("builtin");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const ExecBase = sdk.interface.exec.ExecBase;
@@ -69,6 +76,9 @@ pub const Controller = struct {
     /// Held while a verb is in flight, so that the answer read is that
     /// verb's: set up with InitSemaphore by whoever made this.
     lock: exec.SignalSemaphore = .{},
+    /// The host tests' codec, which answers every verb: nothing on a
+    /// machine.
+    bench: if (builtin.is_test) ?*Bench else void = if (builtin.is_test) null else {},
 
     /// What the processors wrote, written back for the controller.
     pub fn toDevice(c: *Controller, address: usize, bytes: usize) void {
@@ -83,6 +93,11 @@ pub const Controller = struct {
         var length: u32 = @intCast(bytes);
         c.sys.CachePostDMA(@ptrFromInt(address), &length, 0);
     }
+};
+
+/// What answers a verb in a host test, in place of a codec on a link.
+pub const Bench = struct {
+    answer: *const fn (bench: *Bench, codec: u4, node: u8, payload: u20) ?u32,
 };
 
 /// How long a register is waited on, in microseconds. The
@@ -143,6 +158,9 @@ pub fn reset(c: *Controller) ?u16 {
 /// came. `payload` is the verb's own bits: twelve of verb and eight of
 /// payload, or four and sixteen, as the verb says.
 pub fn verb(c: *Controller, codec: u4, node: u8, payload: u20) ?u32 {
+    if (builtin.is_test) {
+        if (c.bench) |bench| return bench.answer(bench, codec, node, payload);
+    }
     const command: u32 = (@as(u32, codec) << 28) | (@as(u32, node) << 20) | payload;
     const at = c.at;
     c.sys.ObtainSemaphore(&c.lock);
@@ -191,6 +209,9 @@ fn why(c: *Controller, comptime text: [:0]const u8, args: anytype) void {
 /// wait on this controller counts, so a controller with no timer to wait
 /// on still gives up after a bounded number of turns rather than never.
 pub fn pause(c: *Controller, us: u32) u32 {
+    // A host test's codec answers at once, and there is no register to
+    // count a turn on.
+    if (builtin.is_test) return us;
     const io = c.io orelse {
         // No timer: a read of a register that cannot be cached is the
         // turn's cost, and the count stands for the time it took.

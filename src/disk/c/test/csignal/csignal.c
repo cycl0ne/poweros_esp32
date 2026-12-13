@@ -23,6 +23,11 @@
  *     csignal ignored    the same with SIGINT ignored
  *     csignal nap        waits 20 s with a handler: Ctrl-C calls it,
  *                        and nanosleep answers EINTR and what was left
+ *     csignal line       waits at fgets for a line: Ctrl-C ends it at
+ *                        once, without the line
+ *     csignal linekept   the same with a handler: it runs at once, and
+ *                        fgets goes on waiting for the line
+ *     csignal fd         waits at read(0): Ctrl-C ends it at once
  */
 #include <errno.h>
 #include <setjmp.h>
@@ -31,6 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "../ccheck/check.h"
 
@@ -195,6 +201,31 @@ int main(int argc, char **argv)
         fputs("computed, and went on\n", stdout);
         return 0;
     }
-    fputs("csignal: abort, raise <n>, caught, atexit, sleep, nap, busy, handled or ignored\n", stderr);
+    if (strcmp(argv[1], "line") == 0 || strcmp(argv[1], "linekept") == 0) {
+        char line[64];
+
+        if (argv[1][4] == 'k') signal(SIGINT, say);
+        fputs("waiting for a line\n", stdout);
+        if (fgets(line, sizeof line, stdin) == NULL) {
+            fputs("no line\n", stdout);
+            return 1;
+        }
+        fputs("read: ", stdout);
+        fputs(line, stdout);
+        return 0;
+    }
+    if (strcmp(argv[1], "fd") == 0) {
+        char bytes[64];
+
+        fputs("waiting at read(0)\n", stdout);
+        fflush(stdout);
+        if (read(0, bytes, sizeof bytes) < 0) {
+            fputs("read failed\n", stdout);
+            return 1;
+        }
+        fputs("read came back\n", stdout);
+        return 0;
+    }
+    fputs("csignal: abort, raise <n>, caught, atexit, sleep, nap, busy, handled, ignored, line, linekept or fd\n", stderr);
     return 10;
 }

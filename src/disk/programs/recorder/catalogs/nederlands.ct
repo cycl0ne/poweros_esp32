@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language nederlands
+## codeset 106
+; The Recorder's strings in Dutch.
+MSG_WINDOW_TITLE
+Recorder
+MSG_WHAT
+_Opnemen
+MSG_WHAT_DISPLAY
+Het hele beeldscherm
+MSG_WHAT_WINDOW
+Een venster
+MSG_WHAT_PART
+Een deel van het beeldscherm
+MSG_KIND
+_Formaat
+MSG_CODEC
+_Codec
+MSG_CODEC_CHIP
+%s, door de chip
+MSG_QUALITY
+_Kwaliteit
+MSG_FPS
+_Beelden per seconde
+MSG_POINTER
+De aan_wijzer
+MSG_SOUND
+Wat de machine _afspeelt
+MSG_SOUND_AS_PLAYED
+Zoals gespeeld, met volume en equalizer
+MSG_SOUND_FLAT
+Vlak, vóór volume en equalizer
+MSG_MIC
+De _microfoon
+MSG_MIC_LEVEL
+_Niveau
+MSG_DRAWER
+Opslaan _in
+MSG_DRAWER_TITLE
+Waar worden opnamen opgeslagen?
+MSG_HOTKEY
+_Sneltoets
+MSG_RECORD
+Opnemen
+MSG_STOP
+Stoppen
+MSG_CX_DESCR
+Neemt het beeldscherm, een venster of een deel ervan op
+MSG_READY
+Gereed. %s start en stopt een opname.
+MSG_READY_NO_KEY
+Gereed.
+MSG_PICK_WINDOW
+Klik op het venster dat opgenomen moet worden. Esc breekt af.
+MSG_PICK_PART
+Trek een kader over wat opgenomen moet worden. Esc breekt af.
+MSG_RECORDING
+Opname: %s, %s, %lu beelden per seconde
+MSG_FINISHING
+De film wordt afgerond...
+MSG_SAVED
+%s opgeslagen: %s, %s.
+MSG_SAVED_SILENT
+%s opgeslagen: %s, %s, zonder geluid: er kon geen geluid gelezen worden.
+MSG_BAD_HOTKEY
+"%s" is geen sneltoets: %s blijft.
+MSG_FAIL_MEMORY
+Er is niet genoeg geheugen om op te nemen.
+MSG_FAIL_CAPTURE
+Het beeldscherm kon niet gelezen worden: %s
+MSG_FAIL_WRITER
+De film kon niet gemaakt worden: %s
+MSG_FAIL_WRITING
+De film kon niet geschreven worden: %s
+MSG_FAIL_DISPLAY
+Het beeldscherm is van modus veranderd.
+MSG_FAIL_WINDOW
+Het venster is gesloten.
+MSG_FAIL_TIMER
+Er is geen timer om mee op te nemen.
+MSG_FAIL_NO_SCREEN
+Er is geen scherm om op te nemen.
+MSG_FILE_WORD
+Opname
+MSG_MENU_PROJECT
+Project
+MSG_MENU_HIDE
+Verbergen
+MSG_MENU_ABOUT
+Over...
+MSG_MENU_QUIT
+Afsluiten
+MSG_ABOUT_TITLE
+Over Recorder
+MSG_ABOUT
+%s\n\nNeemt het beeldscherm, een venster of een deel ervan op\nals film, met het geluid dat de machine afspeelt\nen de microfoon.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: kan %s niet openen\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu neemt niet op; %lu.%lu wel\n
+MSG_NOMEMORY
+%s: geen geheugen\n
+MSG_NOWINDOW
+%s: geen venster\n
+MSG_NO_SUCH_WINDOW
+%s: er is geen venster met de naam "%s"\n
+MSG_BAD_BOX
+%s: BOX is left,top,width,height binnen het beeldscherm\n
+MSG_BAD_PICK
+%s: PICK is WINDOW of BOX\n
+MSG_BAD_KIND
+%s: KIND is MP4, MKV of WEBM\n
+MSG_BAD_CODEC
+%s: CODEC is H264, H265 of AV1\n
+MSG_BAD_NUMBER
+%s: %s is %lu tot en met %lu\n
+MSG_STARTED
+Opname van %s, %lu x %lu, naar %s: Ctrl-C stopt\n
+MSG_STARTED_WINDOW
+Opname van het venster naar %s: Ctrl-C stopt\n
+MSG_SAID_DISPLAY
+het beeldscherm
+MSG_SAID_WINDOW
+het venster
+MSG_SAID_PART
+een deel van het beeldscherm
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu beelden, %lu sleutelbeelden, %lu bytes\n
+MSG_SUMMARY_SOUND
+Geluid: %lu frames, %lu bytes; %lu frames weggelaten, %lu herhaald om in de pas te blijven\n
+MSG_SUMMARY_SILENT
+Geluid: geen\n
+MSG_SUMMARY_LATE
+Geluid: %lu,%03lu s stilte, waar het te laat kwam\n
+MSG_SUMMARY_ENCODER
+Gecodeerd door %s %lu.%lu; de %lu kernen %lu,%lu%% bezet\n
+MSG_FAILED
+%s: %s\n

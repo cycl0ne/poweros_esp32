@@ -89,9 +89,9 @@
 //!
 //! **The VideoCore firmware's encoder** (from 1.16 on) codes H.264 on the
 //! BCM2711 - the Raspberry Pi 4B and the Compute Module 4, where the
-//! board lists the firmware's queue - through vchiq.resource:
-//! baseline, main and high (high unless asked; CAVLC at VEPRESET_SPEED,
-//! CABAC above, Baseline always CAVLC), levels up to 5.1, from 32 x 32 to
+//! board lists the firmware's queue - through vchiq.resource: main
+//! and high (high unless asked), always CABAC - baseline is refused
+//! (VDERR_UNSUPPORTED) -, levels up to 5.1, from 32 x 32 to
 //! 1920 x 1920 in whole macroblocks, from NV12 or I420; a fixed QP, or a
 //! bit rate from 25 kbit/s to 25 Mbit/s held on average or picture by
 //! picture. It writes its own headers (VEINFO_OWN_HEADERS): a picture is
@@ -292,7 +292,10 @@ pub const VideoEncoder = opaque {};
 /// from `least_width` x `least_height` up to `most_width` x
 /// `most_height`, coded at a size rounded up to `align_width` x
 /// `align_height` (the parameter set crops it back), in the formats
-/// `formats` has a bit for (`1 << VEFMT_*`).
+/// `formats` has a bit for (`1 << VEFMT_*`). Given to VideoEncCodecs,
+/// `formats` names the formats the most size is wanted for - 0 for all
+/// of them -, as the size a session takes of the chip's memory depends
+/// on the format.
 pub const VideoEncLimits = extern struct {
     least_width: u32 = 0,
     least_height: u32 = 0,

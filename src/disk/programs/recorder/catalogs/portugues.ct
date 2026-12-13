@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language portugues
+## codeset 106
+; The Recorder's strings in Portuguese.
+MSG_WINDOW_TITLE
+Gravador
+MSG_WHAT
+_Gravar
+MSG_WHAT_DISPLAY
+Todo o ecrã
+MSG_WHAT_WINDOW
+Uma janela
+MSG_WHAT_PART
+Uma parte do ecrã
+MSG_KIND
+_Tipo
+MSG_CODEC
+_Codec
+MSG_CODEC_CHIP
+%s, pelo chip
+MSG_QUALITY
+_Qualidade
+MSG_FPS
+_Fotogramas por segundo
+MSG_POINTER
+O _ponteiro
+MSG_SOUND
+O que a máquina _reproduz
+MSG_SOUND_AS_PLAYED
+Como toca, com o volume e o equalizador
+MSG_SOUND_FLAT
+Plano, antes do volume e do equalizador
+MSG_MIC
+O _microfone
+MSG_MIC_LEVEL
+_Nível
+MSG_DRAWER
+Guardar _em
+MSG_DRAWER_TITLE
+Onde guardar as gravações?
+MSG_HOTKEY
+_Atalho
+MSG_RECORD
+Gravar
+MSG_STOP
+Parar
+MSG_CX_DESCR
+Grava o ecrã, uma janela ou uma parte dele
+MSG_READY
+Pronto. %s inicia e para uma gravação.
+MSG_READY_NO_KEY
+Pronto.
+MSG_PICK_WINDOW
+Clique na janela a gravar. Esc cancela.
+MSG_PICK_PART
+Arraste um retângulo sobre o que gravar. Esc cancela.
+MSG_RECORDING
+A gravar: %s, %s, %lu fotogramas por segundo
+MSG_FINISHING
+A terminar o filme...
+MSG_SAVED
+%s guardado: %s, %s.
+MSG_SAVED_SILENT
+%s guardado: %s, %s, sem som: não foi possível ler nenhum.
+MSG_BAD_HOTKEY
+"%s" não é um atalho: mantém-se %s.
+MSG_FAIL_MEMORY
+Não há memória suficiente para gravar.
+MSG_FAIL_CAPTURE
+Não foi possível ler o ecrã: %s
+MSG_FAIL_WRITER
+Não foi possível criar o filme: %s
+MSG_FAIL_WRITING
+Não foi possível escrever o filme: %s
+MSG_FAIL_DISPLAY
+O ecrã mudou de modo.
+MSG_FAIL_WINDOW
+A janela foi fechada.
+MSG_FAIL_TIMER
+Não há temporizador para gravar.
+MSG_FAIL_NO_SCREEN
+Não há ecrã para gravar.
+MSG_FILE_WORD
+Gravação
+MSG_MENU_PROJECT
+Projeto
+MSG_MENU_HIDE
+Ocultar
+MSG_MENU_ABOUT
+Acerca de...
+MSG_MENU_QUIT
+Sair
+MSG_ABOUT_TITLE
+Acerca do Gravador
+MSG_ABOUT
+%s\n\nGrava o ecrã, uma janela ou uma parte dele\ncomo filme, com o som que a máquina reproduz\ne o microfone.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: não é possível abrir %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu não grava; %lu.%lu grava\n
+MSG_NOMEMORY
+%s: sem memória\n
+MSG_NOWINDOW
+%s: sem janela\n
+MSG_NO_SUCH_WINDOW
+%s: nenhuma janela se chama "%s"\n
+MSG_BAD_BOX
+%s: BOX é left,top,width,height dentro do ecrã\n
+MSG_BAD_PICK
+%s: PICK é WINDOW ou BOX\n
+MSG_BAD_KIND
+%s: KIND é MP4, MKV ou WEBM\n
+MSG_BAD_CODEC
+%s: CODEC é H264, H265 ou AV1\n
+MSG_BAD_NUMBER
+%s: %s vai de %lu a %lu\n
+MSG_STARTED
+A gravar %s, %lu x %lu, em %s: Ctrl-C para\n
+MSG_STARTED_WINDOW
+A gravar a janela em %s: Ctrl-C para\n
+MSG_SAID_DISPLAY
+o ecrã
+MSG_SAID_WINDOW
+a janela
+MSG_SAID_PART
+uma parte do ecrã
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu fotogramas, %lu fotogramas-chave, %lu bytes\n
+MSG_SUMMARY_SOUND
+Som: %lu tramas, %lu bytes; %lu tramas perdidas, %lu repetidas para manter a sincronia\n
+MSG_SUMMARY_SILENT
+Som: nenhum\n
+MSG_SUMMARY_LATE
+Som: %lu,%03lu s em silêncio, onde chegou tarde\n
+MSG_SUMMARY_ENCODER
+Codificado por %s %lu.%lu; os %lu núcleos %lu,%lu%% ocupados\n
+MSG_FAILED
+%s: %s\n

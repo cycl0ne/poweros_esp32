@@ -50,6 +50,7 @@ pub const LVO = struct {
     pub const FreeGPUCode = libraries.lvo(25);
     pub const GetGPUClock = libraries.lvo(26);
     pub const ResetGPUCompute = libraries.lvo(27);
+    pub const AvailGPUMemory = libraries.lvo(28);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -83,6 +84,7 @@ pub const Fn = struct {
     pub const FreeGPUCode = *const fn (*AMDGPUBase, *amdgpu.GPUCode) callconv(.c) void;
     pub const GetGPUClock = *const fn (*AMDGPUBase, u32) callconv(.c) u32;
     pub const ResetGPUCompute = *const fn (*AMDGPUBase, u32, u32) callconv(.c) u32;
+    pub const AvailGPUMemory = *const fn (*AMDGPUBase, u32) callconv(.c) u64;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -291,5 +293,12 @@ pub const AMDGPUBase = opaque {
     /// not reset - then it stays stopped.
     pub fn ResetGPUCompute(self: *AMDGPUBase, job: u32, flags: u32) u32 {
         return libraries.call(self, LVO.ResetGPUCompute, Fn.ResetGPUCompute, .{ job, flags });
+    }
+
+    /// How many bytes of the device's own memory AllocGPUMemory has free:
+    /// in all, or the largest piece (`GPUAVAIL_LARGEST`), or how many it
+    /// hands out of, free or not (`GPUAVAIL_TOTAL`); 0 without a device.
+    pub fn AvailGPUMemory(self: *AMDGPUBase, flags: u32) u64 {
+        return libraries.call(self, LVO.AvailGPUMemory, Fn.AvailGPUMemory, .{flags});
     }
 };

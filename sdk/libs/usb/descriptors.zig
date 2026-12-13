@@ -525,12 +525,17 @@ pub const AUDIO_SUBCLASS_STREAMING: u8 = 0x02;
 /// A class-specific endpoint descriptor, after the endpoint it describes.
 pub const USB_DT_CS_ENDPOINT: u8 = 0x25;
 /// A control interface's descriptors' bDescriptorSubtype: its header, a
-/// terminal a stream comes in by or goes out by, a feature unit (mute,
-/// volume) between them.
+/// terminal a stream comes in by or goes out by, and the units between
+/// them - a mixer of several inputs, a selector of one of them, a
+/// feature unit (mute, volume), a processing or an extension unit.
 pub const UAC_HEADER: u8 = 0x01;
 pub const UAC_INPUT_TERMINAL: u8 = 0x02;
 pub const UAC_OUTPUT_TERMINAL: u8 = 0x03;
+pub const UAC_MIXER_UNIT: u8 = 0x04;
+pub const UAC_SELECTOR_UNIT: u8 = 0x05;
 pub const UAC_FEATURE_UNIT: u8 = 0x06;
+pub const UAC_PROCESSING_UNIT: u8 = 0x07;
+pub const UAC_EXTENSION_UNIT: u8 = 0x08;
 /// A streaming interface's: the terminal it is linked to and its format
 /// tag, then the format's own descriptor.
 pub const UAC_AS_GENERAL: u8 = 0x01;

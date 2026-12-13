@@ -18,7 +18,9 @@
 //! 24 where none is given), a bit rate held on average or picture by
 //! picture (25 kbit/s to 25 Mbit/s), the pictures from one key picture
 //! to the next, profile and level (High and the lowest level that holds
-//! the stream where none is asked), the preset.
+//! the stream where none is asked), the preset. It codes Main and High,
+//! always with CABAC, at every preset; a Baseline stream is refused, as
+//! a profile it does not code is, and is left to software.
 //!
 //! **The headers are the firmware's**: GetVideoEncoderInfo says
 //! VEINFO_OWN_HEADERS, and a picture's slice header and units are not
@@ -305,11 +307,9 @@ fn paramsOf(params: *const types.VideoEncParams) ?firmware.Params {
 }
 
 /// What GetVideoEncoderInfo says of a session the firmware began as
-/// `said`, for `wanted`: its own headers, CABAC unless the profile is
-/// Baseline or the fastest preset asked for CAVLC, one reference
-/// picture; the fields of a header the caller would write are 0.
+/// `said`, for `wanted`: its own headers, CABAC, one reference picture;
+/// the fields of a header the caller would write are 0.
 fn infoOf(said: *const firmware.Info, wanted: *const firmware.Params) types.VideoEncInfo {
-    const cabac = said.profile != 66 and wanted.preset != 0;
     return .{
         .profile = said.profile,
         .level = said.level,
@@ -318,7 +318,7 @@ fn infoOf(said: *const firmware.Info, wanted: *const firmware.Params) types.Vide
         .references = 1,
         .gop = wanted.gop,
         .largest_packet = said.largest_packet,
-        .flags = types.VEINFO_OWN_HEADERS | if (cabac) types.VEINFO_CABAC else 0,
+        .flags = types.VEINFO_OWN_HEADERS | types.VEINFO_CABAC,
     };
 }
 
@@ -461,6 +461,11 @@ test "an encoder on the firmware through the resource's calls: limits, its own h
     refused.bit_rate = 20_000;
     try testing.expectEqual(@as(?*types.VideoEncoder, null), opening.openWith(VideoCore, vb, &refused, &err));
     try testing.expectEqual(types.VDERR_UNSUPPORTED, err);
+    // Baseline is not coded here: refused before the firmware is asked.
+    refused = small;
+    refused.profile = 66;
+    try testing.expectEqual(@as(?*types.VideoEncoder, null), opening.openWith(VideoCore, vb, &refused, &err));
+    try testing.expectEqual(types.VDERR_UNSUPPORTED, err);
     try testing.expectEqual(@as(u32, 0), fw.create_length);
 
     const handle = opening.openWith(VideoCore, vb, &small, &err) orelse return error.NotOpened;
@@ -549,9 +554,9 @@ test "the parameters as the firmware's session takes them" {
     try testing.expectEqual(firmware.Format.i420, wanted.format);
     try testing.expectEqual(@as(u32, 60), wanted.gop);
     try testing.expectEqual(@as(u32, 77), wanted.profile);
-    // CAVLC at the fastest preset, as the session asks the firmware.
+    // CABAC at the fastest preset too.
     const said: firmware.Info = .{ .profile = 77, .level = 30 };
-    try testing.expectEqual(types.VEINFO_OWN_HEADERS, infoOf(&said, &wanted).flags);
+    try testing.expectEqual(types.VEINFO_OWN_HEADERS | types.VEINFO_CABAC, infoOf(&said, &wanted).flags);
     const asked: types.VideoEncParams = .{ .width = 640, .height = 480, .rate_control = types.VERC_CQP, .qp_i = 30, .qp_p = 33 };
     try testing.expectEqual(@as(u8, 30), paramsOf(&asked).?.qp_i);
     try testing.expectEqual(@as(u8, 33), paramsOf(&asked).?.qp_p);

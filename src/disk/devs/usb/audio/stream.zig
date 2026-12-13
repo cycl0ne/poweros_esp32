@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! What uac.device reads in a USB audio function's descriptors, and how
-//! it puts a buffer of frames into packets: pure code, no bus.
+//! What uac.device reads in a USB audio function's descriptors, how it
+//! puts a buffer of frames into packets, and how it takes the frames a
+//! microphone's packets bring out of them: pure code, no bus.
 //!
 //! **A setting to play through** is an alternate setting of a streaming
 //! interface with an isochronous OUT endpoint, linear PCM of type I, one
@@ -8,9 +9,22 @@
 //! its rates; of those an interface offers, two channels come before
 //! one, then the narrowest samples (`findSetting`).
 //!
-//! **Its feature unit** - mute and volume - is the one whose source is
-//! the terminal the setting is linked to, on the function's control
-//! interface (`findFeature`).
+//! **A setting to record from** is one with an isochronous IN endpoint
+//! that carries the sound - not one that tells a rate back, which has a
+//! refresh period - and no OUT endpoint for it, of the same PCM. A way
+//! in has a mode for each rate its settings offer between 8 and 96 kHz:
+//! each one a list names, or of a range the usual rates within it. Of
+//! the settings that offer a rate the same order picks; 48 kHz comes
+//! first, then the others from the highest down (`findInputModes`).
+//!
+//! **The function's control interface** is the one whose header names
+//! the streaming interface, or else the first. **A stream's feature
+//! unit** - mute and volume - is found on the way from the terminal the
+//! setting is linked to: for a way out, from the terminal the stream
+//! comes in by to the units fed by it, one after the other, through a
+//! mixer or a selector, to the first feature unit (`findFeature`); for a
+//! way in, from the terminal it goes out by back along each unit's first
+//! source (`findInputFeature`).
 //!
 //! **A packet** is a millisecond's frames, or the interval's when the
 //! endpoint asks less often: at a rate of whole frames a millisecond,
@@ -26,9 +40,24 @@
 //! gain left over for the mix where the range does not reach it
 //! (`levelFor`). The log and the power of two are worked out in fixed
 //! point, to a 65536th.
+//!
+//! **A microphone's packets** come as the device sends them, each as
+//! long as its clock had frames ready: an asynchronous device's run fast
+//! or slow by a frame now and then, a rate that is no whole number of
+//! frames a millisecond - 44.1 kHz - comes 44 and 45 at a time, and the
+//! frames are counted as they come. Each sample's top 16 bits are kept,
+//! a one-channel device's on both sides of the frame. They go into a
+//! source's ring (`Ring`), a buffer after the other; a transfer is
+//! gathered (`gather`) until it is used up, or until the next frame
+//! would fill a second buffer while the first is still not handed out -
+//! where it stops, and goes on next time (`Cursor`). A packet the
+//! controller lost is as many frames of silence as one brings, and the
+//! frames the stream went without before a transfer as many again, so a
+//! recording keeps its time.
 
 const sdk = @import("sdk");
 const d = sdk.usb.descriptors;
+const usbhc = sdk.devices.usbhc;
 
 /// A setting a stream can be played through, and what its endpoint and
 /// format are.
@@ -90,6 +119,17 @@ const Candidate = struct {
     in_endpoint: u8 = 0,
     in_packet: u32 = 0,
     last_out: bool = false,
+    /// The IN endpoint that carries sound - its packet size, bInterval
+    /// and synchronisation - whether its endpoint control takes a rate,
+    /// and whether the endpoint seen last was it.
+    in_data: bool = false,
+    in_max_packet: u32 = 0,
+    in_interval: u8 = 1,
+    in_sync: u8 = 0,
+    in_rate_control: bool = false,
+    last_in: bool = false,
+    /// The format type descriptor, for the rates it offers.
+    format: []const u8 = &.{},
 };
 
 /// A candidate's setting, with its feedback endpoint when it is
@@ -106,6 +146,13 @@ fn settled(candidate: Candidate) Setting {
 
 fn word(bytes: []const u8, at: usize) u16 {
     return @as(u16, bytes[at]) | @as(u16, bytes[at + 1]) << 8;
+}
+
+/// Whether an endpoint descriptor is one that carries sound: a refresh
+/// period (bRefresh, in an audio endpoint's nine bytes) is a
+/// synchronisation endpoint's.
+fn carriesSound(endpoint: []const u8) bool {
+    return endpoint.len < 9 or endpoint[7] == 0;
 }
 
 fn rateAt(bytes: []const u8, at: usize) u32 {
@@ -164,39 +211,7 @@ pub fn findSetting(config: []const u8, interface: u8, rate: u32) ?Setting {
                     current = .{ .setting = .{ .interface = interface, .alternate = here[3] } };
                 }
             },
-            d.USB_DT_CS_INTERFACE => if (current) |*candidate| {
-                if (length >= 7 and here[2] == d.UAC_AS_GENERAL) {
-                    candidate.setting.terminal = here[3];
-                    candidate.pcm = word(here, 5) == d.UAC_FORMAT_PCM;
-                } else if (length >= 8 and here[2] == d.UAC_FORMAT_TYPE) {
-                    candidate.type_i = here[3] == d.UAC_FORMAT_TYPE_I;
-                    candidate.setting.channels = here[4];
-                    candidate.setting.bytes = here[5];
-                    candidate.setting.bits = here[6];
-                    candidate.has_rate = listsRate(here, rate);
-                }
-            },
-            d.USB_DT_ENDPOINT => if (current) |*candidate| {
-                candidate.last_out = false;
-                if (length >= 7 and here[3] & d.USB_ENDPOINT_XFERTYPE_MASK == d.USB_ENDPOINT_XFER_ISOC) {
-                    if (here[2] & d.USB_DIR_IN == 0) {
-                        candidate.out_iso = true;
-                        candidate.last_out = true;
-                        candidate.setting.endpoint = here[2];
-                        candidate.setting.max_packet = word(here, 4) & 0x7FF;
-                        candidate.setting.interval = here[6];
-                        candidate.setting.sync = here[3] & d.USB_ENDPOINT_SYNCTYPE_MASK;
-                        // An audio endpoint's descriptor is nine bytes.
-                        candidate.synch_address = if (length >= 9) here[8] else 0;
-                    } else {
-                        candidate.in_endpoint = here[2];
-                        candidate.in_packet = word(here, 4) & 0x7FF;
-                    }
-                }
-            },
-            d.USB_DT_CS_ENDPOINT => if (current) |*candidate| {
-                if (length >= 3 and here[2] == d.UAC_EP_GENERAL and candidate.last_out) candidate.setting.rate_control = here[3] & d.UAC_EP_SAMPLING_FREQ != 0;
-            },
+            d.USB_DT_CS_INTERFACE, d.USB_DT_ENDPOINT, d.USB_DT_CS_ENDPOINT => if (current) |*candidate| note(candidate, here, rate),
             else => {},
         }
         at += length;
@@ -207,10 +222,140 @@ pub fn findSetting(config: []const u8, interface: u8, rate: u32) ?Setting {
     return best;
 }
 
-/// The feature unit fed by terminal `terminal`, on the first control
-/// interface in `config`, or null.
-pub fn findFeature(config: []const u8, terminal: u8) ?Feature {
-    var control: ?u8 = null;
+/// What a streaming interface's descriptor `here` says of the setting
+/// being walked: its terminal and format, its endpoints, its endpoint
+/// controls. `rate` is the one looked for, 0 for none.
+fn note(candidate: *Candidate, here: []const u8, rate: u32) void {
+    const length = here.len;
+    switch (here[1]) {
+        d.USB_DT_CS_INTERFACE => {
+            if (length >= 7 and here[2] == d.UAC_AS_GENERAL) {
+                candidate.setting.terminal = here[3];
+                candidate.pcm = word(here, 5) == d.UAC_FORMAT_PCM;
+            } else if (length >= 8 and here[2] == d.UAC_FORMAT_TYPE) {
+                candidate.type_i = here[3] == d.UAC_FORMAT_TYPE_I;
+                candidate.setting.channels = here[4];
+                candidate.setting.bytes = here[5];
+                candidate.setting.bits = here[6];
+                candidate.has_rate = rate != 0 and listsRate(here, rate);
+                candidate.format = here;
+            }
+        },
+        d.USB_DT_ENDPOINT => {
+            candidate.last_out = false;
+            candidate.last_in = false;
+            if (length < 7 or here[3] & d.USB_ENDPOINT_XFERTYPE_MASK != d.USB_ENDPOINT_XFER_ISOC) return;
+            if (here[2] & d.USB_DIR_IN == 0) {
+                if (!carriesSound(here)) return;
+                candidate.out_iso = true;
+                candidate.last_out = true;
+                candidate.setting.endpoint = here[2];
+                candidate.setting.max_packet = word(here, 4) & 0x7FF;
+                candidate.setting.interval = here[6];
+                candidate.setting.sync = here[3] & d.USB_ENDPOINT_SYNCTYPE_MASK;
+                // An audio endpoint's descriptor is nine bytes.
+                candidate.synch_address = if (length >= 9) here[8] else 0;
+                return;
+            }
+            candidate.in_endpoint = here[2];
+            candidate.in_packet = word(here, 4) & 0x7FF;
+            if (candidate.in_data or !carriesSound(here)) return;
+            candidate.in_data = true;
+            candidate.last_in = true;
+            candidate.in_max_packet = candidate.in_packet;
+            candidate.in_interval = here[6];
+            candidate.in_sync = here[3] & d.USB_ENDPOINT_SYNCTYPE_MASK;
+        },
+        d.USB_DT_CS_ENDPOINT => {
+            if (length < 4 or here[2] != d.UAC_EP_GENERAL) return;
+            const takes_rate = here[3] & d.UAC_EP_SAMPLING_FREQ != 0;
+            if (candidate.last_out) candidate.setting.rate_control = takes_rate;
+            if (candidate.last_in) candidate.in_rate_control = takes_rate;
+        },
+        else => {},
+    }
+}
+
+/// A rate a way in runs at, and the setting that gives it.
+pub const InputMode = struct {
+    rate: u32 = 0,
+    setting: Setting = .{},
+};
+
+/// The most modes a way in has.
+pub const max_input_modes = 8;
+
+/// The rates looked for in a range a setting offers, and the bounds of
+/// those taken from a list.
+const usual_rates = [_]u32{ 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 11_025, 8_000 };
+const lowest_rate: u32 = 8_000;
+const highest_rate: u32 = 96_000;
+
+/// Whether a candidate is a setting to record from: PCM of type I, one
+/// or two channels of 16 to 32 bits, an IN endpoint that carries sound
+/// and no OUT one that does.
+fn recordable(candidate: Candidate) bool {
+    const setting = candidate.setting;
+    if (!candidate.pcm or !candidate.type_i or !candidate.in_data or candidate.out_iso) return false;
+    if (setting.channels < 1 or setting.channels > 2) return false;
+    return setting.bytes >= 2 and setting.bytes <= 4;
+}
+
+/// A candidate's mode at `rate` taken into `modes` (`count.*` of them):
+/// a rate not there yet added while there is room, one there given the
+/// better setting. A rate outside 8 to 96 kHz, or whose millisecond of
+/// whole frames does not fit the endpoint's packet, is passed over.
+fn offer(modes: *[max_input_modes]InputMode, count: *u32, candidate: Candidate, rate: u32) void {
+    if (rate < lowest_rate or rate > highest_rate) return;
+    var setting = candidate.setting;
+    setting.endpoint = candidate.in_endpoint;
+    setting.max_packet = candidate.in_max_packet;
+    setting.interval = candidate.in_interval;
+    setting.sync = candidate.in_sync;
+    setting.rate_control = candidate.in_rate_control;
+    if (rate / 1000 * setting.frameBytes() > setting.max_packet) return;
+    for (modes[0..count.*]) |*mode| {
+        if (mode.rate != rate) continue;
+        if (better(setting, mode.setting)) mode.setting = setting;
+        return;
+    }
+    if (count.* == max_input_modes) return;
+    modes[count.*] = .{ .rate = rate, .setting = setting };
+    count.* += 1;
+}
+
+/// Every rate a candidate's format offers, into `modes`.
+fn offerRates(modes: *[max_input_modes]InputMode, count: *u32, candidate: Candidate) void {
+    if (!recordable(candidate)) return;
+    const format = candidate.format;
+    if (format.len < 8) return;
+    const listed = format[7];
+    if (listed == 0) {
+        if (format.len < 14) return;
+        const low = rateAt(format, 8);
+        const high = rateAt(format, 11);
+        for (usual_rates) |rate| {
+            if (low <= rate and rate <= high) offer(modes, count, candidate, rate);
+        }
+        return;
+    }
+    var n: usize = 0;
+    while (n < listed and 8 + 3 * n + 3 <= format.len) : (n += 1) offer(modes, count, candidate, rateAt(format, 8 + 3 * n));
+}
+
+/// Whether mode `a` comes before `b`: 48 kHz first, then the higher rate.
+fn before(a: InputMode, b: InputMode) bool {
+    if (a.rate == 48_000) return b.rate != 48_000;
+    if (b.rate == 48_000) return false;
+    return a.rate > b.rate;
+}
+
+/// The modes streaming interface `interface` in `config` records in, the
+/// one most wanted first: how many were put in `modes`, 0 for an
+/// interface with no setting to record from.
+pub fn findInputModes(config: []const u8, interface: u8, modes: *[max_input_modes]InputMode) u32 {
+    var count: u32 = 0;
+    var current: ?Candidate = null;
     var at: usize = 0;
     while (at + 2 <= config.len) {
         const length = config[at];
@@ -218,32 +363,183 @@ pub fn findFeature(config: []const u8, terminal: u8) ?Feature {
         const here = config[at..][0..length];
         switch (here[1]) {
             d.USB_DT_INTERFACE => if (length >= 9) {
-                const is_control = here[5] == d.USB_CLASS_AUDIO and here[6] == d.AUDIO_SUBCLASS_CONTROL;
-                // The first control interface's descriptors only.
-                if (control != null and is_control) return null;
-                if (is_control) control = here[2] else if (control != null) return null;
-            },
-            d.USB_DT_CS_INTERFACE => if (control) |interface| {
-                if (length >= 7 and here[2] == d.UAC_FEATURE_UNIT and here[4] == terminal) {
-                    var feature = Feature{ .interface = interface, .unit = here[3] };
-                    const size = here[5];
-                    if (size == 0) return feature;
-                    var channel: u5 = 0;
-                    var offset: usize = 6;
-                    while (offset + size <= length - 1 and channel < 31) : ({
-                        offset += size;
-                        channel += 1;
-                    }) {
-                        const controls = here[offset];
-                        if (controls & 1 != 0) feature.mutes |= @as(u32, 1) << channel;
-                        if (controls & 2 != 0) feature.volumes |= @as(u32, 1) << channel;
-                    }
-                    return feature;
+                if (current) |done| offerRates(modes, &count, done);
+                current = null;
+                if (here[2] == interface and here[5] == d.USB_CLASS_AUDIO and here[6] == d.AUDIO_SUBCLASS_STREAMING) {
+                    current = .{ .setting = .{ .interface = interface, .alternate = here[3] } };
                 }
             },
+            d.USB_DT_CS_INTERFACE, d.USB_DT_ENDPOINT, d.USB_DT_CS_ENDPOINT => if (current) |*candidate| note(candidate, here, 0),
             else => {},
         }
         at += length;
+    }
+    if (current) |done| offerRates(modes, &count, done);
+    // In order, by insertion: the list is short.
+    var sorted: u32 = 1;
+    while (sorted < count) : (sorted += 1) {
+        const mode = modes[sorted];
+        var place = sorted;
+        while (place > 0 and before(mode, modes[place - 1])) : (place -= 1) modes[place] = modes[place - 1];
+        modes[place] = mode;
+    }
+    return count;
+}
+
+/// A function's control interface: its number, and its descriptors -
+/// those after it, up to the next interface.
+const Control = struct {
+    interface: u8,
+    descriptors: []const u8,
+};
+
+/// The descriptor at `at` in `bytes`, or null at their end or where one
+/// does not fit.
+fn descriptorAt(bytes: []const u8, at: usize) ?[]const u8 {
+    if (at + 2 > bytes.len) return null;
+    const length = bytes[at];
+    if (length < 2 or at + length > bytes.len) return null;
+    return bytes[at..][0..length];
+}
+
+/// Whether a control interface's descriptors name streaming interface
+/// `interface` in their header.
+fn names(control: []const u8, interface: u8) bool {
+    var at: usize = 0;
+    while (descriptorAt(control, at)) |here| : (at += here.len) {
+        if (here[1] != d.USB_DT_CS_INTERFACE or here.len < 8 or here[2] != d.UAC_HEADER) continue;
+        const count = here[7];
+        for (0..count) |n| {
+            if (8 + n < here.len and here[8 + n] == interface) return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+/// The control interface of the function streaming interface `interface`
+/// belongs to: the one whose header names it, else the first; null for a
+/// configuration with none.
+fn controlOf(config: []const u8, interface: u8) ?Control {
+    var first: ?Control = null;
+    var at: usize = 0;
+    while (descriptorAt(config, at)) |here| : (at += here.len) {
+        if (here[1] != d.USB_DT_INTERFACE or here.len < 9) continue;
+        if (here[5] != d.USB_CLASS_AUDIO or here[6] != d.AUDIO_SUBCLASS_CONTROL) continue;
+        const from = at + here.len;
+        var to = from;
+        while (descriptorAt(config, to)) |next| : (to += next.len) {
+            if (next[1] == d.USB_DT_INTERFACE) break;
+        }
+        const control = Control{ .interface = here[2], .descriptors = config[from..to] };
+        if (names(control.descriptors, interface)) return control;
+        if (first == null) first = control;
+    }
+    return first;
+}
+
+/// A terminal's or a unit's ID, or null for any other descriptor.
+fn entityId(here: []const u8) ?u8 {
+    if (here[1] != d.USB_DT_CS_INTERFACE or here.len < 4) return null;
+    return switch (here[2]) {
+        d.UAC_INPUT_TERMINAL, d.UAC_OUTPUT_TERMINAL, d.UAC_MIXER_UNIT, d.UAC_SELECTOR_UNIT, d.UAC_FEATURE_UNIT, d.UAC_PROCESSING_UNIT, d.UAC_EXTENSION_UNIT => here[3],
+        else => null,
+    };
+}
+
+/// The IDs a terminal or a unit takes its stream from: an output
+/// terminal's and a feature unit's one, a mixer's, a selector's, a
+/// processing or an extension unit's pins; none for an input terminal.
+fn sourcesOf(here: []const u8) []const u8 {
+    // Where the pins' count is, where they start; a single one at 0.
+    const pins_at: usize, const from: usize = switch (here[2]) {
+        d.UAC_OUTPUT_TERMINAL => .{ 0, 7 },
+        d.UAC_FEATURE_UNIT => .{ 0, 4 },
+        d.UAC_MIXER_UNIT, d.UAC_SELECTOR_UNIT => .{ 4, 5 },
+        d.UAC_PROCESSING_UNIT, d.UAC_EXTENSION_UNIT => .{ 6, 7 },
+        else => return &.{},
+    };
+    const count: usize = if (pins_at == 0) 1 else if (pins_at < here.len) here[pins_at] else 0;
+    if (from + count > here.len) return &.{};
+    return here[from..][0..count];
+}
+
+/// The terminal or unit with ID `id` among a control interface's
+/// descriptors, or null.
+fn entityOf(control: Control, id: u8) ?[]const u8 {
+    var at: usize = 0;
+    while (descriptorAt(control.descriptors, at)) |here| : (at += here.len) {
+        if (entityId(here) == id) return here;
+    }
+    return null;
+}
+
+/// The first terminal or unit that takes its stream from `id`, or null.
+fn fedBy(control: Control, id: u8) ?[]const u8 {
+    var at: usize = 0;
+    while (descriptorAt(control.descriptors, at)) |here| : (at += here.len) {
+        if (entityId(here) == null) continue;
+        for (sourcesOf(here)) |source| {
+            if (source == id) return here;
+        }
+    }
+    return null;
+}
+
+/// A feature unit's descriptor read: which channels have mute and
+/// volume.
+fn featureOf(control: Control, here: []const u8) Feature {
+    var feature = Feature{ .interface = control.interface, .unit = here[3] };
+    if (here.len < 7) return feature;
+    const size = here[5];
+    if (size == 0) return feature;
+    var channel: u5 = 0;
+    var offset: usize = 6;
+    while (offset + size <= here.len - 1 and channel < 31) : ({
+        offset += size;
+        channel += 1;
+    }) {
+        const controls = here[offset];
+        if (controls & 1 != 0) feature.mutes |= @as(u32, 1) << channel;
+        if (controls & 2 != 0) feature.volumes |= @as(u32, 1) << channel;
+    }
+    return feature;
+}
+
+/// The longest way through a function's units that is followed.
+const most_steps = 8;
+
+/// The feature unit a way out's stream goes through: from terminal
+/// `terminal` - the one streaming interface `interface` is linked to -
+/// to the unit fed by it, and on, to the first feature unit before an
+/// output terminal. Null for none.
+pub fn findFeature(config: []const u8, interface: u8, terminal: u8) ?Feature {
+    const control = controlOf(config, interface) orelse return null;
+    var id = terminal;
+    for (0..most_steps) |_| {
+        const next = fedBy(control, id) orelse return null;
+        switch (next[2]) {
+            d.UAC_FEATURE_UNIT => return featureOf(control, next),
+            d.UAC_OUTPUT_TERMINAL => return null,
+            else => id = next[3],
+        }
+    }
+    return null;
+}
+
+/// The feature unit a way in's stream comes through: from terminal
+/// `terminal` - the output terminal streaming interface `interface` is
+/// linked to - back along each unit's first source, to the first
+/// feature unit after an input terminal. Null for none.
+pub fn findInputFeature(config: []const u8, interface: u8, terminal: u8) ?Feature {
+    const control = controlOf(config, interface) orelse return null;
+    var id = terminal;
+    for (0..most_steps) |_| {
+        const here = entityOf(control, id) orelse return null;
+        if (here[2] == d.UAC_FEATURE_UNIT) return featureOf(control, here);
+        const sources = sourcesOf(here);
+        if (sources.len == 0) return null;
+        id = sources[0];
     }
     return null;
 }
@@ -280,6 +576,170 @@ pub fn convert(setting: Setting, frames: [*]const i16, count: u32, into: [*]u8) 
         }
     }
     return @intCast(at);
+}
+
+/// A sample's top 16 bits: the last two of the `size` bytes at `at`,
+/// little-endian.
+fn sampleAt(bytes: []const u8, at: usize, size: u8) i16 {
+    const top = at + size - 2;
+    return @bitCast(@as(u16, bytes[top]) | @as(u16, bytes[top + 1]) << 8);
+}
+
+/// A source's buffers as a microphone's frames fill them: `buffers` of
+/// `frames` stereo frames of 16-bit samples in `samples`, one after the
+/// other.
+pub const Ring = struct {
+    samples: [*]i16,
+    frames: u32,
+    buffers: u32,
+    /// The buffer being filled, and its frames so far.
+    filling: u32 = 0,
+    at: u32 = 0,
+    /// The buffer filled last, while it is not handed out.
+    full: ?u32 = null,
+
+    /// Buffer `n`'s first sample.
+    pub fn buffer(ring: *const Ring, n: u32) [*]i16 {
+        return ring.samples + @as(usize, n) * ring.frames * 2;
+    }
+
+    /// The buffer filled last handed out, or null for none since the
+    /// last.
+    pub fn take(ring: *Ring) ?[*]i16 {
+        const n = ring.full orelse return null;
+        ring.full = null;
+        return ring.buffer(n);
+    }
+
+    /// Empty again, its first buffer next.
+    pub fn restart(ring: *Ring) void {
+        ring.filling = 0;
+        ring.at = 0;
+        ring.full = null;
+    }
+
+    /// Whether one more frame may go in: not one that would fill a
+    /// buffer while the one filled before is still not handed out.
+    fn room(ring: *const Ring) bool {
+        return ring.full == null or ring.at + 1 < ring.frames;
+    }
+
+    /// A frame put in; at its buffer's end, the buffer is the one filled.
+    fn put(ring: *Ring, left: i16, right: i16) void {
+        const where = (@as(usize, ring.filling) * ring.frames + ring.at) * 2;
+        ring.samples[where] = left;
+        ring.samples[where + 1] = right;
+        ring.at += 1;
+        if (ring.at < ring.frames) return;
+        ring.full = ring.filling;
+        ring.filling = (ring.filling + 1) % ring.buffers;
+        ring.at = 0;
+    }
+};
+
+/// How far a transfer that came back has been gathered: whether it has
+/// been begun, the frames of silence still to go before its packets,
+/// the packet next and the frames of it in already.
+pub const Cursor = struct {
+    begun: bool = false,
+    silence: u32 = 0,
+    packet: u32 = 0,
+    frame: u32 = 0,
+};
+
+/// What a transfer brought: the controller's word on each packet, and
+/// the data, each packet `room` bytes after the one before.
+pub const Transfer = struct {
+    packets: []const usbhc.UsbIsoPacket,
+    data: []const u8,
+    room: u32,
+};
+
+/// Milliseconds between an isochronous endpoint's packets: bInterval is
+/// 2^(n-1) frames at full speed, as many microframes at high speed and
+/// above. Null for one that sends more often than every millisecond.
+pub fn packetMs(setting: Setting, high_speed: bool) ?u32 {
+    const exponent: u5 = @intCast(@min(@max(setting.interval, 1), 16) - 1);
+    const units = @as(u32, 1) << exponent;
+    if (!high_speed) return units;
+    if (units < 8) return null;
+    return units / 8;
+}
+
+/// A mode's name - "48000 Hz stereo", "16000 Hz mono" - into `into`,
+/// NUL-terminated; cut short where it does not fit.
+pub fn modeName(into: []u8, rate: u32, channels: u32) void {
+    var digits: [10]u8 = undefined;
+    var count: usize = 0;
+    var left = rate;
+    while (true) {
+        digits[count] = '0' + @as(u8, @intCast(left % 10));
+        count += 1;
+        left /= 10;
+        if (left == 0) break;
+    }
+    var at: usize = 0;
+    while (count > 0 and at + 1 < into.len) : (at += 1) {
+        count -= 1;
+        into[at] = digits[count];
+    }
+    const rest: []const u8 = if (channels == 1) " Hz mono" else " Hz stereo";
+    for (rest) |char| {
+        if (at + 1 >= into.len) break;
+        into[at] = char;
+        at += 1;
+    }
+    if (into.len != 0) into[at] = 0;
+}
+
+/// The frames one packet brings at `rate` every `interval_ms`, rounded:
+/// the silence a lost one stands for.
+pub fn lostFrames(rate: u32, interval_ms: u32) u32 {
+    return (rate * interval_ms + 500) / 1000;
+}
+
+/// A transfer begun: the silence for the `gap` frames (milliseconds) the
+/// stream went without before it, at `rate` - none for the first after a
+/// start, which is only the stream starting - at most a second's.
+pub fn begin(cursor: *Cursor, rate: u32, gap: u32, first: bool) void {
+    const wanted: u64 = if (first) 0 else @as(u64, gap) * rate / 1000;
+    cursor.* = .{ .begun = true, .silence = @intCast(@min(wanted, rate)) };
+}
+
+/// A transfer's frames from `cursor` on into `ring`: its silence, then
+/// each packet's whole frames as `setting` lays them out, one the
+/// controller lost as `lost` frames of silence. True once the transfer
+/// is used up; false where the next frame would fill a second buffer
+/// while the first is not handed out, the cursor kept there.
+pub fn gather(setting: Setting, transfer: Transfer, lost: u32, cursor: *Cursor, ring: *Ring) bool {
+    while (cursor.silence > 0) : (cursor.silence -= 1) {
+        if (!ring.room()) return false;
+        ring.put(0, 0);
+    }
+    const frame_bytes: usize = setting.frameBytes();
+    if (frame_bytes == 0) return true;
+    while (cursor.packet < transfer.packets.len) : ({
+        cursor.packet += 1;
+        cursor.frame = 0;
+    }) {
+        const packet = transfer.packets[cursor.packet];
+        const heard = packet.status == 0;
+        const from = @as(usize, cursor.packet) * transfer.room;
+        const held: usize = if (from < transfer.data.len) @min(@min(packet.actual, transfer.room), transfer.data.len - from) else 0;
+        const count: usize = if (heard) held / frame_bytes else lost;
+        while (cursor.frame < count) : (cursor.frame += 1) {
+            if (!ring.room()) return false;
+            if (!heard) {
+                ring.put(0, 0);
+                continue;
+            }
+            const at = from + @as(usize, cursor.frame) * frame_bytes;
+            const left = sampleAt(transfer.data, at, setting.bytes);
+            const right = if (setting.channels == 2) sampleAt(transfer.data, at + setting.bytes, setting.bytes) else left;
+            ring.put(left, right);
+        }
+    }
+    return true;
 }
 
 /// The rate a feedback packet tells, in thousandths of a hertz: three
@@ -434,12 +894,12 @@ test "a mono setting is taken when it is the one that fits" {
 }
 
 test "the feature unit the stream's terminal feeds, and its controls" {
-    const feature = findFeature(&speaker, 1).?;
+    const feature = findFeature(&speaker, 1, 1).?;
     try testing.expectEqual(@as(u8, 0), feature.interface);
     try testing.expectEqual(@as(u8, 2), feature.unit);
     try testing.expectEqual(@as(u32, 0b001), feature.mutes);
     try testing.expectEqual(@as(u32, 0b110), feature.volumes);
-    try testing.expect(findFeature(&speaker, 7) == null);
+    try testing.expect(findFeature(&speaker, 1, 7) == null);
 }
 
 test "frames into samples: both sides, one, and wider" {
@@ -533,4 +993,242 @@ test "a gain at a feature unit: within its range, above it, below it, none" {
     const none = levelFor(0, min, 0);
     try testing.expectEqual(min, none.value);
     try testing.expectEqual(@as(u32, 0), none.rest);
+}
+
+/// Two devices' descriptors as they come.
+const headset = @import("tests/dumps.zig").headset;
+const webcam = @import("tests/dumps.zig").webcam;
+
+test "a headset: its speaker plays through interface 1, its microphone records through interface 2" {
+    try testing.expectEqual(@as(usize, 253), headset.len);
+    const out = findSetting(&headset, 1, 48_000).?;
+    try testing.expectEqual(@as(u8, 1), out.alternate);
+    try testing.expectEqual(@as(u8, 0x01), out.endpoint);
+    try testing.expectEqual(@as(u8, 2), out.channels);
+    try testing.expectEqual(@as(u32, 200), out.max_packet);
+    try testing.expectEqual(d.USB_ENDPOINT_SYNC_ADAPTIVE, out.sync);
+    try testing.expect(out.rate_control);
+    // The microphone's interface plays nothing, the speaker's records
+    // nothing.
+    try testing.expect(findSetting(&headset, 2, 48_000) == null);
+    var modes: [max_input_modes]InputMode = undefined;
+    try testing.expectEqual(@as(u32, 0), findInputModes(&headset, 1, &modes));
+    try testing.expectEqual(@as(u32, 0), findInputModes(&headset, 3, &modes));
+
+    try testing.expectEqual(@as(u32, 2), findInputModes(&headset, 2, &modes));
+    try testing.expectEqual(@as(u32, 48_000), modes[0].rate);
+    try testing.expectEqual(@as(u32, 44_100), modes[1].rate);
+    const in = modes[0].setting;
+    try testing.expectEqual(@as(u8, 2), in.interface);
+    try testing.expectEqual(@as(u8, 1), in.alternate);
+    try testing.expectEqual(@as(u8, 0x82), in.endpoint);
+    try testing.expectEqual(@as(u8, 1), in.channels);
+    try testing.expectEqual(@as(u8, 2), in.bytes);
+    try testing.expectEqual(@as(u8, 16), in.bits);
+    try testing.expectEqual(@as(u32, 100), in.max_packet);
+    try testing.expectEqual(@as(u32, 1), in.intervalMs());
+    try testing.expectEqual(d.USB_ENDPOINT_SYNC_ASYNC, in.sync);
+    try testing.expectEqual(@as(u8, 7), in.terminal);
+    try testing.expect(in.rate_control);
+    try testing.expectEqual(@as(u8, 0), in.feedback);
+}
+
+test "a headset's feature units: the speaker's past the mixer, the microphone's behind the selector" {
+    // From the streaming input terminal (1) through mixer 15 to unit 9.
+    const speaker_unit = findFeature(&headset, 1, 1).?;
+    try testing.expectEqual(@as(u8, 0), speaker_unit.interface);
+    try testing.expectEqual(@as(u8, 9), speaker_unit.unit);
+    try testing.expectEqual(@as(u32, 0b001), speaker_unit.mutes);
+    try testing.expectEqual(@as(u32, 0b110), speaker_unit.volumes);
+    // From the streaming output terminal (7) back through selector 8 to
+    // unit 10, the microphone's - not 13, its monitor in the headphones.
+    const microphone_unit = findInputFeature(&headset, 2, 7).?;
+    try testing.expectEqual(@as(u8, 0), microphone_unit.interface);
+    try testing.expectEqual(@as(u8, 10), microphone_unit.unit);
+    try testing.expectEqual(@as(u32, 0b1), microphone_unit.mutes);
+    try testing.expectEqual(@as(u32, 0b1), microphone_unit.volumes);
+    // A terminal that is not there, and one with nothing before it.
+    try testing.expect(findInputFeature(&headset, 2, 99) == null);
+    try testing.expect(findInputFeature(&headset, 2, 2) == null);
+}
+
+test "a microphone that offers a range has the usual rates within it, 48 kHz first" {
+    var ranged = headset;
+    // The microphone's rates: from 8 to 48 kHz, any.
+    ranged[198 + 7] = 0;
+    ranged[198 + 8 ..][0..6].* = .{ 0x40, 0x1F, 0x00, 0x80, 0xBB, 0x00 };
+    var modes: [max_input_modes]InputMode = undefined;
+    try testing.expectEqual(@as(u32, 8), findInputModes(&ranged, 2, &modes));
+    const expected = [_]u32{ 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 11_025, 8_000 };
+    for (expected, modes) |rate, mode| try testing.expectEqual(rate, mode.rate);
+    // A packet too small for a millisecond of 48 kHz: the rates that fit.
+    ranged[198 + 14 + 4] = 90;
+    try testing.expectEqual(@as(u32, 7), findInputModes(&ranged, 2, &modes));
+    try testing.expectEqual(@as(u32, 44_100), modes[0].rate);
+}
+
+test "a webcam's microphone: a mode a setting, the highest rate first, its feature unit past the camera's interfaces" {
+    var modes: [max_input_modes]InputMode = undefined;
+    // The camera's own isochronous IN endpoint is no microphone's.
+    try testing.expectEqual(@as(u32, 0), findInputModes(&webcam, 1, &modes));
+    try testing.expectEqual(@as(u32, 3), findInputModes(&webcam, 3, &modes));
+    const rates = [_]u32{ 32_000, 24_000, 16_000 };
+    const alternates = [_]u8{ 3, 2, 1 };
+    const packets = [_]u32{ 132, 100, 68 };
+    for (modes[0..3], rates, alternates, packets) |mode, rate, alternate, packet| {
+        try testing.expectEqual(rate, mode.rate);
+        try testing.expectEqual(alternate, mode.setting.alternate);
+        try testing.expectEqual(packet, mode.setting.max_packet);
+        try testing.expectEqual(@as(u8, 0x82), mode.setting.endpoint);
+        try testing.expectEqual(@as(u8, 2), mode.setting.channels);
+        try testing.expectEqual(@as(u8, 4), mode.setting.interval);
+        try testing.expectEqual(@as(u8, 3), mode.setting.terminal);
+        try testing.expect(mode.setting.rate_control);
+    }
+    // Its control interface is the one whose header names interface 3.
+    const unit = findInputFeature(&webcam, 3, 3).?;
+    try testing.expectEqual(@as(u8, 2), unit.interface);
+    try testing.expectEqual(@as(u8, 5), unit.unit);
+    try testing.expectEqual(@as(u32, 1), unit.mutes);
+    try testing.expectEqual(@as(u32, 1), unit.volumes);
+}
+
+/// A packet's list entry: `actual` bytes came, or it was lost.
+fn came(actual: u16) usbhc.UsbIsoPacket {
+    return .{ .length = 100, .actual = actual };
+}
+const missed = usbhc.UsbIsoPacket{ .length = 100, .status = usbhc.UHIOERR_MISSED };
+
+test "a packet's milliseconds at full speed and at high speed, where under one is none" {
+    try testing.expectEqual(@as(?u32, 1), packetMs(.{ .interval = 1 }, false));
+    try testing.expectEqual(@as(?u32, 4), packetMs(.{ .interval = 3 }, false));
+    try testing.expectEqual(@as(?u32, 1), packetMs(.{ .interval = 4 }, true));
+    try testing.expectEqual(@as(?u32, 2), packetMs(.{ .interval = 5 }, true));
+    try testing.expectEqual(@as(?u32, null), packetMs(.{ .interval = 1 }, true));
+}
+
+test "a mode's name" {
+    var name: [24]u8 = undefined;
+    modeName(&name, 48_000, 2);
+    try testing.expectEqualStrings("48000 Hz stereo", name[0..15]);
+    try testing.expectEqual(@as(u8, 0), name[15]);
+    modeName(&name, 8_000, 1);
+    try testing.expectEqualStrings("8000 Hz mono", name[0..12]);
+    try testing.expectEqual(@as(u8, 0), name[12]);
+    var short: [8]u8 = undefined;
+    modeName(&short, 44_100, 2);
+    try testing.expectEqualStrings("44100 H", short[0..7]);
+    try testing.expectEqual(@as(u8, 0), short[7]);
+}
+
+test "a microphone's packets into a buffer: mono on both sides, a frame's top 16 bits" {
+    // Two packets of 48 frames, 16-bit mono, 100 bytes of room each.
+    var data: [200]u8 = @splat(0);
+    for (0..96) |k| {
+        const at = (k / 48) * 100 + (k % 48) * 2;
+        const sample: u16 = @intCast(k * 3);
+        data[at] = @truncate(sample);
+        data[at + 1] = @truncate(sample >> 8);
+    }
+    const list = [_]usbhc.UsbIsoPacket{ came(96), came(96) };
+    var samples: [2 * 96 * 2]i16 = @splat(-1);
+    var ring = Ring{ .samples = &samples, .frames = 96, .buffers = 2 };
+    var cursor = Cursor{};
+    const mono = Setting{ .channels = 1, .bytes = 2 };
+    try testing.expect(gather(mono, .{ .packets = &list, .data = &data, .room = 100 }, 48, &cursor, &ring));
+    const got = ring.take().?;
+    try testing.expectEqual(&samples[0], &got[0]);
+    for (0..96) |k| {
+        try testing.expectEqual(@as(i16, @intCast(k * 3)), got[k * 2]);
+        try testing.expectEqual(@as(i16, @intCast(k * 3)), got[k * 2 + 1]);
+    }
+    try testing.expect(ring.take() == null);
+
+    // 24 bits in two channels: the top two bytes of each.
+    const wide = Setting{ .channels = 2, .bytes = 3 };
+    const frame = [_]u8{ 0xAA, 0x34, 0x12, 0x55, 0xFE, 0xFF } ++ @as([94]u8, @splat(0));
+    const one = [_]usbhc.UsbIsoPacket{came(6)};
+    var small: [2 * 2 * 2]i16 = @splat(0);
+    var two = Ring{ .samples = &small, .frames = 1, .buffers = 2 };
+    var at_start = Cursor{};
+    try testing.expect(gather(wide, .{ .packets = &one, .data = &frame, .room = 100 }, 48, &at_start, &two));
+    try testing.expectEqualSlices(i16, &.{ 0x1234, -2 }, two.take().?[0..2]);
+}
+
+test "packets as an asynchronous device sends them, one lost: frames counted as they come, the lost one silence" {
+    // 47, 49 and a lost packet - 48 frames of silence in its place - then
+    // a short last frame that is no whole frame.
+    var data: [400]u8 = @splat(0);
+    var value: u16 = 1;
+    for ([_]usize{ 0, 100 }, [_]usize{ 47, 49 }) |from, count| {
+        for (0..count) |k| {
+            data[from + k * 2] = @truncate(value);
+            data[from + k * 2 + 1] = @truncate(value >> 8);
+            value += 1;
+        }
+    }
+    data[300] = 0x7F;
+    const list = [_]usbhc.UsbIsoPacket{ came(94), came(98), missed, came(1) };
+    var samples: [4 * 200 * 2]i16 = @splat(-1);
+    var ring = Ring{ .samples = &samples, .frames = 200, .buffers = 4 };
+    var cursor = Cursor{};
+    const mono = Setting{ .channels = 1, .bytes = 2 };
+    try testing.expect(gather(mono, .{ .packets = &list, .data = &data, .room = 100 }, lostFrames(48_000, 1), &cursor, &ring));
+    // 47 + 49 + 48 frames in, no buffer full yet.
+    try testing.expectEqual(@as(u32, 144), ring.at);
+    try testing.expect(ring.take() == null);
+    try testing.expectEqual(@as(i16, 96), samples[95 * 2]);
+    try testing.expectEqual(@as(i16, 0), samples[96 * 2]);
+    try testing.expectEqual(@as(i16, 0), samples[143 * 2]);
+    try testing.expectEqual(@as(i16, -1), samples[144 * 2]);
+    // 44.1 kHz loses 44 frames a packet, rounded.
+    try testing.expectEqual(@as(u32, 44), lostFrames(44_100, 1));
+    try testing.expectEqual(@as(u32, 16), lostFrames(16_000, 1));
+}
+
+test "a transfer that would fill a second buffer stops, and goes on where it stopped" {
+    // Three packets of 8 frames into buffers of 8.
+    var data: [3 * 16]u8 = @splat(0);
+    for (0..24) |k| data[k * 2] = @intCast(k + 1);
+    const list = [_]usbhc.UsbIsoPacket{ .{ .length = 16, .actual = 16 }, .{ .length = 16, .actual = 16 }, .{ .length = 16, .actual = 16 } };
+    const transfer = Transfer{ .packets = &list, .data = &data, .room = 16 };
+    var samples: [4 * 8 * 2]i16 = @splat(0);
+    var ring = Ring{ .samples = &samples, .frames = 8, .buffers = 4 };
+    var cursor = Cursor{};
+    const mono = Setting{ .channels = 1, .bytes = 2 };
+    // The first buffer filled, seven frames of the second: the eighth
+    // waits for the first to be handed out.
+    try testing.expect(!gather(mono, transfer, 8, &cursor, &ring));
+    try testing.expectEqual(@as(u32, 1), cursor.packet);
+    try testing.expectEqual(@as(u32, 7), cursor.frame);
+    try testing.expectEqual(@as(i16, 1), ring.take().?[0]);
+    try testing.expect(!gather(mono, transfer, 8, &cursor, &ring));
+    try testing.expectEqual(@as(i16, 9), ring.take().?[0]);
+    try testing.expect(gather(mono, transfer, 8, &cursor, &ring));
+    const third = ring.take().?;
+    try testing.expectEqual(@as(i16, 17), third[0]);
+    try testing.expectEqual(@as(i16, 24), third[14]);
+    // Round the ring: the fourth buffer next, then the first again.
+    try testing.expectEqual(@as(u32, 3), ring.filling);
+}
+
+test "a transfer begun after frames the stream went without: as much silence, none after a start, a second at most" {
+    var cursor = Cursor{};
+    begin(&cursor, 48_000, 3, false);
+    try testing.expect(cursor.begun);
+    try testing.expectEqual(@as(u32, 144), cursor.silence);
+    begin(&cursor, 48_000, 3, true);
+    try testing.expectEqual(@as(u32, 0), cursor.silence);
+    begin(&cursor, 44_100, 5000, false);
+    try testing.expectEqual(@as(u32, 44_100), cursor.silence);
+    // The silence goes in first.
+    var samples: [2 * 4 * 2]i16 = @splat(-1);
+    var ring = Ring{ .samples = &samples, .frames = 4, .buffers = 2 };
+    var gap = Cursor{ .begun = true, .silence = 3 };
+    var data: [16]u8 = @splat(0);
+    data[0] = 5;
+    const list = [_]usbhc.UsbIsoPacket{.{ .length = 16, .actual = 2 }};
+    const mono = Setting{ .channels = 1, .bytes = 2 };
+    try testing.expect(gather(mono, .{ .packets = &list, .data = &data, .room = 16 }, 1, &gap, &ring));
+    try testing.expectEqualSlices(i16, &.{ 0, 0, 0, 0, 0, 0, 5, 5 }, ring.take().?[0..8]);
 }

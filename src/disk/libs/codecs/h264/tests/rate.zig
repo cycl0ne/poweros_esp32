@@ -3,9 +3,11 @@
 //! `rows.h264`'s pictures - forward, back and forward again - each
 //! stream read by videoparse.library and decoded by the module's decoder
 //! as the encoder reconstructed it: an average bit rate met within 5%
-//! with the buffer neither dry nor full, with CAVLC and with CABAC; and a
-//! buffer of a few pictures,
-//! the QP moved from row to row, which never runs dry.
+//! with the buffer neither dry nor full, with CAVLC and with CABAC; a
+//! buffer of a few pictures, the QP moved from row to row, which never
+//! runs dry; and pictures at times of their own - motion, a still
+//! second, two a second - each second of motion near the bit rate, an
+//! IDR picture once two seconds have passed.
 
 const std = @import("std");
 const h264 = @import("h264core");
@@ -88,5 +90,59 @@ test "a buffer of a few pictures, the QP moved row by row: decoded as reconstruc
     var moved: u32 = 0;
     for (coded.pictures) |picture| moved += @intFromBool(picture.mean_qp != @as(f64, @floatFromInt(picture.qp)));
     try testing.expect(moved > 0);
+    try testing.expect(coded.buffer_range[0] >= 0);
+}
+
+test "pictures at times of their own: each second of motion near the bit rate around a still one and sparse ones, an IDR picture once two seconds passed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var real: [24]Frame = undefined;
+    try encode.rowsPictures(rig.vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    // Ten seconds at 25 a second at most: motion for 2 s, a still second,
+    // motion for 3 s, a picture every half second for 2 s, motion to the
+    // end; the clip forward and back, a picture on for each shown.
+    var frames: [10 * per_second]Frame = undefined;
+    var times: [10 * per_second]i64 = undefined;
+    var ticks: [10 * per_second]u32 = undefined;
+    var count: usize = 0;
+    var at: usize = 0;
+    var forward = true;
+    for (0..10 * per_second) |tick_index| {
+        const tick: u32 = @intCast(tick_index);
+        const shown = tick < 50 or (tick >= 75 and tick < 150) or (tick >= 150 and tick < 200 and tick % 12 == 0) or tick >= 200;
+        if (!shown) continue;
+        frames[count] = real[at];
+        times[count] = @as(i64, tick) * (1_000_000 / per_second);
+        ticks[count] = tick;
+        count += 1;
+        if (forward and at + 1 == real.len) forward = false;
+        if (!forward and at == 0) forward = true;
+        at = if (forward) at + 1 else at - 1;
+    }
+    const bit_rate = 120_000;
+    var coded = try encode.codeTimed(frames[0..count], times[0..count], .{ .width = width, .height = height, .gop = 50, .rate_control = .average, .bit_rate = bit_rate, .frame_times = true });
+    defer coded.free();
+    try encode.decodeAll(rig.vpb, &coded, width, height);
+    var seconds: [10]f64 = @splat(0);
+    var last_idr: u32 = 0;
+    for (coded.pictures, ticks[0..count], 0..) |picture, tick, n| {
+        seconds[tick / per_second] += @floatFromInt(picture.bytes * 8 + 40);
+        if (picture.kind == .idr) {
+            if (n != 0) try testing.expect(tick - last_idr >= 50);
+            last_idr = tick;
+        } else {
+            try testing.expect(tick - last_idr < 50);
+        }
+    }
+    // Measured: 125, 109, 0, 134, 113, 131, 14, 32, 120 and 131 kbit.
+    for (seconds, 0..) |bits, second| {
+        switch (second) {
+            2 => try testing.expectEqual(@as(f64, 0), bits),
+            6, 7 => try testing.expect(bits < 0.4 * bit_rate),
+            else => try testing.expect(bits > 0.85 * bit_rate and bits < 1.15 * bit_rate),
+        }
+    }
     try testing.expect(coded.buffer_range[0] >= 0);
 }

@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language malti
+## codeset 106
+; The Recorder's strings in Maltese.
+MSG_WINDOW_TITLE
+Reġistratur
+MSG_WHAT
+_Irreġistra
+MSG_WHAT_DISPLAY
+L-iskrin kollu
+MSG_WHAT_WINDOW
+Tieqa
+MSG_WHAT_PART
+Parti mill-iskrin
+MSG_KIND
+_Tip
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, miċ-ċippa
+MSG_QUALITY
+K_walità
+MSG_FPS
+_Stampi kull sekonda
+MSG_POINTER
+Il-_pointer
+MSG_SOUND
+Dak li _ddoqq il-magna
+MSG_SOUND_AS_PLAYED
+Kif jindaqq, bil-volum u l-ekwalizzatur
+MSG_SOUND_FLAT
+Ċatt, qabel il-volum u l-ekwalizzatur
+MSG_MIC
+Il-_mikrofonu
+MSG_MIC_LEVEL
+_Livell
+MSG_DRAWER
+Issejvja _fi
+MSG_DRAWER_TITLE
+Fejn jiġu ssejvjati r-reġistrazzjonijiet?
+MSG_HOTKEY
+Tasta _rapida
+MSG_RECORD
+Irreġistra
+MSG_STOP
+Waqqaf
+MSG_CX_DESCR
+Jirreġistra l-iskrin, tieqa jew parti minnu
+MSG_READY
+Lest. %s jibda u jwaqqaf reġistrazzjoni.
+MSG_READY_NO_KEY
+Lest.
+MSG_PICK_WINDOW
+Ikklikkja t-tieqa li trid tirreġistra. Esc jikkanċella.
+MSG_PICK_PART
+Iġbed kaxxa fuq dak li trid tirreġistra. Esc jikkanċella.
+MSG_RECORDING
+Qed jirreġistra: %s, %s, %lu stampi kull sekonda
+MSG_FINISHING
+Il-film qed jitlesta...
+MSG_SAVED
+Ġie ssejvjat %s: %s, %s.
+MSG_SAVED_SILENT
+Ġie ssejvjat %s: %s, %s, mingħajr ħoss: ma seta' jinqara l-ebda ħoss.
+MSG_BAD_HOTKEY
+"%s" mhix tasta rapida: tibqa' %s.
+MSG_FAIL_MEMORY
+M'hemmx biżżejjed memorja biex jirreġistra.
+MSG_FAIL_CAPTURE
+L-iskrin ma setax jinqara: %s
+MSG_FAIL_WRITER
+Il-film ma setax isir: %s
+MSG_FAIL_WRITING
+Il-film ma setax jinkiteb: %s
+MSG_FAIL_DISPLAY
+L-iskrin biddel il-mod tiegħu.
+MSG_FAIL_WINDOW
+It-tieqa ingħalqet.
+MSG_FAIL_TIMER
+M'hemmx tajmer biex jirreġistra bih.
+MSG_FAIL_NO_SCREEN
+M'hemmx skrin x'jirreġistra.
+MSG_FILE_WORD
+Reġistrazzjoni
+MSG_MENU_PROJECT
+Proġett
+MSG_MENU_HIDE
+Aħbi
+MSG_MENU_ABOUT
+Dwar...
+MSG_MENU_QUIT
+Oħroġ
+MSG_ABOUT_TITLE
+Dwar ir-Reġistratur
+MSG_ABOUT
+%s\n\nJirreġistra l-iskrin, tieqa jew parti minnu\nbħala film, bil-ħoss li ddoqq il-magna\nu l-mikrofonu.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: ma jistax jiftaħ %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu ma jirreġistrax; %lu.%lu jirreġistra\n
+MSG_NOMEMORY
+%s: m'hemmx memorja\n
+MSG_NOWINDOW
+%s: l-ebda tieqa\n
+MSG_NO_SUCH_WINDOW
+%s: l-ebda tieqa ma jisimha "%s"\n
+MSG_BAD_BOX
+%s: BOX huwa left,top,width,height ġewwa l-iskrin\n
+MSG_BAD_PICK
+%s: PICK huwa WINDOW jew BOX\n
+MSG_BAD_KIND
+%s: KIND huwa MP4, MKV jew WEBM\n
+MSG_BAD_CODEC
+%s: CODEC huwa H264, H265 jew AV1\n
+MSG_BAD_NUMBER
+%s: %s huwa minn %lu sa %lu\n
+MSG_STARTED
+Qed jirreġistra %s, %lu x %lu, ġo %s: Ctrl-C iwaqqaf\n
+MSG_STARTED_WINDOW
+Qed jirreġistra t-tieqa ġo %s: Ctrl-C iwaqqaf\n
+MSG_SAID_DISPLAY
+l-iskrin
+MSG_SAID_WINDOW
+it-tieqa
+MSG_SAID_PART
+parti mill-iskrin
+MSG_SUMMARY
+%s: %lu.%03lu s, %lu stampi, %lu ewlenin, %lu byte\n
+MSG_SUMMARY_SOUND
+Ħoss: %lu frejm, %lu byte; %lu frejm mitlufa, %lu ripetuti biex jibqa' sinkronizzat\n
+MSG_SUMMARY_SILENT
+Ħoss: xejn\n
+MSG_SUMMARY_LATE
+Ħoss: %lu.%03lu s skiet, fejn wasal tard\n
+MSG_SUMMARY_ENCODER
+Ikkodifikat minn %s %lu.%lu; il-%lu qlub okkupati %lu.%lu%%\n
+MSG_FAILED
+%s: %s\n

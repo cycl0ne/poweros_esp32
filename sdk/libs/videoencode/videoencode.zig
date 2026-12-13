@@ -23,13 +23,21 @@
 //! (`VERATE_TABLE`) - for a constant one or for an average bit rate
 //! through a decoder's buffer, by a model of the bits a picture takes:
 //! `coeff[kind] * complexity / step`, the coefficient learned from each
-//! picture coded. See InitRateControl's autodoc.
+//! picture coded. See InitRateControl's autodoc. Pictures that come at
+//! times of their own - a screen recorded only when it changed - are
+//! budgeted by the time since the one before (`VERATEF_TIMES`,
+//! `RateElapsed`).
 //!
 //! **A scene cut** (`SceneCut`, `PictureCut`) is a picture its reference
 //! predicts hardly better than its own areas' means do, and lies further
 //! from than noise would: the encoder codes it as a key picture and
 //! tells the rate control `VERATE_CUT`, which starts the new scene's
-//! inter pictures afresh.
+//! inter pictures afresh. The first of them that takes far more than it
+//! was expected to may be coded again at the quantiser its own bits call
+//! for (`RateAgain`). A cut measure (`VeCutMeasure`, from
+//! `InitCutMeasure`) keeps each picture's brightness reduced to some 480
+//! samples across, so that `MeasureCut` asks PictureCut of it and the
+//! one before: a picture that moves fast is seldom a cut so.
 //!
 //! **The motion search** (`MotionSearch`) finds a block's vector into a
 //! reference picture: whole samples first by SAD, from the starting
@@ -90,6 +98,12 @@ pub const VERATE_CUT: u32 = 2;
 /// Under an average bit rate the QP of a picture moves from row to row
 /// (`RateRow`).
 pub const VERATEF_ROWS: u32 = 1 << 0;
+/// Each picture comes at a time of its own, as a live source sends one
+/// only when something changed: `RateElapsed` says before each but the
+/// first how long after the one before it comes - under an average bit
+/// rate the bits that time brought go into the buffer - and whether a
+/// key picture is due by the time (SINCE 1.4).
+pub const VERATEF_TIMES: u32 = 1 << 1;
 
 /// What a rate control is set up with (`InitRateControl`).
 pub const VeRateSettings = extern struct {
@@ -117,7 +131,8 @@ pub const VeRateSettings = extern struct {
     /// The quantisers an average keeps to, both included.
     least: i32 = 0,
     most: i32 = 51,
-    /// Pictures from one key picture to the next.
+    /// Pictures from one key picture to the next - under
+    /// `VERATEF_TIMES` the time of so many pictures at `rate`.
     gop: u32 = 250,
     /// VERATEF_*.
     flags: u32 = 0,
@@ -129,7 +144,8 @@ pub const VeRateSettings = extern struct {
 /// sets up and the other calls move on.
 pub const VeRateControl = extern struct {
     settings: VeRateSettings,
-    /// The bits of a picture at the bit rate.
+    /// The bits of a picture at the bit rate - under `VERATEF_TIMES` the
+    /// bits the time since the picture before brought, where more.
     picture_bits: f64 align(4),
     /// The buffer's bits when the next picture is due; the least it was
     /// left with after a picture, and the most it would have held had
@@ -162,7 +178,40 @@ pub const VeRateControl = extern struct {
     learned: [2]bool,
     measured_inter: bool,
     have_inter: bool,
+    /// A cut was planned and no inter picture has been coded since: the
+    /// next inter picture is the new scene's first (`RateAgain`).
+    after_cut: bool,
+    /// Under `VERATEF_TIMES` the seconds since the last key picture was
+    /// planned (SINCE 1.4).
+    since_key: f64 align(4) = 0,
 };
+
+// --- scene cuts -------------------------------------------------------------
+
+/// A cut measure's state, the caller's memory: what `InitCutMeasure`
+/// sets up and `MeasureCut` and `KeepCutPicture` move on - each
+/// picture's brightness reduced, and the one before kept as the
+/// reference of the next.
+pub const VeCutMeasure = extern struct {
+    /// A reduced sample is the rounded mean of a square of the picture's
+    /// samples, 2^`shift` across: 0 to 4.
+    shift: u32 = 0,
+    /// The reduced pictures' size, in samples.
+    width: u32 = 0,
+    height: u32 = 0,
+    /// Two reduced pictures, `width` * `height` bytes each, rows `width`
+    /// apart: the caller's memory, as much as `InitCutMeasure` said; null
+    /// where no cut is measured.
+    planes: ?[*]u8 = null,
+    /// Which of the two `MeasureCut` reduced the picture into, 0 or 1.
+    current: u32 = 0,
+    /// Whether the other one holds a picture `KeepCutPicture` kept.
+    kept: bool = false,
+};
+
+/// The least width `InitCutMeasure` reduces a picture to: a wider one is
+/// halved while it stays this wide, 16 times at the most.
+pub const VECUT_WIDTH: u32 = 480;
 
 // --- the motion search ------------------------------------------------------
 

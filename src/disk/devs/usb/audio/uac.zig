@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
-//! usb/uac.device: USB speakers, headsets and sound adapters of the audio
-//! class, as sound outputs - each one a sink of rta.library, which
-//! audio.device plays through as it plays through a board's codec.
+//! usb/uac.device: USB speakers, headsets, microphones and sound adapters
+//! of the audio class, as sound outputs and ways in - each output a sink
+//! of rta.library, which audio.device plays through as it plays through
+//! a board's codec, each way in a source it records from.
 //!
 //! **What it takes** is a streaming interface with a setting it can play
 //! through (`stream.zig`): an isochronous OUT endpoint, linear PCM, one
-//! or two channels of 16, 24 or 32 bits, at 48 kHz. A function with a
-//! microphone as well has that offered as another streaming interface,
-//! which is declined. So is any interface on a bus whose controller has
-//! no isochronous transfers: a packet of silence sent as it is bound
-//! comes back IOERR_NOCMD.
+//! or two channels of 16, 24 or 32 bits, at 48 kHz; or one with a
+//! setting it can record from, an isochronous IN endpoint of the same
+//! PCM, which `microphone.zig` takes. A headset's two streaming
+//! interfaces are an output and a way in. Declined is any interface on a
+//! bus whose controller has no isochronous transfers: a packet sent as it
+//! is bound comes back IOERR_NOCMD. The binding's unit is 0 for an
+//! output, 1 for a way in.
 //!
 //! **A bound output** is a sink of the driver "uac", named as the device
 //! names its product, at the bottom of the board's own outputs; it is
@@ -20,10 +23,14 @@
 //! isochronous transfer of ten packets on a pipe of its own, all sent at
 //! the start: the controller plays them one after the other, and each
 //! one's reply - on a port that raises the playing task's signal - is a
-//! buffer played, filled again and sent again. A buffer with a packet the
-//! controller could not send, or with frames before it that the endpoint
-//! went without - the ring ran dry - is an underrun; the frames before
-//! the first after a start are only the stream starting. Started, the
+//! buffer played, filled again and sent again. The frames the endpoint
+//! went without before a buffer - the ring ran dry - are the time the
+//! speaker played nothing, and are counted in `underruns` as rta.library
+//! counts an output's buffers played again: in whole buffers, the part of
+//! one left carried to the next gap (`countGap`). A packet the controller
+//! could not send took its own time in its buffer and counts nothing, and
+//! the frames before the first after a start are only the stream
+//! starting. Started, the
 //! interface is put in its setting and its rate set where the endpoint
 //! has the control. Stopped, the transfers are taken back and the
 //! interface goes back to its empty setting.
@@ -45,6 +52,7 @@
 //! measured is how far the two clocks drift apart.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sdk = @import("sdk");
 const exec = sdk.exec;
 const usb = sdk.usb;
@@ -61,12 +69,13 @@ const RtaBase = sdk.interface.rta.RtaBase;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 const err = rta.errors;
 const stream = @import("stream.zig");
+const microphone = @import("microphone.zig");
 
 pub const DEVICE_NAME = "uac.device";
-const DRIVER_NAME = "uac";
+pub const DRIVER_NAME = "uac";
 const DEVICE_VERSION = 1;
-const DEVICE_REVISION = 1;
-const BUILD_DATE = "20.10.2026";
+const DEVICE_REVISION = 3;
+const BUILD_DATE = "12.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -84,14 +93,18 @@ const max_frames = rate / 1000 * buffer_ms;
 const max_bytes = max_frames * 2 * 4;
 
 /// The bytes of a name rta.library keeps, with its NUL.
-const name_len = 32;
+pub const name_len = 32;
+
+/// A binding's unit: what it made.
+const speaker_unit = 0;
+pub const microphone_unit = 1;
 
 /// A sink's tag, this driver's own: the output it is.
 const UAC_Speaker = utility.TAG_USER | 0x5541;
 
 /// The device's base: usb.library, rta.library and utility.library, and
 /// the driver it registered.
-const Base = extern struct {
+pub const Base = extern struct {
     dev: exec.Device,
     sys_base: *ExecBase,
     seg_list: ?*anyopaque = null,
@@ -106,7 +119,7 @@ fn baseOf(dev: *exec.Device) *Base {
 }
 
 /// A feature unit's volume, in 1/256 dB, from lowest to highest.
-const Range = struct { min: i16, max: i16 };
+pub const Range = struct { min: i16, max: i16 };
 
 /// The rates a feedback endpoint told while a stream played, in
 /// thousandths of a hertz.
@@ -141,6 +154,9 @@ const Speaker = struct {
     ready: ?u32 = null,
     /// Set until the first transfer after a start has come back.
     first: u8 = 0,
+    /// The frames of the gaps since the start that make no whole buffer
+    /// yet (`countGap`).
+    gap_frames: u32 = 0,
     /// The gain handed over last, and the feature unit's range.
     volume: u32 = rta.sinks.AUDIOGAIN_UNITY,
     range: ?Range = null,
@@ -200,14 +216,22 @@ fn abortIO(_: *exec.Device, _: *exec.IORequest) callconv(.c) i32 {
 
 // --- binding ----------------------------------------------------------------------
 
-/// A control transfer to the speaker's device: whether it was answered.
-fn control(speaker: *Speaker, request_type: u8, request: u8, value: u16, index: u16, data: ?*anyopaque, length: u16) bool {
+/// A control transfer to `device`: whether it was answered.
+pub fn control(base: *Base, device: *usb.USBDevice, request_type: u8, request: u8, value: u16, index: u16, data: ?*anyopaque, length: u16) bool {
     const setup = usb.SetupPacket{ .request_type = request_type, .request = request, .value = value, .index = index, .length = length };
-    return speaker.base.usb_base.?.DoUSBControl(speaker.device, &setup, data, null) == 0;
+    return base.usb_base.?.DoUSBControl(device, &setup, data, null) == 0;
 }
 
-fn setInterface(speaker: *Speaker, alternate: u8) bool {
-    return control(speaker, d.USB_DIR_OUT | d.USB_RECIP_INTERFACE, d.USB_REQ_SET_INTERFACE, alternate, speaker.setting.interface, null, 0);
+/// Streaming interface `interface` put in setting `alternate`.
+pub fn setInterface(base: *Base, device: *usb.USBDevice, interface: u8, alternate: u8) bool {
+    return control(base, device, d.USB_DIR_OUT | d.USB_RECIP_INTERFACE, d.USB_REQ_SET_INTERFACE, alternate, interface, null, 0);
+}
+
+/// The rate set at an endpoint that has the control: three bytes of
+/// hertz.
+pub fn setRate(base: *Base, device: *usb.USBDevice, endpoint: u8, hz: u32) void {
+    var frequency: [3]u8 = .{ @truncate(hz), @truncate(hz >> 8), @truncate(hz >> 16) };
+    _ = control(base, device, d.USB_DIR_OUT | d.USB_TYPE_CLASS | d.USB_RECIP_ENDPOINT, d.UAC_SET_CUR, @as(u16, d.UAC_EP_SAMPLING_FREQ) << 8, endpoint, &frequency, 3);
 }
 
 /// One packet of silence sent on the speaker's setting and waited for:
@@ -216,8 +240,8 @@ fn probe(speaker: *Speaker) bool {
     const sys = speaker.base.sys_base;
     const port = sys.CreateMsgPort() orelse return false;
     defer sys.DeleteMsgPort(port);
-    if (!setInterface(speaker, speaker.setting.alternate)) return false;
-    defer _ = setInterface(speaker, 0);
+    if (!setInterface(speaker.base, speaker.device, speaker.setting.interface, speaker.setting.alternate)) return false;
+    defer _ = setInterface(speaker.base, speaker.device, speaker.setting.interface, 0);
     const io = &speaker.pipes[0].io;
     @memset(speaker.data[0][0..speaker.bytes], 0);
     io.std.req.message.reply_port = port;
@@ -228,18 +252,18 @@ fn probe(speaker: *Speaker) bool {
     return answer != exec.IOERR_NOCMD;
 }
 
-/// The feature unit's volume range, read from its first channel with a
+/// A feature unit's volume range, read from its first channel with a
 /// volume; null for a unit without one, or one that does not say.
-fn readRange(speaker: *Speaker) ?Range {
-    const feature = speaker.feature orelse return null;
+pub fn readRange(base: *Base, device: *usb.USBDevice, unit: ?stream.Feature) ?Range {
+    const feature = unit orelse return null;
     if (feature.volumes == 0) return null;
     const from_unit = d.USB_DIR_IN | d.USB_TYPE_CLASS | d.USB_RECIP_INTERFACE;
     const index = @as(u16, feature.unit) << 8 | feature.interface;
     const value = @as(u16, d.UAC_FU_VOLUME) << 8 | @ctz(feature.volumes);
     var lowest: [2]u8 = .{ 0, 0 };
     var highest: [2]u8 = .{ 0, 0 };
-    if (!control(speaker, from_unit, d.UAC_GET_MIN, value, index, &lowest, 2)) return null;
-    if (!control(speaker, from_unit, d.UAC_GET_MAX, value, index, &highest, 2)) return null;
+    if (!control(base, device, from_unit, d.UAC_GET_MIN, value, index, &lowest, 2)) return null;
+    if (!control(base, device, from_unit, d.UAC_GET_MAX, value, index, &highest, 2)) return null;
     const min: i16 = @bitCast(@as(u16, lowest[0]) | @as(u16, lowest[1]) << 8);
     const max: i16 = @bitCast(@as(u16, highest[0]) | @as(u16, highest[1]) << 8);
     if (min > max) return null;
@@ -257,21 +281,30 @@ fn openFeedback(speaker: *Speaker) void {
     speaker.feedback_packets = @max(buffer_ms / @max(pipe.io.interval, 1), 1);
 }
 
-/// A streaming interface with a setting to play through: its pipes
-/// opened, the controller asked whether it can, and its sink made.
+/// A streaming interface: an output made of one with a setting to play
+/// through, a way in of one with a setting to record from.
 fn bind(base: *Base, binding: *usb.USBBinding) bool {
-    const sys = base.sys_base;
-    const ub = base.usb_base orelse return false;
-    const rb = base.rta_base orelse return false;
+    if (base.usb_base == null or base.rta_base == null) return false;
     const device = binding.device.?;
     const interface = binding.interface.?;
     if (interface.interface_class != d.USB_CLASS_AUDIO or interface.interface_subclass != d.AUDIO_SUBCLASS_STREAMING) return false;
     const config = (device.config orelse return false)[0..device.config_length];
-    const setting = stream.findSetting(config, interface.interface_number, rate) orelse return false;
+    if (stream.findSetting(config, interface.interface_number, rate)) |setting| return bindSpeaker(base, binding, config, setting);
+    return microphone.bind(base, binding, config);
+}
+
+/// A streaming interface with a setting to play through: its pipes
+/// opened, the controller asked whether it can, and its sink made.
+fn bindSpeaker(base: *Base, binding: *usb.USBBinding, config: []const u8, setting: stream.Setting) bool {
+    const sys = base.sys_base;
+    const ub = base.usb_base.?;
+    const rb = base.rta_base.?;
+    const device = binding.device.?;
+    const interface = binding.interface.?;
 
     const memory = sys.AllocMem(@sizeOf(Speaker), exec.MEMF_CLEAR) orelse return false;
     const speaker: *Speaker = @ptrCast(@alignCast(memory));
-    speaker.* = .{ .base = base, .device = device, .setting = setting, .feature = stream.findFeature(config, setting.terminal) };
+    speaker.* = .{ .base = base, .device = device, .setting = setting, .feature = stream.findFeature(config, interface.interface_number, setting.terminal) };
     speaker.port.msg_list.init(.message);
     speaker.packets = @max(buffer_ms / setting.intervalMs(), 1);
     speaker.bytes = speaker.packets * stream.packetBytes(setting, rate);
@@ -287,7 +320,7 @@ fn bind(base: *Base, binding: *usb.USBBinding) bool {
         sys.FreeMem(memory, @sizeOf(Speaker));
         return false;
     }
-    speaker.range = readRange(speaker);
+    speaker.range = readRange(base, device, speaker.feature);
     openFeedback(speaker);
 
     const product = device.product orelse "USB audio";
@@ -306,7 +339,7 @@ fn bind(base: *Base, binding: *usb.USBBinding) bool {
         return false;
     }
     binding.driver_data = speaker;
-    binding.unit = 0;
+    binding.unit = speaker_unit;
     return true;
 }
 
@@ -314,6 +347,7 @@ fn bind(base: *Base, binding: *usb.USBBinding) bool {
 /// whatever plays through it has stopped, which is waited for - its
 /// pipes closed.
 fn unbind(base: *Base, binding: *usb.USBBinding) void {
+    if (binding.unit == microphone_unit) return microphone.unbind(base, binding);
     const sys = base.sys_base;
     const raw = binding.driver_data orelse return;
     const speaker: *Speaker = @ptrCast(@alignCast(raw));
@@ -408,11 +442,11 @@ fn setLevel(speaker: *Speaker) u32 {
         const bit = @as(u32, 1) << channel;
         if (feature.mutes & bit != 0) {
             var mute: [1]u8 = .{@intFromBool(silent)};
-            _ = control(speaker, to_unit, d.UAC_SET_CUR, @as(u16, d.UAC_FU_MUTE) << 8 | channel, index, &mute, 1);
+            _ = control(speaker.base, speaker.device, to_unit, d.UAC_SET_CUR, @as(u16, d.UAC_FU_MUTE) << 8 | channel, index, &mute, 1);
         }
         if (feature.volumes & bit != 0) {
             var value: [2]u8 = .{ @truncate(volume), @truncate(volume >> 8) };
-            _ = control(speaker, to_unit, d.UAC_SET_CUR, @as(u16, d.UAC_FU_VOLUME) << 8 | channel, index, &value, 2);
+            _ = control(speaker.base, speaker.device, to_unit, d.UAC_SET_CUR, @as(u16, d.UAC_FU_VOLUME) << 8 | channel, index, &value, 2);
         }
     }
     return level.rest;
@@ -504,11 +538,8 @@ fn start(sink: *rta.AudioSink, mode: *const rta.AudioMode, task: *exec.Task, sig
     const speaker = speakerOf(sink);
     if (signal_mask == 0) return err.RTAERR_BAD_ARG;
     if (@atomicLoad(u8, &speaker.leaving, .acquire) != 0) return err.RTAERR_NO_OUTPUT;
-    if (!setInterface(speaker, speaker.setting.alternate)) return err.RTAERR_NO_OUTPUT;
-    if (speaker.setting.rate_control) {
-        var frequency: [3]u8 = .{ @truncate(rate), @truncate(rate >> 8), @truncate(rate >> 16) };
-        _ = control(speaker, d.USB_DIR_OUT | d.USB_TYPE_CLASS | d.USB_RECIP_ENDPOINT, d.UAC_SET_CUR, @as(u16, d.UAC_EP_SAMPLING_FREQ) << 8, speaker.setting.endpoint, &frequency, 3);
-    }
+    if (!setInterface(speaker.base, speaker.device, speaker.setting.interface, speaker.setting.alternate)) return err.RTAERR_NO_OUTPUT;
+    if (speaker.setting.rate_control) setRate(speaker.base, speaker.device, speaker.setting.endpoint, rate);
     _ = setLevel(speaker);
     speaker.port.sig_bit = @intCast(@ctz(signal_mask));
     speaker.port.sig_task = task;
@@ -516,6 +547,7 @@ fn start(sink: *rta.AudioSink, mode: *const rta.AudioMode, task: *exec.Task, sig
     speaker.in_flight = 0;
     speaker.ready = null;
     speaker.first = 1;
+    speaker.gap_frames = 0;
     speaker.measure = .{};
     var n: u32 = 0;
     while (n < ring) : (n += 1) {
@@ -548,7 +580,7 @@ fn stop(sink: *rta.AudioSink) callconv(.c) void {
     speaker.port.flags = exec.PA_IGNORE;
     speaker.in_flight = 0;
     speaker.ready = null;
-    if (@atomicLoad(u8, &speaker.leaving, .acquire) == 0) _ = setInterface(speaker, 0);
+    if (@atomicLoad(u8, &speaker.leaving, .acquire) == 0) _ = setInterface(speaker.base, speaker.device, speaker.setting.interface, 0);
 }
 
 /// The buffer of a transfer that has come back; none from one taken
@@ -575,11 +607,24 @@ fn buffer(sink: *rta.AudioSink) callconv(.c) ?[*]i16 {
         if (@atomicLoad(u8, &speaker.leaving, .acquire) != 0) continue;
         const first = speaker.first != 0;
         speaker.first = 0;
-        if (io.iso_lost != 0 or (io.iso_gap != 0 and !first)) sink.underruns +%= 1;
+        if (!first) countGap(&speaker.gap_frames, sink, io.iso_gap);
         speaker.ready = n;
         return &speaker.frames;
     }
     return null;
+}
+
+/// The frames the endpoint went without before a buffer - `gap` USB
+/// frames of a millisecond - counted in the sink's `underruns` in whole
+/// buffers, as rta.library counts an output's buffers played again: the
+/// time the speaker played nothing, which a reader of the mix hears as
+/// silence. What makes no whole buffer is kept in `carried` and added to
+/// the next gap, so the count keeps up with the time over any run.
+pub fn countGap(carried: *u32, sink: *rta.AudioSink, gap: u16) void {
+    if (gap == 0 or sink.buffer_frames == 0) return;
+    const owed = carried.* + @as(u32, gap) * (rate / 1000);
+    sink.underruns +%= owed / sink.buffer_frames;
+    carried.* = owed % sink.buffer_frames;
 }
 
 /// The buffer as the setting's samples, sent again.
@@ -602,7 +647,7 @@ const ops = rta.AudioSinkOps{
     .control = &controlSink,
 };
 
-const driver_ops = rta.RtaDriverOps{ .create_sink = &createSink };
+const driver_ops = rta.RtaDriverOps{ .create_sink = &createSink, .create_source = &microphone.createSource };
 
 // --- the start --------------------------------------------------------------------
 
@@ -622,8 +667,9 @@ fn init(dev: *exec.Device, seg_list: ?*anyopaque, sys: *ExecBase) callconv(.c) ?
         .version = DEVICE_VERSION,
         .revision = DEVICE_REVISION,
         .id_string = DEVICE_VERSION_STRING[1..],
-        .type = rta.sinks.RTADT_SINK,
+        .type = rta.sinks.RTADT_SINK | rta.sinks.RTADT_SOURCE,
         .ops = &driver_ops,
+        // A sink's instance holds its Speaker, a source's its Microphone.
         .instance_size = @sizeOf(*Speaker),
     };
     if (!rb.AddRtaDriver(&base.driver)) return null;
@@ -650,7 +696,7 @@ const init_table = exec.InitTable{
 
 const speaks = [_]u32{ devices.DEVIF_USBCLASS, 0 };
 
-/// What it drives: the audio class's streaming interfaces.
+/// What it drives: the audio class's streaming interfaces, both ways.
 const matches = [_]usbclass.USBMatch{
     .{
         .fields = usbclass.USBMATCH_CLASS | usbclass.USBMATCH_SUBCLASS,
@@ -679,11 +725,22 @@ export const uac_device_tag: usbclass.ResidentUSBClass linksection(".resident") 
 };
 
 /// A device is not a command.
-export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
+fn programEntry(sys: *ExecBase, args: [*]const u8, len: usize) callconv(.c) i32 {
     _ = args;
     _ = len;
     sdk.exec.kprintf(sys, "%s is a device, not a command\n", .{DEVICE_NAME});
     return 20;
 }
 
-export const version_tag: [DEVICE_VERSION_STRING.len:0]u8 linksection(".version") = DEVICE_VERSION_STRING.*;
+/// The "$VER:" string, which `Version <file>` looks for.
+const version_tag: [DEVICE_VERSION_STRING.len:0]u8 linksection(".version") = DEVICE_VERSION_STRING.*;
+
+// The file's entry and its version string, under the names the loader and
+// `Version` look for; the host tests build this file beside the handlers,
+// whose names are the same, so there they are left out.
+comptime {
+    if (!builtin.is_test) {
+        @export(&programEntry, .{ .name = "_program_entry" });
+        @export(&version_tag, .{ .name = "version_tag" });
+    }
+}

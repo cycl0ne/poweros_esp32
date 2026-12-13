@@ -2,6 +2,7 @@ TABLE OF CONTENTS
 
 amdgpu.resource/AddGPUIntServer
 amdgpu.resource/AllocGPUMemory
+amdgpu.resource/AvailGPUMemory
 amdgpu.resource/FindGPUBlock
 amdgpu.resource/FindGPUKernel
 amdgpu.resource/FreeGPUCode
@@ -154,6 +155,59 @@ amdgpu.resource/WaitGPUDMA
 	    var ring: amdgpu.GPUMemory = .{};
 	    if (!ab.AllocGPUMemory(4096, 4096, &ring)) return error.NoMemory;
 	    defer ab.FreeGPUMemory(&ring);
+amdgpu.resource/AvailGPUMemory                  amdgpu.resource/AvailGPUMemory
+
+   NAME
+	AvailGPUMemory -- How much of the device's own memory AllocGPUMemory has to hand out.
+
+   SYNOPSIS
+	    fn AvailGPUMemory(ab: *AMDGPUBase, flags: u32) u64
+
+   SINCE
+	1.28. LVO -116.
+
+   INPUTS
+	- `flags` - 0 for the bytes free in all, `GPUAVAIL_LARGEST` for the
+	  largest piece free, `GPUAVAIL_TOTAL` for the part of the device's
+	  memory the resource hands out, free or not.
+
+   RESULT
+	The bytes, in whole pages; 0 on a machine without the device, or
+	where the device's memory is too small to hand any out - and, but
+	for `GPUAVAIL_TOTAL`, where the resource holds as many pieces as it
+	keeps, so that nothing more is handed out.
+
+   BEHAVIOR
+	The free bytes are the gaps between the pieces handed out - of the
+	part between the kept bottom and top 64 MiB, as AllocGPUMemory hands
+	them out. A piece of `GPUAVAIL_LARGEST` bytes or less, or several
+	whose pages add up to it, are handed out by the AllocGPUMemory calls
+	that follow while nothing else is, each on a page: they all fit in
+	the largest gap, one after the other. With both flags,
+	`GPUAVAIL_TOTAL` is answered.
+
+   CONTEXT
+	- Waits: for another task handing out or giving back.
+	- Interrupts: no.
+	- Locks: takes the resource's memory lock.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing.
+
+   NOTES
+	What is free may be handed out to another task the moment after:
+	the answer is a guide, AllocGPUMemory's the word. The resource holds
+	64 pieces at most.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`AllocGPUMemory`, `FreeGPUMemory`, `GetGPUInfo`
+
+   EXAMPLES
+	    if (ab.AvailGPUMemory(amdgpu.GPUAVAIL_LARGEST) < needed) return error.NoRoom;
 amdgpu.resource/FindGPUBlock                      amdgpu.resource/FindGPUBlock
 
    NAME

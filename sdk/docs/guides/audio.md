@@ -9,12 +9,14 @@ the sound goes into nothing in time. A
 program opens a **stream**, says what its samples are, and writes buffers
 to it; the device mixes every stream into the output. Unit 1 is the way
 the other round: the **recording**, read from the codec's microphone
-input in the form the program asks for.
+input or a USB microphone in the form the program asks for; unit 2
+reads the **mix** back, what the output is handed.
 
 This guide is a stream first, then writing to it as it plays, what the
-board has, the master volume, an output's equalizer, sound decoded from a file
-and coded into AAC (audiocodec.library), the outputs and ways in
-underneath (rta.library), and recording.
+board has, the master volume, an output's equalizer, sound decoded from a file,
+coded into AAC and converted from one rate to another (audiocodec.library),
+the outputs and ways in underneath (rta.library), and recording - from
+the way in, and the mix read back.
 
 ## A stream
 
@@ -154,7 +156,11 @@ at now.
 
 A stream at another rate is converted by following the line between
 its frames, to a 32768th of the way from one to the next, and rounded
-to the nearest sample. Every sample is worked on at 16 bits: a 32-bit
+to the nearest sample. Its place moves by exactly its rate against the
+output's, what the steps leave over carried from frame to frame: a song
+at 44.1 kHz on an output at 48 kHz plays an hour of its frames in an
+hour, and a recording at another rate than what it hears keeps its
+rate the same way. Every sample is worked on at 16 bits: a 32-bit
 one is rounded to the nearest 16-bit one, and every gain - a stream's
 volume and pan, the master - is rounded the same way, so no stream is
 pulled down by a fraction of a step.
@@ -208,7 +214,11 @@ through the preferred output, or the first on the list that starts
 without it, every stream going on where it was. With none left, writes and
 triggers are answered `AUDIOERR_NOOUTPUT` until one comes, and the
 next write plays through it; a machine whose only outputs come over
-USB starts that way.
+USB starts that way. The writes held when the last went are not
+answered: while the device is open it looks for an output every half
+second, and plays them on through the first that comes onto the list
+and starts - a song goes on where it stopped when its USB speaker is
+plugged back in.
 
 The preferred output coming - headphones plugged in, the USB speaker
 the machine was told to prefer at boot - takes the sound over within
@@ -556,7 +566,10 @@ Decoding an MP3 takes about a tenth of a core at 44.1 kHz in stereo. A
 FLAC stream holds a block of samples for each channel, 32 KiB for the
 usual 4096 in stereo; an Ogg Vorbis one its codebooks and tables, about
 250 KiB. A FLAC frame whose CRC is wrong plays as silence; an Ogg page
-whose CRC is wrong is passed over.
+whose CRC is wrong is passed over. The pages' CRCs are summed by
+compression.library's `Crc32Ogg`, which audiocodec.library opens with
+its other libraries (1.22): on a disk without compression.library 1.3
+the library works all the same, and an Ogg file is ACERR_UNSUPPORTED.
 
 ### AAC and MP4
 
@@ -575,7 +588,12 @@ many frames the encoder put before the sound and how long it is, so the
 length is exact, the priming is left out, and `SeekAudio` lands on the
 very frame: the packet before it is decoded only to fill the overlap.
 The tags - iTunes's items - the cover and the chapters come from
-media.library and are the stream's like any others.
+media.library and are the stream's like any others. `ACA_Container`,
+asked of `GetAudioStreamAttrs` (1.22), says which kind of file the
+sound is a track of - `MEDIA_MP4`, `MEDIA_MKV` for Matroska and WebM -
+or `MEDIA_UNKNOWN` for sound in frames or pages of its own, so a
+program can say AAC in an MP4 apart from ADTS, Opus in Matroska apart
+from an Ogg file.
 
 ### Matroska
 
@@ -590,7 +608,8 @@ ACERR_UNSUPPORTED, as is a DTS track with no core. A read function reads it fron
 seek. Matroska keeps its times in milliseconds, so: the first packet
 says where the sound begins and each after it begins where the one
 before ends; the priming its `CodecDelay` gives is left out; the length
-is the segment's, to the millisecond (a FLAC's STREAMINFO is exact); and
+is the segment's less the priming, to the millisecond (a FLAC's
+STREAMINFO is exact), and so is the file's (mkv.container 1.8); and
 a seek lands within a millisecond of the frame - FFmpeg's Vorbis up to
 three early, as its times run half a short block late. An MP3 in
 Matroska has no Info frame, so its encoder's delay plays, as it does
@@ -762,7 +781,10 @@ leaves all of this to datatypes.library: a sound file is a
 (the [datatypes guide](datatypes.md#sounds)).
 
 `C:Play FILE` plays a file this way, with `VOLUME` and `START` (seconds
-in), a chained file song after song; Ctrl-C stops it. A FILE that is an
+in), a chained file song after song; Ctrl-C stops it. It first says
+what it plays: the names, the codec and the file it is a track of
+(`ACA_Container`) - Ogg Opus, or Opus in a Matroska file -, the rate,
+the channels, the bit rate and the length. A FILE that is an
 `http://` or `https://` address is a station - MP3 or Ogg Vorbis, read
 on a process of its own into a ring and decoded from it through
 `ACA_ReadFunc`, a few seconds behind - and Play prints its name and each
@@ -800,18 +822,22 @@ S:Startup-Sequence starts, sends it play, pause, stop, previous, next,
 rewind and fast forward from whatever window is active, and turns the
 volume and mute of the output played through itself.
 
-## Encoding: sound into AAC
+## Encoding: sound into AAC and Opus
 
 audiocodec.library codes sound too (1.18): 16-bit samples in, packets
 out, each as media.library's `WriteMediaPacket` takes it - so a program
-that records, or converts a file, writes an `.m4a` or a film's sound
-track with the two libraries; videocodec.library's writer does the same
-for the sound of a film it encodes (`WriteVideoSound`,
-[Video](video.md#with-sound)). The kind is AAC-LC, coded by
-`aac.acodec` (1.1) beside its decoder, in one or two channels at any of
-AAC's rates from 7350 to 96000 Hz. Which kinds this machine can code is
-`ACA_Encoders`, asked of `GetAudioStreamAttrs` with no stream; a module
-says in its tag what it encodes, as it says what it decodes.
+that records, or converts a file, writes an `.m4a`, an `.opus` file
+([below](#into-an-ogg-opus-file)) or a film's sound track with the two
+libraries; videocodec.library's writer does the same for the sound of a
+film it encodes (`WriteVideoSound`, [Video](video.md#with-sound)). The
+kinds are AAC-LC, coded by `aac.acodec` (1.1) beside its decoder, in one
+or two channels at any of AAC's rates from 7350 to 96000 Hz - a sound at
+another rate converted to the nearest of them (1.4) - and Opus (1.20),
+coded by `opus.acodec` (1.3; voice as SILK from 1.4; hybrid, a mode for
+each packet and the analysis of the sound from 1.6) in one or two
+channels at 48 kHz. Which kinds this machine can code is `ACA_Encoders`,
+asked of `GetAudioStreamAttrs` with no stream; a module says in its tag
+what it encodes, as it says what it decodes.
 
 ```zig
 var err: i32 = 0;
@@ -842,17 +868,20 @@ while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK)
 ```
 
 `EncodeAudio` takes samples as `DecodeAudio` hands them out, until it
-holds a packet's 1024 frames; `ReceiveAudioPacket` codes them and hands
-out the packet that is ready, `ACERR_NEED_DATA` when it wants more and
-`ACERR_END` after the last. The end - `EncodeAudio` with null - lets the
-last frames be coded, filled up with silence. The packets begin with
-1024 frames of priming, which the track's `delay` says and a decoder
-makes and leaves out; given the track's `length` as well, an MP4's edit
-holds the sound to the sample, and audiocodec.library's own decoder
-gives back exactly the frames that went in. Each packet's times are
-filled in, the priming's below 0, and the last one's `padding_ns` says
-how much of it is the silence it was filled with - which a Matroska file
-keeps.
+holds a packet's frames - AAC's 1024, Opus's 960 at its 20 ms;
+`ReceiveAudioPacket` codes them and hands out the packet that is ready,
+`ACERR_NEED_DATA` when it wants more and `ACERR_END` after the last.
+The end - `EncodeAudio` with null - lets the last frames be coded,
+filled up with silence. The packets begin with frames of priming - AAC's
+1024, Opus's pre-skip of 312 - which the track's `delay` says and a
+decoder makes and leaves out; given the track's `length` as well, an
+MP4's edit holds the sound to the sample, and audiocodec.library's own
+decoder gives back exactly the frames that went in. Each packet's times
+are filled in, the priming's below 0, and the last one's `padding_ns`
+says how much of it is the silence it was filled with - which a
+Matroska file keeps.
+
+### AAC
 
 The encoder looks at what it codes. Each frame is windowed and
 transformed as a decoder undoes it; a frame where an attack comes is
@@ -872,10 +901,315 @@ decoder's buffer holds, and the bits a frame cannot use are padded, so
 a file comes out at its bit rate. A packet holds at most 6144 bits a
 channel, as every decoder's buffer takes.
 
+A sound at a rate AAC has no tables for is coded at the nearest rate
+it has - the higher of two as near, so 192 kHz at 96 and 12345 Hz at
+12 kHz - converted to it on its way in by the library's resampler at
+`ACRS_GOOD`, as Opus's is to 48 kHz ([Converting
+rates](#converting-rates)); what the encoder says - its rate, the
+priming, the packets' times - is at the rate it codes.
+
 An encoder takes about 140 KiB; one core of a current desktop machine
 codes stereo at 48 kHz about 150 times as fast as it plays. `C:test/AacEnc FROM TO
 BITRATE` codes any file the library decodes into an MP4, or a Matroska
-file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went.
+file by TO's name (`.mka`, `.mkv`) or `KIND`, and says how fast it went;
+`CODEC OPUS` codes it into Opus.
+
+### Opus
+
+An Opus encoder is asked for with `ACODEC_OPUS`. It codes at 48 kHz,
+which is the rate it is opened at when `ACA_Rate` is not given; a sound
+at another rate is converted to it on its way in (audiocodec.library
+1.21), by the library's resampler at `ACRS_GOOD` ([Converting
+rates](#converting-rates)), which moves nothing in time: 44100 frames
+handed in make 48000, and what the encoder says - the frames a packet
+codes, the pre-skip, the packets' times - is at 48 kHz. How it codes
+is asked with tags of its own, each with a default:
+
+```zig
+const encoder = acb.OpenAudioEncoder(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Codec, .data = ac.ACODEC_OPUS },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    .{ .tag = ac.ACA_BitRate, .data = 96000 }, // 0: 48000 a channel and 60 bits a packet
+    .{ .tag = ac.ACA_FrameDuration, .data = 20000 }, // 2500, 5000, 10000, 20000, 40000, 60000 us
+    .{ .tag = ac.ACA_RateControl, .data = ac.ACRATE_VBR }, // ACRATE_CVBR, ACRATE_CBR
+    .{ .tag = ac.ACA_Complexity, .data = 9 }, // 0 to 10; -1 the module's, 9
+    .{ .tag = ac.ACA_Application, .data = ac.ACAPP_AUDIO }, // ACAPP_VOICE, ACAPP_LOWDELAY
+    .{ .tag = ac.ACA_Bandwidth, .data = 0 }, // the highest frequency coded, Hz; 0: as the rate allows
+    .{},
+}, &err) orelse return;
+```
+
+Each packet is coded in one of Opus's three modes, chosen afresh for
+it (1.6). SILK, the speech mode, models how a voice is made, up to
+wideband; CELT, the transform mode, codes what the ear hears of any
+sound, up to fullband; hybrid codes a voice's wideband in SILK and the
+band above it in CELT, both in one packet. Which one a packet gets
+follows the rate and how likely the sound is speech: speech is SILK or
+hybrid up to some 64 kbit/s (44 for two channels), music only below
+some 10 - and everything between by the odds. The band follows the
+rate too: narrowband (4 kHz) below some 9 kbit/s, wideband (8 kHz)
+below 11 to 13.5, superwideband (12 kHz) below 12 to 14, fullband
+(20 kHz) above, the more speech-like the higher; two channels become one
+below 17 to 19 kbit/s. Each choice has a margin, so a rate near it
+does not flip back and forth. From complexity 7 the encoder works out
+the odds by listening (below); below 7,
+`ACAPP_VOICE` counts the sound as speech and `ACAPP_AUDIO` as rather
+not. A packet under 10 ms, and every packet of `ACAPP_LOWDELAY`, is
+CELT, which alone codes so short a frame and looks so little ahead.
+`ACA_Bandwidth` holds the band at or below a frequency - 8000 keeps
+every packet at wideband or narrower - and the encoder chooses below
+it as it would without; CELT has no mediumband, and codes 6 kHz as
+wideband.
+
+CELT, the transform mode: the sound is lifted in the
+highs (pre-emphasis), cut into frames of 2.5 to 20 ms on windows that
+overlap by 2.5 ms, and transformed; a frame where an attack comes is
+coded as short blocks, two to eight, so its noise does not spread in
+front of it. Each band's energy is coded first, coarsely - predicted
+from the frame before and the band below, or from the band below alone,
+whichever is cheaper -
+then finer with the bits the band is given, and the bits left over
+refine it further. The bits each band gets follow from the frame's size
+by a rule the decoder knows; the encoder moves them with a boost where
+a band stands out from its neighbours and a trim towards the lows or
+the highs, and chooses how finely each band is resolved in time. Each
+band's shape is a vector of pulses (PVQ), spread wider for noise than
+for tones.
+A pitched sound has its period filtered out before it is coded and put
+back after it is decoded, so the bits go to what the pitch does not
+say; a filter that makes the frame larger, or in stereo helps neither
+channel clearly, is not used. A pure tone - a sine, a sweep - is
+recognised as one: a whole number of its cycles is the period filtered,
+it keeps its resolution in time, the band it is in is given more bits,
+and a low one is not taken for an attack. Two channels are coded as
+middle and side, as left and right where they have little in common, and above a band the rate decides as one
+channel, each side at its own energy. Short blocks that come out silent
+are filled with noise at their energy rather than left as holes.
+
+The bit rate is an average. With `ACRATE_VBR` each frame takes the bits
+its sound needs - more at an attack and where bands stand out, less
+where two channels are much alike - and the average is held to the
+rate;
+`ACRATE_CVBR` holds a packet to twice the average, less what the
+packets before it spent above it; `ACRATE_CBR` gives every packet the
+same bytes. At low rates two channels are drawn together before they
+become one. 40 and 60 ms packets are two or three 20 ms frames in one
+packet, which saves a byte or two of each; at a constant rate the
+packet is padded to its size. `ACAPP_VOICE` leaves out what is below
+60 Hz - up to 100 Hz while SILK codes a high voice - and keeps the
+narrower band and one channel up to higher rates;
+`ACAPP_LOWDELAY` looks 2.5 ms ahead in place of 6.5, its pre-skip 120
+frames. The complexity trades time for quality: from 1 attacks are
+found, from 2 each band's resolution in time is chosen, from 3 its
+spreading, from 4 the energies are coded both ways, from 5 the pitch is
+searched for and filtered - a pure tone's at any complexity -, from 7
+the sound is analysed first, from 8 the bands of
+short blocks are measured in a long transform too and the stereo angle
+is chosen by trying it.
+
+SILK, the speech mode, models how a voice is made rather than what its
+spectrum is. The sound is taken down to SILK's own rate - 8, 12 or
+16 kHz - by a resampler of its own and cut into frames of 20 ms (10 in
+packets of 10 ms) of 5 ms subframes. A detector of voice activity says
+how much each frame is worth. The pitch is searched, coarsely at 4 kHz,
+then finer, and its lag and how it moves across the subframes are
+coded; the spectral envelope is a linear predictor of order 10 (16 at
+wideband) found by Burg's method and coded as its line spectral
+frequencies - a vector of a codebook and what each differs from it by -
+the first half of a frame interpolated from the frame before where that
+is cheaper. A voiced frame's period is predicted from the frame before
+by five taps a subframe from a codebook. What is left, the excitation,
+is quantised to pulses by a quantiser that shapes its noise under the
+voice's spectrum and between its harmonics, and weighs the noise
+against the bits it costs, following up to four sequences of choices at
+once and keeping the best (delayed decision). The gains are coded a
+subframe each; where a frame comes out over the bits it may have it is
+coded again, up to six times, with the gains moved. A 40 or 60 ms
+packet is one SILK frame of two or three 20 ms frames. In VBR each
+frame takes the bits that reach an SNR set by its rate - fewer for
+silence and noise between words - and a packet that goes over is made
+up for over the next half second; `ACRATE_CVBR` codes as `ACRATE_VBR`
+does, and `ACRATE_CBR` pads each packet to its size. SILK's redundant
+copies of earlier frames, which serve a decoder that has lost packets,
+are not coded. The complexity sets how finely the pitch is searched
+(most finely from 8), the orders of the noise shaping (12 to 24) and of
+the filter that whitens the voice for the pitch search (6 to 16), how
+many codebook vectors are tried for the spectrum (2 to 16), and how
+many sequences the quantiser follows: one at 0 and 1, two from 2, three
+from 6, four from 8; from 4 the spectrum's halves are interpolated and
+the noise is shaped on a frequency scale warped like the ear's.
+
+Hybrid codes a voice at superwideband or fullband: SILK at 16 kHz
+codes it up to 8 kHz, CELT its bands from 8 kHz up - the 17th on - in
+the same range coder after SILK's part. SILK gets the share of the
+packet's bits a table of rates gives it - most of them at the lowest
+rates, half of what lies above 64 kbit/s a channel - a little more at a
+constant rate and at superwideband, CELT the rest. CELT spends a little
+more where SILK coded a voiced frame with a low offset and less where a
+high one, codes no pitch filter of its own, and fades its highs in by
+its share of the bits, so a hybrid packet that can afford little of
+them sounds like a wideband one rather than a hissy one. Two channels
+are mid and side in SILK and in CELT; their width follows the rate.
+
+When the mode changes, the packet where it does carries a redundant
+CELT frame of 5 ms besides its own, in a coder of its own after the
+rest: the last packet before CELT ends in one, which the decoder fades
+its last 2.5 ms into, and the first packet after CELT begins with one,
+which gives its first 2.5 ms and fades into SILK's over the next. SILK
+after CELT starts over from 10 ms of the sound before, faded in, so it
+has a history; CELT after SILK starts over from 2.5 ms before, with no
+prediction across frames in its first. SILK's rate steps one band at a
+time - narrowband to mediumband to wideband and back - in a pause of the
+speech, or after 5 s without one, each step carried across by a
+redundant frame the same way; its low-pass filter opens over 256 of its
+frames after a step up (5.12 s of 20 ms frames) and closes over 128
+before a step down, so the band widens and narrows without a jump. A redundant frame is small - 24 to 29 bytes at
+20 kbit/s - and CELT, starting over in it, may let a band's energy fall
+by 18 dB or so in it: in a pause, what is left is heard as a soft tick
+some 56 dB below full scale where the step falls. Two channels that
+become one keep two for a packet, the side fading out.
+
+From complexity 7 the encoder listens to the sound before it codes it
+(1.6): the channels mixed into one and taken to 24 kHz, 20 ms at a
+time through an FFT of two windows 10 ms apart, whose phases say how
+tonal each bin is - a steady tone moves its phase by the same step
+from window to window, noise does not. From 18 bands - their energies,
+tonality, steadiness, how loud against their own floor - and the
+cepstrum of the energies, a small network with a memory (a dense layer
+and a gated recurrent one) gives the odds that the frame is music, and
+that it holds sound at all rather than silence or noise. A packet asks
+for the analysis of its own time. The odds of music, averaged over the
+frames heard so far and weighed by how much sound each holds, choose
+the mode; how far they would have to move to change it decides where
+a change falls, at a quiet moment rather than in the middle of a note
+or a word. The highest band that rises above the noise and is not
+masked by those below it holds the band down where the sound has no
+highs. In CELT the analysis gives more bits to a tonal sound and to a
+voice whose pitch moves, fewer to a sound with little activity, and
+boosts a band a louder one would otherwise drown in leak. A frame of
+digital silence keeps what was heard before it. The analysis costs
+some 27 KiB and a tenth of the time CELT takes.
+
+The packets' setup is a `dOps` box - the channels, the pre-skip and the
+rate - as an MP4 keeps it; media.library's Matroska writer makes the
+file's OpusHead of it. ffmpeg decodes what it writes, packet for packet,
+and its decoder's samples are within about a fiftieth of a 16-bit step
+of the library's own, of SILK's within one step. An encoder takes about
+270 KiB - 254 for its state, CELT's 86, SILK's 74 and the analysis's 27
+among it, the rest for a packet's samples and the packet - and,
+converting 44.1 kHz stereo, the resampler's 99 KiB besides. One core
+of a current desktop machine codes music in stereo at 48 kHz some 170
+to 230 times as fast as it plays, and one channel of speech in SILK or
+hybrid some 250 to 290 times as fast at complexity 5 and 140 to 150
+times at 10. `C:test/AacEnc FROM TO BITRATE CODEC OPUS` codes any file
+the library decodes into Opus, in an MP4 or a Matroska file.
+
+### Into an Ogg Opus file
+
+media.library writes an `.opus` file of the packets (1.15): `MDA_Kind`
+`MEDIA_OGG` - the module `ogg.container` - and one track of
+`MCODEC_OPUS`, the encoder's `dOps` as its setup. Its first page holds
+the stream's head (OpusHead) made of the setup - the channels, the
+pre-skip, the rate the sound came at, the channel mapping - and its
+second the tags (OpusTags): who wrote it, "PowerOS media.library", and
+the file's tags as `TITLE`, `ARTIST`, `ALBUM`, `ALBUMARTIST`,
+`COMPOSER`, `GENRE`, `DESCRIPTION`, `DATE`, `TRACKNUMBER` and
+`TRACKTOTAL`. The packets follow, each cut into Ogg's segments of 255
+bytes, a page ending where its 255 segments are full or it holds a
+second of sound; a packet too long for the page goes on on the next.
+Each page says the 48 kHz frames decoded once its last packet is -
+the pre-skip counted in - and carries its CRC, summed by
+compression.library's `Crc32Ogg`: without compression.library 1.3 on
+the disk an Ogg file is not written (MERR_UNSUPPORTED). The stream's
+number is made new for each file. The last page ends the stream and says where
+the sound ends: its packet's padding (`padding_ns`) left out, so a
+reader trims the silence it was filled with. A track's `length`, given,
+holds the end to it.
+
+```zig
+const writer = mb.OpenMediaWriter(&[_]utility.TagItem{
+    .{ .tag = media.MDA_Name, .data = @intFromPtr("RAM:song.opus") },
+    .{ .tag = media.MDA_Kind, .data = media.MEDIA_OGG },
+    .{ .tag = media.MDA_Title, .data = @intFromPtr("Song") },
+    .{},
+}, &err) orelse return;
+// one track of MCODEC_OPUS from the encoder's info, as above
+```
+
+audiocodec.library reads it back to the frame: as many as went in,
+from the first. ffmpeg and libopus play it too. `C:Convert FROM
+RAM:song.opus` makes one of any sound ([From the shell](#from-the-shell)).
+
+## Converting rates
+
+A resampler (audiocodec.library 1.20) takes frames at one rate and
+makes them at another - 44.1 kHz music for an encoder that codes at 48,
+a microphone's 48 kHz for one that codes speech at 16 - any rate from
+1000 to 768000 Hz into any other, 1 to 8 channels, in 16-bit, 32-bit or
+float samples, the form in and the form out each its own. The mixer and
+the recording unit draw a line between two frames, which is fine to
+listen to but lets what lies above the lower rate's half fold back into
+the sound, where an encoder spends bits on it; the resampler filters it
+out first. An encoder that codes at a rate of its own - Opus at 48 kHz -
+has one put in front of it by `OpenAudioEncoder` (1.21): a program
+hands it the sound at the rate it has.
+
+```zig
+var err: i32 = 0;
+const resampler = acb.OpenResampler(&[_]utility.TagItem{
+    .{ .tag = ac.ACA_Rate, .data = 44100 },
+    .{ .tag = ac.ACA_ToRate, .data = 48000 },
+    .{ .tag = ac.ACA_Channels, .data = 2 },
+    // ACA_Form, ACA_ToForm: ACFORM_S16 unless given; ACA_Quality: ACRS_GOOD
+    .{},
+}, &err) orelse return;
+defer acb.CloseResampler(resampler);
+var out: [2 * 4096]i16 = undefined;
+var at: u32 = 0;
+while (at < count) {
+    var frames: u32 = count - at; // in: how many; out: how many were taken
+    const made = acb.Resample(resampler, &samples[at * 2], &frames, &out, out.len / 2);
+    at += frames;
+    use(out[0 .. made * 2]);
+}
+while (true) { // the end: the last frames, weighed against silence after them
+    var frames: u32 = 0;
+    const made = acb.Resample(resampler, null, &frames, &out, out.len / 2);
+    if (made == 0) break;
+    use(out[0 .. made * 2]);
+}
+```
+
+Each frame out is made by a low-pass filter over the frames in around
+its moment - a sinc under a Kaiser window, its weights computed when the
+resampler is opened - and the filter is as long before the moment as
+after it, so nothing moves in time: frame 0 out is frame 0 in, `rate`
+frames in make `to_rate` out (rounded up), and an encoder adds nothing
+to its priming for the conversion. What it does hold back is its
+latency (`GetResamplerInfo`): a frame out is made once the frames after
+its moment that it weighs have come, so the frames out lag behind the
+frames in by half the filter - 72 frames, 1.6 ms, at 44.1 into 48 kHz.
+The end lets those last frames out; after it the resampler starts a new
+sound. The frames out are the same to the bit however the sound is
+handed in, a frame a call or all of it at once.
+
+The quality (`ACA_Quality`) says how flat the passband is, as a share of
+the lower rate's half, and how far down everything is from that half on
+- so that going down nothing folds back into the band, and going up no
+image of the sound is left above it:
+
+| Quality | Flat to | Within | From the half on | 44.1 into 48 kHz, stereo |
+|---|---|---|---|---|
+| `ACRS_FAST` | 0.80 | 0.003 dB | 70 dB down | 0.85 ms a second, 20 KiB |
+| `ACRS_GOOD` | 0.90 | 0.0001 dB | 100 dB down | 1.07 ms a second, 99 KiB |
+| `ACRS_BEST` | 0.95 | 0.0001 dB | 120 dB down | 2.01 ms a second, 220 KiB |
+
+The times are one core of a Ryzen 9 9950X; at `ACRS_GOOD` a full-scale
+tone between 22050 and 24000 Hz, in floats, taken from 48 kHz down to
+44.1 comes out in 16 bits as silence, and a sweep taken from 44.1 to
+48 kHz is the same sweep at 48 kHz to within -123 dB. A tone in 16 bits
+brings the noise of its own rounding, spread over the whole band, and
+what of it lies in the passband is kept.
 
 ## Keeping a picture in step
 
@@ -908,7 +1242,7 @@ its outputs - sinks - at its own cold start, one for each part it can
 drive: from the parts the board's system list names
 (expansion.library's `FindBoardPart`), or, for a part on a bus that says
 what is on it, from the bus - `hda` finds its controllers on PCI by their
-class and reads each codec for the ways out it has. audio.device takes the first sink on the list when it
+class and reads each codec for the ways out and in it has. audio.device takes the first sink on the list when it
 is first opened and starts it; it reads only the sink's mode - its rate,
 whether one side or two is heard, which half of a frame is which - and
 its ring of buffers. No name of a part or a chip is in the device.
@@ -919,10 +1253,10 @@ its ring of buffers. No name of a part or a chip is in the device.
 | `es8311` | sink, source | the ES8311 codec, set up over i2c.device, on a line of its own; its amplifier's enable pad; where the board wires its data out, its microphone input as a source on the same line |
 | `i2samp` | sink | an amplifier that takes I2S itself - the CrowPanel's pair, one part with two sides - on a line of its own |
 | `hdmi` | sink | the VisionFive 2's HDMI port: the JH7110's I2STX0 into the HDMI transmitter, a line inside the chip that the sink drives itself, fed by a channel of the DesignWare DMA controller that dma.resource hands out; 48000 Hz stereo, once the display is up - the transmitter's side of the sound is asked of the display's board (rtg.library's `SetBoardAudio`). On the Compute Modules 5 and 4 it is the first HDMI port's: IEC 958 subframes into the HDMI controller's MAI, fed by one of the chip's 40-bit DMA channels, 48000 Hz stereo; the controller's side - the MAI set up for the stream, the audio packets and their infoframe, N and CTS - asked of the display's board the same way, which on the Compute Module 4 measures the pixel clock the firmware set from the frames it counts |
-| `hda` | sink | a machine's high definition audio controllers, found on PCI by their class: each codec read for its converters, its pins and what is between them, and a sink for every pin that leaves the chip - named and ordered by what the pin is for, so the speakers come before a jack and a jack before a display link; a jack that can tell whether anything is plugged into it is asked as its sink is made, and one with nothing in it comes after the display links. The stream is the controller's own ring of buffers with an interrupt at the end of each; the volume is the output's own amplifier, as far as its steps reach. A display link is asked what is at the far end of it - the monitor's name, the channels and rates it takes - and told what is coming: its converter switched on as a digital one, which passes nothing until it is, which channel each of the link's slots carries, and the packet a link carries that in. The codec in front of an AMD display engine is asked and told the same through that vendor's own verbs - what the display engine was told of the monitor read a field at a time (its speakers, its uncompressed sound, its name), every slot that carries a channel switched on, one at a time on the codecs that take them so, and the speakers the packet names - and the engine builds the packet itself. A socket with nothing in it says there is no output, so the machine plays through the next one instead. A display link is listed only while something is at its far end: the driver looks at every link every two seconds, takes a link's sink off once nothing is there - a program playing through it is stopped - and makes it again, under the same name, when a monitor comes back. What such a pin answers is not the codec's to say but the display engine's: on a machine running on the picture its firmware lit, nothing has switched that link's audio side on, and the pin rightly answers that there is nothing at the far end. The display driver is what switches it on - `rtg_driver/amdboard/sound.zig` does it each time a board is put in a mode, telling the engine what the monitor's EDID says it plays, on the endpoint of its link's own number where no other board's link carries that one, so that each of the display's monitors is a sink of its own |
+| `hda` | sink, source | a machine's high definition audio controllers, found on PCI by their class: each codec read for its converters, its pins and what is between them, a source for every way in (Recording, below), and a sink for every pin that leaves the chip - named and ordered by what the pin is for, so the speakers come before a jack and a jack before a display link; a jack that can tell whether anything is plugged into it is asked as its sink is made, and one with nothing in it comes after the display links. The stream is the controller's own ring of buffers with an interrupt at the end of each; the volume is the output's own amplifier, as far as its steps reach. A display link is asked what is at the far end of it - the monitor's name, the channels and rates it takes - and told what is coming: its converter switched on as a digital one, which passes nothing until it is, which channel each of the link's slots carries, and the packet a link carries that in. The codec in front of an AMD display engine is asked and told the same through that vendor's own verbs - what the display engine was told of the monitor read a field at a time (its speakers, its uncompressed sound, its name), every slot that carries a channel switched on, one at a time on the codecs that take them so, and the speakers the packet names - and the engine builds the packet itself. A socket with nothing in it says there is no output, so the machine plays through the next one instead. A display link is listed only while something is at its far end: the driver looks at every link every two seconds, takes a link's sink off once nothing is there - a program playing through it is stopped - and makes it again, under the same name, when a monitor comes back. What such a pin answers is not the codec's to say but the display engine's: on a machine running on the picture its firmware lit, nothing has switched that link's audio side on, and the pin rightly answers that there is nothing at the far end. The display driver is what switches it on - `rtg_driver/amdboard/sound.zig` does it each time a board is put in a mode, telling the engine what the monitor's EDID says it plays, on the endpoint of its link's own number where no other board's link carries that one, so that each of the display's monitors is a sink of its own |
 | `null` | sink, source | a stream into nothing, kept in time by timer.device's E-clock: the emulators' output, at the bottom of the list; and a source that hears what it played, two buffers late |
 | `file` | sink | a WAV file, written in time as a speaker would play it; none until a program makes one (below) |
-| `uac` | sink | a USB speaker, headset or sound adapter of the audio class, made as it is plugged in and deleted as it goes (`DEVS:usb/uac.device`) |
+| `uac` | sink, source | a USB speaker, headset, microphone or sound adapter of the audio class - a sink for each way out, a source for each way in, a webcam's microphone among them - made as it is plugged in and deleted as it goes (`DEVS:usb/uac.device`) |
 | `btaudio` | sink | a Bluetooth headphone or speaker, made as its stream opens and deleted as it closes (`DEVS:bluetooth/btaudio.device`) |
 
 A sink for a part on I2S is made over a line (`RTAA_Transport`): the
@@ -961,7 +1295,11 @@ A sink deleted while it plays is taken off the list at once and marked
 `AUDIOSF_GONE`, and the task playing through it is signalled with the
 mask it started it with; it is freed when that task stops it. A driver
 whose part goes - a USB speaker pulled out - deletes its sink and waits
-for its `destroy`.
+for its `destroy`. A source goes the same way (since rta.library 1.6):
+deleted while something records from it, it is taken off the list at
+once and marked `AUDIOSRCF_GONE`, the task recording from it is
+signalled with the mask it started it with, and it is freed when that
+task stops it - a USB microphone pulled out mid-recording.
 
 ### Into a file
 
@@ -993,7 +1331,7 @@ written by a process of the sink's own, so the task that plays never
 waits on a disk; a buffer the disk is too slow for is lost, and the
 count is in the console's log as the file is closed.
 
-### USB speakers and headsets
+### USB speakers, headsets and microphones
 
 `DEVS:usb/uac.device` drives the USB audio class: a streaming interface
 with an isochronous OUT endpoint, linear PCM, one or two channels of 16,
@@ -1001,9 +1339,12 @@ with an isochronous OUT endpoint, linear PCM, one or two channels of 16,
 product, at the bottom of the board's own outputs. Started, its
 interface is put in its setting and its rate set where the endpoint has
 the control; then three buffers of ten milliseconds go round as
-isochronous transfers. A buffer with a packet the controller could not
-send, or with frames before it that went without - the ring ran dry -
-counts in `underruns`. It needs a controller with isochronous transfers -
+isochronous transfers. The frames the endpoint went without before a
+buffer - the ring ran dry - count in `underruns` in whole buffers, the
+rest carried to the next gap: the time the speaker played nothing, as
+an output's buffers played again are counted. A packet the controller
+could not send took its own buffer's time and counts nothing. It needs
+a controller with isochronous transfers -
 xhci.device - and declines a device on any other.
 
 Its volume is the feature unit's: `AUDIOCTRL_VOLUME` sets every channel
@@ -1015,6 +1356,30 @@ A device on its own clock - an asynchronous endpoint with a feedback
 endpoint - has the rate it tells measured while it plays: at the stop
 the debug output has its average and how far it is from 48 kHz, in
 parts a million. The stream is not paced by it.
+
+A streaming interface with an isochronous IN endpoint of the same PCM is
+a **way in**: a headset's microphone beside its speaker, a webcam's, one
+on its own. Each is a source named as the device names its product, at
+priority 35 - before the board's own ways in and a machine's microphones
+and line in (30 and below), so the microphone plugged in is the one
+recorded from. Its modes are the rates it offers - each
+one its settings list, or of a range the usual rates within it, from 8
+to 96 kHz - 48 kHz first and the default, then the others from the
+highest down; it runs at the rate it is started in, and the device
+converts from that. Started, the interface is put in that mode's
+setting, its rate set where the endpoint has the control, its feature
+unit unmuted and set to 0 dB within the unit's range, and four
+isochronous transfers of ten milliseconds go round. A device's packets
+are taken as they come - an asynchronous one sends a frame more or less
+now and then, a rate of no whole frames a millisecond 44 and 45 at a
+time - and only whole frames of them, each sample's top 16 bits, into
+the source's ring of four buffers of 480 frames. A packet the controller
+lost is a packet's frames of silence, and the frames the endpoint went
+without before a transfer as many again, so the recording keeps its
+time; each such transfer counts in `overruns`. An endpoint that sends
+more often than every millisecond is not taken. Pulled out while it
+records, its source is deleted, and the reads waiting come back
+`AUDIOERR_NOINPUT` with what they hold.
 
 ### Bluetooth headphones and speakers
 
@@ -1049,6 +1414,17 @@ that hears one side (`AUDIOSIDES_MONO`) has it in the first half of each
 frame. A source's number is worked out as a sink's, so a codec's way in
 and its way out have the same one.
 
+A part that can tell what is plugged into it moves its source as a plug
+goes in and comes out (since rta.library 1.7): `SetSourcePri` gives the
+source another priority, and with it its place on the list - before the
+sources of a lower one, after those of the same - and answers the one
+it had; `SetSourcePlugged` says whether anything is in the jack,
+`AUDIOSRCF_UNPLUGGED` set when nothing is. A source with nothing plugged
+in can still be started, and records silence. Neither tells a task that
+records from the source: it goes on recording from it until it stops
+it, and the first source on the list is the one the next recording
+takes.
+
 A line carries both ways at once - `StartAudioTransportInput` and
 `AudioTransportInput` beside the output's calls - at one rate: the way
 started second has to be started at the rate the first runs at, or is
@@ -1057,9 +1433,11 @@ refused `RTAERR_BAD_MODE`. A line with no data-in pad has no way in
 
 ## Recording
 
-Unit 1 records: what the first way in on rta.library's list hears - the
-ES8311's microphone input, or in QEMU the null source, which hears what
-was played. One program records at a time; a second open is refused
+Unit 1 records: what the first way in on rta.library's list hears - a
+USB microphone while one is plugged in, the ES8311's microphone input, a
+machine's microphone or line in on its high definition audio codec, or
+in QEMU the null source, which hears what was played. One program
+records at a time; a second open is refused
 `AUDIOERR_NOSTREAM`, and on a board with no way in the open fails
 `AUDIOERR_NOINPUT`. The request at OpenDevice says what the program
 wants, as for a stream: the form, the channels, the rate - the device
@@ -1092,7 +1470,10 @@ nothing heard meanwhile is recorded - `CMD_FLUSH` and `AbortIO` give the
 reads back `IOERR_ABORTED` with the bytes each holds, and
 `AUDIOCMD_SETPARAMS` changes the rate and the volume at once and the
 form for the reads sent after it. The query's `position` is the frames
-recorded since the open.
+recorded since the open. A way in that goes while it records - a USB
+microphone pulled out - answers the reads waiting `AUDIOERR_NOINPUT`,
+each with the bytes it holds (since audio.device 2.19); a read after
+them starts the next way in on the list, if there is one.
 
 A way in of the output's own part - the two halves of one codec, on one
 line - runs at the rate the output runs at, and while it records, the
@@ -1104,7 +1485,154 @@ are their middle.
 The CrowPanel's two PDM microphones are not a way in yet: the board's
 system list names no pads for them.
 
+### A machine's microphone and line in
+
+`hda` makes a source of every pin its codec has wired as a way in - a
+microphone, a line in, an aux input - that an input converter reaches;
+a pin the machine's firmware says nothing is wired to is not one, and
+the start's log says so (`rta-hda: pin 25 can take sound in, but is not
+wired as a way in`). Each is named for what it is and where -
+`Mic`, `Front mic`, `Rear mic`, `Internal mic`, `Line in`, `Front line
+in`, `Aux in`, a second of a name numbered - and the list puts them in
+the order a machine is recorded from: a microphone plugged into a jack
+at priority 30, one built into the machine at 25, a line in at 20, an
+aux input at 15. A USB microphone comes before them all, at 35
+(`uac`, above): one plugged in is one chosen, and is recorded from. A
+jack that can tell whether anything is in it is asked as its source is
+made: an empty one drops 40, below the ways in that are there and above
+`null`. The driver's watch looks at every such jack every two seconds,
+with the display links: a plug put in moves its source back up, one
+pulled out moves it 40 down, and the log says so (`rta-hda: Mic:
+something plugged in, now at priority 30`) - so a headset plugged in
+after the start is the microphone the next recording takes, before the
+one built into the machine, and pulled out, the built-in one is again.
+A recording already running goes on from the source it started on -
+audio.device takes the first source on the list as the recording's
+first read starts it, and keeps it until the recording is closed - and
+a jack pulled out under it records silence. As a recording starts, the
+jack is asked again and the log says what it answered.
+
+The way to the converter is the shortest the codec has, through its
+selectors and mixers, so that a mixer that also carries what the
+machine plays is not recorded through; a mixer on the way lets the pin
+through and nothing else. The pin takes sound in with a microphone's
+bias - four fifths of the supply where it has it, else half or all of
+it; a line in has none - and the first amplifier from the pin that only
+raises, on the pin or on the selector behind it, boosts a microphone by
+20 dB, as near as its steps come without passing it; every other
+amplifier on the way is at no change. What the program records at is
+its own volume, on top: a source has no control of its own.
+
+A source records on an input stream of the controller with a tag of its
+own, beside the outputs, which play on: 16-bit stereo, at any rate its
+converter takes, 48000 Hz first. Its ring is eight buffers of 256
+frames, and the one handed on is a buffer behind the controller, so a
+recording is about 11 ms later than what was heard. Where two ways in
+share a converter, one records at a time and the other's start is
+refused; where a machine has two converters, two of its ways in record
+at once.
+### The mix read back
+
+Unit 2 (`AUDIO_UNIT_MIX`) reads what the device plays: every stream and
+every trigger mixed, the master volume and the equalizer over them, as
+the output played through is handed it - for a screen recorder, a level
+meter, a program that records what another plays. Each open is a reader
+of its own, up to four at once (`AUDIO_MAX_MIX_READERS`; the next is
+refused `AUDIOERR_NOSTREAM`), and reads it exactly as unit 1 records:
+the request at OpenDevice gives the form, the channels, the rate and the
+volume; `CMD_READ` fills a buffer, whole frames, and the reads queue
+without a gap; `CMD_STOP`, `CMD_START`, `CMD_FLUSH`, `CMD_RESET`,
+`AUDIOCMD_SETPARAMS`, `AbortIO` and the query's `position` are as they
+are there.
+
+```zig
+var mix: audio.IOAudio = .{ .format = audio.AUDIO_S16, .channels = 2, .rate = 48_000 };
+mix.std.req.message.reply_port = port;
+mix.std.req.message.length = @sizeOf(audio.IOAudio);
+if (sys.OpenDevice(audio.AUDIONAME, audio.AUDIO_UNIT_MIX, &mix.std.req, 0) != 0) return;
+defer sys.CloseDevice(&mix.std.req);
+```
+
+A reader is handed each buffer the moment it is mixed, before the
+output plays it, and converted from the rate the output runs at to its
+own, the line between two mixed frames as unit 1 follows a way in. What
+it gets:
+
+- **Frames by the clock.** While nothing plays, the output still plays
+  its buffers, and the reader gets them: silence, at its rate. While
+  there is no output at all - the last one unplugged, a machine whose
+  only output is a USB speaker not yet there - a clock stands in for
+  one: timer.device's E-clock, a buffer of 512 frames at the rate the
+  last output ran at, each handed to the readers as silence when its
+  time has ended. A buffer the output plays again because the device
+  came late with the next - an underrun, a stutter in the room - is
+  silence to the reader. So a recording neither stops nor bunches up
+  when the sound does, and its length is the time it took. Its frames
+  run on the clock of what plays them - an output on a clock of its own, a USB
+  speaker's, a few parts in a million off the system's - and at a change
+  of output the buffers the old one had been handed but not yet played
+  are in the recording, tens of milliseconds at most.
+- **The output followed.** A change of output - chosen, preferred, one
+  unplugged, a display's link that comes - goes on where the mix was,
+  stepped for the new output's rate from its first buffer; the reader
+  sees no seam.
+- **The master volume.** The mix is read at the master volume of the
+  output played through, whichever turns it down: an output with a
+  volume of its own - a USB speaker's feature unit, an HDA codec's
+  amplifier, a Bluetooth headphone's absolute volume - is handed the mix
+  louder and turns it down itself, and the reader gets it turned down
+  the same way, so a recording is as loud on every output. The reader's
+  own `volume` is a gain over that.
+- **The sound off is not.** An output whose sound is off
+  (`AUDIOCMD_MUTE`) plays nothing, and the reader gets the mix as if it
+  were on: the sound off is for the room, the recording is of what the
+  machine plays.
+- **One side as heard.** An output that plays one side - one speaker, a
+  codec with one output - is read as its one side, the same on both
+  channels of a two-channel reader.
+
+What a reader loses while none of its reads waits is lost to it alone,
+and the query on its own request counts it, a buffer of the output's at
+a time, in `AudioInfo.mix_overruns` once a read comes after it. The mix
+never waits on a reader: a slow one loses buffers, the sound is not
+held up.
+
+**Flat** (since audio.device 2.21): a reader opened with `AUDIOF_FLAT`
+in OpenDevice's flags reads the mix as the programs made it - the
+streams and triggers summed at their own volumes and pans - before the
+master volume, the equalizer and an output's own volume: a recording
+of what was played, however the machine was set to play it, the same
+on the quiet headphones as on the loud speaker. Its two channels are
+the left side and the right, whatever the output plays - one speaker,
+the sides the other way round -; a sum past what a 16-bit sample holds
+is cut, not wrapped; its own `volume` is a gain on that sum alone. It
+keeps the clock as a reader as played does - the output's buffers, the
+stand-in's, silence while nothing plays, the sound off or on - and the
+two may read at once. The choice is made at the open; a program that
+changes it opens again.
+
+```zig
+if (sys.OpenDevice(audio.AUDIONAME, audio.AUDIO_UNIT_MIX, &mix.std.req, audio.AUDIOF_FLAT) != 0) return;
+```
+
 ## From the shell
+
+`C:Convert FROM TO` codes any sound audiocodec.library decodes - a
+song, a recording, a film's sound - into AAC or Opus: into an MP4 by a
+TO ending in `.m4a`, a Matroska file by `.mka`, an Ogg Opus file by
+`.opus`, or as `KIND` says (`M4A`, `MKA`, `OGG`); a WebM is a film's
+and takes no sound alone. An Ogg file's sound is Opus, an MP4's and a
+Matroska file's AAC unless `SOUND OPUS` asks;
+`RATE` is the bit rate in kbit/s, the encoder's choice without, and
+the source's tags go with it. It says how far it is, how many times as
+fast as the sound plays, and at the end what it wrote
+([Video](video.md#from-the-shell) for films).
+
+```
+Convert Music:song.flac RAM:song.opus RATE 128
+Convert Music:song.mp3 RAM:song.m4a
+Convert Music:song.mp3 RAM:song.mka SOUND OPUS
+```
 
 `C:Audio` shows and sets the outputs:
 
@@ -1154,7 +1682,7 @@ plays runs as it would on a board, and `C:test/AudioTest BENCH`
 measures the mix; the ESP32s' USB controller carries no isochronous
 transfers, so uac.device takes no USB speaker on them. Every step of QEMU's virt machines plugs in QEMU's USB speaker
 (`-device usb-audio` on the xHCI controller), which uac.device plays
-through, and their system disks' audio.prefs prefers it, so what plays
+through - a speaker only: QEMU has no USB microphone to record from - and their system disks' audio.prefs prefers it, so what plays
 is heard on the host: through the first of QEMU's audio backends it
 has, or the one `-Daudio` names - `pa`, `pipewire`, `alsa`, `sdl`, or
 `-Daudio=wav,path=out.wav,out.frequency=48000,out.channels=2,out.format=s16`,
@@ -1170,6 +1698,14 @@ takes over again. QEMU's speaker plays its 0 dB at 240/255 of full scale
 and spreads its feature unit's volume over 255 steps: a volume of half,
 -6 dB at the unit, is 229/255.
 
+The q35 steps have the machine's own controller instead, with QEMU's
+line-out codec behind it. `-Dhda=duplex` puts one with a line in behind
+it too, and `-Dhda=micro` one with a microphone: `hda` makes a source of
+it, which C:Record records from the `-Daudio` backend's input - with
+`-Daudio=pa,in.name=tone.monitor` whatever plays into a null sink named
+`tone` on the host (`pactl load-module module-null-sink
+sink_name=tone`).
+
 `./zig build audio-bench` times the mixer on the host, for 1, 4, 8 and
 16 streams and for one stream through 5 and 10 bands of the equalizer;
 the board's own figure is `C:test/AudioTest BENCH`'s. The mixer
@@ -1181,18 +1717,38 @@ processor: `C:test/AudioTest CHORD TOFILE` gives the same file on the S3
 and on RISC-V 64.
 
 `C:Record FILE` records the way in into a WAV file until Ctrl-C, or for
-`SECONDS`; by default at the output's rate, with as many channels as the
-way in hears, in 16 bits:
+`SECONDS`, or until the way in goes - a USB microphone pulled out - when
+what was heard until then is kept and it ends with a warning; by default
+at the output's rate, with as many channels as the way in hears, in 16
+bits:
 
 ```
 Record RAM:take.wav SECONDS 10
 Record RAM:voice.wav RATE 16000 CHANNELS 1 VOLUME 200
 Run Play SYS:song.mp3
 Record RAM:loop.wav SECONDS 5     in QEMU: what Play plays, heard back
+Record RAM:mic.wav SECONDS 10 RATE 48000 CHANNELS 1
+                                  a USB microphone, at the rate it runs at
 ```
 
 It says where it records from and, at the end, how long it recorded and
-how many buffers were lost; `Play` plays the file back.
+how many buffers were lost; `Play` plays the file back. `MIX` records
+the mix instead - what the machine plays, unit 2 - by default at the
+rate the output runs at and with as many channels as it plays, silence
+included while nothing does:
+
+```
+Record RAM:mix.wav MIX SECONDS 60
+Record RAM:mix.wav MIX RATE 44100 CHANNELS 2
+```
+
+`FLAT` records the mix flat - as the programs played it, before the
+master volume and the equalizer - in two channels unless `CHANNELS`
+says one; it reads unit 2 whether `MIX` is given or not:
+
+```
+Record RAM:played.wav FLAT SECONDS 60
+```
 
 `C:test/Sound FILE` plays a file through datatypes.library with no
 window, waiting for the object's signal that it has played out:

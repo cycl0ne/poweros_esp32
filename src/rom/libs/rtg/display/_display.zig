@@ -70,6 +70,7 @@ const boards = @import("../board/_board.zig");
 const modes = @import("../mode/_mode.zig");
 const composer = @import("../compose/_compose.zig");
 const flips = @import("../compose/_flip.zig");
+const captures = @import("../capture/_capture.zig");
 
 /// The board's buffers marked as the display now shows them: the bands'
 /// marked RTGBMF_SHOWING - so none of them can be freed - and every other
@@ -127,6 +128,7 @@ fn enter(board: *rtg.RtgBoard, record: *modes.Record) void {
 fn leave(rb: *RtgBase, board: *rtg.RtgBoard) void {
     const private = boards.privateOf(board);
     composer.empty(rb, board);
+    captures.everything(rb, board);
     keep(board, &.{});
     if (private.mode) |before| before.mode.flags &= ~rtg.modes.RTGMF_CURRENT;
     private.mode = null;
@@ -274,6 +276,7 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
             return code;
         }
         keep(board, bands);
+        captures.shown(rb, board, old);
         return err.RTGERR_OK;
     }
 
@@ -286,6 +289,7 @@ pub fn show(rb: *RtgBase, board: *rtg.RtgBoard, wanted: ?*modes.Record, bands: [
     if (code == err.RTGERR_OK) {
         enter(board, target);
         keep(board, bands);
+        captures.everything(rb, board);
         boards.changed(rb, board);
         return err.RTGERR_OK;
     }

@@ -11,6 +11,7 @@ const clip = _engine.clip;
 const drawable = _engine.drawable;
 const err = rtg.errors;
 const composer = @import("../compose/_compose.zig");
+const captures = @import("../capture/_capture.zig");
 
 /// Hands a rectangle of a buffer that was written on to the display.
 ///
@@ -60,14 +61,19 @@ const composer = @import("../compose/_compose.zig");
 /// how a window's own buffer on a composed screen tells whoever copies it
 /// on to the screen.
 ///
+/// Before either, the board's captures hear of it (`OpenDisplayCapture`):
+/// one of this buffer the rectangle, one of the display the rectangles
+/// of it the bands show. A board with no capture open is not slowed.
+///
 /// CONTEXT:
 /// - Waits: for the board's compose lock on a board with a picture of
 ///   its own, while another task hands on, moves the pointer or shows;
 ///   and where the driver does.
 /// - Interrupts: no. The driver may wait on its bus.
 /// - Locks: takes the board's compose lock on a board with a picture of
-///   its own, and never the board's lock. No spinlock may be held: a
-///   driver may wait.
+///   its own, and never the board's lock; with a capture open, its
+///   damage lock and its capture lock, spinlocks, each for a moment. No
+///   spinlock may be held: a driver may wait.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
@@ -77,7 +83,7 @@ const composer = @import("../compose/_compose.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `AllocBitMap`, `ShowBoard`, `ComposeLines`
+/// `AllocBitMap`, `ShowBoard`, `ComposeLines`, `ReadDisplayCapture`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -89,6 +95,7 @@ pub fn RefreshRect(rb: *RtgBase, bitmap: *rtg.RtgBitMap, area: ?*const rtg.RtgRe
     if (!drawable(bitmap)) return err.RTGERR_BAD_ARG;
     const whole = rtg.RtgRect{ .width = @intCast(bitmap.width), .height = @intCast(bitmap.height) };
     const cut = clip(bitmap, area orelse &whole) orelse return err.RTGERR_OK;
+    if (boardOf(bitmap)) |owner| captures.written(rb, owner, bitmap, &cut);
     if (bitmap.watch) |hook| {
         _ = rb.utility_base.CallHookPkt(hook, bitmap, @constCast(&cut));
         return err.RTGERR_OK;

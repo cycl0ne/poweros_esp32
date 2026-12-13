@@ -17,7 +17,10 @@
 //! (`drain`) and put in line for the file (`put`). A frame the encoder
 //! has no room for waits until its packets are taken. The encoder's own
 //! packets come in the order they are decoded, each with its times, which
-//! is how the file takes them.
+//! is how the file takes them. A picture of red, green and blue goes the
+//! same way as it is (`sendPicture`) to an encoder that converts it
+//! itself, where the film was opened with its format
+//! (`VCA_PictureFormat`) and the encoder said it takes it so.
 //!
 //! **The sound** is a second track of the same file, opened with
 //! `VCA_SoundRate`: audiocodec.library's encoder takes the samples
@@ -94,6 +97,9 @@ pub const Sound = struct {
     acb: ?*AudioCodecBase = null,
     encoder: ?*ac.AudioEncoder = null,
     info: ac.AudioEncoderInfo = .{},
+    /// The frames a second handed in (`VCA_SoundRate`); the encoder's
+    /// `info.rate` is the one it codes at, the samples converted to it.
+    rate: u32 = 0,
     track: u32 = 0,
     /// Frames handed in; packets written and their bytes.
     frames: u64 = 0,
@@ -122,6 +128,10 @@ pub const Writer = struct {
     rate_num: u32,
     rate_den: u32,
     frame_times: bool,
+    /// The encoder takes the pictures as surfaces of `picture_format`
+    /// (`VEncInfo.pictures`), and is sent no frames of them.
+    pictures: bool = false,
+    picture_format: rtg.PixelFormat = .bgra32,
     /// What the numbers mean, as `rtg.RtgYuv` says it: what a picture of
     /// red, green and blue is converted by.
     matrix: u8,
@@ -137,10 +147,14 @@ pub const Writer = struct {
     packets: u32 = 0,
     keys: u32 = 0,
     bytes: u64 = 0,
+    /// The pictures handed to the encoder as they were.
+    unconverted: u32 = 0,
     /// What broke the film, answered from then on.
     broken: i32 = vc.VCERR_OK,
-    /// The planes a picture of red, green and blue is converted into:
-    /// NV12, made at the first.
+    /// The planes a picture of red, green and blue is converted into -
+    /// NV12 -, or where the encoder takes the pictures as they are, the
+    /// picture of the film's size one smaller is made into: made at the
+    /// first that needs them.
     planes: ?[*]u8 = null,
     planes_size: usize = 0,
     /// The modules that encode the codec, in the order they are tried:
@@ -169,29 +183,60 @@ pub fn send(film: *Writer, frame: *const vc.VideoFrame) i32 {
     if (film.broken != vc.VCERR_OK) return film.broken;
     if (frame.width != film.width or frame.height != film.height) return vc.VCERR_UNSUPPORTED;
     var given = frame.*;
-    if (film.frame_times) {
-        const first = if (film.frames == 0) frame.time else film.first_time;
-        const time = frame.time - first;
-        if (film.frames != 0 and time <= film.last_time) return vc.VCERR_CORRUPT;
-        given.time = time;
-    } else {
-        given.time = frameTime(film.frames, film.rate_num, film.rate_den);
-    }
+    given.time = shownAt(film, frame.time) orelse return vc.VCERR_CORRUPT;
     while (true) {
         const sent = film.vb.SendVEncoderFrame(film.encoder, &given);
-        switch (sent) {
-            vc.VCERR_OK => break,
-            vc.VCERR_FULL => {
-                const drained = drain(film);
-                if (drained != vc.VCERR_OK) return drained;
-            },
-            // A frame the encoder does not take: the film stays as it was.
-            vc.VCERR_UNSUPPORTED => return sent,
-            else => return broke(film, sent),
-        }
+        if (sent == vc.VCERR_OK) break;
+        const again = sendAgain(film, sent);
+        if (again != vc.VCERR_OK) return again;
     }
-    if (film.frames == 0) film.first_time = frame.time;
-    film.last_time = given.time;
+    return taken(film, frame.time, given.time);
+}
+
+/// A picture of the film's size and `picture_format` handed to an
+/// encoder that takes it as it is, given its time as `send` gives a
+/// frame, and the packets it made written: VCERR_OK, or why not.
+pub fn sendPicture(film: *Writer, picture: *const rtg.Surface, time: i64) i32 {
+    if (film.broken != vc.VCERR_OK) return film.broken;
+    const shown = shownAt(film, time) orelse return vc.VCERR_CORRUPT;
+    while (true) {
+        const sent = film.vb.SendVEncoderPicture(film.encoder, picture, shown);
+        if (sent == vc.VCERR_OK) break;
+        const again = sendAgain(film, sent);
+        if (again != vc.VCERR_OK) return again;
+    }
+    film.unconverted += 1;
+    return taken(film, time, shown);
+}
+
+/// When a frame handed in at `time` is shown, counted from the first
+/// frame's - or n pictures of the rate without `VCA_FrameTimes` -, or
+/// null for one that does not come after the last.
+fn shownAt(film: *const Writer, time: i64) ?i64 {
+    if (!film.frame_times) return frameTime(film.frames, film.rate_num, film.rate_den);
+    const first = if (film.frames == 0) time else film.first_time;
+    const shown = time - first;
+    if (film.frames != 0 and shown <= film.last_time) return null;
+    return shown;
+}
+
+/// What a frame the encoder did not take comes to: VCERR_OK to send it
+/// again, the encoder's packets taken where it was full; VCERR_UNSUPPORTED
+/// for one it does not take - the film as it was -; or what broke the
+/// film.
+fn sendAgain(film: *Writer, sent: i32) i32 {
+    return switch (sent) {
+        vc.VCERR_FULL => drain(film),
+        vc.VCERR_UNSUPPORTED => sent,
+        else => broke(film, sent),
+    };
+}
+
+/// A frame handed in at `time` and shown at `shown` counted as taken,
+/// and the packets it made written.
+fn taken(film: *Writer, time: i64, shown: i64) i32 {
+    if (film.frames == 0) film.first_time = time;
+    film.last_time = shown;
     film.frames += 1;
     return drain(film);
 }

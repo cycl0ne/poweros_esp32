@@ -107,6 +107,8 @@ test {
     _ = @import("source/startsource.zig");
     _ = @import("source/stopsource.zig");
     _ = @import("source/sourcebuffer.zig");
+    _ = @import("source/setsourcepri.zig");
+    _ = @import("source/setsourceplugged.zig");
     _ = @import("errors/rtalasterror.zig");
     _ = @import("errors/rtaerrortext.zig");
     _ = capture;
@@ -550,7 +552,62 @@ test "a source: named, on a list of its own by priority, numbered as a sink is, 
     try tearDownForTests(rb);
 }
 
-test "a started source: in the mode asked for, its latest buffer when one is filled, the ones missed counted, deletion refused" {
+test "a source re-ranked: its place on the list follows its priority, after those of the same one; its jack said plugged in or not" {
+    const rb = try setUpForTests();
+    defer kexec.deinit();
+    const tags = struct {
+        fn at(pri: isize) [2]TagItem {
+            return .{ .{ .tag = rta.tags.RTAA_Priority, .data = @bitCast(pri) }, .{} };
+        }
+    };
+    const built_in_tags = tags.at(25);
+    const built_in = base(rb).CreateSourceTagList("capture", &built_in_tags).?;
+    const line_tags = tags.at(20);
+    const line = base(rb).CreateSourceTagList("capture", &line_tags).?;
+    const jack_tags = tags.at(-10);
+    const jack = base(rb).CreateSourceTagList("capture", &jack_tags).?;
+    try testing.expectEqual(built_in, base(rb).NextSource(null).?);
+
+    // Made plugged in; its driver says it is not.
+    try testing.expect(jack.flags & rta.sources.AUDIOSRCF_UNPLUGGED == 0);
+    try testing.expect(base(rb).SetSourcePlugged(jack, false));
+    try testing.expect(jack.flags & rta.sources.AUDIOSRCF_UNPLUGGED != 0);
+    // A plug goes in: the jack rises to the top, and says so.
+    try testing.expectEqual(@as(i8, -10), base(rb).SetSourcePri(jack, 30));
+    try testing.expect(!base(rb).SetSourcePlugged(jack, true));
+    try testing.expect(jack.flags & rta.sources.AUDIOSRCF_UNPLUGGED == 0);
+    try testing.expectEqual(jack, base(rb).NextSource(null).?);
+    try testing.expectEqual(built_in, base(rb).NextSource(jack).?);
+    try testing.expectEqual(line, base(rb).NextSource(built_in).?);
+    try testing.expect(base(rb).NextSource(line) == null);
+
+    // To a priority another has: after it.
+    try testing.expectEqual(@as(i8, 30), base(rb).SetSourcePri(jack, 20));
+    try testing.expectEqual(built_in, base(rb).NextSource(null).?);
+    try testing.expectEqual(line, base(rb).NextSource(built_in).?);
+    try testing.expectEqual(jack, base(rb).NextSource(line).?);
+
+    // Started, it runs on across a re-rank, and is still the one started.
+    const me = kexec.SysBase.iface().FindTask(null).?;
+    try testing.expectEqual(err.RTAERR_OK, base(rb).StartSource(line, null, me, 0x100));
+    _ = base(rb).SetSourcePri(line, -10);
+    try testing.expect(line.flags & rta.sources.AUDIOSRCF_RUNNING != 0);
+    try testing.expectEqual(line, base(rb).NextSource(jack).?);
+    // Deleted while started it is off the list, and a re-rank leaves it
+    // there.
+    base(rb).DeleteSource(line);
+    try testing.expectEqual(@as(i8, -10), base(rb).SetSourcePri(line, 40));
+    try testing.expectEqual(built_in, base(rb).NextSource(null).?);
+    try testing.expectEqual(jack, base(rb).NextSource(built_in).?);
+    try testing.expect(base(rb).NextSource(jack) == null);
+    base(rb).StopSource(line);
+
+    base(rb).DeleteSource(jack);
+    base(rb).DeleteSource(built_in);
+    try tearDownForTests(rb);
+}
+
+test "a started source: in the mode asked for, its latest buffer when one is filled, the ones missed counted; deleted, it goes once it is stopped" {
     const rb = try setUpForTests();
     defer kexec.deinit();
     const state = captureOf(rb);
@@ -586,9 +643,6 @@ test "a started source: in the mode asked for, its latest buffer when one is fil
     try testing.expectEqual(@as(i16, -3), base(rb).SourceBuffer(source).?[0]);
     try testing.expectEqual(@as(u32, 2), source.overruns);
 
-    // Something records from it: it stays.
-    base(rb).DeleteSource(source);
-    try testing.expectEqual(err.RTAERR_IN_USE, base(rb).RtaLastError());
     base(rb).StopSource(source);
     base(rb).StopSource(source);
     try testing.expectEqual(@as(u32, 1), state.log.sources_started);
@@ -596,9 +650,26 @@ test "a started source: in the mode asked for, its latest buffer when one is fil
     // Null is its default again.
     try testing.expectEqual(err.RTAERR_OK, base(rb).StartSource(source, null, me, 0x100));
     try testing.expectEqual(first, source.mode.?);
+
+    // Something records from it and its part goes: it leaves the list at
+    // once, its recorder is told, and it goes when the recorder stops it.
+    const sys = kexec.SysBase.iface();
+    _ = sys.SetSignal(0, 0x100);
+    base(rb).DeleteSource(source);
+    try testing.expectEqual(other, base(rb).NextSource(null).?);
+    try testing.expect(base(rb).NextSource(other) == null);
+    try testing.expect(source.flags & rta.sources.AUDIOSRCF_GONE != 0);
+    try testing.expect(sys.SetSignal(0, 0x100) & 0x100 != 0);
+    try testing.expectEqual(@as(u32, 0), state.log.sources_destroyed);
+    capture.recorded(source, &heard);
+    try testing.expect(base(rb).SourceBuffer(source) != null);
+    try testing.expectEqual(@as(u16, 2), state.driver.open_cnt);
     base(rb).StopSource(source);
+    try testing.expectEqual(@as(u32, 2), state.log.sources_stopped);
+    try testing.expectEqual(@as(u32, 1), state.log.sources_destroyed);
+    try testing.expectEqual(@as(u16, 1), state.driver.open_cnt);
 
     base(rb).DeleteSource(other);
-    base(rb).DeleteSource(source);
+    try testing.expectEqual(@as(u32, 2), state.log.sources_destroyed);
     try tearDownForTests(rb);
 }

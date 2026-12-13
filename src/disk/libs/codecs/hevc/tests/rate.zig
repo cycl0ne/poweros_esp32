@@ -3,8 +3,9 @@
 //! H.264 test clip's pictures - forward, back and forward again - each
 //! stream read by videoparse.library and decoded by the module's decoder
 //! as the encoder reconstructed it: an average bit rate met within 5%
-//! with the buffer neither dry nor full; and a buffer of a few pictures,
-//! the QP moved from row to row, which never runs dry.
+//! with the buffer neither dry nor full; a buffer of a few pictures, the
+//! QP moved from row to row, which never runs dry; and a still scene,
+//! then a busy one, whose first P picture is coded again (RateAgain).
 
 const std = @import("std");
 const hevc = @import("hevccore");
@@ -63,6 +64,34 @@ test "an average bit rate over ten seconds lands within 5%, the buffer neither d
     var kinds: [2]u32 = .{ 0, 0 };
     for (coded.pictures) |picture| kinds[@intFromEnum(picture.kind)] += 1;
     try testing.expectEqual([2]u32{ 5, 245 }, kinds);
+}
+
+test "a still scene, then a busy one: the busy scene's first P picture, far dearer than the still scene taught the model, is the one coded again, coarser; decoded as reconstructed" {
+    var rig: clip.Rig = .{};
+    try rig.up();
+    defer rig.down() catch |failure| std.debug.panic("down: {}", .{failure});
+    var real: [24]Frame = undefined;
+    try encode.rowsPictures(rig.vpb, &real);
+    defer for (&real) |*frame| frame.free();
+    const still = try encode.madeUp(.gradient, width, height, 1);
+    defer still.free();
+    // A second of the gradient, then a second of the clip.
+    const moving = try sequence(&real, per_second);
+    defer allocator.free(moving);
+    var frames: [2 * per_second]Frame = undefined;
+    @memset(frames[0..per_second], still);
+    @memcpy(frames[per_second..], moving);
+    const bit_rate = 100_000;
+    // Ten seconds' buffer: no picture is coded again to fit it.
+    var coded = try encode.codeWith(rig.vpb, &frames, .{ .width = width, .height = height, .gop = 250, .rate_control = .average, .bit_rate = bit_rate, .buffer_bits = 10 * bit_rate, .preset = .fast });
+    defer coded.free();
+    try encode.decodeAll(rig.vpb, &coded, width, height);
+    try testing.expectEqual(hevc.EncoderKind.idr, coded.pictures[per_second].kind);
+    // Coded again, the picture's units are at another QP than its slice's.
+    for (coded.pictures, 0..) |picture, index| {
+        try testing.expectEqual(index == per_second + 1, picture.mean_qp != @as(f64, @floatFromInt(picture.qp)));
+    }
+    try testing.expect(coded.pictures[per_second + 1].mean_qp >= @as(f64, @floatFromInt(coded.pictures[per_second + 1].qp)) + 6);
 }
 
 test "a buffer of a few pictures, the QP moved row by row: decoded as reconstructed, never dry" {

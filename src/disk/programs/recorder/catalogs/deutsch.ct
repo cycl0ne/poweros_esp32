@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language deutsch
+## codeset 106
+; The Recorder's strings in German.
+MSG_WINDOW_TITLE
+Rekorder
+MSG_WHAT
+_Aufnehmen
+MSG_WHAT_DISPLAY
+Den ganzen Bildschirm
+MSG_WHAT_WINDOW
+Ein Fenster
+MSG_WHAT_PART
+Einen Teil des Bildschirms
+MSG_KIND
+_Format
+MSG_CODEC
+_Codec
+MSG_CODEC_CHIP
+%s, vom Chip
+MSG_QUALITY
+_Qualität
+MSG_FPS
+_Bilder pro Sekunde
+MSG_POINTER
+Den _Zeiger
+MSG_SOUND
+Was der Rechner _spielt
+MSG_SOUND_AS_PLAYED
+Wie gespielt, mit Lautstärke und Equalizer
+MSG_SOUND_FLAT
+Neutral, vor Lautstärke und Equalizer
+MSG_MIC
+Das _Mikrofon
+MSG_MIC_LEVEL
+_Pegel
+MSG_DRAWER
+Speichern _in
+MSG_DRAWER_TITLE
+Wohin werden Aufnahmen gespeichert?
+MSG_HOTKEY
+_Tastenkürzel
+MSG_RECORD
+Aufnehmen
+MSG_STOP
+Stopp
+MSG_CX_DESCR
+Nimmt den Bildschirm, ein Fenster oder einen Teil davon auf
+MSG_READY
+Bereit. %s startet und beendet eine Aufnahme.
+MSG_READY_NO_KEY
+Bereit.
+MSG_PICK_WINDOW
+Das aufzunehmende Fenster anklicken. Esc bricht ab.
+MSG_PICK_PART
+Einen Rahmen über das Aufzunehmende ziehen. Esc bricht ab.
+MSG_RECORDING
+Aufnahme: %s, %s, %lu Bilder pro Sekunde
+MSG_FINISHING
+Der Film wird fertiggestellt...
+MSG_SAVED
+%s gespeichert: %s, %s.
+MSG_SAVED_SILENT
+%s gespeichert: %s, %s, ohne Ton: keiner ließ sich lesen.
+MSG_BAD_HOTKEY
+"%s" ist kein Tastenkürzel: %s bleibt.
+MSG_FAIL_MEMORY
+Für die Aufnahme fehlt der Speicher.
+MSG_FAIL_CAPTURE
+Der Bildschirm ließ sich nicht lesen: %s
+MSG_FAIL_WRITER
+Der Film ließ sich nicht anlegen: %s
+MSG_FAIL_WRITING
+Der Film ließ sich nicht schreiben: %s
+MSG_FAIL_DISPLAY
+Der Bildschirm hat seinen Modus gewechselt.
+MSG_FAIL_WINDOW
+Das Fenster wurde geschlossen.
+MSG_FAIL_TIMER
+Es gibt keinen Timer für die Aufnahme.
+MSG_FAIL_NO_SCREEN
+Es gibt keinen Bildschirm zum Aufnehmen.
+MSG_FILE_WORD
+Aufnahme
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Verbergen
+MSG_MENU_ABOUT
+Über...
+MSG_MENU_QUIT
+Beenden
+MSG_ABOUT_TITLE
+Über den Rekorder
+MSG_ABOUT
+%s\n\nNimmt den Bildschirm, ein Fenster oder einen Teil davon\nals Film auf, mit dem Ton, den der Rechner abspielt,\nund dem Mikrofon.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: %s lässt sich nicht öffnen\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu nimmt nicht auf; %lu.%lu schon\n
+MSG_NOMEMORY
+%s: nicht genug Speicher\n
+MSG_NOWINDOW
+%s: kein Fenster\n
+MSG_NO_SUCH_WINDOW
+%s: kein Fenster heißt "%s"\n
+MSG_BAD_BOX
+%s: BOX ist left,top,width,height innerhalb des Bildschirms\n
+MSG_BAD_PICK
+%s: PICK ist WINDOW oder BOX\n
+MSG_BAD_KIND
+%s: KIND ist MP4, MKV oder WEBM\n
+MSG_BAD_CODEC
+%s: CODEC ist H264, H265 oder AV1\n
+MSG_BAD_NUMBER
+%s: %s ist %lu bis %lu\n
+MSG_STARTED
+Aufnahme von %s, %lu x %lu, nach %s: Ctrl-C beendet\n
+MSG_STARTED_WINDOW
+Aufnahme des Fensters nach %s: Ctrl-C beendet\n
+MSG_SAID_DISPLAY
+dem Bildschirm
+MSG_SAID_WINDOW
+dem Fenster
+MSG_SAID_PART
+einem Teil des Bildschirms
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu Bilder, %lu Schlüsselbilder, %lu Bytes\n
+MSG_SUMMARY_SOUND
+Ton: %lu Frames, %lu Bytes; %lu Frames verworfen, %lu wiederholt, um im Takt zu bleiben\n
+MSG_SUMMARY_SILENT
+Ton: keiner\n
+MSG_SUMMARY_LATE
+Ton: %lu,%03lu s davon still, wo er zu spät kam\n
+MSG_SUMMARY_ENCODER
+Kodiert von %s %lu.%lu; die %lu Kerne zu %lu,%lu %% ausgelastet\n
+MSG_FAILED
+%s: %s\n

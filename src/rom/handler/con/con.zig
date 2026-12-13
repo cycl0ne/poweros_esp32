@@ -64,6 +64,12 @@
 //! - SCREEN_MODE: 1 raw, 0 cooked. CHANGE_SIGNAL (dp_Arg2 a port): whose
 //!   task gets the break signals from now on.
 //! - DISK_INFO: an InfoData with ID_CON or ID_RAWCON and the open count.
+//! - ABORT (dp_Arg1 a packet, AbortPkt): a READ still waiting is answered
+//!   at once with -1 and ERROR_BREAK, a WAIT_CHAR with DOSFALSE, and the
+//!   ABORT with DOSTRUE; DOSFALSE when the packet waits here no more.
+//!   What was typed of the line stays, for the next READ. A program that
+//!   waits for a line and for Ctrl-C both (libc.library) asks for its
+//!   READ back so, when the break comes.
 //! - IS_FILESYSTEM: DOSFALSE; anything else ERROR_ACTION_NOT_KNOWN.
 //! - DIE: the console ends - its node let go, so the next Open of it
 //!   starts a new one - once no handle is open; with one open,
@@ -136,8 +142,9 @@ const HANDLER_VERSION = 1;
 /// 1: Tab completes names. 9: shift with the cursor keys left, right
 /// and down; its window's console keeps the output that scrolled off.
 /// 11: a window with no top of its own opens right under the bar.
-const HANDLER_REVISION = 12;
-const BUILD_DATE = "08.12.2026";
+/// 13: ABORT gives a waiting READ or WAIT_CHAR back.
+const HANDLER_REVISION = 13;
+const BUILD_DATE = "13.12.2026";
 const HANDLER_VERSION_STRING =
     "\x00$VER: " ++ HANDLER_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ HANDLER_VERSION, HANDLER_REVISION }) ++
@@ -277,6 +284,7 @@ pub fn Handler(comptime Io: type) type {
                     h.io.reply(pkt, dos.DOSTRUE, 0);
                 },
                 .is_filesystem => h.io.reply(pkt, dos.DOSFALSE, 0),
+                .abort => h.abort(pkt),
                 .die => {
                     if (h.opens != 0) return h.io.reply(pkt, dos.DOSFALSE, dos.ERROR_OBJECT_IN_USE);
                     h.dying = pkt;
@@ -447,6 +455,27 @@ pub fn Handler(comptime Io: type) type {
                 h.signal_port = null;
             }
             h.io.reply(pkt, dos.DOSTRUE, 0);
+        }
+
+        /// ABORT: the READ or WAIT_CHAR dp_Arg1 names answered now, if it
+        /// still waits here.
+        fn abort(h: *Self, pkt: *DosPacket) void {
+            const named: usize = @bitCast(pkt.args.raw[0]);
+            for (h.reads[0..h.read_count], 0..) |r, i| {
+                if (@intFromPtr(r) != named) continue;
+                h.removeRead(i);
+                h.io.reply(r, -1, dos.ERROR_BREAK);
+                return h.io.reply(pkt, dos.DOSTRUE, 0);
+            }
+            for (&h.waits, 0..) |*w, slot| {
+                const waiting = w.* orelse continue;
+                if (@intFromPtr(waiting) != named) continue;
+                h.io.stopTimer(slot);
+                w.* = null;
+                h.io.reply(waiting, dos.DOSFALSE, 0);
+                return h.io.reply(pkt, dos.DOSTRUE, 0);
+            }
+            h.io.reply(pkt, dos.DOSFALSE, 0);
         }
 
         fn removeRead(h: *Self, i: usize) void {
@@ -1729,6 +1758,51 @@ test "the handler: WAIT_CHAR, SCREEN_MODE, breaks, CHANGE_SIGNAL, DISK_INFO, the
 }
 
 const Answer = struct { res1: isize, res2: i32 };
+
+test "ABORT gives a waiting READ back, the line typed so far kept" {
+    const ub = try kunicode.setUpForTests();
+    defer kexec.deinit();
+    var io: TestIo = .{};
+    var h = Handler(TestIo).init(ub, &io, false); // CON:
+    var fh: dos.FileHandle = .{};
+    var find = DosPacket.init(.findinput, .{ .find = .{ .fh = &fh, .lock = null, .name = "CON:" } });
+    h.packet(&find);
+    var buffer: [16]u8 = undefined;
+    var read = DosPacket.init(.read, .{ .io = .{ .fh = &fh, .buffer = &buffer, .length = buffer.len } });
+    var reader_port: MsgPort = .{};
+    read.port = &reader_port;
+    read.res1 = 99;
+    h.packet(&read);
+    h.input('a');
+    h.input(3); // Ctrl-C: a signal, and the READ still waits
+    try testing.expectEqual(exec.SIGBREAKF_CTRL_C, io.signalled);
+    try testing.expectEqual(@as(isize, 99), read.res1);
+
+    var abort = DosPacket.init(.abort, .{ .raw = .{ asArg(&read), 0, 0, 0, 0, 0, 0 } });
+    h.packet(&abort);
+    try testing.expectEqual(Answer{ .res1 = -1, .res2 = dos.ERROR_BREAK }, Answer{ .res1 = read.res1, .res2 = read.res2 });
+    try testing.expectEqual(dos.DOSTRUE, abort.res1);
+    // Asked again, it waits here no more.
+    h.packet(&abort);
+    try testing.expectEqual(dos.DOSFALSE, abort.res1);
+
+    // The next READ has the line, with what was typed before the break.
+    h.packet(&read);
+    h.input('b');
+    h.input('\r');
+    try testing.expectEqualStrings("ab\n", buffer[0..@intCast(read.res1)]);
+
+    // A WAIT_CHAR given back is DOSFALSE, its timer stopped.
+    var wait = DosPacket.init(.wait_char, .{ .wait = .{ .timeout = 1000 } });
+    wait.res1 = 99;
+    h.packet(&wait);
+    try testing.expect(io.timers[0]);
+    abort = DosPacket.init(.abort, .{ .raw = .{ asArg(&wait), 0, 0, 0, 0, 0, 0 } });
+    h.packet(&abort);
+    try testing.expectEqual(dos.DOSFALSE, wait.res1);
+    try testing.expect(!io.timers[0]);
+    try testing.expectEqual(dos.DOSTRUE, abort.res1);
+}
 
 test "what goes in together reaches a waiting raw READ whole" {
     const ub = try kunicode.setUpForTests();

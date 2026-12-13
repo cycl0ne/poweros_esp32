@@ -15,6 +15,7 @@ const libraries = @import("../libs/exec/libraries.zig");
 const videocodec = @import("../libs/videocodec/videocodec.zig");
 const vcodec = @import("../libs/videocodec/vcodec.zig");
 const media = @import("../libs/media/media.zig");
+const rtg = @import("../libs/rtg/rtg.zig");
 
 /// The name to open it by (OpenLibrary, OpenDevice).
 pub const NAME = "vcodec";
@@ -33,6 +34,7 @@ pub const LVO = struct {
     pub const GetVEncoderInfo = libraries.lvo(13);
     pub const SendVEncoderFrame = libraries.lvo(14);
     pub const ReceiveVEncoderPacket = libraries.lvo(15);
+    pub const SendVEncoderPicture = libraries.lvo(16);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -50,6 +52,7 @@ pub const Fn = struct {
     pub const GetVEncoderInfo = *const fn (*VCodecBase, *vcodec.VCodecEncoder, *vcodec.VEncInfo) callconv(.c) i32;
     pub const SendVEncoderFrame = *const fn (*VCodecBase, *vcodec.VCodecEncoder, ?*const videocodec.VideoFrame) callconv(.c) i32;
     pub const ReceiveVEncoderPacket = *const fn (*VCodecBase, *vcodec.VCodecEncoder, *media.MediaPacket) callconv(.c) i32;
+    pub const SendVEncoderPicture = *const fn (*VCodecBase, *vcodec.VCodecEncoder, *const rtg.Surface, i64) callconv(.c) i32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -163,5 +166,19 @@ pub const VCodecBase = opaque {
     /// can start at, `duration` a frame's at the rate; `index` counts from 0.
     pub fn ReceiveVEncoderPacket(self: *VCodecBase, encoder: *vcodec.VCodecEncoder, packet: *media.MediaPacket) i32 {
         return libraries.call(self, LVO.ReceiveVEncoderPacket, Fn.ReceiveVEncoderPacket, .{ encoder, packet });
+    }
+
+    /// A picture in as a surface (SINCE videocodec 1.21), of the pixel
+    /// format VEncParams said with VENCF_PICTURES and the encoder's size,
+    /// `time` when it is shown, in microseconds, rising: 0; VCERR_UNSUPPORTED
+    /// where the module does not take pictures so - VEncInfo.pictures 0: it
+    /// was opened without VENCF_PICTURES or converts no pictures itself; or
+    /// the surface is of another format or size -, its caller then converting
+    /// the pictures and sending frames (SendVEncoderFrame); VCERR_FULL, VCERR_NOMEMORY and
+    /// VCERR_END as SendVEncoderFrame. The module converts the picture to
+    /// the stream's colours as the matrix and range VEncParams and VEncInfo
+    /// say. The surface is the caller's for the call alone.
+    pub fn SendVEncoderPicture(self: *VCodecBase, encoder: *vcodec.VCodecEncoder, picture: *const rtg.Surface, time: i64) i32 {
+        return libraries.call(self, LVO.SendVEncoderPicture, Fn.SendVEncoderPicture, .{ encoder, picture, time });
     }
 };

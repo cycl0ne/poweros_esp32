@@ -12,6 +12,7 @@ const sdk = @import("sdk");
 const exec = sdk.exec;
 const mp4_init = @import("../mp4/mp4_init.zig");
 const mkv_init = @import("../mkv/mkv_init.zig");
+const ogg_init = @import("../ogg/ogg_init.zig");
 
 const ExecBase = sdk.interface.exec.ExecBase;
 const mcontainer = sdk.mcontainer;
@@ -22,6 +23,7 @@ const refuser = @import("refuser.zig");
 const tags = [_]struct { tag: *const mcontainer.ResidentMContainer, name: [*:0]const u8 }{
     .{ .tag = &mp4_init.mp4_container_tag, .name = "codecs/mp4.container" },
     .{ .tag = &mkv_init.mkv_container_tag, .name = "codecs/mkv.container" },
+    .{ .tag = &ogg_init.ogg_container_tag, .name = "codecs/ogg.container" },
 };
 
 pub const Made = [tags.len]*exec.Library;

@@ -681,7 +681,8 @@ fn GetLayerAttrs(lb: *LayersBase, layer: *Layer, tags: ?[*]const TagItem) void
   value goes: `LATAG_GetBounds` a `*Rect`, `LATAG_GetFlags` a `*u32`,
   `LATAG_GetRastPort`, `LATAG_GetDamage` and `LATAG_GetInFront` a
   `*usize`, `LATAG_GetScroll` a `*Point`, `LATAG_GetLastError` an
-  `*i32`, `LATAG_GetComposed` a `*u32`.
+  `*i32`, `LATAG_GetComposed` a `*u32`, `LATAG_GetBitMap` (0.20) a
+  `*usize`.
 
 **RESULT**
 
@@ -692,7 +693,11 @@ Nothing; the values are where the tags point.
 A tag with a null pointer is passed over, and one the library does not
 know is ignored, so a program built against a later SDK still works.
 `LATAG_GetInFront` answers 0 for the frontmost layer, and passes over
-a ghost (`LATAG_Ghost`).
+a ghost (`LATAG_Ghost`). `LATAG_GetBitMap` answers the buffer a
+composed layer draws into - the whole layer, covered or not, so a
+window can be read back whole (rtg.library's `RTGCA_BitMap`) - and 0
+for a layer not composed, one with no buffer of its own and a super
+layer.
 
 **CONTEXT**
 
@@ -705,7 +710,10 @@ a ghost (`LATAG_Ghost`).
 
 Nothing is allocated. What comes back is the library's: the RastPort is
 the one to draw with, and the damage region is to be read, not kept or
-disposed of.
+disposed of. The buffer is the layer's for as long as the layer keeps
+its size: sized, it draws into another and the old one is freed, so a
+reader holds the layers (`LockLayers`) while it reads one, or asks
+again each time.
 
 **BUGS**
 

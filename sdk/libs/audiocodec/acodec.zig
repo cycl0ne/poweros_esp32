@@ -47,6 +47,7 @@ const interface_exec = @import("../../interface/exec.zig");
 const interface_dos = @import("../../interface/dos.zig");
 const interface_utility = @import("../../interface/utility.zig");
 const interface_media = @import("../../interface/media.zig");
+const interface_compression = @import("../../interface/compression.zig");
 
 /// Where the modules are, as OpenLibrary is given it.
 pub const ACODEC_PREFIX = "codecs/";
@@ -95,8 +96,15 @@ pub fn codecBit(codec: u32) u32 {
 /// audiocodec 1.18, which added encoding (`ACodecEncoder`,
 /// `ResidentACodec.encodes`); 4 since audiocodec 1.19, which added the
 /// bytes in memory (`ACodecStream.memory` and `memory_size`, after the
-/// fields layout 3 has).
-pub const ACODEC_LAYOUT: u32 = 4;
+/// fields layout 3 has); 5 since audiocodec 1.21, which added the choices
+/// of how a kind is coded (`ACodecEncoder.rate_control` to
+/// `application`), the frames taken (`ACodecEncoder.taken`) and a rate of
+/// the module's own (`ACodecEncoder.info.rate`); 6 since audiocodec 1.22,
+/// which added compression.library to the libraries
+/// (`ACodecLibs.compression_base`); 7 since audiocodec 1.23, which added
+/// the highest frequency coded (`ACodecEncoder.bandwidth`, after
+/// `application`).
+pub const ACODEC_LAYOUT: u32 = 7;
 
 /// The longest a name is kept, and a comment; a frame's text read whole,
 /// at most.
@@ -113,6 +121,10 @@ pub const ACodecLibs = extern struct {
     sys_base: *interface_exec.ExecBase,
     dos_base: *interface_dos.DosBase,
     utility_base: *interface_utility.UtilityBase,
+    /// compression.library 1.3 or later, whose Crc32Ogg checks an Ogg
+    /// page; null where the disk has none, and an Ogg file is then not
+    /// read (SINCE audiocodec 1.22).
+    compression_base: ?*interface_compression.CompressionBase,
 };
 
 /// What the tags say, at full length, NUL-terminated.
@@ -258,12 +270,32 @@ pub const ACodecEncoder = extern struct {
     rate: u32,
     channels: u32,
     bitrate: u32,
+    /// What is asked of a kind that has the choice (SINCE layout 5): how
+    /// the bits follow the sound (ac.ACRATE_*), the microseconds a packet
+    /// codes - 0 for the module's own - how much the encoder tries, 0 to
+    /// 10 or -1 for the module's own, and what the sound is (ac.ACAPP_*).
+    rate_control: u32,
+    frame_duration: u32,
+    complexity: i32,
+    application: u32,
+    /// The highest frequency the coded sound may reach, in hertz, where
+    /// the kind has a choice - 0 for as high as the module chooses
+    /// (SINCE layout 7).
+    bandwidth: u32,
     /// What the module makes, filled in by OpenACodecEncoder: `info.config`
-    /// points at `config`.
+    /// points at `config`. A module that codes at a rate of its own sets
+    /// `info.rate` to it, whatever `rate` asks (SINCE layout 5): the
+    /// library converts the samples to it before it hands them over, and
+    /// the frames it hands over and `taken` are at it.
     info: ac.AudioEncoderInfo,
     config: [ACODEC_CONFIG_BYTES]u8,
     /// The module that encodes, the library's to open and close; and what
     /// the module made of the encoder.
     module: ?*exec.Library,
     state: ?*anyopaque,
+    /// The frames of sound handed in so far, set before each
+    /// EncodeACodec: those of the last packet's samples that are the
+    /// sound's and not the silence it was filled up with. A module that
+    /// looks ahead counts from it the packets the end still needs.
+    taken: u64 align(4),
 };

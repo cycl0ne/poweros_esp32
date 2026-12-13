@@ -246,7 +246,6 @@ test "SendPkt, ReplyPkt, WaitPkt: out and back, dp_Port swapped" {
     try testing.expectEqual(&pkt.msg, kexec.GetMsg(kexec.SysBase, &handler).?);
 
     dl.ReplyPkt(null, 0, 0);
-    dl.AbortPkt(&handler, &pkt);
     try tearDown(db);
 }
 
@@ -299,6 +298,12 @@ test "DoPkt from a process: waits through pr_PktWait, res2 to IoErr, strays kept
     try testing.expectEqual(@as(u32, 2), PktWaitHandler.calls);
     try testing.expectEqual(&PktWaitHandler.stray.msg, kexec.GetMsg(kexec.SysBase, &tp.proc.msg_port).?);
     try testing.expectEqual(@as(?*exec.Message, null), kexec.GetMsg(kexec.SysBase, &tp.proc.msg_port));
+
+    // AbortPkt asks the handler, the packet in dp_Arg1.
+    tp.proc.pkt_wait = &PktWaitHandler.reply;
+    var out = DosPacket.init(.read, .{ .raw = .{ 0, 0, 0, 0, 0, 0, 0 } });
+    dl.AbortPkt(&PktWaitHandler.handler, &out);
+    try testing.expectEqual([5]isize{ @bitCast(@intFromPtr(&out)), 0, 0, 0, 0 }, PktWaitHandler.seen);
     try tearDown(db);
 }
 

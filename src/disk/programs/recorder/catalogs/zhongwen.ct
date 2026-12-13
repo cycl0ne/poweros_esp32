@@ -1,0 +1,141 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language zhongwen
+## codeset 106
+; The Recorder's strings in Chinese, simplified. A draft: it waits for a
+; reader of Chinese to go through it.
+MSG_WINDOW_TITLE
+屏幕录制
+MSG_WHAT
+录制(_R)
+MSG_WHAT_DISPLAY
+整个显示器
+MSG_WHAT_WINDOW
+一个窗口
+MSG_WHAT_PART
+显示器的一部分
+MSG_KIND
+格式(_K)
+MSG_CODEC
+编解码器(_C)
+MSG_CODEC_CHIP
+%s，芯片编码
+MSG_QUALITY
+质量(_Q)
+MSG_FPS
+每秒帧数(_F)
+MSG_POINTER
+鼠标指针(_T)
+MSG_SOUND
+本机播放的声音(_S)
+MSG_SOUND_AS_PLAYED
+按播放，含音量和均衡器
+MSG_SOUND_FLAT
+原始，音量和均衡器之前
+MSG_MIC
+麦克风(_M)
+MSG_MIC_LEVEL
+音量(_L)
+MSG_DRAWER
+保存到(_I)
+MSG_DRAWER_TITLE
+录制的影片保存在哪里？
+MSG_HOTKEY
+快捷键(_H)
+MSG_RECORD
+录制
+MSG_STOP
+停止
+MSG_CX_DESCR
+录制显示器、一个窗口或其中一部分
+MSG_READY
+就绪。%s 开始和停止录制。
+MSG_READY_NO_KEY
+就绪。
+MSG_PICK_WINDOW
+点击要录制的窗口。按 Esc 放弃。
+MSG_PICK_PART
+拖出一个框，框住要录制的内容。按 Esc 放弃。
+MSG_RECORDING
+正在录制：%s，%s，每秒 %lu 帧
+MSG_FINISHING
+正在完成影片...
+MSG_SAVED
+已保存 %s：%s，%s。
+MSG_SAVED_SILENT
+已保存 %s：%s，%s，没有声音：无法读取任何声音。
+MSG_BAD_HOTKEY
+“%s”不是快捷键：保持 %s。
+MSG_FAIL_MEMORY
+内存不足，无法录制。
+MSG_FAIL_CAPTURE
+无法读取显示器：%s
+MSG_FAIL_WRITER
+无法创建影片：%s
+MSG_FAIL_WRITING
+无法写入影片：%s
+MSG_FAIL_DISPLAY
+显示器改变了模式。
+MSG_FAIL_WINDOW
+窗口已关闭。
+MSG_FAIL_TIMER
+没有可用于录制的定时器。
+MSG_FAIL_NO_SCREEN
+没有可录制的屏幕。
+MSG_FILE_WORD
+录制
+MSG_MENU_PROJECT
+项目
+MSG_MENU_HIDE
+隐藏
+MSG_MENU_ABOUT
+关于...
+MSG_MENU_QUIT
+退出
+MSG_ABOUT_TITLE
+关于屏幕录制
+MSG_ABOUT
+%s\n\n将显示器、一个窗口或其中一部分\n录制为影片，带有本机播放的声音\n和麦克风。
+MSG_OK
+确定
+MSG_NOLIBRARY
+%s: 无法打开 %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu 不能录制；%lu.%lu 可以\n
+MSG_NOMEMORY
+%s: 内存不足\n
+MSG_NOWINDOW
+%s: 没有窗口\n
+MSG_NO_SUCH_WINDOW
+%s: 没有名为“%s”的窗口\n
+MSG_BAD_BOX
+%s: BOX 是显示器内的 left,top,width,height\n
+MSG_BAD_PICK
+%s: PICK 是 WINDOW 或 BOX\n
+MSG_BAD_KIND
+%s: KIND 是 MP4、MKV 或 WEBM\n
+MSG_BAD_CODEC
+%s: CODEC 是 H264、H265 或 AV1\n
+MSG_BAD_NUMBER
+%s: %s 为 %lu 到 %lu\n
+MSG_STARTED
+正在录制%s，%lu x %lu，保存到 %s：Ctrl-C 停止\n
+MSG_STARTED_WINDOW
+正在录制窗口，保存到 %s：Ctrl-C 停止\n
+MSG_SAID_DISPLAY
+显示器
+MSG_SAID_WINDOW
+窗口
+MSG_SAID_PART
+显示器的一部分
+MSG_SUMMARY
+%s: %lu.%03lu 秒，%lu 帧，%lu 关键帧，%lu 字节\n
+MSG_SUMMARY_SOUND
+声音：%lu 帧，%lu 字节；丢弃 %lu 帧，为保持同步重复 %lu 帧\n
+MSG_SUMMARY_SILENT
+声音：无\n
+MSG_SUMMARY_LATE
+声音：迟到之处静音 %lu.%03lu 秒\n
+MSG_SUMMARY_ENCODER
+编码：%s %lu.%lu；%lu 个核心占用 %lu.%lu%%\n
+MSG_FAILED
+%s: %s\n

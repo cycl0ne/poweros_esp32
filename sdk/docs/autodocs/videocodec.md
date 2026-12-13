@@ -714,9 +714,11 @@ unless `VCA_Profile` asks for another - and the level the size and
 rate need). The frames handed in so far, the
 packets written into the file, the key pictures among them and their
 bytes - what the pictures take of the file, its own boxes or elements
-apart. The sound, where the film has it (SINCE 1.16): its codec, rate,
-channels and bit rate as its encoder says them, its frames handed in,
-and its packets written and their bytes.
+apart. The sound, where the film has it (SINCE 1.16): its codec,
+channels and bit rate as its encoder says them, its rate as it is
+handed in (`VCA_SoundRate`, SINCE 1.19), its frames handed in, and its
+packets written and their bytes. The pictures of red, green and blue
+the encoder took as they were (SINCE 1.21).
 
 **CONTEXT**
 
@@ -974,15 +976,19 @@ fn OpenVideoWriter(base: *VideoCodecBase, tags: ?[*]const utility.TagItem, err: 
   (25 / 1 by default); how fine - `VCA_BitRate` with `VCA_BufferBits`,
   else `VCA_Quality`, else `VCA_QP`, in that order, QP 23 with
   none -; `VCA_KeyInterval`, `VCA_Preset`, `VCA_Profile`,
-  `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; what the numbers mean
+  `VCA_Level`, `VCA_Cores`; `VCA_FrameTimes`; the format of the
+  pictures WriteVideoPicture will be given (`VCA_PictureFormat`, SINCE
+  1.21); what the numbers mean
   (`VCA_Matrix`, `VCA_Range`, `VCA_Primaries`, `VCA_Transfer`, as
   `rtg.RtgYuv` numbers them); the sound (SINCE 1.16), where the film
   has it: `VCA_SoundRate` - given, the film has sound - with
   `VCA_SoundChannels` (2 by default), `VCA_SoundCodec` (audiocodec's
-  `ACODEC_AAC` by default) and `VCA_SoundBitRate` (the encoder's
-  choice by default). media.library's `MDA_Kind` - MEDIA_MP4 by
-  default, or MEDIA_MKV - and its tags of the file, `MDA_Title` to
-  `MDA_Tracks`, are handed on to `OpenMediaWriter` as they are.
+  `ACODEC_AAC` by default, `ACODEC_OPUS` in a WebM - SINCE 1.20) and
+  `VCA_SoundBitRate` (the encoder's choice by default). media.library's
+  `MDA_Kind` - MEDIA_MP4 by default, MEDIA_MKV, or MEDIA_WEBM
+  (media.library 1.15), which takes AV1 pictures and Opus sound alone -
+  and its tags of the file, `MDA_Title` to `MDA_Tracks`, are handed on
+  to `OpenMediaWriter` as they are.
 - `err`: where why it failed goes (VCERR_*), or null.
 
 **RESULT**
@@ -992,8 +998,8 @@ to write to, when the file would not be made, or media.library 1.13 -
 or for sound audiocodec.library 1.18 - could not be opened;
 VCERR_UNSUPPORTED without a size, for a size or setting no encoder
 takes, a container that cannot carry the codec, or a sound no module
-encodes - a codec other than AAC, a rate or channels AAC is not coded
-at; VCERR_NOCODEC when no codec module encodes the codec here;
+encodes - a codec other than AAC and Opus, a rate or channels its
+encoder does not take; VCERR_NOCODEC when no codec module encodes the codec here;
 VCERR_BUSY when the chip's encoders are all in use and no other module
 takes the film; VCERR_WRITE, VCERR_NOMEMORY.
 
@@ -1016,15 +1022,24 @@ ticks.
 
 Without `VCA_FrameTimes` frame n is shown at n pictures of the rate,
 whatever time it carries; with it each frame's own time is taken,
-counted from the first frame's, and must rise.
+counted from the first frame's, and must rise - and the encoder is
+told the frames come at times of their own (SINCE 1.21): a bit rate
+spent by the time between them, a key picture once the key interval's
+time has passed, the stream saying no fixed rate. With
+`VCA_PictureFormat` an encoder that converts such pictures itself -
+chip.vcodec on the AMD chip, `bgra32` or `rgba32` for a film of
+BT.709 - is asked to take them as they are.
 
 With `VCA_SoundRate` the sound's encoder is opened as well, before the
-file, by audiocodec.library: AAC-LC by aac.acodec, one or two channels
-at the rates it codes (8000 to 96000), 64 kbit/s a channel unless the
-tags say. The file gets a second track after the pictures': the
-encoder's setup (AudioSpecificConfig), its rate as the track's
-timescale, its priming as the track's delay. `WriteVideoSound` takes
-the samples.
+file, by audiocodec.library: AAC-LC by aac.acodec or Opus by
+opus.acodec - Opus unless the tags say otherwise in a WebM, which
+carries no AAC - one or two channels at any rate from 1000 to 768000,
+the encoder's bit rate unless the tags say. A rate the kind does not
+code at is converted on the way in, to the nearest of AAC's or to
+Opus's 48000. The file gets a second track after the pictures': the
+encoder's setup (AAC's AudioSpecificConfig, Opus's dOps), the rate it
+codes at as the track's timescale, its priming as the track's delay.
+`WriteVideoSound` takes the samples at the rate handed in.
 
 **CONTEXT**
 
@@ -1511,18 +1526,20 @@ fn WriteVideoPicture(base: *VideoCodecBase, writer: *vc.VideoWriter, picture: *c
 
 - `writer`: what OpenVideoWriter made.
 - `picture`: the pixels, their pitch and format, and the size - the
-  film's. The formats: `rgba32`, `bgra32`, `rgb24`, `bgr24`,
-  `rgb565`, `argb1555` and `gray8`, as a buffer of that format holds
-  its pixels; the coverage of `rgba32`, `bgra32` and `argb1555` is not
-  read.
+  film's, or smaller (SINCE 1.21). The formats: `rgba32`, `bgra32`,
+  `rgb24`, `bgr24`, `rgb565`, `argb1555` and `gray8`, as a buffer of
+  that format holds its pixels; the coverage of `rgba32`, `bgra32` and
+  `argb1555` is not read. Where the encoder takes the pictures as they
+  are (`VCA_PictureFormat`), the format named there alone.
 - `time`: when it is shown, in microseconds, read where the writer
   takes the frames' times (`VCA_FrameTimes`).
 
 **RESULT**
 
-VCERR_OK; VCERR_UNSUPPORTED for a format it does not convert, another
-size, or no pixels; VCERR_NOMEMORY without memory for the picture
-converted - and what WriteVideoFrame answers.
+VCERR_OK; VCERR_UNSUPPORTED for a format it does not convert - or
+another than the encoder takes as it is -, a picture larger than the
+film or empty, or no pixels; VCERR_NOMEMORY without memory for the
+picture converted - and what WriteVideoFrame answers.
 
 **BEHAVIOR**
 
@@ -1535,6 +1552,16 @@ gives it without a word in the stream: beside the left pixel of a
 pair, between its two rows. A picture of 64K pixels or more is
 converted on every core.
 
+A picture smaller than the film (SINCE 1.21) - a window of an odd
+size in a film of an even one - fills the film's top left, its last
+column repeated to the right edge and its last row to the bottom.
+
+Where the film was opened with `VCA_PictureFormat` and its encoder
+converts such pictures itself (SINCE 1.21), the picture is handed to
+it as it is - one smaller than the film copied into a picture of the
+film's size first, its edges repeated so - and the processor converts
+nothing: the chip converts by the film's matrix and range.
+
 **CONTEXT**
 
 - Waits: yes, on the file - and for the cores converting the bands.
@@ -1546,7 +1573,9 @@ converted on every core.
 
 The picture is the caller's again when the call returns. The planes it
 is converted into are the writer's, made at the first picture - a
-picture and a half of bytes - and freed with it.
+picture and a half of bytes - and freed with it; so is the copy a
+picture smaller than the film is made into for an encoder that takes
+it as it is - four bytes a pixel of the film's.
 
 **NOTES**
 

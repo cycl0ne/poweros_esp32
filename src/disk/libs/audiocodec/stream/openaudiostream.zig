@@ -120,7 +120,10 @@ const _media = @import("_media.zig");
 /// FLAC (SINCE 1.2) is decoded at 4 to 24 bits a sample; an Ogg Vorbis
 /// stream (SINCE 1.2) of floor type 1, as every encoder writes. One or
 /// two channels; more are refused, as is FLAC carried in Ogg. A chained
-/// Ogg file - streams one after another - is played link by link.
+/// Ogg file - streams one after another - is played link by link. An Ogg
+/// page's CRC is checked by compression.library's Crc32Ogg: without
+/// compression.library 1.3 on the disk an Ogg file is ACERR_UNSUPPORTED
+/// (SINCE 1.22).
 ///
 /// Opus (SINCE 1.9) is decoded at 48 kHz, whatever rate its head says it
 /// was recorded at, its output gain applied: one stream of one or two
@@ -179,7 +182,7 @@ pub fn OpenAudioStream(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, e
     const memory = sys.AllocVec(@sizeOf(Stream), exec.MEMF_ANY | exec.MEMF_CLEAR) orelse return failed(err, ac.ACERR_NOMEMORY);
     const stream: *Stream = @ptrCast(@alignCast(memory));
     stream.layout = sdk.acodec.ACODEC_LAYOUT;
-    stream.base = .{ .sys_base = sys, .dos_base = dl, .utility_base = ub };
+    stream.base = .{ .sys_base = sys, .dos_base = dl, .utility_base = ub, .compression_base = base.compression_base };
     stream.tags.keep_picture = keep_picture;
 
     if (name) |path| {

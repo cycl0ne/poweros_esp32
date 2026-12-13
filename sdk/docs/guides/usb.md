@@ -50,7 +50,7 @@ and writing a controller.
 | `usb/acm.device` | `DEVS:usb/` | the communications class's serial lines (CDC-ACM), with serial.device's API |
 | `usb/ecm.device` | `DEVS:usb/` | Ethernet adapters of the communications class (CDC-ECM) as a network device |
 | `usb/aic8800.device` | `DEVS:usb/` | AIC8800 Wi-Fi sticks as a wireless network device, their firmware loaded from `DEVS:usb/firmware/aic8800/` |
-| `usb/uac.device` | `DEVS:usb/` | speakers, headsets and sound adapters of the audio class as sound outputs, a sink of rta.library each, on a controller with isochronous transfers |
+| `usb/uac.device` | `DEVS:usb/` | speakers, headsets, microphones and sound adapters of the audio class as sound outputs and ways in, a sink or a source of rta.library each, on a controller with isochronous transfers |
 | `C:USB` | | starts and stops a bus |
 | `C:USBInfo` | | lists what is on the buses, the current each device draws, who holds the ports, and the socket of the machine's each device is plugged into where the machine describes its sockets |
 
@@ -698,31 +698,36 @@ HomeNet                          02:11:22:33:44:55   36  -62   WPA2
 How it is built - the firmware's load, its messages, the frames, the
 join - is `docs/aic8800.md`.
 
-## Speakers and headsets
+## Speakers, headsets and microphones
 
 `usb/uac.device` drives the audio class: a streaming interface with a
 setting it can play through - an isochronous OUT endpoint, linear PCM,
 one or two channels of 16, 24 or 32 bits, at 48 kHz - becomes a sink of
 rta.library, named as the device names its product, which audio.device
 plays through as it does a board's codec (`C:test/AudioTest OUTPUTS` lists
-it, `OUTPUT` picks it; the [sound guide](audio.md)). A function's
-microphone, another streaming interface, is declined, and so is every
-interface on a bus without isochronous transfers: a packet of silence
-sent as the interface is offered comes back `IOERR_NOCMD` on
-usbotg.device.
+it, `OUTPUT` picks it; the [sound guide](audio.md)). One with a
+setting to record from - an isochronous IN endpoint of the same PCM -
+becomes a source that audio.device records from: a headset's
+microphone, a webcam's, one on its own (below). Every interface on a bus
+without isochronous transfers is declined: a packet sent or asked for
+as the interface is offered comes back `IOERR_NOCMD` on usbotg.device.
+The binding's unit is 0 for a speaker, 1 for a microphone.
 
 Started, the interface is put in its setting and its rate set where
 the endpoint has that control. Three transfers of ten milliseconds go
 round, each refilled as it comes back. What became of each is the
-controller's to say: a transfer with a packet lost (`iso_lost`), or
-with frames before it that the endpoint went without (`iso_gap`, the
-ring ran dry), is counted as a gap (`underruns`) - all but the frames
-before the first transfer after a start. Pulled out while it plays, its
+controller's to say: the frames the endpoint went without before a
+transfer (`iso_gap`, the ring ran dry) are the time the speaker played
+nothing, counted in `underruns` in whole buffers, the rest carried to
+the next gap - all but the frames before the first transfer after a
+start; a packet lost (`iso_lost`) took its own transfer's time and
+counts nothing. Pulled out while it plays, its
 sink is deleted, and audio.device goes on through the next output on
 the list.
 
-The volume audio.device plays the speaker at goes to its feature unit:
-every channel with a volume is set in 1/256 dB within the range the
+The volume audio.device plays the speaker at goes to its feature unit -
+the first the stream reaches from its terminal, through a mixer or a
+selector on the way: every channel with a volume is set in 1/256 dB within the range the
 unit gives as it is bound (`GET_MIN`, `GET_MAX`), the mute is put on for
 none at all, and what the range does not reach is left to the mix. A
 device on its own clock - an asynchronous endpoint naming a feedback
@@ -731,6 +736,28 @@ while it plays, an isochronous IN one; the rate its last whole packet
 tells (10.14 samples a frame in three bytes, 16.16 in four) is noted,
 and at the stop the average and its distance from 48 kHz go to the
 debug output, in parts a million.
+
+A microphone's modes are the rates its settings offer between 8 and 96
+kHz, 48 kHz first; the source runs at the one it is started in, and its
+priority of 35 puts it before the board's own ways in and a machine's
+microphones and line in (30 and below). Its feature unit
+is found from the terminal its stream goes out by, back along each
+unit's first source - past a selector, to the unit after the
+microphone - and at each start unmuted and set to 0 dB within its range
+(`GET_MIN`, `GET_MAX`); an automatic gain control is left as the device
+has it. Started, the interface is put in the mode's setting - the pipes
+set for that setting's packet size, which may differ from one setting
+to the next on the same endpoint - its rate set where the endpoint has
+the control, and four transfers of ten milliseconds' packets go round,
+each packet with room for the endpoint's largest. Packets come as long as the
+device's clock had frames ready, and the frames are counted as they
+come: an asynchronous endpoint (the device's own clock) and an adaptive
+or a synchronous one are read the same way. A packet lost (its
+`status`), or frames the endpoint went without before a transfer
+(`iso_gap`), become as many frames of silence, so the recording keeps
+its time, and count in the source's `overruns`. Pulled out while it
+records, its source is deleted and the recording ends; uac.device waits
+for the source to be given back before it lets the device go.
 
 ## Writing a controller
 
@@ -906,4 +933,5 @@ pa,id=snd`, or `wav,id=snd,path=out.wav,out.frequency=48000,out.channels=2,out.f
 for a file) is a speaker for `usb/uac.device`; `device_del spk` pulls it
 out while it plays. QEMU's own mixing engine plays 0 dB at 240/255 of
 full scale. Its speaker has no feedback endpoint and never loses a
-packet, so those two are a real device's to show (QEMU 11.1.2).
+packet, so those two are a real device's to show (QEMU 11.1.2). QEMU
+has no USB microphone: a way in is a real device's to show too.
