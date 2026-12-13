@@ -1316,9 +1316,12 @@ same way: `slice` holds the frame OBU's header byte, then
 `WriteAv1Frame`'s bits with their marks, and the chip writes the OBU's
 size, the parts the marks name and the tile group; `units` are whole
 OBUs - a temporal delimiter, the sequence header. Everything a picture
-points at is copied: `FeedVideoEncoder` answers `VDERR_FULL` when the
-chip holds as many pictures as it takes, and a packet received makes
-room.
+points at is copied, the AMD device's planes at the size coded: each
+row's last pixel repeated out to the coded width and the last row down
+to the coded height (video.resource 1.24), so a frame's edge carries on
+into the padding where a player shows it. `FeedVideoEncoder` answers
+`VDERR_FULL` when the chip holds as many pictures as it takes, and a
+packet received makes room.
 
 **A packet** (`VideoEncPacket`) is the picture's units in Annex B form,
 ready for a `.h264` file or, through `WriteVideoConfig` and

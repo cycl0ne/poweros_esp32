@@ -19,10 +19,13 @@
 //! with what the packages before it set.
 //!
 //! **A session begins** with its codec - H.264, H.265 or AV1 - its size
-//! and the padding inside it (AV1's with the workaround video block
-//! 4.0.2 needs for it), one layer of rate control - the way of
-//! spending bits and the buffer's level, the layer's rates, the
-//! quantisers for each kind of picture - and the encoding's latency.
+//! coded and the padding inside it the firmware fills itself, black:
+//! none, since a picture comes at the size coded with its edges repeated
+//! (`encoder/_vcn.zig`), but for the two rows of AV1's workaround on
+//! video block 4.0.2 - and the workaround's flag -, one layer of rate
+//! control - the way of spending bits and the buffer's level, the
+//! layer's rates, the quantisers for each kind of picture - and the
+//! encoding's latency.
 //! **A picture** names the slice layout (one slice for the picture), the
 //! quality settings, the codec's own (H.264's profile and level and
 //! CABAC; H.265's coding blocks, partitions, smoothing, transform skip
@@ -768,6 +771,17 @@ fn perFrameFraction(rate: u32, den: u32, num: u32) u32 {
     return @intCast((left << 32) / num);
 }
 
+/// The padding the firmware is told of across and down, which it fills
+/// with black in place of what the picture's place holds: none, since
+/// the picture is copied at the size coded with its last column and row
+/// repeated - but for the two rows past a height that is a multiple of 8
+/// alone, which AV1 is coded with as the firmware's workaround has it,
+/// and which it is told of as padding.
+pub fn paddingOf(setup: *const Setup) [2]u32 {
+    const workaround = setup.codec == .av1 and setup.height % 16 == 8 and setup.coded_height == setup.height + 2;
+    return .{ 0, if (workaround) 2 else 0 };
+}
+
 /// The buffer that begins a session for `setup`, as task `task`: its
 /// words written to `into`, how many returned.
 pub fn beginBuffer(into: []u32, setup: *const Setup, task: u32) u32 {
@@ -779,8 +793,9 @@ pub fn beginBuffer(into: []u32, setup: *const Setup, task: u32) u32 {
     ib.put(@intFromEnum(setup.codec));
     ib.put(setup.coded_width);
     ib.put(setup.coded_height);
-    ib.put(setup.coded_width - setup.width);
-    ib.put(setup.coded_height - setup.height);
+    const padding = paddingOf(setup);
+    ib.put(padding[0]);
+    ib.put(padding[1]);
     // No pre-encoding, so no pre-encoded colour; slices are not handed
     // out one by one, nor is the display remote; AV1's workaround.
     for (0..4) |_| ib.put(0);
@@ -1487,7 +1502,9 @@ test "a session begun: the packages in radeonsi's order and sizes" {
     try testing.expectEqualSlices(u32, &.{ 0x00010005, 0x1, 0x23456000, 0 }, ib[6..10]);
     // The task: the bytes from itself on, its number, no feedback.
     try testing.expectEqualSlices(u32, &.{ (count - 10) * 4, 7, 0 }, ib[12..15]);
-    try testing.expectEqualSlices(u32, &.{ 1, 1920, 1088, 0, 8, 0, 0, 0, 0, 0, 0 }, fieldsOf(ib, PACKAGE_SESSION_INIT));
+    // 1080 rows coded as 1088, no padding: the picture's place holds the
+    // last row repeated.
+    try testing.expectEqualSlices(u32, &.{ 1, 1920, 1088, 0, 0, 0, 0, 0, 0, 0, 0 }, fieldsOf(ib, PACKAGE_SESSION_INIT));
     try testing.expectEqualSlices(u32, &.{ 1, 1 }, fieldsOf(ib, PACKAGE_LAYER_CONTROL));
     // The buffer full at the start: 64 of 64 (radv_video_enc.c:3152).
     try testing.expectEqualSlices(u32, &.{ RATE_CONTROL_PEAK_CONSTRAINED_VBR, 64 }, fieldsOf(ib, PACKAGE_RC_SESSION_INIT));
@@ -2022,12 +2039,12 @@ test "an H.265 picture encoded: the packages in radeonsi's order and sizes, and 
 
 test "an H.265 session, and its 10-bit pictures" {
     // session_init: radeon_vcn_enc_4_0.c:41-61, encode_standard HEVC
-    // (ac_vcn_enc.h:51), aligned to 64 x 16 and the padding within it
-    // (radeon_vcn_enc.c:610-641).
+    // (ac_vcn_enc.h:51), aligned to 64 x 16 (radeon_vcn_enc.c:610-641),
+    // no padding: the picture comes at the size coded.
     var setup = testHevcSetup();
     var words: [most_words]u32 = undefined;
     var count = beginBuffer(&words, &setup, 1);
-    try testing.expectEqualSlices(u32, &.{ 0, 1920, 1088, 0, 8, 0, 0, 0, 0, 0, 0 }, fieldsOf(words[0..count], PACKAGE_SESSION_INIT));
+    try testing.expectEqualSlices(u32, &.{ 0, 1920, 1088, 0, 0, 0, 0, 0, 0, 0, 0 }, fieldsOf(words[0..count], PACKAGE_SESSION_INIT));
 
     // P010 in, 10 bits out (radeon_vcn_enc.c:462-490), the reconstructed
     // pictures in 8x8 tiles of 16 bits (radeon_vcn_enc_4_0.c:425-432);
@@ -2421,12 +2438,26 @@ test "an AV1 frame's kind, from its OBU header and its first fields" {
 
 test "an AV1 session: its standard, its size and padding, the workaround" {
     // encode_standard 2 (ac_vcn_enc.h:53); 1080 rows coded as 1082
-    // (radeon_vcn_enc.c:909-910); WA_flags 1 on 4.0.2
-    // (radeon_vcn_enc.c:915-918).
-    const setup = testAv1Setup();
+    // (radeon_vcn_enc.c:909-910), the two rows the firmware's padding;
+    // WA_flags 1 on 4.0.2 (radeon_vcn_enc.c:915-918).
+    var setup = testAv1Setup();
     var words: [most_words]u32 = undefined;
-    const count = beginBuffer(&words, &setup, 1);
+    var count = beginBuffer(&words, &setup, 1);
     try testing.expectEqualSlices(u32, &.{ 2, 1920, 1082, 0, 2, 0, 0, 0, 0, 1, 0 }, fieldsOf(words[0..count], PACKAGE_SESSION_INIT));
+    // A window of 1234 x 644 coded as 1280 x 656: no padding, the
+    // picture's place holds its edges repeated.
+    setup.width = 1234;
+    setup.height = 644;
+    setup.coded_width = 1280;
+    setup.coded_height = 656;
+    count = beginBuffer(&words, &setup, 1);
+    try testing.expectEqualSlices(u32, &.{ 2, 1280, 656, 0, 0, 0, 0, 0, 0, 1, 0 }, fieldsOf(words[0..count], PACKAGE_SESSION_INIT));
+    // 360 rows coded as 362: the workaround's two rows again.
+    setup.height = 360;
+    setup.coded_height = 362;
+    try testing.expectEqual([2]u32{ 0, 2 }, paddingOf(&setup));
+    setup = testAv1Setup();
+    count = beginBuffer(&words, &setup, 1);
     // The rate control's quantisers in qindexes, 8 to 255.
     try testing.expectEqualSlices(u32, &.{ 56, 73, 73, 8, 255, 8, 255, 8, 255 }, fieldsOf(words[0..count], PACKAGE_RC_PER_PICTURE)[0..9]);
 }

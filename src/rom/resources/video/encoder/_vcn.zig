@@ -29,6 +29,18 @@
 //! again once its packet was received. While one picture is coded the
 //! next can be copied in.
 //!
+//! **The size coded** is larger than the picture where its width is not
+//! a multiple of the codec's block across or its height down: the
+//! picture is copied at the size coded, each row's last pixel repeated
+//! out to the coded width and its last row down to the coded height, so
+//! what the chip codes past the picture's edge is the edge continued -
+//! what a player shows that shows the whole frame. Only the repeated
+//! pixels are written past what is copied: a row's end goes through a
+//! small buffer with them. The firmware is told of no padding of its own
+//! (`codec/_vcnenc.zig`), which it would fill with black, but for the two
+//! rows past a height that is a multiple of 8 alone, which AV1 is coded
+//! with by the firmware's workaround.
+//!
 //! **The reconstructed pictures** are two, in the session's context
 //! buffer: the last reference picture and the one being coded, which
 //! takes the other's place. A P picture refers to the last picture that
@@ -208,7 +220,8 @@ pub const Vcn = struct {
     since_key: u32 = 0,
     /// The quantisers the firmware holds.
     quantisers: enc.Quantisers = .{ .i = 0, .p = 0 },
-    /// An I420 picture's colour row, interleaved on its way.
+    /// An I420 picture's colour row, interleaved on its way, as wide as
+    /// the size coded.
     row: ?[*]u8 = null,
     row_bytes: u32 = 0,
     /// The indirect buffer being written.
@@ -501,13 +514,12 @@ pub const Vcn = struct {
             if (!gpu.AllocGPUMemory(s.bitstream_bytes, 4096, &slot.bitstream)) return false;
         }
         if (s.params.format == types.VEFMT_I420) {
-            s.row_bytes = s.params.width;
+            s.row_bytes = setup.coded_width;
             s.row = @ptrCast(sys.AllocMem(s.row_bytes, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse return false);
         }
-        // The columns past a picture's width are coded too: zeros, not
-        // what the memory held.
+        // The session's buffer starts as zeros; a picture's place is
+        // written whole, at the size coded, by each picture.
         vcn.clear(s.session.cpu, enc.session_bytes);
-        for (&s.slots) |*slot| vcn.clear(slot.input.cpu, s.input_bytes);
         return true;
     }
 
@@ -579,24 +591,27 @@ pub const Vcn = struct {
         return true;
     }
 
-    /// The picture's planes copied into its place on the device, the rows
-    /// past its bottom repeating its last.
+    /// The picture's planes copied into its place on the device at the
+    /// size coded: each row's last pixel repeated out to the coded width,
+    /// the last row down to the coded height.
     fn copyPicture(s: *Vcn, slot: *const Slot, picture: *const types.VideoEncPicture) void {
         const width = s.params.width;
         const height = s.params.height;
+        const columns = s.setup.coded_width;
         const rows = s.setup.coded_height;
         const input = slot.input.cpu;
         switch (s.params.format) {
             types.VEFMT_BGRA32, types.VEFMT_RGBA32 => {
-                copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], width * 4, height);
+                copyPlane(input, s.pitch, picture.planes[0].?, picture.pitches[0], width, height, 4, columns, rows);
             },
             types.VEFMT_NV12, types.VEFMT_P010 => {
-                const bytes = if (s.params.format == types.VEFMT_P010) 2 * width else width;
-                copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], bytes, height);
-                copyPlane(input + s.chroma_at, s.pitch, rows / 2, picture.planes[1].?, picture.pitches[1], bytes, height / 2);
+                const sample: u32 = if (s.params.format == types.VEFMT_P010) 2 else 1;
+                copyPlane(input, s.pitch, picture.planes[0].?, picture.pitches[0], width, height, sample, columns, rows);
+                // A pair of colour samples for each two pixels across.
+                copyPlane(input + s.chroma_at, s.pitch, picture.planes[1].?, picture.pitches[1], width / 2, height / 2, 2 * sample, columns / 2, rows / 2);
             },
             else => {
-                copyPlane(input, s.pitch, rows, picture.planes[0].?, picture.pitches[0], width, height);
+                copyPlane(input, s.pitch, picture.planes[0].?, picture.pitches[0], width, height, 1, columns, rows);
                 const row = s.row.?;
                 const cb = picture.planes[1].?;
                 const cr = picture.planes[2].?;
@@ -608,20 +623,46 @@ pub const Vcn = struct {
                         row[2 * x] = cb_row[x];
                         row[2 * x + 1] = cr_row[x];
                     }
-                    vcn.copyToDevice(input + s.chroma_at + @as(u64, @intCast(y)) * s.pitch, row[0..width]);
+                    repeatLast(row, width, columns, 2);
+                    vcn.copyToDevice(input + s.chroma_at + @as(u64, @intCast(y)) * s.pitch, row[0..columns]);
                 }
             },
         }
     }
 };
 
-/// `rows` rows of `bytes` each, `pitch` apart, at `to` on the device,
-/// from `height` rows `from_pitch` apart at `from` - the last repeated.
-fn copyPlane(to: u64, pitch: u32, rows: u32, from: [*]const u8, from_pitch: u32, bytes: u32, height: u32) void {
+/// The bytes of a row's end that go through a buffer: from the last
+/// whole word before its last element - up to 8 bytes and an element of
+/// 4 - and up to 63 elements of 4 repeated past it, the most a row is
+/// coded wider than the picture (64 columns at a time).
+const tail_room = 16 + 64 * 4;
+
+/// A plane of `width` x `height` elements of `element` bytes, its rows
+/// `from_pitch` apart at `from`, copied to `to` on the device, rows
+/// `pitch` apart, as `columns` x `rows` elements: each row's last element
+/// repeated out to `columns`, the last row down to `rows`. A row is
+/// written in whole words up to its last element's, its end with the
+/// elements repeated through `tail`, so only those are written past it.
+fn copyPlane(to: u64, pitch: u32, from: [*]const u8, from_pitch: u32, width: u32, height: u32, element: u32, columns: u32, rows: u32) void {
+    const bytes: usize = @as(usize, width) * element;
+    const coded_bytes: usize = @as(usize, columns) * element;
+    const start = (bytes - element) / 8 * 8;
+    var tail: [tail_room]u8 = undefined;
     for (0..rows) |y| {
-        const source: usize = @min(y, height - 1);
-        vcn.copyToDevice(to + @as(u64, @intCast(y)) * pitch, (from + source * from_pitch)[0..bytes]);
+        const source = from + @as(usize, @min(y, height - 1)) * from_pitch;
+        const line = to + @as(u64, @intCast(y)) * pitch;
+        vcn.copyToDevice(line, source[0..start]);
+        @memcpy(tail[0 .. bytes - start], source[start..bytes]);
+        repeatLast(&tail, bytes - start, coded_bytes - start, element);
+        vcn.copyToDevice(line + start, tail[0 .. coded_bytes - start]);
     }
+}
+
+/// `row`'s last element of `element` bytes, which ends at `bytes`,
+/// repeated up to `fill_bytes`.
+fn repeatLast(row: [*]u8, bytes: usize, fill_bytes: usize, element: usize) void {
+    var at = bytes;
+    while (at < fill_bytes) : (at += element) @memcpy(row[at..][0..element], row[bytes - element ..][0..element]);
 }
 
 fn alignUp(value: u32, to: u32) u32 {
@@ -1219,4 +1260,89 @@ test "a P010 picture's planes: two, each pitch two bytes a sample" {
     try testing.expect(planesFit(&params, &picture));
     picture.pitches[1] = 640;
     try testing.expect(!planesFit(&params, &picture));
+}
+
+test "a picture copied at the size coded: its last column and its last row repeated into the rest, nothing written past it" {
+    // 70 x 40 coded 128 x 42 in AV1 - 58 columns more, and the two rows
+    // of a height that is a multiple of 8 alone - and 70 x 36 coded
+    // 80 x 48 in H.264, from each format.
+    const cases = [_]struct { codec: u32, width: u32, height: u32, columns: u32, rows: u32 }{
+        .{ .codec = types.VDCODEC_AV1, .width = 70, .height = 40, .columns = 128, .rows = 42 },
+        .{ .codec = types.VDCODEC_H264, .width = 70, .height = 36, .columns = 80, .rows = 48 },
+    };
+    const formats = [_]u32{ types.VEFMT_NV12, types.VEFMT_I420, types.VEFMT_P010, types.VEFMT_BGRA32 };
+    const untouched: u8 = 0xEE;
+    var device: [2 * 512 * 48 * 2]u8 align(8) = undefined;
+    var source: [3][4 * 80 * 48]u8 = undefined;
+    for (&source, 0..) |*plane, n| {
+        for (plane, 0..) |*byte, at| byte.* = @truncate(at * 7 + n * 31 + at / 97);
+    }
+    var row: [128]u8 = undefined;
+    for (cases) |case| {
+        for (formats) |format| {
+            if (case.codec == types.VDCODEC_H264 and format == types.VEFMT_P010) continue;
+            const params: types.VideoEncParams = .{ .codec = case.codec, .width = case.width, .height = case.height, .format = format };
+            const setup = setupOf(&params, 24).?;
+            try testing.expectEqual(case.columns, setup.coded_width);
+            try testing.expectEqual(case.rows, setup.coded_height);
+            const sizes = sizesOf(params.width, setup.coded_width, setup.coded_height, format);
+            var s: Vcn = undefined;
+            s.params = params;
+            s.setup = setup;
+            s.pitch = sizes.pitch;
+            s.chroma_at = sizes.chroma_at;
+            s.row = &row;
+            var slot: Slot = .{};
+            slot.input.cpu = @intFromPtr(&device);
+            @memset(&device, untouched);
+            const sample: u32 = switch (format) {
+                types.VEFMT_BGRA32 => 4,
+                types.VEFMT_P010 => 2,
+                else => 1,
+            };
+            // Rows a little longer than the picture's, each plane its
+            // own: NV12's and P010's colour as wide as the brightness.
+            const colour_row = if (format == types.VEFMT_I420) case.width / 2 else case.width * sample;
+            const pitches = [3]u32{ case.width * sample + 6, colour_row + 10, case.width / 2 + 3 };
+            const picture: types.VideoEncPicture = .{ .planes = .{ &source[0], &source[1], &source[2] }, .pitches = pitches };
+            s.copyPicture(&slot, &picture);
+
+            // The brightness - or RGB's one plane - each element the
+            // picture's nearest, the row past the size coded untouched
+            // where the pitch leaves room past it.
+            const element = sample;
+            const past = case.columns * element < sizes.pitch;
+            for (0..case.rows) |y| {
+                const line = device[y * sizes.pitch ..];
+                const from = source[0][@min(y, case.height - 1) * pitches[0] ..];
+                for (0..case.columns) |x| {
+                    const at = @min(x, case.width - 1) * element;
+                    try testing.expectEqualSlices(u8, from[at..][0..element], line[x * element ..][0..element]);
+                }
+                if (past) try testing.expectEqual(untouched, line[case.columns * element]);
+            }
+            if (format == types.VEFMT_BGRA32) {
+                try testing.expectEqual(untouched, device[case.rows * sizes.pitch]);
+                continue;
+            }
+            // The colour: a pair of samples for each two pixels across,
+            // from one plane or woven from I420's two.
+            for (0..case.rows / 2) |y| {
+                const line = device[sizes.chroma_at + y * sizes.pitch ..];
+                const from_y = @min(y, case.height / 2 - 1);
+                for (0..case.columns / 2) |x| {
+                    const from_x = @min(x, case.width / 2 - 1);
+                    if (format == types.VEFMT_I420) {
+                        try testing.expectEqual(source[1][from_y * pitches[1] + from_x], line[2 * x]);
+                        try testing.expectEqual(source[2][from_y * pitches[2] + from_x], line[2 * x + 1]);
+                    } else {
+                        const pair = 2 * element;
+                        try testing.expectEqualSlices(u8, source[1][from_y * pitches[1] + from_x * pair ..][0..pair], line[x * pair ..][0..pair]);
+                    }
+                }
+                if (past) try testing.expectEqual(untouched, line[case.columns * element]);
+            }
+            try testing.expectEqual(untouched, device[sizes.chroma_at + case.rows / 2 * sizes.pitch]);
+        }
+    }
 }
