@@ -40,7 +40,12 @@ pub fn readFile(base: *LibCBase, description: *_fd.Description, buffer: ?[*]u8, 
             if (stream.handle) |handle| _ = base.dos.Flush(handle);
         }
     }
-    const got = base.dos.Read(description.handle, dest, @intCast(@min(count, call_max)));
+    const length: isize = @intCast(@min(count, call_max));
+    // At a console a break does not wait for the line.
+    const got = if (description.console and description.handle != null)
+        @import("../signal/_signal.zig").consoleRead(base, description.handle.?, dest, length)
+    else
+        base.dos.Read(description.handle, dest, length);
     if (got < 0) return fail(base, _stream.dosError(base));
     return got;
 }

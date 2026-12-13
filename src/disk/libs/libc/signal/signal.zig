@@ -37,9 +37,10 @@ const _signal = @import("_signal.zig");
 ///
 /// A signal happens in two ways. The program raises it (`raise`,
 /// `abort`). And Ctrl-C at the console is SIGINT: exec's break signal,
-/// which the library looks at before a stream is read or written and
-/// when `nanosleep` waits. Nothing else sends one: there is no SIGSEGV from
-/// a bad pointer and no SIGFPE from a division by 0.
+/// which the library looks at before a stream is read or written, while
+/// a read waits at the console for a line (since 1.5), and when
+/// `nanosleep` waits. Nothing else sends one: there is no SIGSEGV from a
+/// bad pointer and no SIGFPE from a division by 0.
 ///
 /// A handler is called by the library where it looked, as any function
 /// is called: on the program's task and stack, between two of the
@@ -59,9 +60,12 @@ const _signal = @import("_signal.zig");
 /// the library has its own six.
 ///
 /// NOTES:
-/// A program that waits at the console for a line sees Ctrl-C when the
-/// line is there and it reads or writes again; one that computes
-/// without reading, writing or sleeping does not see it until it does.
+/// A program that waits at the console for a line sees Ctrl-C at once:
+/// the console gives the read back (dos.library 1.32, its AbortPkt), and
+/// when the program goes on - SIGINT handled or ignored - the read waits
+/// again, what was typed of the line kept. On an older dos the read
+/// waits for its line first. One that computes without reading, writing
+/// or sleeping does not see Ctrl-C until it does.
 ///
 /// C code without a program of its own - part of a library that opened
 /// libc.library for itself - has no default action, since there is no

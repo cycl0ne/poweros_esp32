@@ -28,7 +28,7 @@ pub const LIBCNAME = "libc.library";
 /// The revision of libc.library 1 whose table this SDK has: what the
 /// stubs of a C program (`sdk/libc`) are made for, and the least a
 /// program built with it runs on.
-pub const REVISION: u16 = 4;
+pub const REVISION: u16 = 5;
 
 /// A stream, as `fopen` makes one. What is in it is the library's.
 pub const FILE = opaque {};

@@ -50,14 +50,18 @@ What 1.0 left open:
   `fgetpos`, `fsetpos`, `system`, the multibyte calls.
 
 **1.1, 1.2 and 1.3 are written** (11.12.2026): 452 calls, the library
-was 1.3; with `getrusage` (12.12.2026) it is 1.4, 453 calls. Threads,
-the plan's next stage, are 1.5.
+was 1.3; with `getrusage` (12.12.2026) it is 1.4, 453 calls; 1.5
+(13.12.2026) opens a file shared for `fopen`'s "w", and hears Ctrl-C
+while a read waits at the console - the READ goes out by `StartRead`,
+and a break asks for it back by `AbortPkt`, which dos.library 1.32 and
+con-handler 1.13 answer. Threads, the plan's next stage, take the
+revision they come with.
 
 - **1.1**: `math.h` whole, in three precisions (158 calls; errors
   through `errno`, no `fenv.h`); `time.h` and `sys/time.h` with the zone
   from `TZ` or `ENV:Sys/timezone`; `locale.h` ("C"); `signal.h` (Ctrl-C
-  is `SIGINT`, looked for before a stream reads or writes and in
-  `nanosleep`; the start hands the library its way out,
+  is `SIGINT`, looked for before a stream reads or writes, while a
+  read waits at the console (1.5) and in `nanosleep`; the start hands the library its way out,
   `libc_way_out`); the `scanf` family; `wchar.h`, `wctype.h` and the
   multibyte calls, UTF-8 always, classes through unicode.library;
   what 1.0 left out of `stdio.h`, `stdlib.h`, `string.h`, and
@@ -117,18 +121,12 @@ library, on RISC-V 64, AArch64 and x86-64 in QEMU:
 
 What is open:
 
-- **`fopen` "w" is exclusive** (dos's `MODE_NEWFILE`): a file being
-  written cannot be read by another stream, unlike C elsewhere and
-  unlike the library's own `open(O_CREAT|O_TRUNC)`. Lua's `files.lua`
-  stops on it. To decide.
 - A `struct` smaller than 8 bytes handed **by value** to a
   `callconv(.c)` function is lost on AArch64 in optimized builds: Zig
   0.16 lowers it to an `i64` and drops it (returns are right, RISC-V 64
   and x86-64 are right). No call of libc takes one - `inet_ntoa` is a
   wrapper in `variadic.c` that hands the library the number -, but any
   library of the tree that does is at risk on AArch64.
-- Ctrl-C at a console prompt acts only after the next line: the
-  library looks for it before a read, not while dos waits for one.
 - `inet_pton`, `inet_ntop`, `inet_addr`, `inet_ntoa` go through
   bsdsocket.library and need it on the disk, though no network.
 - Stream sockets are tested in QEMU alone (`chttp`): the host rig does
@@ -207,7 +205,7 @@ Not at all: `fork`, `exec`, `mmap` of files, signals that interrupt,
 | 1.1 | `math.h`, `time.h`, `scanf`, `locale.h` ("C" alone), `signal.h`, `wchar.h`; `poweros-cc`, a compiler wrapper for Makefiles | Lua builds unchanged and passes its tests |
 | 1.2 | POSIX's files: `unistd.h`, `fcntl.h`, `sys/stat.h`, `dirent.h`; paths translated | SQLite's amalgamation with `shell.c` builds unchanged |
 | 1.3 | sockets on bsdsocket: `sys/socket.h`, `netdb.h`, `select` and `poll` | a small HTTP client in C |
-| 1.5 | pthreads and C11's threads on exec's tasks, an `errno` for each task | libc-test's thread tests |
+| next | pthreads and C11's threads on exec's tasks, an `errno` for each task | libc-test's thread tests |
 | later | the ESP32s: RV32 on the P4, Xtensa on the S3 with its windowed `setjmp` | `hello.c` on every chip |
 
 With 1.2, way A of `docs/sql-todo.md` is small: `sqlite3.c` unchanged,

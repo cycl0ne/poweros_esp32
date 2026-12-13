@@ -28,8 +28,10 @@ void SendPkt(*dos.DosPacket packet, *exec.MsgPort port, *exec.MsgPort reply_port
 /// your msg_port, so a ReplyPkt from there returns it to you. Null does
 /// nothing.
 void ReplyPkt(?*dos.DosPacket packet, isize res1, i32 res2)
-/// Ask for a packet sent with SendPkt to be aborted. Does nothing: wait
-/// for the packet to come back all the same.
+/// Ask for a packet sent with SendPkt to be aborted: the handler is sent
+/// ACTION_ABORT (SINCE 1.32), and one that can answers the packet at once
+/// - a console's waiting READ with -1 and ERROR_BREAK. Wait for the packet
+/// to come back all the same.
 void AbortPkt(*exec.MsgPort port, *dos.DosPacket packet)
 // Dos objects
 /// A dos object of `obj_type` (DOS_*): a DosPacket, FileHandle,

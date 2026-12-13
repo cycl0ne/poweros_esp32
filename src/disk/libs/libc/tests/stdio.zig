@@ -970,11 +970,27 @@ test "libc: a stream opened with \"+\" is read and written, and a mode that is n
         try expectFile(&rig, "WORK:empty", "");
     }
 
-    // A file opened by "w" is its stream's alone until it is closed.
+    // A file opened by "w" is shared (since 1.5): another stream reads
+    // what has been written out, and another "w" empties it again.
     const own = lb.fopen("WORK:own", "w") orelse return error.NoStream;
-    try testing.expect(lb.fopen("WORK:own", "r") == null);
-    try testing.expectEqual(libc.EBUSY, takeErrno(lb));
+    try testing.expect(lb.fputs("written", own) >= 0);
+    try testing.expectEqual(@as(c_int, 0), lb.fflush(own));
+    const reader = lb.fopen("WORK:own", "r") orelse return error.NoStream;
+    var seen: [16]u8 = undefined;
+    try testing.expectEqual(@as(usize, 7), lb.fread(&seen, 1, seen.len, reader));
+    try testing.expectEqualStrings("written", seen[0..7]);
+    try testing.expectEqual(@as(c_int, 0), lb.fclose(reader));
+    const again = lb.fopen("WORK:own", "w") orelse return error.NoStream;
+    try testing.expectEqual(@as(c_int, 0), lb.fclose(again));
     try testing.expectEqual(@as(c_int, 0), lb.fclose(own));
+    try expectFile(&rig, "WORK:own", "");
+    // A file whose protection forbids writing is not emptied.
+    try putFile(&rig, "WORK:kept", "kept");
+    try testing.expect(rig.dl.SetProtection("WORK:kept", dos.FIBF_WRITE));
+    try testing.expect(lb.fopen("WORK:kept", "w") == null);
+    try testing.expectEqual(libc.EACCES, takeErrno(lb));
+    try expectFile(&rig, "WORK:kept", "kept");
+    try testing.expect(rig.dl.SetProtection("WORK:kept", 0));
     try rig.deinit();
 }
 
