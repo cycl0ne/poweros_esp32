@@ -29,11 +29,16 @@
 //! until an output comes: the next write plays through it. A machine
 //! whose only outputs come and go - a USB speaker - starts the same way,
 //! with none; and so does one none of whose outputs will start yet, which
-//! the next write tries again.
+//! the next write tries again. While there is none and the device is
+//! open, the task looks for one by the stand-in's clock (`Standin`), every
+//! `look_every` of its buffers - half a second -, and takes one that has
+//! come onto the list since it last found none that starts: the writes
+//! held when the last went - a song half played - go on through it.
 //!
 //! rta.library says nothing when a sink comes, so the task looks for the
 //! preferred output itself: every `look_every` buffers it plays, while the
-//! preferred one is not what it plays through. When it finds it newly on
+//! preferred one is not what it plays through, and every `look_every` of
+//! the stand-in's while it plays through none. When it finds it newly on
 //! the list it moves to it - once, on its coming, so an output a program
 //! chose since stays chosen while the preferred one stays plugged in.
 //!
@@ -282,11 +287,14 @@ const Recording = extern struct {
 };
 
 /// The clock that stands in for an output while there is none and the
-/// mix is read (`followMix`): timer.device's E-clock, asked to wake the
-/// task at the end of each of its buffers, `standin_frames` frames at
+/// device is open (`followStandin`): timer.device's E-clock, asked to
+/// wake the task at the end of its buffers, `standin_frames` frames at
 /// the rate the last output ran at - each deadline counted from the
-/// start, so it does not drift - and every buffer ended by then handed to
-/// the readers as silence.
+/// start, so it does not drift. Every buffer ended by then is handed to
+/// the readers of the mix as silence and counts towards the look for an
+/// output (`lookForPreferred`), as an output's buffers do. It wakes the
+/// task every buffer while the mix is read, every `look_every` while it
+/// is not.
 const Standin = extern struct {
     /// The port the request comes back to, raising the task's own signal,
     /// and the request.
@@ -294,7 +302,9 @@ const Standin = extern struct {
     timer_io: timer.TimeRequest = .{},
     /// timer.device is open and the request with it.
     running: u8 = 0,
-    pad: [3]u8 = .{ 0, 0, 0 },
+    /// It wakes the task every buffer, for the readers of the mix.
+    reading: u8 = 0,
+    pad: [2]u8 = .{ 0, 0 },
     /// The rate its buffers are at, the E-clock at its start and the
     /// E-clock's rate, and the buffers it has handed out since.
     rate: u32 = usual_rate,
@@ -398,6 +408,9 @@ const AudioBase = extern struct {
     /// The output's count of buffers played again (`underruns`) at the
     /// last mix: the ones since are the readers' silence.
     underruns_seen: u32 = 0,
+    /// The outputs on the list when the last choice found none that
+    /// starts (`outputsOnList`): the look tries again once it changes.
+    outputs_tried: u32 = 0,
 };
 
 fn audioBase(dev: *exec.Device) *AudioBase {
@@ -566,7 +579,18 @@ fn attachFirstChoice(ab: *AudioBase) bool {
         if (each == wanted) continue;
         if (attachSink(ab, each)) return true;
     }
+    ab.outputs_tried = outputsOnList(ab);
     return false;
+}
+
+/// A mark of the outputs on the list - which, in which order - that
+/// changes when one comes or goes.
+fn outputsOnList(ab: *AudioBase) u32 {
+    const rb = ab.rta_base;
+    var mark: u32 = 1;
+    var sink = rb.NextSink(null);
+    while (sink) |each| : (sink = rb.NextSink(each)) mark = mark *% 31 +% each.id;
+    return mark;
 }
 
 /// The first choice made again, when the boards changed: a display's
@@ -757,16 +781,22 @@ fn sinksBefore(ab: *AudioBase, playing: *rta.AudioSink) u32 {
     return before;
 }
 
-/// A look for the preferred output, every `look_every` buffers: moved to
-/// once on its coming onto the list. And for an output that came onto
-/// the list before the one played through, while that is the device's
-/// own choice: the first choice is made again, once on its coming.
-/// Under the device's lock.
+/// A look for an output, every `look_every` buffers the output plays or
+/// the stand-in counts. With none, the first choice made again once the
+/// list has changed since it last found none that starts: an output
+/// plugged in is played through, every stream going on where it was.
+/// With one, the preferred output moved to once on its coming onto the
+/// list; and for an output that came onto the list before the one played
+/// through, while that is the device's own choice, the first choice made
+/// again, once on its coming. Under the device's lock.
 fn lookForPreferred(ab: *AudioBase) void {
     ab.since_look += 1;
     if (ab.since_look < look_every) return;
     ab.since_look = 0;
-    const sink = ab.sink orelse return;
+    const sink = ab.sink orelse {
+        if (outputsOnList(ab) != ab.outputs_tried) _ = attachFirstChoice(ab);
+        return;
+    };
     if (ab.preferred != 0) {
         if (sink.id == ab.preferred) return;
         const here = sinkOf(ab, ab.preferred) != null;
@@ -895,7 +925,7 @@ fn serveCommands(ab: *AudioBase) void {
         sys.ReplyIO(io);
     }
     followRecording(ab);
-    followMix(ab);
+    followStandin(ab);
 }
 
 /// The output played through deleted by its driver: stopped, which gives
@@ -1399,13 +1429,18 @@ fn heardGain(volume: u32, master: u32, mixed_at: u32) i32 {
     return mixer.masterGain(@intCast(@min(scaled, audio.AUDIO_VOLUME_MAX)));
 }
 
-/// On the task: the clock that stands in for an output started while the
-/// mix is read and there is no output, and stopped once there is one or
-/// none reads it. Under the device's lock.
-fn followMix(ab: *AudioBase) void {
-    const wanted = ab.sink == null and mixReaders(ab) != 0;
-    if (wanted and ab.standin.running == 0) standinStart(ab);
-    if (!wanted and ab.standin.running != 0) standinStop(ab);
+/// On the task: the clock that stands in for an output started while
+/// there is no output and the device is open - for the readers of the
+/// mix, and the look for an output that comes - and stopped once there
+/// is one or nothing is open; started again as the first reader of the
+/// mix comes or the last goes, to wake the task as often as they need.
+/// Under the device's lock.
+fn followStandin(ab: *AudioBase) void {
+    const standin = &ab.standin;
+    const wanted = ab.sink == null and ab.dev.open_cnt != 0;
+    const reading = mixReaders(ab) != 0;
+    if (standin.running != 0 and (!wanted or reading != (standin.reading != 0))) standinStop(ab);
+    if (wanted and standin.running == 0) standinStart(ab);
 }
 
 /// The stand-in started on timer.device's E-clock, at the rate the last
@@ -1424,6 +1459,7 @@ fn standinStart(ab: *AudioBase) void {
     standin.start_ticks = now.toTicks();
     standin.rate = ab.rate;
     standin.handed = 0;
+    standin.reading = @intFromBool(mixReaders(ab) != 0);
     standin.running = 1;
     standinArm(ab);
 }
@@ -1450,11 +1486,12 @@ fn standinDeadline(standin: *const Standin, n: u64) u64 {
 }
 
 /// timer.device asked to wake the task once the stand-in's next buffer
-/// has ended.
+/// has ended - while the mix is read; else its `look_every`th.
 fn standinArm(ab: *AudioBase) void {
     const standin = &ab.standin;
+    const ahead: u64 = if (standin.reading != 0) 1 else look_every;
     const eclock: *timer.EClockVal = @ptrCast(&standin.timer_io.time);
-    eclock.* = timer.EClockVal.fromTicks(standinDeadline(standin, standin.handed + 1));
+    eclock.* = timer.EClockVal.fromTicks(standinDeadline(standin, standin.handed + ahead));
     standin.timer_io.node.command = timer.TR_ADDREQUEST;
     ab.sys_base.SendIO(&standin.timer_io.node);
 }
@@ -1474,14 +1511,16 @@ fn standinTick(ab: *AudioBase) void {
 }
 
 /// Every buffer of the stand-in's that has ended by `now`, an E-clock
-/// count, handed to the readers of the mix: silence. One the task was
-/// late for is handed out all the same, so the readers' frames keep up
-/// with the clock. Under the device's lock.
+/// count, handed to the readers of the mix as silence and counted
+/// towards the look for an output, until one is played through. One the
+/// task was late for is handed out all the same, so the readers' frames
+/// keep up with the clock. Under the device's lock.
 fn standinUntil(ab: *AudioBase, now: u64) void {
     const standin = &ab.standin;
-    while (standinDeadline(standin, standin.handed + 1) <= now) {
+    while (ab.sink == null and standinDeadline(standin, standin.handed + 1) <= now) {
         standin.handed += 1;
         readSilence(ab, standin_frames);
+        lookForPreferred(ab);
     }
 }
 
@@ -1572,7 +1611,7 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
         if (got & ab.boards_mask != 0) {
             sys.ObtainSemaphore(&ab.lock);
             firstChoiceAgain(ab);
-            followMix(ab);
+            followStandin(ab);
             sys.ReleaseSemaphore(&ab.lock);
         }
         if (got & ab.command_mask != 0) serveCommands(ab);
@@ -1582,7 +1621,7 @@ fn audioTask(sys: *ExecBase) callconv(.c) void {
             if (got & ab.record_mask != 0) recordBuffer(ab);
             if (got & ab.standin_mask != 0) standinTick(ab);
             // An output gone, with none to take its place, or one come.
-            followMix(ab);
+            followStandin(ab);
             sys.ReleaseSemaphore(&ab.lock);
         }
     }
@@ -2054,7 +2093,8 @@ fn openStream(ab: *AudioBase, io: *IOAudio) i32 {
 /// a program that forgot them gets them back - and the stream free again;
 /// the recording's reads the same, with the bytes each holds, and the task
 /// told to stop the way in; a reader of the mix's reads the same, the
-/// stand-in stopped at its next wake once none reads. The triggers sent
+/// stand-in waking the task less often from its next wake once none
+/// reads, and stopped there once nothing is open. The triggers sent
 /// on it play on: their samples are the sender's until each is replied.
 fn close(dev: *exec.Device, io: *exec.IORequest) callconv(.c) ?*anyopaque {
     const ab = audioBase(dev);
@@ -3613,6 +3653,63 @@ test "an output deleted while it plays leaves the device on the next; with none 
     try testDeviceGone(ab, &.{port});
 }
 
+test "with no output, the stand-in's look takes one plugged in: the writes held when the last went go on through it" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const rb = ab.rta_base;
+    const port = sys.CreateMsgPort().?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    const note = pcm16(&.{ 700, 700 });
+    var forever = requestFor(ab, port);
+    sendWrite(&forever, &io, &note, 0);
+    capture.played(ab.sink.?);
+    mixBuffer(ab);
+
+    // The only output is unplugged mid-song: none is left, and the write
+    // is held, not answered.
+    rb.DeleteSink(ab.sink.?);
+    mixBuffer(ab);
+    try testing.expect(ab.sink == null);
+    try testing.expect(replied(port) == null);
+
+    // The stand-in counts its buffers - by hand here, there is no
+    // timer.device - and the look every `look_every` of them finds the
+    // list as it was: nothing is taken.
+    ab.standin.rate = ab.rate;
+    ab.standin.eclock_hz = ab.rate;
+    ab.standin.start_ticks = 0;
+    ab.standin.handed = 0;
+    ab.since_look = 0;
+    standinUntil(ab, look_every * standin_frames);
+    try testing.expectEqual(@as(u64, look_every), ab.standin.handed);
+    try testing.expect(ab.sink == null);
+
+    // Plugged in again: taken at the next look, and the held write goes
+    // on through it.
+    const sink_tags = [_]sdk.utility.TagItem{
+        .{ .tag = rta.tags.RTAA_Name, .data = @intFromPtr(test_output) },
+        .{},
+    };
+    const again = rb.CreateSinkTagList(capture.DRIVER_NAME, &sink_tags).?;
+    standinUntil(ab, (2 * look_every - 1) * standin_frames);
+    try testing.expect(ab.sink == null);
+    standinUntil(ab, 3 * look_every * standin_frames);
+    try testing.expectEqual(again, ab.sink.?);
+    try testing.expectEqual(@as(u64, 2 * look_every), ab.standin.handed);
+    capture.played(again);
+    mixBuffer(ab);
+    try testing.expectEqual(@as(i16, 700), capture.capturedOf(again)[0]);
+    try testing.expect(replied(port) == null);
+
+    var flush = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), command(&flush, &io, exec.CMD_FLUSH));
+    try testing.expect(replied(port) == &forever.std.req.message);
+    _ = close(&ab.dev, &io.std.req);
+    try testDeviceGone(ab, &.{port});
+}
+
 /// A reader of the mix opened for the request: 16-bit, `channels`
 /// channels at `rate`.
 fn openReader(ab: *AudioBase, port: *exec.MsgPort, channels: u8, rate: u32) !IOAudio {
@@ -3896,7 +3993,7 @@ test "a reader's frames keep coming by the clock: the output's while nothing pla
     rb.DeleteSink(speaker);
     mixBuffer(ab);
     try testing.expect(ab.sink == null);
-    followMix(ab);
+    followStandin(ab);
     try testing.expectEqual(@as(u8, 0), ab.standin.running);
     ab.standin.rate = ab.rate;
     ab.standin.eclock_hz = ab.rate;

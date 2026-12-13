@@ -165,6 +165,10 @@
 //! stream going on; when it was the last,
 //! writes and triggers are answered AUDIOERR_NOOUTPUT until one comes - as
 //! they are on a machine that starts with none, whose outputs USB brings.
+//! The writes held when the last went are not answered: while it is open,
+//! the device looks for an output every half second and plays them on
+//! through the first that comes and starts - a song goes on where it
+//! stopped when its USB speaker is plugged back in (since 2.20).
 //! The preferred one coming - the headphones plugged in - takes the sound
 //! over within half a second, whatever plays; one told with SETOUTPUT
 //! stays until then. Each has a number that stays the same from one boot

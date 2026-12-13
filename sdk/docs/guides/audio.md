@@ -210,7 +210,11 @@ through the preferred output, or the first on the list that starts
 without it, every stream going on where it was. With none left, writes and
 triggers are answered `AUDIOERR_NOOUTPUT` until one comes, and the
 next write plays through it; a machine whose only outputs come over
-USB starts that way.
+USB starts that way. The writes held when the last went are not
+answered: while the device is open it looks for an output every half
+second, and plays them on through the first that comes onto the list
+and starts - a song goes on where it stopped when its USB speaker is
+plugged back in.
 
 The preferred output coming - headphones plugged in, the USB speaker
 the machine was told to prefer at boot - takes the sound over within
