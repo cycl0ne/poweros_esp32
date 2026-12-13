@@ -11,7 +11,10 @@
 //!
 //! **Its rate is its own** and the output's is the output's, so a voice
 //! keeps a position in its frames - a whole frame and a fraction of one -
-//! and a step to add to it per output frame, in 65536ths. What plays is
+//! and a step to add to it per output frame, in 65536ths, with the part
+//! of a 65536th the two rates leave over carried from frame to frame
+//! (`Step`): a stream keeps its rate exactly over any length, 44.1 kHz in
+//! 48 kHz an hour of frames in an hour. What plays is
 //! the line between the frame under the position and the one after it, as
 //! far along as the fraction says, to 32768ths of the way and rounded:
 //! holding each frame for a whole number of output frames instead - two
@@ -106,11 +109,13 @@ pub const Voice = extern struct {
     endless: u8 = 0,
     /// Times still to play, this one among them.
     loops: u32 = 0,
-    /// Where in the frames - the frame, and how far past it in
-    /// `1 << shift`ths - and how far an output frame moves it.
+    /// Where in the frames - the frame, how far past it in `1 << shift`ths
+    /// and the part of one more the step carries (`stepOn`) - and how far
+    /// an output frame moves it.
     index: u32 = 0,
     fraction: u32 = 0,
-    step: u32 = 0,
+    owed: u32 = 0,
+    step: Step = .{},
     /// The two sides' gains, in 4096ths (`gains`).
     gain_left: i32 = gain_unity,
     gain_right: i32 = gain_unity,
@@ -141,12 +146,38 @@ pub const Refill = struct {
     next: *const fn (context: *anyopaque, voice: usize) ?Queued,
 };
 
+/// How far a position moves for each frame made, in `1 << shift`ths of a
+/// frame: `whole` of them, and `rest` out of `over` of one more, which
+/// the position carries from frame to frame (`stepOn`) - so it keeps the
+/// two rates' ratio exactly, where the whole 65536ths alone would play
+/// 44.1 kHz in 48 kHz 528 frames short an hour, and record 48 kHz at
+/// 44.1 kHz 1559 frames long.
+pub const Step = extern struct {
+    whole: u32 = 0,
+    rest: u32 = 0,
+    over: u32 = 1,
+};
+
 /// The step for a stream at `rate` frames a second in an output at
-/// `out_rate`. A rate of 0 is nothing to play.
-pub fn stepFor(rate: u32, out_rate: u32) u32 {
-    if (rate == 0 or out_rate == 0) return 0;
-    const wide = @as(u64, rate) * one / out_rate;
-    return @intCast(@min(wide, std.math.maxInt(u32)));
+/// `out_rate`, or for a recording at `out_rate` of what is heard at
+/// `rate`. A rate of 0 is nothing to play.
+pub fn stepFor(rate: u32, out_rate: u32) Step {
+    if (rate == 0 or out_rate == 0) return .{};
+    const wide = @as(u64, rate) * one;
+    const whole = wide / out_rate;
+    if (whole > std.math.maxInt(u32)) return .{ .whole = std.math.maxInt(u32) };
+    return .{ .whole = @intCast(whole), .rest = @intCast(wide % out_rate), .over = out_rate };
+}
+
+/// `position` moved on by `step`: its whole `1 << shift`ths, and one more
+/// each time the rest carried in `owed` makes one. A step changed under
+/// a position - another output's rate - may leave `owed` past the new
+/// one's `over`, which the next moves take down a 65536th at a time.
+pub fn stepOn(position: u32, owed: *u32, step: Step) u32 {
+    owed.* += step.rest;
+    if (owed.* < step.over) return position + step.whole;
+    owed.* -= step.over;
+    return position + step.whole + 1;
 }
 
 /// The two sides' gains for a volume (65536 as recorded) and a pan
@@ -246,7 +277,7 @@ fn addFrames(comptime format: u8, comptime channels: u8, v: *Voice, sums: []i32,
         const second = if (channels == 2) blendIn(format, v, 1, fine) else first;
         sums[frame * 2] += (first * v.gain_left + gain_half) >> gain_shift;
         sums[frame * 2 + 1] += (second * v.gain_right + gain_half) >> gain_shift;
-        v.fraction += v.step;
+        v.fraction = stepOn(v.fraction, &v.owed, v.step);
         const moved = v.fraction >> shift;
         v.index += moved;
         v.played +%= moved;
@@ -552,16 +583,64 @@ fn bytesOf(comptime samples: []const i8) [samples.len]u8 {
 
 /// A voice of 16-bit mono frames, a frame an output frame, played once.
 fn monoVoice(data: []const u8) Voice {
-    return .{ .data = data.ptr, .frames = @intCast(data.len / 2), .format = s16, .channels = 1, .step = one, .loops = 1 };
+    return .{ .data = data.ptr, .frames = @intCast(data.len / 2), .format = s16, .channels = 1, .step = .{ .whole = one }, .loops = 1 };
 }
 
-test "the step: a stream's rate against the output's" {
-    try testing.expectEqual(one / 2, stepFor(24_000, 48_000));
-    try testing.expectEqual(one * 2, stepFor(96_000, 48_000));
-    try testing.expectEqual(one, stepFor(48_000, 48_000));
-    try testing.expectEqual(@as(u32, 0), stepFor(0, 48_000));
-    // 44.1 kHz into 48: a little under a frame each.
-    try testing.expectEqual(@as(u32, 60_211), stepFor(44_100, 48_000));
+test "the step: a stream's rate against the output's, what the 65536ths leave over carried" {
+    try testing.expectEqual(Step{ .whole = one / 2, .over = 48_000 }, stepFor(24_000, 48_000));
+    try testing.expectEqual(Step{ .whole = one * 2, .over = 48_000 }, stepFor(96_000, 48_000));
+    try testing.expectEqual(Step{ .whole = one, .over = 48_000 }, stepFor(48_000, 48_000));
+    try testing.expectEqual(Step{}, stepFor(0, 48_000));
+    // 44.1 kHz into 48: a little under a frame each, and a fifth of a
+    // 65536th more.
+    try testing.expectEqual(Step{ .whole = 60_211, .rest = 9_600, .over = 48_000 }, stepFor(44_100, 48_000));
+    var owed: u32 = 0;
+    var position: u32 = 0;
+    for (0..5) |_| position = stepOn(position, &owed, stepFor(44_100, 48_000));
+    try testing.expectEqual(@as(u32, 5 * 60_211 + 1), position);
+    try testing.expectEqual(@as(u32, 0), owed);
+}
+
+/// The frames a position moves through in `seconds` of frames made at
+/// `out_rate`, stepped as a voice or a recording steps: through `rate`
+/// frames a second.
+fn framesStepped(rate: u32, out_rate: u32, seconds: u32) u64 {
+    const step = stepFor(rate, out_rate);
+    var owed: u32 = 0;
+    var fraction: u32 = 0;
+    var frames: u64 = 0;
+    for (0..@as(u64, seconds) * out_rate) |_| {
+        fraction = stepOn(fraction, &owed, step);
+        frames += fraction >> shift;
+        fraction &= one - 1;
+    }
+    return frames;
+}
+
+test "an hour of frames: 44.1 kHz played at 48 kHz and 48 kHz recorded at 44.1 kHz keep their rates to the frame" {
+    const hour = 3600;
+    // Played: the output's hour of frames moves through the stream's.
+    try testing.expectEqual(@as(u64, 44_100 * hour), framesStepped(44_100, 48_000, hour));
+    // Recorded: the recording's hour of frames through what is heard.
+    try testing.expectEqual(@as(u64, 48_000 * hour), framesStepped(48_000, 44_100, hour));
+    // An output of 32 kHz, a stream of 22.05 kHz: no rate divides the
+    // other.
+    try testing.expectEqual(@as(u64, 22_050 * hour), framesStepped(22_050, 32_000, hour));
+    // The whole 65536ths alone, for the drift the carry takes away: 528
+    // frames short and 1559 long an hour.
+    const short = @as(u64, 48_000 * hour) * stepFor(44_100, 48_000).whole >> shift;
+    try testing.expectEqual(@as(u64, 44_100 * hour - 528), short);
+    const recorded = (@as(u64, 48_000 * hour) << shift) / stepFor(48_000, 44_100).whole;
+    try testing.expectEqual(@as(u64, 44_100 * hour + 1559), recorded);
+}
+
+test "a stream at 44.1 kHz mixed at 48 kHz for a minute plays a minute of its frames, looped, to the frame" {
+    var data: [441 * 2]u8 = @splat(0);
+    var voices: [max_voices]Voice = @splat(.{});
+    voices[0] = .{ .data = &data, .frames = 441, .format = s16, .channels = 1, .step = stepFor(44_100, 48_000), .endless = 1 };
+    var out: [480 * 2]i16 = undefined;
+    for (0..100 * 60) |_| _ = fill(&voices, &out, .left_first, gain_unity, null, null);
+    try testing.expectEqual(@as(u32, 44_100 * 60), voices[0].played);
 }
 
 test "the gains: the middle is both sides at the volume, a pan turns the other side down" {
@@ -594,7 +673,7 @@ test "16-bit mono plays on both sides, once, then silence" {
 test "8-bit and 32-bit samples are heard at 16 bits" {
     const eight = bytesOf(&.{ 100, -100 });
     var voices: [max_voices]Voice = @splat(.{});
-    voices[0] = .{ .data = &eight, .frames = 2, .format = s8, .channels = 1, .step = one, .loops = 1 };
+    voices[0] = .{ .data = &eight, .frames = 2, .format = s8, .channels = 1, .step = .{ .whole = one }, .loops = 1 };
     var out: [4]i16 = @splat(0);
     _ = fill(&voices, &out, .left_first, gain_unity, null, null);
     try testing.expectEqualSlices(i16, &.{ 100 * 256, 100 * 256, -100 * 256, -100 * 256 }, &out);
@@ -602,7 +681,7 @@ test "8-bit and 32-bit samples are heard at 16 bits" {
     // A 32-bit sample: its top 16 bits, the low ones rounded away.
     const word: u32 = @bitCast(@as(i32, -1234) << 16 | 0x55);
     const wide = [4]u8{ @truncate(word), @truncate(word >> 8), @truncate(word >> 16), @truncate(word >> 24) };
-    voices[0] = .{ .data = &wide, .frames = 1, .format = s32, .channels = 1, .step = one, .loops = 1 };
+    voices[0] = .{ .data = &wide, .frames = 1, .format = s32, .channels = 1, .step = .{ .whole = one }, .loops = 1 };
     var one_frame: [2]i16 = @splat(0);
     _ = fill(&voices, &one_frame, .left_first, gain_unity, null, null);
     try testing.expectEqual(@as(i16, -1234), one_frame[0]);
@@ -611,7 +690,7 @@ test "8-bit and 32-bit samples are heard at 16 bits" {
 test "a stereo stream keeps its sides, each at its own gain" {
     const data = pcm16(&.{ 1000, -3000 });
     var voices: [max_voices]Voice = @splat(.{});
-    voices[0] = .{ .data = &data, .frames = 1, .format = s16, .channels = 2, .step = one, .loops = 1 };
+    voices[0] = .{ .data = &data, .frames = 1, .format = s16, .channels = 2, .step = .{ .whole = one }, .loops = 1 };
     const g = gains(0x10000, 0x8000); // the left side halved
     voices[0].gain_left = g.left;
     voices[0].gain_right = g.right;
@@ -673,7 +752,7 @@ test "between two frames the line between them plays" {
     const ramp = pcm16(&.{ 0, 1000 });
     var voices: [max_voices]Voice = @splat(.{});
     voices[0] = monoVoice(&ramp);
-    voices[0].step = one / 4;
+    voices[0].step = .{ .whole = one / 4 };
     var out: [12]i16 = @splat(0);
     _ = fill(&voices, &out, .left_first, gain_unity, null, null);
     const heard = [_]i16{ 0, 250, 500, 750, 1000, 750 };
@@ -715,7 +794,7 @@ test "what runs past the end is carried into the next write" {
     const second = pcm16(&.{ 300, 400, 500, 600 });
     var voices: [max_voices]Voice = @splat(.{});
     voices[0] = monoVoice(&first);
-    voices[0].step = one + one / 2;
+    voices[0].step = .{ .whole = one + one / 2 };
     voices[0].queued = .{ .data = &second, .frames = 4, .loops = 1, .format = s16, .channels = 1 };
     var out: [6]i16 = @splat(0);
     _ = fill(&voices, &out, .left_first, gain_unity, null, null);
@@ -743,7 +822,7 @@ test "a stopped voice is silent and keeps its place" {
 test "a mono output hears both sides together; sides the other way round" {
     const data = pcm16(&.{ 1000, -400 });
     var voices: [max_voices]Voice = @splat(.{});
-    voices[0] = .{ .data = &data, .frames = 1, .format = s16, .channels = 2, .step = 0, .endless = 1 };
+    voices[0] = .{ .data = &data, .frames = 1, .format = s16, .channels = 2, .step = .{}, .endless = 1 };
     var out: [2]i16 = @splat(0);
     _ = fill(&voices, &out, .mono, gain_unity, null, null);
     try testing.expectEqualSlices(i16, &.{ 300, 300 }, &out);
@@ -843,12 +922,12 @@ test "the equalizer flat leaves the mix as it was, to the bit, even after a band
     toneOf(&eq_tone, 440, 12_000);
     var voices: [max_voices]Voice = @splat(.{});
     voices[0] = monoVoice(&eq_tone);
-    voices[0].step = one + one / 3;
+    voices[0].step = .{ .whole = one + one / 3 };
     var plain: [4096]i16 = undefined;
     _ = fill(&voices, &plain, .left_first, gain_unity * 3, null, null);
 
     voices[0] = monoVoice(&eq_tone);
-    voices[0].step = one + one / 3;
+    voices[0].step = .{ .whole = one + one / 3 };
     var eq: Equalizer = .{};
     var bands: [eq_bands]i8 = @splat(0);
     bands[2] = 5;

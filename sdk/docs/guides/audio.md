@@ -156,7 +156,11 @@ at now.
 
 A stream at another rate is converted by following the line between
 its frames, to a 32768th of the way from one to the next, and rounded
-to the nearest sample. Every sample is worked on at 16 bits: a 32-bit
+to the nearest sample. Its place moves by exactly its rate against the
+output's, what the steps leave over carried from frame to frame: a song
+at 44.1 kHz on an output at 48 kHz plays an hour of its frames in an
+hour, and a recording at another rate than what it hears keeps its
+rate the same way. Every sample is worked on at 16 bits: a 32-bit
 one is rounded to the nearest 16-bit one, and every gain - a stream's
 volume and pan, the master - is rounded the same way, so no stream is
 pulled down by a fraction of a step.
