@@ -504,6 +504,9 @@ pub fn addHostTools(b: *std.Build, with: HostToolsWith) MadeHostTools {
     const htmlcompare_fontfiles = b.createModule(.{ .root_source_file = disk_dep.path("libs/diskfont/data/fontfiles.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     htmlcompare_fontfiles.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("fontfiles", htmlcompare_fontfiles);
+    // A bold made as Chrome makes one, by diskfont.library's code.
+    const htmlcompare_embolden = b.createModule(.{ .root_source_file = disk_dep.path("libs/diskfont/font/_embolden.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    htmlcompare.root_module.addImport("embolden", htmlcompare_embolden);
     const htmlcompare_brotli = b.createModule(.{ .root_source_file = disk_dep.path("libs/compression/brotli/_brotli.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     htmlcompare_brotli.addImport("sdk", sdk);
     htmlcompare.root_module.addImport("brotli", htmlcompare_brotli);

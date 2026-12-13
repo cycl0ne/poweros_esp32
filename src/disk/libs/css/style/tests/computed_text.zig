@@ -1750,6 +1750,11 @@ fn columnWidth(out: *Writer, style: *const css.Style) Error!Written {
     return .written;
 }
 
+fn columnHeight(out: *Writer, style: *const css.Style) Error!Written {
+    if (style.columns.height_auto) try out.writeAll("auto") else try px(out, style.columns.height);
+    return .written;
+}
+
 fn columnRuleWidth(out: *Writer, style: *const css.Style) Error!Written {
     try px(out, style.columns.rule_width);
     return .written;
@@ -2628,6 +2633,8 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "widows", &widowsText },
     .{ "orphans", &orphansText },
     .{ "box-decoration-break", &decorationBreak },
+    .{ "column-height", &columnHeight },
+    .{ "column-wrap", keywordOf("columns", "wrap") },
     // Animations and transitions (1.17).
     .{ "animation-name", animationList(?[*:0]const u8, "name_count", "names", "none", animationName) },
     .{ "animation-duration", animationList(f32, "duration_count", "durations", "0s", duration) },

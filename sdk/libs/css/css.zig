@@ -2432,7 +2432,22 @@ pub const Columns = extern struct {
     /// columns, pages or lines has its own borders, padding and
     /// background; `slice` cuts the box's through.
     decoration_clone: bool = false,
+    /// `column-height` (CSS Multi-column Layout 2): each column as high
+    /// as this, in CSS pixels; `height_auto` for `auto`, the columns as
+    /// high as the container's height or as balancing makes them. A
+    /// value not `auto` makes the element a multi-column container too.
+    /// Since 1.34.
+    height_auto: bool = true,
+    height: f32 = 0,
+    /// `column-wrap` (CSS Multi-column Layout 2): whether more columns
+    /// than fit are put in further rows below (`wrap`) or beside the
+    /// last (`nowrap`); `auto` is `wrap` where `column-height` is not
+    /// `auto`, else `nowrap`. Since 1.34.
+    wrap: ColumnWrap = .auto,
 };
+
+/// `column-wrap`: see `Columns.wrap`. Since 1.34.
+pub const ColumnWrap = enum(u8) { auto, nowrap, wrap };
 
 // --- animations and transitions (1.17) ------------------------------------------------
 

@@ -323,7 +323,11 @@ pub const LIBRARY_VERSION = 1;
 /// `normal` as 1, an SVG element in an `<svg>` in user units; `lh` in
 /// `line-height` the parent's line height; `-webkit-border-radius` and
 /// the -webkit- corner longhands read.
-pub const LIBRARY_REVISION = 33;
+/// 34: CSS Multi-column Layout 2's `column-height` and `column-wrap`
+/// (`css.Columns.height_auto`, `height`, `wrap`, `css.ColumnWrap`), the
+/// `columns` shorthand's `/ <'column-height'>` resetting `column-wrap`,
+/// as Chrome 159 reads them; `column-height` zoomed.
+pub const LIBRARY_REVISION = 34;
 const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

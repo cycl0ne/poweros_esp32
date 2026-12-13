@@ -313,11 +313,12 @@ pub fn madeUpBaseline(box: *const Box, item: *const Box) i32 {
 /// A box whose style makes it a multi-column container, `kind` its kind:
 /// a block container - not a flex or grid container, a table's part, a
 /// picture - whose `column-count` or `column-width` is not `auto` (CSS
-/// Multi-column Layout 1's 2).
+/// Multi-column Layout 1's 2), or its `column-height` (Multi-column
+/// Layout 2, as Chrome 159 makes one: since 1.63).
 pub fn multicolOf(style: *const css.Style, kind: Kind) bool {
     if (kind != .block and kind != .inline_block) return false;
     const c = style.columns;
-    if (c.count == 0 and c.width_auto) return false;
+    if (c.count == 0 and c.width_auto and c.height_auto) return false;
     const d = style.box.display;
     return d.internal == .none and (d.inside == .flow or d.inside == .flow_root);
 }

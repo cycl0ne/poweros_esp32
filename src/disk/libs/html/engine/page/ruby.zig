@@ -690,7 +690,7 @@ pub fn outerOf(b: *const Box) i32 {
 /// Whether `x`, an item's box in the base of annotation `a`'s column, is
 /// an annotation of a column in that base on `a`'s side (`under`) of a
 /// level past `a`'s: one stacked outside it (CSS Ruby 1's 4.1).
-fn outside(x: *const Box, a: *const Box, under: bool) bool {
+pub fn outside(x: *const Box, a: *const Box, under: bool) bool {
     if (!x.flags.ruby_annotation or x.parent == a.parent) return false;
     return x.flags.ruby_level > a.flags.ruby_level and (x.style.text.ruby_position == .under) == under;
 }
@@ -741,7 +741,7 @@ fn sameRow(item: Item, x: line.Vertical, a: *const Box, under: bool) bool {
 /// How far from the block's baseline the inner edge of an annotation
 /// sitting as `x` is: up to its bottom over the base, or down to its top
 /// under it.
-fn innerOf(x: line.Vertical, under: bool) i32 {
+pub fn innerOf(x: line.Vertical, under: bool) i32 {
     return if (under) x.shift - x.ascent else -(x.descent + x.shift);
 }
 
@@ -1234,11 +1234,42 @@ pub fn place(l: *Layout, out: *box_mod.Lines) Error!void {
             const b = out.items[f.item].box;
             if (!b.flags.ruby_annotation) continue;
             setApart(out.items, frags, f);
+            try toContentArea(l, b, f, out.frame.vertical());
             if (f.width <= b.width) continue;
             b.width = f.width;
             if (b.lines) |lines| try alignContent(l, b, lines);
         }
     }
+}
+
+/// An annotation `b`, its fragment `f`, as high as its font's content
+/// area, as Blink's box is - an inline box's -, where it has no padding,
+/// border or margin over or under it: laid out as high as its text's em
+/// boxes (`line.heightOf`), it grows up past its first line's baseline
+/// and down past its last's as far as its font reaches past them, what
+/// it holds staying where it was. Laid out, and placed on its line, as
+/// high as before. Across alone (`column` for a line down a column), and
+/// one of text alone. Since 1.63.
+fn toContentArea(l: *Layout, b: *Box, f: *Fragment, column: bool) Error!void {
+    if (column or b.frame.vertical() or line.boxedAnnotation(b)) return;
+    const ls = b.lines orelse return;
+    if (ls.lines.len == 0 or ls.frame.vertical()) return;
+    // Its text alone: one holding an inline block keeps its box.
+    for (ls.fragments) |g| {
+        if (g.kind != .text and g.kind != .box) return;
+    }
+    const face = try l.face(b.style.font);
+    const first = ls.lines[0];
+    const last = ls.lines[ls.lines.len - 1];
+    const up = @max(0, face.metrics.ascent - (first.top + first.baseline));
+    const down = @max(0, face.metrics.descent - (b.height - (last.top + last.baseline)));
+    if (up == 0 and down == 0) return;
+    b.height += up + down;
+    f.y -= up;
+    f.height = b.height;
+    if (b.first_baseline) |v| b.first_baseline = v + up;
+    if (b.last_baseline) |v| b.last_baseline = v + up;
+    for (ls.lines) |*ln| ln.top += up;
 }
 
 /// An annotation `a` put on the line's top or bottom with inline blocks

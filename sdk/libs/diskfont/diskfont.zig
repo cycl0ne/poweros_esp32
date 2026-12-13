@@ -25,7 +25,10 @@
 //! the text graphics.library sets upright in a column of vertical text
 //! (`TEXTDIR_TOP_TO_BOTTOM`, graphics 0.65): with the font's forms for a
 //! column, each glyph's advance down it. Since 1.23 a document's
-//! mathematics has a generic family of its own (`GENERIC_MATH`).
+//! mathematics has a generic family of its own (`GENERIC_MATH`). Since
+//! 1.25 a face is drawn bolder than its outline where it is asked so
+//! (`DFA_Embolden`): a bold the family has none of, made as a browser
+//! makes one, its advances the face's own.
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");
@@ -167,6 +170,22 @@ pub const DFA_PaletteColourCount = DFA_Dummy + 12;
 /// one removed, or a handle the library does not have, opens nothing.
 /// Default none. Since 1.19.
 pub const DFA_FontData = DFA_Dummy + 13;
+/// Nonzero: the face drawn bolder than its outline - a bold the family
+/// has no face for, made as Chrome makes one (Skia's fake bold). As
+/// each glyph is rendered its outline is grown outward on every side by
+/// half the width of a pen that strokes it, mitred: a 24th of the em at
+/// 9 pixels or less, a 32nd at 36 or more, and in between the share
+/// between the two by the em - 0.375 pixels in all at 9 pixels, 0.62 at
+/// 16, 1.25 at 40. Its advances, its line and every measure of it stay
+/// the face's own, so a text takes the room it takes drawn plain; only
+/// its ink is heavier. A face made so is described by it
+/// (`TextFont.tags`), and is found again only by a request that asks for
+/// it. Read by `OpenDiskFont`; an outline is drawn by its caller, and a
+/// family of bitmaps or a font of pictures as it is. The faces a
+/// face made bolder falls back to are asked as bold (700), and made
+/// bolder too where the one taken is lighter than 600. Default 0. Since
+/// 1.25.
+pub const DFA_Embolden = DFA_Dummy + 14;
 
 /// A font added from memory by `AddFontData` (since 1.19): the
 /// library's, named by `DFA_FontData`, until `RemFontData`.

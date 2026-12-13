@@ -212,6 +212,13 @@ pub const Layout = struct {
     /// boxes are laid out once all is placed (`layOutForeigns`, since
     /// 1.59) - an svg laid out more than once maybe in it more than once.
     foreigns: memory_mod.List(*Box) = .{},
+    /// The page holds a ruby annotation (`holdsAnnotation`), as Blink
+    /// marks a document that holds one (`ContainsAnnotations`): a block's
+    /// first line's annotations may then reach into the margins above it
+    /// and the room the block before it leaves at its end
+    /// (`Containing.annotation_space`, since 1.63). Found as the page is
+    /// laid out.
+    annotations: bool = false,
 
     pub const Crossing = struct {
         box: ?*const Box = null,
@@ -437,6 +444,13 @@ pub const Containing = struct {
     /// formatting context, which the spanner begins at.
     span_width: ?i32 = null,
     span_x: i32 = 0,
+    /// Room above the box that the ruby annotations of its first line may
+    /// reach into, as Blink gives it (`BlockStartAnnotationSpace`, since
+    /// 1.63): for a block, what the block before it left at its end
+    /// (`Outcome.annotation_space`); for a block's lines, given to
+    /// `line.layout`, that with its top padding and the margins collapsed
+    /// above it (`annotationSpace`).
+    annotation_space: i32 = 0,
 };
 
 /// What laying out a block hands its caller about its margins.
@@ -447,6 +461,13 @@ pub const Outcome = struct {
     bottom: Strut = .{},
     /// The two meet: nothing parts its top margin from its bottom one.
     through: bool = false,
+    /// The room its content leaves at its end, below its last line's
+    /// text, that the annotations of the first line of the block after it
+    /// may reach into (`Containing.annotation_space`): as Blink measures
+    /// it (`BlockEndAnnotationSpace`, since 1.63) on a page that holds an
+    /// annotation, for a block in its parent's formatting context with no
+    /// bottom border.
+    annotation_space: i32 = 0,
 };
 
 /// A box's least and greatest content widths: the widest thing that
@@ -1234,6 +1255,7 @@ pub fn layoutRoot(l: *Layout, root: *Box, width: i32, height: i32) Error!void {
     l.root = root;
     l.lead = 0;
     l.met_vertical = false;
+    l.annotations = holdsAnnotation(root);
     // A page whose writing mode is vertical: laid out in its frame
     // turned, the initial containing block with it, and put back once
     // all is placed (`frame.zig`).
@@ -1784,6 +1806,11 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         out = Outcome{};
         out.top.add(box.margin[top]);
         var content: i32 = 0;
+        // What its last line, or its last child, left at its end for
+        // ruby annotations, and where its content ended then
+        // (`Outcome.annotation_space`).
+        var annotation_end: i32 = 0;
+        var annotation_content: i32 = 0;
         // As high as what it holds is for its `align-content`, where
         // that is not its content's height: a multi-column container's
         // columns filled to the height given (`columns.Made.held`).
@@ -1886,10 +1913,18 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             if (!made.empty) held = made.held;
             empty = made.empty;
         } else if (box.flags.lines) {
-            const r = try line.layout(l, box, content_width, inner);
+            // Its first line's ruby annotations in the room above it.
+            var lines_cb = inner;
+            lines_cb.annotation_space = annotationSpace(l, box, cb, flow_root);
+            const r = try line.layout(l, box, content_width, lines_cb);
             if (r.nonempty) {
                 empty = false;
                 content = r.height;
+                // Its last line's annotations reach into its bottom
+                // padding, as Blink collapses them with it.
+                if (r.end_space < 0) content -|= @min(box.padding[bottom], -r.end_space);
+                annotation_end = r.end_space;
+                annotation_content = r.height;
                 box.first_baseline = r.first_baseline +| box.border[top] +| box.padding[top];
                 box.last_baseline = r.last_baseline +| box.border[top] +| box.padding[top];
             }
@@ -1897,6 +1932,8 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
             const r = try layoutChildren(l, box, inner, top_collapses);
             if (top_collapses) out.top.merge(r.top);
             empty = r.through;
+            annotation_end = r.annotation_space;
+            annotation_content = r.height;
             if (bottom_collapses) {
                 inner_bottom = r.bottom;
                 content = r.height;
@@ -1956,6 +1993,16 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
         // its size is contained.
         if (!box_mod.heightContained(box)) used = @max(used, pushed +| bars.h);
         box.height = used +| bp_given;
+        // The room it leaves the next block's ruby annotations at its end,
+        // as Blink finds it: from its content's end - counted from its
+        // top padding's bottom where Blink counts it from its top, as
+        // Chrome 159 has it - less what its last line or child left, to
+        // its bottom border (`BlockEndAnnotationSpace`, since 1.63).
+        if (l.annotations and !flow_root and !clampsOwn(box) and box.border[bottom] == 0 and annotation_end > 0) {
+            const before = box.border[top] +| box.padding[top];
+            const end = box.height -| bars.h;
+            out.annotation_space = @max(0, end -| (before +| before +| annotation_content -| annotation_end));
+        }
         // Its content down its block axis as its `align-content` puts it
         // (since 1.54, `contentOffset`): in the room its content box
         // leaves it, what it holds moved as a whole.
@@ -2087,6 +2134,66 @@ pub fn layoutFresh(l: *Layout, box: *Box, cb: Containing) Error!Outcome {
     return out;
 }
 
+/// The room above a block's first line that its ruby annotations may
+/// reach into, as Blink gives it (`ComputeInitialBlockStartAnnotationSpace`,
+/// since 1.63): its top padding - and on a page that holds an annotation
+/// (`Layout.annotations`), for a block in its parent's formatting context
+/// with no top border, the margins collapsed above it (`cb.strut`, its own
+/// with them) and what the block before it left at its end
+/// (`Containing.annotation_space`) with it, where those make more.
+fn annotationSpace(l: *const Layout, box: *const Box, cb: Containing, flow_root: bool) i32 {
+    const padding = box.padding[top];
+    if (!l.annotations or flow_root or clampsOwn(box) or box.border[top] != 0) return padding;
+    return @max(padding, cb.strut.sum() +| padding +| cb.annotation_space);
+}
+
+/// A block its `line-clamp` clamps: its lines laid out as in a formatting
+/// context of their own beside what is around it, as the tests of Blink's
+/// clamp have them (`line-clamp-026`): no annotation of theirs in the
+/// room around it.
+fn clampsOwn(box: *const Box) bool {
+    return !box.flags.anonymous and clampOf(box.style) != null;
+}
+
+/// How far the ruby annotations of line `ln` of `ls` reach past its line
+/// box at its end: all they reach past it where they are all under its
+/// text (`Line.annotation_room`), else none counted. For a clamped block,
+/// whose content ends with the line (`clamp`).
+fn underReach(ls: *const box_mod.Lines, ln: box_mod.Line) i32 {
+    var under = false;
+    for (ls.fragments[ln.first..][0..ln.count]) |f| {
+        if (f.kind != .atomic) continue;
+        const b = ls.items[f.item].box;
+        if (!b.flags.ruby_annotation) continue;
+        if (b.style.text.ruby_position != .under) return 0;
+        under = true;
+    }
+    return if (under) ln.annotation_room else 0;
+}
+
+/// Whether the boxes from `root` down hold a ruby annotation
+/// (`Layout.annotations`).
+fn holdsAnnotation(root: *const Box) bool {
+    var at: ?*const Box = root;
+    while (at) |b| {
+        if (b.flags.ruby_annotation) return true;
+        if (b.first) |kid| {
+            at = kid;
+            continue;
+        }
+        var up: ?*const Box = b;
+        at = null;
+        while (up) |u| : (up = u.parent) {
+            if (u == root) break;
+            if (u.next) |n| {
+                at = n;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
 /// How many lines `line-clamp` keeps of a block and the blocks in its
 /// flow (CSS Overflow 4's 4.1): `max-lines` where `continue` clamps -
 /// `line-clamp`'s `collapse` or `-webkit-legacy` -, or
@@ -2162,6 +2269,12 @@ fn clamp(box: *Box) ?i32 {
     // Its last baseline the last line's it keeps, as Blink has a clamped
     // block's (since 1.56).
     box.last_baseline = at.baseline;
+    // What that line's annotations reach past its end in its bottom
+    // padding, as where the content ends with it (since 1.63).
+    if (at.block == box and at.lines > 0) {
+        const ls = box.lines.?;
+        return at.bottom -| @min(box.padding[bottom], underReach(ls, ls.lines[at.lines - 1]));
+    }
     return at.bottom;
 }
 
@@ -2602,6 +2715,8 @@ const Children = struct {
     top: Strut = .{},
     bottom: Strut = .{},
     through: bool = true,
+    /// What the last of them left at its end (`Outcome.annotation_space`).
+    annotation_space: i32 = 0,
 };
 
 /// A box that avoids floats in its formatting context: one that begins
@@ -2698,6 +2813,9 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
     var adjoining: ?usize = if (at_top) inner.adjoining else null;
     const x0 = parent.border[left] +| parent.padding[left];
     const y0 = parent.border[top] +| parent.padding[top];
+    // What the block before left at its end for the next one's ruby
+    // annotations (`Outcome.annotation_space`).
+    var annotation_space: i32 = 0;
     var child = parent.first;
     while (child) |c| : (child = c.next) {
         if (c.out.floats()) {
@@ -2757,6 +2875,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
         cb.bfc_y = inner.bfc_y +| est;
         cb.strut = if (cleared) .{} else before;
         cb.adjoining = if (was_top and !cleared) adjoining else null;
+        cb.annotation_space = annotation_space;
         // Beside the floats where it avoids them: the first place down
         // where its border box fits between them. Floats adjoining its
         // margin come down with it: where it does not fit beside them
@@ -2803,6 +2922,9 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
                 o = try layoutBlock(l, c, cb);
             }
         }
+        // One whose margins meet leaves nothing (Blink's self-collapsing
+        // child).
+        annotation_space = if (o.through) 0 else o.annotation_space;
         c.x = x0 +| c.margin[left];
         // A spanner from its multi-column container's content box.
         if (spans) c.x +|= inner.span_x -| inner.bfc_x;
@@ -2843,6 +2965,7 @@ fn layoutChildren(l: *Layout, parent: *Box, inner: Containing, top_collapses: bo
     }
     r.height = y;
     r.bottom = pending;
+    r.annotation_space = annotation_space;
     return r;
 }
 

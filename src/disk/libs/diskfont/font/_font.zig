@@ -109,6 +109,8 @@ const _outline = @import("../outline/_outline.zig");
 const _face = @import("../outline/_face.zig");
 const _data = @import("../data/_data.zig");
 const opendiskfont = @import("opendiskfont.zig");
+const _bolder = @import("_bolder.zig");
+const _embolden = @import("_embolden.zig");
 const font_prefs = sdk.prefs.font;
 
 /// How long a family's name may be, ".font" and the NUL included.
@@ -136,6 +138,16 @@ pub const DiskFont = extern struct {
     /// takes it: rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
     /// 0 for a size read from its file or scaled.
     size: u32 = 0,
+    /// A face drawn bolder than its outline (since 1.25,
+    /// `DFA_Embolden`): how far each edge of a glyph moves out, in
+    /// pixels - half Skia's pen at its em -, 0 for a size drawn as its
+    /// outline is; where a glyph's points go at the size, as
+    /// truetype.library puts them; and the most verbs and points a
+    /// glyph's outline is read in - 0 for a font of pictures, drawn as it
+    /// is (`_bolder.zig`).
+    bolder: f32 = 0,
+    fit: _embolden.Fit = .{},
+    segment_room: [2]u32 = .{ 0, 0 },
     /// A face's description, which `font.tags` points at (since 1.17):
     /// its weight, its width and its slant as drawn, its em, its place
     /// on a variable font's axes, its features, language and palette.
@@ -153,7 +165,7 @@ pub const DiskFont = extern struct {
 };
 
 /// How many tags describe a face, the last `TAG_DONE`.
-const face_items = 14;
+const face_items = 15;
 
 /// The most features a face keeps.
 pub const most_features = 32;
@@ -333,6 +345,14 @@ fn freeRecord(dfb: *DiskfontBase, record: *DiskFont) void {
 /// features and in its language (since 1.19), in its own first palette. A family of bitmaps
 /// alone is opened at the record's height, as for any other font.
 ///
+/// A face that stands for a bold - drawn 600 or heavier, or drawn
+/// bolder than its outline - falls back to bold faces (since 1.25), as
+/// Chrome falls back from bold text on Linux
+/// (`FontCache::PlatformFallbackFontForCharacter`): of each family the
+/// face nearest the weight it is drawn at - 700 for one drawn bolder
+/// that is lighter -, drawn bolder in its turn where the face taken is
+/// lighter than 600.
+///
 /// INPUTS:
 /// - `dfb` - the library.
 /// - `record` - the record, its name, image, size and tags set, on no
@@ -362,8 +382,11 @@ fn fallbackOf(dfb: *DiskfontBase, record: *const DiskFont) ?*TextFont {
     const ub = dfb.utility_base;
     const described = record.font.tags;
     const shaping = shapingOf(record);
+    const drawn: u16 = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, 400, described))));
+    const bold = record.bolder > 0 or drawn >= 600;
     const like = _face.Asked{
-        .weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_Weight, 400, described)))),
+        .weight = if (record.bolder > 0) @max(drawn, 700) else drawn,
+        .embolden = if (bold) .lighter else .no,
         .stretch = @intCast(@max(1, @min(65535, ub.GetTagData(diskfont.DFA_Stretch, 1000, described)))),
         .italic = ub.GetTagData(diskfont.DFA_Italic, 0, described) != 0,
         .features = shaping.features,
@@ -535,7 +558,7 @@ const outline_ranges = [_]truetype.CodeRange{
 /// The font, open, or null if the outline cannot be read or rendered.
 pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *const Contents, entry: *const fontfile.FontContents, name: [*:0]const u8, rows: u32) ?*TextFont {
     const held = _outline.openEntry(dfb, path, contents, entry, &.{}) orelse return null;
-    return renderHeld(dfb, held, name, rows, null);
+    return renderHeld(dfb, held, name, rows, null, false);
 }
 
 /// A size of a face (since 1.17), made from `held` at `size`: the one
@@ -551,11 +574,13 @@ pub fn renderOutline(dfb: *DiskfontBase, path: *const [256:0]u8, contents: *cons
 /// - `size` - rows, or `TTSIZE_EM` and the em in 64ths of a pixel.
 /// - `shaping` - the features and the language its texts are shaped
 ///   with, the caller's.
+/// - `bolder` - whether it is drawn bolder than its outline (since
+///   1.25, `DFA_Embolden`).
 ///
 /// RESULT:
 /// The font, open, or null if the outline cannot be rendered at the
 /// size.
-pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, shaping: *const Shaping) ?*TextFont {
+pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, shaping: *const Shaping, bolder: bool) ?*TextFont {
     var kept: [most_features]truetypeshaping.Feature = undefined;
     const features = keptFeatures(shaping.features, &kept);
     const language = truetypeshaping.languageOf(shaping.language);
@@ -564,12 +589,13 @@ pub fn faceAt(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
         const record: *DiskFont = @fieldParentPtr("link", node);
         if (record.outline != held or record.size != size or record.font.tags == null) continue;
         if (!calledSo(record, name) or !sameShaping(record, features, language)) continue;
+        if ((record.bolder > 0) != bolder) continue;
         _outline.close(held);
         // Its own description weighs perfectly against it.
         const attr = attrOf(&record.font);
         return dfb.graphics_base.OpenFont(&attr);
     }
-    return renderHeld(dfb, held, name, size, &.{ .features = features, .language = shaping.language });
+    return renderHeld(dfb, held, name, size, &.{ .features = features, .language = shaping.language }, bolder);
 }
 
 /// Whether a record is called `name`, as far as its name holds it.
@@ -600,10 +626,12 @@ fn calledSo(record: *const DiskFont, name: [*:0]const u8) bool {
 /// - `faced` - for a face asked by its tags, the features - as a face
 ///   keeps them - and the language it shapes with; null for a size that
 ///   is no face.
+/// - `bolder` - for a face, whether it is drawn bolder than its outline
+///   (since 1.25).
 ///
 /// RESULT:
 /// The font, open, or null if the outline cannot be rendered.
-fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, faced: ?*const Shaping) ?*TextFont {
+fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const u8, size: u32, faced: ?*const Shaping, bolder: bool) ?*TextFont {
     const sys = dfb.sys_base;
     // Open: the outline was opened through it.
     const tb = dfb.truetype_base.?;
@@ -651,6 +679,9 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
     record.font.flags = graphics.FPF_DISKFONT;
     record.outline = held;
     record.size = size;
+    // Its glyphs grown by half Skia's pen as its hook renders them
+    // (since 1.25), every measure its outline's.
+    if (bolder and faced != null) _bolder.setUp(tb, record, held.outline);
     // Set before graphics has the font, and never again.
     if (faced != null) describe(record);
     record.hook = .{ .entry = &makeGlyph, .data = dfb };
@@ -671,7 +702,8 @@ fn renderHeld(dfb: *DiskfontBase, held: *diskfont.OutlineFont, name: [*:0]const 
 /// the outline the record holds keeps for it; its features and its
 /// language, which the record keeps, and its palette and the colours of
 /// it replaced, which the outline's record keeps, and the font added
-/// from memory it is of (since 1.19).
+/// from memory it is of (since 1.19); and that it is drawn bolder than
+/// its outline, where it is (since 1.25).
 fn describe(record: *DiskFont) void {
     const held = record.outline.?;
     const entry = _outline.entryOf(held);
@@ -695,6 +727,7 @@ fn describe(record: *DiskFont) void {
         if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColours, .data = @intFromPtr(look.colours.ptr) } else ignored,
         if (colours) utility.TagItem{ .tag = diskfont.DFA_PaletteColourCount, .data = look.colours.len } else ignored,
         if (_outline.dataOf(held)) |data| utility.TagItem{ .tag = diskfont.DFA_FontData, .data = @intFromPtr(data) } else ignored,
+        if (record.bolder > 0) utility.TagItem{ .tag = diskfont.DFA_Embolden, .data = 1 } else ignored,
         .{ .tag = utility.TAG_DONE, .data = 0 },
     };
     record.font.tags = &record.face;
@@ -765,6 +798,8 @@ fn makeGlyph(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) cal
         number = tb.GlyphIndex(held.outline, char);
         if (number == 0) return graphics.GLYPH_NONE;
     }
+    // A face drawn bolder renders its outlines itself (since 1.25).
+    if (record.bolder > 0 and record.segment_room[0] != 0) return _bolder.render(dfb.sys_base, tb, record, held.outline, number, request);
     var image = truetype.GlyphImage{ .pixels = request.pixels, .room = request.room };
     const answer = tb.RenderGlyph(held.outline, number, record.size, &image);
     request.size = image.size;

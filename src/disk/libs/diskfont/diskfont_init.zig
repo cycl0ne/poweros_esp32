@@ -19,7 +19,17 @@ pub const LIBRARY_VERSION = 1;
 /// `math.font` when it names none.
 /// 24: a size's glyph hook answers U+2028 and U+2029 with the space's
 /// glyph, as Blink's shaper maps them.
-pub const LIBRARY_REVISION = 24;
+/// 25: DFA_Embolden - a face drawn bolder than its outline as Chrome
+/// draws a bold its family has no face for (Skia's fake bold: each
+/// glyph's outline grown by half a pen of a 24th of the em at 9 pixels
+/// to a 32nd at 36, mitred, filled as truetype.library fills one), its
+/// advances, line and measures the face's own; described by the tag and
+/// found again only with it; a face that stands for a bold falls back to
+/// faces nearest 700, drawn bolder where lighter than 600, as Chrome
+/// falls back on Linux. NewFontContents' FileInfoBlocks and entries in
+/// memory it allocates (a frame of 4,984 bytes on the caller's stack
+/// before).
+pub const LIBRARY_REVISION = 25;
 const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

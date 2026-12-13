@@ -29,7 +29,8 @@ const Contents = _font.Contents;
 /// wanted since 1.9, a variable font's own bold and italic since 1.13,
 /// a face by its tags and a size at an em since 1.17, a face's glyphs
 /// all made when wanted since 1.18, its features, language and palette
-/// since 1.19. LVO -20.
+/// since 1.19, a face drawn bolder than its outline since 1.25.
+/// LVO -20.
 ///
 /// INPUTS:
 /// - `text_attr` - the font's name ("spleen.font", or a path to its
@@ -49,7 +50,9 @@ const Contents = _font.Contents;
 ///     in, as BCP 47 writes it (since 1.19);
 ///   - `DFA_Palette` (u32), `DFA_PaletteColours` and
 ///     `DFA_PaletteColourCount` - the palette its outline is opened in,
-///     as `OpenOutlineFontTagList` takes them (since 1.19).
+///     as `OpenOutlineFontTagList` takes them (since 1.19);
+///   - `DFA_Embolden` (bool) - the face drawn bolder than its outline,
+///     as Chrome makes a bold the family has no face for (since 1.25).
 ///
 /// RESULT:
 /// The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -85,12 +88,24 @@ const Contents = _font.Contents;
 /// (`languageOf`), so "de" and "de-AT" ask for the one face. A face
 /// asked again with features, a language or a palette is the one made
 /// with the same ones: the features in the same order with the same
-/// values, the palette's colours too. graphics' text calls draw
+/// values, the palette's colours too. A face asked with `DFA_Embolden`
+/// (since 1.25) has each glyph's outline grown outward by half the
+/// width of Skia's fake-bold pen at its em - a 24th of the em at 9
+/// pixels or less, a 32nd at 36 or more, in between the share between
+/// the two -, mitred, as its glyphs are made, and filled as
+/// truetype.library fills one: its advances, its line and its measures
+/// are the face's own. It is a face of its own, described by the tag
+/// and found again only by a request with it; a font of pictures is
+/// drawn as it is. A face that stands for a bold - drawn 600 or
+/// heavier, or drawn bolder - falls back to the families' faces
+/// nearest 700, each drawn bolder where it is lighter than 600, as
+/// Chrome falls back from bold text. graphics' text calls draw
 /// a face like any font; a program that reads a font's image itself
 /// asks without tags, and is given a size whose image is whole. A
 /// family with no outline at all is opened as below, its bold and
 /// italic asked as styles - a weight of 600 or more is bold - and at
-/// the em's whole pixels in rows. Other tags are not read.
+/// the em's whole pixels in rows, and drawn as it is where it is asked
+/// bolder. Other tags are not read.
 ///
 /// **A font in memory that matches perfectly is answered at once**,
 /// unless it is a face made by its tags: a request without them is never
@@ -210,7 +225,7 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
         const asked = _face.askedOf(ub, tags, text_attr.style);
         const em: u32 = @intCast(@min(ub.GetTagData(diskfont.DFA_Em, 0, tags), ~truetype.TTSIZE_EM));
         const size = if (em != 0) truetype.TTSIZE_EM | em else want.y_size;
-        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language });
+        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language }, _face.bolderOf(&asked, held));
         // A font added from memory is that font or none.
         if (asked.data != null) return null;
         // A family of bitmaps alone: the face's bold and italic are
@@ -231,8 +246,8 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
 }
 
 /// Whether `tags` ask for a face: a weight, a width, a slant, values on
-/// axes, features, a language, a palette, a font added from memory, or
-/// a size at an em.
+/// axes, features, a language, a palette, a font added from memory, a
+/// face drawn bolder (since 1.25), or a size at an em.
 fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagItem) bool {
     if (tags == null) return false;
     for (_face.face_tags) |tag| {
@@ -247,7 +262,7 @@ fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagI
 /// the load lock.
 pub fn openFamilyFace(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const _face.Asked, size: u32, rows: u16) ?*TextFont {
     const family = dfb.dos_base.FilePart(name);
-    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, &.{ .features = asked.features, .language = asked.language });
+    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, &.{ .features = asked.features, .language = asked.language }, _face.bolderOf(asked, held));
     const want = TextAttr{ .name = family, .y_size = rows };
     return openFamily(dfb, &want, name);
 }

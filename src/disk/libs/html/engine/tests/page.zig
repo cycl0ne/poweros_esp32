@@ -5468,14 +5468,16 @@ test "ruby (row 17): no line breaks inside a pair, one may between pairs" {
 test "ruby (row 17): bases and annotations paired in order, a spanning rtc over them all, an rt out of a ruby given one" {
     var laid: Laid = undefined;
     try laid.init(
-        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } rb { display: ruby-base }</style>
         \\<div><ruby>a<rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
         \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc></ruby></div>
         \\<div><rt id=o>x</rt>b</div>
         \\<div><ruby><div id=blk>a</div><rt>x</rt></ruby></div>
     , 400, 300);
     defer laid.deinit();
-    // The anonymous base "a" with the first, the rb with the second.
+    // The anonymous base "a" with the first, the rb - a base of its own
+    // by the page's `display: ruby-base`, the system's rb being inline
+    // as Chrome 159's is (1.63) - with the second.
     try expectRect(&laid, "t1", .{ 0, 0, 8, 8 });
     try expectRect(&laid, "t2", .{ 8, 0, 8, 8 });
     // An rtc of no rt spans both bases.
@@ -6596,7 +6598,7 @@ test "ruby down a column (row 17): an annotation right of its base in vertical-r
 test "ruby (row 17): emphasis marks past the annotations on their side, the line grown for them; levels stacked in order, a spanning one among them; a <br> in a ruby nothing" {
     var laid: Laid = undefined;
     try laid.init(
-        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px }</style>
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } rb { display: ruby-base }</style>
         \\<div id=e style="text-emphasis: dot"><ruby>ab<rt id=t>x</rt></ruby></div>
         \\<div><ruby><rb>a</rb><rb>b</rb><rtc id=s>xyz</rtc><rtc><rt id=r1>x</rt><rt id=r2>y</rt></rtc></ruby></div>
         \\<div id=br><ruby>a<br>b<rt>x</rt></ruby></div>
@@ -6662,7 +6664,7 @@ test "br clear and other writing modes (row 17): a <br clear> puts the line afte
 test "ruby (row 17): a level's annotations flush over bases of other sizes; an annotation not transformed; one past the first line out of its style" {
     var laid: Laid = undefined;
     try laid.init(
-        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } #f::first-line { color: red }</style>
+        \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } #f::first-line { color: red } rb { display: ruby-base }</style>
         \\<div><ruby><rb style="font-size: 32px">a</rb><rb>b</rb><rt id=t1>x</rt><rt id=t2>y</rt></ruby></div>
         \\<div><ruby>a<rt id=r style="transform: translateX(50px)">x</rt></ruby></div>
         \\<div id=f>c<br><ruby>d<rt>q</rt></ruby></div>

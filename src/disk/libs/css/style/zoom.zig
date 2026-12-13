@@ -353,6 +353,7 @@ pub const Scale = struct {
 
     pub fn columnsGroup(s: *const Scale, c: *css.Columns) Error!void {
         c.width = s.px(c.width);
+        c.height = s.px(c.height);
         c.rule_width = s.width(c.rule_width);
     }
 

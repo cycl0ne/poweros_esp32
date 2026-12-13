@@ -6689,4 +6689,5 @@ test {
     _ = @import("tests/cue_sheets.zig");
     _ = @import("tests/internal_center.zig");
     _ = @import("tests/zoom.zig");
+    _ = @import("tests/columns_height.zig");
 }

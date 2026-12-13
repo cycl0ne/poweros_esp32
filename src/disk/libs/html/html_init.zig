@@ -364,7 +364,33 @@ pub const LIBRARY_VERSION = 1;
 /// high as their `height`. No frame of a program's stack over 4 KB:
 /// DrawPage's drawPart 12.6 -> 3.0 KB, depthOf 5.6 -> 3.6, paintBoxes
 /// 5.1 -> 1.9, an `offset-path`'s outline 5.7 -> 2.0.
-pub const LIBRARY_REVISION = 62;
+/// 63: a bold made where the family has none drawn by diskfont.library
+/// 1.25's DFA_Embolden - the outline grown as Chrome grows it, no wider
+/// - in place of graphics' soft bold a pixel wider each glyph (kept with
+/// an older diskfont or a family of bitmaps); a page's own font made
+/// bold and italic as Blink makes them: a bold where 600 or more is
+/// asked of a rule under 600 (auto counted 400) whose face is lighter
+/// than 600 and, for auto, no variable font heavier than 400; an italic
+/// only over an upright face. Ruby annotations take the room above a
+/// line as Blink lays them out - a block's top padding and, on a page
+/// with an annotation, the collapsed margins above it and the room the
+/// block before leaves (not past a top border, out of a flow root or a
+/// line-clamp container), and the room the line before leaves -; a last
+/// line's under annotations and emphasis marks reach into the bottom
+/// padding; an rt's box is its font's content area; the annotations of
+/// all rubies on a line stand on one baseline per row; a ruby's
+/// vertical-align applied once; a br clear absorbs annotation overflow;
+/// the system's rb inline as Chrome 159's, a run of rb one base an rt
+/// after it spans whole. Columns: Multi-column Layout 2's rows of
+/// columns (column-height, column-wrap: rows a row-gap apart, the last
+/// balanced, a spanner in the next row, rules per row, nowrap's columns
+/// beside the last; column-height alone makes a multi-column
+/// container); a spanner below what overflows the blocks before it; a
+/// table broken between its captions ending its piece with the caption
+/// above the break; a grid item spanning a broken row stretched again;
+/// orphans counted in each column; getBoundingClientRect of what is in
+/// nested columns joined part by part.
+pub const LIBRARY_REVISION = 63;
 const BUILD_DATE = "13.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

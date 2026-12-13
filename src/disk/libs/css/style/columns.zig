@@ -4,7 +4,8 @@
 //! and `column-fill`, and CSS Fragmentation 3's `break-before`,
 //! `break-after`, `break-inside`, `widows`, `orphans` and
 //! `box-decoration-break` - the columns an element lays its content out
-//! in, and where boxes may be broken across them - worked out into
+//! in, and where boxes may be broken across them -, and Multi-column
+//! Layout 2's `column-height` and `column-wrap` (1.34), worked out into
 //! `css.Columns`. The handlers are computed.zig's slots', which read the
 //! values as the other groups' do.
 
@@ -36,6 +37,19 @@ pub fn width(b: *Builder, s: Source) Error!void {
     const env = b.environment();
     b.columns.width_auto = false;
     b.columns.width = @floatCast(@max(0, try computed.pixels(b, s, m, &env)));
+}
+
+/// `column-height` (1.34): `auto`, or a length not below 0.
+pub fn height(b: *Builder, s: Source) Error!void {
+    const m = computed.firstLeaf(s) orelse return;
+    if (m.node.kind == .keyword) {
+        b.columns.height_auto = true;
+        b.columns.height = 0;
+        return;
+    }
+    const env = b.environment();
+    b.columns.height_auto = false;
+    b.columns.height = @floatCast(@max(0, try computed.pixels(b, s, m, &env)));
 }
 
 /// `column-rule-width`: as a border's width.

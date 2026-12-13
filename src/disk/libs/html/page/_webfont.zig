@@ -354,7 +354,8 @@ fn holds(face: *const css.FontFace, cp: u21) bool {
 }
 
 const Tags = struct {
-    const most = 6 + _look.Look.most_tags;
+    /// With room for `DFA_Embolden` after the end (`_page.bolderFace`).
+    const most = 7 + _look.Look.most_tags;
 };
 
 /// A part's look: the font group's features, language, palette and
@@ -424,44 +425,57 @@ fn openPart(h: *Held, c: *Composite, part: *Part) bool {
             .tags = list.ptr,
         };
         const tf = h.db.OpenDiskFont(&attr) orelse continue;
-        part.font = tf;
-        part.state = .open;
-        part.soft = softOf(h, c, f, tf);
+        var bold_axis = false;
         if (h.tb) |tb| {
             if (h.db.OpenOutlineFontTagList(name, list.ptr)) |held| {
                 defer h.db.CloseOutlineFont(held);
                 part.colour = _page.hasColour(tb, held.outline);
+                bold_axis = boldAxis(tb, held.outline);
             }
         }
+        var soft = softOf(h, c, f, tf, bold_axis);
+        part.font = _page.bolderFace(h, attr, &tags, list.len - 1, tf, &soft);
+        part.state = .open;
+        part.soft = soft;
         return true;
     }
     return false;
 }
 
 /// The bold and italic drawn over a part's font `tf`, as Blink makes
-/// them for a page's own font (`CSSSegmentedFontFace::GetFontData`): a
-/// bold where 600 or more is asked of a rule whose weight stays under
-/// it, an italic where a slant is asked of a rule that is upright. A
-/// rule's `auto` is the font's own: what its tags say it is drawn as.
-fn softOf(h: *Held, c: *const Composite, f: *const css.FontFace, tf: *const graphics.TextFont) graphics.FontStyle {
+/// them for a page's own font (`CSSSegmentedFontFace::GetFontData`, then
+/// `FontCustomPlatformData::GetFontPlatformData`): a bold where 600 or
+/// more is asked of a rule whose weight stays under it - a rule's `auto`
+/// is 400 there - and the face drawn is lighter than 600; an italic
+/// where a slant is asked of a rule that is upright - or `auto` - and
+/// the face drawn is upright. What the face is drawn as is what its
+/// tags say (`TextFont.tags`). A rule of `auto` weight over a variable
+/// font that goes heavier than 400 (`bold_axis`) makes no bold: its own
+/// weights are taken (`ResolveVariations`' `has_bold_variations`).
+/// Before 1.63 an `auto` weight made a bold only where more than 200
+/// over the face's was asked, and a face already bold or italic was
+/// made so again.
+fn softOf(h: *Held, c: *const Composite, f: *const css.FontFace, tf: *const graphics.TextFont, bold_axis: bool) graphics.FontStyle {
     const allowed = _page.synthesisOf(&c.font);
-    if (f.auto.weight or f.auto.style) {
-        const drawn = _page.softOf(h, tf, allowed, @intFromFloat(c.weight), c.italic);
-        if (f.auto.weight and f.auto.style) return drawn;
-        if (f.auto.weight) return (drawn & graphics.FSF_BOLD) | (ruleSoft(c, f) & allowed & graphics.FSF_ITALIC);
-        return (drawn & graphics.FSF_ITALIC) | (ruleSoft(c, f) & allowed & graphics.FSF_BOLD);
-    }
-    return ruleSoft(c, f) & allowed;
+    const tags = tf.tags orelse return 0;
+    const drawn_weight = h.ub.GetTagData(diskfont.DFA_Weight, 400, tags);
+    const drawn_italic = h.ub.GetTagData(diskfont.DFA_Italic, 0, tags) != 0;
+    const most: f32 = if (f.auto.weight) 400 else f.weight[1];
+    const upright = f.auto.style or f.style == .normal;
+    var soft: graphics.FontStyle = 0;
+    if (c.weight >= 600 and most < 600 and drawn_weight < 600 and !(f.auto.weight and bold_axis)) soft |= graphics.FSF_BOLD;
+    if (c.italic and upright and !drawn_italic) soft |= graphics.FSF_ITALIC;
+    return soft & allowed;
 }
 
-/// What the rule `f` says is to be made for the font group: a bold where
-/// it is lighter than 600 and that is asked, an italic where it is
-/// upright and a slant is asked.
-fn ruleSoft(c: *const Composite, f: *const css.FontFace) graphics.FontStyle {
-    var soft: graphics.FontStyle = 0;
-    if (c.weight >= 600 and f.weight[1] < 600) soft |= graphics.FSF_BOLD;
-    if (c.italic and f.style == .normal) soft |= graphics.FSF_ITALIC;
-    return soft;
+/// Whether `outline` is a variable font whose weight goes past 400.
+fn boldAxis(tb: *sdk.interface.truetype.TrueTypeBase, outline: *truetype.Outline) bool {
+    var axes: [16]truetype.Axis = undefined;
+    const count = @min(tb.FontAxes(outline, &axes, axes.len), axes.len);
+    for (axes[0..count]) |axis| {
+        if (axis.tag == truetype.tableTag("wght") and axis.maximum > 400) return true;
+    }
+    return false;
 }
 
 /// What a part of a system's font (`local()`) is opened with: no font

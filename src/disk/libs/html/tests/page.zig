@@ -804,9 +804,10 @@ test "html: a page's own fonts (1.7): @font-face's faces fetched through the hoo
         .{ "missing", 30 },
         // The face of the weight asked: the bold one is not had, and its
         // text is in the serif - not in the face of another weight -,
-        // which has no bold: made bold, a pixel wider a character.
+        // which has no bold: made bold as Chrome makes one, its outline
+        // grown and no wider (1.63, diskfont.library's `DFA_Embolden`).
         .{ "normal", 30 + 30 },
-        .{ "bold", 13 + 13 },
+        .{ "bold", 12 + 12 },
         // At half the em.
         .{ "half", 15 + 15 },
         .{ "serif", 12 + 12 },
@@ -1226,8 +1227,9 @@ test "html: a bold and an italic made where the family has none (1.7): as Blink 
     const hb = rig.hb;
     const gb = rig.graphicsLib();
     // The serif is one face, upright and of 400: 'B' 600 units of 1000,
-    // 12 pixels at 20. A bold made is a pixel wider a character, an
-    // italic made no wider.
+    // 12 pixels at 20. A bold made is no wider - its outline grown as
+    // Chrome grows it (1.63, diskfont.library's `DFA_Embolden`) -, nor
+    // is an italic made.
     const document = try rig.parse(
         \\<!DOCTYPE html><style>
         \\body { margin: 0; font: 20px serif } span { display: inline-block } div { height: 30px }
@@ -1249,9 +1251,9 @@ test "html: a bold and an italic made where the family has none (1.7): as Blink 
         .{ "plain", 12 + 12 },
         // Not more than 200 heavier than the face: as it is.
         .{ "semi", 12 + 12 },
-        .{ "bold", 13 + 13 },
+        .{ "bold", 12 + 12 },
         .{ "italic", 12 + 12 },
-        .{ "both", 13 + 13 },
+        .{ "both", 12 + 12 },
         .{ "none", 12 + 12 },
         .{ "style", 12 + 12 },
         .{ "upright", 12 + 12 },

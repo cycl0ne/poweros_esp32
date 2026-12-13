@@ -172,7 +172,48 @@ pub const Result = struct {
     nonempty: bool = false,
     first_baseline: i32 = 0,
     last_baseline: i32 = 0,
+    /// After the last line, as Blink keeps it for what follows
+    /// (`BlockEndAnnotationSpace`, since 1.63): the room its content
+    /// leaves at its line box's end where positive, how far its ruby
+    /// annotations reach past that end where negative (`Room`).
+    end_space: i32 = 0,
 };
+
+/// How a line's ruby annotations reach past its line box - the box its
+/// content without them makes -, and the room its content leaves in that
+/// box, at its block-start end and at its block-end end, in 64ths: what
+/// Blink lays a line out by beside the room the line before it, or the
+/// paddings and margins above its block, leave (`ComputeAnnotationOverflow`,
+/// `SetAnnotationOverflow`, since 1.63). `over` and `under` are how far
+/// the line, as laid out, reaches past its line box at the two ends;
+/// `space_over` and `space_under` the room its text's em boxes, its
+/// inline blocks and its annotations leave in it there - none where an
+/// annotation reaches past it. All 0 on a line laid out as before.
+const Room = struct {
+    over: i32 = 0,
+    under: i32 = 0,
+    space_over: i32 = 0,
+    space_under: i32 = 0,
+};
+
+/// A line placed down a block from `y`, its line box where Blink puts it
+/// (`InlineLayoutAlgorithm::SetAnnotationOverflow`, since 1.63): its
+/// annotations' reach past its block-start end, `room.over`, taken out of
+/// the room before it - `space`, what the line before it left, or for a
+/// block's first line its padding and the margins collapsed above it
+/// (`flow.Containing.annotation_space`) -, where that is room; where
+/// that line's annotations reached past its end (`space` negative), the
+/// line up into them as far as its own text leaves room. `space` is then
+/// what this line leaves the next; where the next line goes from is
+/// answered.
+fn placeLine(ln: *box_mod.Line, room: Room, y: i32, space: *i32) i32 {
+    var shift = room.over;
+    if (space.* < 0 and room.space_over > 0) shift = -@min(room.space_over, -space.*);
+    if (room.over > 0 and space.* > 0) shift = @max(0, room.over -| space.*);
+    ln.top = y +| shift -| room.over;
+    space.* = if (room.under > 0) -room.under else room.space_under;
+    return ln.top +| ln.height;
+}
 
 const none: u32 = std.math.maxInt(u32);
 
@@ -199,6 +240,11 @@ pub const Vertical = struct {
     /// `vertical-align: top` or `bottom`: put on the line's edge once
     /// its height is known.
     edge: enum(u2) { no, top, bottom } = .no,
+    /// How far its emphasis marks' band took its ascent and its descent
+    /// past its line's (`verticalIn`): none of the line box Blink makes,
+    /// the marks reaching past it as an annotation does (`Room`, since
+    /// 1.63).
+    marks: [2]i32 = .{ 0, 0 },
 };
 
 /// A paragraph of a block's content: from its first item to the next
@@ -310,6 +356,9 @@ const Content = struct {
     paragraphs: List(Paragraph) = .{},
     /// Ruby: a ruby's annotation is in the content (`addAnnotation`).
     ruby: bool = false,
+    /// Text in it draws emphasis marks: its lines are measured for what
+    /// reaches past their line boxes (`Room`, since 1.63).
+    marked: bool = false,
     /// The block lays its lines out in a vertical frame: its text is set
     /// down columns (row 17's part C2, since 1.29), measured along them
     /// (`columnOf`) and its lines' measures split about the line it
@@ -910,8 +959,12 @@ const Content = struct {
             const band = emphasis.room(style);
             const em = emSides(c.l.fonts, face, "", c.columnOf(style));
             if (emphasis.overSide(style, c.block.style.text.writing_mode, node)) {
-                v.ascent = @max(v.ascent, em[0] + band);
-            } else v.descent = @max(v.descent, em[1] + band);
+                v.marks[0] = @max(0, em[0] + band - v.ascent);
+                v.ascent += v.marks[0];
+            } else {
+                v.marks[1] = @max(0, em[1] + band - v.descent);
+                v.descent += v.marks[1];
+            }
         }
         return v;
     }
@@ -946,7 +999,9 @@ const Content = struct {
             const parent_face = if (depth == 0) c.block_face else c.later.items()[depth - 1].face;
             var v = c.verticalIn(b.style, face, b.node);
             v.parent = if (depth == 0) none else c.stack.items()[depth - 1];
-            placeVertically(c.l, &v, b.style, &parent, parent_face);
+            if (b.flags.ruby_column) {
+                v.shift = parent.shift;
+            } else placeVertically(c.l, &v, b.style, &parent, parent_face);
             try c.later.append(c.l.memory, .{ .item = k, .v = v, .face = face });
         }
     }
@@ -1019,7 +1074,7 @@ const Content = struct {
                 flow.resolveEdges(c.l, b, c.inner.width);
                 const st = c.styleOf(b);
                 const face = try c.l.face(st.font);
-                const v = try c.boxVertical(st, face, b.node);
+                const v = try c.boxVertical(st, face, b.node, b.flags.ruby_column);
                 const at: u32 = @intCast(c.text.len);
                 // Its start side is its right where it reads from right
                 // to left.
@@ -1035,7 +1090,7 @@ const Content = struct {
                 try c.reachSwitch();
                 const end_style = c.styleOf(b);
                 const end_face = if (end_style == st) face else try c.l.face(end_style.font);
-                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face, b.node);
+                const end_v = if (end_style == st) v else try c.boxVertical(end_style, end_face, b.node, b.flags.ruby_column);
                 const end_at: u32 = @intCast(c.text.len);
                 const end = b.margin[end_side] +| b.border[end_side] +| b.padding[end_side];
                 _ = try c.addItem(.{ .kind = .close, .box = b, .style = end_style, .start = end_at, .end = end_at, .face = end_face, .width = end }, end_v);
@@ -1165,12 +1220,17 @@ const Content = struct {
         c.least.items()[index] = least;
     }
 
-    /// An inline box's measures in `st`, placed against the box it is in.
-    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face, node: ?*const tree.Node) Error!Vertical {
+    /// An inline box's measures in `st`, placed against the box it is in
+    /// - a ruby column (`column`) on its baseline: the anonymous box
+    /// Blink puts in a ruby, whose `vertical-align` is the ruby's alone
+    /// (since 1.63).
+    fn boxVertical(c: *const Content, st: *const css.Style, face: *const Face, node: ?*const tree.Node, column: bool) Error!Vertical {
         const parent = c.parentVertical().*;
         var v = c.verticalIn(st, face, node);
         v.parent = c.parentIndex();
-        placeVertically(c.l, &v, st, &parent, c.parentFace());
+        if (column) {
+            v.shift = parent.shift;
+        } else placeVertically(c.l, &v, st, &parent, c.parentFace());
         return v;
     }
 
@@ -1799,7 +1859,7 @@ pub fn sourceOf(anchors: []const box_mod.Anchor, item: *const Item, at: u32) u32
 /// then as high as its font's content area (`heightOf`), as Blink then
 /// takes its box's height for its own (`AnnotationBoxBlockAxisMargins`).
 /// Since 1.62.
-fn boxedAnnotation(b: *const Box) bool {
+pub fn boxedAnnotation(b: *const Box) bool {
     return b.padding[top] != 0 or b.padding[bottom] != 0 or b.border[top] != 0 or b.border[bottom] != 0 or b.margin[top] != 0 or b.margin[bottom] != 0;
 }
 
@@ -3268,6 +3328,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
         spans.len = 0;
         try breakLines(&c, &units, width, indent, &spans);
     }
+    for (c.items.items()) |item| {
+        if (item.kind == .text and item.style.text.text_emphasis_style.shape != .none) c.marked = true;
+    }
     const around = c.has_floats or l.bfc.nextEdge(inner.bfc_y) != null;
     if (!styled_first and !around) try wrapStyled(&c, &units, &spans, width, indent);
 
@@ -3288,6 +3351,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
     if (around) {
         y = try layoutAround(&c, &units, width, indent, &lines, &fragments, &open_boxes, &result, styled_first);
     } else {
+        // The room above the line, or how far what is above reaches
+        // into it (`placeLine`).
+        var space = inner.annotation_space;
         for (spans.items(), 0..) |span, index| {
             const last_line = index + 1 == spans.len;
             const forced = endsForced(&c, units.items(), span.end);
@@ -3302,15 +3368,17 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
             if (on_first) {
                 for (frags) |*f| f.first_line = true;
             } else if (styled_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
-            const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach());
+            var room = Room{};
+            const taken = heightOf(&c, units.items()[span.first..span.end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach(), &room);
             if (taken) {
+                y = placeLine(&ln, room, y, &space);
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
                 result.last_baseline = ln.top +| ln.baseline;
             }
-            y +|= ln.height;
             try lines.append(l.memory, ln);
         }
+        result.end_space = space;
     }
     out.lines = l.pool.alloc(box_mod.Line, lines.len) orelse return error.OutOfMemory;
     @memcpy(out.lines, lines.items());
@@ -3539,6 +3607,10 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
     var open_before: List(u32) = .{};
     defer open_before.deinit(m);
     const strut: i32 = @max(@max(c.root.ascent + c.root.descent, c.root_first.ascent + c.root_first.descent), seam.unit);
+    // The room above the line, or how far what is above reaches into it
+    // (`placeLine`).
+    var space = inner.annotation_space;
+    defer result.end_space = space;
     var index: usize = 0;
     while (start < units.len) : (index += 1) {
         var high: i32 = strut;
@@ -3581,7 +3653,8 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const frags = fragments.items()[ln.first..];
             const on_first = styled_first and index == 0;
-            const taken = heightOf(c, units.items()[start..end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach());
+            var stands = Room{};
+            const taken = heightOf(c, units.items()[start..end], frags, &ln, on_first, if (result.nonempty) 0 else c.markerReach(), &stands);
             // Where it does not fit: lower, or in less room.
             var lower: ?i32 = null;
             var higher: ?i32 = null;
@@ -3629,13 +3702,13 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             // Ruby: annotations past the first line out of its style.
             if (styled_first and !on_first and c.ruby) ruby.offFirstLine(c.items.items(), frags);
             if (taken) {
+                y = placeLine(&ln, stands, y, &space);
                 if (!result.nonempty) result.first_baseline = ln.top + ln.baseline;
                 result.nonempty = true;
                 result.last_baseline = ln.top + ln.baseline;
                 // No float goes above a line before it.
                 l.bfc.below(top_y);
             }
-            y += ln.height;
             try lines.append(m, ln);
             // The floats put off, and those met past what did not fit:
             // below it.
@@ -3646,9 +3719,19 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             }
             for (put_off.items()) |k| try flow.putFloat(l, items[units.items()[k].item].box, inner, x0, y0, y);
             // A forced break that clears: the next line below the floats.
+            // What its annotations reached past it the clearance takes
+            // in, as far as it goes (Blink's `ClearanceAfterLine`, since
+            // 1.63).
             if (forced) {
                 const br = items[units.items()[end - 1].item].box;
-                if (l.bfc.clearance(flow.clearOf(br, inner.rtl))) |low| y = @max(y, low - inner.bfc_y);
+                if (l.bfc.clearance(flow.clearOf(br, inner.rtl))) |low| {
+                    const to = low - inner.bfc_y;
+                    if (space < 0) {
+                        const cleared: i32 = @max(0, to -| (y +| space));
+                        space = @min(0, space +| cleared);
+                    }
+                    y = @max(y, to);
+                }
             }
             start = end;
             line_indent = indent.of(forced and indent.each_line);
@@ -4268,7 +4351,10 @@ fn takenOut(char: u32) bool {
 /// A line's height and baseline from what is on it; false for a line
 /// that takes no room. `marker`: how far an outside marker's picture
 /// reaches above the first line's baseline (`Content.markerReach`).
-fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line, first: bool, marker: i32) bool {
+/// `room`: how its annotations reach past its line box and the room its
+/// content leaves in it (`Room`), on a page that holds a ruby annotation
+/// (`flow.Layout.annotations`); left as it is on others.
+fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *box_mod.Line, first: bool, marker: i32, room: *Room) bool {
     const items = c.items.items();
     const root = if (first) c.root_first else c.root;
     var taken = false;
@@ -4304,8 +4390,17 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     // The same without the ruby annotations (`Line.annotation_room`).
     var plain_above = above;
     var plain_below = below;
+    // And without the emphasis marks' bands either: Blink's line box
+    // (`Room`).
+    var box_above = above -| if (boxed or annotation) 0 else root.marks[0];
+    var box_below = below -| if (boxed or annotation) 0 else root.marks[1];
+    // Ruby: the annotations of all the rubies on the line in rows, each
+    // moved out by what `annotationRows` leaves in its fragment's `y`.
+    const rows = c.ruby and !c.column;
+    if (rows) annotationRows(c, frags, first);
     for (frags) |f| {
-        const v = c.verticalAt(f.item, first);
+        var v = c.verticalAt(f.item, first);
+        if (rows and f.kind == .atomic and items[f.item].box.flags.ruby_annotation) rise(&v, f.y);
         if (f.kind == .out) continue;
         if (annotation and (f.kind == .box or (boxed and f.kind == .text))) continue;
         if (f.kind == .text) {
@@ -4321,6 +4416,8 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             below = @max(below, reach[1] +| parent.shift);
             plain_above = @max(plain_above, reach[0] -| parent.shift);
             plain_below = @max(plain_below, reach[1] +| parent.shift);
+            box_above = @max(box_above, reach[0] -| parent.shift);
+            box_below = @max(box_below, reach[1] +| parent.shift);
             continue;
         }
         if (v.edge != .no) {
@@ -4332,12 +4429,15 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         if (f.kind == .atomic and items[f.item].box.flags.ruby_annotation) continue;
         plain_above = @max(plain_above, v.ascent -| v.shift);
         plain_below = @max(plain_below, v.descent +| v.shift);
+        box_above = @max(box_above, v.ascent -| v.marks[0] -| v.shift);
+        box_below = @max(box_below, v.descent -| v.marks[1] +| v.shift);
     }
     // An outside marker's picture on the first line, its bottom on the
     // baseline: the line as high as it reaches, as Blink lays the
     // marker out in the line (since 1.62).
     above = @max(above, marker);
     plain_above = @max(plain_above, marker);
+    box_above = @max(box_above, marker);
     ln.height = @max(above +| below, edge_height);
     ln.annotation_room = @max(0, ln.height -| @max(plain_above +| plain_below, edge_height));
     if (edge_height > above +| below) {
@@ -4348,7 +4448,8 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     ln.baseline = above;
     for (frags) |*f| {
         const item = items[f.item];
-        const v = c.verticalAt(f.item, first);
+        var v = c.verticalAt(f.item, first);
+        if (rows and f.kind == .atomic and item.box.flags.ruby_annotation) rise(&v, f.y);
         var shift = v.shift;
         if (v.edge == .top) shift = v.ascent -| above;
         if (v.edge == .bottom) shift = below -| v.descent;
@@ -4370,8 +4471,172 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             .out => f.y = 0,
         }
     }
+    if (!annotation and edge_height == 0 and (c.ruby or c.marked or c.l.annotations)) {
+        room.* = roomOf(c, frags, ln, first, above -| box_above, above +| box_below);
+        if (c.flipped) room.* = .{ .over = room.under, .under = room.over, .space_over = room.space_under, .space_under = room.space_over };
+    }
     if (c.flipped) flipLine(items, frags, ln);
     return true;
+}
+
+/// An item sitting as `v` moved up by `by` (down where negative).
+fn rise(v: *Vertical, by: i32) void {
+    v.ascent +|= by;
+    v.descent -|= by;
+}
+
+/// How a line laid out in `heightOf` stands in its line box, from `top`
+/// to `bottom` down from the line's top - the box its content without
+/// the ruby annotations makes - as Blink measures it
+/// (`ComputeAnnotationOverflow`, since 1.63): how far its annotations
+/// reach past the box over and under, and what its content leaves of it
+/// there - its text by the em boxes of its fonts (`emReach`; past them
+/// on a side its emphasis marks go, by their band), its inline blocks
+/// and its annotations by their margin boxes, its inline boxes counting
+/// nothing; where that is less than its font's size high, as if it
+/// held that much in the middle of the line box.
+fn roomOf(c: *const Content, frags: []const box_mod.Fragment, ln: *const box_mod.Line, first: bool, top_at: i32, bottom_at: i32) Room {
+    const items = c.items.items();
+    var over = ln.baseline;
+    var under = ln.baseline;
+    for (frags) |f| {
+        const item = items[f.item];
+        switch (f.kind) {
+            .text => {
+                if (item.kind != .text or f.end <= f.start) continue;
+                var em = c.emReach(item, f.start, f.end);
+                if (emphasis.markOf(c.l.unicode_base, item.style) != null) {
+                    if (emphasis.overSide(item.style, c.block.style.text.writing_mode, item.box.node)) {
+                        em[0] +|= emphasis.room(item.style);
+                    } else em[1] +|= emphasis.room(item.style);
+                }
+                over = @min(over, f.y -| em[0]);
+                under = @max(under, f.y +| em[1]);
+            },
+            .atomic => {
+                const b = item.box;
+                over = @min(over, f.y -| b.margin[top]);
+                under = @max(under, f.y +| b.height +| b.margin[bottom]);
+            },
+            else => {},
+        }
+    }
+    const style = if (first) (c.block.line orelse c.block.style) else c.block.style;
+    const size = seam.fromPx(style.font.size);
+    if (under -| over < size) {
+        const half = @max(0, @divTrunc(bottom_at -| top_at -| size, 2));
+        over = top_at +| half;
+        under = bottom_at -| half;
+    }
+    return .{
+        .over = top_at,
+        .under = @max(0, ln.height -| bottom_at),
+        .space_over = @max(0, over -| top_at),
+        .space_under = @max(0, bottom_at -| under),
+    };
+}
+
+/// The ruby annotations of a line in rows across all the rubies on it,
+/// as Blink lays them out (`RubyBlockPositionCalculator`, since 1.63):
+/// each annotation of a ruby with no other inside its base on its side
+/// in the first row, one over those - an annotation of a ruby whose base
+/// holds another, of a later level in its column (`Flags.ruby_level`),
+/// or stacked out past a spanning one (`ruby.outside`) - in the row past
+/// theirs. A row's annotations share a baseline, as far out from the
+/// block's as the farthest of them sat (`ruby.vertical`), or the row
+/// before it reaches, and as the deepest of them goes in from its
+/// baseline: the less deep ones out from their bases. How far each moves
+/// up - down for one under - is left in its fragment's `y`, for
+/// `heightOf` to set it there. Lines down a column keep theirs.
+fn annotationRows(c: *const Content, frags: []box_mod.Fragment, first: bool) void {
+    const items = c.items.items();
+    // A row's place before the annotation's move is known: its fragment's
+    // `y` is `unplaced` and the row.
+    const unplaced: i32 = std.math.minInt(i32);
+    var deepest: i32 = 0;
+    for (frags) |*f| {
+        if (f.kind != .atomic or !items[f.item].box.flags.ruby_annotation) continue;
+        const v = c.verticalAt(f.item, first);
+        f.y = if (v.parent == none or v.edge != .no) 0 else unplaced + 1;
+        if (f.y != 0) deepest = 1;
+    }
+    if (deepest == 0) return;
+    // The rows: each past those inside it, as long as one moves - a few
+    // times over for annotations of rubies in rubies.
+    var pass: u32 = 0;
+    var moved = true;
+    while (moved and pass < 8) : (pass += 1) {
+        moved = false;
+        for (frags) |*a| {
+            if (a.kind != .atomic or a.y <= unplaced or a.y >= 0) continue;
+            const ab = items[a.item].box;
+            const va = c.verticalAt(a.item, first);
+            const under = items[a.item].style.text.ruby_position == .under;
+            for (frags) |*x| {
+                if (x == a or x.kind != .atomic or x.y <= unplaced or x.y >= 0) continue;
+                // In its column: its base, and the annotations before it.
+                if (x.item <= va.parent or x.item >= a.item) continue;
+                const xb = items[x.item].box;
+                if ((items[x.item].style.text.ruby_position == .under) != under) continue;
+                if (ruby.outside(xb, ab, under)) {
+                    if (x.y <= a.y) {
+                        x.y = a.y + 1;
+                        moved = true;
+                    }
+                } else if (a.y <= x.y) {
+                    a.y = x.y + 1;
+                    moved = true;
+                }
+                deepest = @max(deepest, @max(a.y, x.y) - unplaced);
+            }
+        }
+    }
+    for ([_]bool{ false, true }) |under| {
+        // How far out the row before reaches from the block's baseline.
+        var reach: ?i32 = null;
+        var row: i32 = 1;
+        while (row <= deepest) : (row += 1) {
+            var inner: i32 = reach orelse std.math.minInt(i32);
+            var deep: i32 = 0;
+            var any = false;
+            for (frags) |f| {
+                if (f.kind != .atomic or f.y != unplaced + row) continue;
+                const b = items[f.item].box;
+                if ((items[f.item].style.text.ruby_position == .under) != under) continue;
+                const v = c.verticalAt(f.item, first);
+                inner = @max(inner, ruby.innerOf(v, under));
+                deep = @max(deep, depthOf(b, v, under));
+                any = true;
+            }
+            if (!any) continue;
+            const baseline = inner +| deep;
+            var out = baseline;
+            for (frags) |*f| {
+                if (f.kind != .atomic or f.y != unplaced + row) continue;
+                const b = items[f.item].box;
+                if ((items[f.item].style.text.ruby_position == .under) != under) continue;
+                const v = c.verticalAt(f.item, first);
+                const d = depthOf(b, v, under);
+                const by: i32 = @max(0, baseline -| d -| ruby.innerOf(v, under));
+                f.y = if (under) -by else by;
+                out = @max(out, baseline +| (v.ascent +| v.descent -| d));
+            }
+            reach = out;
+        }
+    }
+    // Any left unplaced (none should be) stays where it was.
+    for (frags) |*f| {
+        if (f.kind == .atomic and items[f.item].box.flags.ruby_annotation and f.y > unplaced and f.y <= unplaced +| deepest) f.y = 0;
+    }
+}
+
+/// How far an annotation `b`, sitting as `v`, goes in from its own
+/// baseline toward its base: down to its margin box's bottom over the
+/// base, up to its top under it.
+fn depthOf(b: *const Box, v: Vertical, under: bool) i32 {
+    const outer = v.ascent +| v.descent;
+    const baseline = @min(outer, b.margin[top] +| (b.first_baseline orelse b.height));
+    return if (under) baseline else outer -| baseline;
 }
 
 /// A line of a `vertical-lr` block, laid out with its over side at the

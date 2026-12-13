@@ -39,7 +39,24 @@ pub const Asked = struct {
     /// The font added from memory asked for in place of the family's
     /// files, as the caller named it (since 1.19).
     data: ?*const anyopaque = null,
+    /// Whether a size of it is drawn bolder than its outline (since
+    /// 1.25, `DFA_Embolden`): not, so, or where the face taken is drawn
+    /// lighter than 600 - a bold face's fallback.
+    embolden: Embolden = .no,
 };
+
+/// Whether a face is drawn bolder than its outline.
+pub const Embolden = enum { no, yes, lighter };
+
+/// Whether a size of `held`, the face taken for `asked`, is drawn
+/// bolder than its outline.
+pub fn bolderOf(asked: *const Asked, held: *const diskfont.OutlineFont) bool {
+    return switch (asked.embolden) {
+        .no => false,
+        .yes => true,
+        .lighter => fontfile.weightOf(_outline.entryOf(held)) < 600,
+    };
+}
 
 /// The `DFA_` tags a face is asked by, besides the size.
 pub const face_tags = [_]utility.Tag{
@@ -53,6 +70,7 @@ pub const face_tags = [_]utility.Tag{
     diskfont.DFA_Palette,
     diskfont.DFA_PaletteColours,
     diskfont.DFA_FontData,
+    diskfont.DFA_Embolden,
 };
 
 /// The most features of a face's list read, and the most bytes of its
@@ -72,6 +90,7 @@ pub fn askedOf(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.T
         .axes = @ptrFromInt(ub.GetTagData(diskfont.DFA_Axes, 0, tags)),
         .axis_count = @intCast(@min(256, ub.GetTagData(diskfont.DFA_AxisCount, 0, tags))),
         .data = @ptrFromInt(ub.GetTagData(diskfont.DFA_FontData, 0, tags)),
+        .embolden = if (ub.GetTagData(diskfont.DFA_Embolden, 0, tags) != 0) .yes else .no,
     };
     // A list is looked at only when it has a length.
     const palette = ub.GetTagData(diskfont.DFA_Palette, 0, tags);

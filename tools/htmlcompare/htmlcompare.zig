@@ -197,6 +197,7 @@ const shaping = @import("shaping");
 const look_mod = @import("look");
 const colourglyph = @import("colourglyph");
 const fontfiles = @import("fontfiles");
+const embolden = @import("embolden");
 const column = @import("column.zig");
 const film = @import("film.zig");
 const brotli = @import("brotli");
@@ -585,6 +586,11 @@ const Face = struct {
     /// which has the next family's as its own `fallback`, and so on - a
     /// chain, as diskfont.library's `TextFont.fallback`; null without.
     fallback: ?*const Face = null,
+    /// How far each glyph's outline is grown outward, in pixels: half the
+    /// pen of the bold Chrome makes where the family has none as heavy as
+    /// asked, as diskfont.library 1.25 draws a face asked so
+    /// (`DFA_Embolden`, `font/_embolden.zig`); 0 for the outline as it is.
+    bolder: f32 = 0,
 
     /// The font's units to pixels.
     fn scale(face: *const Face) f32 {
@@ -605,6 +611,22 @@ const Face = struct {
         return @intCast(@divFloor(units * face.em + @divFloor(per, 2), per) * unit);
     }
 };
+
+/// Whether `font` is a variable font whose weight goes past 400.
+fn boldAxis(font: *const tt.outline.Font) bool {
+    for (0..font.vary.axis_count) |i| {
+        const axis = tt.variation.axisOf(font, @intCast(i));
+        if (axis.tag == truetype.tableTag("wght") and axis.maximum > 400) return true;
+    }
+    return false;
+}
+
+/// How far a face's outlines are grown for a bold made at an em of `em`
+/// 64ths: half Skia's fake-bold pen.
+fn bolderOf(em: i32) f32 {
+    if (em <= 0) return 0;
+    return embolden.penOf(@as(f32, @floatFromInt(em)) / unit) / 2;
+}
 
 /// A face whose text is drawn in several: a page's own font, or small
 /// capitals made.
@@ -1040,6 +1062,14 @@ const Fonts = struct {
     verbs: []u8 = &.{},
     segment_points: []vector.Point = &.{},
     deltas: []align(4) u8 = &.{},
+    /// Room for a glyph drawn bolder (`Face.bolder`): its points in
+    /// pixels, made lines and grown, and the path of it.
+    bold: struct {
+        points: []embolden.P = &.{},
+        ends: []u32 = &.{},
+        verbs: []u8 = &.{},
+        path: []vector.Point = &.{},
+    } = .{},
     /// The page laid out and drawn, whose `@font-face` rules name fonts
     /// of its own; and how many pages there were before it, which the
     /// faces made of them are kept by.
@@ -1165,27 +1195,36 @@ const Fonts = struct {
         }
         if (first >= f.fallbacks.items.len) return null;
         // Of the family, the face nearest the one it falls back from:
-        // the nearest width, then the slant, then the nearest weight.
+        // the nearest width, then the slant, then the nearest weight. A
+        // face that stands for a bold - drawn bolder, or 600 or heavier -
+        // falls back to the face nearest 700 where it is drawn bolder, and
+        // that drawn bolder in its turn where it is lighter than 600, as
+        // Chrome's fallback on Linux (`PlatformFallbackFontForCharacter`)
+        // and diskfont.library 1.25.
+        const drawn = face.font.weight;
+        const bold = face.bolder > 0 or drawn >= 600;
+        const weight = if (face.bolder > 0) @max(drawn, 700) else face.file.weight;
         const family = f.fallbacks.items[first];
         var file = family[0];
         var best_rank: u64 = std.math.maxInt(u64);
         for (family) |one| {
             const rank = (@as(u64, stretchRank(face.file.stretch, one.stretch)) << 34) |
                 (@as(u64, @intFromBool(one.italic != face.file.italic)) << 33) |
-                weightRank(face.file.weight, one.weight);
+                weightRank(weight, one.weight);
             if (rank >= best_rank) continue;
             file = one;
             best_rank = rank;
         }
+        const bolder: f32 = if (bold and file.font.weight < 600) bolderOf(face.em) else 0;
         for (f.faces.items) |made| {
-            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped) return made;
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped and made.bolder == bolder) return made;
         }
         const made = gpa.create(Face) catch return null;
         // Shaped where a size of its font shapes on the machine (a face
         // of diskfont's whose outline has layout tables), with the
         // features and the language of the face it falls back from.
         const shaped_by = face.shaping orelse if (hasLayout(&file.font)) &plain_shaping else null;
-        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = shaped_by };
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = shaped_by, .bolder = bolder };
         made.fallback = f.fallbackOf(made);
         f.measureFace(made);
         f.faces.append(gpa, made) catch return null;
@@ -1541,11 +1580,16 @@ const Fonts = struct {
         const look = look_mod.of(font, null, &.{}, &.{});
         const shaped = look.feature_count != 0 or look.has_language;
         const key: u64 = if (shaped) look.key() else 0;
+        // Made bold as Blink makes one of a system's font: more than 200
+        // heavier asked than the face is (`font_cache_skia.cc`), as
+        // html.library 1.63 opens it.
+        const asked: f32 = std.math.clamp(font.weight, 1, 1000);
+        const bolder: f32 = if (font.synthesis_weight == .auto and asked > @as(f32, @floatFromInt(file.font.weight)) + 200) bolderOf(em) else 0;
         for (f.faces.items) |face| {
-            if (face.file == file and face.em == em and face.key == key) return face;
+            if (face.file == file and face.em == em and face.key == key and face.bolder == bolder) return face;
         }
         const face = gpa.create(Face) catch return null;
-        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key };
+        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key, .bolder = bolder };
         if (shaped) face.shaping = shapingOf(&look, .system);
         face.fallback = f.fallbackOf(face);
         f.measureFace(face);
@@ -1637,6 +1681,8 @@ const Fonts = struct {
         hash.update(mem.asBytes(&em));
         hash.update(mem.asBytes(&[_]f32{ font.weight, font.width }));
         hash.update(mem.asBytes(&font.style.kind));
+        // What it may make bold (`openPart`).
+        hash.update(mem.asBytes(&font.synthesis_weight));
         const look_key = look.key();
         hash.update(mem.asBytes(&look_key));
         const rest_at = @intFromPtr(rest_face);
@@ -1667,12 +1713,14 @@ const Fonts = struct {
         face.split = .{ .web = c };
         face.shaping = null;
         face.colour = false;
+        face.bolder = 0;
         for (c.parts[0..c.count]) |*part| {
             if (!holds(part.rule, ' ')) continue;
             const opened = f.openPart(c, part) orelse continue;
             face.file = opened.file;
             face.font = opened.font;
             face.metrics = opened.metrics;
+            face.bolder = opened.bolder;
             break;
         }
         // Kerned, as a system face is not (`shapingOf`).
@@ -1750,6 +1798,14 @@ const Fonts = struct {
             face.colour = tt.outline.findTableByTag(&face.font, truetype.tableTag("COLR")) != null and
                 tt.outline.findTableByTag(&face.font, truetype.tableTag("CPAL")) != null;
             f.measureFace(face);
+            // Made bold as Blink makes one of a page's font, as
+            // html.library 1.63 does (`page/_webfont.zig`'s `softOf`): 600
+            // or more asked of a rule lighter than that - `auto` is 400 -
+            // whose face is lighter too; for an `auto` rule not of a
+            // variable font that goes heavier than 400.
+            const most: f32 = if (rule.auto.weight) 400 else rule.weight[1];
+            const bold_axis = rule.auto.weight and boldAxis(&file.font);
+            if (c.font.synthesis_weight == .auto and c.weight >= 600 and most < 600 and file.font.weight < 600 and !bold_axis) face.bolder = bolderOf(em);
             const px = @as(f32, @floatFromInt(em)) / unit;
             if (rule.ascent_override >= 0) face.metrics.ascent = wholePixelsOf(rule.ascent_override * px);
             if (rule.descent_override >= 0) face.metrics.descent = wholePixelsOf(rule.descent_override * px);
@@ -2074,6 +2130,15 @@ const Fonts = struct {
             if (painter.paint(@ptrCast(@constCast(font)), index, m, how.paint.colour)) return;
         }
         r.path.clear();
+        // Drawn bolder: the outline grown at the em's pixels, filled
+        // through `m` over the em's scale.
+        if (how.face.bolder > 0 and how.stroke == null) {
+            const s = how.face.scale();
+            if (!(s > 0) or !f.addBolder(how.face, index, r.path)) return;
+            const at = vector.Matrix{ .a = m.a / s, .b = m.b / s, .c = m.c / s, .d = m.d / s, .e = m.e, .f = m.f };
+            _ = r.canvas.fill(r.path, at, how.paint, vector.RULE_NONZERO);
+            return;
+        }
         if (!f.addGlyph(font, index, r.path)) return;
         if (how.stroke) |stroke| {
             _ = r.canvas.stroke(r.path, m, how.paint, &stroke);
@@ -2082,17 +2147,62 @@ const Fonts = struct {
 
     /// The outline of `index` added to `path`, in the font's units, y up.
     fn addGlyph(f: *Fonts, font: *const tt.outline.Font, index: u32, path: *module.Path) bool {
+        const segments = f.segmentsOf(font, index) orelse return false;
+        _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
+        return true;
+    }
+
+    /// The segments of `index` in `f.verbs` and `f.segment_points`, in
+    /// the font's units, y up; null for none.
+    fn segmentsOf(f: *Fonts, font: *const tt.outline.Font, index: u32) ?truetype.Segments {
         var c = tt.outline.Contours{ .points = f.points, .ends = f.ends, .flags = f.flags };
         if (tt.outline.isVaried(font) and f.deltas.len != 0) c.vary = tt.variation.Scratch.within(f.deltas.ptr, font.max_points + 1);
-        if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return false;
+        if (!tt.outline.contours(font, index, &c, .{ 1, 0, 0, 1, 0, 0 }, 0)) return null;
         var segments = truetype.Segments{
             .verbs = f.verbs.ptr,
             .points = f.segment_points.ptr,
             .verb_room = @intCast(f.verbs.len),
             .point_room = @intCast(f.segment_points.len),
         };
-        if (tt.segments.write(&c, &segments) != truetype.TRUETYPE_OK or segments.verb_count == 0) return false;
-        _ = path.addSegments(f.verbs[0..segments.verb_count], f.segment_points[0..segments.point_count]);
+        if (tt.segments.write(&c, &segments) != truetype.TRUETYPE_OK or segments.verb_count == 0) return null;
+        return segments;
+    }
+
+    /// The outline of `index` in `face` grown outward by `face.bolder`
+    /// pixels as diskfont.library 1.25 grows it (`font/_embolden.zig`),
+    /// added to `path` as lines, in pixels at the face's em, y up.
+    fn addBolder(f: *Fonts, face: *const Face, index: u32, path: *module.Path) bool {
+        const segments = f.segmentsOf(&face.font, index) orelse return false;
+        const verbs = f.verbs[0..segments.verb_count];
+        const room = embolden.roomOf(verbs);
+        grow(embolden.P, &f.bold.points, segments.point_count + 2 * @as(usize, room.points));
+        grow(u32, &f.bold.ends, 2 * @as(usize, room.ends));
+        grow(u8, &f.bold.verbs, @as(usize, room.points) + 2 * @as(usize, room.ends));
+        grow(vector.Point, &f.bold.path, room.points);
+        if (f.bold.points.len < segments.point_count + 2 * @as(usize, room.points) or f.bold.ends.len < 2 * @as(usize, room.ends) or
+            f.bold.verbs.len < @as(usize, room.points) + 2 * @as(usize, room.ends) or f.bold.path.len < room.points) return false;
+        const s = face.scale();
+        const at = f.bold.points[0..segments.point_count];
+        for (at, f.segment_points[0..segments.point_count]) |*p, q| p.* = .{ .x = q.x * s, .y = q.y * s };
+        const rest = f.bold.points[segments.point_count..];
+        var flat = embolden.Polygons{ .points = rest[0..room.points], .ends = f.bold.ends[0..room.ends] };
+        embolden.flatten(verbs, at, &flat);
+        var grown = embolden.Polygons{ .points = rest[room.points..][0..room.points], .ends = f.bold.ends[room.ends..][0..room.ends] };
+        embolden.embolden(&flat, face.bolder, &grown);
+        if (grown.end_count == 0) return false;
+        var verb_count: usize = 0;
+        for (0..grown.end_count) |i| {
+            const contour = grown.contour(@intCast(i));
+            const first: usize = if (i == 0) 0 else grown.ends[i - 1];
+            for (contour, 0..) |p, j| {
+                f.bold.path[first + j] = .{ .x = p.x, .y = p.y };
+                f.bold.verbs[verb_count] = if (j == 0) vector.SEG_MOVE else vector.SEG_LINE;
+                verb_count += 1;
+            }
+            f.bold.verbs[verb_count] = vector.SEG_CLOSE;
+            verb_count += 1;
+        }
+        _ = path.addSegments(f.bold.verbs[0..verb_count], f.bold.path[0..grown.point_count]);
         return true;
     }
 };

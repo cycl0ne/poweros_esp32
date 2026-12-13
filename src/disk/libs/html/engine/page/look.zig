@@ -235,7 +235,8 @@ pub const standard =
     \\sup { vertical-align: super; }
     \\sub, sup { line-height: normal; font-size: smaller; }
     \\ruby { display: ruby; }
-    \\rb { display: ruby-base; white-space: nowrap; }
+    \\/* No rule for rb: Chrome 159 has none, so rb is inline - its run of
+    \\   them one base, which an rt after it spans whole (1.63). */
     \\rt { display: ruby-text; }
     \\rtc { display: ruby-text-container; }
     \\/* Blink's `rt { line-height: normal }`, not the standard's 1: an
@@ -243,7 +244,7 @@ pub const standard =
     \\   line height (line.zig's `heightOf`), as Chrome 159 lays one out. */
     \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: normal; text-emphasis: none; }
     \\rtc > rt { font-size: unset; }
-    \\ruby, rb, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
+    \\ruby, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
     \\:link { color: #0000EE; }
     \\:visited { color: #551A8B; }
     \\:link:active, :visited:active { color: #FF0000; }

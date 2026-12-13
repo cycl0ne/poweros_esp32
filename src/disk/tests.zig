@@ -189,6 +189,7 @@ test {
     _ = @import("libs/anvil/tests/drop.zig");
     _ = @import("libs/anvil/tests/scene.zig");
     _ = @import("libs/diskfont/tests/diskfont.zig");
+    _ = @import("libs/diskfont/tests/embolden.zig");
     _ = @import("libs/truetype/tests/truetype.zig");
     _ = @import("libs/truetype/tests/tables.zig");
     _ = @import("libs/truetype/tests/fonts.zig");

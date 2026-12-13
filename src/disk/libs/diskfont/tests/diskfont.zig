@@ -87,7 +87,7 @@ const Disk = struct {
 
 /// exec, utility, rtg, graphics and dos; a process with FONTS: behind it;
 /// diskfont.library opened.
-const Rig = struct {
+pub const Rig = struct {
     db: *host.dos.DosBase,
     gb: *host.graphics.GraphicsBase,
     proc: dos.Process = .{},
@@ -104,7 +104,7 @@ const Rig = struct {
         rig.region = rig.sysLib().AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent") orelse return error.NoRegion;
     }
 
-    fn init(rig: *Rig) !void {
+    pub fn init(rig: *Rig) !void {
         rig.* = .{ .db = try host.dos.testSetUp(), .gb = undefined };
         _ = try host.unicode.makeForTests();
         _ = kexec.InitResident(kexec.SysBase, &host.rtg.rtg_library_tag, null) orelse return error.NoRtg;
@@ -131,21 +131,21 @@ const Rig = struct {
         rig.dfb = @ptrCast(rig.sysLib().OpenLibrary(diskfont.DISKFONTNAME, 1) orelse return error.NoBase);
     }
 
-    fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
+    pub fn sysLib(_: *Rig) *sdk.interface.exec.ExecBase {
         return kexec.SysBase.iface();
     }
 
-    fn dosLib(rig: *Rig) *DosBase {
+    pub fn dosLib(rig: *Rig) *DosBase {
         return host.dos.testBase(rig.db);
     }
 
-    fn graphicsLib(rig: *Rig) *GraphicsBase {
+    pub fn graphicsLib(rig: *Rig) *GraphicsBase {
         return @ptrCast(rig.gb);
     }
 
     /// The library closed and expunged, the disk and every library taken
     /// down, and nothing left behind.
-    fn deinit(rig: *Rig) !void {
+    pub fn deinit(rig: *Rig) !void {
         rig.sysLib().CloseLibrary(rig.dfb.lib());
         _ = rig.sysLib().RemLibrary(rig.library);
         try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, diskfont.DISKFONTNAME) == null);
@@ -173,7 +173,7 @@ const Rig = struct {
     }
 
     /// A file on FONTS:.
-    fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
+    pub fn write(rig: *Rig, name: [*:0]const u8, bytes: []const u8) !void {
         const fh = rig.dosLib().Open(name, dos.MODE_NEWFILE) orelse return error.NoFile;
         try testing.expectEqual(@as(isize, @intCast(bytes.len)), rig.dosLib().Write(fh, bytes.ptr, @intCast(bytes.len)));
         try testing.expect(rig.dosLib().Close(fh));
@@ -197,7 +197,7 @@ const Rig = struct {
 
     /// The test family and the two fallback families on FONTS:, and ENV:
     /// on the same disk with its Sys drawer.
-    fn writeFallbackFamilies(rig: *Rig) !void {
+    pub fn writeFallbackFamilies(rig: *Rig) !void {
         try rig.writeFamily();
         try rig.writeSizes("more", &.{ 8, 16 }, &.{ &more8, &more16 });
         try rig.writeSizes("last", &.{16}, &.{&last16});
@@ -209,7 +209,7 @@ const Rig = struct {
     }
 
     /// `line` as the whole of ENV:Sys/font.prefs.
-    fn writePrefs(rig: *Rig, line: []const u8) !void {
+    pub fn writePrefs(rig: *Rig, line: []const u8) !void {
         try rig.write(sdk.prefs.font.ENV_FILE, line);
     }
 
@@ -521,7 +521,7 @@ fn writeOutlineFamily(rig: *Rig, comptime name: []const u8, style_bits: u8) !voi
 
 /// The same family with its three glyphs at `first` and the two
 /// characters after it.
-fn writeOutlineFamilyAt(rig: *Rig, comptime name: []const u8, style_bits: u8, first: u16) !void {
+pub fn writeOutlineFamilyAt(rig: *Rig, comptime name: []const u8, style_bits: u8, first: u16) !void {
     const tt = @import("../../truetype/tests/truetype.zig");
     var out: tt.Out = .{};
     tt.buildFaceAt(&out, style_bits, first);
@@ -1278,7 +1278,7 @@ test "revision 14: a contents entry names a font of a collection, and the collec
 }
 
 /// How far `text` moves the cursor in `font`.
-fn lengthIn(rig: *Rig, font: *graphics.TextFont, text: []const u8) !i32 {
+pub fn lengthIn(rig: *Rig, font: *graphics.TextFont, text: []const u8) !i32 {
     var pixels: [16 * 16 * 2]u8 = @splat(0);
     var surface = sdk.rtg.Surface{
         .pixels = &pixels,
@@ -1298,7 +1298,7 @@ fn lengthIn(rig: *Rig, font: *graphics.TextFont, text: []const u8) !i32 {
     return rig.graphicsLib().TextLength(rp, text.ptr, @intCast(text.len));
 }
 
-fn nameOf(font: *const graphics.TextFont) []const u8 {
+pub fn nameOf(font: *const graphics.TextFont) []const u8 {
     return std.mem.span(font.node.name.?);
 }
 
@@ -1395,7 +1395,7 @@ test "revision 16: FallbackFamily names the list in its order, read again from i
 
 /// A contents file at FONTS:`file` that says its fonts call themselves
 /// `family`, of `entries`.
-fn writeContents(rig: *Rig, comptime file: []const u8, family: []const u8, entries: []const fontfile.FontContents) !void {
+pub fn writeContents(rig: *Rig, comptime file: []const u8, family: []const u8, entries: []const fontfile.FontContents) !void {
     var contents: [fontfile.contentsSize(8)]u8 align(4) = @splat(0);
     const header: *fontfile.ContentsHeader = @ptrCast(&contents);
     header.* = .{ .count = @intCast(entries.len) };
@@ -1658,7 +1658,7 @@ test "fallback fonts: the list read at each opening; a font in memory keeps its 
 
 /// How many pixels `text` lights, drawn in `font` near the left edge of
 /// a surface 48 by 32.
-fn inkIn(rig: *Rig, font: *graphics.TextFont, text: []const u8) !u32 {
+pub fn inkIn(rig: *Rig, font: *graphics.TextFont, text: []const u8) !u32 {
     var pixels: [48 * 32 * 2]u8 = @splat(0);
     var surface = sdk.rtg.Surface{
         .pixels = &pixels,
@@ -1781,7 +1781,7 @@ test "revision 9: a size made from an outline renders a character past its image
 
 /// The font in `bytes` given an em of `units` units: `head`'s
 /// unitsPerEm, where the table directory says `head` is.
-fn setUnitsPerEm(bytes: []u8, units: u16) !void {
+pub fn setUnitsPerEm(bytes: []u8, units: u16) !void {
     const count = std.mem.readInt(u16, bytes[4..6], .big);
     for (0..count) |i| {
         const record = bytes[12 + i * 16 ..][0..16];
@@ -1794,7 +1794,7 @@ fn setUnitsPerEm(bytes: []u8, units: u16) !void {
 }
 
 /// The data of `tag` among a font's own tags, or null.
-fn tagOf(font: *const graphics.TextFont, tag: sdk.utility.Tag) ?usize {
+pub fn tagOf(font: *const graphics.TextFont, tag: sdk.utility.Tag) ?usize {
     const tags = font.tags orelse return null;
     var i: usize = 0;
     while (tags[i].tag != sdk.utility.TAG_DONE) : (i += 1) {
@@ -1805,7 +1805,7 @@ fn tagOf(font: *const graphics.TextFont, tag: sdk.utility.Tag) ?usize {
 
 /// A glyph as it is drawn: its box, its advance, its pitch, wherever
 /// its pixels are.
-fn boxOf(glyph: fontimage.Glyph) fontimage.Glyph {
+pub fn boxOf(glyph: fontimage.Glyph) fontimage.Glyph {
     var box = glyph;
     box.data = 0;
     return box;
@@ -1937,15 +1937,20 @@ test "revision 17: a face by its tags, at whole rows or at an em, found again by
 
     // The fallback is a face like the font, at its em: ex.font's line
     // there is 8.4 and 2.1 rounded, 10 rows, and 'X' 600 units, 6.3
-    // pixels. The bold face falls back to the same: the family has no
-    // bold of its own.
+    // pixels. The bold face falls back to the same face, which the
+    // family has no bold of - drawn bolder since 1.25, as Chrome falls
+    // back from a bold (tests/embolden.zig).
     const ex = font.fallback orelse return error.NoFallback;
     try testing.expectEqualStrings("ex.font", nameOf(ex));
     try testing.expectEqual(@as(?usize, 672), tagOf(ex, diskfont.DFA_Em));
     try testing.expectEqual(@as(?usize, 400), tagOf(ex, diskfont.DFA_Weight));
     try testing.expectEqual(@as(u16, 10), ex.image.height);
     try testing.expectEqual(@as(i32, 6), try lengthIn(&rig, @constCast(ex), "X"));
-    try testing.expectEqual(ex, bold.fallback.?);
+    const ex_bold = bold.fallback.?;
+    try testing.expect(ex_bold != ex);
+    try testing.expectEqualStrings("ex.font", nameOf(ex_bold));
+    try testing.expectEqual(@as(?usize, 400), tagOf(ex_bold, diskfont.DFA_Weight));
+    try testing.expectEqual(@as(?usize, 1), tagOf(ex_bold, diskfont.DFA_Embolden));
 
     // A family of bitmaps alone: its bold asked as a style, and the em's
     // whole pixels its height.

@@ -118,23 +118,27 @@ pub fn NewFontContents(dfb: *DiskfontBase, lock: ?*dos.FileLock, name: [*:0]cons
     defer _ = dl.CurrentDir(was);
     const dir = dl.Lock(@ptrCast(&family), dos.SHARED_LOCK) orelse return null;
     defer dl.UnLock(dir);
-    var fib: dos.FileInfoBlock = .{};
-    if (!dl.Examine(dir, &fib) or fib.dir_entry_type <= 0) return null;
 
-    // The entries as they are found, in memory of their own: they are
-    // more than a caller's stack should hold.
-    const work = sys.AllocVec(max_sizes * @sizeOf(fontfile.FontContents), exec.MEMF_ANY) orelse return null;
-    defer sys.FreeVec(work);
-    const found: [*]fontfile.FontContents = @ptrCast(@alignCast(work));
+    // The entries as they are found, a file's, and the directory's and
+    // a file's FileInfoBlocks, in memory of their own: they are more
+    // than a caller's stack should hold (a frame of 4,984 bytes before
+    // 1.25).
+    const memory_work = sys.AllocVec(@sizeOf(Work), exec.MEMF_ANY) orelse return null;
+    defer sys.FreeVec(memory_work);
+    const work: *Work = @ptrCast(@alignCast(memory_work));
+    work.dir_fib = .{};
+    const fib = &work.dir_fib;
+    if (!dl.Examine(dir, fib) or fib.dir_entry_type <= 0) return null;
+    const found = &work.found;
     var count: usize = 0;
     var called: [fontfile.MAXFONTFAMILY]u8 = @splat(0);
     _ = dl.CurrentDir(dir);
-    while (count < max_sizes and dl.ExNext(dir, &fib)) {
+    while (count < max_sizes and dl.ExNext(dir, fib)) {
         if (dos.isDirectory(fib.dir_entry_type)) continue;
         var path: [fontfile.MAXFONTPATH]u8 = @splat(0);
         const path_len = joinPath(&path, family[0..stem], &fib.file_name) orelse continue;
-        var made: [4]fontfile.FontContents = undefined;
-        const made_count = readEntries(dfb, @ptrCast(&fib.file_name), path[0..path_len], &made, &called);
+        const made = &work.made;
+        const made_count = readEntries(dfb, @ptrCast(&fib.file_name), path[0..path_len], made, &called, &work.file_fib);
         for (made[0..made_count]) |entry| {
             if (count == max_sizes) break;
             // In order of height, as they are found.
@@ -163,6 +167,16 @@ pub fn NewFontContents(dfb: *DiskfontBase, lock: ?*dos.FileLock, name: [*:0]cons
 /// How many entries one family lists.
 const max_sizes = 64;
 
+/// What `NewFontContents` works in, allocated: the entries found, those
+/// of the file read now, and the FileInfoBlocks of the directory, which
+/// `ExNext` walks, and of the file.
+const Work = struct {
+    found: [max_sizes]fontfile.FontContents,
+    made: [4]fontfile.FontContents,
+    dir_fib: dos.FileInfoBlock,
+    file_fib: dos.FileInfoBlock,
+};
+
 /// How many axes of a variable font are read: as many as
 /// truetype.library opens a font with.
 const max_axes = 32;
@@ -176,12 +190,13 @@ const max_axes = 32;
 /// sum covers every byte - into memory that goes again at once. A file
 /// larger than its kind is read at (`_font.max_outline_file`,
 /// `_font.max_size_file`), or than there is memory for, is passed over.
-fn readEntries(dfb: *DiskfontBase, file: [*:0]const u8, path: []const u8, into: *[4]fontfile.FontContents, called: *[fontfile.MAXFONTFAMILY]u8) u32 {
+/// `fib` is the caller's room for the file's FileInfoBlock.
+fn readEntries(dfb: *DiskfontBase, file: [*:0]const u8, path: []const u8, into: *[4]fontfile.FontContents, called: *[fontfile.MAXFONTFAMILY]u8, fib: *dos.FileInfoBlock) u32 {
     const dl = dfb.dos_base;
     const fh = dl.Open(file, dos.MODE_OLDFILE) orelse return 0;
     defer _ = dl.Close(fh);
-    var fib: dos.FileInfoBlock = .{};
-    if (!dl.ExamineFH(fh, &fib) or fib.size < 4 or fib.size > _font.max_outline_file) return 0;
+    fib.* = .{};
+    if (!dl.ExamineFH(fh, fib) or fib.size < 4 or fib.size > _font.max_outline_file) return 0;
     const size: u32 = @intCast(fib.size);
     const memory = dfb.sys_base.AllocVec(size, exec.MEMF_ANY) orelse return 0;
     defer dfb.sys_base.FreeVec(memory);

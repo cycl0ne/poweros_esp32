@@ -1326,6 +1326,9 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "widows", field(.columns, "widows", columns_mod.linesInto(0)) },
     .{ "orphans", field(.columns, "orphans", columns_mod.linesInto(1)) },
     .{ "box-decoration-break", field(.columns, "decoration_clone", columns_mod.decorationBreak) },
+    // Multi-column Layout 2's (1.34).
+    .{ "column-height", fields(.columns, "height_auto", "height", columns_mod.height) },
+    .{ "column-wrap", keywordInto(.columns, "wrap") },
     // The animations group (1.17).
     .{ "animation-name", fields(.animations, "name_count", "names", animations_mod.names) },
     .{ "animation-duration", fields(.animations, "duration_count", "durations", animations_mod.durations) },

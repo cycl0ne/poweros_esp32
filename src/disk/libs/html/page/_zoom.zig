@@ -191,7 +191,7 @@ fn open(h: *Held, face: *const Face, zoom: f32) ?*Face {
     var name: [@sizeOf(@TypeOf(face.file)) + 1]u8 = undefined;
     @memcpy(name[0..face.file_len], face.file[0..face.file_len]);
     name[face.file_len] = 0;
-    var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
+    var dfa: [6 + _look.Look.most_tags]utility.TagItem = undefined;
     dfa[0..4].* = .{
         .{ .tag = diskfont.DFA_Weight, .data = key.weight },
         .{ .tag = diskfont.DFA_Stretch, .data = key.stretch },
@@ -206,12 +206,14 @@ fn open(h: *Held, face: *const Face, zoom: f32) ?*Face {
         .tags = &dfa,
     };
     const tf = h.db.OpenDiskFont(&attr) orelse return null;
+    // Drawn bolder as the face it stands for is (`_page.bolderFace`).
+    var soft = _page.softOf(h, tf, key.synthesis, key.weight, key.italic != 0);
+    const drawn = _page.bolderFace(h, attr, &dfa, 4 + extra.len, tf, &soft);
     const out = memory.create(Face) orelse {
-        h.gb.CloseFont(tf);
+        h.gb.CloseFont(drawn);
         return null;
     };
-    out.* = .{ .font = tf, .colour = face.colour, .scales = face.scales };
-    out.soft = _page.softOf(h, tf, key.synthesis, key.weight, key.italic != 0);
+    out.* = .{ .font = drawn, .colour = face.colour, .scales = face.scales, .soft = soft };
     return out;
 }
 

@@ -1343,7 +1343,8 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     if (!familyOf(h, font, &name, &taken, &math)) return romFace(h, used, none, metrics);
     // Its features, language, palette and axes (`_look.zig`).
     const look = _look.of(font, taken, &.{}, &.{});
-    var dfa: [5 + _look.Look.most_tags]utility.TagItem = undefined;
+    // Room for `DFA_Embolden` too (`bolderFace`).
+    var dfa: [6 + _look.Look.most_tags]utility.TagItem = undefined;
     dfa[0..4].* = .{
         .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(std.math.clamp(font.weight, 1, 1000)) },
         .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(std.math.clamp(font.width * 10, 500, 2000)) },
@@ -1384,12 +1385,13 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         }
         return romFace(h, used, none, metrics);
     };
+    var soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
+    const drawn = bolderFace(h, attr, &dfa, 4 + extra.len, tf, &soft);
     const face = memory.create(Face) orelse {
-        h.gb.CloseFont(tf);
+        h.gb.CloseFont(drawn);
         return null;
     };
-    face.* = .{ .font = tf, .none = none };
-    face.soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
+    face.* = .{ .font = drawn, .none = none, .soft = soft };
     // What it was opened as, to open it again at another size (1.62).
     if (key.file.len <= Found.file_most) {
         @memcpy(face.file[0..key.file.len], key.file);
@@ -1403,7 +1405,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
             }
         }
     }
-    const image = tf.image;
+    const image = drawn.image;
     metrics.* = .{
         .ascent = @as(i32, image.baseline) * seam.unit,
         .descent = (@as(i32, image.height) - @as(i32, image.baseline)) * seam.unit,
@@ -1457,6 +1459,36 @@ pub fn softOf(h: *Held, tf: *const graphics.TextFont, allowed: graphics.FontStyl
     if (weight > h.ub.GetTagData(diskfont.DFA_Weight, weight, tags) + 200) soft |= graphics.FSF_BOLD;
     if (italic and h.ub.GetTagData(diskfont.DFA_Italic, 1, tags) == 0) soft |= graphics.FSF_ITALIC;
     return soft & allowed;
+}
+
+/// `tf`, opened by `attr` - whose tags end at `tags[end]` with room for
+/// one more after it -, opened again drawn bolder by diskfont.library
+/// where `soft` asks graphics' soft styles for a bold (since 1.63): the
+/// bold Chrome makes where the family has no face as heavy as asked
+/// (Skia's fake bold), each glyph's outline grown by half its pen and
+/// every advance the face's own, in place of graphics' soft bold, which
+/// moves the point a pixel further after every glyph, spaces and all.
+/// The bold then leaves `soft`, and `tf` is closed. Where the font had
+/// says no `DFA_Embolden` - diskfont.library older than 1.25, which
+/// knows no such tag, or a family of bitmaps -, it is closed again and
+/// `tf` stays as it is, soft bold and all. `tags` are as they were
+/// after it.
+pub fn bolderFace(h: *Held, attr: graphics.TextAttr, tags: []utility.TagItem, end: usize, tf: *graphics.TextFont, soft: *graphics.FontStyle) *graphics.TextFont {
+    if (soft.* & graphics.FSF_BOLD == 0 or end + 1 >= tags.len) return tf;
+    tags[end] = .{ .tag = diskfont.DFA_Embolden, .data = 1 };
+    tags[end + 1] = .{};
+    defer tags[end] = .{};
+    var bolder_attr = attr;
+    bolder_attr.tags = tags.ptr;
+    const bolder = h.db.OpenDiskFont(&bolder_attr) orelse return tf;
+    const bolder_made = if (bolder.tags) |own| h.ub.GetTagData(diskfont.DFA_Embolden, 0, own) != 0 else false;
+    if (!bolder_made) {
+        h.gb.CloseFont(bolder);
+        return tf;
+    }
+    h.gb.CloseFont(tf);
+    soft.* &= ~graphics.FSF_BOLD;
+    return bolder;
 }
 
 /// Whether an outline has glyphs of colour layers (`COLR`).

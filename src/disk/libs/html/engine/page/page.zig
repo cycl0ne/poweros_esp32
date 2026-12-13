@@ -2715,6 +2715,49 @@ const Finder = struct {
     svg_only: bool = false,
     found_turn: ?vector.Projective = null,
     turn_found: bool = false,
+    /// The multi-column containers the walk is in, the innermost first,
+    /// and what was found in one in the flow of another shown through
+    /// each, part by part (`showParts`), joined, till the outermost
+    /// takes it (since 1.63).
+    up: ?*const Up = null,
+    final: ?Rect = null,
+
+    const Up = struct { m: *const box_mod.Multicol, x: i32, y: i32, up: ?*const Up };
+
+    /// What was found in the multi-column container `m` - its border
+    /// box at (`x`, `y`) - in the flow of those of `up`: each part of it
+    /// in a piece of `m` shown through their pieces in turn, so a gap of
+    /// `m`'s at the end of a column of one it is in is none of it, as
+    /// Chrome 159 joins its fragments (since 1.63).
+    fn showParts(f: *Finder, m: *const box_mod.Multicol, r: Rect, x: i32, y: i32, up: ?*const Up) void {
+        const d = box_mod.shiftOf(m, if (m.back) r.x -| x +| @max(r.width, 1) -| 1 else r.x -| x, r.y -| y);
+        const start = Rect{ .x = r.x +| d[0], .y = r.y +| d[1], .width = r.width, .height = r.height };
+        if (m.across or r.height <= 0) return f.showUp(up, start);
+        const a = r.y -| y;
+        const b = a +| r.height;
+        var any = false;
+        for (m.pieces, 0..) |p, i| {
+            if (!m.bandHolds(i, a, b)) continue;
+            var lo = if (i == 0) a else @max(a, p.top);
+            var hi = if (i + 1 == m.pieces.len) b else @min(b, p.bottom);
+            for (m.gaps) |g| {
+                if (g.box.node != f.node or g.bottom <= lo or g.top >= hi) continue;
+                if (g.top <= lo) lo = @max(lo, g.bottom) else hi = @min(hi, g.top);
+            }
+            if (hi <= lo) continue;
+            any = true;
+            f.showUp(up, .{ .x = r.x +| p.dx, .y = y +| lo +| p.dy, .width = r.width, .height = hi -| lo });
+        }
+        if (!any) f.showUp(up, start);
+    }
+
+    fn showUp(f: *Finder, up: ?*const Up, r: Rect) void {
+        const u = up orelse {
+            f.final = if (f.final) |o| (if (o.width <= 0) r else if (r.width <= 0) o else join(o, r)) else r;
+            return;
+        };
+        f.showParts(u.m, r, u.x, u.y, u.up);
+    }
 
     fn add(f: *Finder, r: Rect) void {
         f.takeTurn();
@@ -2822,7 +2865,12 @@ const Finder = struct {
             // joins its fragments (since 1.56).
             const before = f.found;
             f.found = null;
+            const outer = f.up;
+            const up = Up{ .m = m, .x = x, .y = y, .up = outer };
+            f.up = &up;
             f.inside(box, x, y);
+            f.up = outer;
+            var got: ?Rect = null;
             if (f.found) |r| {
                 const spread = if (f.abs) |a| (if (columns_mod.brokenBy(box, a)) spreadShown(m, r, y) else null) else null;
                 // Positioned against the container or a block around it:
@@ -2831,9 +2879,17 @@ const Finder = struct {
                 // one's flow.
                 const placed = if (f.abs) |a| !columns_mod.cbInFlow(box, a) else false;
                 if (!placed) f.abs = null;
-                const shown = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node);
-                f.found = if (before) |b| join(b, shown) else shown;
-            } else f.found = before;
+                // In the flow of another: part by part through its pieces
+                // too (`showParts`).
+                if (!placed and spread == null and outer != null) {
+                    f.showParts(m, r, x, y, outer);
+                } else got = if (placed) r else spread orelse shownPieces(m, r, x, y, f.node);
+            }
+            if (outer == null) {
+                if (f.final) |fin| got = if (got) |g| join(g, fin) else fin;
+                f.final = null;
+            }
+            f.found = if (got) |g| (if (before) |b| join(b, g) else g) else before;
             return;
         }
         f.inside(box, x, y);

@@ -581,6 +581,10 @@ pub const table = [_]Property{
     long("math-depth", true, "0", "auto-add | add( <integer> ) | <integer>"),
     long("math-style", true, "normal", "normal | compact"),
     long("math-shift", true, "normal", "normal | compact"),
+    // CSS Multi-column Layout 2's (1.34): how high the columns are, and
+    // whether more than fit go in rows below.
+    long("column-height", false, "auto", "auto | <length [0,∞]>"),
+    long("column-wrap", false, "auto", "auto | nowrap | wrap"),
 
     // Logical properties (CSS Logical 1): each one of a physical set.
     logicalSides("margin-", "", "margin-top", margins)[0],
@@ -660,7 +664,8 @@ pub const table = [_]Property{
     short("caret", "<'caret-color'> || <'caret-animation'> || <'caret-shape'>", &.{ "caret-color", "caret-animation", "caret-shape" }, .parts),
     short("contain-intrinsic-size", "<'contain-intrinsic-width'>{1,2}", intrinsic_sizes, .pair),
     short("container", "<'container-name'> [ / <'container-type'> ]?", &.{ "container-name", "container-type" }, .parts),
-    short("columns", "<'column-width'> || <'column-count'>", &.{ "column-width", "column-count" }, .parts),
+    // `column-wrap` is reset to its initial value (Multi-column Layout 2).
+    short("columns", "[ <'column-width'> || <'column-count'> ] [ / <'column-height'> ]?", &.{ "column-width", "column-count", "column-height", "column-wrap" }, .parts),
     short("column-rule", "<'column-rule-width'> || <'column-rule-style'> || <'column-rule-color'>", &.{ "column-rule-width", "column-rule-style", "column-rule-color" }, .parts),
     // An item of each list a list's shorthand gives (row 15).
     short("animation", "<single-animation>#", animation_longhands, .special),

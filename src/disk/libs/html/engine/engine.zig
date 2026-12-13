@@ -103,6 +103,8 @@ test {
     _ = @import("tests/fragment_columns.zig");
     _ = @import("tests/columns_breaks.zig");
     _ = @import("tests/columns_parallel.zig");
+    _ = @import("tests/columns_wrap.zig");
+    _ = @import("tests/columns_order.zig");
     _ = @import("tests/huge_boxes.zig");
     _ = @import("tests/sticky_hit.zig");
     _ = @import("tests/paint_order.zig");
@@ -118,6 +120,8 @@ test {
     _ = @import("tests/zoom.zig");
     _ = @import("tests/svg_hit.zig");
     _ = @import("tests/rt_em.zig");
+    _ = @import("tests/ruby_overhang.zig");
+    _ = @import("tests/ruby_rb.zig");
     _ = @import("tests/raster_scale.zig");
     _ = @import("tests/page.zig");
 }
