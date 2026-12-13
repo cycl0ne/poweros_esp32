@@ -27,7 +27,9 @@
 //! own. After every voice is summed, the master gain - the device's volume
 //! - goes over the lot, and a sum past what a 16-bit sample holds is
 //! clipped rather than wrapped: wrapping turns a loud note into a shriek.
-//! Every product of a gain is rounded to the nearest.
+//! Every product of a gain is rounded to the nearest. The sum before the
+//! master may be kept as well, clipped the same way (`fillKeepingSum`):
+//! the mix as the streams make it, whatever plays it.
 //!
 //! **A voice holds the write after the one it plays**: it takes over in
 //! the frame the first one ends in, and so does another loop of a write
@@ -203,6 +205,14 @@ pub fn masterGain(volume: u32) i32 {
 /// gives. A voice that takes over its queued write asks `refill` for the
 /// next. Answers what ended.
 pub fn fill(voices: []Voice, out: []i16, sides: Sides, master: i32, refill: ?Refill, equalizer: ?*Equalizer) Done {
+    return fillKeepingSum(voices, out, null, sides, master, refill, equalizer);
+}
+
+/// `fill`, the voices' sum kept as well: into `sum` - when given, as long
+/// as `out` - each frame as the voices make it at their own gains, before
+/// the master, the bands and `sides`: the left side first, each clipped
+/// to what a 16-bit sample holds, so a loud sum is cut, not wrapped.
+pub fn fillKeepingSum(voices: []Voice, out: []i16, sum: ?[]i16, sides: Sides, master: i32, refill: ?Refill, equalizer: ?*Equalizer) Done {
     var done: Done = .{};
     const frames = out.len / 2;
     const gain: i64 = if (equalizer) |eq| (@as(i64, master) * eq.preamp + gain_half) >> gain_shift else master;
@@ -211,6 +221,9 @@ pub fn fill(voices: []Voice, out: []i16, sides: Sides, master: i32, refill: ?Ref
         const count: usize = @min(run_frames, frames - start);
         var sums: [run_frames * 2]i32 = @splat(0);
         for (voices, 0..) |*v, i| addVoice(v, i, sums[0 .. count * 2], &done, refill);
+        if (sum) |kept| {
+            for (0..count * 2) |at| kept[start * 2 + at] = clip(sums[at]);
+        }
         for (0..count) |frame| {
             // Sixteen voices at four times their volume overrun 32 bits
             // once the master goes over them, so the master is taken in 64.
@@ -641,6 +654,24 @@ test "a stream at 44.1 kHz mixed at 48 kHz for a minute plays a minute of its fr
     var out: [480 * 2]i16 = undefined;
     for (0..100 * 60) |_| _ = fill(&voices, &out, .left_first, gain_unity, null, null);
     try testing.expectEqual(@as(u32, 44_100 * 60), voices[0].played);
+}
+
+test "the voices' sum is kept before the master and the sides: as the voices make it, a loud one cut, not wrapped" {
+    const data = pcm16(&.{ 1000, -2000, 3000, 30_000 });
+    var voices: [max_voices]Voice = @splat(.{});
+    voices[0] = monoVoice(&data);
+    voices[1] = monoVoice(&data);
+    // Both at their own gain, the second panned all to the left.
+    const leaning = gains(0x10000, -0x10000);
+    voices[1].gain_left = leaning.left;
+    voices[1].gain_right = leaning.right;
+    var out: [8]i16 = undefined;
+    var sum: [8]i16 = undefined;
+    _ = fillKeepingSum(&voices, &out, &sum, .right_first, gain_unity / 2, null, null);
+    // The sum: left then right, the last left past 16 bits cut.
+    try testing.expectEqualSlices(i16, &.{ 2000, 1000, -4000, -2000, 6000, 3000, 32_767, 30_000 }, &sum);
+    // The output's: at half, the right side first - nothing cut.
+    try testing.expectEqualSlices(i16, &.{ 500, 1000, -1000, -2000, 1500, 3000, 15_000, 30_000 }, &out);
 }
 
 test "the gains: the middle is both sides at the volume, a pan turns the other side down" {

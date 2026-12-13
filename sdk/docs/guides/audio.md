@@ -1597,6 +1597,24 @@ a time, in `AudioInfo.mix_overruns` once a read comes after it. The mix
 never waits on a reader: a slow one loses buffers, the sound is not
 held up.
 
+**Flat** (since audio.device 2.21): a reader opened with `AUDIOF_FLAT`
+in OpenDevice's flags reads the mix as the programs made it - the
+streams and triggers summed at their own volumes and pans - before the
+master volume, the equalizer and an output's own volume: a recording
+of what was played, however the machine was set to play it, the same
+on the quiet headphones as on the loud speaker. Its two channels are
+the left side and the right, whatever the output plays - one speaker,
+the sides the other way round -; a sum past what a 16-bit sample holds
+is cut, not wrapped; its own `volume` is a gain on that sum alone. It
+keeps the clock as a reader as played does - the output's buffers, the
+stand-in's, silence while nothing plays, the sound off or on - and the
+two may read at once. The choice is made at the open; a program that
+changes it opens again.
+
+```zig
+if (sys.OpenDevice(audio.AUDIONAME, audio.AUDIO_UNIT_MIX, &mix.std.req, audio.AUDIOF_FLAT) != 0) return;
+```
+
 ## From the shell
 
 `C:Convert FROM TO` codes any sound audiocodec.library decodes - a
@@ -1722,6 +1740,14 @@ included while nothing does:
 ```
 Record RAM:mix.wav MIX SECONDS 60
 Record RAM:mix.wav MIX RATE 44100 CHANNELS 2
+```
+
+`FLAT` records the mix flat - as the programs played it, before the
+master volume and the equalizer - in two channels unless `CHANNELS`
+says one; it reads unit 2 whether `MIX` is given or not:
+
+```
+Record RAM:played.wav FLAT SECONDS 60
 ```
 
 `C:test/Sound FILE` plays a file through datatypes.library with no

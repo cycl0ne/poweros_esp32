@@ -2,9 +2,10 @@
 //! Record: sound from the machine's way in - its microphone, a USB
 //! microphone - into a WAV file, through audio.device; or, with MIX, what
 //! the machine plays: the mix of every sound, as the output played
-//! through is handed it. Built against the SDK only.
+//! through is handed it, or with FLAT as the programs made it. Built
+//! against the SDK only.
 //!
-//!   Record FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,QUIET/S
+//!   Record FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,FLAT/S,QUIET/S
 //!
 //! It records until SECONDS have been recorded, until Ctrl-C, or until the
 //! way in goes - a USB microphone pulled out - when what was heard until
@@ -16,8 +17,10 @@
 //! in percent of as heard (100), up to 400. MIX reads audio.device's unit
 //! 2 instead of the way in: the mix at the output's volume, its sound on
 //! or off, and silence while nothing plays, so a recording keeps time
-//! with what was played. QUIET leaves out the lines about what is
-//! recorded.
+//! with what was played. FLAT reads unit 2 flat (AUDIOF_FLAT), with or
+//! without MIX: the streams summed at their own volumes, before the
+//! output's volume and equalizer, in two channels by default. QUIET
+//! leaves out the lines about what is recorded.
 //!
 //! Four reads go round: each is written to the file as it comes back and
 //! sent again, so the recording runs without a gap however long it is,
@@ -36,10 +39,10 @@ const DosBase = sdk.interface.dos.DosBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Record";
-const VERSION_STRING = "\x00$VER: Record 1.5 (12.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Record 1.6 (13.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,QUIET/S";
+const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,FLAT/S,QUIET/S";
 const arg_file = 0;
 const arg_seconds = 1;
 const arg_rate = 2;
@@ -47,7 +50,8 @@ const arg_channels = 3;
 const arg_bits = 4;
 const arg_volume = 5;
 const arg_mix = 6;
-const arg_quiet = 7;
+const arg_flat = 7;
+const arg_quiet = 8;
 
 /// Bytes a read holds at most - whole frames of it - and how many go
 /// round.
@@ -68,6 +72,7 @@ const MSG_NOFORMAT = "%s: audio.device does not take %u Hz %u channels\n";
 const MSG_BADARG = "%s: CHANNELS is 1 or 2, BITS 8, 16 or 32\n";
 const MSG_WHAT = "Recording from %s, %u Hz, %s, %u bits, into %s\n";
 const MSG_MIX = "Recording the mix (%s), %u Hz, %s, %u bits, into %s\n";
+const MSG_FLAT = "Recording the mix flat, before the output's volume and equalizer, %u Hz, %s, %u bits, into %s\n";
 const MSG_DONE = "%u:%02u recorded";
 const MSG_LOST = ", %u buffers lost";
 const MSG_GONE = "%s: the way in went - what was heard until then is in the file\n";
@@ -83,7 +88,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
 
-    var argv: [8]usize = @splat(0);
+    var argv: [9]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -94,7 +99,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const bits: u32 = if (argv[arg_bits] != 0) @intCast(@max(numberAt(argv[arg_bits]), 0)) else 16;
     const percent: u32 = if (argv[arg_volume] != 0) @intCast(@min(@max(numberAt(argv[arg_volume]), 0), 400)) else 100;
     const asked_channels: u32 = if (argv[arg_channels] != 0) @intCast(@max(numberAt(argv[arg_channels]), 0)) else 0;
-    const from_mix = argv[arg_mix] != 0;
+    const flat = argv[arg_flat] != 0;
+    const from_mix = argv[arg_mix] != 0 or flat;
     const format: u8 = switch (bits) {
         8 => audio.AUDIO_S8,
         16 => audio.AUDIO_S16,
@@ -121,7 +127,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     first.rate = if (argv[arg_rate] != 0) @intCast(@max(numberAt(argv[arg_rate]), 0)) else usual_rate;
     first.volume = audiocontrol.volumeOf(percent);
     const unit = if (from_mix) audio.AUDIO_UNIT_MIX else audio.AUDIO_UNIT_RECORD;
-    const opened = sys.OpenDevice(audio.AUDIONAME, unit, &first.std.req, 0);
+    const opened = sys.OpenDevice(audio.AUDIONAME, unit, &first.std.req, if (flat) audio.AUDIOF_FLAT else 0);
     if (opened != 0) {
         switch (opened) {
             audio.AUDIOERR_NOINPUT => _ = Printf(dl, MSG_NOINPUT, .{COMMAND_NAME}),
@@ -134,12 +140,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseDevice(&first.std.req);
 
     // What the way in is, and the defaults it gives: the output's rate, as
-    // many channels as it hears - or, for the mix, as the output plays.
+    // many channels as it hears - or, for the mix, as the output plays,
+    // and two for the mix flat, whose sides are the streams' own.
     var before: audio.AudioInfo = .{};
     query(sys, first, &before);
     var wanted_rate = first.rate;
     var wanted_channels: u32 = first.channels;
-    const heard_channels = if (from_mix) before.channels else before.input_channels;
+    const heard_channels: u32 = if (flat) 2 else if (from_mix) before.channels else before.input_channels;
     if (argv[arg_rate] == 0 and before.rate != 0) wanted_rate = before.rate;
     if (asked_channels == 0 and heard_channels != 0) wanted_channels = @min(heard_channels, 2);
     if (wanted_rate != first.rate or wanted_channels != first.channels) {
@@ -162,7 +169,11 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
             bits,
             name,
         };
-        _ = if (from_mix) Printf(dl, MSG_MIX, what) else Printf(dl, MSG_WHAT, what);
+        if (flat) {
+            _ = Printf(dl, MSG_FLAT, .{ what[1], what[2], what[3], what[4] });
+        } else {
+            _ = if (from_mix) Printf(dl, MSG_MIX, what) else Printf(dl, MSG_WHAT, what);
+        }
     }
 
     const file = dl.Open(name, dos.MODE_NEWFILE) orelse {

@@ -131,7 +131,12 @@
 //! what the part's range leaves over, and a reader takes the rest off
 //! (`heardGain`). While the output's sound is off the mix is made all the
 //! same, at the master, read, and the output handed silence: the sound off
-//! is for the room, not for a recording. While there is no output and the
+//! is for the room, not for a recording. A reader opened with AUDIOF_FLAT
+//! reads the mix flat instead: the voices' sum as the streams make it, at
+//! their own volumes and pans, before the master, the equalizer and the
+//! output's part, its two sides left then right whatever the output's
+//! halves carry - kept by the mixer beside the output's buffer
+//! (`mixer.fillKeepingSum`), `keep_frames` at a time, while one reads it. While there is no output and the
 //! mix is read, a clock stands in for one (`Standin`): timer.device's
 //! E-clock wakes the task at the end of each buffer an output at the last
 //! one's rate would have played, counted from its start, and the readers
@@ -167,8 +172,8 @@ const recorder = @import("recorder.zig");
 
 pub const DEVICE_NAME = audio.AUDIONAME;
 const DEVICE_VERSION = 2;
-const DEVICE_REVISION = 20;
-const BUILD_DATE = "12.12.2026";
+const DEVICE_REVISION = 21;
+const BUILD_DATE = "13.12.2026";
 const DEVICE_VERSION_STRING =
     "\x00$VER: " ++ DEVICE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ DEVICE_VERSION, DEVICE_REVISION }) ++
@@ -221,6 +226,10 @@ const max_mix_readers: usize = audio.AUDIO_MAX_MIX_READERS;
 /// output's buffers make as often - and the silence it hands the readers.
 const standin_frames: u32 = 512;
 const standin_silence: [standin_frames * 2]i16 = @splat(0);
+
+/// The frames of the voices' sum kept at a time for the readers of the mix
+/// flat: while one reads, a buffer is mixed in parts of this many.
+const keep_frames: u32 = 512;
 
 /// What the table keeps of an output: its number (0 for an empty place),
 /// its volume when one was set, its equalizer's bands, and when it was
@@ -282,6 +291,10 @@ const Recording = extern struct {
     /// Buffers heard while no read waited, between two that did: each one
     /// a gap in the recording.
     lost: u32 = 0,
+    /// A reader of the mix that reads it flat (AUDIOF_FLAT): the voices'
+    /// sum, before the master, the equalizer and the output's part.
+    flat: u8 = 0,
+    pad: [3]u8 = .{ 0, 0, 0 },
     /// Where the conversion stands in what the way in hears.
     recorder: recorder.Recorder = .{},
 };
@@ -411,6 +424,9 @@ const AudioBase = extern struct {
     /// The outputs on the list when the last choice found none that
     /// starts (`outputsOnList`): the look tries again once it changes.
     outputs_tried: u32 = 0,
+    /// The voices' sum of the part of a buffer mixed last, for the readers
+    /// of the mix flat.
+    flat_mix: [keep_frames * 2]i16 = @splat(0),
 };
 
 fn audioBase(dev: *exec.Device) *AudioBase {
@@ -478,7 +494,7 @@ fn attachSink(ab: *AudioBase, sink: *rta.AudioSink) bool {
     for (&ab.mix_readers) |*reader| {
         if (reader.in_use == 0) continue;
         reader.recorder.step = mixer.stepFor(ab.rate, reader.rate);
-        reader.recorder.heard = ab.sides;
+        reader.recorder.heard = if (reader.flat != 0) .left_first else ab.sides;
     }
     exec.kprintf(sys, "%s: %s, %d Hz %s, up to %d streams mixed\n", .{
         DEVICE_NAME,
@@ -970,14 +986,28 @@ fn mixBuffer(ab: *AudioBase) void {
 }
 
 /// `out` mixed from the streams, handed to the readers of the mix, and the
-/// writes that played out replied. While the output's sound is off the mix
-/// is made all the same, at the master, for the readers, and `out` is
-/// silence. Under the device's lock.
+/// writes that played out replied. While a reader reads the mix flat, it
+/// is made `keep_frames` at a time, the voices' sum of each part kept for
+/// it. While the output's sound is off the mix is made all the same, at
+/// the master, for the readers, and `out` is silence. Under the device's
+/// lock.
 fn mixInto(ab: *AudioBase, out: []i16) void {
     const level = if (ab.muted != 0) ab.master else ab.gain;
-    const done = mixer.fill(&ab.voices, out, ab.sides, mixer.masterGain(level), .{ .context = ab, .next = handNext }, &ab.equalizer);
-    readMix(ab, out, level);
+    const keeping = flatReaders(ab) != 0;
+    var at: usize = 0;
+    while (at < out.len) {
+        const part = out[at..][0..if (keeping) @min(out.len - at, ab.flat_mix.len) else out.len];
+        const sum: ?[]i16 = if (keeping) ab.flat_mix[0..part.len] else null;
+        const done = mixer.fillKeepingSum(&ab.voices, part, sum, ab.sides, mixer.masterGain(level), .{ .context = ab, .next = handNext }, &ab.equalizer);
+        readMix(ab, part, level, sum);
+        replyPlayed(ab, done);
+        at += part.len;
+    }
     if (ab.muted != 0) @memset(out, 0);
+}
+
+/// The writes and the triggers a fill played to their end replied.
+fn replyPlayed(ab: *AudioBase, done: mixer.Done) void {
     for (0..max_streams) |n| {
         for (0..done.ended[n]) |_| playedOut(ab, n);
     }
@@ -1406,12 +1436,27 @@ fn mixReaders(ab: *AudioBase) u32 {
     return count;
 }
 
+/// How many read the mix flat.
+fn flatReaders(ab: *AudioBase) u32 {
+    var count: u32 = 0;
+    for (&ab.mix_readers) |*reader| count += reader.in_use & reader.flat;
+    return count;
+}
+
 /// `heard` - the mix as the output is handed it, made at the volume
 /// `mixed_at` - recorded into every reader of the mix, each at its own
-/// volume and at the master in force. Under the device's lock.
-fn readMix(ab: *AudioBase, heard: []const i16, mixed_at: u32) void {
+/// volume and at the master in force; `sum` - the voices' sum of the same
+/// frames - into each that reads it flat, at its own volume alone. Without
+/// a sum, `heard` is silence, and silence to every reader. Under the
+/// device's lock.
+fn readMix(ab: *AudioBase, heard: []const i16, mixed_at: u32, sum: ?[]const i16) void {
     for (&ab.mix_readers) |*reader| {
         if (reader.in_use == 0) continue;
+        if (reader.flat != 0) {
+            reader.recorder.gain = mixer.masterGain(reader.volume);
+            recordHeard(ab, reader, sum orelse heard);
+            continue;
+        }
         reader.recorder.gain = heardGain(reader.volume, ab.master, mixed_at);
         recordHeard(ab, reader, heard);
     }
@@ -1531,7 +1576,7 @@ fn readSilence(ab: *AudioBase, frames: u64) void {
     var left = frames;
     while (left != 0) {
         const now: usize = @intCast(@min(left, standin_frames));
-        readMix(ab, standin_silence[0 .. now * 2], ab.master);
+        readMix(ab, standin_silence[0 .. now * 2], ab.master, null);
         left -= now;
     }
 }
@@ -2005,7 +2050,7 @@ fn open(dev: *exec.Device, io: *exec.IORequest, unit_number: u32, flags: u32) ca
     if (unit_number == audio.AUDIO_UNIT_RECORD and ab.rta_base.NextSource(null) == null) return audio.AUDIOERR_NOINPUT;
     if (!start(ab)) return exec.IOERR_OPENFAIL;
     if (unit_number == audio.AUDIO_UNIT_RECORD) return openRecording(ab, ioAudio(io));
-    if (unit_number == audio.AUDIO_UNIT_MIX) return openMix(ab, ioAudio(io));
+    if (unit_number == audio.AUDIO_UNIT_MIX) return openMix(ab, ioAudio(io), flags);
     if (flags & audio.AUDIOF_TRIGGER != 0) return openForTriggers(ab, ioAudio(io));
     return openStream(ab, ioAudio(io));
 }
@@ -2033,9 +2078,11 @@ fn openRecording(ab: *AudioBase, io: *IOAudio) i32 {
 
 /// A reader of the mix for the request, if its parameters are good and
 /// one is free: it reads from the next buffer mixed - or, with no output,
-/// the stand-in's next, which the task is told to start. Its volume is a
-/// gain on the mix; its pan is not used.
-fn openMix(ab: *AudioBase, io: *IOAudio) i32 {
+/// the stand-in's next, which the task is told to start. With AUDIOF_FLAT
+/// in `flags` it reads the voices' sum, left then right, before the
+/// master, the equalizer and the output's part. Its volume is a gain on
+/// what it reads; its pan is not used.
+fn openMix(ab: *AudioBase, io: *IOAudio, flags: u32) i32 {
     const sys = ab.sys_base;
     if (!paramsValid(io)) return audio.AUDIOERR_BADFORMAT;
     sys.ObtainSemaphore(&ab.lock);
@@ -2048,7 +2095,8 @@ fn openMix(ab: *AudioBase, io: *IOAudio) i32 {
     reader.position = 0;
     reader.starved = 0;
     reader.lost = 0;
-    reader.recorder = .{ .heard = ab.sides };
+    reader.flat = @intFromBool(flags & audio.AUDIOF_FLAT != 0);
+    reader.recorder = .{ .heard = if (reader.flat != 0) .left_first else ab.sides };
     takeRecordParams(ab, reader, io);
     io.std.req.unit = &reader.unit;
     ab.dev.open_cnt += 1;
@@ -3716,7 +3764,7 @@ fn openReader(ab: *AudioBase, port: *exec.MsgPort, channels: u8, rate: u32) !IOA
     var io = requestFor(ab, port);
     io.channels = channels;
     io.rate = rate;
-    try testing.expectEqual(@as(i32, 0), openMix(ab, &io));
+    try testing.expectEqual(@as(i32, 0), openMix(ab, &io, 0));
     return io;
 }
 
@@ -3751,7 +3799,7 @@ test "a reader of the mix reads what the output is handed, in its own form, chan
     var third = try openReader(ab, port, 2, capture.rate);
     var fourth = try openReader(ab, port, 2, capture.rate);
     var fifth = requestFor(ab, port);
-    try testing.expectEqual(@as(i32, audio.AUDIOERR_NOSTREAM), openMix(ab, &fifth));
+    try testing.expectEqual(@as(i32, audio.AUDIOERR_NOSTREAM), openMix(ab, &fifth, 0));
     try testing.expectEqual(@as(u32, max_mix_readers), mixReaders(ab));
 
     // Two buffers of a tone counting up by 100.
@@ -3902,6 +3950,90 @@ test "a reader hears the mix at the master, whether the mix or the output's own 
     _ = close(&ab.dev, &reader.std.req);
     _ = close(&ab.dev, &io.std.req);
     while (replied(port)) |_| {}
+    try testDeviceGone(ab, &.{port});
+}
+
+/// A tone of 1 kHz at 48 kHz: 48 frames a period, 8000 at its peak.
+const tone_1k: [48]i16 = blk: {
+    var made: [48]i16 = undefined;
+    for (&made, 0..) |*sample, n| sample.* = @intFromFloat(@round(8000.0 * @sin(2.0 * std.math.pi * @as(f64, @floatFromInt(n)) / 48.0)));
+    break :blk made;
+};
+
+test "a reader of the mix flat gets the streams as written, before the master and the equalizer; one as played gets them through both" {
+    const ab = try testDevice();
+    defer kexec.deinit();
+    const sys = kexec.SysBase.iface();
+    const port = sys.CreateMsgPort().?;
+    var io = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), openStream(ab, &io));
+    // Two readers in two channels at the output's rate: one flat, one as
+    // played.
+    var flat = requestFor(ab, port);
+    flat.channels = 2;
+    try testing.expectEqual(@as(i32, 0), openMix(ab, &flat, audio.AUDIOF_FLAT));
+    try testing.expectEqual(@as(u32, 1), flatReaders(ab));
+    var played = try openReader(ab, port, 2, capture.rate);
+
+    // The speaker at half, its 4 kHz band raised 6 dB - which turns the
+    // whole down by as much, so the tone comes out near a quarter.
+    var master = requestFor(ab, port);
+    master.volume = audio.AUDIO_VOLUME_UNITY / 2;
+    try testing.expectEqual(@as(i32, 0), command(&master, &io, audio.AUDIOCMD_MASTER));
+    var bands: Bands = @splat(0);
+    bands[7] = 6;
+    var eq = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), equalizerCommand(&eq, &io, 0, &bands, audio.AUDIO_EQ_BANDS));
+
+    // The tone for ever, and 1200 frames of it mixed - more than the
+    // voices' sum is kept for at a time, so in three parts.
+    var write = requestFor(ab, port);
+    sendWrite(&write, &io, std.mem.sliceAsBytes(&tone_1k), 0);
+    const frames = 1200;
+    var flat_heard: [frames * 4]u8 = undefined;
+    var played_heard: [frames * 4]u8 = undefined;
+    var flat_read = requestFor(ab, port);
+    var played_read = requestFor(ab, port);
+    sendRead(&flat_read, &flat, &flat_heard);
+    sendRead(&played_read, &played, &played_heard);
+    const out = mix(ab, frames);
+    try testing.expect(replied(port) == &flat_read.std.req.message);
+    try testing.expect(replied(port) == &played_read.std.req.message);
+
+    // Flat: the tone as written, on both sides, every frame.
+    const flat_samples = samples16(frames * 2, &flat_heard);
+    for (0..frames) |n| {
+        try testing.expectEqual(tone_1k[n % 48], flat_samples[n * 2]);
+        try testing.expectEqual(tone_1k[n % 48], flat_samples[n * 2 + 1]);
+    }
+    // As played: what the output was handed - at half, through the
+    // equalizer, not the tone halved.
+    try testing.expectEqualSlices(i16, &out, &samples16(frames * 2, &played_heard));
+    var through_band: u32 = 0;
+    for (0..frames) |n| {
+        const halved = @divTrunc(@as(i32, tone_1k[n % 48]), 2);
+        if (@abs(@as(i32, out[n * 2]) - halved) > 2) through_band += 1;
+    }
+    try testing.expect(through_band > frames / 2);
+
+    // The sound off: the flat reader reads on as before.
+    ab.muted = 1;
+    var muted_heard: [48 * 4]u8 = undefined;
+    sendRead(&flat_read, &flat, &muted_heard);
+    const silent = mix(ab, 48);
+    for (silent) |sample| try testing.expectEqual(@as(i16, 0), sample);
+    try testing.expect(replied(port) == &flat_read.std.req.message);
+    const muted_samples = samples16(48 * 2, &muted_heard);
+    for (0..48) |n| try testing.expectEqual(tone_1k[n], muted_samples[n * 2]);
+    ab.muted = 0;
+
+    _ = close(&ab.dev, &played.std.req);
+    _ = close(&ab.dev, &flat.std.req);
+    try testing.expectEqual(@as(u32, 0), flatReaders(ab));
+    var flush = requestFor(ab, port);
+    try testing.expectEqual(@as(i32, 0), command(&flush, &io, exec.CMD_FLUSH));
+    try testing.expect(replied(port) == &write.std.req.message);
+    _ = close(&ab.dev, &io.std.req);
     try testDeviceGone(ab, &.{port});
 }
 

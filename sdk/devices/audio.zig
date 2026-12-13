@@ -155,6 +155,17 @@
 //! loses while none of its reads waits is counted in the query's
 //! `mix_overruns`, on its own request.
 //!
+//! A reader opened with `AUDIOF_FLAT` in OpenDevice's flags reads the mix
+//! **flat** (since 2.21): the streams and triggers summed at their own
+//! volumes and pans, before the master, the equalizer and an output's own
+//! volume - what the programs played, however the machine was set to play
+//! it. Its two channels are the left side and the right whatever the
+//! output's halves carry, a sum past what a 16-bit sample holds is cut,
+//! not wrapped, and its volume is a gain on that sum alone. It keeps the
+//! output's clock as one read as played does, the sound off or on. A
+//! flat reader and one as played may read at once; to change from one to
+//! the other a program opens again.
+//!
 //! **A machine may have several outputs** - a jack and a speaker, a DAC
 //! plugged in - and the device plays through one at a time: the preferred
 //! one (AUDIOCMD_PREFEROUTPUT) when it is there, else the first on the
@@ -262,6 +273,10 @@ pub const AUDIOCMD_MUTE: u16 = exec.CMD_NONSTD + 9;
 /// OpenDevice's flags: an open for triggers alone, which takes no stream.
 /// Since 2.6.
 pub const AUDIOF_TRIGGER: u32 = 1 << 0;
+/// A reader of the mix (`AUDIO_UNIT_MIX`) that reads it flat: the streams'
+/// sum before the master, the equalizer and an output's own volume. Other
+/// units leave it be. Since 2.21.
+pub const AUDIOF_FLAT: u32 = 1 << 1;
 
 /// How many sounds play by trigger at once, beside the streams.
 pub const AUDIO_MAX_TRIGGERS: u32 = 8;
