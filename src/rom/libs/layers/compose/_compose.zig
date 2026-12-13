@@ -452,13 +452,16 @@ fn stretch(lb: *LayersBase, layer: *const Layer, area: Rect) void {
 
 /// A layer that changes size takes the memory of `fresh`, a buffer of the
 /// new size, with as much of the old picture copied into it as fits at its
-/// top left. The old memory is given back, and so is `fresh`'s handle: the
-/// layer keeps the handle it had, with the new memory and shape in it. So
-/// whatever names the buffer goes on naming it - above all a batch open on
-/// it (`BeginDraw`), which goes on in the new memory: all of it is then
-/// left for the batch's end to show, and the result is true; the caller
-/// leaves the rest of the move to it too (`Layer.unshown`). The caller
-/// holds every layer and makes the targets again, for their rectangles.
+/// top left. The two buffers exchange their memory in one step
+/// (rtg.library's `SwapBitMapMemory`), and `fresh`'s handle is given back
+/// with the old memory: the layer keeps the handle it had, with the new
+/// memory and shape in it. So whatever names the buffer goes on naming it
+/// - a capture reading it, which reads it whole next, and above all a
+/// batch open on it (`BeginDraw`), which goes on in the new memory: all of
+/// it is then left for the batch's end to show, and the result is true;
+/// the caller leaves the rest of the move to it too (`Layer.unshown`).
+/// The caller holds every layer and makes the targets again, for their
+/// rectangles.
 ///
 /// INPUTS:
 /// - `lb` - the library.
@@ -473,6 +476,9 @@ fn stretch(lb: *LayersBase, layer: *const Layer, area: Rect) void {
 /// The batch's fields are graphics.library's, changed under its batches'
 /// lock; here they are written under every layer's, which is as good for
 /// a buffer only its own layer draws in: nothing draws in it meanwhile.
+/// Two buffers `make` made for one display are of one board and format,
+/// and neither is shown, so the exchange is not refused; were it, the
+/// layer would keep its buffer as it is and `fresh` be given back.
 pub fn replace(lb: *LayersBase, layer: *Layer, fresh: Buffer) bool {
     const old = layer.own orelse {
         adopt(layer, fresh);
@@ -485,15 +491,11 @@ pub fn replace(lb: *LayersBase, layer: *Layer, fresh: Buffer) bool {
     // The memory changes hands, each handle taking the other's: the
     // layer's handle the new memory, `fresh`'s the old to be given back.
     const kept = old.bitmap;
-    const spare = fresh.bitmap;
-    const shape = .{ kept.pixels, kept.width, kept.height, kept.pitch, kept.size_bytes };
-    kept.pixels = spare.pixels;
-    kept.width = spare.width;
-    kept.height = spare.height;
-    kept.pitch = spare.pitch;
-    kept.size_bytes = spare.size_bytes;
-    spare.pixels, spare.width, spare.height, spare.pitch, spare.size_bytes = shape;
-    free(lb, .{ .bitmap = spare, .memory = old.memory, .bytes = old.bytes });
+    if (lb.rtg_base.SwapBitMapMemory(kept, fresh.bitmap) != rtg.errors.RTGERR_OK) {
+        free(lb, fresh);
+        return false;
+    }
+    free(lb, .{ .bitmap = fresh.bitmap, .memory = old.memory, .bytes = old.bytes });
     layer.own = .{ .bitmap = kept, .memory = fresh.memory, .bytes = fresh.bytes };
     if (kept.held == 0) return false;
     kept.dirty_left = 0;
