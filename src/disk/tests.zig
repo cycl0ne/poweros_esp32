@@ -21,6 +21,7 @@ test {
     _ = @import("system/clock/panel.zig");
     _ = @import("programs/terminal/tests/terminal.zig");
     _ = @import("programs/weather/tests/weather.zig");
+    _ = @import("programs/recorder/tests/recorder.zig");
     _ = @import("system/dashboard/tests/dashboard.zig");
     _ = @import("system/displays/tests/displays.zig");
     _ = @import("programs/player/spectrum.zig");

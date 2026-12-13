@@ -162,6 +162,7 @@ pub const translated_strings = [_]Translated{
     .{ .descriptor = "programs/movie/movie.cd", .translations = "programs/movie/catalogs", .name = "programs/Movie.catalog" },
     .{ .descriptor = "programs/paint/paint.cd", .translations = "programs/paint/catalogs", .name = "programs/Paint.catalog" },
     .{ .descriptor = "programs/weather/weather.cd", .translations = "programs/weather/catalogs", .name = "programs/Weather.catalog" },
+    .{ .descriptor = "programs/recorder/recorder.cd", .translations = "programs/recorder/catalogs", .name = "programs/Recorder.catalog", .wide = true },
     .{ .descriptor = "system/clock/clock.cd", .translations = "system/clock/catalogs", .name = "System/Clock.catalog" },
     .{ .descriptor = "system/bluetooth/bluetooth.cd", .translations = "system/bluetooth/catalogs", .name = "System/Bluetooth.catalog" },
     .{ .descriptor = "system/acpi/acpi.cd", .translations = "system/acpi/catalogs", .name = "System/ACPI.catalog", .wide = true },
@@ -295,7 +296,7 @@ const tests = [_][]const u8{
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
     "regexp",      "numeral",     "remux",       "aacenc",       "videnc",
-    "videoenc",    "capture",     "liveenc",
+    "videoenc",    "capture",     "liveenc",      "avsync",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -321,6 +322,7 @@ const window_programs = [_]Program{
     .{ .disk = "programs/Weather", .source = "programs/weather/weather.zig", .name = "weather", .set = .gui, .strings = "programs/weather/weather.cd", .catalog = "programs/Weather.catalog" },
     .{ .disk = "programs/Player", .source = "programs/player/player.zig", .name = "player", .set = .media, .strings = "programs/player/player.cd" },
     .{ .disk = "programs/Movie", .source = "programs/movie/movie.zig", .name = "movie", .set = .media, .imports = &.{"filmsound"}, .strings = "programs/movie/movie.cd" },
+    .{ .disk = "programs/Recorder", .source = "programs/recorder/recorder.zig", .name = "recorder", .set = .media, .imports = &.{"commodity"}, .strings = "programs/recorder/recorder.cd" },
     .{ .disk = "programs/Volume", .source = "programs/volume/volume.zig", .name = "volume", .set = .media },
     .{ .disk = "programs/Boing", .source = "programs/boing/boing.zig", .name = "boing", .set = .@"3d" },
     .{ .disk = "programs/Cobra", .source = "programs/cobra/cobra.zig", .name = "cobra", .set = .@"3d" },
@@ -658,8 +660,9 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// dock in SYS:WBStartup, started with the desktop, the tests of a chip's
 /// video decoder, of the VideoCore firmware's queue and of the cores' idle
 /// states, DTS's module with its large tables, and the video codecs
-/// in software: the ESP32s have neither the room for them on their flash
-/// disks nor the speed, and the 64-bit machines' disks are RAM.
+/// in software, and the Recorder, which writes its films with them: the
+/// ESP32s have neither the room for them on their flash disks nor the
+/// speed, and the 64-bit machines' disks are RAM.
 /// chip.vcodec goes with them: it drives video.resource, which no
 /// ESP32 has, and carries the parameter-set readers it reads a stream's
 /// colours with - 60 KB for a chip that is not there. css.library is
@@ -673,7 +676,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// says of each character, which only the 64-bit ROMs have the tables
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
-const rv64_only = [_][]const u8{ "libc.library", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview" };
+const rv64_only = [_][]const u8{ "libc.library", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview", "recorder" };
 /// What only the chips whose video.resource encodes have - an x86-64
 /// machine's graphics device, the BCM2711's VideoCore firmware: the test
 /// of the chip's encoder.
@@ -705,6 +708,7 @@ const rv64_only_files = [_][]const u8{
     "System/Docs/Update.md",
     "System/Docs/SystemScan.md",
     "System/Docs/ACPI.md",
+    "programs/Docs/Recorder.md",
     "tests/datatypes/Paints.json",
     "tests/css/Sample.css",
     "tests/css/Colours.css",
@@ -1232,6 +1236,7 @@ pub const files = [_]File{
     .{ .disk = "programs/Docs/MultiView.md", .source = "programs/multiview/README.md" },
     .{ .disk = "programs/Docs/Notepad.md", .source = "programs/notepad/README.md" },
     .{ .disk = "programs/Docs/Paint.md", .source = "programs/paint/README.md" },
+    .{ .disk = "programs/Docs/Recorder.md", .source = "programs/recorder/README.md" },
     .{ .disk = "programs/Docs/Weather.md", .source = "programs/weather/README.md" },
     .{ .disk = "programs/Docs/Player.md", .source = "programs/player/README.md" },
     .{ .disk = "programs/Docs/Prefs.md", .source = "programs/prefs/README.md" },

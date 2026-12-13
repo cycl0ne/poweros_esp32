@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language ellinika
+## codeset 106
+; The Recorder's strings in Greek.
+MSG_WINDOW_TITLE
+Καταγραφέας
+MSG_WHAT
+_Καταγραφή
+MSG_WHAT_DISPLAY
+Όλη η οθόνη
+MSG_WHAT_WINDOW
+Ένα παράθυρο
+MSG_WHAT_PART
+Μέρος της οθόνης
+MSG_KIND
+_Μορφή
+MSG_CODEC
+Κ_ωδικοποίηση
+MSG_CODEC_CHIP
+%s, από το τσιπ
+MSG_QUALITY
+_Ποιότητα
+MSG_FPS
+Καρέ ανά _δευτερόλεπτο
+MSG_POINTER
+Ο δείκ_της
+MSG_SOUND
+Ό,τι παίζει το μη_χάνημα
+MSG_SOUND_AS_PLAYED
+Όπως παίζει, με την ένταση και τον ισοσταθμιστή
+MSG_SOUND_FLAT
+Επίπεδος, πριν από την ένταση και τον ισοσταθμιστή
+MSG_MIC
+Το μικρό_φωνο
+MSG_MIC_LEVEL
+_Στάθμη
+MSG_DRAWER
+_Αποθήκευση σε
+MSG_DRAWER_TITLE
+Πού αποθηκεύονται οι καταγραφές;
+MSG_HOTKEY
+Συ_ντόμευση
+MSG_RECORD
+Καταγραφή
+MSG_STOP
+Διακοπή
+MSG_CX_DESCR
+Καταγράφει την οθόνη, ένα παράθυρο ή μέρος της
+MSG_READY
+Έτοιμο. Το %s ξεκινά και σταματά μια καταγραφή.
+MSG_READY_NO_KEY
+Έτοιμο.
+MSG_PICK_WINDOW
+Κάντε κλικ στο παράθυρο προς καταγραφή. Το Esc ακυρώνει.
+MSG_PICK_PART
+Σύρετε ένα πλαίσιο πάνω σε ό,τι θα καταγραφεί. Το Esc ακυρώνει.
+MSG_RECORDING
+Καταγραφή: %s, %s, %lu καρέ ανά δευτερόλεπτο
+MSG_FINISHING
+Ολοκλήρωση της ταινίας...
+MSG_SAVED
+Αποθηκεύτηκε το %s: %s, %s.
+MSG_SAVED_SILENT
+Αποθηκεύτηκε το %s: %s, %s, χωρίς ήχο: δεν διαβάστηκε κανένας.
+MSG_BAD_HOTKEY
+Το «%s» δεν είναι συντόμευση: παραμένει το %s.
+MSG_FAIL_MEMORY
+Δεν υπάρχει μνήμη για καταγραφή.
+MSG_FAIL_CAPTURE
+Η οθόνη δεν διαβάστηκε: %s
+MSG_FAIL_WRITER
+Η ταινία δεν δημιουργήθηκε: %s
+MSG_FAIL_WRITING
+Η ταινία δεν γράφτηκε: %s
+MSG_FAIL_DISPLAY
+Η οθόνη άλλαξε λειτουργία.
+MSG_FAIL_WINDOW
+Το παράθυρο έκλεισε.
+MSG_FAIL_TIMER
+Δεν υπάρχει χρονομετρητής για την καταγραφή.
+MSG_FAIL_NO_SCREEN
+Δεν υπάρχει οθόνη για καταγραφή.
+MSG_FILE_WORD
+Καταγραφή
+MSG_MENU_PROJECT
+Έργο
+MSG_MENU_HIDE
+Απόκρυψη
+MSG_MENU_ABOUT
+Σχετικά...
+MSG_MENU_QUIT
+Έξοδος
+MSG_ABOUT_TITLE
+Σχετικά με τον Καταγραφέα
+MSG_ABOUT
+%s\n\nΚαταγράφει την οθόνη, ένα παράθυρο ή μέρος της\nως ταινία, με τον ήχο που παίζει το μηχάνημα\nκαι το μικρόφωνο.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: δεν ανοίγει το %s\n
+MSG_OLDLIBRARY
+%s: το %s %lu.%lu δεν καταγράφει· το %lu.%lu καταγράφει\n
+MSG_NOMEMORY
+%s: δεν υπάρχει αρκετή μνήμη\n
+MSG_NOWINDOW
+%s: κανένα παράθυρο\n
+MSG_NO_SUCH_WINDOW
+%s: κανένα παράθυρο δεν λέγεται «%s»\n
+MSG_BAD_BOX
+%s: το BOX είναι left,top,width,height μέσα στην οθόνη\n
+MSG_BAD_PICK
+%s: το PICK είναι WINDOW ή BOX\n
+MSG_BAD_KIND
+%s: το KIND είναι MP4, MKV ή WEBM\n
+MSG_BAD_CODEC
+%s: το CODEC είναι H264, H265 ή AV1\n
+MSG_BAD_NUMBER
+%s: το %s είναι από %lu έως %lu\n
+MSG_STARTED
+Καταγραφή %s, %lu x %lu, στο %s: το Ctrl-C σταματά\n
+MSG_STARTED_WINDOW
+Καταγραφή του παραθύρου στο %s: το Ctrl-C σταματά\n
+MSG_SAID_DISPLAY
+της οθόνης
+MSG_SAID_WINDOW
+του παραθύρου
+MSG_SAID_PART
+μέρους της οθόνης
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu καρέ, %lu καρέ-κλειδιά, %lu byte\n
+MSG_SUMMARY_SOUND
+Ήχος: %lu πλαίσια, %lu byte· %lu πλαίσια απορρίφθηκαν, %lu επαναλήφθηκαν για συγχρονισμό\n
+MSG_SUMMARY_SILENT
+Ήχος: κανένας\n
+MSG_SUMMARY_LATE
+Ήχος: %lu,%03lu s σιωπή, όπου ήρθε αργά\n
+MSG_SUMMARY_ENCODER
+Κωδικοποίηση από %s %lu.%lu· οι %lu πυρήνες απασχολημένοι %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

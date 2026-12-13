@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language dansk
+## codeset 106
+; The Recorder's strings in Danish.
+MSG_WINDOW_TITLE
+Optager
+MSG_WHAT
+_Optag
+MSG_WHAT_DISPLAY
+Hele skærmen
+MSG_WHAT_WINDOW
+Et vindue
+MSG_WHAT_PART
+En del af skærmen
+MSG_KIND
+_Format
+MSG_CODEC
+_Codec
+MSG_CODEC_CHIP
+%s, af chippen
+MSG_QUALITY
+_Kvalitet
+MSG_FPS
+_Billeder i sekundet
+MSG_POINTER
+Ma_rkøren
+MSG_SOUND
+Hvad maskinen _spiller
+MSG_SOUND_AS_PLAYED
+Som afspillet, med lydstyrke og equalizer
+MSG_SOUND_FLAT
+Flad, før lydstyrke og equalizer
+MSG_MIC
+_Mikrofonen
+MSG_MIC_LEVEL
+_Niveau
+MSG_DRAWER
+Gem _i
+MSG_DRAWER_TITLE
+Hvor gemmes optagelser?
+MSG_HOTKEY
+_Genvejstast
+MSG_RECORD
+Optag
+MSG_STOP
+Stop
+MSG_CX_DESCR
+Optager skærmen, et vindue eller en del af det
+MSG_READY
+Klar. %s starter og stopper en optagelse.
+MSG_READY_NO_KEY
+Klar.
+MSG_PICK_WINDOW
+Klik på det vindue, der skal optages. Esc fortryder.
+MSG_PICK_PART
+Træk en ramme over det, der skal optages. Esc fortryder.
+MSG_RECORDING
+Optager: %s, %s, %lu billeder i sekundet
+MSG_FINISHING
+Gør filmen færdig...
+MSG_SAVED
+Gemte %s: %s, %s.
+MSG_SAVED_SILENT
+Gemte %s: %s, %s, uden lyd: ingen kunne læses.
+MSG_BAD_HOTKEY
+"%s" er ikke en genvejstast: %s bevares.
+MSG_FAIL_MEMORY
+Der er ikke hukommelse nok til at optage.
+MSG_FAIL_CAPTURE
+Skærmen kunne ikke læses: %s
+MSG_FAIL_WRITER
+Filmen kunne ikke laves: %s
+MSG_FAIL_WRITING
+Filmen kunne ikke skrives: %s
+MSG_FAIL_DISPLAY
+Skærmen skiftede tilstand.
+MSG_FAIL_WINDOW
+Vinduet blev lukket.
+MSG_FAIL_TIMER
+Der er ingen timer at optage efter.
+MSG_FAIL_NO_SCREEN
+Der er ingen skærm at optage.
+MSG_FILE_WORD
+Optagelse
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Skjul
+MSG_MENU_ABOUT
+Om...
+MSG_MENU_QUIT
+Afslut
+MSG_ABOUT_TITLE
+Om Optager
+MSG_ABOUT
+%s\n\nOptager skærmen, et vindue eller en del af det\nsom en film, med den lyd, maskinen spiller,\nog mikrofonen.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: kan ikke åbne %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu optager ikke; %lu.%lu gør\n
+MSG_NOMEMORY
+%s: ikke nok hukommelse\n
+MSG_NOWINDOW
+%s: intet vindue\n
+MSG_NO_SUCH_WINDOW
+%s: intet vindue hedder "%s"\n
+MSG_BAD_BOX
+%s: BOX er left,top,width,height inden for skærmen\n
+MSG_BAD_PICK
+%s: PICK er WINDOW eller BOX\n
+MSG_BAD_KIND
+%s: KIND er MP4, MKV eller WEBM\n
+MSG_BAD_CODEC
+%s: CODEC er H264, H265 eller AV1\n
+MSG_BAD_NUMBER
+%s: %s er %lu til %lu\n
+MSG_STARTED
+Optager %s, %lu x %lu, til %s: Ctrl-C stopper\n
+MSG_STARTED_WINDOW
+Optager vinduet til %s: Ctrl-C stopper\n
+MSG_SAID_DISPLAY
+skærmen
+MSG_SAID_WINDOW
+vinduet
+MSG_SAID_PART
+en del af skærmen
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu billeder, %lu nøglebilleder, %lu byte\n
+MSG_SUMMARY_SOUND
+Lyd: %lu rammer, %lu byte; %lu rammer sprunget over, %lu gentaget for at holde trit\n
+MSG_SUMMARY_SILENT
+Lyd: ingen\n
+MSG_SUMMARY_LATE
+Lyd: %lu,%03lu s stilhed, hvor den kom for sent\n
+MSG_SUMMARY_ENCODER
+Kodet af %s %lu.%lu; de %lu kerner %lu,%lu %% optaget\n
+MSG_FAILED
+%s: %s\n

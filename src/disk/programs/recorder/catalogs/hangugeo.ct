@@ -1,0 +1,141 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language hangugeo
+## codeset 106
+; The Recorder's strings in Korean. A draft: it waits for a reader of
+; Korean to go through it.
+MSG_WINDOW_TITLE
+화면 녹화
+MSG_WHAT
+녹화 대상(_R)
+MSG_WHAT_DISPLAY
+화면 전체
+MSG_WHAT_WINDOW
+창 하나
+MSG_WHAT_PART
+화면 일부
+MSG_KIND
+형식(_K)
+MSG_CODEC
+코덱(_C)
+MSG_CODEC_CHIP
+%s, 칩으로 인코딩
+MSG_QUALITY
+품질(_Q)
+MSG_FPS
+초당 화면 수(_P)
+MSG_POINTER
+포인터(_T)
+MSG_SOUND
+기기에서 재생되는 소리(_S)
+MSG_SOUND_AS_PLAYED
+재생되는 대로, 음량과 이퀄라이저 포함
+MSG_SOUND_FLAT
+원음 그대로, 음량과 이퀄라이저 전
+MSG_MIC
+마이크(_M)
+MSG_MIC_LEVEL
+레벨(_L)
+MSG_DRAWER
+저장 위치(_I)
+MSG_DRAWER_TITLE
+녹화를 어디에 저장합니까?
+MSG_HOTKEY
+단축키(_H)
+MSG_RECORD
+녹화
+MSG_STOP
+정지
+MSG_CX_DESCR
+화면 전체, 창 하나 또는 화면 일부를 녹화합니다
+MSG_READY
+준비됨. %s 키로 녹화를 시작하고 멈춥니다.
+MSG_READY_NO_KEY
+준비됨.
+MSG_PICK_WINDOW
+녹화할 창을 클릭하십시오. Esc는 취소합니다.
+MSG_PICK_PART
+녹화할 부분 위로 상자를 끌어 그리십시오. Esc는 취소합니다.
+MSG_RECORDING
+녹화 중: %s, %s, 초당 %lu 화면
+MSG_FINISHING
+영상을 마무리하는 중...
+MSG_SAVED
+%s 저장됨: %s, %s.
+MSG_SAVED_SILENT
+%s 저장됨: %s, %s, 소리 없음: 읽을 수 있는 소리가 없었습니다.
+MSG_BAD_HOTKEY
+"%s"은(는) 단축키가 아닙니다: %s을(를) 유지합니다.
+MSG_FAIL_MEMORY
+녹화할 메모리가 없습니다.
+MSG_FAIL_CAPTURE
+화면을 읽을 수 없습니다: %s
+MSG_FAIL_WRITER
+영상을 만들 수 없습니다: %s
+MSG_FAIL_WRITING
+영상을 쓸 수 없습니다: %s
+MSG_FAIL_DISPLAY
+화면 모드가 바뀌었습니다.
+MSG_FAIL_WINDOW
+창이 닫혔습니다.
+MSG_FAIL_TIMER
+녹화에 쓸 타이머가 없습니다.
+MSG_FAIL_NO_SCREEN
+녹화할 화면이 없습니다.
+MSG_FILE_WORD
+녹화
+MSG_MENU_PROJECT
+프로젝트
+MSG_MENU_HIDE
+숨기기
+MSG_MENU_ABOUT
+프로그램 정보...
+MSG_MENU_QUIT
+종료
+MSG_ABOUT_TITLE
+화면 녹화 정보
+MSG_ABOUT
+%s\n\n화면 전체, 창 하나 또는 화면 일부를\n기기에서 재생되는 소리, 마이크 소리와 함께\n영상으로 녹화합니다.
+MSG_OK
+확인
+MSG_NOLIBRARY
+%s: %s을(를) 열 수 없음\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu은(는) 녹화하지 못함, %lu.%lu부터 녹화함\n
+MSG_NOMEMORY
+%s: 메모리 부족\n
+MSG_NOWINDOW
+%s: 창 없음\n
+MSG_NO_SUCH_WINDOW
+%s: 이름이 "%s"인 창 없음\n
+MSG_BAD_BOX
+%s: BOX는 화면 안의 left,top,width,height\n
+MSG_BAD_PICK
+%s: PICK은 WINDOW 또는 BOX\n
+MSG_BAD_KIND
+%s: KIND는 MP4, MKV 또는 WEBM\n
+MSG_BAD_CODEC
+%s: CODEC은 H264, H265 또는 AV1\n
+MSG_BAD_NUMBER
+%s: %s은(는) %lu에서 %lu까지\n
+MSG_STARTED
+%s 녹화 중, %lu x %lu, %s에 저장: Ctrl-C로 정지\n
+MSG_STARTED_WINDOW
+창을 %s에 녹화 중: Ctrl-C로 정지\n
+MSG_SAID_DISPLAY
+화면 전체
+MSG_SAID_WINDOW
+창
+MSG_SAID_PART
+화면 일부
+MSG_SUMMARY
+%s: %lu.%03lu초, 화면 %lu개, 키 화면 %lu개, %lu바이트\n
+MSG_SUMMARY_SOUND
+소리: 프레임 %lu개, %lu바이트, 버린 프레임 %lu개, 동기를 맞추려 반복한 프레임 %lu개\n
+MSG_SUMMARY_SILENT
+소리: 없음\n
+MSG_SUMMARY_LATE
+소리: 늦게 와서 조용한 부분 %lu.%03lu초\n
+MSG_SUMMARY_ENCODER
+인코더 %s %lu.%lu, 코어 %lu개 사용률 %lu.%lu%%\n
+MSG_FAILED
+%s: %s\n

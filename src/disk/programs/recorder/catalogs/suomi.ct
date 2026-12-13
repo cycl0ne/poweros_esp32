@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language suomi
+## codeset 106
+; The Recorder's strings in Finnish.
+MSG_WINDOW_TITLE
+Nauhuri
+MSG_WHAT
+_Nauhoita
+MSG_WHAT_DISPLAY
+Koko näyttö
+MSG_WHAT_WINDOW
+Ikkuna
+MSG_WHAT_PART
+Osa näytöstä
+MSG_KIND
+_Muoto
+MSG_CODEC
+_Koodekki
+MSG_CODEC_CHIP
+%s, piirillä
+MSG_QUALITY
+_Laatu
+MSG_FPS
+Kuvaa _sekunnissa
+MSG_POINTER
+_Osoitin
+MSG_SOUND
+Koneen _toistama ääni
+MSG_SOUND_AS_PLAYED
+Kuten soi, äänenvoimakkuus ja taajuuskorjain mukana
+MSG_SOUND_FLAT
+Tasainen, ennen äänenvoimakkuutta ja taajuuskorjainta
+MSG_MIC
+Mikro_foni
+MSG_MIC_LEVEL
+T_aso
+MSG_DRAWER
+Tallennus_paikka
+MSG_DRAWER_TITLE
+Minne nauhoitukset tallennetaan?
+MSG_HOTKEY
+P_ikanäppäin
+MSG_RECORD
+Nauhoita
+MSG_STOP
+Pysäytä
+MSG_CX_DESCR
+Nauhoittaa näytön, ikkunan tai osan näytöstä
+MSG_READY
+Valmis. %s aloittaa ja lopettaa nauhoituksen.
+MSG_READY_NO_KEY
+Valmis.
+MSG_PICK_WINDOW
+Napsauta nauhoitettavaa ikkunaa. Esc peruuttaa.
+MSG_PICK_PART
+Vedä kehys nauhoitettavan alueen yli. Esc peruuttaa.
+MSG_RECORDING
+Nauhoitetaan: %s, %s, %lu kuvaa sekunnissa
+MSG_FINISHING
+Viimeistellään elokuvaa...
+MSG_SAVED
+Tallennettu %s: %s, %s.
+MSG_SAVED_SILENT
+Tallennettu %s: %s, %s, ilman ääntä: ääntä ei voitu lukea.
+MSG_BAD_HOTKEY
+”%s” ei ole pikanäppäin: %s pysyy.
+MSG_FAIL_MEMORY
+Muisti ei riitä nauhoitukseen.
+MSG_FAIL_CAPTURE
+Näyttöä ei voitu lukea: %s
+MSG_FAIL_WRITER
+Elokuvaa ei voitu luoda: %s
+MSG_FAIL_WRITING
+Elokuvaa ei voitu kirjoittaa: %s
+MSG_FAIL_DISPLAY
+Näytön tila vaihtui.
+MSG_FAIL_WINDOW
+Ikkuna suljettiin.
+MSG_FAIL_TIMER
+Ajastinta nauhoitukseen ei ole.
+MSG_FAIL_NO_SCREEN
+Nauhoitettavaa ruutua ei ole.
+MSG_FILE_WORD
+Nauhoitus
+MSG_MENU_PROJECT
+Projekti
+MSG_MENU_HIDE
+Piilota
+MSG_MENU_ABOUT
+Tietoja...
+MSG_MENU_QUIT
+Lopeta
+MSG_ABOUT_TITLE
+Tietoja Nauhurista
+MSG_ABOUT
+%s\n\nNauhoittaa näytön, ikkunan tai osan näytöstä\nelokuvaksi koneen toistaman äänen\nja mikrofonin kanssa.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: kirjastoa %s ei voi avata\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu ei nauhoita; %lu.%lu nauhoittaa\n
+MSG_NOMEMORY
+%s: muisti ei riitä\n
+MSG_NOWINDOW
+%s: ei ikkunaa\n
+MSG_NO_SUCH_WINDOW
+%s: ikkunaa nimeltä ”%s” ei ole\n
+MSG_BAD_BOX
+%s: BOX on left,top,width,height näytön sisällä\n
+MSG_BAD_PICK
+%s: PICK on WINDOW tai BOX\n
+MSG_BAD_KIND
+%s: KIND on MP4, MKV tai WEBM\n
+MSG_BAD_CODEC
+%s: CODEC on H264, H265 tai AV1\n
+MSG_BAD_NUMBER
+%s: %s on %lu - %lu\n
+MSG_STARTED
+Nauhoitetaan %s, %lu x %lu, kohteeseen %s: Ctrl-C pysäyttää\n
+MSG_STARTED_WINDOW
+Nauhoitetaan ikkuna kohteeseen %s: Ctrl-C pysäyttää\n
+MSG_SAID_DISPLAY
+näyttö
+MSG_SAID_WINDOW
+ikkuna
+MSG_SAID_PART
+osa näytöstä
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu kuvaa, %lu avainkuvaa, %lu tavua\n
+MSG_SUMMARY_SOUND
+Ääni: %lu kehystä, %lu tavua; %lu kehystä pudotettu, %lu toistettu tahdissa pysymiseksi\n
+MSG_SUMMARY_SILENT
+Ääni: ei mitään\n
+MSG_SUMMARY_LATE
+Ääni: %lu,%03lu s hiljaisuutta, missä se tuli myöhässä\n
+MSG_SUMMARY_ENCODER
+Koodasi %s %lu.%lu; %lu ytimen kuormitus %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

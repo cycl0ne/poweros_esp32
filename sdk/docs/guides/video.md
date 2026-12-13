@@ -735,6 +735,67 @@ key pictures come at 0, 8.5 and 16.8 s - the interval without
 `VCA_KeyInterval`, 250 pictures at 30 a second, is 8.3 s -, and a
 desktop of 641 x 361 makes a film of 642 x 362, its edges repeated.
 
+### Recording the screen
+
+`SYS:Programs/Recorder` puts a live source and the machine's sound
+together: what the display shows, a window or a part of the display,
+with what the machine plays and the microphone, into an MP4, a
+Matroska file or a WebM. Its pictures come from a capture
+([rtg](rtg.md#reading-the-display-back)) - `OpenDisplayCapture` on the
+board of the front screen, with `RTGCA_Box` for a part and
+`RTGCA_BitMap` for a window's own buffer, whole where others lie over
+it (layers.library's `LATAG_GetBitMap` on the window's layer; where the
+display's windows are not composed, the box of the display it lies
+in) -, read at each tick of the pictures a second asked for: a read that
+answers nothing changed writes nothing, and one that does hands the
+picture, BGRA as the display has it, to the writer with the time it
+was read (`VCA_FrameTimes`, `VCA_PictureFormat`, `VCA_Quality`). A
+still display costs a picture's worth of bits at the start and next to
+nothing after.
+
+Its sound comes from audio.device: unit 2 (`AUDIO_UNIT_MIX`) hands back
+what the output is handed - every program's sound, after the volume and
+the equalizer as the listener hears it, or with the Recorder's `FLAT`
+as it is mixed, before them -, unit 1 (`AUDIO_UNIT_RECORD`) the microphone, each on
+its own clock. The film's sound is one stream from the first picture,
+its frame `p` heard `p / 48000` seconds after it by the system's clock;
+each read's answer says which of its source's frames was heard about
+then - the mix's the output's latency (`AUDIOCMD_QUERY`'s `latency`)
+later -, and the Recorder keeps each source on that place: the highest
+lead of each second is half put right over the next, a frame dropped or
+repeated at a time and 48 in a second at most, and a lead past 10 ms -
+a source that stalled - goes in one step once the next second says so
+too, so that a second of reads answered late moves nothing. A frame a source has not handed
+over by the time it is due, 200 ms behind the clock, is silence. The
+sound is made on a task of its own, a step above the encoding, and
+handed to the writer between pictures; at the end both tracks are made
+up to the moment the recording stopped. At the end the shell form says
+the pictures and key pictures written, their bytes, the sound's frames,
+what was dropped and repeated, how much of it was silent where a source
+came late, the encoder and how busy the cores were.
+
+`C:test/AVSync` plays a click once a second and flashes its window
+white for 100 ms as each is heard - by the output's position less its
+latency -, so a recording of it shows how far the pictures and the
+sound are apart; `SECONDS` and `SIZE` (the window's inside, 160 pixels
+without) set it up, and it says how many it flashed, the clicks that
+went by before it could and how long it took. In QEMU (q35, eight
+cores, an HDA output at 48000 Hz with 1024 frames of latency, H.264 by
+the processor) a recording of the display, 1280 x 720, while a window
+was dragged across it and `C:Play` played a song, took 20 s: 137
+pictures - 20 to 22 a second while the window moved, one or two
+otherwise -, 4 to 6 kbit in each still second and 45 to 63 in each
+second of the drag, under a third of the eight cores. Its sound is the
+song's, from where the recording began, each half second within 10
+frames of it, the drags included, for as long as the emulated output
+kept its time; where the host's own load held the emulator back, the
+song comes as late in the film as it was played. A part of the display
+that stood still for 10 s took two pictures and 174 bytes. A window
+recorded while the clock lay over part of it shows each flash white to
+its edges, 26 to 30 ms after its click; a recording of the whole
+display 2 to 37 ms - the flash is read at the next tick of 30 a
+second, 33 ms apart.
+
 ## Codec modules
 
 The pictures' decoders are libraries of their own in `LIBS:codecs/`

@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language islenska
+## codeset 106
+; The Recorder's strings in Icelandic.
+MSG_WINDOW_TITLE
+Upptaka
+MSG_WHAT
+_Taka upp
+MSG_WHAT_DISPLAY
+Allan skjáinn
+MSG_WHAT_WINDOW
+Glugga
+MSG_WHAT_PART
+Hluta skjásins
+MSG_KIND
+S_nið
+MSG_CODEC
+_Kóðari
+MSG_CODEC_CHIP
+%s, með kubbnum
+MSG_QUALITY
+_Gæði
+MSG_FPS
+_Myndir á sekúndu
+MSG_POINTER
+_Bendillinn
+MSG_SOUND
+Það sem vélin _spilar
+MSG_SOUND_AS_PLAYED
+Eins og það spilast, með styrk og tónjafnara
+MSG_SOUND_FLAT
+Flatt, á undan styrk og tónjafnara
+MSG_MIC
+_Hljóðneminn
+MSG_MIC_LEVEL
+Sty_rkur
+MSG_DRAWER
+_Vista í
+MSG_DRAWER_TITLE
+Hvar eru upptökur vistaðar?
+MSG_HOTKEY
+_Flýtilykill
+MSG_RECORD
+Taka upp
+MSG_STOP
+Stöðva
+MSG_CX_DESCR
+Tekur upp skjáinn, glugga eða hluta hans
+MSG_READY
+Tilbúið. %s ræsir og stöðvar upptöku.
+MSG_READY_NO_KEY
+Tilbúið.
+MSG_PICK_WINDOW
+Smella á gluggann sem á að taka upp. Esc hættir við.
+MSG_PICK_PART
+Draga ramma yfir það sem á að taka upp. Esc hættir við.
+MSG_RECORDING
+Upptaka: %s, %s, %lu myndir á sekúndu
+MSG_FINISHING
+Klára kvikmyndina...
+MSG_SAVED
+Vistaði %s: %s, %s.
+MSG_SAVED_SILENT
+Vistaði %s: %s, %s, án hljóðs: ekkert var hægt að lesa.
+MSG_BAD_HOTKEY
+„%s“ er ekki flýtilykill: %s helst.
+MSG_FAIL_MEMORY
+Ekki er nóg minni til að taka upp.
+MSG_FAIL_CAPTURE
+Ekki tókst að lesa skjáinn: %s
+MSG_FAIL_WRITER
+Ekki tókst að búa til kvikmyndina: %s
+MSG_FAIL_WRITING
+Ekki tókst að skrifa kvikmyndina: %s
+MSG_FAIL_DISPLAY
+Skjárinn skipti um ham.
+MSG_FAIL_WINDOW
+Glugganum var lokað.
+MSG_FAIL_TIMER
+Enginn tímamælir er til að taka upp eftir.
+MSG_FAIL_NO_SCREEN
+Enginn skjár er til að taka upp.
+MSG_FILE_WORD
+Upptaka
+MSG_MENU_PROJECT
+Verkefni
+MSG_MENU_HIDE
+Fela
+MSG_MENU_ABOUT
+Um...
+MSG_MENU_QUIT
+Hætta
+MSG_ABOUT_TITLE
+Um Upptöku
+MSG_ABOUT
+%s\n\nTekur upp skjáinn, glugga eða hluta hans\nsem kvikmynd, með hljóðinu sem vélin spilar\nog hljóðnemanum.
+MSG_OK
+Í lagi
+MSG_NOLIBRARY
+%s: get ekki opnað %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu tekur ekki upp; %lu.%lu gerir það\n
+MSG_NOMEMORY
+%s: ekki nóg minni\n
+MSG_NOWINDOW
+%s: enginn gluggi\n
+MSG_NO_SUCH_WINDOW
+%s: enginn gluggi heitir „%s“\n
+MSG_BAD_BOX
+%s: BOX er left,top,width,height innan skjásins\n
+MSG_BAD_PICK
+%s: PICK er WINDOW eða BOX\n
+MSG_BAD_KIND
+%s: KIND er MP4, MKV eða WEBM\n
+MSG_BAD_CODEC
+%s: CODEC er H264, H265 eða AV1\n
+MSG_BAD_NUMBER
+%s: %s er %lu til %lu\n
+MSG_STARTED
+Tek upp %s, %lu x %lu, í %s: Ctrl-C stöðvar\n
+MSG_STARTED_WINDOW
+Tek upp gluggann í %s: Ctrl-C stöðvar\n
+MSG_SAID_DISPLAY
+skjáinn
+MSG_SAID_WINDOW
+gluggann
+MSG_SAID_PART
+hluta skjásins
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu myndir, %lu lykilmyndir, %lu bæti\n
+MSG_SUMMARY_SOUND
+Hljóð: %lu rammar, %lu bæti; %lu römmum sleppt, %lu endurteknir til að halda takti\n
+MSG_SUMMARY_SILENT
+Hljóð: ekkert\n
+MSG_SUMMARY_LATE
+Hljóð: %lu,%03lu s þögn, þar sem það kom of seint\n
+MSG_SUMMARY_ENCODER
+Kóðað af %s %lu.%lu; %lu kjarnar %lu,%lu%% uppteknir\n
+MSG_FAILED
+%s: %s\n
