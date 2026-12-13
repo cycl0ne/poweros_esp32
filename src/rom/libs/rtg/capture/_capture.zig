@@ -22,6 +22,8 @@
 //! - the pointer and the overlay set, shown or moved (`overlaid`), where
 //!   each was and is - the pointer only to a capture that lays it;
 //! - a video layer's frame, its place, its closing (`videoChanged`);
+//! - a buffer's memory exchanged for another's (`exchanged`): all of
+//!   each capture of either;
 //! - a capture moved (`MoveDisplayCapture`): all of it.
 //!
 //! A change the library cannot see - a buffer written and never handed on
@@ -38,8 +40,9 @@
 //! the board's compose lock, and inside it the board's **kept lock**, a
 //! semaphore, for as long as it reads: whatever takes away what a read
 //! reads that is not the board's own - a video layer's frame, a buffer
-//! captured - takes the kept lock first, and so waits for the read. It is
-//! the last lock taken: nothing that holds it waits for another.
+//! captured, freed or given other memory - takes the kept lock first, and
+//! so waits for the read. It is the last lock taken: nothing that holds
+//! it waits for another.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -319,6 +322,31 @@ pub fn freed(rb: *RtgBase, board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap) void {
         if (kept.kind != .buffer or kept.capture.bitmap != bitmap) continue;
         kept.capture.bitmap = null;
         kept.gone = true;
+    }
+}
+
+/// Two buffers of the board exchanged their memory and its shape
+/// (`SwapBitMapMemory`): all of the picture of each capture of either
+/// changed. A capture now larger than its buffer finds that out as it is
+/// read.
+///
+/// INPUTS:
+/// - `rb` - the library.
+/// - `board` - the buffers' board; its lock, its compose lock and its
+///   kept lock are held.
+/// - `bitmap`, `other` - the buffers.
+pub fn exchanged(rb: *RtgBase, board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap, other: *rtg.RtgBitMap) void {
+    if (!any(board)) return;
+    const sys = rb.sys_base;
+    const private = boards.privateOf(board);
+    sys.AcquireLock(&private.capture_lock);
+    defer sys.ReleaseLock(&private.capture_lock);
+    var node = private.captures.first();
+    while (node) |n| : (node = n.next()) {
+        const kept = ofNode(n);
+        if (kept.kind != .buffer) continue;
+        if (kept.capture.bitmap != bitmap and kept.capture.bitmap != other) continue;
+        kept.damage.add(wholeOf(&kept.capture));
     }
 }
 

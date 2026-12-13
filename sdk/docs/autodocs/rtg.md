@@ -72,6 +72,7 @@ Generated from the source by `./zig build autodoc`.
 - [ShowBoard](#showboard) - Puts a board in a mode and shows buffers in it, each in a band of display lines.
 - [ShowBoardPointer](#showboardpointer) - Shows a board's pointer, or hides it.
 - [ShowVideoFrame](#showvideoframe) - Shows a picture in YUV on a video layer, scaled into its place.
+- [SwapBitMapMemory](#swapbitmapmemory) - Exchanges two buffers' memory and its shape.
 - [UnlockBitMap](#unlockbitmap) - Lets a flipped board make pictures of its buffers again, after `LockBitMap`.
 - [WaitVBlank](#waitvblank) - Waits for frames of the display to end.
 
@@ -2407,6 +2408,10 @@ not, shown or not - with the film of each video layer seen where it
 lies and, asked for, the pointer laid where the reader says the
 buffer is seen (`MoveDisplayCapture`): (`left`, `top`) of the display,
 (0, 0) at first. A program recording a window reads its own buffer so.
+The capture is the buffer's size as it is opened; a buffer given
+other memory (`SwapBitMapMemory`, a window sized) is read whole by its
+next read, and one given smaller memory is opened again: its read
+answers `RTGERR_BOUNDS`.
 
 From the moment it is opened the capture keeps what changed of its
 picture, and its first read has all of it. Several captures of a
@@ -2416,7 +2421,7 @@ read. A board with none open is not slowed by them.
 **CONTEXT**
 
 - Waits: for the board's compose lock, while another task hands on,
-  moves the pointer or shows.
+  moves the pointer, shows or exchanges a buffer's memory.
 - Interrupts: no.
 - Locks: takes the board's compose lock, and its capture lock, a
   spinlock, for a moment. No spinlock may be held.
@@ -2634,9 +2639,11 @@ pixels, too small, or with rows shorter than the capture's;
 `RTGERR_BAD_FORMAT` for a format the picture cannot be written in, or
 a display whose pixels are not whole bytes; `RTGERR_NO_MODE` for a
 display in no mode; `RTGERR_BOUNDS` for a capture of the whole
-display, or a part of it, that the display's mode no longer holds;
-`RTGERR_NO_DISPLAY` for a board that is gone, or a buffer that was
-freed; `RTGERR_NO_MEMORY` for no room to turn the pixels in. An error
+display, or a part of it, that the display's mode no longer holds,
+or of a buffer whose memory is smaller than the capture now
+(`SwapBitMapMemory`) - the capture is opened again, at the buffer's
+size; `RTGERR_NO_DISPLAY` for a board that is gone, or a buffer that
+was freed; `RTGERR_NO_MEMORY` for no room to turn the pixels in. An error
 writes nothing and keeps what changed for the next read.
 
 **BEHAVIOR**
@@ -2655,7 +2662,9 @@ them on the glass. A screen that moves, comes to the front or flips to
 its other buffer changes the rows it covers; another mode, a blank or
 a mirror changes all of it. What a capture of a buffer reads is the
 buffer, with the films and the pointer laid where they are seen with
-the buffer at the capture's place (`MoveDisplayCapture`).
+the buffer at the capture's place (`MoveDisplayCapture`); a buffer
+given other memory changes all of it, and a read of memory smaller
+than the capture reads none of it.
 
 A read is made while other tasks draw: what they draw meanwhile is in
 this read or the next. A film is laid from the frame its layer shows
@@ -2665,8 +2674,8 @@ never given back while a read lays it.
 **CONTEXT**
 
 - Waits: for the board's compose lock, while another task hands on,
-  moves the pointer or shows; on a board flipped between frames, while
-  a picture of it is made.
+  moves the pointer, shows or exchanges a buffer's memory; on a board
+  flipped between frames, while a picture of it is made.
 - Interrupts: no.
 - Locks: takes the board's compose lock, and its capture lock, a
   spinlock, for a moment. No spinlock may be held.
@@ -2691,7 +2700,7 @@ None known.
 **SEE ALSO**
 
 `OpenDisplayCapture`, `MoveDisplayCapture`, `ComposeLines`,
-`RefreshRect`
+`RefreshRect`, `SwapBitMapMemory`
 
 **EXAMPLES**
 
@@ -4257,6 +4266,105 @@ if (rb.ShowVideoFrame(layer, &frame.picture, &all) == rtg.errors.RTGERR_OK) {
     if (shown) |*old| vcb.ReleaseVideoFrame(film, old);
     shown = frame;
 }
+```
+
+## SwapBitMapMemory
+
+Exchanges two buffers' memory and its shape.
+
+**SYNOPSIS**
+
+```zig
+fn SwapBitMapMemory(rb: *RtgBase, bitmap: *rtg.RtgBitMap, other: *rtg.RtgBitMap) i32
+```
+
+**SINCE**
+
+1.56. LVO -264.
+
+**INPUTS**
+
+- `bitmap` - a buffer: one `AllocBitMap` or `AttachBitMap` made.
+- `other` - another of the same board and format.
+
+**RESULT**
+
+`RTGERR_OK`, also for a buffer given as both; `RTGERR_BAD_ARG` for
+a buffer without pixels, or two of different boards;
+`RTGERR_BAD_FORMAT` for two of different formats; `RTGERR_IN_USE`
+while the board shows either. On anything but `RTGERR_OK` both are
+as they were.
+
+**BEHAVIOR**
+
+Each buffer takes the other's memory and its shape: `pixels`,
+`width`, `height`, `pitch`, `size_bytes`, where in the board's
+display memory it lies (`offset`, `taken`) and the flags that say
+what memory it is (`PIXMAPF_SCREEN`, `PIXMAPF_MEMORY`,
+`RTGBMF_DISPLAYABLE`, `RTGBMF_BOARD_MEMORY`, `RTGBMF_ATTACHED`,
+`RTGBMF_CACHED`). The handles keep everything else: their format,
+`PIXMAPF_ALPHA`, their names, their place on the board's list, their watch
+hooks, their batches and what those gathered, their callers' data.
+So whoever holds a handle - a RastPort, a layer, a batch open on it
+(`BeginDraw`) - holds the other memory from now on, and freeing a
+handle gives back the memory it holds then.
+
+Both change in one step: a capture's read (`ReadDisplayCapture`) is
+made wholly before it or wholly after, and every capture of either
+buffer has all of its picture changed - a capture larger than its
+buffer is now answers `RTGERR_BOUNDS`, and is opened again.
+
+The pixels stay where they are: a caller that wants the old picture
+in the new memory copies it first. layers.library gives a window's
+buffer new memory so when the window changes size: it makes a
+buffer of the new size, copies the picture into it, exchanges the two
+and frees the one now holding the old memory.
+
+**CONTEXT**
+
+- Waits: while another task holds the board's lock - through a show,
+  which may last a frame - its compose lock, or reads a capture.
+- Interrupts: no.
+- Locks: takes the board's lock, then its compose lock, then its kept
+  lock, and its capture lock, a spinlock, for a moment. No spinlock
+  may be held.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Both buffers stay their owners' to free (`FreeBitMap`). Memory goes
+with its flags: memory the library took is the library's to give
+back with whichever handle holds it, memory a caller attached stays
+that caller's.
+
+**NOTES**
+
+The caller sees to it that nothing draws into either buffer
+meanwhile, and that nothing keeps a row's address over the call. A
+batch open on a buffer goes on in the new memory, and its end hands
+on what it gathered, cut to the new shape: a caller that wants all of
+it shown marks it (`dirty_left` to `dirty_end`).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`AllocBitMap`, `AttachBitMap`, `FreeBitMap`, `RehomeBitMap`,
+`ReadDisplayCapture`
+
+**EXAMPLES**
+
+```zig
+// The window's buffer, made larger: the handle stays the window's.
+const larger = rb.AllocBitMap(board, width, height, format, 0) orelse return false;
+copyPicture(window_buffer, larger);
+if (rb.SwapBitMapMemory(window_buffer, larger) != rtg.errors.RTGERR_OK) {
+    rb.FreeBitMap(larger);
+    return false;
+}
+rb.FreeBitMap(larger); // the old memory, now behind `larger`
 ```
 
 ## UnlockBitMap

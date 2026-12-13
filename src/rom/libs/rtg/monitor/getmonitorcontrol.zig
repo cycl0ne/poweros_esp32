@@ -18,7 +18,7 @@ const ddcci = @import("_ddcci.zig");
 /// fn GetMonitorControl(rb: *RtgBase, code: u32, transfer: *utility.Hook, value: *u32, most: *u32) i32
 /// ```
 ///
-/// SINCE: 1.44. LVO -352.
+/// SINCE: 1.44. LVO -356.
 ///
 /// INPUTS:
 /// - `code` - the control, by MCCS's code: `RTGVCP_BRIGHTNESS`,

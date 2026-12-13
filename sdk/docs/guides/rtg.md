@@ -345,6 +345,18 @@ pixels, width, height, pitch and format are read out of the description,
 and only the handle is allocated. `FreeBitMap` then gives back only the
 handle.
 
+`SwapBitMapMemory(bitmap, other)` gives two buffers of one board and one
+format each other's memory and its shape - pixels, size, pitch, where it
+lies in display memory and the flags that say what memory it is - in one
+step, while the handles keep the rest: so whoever holds a handle holds
+the other memory from then on, and freeing a handle gives back what it
+holds then. It is how a buffer gets new memory of another size without
+a new handle: layers.library makes a buffer of a window's new size,
+copies the picture into it, exchanges the two and frees the one holding
+the old memory. The pixels are not copied by the call, a buffer the
+board shows is refused (`RTGERR_IN_USE`), and nothing may draw into
+either meanwhile.
+
 **The head of a buffer is a drawing surface.** An `RtgBitMap`'s first
 seven fields - `pixels`, `width`, `height`, `pitch`, `size_bytes`,
 `format`, `flags` - are a `Surface`, in that order, and a check at compile
@@ -412,9 +424,9 @@ with a picture of its own is sent the whole new buffer; a display that
 reads RAM is told the new buffer's address.
 
 What changes a board is done one task at a time. `AllocBitMap`,
-`AttachBitMap`, `FreeBitMap`, `ShowBitMap`, `ShowBoard` and
-`RehomeBitMap` hold the board's lock while they work, the driver's show
-inside it: a buffer is never freed between a show and its mark, and two
+`AttachBitMap`, `FreeBitMap`, `ShowBitMap`, `ShowBoard`,
+`RehomeBitMap` and `SwapBitMapMemory` hold the board's lock while they
+work, the driver's show inside it: a buffer is never freed between a show and its mark, and two
 shows of one board follow each other. So each of them may wait for as
 long as a show takes - a frame on a streaming board - and none is called
 with a spinlock held. Handing on what was drawn (`RefreshRect`) and the
@@ -821,7 +833,8 @@ while (recording) {
   for the window's layer (`WA_Layer`) where its windows are composed
   (`GetLayerAttrs`' `LATAG_GetBitMap`, layers 0.20). `RTGCA_Pointer` lays the
   pointer into the picture. Its fields say what it reads: `width` by
-  `height` from (`left`, `top`).
+  `height` from (`left`, `top`) - for a buffer, its size as it is
+  opened.
 - `ReadDisplayCapture(capture, into, boxes, flags)` writes the
   rectangles that changed since the last read into the caller's picture
   and lists them, `RTG_CAPTURE_BOXES` at most - merged past that - and
@@ -851,7 +864,15 @@ read - answers `RTGERR_BOUNDS`, and is opened again.
 with `RefreshRect` a change of it, whether the window is covered or
 not, with the pointer and the films laid where they are seen with the
 buffer at the capture's place. A buffer freed is read no more: the next
-read answers `RTGERR_NO_DISPLAY`.
+read answers `RTGERR_NO_DISPLAY`. A buffer given other memory
+(`SwapBitMapMemory` - a window sized) changes all of it, and a read is
+made wholly before the exchange or wholly after: memory as large as the
+capture or larger is read from its top left, and memory smaller than the
+capture is not read at all - the read answers `RTGERR_BOUNDS`, and the
+capture is opened again at the buffer's new size. A recorder that
+follows a window looks at its size before each read and opens the
+capture again when it changed; `RTGERR_BOUNDS` is the sizing that came
+between the look and the read.
 
 Several captures may be open on a board at once, each with what changed
 since its own last read, and each read from its own task while others

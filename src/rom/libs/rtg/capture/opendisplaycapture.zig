@@ -52,6 +52,10 @@ const captures = @import("_capture.zig");
 /// lies and, asked for, the pointer laid where the reader says the
 /// buffer is seen (`MoveDisplayCapture`): (`left`, `top`) of the display,
 /// (0, 0) at first. A program recording a window reads its own buffer so.
+/// The capture is the buffer's size as it is opened; a buffer given
+/// other memory (`SwapBitMapMemory`, a window sized) is read whole by its
+/// next read, and one given smaller memory is opened again: its read
+/// answers `RTGERR_BOUNDS`.
 ///
 /// From the moment it is opened the capture keeps what changed of its
 /// picture, and its first read has all of it. Several captures of a
@@ -60,7 +64,7 @@ const captures = @import("_capture.zig");
 ///
 /// CONTEXT:
 /// - Waits: for the board's compose lock, while another task hands on,
-///   moves the pointer or shows.
+///   moves the pointer, shows or exchanges a buffer's memory.
 /// - Interrupts: no.
 /// - Locks: takes the board's compose lock, and its capture lock, a
 ///   spinlock, for a moment. No spinlock may be held.
@@ -98,7 +102,12 @@ pub fn OpenDisplayCapture(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]cons
     var kind = captures.Kind.display;
     if (given_bitmap) |bitmap| {
         if (given_box != null) return null;
-        if (!engine.drawable(bitmap) or engine.boardOf(bitmap) != board) return null;
+        if (engine.boardOf(bitmap) != board) return null;
+        // Its shape whole, not half of it before an exchange of its
+        // memory and half after (`SwapBitMapMemory`).
+        composer.obtain(rb, board);
+        defer composer.release(rb, board);
+        if (!engine.drawable(bitmap)) return null;
         kind = .buffer;
         public.bitmap = bitmap;
         public.width = bitmap.width;

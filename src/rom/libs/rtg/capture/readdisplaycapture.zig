@@ -63,9 +63,11 @@ const most_parts = 16;
 /// `RTGERR_BAD_FORMAT` for a format the picture cannot be written in, or
 /// a display whose pixels are not whole bytes; `RTGERR_NO_MODE` for a
 /// display in no mode; `RTGERR_BOUNDS` for a capture of the whole
-/// display, or a part of it, that the display's mode no longer holds;
-/// `RTGERR_NO_DISPLAY` for a board that is gone, or a buffer that was
-/// freed; `RTGERR_NO_MEMORY` for no room to turn the pixels in. An error
+/// display, or a part of it, that the display's mode no longer holds,
+/// or of a buffer whose memory is smaller than the capture now
+/// (`SwapBitMapMemory`) - the capture is opened again, at the buffer's
+/// size; `RTGERR_NO_DISPLAY` for a board that is gone, or a buffer that
+/// was freed; `RTGERR_NO_MEMORY` for no room to turn the pixels in. An error
 /// writes nothing and keeps what changed for the next read.
 ///
 /// BEHAVIOR:
@@ -83,7 +85,9 @@ const most_parts = 16;
 /// its other buffer changes the rows it covers; another mode, a blank or
 /// a mirror changes all of it. What a capture of a buffer reads is the
 /// buffer, with the films and the pointer laid where they are seen with
-/// the buffer at the capture's place (`MoveDisplayCapture`).
+/// the buffer at the capture's place (`MoveDisplayCapture`); a buffer
+/// given other memory changes all of it, and a read of memory smaller
+/// than the capture reads none of it.
 ///
 /// A read is made while other tasks draw: what they draw meanwhile is in
 /// this read or the next. A film is laid from the frame its layer shows
@@ -92,8 +96,8 @@ const most_parts = 16;
 ///
 /// CONTEXT:
 /// - Waits: for the board's compose lock, while another task hands on,
-///   moves the pointer or shows; on a board flipped between frames, while
-///   a picture of it is made.
+///   moves the pointer, shows or exchanges a buffer's memory; on a board
+///   flipped between frames, while a picture of it is made.
 /// - Interrupts: no.
 /// - Locks: takes the board's compose lock, and its capture lock, a
 ///   spinlock, for a moment. No spinlock may be held.
@@ -114,7 +118,7 @@ const most_parts = 16;
 ///
 /// SEE ALSO:
 /// `OpenDisplayCapture`, `MoveDisplayCapture`, `ComposeLines`,
-/// `RefreshRect`
+/// `RefreshRect`, `SwapBitMapMemory`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -147,6 +151,8 @@ pub fn ReadDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, into: *const r
     // What is read, in what format.
     var from_format: rtg.PixelFormat = undefined;
     var from_bytes: u32 = undefined;
+    var from_pixels: ?[*]const u8 = null;
+    var from_pitch: u32 = 0;
     switch (kept.kind) {
         .display => {
             const state = composer.stateOf(board);
@@ -159,8 +165,15 @@ pub fn ReadDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, into: *const r
             from_bytes = state.bytes;
         },
         .buffer => {
+            // Its memory and the shape of it, taken once for the whole
+            // read: it changes only under the compose lock held here
+            // (`SwapBitMapMemory`), and memory smaller than the capture
+            // is not read past.
             const bitmap = capture.bitmap.?;
             if (!composer.takes(rb, bitmap.format)) return err.RTGERR_BAD_FORMAT;
+            if (bitmap.width < width or bitmap.height < height) return err.RTGERR_BOUNDS;
+            from_pixels = bitmap.pixels orelse return err.RTGERR_BOUNDS;
+            from_pitch = bitmap.pitch;
             from_format = bitmap.format;
             from_bytes = rb.iface().RtgFormatBits(@intFromEnum(bitmap.format)) / 8;
         },
@@ -200,6 +213,8 @@ pub fn ReadDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, into: *const r
         .into_bytes = into_bytes,
         .from_format = from_format,
         .from_bytes = from_bytes,
+        .from_pixels = from_pixels,
+        .from_pitch = from_pitch,
         .same = same,
         .left = left,
         .top = top,
@@ -235,6 +250,10 @@ const Job = struct {
     into_bytes: u32,
     from_format: rtg.PixelFormat,
     from_bytes: u32,
+    /// The buffer read, for a capture of one: its first row, and the
+    /// bytes from one row to the next.
+    from_pixels: ?[*]const u8,
+    from_pitch: u32,
     /// Whether the caller's format is the picture's.
     same: bool,
     /// Where the capture's picture lies on the display.
@@ -290,10 +309,9 @@ const Job = struct {
     /// caller's format is another.
     fn bufferRow(job: *const Job, y: u32, scratch: ?[*]u8) void {
         const sys = job.rb.sys_base;
-        const bitmap = job.kept.capture.bitmap.?;
         const columns = job.box.right - job.box.left;
         const out = if (job.same) job.intoAt(y) else scratch.?;
-        const source = bitmap.pixels.? + @as(usize, y) * bitmap.pitch + @as(usize, job.box.left) * job.from_bytes;
+        const source = job.from_pixels.? + @as(usize, y) * job.from_pitch + @as(usize, job.box.left) * job.from_bytes;
         sys.CopyMem(source, out, @as(usize, columns) * job.from_bytes);
 
         const private = boards.privateOf(job.board);

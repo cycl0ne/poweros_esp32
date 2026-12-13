@@ -267,4 +267,10 @@ i32 ReadDisplayCapture(*rtg.RtgCapture capture, *const rtg.Surface into, ?[*]rtg
 i32 MoveDisplayCapture(*rtg.RtgCapture capture, i32 left, i32 top)
 /// Give a capture back. Null does nothing.
 void CloseDisplayCapture(?*rtg.RtgCapture capture)
+/// Two buffers of one board and one format exchange their memory and
+/// its shape in one step, each handle keeping the rest of what it is:
+/// a window's buffer given new memory of a new size. Every capture of
+/// either has all of its picture changed. RTGERR_IN_USE while the board
+/// shows either.
+i32 SwapBitMapMemory(*rtg.RtgBitMap bitmap, *rtg.RtgBitMap other)
 ##end

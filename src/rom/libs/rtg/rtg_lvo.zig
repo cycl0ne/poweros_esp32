@@ -111,6 +111,7 @@ const OpenDisplayCapture = @import("capture/opendisplaycapture.zig").OpenDisplay
 const ReadDisplayCapture = @import("capture/readdisplaycapture.zig").ReadDisplayCapture;
 const MoveDisplayCapture = @import("capture/movedisplaycapture.zig").MoveDisplayCapture;
 const CloseDisplayCapture = @import("capture/closedisplaycapture.zig").CloseDisplayCapture;
+const SwapBitMapMemory = @import("bitmap/swapbitmapmemory.zig").SwapBitMapMemory;
 
 /// rtg.library's two interfaces, as the SDK generates them: the programs'
 /// from sdk/fd/rtg_lib.fd, the drivers' from sdk/fd/rtgdriver_lib.fd.
@@ -243,6 +244,7 @@ const contract_files = [_][]const u8{
     @embedFile("capture/readdisplaycapture.zig"),
     @embedFile("capture/movedisplaycapture.zig"),
     @embedFile("capture/closedisplaycapture.zig"),
+    @embedFile("bitmap/swapbitmapmemory.zig"),
 };
 
 fn lvoAddRtgDriver(rb: *RtgBase, spec: *const rtg.RtgDriverSpec, seg_list: ?*anyopaque) callconv(.c) ?*rtg.RtgDriver {
@@ -458,6 +460,9 @@ fn lvoMoveDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, left: i32, top:
 fn lvoCloseDisplayCapture(rb: *RtgBase, capture: ?*rtg.RtgCapture) callconv(.c) void {
     return CloseDisplayCapture(rb, capture);
 }
+fn lvoSwapBitMapMemory(rb: *RtgBase, bitmap: *rtg.RtgBitMap, other: *rtg.RtgBitMap) callconv(.c) i32 {
+    return SwapBitMapMemory(rb, bitmap, other);
+}
 fn lvoSetBoardOverlay(rb: *RtgBase, board: *rtg.RtgBoard, image: ?*const rtg.Surface, hot_x: u32, hot_y: u32) callconv(.c) i32 {
     return SetBoardOverlay(rb, board, image, hot_x, hot_y);
 }
@@ -575,6 +580,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoReadDisplayCapture),
     vec(lvoMoveDisplayCapture),
     vec(lvoCloseDisplayCapture),
+    vec(lvoSwapBitMapMemory),
     // The drivers' interface.
     vec(lvoAddRtgDriver),
     vec(lvoRemRtgDriver),
@@ -613,7 +619,7 @@ test "the jump table: the ROM's slots, every LVO of both interfaces at its funct
     // No slot is kept free: the table is the standard vectors and the
     // two interfaces' calls.
     try testing.expectEqual(exec.libraries.standard_vectors + call_count, vectors.len);
-    try testing.expectEqual(@as(usize, 89), vectors.len);
+    try testing.expectEqual(@as(usize, 90), vectors.len);
     inline for (interfaces) |one| {
         inline for (@typeInfo(one.lvo).@"struct".decls) |d| {
             const index: usize = @intCast(@divExact(-@field(one.lvo, d.name), exec.slot_size) - 1);
