@@ -379,8 +379,10 @@ pub const DosBase = opaque {
         return libraries.call(self, LVO.ReplyPkt, Fn.ReplyPkt, .{ packet, res1, res2 });
     }
 
-    /// Ask for a packet sent with SendPkt to be aborted. Does nothing: wait
-    /// for the packet to come back all the same.
+    /// Ask for a packet sent with SendPkt to be aborted: the handler is sent
+    /// ACTION_ABORT (SINCE 1.32), and one that can answers the packet at once
+    /// - a console's waiting READ with -1 and ERROR_BREAK. Wait for the packet
+    /// to come back all the same.
     pub fn AbortPkt(self: *DosBase, port: *exec.MsgPort, packet: *dos.DosPacket) void {
         return libraries.call(self, LVO.AbortPkt, Fn.AbortPkt, .{ port, packet });
     }

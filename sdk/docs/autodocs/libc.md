@@ -594,8 +594,8 @@ one of them, EINVAL for a `mode` with other bits.
 The file is locked and examined, and its protection bits compared:
 R_OK wants reading allowed, W_OK writing, X_OK executing; a
 directory always allows X_OK. A file somebody has for itself alone
-(a stream opened by "w") cannot be examined: it is there, and is
-taken to allow everything.
+(opened by dos's MODE_NEWFILE) cannot be examined: it is there, and
+is taken to allow everything.
 
 **CONTEXT**
 
@@ -5988,14 +5988,20 @@ The stream. Null with errno EINVAL for a mode that is none of these,
 ENOMEM when there is no memory for the stream, and otherwise what
 dos's `Open` failed with: ENOENT for a file that is not there, EISDIR
 for a directory, EBUSY for a file another has for itself, ENODEV for
-a device nobody knows. With "x", EEXIST for a name that is there.
+a device nobody knows. With "w", EACCES for a file whose protection
+forbids writing it (and with "+" reading it). With "x", EEXIST for a
+name that is there.
 
 **BEHAVIOR**
 
 - "r": a file that is there, to be read from its start (dos's
   MODE_OLDFILE).
-- "w": a new file, or one that is there emptied, to be written
-  (MODE_NEWFILE).
+- "w": a new file, or one that is there emptied, to be written. On a
+  file system the file is opened shared (MODE_READWRITE) and cut to
+  nothing (`SetFileSize`), as `open` with O_CREAT and O_TRUNC does;
+  a console, NIL:, a pipe or another device that is no file system
+  is opened by MODE_NEWFILE, so that a console knows nobody reads
+  from it.
 - "a": a file that is there or a new one, to be written at its end:
   every write goes to the end the file has then, wherever the stream
   was moved to (MODE_READWRITE).
@@ -6030,9 +6036,12 @@ bytes written out. One opener's streams are one task's at a time.
 
 **NOTES**
 
-- A file opened by "w" is the stream's alone until it is closed:
-  opening it again, by any mode, fails with EBUSY. Files opened by
-  "r" and "a" are shared.
+- Every file a stream has open is shared, one opened by "w" too
+  (since 1.5; before, "w" had it for itself alone, and opening it
+  again failed with EBUSY): another stream or a descriptor can open
+  and read it while it is written, and finds there what has been
+  written out (`fflush`). Only a file another program has opened by
+  dos's MODE_NEWFILE is refused, with EBUSY.
 - Buffering is dos's: a stream to a console is written out at each
   line's end, any other when its buffer is full, at `fflush` and at
   `fclose`. `setvbuf` changes it.
@@ -16091,9 +16100,10 @@ standard error stream ("aborted" for SIGABRT) and the code 20. The
 
 A signal happens in two ways. The program raises it (`raise`,
 `abort`). And Ctrl-C at the console is SIGINT: exec's break signal,
-which the library looks at before a stream is read or written and
-when `nanosleep` waits. Nothing else sends one: there is no SIGSEGV from
-a bad pointer and no SIGFPE from a division by 0.
+which the library looks at before a stream is read or written, while
+a read waits at the console for a line (since 1.5), and when
+`nanosleep` waits. Nothing else sends one: there is no SIGSEGV from a
+bad pointer and no SIGFPE from a division by 0.
 
 A handler is called by the library where it looked, as any function
 is called: on the program's task and stack, between two of the
@@ -16116,9 +16126,12 @@ the library has its own six.
 
 **NOTES**
 
-A program that waits at the console for a line sees Ctrl-C when the
-line is there and it reads or writes again; one that computes
-without reading, writing or sleeping does not see it until it does.
+A program that waits at the console for a line sees Ctrl-C at once:
+the console gives the read back (dos.library 1.32, its AbortPkt), and
+when the program goes on - SIGINT handled or ignored - the read waits
+again, what was typed of the line kept. On an older dos the read
+waits for its line first. One that computes without reading, writing
+or sleeping does not see Ctrl-C until it does.
 
 C code without a program of its own - part of a library that opened
 libc.library for itself - has no default action, since there is no
@@ -16745,9 +16758,8 @@ examined.
 
 **BUGS**
 
-- A file a stream opened by "w" has for itself alone cannot be
-  locked by anyone else: EBUSY until the stream is closed. `fstat`
-  of `fileno` answers for it.
+- A file another program opened by dos's MODE_NEWFILE, which it has
+  for itself alone, cannot be locked: EBUSY until it is closed.
 - `lstat` never answers S_IFLNK. `readlink` tells a link, and
   `readdir` names one as DT_LNK.
 - Two hard links to one file answer two `st_ino`.

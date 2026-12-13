@@ -33,8 +33,8 @@ const _stat = @import("_stat.zig");
 /// The file is locked and examined, and its protection bits compared:
 /// R_OK wants reading allowed, W_OK writing, X_OK executing; a
 /// directory always allows X_OK. A file somebody has for itself alone
-/// (a stream opened by "w") cannot be examined: it is there, and is
-/// taken to allow everything.
+/// (opened by dos's MODE_NEWFILE) cannot be examined: it is there, and
+/// is taken to allow everything.
 ///
 /// CONTEXT:
 /// - Waits: yes: for the file's handler.

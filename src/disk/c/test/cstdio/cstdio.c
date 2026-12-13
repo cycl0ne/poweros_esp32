@@ -229,12 +229,21 @@ static void modes(void)
     errno = 0;
     CHECK(fopen(name, "") == NULL && errno == EINVAL);
 
-    /* A file being written is its writer's alone. */
+    /* A file being written can be read meanwhile (libc.library 1.5):
+     * what was written out is there. */
     file = fopen(name, "w");
     CHECK(file != NULL);
     if (file != NULL) {
-        errno = 0;
-        CHECK(fopen(name, "r") == NULL && errno == EBUSY);
+        FILE *reader;
+
+        CHECK(fputs("written", file) >= 0 && fflush(file) == 0);
+        reader = fopen(name, "r");
+        CHECK(reader != NULL);
+        if (reader != NULL) {
+            CHECK(fgets(buffer, sizeof buffer, reader) == buffer);
+            CHECK_TEXT(buffer, "written");
+            CHECK(fclose(reader) == 0);
+        }
         CHECK(fclose(file) == 0);
     }
 }

@@ -57,9 +57,8 @@ const _stat = @import("_stat.zig");
 ///   that is no process.
 ///
 /// BUGS:
-/// - A file a stream opened by "w" has for itself alone cannot be
-///   locked by anyone else: EBUSY until the stream is closed. `fstat`
-///   of `fileno` answers for it.
+/// - A file another program opened by dos's MODE_NEWFILE, which it has
+///   for itself alone, cannot be locked: EBUSY until it is closed.
 /// - `lstat` never answers S_IFLNK. `readlink` tells a link, and
 ///   `readdir` names one as DT_LNK.
 /// - Two hard links to one file answer two `st_ino`.
