@@ -2060,7 +2060,7 @@ pub fn pictures(h: *Held) ?seam.Pictures {
     return .{ .context = h, .vtable = &pictures_vtable };
 }
 
-const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn };
+const pictures_vtable = seam.Pictures.VTable{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt };
 
 /// The paths boxes are moved along, measured by vector.library: none
 /// where it cannot be opened.
@@ -2354,6 +2354,20 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
         dt.DisposeDTObject(object);
         return null;
     };
+}
+
+/// A picture's alpha at (`x`, `y`) of it shown `width` by `height`, in
+/// 64ths of a pixel: the pixel of its own there, as kept (since 1.61).
+fn pictureAlphaAt(context: *anyopaque, handle: *anyopaque, width: i32, height: i32, x: i32, y: i32) u8 {
+    _ = context;
+    const picture: *const Picture = @ptrCast(@alignCast(handle));
+    if (width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height) return 0;
+    if (picture.width == 0 or picture.height == 0) return 0;
+    const px: u32 = @intCast(@divFloor(@as(i64, x) * picture.width, width));
+    const py: u32 = @intCast(@divFloor(@as(i64, y) * picture.height, height));
+    const at = @as(usize, @min(py, picture.height - 1)) * picture.pitch + @as(usize, @min(px, picture.width - 1)) * 4;
+    // `bgra32`: its alpha the fourth byte.
+    return picture.pixels[at + 3];
 }
 
 fn closePicture(context: *anyopaque, handle: *anyopaque) void {

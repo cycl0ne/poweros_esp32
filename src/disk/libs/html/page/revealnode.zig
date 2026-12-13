@@ -38,6 +38,14 @@ const _page = @import("_page.zig");
 /// scrolled, then snapped as its `scroll-snap-type` says. The viewport
 /// is not scrolled: its place is in `to`, `HTMLSCROLLF_SMOOTH` where
 /// the root's `scroll-behavior` is `smooth`.
+/// Since 1.61 its box is taken where it is drawn, as Chrome 158's
+/// `scrollIntoView` takes it: through the transforms of the boxes it is
+/// in and its own - a `<foreignObject>`'s place in its `<svg>` among
+/// them -, the box round its corners, into each box that scrolls it as
+/// that lays out what it holds; once that is scrolled, what of it its
+/// scrollport shows is what the boxes outside it show. A
+/// foreignObject's own box, which cuts off what it holds, is one that
+/// scrolls it.
 ///
 /// CONTEXT:
 /// - Waits: no.

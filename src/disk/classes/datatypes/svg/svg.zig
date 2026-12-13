@@ -54,7 +54,11 @@
 //! not give (`PDTA_NaturalWidth`, `-Height`, `-Ratio`, read only), and
 //! draws it again at the size it shows it (`PDTA_ViewportWidth`,
 //! `-Height` at `OM_NEW`: the box its viewport, the root's `width` and
-//! `height` given way, `draw.intrinsicIn`); one made as a page's picture
+//! `height` given way, `draw.intrinsicIn`) - since 1.19 a root without
+//! a `viewBox` stretched to it from its `width` by its `height`, each a
+//! percentage of the box where it is one, the box's where it has none -
+//! a unit a pixel where one is 0 or less -, as Chrome 158 draws such a
+//! picture (`draw.synthesized`); one made as a page's picture
 //! (`PDTA_AsImage`) reads no file, only `data:` addresses. The root's
 //! `background-color` covers all of the picture, and a `viewBox` of no
 //! width or no height draws nothing. Since 1.12 such a picture's
@@ -78,8 +82,9 @@
 //! drawn by html.library 1.59 where it is there (the 64-bit machines'
 //! disks): read as XML (`HTMLA_XML`), its root `svg` made as large as
 //! the picture - its `width` and `height` 100%, a `viewBox` written where
-//! it has none, so the root fills it as the picture's own drawing would
-//! (`draw.pageView`) -, every `a`'s `href` taken away - a picture's
+//! it has none, with a `preserveAspectRatio` of none since 1.19, so the
+//! root fills it as the picture's own drawing would (`draw.pageView`) -,
+//! every `a`'s `href` taken away - a picture's
 //! links are text, as Chrome draws them -, laid out as a page of the
 //! picture's size - its `@media` asks that - and drawn onto the
 //! picture's pens, which keep what it draws over nothing clear (a page
@@ -96,9 +101,10 @@
 //! cannot be made, the file is drawn as before, a `foreignObject`
 //! drawing nothing. `requiredExtensions` asks for XHTML's and MathML's
 //! namespaces, which are had where html.library 1.59 opens
-//! (`Sources.DrawsForeign`). Such a file drawn at a wanted size
-//! (`PDTA_WantedWidth`) of another shape than its own is fitted as its
-//! `preserveAspectRatio` says, where the file drawn here is stretched.
+//! (`Sources.DrawsForeign`). Such a file with a `viewBox` drawn at a
+//! wanted size (`PDTA_WantedWidth`) of another shape than its own is
+//! fitted as its `preserveAspectRatio` says, where the file drawn here is
+//! stretched; one without is stretched as well (since 1.19).
 //!
 //! **.svgz** (since 1.2): a file packed with gzip is unpacked whole by
 //! compression.library first, into as much memory as gzip's trailer
@@ -164,8 +170,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 18,
-    .date = "11.12.2026",
+    .revision = 19,
+    .date = "12.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
@@ -413,7 +419,7 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     // One whose `foreignObject` holds something drawn by html.library,
     // at the size it is (since 1.18); else, or where it cannot be, here.
     const paged = if (page_text) |text|
-        by == 1 and !intrinsic.empty and drawPage(base, text, pens, width, height, draw.pageView(&doc, box != null), wanted.dark)
+        by == 1 and !intrinsic.empty and drawPage(base, text, pens, width, height, draw.pageView(&doc, box), wanted.dark)
     else
         false;
     if (!paged and !intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
@@ -451,7 +457,8 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
 /// `text`, an SVG file whose `foreignObject` holds something, drawn by
 /// html.library onto `pens`, `width` by `height`, as the file's picture
 /// (since 1.18): its root filling them, `view` its `viewBox` where it
-/// has none (`draw.pageView`), on a screen of a dark ground where
+/// has none (`draw.pageView`) - stretched to them, its
+/// `preserveAspectRatio` none (since 1.19) -, on a screen of a dark ground where
 /// `dark`. False where it is not - no html.library 1.59, no
 /// graphics.library 0.63, this task making `foreign.max_depth` pages
 /// already, no memory, no page -, the pens then clear.
@@ -511,6 +518,7 @@ const PageJob = struct {
             var room: [96]u8 = undefined;
             const box = foreign.viewBoxText(v.x, v.y, v.width, v.height, &room) orelse return false;
             if (!hb.SetHTMLAttribute(root, "viewBox", box.ptr)) return false;
+            if (!hb.SetHTMLAttribute(root, "preserveAspectRatio", "none")) return false;
         }
         if (!foreign.unlink(root, hb, setAttribute)) return false;
         // The standard's look, which a picture's style is written for; a

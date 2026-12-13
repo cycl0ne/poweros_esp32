@@ -18,6 +18,7 @@
 
 const std = @import("std");
 const css = @import("sdk").css;
+const vector = @import("sdk").vector;
 const tree = @import("../tree.zig");
 const flat = @import("../flat.zig");
 const memory_mod = @import("../memory.zig");
@@ -141,17 +142,33 @@ pub fn target(page: *Page, x: i32, y: i32, dx: i32, dy: i32) Error!?Target {
 /// start, less its `scroll-margin` and their `scroll-padding`, as its
 /// `scroll-snap-align` says where it says one, at most to their end -,
 /// and the viewport's place given back; none where it makes no box.
+///
+/// Since 1.61 as Chrome 158's `scrollIntoView` and focus scroll: its box
+/// where it is drawn - through the transforms of the boxes it is in and
+/// its own, a drawn `<foreignObject>`'s place in its `<svg>` among them,
+/// the box round its corners (`Page.nodeSeenBox`) -, taken into each box
+/// that scrolls it as that lays out what it holds - back through that
+/// box's transforms, the box round it again -, and once that box is
+/// scrolled, cut to its scrollport and put back where it is drawn, for
+/// the next (Blink's `PaintLayerScrollableArea::ScrollIntoView`): a
+/// foreignObject's own box, `overflow: hidden` as SVG's sheet has it, is
+/// one such box.
 pub fn reveal(page: *Page, node: *const Node) Error!?Target {
-    const r = page.nodeBox(node) orelse return null;
+    const r = page.nodeSeenBox(node) orelse return null;
     const style = styleOf(page, node);
     const margin: [4]i32 = if (style) |st| .{ px(st.ui.scroll_margin[0]), px(st.ui.scroll_margin[1]), px(st.ui.scroll_margin[2]), px(st.ui.scroll_margin[3]) } else .{ 0, 0, 0, 0 };
-    // Its box with its margin, where it is in the layout, less how far
-    // the boxes that scroll it inside the one at hand are scrolled.
-    var area = [4]i32{ r.x - margin[3], r.y - margin[0], r.width + margin[1] + margin[3], r.height + margin[0] + margin[2] };
+    // Its box with its margin, where it is drawn, as the boxes that
+    // scroll it inside the one at hand are scrolled now.
+    var drawn = [4]i32{ r.x - margin[3], r.y - margin[0], r.width + margin[1] + margin[3], r.height + margin[0] + margin[2] };
     var at: ?*const Node = outerScroller(page, node);
     var damage: ?page_mod.Rect = null;
     while (true) {
         const s = scrollerOf(page, at) orelse return null;
+        // Where it is as the scroller lays out what it holds: the page's
+        // layout less how far the boxes that scroll it inside the one at
+        // hand are scrolled.
+        const turn: ?vector.Projective = if (s.node) |n| (if (page.nodePlaced(n, false)) |p| p.turn else null) else null;
+        var area = if (turn) |t| boxThrough(t.invert() orelse return null, drawn) else drawn;
         var to = s.at;
         for (0..2) |axis| {
             if (s.most[axis] == 0) continue;
@@ -180,6 +197,10 @@ pub fn reveal(page: *Page, node: *const Node) Error!?Target {
             }
             area[0] -= to[0];
             area[1] -= to[1];
+            // What of it its scrollport shows, where that is drawn: what
+            // the boxes that scroll that show (since 1.61).
+            area = cut(area, .{ s.origin[0], s.origin[1], s.port[0], s.port[1] });
+            drawn = if (turn) |t| boxThrough(t, area) else area;
             at = outerScroller(page, n);
             continue;
         }
@@ -215,6 +236,46 @@ fn resnapOne(page: *Page, node: ?*const Node) Error!void {
         to[axis] = try snap(page, &s, axis, s.at[axis], s.at[axis], 0);
     }
     if (to[0] != s.at[0] or to[1] != s.at[1]) _ = try page.scrollNode(node, to[0], to[1]);
+}
+
+/// The box round a rectangle - x, y, width, height, in 64ths - put
+/// through `turn`, which works in pixels: round its corners - those in
+/// front of the eye; the rectangle itself where none is (since 1.61).
+fn boxThrough(turn: vector.Projective, r: [4]i32) [4]i32 {
+    var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
+    var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
+    for ([2]i32{ r[0], r[0] +| r[2] }) |x| for ([2]i32{ r[1], r[1] +| r[3] }) |y| {
+        const at = turn.apply(.{ .x = toPx(x), .y = toPx(y) }) orelse continue;
+        lo = .{ @min(lo[0], at.x), @min(lo[1], at.y) };
+        hi = .{ @max(hi[0], at.x), @max(hi[1], at.y) };
+    };
+    if (!(lo[0] <= hi[0]) or !(lo[1] <= hi[1])) return r;
+    const x0 = toUnits(lo[0]);
+    const y0 = toUnits(lo[1]);
+    return .{ x0, y0, toUnits(hi[0]) -| x0, toUnits(hi[1]) -| y0 };
+}
+
+/// What of a rectangle - x, y, width, height - is in `port`: where none
+/// is, nothing at the edge of `port` nearest it (since 1.61).
+fn cut(r: [4]i32, port: [4]i32) [4]i32 {
+    var out: [4]i32 = undefined;
+    for (0..2) |axis| {
+        const lo = std.math.clamp(r[axis], port[axis], port[axis] +| port[axis + 2]);
+        const hi = std.math.clamp(r[axis] +| r[axis + 2], port[axis], port[axis] +| port[axis + 2]);
+        out[axis] = lo;
+        out[axis + 2] = hi - lo;
+    }
+    return out;
+}
+
+/// 64ths in pixels.
+fn toPx(v: i32) f32 {
+    return @as(f32, @floatFromInt(v)) / seam.unit;
+}
+
+/// Pixels in 64ths, the nearest, held within 32 bits.
+fn toUnits(v: f32) i32 {
+    return seam.clampUnits(@round(@as(f64, v) * seam.unit));
 }
 
 fn join(a: page_mod.Rect, b: page_mod.Rect) page_mod.Rect {

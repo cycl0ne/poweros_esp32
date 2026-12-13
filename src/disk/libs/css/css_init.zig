@@ -296,8 +296,15 @@ pub const LIBRARY_VERSION = 1;
 /// stacks taken for each StyleAheadTagList call and their blocks of
 /// more than 4 KiB exec's own: with 8 workers a page keeps about what
 /// it does with one (+0.4-1.8 MB on q35, was +5-9 MB).
-pub const LIBRARY_REVISION = 31;
-const BUILD_DATE = "11.12.2026";
+/// 32: Blink's `text-align: -internal-center`, a header cell's, read in
+/// a user agent's sheet alone - not in an author's, a `style` attribute
+/// or `@supports` -: `center` where the parent's alignment is `start`,
+/// else the parent's, as Chrome 158 computes it. `text-align`'s
+/// `match-parent` and `justify-all` and `text-align-last`'s
+/// `match-parent` no longer read - a declaration of them is dropped -,
+/// as Chrome 158 reads neither (its `-webkit-match-parent` is).
+pub const LIBRARY_REVISION = 32;
+const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

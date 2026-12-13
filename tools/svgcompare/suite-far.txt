@@ -77,6 +77,11 @@ shapes/path/M-T-Q.svg
 shapes/path/invalid-transform.svg
 structure/svg/no-size.svg
 structure/svg/not-UTF-8-encoding.svg
+# A switch's first child an element of SVG's namespace SVG has no name
+# for (`<random>`): chosen, nothing drawn, as Chrome 158 chooses it
+# (svg.datatype 1.19; checked 2026-12-12: the file blank but its frame);
+# resvg passes it over and draws the green rect after it.
+structure/switch/non-SVG-child.svg
 structure/transform-origin/on-text-path.svg
 text/alignment-baseline/hanging-on-vertical.svg
 text/alignment-baseline/middle-on-textPath.svg

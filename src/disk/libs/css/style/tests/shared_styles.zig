@@ -210,7 +210,7 @@ const declarations = [_]struct { []const u8, []const []const u8 }{
     .{ "float", &.{ "left", "none" } },
     .{ "writing-mode", &.{ "vertical-rl", "horizontal-tb", "inherit" } },
     .{ "direction", &.{ "rtl", "ltr", "inherit" } },
-    .{ "text-align", &.{ "match-parent", "start", "end", "-webkit-center", "center", "inherit", "-webkit-left" } },
+    .{ "text-align", &.{ "-webkit-match-parent", "start", "end", "-webkit-center", "center", "inherit", "-webkit-left" } },
     .{ "zoom", &.{ "2", "1.5", "1" } },
     .{ "color-scheme", &.{ "dark", "light", "light dark", "normal" } },
     .{ "--a", &.{ "5px", "var(--b)", "inherit", "initial", "calc(var(--b) + 1px)", "1em" } },

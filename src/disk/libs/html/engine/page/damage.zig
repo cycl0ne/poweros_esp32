@@ -688,7 +688,35 @@ fn sameFilters(a_fx: *const fx.Store, a: [2]u32, b_fx: *const fx.Store, b: [2]u3
     const p = slice(fx.Filter, a_fx.filters.items(), a) orelse return false;
     const q = slice(fx.Filter, b_fx.filters.items(), b) orelse return false;
     if (p.len != q.len) return false;
-    for (p, q) |f, g| if (!std.meta.eql(f, g)) return false;
+    for (p, q) |f, g| {
+        var x = f;
+        var y = g;
+        // An SVG filter's primitives compared, and what they read.
+        if (f.kind == .url and g.kind == .url) {
+            if (!sameGraph(a_fx, f.graph, b_fx, g.graph)) return false;
+            x.graph = .{ 0, 0 };
+            y.graph = .{ 0, 0 };
+        }
+        if (!std.meta.eql(x, y)) return false;
+    }
+    return true;
+}
+
+fn sameGraph(a_fx: *const fx.Store, a: [2]u32, b_fx: *const fx.Store, b: [2]u32) bool {
+    const p = slice(fx.Primitive, a_fx.primitives.items(), a) orelse return false;
+    const q = slice(fx.Primitive, b_fx.primitives.items(), b) orelse return false;
+    if (p.len != q.len) return false;
+    for (p, q) |x, y| {
+        if (!std.mem.eql(u8, std.mem.asBytes(&x.p), std.mem.asBytes(&y.p))) return false;
+        for (x.tables, y.tables) |s, t| {
+            const sn = slice(f32, a_fx.numbers.items(), s) orelse return false;
+            const tn = slice(f32, b_fx.numbers.items(), t) orelse return false;
+            if (!std.mem.eql(f32, sn, tn)) return false;
+        }
+        const si = slice(i32, a_fx.inputs.items(), x.inputs) orelse return false;
+        const ti = slice(i32, b_fx.inputs.items(), y.inputs) orelse return false;
+        if (!std.mem.eql(i32, si, ti)) return false;
+    }
     return true;
 }
 

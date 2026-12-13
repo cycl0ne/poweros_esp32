@@ -189,7 +189,10 @@
 //! **Conditions** (since 1.7): an element with `requiredExtensions` -
 //! none is had - or with a `systemLanguage` that names none of the
 //! user's languages is not drawn; in a `switch` the first element whose
-//! conditions hold is. Since 1.18 XHTML's and MathML's namespaces are
+//! conditions hold is - since 1.19 as Chrome 158 chooses (`chooses`):
+//! the first element of SVG's whose conditions hold where it has them
+//! (`tested`), whatever it draws, a `title`, an empty `g` or a gradient
+//! as well as a shape. Since 1.18 XHTML's and MathML's namespaces are
 //! had, as Chrome has them, where a `foreignObject`'s content is drawn -
 //! html.library 1.59 there to draw it (`ext.DrawsForeign`) -, a list of
 //! nothing but those two (`extensionsNamed`); without it, none is, and a
@@ -1025,25 +1028,50 @@ pub fn natural(doc: *const Document) Natural {
 /// and `-Height`, since 1.10), as CSS Images 4 draws an SVG picture at
 /// its concrete size: the box its viewport, the root's own `width` and
 /// `height` given way. Its `viewBox` is fitted into it as its
-/// `preserveAspectRatio` says; without one, a root with both a width and
-/// a height is scaled from them as if they were its `viewBox`, as Gecko
-/// and Blink scale it; another is drawn a unit a pixel, its percentages
-/// of the box.
+/// `preserveAspectRatio` says. Without one it is drawn through the one
+/// Blink makes such a root (`synthesized`, since 1.19): its `width` by
+/// its `height` stretched to the box, whatever its
+/// `preserveAspectRatio` - a root of a width and a height of its own is
+/// stretched from them, each side apart, one of neither drawn a unit a
+/// pixel -, its percentages of that box. Until 1.19 one with both was
+/// fitted from them as its `preserveAspectRatio` says, and one with a
+/// side alone not scaled.
 pub fn intrinsicIn(doc: *const Document, width: f32, height: f32) Intrinsic {
     const given = viewBox(doc.get(0, .viewBox));
-    const n = natural(doc);
-    const box: ?vector.Rect = given orelse if (n.width != null and n.height != null)
-        vector.Rect{ .width = n.width.?, .height = n.height.? }
-    else
-        null;
-    const view: Matrix = if (box) |b| viewBoxMatrix(b, doc.get(0, .preserveAspectRatio) orelse "", width, height) else .{};
+    const made = synthesized(doc, width, height);
+    // One of no size Blink draws a unit a pixel.
+    const box = given orelse made orelse vector.Rect{ .width = width, .height = height };
+    const aspect = if (given != null) doc.get(0, .preserveAspectRatio) orelse "" else "none";
+    const view = viewBoxMatrix(box, aspect, width, height);
     return .{
         .width = width,
         .height = height,
         .view = transformed(doc, view, width, height),
-        .viewport = if (box) |b| .{ b.width, b.height } else .{ width, height },
+        .viewport = .{ box.width, box.height },
         .empty = zeroViewBox(doc.get(0, .viewBox)),
     };
+}
+
+/// The `viewBox` Blink makes the root of an SVG picture without one, the
+/// picture drawn into a box `width` by `height` (since 1.19; its
+/// `SVGSVGElement::CurrentViewBoxRect`): at 0 0, the root's `width` and
+/// `height` - a percentage of the box's side, the side itself where it
+/// has none. Drawn with a `preserveAspectRatio` of none: stretched to
+/// the box. Null where a side is 0 or less - a box of no size, which
+/// Blink draws through no matrix: a unit a pixel (Chrome 158, checked
+/// 2026-12-12).
+pub fn synthesized(doc: *const Document, width: f32, height: f32) ?vector.Rect {
+    const w = sideIn(doc.get(0, .width), .x, width, height);
+    const h = sideIn(doc.get(0, .height), .y, width, height);
+    if (!(w > 0) or !(h > 0)) return null;
+    return .{ .width = w, .height = h };
+}
+
+fn sideIn(text: ?[]const u8, axis: values.Axis, width: f32, height: f32) f32 {
+    const whole = if (axis == .x) width else height;
+    const l = values.length(text orelse return whole) orelse return whole;
+    const v = l.resolve(axis, .{ width, height });
+    return @max(v, 0);
 }
 
 /// The root's `transform` (SVG 2) applied after `view`, about its
@@ -1384,6 +1412,21 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             return false;
         }
 
+        /// Whether a `switch` chooses its child `node` where none before
+        /// it was, as Chrome 158 chooses one (since 1.19): an element of
+        /// SVG's - not text, nor one of another namespace - whose
+        /// conditions hold where it has them (`tested`); one without
+        /// them - a `title`, a gradient, a `clipPath`, a name SVG does
+        /// not have - whatever they say. What it draws is not asked: an
+        /// empty `g`, a `title`, one not shown is chosen, and the switch
+        /// draws nothing. Until 1.19 it was the first of those that
+        /// draw, a shape, a group, a `text` ..., whose conditions held.
+        fn chooses(p: *P, node: u32) bool {
+            const tag = p.doc.nodes[node].tag;
+            if (tag == .other or tag == .@"#text") return false;
+            return !tested(tag) or p.conditionsHold(node);
+        }
+
         /// The children of the frame at `base` drawn, and it ended. A
         /// mask's content is drawn the same way, in the frames above the
         /// one it is for.
@@ -1407,11 +1450,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 const top = &frames[depth];
                 child = if (top.use != none) none else p.doc.nodes[node].next;
                 const tag = p.doc.nodes[node].tag;
-                if (!p.conditionsHold(node)) continue;
                 if (top.choosing) {
-                    if (top.chosen or !drawable(tag)) continue;
+                    if (top.chosen or !p.chooses(node)) continue;
                     top.chosen = true;
-                }
+                } else if (!p.conditionsHold(node)) continue;
                 switch (tag) {
                     .g, .a, .@"switch", .svg, .symbol, .use => {
                         if (depth + 1 == max_depth) continue;
@@ -3970,12 +4012,14 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             var child = first;
             while (child != none) : (child = if (single) none else p.doc.nodes[child].next) {
                 // What is not drawn, its conditions failing, has no place
-                // (since 1.18); a `switch`'s is its first child that
-                // could be drawn and holds them, as `drawFrom` chooses it -
-                // one not shown too, which then has none.
-                if (!p.conditionsHold(child)) continue;
+                // (since 1.18); a `switch`'s is its child `drawFrom`
+                // chooses (`chooses`) - one not shown, or one that draws
+                // nothing, too, which then has none.
                 const child_tag = p.doc.nodes[child].tag;
-                const chosen = tag == .@"switch" and drawable(child_tag);
+                const chosen = tag == .@"switch";
+                if (chosen) {
+                    if (!p.chooses(child)) continue;
+                } else if (!p.conditionsHold(child)) continue;
                 const child_style = p.styleOf(child, inside, style);
                 if (!child_style.shown) {
                     if (chosen) break;
@@ -3984,7 +4028,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 var at = content.then(p.ownTransform(child, inside, inner));
                 var child_inner = inner;
                 if (child_tag == .symbol) {
-                    if (!single) continue;
+                    if (!single) {
+                        if (chosen) break;
+                        continue;
+                    }
                     const view = p.viewportOf(child, node, inner) orelse continue;
                     at = view.matrix(at);
                     child_inner = view.inner;
@@ -5144,6 +5191,18 @@ fn drawable(tag: Tag) bool {
     };
 }
 
+/// The elements whose conditional processing attributes Chrome 158 reads
+/// (its `SVGTests`): the graphics and the groups, `defs`, `symbol`,
+/// `foreignObject`, a `text`'s parts, `mask`, `pattern` and the
+/// animation elements. Another's - a gradient's, a `clipPath`'s, a
+/// `marker`'s, a `title`'s - are not read where a `switch` chooses.
+fn tested(tag: Tag) bool {
+    return switch (tag) {
+        .svg, .g, .a, .@"switch", .defs, .symbol, .use, .path, .rect, .circle, .ellipse, .line, .polyline, .polygon, .image, .text, .tspan, .textPath, .foreignObject, .mask, .pattern, .@"#animation" => true,
+        else => false,
+    };
+}
+
 /// XHTML's and MathML's namespaces: the extensions a `requiredExtensions`
 /// may ask for, as Chrome has them.
 pub const xhtml_namespace = "http://www.w3.org/1999/xhtml";
@@ -5165,17 +5224,13 @@ pub fn extensionsNamed(list: []const u8) bool {
 
 /// The `viewBox` a file's root is given where html.library draws it as a
 /// page (since 1.18; `svg.zig`), its root `width` and `height` made the
-/// page's: the box a root without one is scaled from, so the page is
-/// drawn as `intrinsic` - `boxed` false - or `intrinsicIn` would draw the
-/// file. Null where it has one, and where a root without one is drawn a
-/// unit a pixel.
-pub fn pageView(doc: *const Document, boxed: bool) ?vector.Rect {
-    if (doc.get(0, .viewBox) != null) return null;
-    if (boxed) {
-        const n = natural(doc);
-        if (n.width == null or n.height == null) return null;
-        return .{ .width = n.width.?, .height = n.height.? };
-    }
+/// page's, and its `preserveAspectRatio` none: the box a root without one
+/// is stretched from, so the page is drawn as `intrinsic` - `box` null -
+/// or `intrinsicIn` into `box` would draw the file (`synthesized`, since
+/// 1.19). Null where it has one, and where it is drawn a unit a pixel.
+pub fn pageView(doc: *const Document, box: ?[2]f32) ?vector.Rect {
+    if (viewBox(doc.get(0, .viewBox)) != null) return null;
+    if (box) |b| return synthesized(doc, b[0], b[1]);
     const own = intrinsic(doc);
     return .{ .width = own.width, .height = own.height };
 }

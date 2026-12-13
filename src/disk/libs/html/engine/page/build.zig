@@ -19,10 +19,10 @@
 //! and the cascade styles them all on its workers (`StyleAheadTagList`).
 //! The walk that makes boxes then hands each such element by its place
 //! and its kept declarations alone, not described again, and the cascade
-//! answers what it made. An element whose hints ask what it is in (a
-//! header cell's, `hints.asksParent`) other than they were made, an
-//! element not gathered - what an inline `<svg>` holds -, and what is in
-//! either are described and styled in the walk, as without. Where the
+//! answers what it made. An element not gathered - what an inline
+//! `<svg>` holds -, and what is in it, are described and styled in the
+//! walk, as without (until 1.61 so was a header cell whose hints asked
+//! what it is in, now none do). Where the
 //! cascade takes none, stops taking them or styles none ahead, the
 //! walk styles every element itself, the kept declarations not parsed
 //! again.
@@ -160,8 +160,7 @@ pub const ahead_pseudos: u32 = 1 << css.CSSPE_BEFORE | 1 << css.CSSPE_AFTER | 1 
     1 << css.CSSPE_BACKDROP | 1 << css.CSSPE_PLACEHOLDER | 1 << css.CSSPE_DETAILS_CONTENT | 1 << css.CSSPE_FILE_SELECTOR_BUTTON;
 
 /// What a walk that gathers kept of an element it handed the cascade
-/// (since 1.57): its declarations, parsed once - its hints made as in
-/// no element (`hints.asksParent`) - and given back with the builder;
+/// (since 1.57): its declarations, parsed once and given back with the builder;
 /// its flags as described, `ordered` among them. None (`ordered` not
 /// set) for an element passed over.
 pub const Kept = struct {
@@ -510,7 +509,7 @@ pub const Builder = struct {
         own: ?*css.Declarations = null,
         hinted: ?*css.Declarations = null,
         /// Styled in the walk though the page was styled ahead - not
-        /// gathered, its hints made again, or in one so -: what it holds
+        /// gathered, or in one so -: what it holds
         /// is styled in the walk too (since 1.57).
         loose: bool = false,
     };
@@ -525,8 +524,10 @@ pub const Builder = struct {
     /// attribute's declarations, and as hints HTML's presentational
     /// attributes or SVG's presentation attributes. `element` is the
     /// caller's: the cascade reads it again for the element's first line
-    /// while it is the one entered last.
+    /// while it is the one entered last. `parent`, the style of what it
+    /// is in, no hint asks since 1.61 (a header cell's did).
     pub fn styled(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, element: *css.Element, parent: ?*const css.Style) Error!Styled {
+        _ = parent;
         // Stopped where the program asked (`AbortLayout`): before each
         // element styled.
         if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
@@ -534,7 +535,7 @@ pub const Builder = struct {
         element.* = try b.describer.describe(node, place, marks);
         const own = b.ownOf(node);
         errdefer if (own) |d| s.vtable.disposeDeclarations(s.context, d);
-        const hinted = b.hintsOf(node, parent);
+        const hinted = b.hintsOf(node);
         errdefer if (hinted) |d| s.vtable.disposeDeclarations(s.context, d);
         element.style = own;
         element.hints = hinted;
@@ -551,13 +552,13 @@ pub const Builder = struct {
     }
 
     /// An element's hints as declarations: HTML's presentational
-    /// attributes - `parent` the style of what it is in, where it is
-    /// known -, MathML's or SVG's presentation attributes; null for none.
-    fn hintsOf(b: *Builder, node: *const Node, parent: ?*const css.Style) ?*css.Declarations {
+    /// attributes, MathML's or SVG's presentation attributes; null for
+    /// none.
+    fn hintsOf(b: *Builder, node: *const Node) ?*css.Declarations {
         const s = b.styler;
         if (node.space == tree.NS_HTML) {
             var h = hints_mod.Hints{};
-            hints_mod.of(node, &h, parent);
+            hints_mod.of(node, &h);
             if (h.count > 0) return s.vtable.parseHints(s.context, h.items());
         } else if (node.space == tree.NS_MATHML) {
             var h = hints_mod.Hints{};
@@ -579,8 +580,7 @@ pub const Builder = struct {
         const own = b.ownOf(node);
         var k = Kept{ .own = own };
         errdefer b.dropKept(k);
-        // Made as in no element: what it is in is not styled yet.
-        k.hinted = b.hintsOf(node, null);
+        k.hinted = b.hintsOf(node);
         element.style = k.own;
         element.hints = k.hinted;
         element.order = order;
@@ -659,22 +659,12 @@ pub const Builder = struct {
     /// it is `styled`): its declarations, not parsed again, and where
     /// the page was styled ahead, it alone handed by its place, as the
     /// cascade answers it - not where it is in one styled in the walk
-    /// (`loose`), nor where its hints ask what it is in otherwise than
-    /// they were made (`hints.asksParent`), which are made again (since
-    /// 1.57).
+    /// (`loose`) (since 1.57).
     pub fn styledKept(b: *Builder, node: *const Node, place: walk.Place, marks: ?[*]u32, order: u32, kept: ?*const Kept, loose: bool, element: *css.Element, parent: ?*const css.Style) Error!Styled {
         const k = kept orelse return b.styled(node, place, marks, element, parent);
         if (b.abort) |a| if (a.load(.monotonic)) return error.Aborted;
         const s = b.styler;
-        var hinted = k.hinted;
-        var made: ?*css.Declarations = null;
-        errdefer if (made) |d| s.vtable.disposeDeclarations(s.context, d);
-        var in_walk = loose or !b.ahead;
-        if (node.space == tree.NS_HTML and hints_mod.asksParent(node, parent)) {
-            made = b.hintsOf(node, parent);
-            hinted = made;
-            in_walk = true;
-        }
+        const in_walk = loose or !b.ahead;
         if (in_walk) {
             element.* = try b.describer.describe(node, place, marks);
         } else {
@@ -696,9 +686,9 @@ pub const Builder = struct {
             if (b.describer.motions) |ms| try ms.describe(b.memory, node, b.describer.time, element);
         }
         element.style = k.own;
-        element.hints = hinted;
+        element.hints = k.hinted;
         const style = s.vtable.style(s.context, b.cascade, element) orelse return error.OutOfMemory;
-        return .{ .style = style, .hinted = made, .loose = b.ahead and in_walk };
+        return .{ .style = style, .loose = b.ahead and in_walk };
     }
 
     /// The element's animations kept up as it is styled, and its
@@ -1625,8 +1615,9 @@ pub const Builder = struct {
     /// boxes in that by the walk that makes any element's
     /// (`foreignOf`); the file is written with it empty, and the svg's
     /// box draws the stretches of its graphics between them
-    /// (`Box.svg_items`). Without `into` - a restyle's - none is made:
-    /// null where it draws one, and the page is laid out again whole.
+    /// (`Box.svg_items`). Without `into` none is made: null where it
+    /// draws one. A restyle walks such an svg itself (`restyle.zig`,
+    /// since 1.61).
     pub fn inlineSvgOf(b: *Builder, node: *const Node, style: *const css.Style, marks: ?[*]u32, order: u32, into: ?*Box, depth: u32) Error!?*const pictures_mod.Picture {
         const s = b.styler;
         var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages);
@@ -1719,6 +1710,8 @@ pub const Builder = struct {
     /// `foreigns`, by the order they were met in.
     fn svgItemsOf(b: *Builder, items: []const inline_svg.Svg.Item, foreigns: []const *Box) Error![]const box_mod.SvgItem {
         const out = b.pool.alloc(box_mod.SvgItem, items.len) orelse return error.OutOfMemory;
+        // The filter primitives' styles, kept once for all the groups.
+        var kept_styles: []const box_mod.SvgAncestor = &.{};
         var n: usize = 0;
         for (items) |item| {
             out[n] = switch (item) {
@@ -1727,12 +1720,39 @@ pub const Builder = struct {
                     break :blk .{ .slice = (try p.find(address, null)) orelse continue };
                 },
                 .foreign => |k| if (k < foreigns.len) .{ .foreign = foreigns[k] } else continue,
-                .open => |st| .{ .open = st },
+                .open => |g| .{ .open = try b.svgGroupOf(g, if (g.foreign < foreigns.len) foreigns[g.foreign] else null, b.pictures, &kept_styles) },
                 .close => .close,
             };
             n += 1;
         }
         return out[0..n];
+    }
+
+    /// A group of an `<svg>`'s element (`SvgItem.open`, since 1.61) from
+    /// what its file's walk gave: its coverage a picture made from its
+    /// `data:` address by `pictures` - left out where none can be made -,
+    /// `fo` the box of its foreignObject, the filter primitives' styles
+    /// kept in the pool once for the svg (`kept`: empty at first, or the
+    /// list its items had, kept where it is the same).
+    pub fn svgGroupOf(b: *Builder, g: inline_svg.Svg.Group, fo: ?*Box, pictures: ?*pictures_mod.Pictures, kept: *[]const box_mod.SvgAncestor) Error!box_mod.SvgGroup {
+        if (!box_mod.sameStyled(kept.*, g.styled)) {
+            const room = b.pool.alloc(box_mod.SvgAncestor, g.styled.len) orelse return error.OutOfMemory;
+            @memcpy(room, g.styled);
+            kept.* = room;
+        }
+        var out = box_mod.SvgGroup{
+            .style = g.style,
+            .clips = g.clips,
+            .filter = g.filter,
+            .foreign_object = g.foreign_object,
+            .foreign = fo,
+            .depth = g.depth,
+            .styled = kept.*,
+        };
+        if (g.coverage) |address| {
+            if (pictures) |p| out.coverage = try p.find(address, null);
+        }
+        return out;
     }
 
     /// A `<foreignObject>` an `<svg>` draws (SVG 2's 13.4, since 1.59),
@@ -1778,8 +1798,10 @@ pub const Builder = struct {
         if (quotes_kept != null) try b.counters.contain(depth);
         var opened = Open{ .node = node, .style = own, .box = box, .into = box, .depth = depth, .quotes_kept = quotes_kept, .loose = st.loose };
         const above: ?*const Open = if (b.open.len > 0) &b.open.items()[b.open.len - 1] else null;
-        opened.selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style) orelse if (above) |a| a.selection else null;
-        opened.target_text = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style) orelse if (above) |a| a.target_text else null;
+        const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
+        const own_target = s.vtable.styleOver(s.context, b.cascade, .target_text, 0, style);
+        opened.selection = own_selection orelse if (above) |a| a.selection else null;
+        opened.target_text = own_target orelse if (above) |a| a.target_text else null;
         try b.firstsOf(&opened, box);
         // No `::first-letter` for an element of SVG's (Blink's
         // `Element::CanGeneratePseudoElement`).
@@ -1789,6 +1811,18 @@ pub const Builder = struct {
         const before = s.vtable.stylePseudo(s.context, b.cascade, .before);
         const before_line = if (before != null and opened.line != null) s.vtable.styleOver(s.context, b.cascade, .before, 0, opened.line.?) else null;
         opened.after = s.vtable.stylePseudo(s.context, b.cascade, .after);
+        // What its record says of it as `enter` says it of a block's: what
+        // a restyle asks again of it (since 1.61).
+        if (b.records) |records| if (records.get(node)) |r| {
+            r.pseudos = true;
+            r.before = before;
+            r.after = opened.after;
+            r.selection = own_selection;
+            r.target_text = own_target;
+            r.container = true;
+            r.own_firsts = opened.own_line;
+            r.line = opened.line != null;
+        };
         if (opened.after != null and opened.line != null) opened.after_line = s.vtable.styleOver(s.context, b.cascade, .after, 0, opened.line.?);
         try b.open.append(b.memory, opened);
         if (before) |pseudo| try b.generate(box, node, pseudo, before_line, .before, depth);
@@ -1845,7 +1879,7 @@ pub const Builder = struct {
     /// elements between (`chain`) draws, which Blink hands down from an
     /// SVG element to what it holds - in the colour, style and thickness
     /// of the innermost of them where it names none of its own.
-    fn foreignStyle(b: *Builder, style: *const css.Style, svg: *const css.Style, chain: []const box_mod.SvgAncestor) Error!*const css.Style {
+    pub fn foreignStyle(b: *Builder, style: *const css.Style, svg: *const css.Style, chain: []const box_mod.SvgAncestor) Error!*const css.Style {
         const own = b.pool.create(css.Style) orelse return error.OutOfMemory;
         own.* = style.*;
         const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
@@ -3039,8 +3073,14 @@ pub fn layerFlags(box: *Box, style: *const css.Style, root: bool, overflows: boo
         b.clip_path != null or b.mask_image != null or
         l.will_change.stacking or contained & (css.CSSCN_LAYOUT | css.CSSCN_PAINT) != 0;
     if (root or !overflows) return;
-    // Overflow is a block container's or an inline block's.
+    // Overflow is a block container's or an inline block's - not a
+    // table's rows', row groups' or columns', as Chrome 158 has it (CSS
+    // Overflow 3's 3; html.library 1.61).
     if (box.kind == .@"inline" or box.flags.replaced) return;
+    switch (box.part) {
+        .row, .row_group, .column, .column_group => return,
+        else => {},
+    }
     const o = box_mod.usedOverflow(b.overflow_x, b.overflow_y);
     box.flags.clips = o[0] != .visible or o[1] != .visible or contained & css.CSSCN_PAINT != 0;
     box.flags.scrolls = box_mod.scrollsAlong(o[0]) or box_mod.scrollsAlong(o[1]);

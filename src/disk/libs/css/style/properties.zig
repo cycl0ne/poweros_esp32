@@ -282,8 +282,10 @@ pub const table = [_]Property{
     long("background-clip", false, "border-box", "<bg-clip>#"),
 
     // Text (CSS Text 4) and its decorations (CSS Text Decoration 4).
-    long("text-align", true, "start", "start | end | left | right | center | justify | match-parent | justify-all | -webkit-left | -webkit-right | -webkit-center | -webkit-match-parent | -webkit-auto"),
-    long("text-align-last", true, "auto", "auto | start | end | left | right | center | justify | match-parent"),
+    // No `match-parent` nor `justify-all` (CSS Text 4's) for either: Chrome
+    // 158 takes neither - its `-webkit-match-parent` alone (since 1.32).
+    long("text-align", true, "start", "start | end | left | right | center | justify | -webkit-left | -webkit-right | -webkit-center | -webkit-match-parent | -webkit-auto | -internal-center"),
+    long("text-align-last", true, "auto", "auto | start | end | left | right | center | justify"),
     long("text-indent", true, "0", "<length-percentage> && hanging? && each-line?"),
     long("text-transform", true, "none", "none | math-auto | [ capitalize | uppercase | lowercase ] || full-width || full-size-kana"),
     long("letter-spacing", true, "normal", "normal | <length-percentage>"),
@@ -1218,7 +1220,25 @@ pub const Options = struct {
     /// takes a length, as SVG 2 reads a presentation attribute
     /// (`font-size="48"`): for presentational hints.
     unitless: bool = false,
+    /// A user agent's sheet's (since 1.32): a value with one of Blink's
+    /// `-internal-` keywords - a header cell's `text-align:
+    /// -internal-center` - is read only there, as Blink reads it only in
+    /// its own sheets; in any other, and in `@supports`, it is none.
+    user_agent: bool = false,
 };
+
+/// Whether a value holds one of Blink's `-internal-` keywords, which only
+/// a user agent's sheet may use (`Options.user_agent`).
+fn hasInternalKeyword(values: *const syntax.Values, range: syntax.Range) bool {
+    const items = values.items();
+    var i = range.start;
+    while (i < range.end) : (i += 1) {
+        if (items[i].kind != .ident) continue;
+        const name = values.string(items[i].value);
+        if (name.len > 10 and std.ascii.eqlIgnoreCase(name[0..10], "-internal-")) return true;
+    }
+    return false;
+}
 
 /// A declaration of the property `property` with the value `range` read
 /// into longhand declarations, added to `out`; false (and nothing added)
@@ -1248,6 +1268,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         return true;
     }
     if (std.mem.eql(u8, p.name, "all")) return false;
+    if (!options.user_agent and hasInternalKeyword(values, range)) return false;
     var matcher = grammar.Matcher{ .values = values, .store = store, .memory = memory, .lookup = grammars, .unitless = options.unitless };
     const start: u32 = @intCast(store.matches.len);
     if (!try matcher.matchAll(&p.grammar, range)) return false;

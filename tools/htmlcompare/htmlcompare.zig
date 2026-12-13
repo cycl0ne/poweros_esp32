@@ -3627,7 +3627,7 @@ fn drawList(base: *Raster, fonts: *Fonts, items: []const paint.Item, store: *con
                     made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
                     const made_path = module.Path.create(draw_memory) orelse break :filtered;
                     defer made_path.destroy();
-                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4);
+                    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(g.source[0]), @floatFromInt(g.source[1]));
                 }
                 // Blended: drawn onto what is under it, in its place.
                 if (g.group.blend != vector.BLEND_NORMAL) {
@@ -3696,7 +3696,7 @@ fn filterRaster(store: *const effects.Store, g: *const Group) void {
     made_canvas.setPens(g.raster.pens.ptr, g.raster.width * 4);
     const made_path = module.Path.create(draw_memory) orelse return;
     defer made_path.destroy();
-    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4);
+    effects.filterGroup(&direct, @ptrCast(made_canvas), @ptrCast(made_path), store, g.group, g.raster.pens.ptr, g.raster.width, g.raster.height, g.raster.width * 4, @floatFromInt(g.source[0]), @floatFromInt(g.source[1]));
 }
 
 /// The planes of the 3D rendering context whose first is `first` laid
@@ -3988,7 +3988,19 @@ const Context = struct {
     }
 
     fn pictureSeam(ctx: *Context) seam.Pictures {
-        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn } };
+        return .{ .context = ctx, .vtable = &.{ .open = openPicture, .close = closePicture, .openIn = openPictureIn, .alphaAt = pictureAlphaAt } };
+    }
+
+    /// A picture's alpha at (`x`, `y`) of it shown `width` by `height`,
+    /// in 64ths, as html.library's seam finds it.
+    fn pictureAlphaAt(_: *anyopaque, handle: *anyopaque, width: i32, height: i32, x: i32, y: i32) u8 {
+        const picture: *const pictures.Picture = @ptrCast(@alignCast(handle));
+        if (width <= 0 or height <= 0 or x < 0 or y < 0 or x >= width or y >= height) return 0;
+        if (picture.width == 0 or picture.height == 0) return 0;
+        const px: u32 = @intCast(@divFloor(@as(i64, x) * picture.width, width));
+        const py: u32 = @intCast(@divFloor(@as(i64, y) * picture.height, height));
+        const at = @as(usize, @min(py, picture.height - 1)) * picture.width + @min(px, picture.width - 1);
+        return picture.rgba[at * 4 + 3];
     }
 
     /// The paths boxes are moved along, measured by vector's module as
@@ -4079,7 +4091,7 @@ const Context = struct {
     /// `text`, an SVG file, drawn as svg.datatype 1.18 has html.library
     /// draw one whose `foreignObject` holds something: read as XML, its
     /// root `svg` made `width` by `height` - `view` its `viewBox` where it
-    /// has none -, its links taken off, laid out as a page of that size
+    /// has none, stretched to them -, its links taken off, laid out as a page of that size
     /// reading only `data:` addresses, in the standard's look, and drawn
     /// over nothing; R, G, B, A straight, or null where it is not.
     fn drawForeign(context: *anyopaque, into: std.mem.Allocator, text: []const u8, width: u32, height: u32, view: ?vector.Rect) ?[]u8 {
@@ -4094,6 +4106,8 @@ const Context = struct {
             var room: [96]u8 = undefined;
             const box = svgdraw.foreign.viewBoxText(v.x, v.y, v.width, v.height, &room) orelse return null;
             if (!html.dom.setAttribute(doc, root, "viewBox", box)) return null;
+            // Stretched to the page, as svg.datatype 1.19 has it.
+            if (!html.dom.setAttribute(doc, root, "preserveAspectRatio", "none")) return null;
         }
         if (!svgdraw.foreign.unlink(root, doc, unlinkOne)) return null;
         // What the page it is a picture of was reading, kept: the picture's
@@ -4650,6 +4664,9 @@ const MediaScript = struct {
             try html.page_media.setPaused(page, video, true);
             if (try html.page_cues.firstActive(page, video)) |t| try html.page_media.seek(page, video, t);
         } else if (s.paused) |node| {
+            // It played (`onplaying`): its time has marched on, its cues
+            // are shown (html.library 1.61).
+            try html.page_media.setPaused(page, node, false);
             try html.page_media.setPaused(page, node, true);
             if (s.seek) |t| try html.page_media.seek(page, node, t);
         }

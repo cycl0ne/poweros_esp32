@@ -1542,8 +1542,10 @@ test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Ch
         \\.c { text-align: -webkit-center }
         \\.l { text-align: -WEBKIT-LEFT }
         \\.r { text-align: -webkit-right }
-        \\.m { text-align: match-parent }
+        \\.m { text-align: -webkit-match-parent }
         \\.wm { text-align: -webkit-match-parent }
+        \\.no { text-align: right; text-align: match-parent; text-align-last: center; text-align-last: match-parent }
+        \\.no-all { text-align: center; text-align: justify-all }
         \\.auto { text-align: -webkit-auto }
         \\.flip { animation: flip 1s linear }
         \\@keyframes flip { from { text-align: left } to { text-align: -webkit-center } }
@@ -1558,6 +1560,8 @@ test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Ch
                 .{ .label = "c tbody", .name = "tbody" },
             } },
             .{ .label = "c table ruled", .name = "table", .classes = &.{"r"} },
+            .{ .label = "c no", .classes = &.{"no"} },
+            .{ .label = "c no all", .classes = &.{"no-all"} },
         } },
         .{ .label = "l", .classes = &.{"l"}, .rtl = true, .children = &.{
             .{ .label = "l match", .classes = &.{"wm"} },
@@ -1577,6 +1581,11 @@ test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Ch
         .{ .label = "c table", .text = "start" },
         .{ .label = "c tbody", .text = "start" },
         .{ .label = "c table ruled", .text = "start" },
+        // CSS Text 4's `match-parent` and `justify-all` not read, as
+        // Chrome 158 takes neither (1.32): the declarations before them
+        // stand.
+        .{ .label = "c no", .text = "right" },
+        .{ .label = "c no all", .text = "center" },
         .{ .label = "l", .text = "-webkit-left" },
         .{ .label = "l match", .text = "-webkit-left" },
         .{ .label = "r", .text = "-webkit-right" },
@@ -1593,6 +1602,7 @@ test "text-align's -webkit- values (1.26) as getComputedStyle answers them in Ch
         };
     }
     try testing.expectEqual(css.TextAlign.webkit_center, page.style("c child").text.text_align);
+    try testing.expectEqual(css.TextAlignLast.center, page.style("c no").text.text_align_last);
 
     // Discrete: the first value until half way, the second from there.
     const c = page.cascade;

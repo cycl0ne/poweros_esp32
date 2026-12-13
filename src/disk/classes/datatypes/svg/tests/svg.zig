@@ -215,7 +215,7 @@ test "a picture's natural size for CSS: its width and height, the ratio theirs o
     }
 }
 
-test "drawn into a box: its viewBox fitted, without one scaled from its width and height, else a unit a pixel" {
+test "drawn into a box: its viewBox fitted, without one stretched from its width and height, else a unit a pixel" {
     // The viewBox stretched under `none`; the root's own size given way.
     var b = try Built.of("<svg width='16' height='8' viewBox='0 0 16 8' preserveAspectRatio='none'/>");
     var size = drawing.intrinsicIn(&b.doc, 20, 20);
@@ -223,11 +223,45 @@ test "drawn into a box: its viewBox fitted, without one scaled from its width an
     try testing.expectEqual(vector.Point{ .x = 20, .y = 20 }, size.view.apply(.{ .x = 16, .y = 8 }));
     try testing.expectEqual([2]f32{ 16, 8 }, size.viewport);
     b.deinit();
-    // No viewBox: its width and height taken for one, fitted (meet).
+    // No viewBox: its width and height taken for one, stretched to the
+    // box each side apart, as Chrome draws such a picture (1.19).
     b = try Built.of("<svg width='10' height='10'/>");
     size = drawing.intrinsicIn(&b.doc, 40, 20);
-    try testing.expectEqual(vector.Point{ .x = 10, .y = 0 }, size.view.apply(.{}));
-    try testing.expectEqual(vector.Point{ .x = 30, .y = 20 }, size.view.apply(.{ .x = 10, .y = 10 }));
+    try testing.expectEqual(vector.Point{ .x = 0, .y = 0 }, size.view.apply(.{}));
+    try testing.expectEqual(vector.Point{ .x = 40, .y = 20 }, size.view.apply(.{ .x = 10, .y = 10 }));
+    try testing.expectEqual([2]f32{ 10, 10 }, size.viewport);
+    b.deinit();
+    // Its preserveAspectRatio not read without a viewBox.
+    b = try Built.of("<svg width='10' height='10' preserveAspectRatio='xMidYMid meet'/>");
+    size = drawing.intrinsicIn(&b.doc, 40, 20);
+    try testing.expectEqual(vector.Point{ .x = 40, .y = 20 }, size.view.apply(.{ .x = 10, .y = 10 }));
+    b.deinit();
+    // One side alone: the other the box's, a unit a pixel that way.
+    b = try Built.of("<svg width='100'/>");
+    size = drawing.intrinsicIn(&b.doc, 200, 150);
+    try testing.expectEqual(vector.Point{ .x = 200, .y = 150 }, size.view.apply(.{ .x = 100, .y = 150 }));
+    b.deinit();
+    // A percentage of the box; an em of 16 pixels.
+    b = try Built.of("<svg width='50%' height='5em'/>");
+    size = drawing.intrinsicIn(&b.doc, 200, 160);
+    try testing.expectEqual(vector.Point{ .x = 200, .y = 160 }, size.view.apply(.{ .x = 100, .y = 80 }));
+    b.deinit();
+    // A side of 0 or less: a unit a pixel, both ways (Chrome 158).
+    for ([_][]const u8{ "<svg width='0' height='50'/>", "<svg width='-10' height='50'/>" }) |text| {
+        b = try Built.of(text);
+        size = drawing.intrinsicIn(&b.doc, 100, 100);
+        try testing.expectEqual(vector.Point{ .x = 20, .y = 20 }, size.view.apply(.{ .x = 20, .y = 20 }));
+        try testing.expectEqual(@as(?vector.Rect, null), drawing.pageView(&b.doc, .{ 100, 100 }));
+        b.deinit();
+    }
+    // What a page draws it from (`pageView`): with a box the same, none
+    // with a viewBox, without a box its own size.
+    b = try Built.of("<svg width='10' height='20'/>");
+    try testing.expectEqual(@as(?vector.Rect, .{ .x = 0, .y = 0, .width = 10, .height = 20 }), drawing.pageView(&b.doc, null));
+    try testing.expectEqual(@as(?vector.Rect, .{ .x = 0, .y = 0, .width = 10, .height = 20 }), drawing.pageView(&b.doc, .{ 30, 40 }));
+    b.deinit();
+    b = try Built.of("<svg viewBox='0 0 4 4' width='10'/>");
+    try testing.expectEqual(@as(?vector.Rect, null), drawing.pageView(&b.doc, .{ 30, 40 }));
     b.deinit();
     // Neither: percentages of the box, a unit a pixel.
     b = try Built.of("<svg/>");
@@ -548,7 +582,7 @@ test "requiredExtensions: XHTML's and MathML's namespaces had where a foreignObj
     try rig.close();
 }
 
-test "a foreignObject is a switch's choice, drawing nothing, one not shown too; its box a group's, a switch's the child it chooses (1.18)" {
+test "a foreignObject is a switch's choice, drawing nothing, one not shown too, a title as well (1.19); its box a group's, a switch's the child it chooses (1.18)" {
     const rig = try Rig.open();
     var pens: [40 * 10]Pen = undefined;
     try rig.draw(
@@ -560,7 +594,7 @@ test "a foreignObject is a switch's choice, drawing nothing, one not shown too; 
     , 40, 10, &pens);
     try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 5]);
     try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 15]);
-    try testing.expectEqual(@as(Pen, 0xFF00FF00), pens[5 * 40 + 25]);
+    try testing.expectEqual(@as(Pen, 0), pens[5 * 40 + 25]);
     var tall: [40 * 20]Pen = undefined;
     // A group's box, which a clip in its units is of: a foreignObject's
     // place counts (0..40: the left half 0..20 shown); a switch's child
@@ -576,6 +610,73 @@ test "a foreignObject is a switch's choice, drawing nothing, one not shown too; 
     try testing.expectEqual(@as(Pen, 0xFF0000FF), tall[5 * 40 + 15]);
     try testing.expectEqual(@as(Pen, 0xFFFF0000), tall[15 * 40 + 25]);
     try testing.expectEqual(@as(Pen, 0), tall[15 * 40 + 35]);
+    try rig.close();
+}
+
+test "a switch chooses as Chrome 158: the first SVG child whose conditions hold, those of one that has them, whatever it draws (1.19)" {
+    const rig = try Rig.open();
+    // Each switch at its own place, 10 pixels wide: a green rect after
+    // the child tried, drawn where that is passed over.
+    const Case = struct { child: []const u8, chosen: bool };
+    const cases = [_]Case{
+        // Chosen, drawing nothing: no conditions of their own read.
+        .{ .child = "<linearGradient id='g'/>", .chosen = true },
+        .{ .child = "<linearGradient systemLanguage='xx'/>", .chosen = true },
+        .{ .child = "<clipPath requiredExtensions='http://example.com/x'/>", .chosen = true },
+        .{ .child = "<marker systemLanguage='xx'/>", .chosen = true },
+        .{ .child = "<title systemLanguage='xx'>t</title>", .chosen = true },
+        .{ .child = "<desc/>", .chosen = true },
+        .{ .child = "<metadata/>", .chosen = true },
+        .{ .child = "<style/>", .chosen = true },
+        .{ .child = "<filter systemLanguage='xx'/>", .chosen = true },
+        .{ .child = "<unknownThing systemLanguage='xx'/>", .chosen = true },
+        .{ .child = "<view systemLanguage='xx'/>", .chosen = true },
+        .{ .child = "<feFlood/>", .chosen = true },
+        .{ .child = "<stop/>", .chosen = true },
+        // Chosen, drawing nothing, their conditions holding.
+        .{ .child = "<defs/>", .chosen = true },
+        .{ .child = "<symbol/>", .chosen = true },
+        .{ .child = "<set attributeName='x' to='0'/>", .chosen = true },
+        .{ .child = "<animate attributeName='x' to='0'/>", .chosen = true },
+        .{ .child = "<mask/>", .chosen = true },
+        .{ .child = "<pattern/>", .chosen = true },
+        .{ .child = "<g/>", .chosen = true },
+        .{ .child = "<rect width='10' height='10' display='none'/>", .chosen = true },
+        .{ .child = "<rect width='10' height='10' visibility='hidden'/>", .chosen = true },
+        .{ .child = "<image/>", .chosen = true },
+        .{ .child = "<use/>", .chosen = true },
+        .{ .child = "<switch/>", .chosen = true },
+        .{ .child = "<foreignObject/>", .chosen = true },
+        .{ .child = "<foreignObject requiredExtensions=''/>", .chosen = false },
+        // Passed over: conditions read that fail; what is no SVG element.
+        .{ .child = "<animate attributeName='x' to='0' systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<set attributeName='x' to='0' requiredExtensions='http://example.com/x'/>", .chosen = false },
+        .{ .child = "<mask systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<pattern systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<defs systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<symbol systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<text systemLanguage='xx'/>", .chosen = false },
+        .{ .child = "<g requiredExtensions=''/>", .chosen = false },
+        .{ .child = "<svg systemLanguage=''/>", .chosen = false },
+        .{ .child = "<h:div xmlns:h='http://www.w3.org/1999/xhtml'/>", .chosen = false },
+        .{ .child = "<!-- a comment -->", .chosen = false },
+        .{ .child = "text", .chosen = false },
+    };
+    var pens: [10 * 10]Pen = undefined;
+    for (cases) |case| {
+        var file: [512]u8 = undefined;
+        const text = try std.fmt.bufPrint(&file, "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><switch>{s}<rect width='10' height='10' fill='#0f0'/></switch></svg>", .{case.child});
+        try rig.draw(text, 10, 10, &pens);
+        const drawn: Pen = if (case.chosen) 0 else 0xFF00FF00;
+        testing.expectEqual(drawn, pens[5 * 10 + 5]) catch |e| {
+            std.debug.print("switch child: {s}\n", .{case.child});
+            return e;
+        };
+    }
+    // systemLanguage of the reader's language holds; requiredFeatures is
+    // not read.
+    try rig.draw("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><switch><rect width='10' height='10' fill='#00f' systemLanguage='en' requiredFeatures='http://example.com/x'/><rect width='10' height='10' fill='#0f0'/></switch></svg>", 10, 10, &pens);
+    try testing.expectEqual(@as(Pen, 0xFF0000FF), pens[5 * 10 + 5]);
     try rig.close();
 }
 

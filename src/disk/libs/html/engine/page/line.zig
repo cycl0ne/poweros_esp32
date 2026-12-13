@@ -4115,12 +4115,16 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     if (!taken) {
         ln.height = 0;
         ln.baseline = 0;
+        ln.annotation_room = 0;
         for (frags) |*f| f.y = 0;
         return false;
     }
     var above: i32 = root.ascent;
     var below: i32 = root.descent;
     var edge_height: i32 = 0;
+    // The same without the ruby annotations (`Line.annotation_room`).
+    var plain_above = above;
+    var plain_below = below;
     for (frags) |f| {
         const v = c.verticalAt(f.item, first);
         if (f.kind == .out) continue;
@@ -4135,6 +4139,8 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
             }
             above = @max(above, reach[0] -| parent.shift);
             below = @max(below, reach[1] +| parent.shift);
+            plain_above = @max(plain_above, reach[0] -| parent.shift);
+            plain_below = @max(plain_below, reach[1] +| parent.shift);
             continue;
         }
         if (v.edge != .no) {
@@ -4143,8 +4149,12 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
         }
         above = @max(above, v.ascent -| v.shift);
         below = @max(below, v.descent +| v.shift);
+        if (f.kind == .atomic and items[f.item].box.flags.ruby_annotation) continue;
+        plain_above = @max(plain_above, v.ascent -| v.shift);
+        plain_below = @max(plain_below, v.descent +| v.shift);
     }
     ln.height = @max(above +| below, edge_height);
+    ln.annotation_room = @max(0, ln.height -| @max(plain_above +| plain_below, edge_height));
     if (edge_height > above +| below) {
         // A box at the top or bottom taller than the rest: the rest
         // keeps to the top.

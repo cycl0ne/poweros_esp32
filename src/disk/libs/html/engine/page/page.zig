@@ -178,6 +178,9 @@ pub const Page = struct {
     /// (`paint.layersOf`, `DrawPageTagList`'s layers): set as the list
     /// is made.
     layers: paint.Layers = .{},
+    /// What `paint.layersOf` reads the list with: here, not on the stack
+    /// of the program laying the page out (since 1.61).
+    layers_room: paint.LayersRoom = .{},
     /// Whether the last layout was finished: false before the first, and
     /// after one that ran out of memory, whose boxes are not to be asked.
     laid: bool = false,
@@ -1096,7 +1099,7 @@ pub const Page = struct {
         page.inkOfGroups();
         if (page.fx.backdrops) page.markIsolating();
         const was = page.layers;
-        page.layers = paint.layersOf(items, &page.fx, .{ page.width, page.height }, .{ viewport[2], viewport[3] });
+        page.layers = paint.layersOf(items, &page.fx, .{ page.width, page.height }, .{ viewport[2], viewport[3] }, &page.layers_room);
         after.* = .{};
         const known = damage_mod.ownGroups(items, &page.fx, viewport, boxes, after);
         // What is drawn over what is bound or moves changed: in the other
@@ -1256,7 +1259,7 @@ pub const Page = struct {
         if (page.fx.backdrops) page.markIsolating();
         page.markMoving();
         const v = page.viewportRect();
-        page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] });
+        page.layers = paint.layersOf(page.display.items(), &page.fx, .{ page.width, page.height }, .{ v[2], v[3] }, &page.layers_room);
         page.options.fonts.painted();
     }
 
@@ -1434,6 +1437,14 @@ pub const Page = struct {
                         local = if (held) .{ @max(local[0], b[0]), @max(local[1], b[1]), @min(local[2], b[2]), @min(local[3], b[3]) } else b;
                         held = true;
                     }
+                    // An SVG filter draws anywhere in its region - a
+                    // flood where the group holds nothing -, and nowhere
+                    // past it (since 1.61).
+                    const graph = fx_mod.graphSpan(&page.fx, g.*);
+                    if (graph) |b| {
+                        local = b;
+                        held = true;
+                    }
                     if (!held) {
                         g.ink = null;
                         under.loose = true;
@@ -1454,7 +1465,7 @@ pub const Page = struct {
                         g.ink = if (clears) null else .{ 0, 0, 0, 0 };
                         continue;
                     }
-                    const filtered = fx_mod.filterReach(&page.fx, g.*) +| 2;
+                    const filtered = (if (graph != null) 0 else fx_mod.filterReach(&page.fx, g.*)) +| 2;
                     local = .{ local[0] -| filtered, local[1] -| filtered, local[2] +| filtered, local[3] +| filtered };
                     g.ink = if (clears) null else local;
                     // Where it lands, moved.
@@ -2102,6 +2113,9 @@ pub const Page = struct {
             // The root's element holds what no box does.
             if (h.node == null and u.box == root) h.node = elementOf(root);
             if (h.node != null) {
+                // A foreignObject's content under its svg's graphics, or
+                // cut off by a clip around it: the svg's (since 1.61).
+                if (u.box.foreign != null and page.foreignHidden(u, links[u.chain[0]..][0..u.chain[1]], x, y)) continue;
                 found = h;
                 break;
             }
@@ -2180,6 +2194,22 @@ pub const Page = struct {
         return f.found;
     }
 
+    /// Where `node` is on the page as `nodeBox` has it - as it is laid
+    /// out -, and what places that where it is drawn (`Placed.turn`): the
+    /// transforms of the boxes it is in and its own, as `nodeSeenBox`
+    /// takes them; with `svg_only`, only the places of the drawn
+    /// `<foreignObject>`s it is in or is - their `<svg>`s' `viewBox`es,
+    /// the transforms of the SVG elements between -, which Chrome 158
+    /// maps a view timeline's subject through where it leaves CSS
+    /// transforms out (since 1.61). Null where it makes no box.
+    pub fn nodePlaced(page: *const Page, node: *const Node, svg_only: bool) ?Placed {
+        if (!page.laid) return null;
+        const root = page.root orelse return null;
+        var f = Finder{ .node = node, .layout = @constCast(&page.layout), .br = tree.isHtml(node, .br), .placer = page.placer(), .laid = true, .svg_only = svg_only };
+        f.visit(root, root.x, root.y);
+        return .{ .box = f.found orelse return null, .turn = f.found_turn };
+    }
+
     /// What places the page's boxes' transforms as its painter does.
     fn placer(page: *const Page) paint.Placer {
         const v = page.viewport orelse [2]u32{ 0, 0 };
@@ -2189,6 +2219,79 @@ pub const Page = struct {
             .viewport_width = @as(i32, @intCast(@min(v[0], 1 << 20))) * seam.unit,
             .viewport_height = @as(i32, @intCast(@min(v[1], 1 << 20))) * seam.unit,
         };
+    }
+
+    /// Whether what a drawn `<foreignObject>`'s unit `u` - within
+    /// `links` - holds at the page's (`x`, `y`) is hidden from the
+    /// pointer by its svg, as Chrome 158 finds it in SVG's order: under
+    /// a graphic the svg draws after it (`Box.svg_items`) - one of a
+    /// slice drawn there, by its picture's alpha -, or past the clip of
+    /// an element around it the page draws (`SvgGroup.clips`). The point
+    /// is taken through the links but the foreignObject's own transform
+    /// to where the svg is laid out (since 1.61).
+    fn foreignHidden(page: *Page, u: paint.Unit, links: []const paint.Link, x: i32, y: i32) bool {
+        const fo = u.box;
+        const f = fo.foreign orelse return false;
+        const svg = f.svg;
+        var px = x;
+        var py = y;
+        for (links) |link| switch (link.kind) {
+            .scroll => if (link.box.scroll) |s| {
+                px +|= s.x;
+                py +|= s.y;
+            },
+            .fixed => {
+                px -|= page.view[0];
+                py -|= page.view[1];
+            },
+            .sticky => {
+                const d = position.stickyOffset(link.box, page.viewportRect());
+                px -= d[0];
+                py -= d[1];
+            },
+            .transform => if (link.box != fo) {
+                const back = page.unturned(link, px, py) orelse return false;
+                px = back[0];
+                py = back[1];
+            },
+            else => {},
+        };
+        // The svg's content box: where the foreignObject's unit is, less
+        // its place in the svg and what its matrix moves it alone by.
+        const m = f.matrix;
+        const moves = m.a == 1 and m.b == 0 and m.c == 0 and m.d == 1;
+        const sx = u.x -| fo.x -| (if (moves) seam.clampUnits(@round(@as(f64, m.e) * seam.unit)) else 0);
+        const sy = u.y -| fo.y -| (if (moves) seam.clampUnits(@round(@as(f64, m.f) * seam.unit)) else 0);
+        const lx = px -| (sx +| svg.border[box_mod.left] +| svg.padding[box_mod.left]);
+        const ly = py -| (sy +| svg.border[box_mod.top] +| svg.padding[box_mod.top]);
+        const w = svg.contentWidth();
+        const h = svg.contentHeight();
+        // The groups open before it - whether each cuts the point off,
+        // as far as they are followed -, and the slices after it.
+        var open: [64]bool = undefined;
+        var depth: usize = 0;
+        var after = false;
+        for (svg.svg_items) |item| switch (item) {
+            .open => |g| if (!after) {
+                var cuts = false;
+                if (g.clips) if (g.coverage) |cover| {
+                    cuts = page.pictures.alphaAt(cover, w, h, lx, ly) == 0;
+                };
+                if (depth < open.len) open[depth] = cuts;
+                depth += 1;
+            },
+            .close => if (!after and depth > 0) {
+                depth -= 1;
+            },
+            .foreign => |one| if (one == fo) {
+                for (open[0..@min(depth, open.len)]) |cuts| if (cuts) return true;
+                after = true;
+            },
+            .slice => |shown| if (after and !svg.flags.hidden) {
+                if (page.pictures.alphaAt(shown, w, h, lx, ly) > 0) return true;
+            },
+        };
+        return false;
     }
 
     /// Where a point - (`x`, `y`) where the group of a `transform` link
@@ -2228,6 +2331,15 @@ pub const Page = struct {
         const points = page.fx.points.items()[c.points[0]..][0..c.points[1]];
         return inPolygon(points, toPx(x -| link.area.x), toPx(y -| link.area.y), c.evenodd);
     }
+};
+
+/// Where a node's box is laid out, and from there to where it is drawn
+/// (`Page.nodePlaced`, since 1.61): `turn` from the page as it is laid
+/// out to the page as it is drawn, in pixels - the transforms of the
+/// boxes it is in, and its own, as one -; null for none.
+pub const Placed = struct {
+    box: Rect,
+    turn: ?vector.Projective,
 };
 
 /// A rectangle on the page, in 64ths.
@@ -2548,10 +2660,27 @@ const Finder = struct {
     /// what is in them is laid out to where it is drawn, in pixels; none
     /// for none (since 1.59).
     turn: ?vector.Projective = null,
+    /// The node's rectangles kept as they are laid out, `turn` taken
+    /// where the first of them is found (`found_turn`, `Page.nodePlaced`);
+    /// with `svg_only`, only drawn `<foreignObject>`s' places in `turn`
+    /// (since 1.61).
+    laid: bool = false,
+    svg_only: bool = false,
+    found_turn: ?vector.Projective = null,
+    turn_found: bool = false,
 
     fn add(f: *Finder, r: Rect) void {
+        f.takeTurn();
         const shown = f.seen(r);
         f.found = if (f.found) |g| join(g, shown) else shown;
+    }
+
+    /// The transforms the first of the node's rectangles is in, kept
+    /// (`found_turn`).
+    fn takeTurn(f: *Finder) void {
+        if (f.turn_found) return;
+        f.found_turn = f.turn;
+        f.turn_found = true;
     }
 
     /// Where a rectangle laid out in the boxes the walk is in is drawn
@@ -2559,6 +2688,7 @@ const Finder = struct {
     /// front of the eye. Not in the frames of the walk's calls in calls,
     /// one for each box a box is in.
     noinline fn seen(f: *const Finder, r: Rect) Rect {
+        if (f.laid) return r;
         const t = f.turn orelse return r;
         var lo = [2]f32{ std.math.inf(f32), std.math.inf(f32) };
         var hi = [2]f32{ -std.math.inf(f32), -std.math.inf(f32) };
@@ -2583,6 +2713,7 @@ const Finder = struct {
     fn turnOf(f: *const Finder, box: *const Box, x: i32, y: i32) ?vector.Projective {
         const placer = f.placer orelse return null;
         if (box.kind == .@"inline" or !box.flags.stacking) return null;
+        if (f.svg_only and box.foreign == null) return null;
         const t: vector.Projective = if (box.foreign == null and paint.depthRole(box) != .none)
             (placer.depthOf(box, true) orelse return null).flat()
         else turn: {
@@ -2621,6 +2752,7 @@ const Finder = struct {
         defer f.turn = was;
         f.enterTurn(box, x, y);
         if (box.pseudo == .none and !box.flags.anonymous and box.node == f.node and (box.kind == .block or box.kind == .inline_block)) {
+            f.takeTurn();
             f.found = f.seen(.{ .x = x, .y = y, .width = box.width, .height = box.height });
             f.done = true;
             f.abs = box.out.absolutely();

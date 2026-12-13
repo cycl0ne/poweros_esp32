@@ -745,6 +745,22 @@ pub const Foreign = struct {
     /// first; not the outer svg's content box, which its box's style
     /// cuts off. Set as it is laid out, in the layout's pool.
     clips: []const SvgClip = &.{},
+    /// The styles its box was given as the page was styled again
+    /// (`restyle.zig`, since 1.61), and what each was made of: given
+    /// again where its element, its svg and `chain` are styled as they
+    /// were for one, a pointer going back and forth over it not making
+    /// one each time. In the builder's pool.
+    made: [2]ForeignMade = .{ .{}, .{} },
+};
+
+/// A drawn `<foreignObject>`'s box's style (`Foreign.made`) and what it
+/// was made of: its element's own style, its svg's, the SVG elements
+/// between as they were styled (since 1.61).
+pub const ForeignMade = struct {
+    style: ?*const css.Style = null,
+    own: ?*const css.Style = null,
+    svg: ?*const css.Style = null,
+    chain: []const SvgAncestor = &.{},
 };
 
 /// An SVG element a `<foreignObject>` is in, as it was styled.
@@ -775,12 +791,62 @@ pub const SvgItem = union(enum) {
     /// A drawn `<foreignObject>`'s box, one of the svg's children.
     foreign: *Box,
     /// An SVG element that holds a foreignObject, and is less opaque,
-    /// blended (`mix-blend-mode`) or isolated: what follows up to its
-    /// `close` drawn as one group with those, as a box's is; the
-    /// element's own style. The slices have none of those three for it.
-    open: *const css.Style,
+    /// blended (`mix-blend-mode`) or isolated, or clipped, masked or
+    /// filtered as the page draws it - or such a foreignObject (since
+    /// 1.61): what follows up to its `close` drawn as one group with
+    /// those, as a box's is (`SvgGroup`). The slices have none of them
+    /// for it.
+    open: SvgGroup,
     close,
 };
+
+/// An SVG element's group effects the page draws around what it draws
+/// of it (`SvgItem.open`; `inline_svg.Svg.Group`).
+pub const SvgGroup = struct {
+    /// The element's own style.
+    style: *const css.Style,
+    /// What of it shows where it clips or masks, or its filter's region
+    /// cuts it: a picture drawn as the svg's is, its alpha the mask of
+    /// the group. Null for none.
+    coverage: ?*const pictures.Picture = null,
+    /// The coverage is its clip alone: what the pointer finds in what it
+    /// draws is cut by it too.
+    clips: bool = false,
+    /// Its `filter` list is run by the page, a `<filter>` as its
+    /// primitives (`svg_filter`).
+    filter: bool = false,
+    /// A foreignObject's own: its box draws its opacity, blending and
+    /// isolation, and its filter functions.
+    foreign_object: bool = false,
+    /// A foreignObject's box it is or holds, and the element's place
+    /// among the SVG elements that one is in (`Foreign.chain`): where
+    /// its user space is (`svg_space.userSpace`). Null: none made.
+    foreign: ?*Box = null,
+    depth: u32 = 0,
+    /// The filter primitives walked, as they were styled. In the
+    /// builder's pool.
+    styled: []const SvgAncestor = &.{},
+};
+
+/// The filter primitives' styles the groups of an svg's items keep
+/// (`SvgGroup.styled`, one list for them all); empty for none.
+pub fn styledOf(items: []const SvgItem) []const SvgAncestor {
+    for (items) |item| switch (item) {
+        .open => |g| return g.styled,
+        else => {},
+    };
+    return &.{};
+}
+
+/// Whether two lists of styled elements name the same elements styled
+/// the same.
+pub fn sameStyled(a: []const SvgAncestor, b: []const SvgAncestor) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x.node != y.node or x.style != y.style) return false;
+    }
+    return true;
+}
 
 /// Where a fieldset's content is cut off below its rendered legend
 /// (`Flags.legend`), as Chrome 158 puts it in an anonymous box there:
@@ -1046,6 +1112,10 @@ pub const Line = struct {
     /// its right, and a mark `text-overflow` or `block-ellipsis` ends it
     /// with goes at its left.
     rtl: bool = false,
+    /// How much of its height its ruby annotations add, where they reach
+    /// past what else is on it: what Blink leaves out of a line box's
+    /// size, as a cue's step is measured (`cues.zig`). Since 1.61.
+    annotation_room: i32 = 0,
 };
 
 /// The zero width joiner a piece of text whose letters join the text

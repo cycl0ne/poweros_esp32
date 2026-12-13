@@ -6334,4 +6334,5 @@ test {
     _ = @import("tests/shared_styles.zig");
     _ = @import("tests/styled_ahead.zig");
     _ = @import("tests/cues.zig");
+    _ = @import("tests/internal_center.zig");
 }

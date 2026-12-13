@@ -196,6 +196,13 @@ html.library/TargetText
 	Where the page changed it is styled and laid out again, and `damage`
 	is the whole page.
 
+	Since 1.61 the point is taken into what was pressed as it is drawn,
+	as Chrome 158 takes it: back through the transforms of the boxes it
+	is in and its own - a `<foreignObject>`'s place in its `<svg>` among
+	them - where a range is set, a text field's caret placed, an image
+	button's point sent, and a press found in or out of a popover or a
+	dialog.
+
    CONTEXT
 	- Waits: as `LayoutPage` waits, where it lays the page out.
 	- Interrupts: no.
@@ -820,7 +827,15 @@ html.library/TargetText
 	off at its own box where its `overflow` says, at each nested
 	viewport that does, and at the svg's content box; the SVG groups
 	(`<g>`, a nested `<svg>`) around them less opaque, blended or
-	isolated laid down as one with them, as Chrome 158 draws them. And
+	isolated laid down as one with them, as Chrome 158 draws them.
+	Since 1.61 so are the `clip-path` and `mask` that name an SVG
+	element by `url()` - a foreignObject's own, a group's around one,
+	a group's basic shape too - and a `filter` that names a `<filter>`:
+	drawn on all the group holds at once, its graphics and the
+	foreignObjects' content, as Chrome 158 draws them - the clip and the
+	mask, and the filter's region, by the alpha of the svg drawn again
+	with that element alone flooded white, the filter run as its
+	primitives in the element's user space. And
 	a page whose root element is SVG's `<svg>` - an SVG file read with
 	`HTMLA_XML`, as svg.datatype 1.18 hands one over to draw its
 	`<foreignObject>`s - lays no canvas under the root's background:
@@ -868,11 +883,13 @@ html.library/TargetText
 	its own (since 1.59).
 
    BUGS
-	What a `<foreignObject>` holds is not cut by a `clip-path`, masked
-	by a `mask` nor filtered by a `filter` that name an SVG element by
-	`url()` - its own or those of the SVG elements it is in -, where
-	Chrome does all three; its own CSS filter functions and basic shape
-	do (since 1.59).
+	What a `<foreignObject>` holds is not filtered by a `<filter>` that
+	holds `feImage` or a lighting primitive, more than 16 primitives, or
+	takes its primitives from another by its `href` - its own or those
+	of the SVG elements it is in, a group's also where its
+	`primitiveUnits` are `objectBoundingBox` -, where Chrome filters it: the svg's
+	graphics alone are, as svg.datatype draws them (since 1.61; until
+	then no `clip-path`, `mask` nor `filter` by `url()` reached it).
 	What a transform scales up - an `<svg>`'s `viewBox` its
 	`<foreignObject>` is enlarged by, CSS's `scale()` - is drawn at its
 	own size and then scaled, its text softer than Chrome's, which
@@ -1539,6 +1556,10 @@ html.library/TargetText
 	in its `<svg>` and within what cuts it off there; the
 	foreignObject's own area, where it holds nothing, is the
 	foreignObject, and what an `<svg>` draws of its own the `<svg>`.
+	Since 1.61 what a foreignObject holds is found in SVG's order, as
+	Chrome 158 finds it: not where a graphic the svg draws after it is
+	over it - by that graphic's alpha there -, nor past a clip by `url()`
+	of an SVG element around it; the `<svg>` is found there.
 
    CONTEXT
 	- Waits: no.
@@ -1558,9 +1579,10 @@ html.library/TargetText
 	scrolled as far as it goes.
 
    BUGS
-	What an `<svg>` draws after a `<foreignObject>`, over it, does not
-	hide what the foreignObject holds from the pointer: a point there
-	finds that, where Chrome finds the graphic (since 1.59). What
+	Where an `<svg>`'s graphic is over what a `<foreignObject>` holds,
+	the point finds the `<svg>`, where Chrome finds the graphic's
+	element (since 1.61; until then it found what the foreignObject
+	holds). What
 	spills out of a foreignObject past an `<svg>` of `overflow:
 	visible` is found as far as it is drawn; Chrome finds it only
 	within the svg's box and its foreignObjects' own.
@@ -2937,6 +2959,14 @@ html.library/TargetText
 	scrolled, then snapped as its `scroll-snap-type` says. The viewport
 	is not scrolled: its place is in `to`, `HTMLSCROLLF_SMOOTH` where
 	the root's `scroll-behavior` is `smooth`.
+	Since 1.61 its box is taken where it is drawn, as Chrome 158's
+	`scrollIntoView` takes it: through the transforms of the boxes it is
+	in and its own - a `<foreignObject>`'s place in its `<svg>` among
+	them -, the box round its corners, into each box that scrolls it as
+	that lays out what it holds; once that is scrolled, what of it its
+	scrollport shows is what the boxes outside it show. A
+	foreignObject's own box, which cuts off what it holds, is one that
+	scrolls it.
 
    CONTEXT
 	- Waits: no.

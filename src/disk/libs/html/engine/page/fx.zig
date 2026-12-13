@@ -377,7 +377,9 @@ pub const ClipShape = struct {
 };
 
 /// A filter function of a group's (Filter Effects 1's §13): its lengths
-/// in pixels, its colour a pen.
+/// in pixels, its colour a pen. One of kind `url` is an SVG `<filter>`
+/// element's primitives (since html.library 1.61; `graph`), run over
+/// the group within `region`.
 pub const Filter = struct {
     kind: css.FilterKind,
     /// 1 for 100%; an angle in degrees.
@@ -386,7 +388,34 @@ pub const Filter = struct {
     dy: f32 = 0,
     deviation: f32 = 0,
     colour: Pen = 0,
+    /// A `url` one's primitives in the store's (`Store.primitives`):
+    /// where they start and how many; none for an address no filter is
+    /// found by, which is then run as none.
+    graph: [2]u32 = .{ 0, 0 },
+    /// A `url` one's filter region, from the group's corner, in pixels:
+    /// x, y, width, height. Nothing of the group shows outside it, and
+    /// what its primitives make - a flood's colour - shows anywhere in
+    /// it, whatever the group holds there.
+    region: [4]f32 = .{ 0, 0, 0, 0 },
 };
+
+/// A primitive of an SVG `<filter>` (`Filter.graph`, since html.library
+/// 1.61): vector.library's, its region from the group's corner in
+/// pixels, its inputs by their places in the graph; what it reads
+/// besides kept in the store - its transfers' tables and a kernel in
+/// `numbers`, a merge's inputs in `inputs` - where they start and how
+/// many, set into it as it is run (`runGraph`).
+pub const Primitive = struct {
+    p: vector.FilterPrimitive,
+    /// Each channel's table of a transfer; a convolution's kernel the
+    /// first.
+    tables: [4][2]u32 = @splat(.{ 0, 0 }),
+    inputs: [2]u32 = .{ 0, 0 },
+};
+
+/// The most primitives a graph runs (`Filter.graph`): they go to
+/// `FilterLayer` at once, from the stack.
+pub const most_primitives = 16;
 
 /// A background's gradient: copies of it, the first with its corner at
 /// (`x`, `y`) and the others every `step_x` across and `step_y` down -
@@ -524,6 +553,11 @@ pub const Store = struct {
     masks: List(MaskLayer) = .{},
     /// The places of boxes in 3D rendering contexts (`Group.space`).
     spaces: List(Space) = .{},
+    /// The primitives of SVG filters (`Filter.graph`), and what they
+    /// read besides (`Primitive`).
+    primitives: List(Primitive) = .{},
+    numbers: List(f32) = .{},
+    inputs: List(i32) = .{},
     /// Whether a group is blended with what is under it, or filters it:
     /// what is drawn under one must then be on pixels of the drawer's
     /// own.
@@ -540,6 +574,9 @@ pub const Store = struct {
         s.points.clear();
         s.masks.clear();
         s.spaces.clear();
+        s.primitives.clear();
+        s.numbers.clear();
+        s.inputs.clear();
         s.backdrops = false;
         s.blending = 0;
     }
@@ -551,6 +588,9 @@ pub const Store = struct {
         s.points.deinit(memory);
         s.masks.deinit(memory);
         s.spaces.deinit(memory);
+        s.primitives.deinit(memory);
+        s.numbers.deinit(memory);
+        s.inputs.deinit(memory);
     }
 
     /// A group's place in a 3D rendering context; null for none.
@@ -3532,25 +3572,67 @@ pub fn filterReach(store: *const Store, g: Group) i32 {
     return reachOf(store.filtersOf(g));
 }
 
-/// How far filter functions reach past what they are run on.
+/// How far filter functions reach past what they are run on: an SVG
+/// filter's across its region, any of whose pixels may be made from any
+/// other's.
 pub fn reachOf(list: []const Filter) i32 {
     var reach: f32 = 0;
     for (list) |f| {
         switch (f.kind) {
             .blur => reach += 3 * @max(f.deviation, 0),
             .drop_shadow => reach += @max(@abs(f.dx), @abs(f.dy)) + 3 * @max(f.deviation, 0),
+            .url => if (f.graph[1] > 0) {
+                reach += @max(@abs(f.region[2]), @abs(f.region[3]));
+            },
             else => {},
         }
     }
     return @intFromFloat(@min(@ceil(reach), 1 << 16));
 }
 
+/// How far an SVG filter's primitives (`Filter.graph`) may take what
+/// they read from where it was, in pixels, all of them one after
+/// another: a blur three deviations, an offset or a shadow's its move,
+/// a morphology its radius, a displacement half its scale, a kernel its
+/// order (since 1.61).
+pub fn graphReach(store: *const Store, f: Filter) f32 {
+    const list = rangeIn(Primitive, store.primitives.items(), f.graph) orelse return 0;
+    var reach: f32 = 0;
+    for (list) |one| {
+        const p = one.p;
+        reach += switch (p.kind) {
+            vector.FILTER_GAUSSIAN_BLUR => 3 * @max(p.as.blur.deviation_x, p.as.blur.deviation_y, 0),
+            vector.FILTER_DROP_SHADOW => @max(@abs(p.as.drop_shadow.dx), @abs(p.as.drop_shadow.dy)) + 3 * @max(p.as.drop_shadow.deviation_x, p.as.drop_shadow.deviation_y, 0),
+            vector.FILTER_OFFSET => @max(@abs(p.as.offset.dx), @abs(p.as.offset.dy)),
+            vector.FILTER_MORPHOLOGY => @max(p.as.morphology.radius_x, p.as.morphology.radius_y, 0),
+            vector.FILTER_DISPLACEMENT_MAP => @max(@abs(p.as.displacement.scale_x), @abs(p.as.displacement.scale_y)) / 2,
+            vector.FILTER_CONVOLVE => @floatFromInt(@max(p.as.convolve.order_x, p.as.convolve.order_y)),
+            else => 0,
+        };
+    }
+    return @min(reach, 1 << 16);
+}
+
+/// The part of a group an SVG filter of its list (`Filter.graph`) may
+/// draw in, from its corner: its regions joined; null where it has none.
+pub fn graphSpan(store: *const Store, g: Group) ?Span {
+    var out: ?Span = null;
+    for (store.filtersOf(g)) |f| {
+        if (f.kind != .url or f.graph[1] == 0) continue;
+        const b = outward(.{ f.region[0], f.region[1], f.region[2], f.region[3] });
+        out = if (out) |o| .{ @min(o[0], b[0]), @min(o[1], b[1]), @max(o[2], b[2]), @max(o[3], b[3]) } else b;
+    }
+    return out;
+}
+
 /// A group's filter run over its pixels - those of `canvas`, `pens`,
-/// `width` by `height`, `bytes_per_row` from one row to the next - in
-/// their place: each function as the filter primitive Filter Effects 1
-/// makes it, in the colours as written.
-pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32) void {
-    runFilters(vb, canvas, path, store.filtersOf(g), pens, width, height, bytes_per_row, null, null);
+/// `width` by `height`, `bytes_per_row` from one row to the next, their
+/// (0, 0) at (`sx`, `sy`) from the group's corner - in their place:
+/// each function as the filter primitive Filter Effects 1 makes it, in
+/// the colours as written; an SVG filter's primitives as they are, within
+/// its region (since html.library 1.61).
+pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, sx: f32, sy: f32) void {
+    runFilters(vb, canvas, path, store, store.filtersOf(g), pens, width, height, bytes_per_row, null, null, sx, sy);
 }
 
 /// A group's backdrop (`backdrop-filter`): `under` - a copy of what is
@@ -3563,7 +3645,7 @@ pub fn filterGroup(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, stor
 pub fn drawBackdrop(vb: anytype, under_canvas: *vector.Canvas, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, g: Group, under: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, ux: f32, uy: f32, sx: f32, sy: f32) void {
     const shape = g.shape orelse return;
     // Filtered where it lands, its lengths as the transform makes them.
-    runFilters(vb, under_canvas, path, store.backdropOf(g), under, width, height, bytes_per_row, null, g.matrix);
+    runFilters(vb, under_canvas, path, store, store.backdropOf(g), under, width, height, bytes_per_row, null, g.matrix, ux, uy);
     const to_canvas = vector.Matrix.translate(-sx, -sy);
     vb.ClearPath(path);
     addRound(vb, path, shape, 0, 0);
@@ -3666,8 +3748,10 @@ fn mirrored(v: i32, lo: i32, hi: i32) i32 {
 /// Filter functions run over `canvas`'s pens in their place - within
 /// `within` alone, where it is given.
 /// Their lengths - a blur's, a shadow's offset - taken through `m`'s
-/// scale and turn where it is given.
-fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, list: []const Filter, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, within: ?Round, m: ?vector.Matrix) void {
+/// scale and turn where it is given. An SVG filter's primitives
+/// (`Filter.graph`) run at once, their regions from the group's corner
+/// moved to the pens', whose (0, 0) is at (`sx`, `sy`) from it.
+fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, store: *const Store, list: []const Filter, pens: [*]const Pen, width: u32, height: u32, bytes_per_row: u32, within: ?Round, m: ?vector.Matrix, sx: f32, sy: f32) void {
     if (list.len == 0) return;
     const region = vector.Rect{ .x = 0, .y = 0, .width = @floatFromInt(width), .height = @floatFromInt(height) };
     var clipped = false;
@@ -3692,12 +3776,21 @@ fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, list: []c
     };
     _ = vb.FillPath(canvas, path, &vector.Matrix{}, &paint, vector.RULE_NONZERO);
     // A few at a time, each run on what the last left on the layer: the
-    // primitives are large, and a program's stack is not.
+    // primitives are large, and a program's stack is not. An SVG
+    // filter's on its own.
     var primitives: [filters_a_run]vector.FilterPrimitive = undefined;
     var tables: [filters_a_run][2]f32 = undefined;
     var start: usize = 0;
-    while (start < list.len) : (start += filters_a_run) {
-        const part = list[start..@min(list.len, start + filters_a_run)];
+    while (start < list.len) {
+        if (list[start].kind == .url) {
+            runGraph(vb, canvas, store, list[start], sx, sy, width, height);
+            start += 1;
+            continue;
+        }
+        var end = start;
+        while (end < list.len and end - start < filters_a_run and list[end].kind != .url) end += 1;
+        const part = list[start..end];
+        start = end;
         for (part, 0..) |f, i| {
             var through = f;
             if (m) |t| {
@@ -3713,6 +3806,62 @@ fn runFilters(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, list: []c
         }
         _ = vb.FilterLayer(canvas, &primitives, @intCast(part.len), &region);
     }
+}
+
+/// An SVG filter's primitives (`Filter.graph`) run at once over what
+/// the layer pushed on `canvas` holds - its (0, 0) at (`sx`, `sy`) from
+/// the group's corner -, what each reads besides set into it from the
+/// store; one with none run as none. Apart from `runFilters`, whose
+/// frame does not hold its copy of them.
+noinline fn runGraph(vb: anytype, canvas: *vector.Canvas, store: *const Store, f: Filter, sx: f32, sy: f32, width: u32, height: u32) void {
+    const all = store.primitives.items();
+    if (f.graph[1] == 0 or f.graph[1] > most_primitives or @as(u64, f.graph[0]) + f.graph[1] > all.len) return;
+    const numbers = store.numbers.items();
+    const inputs = store.inputs.items();
+    var run: [most_primitives]vector.FilterPrimitive = undefined;
+    for (all[f.graph[0]..][0..f.graph[1]], run[0..f.graph[1]]) |one, *p| {
+        p.* = one.p;
+        p.region.x -= sx;
+        p.region.y -= sy;
+        switch (p.kind) {
+            vector.FILTER_COMPONENT_TRANSFER => for (&p.as.transfer.functions, one.tables) |*fun, t| {
+                if (fun.kind != vector.TRANSFER_TABLE and fun.kind != vector.TRANSFER_DISCRETE) continue;
+                const table = rangeIn(f32, numbers, t) orelse {
+                    fun.* = .{};
+                    continue;
+                };
+                fun.table = table.ptr;
+                fun.table_count = @intCast(table.len);
+            },
+            vector.FILTER_CONVOLVE => {
+                const kernel = rangeIn(f32, numbers, one.tables[0]) orelse &.{};
+                p.as.convolve.kernel = if (kernel.len > 0) kernel.ptr else null;
+            },
+            vector.FILTER_MERGE => {
+                const list = rangeIn(i32, inputs, one.inputs) orelse &.{};
+                p.as.merge = .{ .inputs = if (list.len > 0) list.ptr else null, .count = @intCast(list.len) };
+            },
+            // Its noise where its user units are, moved with the pens.
+            vector.FILTER_TURBULENCE => {
+                p.as.turbulence.matrix.e -= sx;
+                p.as.turbulence.matrix.f -= sy;
+            },
+            else => {},
+        }
+    }
+    // Its region where the layer is: each result is as large.
+    const x0 = @max(f.region[0] - sx, 0);
+    const y0 = @max(f.region[1] - sy, 0);
+    const x1 = @min(f.region[0] + f.region[2] - sx, @as(f32, @floatFromInt(width)));
+    const y1 = @min(f.region[1] + f.region[3] - sy, @as(f32, @floatFromInt(height)));
+    const region = vector.Rect{ .x = x0, .y = y0, .width = @max(x1 - x0, 0), .height = @max(y1 - y0, 0) };
+    _ = vb.FilterLayer(canvas, &run, f.graph[1], &region);
+}
+
+/// The `range` - start and count - of `all`; null where it is not in it.
+fn rangeIn(comptime T: type, all: []const T, range: [2]u32) ?[]const T {
+    if (@as(u64, range[0]) + range[1] > all.len) return null;
+    return all[range[0]..][0..range[1]];
 }
 
 /// How many filter functions go to `FilterLayer` at once.

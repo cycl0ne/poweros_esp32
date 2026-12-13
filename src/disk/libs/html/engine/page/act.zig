@@ -208,13 +208,16 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
     }
     if (mem.eql(u8, t, "range")) {
         if (labelled) return .{};
-        const r = page.nodeBox(node) orelse return .{};
+        // The press where it is in the box's layout: through the
+        // transforms it is drawn with (since 1.61).
+        const at = laidAt(page, node, x, y) orelse return .{};
+        const r = at.box;
         // From its inline-start side, where its thumb starts: its left,
         // its right right to left (since 1.35); down a column (since
         // 1.32) its top, or its bottom where its inline-start side is
         // there.
         const column = columnOf(page, node);
-        const along: [2]i32 = if (column != null) .{ y - r.y, r.height } else .{ x - r.x, r.width };
+        const along: [2]i32 = if (column != null) .{ at.y - r.y, r.height } else .{ at.x - r.x, r.width };
         if (along[1] <= 0) return .{};
         var share = std.math.clamp(@as(f64, @floatFromInt(along[0])) / @as(f64, @floatFromInt(along[1])), 0, 1);
         const back = if (column) |c| c.start_down else rtlOf(page, node);
@@ -235,9 +238,11 @@ fn press(page: *Page, node: *const Node, x: i32, y: i32, labelled: bool) Error!P
     }
     if (mem.eql(u8, t, "submit") or mem.eql(u8, t, "reset") or mem.eql(u8, t, "button")) return pressButton(page, node, t, 0, 0);
     if (mem.eql(u8, t, "image")) {
-        const r = page.nodeBox(node);
-        const ix = if (r) |b| @divTrunc(x - b.x, seam.unit) else 0;
-        const iy = if (r) |b| @divTrunc(y - b.y, seam.unit) else 0;
+        // Where in it, through the transforms it is drawn with (since
+        // 1.61).
+        const at = laidAt(page, node, x, y);
+        const ix = if (at) |a| @divTrunc(a.x - a.box.x, seam.unit) else 0;
+        const iy = if (at) |a| @divTrunc(a.y - a.box.y, seam.unit) else 0;
         return pressButton(page, node, "submit", ix, iy);
     }
     if (isTextField(node)) {
@@ -1383,9 +1388,14 @@ fn valueOffset(value: []const u8, password: bool, shown: usize) usize {
     return i;
 }
 
-/// The place in what a field shows nearest (`x`, `y`): in the run of
-/// its text on the line the point is at, or the nearest line.
-fn offsetAt(page: *Page, field: *const Node, x: i32, y: i32) ?usize {
+/// The place in what a field shows nearest (`drawn_x`, `drawn_y`): in
+/// the run of its text on the line the point is at, or the nearest
+/// line - the point taken into the field's layout through the
+/// transforms it is drawn with (`laidAt`, since 1.61).
+fn offsetAt(page: *Page, field: *const Node, drawn_x: i32, drawn_y: i32) ?usize {
+    const point = laidAt(page, field, drawn_x, drawn_y) orelse return null;
+    const x = point.x;
+    const y = point.y;
     const fonts = page.layout.fonts;
     var best: ?usize = null;
     var best_distance: i32 = std.math.maxInt(i32);
@@ -1692,10 +1702,31 @@ fn pickedOption(select: *const Node, node: *const Node) ??*const Node {
 
 // --- dialogs and popovers -------------------------------------------------------------
 
-/// Whether (`x`, `y`) is in the border box of `node`.
+/// Whether (`x`, `y`) is in the border box of `node` as it is drawn
+/// (`laidAt`).
 fn within(page: *Page, node: *const Node, x: i32, y: i32) bool {
-    const r = page.nodeBox(node) orelse return false;
-    return x >= r.x and x < r.x + r.width and y >= r.y and y < r.y + r.height;
+    const at = laidAt(page, node, x, y) orelse return false;
+    const r = at.box;
+    return at.x >= r.x and at.x < r.x + r.width and at.y >= r.y and at.y < r.y + r.height;
+}
+
+/// A point of the page as it is drawn, taken into the layout of a box,
+/// and that box as laid out.
+const LaidAt = struct { box: page_mod.Rect, x: i32, y: i32 };
+
+/// Where the point (`x`, `y`) of the page as it is drawn - in 64ths, as
+/// a press is - is in the layout of `node`'s border box: back through
+/// the transforms of the boxes it is in and its own, a drawn
+/// `<foreignObject>`'s place in its `<svg>` among them, as Chrome 158
+/// takes a press into a box; with that box as laid out (`Page.nodeBox`).
+/// Null where it makes none, or its transform shows it edge on (since
+/// 1.61).
+fn laidAt(page: *Page, node: *const Node, x: i32, y: i32) ?LaidAt {
+    const placed = page.nodePlaced(node, false) orelse return null;
+    const turn = placed.turn orelse return .{ .box = placed.box, .x = x, .y = y };
+    const back = turn.invert() orelse return null;
+    const at = back.apply(.{ .x = @as(f32, @floatFromInt(x)) / seam.unit, .y = @as(f32, @floatFromInt(y)) / seam.unit }) orelse return null;
+    return .{ .box = placed.box, .x = seam.clampUnits(@round(@as(f64, at.x) * seam.unit)), .y = seam.clampUnits(@round(@as(f64, at.y) * seam.unit)) };
 }
 
 /// Whether a modal dialog leaves `node` inert: it is outside the one

@@ -620,6 +620,29 @@ pub fn giveBack(db: *DosBase, fh: *FileHandle, saved: Lent) void {
     fh.ahead = saved.ahead;
 }
 
+/// Takes a lent argument line out of a handle, read or not, with what
+/// UnGetC pushed back onto it. The handle is left with no buffer: the
+/// next read takes one of its own, which `giveBack` frees.
+///
+/// INPUTS:
+/// - `fh` - the handle.
+///
+/// RESULT:
+/// Whether it held a lent line.
+pub fn dropLent(fh: *FileHandle) bool {
+    if (!fh.lent) return false;
+    fh.buf = null;
+    fh.buf_size = 0;
+    fh.pos = 0;
+    fh.end = 0;
+    fh.state = .empty;
+    fh.unget_count = 0;
+    fh.unget_backed = 0;
+    fh.last = FileHandle.NO_CHAR;
+    fh.lent = false;
+    return true;
+}
+
 /// Close's part: writes the waiting bytes and frees dos's buffer, and
 /// BUF_ASYNC's request. A buffer the caller gave SetVBuf is left alone.
 ///

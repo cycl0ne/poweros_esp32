@@ -84,6 +84,9 @@ const columns_mod = @import("columns.zig");
 const media_mod = @import("media.zig");
 const cues_mod = @import("cues.zig");
 const controls = @import("controls.zig");
+const svg_space = @import("svg_space.zig");
+const svg_filter = @import("svg_filter.zig");
+const inline_svg = @import("inline_svg.zig");
 
 const Box = box_mod.Box;
 const Error = memory_mod.Error;
@@ -720,53 +723,77 @@ fn joinedReach(a: Reach, b: Reach) Reach {
 /// with it - is drawn over it: where that is more than the viewport's
 /// part holds, read again without them, so that the page is drawn in
 /// parts still.
-pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32) Layers {
+pub fn layersOf(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32, room: *LayersRoom) Layers {
     var scrolled = false;
-    const layers = layersWith(items, fx, size, port, true, &scrolled);
-    if (!layers.apart and scrolled) return layersWith(items, fx, size, port, false, &scrolled);
+    const layers = layersWith(items, fx, size, port, true, &scrolled, room);
+    if (!layers.apart and scrolled) return layersWith(items, fx, size, port, false, &scrolled, room);
     return layers;
 }
 
+/// What `layersOf` reads a list with, kept where its caller keeps it
+/// (`Page.layers_room`): some 10 KB, which a frame on the stack of the
+/// task that lays a page out - a program's - is not to hold (since
+/// 1.61). What one reading leaves in it the next does not read.
+pub const LayersRoom = struct {
+    /// The shifts open, as deep as they are kept (`Level`).
+    levels: [most_shifts + 1]Level = undefined,
+    /// The clips open: what each lets through at most.
+    clips: [most_shifts + 1]Reach = undefined,
+    /// The page's groups open around what comes, outside what is bound
+    /// (`OpenGroup`).
+    group_stack: [most_shifts]OpenGroup = undefined,
+    /// Where what is bound may be, at any scroll - a rectangle for each
+    /// box bound -; and what is drawn above it: what is drawn in the
+    /// shifts of a group that moves in a box that scrolls where it is in
+    /// them (`Movers.keep`).
+    bound: Rects = .{},
+    above: Rects = .{},
+    framed: Movers = .{},
+    /// The groups that move: where each may be.
+    moving: Movers = .{},
+};
+
+/// A group of the page's open around what comes as `layersOf` reads a
+/// list, outside what is bound: whether it does something to what it
+/// holds - a bare one (`fx.isBare`) is drawn as if it were none on a page
+/// drawn in parts, which blends nothing -, and whether it is drawn above
+/// what is bound, whole, and where it lands; whether it moves what it
+/// holds or draws it past itself (a transform, a filter).
+const OpenGroup = struct { doing: bool, above: bool, lands: Reach, spreads: bool = false };
+
 /// `layersOf`, the groups that move in boxes that scroll drawn apart
-/// with `in_scrolls`, and whether any is put in `scrolled`.
-fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32, in_scrolls: bool, scrolled: *bool) Layers {
+/// with `in_scrolls`, and whether any is put in `scrolled`; read with
+/// `room`.
+fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: [2]i32, in_scrolls: bool, scrolled: *bool, room: *LayersRoom) Layers {
     var layers: Layers = .{};
-    // The shifts open, as deep as they are kept (`Level`).
-    var levels: [most_shifts + 1]Level = undefined;
+    const levels = &room.levels;
     levels[0] = .{ .bound = false, .range = .{ 0, 0, 0, 0 } };
     var depth: usize = 0;
     var beyond: usize = 0;
-    // The clips open: what each lets through at most.
-    var clips: [most_shifts + 1]Reach = undefined;
+    const clips = &room.clips;
     clips[0] = null;
     var clip_depth: usize = 0;
     var clip_beyond: usize = 0;
-    // The page's groups open around what comes, outside what is bound:
-    // whether each does something to what it holds - a bare one
-    // (`fx.isBare`) is drawn as if it were none on a page drawn in parts,
-    // which blends nothing -, and whether it is drawn above what is
-    // bound, whole, and where it lands; whether it moves what it holds
-    // or draws it past itself (a transform, a filter). Of those that do
-    // something, how many are open in the page's part; how deep in one
-    // above.
-    const Open = struct { doing: bool, above: bool, lands: Reach, spreads: bool = false };
-    var group_stack: [most_shifts]Open = undefined;
+    // Of the groups open (`OpenGroup`) that do something, how many are
+    // open in the page's part; how deep in one above.
+    const Open = OpenGroup;
+    const group_stack = &room.group_stack;
     var group_depth: usize = 0;
     var group_beyond: usize = 0;
     var held: usize = 0;
     var above_depth: usize = 0;
     var above_from: usize = 0;
-    // Where what is bound may be, at any scroll - a rectangle for each
-    // box bound -; and what is drawn above it: what is drawn in the
-    // shifts of a group that moves in a box that scrolls where it is in
-    // them (`Movers.keep`).
-    var bound = Rects{};
-    var above = Rects{};
-    var framed = Movers{};
+    const bound = &room.bound;
+    const above = &room.above;
+    const framed = &room.framed;
+    bound.* = .{};
+    above.* = .{};
+    framed.* = .{};
     var first_bound = true;
-    // The groups that move: where each may be, and how deep in one the
-    // list is - what it holds goes with it, whole -, where it began.
-    var moving = Movers{};
+    // How deep in a group that moves the list is - what it holds goes
+    // with it, whole -, where it began.
+    const moving = &room.moving;
+    moving.* = .{};
     var moving_depth: usize = 0;
     var moving_from: usize = 0;
     var mover: Movers.Mover = undefined;
@@ -883,7 +910,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                     open.lands = landingOf(g, item, level.range, clips[clip_depth]);
                     const own = landingOf(g, item, .{ 0, 0, 0, 0 }, null);
                     open.above = bound.meets(open.lands) or above.meets(open.lands) or
-                        framed.meets(&levels, depth, beyond, open.lands, own) or moving.meets(&levels, depth, beyond, open.lands, own);
+                        framed.meets(levels, depth, beyond, open.lands, own) or moving.meets(levels, depth, beyond, open.lands, own);
                 }
                 // One that reads what is under it, drawn over what is
                 // bound: in the viewport's part, it would read that alone.
@@ -896,7 +923,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                 if (g.moving and !reads and !open.above and above_depth == 0 and held == 0 and (depth == 0 or in_scrolls) and beyond == 0 and layers.moving_count < Layers.most_moving) moves: {
                     const lands = landingOf(g, item, level.range, clips[clip_depth]) orelse break :moves;
                     const own = landingOf(g, item, .{ 0, 0, 0, 0 }, null);
-                    if (bound.meets(lands) or above.meets(lands) or framed.meets(&levels, depth, beyond, lands, own)) break :moves;
+                    if (bound.meets(lands) or above.meets(lands) or framed.meets(levels, depth, beyond, lands, own)) break :moves;
                     const ink = g.ink orelse break :moves;
                     const area = @as(u64, @intCast(ink[2] - ink[0])) * @as(u64, @intCast(ink[3] - ink[1]));
                     if (moving_pixels + area > Layers.most_moving_pixels) break :moves;
@@ -905,7 +932,7 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                     group_depth += 1;
                     moving_depth = 1;
                     moving_from = index;
-                    mover = Movers.Mover.of(lands, own, &levels, depth);
+                    mover = Movers.Mover.of(lands, own, levels, depth);
                     if (depth > 0) scrolled.* = true;
                     continue;
                 }
@@ -957,8 +984,8 @@ fn layersWith(items: []const Item, fx: *const fx_mod.Store, size: [2]i32, port: 
                 // Drawn after what is bound or moves and where it, or
                 // what is drawn over it, may be: over it too.
                 const own = inkOf(item);
-                if (bound.meets(reach) or above.meets(reach) or framed.meets(&levels, depth, beyond, reach, own) or moving.meets(&levels, depth, beyond, reach, own)) {
-                    if (!framed.keep(&moving, &levels, depth, beyond, reach, own)) {
+                if (bound.meets(reach) or above.meets(reach) or framed.meets(levels, depth, beyond, reach, own) or moving.meets(levels, depth, beyond, reach, own)) {
+                    if (!framed.keep(moving, levels, depth, beyond, reach, own)) {
                         if (!layers.joins(index)) above.begin();
                         above.add(reach);
                     }
@@ -3550,7 +3577,12 @@ pub const Painter = struct {
         };
         var so = cp.shape;
         if (cp.kind == .box) so = .{ .kind = .box };
-        const s = shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
+        // A drawn foreignObject's `view-box`: its svg's viewport (since
+        // 1.61), a box of no edges of that size.
+        const s = if (box.foreign != null and cp.box == .view_box)
+            p.foreignViewShape(box, so, x, y) orelse return null
+        else
+            shape_mod.shapeOf(p.layout, box, so, which, x - box.margin[left], y - box.margin[top]) orelse return null;
         // From the group's corner, in pixels.
         const gx = fx_mod.pixels(x) * seam.unit;
         const gy = fx_mod.pixels(y) * seam.unit;
@@ -3658,7 +3690,8 @@ pub const Painter = struct {
                 else => layer.none = true,
             }
             if (!layer.none) {
-                const room = own.inner(box, all_sides, visual(itemOf(css.GeometryBox, e.mask_origins, e.mask_origin_count, at, .border_box)));
+                const origin = itemOf(css.GeometryBox, e.mask_origins, e.mask_origin_count, at, .border_box);
+                const room = viewBoxIn(box, x, y, origin) orelse own.inner(box, all_sides, visual(origin));
                 const repeat = itemOf(css.BackgroundRepeat, e.mask_repeats, e.mask_repeat_count, at, .{});
                 const size = p.tileSize(itemOf(css.BackgroundSize, e.mask_sizes, e.mask_size_count, at, .{}), natural, room, repeat);
                 if (size[0] <= 0 or size[1] <= 0) {
@@ -3681,7 +3714,7 @@ pub const Painter = struct {
                     }
                     const clip_box = itemOf(css.GeometryBox, e.mask_clips, e.mask_clip_count, at, .border_box);
                     if (clip_box != .no_clip) {
-                        const c = own.inner(box, all_sides, visual(clip_box));
+                        const c = viewBoxIn(box, x, y, clip_box) orelse own.inner(box, all_sides, visual(clip_box));
                         layer.tiles.clip = .{ .x = toPx(c.x - gx), .y = toPx(c.y - gy), .width = toPx(c.width), .height = toPx(c.height) };
                     }
                 }
@@ -3689,6 +3722,17 @@ pub const Painter = struct {
             try store.masks.append(p.memory, layer);
         }
         return .{ start, @intCast(list.len) };
+    }
+
+    /// A drawn `<foreignObject>`'s `view-box` (CSS Masking 1's
+    /// geometry box, since 1.61): the viewport of the nearest `<svg>` it
+    /// is in, from its border box's corner at (`x`, `y`), in its own
+    /// space - its user units, moved by its `x` and `y` -; null for
+    /// another box or another geometry box.
+    fn viewBoxIn(box: *const Box, x: i32, y: i32, which: css.GeometryBox) ?Area {
+        if (which != .view_box or box.foreign == null) return null;
+        const r = foreignViewBox(box) orelse return null;
+        return .{ .x = x +| r.x, .y = y +| r.y, .width = r.width, .height = r.height };
     }
 
     /// A list of filter functions - `filter`'s, `backdrop-filter`'s -
@@ -5558,12 +5602,12 @@ pub const Painter = struct {
         for (box.svg_items) |item| switch (item) {
             .slice => |shown| if (!box.flags.hidden) try p.pictureIn(box, shown, x, y),
             .foreign => |fo| try p.foreignOf(box, fo, x, y),
-            .open => |st| {
+            .open => |g| {
                 if (depth == most_svg_groups) {
                     past += 1;
                     continue;
                 }
-                open[depth] = try p.openSvgGroup(box, st, x, y);
+                open[depth] = try p.openSvgGroup(box, g, x, y);
                 depth += 1;
             },
             .close => {
@@ -5581,23 +5625,109 @@ pub const Painter = struct {
         }
     }
 
-    /// A group of an `<svg>`'s element - its style `st` - around what
-    /// the svg draws of it (`SvgItem.open`), opened where it does
-    /// something: less opaque, blended, isolated. How far blending has
+    /// A group of an `<svg>`'s element `g` around what the svg draws of
+    /// it (`SvgItem.open`), opened where it does something: less opaque,
+    /// blended, isolated - not a foreignObject's own group, whose box
+    /// has those -; filtered, its filter list run over all it holds as
+    /// Chrome 158 runs it, in the element's user space through the
+    /// svg's matrices (`svgFiltersOf`, since 1.61); clipped, masked, or
+    /// cut by its filter's region, by its coverage picture's alpha, the
+    /// svg's content box its place as its slices'. How far blending has
     /// come within it, where it was opened; null.
-    fn openSvgGroup(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!?u32 {
+    fn openSvgGroup(p: *Painter, box: *const Box, g: box_mod.SvgGroup, x: i32, y: i32) Error!?u32 {
         if (p.coverage != null) return null;
         const store = p.fx orelse return null;
-        const opacity = std.math.clamp(st.box.opacity, 0, 1);
-        const blend = blendOf(st.box.mix_blend_mode);
-        if (opacity >= 1 and blend == vector.BLEND_NORMAL and st.box.isolation != .isolate) return null;
+        const st = g.style;
+        const own = !g.foreign_object;
+        const opacity = if (own) std.math.clamp(st.box.opacity, 0, 1) else 1;
+        const blend = if (own) blendOf(st.box.mix_blend_mode) else vector.BLEND_NORMAL;
+        const isolated = own and st.box.isolation == .isolate;
+        const gx = fx_mod.pixels(x) * seam.unit;
+        const gy = fx_mod.pixels(y) * seam.unit;
+        const cx = x +| box.border[left] +| box.padding[left];
+        const cy = y +| box.border[top] +| box.padding[top];
+        const w = box.contentWidth();
+        const h = box.contentHeight();
+        var masks = [2]u32{ 0, 0 };
+        if (g.coverage) |cover| if (p.pictures) |pictures| {
+            const start: u32 = @intCast(store.masks.len);
+            var layer = fx_mod.MaskLayer{ .tiles = .{ .x = toPx(cx -| gx), .y = toPx(cy -| gy) } };
+            if (w > 0 and h > 0) {
+                layer.tiles.picture = pictures.in(cover, w, h);
+                layer.tiles.width = toPx(w);
+                layer.tiles.height = toPx(h);
+            } else layer.none = true;
+            try store.masks.append(p.memory, layer);
+            masks = .{ start, 1 };
+        };
+        const filters = if (g.filter) try p.svgFiltersOf(store, box, g, cx -| gx, cy -| gy) else [2]u32{ 0, 0 };
+        if (opacity >= 1 and blend == vector.BLEND_NORMAL and !isolated and masks[1] == 0 and filters[1] == 0) return null;
         if (blend != vector.BLEND_NORMAL) {
             store.backdrops = true;
             store.blending += 1;
         }
-        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .blend = blend } });
-        try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(x) * seam.unit, .y = fx_mod.pixels(y) * seam.unit, .width = box.width, .height = box.height, .effect = index });
+        const index = try store.add(p.memory, .{ .group = .{ .opacity = opacity, .blend = blend, .masks = masks, .filters = filters } });
+        try p.add(.{ .kind = .group, .box = box, .x = gx, .y = gy, .width = box.width, .height = box.height, .effect = index });
         return store.blending;
+    }
+
+    /// The `filter` list of an `<svg>`'s element `g` the page runs
+    /// (`SvgGroup.filter`) kept in the store: where it starts, and how
+    /// many. A `<filter>` as its primitives (`svg_filter.build`) in the
+    /// element's user space - its user units into the group's pixels,
+    /// the svg's content box (`ox`, `oy`) from its corner -, its region
+    /// cut to what the svg's content box shows and what its primitives
+    /// read from around that (`fx.graphReach`); a function's lengths
+    /// stretched and turned as that space does them.
+    fn svgFiltersOf(p: *Painter, store: *fx_mod.Store, svg: *const Box, g: box_mod.SvgGroup, ox: i32, oy: i32) Error![2]u32 {
+        const st = g.style;
+        const list = (st.box.filters orelse return .{ 0, 0 })[0..st.box.filter_count];
+        const fo = g.foreign orelse return .{ 0, 0 };
+        const f = fo.foreign orelse return .{ 0, 0 };
+        const root = svg.node orelse return .{ 0, 0 };
+        const fo_node = fo.node orelse return .{ 0, 0 };
+        const content_size = [2]f32{ toPx(svg.contentWidth()), toPx(svg.contentHeight()) };
+        const user = svg_space.userSpace(root, f.chain, g.depth, fo_node, st, content_size);
+        const at = [2]f32{ toPx(ox), toPx(oy) };
+        const matrix = vector.Matrix.translate(at[0], at[1]).then(user.matrix);
+        // What of the region can show: the content box, where the svg
+        // cuts off what it draws.
+        const o = box_mod.usedOverflow(svg.style.box.overflow_x, svg.style.box.overflow_y);
+        const shown: ?[4]f32 = if (o[0] != .visible and o[1] != .visible) .{ at[0], at[1], content_size[0], content_size[1] } else null;
+        const scale = @sqrt(@abs(matrix.a * matrix.d - matrix.b * matrix.c));
+        const top_node = inline_svg.topOf(root);
+        const start: u32 = @intCast(store.filters.len);
+        for (list) |one| {
+            if (one.kind == .url) {
+                const filter = svg_filter.filterNamed(top_node, one.url) orelse {
+                    store.filters.len = start;
+                    return .{ 0, 0 };
+                };
+                var made = try svg_filter.build(p.memory, store, filter, .{
+                    .space = matrix,
+                    .viewport = user.viewport,
+                    .box = if (g.foreign_object) user.box else null,
+                    .colour = st.text.color.argb,
+                    .styles = g.styled,
+                });
+                // What it reads past the box shown, clear, kept.
+                if (shown) |s| {
+                    const r = fx_mod.graphReach(store, made);
+                    made.region = cutTo(made.region, .{ s[0] - r, s[1] - r, s[2] + 2 * r, s[3] + 2 * r });
+                }
+                try store.filters.append(p.memory, made);
+                continue;
+            }
+            try store.filters.append(p.memory, .{
+                .kind = one.kind,
+                .amount = one.amount,
+                .dx = matrix.a * one.x + matrix.c * one.y,
+                .dy = matrix.b * one.x + matrix.d * one.y,
+                .deviation = (if (one.kind == .drop_shadow) one.blur else one.amount) * (if (one.kind == .blur or one.kind == .drop_shadow) scale else 1),
+                .colour = colourOf(st, one.colour),
+            });
+        }
+        return .{ start, @intCast(list.len) };
     }
 
     /// A group `openSvgGroup` opened, ended: what blends in it has
@@ -5606,6 +5736,47 @@ pub const Painter = struct {
         const was = own orelse return;
         try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
         p.fx.?.blending = was;
+    }
+
+    /// A drawn `<foreignObject>`'s `clip-path` shape `so` on its
+    /// `view-box` (`clipPathOf`), its border box's corner at (`x`, `y`):
+    /// laid on a box of no edges the size of its svg's viewport
+    /// (`foreignViewBox`); null where there is none. Apart from
+    /// `clipPathOf`, whose frame - `openGroup`'s, on the painter's walk -
+    /// does not hold its copy of the box.
+    noinline fn foreignViewShape(p: *Painter, box: *const Box, so: css.ShapeOutside, x: i32, y: i32) ?*shape_mod.Shape {
+        const r = foreignViewBox(box) orelse return null;
+        var ref = box.*;
+        ref.width = r.width;
+        ref.height = r.height;
+        ref.margin = .{ 0, 0, 0, 0 };
+        ref.border = .{ 0, 0, 0, 0 };
+        ref.padding = .{ 0, 0, 0, 0 };
+        return shape_mod.shapeOf(p.layout, &ref, so, .border_box, x +| r.x, y +| r.y);
+    }
+
+    /// A drawn `<foreignObject>`'s nearest viewport, from its border
+    /// box's corner, in 64ths of its own pixels: its user units moved by
+    /// its `x` and `y` (`svg_space.userSpace`); null where it is none.
+    /// Apart from its callers, whose frames do not hold the matrices.
+    noinline fn foreignViewBox(box: *const Box) ?Area {
+        const f = box.foreign orelse return null;
+        const root = f.svg.node orelse return null;
+        const node = box.node orelse return null;
+        const size = [2]f32{ toPx(f.svg.contentWidth()), toPx(f.svg.contentHeight()) };
+        const user = svg_space.userSpace(root, f.chain, f.chain.len, node, box.style, size);
+        const own = user.box orelse return null;
+        return .{ .x = unitsOf(-own[0]), .y = unitsOf(-own[1]), .width = unitsOf(user.viewport[0]), .height = unitsOf(user.viewport[1]) };
+    }
+
+    /// A rectangle - x, y, width, height - cut to another; of no size
+    /// where they do not meet.
+    fn cutTo(r: [4]f32, to: [4]f32) [4]f32 {
+        const x0 = @max(r[0], to[0]);
+        const y0 = @max(r[1], to[1]);
+        const x1 = @min(r[0] + r[2], to[0] + to[2]);
+        const y1 = @min(r[1] + r[3], to[1] + to[3]);
+        return .{ x0, y0, @max(x1 - x0, 0), @max(y1 - y0, 0) };
     }
 
     /// The most nested `<svg>` viewports a drawn `<foreignObject>` is cut

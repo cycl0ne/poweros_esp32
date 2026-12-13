@@ -38,6 +38,7 @@ Generated from the source by `./zig build autodoc`.
 - [DeleteTree](#deletetree) - Deletes `name`: a file, a link, or a directory and everything in it, innermost first - or with DELF_KEEP only what the directory holds.
 - [DeleteVar](#deletevar) - Deletes a local variable or alias, or a global variable.
 - [DoPkt](#dopkt) - Sends a packet to a handler and waits for it to come back.
+- [DropArgStr](#dropargstr) - Takes the argument line RunCommand lent a handle out of it.
 - [DupLock](#duplock) - Makes another shared lock on the object a lock is on.
 - [DupLockFromFH](#duplockfromfh) - Gives a shared lock on an open file.
 - [EndNotify](#endnotify) - Ends a watch: the program is told of the object no more.
@@ -1947,6 +1948,76 @@ None known.
 ```zig
 const ok = dos_lib.DoPkt(port, @intFromEnum(dos.ActionCode.is_filesystem), 0, 0, 0, 0, 0);
 if (ok == 0) return dos_lib.IoErr();
+```
+
+## DropArgStr
+
+Takes the argument line RunCommand lent a handle out of it.
+
+**SYNOPSIS**
+
+```zig
+fn DropArgStr(db: *DosBase, file: ?*dos.FileHandle) bool
+```
+
+**SINCE**
+
+1.31. LVO -652.
+
+**INPUTS**
+
+- `file` - the handle: the command's `Input()`. Null answers false.
+
+**RESULT**
+
+True when the handle held a lent argument line, which it holds no
+more. False when it held none: nothing of it changed.
+
+**BEHAVIOR**
+
+RunCommand hands a command its arguments twice: as the line the
+command is called with, which is GetArgStr's too, and as what
+`Input()` has read ahead, where ReadArgs finds them. A command that
+takes its arguments from the line itself would meet them again as the
+first bytes it reads from its input, in front of what was typed or
+redirected to it. This call takes them out: what is left of the line
+is dropped unread, with whatever UnGetC pushed back onto it, and the
+next read asks the file or the console.
+
+Nothing is read and nothing written, and the file's position does not
+move. GetArgStr's line stays. A line that was read to its end is gone
+already, and the answer is false. After the command RunCommand puts
+the handle's buffer back as it was, dropped line or not.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none; a handle is its user's alone.
+- Process: a plain task may call it.
+
+**OWNERSHIP**
+
+The line stays RunCommand's, which frees it when the command returns.
+
+**NOTES**
+
+A command that calls ReadArgs must not call this first: ReadArgs
+would then wait for a line from the console.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`RunCommand`, `GetArgStr`, `ReadArgs`
+
+**EXAMPLES**
+
+```zig
+// The arguments were cut from `args`: what Input() gives is input.
+_ = dos_lib.DropArgStr(dos_lib.Input());
 ```
 
 ## DupLock

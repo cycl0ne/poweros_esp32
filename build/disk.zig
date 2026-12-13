@@ -1076,6 +1076,13 @@ pub fn addDiskImages(b: *std.Build, with: DiskImagesWith) MadeDiskImages {
             run.addPrefixedFileArg(b.fmt("{s}=", .{program.disk}), chip_deps[@intFromEnum(chip)].namedLazyPath(program.disk));
         }
     }
+    // The programs in C, on the disks of the chips libc.library is on.
+    for (poweros_userland.c_programs) |program| {
+        for (disks.runs, DiskImages.chips, disks.sets) |run, chip, sets| {
+            if (!poweros_sdk.hasC(chip) or !poweros_userland.onDisk(sets, program.disk)) continue;
+            run.addPrefixedFileArg(b.fmt("{s}=", .{program.disk}), chip_deps[@intFromEnum(chip)].namedLazyPath(program.disk));
+        }
+    }
     // The ROM modules the flash boards load from their disk, built for
     // each of their chips and installed beside the board's own load
     // files.

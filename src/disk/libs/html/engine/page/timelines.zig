@@ -18,7 +18,12 @@
 //! its start (`cover`), the scrollport made smaller by the timeline's
 //! insets - `auto` the scroller's `scroll-padding`. Its named ranges are
 //! placed as §4.4 has them: `contain`, `entry`, `exit`, `entry-crossing`,
-//! `exit-crossing`; `scroll` is the scroller's whole range.
+//! `exit-crossing`; `scroll` is the scroller's whole range. As Chrome 158
+//! has it (since 1.61): a scroller that cannot be scrolled along the axis
+//! leaves it active, and the subject's border box is where it is laid out
+//! but in a drawn `<foreignObject>`, which places its corner through its
+//! svg's `viewBox` and the SVG transforms - no CSS transform moves it,
+//! nor does any change its size.
 //!
 //! **A name** is found on the element or the nearest element above it
 //! that declares it - a scroll timeline before a view timeline of the
@@ -216,9 +221,13 @@ fn scrollGeometry(page: *Page, source: Source, axis: css.TimelineAxis) ?Geometry
 fn viewGeometry(page: *Page, subject: *const Node, axis: css.TimelineAxis, inset: css.ViewInset) ?Geometry {
     const s = scrollerOf(page, .{ .of = outerScroller(page, subject) }) orelse return null;
     const i = physical(&s, axis);
-    if (s.most[i] <= 0) return null;
-    const r = page.nodeBox(subject) orelse return null;
-    const start: f64 = @floatFromInt((if (i == 0) r.x else r.y) - s.origin[i]);
+    // One that cannot be scrolled along the axis follows its subject
+    // all the same - a foreignObject's own box, `overflow: hidden`, the
+    // one round what it holds (since 1.61).
+    const placed = page.nodePlaced(subject, true) orelse return null;
+    const r = placed.box;
+    const corner = cornerIn(page, &s, placed) orelse return null;
+    const start: f64 = @floatFromInt(corner[i] - s.origin[i]);
     const size: f64 = @floatFromInt(if (i == 0) r.width else r.height);
     const port: f64 = @floatFromInt(s.port[i]);
     const pad = scrolling.padding(&s, i);
@@ -234,6 +243,25 @@ fn viewGeometry(page: *Page, subject: *const Node, axis: css.TimelineAxis, inset
             .start_out = start - in_start,
         },
     };
+}
+
+/// Where a view timeline's subject, `placed` as it is laid out and in
+/// the drawn foreignObjects it is in (`Page.nodePlaced`), has the top
+/// left corner of its border box in the page's layout as its scroller
+/// `s` lays out what it holds, as Chrome 158 maps it (Blink's
+/// `ViewTimeline::SubjectPosition`): through the places of the drawn
+/// `<foreignObject>`s between them - their `<svg>`s' `viewBox`es, the
+/// transforms of the SVG elements -, CSS transforms left out; null where
+/// that is not seen (since 1.61).
+fn cornerIn(page: *Page, s: *const scrolling.Scroller, placed: page_mod.Placed) ?[2]i32 {
+    const t = placed.turn orelse return .{ placed.box.x, placed.box.y };
+    const unit: f32 = seam.unit;
+    var at = t.apply(.{ .x = @as(f32, @floatFromInt(placed.box.x)) / unit, .y = @as(f32, @floatFromInt(placed.box.y)) / unit }) orelse return null;
+    // Those the scroller is in as well taken out again.
+    if (s.node) |n| if (page.nodePlaced(n, true)) |p| if (p.turn) |own| {
+        at = (own.invert() orelse return null).apply(at) orelse return null;
+    };
+    return .{ seam.clampUnits(@round(@as(f64, at.x) * unit)), seam.clampUnits(@round(@as(f64, at.y) * unit)) };
 }
 
 /// A timeline an element declares: its kind and its place in the

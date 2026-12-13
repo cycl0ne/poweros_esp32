@@ -192,6 +192,21 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     disk_test_mod.addImport("strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/anvil/anvil.cd"), "sys/anvil.catalog"));
     disk_test_mod.addImport("http_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/http/http.cd"), "sys/http.catalog"));
     disk_test_mod.addImport("regexp_strings", poweros_sdk.addStrings(b, sdk_dep, disk_dep.path("libs/regexp/regexp.cd"), "sys/regexp.catalog"));
+    // libc.library's tests, a binary of their own: `test-libc` runs them
+    // without the rest of the disk's.
+    const libc_test_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/libc/tests.zig"), .target = b.graph.host });
+    libc_test_mod.addImport("sdk", sdk);
+    libc_test_mod.addImport("host_rom", host_rom);
+    // bsdsocket.library, which libc.library's sockets stand on: their
+    // tests make the stack from its ROM tag and talk over its loopback
+    // interface. A module of its own, since a file belongs to one.
+    const libc_bsdsocket_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/bsdsocket/bsdsocket_init.zig"), .target = b.graph.host });
+    libc_bsdsocket_mod.addImport("sdk", sdk);
+    libc_bsdsocket_mod.addImport("host_rom", host_rom);
+    libc_test_mod.addImport("bsdsocket_library", libc_bsdsocket_mod);
+    const run_libc_tests = b.addRunArtifact(b.addTest(.{ .root_module = libc_test_mod }));
+    b.step("test-libc", "Run libc.library's host tests alone").dependOn(&run_libc_tests.step);
+    test_step.dependOn(&run_libc_tests.step);
     // The rasterizer core: its own tests, and the module its test programs
     // import, for the scenes they draw (c/test/raster/reference.zig). A
     // file belongs to one module, so the core is tested on its own.

@@ -223,41 +223,54 @@ pub fn offsetOf(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, origin: [2
             way = op.ray_angle - 90;
         },
         .url, .shape, .box => {
-            var room: [2048]u8 = undefined;
-            // From the box's corner but for `url()`'s, from the
-            // reference box's.
-            var from = [2]f32{ 0, 0 };
-            var outline: Outline = undefined;
-            switch (op.kind) {
-                .url => {
-                    const element = elementOf(box, op.url) orelse return null;
-                    // What is no SVG shape is as `path("m 0 0")`.
-                    if (svgOutline(element, &room, &outline)) {
-                        from = .{ reference.x, reference.y };
-                    } else outline = .{ .data = .{ .text = "M 0 0", .closed = false } };
-                },
-                .shape => {
-                    if (op.shape.kind == .path) {
-                        const text = mem.span(op.shape.path orelse return null);
-                        outline = .{ .data = .{ .text = text, .closed = isClosed(text) } };
-                    } else if (op.shape.kind == .shape) {
-                        outline = .{ .data = commandsOutline(l, op.shape, reference, &room) orelse return null };
-                    } else if (!shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, &room, &outline)) return null;
-                },
-                else => if (!shapeOutline(l, box, .{ .kind = .box }, op.box, ref, &room, &outline)) return null,
-            }
-            const found = switch (outline) {
-                .data => |d| measure(l, paths orelse return null, d.text, e.offset_distance, d.closed) orelse return null,
-                .pieces => |*ps| ps.placeAlong(l, e.offset_distance),
-            };
-            place = .{ from[0] + found.x, from[1] + found.y };
-            way = found.angle;
+            const found = alongOutline(l, paths, box, ref) orelse return null;
+            place = found.place;
+            way = found.way;
         },
     }
     const turn = if (e.offset_rotate_auto) way + e.offset_rotate else e.offset_rotate;
     return vector.Matrix.translate(place[0], place[1])
         .then(vector.Matrix.rotate(turn))
         .then(vector.Matrix.translate(-anchor[0], -anchor[1]));
+}
+
+/// Where `box`'s `offset-distance` comes to along the outline its
+/// `offset-path` - a `url()`, a shape or a box - draws in `ref`, and
+/// which way it goes there: null where there is none. Apart from
+/// `offsetOf`, which every box with a transform goes through, its frame
+/// some 6 KB with the room for the outline: only a box with such a path
+/// takes that much of the stack (since 1.61).
+noinline fn alongOutline(l: *flow.Layout, paths: ?seam.Paths, box: *const Box, ref: Reference) ?struct { place: [2]f32, way: f32 } {
+    const e = box.style.effects;
+    const op = e.offset_path;
+    const reference = ref.rect;
+    var room: [2048]u8 = undefined;
+    // From the box's corner but for `url()`'s, from the reference box's.
+    var from = [2]f32{ 0, 0 };
+    var outline: Outline = undefined;
+    switch (op.kind) {
+        .url => {
+            const element = elementOf(box, op.url) orelse return null;
+            // What is no SVG shape is as `path("m 0 0")`.
+            if (svgOutline(element, &room, &outline)) {
+                from = .{ reference.x, reference.y };
+            } else outline = .{ .data = .{ .text = "M 0 0", .closed = false } };
+        },
+        .shape => {
+            if (op.shape.kind == .path) {
+                const text = mem.span(op.shape.path orelse return null);
+                outline = .{ .data = .{ .text = text, .closed = isClosed(text) } };
+            } else if (op.shape.kind == .shape) {
+                outline = .{ .data = commandsOutline(l, op.shape, reference, &room) orelse return null };
+            } else if (!shapeOutline(l, box, shapeAt(box, op.shape, reference), op.box, ref, &room, &outline)) return null;
+        },
+        else => if (!shapeOutline(l, box, .{ .kind = .box }, op.box, ref, &room, &outline)) return null,
+    }
+    const found = switch (outline) {
+        .data => |d| measure(l, paths orelse return null, d.text, e.offset_distance, d.closed) orelse return null,
+        .pieces => |*ps| ps.placeAlong(l, e.offset_distance),
+    };
+    return .{ .place = .{ from[0] + found.x, from[1] + found.y }, .way = found.angle };
 }
 
 /// Where `offset-distance` comes to along the path `data` draws.

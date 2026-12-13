@@ -95,6 +95,13 @@ const _page = @import("_page.zig");
 /// Where the page changed it is styled and laid out again, and `damage`
 /// is the whole page.
 ///
+/// Since 1.61 the point is taken into what was pressed as it is drawn,
+/// as Chrome 158 takes it: back through the transforms of the boxes it
+/// is in and its own - a `<foreignObject>`'s place in its `<svg>` among
+/// them - where a range is set, a text field's caret placed, an image
+/// button's point sent, and a press found in or out of a popover or a
+/// dialog.
+///
 /// CONTEXT:
 /// - Waits: as `LayoutPage` waits, where it lays the page out.
 /// - Interrupts: no.

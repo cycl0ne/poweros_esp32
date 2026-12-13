@@ -4550,6 +4550,114 @@ test "RunCommand: the arguments through Input() and GetArgStr, the return code, 
     try tearDown(db);
 }
 
+/// A command for RunCommand that takes its arguments from its line, as a
+/// C program's start does: it drops them from Input() and reads what is
+/// behind.
+const DropCommand = struct {
+    var dropped = false;
+    var again = true;
+    var none = true;
+    var first: i32 = 0;
+    var unread_first: i32 = 0;
+
+    fn run(sys: *ExecBase, _: [*]const u8, _: usize) callconv(.c) i32 {
+        const dl: *interface.DosBase = @ptrCast(sys.OpenLibrary(dos.DOSNAME, 0).?);
+        defer sys.CloseLibrary(dl.lib());
+        const in = dl.Input();
+        none = dl.DropArgStr(null);
+        dropped = dl.DropArgStr(in);
+        again = dl.DropArgStr(in);
+        first = dl.FGetC(in);
+        return 0;
+    }
+
+    /// The same with the line's first byte read and pushed back before.
+    fn runPushedBack(sys: *ExecBase, _: [*]const u8, _: usize) callconv(.c) i32 {
+        const dl: *interface.DosBase = @ptrCast(sys.OpenLibrary(dos.DOSNAME, 0).?);
+        defer sys.CloseLibrary(dl.lib());
+        const in = dl.Input();
+        unread_first = dl.FGetC(in);
+        _ = dl.UnGetC(in, unread_first);
+        dropped = dl.DropArgStr(in);
+        first = dl.FGetC(in);
+        return 0;
+    }
+
+    /// The line read to its end, and past it: none is lent any more.
+    fn runReadOut(sys: *ExecBase, _: [*]const u8, _: usize) callconv(.c) i32 {
+        const dl: *interface.DosBase = @ptrCast(sys.OpenLibrary(dos.DOSNAME, 0).?);
+        defer sys.CloseLibrary(dl.lib());
+        const in = dl.Input();
+        _ = dl.FGetC(in); // 'x'
+        _ = dl.FGetC(in); // the newline
+        first = dl.FGetC(in); // the file's
+        dropped = dl.DropArgStr(in);
+        return 0;
+    }
+};
+
+test "DropArgStr: the line out of Input(), the file's bytes behind it, the buffer back after the command" {
+    const db = try setUp();
+    defer kexec.deinit();
+    const dl = base(db);
+    var tp: TestProcess = .{};
+    tp.enter();
+    defer tp.leave();
+    try RamFs.mount(db, &tp);
+    try fileWith(dl, "RAMT:in", "typed ahead\n");
+    const in = dl.Open("RAMT:in", dos.MODE_OLDFILE).?;
+    _ = dl.SelectInput(in);
+    try testing.expect(!dl.DropArgStr(in)); // none lent: nothing changes
+    try testing.expectEqual(@as(i32, 't'), dl.FGetC(in));
+
+    const line = "hello 7\n";
+    const drop: dos.SegCode = .{ .command = &DropCommand.run };
+    try testing.expectEqual(@as(i32, 0), dl.RunCommand(&drop, 4096, line, line.len));
+    try testing.expect(!DropCommand.none);
+    try testing.expect(DropCommand.dropped);
+    try testing.expect(!DropCommand.again);
+    // The command read the file, from where the handler stands: behind
+    // the buffer its caller had read ahead.
+    try testing.expectEqual(@as(i32, -1), DropCommand.first);
+    try testing.expectEqual(@as(i32, 'y'), dl.FGetC(in)); // the read-ahead is back
+    try testing.expect(!dl.DropArgStr(in));
+
+    // A file nothing was read of: the command's first byte is its first.
+    try fileWith(dl, "RAMT:fresh", "fresh\n");
+    const fresh = dl.Open("RAMT:fresh", dos.MODE_OLDFILE).?;
+    _ = dl.SelectInput(fresh);
+    try testing.expectEqual(@as(i32, 0), dl.RunCommand(&drop, 4096, line, line.len));
+    try testing.expect(DropCommand.dropped);
+    try testing.expectEqual(@as(i32, 'f'), DropCommand.first);
+    _ = dl.SelectInput(in);
+    try testing.expect(dl.Close(fresh));
+
+    // A byte of the line pushed back goes with the line.
+    try fileWith(dl, "RAMT:back", "back\n");
+    const back = dl.Open("RAMT:back", dos.MODE_OLDFILE).?;
+    _ = dl.SelectInput(back);
+    const pushed: dos.SegCode = .{ .command = &DropCommand.runPushedBack };
+    try testing.expectEqual(@as(i32, 0), dl.RunCommand(&pushed, 4096, line, line.len));
+    try testing.expectEqual(@as(i32, 'h'), DropCommand.unread_first);
+    try testing.expect(DropCommand.dropped);
+    try testing.expectEqual(@as(i32, 'b'), DropCommand.first);
+
+    // A line read to its end is not lent any more.
+    try fileWith(dl, "RAMT:out", "out\n");
+    const out = dl.Open("RAMT:out", dos.MODE_OLDFILE).?;
+    _ = dl.SelectInput(out);
+    const read_out: dos.SegCode = .{ .command = &DropCommand.runReadOut };
+    try testing.expectEqual(@as(i32, 0), dl.RunCommand(&read_out, 4096, "x\n", 2));
+    try testing.expectEqual(@as(i32, 'o'), DropCommand.first);
+    try testing.expect(!DropCommand.dropped);
+    _ = dl.SelectInput(null);
+    try testing.expect(dl.Close(out));
+    try testing.expect(dl.Close(back));
+    try testing.expect(dl.Close(in));
+    RamFs.disk.deinit();
+    try tearDown(db);
+}
+
 // --- Shells ---
 
 /// A shell for SystemTagList's tests: takes the startup packet, notes what

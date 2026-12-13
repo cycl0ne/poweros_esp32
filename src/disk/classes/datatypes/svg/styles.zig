@@ -448,7 +448,7 @@ fn Walker(comptime CB: type) type {
             var strings = Strings{ .room = &s.strings };
             var element = css.Element{
                 .name = switch (tag) {
-                    .other, .feOther => "",
+                    .other, .feOther, .@"#unknown", .@"#animation" => "",
                     else => @tagName(tag),
                 },
                 .namespace = document.svg_namespace,

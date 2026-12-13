@@ -398,8 +398,8 @@ test "the groups around a foreignObject less opaque, blended or isolated: drawn 
     defer w.deinit();
     var room: [32]u8 = undefined;
     try testing.expectEqualStrings("S(S(F0)S)S", w.shape(&room));
-    try testing.expectEqual(@as(f32, 0.5), w.out.items[1].open.box.opacity);
-    try testing.expectEqual(css.BlendMode.multiply, w.out.items[3].open.box.mix_blend_mode);
+    try testing.expectEqual(@as(f32, 0.5), w.out.items[1].open.style.box.opacity);
+    try testing.expectEqual(css.BlendMode.multiply, w.out.items[3].open.style.box.mix_blend_mode);
     for ([_]usize{ 0, 2, 6, 8 }, 0..) |i, n| {
         const one = try w.file(w.out.items[i].slice);
         try expectHas(one, "<g id=\"o\" class=\"half\" style=\"opacity:0.5;opacity:1!important\">");

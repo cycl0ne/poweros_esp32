@@ -229,6 +229,17 @@ pub const Pictures = struct {
         return made;
     }
 
+    /// How opaque `picture` - one `find` gave - shown `width` by
+    /// `height` is at (`x`, `y`) from its corner, all in 64ths of a
+    /// pixel, as `in` draws it: 0 to 255; 0 off it, and where the seam
+    /// cannot tell (since 1.61).
+    pub fn alphaAt(p: *Pictures, picture: *const Picture, width: i32, height: i32, x: i32, y: i32) u8 {
+        if (x < 0 or y < 0 or x >= width or y >= height) return 0;
+        const s = p.seam orelse return 0;
+        const alpha_at = s.vtable.alphaAt orelse return 0;
+        return alpha_at(s.context, p.in(picture, width, height), width, height, x, y);
+    }
+
     fn copyOf(p: *Pictures, text: []const u8) Error![]u8 {
         const copy = p.memory.alloc(u8, text.len) orelse return error.OutOfMemory;
         @memcpy(copy, text);

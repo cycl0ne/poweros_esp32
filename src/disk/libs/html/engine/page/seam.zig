@@ -403,6 +403,12 @@ pub const Pictures = struct {
         /// Null where it cannot be: the picture `open` made is shown,
         /// scaled.
         openIn: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32) ?*anyopaque = null,
+        /// How opaque a picture `open` or `openIn` made is at (`x`, `y`)
+        /// shown `width` by `height`, all in 64ths of a pixel: its
+        /// pixel's alpha there, 0 to 255; 0 off it. What an `<svg>`'s
+        /// graphics hide of the page under them is found by (since
+        /// 1.61). Null: none is opaque anywhere.
+        alphaAt: ?*const fn (context: *anyopaque, picture: *anyopaque, width: i32, height: i32, x: i32, y: i32) u8 = null,
     };
 };
 
