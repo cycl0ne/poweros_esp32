@@ -673,7 +673,10 @@ fn ReadPCIConfig(base: *PCIBase, device: *pci.PCIDevice, offset: u32, size: u32)
 **RESULT**
 
 The register's value; all ones for a size or an offset that is not
-one, as a function that is not there answers.
+one, as a function that is not there answers - and for a function
+behind a root port whose link is down: the Broadcom bridges read
+their link at each call (2.11), so one that has dropped off its link
+since it was found reads so too.
 
 **BEHAVIOR**
 
@@ -1103,7 +1106,9 @@ Nothing. A size or an offset that is not one writes nothing.
 
 One write of the register, as wide as asked: the bytes beside it are
 not touched, so a status's write-one-to-clear bits stay as they are
-when its command is written.
+when its command is written. Nothing is written to a function behind
+a root port whose link is down; the Broadcom bridges read their link
+at each call (2.11).
 
 **CONTEXT**
 

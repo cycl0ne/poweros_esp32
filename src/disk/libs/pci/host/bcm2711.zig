@@ -92,9 +92,8 @@ const PCIE_MISC_RC_BAR3_CONFIG_LO = 0x403C;
 const RC_BAR_SIZE_MASK: u32 = 0x1F;
 const IBAR_SIZE_4G: u32 = 32 - 15;
 
+/// The link's two bits in it are `bcm2712.linkLive`'s.
 const PCIE_MISC_PCIE_STATUS = 0x4068;
-const STATUS_PHYLINKUP: u32 = 1 << 4;
-const STATUS_DL_ACTIVE: u32 = 1 << 5;
 const STATUS_PORT: u32 = 1 << 7;
 
 const HARD_DEBUG = 0x4204;
@@ -191,8 +190,7 @@ pub fn hold(host: *Host) void {
 pub fn linkUp(host: *const Host) bool {
     if (!on_bcm2711) return false;
     const r = host.registers;
-    const both = STATUS_PHYLINKUP | STATUS_DL_ACTIVE;
-    if (reg(r + PCIE_MISC_PCIE_STATUS).* & both != both) return false;
+    if (!bcm2712.linkLive(r)) return false;
     update(r + HARD_DEBUG, HARD_DEBUG_CLKREQ_DEBUG_ENABLE | HARD_DEBUG_L1SS_ENABLE, 0);
     if (!spread(r)) {
         sdk.exec.klog(host.sys, exec.LOG_DEBUG, "%s: bcm2711 pcie: the reference clock is not spread\n", .{pci.PCINAME});

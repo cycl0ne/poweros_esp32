@@ -18,6 +18,7 @@ const place = @import("../scan/place.zig");
 const ecam = @import("../host/ecam.zig");
 const _host = @import("../host/_host.zig");
 const jh7110 = @import("../host/jh7110.zig");
+const bcm2712 = @import("../host/bcm2712.zig");
 const _vectors = @import("../interrupt/_vectors.zig");
 const _state = @import("../host/_state.zig");
 const _resetport = @import("../reset/resetpciport.zig");
@@ -989,6 +990,32 @@ test "a port is reset for its driver alone: claimed, no other driver's function,
     second.header_type = pci.PCI_HEADER_NORMAL;
     // A bridge is not what it is for.
     try testing.expect(!_resetport.mayReset(&port, &port));
+}
+
+test "the Broadcom bridges: a function behind the port asked only while its link is up, read from the bridge's status at each access" {
+    // The bridge's registers up to the index register, held here.
+    var block: [0x9004 / 4]u32 = @splat(0);
+    const host = _host.Host{ .sys = undefined, .chip = .bcm2711, .segment = 0, .registers = @intFromPtr(&block) };
+    const status = 0x4068 / 4;
+    const index = 0x9000 / 4;
+    const vl805: Address = .{ .bus = 1, .device = 0, .function = 0 };
+    // Down: nowhere, and the index left alone.
+    try testing.expectEqual(@as(?usize, null), bcm2712.configAddress(&host, vl805, 0x50));
+    try testing.expectEqual(@as(u32, 0), block[index]);
+    // Its PHY up, its data link layer not yet: still nowhere.
+    block[status] = 1 << 4;
+    try testing.expectEqual(@as(?usize, null), bcm2712.configAddress(&host, vl805, 0x50));
+    // Both: through the data window, the index naming it.
+    block[status] = 1 << 4 | 1 << 5;
+    try testing.expectEqual(@as(?usize, host.registers + 0x8000 + 0x50), bcm2712.configAddress(&host, vl805, 0x50));
+    try testing.expectEqual(@as(u32, 1 << 20), block[index]);
+    try testing.expect(bcm2712.linkLive(host.registers));
+    // Dropped off again, though the bridge was once up: nowhere.
+    block[status] = 0;
+    try testing.expect(host.link_up);
+    try testing.expectEqual(@as(?usize, null), bcm2712.configAddress(&host, vl805, 0x50));
+    // The root port's own space whatever the link does.
+    try testing.expectEqual(@as(?usize, host.registers + 0x10), bcm2712.configAddress(&host, .{ .bus = 0, .device = 0, .function = 0 }, 0x10));
 }
 
 test "a bridge that holds no PERST# has no port to reset" {
