@@ -190,8 +190,17 @@ pub const LIBRARY_VERSION = 1;
 /// it is seen, or a buffer of the board, with what changed since the last
 /// read; a video layer keeps the frame it shows, its part and its place,
 /// for them.
-pub const LIBRARY_REVISION = 55;
-const BUILD_DATE = "12.12.2026";
+/// 56: `SwapBitMapMemory` - two buffers exchange their memory and its
+/// shape in one step, under the compose lock and the kept lock, every
+/// capture of either told all of it changed; a capture's read of a
+/// buffer takes its memory once and answers `RTGERR_BOUNDS` for memory
+/// smaller than the capture, and its opening takes the buffer's shape
+/// under the compose lock: a window sized while it is recorded. A buffer
+/// given to another board (`RehomeBitMap`) ends each capture of it,
+/// under the old board's compose lock and kept lock, before its old
+/// memory is given back.
+pub const LIBRARY_REVISION = 56;
+const BUILD_DATE = "13.12.2026";
 const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

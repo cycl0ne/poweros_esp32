@@ -172,6 +172,11 @@ pub const CodecDelay: u32 = 0x56AA;
 pub const Video: u32 = 0xE0;
 pub const PixelWidth: u32 = 0xB0;
 pub const PixelHeight: u32 = 0xBA;
+/// What of each side of the stored picture is not shown.
+pub const PixelCropBottom: u32 = 0x54AA;
+pub const PixelCropTop: u32 = 0x54BB;
+pub const PixelCropLeft: u32 = 0x54CC;
+pub const PixelCropRight: u32 = 0x54DD;
 /// The colour description of a picture track: what its numbers mean, in
 /// the numbering of H.273 that the streams use (`Colour`, 0x55B0, and
 /// what is in it).

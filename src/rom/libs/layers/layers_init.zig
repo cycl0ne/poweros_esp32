@@ -68,7 +68,10 @@ pub const LIBRARY_VERSION = 0;
 /// monitor.
 /// 20: a composed layer's own buffer read back (LATAG_GetBitMap), for a
 /// recording of a window whole where others cover it.
-pub const LIBRARY_REVISION = 20;
+/// 21: a composed layer sized gives its buffer the new memory through
+/// rtg.library's SwapBitMapMemory, in one step under rtg's locks, so a
+/// capture reading the buffer meanwhile reads it whole before or after.
+pub const LIBRARY_REVISION = 21;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses.
 const BUILD_DATE = "13.12.2026";

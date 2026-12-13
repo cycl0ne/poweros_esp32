@@ -6,6 +6,7 @@ const exec = sdk.exec;
 const media = sdk.media;
 const MediaBase = @import("../media_base.zig").MediaBase;
 const _writer = @import("_writer.zig");
+const av1header = @import("av1header");
 
 /// Adds a track to a file being written, before its first packet.
 ///
@@ -22,7 +23,8 @@ const _writer = @import("_writer.zig");
 ///   `codec`, `config` and `config_size` - the setup in the form
 ///   GetMediaTrack hands it out for the codec (the avcC, hvcC or av1C
 ///   record, the AudioSpecificConfig, Opus's dOps, FLAC's metadata blocks)
-///   - `timescale`, a picture's `width`, `height` and `frame_rate`, a
+///   - `timescale`, a picture's `width`, `height` - the size shown -,
+///   `frame_rate` and crop (`crop_left` ...), a
 ///   sound's `rate`, `channels` and `bits`, the ticks of priming before
 ///   what is presented (`delay`) and how many are presented (`length`, 0
 ///   for all of it), `bitrate`, `max_packet`, the colours, `language` and
@@ -47,6 +49,19 @@ const _writer = @import("_writer.zig");
 /// MP4's track counts in it, so a track copied from an MP4 keeps its
 /// ticks. A Matroska file counts in milliseconds, its sound's priming as
 /// the track's CodecDelay.
+///
+/// A picture's crop is written as the kind says one (SINCE 1.16): a
+/// Matroska file's PixelCrop with the size coded, an MP4's clean
+/// aperture (`clap`) with the size coded in the sample entry and the
+/// track's header and its pixels said square (`pasp`) - square to a
+/// reader that sets a size against the whole picture.
+/// A track of AV1 whose av1C's sequence header says its frames are
+/// larger than the track's size with its crop - by less than 64 each
+/// way, an encoder's padding to whole blocks, as an AMD graphics
+/// device's encoder codes 64 columns at a time - is given the rest as
+/// its crop at the right and the bottom, so a player that crops as the
+/// container says shows the film at its size whatever it makes of the
+/// stream's render size.
 ///
 /// CONTEXT:
 /// - Waits: no.
@@ -99,6 +114,9 @@ pub fn AddMediaTrack(_: *MediaBase, writer: *media.MediaWriter, track: *const me
     if (slot.info.timescale == 0) {
         slot.info.timescale = if (track.kind == media.MTRACK_AUDIO and track.rate != 0) track.rate else 90000;
     }
+    if (slot.info.kind == media.MTRACK_VIDEO and slot.info.codec == media.MCODEC_AV1) {
+        if (slot.info.config) |config| cropCoded(&slot.info, config[0..slot.info.config_size]);
+    }
     const result = _writer.moduleOf(own).?.AddContainerTrack(own, number);
     if (result != media.MERR_OK) {
         if (slot.info.config) |config| sys.FreeVec(@ptrCast(@constCast(config)));
@@ -107,4 +125,34 @@ pub fn AddMediaTrack(_: *MediaBase, writer: *media.MediaWriter, track: *const me
     }
     own.track_count += 1;
     return @intCast(number);
+}
+
+/// The rest of the frames an AV1 track's sequence header says it codes
+/// made the track's crop at the right and the bottom: where they are
+/// larger than its size with its crop by less than 64 each way.
+fn cropCoded(info: *media.MediaTrack, config: []const u8) void {
+    const coded = av1FrameSize(config) orelse return;
+    const width = info.width + info.crop_left + info.crop_right;
+    const height = info.height + info.crop_top + info.crop_bottom;
+    if (info.width == 0 or info.height == 0 or coded[0] < width or coded[1] < height) return;
+    if (coded[0] - width >= 64 or coded[1] - height >= 64) return;
+    info.crop_right += coded[0] - width;
+    info.crop_bottom += coded[1] - height;
+}
+
+/// The size an av1C's sequence header OBU says the frames are coded at -
+/// max_frame_width_minus_1 + 1 and max_frame_height_minus_1 + 1 - or
+/// null where the record holds none it reads: its four bytes, then OBUs.
+fn av1FrameSize(config: []const u8) ?[2]u32 {
+    if (config.len < 4 or config[0] != 0x81) return null;
+    var at: usize = 4;
+    while (at < config.len) {
+        const unit = av1header.obu(config[at..]) catch return null;
+        if (unit.kind == av1header.OBU_SEQUENCE_HEADER) {
+            const sequence = av1header.sequence(unit.payload) catch return null;
+            return .{ sequence.max_frame_width, sequence.max_frame_height };
+        }
+        at += unit.len;
+    }
+    return null;
 }

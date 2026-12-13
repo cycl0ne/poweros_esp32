@@ -119,12 +119,15 @@ fn openFrom(s: *Stream, first: u32) i32 {
     const sys = s.sys;
     var why: i32 = vc.VCERR_NOCODEC;
     const config_size: u32 = if (s.picture.config != null) s.picture.config_size else 0;
+    const stored = _stream.storedSize(&s.picture);
     const params: vcodec.VCodecParams = .{
         .codec = s.codec,
         .config = s.picture.config,
         .config_size = config_size,
-        .width = s.picture.width,
-        .height = s.picture.height,
+        // The pictures as the stream codes them: the container's crop
+        // is taken off the frames afterwards.
+        .width = stored[0],
+        .height = stored[1],
         .max_packet = s.picture.max_packet,
         .held = s.slots,
     };

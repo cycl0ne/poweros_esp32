@@ -217,8 +217,9 @@ pub const catalogs = catalogsOf(&translated_strings);
 /// decoder hevc.vcodec's, kept apart from the system so that they are
 /// tested on the host as they are. The readers of H.264's and H.265's
 /// parameter sets and of VP9's and AV1's headers are videoparse.library's,
-/// and chip.vcodec's for the colours a stream says. The commodity frame is
-/// where the
+/// chip.vcodec's for the colours a stream says, and AV1's
+/// media.library's for the size a track's frames are coded at. The
+/// commodity frame is where the
 /// settings and the broker loop of every commodity in SYS:Commodities are
 /// written once. The sound sent to a Bluetooth headphone - SBC, AVDTP's
 /// signalling and the media packets - and its volume over AVRCP are
@@ -461,7 +462,7 @@ const modules = [_]Program{
     .{ .disk = "libs/codecs/ac3.acodec", .source = "libs/audiocodec/ac3.zig", .name = "ac3.acodec", .set = .media },
     .{ .disk = "libs/codecs/opus.acodec", .source = "libs/audiocodec/opus.zig", .name = "opus.acodec", .set = .media },
     .{ .disk = "libs/codecs/dts.acodec", .source = "libs/audiocodec/dts.zig", .name = "dts.acodec", .set = .media },
-    .{ .disk = "libs/media.library", .source = "libs/media/media.zig", .name = "media.library", .set = .media },
+    .{ .disk = "libs/media.library", .source = "libs/media/media.zig", .name = "media.library", .set = .media, .imports = &.{"av1header"} },
     .{ .disk = "libs/videoparse.library", .source = "libs/videoparse/videoparse.zig", .name = "videoparse.library", .set = .media, .imports = &.{ "h264sets", "hevcsets", "vp9header", "av1header" } },
     .{ .disk = "libs/videoencode.library", .source = "libs/videoencode/videoencode.zig", .name = "videoencode.library", .set = .media },
     .{ .disk = "libs/codecs/mp4.container", .source = "libs/media/mp4.zig", .name = "mp4.container", .set = .media },
