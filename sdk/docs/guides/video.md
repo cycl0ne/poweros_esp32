@@ -1385,8 +1385,12 @@ refused (`VDERR_UNSUPPORTED`), and chip.vcodec leaves a baseline film
 to h264.vcodec. It codes levels up to 5.1, from 32 x 32 to 1920 x 1920
 in whole macroblocks, from NV12 or I420; a quantiser for each kind of
 picture, or a bit rate from 25 kbit/s to 25 Mbit/s held on average
-(`VERC_ABR`) or picture by picture (`VERC_CBR`), every quantiser from 0
-to 51 open to it. It writes its own headers (`VEINFO_OWN_HEADERS`): a
+(`VERC_ABR`) or picture by picture (`VERC_CBR`), at the most: the
+firmware's quantiser stops at 20, so a calm film stays under its rate
+(a 1080p one at 8 Mbit/s comes to some 6). A lower floor reaches the
+rate and makes the film worse - the calm pictures take the rate and the
+hard ones after them go short - so video.resource leaves the floor at
+the firmware's (1.25). It writes its own headers (`VEINFO_OWN_HEADERS`): a
 picture is fed without `slice` and `units`,
 and the sequence and picture parameter sets the firmware writes before
 each key picture come in front of that picture's units in its packet -
