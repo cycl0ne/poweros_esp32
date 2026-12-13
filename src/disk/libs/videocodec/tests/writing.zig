@@ -612,14 +612,14 @@ test "pictures of red, green and blue written at QP 10: read back in red, green 
     var surface: rtg.Surface = .{ .pixels = pixels.ptr, .width = width, .height = height, .pitch = width * 4, .size_bytes = pixels.len, .format = .bgra32 };
     try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &surface, 0));
     try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &surface, 0));
-    // A format it does not convert, another size: refused, the film as
-    // it was.
+    // A format it does not convert, a picture larger than the film:
+    // refused, the film as it was.
     var indexed = surface;
     indexed.format = .indexed8;
     try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &indexed, 0));
-    var narrow = surface;
-    narrow.width = width - 2;
-    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &narrow, 0));
+    var wide = surface;
+    wide.width = width + 2;
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &wide, 0));
     try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(film));
     try leave(&rig, "WORK:rgb.mp4", "rgb.mp4");
 
@@ -1105,17 +1105,17 @@ test "a flash and a click at the same moment come back together, the sound as lo
     }
 }
 
-test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
+test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound; a WebM's sound Opus" {
     var rig: Rig = undefined;
     try rig.init();
     defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
     const vcb = rig.vcb;
     var err: i32 = 0;
-    // A codec no module encodes, a rate AAC is not coded at, three
+    // A codec no module encodes, a rate no sound is converted from, three
     // channels: no file left behind.
     const refused = [_][2]utility.TagItem{
-        .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_OPUS }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
-        .{ .{ .tag = vc.VCA_SoundRate, .data = 12345 }, .{} },
+        .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_MP3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
+        .{ .{ .tag = vc.VCA_SoundRate, .data = 500 }, .{} },
         .{ .{ .tag = vc.VCA_SoundChannels, .data = 3 }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
         .{ .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_WAV }, .{ .tag = vc.VCA_SoundRate, .data = 48000 } },
     };
@@ -1166,6 +1166,71 @@ test "the sound OpenVideoWriter refuses, and WriteVideoSound without sound" {
     try testing.expectEqual(@as(u32, 64000), info.sound_bitrate);
     try testing.expectEqual(@as(u64, 64), info.sound_frames);
     try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(quiet));
+
+    // Opus from 44.1 kHz: coded at its 48000 frames a second, the writer
+    // saying the rate handed in and the frames counted as they came.
+    const opus = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:opus.mkv") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_MKV },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundCodec, .data = ac.ACODEC_OPUS },
+        .{ .tag = vc.VCA_SoundRate, .data = 44100 },
+        .{ .tag = vc.VCA_SoundChannels, .data = 1 },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(opus, &samples, 64));
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(opus, null, 0));
+    vcb.GetVideoWriterInfo(opus, &info);
+    try testing.expectEqual(ac.ACODEC_OPUS, info.sound_codec);
+    try testing.expectEqual(@as(u32, 44100), info.sound_rate);
+    try testing.expectEqual(@as(u64, 64), info.sound_frames);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(opus));
+
+    // A WebM: H.264 refused, and nothing left of it; AV1 with sound of no
+    // codec named coded as Opus, which a WebM carries.
+    try testing.expect(vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:none.webm") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_WEBM },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+        .{},
+    }, &err) == null);
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, err);
+    const webm = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:clip.webm") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_WEBM },
+        .{ .tag = vc.VCA_Codec, .data = vc.VCODEC_AV1 },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundRate, .data = 48000 },
+        .{ .tag = vc.VCA_SoundChannels, .data = 1 },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(webm, &samples, 64));
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(webm, null, 0));
+    vcb.GetVideoWriterInfo(webm, &info);
+    try testing.expectEqual(ac.ACODEC_OPUS, info.sound_codec);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(webm));
+
+    // AAC from a rate it has no tables for: coded at the nearest, 12000,
+    // the writer saying the rate handed in.
+    const odd = vcb.OpenVideoWriter(&[_]utility.TagItem{
+        .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:odd.mp4") },
+        .{ .tag = vc.VCA_Width, .data = 64 },
+        .{ .tag = vc.VCA_Height, .data = 48 },
+        .{ .tag = vc.VCA_SoundRate, .data = 12345 },
+        .{ .tag = vc.VCA_SoundChannels, .data = 1 },
+        .{},
+    }, &err) orelse return error.NoWriter;
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(odd, &samples, 64));
+    try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoSound(odd, null, 0));
+    vcb.GetVideoWriterInfo(odd, &info);
+    try testing.expectEqual(ac.ACODEC_AAC, info.sound_codec);
+    try testing.expectEqual(@as(u32, 12345), info.sound_rate);
+    try testing.expectEqual(@as(u64, 64), info.sound_frames);
+    try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(odd));
 }
 
 test "sound handed in after every picture: the pictures held a second of their own at the most, the film still in sync" {

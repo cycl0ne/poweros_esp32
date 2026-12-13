@@ -106,6 +106,7 @@ pub const Vorbis = struct {
 /// The headers read: the info filled in, the stream at the first audio
 /// packet.
 pub fn open(stream: *Stream) i32 {
+    if (!ogg.canCheck(stream)) return ac.ACERR_UNSUPPORTED;
     const v = fresh(stream) orelse return ac.ACERR_NOMEMORY;
     ogg.begin(&v.ogg, null);
     const result = headers(stream, v);
@@ -355,7 +356,7 @@ fn startOffset(stream: *Stream, v: *const Vorbis) u64 {
     var first_byte: ?u8 = null;
     var inside = false;
     while (at < bytes.len) {
-        const head = ogg.pageAt(bytes[at..]) orelse return 0;
+        const head = ogg.pageAt(stream, bytes[at..]) orelse return 0;
         if (at + head.bytes > bytes.len) return 0;
         if (head.serial == v.ogg.serial) {
             var offset = at + head.head_bytes;

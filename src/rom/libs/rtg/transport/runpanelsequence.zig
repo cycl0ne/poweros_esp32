@@ -38,7 +38,7 @@ fn whole(bytes: []const u8) bool {
 /// fn RunPanelSequence(rb: *RtgBase, sequence: [*]const u8, length: u32, send: *utility.Hook) i32
 /// ```
 ///
-/// SINCE: 1.40. LVO -328.
+/// SINCE: 1.40. LVO -344.
 ///
 /// INPUTS:
 /// - `sequence` - the steps, as `RTGA_InitSequence` points at them: the

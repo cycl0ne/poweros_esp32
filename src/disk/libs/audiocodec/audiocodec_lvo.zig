@@ -26,6 +26,10 @@ const CloseAudioEncoder = @import("encode/closeaudioencoder.zig").CloseAudioEnco
 const GetAudioEncoderInfo = @import("encode/getaudioencoderinfo.zig").GetAudioEncoderInfo;
 const EncodeAudio = @import("encode/encodeaudio.zig").EncodeAudio;
 const ReceiveAudioPacket = @import("encode/receiveaudiopacket.zig").ReceiveAudioPacket;
+const OpenResampler = @import("resample/openresampler.zig").OpenResampler;
+const CloseResampler = @import("resample/closeresampler.zig").CloseResampler;
+const Resample = @import("resample/resample.zig").Resample;
+const GetResamplerInfo = @import("resample/getresamplerinfo.zig").GetResamplerInfo;
 
 /// audiocodec.library's interface, as the SDK generates it from
 /// sdk/fd/audiocodec_lib.fd.
@@ -63,6 +67,10 @@ const contract_files = [_][]const u8{
     @embedFile("encode/getaudioencoderinfo.zig"),
     @embedFile("encode/encodeaudio.zig"),
     @embedFile("encode/receiveaudiopacket.zig"),
+    @embedFile("resample/openresampler.zig"),
+    @embedFile("resample/closeresampler.zig"),
+    @embedFile("resample/resample.zig"),
+    @embedFile("resample/getresamplerinfo.zig"),
 };
 
 fn lvoOpenAudioStream(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*ac.AudioStream {
@@ -104,6 +112,18 @@ fn lvoEncodeAudio(base: *AudioCodecBase, encoder: *ac.AudioEncoder, samples: ?[*
 fn lvoReceiveAudioPacket(base: *AudioCodecBase, encoder: *ac.AudioEncoder, packet: *sdk.media.MediaPacket) callconv(.c) i32 {
     return ReceiveAudioPacket(base, encoder, packet);
 }
+fn lvoOpenResampler(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) callconv(.c) ?*ac.Resampler {
+    return OpenResampler(base, tags, err);
+}
+fn lvoCloseResampler(base: *AudioCodecBase, resampler: ?*ac.Resampler) callconv(.c) void {
+    return CloseResampler(base, resampler);
+}
+fn lvoResample(base: *AudioCodecBase, resampler: *ac.Resampler, samples: ?*const anyopaque, frames: *u32, out: *anyopaque, room: u32) callconv(.c) u32 {
+    return Resample(base, resampler, samples, frames, out, room);
+}
+fn lvoGetResamplerInfo(base: *AudioCodecBase, resampler: *ac.Resampler, info: *ac.ResamplerInfo) callconv(.c) void {
+    return GetResamplerInfo(base, resampler, info);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -125,6 +145,10 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoGetAudioEncoderInfo),
     vec(lvoEncodeAudio),
     vec(lvoReceiveAudioPacket),
+    vec(lvoOpenResampler),
+    vec(lvoCloseResampler),
+    vec(lvoResample),
+    vec(lvoGetResamplerInfo),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

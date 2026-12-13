@@ -59,6 +59,8 @@ pub const LVO = struct {
     pub const StartAudioTransportInput = libraries.lvo(38);
     pub const StopAudioTransportInput = libraries.lvo(39);
     pub const AudioTransportInput = libraries.lvo(40);
+    pub const SetSourcePri = libraries.lvo(41);
+    pub const SetSourcePlugged = libraries.lvo(42);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -101,6 +103,8 @@ pub const Fn = struct {
     pub const StartAudioTransportInput = *const fn (*RtaBase, *rta.AudioTransport, *const rta.AudioMode, *exec.Task, u32) callconv(.c) i32;
     pub const StopAudioTransportInput = *const fn (*RtaBase, *rta.AudioTransport) callconv(.c) void;
     pub const AudioTransportInput = *const fn (*RtaBase, *rta.AudioTransport) callconv(.c) ?[*]const i16;
+    pub const SetSourcePri = *const fn (*RtaBase, *rta.AudioSource, i8) callconv(.c) i8;
+    pub const SetSourcePlugged = *const fn (*RtaBase, *rta.AudioSource, bool) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -316,5 +320,19 @@ pub const RtaBase = opaque {
     /// The way in's buffer filled last, or null when none is due.
     pub fn AudioTransportInput(self: *RtaBase, io: *rta.AudioTransport) ?[*]const i16 {
         return libraries.call(self, LVO.AudioTransportInput, Fn.AudioTransportInput, .{io});
+    }
+
+    /// Move a source to where `pri` places it on the list, after those of the
+    /// same priority; the priority it had back. Its driver's, as what is
+    /// plugged into its part changes.
+    pub fn SetSourcePri(self: *RtaBase, source: *rta.AudioSource, pri: i8) i8 {
+        return libraries.call(self, LVO.SetSourcePri, Fn.SetSourcePri, .{ source, pri });
+    }
+
+    /// Say whether something is plugged into the jack a source is on:
+    /// AUDIOSRCF_UNPLUGGED cleared or set. Whether it was before back. Its
+    /// driver's.
+    pub fn SetSourcePlugged(self: *RtaBase, source: *rta.AudioSource, plugged: bool) bool {
+        return libraries.call(self, LVO.SetSourcePlugged, Fn.SetSourcePlugged, .{ source, plugged });
     }
 };

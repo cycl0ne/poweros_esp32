@@ -12,8 +12,8 @@ const kind = @import("_mkv.zig");
 
 pub const LIBRARY_NAME = "mkv.container";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 7;
-const BUILD_DATE = "11.12.2026";
+pub const LIBRARY_REVISION = 10;
+const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -35,6 +35,6 @@ pub export const mkv_container_tag: mcontainer.ResidentMContainer linksection(".
         .id_string = LIBRARY_VERSION_STRING[1..], // past the NUL: a C string
         .init = &Module.init_table,
     },
-    .kinds = mcontainer.kindBit(media.MEDIA_MKV),
-    .writes = mcontainer.kindBit(media.MEDIA_MKV),
+    .kinds = mcontainer.kindBit(media.MEDIA_MKV) | mcontainer.kindBit(media.MEDIA_WEBM),
+    .writes = mcontainer.kindBit(media.MEDIA_MKV) | mcontainer.kindBit(media.MEDIA_WEBM),
 };

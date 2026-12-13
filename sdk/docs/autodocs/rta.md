@@ -38,6 +38,8 @@ Generated from the source by `./zig build autodoc`.
 - [RtaErrorText](#rtaerrortext) - An error code in words.
 - [RtaLastError](#rtalasterror) - Why the last create failed.
 - [SetSinkMode](#setsinkmode) - Puts a sink in a mode.
+- [SetSourcePlugged](#setsourceplugged) - Says whether something is plugged into the jack a source is on.
+- [SetSourcePri](#setsourcepri) - Gives a source another priority, and with it another place on the list.
 - [SinkBuffer](#sinkbuffer) - The next buffer of a running sink to fill.
 - [SinkControl](#sinkcontrol) - Asks a sink's driver for something: one of the codes every sink reads alike, or one of its own.
 - [SinkMode](#sinkmode) - The mode a sink is in.
@@ -557,9 +559,13 @@ Nothing.
 
 **BEHAVIOR**
 
-A source that is started is refused, with `RTAERR_IN_USE` in
-`RtaLastError`: something is recording from it. Otherwise the driver's
-`destroy` is called and the source leaves the list.
+The source leaves the list, the driver's `destroy` is called, and the
+source is freed. Since 1.6, one that is started - something records
+from it - leaves the list at once and is marked `AUDIOSRCF_GONE`, and
+the task that started it is signalled with the signal it gave
+`StartSource`; the rest happens when that task stops it
+(`StopSource`). Until then the driver's operations are still called.
+Before 1.6 a started source was refused, `RTAERR_IN_USE`.
 
 **CONTEXT**
 
@@ -571,8 +577,9 @@ A source that is started is refused, with `RTAERR_IN_USE` in
 
 **OWNERSHIP**
 
-The source is gone; its driver, and the line it named, are one handle
-less.
+The source is the caller's no more: it may not be used after, though
+one that was started stays allocated until it is stopped. Its driver,
+and the line it named, are one handle less once it is freed.
 
 **BUGS**
 
@@ -1406,6 +1413,137 @@ _ = rb.SetSinkMode(sink, rb.FindSinkMode(sink, 44_100, 0));
 _ = rb.StartSink(sink, task, mask);
 ```
 
+## SetSourcePlugged
+
+Says whether something is plugged into the jack a source is on.
+
+**SYNOPSIS**
+
+```zig
+fn SetSourcePlugged(rb: *RtaBase, source: *rta.AudioSource, plugged: bool) bool
+```
+
+**SINCE**
+
+1.7. LVO -172.
+
+**INPUTS**
+
+- `source` - the source.
+- `plugged` - whether something is plugged in.
+
+**RESULT**
+
+Whether something was plugged in before: `AUDIOSRCF_UNPLUGGED` was
+clear.
+
+**BEHAVIOR**
+
+`AUDIOSRCF_UNPLUGGED` is cleared for `plugged` and set for its
+opposite, the rest of the flags left as they are. A source starts
+plugged in - a part with no jack, a microphone built into the
+machine, a USB microphone, always is - and its driver says otherwise
+where its part can tell. Nothing else changes: a source with nothing
+plugged in can still be started, and records silence; where it stands
+on the list is its priority's (`SetSourcePri`).
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: yes.
+- Locks: any.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated. `source` must still be one, as for
+`SetSourcePri`.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`SetSourcePri`, `NextSource`
+
+**EXAMPLES**
+
+```zig
+const was = rb.SetSourcePlugged(source, false);
+```
+
+## SetSourcePri
+
+Gives a source another priority, and with it another place on the list.
+
+**SYNOPSIS**
+
+```zig
+fn SetSourcePri(rb: *RtaBase, source: *rta.AudioSource, pri: i8) i8
+```
+
+**SINCE**
+
+1.7. LVO -168.
+
+**INPUTS**
+
+- `source` - the source.
+- `pri` - its priority from now on, as `RTAA_Priority` gives one at
+  `CreateSourceTagList`.
+
+**RESULT**
+
+The priority it had.
+
+**BEHAVIOR**
+
+The source is taken off the list and put back where `pri` places it:
+before every source of a lower priority, after those of the same
+one, as a source just made is. So `NextSource` walks it in its new
+place from then on, and the first source - the way in audio.device
+records from - may be another. A source deleted while it is started,
+already off the list (`AUDIOSRCF_GONE`), only has its priority
+changed.
+
+A source that is started goes on as it was: what records from it is
+not told, and records from it until it stops it.
+
+**CONTEXT**
+
+- Waits: yes, while another task holds the list.
+- Interrupts: no.
+- Locks: no spinlock may be held: it waits for a lock.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+Nothing is allocated. `source` must still be one, which the caller
+agrees on with any task that may delete it - its driver, which made
+it, is the one that calls this.
+
+**NOTES**
+
+For a driver whose part can tell what is plugged into it: a
+microphone plugged into a jack after the start rises above the
+microphone built into the machine, and falls below it again once it
+is pulled out (`SetSourcePlugged` says which it is).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`NextSource`, `SetSourcePlugged`, `CreateSourceTagList`
+
+**EXAMPLES**
+
+```zig
+_ = rb.SetSourcePri(source, if (plugged) 30 else -10);
+```
+
 ## SinkBuffer
 
 The next buffer of a running sink to fill.
@@ -1874,7 +2012,9 @@ time a buffer has been filled, `signal_mask` is raised on `task`, which
 takes it with `SourceBuffer`. The mode is the source's `mode` from
 then on. A source on a line whose way out is playing is started at the
 rate it plays at, or refused: the caller picks the mode that has it.
-Nothing is left taken when it fails.
+Nothing is left taken when it fails. The task and the signal are
+kept: a source deleted while it runs raises the signal on the task
+(`DeleteSource`).
 
 **CONTEXT**
 
@@ -2094,7 +2234,9 @@ None.
 
 The driver stops the ring, switches its part's converter off and gives
 back what `StartSource` took. A line whose way out still plays goes on
-playing. A source that is not started is left alone.
+playing. A source that is not started is left alone. Since 1.6, one
+deleted while it was started (`AUDIOSRCF_GONE`) is given back now, as
+`DeleteSource` gives back one that is stopped.
 
 **CONTEXT**
 
@@ -2107,7 +2249,8 @@ playing. A source that is not started is left alone.
 **OWNERSHIP**
 
 The pads, the DMA channel and the memory are given back; the source
-may be started again, or deleted.
+may be started again, or deleted. A source that was gone is gone: it
+may not be used after.
 
 **BUGS**
 

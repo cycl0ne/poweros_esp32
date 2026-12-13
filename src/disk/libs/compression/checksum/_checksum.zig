@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! The two checksums the wrappings carry, as the engines and the two
-//! calls (Crc32, Adler32) share them: CRC-32 for gzip, Adler-32 for zlib.
+//! The checksums the calls (Crc32, Adler32, Crc32Ogg) share: CRC-32 for
+//! gzip, Adler-32 for zlib, and the CRC-32 an Ogg page carries.
 //!
 //! CRC-32 is the reflected polynomial 0xEDB88320, the running value kept
 //! inverted between bytes and turned the right way out at each end, so
@@ -25,6 +25,10 @@
 //!
 //! Adler-32 is the two sums modulo 65521, the modulo taken once per 5552
 //! bytes, the most that cannot overflow 32 bits.
+//!
+//! An Ogg page's CRC-32 is the polynomial 0x04C11DB7 taken the other way:
+//! a byte's most significant bit first, from 0, nothing inverted. It goes
+//! a byte a step through one table made at compile time.
 
 const builtin = @import("builtin");
 
@@ -218,6 +222,26 @@ pub fn adler32(adler: u32, bytes: []const u8) u32 {
     return high << 16 | low;
 }
 
+/// A byte's remainder for Ogg's CRC: its bits most significant first.
+const ogg_table = blk: {
+    @setEvalBranchQuota(10_000);
+    var table: [256]u32 = undefined;
+    for (&table, 0..) |*entry, index| {
+        var crc: u32 = @as(u32, @intCast(index)) << 24;
+        for (0..8) |_| crc = if (crc & 0x8000_0000 != 0) (crc << 1) ^ 0x04C1_1DB7 else crc << 1;
+        entry.* = crc;
+    }
+    break :blk table;
+};
+
+/// `crc` (the CRC of what came before, 0 for nothing) carried on over
+/// `bytes`, as an Ogg page's CRC is.
+pub fn crc32Ogg(crc: u32, bytes: []const u8) u32 {
+    var value = crc;
+    for (bytes) |byte| value = (value << 8) ^ ogg_table[(value >> 24) ^ byte];
+    return value;
+}
+
 // --- tests (host) ------------------------------------------------------------------
 
 const std = @import("std");
@@ -275,4 +299,24 @@ test "a CRC carried across calls is the CRC of the whole, cut anywhere" {
         // And from one path to another.
         try testing.expectEqual(whole, crc32(.tables, crc32(path, 0, bytes[0..200]), bytes[200..]));
     }
+}
+
+/// Ogg's CRC a bit at a time.
+fn plainOgg(crc: u32, bytes: []const u8) u32 {
+    var value = crc;
+    for (bytes) |byte| {
+        value ^= @as(u32, byte) << 24;
+        for (0..8) |_| value = if (value & 0x8000_0000 != 0) (value << 1) ^ 0x04C1_1DB7 else value << 1;
+    }
+    return value;
+}
+
+test "Ogg's CRC: the check string, the bit-by-bit CRC at every length, and carried across calls" {
+    try testing.expectEqual(@as(u32, 0x89A1_897F), crc32Ogg(0, "123456789"));
+    var bytes: [400]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(0x4F67_6753);
+    random.random().bytes(&bytes);
+    for (0..bytes.len + 1) |length| try testing.expectEqual(plainOgg(0, bytes[0..length]), crc32Ogg(0, bytes[0..length]));
+    const whole = crc32Ogg(0, &bytes);
+    for (0..bytes.len + 1) |cut| try testing.expectEqual(whole, crc32Ogg(crc32Ogg(0, bytes[0..cut]), bytes[cut..]));
 }

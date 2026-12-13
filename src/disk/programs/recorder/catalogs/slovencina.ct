@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language slovencina
+## codeset 106
+; The Recorder's strings in Slovak.
+MSG_WINDOW_TITLE
+Nahrávač
+MSG_WHAT
+_Nahrávať
+MSG_WHAT_DISPLAY
+Celý displej
+MSG_WHAT_WINDOW
+Okno
+MSG_WHAT_PART
+Časť displeja
+MSG_KIND
+_Formát
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, čipom
+MSG_QUALITY
+K_valita
+MSG_FPS
+_Snímky za sekundu
+MSG_POINTER
+_Ukazovateľ
+MSG_SOUND
+Čo _prehráva počítač
+MSG_SOUND_AS_PLAYED
+Ako hrá, s hlasitosťou a ekvalizérom
+MSG_SOUND_FLAT
+Ploché, pred hlasitosťou a ekvalizérom
+MSG_MIC
+_Mikrofón
+MSG_MIC_LEVEL
+Úr_oveň
+MSG_DRAWER
+Ukladať _do
+MSG_DRAWER_TITLE
+Kam sa ukladajú nahrávky?
+MSG_HOTKEY
+Sk_ratka
+MSG_RECORD
+Nahrávať
+MSG_STOP
+Zastaviť
+MSG_CX_DESCR
+Nahráva displej, okno alebo jeho časť
+MSG_READY
+Pripravené. %s spúšťa a zastavuje nahrávanie.
+MSG_READY_NO_KEY
+Pripravené.
+MSG_PICK_WINDOW
+Kliknite na okno, ktoré sa má nahrávať. Esc ruší.
+MSG_PICK_PART
+Potiahnite rámček okolo toho, čo sa má nahrávať. Esc ruší.
+MSG_RECORDING
+Nahráva sa: %s, %s, %lu snímok za sekundu
+MSG_FINISHING
+Dokončuje sa film...
+MSG_SAVED
+Uložené %s: %s, %s.
+MSG_SAVED_SILENT
+Uložené %s: %s, %s, bez zvuku: žiadny sa nedal prečítať.
+MSG_BAD_HOTKEY
+„%s“ nie je klávesová skratka: zostáva %s.
+MSG_FAIL_MEMORY
+Na nahrávanie nie je dosť pamäte.
+MSG_FAIL_CAPTURE
+Displej sa nedal prečítať: %s
+MSG_FAIL_WRITER
+Film sa nedal vytvoriť: %s
+MSG_FAIL_WRITING
+Film sa nedal zapísať: %s
+MSG_FAIL_DISPLAY
+Displej zmenil režim.
+MSG_FAIL_WINDOW
+Okno bolo zatvorené.
+MSG_FAIL_TIMER
+Nie je časovač, podľa ktorého nahrávať.
+MSG_FAIL_NO_SCREEN
+Nie je obrazovka na nahrávanie.
+MSG_FILE_WORD
+Nahrávka
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Skryť
+MSG_MENU_ABOUT
+O programe...
+MSG_MENU_QUIT
+Ukončiť
+MSG_ABOUT_TITLE
+O Nahrávači
+MSG_ABOUT
+%s\n\nNahráva displej, okno alebo jeho časť\nako film so zvukom, ktorý prehráva počítač,\na s mikrofónom.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: nemožno otvoriť %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu nenahráva; %lu.%lu áno\n
+MSG_NOMEMORY
+%s: nedostatok pamäte\n
+MSG_NOWINDOW
+%s: žiadne okno\n
+MSG_NO_SUCH_WINDOW
+%s: žiadne okno sa nevolá „%s“\n
+MSG_BAD_BOX
+%s: BOX je left,top,width,height vnútri displeja\n
+MSG_BAD_PICK
+%s: PICK je WINDOW alebo BOX\n
+MSG_BAD_KIND
+%s: KIND je MP4, MKV alebo WEBM\n
+MSG_BAD_CODEC
+%s: CODEC je H264, H265 alebo AV1\n
+MSG_BAD_NUMBER
+%s: %s je od %lu do %lu\n
+MSG_STARTED
+Nahráva sa %s, %lu x %lu, do %s: Ctrl-C zastaví\n
+MSG_STARTED_WINDOW
+Nahráva sa okno do %s: Ctrl-C zastaví\n
+MSG_SAID_DISPLAY
+displej
+MSG_SAID_WINDOW
+okno
+MSG_SAID_PART
+časť displeja
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu snímok, %lu kľúčových, %lu bajtov\n
+MSG_SUMMARY_SOUND
+Zvuk: %lu rámcov, %lu bajtov; %lu rámcov zahodených, %lu zopakovaných kvôli synchronizácii\n
+MSG_SUMMARY_SILENT
+Zvuk: žiadny\n
+MSG_SUMMARY_LATE
+Zvuk: %lu,%03lu s ticha tam, kde prišiel neskoro\n
+MSG_SUMMARY_ENCODER
+Kódoval %s %lu.%lu; %lu jadier vyťažených na %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

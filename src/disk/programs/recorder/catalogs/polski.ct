@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language polski
+## codeset 106
+; The Recorder's strings in Polish.
+MSG_WINDOW_TITLE
+Rejestrator
+MSG_WHAT
+_Nagrywaj
+MSG_WHAT_DISPLAY
+Cały ekran
+MSG_WHAT_WINDOW
+Okno
+MSG_WHAT_PART
+Część ekranu
+MSG_KIND
+_Format
+MSG_CODEC
+_Kodek
+MSG_CODEC_CHIP
+%s, przez układ
+MSG_QUALITY
+_Jakość
+MSG_FPS
+Klatki na _sekundę
+MSG_POINTER
+_Wskaźnik
+MSG_SOUND
+Co _odtwarza komputer
+MSG_SOUND_AS_PLAYED
+Jak gra, z głośnością i korektorem
+MSG_SOUND_FLAT
+Płasko, przed głośnością i korektorem
+MSG_MIC
+_Mikrofon
+MSG_MIC_LEVEL
+_Poziom
+MSG_DRAWER
+Zapisuj _do
+MSG_DRAWER_TITLE
+Gdzie zapisywać nagrania?
+MSG_HOTKEY
+Sk_rót
+MSG_RECORD
+Nagrywaj
+MSG_STOP
+Zatrzymaj
+MSG_CX_DESCR
+Nagrywa ekran, okno lub jego część
+MSG_READY
+Gotowe. %s rozpoczyna i kończy nagrywanie.
+MSG_READY_NO_KEY
+Gotowe.
+MSG_PICK_WINDOW
+Kliknij okno do nagrania. Esc anuluje.
+MSG_PICK_PART
+Przeciągnij ramkę nad tym, co nagrać. Esc anuluje.
+MSG_RECORDING
+Nagrywanie: %s, %s, %lu klatek na sekundę
+MSG_FINISHING
+Kończenie filmu...
+MSG_SAVED
+Zapisano %s: %s, %s.
+MSG_SAVED_SILENT
+Zapisano %s: %s, %s, bez dźwięku: nie udało się go odczytać.
+MSG_BAD_HOTKEY
+„%s” nie jest skrótem klawiszowym: pozostaje %s.
+MSG_FAIL_MEMORY
+Za mało pamięci, by nagrywać.
+MSG_FAIL_CAPTURE
+Nie można odczytać ekranu: %s
+MSG_FAIL_WRITER
+Nie można utworzyć filmu: %s
+MSG_FAIL_WRITING
+Nie można zapisać filmu: %s
+MSG_FAIL_DISPLAY
+Ekran zmienił tryb.
+MSG_FAIL_WINDOW
+Okno zostało zamknięte.
+MSG_FAIL_TIMER
+Brak timera do nagrywania.
+MSG_FAIL_NO_SCREEN
+Brak ekranu do nagrania.
+MSG_FILE_WORD
+Nagranie
+MSG_MENU_PROJECT
+Projekt
+MSG_MENU_HIDE
+Ukryj
+MSG_MENU_ABOUT
+O programie...
+MSG_MENU_QUIT
+Zakończ
+MSG_ABOUT_TITLE
+O Rejestratorze
+MSG_ABOUT
+%s\n\nNagrywa ekran, okno lub jego część\njako film, z dźwiękiem odtwarzanym przez komputer\ni mikrofonem.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: nie można otworzyć %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu nie nagrywa; %lu.%lu nagrywa\n
+MSG_NOMEMORY
+%s: brak pamięci\n
+MSG_NOWINDOW
+%s: brak okna\n
+MSG_NO_SUCH_WINDOW
+%s: żadne okno nie nazywa się „%s”\n
+MSG_BAD_BOX
+%s: BOX to left,top,width,height wewnątrz ekranu\n
+MSG_BAD_PICK
+%s: PICK to WINDOW lub BOX\n
+MSG_BAD_KIND
+%s: KIND to MP4, MKV lub WEBM\n
+MSG_BAD_CODEC
+%s: CODEC to H264, H265 lub AV1\n
+MSG_BAD_NUMBER
+%s: %s to od %lu do %lu\n
+MSG_STARTED
+Nagrywanie: %s, %lu x %lu, do %s: Ctrl-C zatrzymuje\n
+MSG_STARTED_WINDOW
+Nagrywanie okna do %s: Ctrl-C zatrzymuje\n
+MSG_SAID_DISPLAY
+ekran
+MSG_SAID_WINDOW
+okno
+MSG_SAID_PART
+część ekranu
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu klatek, %lu kluczowych, %lu bajtów\n
+MSG_SUMMARY_SOUND
+Dźwięk: %lu ramek, %lu bajtów; %lu ramek pominiętych, %lu powtórzonych dla synchronizacji\n
+MSG_SUMMARY_SILENT
+Dźwięk: brak\n
+MSG_SUMMARY_LATE
+Dźwięk: %lu,%03lu s ciszy tam, gdzie przyszedł za późno\n
+MSG_SUMMARY_ENCODER
+Zakodowane przez %s %lu.%lu; %lu rdzeni zajętych w %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

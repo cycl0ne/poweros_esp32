@@ -6,7 +6,10 @@
 //! video.resource of the tests' own plays, the frames fed and the packets
 //! made, both ways the stream's headers are had - written here from
 //! what the chip says, or taken from the chip's own - and through the
-//! writer.
+//! writer; and the key pictures put where the scene changes, both ways;
+//! pictures of RGB fed as they are where the chip converts them as the
+//! stream says, NV12 where not; and key pictures by the time where the
+//! frames come at times of their own.
 //!
 //! The fake chip "codes" a picture into a few bytes: where the caller
 //! writes the headers, the slice NAL unit it was fed and two bytes after
@@ -71,6 +74,10 @@ const Chip = struct {
     codecs: u32 = video.VDCODEC_H264,
     /// The widest picture it takes.
     most_width: u32 = 1920,
+    /// A profile it does not code - the VideoCore's Baseline - or 0.
+    refused_profile: u32 = 0,
+    /// The formats of RGB it takes besides NV12 and I420, a bit each.
+    rgb_formats: u32 = 0,
     opened: u32 = 0,
     closed: u32 = 0,
     params: video.VideoEncParams = .{},
@@ -135,14 +142,14 @@ fn fakeFlushDecoder(_: *FakeVideo, _: *video.VideoDecoder) callconv(.c) void {}
 fn fakeEncCodecs(base: *FakeVideo, codec: u32, limits: ?*video.VideoEncLimits) callconv(.c) u32 {
     const chip = chipOf(base);
     if (codec & chip.codecs != 0) {
-        if (limits) |into| into.* = .{ .least_width = 16, .least_height = 16, .most_width = 1920, .most_height = 1920, .align_width = 16, .align_height = 16, .formats = 1 << video.VEFMT_NV12 | 1 << video.VEFMT_I420 };
+        if (limits) |into| into.* = .{ .least_width = 16, .least_height = 16, .most_width = 1920, .most_height = 1920, .align_width = 16, .align_height = 16, .formats = 1 << video.VEFMT_NV12 | 1 << video.VEFMT_I420 | chip.rgb_formats };
     }
     return chip.codecs;
 }
 
 fn fakeOpenEncoder(base: *FakeVideo, params: *const video.VideoEncParams, err: ?*u32) callconv(.c) ?*video.VideoEncoder {
     const chip = chipOf(base);
-    if (params.width > chip.most_width) {
+    if (params.width > chip.most_width or (chip.refused_profile != 0 and params.profile == chip.refused_profile)) {
         if (err) |into| into.* = video.VDERR_UNSUPPORTED;
         return null;
     }
@@ -169,8 +176,8 @@ fn fakeFeed(base: *FakeVideo, _: *video.VideoEncoder, picture: *const video.Vide
             .had_units = picture.units != null,
             .slice_bits = picture.slice_bits,
             .luma = picture.planes[0].?[0],
-            .blue = picture.planes[1].?[0],
-            .red = picture.planes[1].?[1],
+            .blue = if (picture.planes[1]) |pairs| pairs[0] else 0,
+            .red = if (picture.planes[1]) |pairs| pairs[1] else 0,
         };
     }
     chip.fed_count += 1;
@@ -444,6 +451,11 @@ fn openModule(rig: *Rig) !*VCodecBase {
 /// A film of `count` frames written through videocodec.library's
 /// writer: which module wrote it, and what it counted.
 fn writeFilm(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32) !vc.VideoWriterInfo {
+    return writeFilmIn(rig, name, width, height, count, 0);
+}
+
+/// The same, asked for `profile` (0: the module's choice).
+fn writeFilmIn(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32, profile: u32) !vc.VideoWriterInfo {
     const vcb = rig.vcb;
     var err: i32 = 0;
     const film = vcb.OpenVideoWriter(&[_]utility.TagItem{
@@ -452,6 +464,7 @@ fn writeFilm(rig: *Rig, name: [*:0]const u8, width: u32, height: u32, count: u32
         .{ .tag = vc.VCA_Height, .data = height },
         .{ .tag = vc.VCA_QP, .data = 30 },
         .{ .tag = vc.VCA_KeyInterval, .data = 3 },
+        .{ .tag = vc.VCA_Profile, .data = profile },
         .{},
     }, &err) orelse {
         std.debug.print("OpenVideoWriter: {s}\n", .{vcb.VideoErrorText(err)});
@@ -474,6 +487,54 @@ fn unitsOf(packet: *const media.MediaPacket) h264sets.nal.Sized {
     return .{ .data = packet.data.?[0..packet.size], .length_size = 4 };
 }
 
+/// The brightness of `picture` made one of two scenes, `which` 0 or 1:
+/// waves unlike the other's, moved `shift` samples right.
+fn paint(picture: *Picture, which: u32, shift: u32) void {
+    for (0..picture.height) |row| {
+        for (0..picture.width) |column| {
+            const across = @as(f64, @floatFromInt(column)) - @as(f64, @floatFromInt(shift));
+            const down: f64 = @floatFromInt(row);
+            const wave = if (which == 0)
+                50 * @cos(across / 23) + 14 * @sin(across / 6 * 1.3) + 10 * @sin(down / 6 * 0.9 + across / 6 * 0.4)
+            else
+                -50 * @cos(down / 19 + across / 31) + 16 * @sin(across / 6 * 0.5 + down / 6 * 1.7) * @cos(down / 6 * 0.8);
+            picture.planes[row * picture.width + column] = @intFromFloat(@round(128 + wave));
+        }
+    }
+}
+
+/// What the parser read of a film's pictures: each one's frame_num and
+/// whether it is an IDR picture, in the order coded, and how many it
+/// found missing.
+const Seen = struct {
+    frame_nums: [16]u32 = undefined,
+    idr: [16]bool = undefined,
+    count: u32 = 0,
+    missing: u32 = 0,
+
+    fn parse(seen: *Seen, vpb: *VideoParseBase, parser: *vp.VideoParser, packet: *const media.MediaPacket) !void {
+        const given: vp.VideoPacket = .{ .data = packet.data, .bytes = packet.size, .flags = vp.VPPKT_ACCESS_UNIT, .time = packet.pts };
+        try testing.expectEqual(vp.VPERR_OK, vpb.ParseVideoPacket(parser, &given));
+        var event: vp.VideoEvent = .{};
+        while (true) {
+            const next = vpb.NextVideoEvent(parser, &event);
+            if (next == vp.VPERR_NEED_DATA) break;
+            try testing.expectEqual(vp.VPERR_OK, next);
+            switch (event.kind) {
+                vp.VPEV_PICTURE => {
+                    const picture = event.picture.?;
+                    seen.frame_nums[seen.count] = picture.frame_num;
+                    seen.idr[seen.count] = picture.idr;
+                    seen.count += 1;
+                },
+                vp.VPEV_MISSING => seen.missing += 1,
+                vp.VPEV_FREE => vpb.ReleaseVideoSlot(parser, event.slot),
+                else => {},
+            }
+        }
+    }
+};
+
 const small: vcodec.VEncParams = .{ .codec = vc.VCODEC_H264, .width = 64, .height = 48, .qp = 26, .key_interval = 3 };
 
 // --- the tests ---------------------------------------------------------------------
@@ -485,7 +546,7 @@ test "chip.vcodec encodes nothing without video.resource, nor where its chip has
     const sys = rig.sysLib();
     const vb = try openModule(&rig);
     defer sys.CloseLibrary(vb.lib());
-    try testing.expectEqual(@as(u32, 10), vb.lib().revision);
+    try testing.expectEqual(@as(u32, 13), vb.lib().revision);
 
     // No video.resource.
     var err: i32 = 0;
@@ -745,6 +806,15 @@ test "the writer takes the chip's encoder first, and h264.vcodec for a film the 
     try testing.expectEqual(@as(u32, 1), chip.closed);
     try testing.expectEqual(@as(u32, 1), chip.flushes);
 
+    // A profile the chip does not code - the VideoCore's Baseline: the
+    // software's, in that profile.
+    chip.refused_profile = 66;
+    written = try writeFilmIn(&rig, "WORK:baseline.mp4", 64, 48, 2, 66);
+    try testing.expectEqualStrings(h264_init.LIBRARY_NAME, std.mem.sliceTo(&written.name, 0));
+    try testing.expectEqual(@as(u32, 66), written.profile);
+    try testing.expectEqual(@as(u32, 1), chip.opened);
+    chip.refused_profile = 0;
+
     // Wider than the chip takes: the software's.
     chip.most_width = 32;
     written = try writeFilm(&rig, "WORK:wide.mp4", 64, 48, 2);
@@ -935,4 +1005,342 @@ test "chip.vcodec writes AV1's headers from what the chip says: the av1C, the se
     try testing.expect(!av1_seq.use_128x128_superblock and !av1_seq.enable_filter_intra and !av1_seq.enable_restoration);
     try testing.expectEqual(@as(u32, 5), pictures);
     try testing.expectEqual(@as(u32, 5), tiles);
+}
+
+test "chip.vcodec codes a scene cut as a key picture and counts the key interval from it; a cut the chip had no room for is one when sent again" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var params = small;
+    params.width = 256;
+    params.height = 192;
+    params.key_interval = 4;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    const vpb: *VideoParseBase = @ptrCast(sys.OpenLibrary(vp.VIDEOPARSENAME, 1) orelse return error.NoParser);
+    defer sys.CloseLibrary(vpb.lib());
+    const parser = vpb.OpenVideoParser(vp.VPCODEC_H264, info.config, info.config_size, null, &err) orelse return error.NoParser;
+    defer vpb.CloseVideoParser(parser);
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    var seen: Seen = .{};
+    var packet: media.MediaPacket = .{};
+    // The scene and how far it moved, picture by picture: the first a key
+    // picture, the cut at 3 one, and the next four after it, at 7 - not
+    // at 4 and 8, the interval counted from the first.
+    const shots = [_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 1, 4 } };
+    for (shots, 0..) |shot, number| {
+        paint(&picture, shot[0], shot[1]);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+        const key = number == 0 or number == 3 or number == 7;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        try seen.parse(vpb, parser, &packet);
+    }
+
+    // The chip full when the scene changes: the cut is measured again
+    // against the same picture once it has room, and is a key picture.
+    paint(&picture, 1, 5);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(320_000)));
+    paint(&picture, 1, 6);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(360_000)));
+    paint(&picture, 0, 0);
+    try testing.expectEqual(vc.VCERR_FULL, vb.SendVEncoderFrame(encoder, &picture.frame(400_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try seen.parse(vpb, parser, &packet);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(400_000)));
+    try testing.expectEqual(@as(u32, 11), chip.fed_count);
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[8].kind);
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[9].kind);
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[10].kind);
+    paint(&picture, 0, 1);
+    try testing.expectEqual(vc.VCERR_FULL, vb.SendVEncoderFrame(encoder, &picture.frame(440_000)));
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    try seen.parse(vpb, parser, &packet);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(440_000)));
+    try testing.expectEqual(video.VEPIC_NOT_KEY, chip.fed[11].kind);
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, null));
+    while (vb.ReceiveVEncoderPacket(encoder, &packet) == vc.VCERR_OK) try seen.parse(vpb, parser, &packet);
+
+    // Each picture's frame_num counted from the key picture before it,
+    // which is an IDR picture: none missing.
+    try testing.expectEqual(@as(u32, 12), seen.count);
+    try testing.expectEqualSlices(u32, &.{ 0, 1, 2, 0, 1, 2, 3, 0, 1, 2, 0, 1 }, seen.frame_nums[0..12]);
+    try testing.expectEqualSlices(bool, &.{ true, false, false, true, false, false, false, true, false, false, true, false }, seen.idr[0..12]);
+    try testing.expectEqual(@as(u32, 0), seen.missing);
+}
+
+test "chip.vcodec over a chip that writes its own headers asks it for a key picture where the scene changes, and leaves the others to it" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = true };
+    try writeSets(&rig, &chip, 40);
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var params = small;
+    params.width = 256;
+    params.height = 192;
+    params.key_interval = 4;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    // The chip's period, and the black key picture fed at the open.
+    try testing.expectEqual(@as(u32, 4), chip.params.gop);
+    try testing.expectEqual(@as(u32, 1), chip.fed_count);
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    var packet: media.MediaPacket = .{};
+    // The first picture starts the stream again; the cut at 3 is asked
+    // for; the rest, the period's key picture among them, the chip
+    // decides.
+    const shots = [_][2]u32{ .{ 0, 0 }, .{ 0, 1 }, .{ 0, 2 }, .{ 1, 0 }, .{ 1, 1 }, .{ 1, 2 }, .{ 1, 3 }, .{ 1, 4 }, .{ 1, 5 } };
+    for (shots, 0..) |shot, number| {
+        paint(&picture, shot[0], shot[1]);
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+        const key = number == 0 or number == 3;
+        try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_AUTO, chip.fed[1 + number].kind);
+        try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+        try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+    }
+}
+
+test "chip.vcodec: a film whose scene does not change, moving or flat, has its key pictures every key interval, and no other" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false, .codecs = video.VDCODEC_H264 | video.VDCODEC_H265 | video.VDCODEC_AV1 };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var picture = try Picture.make(256, 192, rtg.RTGYUV_NV12, 0, 128, 128);
+    defer picture.free();
+    for ([_]u32{ vc.VCODEC_H264, vc.VCODEC_H265, vc.VCODEC_AV1 }) |codec| {
+        var params = small;
+        params.codec = codec;
+        params.width = 256;
+        params.height = 192;
+        var err: i32 = 0;
+        const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+        defer vb.CloseVEncoder(encoder);
+        chip.fed_count = 0;
+        var packet: media.MediaPacket = .{};
+        for (0..11) |number| {
+            // A scene moving a sample a picture, then a flat one.
+            if (number < 8) paint(&picture, 0, @intCast(number)) else @memset(picture.planes[0 .. 256 * 192], 90);
+            try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &picture.frame(@as(i64, @intCast(number)) * 40_000)));
+            const key = number % 3 == 0;
+            try testing.expectEqual(if (key) video.VEPIC_KEY else video.VEPIC_NOT_KEY, chip.fed[number].kind);
+            try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+            try testing.expectEqual(key, packet.flags & media.MPKT_KEY != 0);
+        }
+    }
+}
+
+/// One packet taken from `encoder`, its picture's kind: whether it is a
+/// key picture.
+fn takeKey(vb: *VCodecBase, encoder: *vcodec.VCodecEncoder) !bool {
+    var packet: media.MediaPacket = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.ReceiveVEncoderPacket(encoder, &packet));
+    return packet.flags & media.MPKT_KEY != 0;
+}
+
+test "chip.vcodec feeds pictures of RGB as they are where its chip converts them as the stream says - BT.709 - and NV12 where not" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false, .rgb_formats = 1 << video.VEFMT_BGRA32 };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    var pixels: [64 * 48 * 4]u8 = undefined;
+    for (&pixels, 0..) |*byte, index| byte.* = @truncate(index * 7 + 0x33);
+    const surface: rtg.Surface = .{ .pixels = &pixels, .width = 64, .height = 48, .pitch = 64 * 4, .format = .bgra32 };
+    var params = small;
+    params.flags = vcodec.VENCF_PICTURES;
+    params.picture_format = @intFromEnum(rtg.PixelFormat.bgra32);
+    params.matrix = 1;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    try testing.expectEqual(@as(u32, video.VEFMT_BGRA32), chip.params.format);
+    try testing.expectEqual(@as(u32, 0), chip.params.flags & video.VEF_FULL_RANGE);
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    try testing.expectEqual(@as(u8, 1), info.matrix);
+    try testing.expectEqual(@as(u8, 1), info.range);
+    try testing.expectEqual(@as(u8, 1), info.pictures);
+    // The pixels fed as they are: the chip's plane is the surface.
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderPicture(encoder, &surface, 0));
+    try testing.expectEqual(@as(u8, 0x33), chip.fed[0].luma);
+    try testing.expectEqual(video.VEPIC_KEY, chip.fed[0].kind);
+    try testing.expect(try takeKey(vb, encoder));
+    // Frames of NV12, a surface of another format or size: refused, the
+    // film goes on.
+    var paired = try Picture.make(64, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer paired.free();
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderFrame(encoder, &paired.frame(40_000)));
+    var other = surface;
+    other.format = .rgba32;
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderPicture(encoder, &other, 40_000));
+    other = surface;
+    other.width = 32;
+    try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderPicture(encoder, &other, 40_000));
+    try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderPicture(encoder, &surface, 40_000));
+    try testing.expect(!try takeKey(vb, encoder));
+    try testing.expectEqual(@as(u32, 2), chip.fed_count);
+    vb.CloseVEncoder(encoder);
+
+    // The whole byte's range: the chip told so.
+    params.range = 2;
+    var opened = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    try testing.expectEqual(@as(u32, video.VEFMT_BGRA32), chip.params.format);
+    try testing.expect(chip.params.flags & video.VEF_FULL_RANGE != 0);
+    vb.CloseVEncoder(opened);
+
+    // BT.601 - 48 rows, no matrix said -, a format the chip does not
+    // take, or no pictures said: NV12, and the pictures are refused for
+    // the writer to convert.
+    const cases = [_]struct { matrix: u8, format: rtg.PixelFormat, flags: u32 }{
+        .{ .matrix = 2, .format = .bgra32, .flags = vcodec.VENCF_PICTURES },
+        .{ .matrix = 1, .format = .rgba32, .flags = vcodec.VENCF_PICTURES },
+        .{ .matrix = 1, .format = .bgra32, .flags = 0 },
+    };
+    for (cases) |case| {
+        params.range = 0;
+        params.matrix = case.matrix;
+        params.picture_format = @intFromEnum(case.format);
+        params.flags = case.flags;
+        opened = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+        try testing.expectEqual(@as(u32, video.VEFMT_NV12), chip.params.format);
+        try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(opened, &info));
+        try testing.expectEqual(@as(u8, 0), info.pictures);
+        var given = surface;
+        given.format = case.format;
+        try testing.expectEqual(vc.VCERR_UNSUPPORTED, vb.SendVEncoderPicture(opened, &given, 0));
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(opened, &paired.frame(0)));
+        try testing.expect(try takeKey(vb, opened));
+        vb.CloseVEncoder(opened);
+    }
+}
+
+test "chip.vcodec under frame times: a key picture once the interval's time has passed, however few pictures came, and the sequence says no fixed rate" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    const sys = rig.sysLib();
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vb = try openModule(&rig);
+    defer sys.CloseLibrary(vb.lib());
+
+    // Three pictures at 25 a second between key pictures: 120 ms.
+    var params = small;
+    params.flags = vcodec.VENCF_FRAME_TIMES;
+    var err: i32 = 0;
+    const encoder = vb.OpenVEncoder(&params, &err) orelse return error.NoEncoder;
+    defer vb.CloseVEncoder(encoder);
+    var info: vcodec.VEncInfo = .{};
+    try testing.expectEqual(vc.VCERR_OK, vb.GetVEncoderInfo(encoder, &info));
+    const config = try h264sets.nal.AvcConfig.parse(info.config.?[0..info.config_size]);
+    var sets: h264sets.nal.AvcConfig.Units = .{ .data = config.data };
+    const sps_unit = (try sets.next()).?;
+    var rbsp: [256]u8 = undefined;
+    var bits = h264sets.bits.Bits.init(rbsp[0..h264sets.nal.unescape(sps_unit[1..], &rbsp)]);
+    var sps: vp.h264.H264Sps = .{};
+    _ = try h264sets.params.parseSps(&bits, &sps, .{});
+    try testing.expect(sps.timing);
+    try testing.expect(!sps.fixed_frame_rate);
+
+    var paired = try Picture.make(64, 48, rtg.RTGYUV_NV12, 50, 60, 70);
+    defer paired.free();
+    // 200 ms is past the interval's time, though the second picture: a
+    // key picture; 99 ms after it, within half a frame of 120, is not; the
+    // third after it is, by the count.
+    const times = [_]i64{ 0, 40_000, 200_000, 240_000, 299_000, 330_000 };
+    const keys = [_]bool{ true, false, true, false, false, true };
+    for (times, keys) |time, key| {
+        try testing.expectEqual(vc.VCERR_OK, vb.SendVEncoderFrame(encoder, &paired.frame(time)));
+        try testing.expectEqual(key, try takeKey(vb, encoder));
+    }
+}
+
+test "the writer hands its pictures of RGB as they are to a chip that converts them - one smaller than the film made the film's size first - and converts them for one that does not" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch |failure| std.debug.panic("deinit: {}", .{failure});
+    var chip: Chip = .{ .own_headers = false };
+    const fake = try addFake(&chip);
+    defer removeResource(fake);
+    const vcb = rig.vcb;
+
+    var pixels: [64 * 48 * 4]u8 = undefined;
+    for (&pixels, 0..) |*byte, index| byte.* = @truncate(index * 7 + 0x33);
+    const surface: rtg.Surface = .{ .pixels = &pixels, .width = 64, .height = 48, .pitch = 64 * 4, .size_bytes = pixels.len, .format = .bgra32 };
+    // The chip that takes BGRA, then one that does not.
+    for ([_]u32{ 1 << video.VEFMT_BGRA32, 0 }) |formats| {
+        chip.rgb_formats = formats;
+        const direct = formats != 0;
+        var err: i32 = 0;
+        const film = vcb.OpenVideoWriter(&[_]utility.TagItem{
+            .{ .tag = vc.VCA_Name, .data = @intFromPtr("WORK:screen.mp4") },
+            .{ .tag = vc.VCA_Width, .data = 64 },
+            .{ .tag = vc.VCA_Height, .data = 48 },
+            .{ .tag = vc.VCA_Matrix, .data = rtg.RTGYUV_BT709 },
+            .{ .tag = vc.VCA_FrameTimes, .data = 1 },
+            .{ .tag = vc.VCA_PictureFormat, .data = @intFromEnum(rtg.PixelFormat.bgra32) },
+            .{},
+        }, &err) orelse return error.NoWriter;
+        try testing.expectEqual(@as(u32, if (direct) video.VEFMT_BGRA32 else video.VEFMT_NV12), chip.params.format);
+        const first = chip.fed_count;
+        try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &surface, 1_000_000));
+        // A window of an odd size: the film's top left.
+        var smaller = surface;
+        smaller.width = 63;
+        smaller.height = 47;
+        try testing.expectEqual(vc.VCERR_OK, vcb.WriteVideoPicture(film, &smaller, 1_500_000));
+        if (direct) {
+            // The surface itself, then the copy of the film's size: both
+            // start with the picture's first pixel.
+            try testing.expectEqual(@as(u8, 0x33), chip.fed[first].luma);
+            try testing.expectEqual(@as(u8, 0x33), chip.fed[first + 1].luma);
+        }
+        // Another format: refused where the chip takes BGRA as it is,
+        // converted where it does not; a picture larger than the film
+        // refused both ways.
+        var other = surface;
+        other.format = .rgba32;
+        try testing.expectEqual(if (direct) vc.VCERR_UNSUPPORTED else vc.VCERR_OK, vcb.WriteVideoPicture(film, &other, 2_000_000));
+        var larger = surface;
+        larger.height = 50;
+        try testing.expectEqual(vc.VCERR_UNSUPPORTED, vcb.WriteVideoPicture(film, &larger, 2_500_000));
+        var info: vc.VideoWriterInfo = .{};
+        vcb.GetVideoWriterInfo(film, &info);
+        try testing.expectEqual(@as(u32, if (direct) 2 else 3), info.frames);
+        try testing.expectEqual(@as(u32, if (direct) 2 else 0), info.unconverted);
+        try testing.expectEqual(vc.VCERR_OK, vcb.CloseVideoWriter(film));
+    }
 }

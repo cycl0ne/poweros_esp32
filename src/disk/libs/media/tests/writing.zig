@@ -2,8 +2,11 @@
 //! media.library's host tests of writing: films copied packet by packet
 //! into an MP4 and a Matroska file and read back - the tracks, their
 //! setups, every packet's bytes, flags and times the same - seeks in what
-//! was written, a file cut off, a file written through a function, and
-//! what a writer refuses.
+//! was written, a file cut off, a file written through a function, a
+//! Matroska file's sound as long as what it presents, and what a writer
+//! refuses. An Ogg Opus file's pages taken apart - their CRCs, numbers,
+//! flags and granule positions, the head's two, packets across pages, the
+//! end trimmed - and a WebM's DocType, and the codecs each refuses.
 //!
 //! `frag.mp4` is 0.8 s made by ffmpeg in fragments (`-movflags
 //! +frag_keyframe+empty_moov`): H.264 64x48 at 25 frames a second, two
@@ -323,7 +326,9 @@ test "a Matroska file written from an MP4: every packet as it was, its times to 
     mb.GetMediaInfo(copy, &info);
     try testing.expectEqual(media.MEDIA_MKV, info.kind);
     // The segment lasts to the sound's last block's end, its priming with
-    // it - ffmpeg's own copy says 823 ms - and the sound presents 0.8 s.
+    // it - 823 ms, as in ffmpeg's own copy - and the pictures, with no
+    // DURATION tag of their own, are taken to last as long; the sound
+    // presents 0.8 s.
     try testing.expect(info.duration >= 822_000 and info.duration <= 824_000);
     var sound: media.MediaTrack = .{};
     try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(copy, 1, &sound));
@@ -497,6 +502,121 @@ test "written through a function, which cannot go back: read again whole, and cu
     }
 }
 
+test "an MP4 of pictures at times of their own: the picture before a still stretch lasts until the key picture after it, across the fragments" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    try rig.write("WORK:film.mp4", rigs.film_mp4);
+    var track: media.MediaTrack = .{};
+    {
+        var err: i32 = -1;
+        const film = rigs.openFile(mb, "WORK:film.mp4", &err) orelse return error.NoFilm;
+        defer mb.CloseMedia(film);
+        try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(film, 0, &track));
+        try testing.expectEqual(media.MTRACK_VIDEO, track.kind);
+        // A recording's: as long as its packets, from the start.
+        track.delay = 0;
+        track.length = 0;
+        track.duration = 0;
+        track.packets = 0;
+        const writer = writerTo(mb, "WORK:sparse.mp4", media.MEDIA_MP4, "Sparse") orelse return error.NoWriter;
+        try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &track));
+        // A key picture, two more, still until 5 s; a key picture and one
+        // more. Each says a frame's length at 25 a second.
+        const times = [_]i64{ 0, 40_000, 80_000, 5_000_000, 5_040_000 };
+        const keys = [_]bool{ true, false, false, true, false };
+        var bytes: [16]u8 = @splat(0x5A);
+        for (times, keys) |time, key| {
+            const packet: media.MediaPacket = .{ .data = &bytes, .size = bytes.len, .pts = time, .dts = time, .duration = 40_000, .flags = if (key) media.MPKT_KEY else 0 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+        }
+        try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    }
+    var err: i32 = -1;
+    const back = rigs.openFile(mb, "WORK:sparse.mp4", &err) orelse return error.NoFilm;
+    defer mb.CloseMedia(back);
+    const lengths = [_]u32{ 40_000, 40_000, 4_920_000, 40_000, 40_000 };
+    const shown = [_]i64{ 0, 40_000, 80_000, 5_000_000, 5_040_000 };
+    var packet: media.MediaPacket = .{};
+    // To a tick of the track's.
+    const tick = @divFloor(1_000_000, @as(i64, track.timescale)) + 1;
+    for (lengths, shown) |length, time| {
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(back, 0, &packet));
+        try testing.expect(@abs(packet.pts - time) <= tick);
+        try testing.expect(@abs(@as(i64, packet.duration) - length) <= tick);
+    }
+    try testing.expect(mb.ReadMediaPacket(back, 0, &packet) != media.MERR_OK);
+}
+
+test "Matroska sound as long as it presents: its priming and its last packet's padding not in its length, each packet as long as it was" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:padded.mka", media.MEDIA_MKV, "Padded") orelse return error.NoWriter;
+    // Opus at 48 kHz: 312 frames of priming, 6.5 ms, and five packets of
+    // 20 ms, the last 12 ms of it padding - 3912 frames presented.
+    const setup = [_]u8{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+    const sound: media.MediaTrack = .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = media.MCODEC_OPUS,
+        .timescale = 48000,
+        .rate = 48000,
+        .channels = 2,
+        .delay = 312,
+        .config = &setup,
+        .config_size = setup.len,
+    };
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &sound));
+    const frame = [_]u8{ 0xFC, 0xFF, 0xFE };
+    for (0..5) |n| {
+        const shown = @as(i64, @intCast(n)) * 20_000 - 6_500;
+        const packet: media.MediaPacket = .{
+            .data = &frame,
+            .size = frame.len,
+            .flags = media.MPKT_KEY,
+            .pts = shown,
+            .dts = shown,
+            .duration = 20_000,
+            .padding_ns = if (n == 4) 12_000_000 else 0,
+        };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:padded.mka", "padded.mka");
+    const whole = (try readBack(&rig, "WORK:padded.mka", &scratch)).len;
+
+    var err: i32 = -1;
+    const file = rigs.openFile(mb, "WORK:padded.mka", &err) orelse return error.NoFile;
+    defer mb.CloseMedia(file);
+    // The segment ends 88 ms in, where the last packet's sound does, and
+    // half a frame past (10.4 us); less the priming, the sound and the
+    // file last 81.5 ms - 3912 frames.
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(file, &info);
+    try testing.expectEqual(@as(u64, 81_510), info.duration);
+    var track: media.MediaTrack = .{};
+    try testing.expectEqual(media.MERR_OK, mb.GetMediaTrack(file, 0, &track));
+    try testing.expectEqual(@as(u32, 312), track.delay);
+    try testing.expectEqual(@as(u64, 81_510), track.duration);
+    try testing.expectEqual(@as(u64, 3912), track.length);
+    // No tag says its bit rate: the clusters' bytes over its 81.51 ms,
+    // more than its packets' 15 bytes and less than the whole file's.
+    try testing.expect(track.bitrate > 15 * 8 * 1_000_000 / 81_510);
+    try testing.expect(track.bitrate < whole * 8 * 1_000_000 / 81_510);
+    // Each packet as long as its frame, the last with its padding: its
+    // block says the 8 ms it presents.
+    var packet: media.MediaPacket = .{};
+    for (0..5) |n| {
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(file, 0, &packet));
+        try testing.expectEqual(@as(i64, @intCast(n)) * 20_000 - 6_500, packet.pts);
+        try testing.expectEqual(@as(u32, 20_000), packet.duration);
+        try testing.expectEqual(@as(i64, if (n == 4) 12_000_000 else 0), packet.padding_ns);
+    }
+    try testing.expectEqual(media.MERR_END, mb.ReadMediaPacket(file, 0, &packet));
+}
+
 test "what a writer refuses: no place, no kind, no module, a track it cannot carry, a track late, a write that fails" {
     var rig: Rig = undefined;
     try rig.init();
@@ -580,6 +700,334 @@ test "what a writer refuses: no place, no kind, no module, a track it cannot car
     try testing.expectEqual(media.MERR_WRITE, answer);
     try testing.expectEqual(media.MERR_WRITE, mb.WriteMediaPacket(failing, 0, &packet));
     try testing.expectEqual(media.MERR_WRITE, mb.CloseMediaWriter(failing));
+}
+
+// --- Ogg Opus and WebM ------------------------------------------------------------
+
+/// A page of an Ogg stream as it lies in the file.
+const OggPage = struct {
+    flags: u8,
+    granule: i64,
+    serial: u32,
+    sequence: u32,
+    lacing: []const u8,
+    body: []const u8,
+};
+
+/// Ogg's CRC over a page, its own field taken as 0, worked out bit by
+/// bit.
+fn oggCrc(page: []const u8) u32 {
+    var crc: u32 = 0;
+    for (page, 0..) |value, at| {
+        const byte: u8 = if (at >= 22 and at < 26) 0 else value;
+        crc ^= @as(u32, byte) << 24;
+        for (0..8) |_| crc = if (crc & 0x8000_0000 != 0) (crc << 1) ^ 0x04C1_1DB7 else crc << 1;
+    }
+    return crc;
+}
+
+/// The pages of an Ogg file, each checked: its capture pattern, its
+/// version, its CRC, its length within the file.
+fn oggPages(bytes: []const u8, into: []OggPage) ![]OggPage {
+    var at: usize = 0;
+    var count: usize = 0;
+    while (at < bytes.len) {
+        try testing.expect(bytes.len - at >= 27);
+        try testing.expectEqualStrings("OggS", bytes[at..][0..4]);
+        try testing.expectEqual(@as(u8, 0), bytes[at + 4]);
+        const segments = bytes[at + 26];
+        const lacing = bytes[at + 27 ..][0..segments];
+        var body_length: usize = 0;
+        for (lacing) |value| body_length += value;
+        const length = 27 + @as(usize, segments) + body_length;
+        try testing.expect(at + length <= bytes.len);
+        const page = bytes[at..][0..length];
+        try testing.expectEqual(std.mem.readInt(u32, page[22..26], .little), oggCrc(page));
+        into[count] = .{
+            .flags = page[5],
+            .granule = std.mem.readInt(i64, page[6..14], .little),
+            .serial = std.mem.readInt(u32, page[14..18], .little),
+            .sequence = std.mem.readInt(u32, page[18..22], .little),
+            .lacing = lacing,
+            .body = page[27 + @as(usize, segments) ..],
+        };
+        count += 1;
+        at += length;
+    }
+    return into[0..count];
+}
+
+/// The packets the pages hold, joined across pages where one goes on, in
+/// `room`; their ends, as offsets in it.
+fn oggPackets(pages: []const OggPage, room: []u8, ends: []usize) ![]usize {
+    var length: usize = 0;
+    var count: usize = 0;
+    var open = false;
+    for (pages) |page| {
+        try testing.expectEqual(open, page.flags & 1 != 0);
+        var at: usize = 0;
+        for (page.lacing) |value| {
+            @memcpy(room[length..][0..value], page.body[at..][0..value]);
+            length += value;
+            at += value;
+            open = value == 255;
+            if (!open) {
+                ends[count] = length;
+                count += 1;
+            }
+        }
+    }
+    try testing.expect(!open);
+    return ends[0..count];
+}
+
+/// An Opus track's dOps: two channels, 312 frames of pre-skip, 48 kHz.
+const opus_setup = [_]u8{ 0, 2, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+
+fn opusTrack(length: u64) media.MediaTrack {
+    return .{
+        .kind = media.MTRACK_AUDIO,
+        .codec = media.MCODEC_OPUS,
+        .timescale = 48000,
+        .rate = 48000,
+        .channels = 2,
+        .delay = 312,
+        .length = length,
+        .config = &opus_setup,
+        .config_size = opus_setup.len,
+    };
+}
+
+/// A packet of `size` bytes of CELT at 20 ms (TOC 0xFC), the rest of its
+/// bytes counted from its number.
+fn opusPacket(into: []u8, number: usize, size: usize) []const u8 {
+    into[0] = 0xFC;
+    for (into[1..size], 1..) |*byte, at| byte.* = @truncate(number *% 31 +% at);
+    return into[0..size];
+}
+
+/// The sizes of the packets of the Ogg file: small ones, one of 600
+/// bytes, one of exactly 510 - two whole segments and an empty one - and
+/// one of 66000, which no page holds whole.
+fn oggSize(number: usize) usize {
+    return switch (number) {
+        5 => 600,
+        6 => 510,
+        7 => 66000,
+        else => 3 + number % 5,
+    };
+}
+
+var ogg_room: [512 * 1024]u8 = undefined;
+var ogg_ends: [256]usize = undefined;
+var ogg_pages: [64]OggPage = undefined;
+var ogg_packet: [66000]u8 = undefined;
+var ogg_wanted: [66000]u8 = undefined;
+
+test "an Ogg Opus file written: its head's pages, every page's number, CRC and granule position, packets across pages, the end trimmed" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:song.opus", media.MEDIA_OGG, "Opus Song") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(0)));
+    // 70 packets of 20 ms, the last 12 ms of it padding.
+    for (0..70) |n| {
+        const shown = @as(i64, @intCast(n)) * 20_000 - 6_500;
+        const bytes = opusPacket(&ogg_packet, n, oggSize(n));
+        const packet: media.MediaPacket = .{
+            .data = bytes.ptr,
+            .size = @intCast(bytes.len),
+            .flags = media.MPKT_KEY,
+            .pts = shown,
+            .dts = shown,
+            .duration = 20_000,
+            .padding_ns = if (n == 69) 12_000_000 else 0,
+        };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:song.opus", "song.opus");
+
+    const bytes = try readBack(&rig, "WORK:song.opus", &scratch);
+    const pages = try oggPages(bytes, &ogg_pages);
+    // The head's two pages; seven packets (11 segments) before the one no
+    // page holds whole; its first 255 segments, where no packet ends; its
+    // rest and a second of packets after it; the last 13, the end 12 ms
+    // short of their sound.
+    const Expected = struct { flags: u8, granule: i64, segments: usize };
+    const expected = [_]Expected{
+        .{ .flags = 0x02, .granule = 0, .segments = 1 },
+        .{ .flags = 0x00, .granule = 0, .segments = 1 },
+        .{ .flags = 0x00, .granule = 7 * 960, .segments = 11 },
+        .{ .flags = 0x00, .granule = -1, .segments = 255 },
+        .{ .flags = 0x01, .granule = 57 * 960, .segments = 4 + 49 },
+        .{ .flags = 0x04, .granule = 70 * 960 - 576, .segments = 13 },
+    };
+    try testing.expectEqual(expected.len, pages.len);
+    for (pages, expected, 0..) |page, want, number| {
+        try testing.expectEqual(want.flags, page.flags);
+        try testing.expectEqual(want.granule, page.granule);
+        try testing.expectEqual(want.segments, page.lacing.len);
+        try testing.expectEqual(pages[0].serial, page.serial);
+        try testing.expectEqual(@as(u32, @intCast(number)), page.sequence);
+    }
+    // The OpusHead: version 1, two channels, the pre-skip and the rate
+    // little-endian, no gain, family 0.
+    try testing.expectEqualSlices(u8, "OpusHead" ++ [_]u8{ 1, 2, 0x38, 0x01, 0x80, 0xBB, 0, 0, 0, 0, 0 }, pages[0].body);
+    // The OpusTags: the vendor, then the writer's tags.
+    const tags = pages[1].body;
+    try testing.expectEqualStrings("OpusTags", tags[0..8]);
+    const vendor_length = std.mem.readInt(u32, tags[8..12], .little);
+    try testing.expectEqualStrings("PowerOS media.library", tags[12..][0..vendor_length]);
+    var at: usize = 12 + vendor_length;
+    const count = std.mem.readInt(u32, tags[at..][0..4], .little);
+    at += 4;
+    const wanted = [_][]const u8{ "TITLE=Opus Song", "ARTIST=The Testers", "ALBUM=Small Films", "DATE=2026" };
+    try testing.expectEqual(@as(u32, wanted.len), count);
+    for (wanted) |field| {
+        const length = std.mem.readInt(u32, tags[at..][0..4], .little);
+        try testing.expectEqualStrings(field, tags[at + 4 ..][0..length]);
+        at += 4 + length;
+    }
+    try testing.expectEqual(tags.len, at);
+    // Every packet back whole, across the pages it lies on.
+    const ends = try oggPackets(pages, &ogg_room, &ogg_ends);
+    try testing.expectEqual(@as(usize, 72), ends.len);
+    var start = ends[1];
+    for (ends[2..], 0..) |end, n| {
+        try testing.expectEqualSlices(u8, opusPacket(&ogg_wanted, n, oggSize(n)), ogg_room[start..end]);
+        start = end;
+    }
+}
+
+test "an Ogg Opus file's end held to the track's length; what an Ogg file refuses; a file of no packet" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const dl = rig.dosLib();
+    var packet_bytes: [8]u8 = undefined;
+    // Three packets of 20 ms and no padding said: the track's length -
+    // 2000 frames after the pre-skip - ends it; a length that ends before
+    // the last packet begins ends it where that begins.
+    for ([_]u64{ 2000, 100 }, [_]i64{ 312 + 2000, 2 * 960 }) |length, end| {
+        const writer = writerTo(mb, "WORK:short.opus", media.MEDIA_OGG, "Short") orelse return error.NoWriter;
+        try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(length)));
+        for (0..3) |n| {
+            const bytes = opusPacket(&packet_bytes, n, 5);
+            const packet: media.MediaPacket = .{ .data = bytes.ptr, .size = 5, .flags = media.MPKT_KEY, .duration = 20_000 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &packet));
+        }
+        try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+        const pages = try oggPages(try readBack(&rig, "WORK:short.opus", &scratch), &ogg_pages);
+        try testing.expectEqual(@as(usize, 3), pages.len);
+        try testing.expectEqual(@as(u8, 0x04), pages[2].flags);
+        try testing.expectEqual(end, pages[2].granule);
+    }
+
+    // One track of Opus, its dOps whole, and no other.
+    const writer = writerTo(mb, "WORK:refused.opus", media.MEDIA_OGG, "Refused") orelse return error.NoWriter;
+    var pictures: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 64, .height = 48 };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &pictures));
+    const aac_setup = [_]u8{ 0x12, 0x08 };
+    var aac: media.MediaTrack = .{ .kind = media.MTRACK_AUDIO, .codec = media.MCODEC_AAC, .rate = 44100, .channels = 1, .config = &aac_setup, .config_size = aac_setup.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &aac));
+    var short = opusTrack(0);
+    short.config_size = 10;
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &short));
+    const six = [_]u8{ 0, 6, 0x01, 0x38, 0, 0, 0xBB, 0x80, 0, 0, 0 };
+    var surround = opusTrack(0);
+    surround.config = &six;
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &surround));
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &opusTrack(0)));
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &opusTrack(0)));
+    // Closed with no packet: its head, and an empty page that ends it.
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    const pages = try oggPages(try readBack(&rig, "WORK:refused.opus", &scratch), &ogg_pages);
+    try testing.expectEqual(@as(usize, 3), pages.len);
+    try testing.expectEqual(@as(u8, 0x04), pages[2].flags);
+    try testing.expectEqual(@as(usize, 0), pages[2].lacing.len);
+    try testing.expect(dl.DeleteFile("WORK:refused.opus"));
+}
+
+test "no Ogg file without compression.library: MERR_UNSUPPORTED, and nothing left behind" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const sys = rig.sysLib();
+    _ = sys.RemLibrary(rig.packer);
+    try testing.expect(kexec.FindName(kexec.SysBase, &kexec.SysBase.lib_list, sdk.compression.COMPRESSIONNAME) == null);
+    var err: i32 = 0;
+    try testing.expect(rig.mb.OpenMediaWriter(&[_]utility.TagItem{
+        .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:none.opus") },
+        .{ .tag = media.MDA_Kind, .data = media.MEDIA_OGG },
+        .{},
+    }, &err) == null);
+    try testing.expectEqual(media.MERR_UNSUPPORTED, err);
+    const dl = rig.dosLib();
+    try testing.expect(dl.Lock("WORK:none.opus", dos.SHARED_LOCK) == null);
+    rig.packer = @ptrCast(@alignCast(kexec.InitResident(kexec.SysBase, &rigs.compression_init.compression_library_tag, null) orelse return error.NoCompression));
+}
+
+test "a WebM written: its DocType webm, read back as Matroska; a track of a codec WebM does not carry refused" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit() catch {};
+    const mb = rig.mb;
+    const writer = writerTo(mb, "WORK:clip.webm", media.MEDIA_WEBM, "Clip") orelse return error.NoWriter;
+    const avc = [_]u8{ 1, 0x42, 0xC0, 0x1E, 0xFF, 0xE0, 0, 0xE0 };
+    var h264: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_H264, .width = 64, .height = 48, .config = &avc, .config_size = avc.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &h264));
+    const aac_setup = [_]u8{ 0x12, 0x08 };
+    var aac: media.MediaTrack = .{ .kind = media.MTRACK_AUDIO, .codec = media.MCODEC_AAC, .rate = 44100, .channels = 1, .config = &aac_setup, .config_size = aac_setup.len };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &aac));
+    var text: media.MediaTrack = .{ .kind = media.MTRACK_TEXT, .codec = media.MCODEC_SRT };
+    try testing.expectEqual(media.MERR_UNSUPPORTED, mb.AddMediaTrack(writer, &text));
+    var av1: media.MediaTrack = .{ .kind = media.MTRACK_VIDEO, .codec = media.MCODEC_AV1, .width = 64, .height = 48, .frame_rate = 25000 };
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(writer, &av1));
+    try testing.expectEqual(@as(i32, 1), mb.AddMediaTrack(writer, &opusTrack(0)));
+    const picture = [_]u8{ 0x12, 0x00, 0x0A, 0x0B };
+    var sound_bytes: [8]u8 = undefined;
+    const sound = opusPacket(&sound_bytes, 0, 5);
+    for (0..3) |n| {
+        const at = @as(i64, @intCast(n)) * 40_000;
+        const frame: media.MediaPacket = .{ .data = &picture, .size = picture.len, .flags = if (n == 0) media.MPKT_KEY else 0, .pts = at, .dts = at, .duration = 40_000 };
+        try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 0, &frame));
+        for (0..2) |half| {
+            const heard = at + @as(i64, @intCast(half)) * 20_000 - 6_500;
+            const packet: media.MediaPacket = .{ .data = sound.ptr, .size = 5, .flags = media.MPKT_KEY, .pts = heard, .dts = heard, .duration = 20_000 };
+            try testing.expectEqual(media.MERR_OK, mb.WriteMediaPacket(writer, 1, &packet));
+        }
+    }
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(writer));
+    try leave(&rig, "WORK:clip.webm", "clip.webm");
+    const doc_type: []const u8 = &([_]u8{ 0x42, 0x82, 0x84 } ++ "webm".*);
+    const bytes = try readBack(&rig, "WORK:clip.webm", &scratch);
+    try testing.expect(std.mem.indexOf(u8, bytes[0..64], doc_type) != null);
+    // Read as what it is, Matroska - found by its bytes or asked for as a
+    // WebM.
+    var err: i32 = -1;
+    for ([_]u32{ media.MEDIA_UNKNOWN, media.MEDIA_WEBM }) |kind| {
+        const file = mb.OpenMedia(&[_]utility.TagItem{
+            .{ .tag = media.MDA_Name, .data = @intFromPtr("WORK:clip.webm") },
+            .{ .tag = media.MDA_Kind, .data = kind },
+            .{},
+        }, &err) orelse return error.NoFile;
+        defer mb.CloseMedia(file);
+        var info: media.MediaInfo = .{};
+        mb.GetMediaInfo(file, &info);
+        try testing.expectEqual(media.MEDIA_MKV, info.kind);
+        try testing.expectEqual(@as(u32, 2), info.tracks);
+        var packet: media.MediaPacket = .{};
+        try testing.expectEqual(media.MERR_OK, mb.ReadMediaPacket(file, 0, &packet));
+        try testing.expectEqualSlices(u8, &picture, packet.data.?[0..packet.size]);
+    }
+    // Opus alone, asked for as Matroska: a WebM too, by its codecs.
+    const sound_only = writerTo(mb, "WORK:sound.mka", media.MEDIA_MKV, "Sound") orelse return error.NoWriter;
+    try testing.expectEqual(@as(i32, 0), mb.AddMediaTrack(sound_only, &opusTrack(0)));
+    try testing.expectEqual(media.MERR_OK, mb.CloseMediaWriter(sound_only));
+    try testing.expect(std.mem.indexOf(u8, (try readBack(&rig, "WORK:sound.mka", &scratch))[0..64], doc_type) != null);
 }
 
 /// More memory for a film of the host's, lent only when one is asked

@@ -54,8 +54,8 @@
 //! media.library's, and `GetVideoStreamAttrs` answers its `MDA_*` tags.
 //!
 //! **Writing** (SINCE 1.15) is the other way round: `OpenVideoWriter`
-//! makes a film of a container kind - an MP4 by default, or Matroska -
-//! with pictures of a codec - H.264 by default - at a size, a rate and a
+//! makes a film of a container kind - an MP4 by default, Matroska, or a
+//! WebM - with pictures of a codec - H.264 by default - at a size, a rate and a
 //! quality or a bit rate, and finds an encoder for them among the codec
 //! modules as a player finds a decoder: a chip's first, then software.
 //! `WriteVideoFrame` takes frames as `DecodeVideoFrame` hands them out -
@@ -67,10 +67,21 @@
 //! (`VCA_FrameTimes`). A film written with sound (SINCE 1.16) is opened
 //! with its rate (`VCA_SoundRate`) and channels, and `WriteVideoSound`
 //! takes the samples as `DecodeVideoSound` hands them out: they are coded
-//! by audiocodec.library - AAC - into a second track, and the two
+//! by audiocodec.library - AAC or Opus - into a second track, and the two
 //! tracks' packets go into the file by when each is decoded, so a player
 //! reading it front to back finds the sound beside the pictures of the
 //! same moment.
+//!
+//! **A live source** (SINCE 1.21) - a screen recorded only when
+//! something changed - is written with `VCA_FrameTimes`: the encoder is
+//! told the pictures come at times of their own, at most the rate a
+//! second, spends a bit rate by the time between them and puts a key
+//! picture once a key interval's time has passed, however few pictures
+//! came. Its pictures, their format named at the open
+//! (`VCA_PictureFormat`), go as they are to an encoder that converts them
+//! itself - a chip's -, sparing the processor the conversion. A picture
+//! smaller than the film - a window of an odd size - fills its top left,
+//! its last column and row repeated to the film's edges.
 
 const utility = @import("../utility/utility.zig");
 const rtg = @import("../rtg/rtg.zig");
@@ -169,9 +180,10 @@ pub const VIDEO_MOST_AHEAD: u32 = 4;
 // Where the film goes is `VCA_Name` - a file made, closed with the
 // writer - or `VCA_FileHandle` - a file the program has open, written from
 // where it is and left open - or media.library's `MDA_WriteFunc` with
-// `MDA_WriteData`. media.library's `MDA_Kind` (MEDIA_MP4 by default) and
-// its tags of the file - `MDA_Title` to `MDA_Tracks`, the texts and
-// numbers themselves - are handed on to `OpenMediaWriter` as they are.
+// `MDA_WriteData`. media.library's `MDA_Kind` (MEDIA_MP4 by default;
+// MEDIA_MKV, or MEDIA_WEBM for a WebM of AV1 and Opus) and its tags of
+// the file - `MDA_Title` to `MDA_Tracks`, the texts and numbers
+// themselves - are handed on to `OpenMediaWriter` as they are.
 
 /// `u32`: the pictures' codec, VCODEC_*; VCODEC_H264 by default.
 pub const VCA_Codec = VCA_Dummy + 0x20;
@@ -210,7 +222,12 @@ pub const VCA_Cores = VCA_Dummy + 0x2D;
 /// Bool: each frame's `time` is when it is shown - a film converted, a
 /// recording at the pace things happened - counted from the first
 /// frame's. FALSE by default: frame n is shown at n pictures of the rate,
-/// and the frames' `time` is not read.
+/// and the frames' `time` is not read. With it the encoder is told the
+/// frames come at times of their own, at most the rate a second (SINCE
+/// 1.21): under a bit rate a picture spends what the time since the one
+/// before brought, a still stretch's bits held by the decoder's buffer
+/// and not owed after it, and a key picture comes once
+/// `VCA_KeyInterval` pictures' time at the rate has passed.
 pub const VCA_FrameTimes = VCA_Dummy + 0x2E;
 /// `u32`: what the frames' numbers mean, as `rtg.RtgYuv` says it - its
 /// matrix (`RTGYUV_BT601`, `RTGYUV_BT709`, `RTGYUV_BT2020`), range
@@ -230,13 +247,23 @@ pub const VCA_SoundRate = VCA_Dummy + 0x33;
 /// `u32`: the sound's channels, 1 or 2; 2 by default (SINCE 1.16).
 pub const VCA_SoundChannels = VCA_Dummy + 0x34;
 /// `u32`: the codec the sound is coded in, audiocodec.library's
-/// `ACODEC_*` - `ACODEC_AAC`, the default, is the one kind a module
-/// encodes so far (SINCE 1.16).
+/// `ACODEC_*`: `ACODEC_AAC`, the default, or `ACODEC_OPUS` (from
+/// audiocodec.library 1.21) - the default in a WebM (`MDA_Kind`
+/// MEDIA_WEBM, SINCE 1.20) (SINCE 1.16).
 pub const VCA_SoundCodec = VCA_Dummy + 0x35;
 /// `u32`: the bits a second the sound is coded in, on average; 0, the
 /// default, for the encoder's choice - AAC's 64000 a channel (SINCE
 /// 1.16).
 pub const VCA_SoundBitRate = VCA_Dummy + 0x36;
+/// `u32`: the `rtg.PixelFormat` of every picture `WriteVideoPicture` will
+/// be given - `bgra32`, a screen's, or `rgba32` - (SINCE 1.21). An
+/// encoder that converts such pictures to the stream's colours itself -
+/// the AMD chip's, for a film of BT.709 - is then handed them as they
+/// are, and the processor converts nothing; where the encoder takes them
+/// so (`VideoWriterInfo.unconverted` counts them), a picture of another
+/// format is refused. Without it, or where the encoder does not, every
+/// picture is converted.
+pub const VCA_PictureFormat = VCA_Dummy + 0x37;
 
 /// No track: `VCA_Subtitles` and `SelectVideoTrack` for subtitles off.
 pub const VIDEO_NO_TRACK: u32 = 0xFFFF_FFFF;
@@ -380,8 +407,10 @@ pub const VideoWriterInfo = extern struct {
     keys: u32 = 0,
     bytes: u64 align(4) = 0,
     /// The sound (SINCE 1.16): its codec, audiocodec.library's
-    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second,
-    /// its channels and the bits a second it is coded in.
+    /// `ACODEC_*` - 0 for a film of pictures alone - its frames a second
+    /// as they are handed in (`VCA_SoundRate`, which the encoder may
+    /// convert to a rate it codes at; SINCE 1.19), its channels and the
+    /// bits a second it is coded in.
     sound_codec: u32 = 0,
     sound_rate: u32 = 0,
     sound_channels: u32 = 0,
@@ -390,6 +419,10 @@ pub const VideoWriterInfo = extern struct {
     sound_frames: u64 align(4) = 0,
     sound_packets: u32 = 0,
     sound_bytes: u64 align(4) = 0,
+    /// The pictures of red, green and blue the encoder was handed as they
+    /// were (`VCA_PictureFormat`, SINCE 1.21) - of `frames`; the others
+    /// were converted here.
+    unconverted: u32 = 0,
 };
 
 // --- errors -----------------------------------------------------------------------

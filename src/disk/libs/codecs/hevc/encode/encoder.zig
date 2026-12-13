@@ -40,10 +40,11 @@
 //! complexity the SATD of a simple prediction measured before the
 //! picture is coded (`measure`) - the picture parameter set allows a
 //! cu_qp_delta in each CTU: a picture that takes more than the decoder's
-//! buffer holds is coded again coarser without a new slice header, and
-//! with `row_qp` each CTU row may move from the picture's QP. A coding
-//! unit before the first that sends levels keeps the QP predicted for
-//! its CTU, as the decoder takes it.
+//! buffer holds is coded again coarser without a new slice header, as is
+//! a new scene's first P picture that took far more than the rate
+//! control expected (RateAgain), and with `row_qp` each CTU row may move
+//! from the picture's QP. A coding unit before the first that sends
+//! levels keeps the QP predicted for its CTU, as the decoder takes it.
 //!
 //! Memory is the caller's (`Env`), all of it made with the encoder: two
 //! pictures - the one being coded and its reference, which swap - the
@@ -116,6 +117,13 @@ pub const Options = struct {
     qp_max: u8 = 51,
     /// Whether `average` moves the QP from one CTU row to the next.
     row_qp: bool = false,
+    /// The pictures come at times of their own, each told by `showAt` before
+    /// `begin` - a screen recorded only when it changed -, at most
+    /// `rate_num / rate_den` a second: under `average` the bit rate is
+    /// spent by the time between them, and a key picture comes once
+    /// `gop` pictures' time has passed as well (videoencode.library's
+    /// VERATEF_TIMES).
+    frame_times: bool = false,
     /// How hard the decisions look (analyse.zig).
     preset: Preset = .medium,
     /// What the decisions are weighed with and the QP chosen by: needed,
@@ -197,6 +205,11 @@ pub const Encoder = struct {
     reference: motion.Reference = .{},
     reference_memory: ?[*]u8 = null,
     reference_len: usize = 0,
+    /// Each picture's brightness reduced, the one before kept, for the
+    /// scene cuts (MeasureCut), and the memory of the two: none where
+    /// every picture is an IDR picture.
+    cuts: ve.VeCutMeasure = .{},
+    cut_planes: []u8 = &.{},
     /// What the decisions are weighed with: the distortions, the motion
     /// search, the rate control.
     veb: *VideoEncodeBase,
@@ -210,6 +223,10 @@ pub const Encoder = struct {
     since_idr: u32 = 0,
     poc: u32 = 0,
     plan: ?Plan = null,
+    /// Under `frame_times`: when the next picture is shown (`showAt`), and
+    /// when the last one planned was, in microseconds.
+    shown_us: i64 = 0,
+    planned_us: i64 = 0,
 
     /// An encoder for pictures of `options`' size, in memory `env`
     /// gives.
@@ -240,7 +257,7 @@ pub const Encoder = struct {
             .gop = options.gop,
             .least = options.qp_min,
             .most = options.qp_max,
-            .flags = if (options.row_qp) ve.VERATEF_ROWS else 0,
+            .flags = (if (options.row_qp) ve.VERATEF_ROWS else 0) | (if (options.frame_times) ve.VERATEF_TIMES else 0),
             .first_coeff = first_coeff,
             .least_complexity = least_complexity,
         });
@@ -387,6 +404,8 @@ pub const Encoder = struct {
             const memory = env.alloc(env.ctx, enc.reference_len, false) orelse return error.NoMemory;
             enc.reference_memory = memory;
             enc.reference.place(memory, width, height);
+            enc.cut_planes = env.slice(u8, enc.veb.InitCutMeasure(&enc.cuts, width, height)) orelse return error.NoMemory;
+            if (enc.cut_planes.len != 0) enc.cuts.planes = enc.cut_planes.ptr;
         }
     }
 
@@ -405,6 +424,7 @@ pub const Encoder = struct {
         env.freeSlice(u64, enc.row_complexity);
         if (enc.work) |work| env.free(env.ctx, @ptrCast(work), @sizeOf(analyse.Work));
         if (enc.reference_memory) |memory| env.free(env.ctx, memory, enc.reference_len);
+        env.freeSlice(u8, enc.cut_planes);
         env.free(env.ctx, @ptrCast(enc), @sizeOf(Encoder));
     }
 
@@ -426,18 +446,32 @@ pub const Encoder = struct {
         return .{ enc.control.least_fill, enc.control.most_fill };
     }
 
+    /// The picture `begin` takes next is shown at `time_us`, in
+    /// microseconds, under `frame_times`: its time from the one before
+    /// brings its bits, and decides with the pictures counted whether a
+    /// key picture is due.
+    pub fn showAt(enc: *Encoder, time_us: i64) void {
+        enc.shown_us = time_us;
+    }
+
     /// `picture` taken to be coded next: its kind - an IDR picture first,
-    /// where the scene changes (PictureCut) and `gop` pictures after the
-    /// last, a P picture between - its QP and its order count decided
+    /// where the scene changes (MeasureCut, on its brightness reduced)
+    /// and `gop` pictures after the last - or under `frame_times` `gop`
+    /// pictures' time (`showAt`) -, a P picture between - its QP and its
+    /// order count decided
     /// and said in `slice`. `picture` is the encoder's size, 8 bits deep,
     /// NV12 or I420; it is copied.
     pub fn begin(enc: *Encoder, frame: *const rtg.RtgYuv) Error!Plan {
         if (frame.depth != 8) return error.Unsupported;
         if (frame.layout != rtg.RTGYUV_NV12 and frame.layout != rtg.RTGYUV_I420) return error.Unsupported;
         enc.copySource(frame);
-        const due = !enc.coded_any or enc.since_idr >= enc.gop;
-        const reference = &enc.stores[enc.current ^ 1];
-        const cut = !due and enc.veb.PictureCut(enc.source.planes[0], enc.source.stride[0], reference.planes[0], reference.stride[0], enc.sps.width, enc.sps.height);
+        var due = !enc.coded_any or enc.since_idr >= enc.gop;
+        if (enc.control.settings.flags & ve.VERATEF_TIMES != 0) {
+            if (enc.coded_any and enc.veb.RateElapsed(&enc.control, @as(f64, @floatFromInt(enc.shown_us - enc.planned_us)) / 1e6)) due = true;
+            enc.planned_us = enc.shown_us;
+        }
+        const cut = enc.veb.MeasureCut(&enc.cuts, enc.source.planes[0], enc.source.stride[0], !due);
+        enc.veb.KeepCutPicture(&enc.cuts);
         const kind: Kind = if (due or cut) .idr else .p;
         const complexity = enc.measure(kind);
         const rate_kind = if (cut) ve.VERATE_CUT else if (kind == .idr) ve.VERATE_KEY else ve.VERATE_INTER;
@@ -467,7 +501,9 @@ pub const Encoder = struct {
     /// The picture `begin` took coded as `slice` says: `out` holds the
     /// slice segment header's first `header_bits` bits, a whole number of
     /// bytes, and the slice data follows them. The picture is then the
-    /// next one's reference. Under an average bit rate a picture larger
+    /// next one's reference. Under an average bit rate the first P picture
+    /// after a cut that took far more bits than expected is coded once
+    /// more, at the QP its bits call for (RateAgain), and a picture larger
     /// than the buffer holds is coded again, coarser, until it fits or is
     /// at the coarsest QP.
     pub fn encode(enc: *Encoder, out: []u8, header_bits: usize) Error!Coded {
@@ -479,6 +515,7 @@ pub const Encoder = struct {
         enc.stores[enc.current].poc = @intCast(plan.poc);
         if (plan.kind == .p) enc.reference.make(&enc.stores[enc.current ^ 1], &enc.st.iw);
         var attempt = try enc.codePicture(plan, out, header_bits);
+        if (enc.veb.RateAgain(&enc.control, attempt.bits, attempt.mean_step)) attempt = try enc.codePicture(plan, out, header_bits);
         while (!enc.veb.RateFits(&enc.control, attempt.bits)) {
             if (!enc.veb.RateCoarser(&enc.control)) break;
             attempt = try enc.codePicture(plan, out, header_bits);

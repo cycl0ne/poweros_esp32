@@ -146,6 +146,22 @@ test "CRC-32 and Adler-32: the check values, and carried on in pieces" {
     try rig.deinit();
 }
 
+test "Ogg's CRC-32: the check value, carried on in pieces, and a page's own" {
+    var rig = try Rig.init();
+    const cb = rig.cb;
+    try testing.expectEqual(@as(u32, 0x89A1_897F), cb.Crc32Ogg(0, "123456789", 9));
+    try testing.expectEqual(@as(u32, 0x89A1_897F), cb.Crc32Ogg(cb.Crc32Ogg(0, "1234", 4), "56789", 5));
+    try testing.expectEqual(@as(u32, 7), cb.Crc32Ogg(7, null, 0));
+    // An Ogg page of one empty packet, its CRC in bytes 22 to 25, taken
+    // as zeros while the page is summed.
+    const page = [_]u8{ 'O', 'g', 'g', 'S', 0, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0x2A, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    const zeros = [4]u8{ 0, 0, 0, 0 };
+    const sum = cb.Crc32Ogg(cb.Crc32Ogg(cb.Crc32Ogg(0, &page, 22), &zeros, 4), &page[26], page.len - 26);
+    try testing.expectEqual(cb.Crc32Ogg(0, &page, page.len), sum);
+    try testing.expectEqual(@as(u32, 0x0795_FD94), sum);
+    try rig.deinit();
+}
+
 test "zlib's own streams: stored, fixed, dynamic, raw, gzip with every header field" {
     var rig = try Rig.init();
     const cb = rig.cb;

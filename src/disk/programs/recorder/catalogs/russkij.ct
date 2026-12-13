@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language russkij
+## codeset 106
+; The Recorder's strings in Russian.
+MSG_WINDOW_TITLE
+Запись экрана
+MSG_WHAT
+_Запись
+MSG_WHAT_DISPLAY
+Весь дисплей
+MSG_WHAT_WINDOW
+Окно
+MSG_WHAT_PART
+Часть дисплея
+MSG_KIND
+_Формат
+MSG_CODEC
+_Кодек
+MSG_CODEC_CHIP
+%s, чипом
+MSG_QUALITY
+Ка_чество
+MSG_FPS
+Кадров в _секунду
+MSG_POINTER
+_Указатель
+MSG_SOUND
+_Воспроизводимый звук
+MSG_SOUND_AS_PLAYED
+Как звучит, с громкостью и эквалайзером
+MSG_SOUND_FLAT
+Без обработки, до громкости и эквалайзера
+MSG_MIC
+_Микрофон
+MSG_MIC_LEVEL
+Ур_овень
+MSG_DRAWER
+Сохра_нять в
+MSG_DRAWER_TITLE
+Где сохранять записи?
+MSG_HOTKEY
+_Горячая клавиша
+MSG_RECORD
+Записать
+MSG_STOP
+Остановить
+MSG_CX_DESCR
+Записывает дисплей, окно или его часть
+MSG_READY
+Готово. %s начинает и останавливает запись.
+MSG_READY_NO_KEY
+Готово.
+MSG_PICK_WINDOW
+Щёлкните окно, которое нужно записать. Esc отменяет.
+MSG_PICK_PART
+Обведите рамкой то, что нужно записать. Esc отменяет.
+MSG_RECORDING
+Запись: %s, %s, %lu кадров в секунду
+MSG_FINISHING
+Завершение фильма...
+MSG_SAVED
+Сохранено %s: %s, %s.
+MSG_SAVED_SILENT
+Сохранено %s: %s, %s, без звука: его не удалось прочитать.
+MSG_BAD_HOTKEY
+«%s» - не горячая клавиша: остаётся %s.
+MSG_FAIL_MEMORY
+Недостаточно памяти для записи.
+MSG_FAIL_CAPTURE
+Не удалось прочитать дисплей: %s
+MSG_FAIL_WRITER
+Не удалось создать фильм: %s
+MSG_FAIL_WRITING
+Не удалось записать фильм: %s
+MSG_FAIL_DISPLAY
+Дисплей сменил режим.
+MSG_FAIL_WINDOW
+Окно закрыто.
+MSG_FAIL_TIMER
+Нет таймера для записи.
+MSG_FAIL_NO_SCREEN
+Нет экрана для записи.
+MSG_FILE_WORD
+Запись
+MSG_MENU_PROJECT
+Проект
+MSG_MENU_HIDE
+Скрыть
+MSG_MENU_ABOUT
+О программе...
+MSG_MENU_QUIT
+Выход
+MSG_ABOUT_TITLE
+О программе Запись экрана
+MSG_ABOUT
+%s\n\nЗаписывает дисплей, окно или его часть\nкак фильм, со звуком, который воспроизводит машина,\nи с микрофоном.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: не удаётся открыть %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu не умеет записывать; %lu.%lu умеет\n
+MSG_NOMEMORY
+%s: нет памяти\n
+MSG_NOWINDOW
+%s: нет окна\n
+MSG_NO_SUCH_WINDOW
+%s: нет окна с именем «%s»\n
+MSG_BAD_BOX
+%s: BOX - это left,top,width,height внутри дисплея\n
+MSG_BAD_PICK
+%s: PICK - это WINDOW или BOX\n
+MSG_BAD_KIND
+%s: KIND - это MP4, MKV или WEBM\n
+MSG_BAD_CODEC
+%s: CODEC - это H264, H265 или AV1\n
+MSG_BAD_NUMBER
+%s: %s - от %lu до %lu\n
+MSG_STARTED
+Запись: %s, %lu x %lu, в %s: Ctrl-C останавливает\n
+MSG_STARTED_WINDOW
+Запись окна в %s: Ctrl-C останавливает\n
+MSG_SAID_DISPLAY
+дисплей
+MSG_SAID_WINDOW
+окно
+MSG_SAID_PART
+часть дисплея
+MSG_SUMMARY
+%s: %lu,%03lu с, %lu кадров, %lu ключевых, %lu байт\n
+MSG_SUMMARY_SOUND
+Звук: %lu фреймов, %lu байт; %lu фреймов отброшено, %lu повторено для синхронизации\n
+MSG_SUMMARY_SILENT
+Звук: нет\n
+MSG_SUMMARY_LATE
+Звук: %lu,%03lu с тишины там, где он пришёл поздно\n
+MSG_SUMMARY_ENCODER
+Кодирование: %s %lu.%lu; %lu ядер заняты на %lu,%lu%%\n
+MSG_FAILED
+%s: %s\n

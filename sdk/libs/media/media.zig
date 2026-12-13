@@ -32,7 +32,8 @@
 //! by `GetMediaAttrs`, as audiocodec.library gives a sound file's.
 //!
 //! **Writing** (SINCE 1.13) is the other way round: `OpenMediaWriter`
-//! makes a file of a kind - MP4 or Matroska - on a name, a file the
+//! makes a file of a kind - MP4 or Matroska, WebM or Ogg Opus (SINCE
+//! 1.15) - on a name, a file the
 //! program has open or a function of its own that takes the bytes;
 //! `AddMediaTrack` adds each track, described as `GetMediaTrack`
 //! describes one - its codec, its setup, its size or its rate - before
@@ -62,6 +63,14 @@ pub const MEDIA_UNKNOWN: u32 = 0;
 pub const MEDIA_MP4: u32 = 1;
 /// Matroska, and WebM (SINCE 1.2).
 pub const MEDIA_MKV: u32 = 2;
+/// WebM, written (SINCE 1.15): a Matroska file of VP8, VP9 or AV1 and
+/// Opus or Vorbis alone, its DocType "webm"; a track of another codec is
+/// refused. A WebM file read is MEDIA_MKV, which it is.
+pub const MEDIA_WEBM: u32 = 3;
+/// Ogg, written (SINCE 1.15): one stream of Opus in Ogg's pages, an
+/// `.opus` file (RFC 7845). audiocodec.library reads it, not this
+/// library.
+pub const MEDIA_OGG: u32 = 4;
 
 /// How many bytes `IdentifyMedia` wants to be sure.
 pub const MEDIA_IDENTIFY_BYTES: u32 = 64;

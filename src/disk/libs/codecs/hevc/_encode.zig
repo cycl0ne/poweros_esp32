@@ -9,7 +9,10 @@
 //! with its buffer - one of a quarter of a second or less met row by
 //! row -; an IDR picture where the scene changes and at least every
 //! `key_interval` pictures, ten seconds' worth by default and at most
-//! 250; the preset - the fastest two the
+//! 250 - frames at times of their own (`VENCF_FRAME_TIMES`), a screen
+//! recorded only when it changed, have the bit rate spent by the time
+//! between them and an IDR picture once that many pictures' time at the
+//! rate has passed, however few came -; the preset - the fastest two the
 //! encoder's fast one, medium its medium, the slowest its slow; Main as
 //! the profile, which is what the encoder codes. The encoder has no
 //! lanes to spread a picture over - it codes on the caller's task - so
@@ -160,6 +163,7 @@ fn optionsOf(params: *const vcodec.VEncParams) ?hevc.EncoderOptions {
     if (params.rate_num == 0 or params.rate_den == 0 or params.rate_num > 0x7FFF_FFFF) return null;
     const seconds = @as(u64, interval_seconds) * params.rate_num / params.rate_den;
     options.gop = if (params.key_interval != 0) params.key_interval else @intCast(@max(1, @min(seconds, most_interval)));
+    options.frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0;
     switch (params.rate_control) {
         vcodec.VENC_RATE_QP => {
             if (params.qp > 51) return null;
@@ -330,6 +334,7 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
     };
     if (given.width != enc.width or given.height != enc.height) return vc.VCERR_UNSUPPORTED;
     const core = enc.core;
+    core.showAt(given.time);
     const plan = core.begin(&given.picture) catch |failure| return switch (failure) {
         error.NoMemory => vc.VCERR_NOMEMORY,
         else => vc.VCERR_UNSUPPORTED,

@@ -42,6 +42,7 @@ pub const transport = @import("transport.zig");
 pub const errors = @import("errors.zig");
 pub const tags = @import("tags.zig");
 pub const video = @import("video.zig");
+pub const capture = @import("capture.zig");
 pub const settings = @import("settings.zig");
 
 /// The library's base as a program calls it, and as a driver does: the
@@ -144,6 +145,16 @@ pub const RTGVA_Transfer = video.RTGVA_Transfer;
 pub const RTGVA_Primaries = video.RTGVA_Primaries;
 pub const RTGVA_Range = video.RTGVA_Range;
 pub const RTGVA_Depth = video.RTGVA_Depth;
+
+pub const RtgCapture = capture.RtgCapture;
+pub const RTGCA_Dummy = capture.RTGCA_Dummy;
+pub const RTGCA_BitMap = capture.RTGCA_BitMap;
+pub const RTGCA_Pointer = capture.RTGCA_Pointer;
+pub const RTGCA_Box = capture.RTGCA_Box;
+pub const RTGCF_POINTER = capture.RTGCF_POINTER;
+pub const RTGCF_WHOLE = capture.RTGCF_WHOLE;
+pub const RTGCRF_WHOLE = capture.RTGCRF_WHOLE;
+pub const RTG_CAPTURE_BOXES = capture.RTG_CAPTURE_BOXES;
 
 pub const RtgTransport = transport.RtgTransport;
 pub const RtgPanelStep = transport.RtgPanelStep;

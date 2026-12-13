@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! SILK's tables (RFC 6716 4.2), as libopus has them: the inverse
-//! cumulative distributions the range decoder reads the side information
-//! and the excitation with, the two NLSF codebooks, the LTP filter
-//! codebooks, the pitch contours and the cosine table the LPC conversion
-//! interpolates in.
+//! cumulative distributions the range coder reads and writes the side
+//! information and the excitation with, the two NLSF codebooks, the LTP
+//! filter codebooks, the pitch contours and the cosine table the LPC
+//! conversion interpolates in; and what only the encoder looks at - what
+//! each symbol costs in bits (Q5), the LTP vectors' gains, the pitch
+//! search's lag ranges and the down-sampling filters.
 
 /// An NLSF codebook: the first stage's vectors and weights, and for each
 /// of them which second-stage distributions and predictors the residuals
@@ -19,6 +21,9 @@ pub const NlsfCodebook = struct {
     ec_sel: []const u8,
     ec_icdf: []const u8,
     delta_min_q15: []const i16,
+    /// The encoder's: 1 / the step in Q6, and what each residual costs.
+    inv_quant_step_q6: i16,
+    ec_rates_q5: []const u8,
 };
 
 /// Narrowband and mediumband: 10 coefficients.
@@ -33,6 +38,8 @@ pub const nlsf_cb_nb_mb: NlsfCodebook = .{
     .ec_sel = &cb2_select_nb_mb,
     .ec_icdf = &cb2_icdf_nb_mb,
     .delta_min_q15 = &delta_min_nb_mb_q15,
+    .inv_quant_step_q6 = 356, // 1 / 0.18
+    .ec_rates_q5 = &cb2_bits_nb_mb_q5,
 };
 
 /// Wideband: 16 coefficients.
@@ -47,6 +54,8 @@ pub const nlsf_cb_wb: NlsfCodebook = .{
     .ec_sel = &cb2_select_wb,
     .ec_icdf = &cb2_icdf_wb,
     .delta_min_q15 = &delta_min_wb_q15,
+    .inv_quant_step_q6 = 427, // 1 / 0.15
+    .ec_rates_q5 = &cb2_bits_wb_q5,
 };
 
 /// The excitation's offset by signal type (unvoiced, voiced) and
@@ -522,3 +531,79 @@ pub const cb_lags_stage3_10_ms = [2][12]i8{
     .{ 0, 0, 1, -1, 1, -1, 2, -2, 2, -2, 3, -3 },
     .{ 0, 1, 0, 1, -1, 2, -1, 2, -2, 3, -2, 3 },
 };
+
+// The encoder's tables.
+
+pub const cb2_bits_nb_mb_q5 = [72]u8{
+    255, 255, 255, 131, 6,   145, 255, 255, 255, 255, 255, 236, 93,  15,  96,  255,
+    255, 255, 255, 255, 194, 83,  25,  71,  221, 255, 255, 255, 255, 162, 73,  34,
+    66,  162, 255, 255, 255, 210, 126, 73,  43,  57,  173, 255, 255, 255, 201, 125,
+    71,  48,  58,  130, 255, 255, 255, 166, 110, 73,  57,  62,  104, 210, 255, 255,
+    251, 123, 65,  55,  68,  100, 171, 255,
+};
+pub const cb2_bits_wb_q5 = [72]u8{
+    255, 255, 255, 156, 4,   154, 255, 255, 255, 255, 255, 227, 102, 15,  92,  255,
+    255, 255, 255, 255, 213, 83,  24,  72,  236, 255, 255, 255, 255, 150, 76,  33,
+    63,  214, 255, 255, 255, 190, 121, 77,  43,  55,  185, 255, 255, 255, 245, 137,
+    71,  43,  59,  139, 255, 255, 255, 255, 131, 66,  50,  66,  107, 194, 255, 255,
+    166, 116, 76,  55,  53,  125, 255, 255,
+};
+
+/// What each LTP vector costs (Q5) and its gain, the sum of its taps
+/// (Q7), by codebook.
+pub const ltp_gain_bits_q5 = [3][]const u8{ &ltp_gain_bits_q5_0, &ltp_gain_bits_q5_1, &ltp_gain_bits_q5_2 };
+pub const ltp_vq_gain_q7 = [3][]const u8{ &ltp_vq_gain_q7_0, &ltp_vq_gain_q7_1, &ltp_vq_gain_q7_2 };
+const ltp_gain_bits_q5_0 = [8]u8{ 15, 131, 138, 138, 155, 155, 173, 173 };
+const ltp_gain_bits_q5_1 = [16]u8{ 69, 93, 115, 118, 131, 138, 141, 138, 150, 150, 155, 150, 155, 160, 166, 160 };
+const ltp_gain_bits_q5_2 = [32]u8{
+    131, 128, 134, 141, 141, 141, 145, 145, 145, 150, 155, 155, 155, 155, 160, 160,
+    160, 160, 166, 166, 173, 173, 182, 192, 182, 192, 192, 192, 205, 192, 205, 224,
+};
+const ltp_vq_gain_q7_0 = [8]u8{ 46, 2, 90, 87, 93, 91, 82, 98 };
+const ltp_vq_gain_q7_1 = [16]u8{ 109, 120, 118, 12, 113, 115, 117, 119, 99, 59, 87, 111, 63, 111, 112, 80 };
+const ltp_vq_gain_q7_2 = [32]u8{
+    126, 124, 125, 124, 129, 121, 126, 23, 132, 127, 127, 127, 126, 127, 122, 133,
+    130, 134, 101, 118, 119, 145, 126, 86, 124, 120, 123, 119, 170, 173, 107, 109,
+};
+
+/// The most pulses a block of 16, 8, 4 and 2 holds before the rate's
+/// shift has to make them fewer.
+pub const max_pulses_table = [4]u8{ 8, 10, 12, 16 };
+/// What a block's count of pulses costs (Q5) at each rate level, and
+/// what the rate level costs, by signal type.
+pub const pulses_per_block_bits_q5 = [9][18]u8{
+    .{ 31, 57, 107, 160, 205, 205, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+    .{ 69, 47, 67, 111, 166, 205, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+    .{ 82, 74, 79, 95, 109, 128, 145, 160, 173, 205, 205, 205, 224, 255, 255, 224, 255, 224 },
+    .{ 125, 74, 59, 69, 97, 141, 182, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 },
+    .{ 173, 115, 85, 73, 76, 92, 115, 145, 173, 205, 224, 224, 255, 255, 255, 255, 255, 255 },
+    .{ 166, 134, 113, 102, 101, 102, 107, 118, 125, 138, 145, 155, 166, 182, 192, 192, 205, 150 },
+    .{ 224, 182, 134, 101, 83, 79, 85, 97, 120, 145, 173, 205, 224, 255, 255, 255, 255, 255 },
+    .{ 255, 224, 192, 150, 120, 101, 92, 89, 93, 102, 118, 134, 160, 182, 192, 224, 224, 224 },
+    .{ 255, 224, 224, 182, 155, 134, 118, 109, 104, 102, 106, 111, 118, 131, 145, 160, 173, 131 },
+};
+pub const rate_levels_bits_q5 = [2][9]u8{
+    .{ 131, 74, 141, 79, 80, 138, 95, 104, 134 },
+    .{ 95, 99, 91, 125, 93, 76, 123, 115, 123 },
+};
+
+/// The pitch search's third stage: the lags around the second stage's
+/// each subframe looks at, by complexity, and the contours it tries.
+pub const lag_range_stage3 = [3][4][2]i8{
+    .{ .{ -5, 8 }, .{ -1, 6 }, .{ -1, 6 }, .{ -4, 10 } },
+    .{ .{ -6, 10 }, .{ -2, 6 }, .{ -1, 6 }, .{ -5, 10 } },
+    .{ .{ -9, 12 }, .{ -3, 7 }, .{ -2, 7 }, .{ -7, 13 } },
+};
+pub const lag_range_stage3_10_ms = [2][2]i8{ .{ -3, 7 }, .{ -2, 7 } };
+pub const nb_cbk_searchs_stage3 = [3]u8{ 16, 24, 34 };
+
+/// The down-sampling filters from 48 kHz: two AR coefficients, then half
+/// of a symmetric FIR of 36 taps; by 3, 4 and 6.
+pub const resampler_1_3_coefs = [2 + 18]i16{ 16102, -15162, -13, 0, 20, 26, 5, -31, -43, -4, 65, 90, 7, -157, -248, -44, 593, 1583, 2612, 3271 };
+pub const resampler_1_4_coefs = [2 + 18]i16{ 22500, -15099, 3, -14, -20, -15, 2, 25, 37, 25, -16, -71, -107, -79, 50, 292, 623, 982, 1288, 1464 };
+pub const resampler_1_6_coefs = [2 + 18]i16{ 27540, -15257, 17, 12, 8, 1, -10, -22, -30, -32, -22, 3, 44, 100, 168, 243, 317, 381, 429, 455 };
+/// The pitch search's own: 2 to 1 by all-pass sections, 3 to 2 by an AR
+/// filter and two phases of a short FIR.
+pub const resampler_down2_0: i16 = 9872;
+pub const resampler_down2_1: i16 = 39809 - 65536;
+pub const resampler_2_3_coefs_lq = [6]i16{ -2797, -6507, 4697, 10739, 1567, 8276 };

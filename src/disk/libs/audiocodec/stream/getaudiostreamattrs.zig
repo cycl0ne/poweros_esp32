@@ -3,6 +3,7 @@
 
 const sdk = @import("sdk");
 const ac = sdk.audiocodec;
+const media = sdk.media;
 const utility = sdk.utility;
 const AudioCodecBase = @import("../audiocodec_base.zig").AudioCodecBase;
 const _stream = @import("_stream.zig");
@@ -24,7 +25,8 @@ const _modules = @import("../modules/_modules.zig");
 ///   to: `ACA_Title`, `ACA_Artist`, `ACA_Album`, `ACA_AlbumArtist`,
 ///   `ACA_Composer`, `ACA_Genre` and `ACA_Comment` a `*[*:0]const u8`;
 ///   `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`,
-///   `ACA_Codecs` and `ACA_Encoders` a `*u32`; `ACA_Picture` a
+///   `ACA_Container`, `ACA_Codecs` and `ACA_Encoders` a `*u32`;
+///   `ACA_Picture` a
 ///   `*?*const ac.AudioPicture`; `ACA_ChapterList` a
 ///   `*?[*]const ac.AudioChapter`.
 ///
@@ -49,6 +51,13 @@ const _modules = @import("../modules/_modules.zig");
 /// decoded - its own comments, nothing of the link before - and
 /// `ACA_Link` is which link that is, 0 for the first: a program that asks
 /// for it after each `DecodeAudio` call knows when they changed.
+///
+/// `ACA_Container` (SINCE 1.22) is the kind of file the sound is a track
+/// of, as media.library's GetMediaInfo says it: `media.MEDIA_MP4`,
+/// `MEDIA_MKV` - a WebM's too - or `MEDIA_UNKNOWN` where the sound is in
+/// frames or pages of its own, as a WAV, an MP3, a FLAC, an Ogg stream
+/// and ADTS are. What a program names the sound by: Opus in an Ogg file
+/// or in a Matroska file, AAC in ADTS or in an MP4.
 ///
 /// `ACA_Codecs` is not a stream's: it says which kinds of sound this
 /// machine decodes, a bit per `ACODEC_*`. A kind is in it when a module
@@ -141,6 +150,7 @@ pub fn GetAudioStreamAttrs(base: *AudioCodecBase, stream: ?*ac.AudioStream, tags
             ac.ACA_Tracks => numberInto(storage, kept.tracks),
             ac.ACA_Chapters => numberInto(storage, kept.chapter_count),
             ac.ACA_Link => numberInto(storage, open.links),
+            ac.ACA_Container => numberInto(storage, containerOf(open)),
             ac.ACA_ChapterList => {
                 const answer: *?[*]const ac.AudioChapter = @ptrFromInt(storage);
                 answer.* = if (kept.chapter_count != 0) kept.chapters else null;
@@ -175,6 +185,16 @@ fn codecsHere(base: *AudioCodecBase, encoding: bool) u32 {
 fn textInto(storage: usize, text: []const u8) void {
     const answer: *[*:0]const u8 = @ptrFromInt(storage);
     answer.* = @ptrCast(text.ptr);
+}
+
+/// The kind of file the stream's sound is a track of: media.library's
+/// answer, MEDIA_UNKNOWN for sound of its own.
+fn containerOf(stream: *const _stream.Stream) u32 {
+    const mb = stream.media.base orelse return media.MEDIA_UNKNOWN;
+    const file = stream.media.file orelse return media.MEDIA_UNKNOWN;
+    var info: media.MediaInfo = .{};
+    mb.GetMediaInfo(file, &info);
+    return info.kind;
 }
 
 fn numberInto(storage: usize, value: u32) void {

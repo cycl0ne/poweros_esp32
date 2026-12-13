@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language gaeilge
+## codeset 106
+; The Recorder's strings in Irish.
+MSG_WINDOW_TITLE
+Taifeadán
+MSG_WHAT
+_Taifead
+MSG_WHAT_DISPLAY
+An scáileán ar fad
+MSG_WHAT_WINDOW
+Fuinneog
+MSG_WHAT_PART
+Cuid den scáileán
+MSG_KIND
+_Formáid
+MSG_CODEC
+Co_dec
+MSG_CODEC_CHIP
+%s, ag an slis
+MSG_QUALITY
+_Cáilíocht
+MSG_FPS
+_Pictiúir sa soicind
+MSG_POINTER
+An poi_nteoir
+MSG_SOUND
+A _sheinneann an meaisín
+MSG_SOUND_AS_PLAYED
+Mar a sheinntear é, leis an airde agus an cothromóir
+MSG_SOUND_FLAT
+Cothrom, roimh an airde agus an cothromóir
+MSG_MIC
+An _micreafón
+MSG_MIC_LEVEL
+_Leibhéal
+MSG_DRAWER
+Sábháil _i
+MSG_DRAWER_TITLE
+Cá sábháiltear na taifeadtaí?
+MSG_HOTKEY
+_Aicearra
+MSG_RECORD
+Taifead
+MSG_STOP
+Stad
+MSG_CX_DESCR
+Taifeadann sé an scáileán, fuinneog nó cuid de
+MSG_READY
+Réidh. Tosaíonn agus stopann %s taifeadadh.
+MSG_READY_NO_KEY
+Réidh.
+MSG_PICK_WINDOW
+Cliceáil an fhuinneog le taifeadadh. Cuireann Esc ar ceal.
+MSG_PICK_PART
+Tarraing bosca thar a bhfuil le taifeadadh. Cuireann Esc ar ceal.
+MSG_RECORDING
+Ag taifeadadh: %s, %s, %lu pictiúr sa soicind
+MSG_FINISHING
+Ag críochnú an scannáin...
+MSG_SAVED
+Sábháladh %s: %s, %s.
+MSG_SAVED_SILENT
+Sábháladh %s: %s, %s, gan fuaim: níorbh fhéidir aon fhuaim a léamh.
+MSG_BAD_HOTKEY
+Ní aicearra é "%s": fanann %s.
+MSG_FAIL_MEMORY
+Níl dóthain cuimhne ann le taifeadadh.
+MSG_FAIL_CAPTURE
+Níorbh fhéidir an scáileán a léamh: %s
+MSG_FAIL_WRITER
+Níorbh fhéidir an scannán a dhéanamh: %s
+MSG_FAIL_WRITING
+Níorbh fhéidir an scannán a scríobh: %s
+MSG_FAIL_DISPLAY
+D'athraigh an scáileán a mhód.
+MSG_FAIL_WINDOW
+Dúnadh an fhuinneog.
+MSG_FAIL_TIMER
+Níl amadóir ann le taifeadadh leis.
+MSG_FAIL_NO_SCREEN
+Níl scáileán ann le taifeadadh.
+MSG_FILE_WORD
+Taifeadadh
+MSG_MENU_PROJECT
+Tionscadal
+MSG_MENU_HIDE
+Folaigh
+MSG_MENU_ABOUT
+Maidir Leis...
+MSG_MENU_QUIT
+Scoir
+MSG_ABOUT_TITLE
+Maidir leis an Taifeadán
+MSG_ABOUT
+%s\n\nTaifeadann sé an scáileán, fuinneog nó cuid de\nmar scannán, leis an bhfuaim a sheinneann an meaisín\nagus an micreafón.
+MSG_OK
+OK
+MSG_NOLIBRARY
+%s: ní féidir %s a oscailt\n
+MSG_OLDLIBRARY
+%s: ní thaifeadann %s %lu.%lu; taifeadann %lu.%lu\n
+MSG_NOMEMORY
+%s: níl dóthain cuimhne ann\n
+MSG_NOWINDOW
+%s: gan fhuinneog\n
+MSG_NO_SUCH_WINDOW
+%s: níl fuinneog ar bith darb ainm "%s"\n
+MSG_BAD_BOX
+%s: is é BOX left,top,width,height laistigh den scáileán\n
+MSG_BAD_PICK
+%s: is é PICK WINDOW nó BOX\n
+MSG_BAD_KIND
+%s: is é KIND MP4, MKV nó WEBM\n
+MSG_BAD_CODEC
+%s: is é CODEC H264, H265 nó AV1\n
+MSG_BAD_NUMBER
+%s: tá %s idir %lu agus %lu\n
+MSG_STARTED
+Ag taifeadadh %s, %lu x %lu, isteach i %s: stopann Ctrl-C\n
+MSG_STARTED_WINDOW
+Ag taifeadadh na fuinneoige isteach i %s: stopann Ctrl-C\n
+MSG_SAID_DISPLAY
+an scáileáin
+MSG_SAID_WINDOW
+na fuinneoige
+MSG_SAID_PART
+coda den scáileán
+MSG_SUMMARY
+%s: %lu.%03lu s, %lu pictiúr, %lu eochairphictiúr, %lu beart\n
+MSG_SUMMARY_SOUND
+Fuaim: %lu fráma, %lu beart; %lu fráma caillte, %lu athdhéanta le fanacht i gcomhréir\n
+MSG_SUMMARY_SILENT
+Fuaim: dada\n
+MSG_SUMMARY_LATE
+Fuaim: %lu.%03lu s de ina tost, nuair a tháinig sí déanach\n
+MSG_SUMMARY_ENCODER
+Ionchódaithe ag %s %lu.%lu; na %lu croíleacán %lu.%lu%% gnóthach\n
+MSG_FAILED
+%s: %s\n

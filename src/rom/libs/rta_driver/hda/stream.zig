@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! An output stream of the controller: the ring of buffers it reads, the
-//! descriptor that reads them, and the shape of the samples in them.
+//! A stream of the controller, either way: the ring of buffers it reads
+//! or writes, the descriptor that does, and the shape of the samples in
+//! them.
 //!
 //! **A stream is a descriptor and a list.** The descriptor is a block of
 //! the controller's registers; the list is memory the controller reads,
@@ -10,7 +11,10 @@
 //! round for ever: at the end of the last it starts again at the first.
 //! So a ring of buffers needs nothing done to it to go round, and what a
 //! driver has to do is fill each buffer before the controller comes back
-//! to it.
+//! to it - or, for an input stream, take each one before the controller
+//! writes it again. The two kinds of descriptor have the same registers
+//! and are set up alike; which way a stream goes is which descriptor it
+//! is.
 //!
 //! **Each entry ends its own transfer**, which is what the interrupt is
 //! for: the controller raises it at the end of every buffer, so the task
@@ -21,9 +25,11 @@
 //! **A stream has two numbers.** Which descriptor of the controller it
 //! is, which is also its bit in the interrupt registers, and the tag it
 //! carries on the link, which is what a codec's converter is told to
-//! listen for. They are not the same number and neither follows from the
-//! other: the descriptors of the inputs come before those of the outputs,
-//! while the tags are the driver's to hand out.
+//! listen for, or to send on. They are not the same number and neither
+//! follows from the other: the descriptors of the inputs come before
+//! those of the outputs, while the tags are the driver's to hand out -
+//! the outputs' from one, the inputs' after them (`inputTag`), so that no
+//! tag is two streams' at once whichever way each goes.
 
 const regs = @import("regs.zig");
 const controller = @import("controller.zig");
@@ -50,7 +56,7 @@ pub const alignment: usize = 128;
 /// past it.
 const wait_limit: u32 = 10_000;
 
-/// An output stream being played.
+/// A stream being played or recorded.
 pub const Stream = struct {
     hw: *Controller,
     /// Which stream descriptor it is, counted over all of them - the
@@ -213,8 +219,8 @@ pub fn down(s: *Stream) void {
 
 /// What a stream raised, as an interrupt sees it.
 pub const Raised = struct {
-    /// A buffer was played to its end.
-    played: bool = false,
+    /// A buffer came to its end: played, or filled.
+    ended: bool = false,
     /// The controller could not keep the stream fed, or could not read
     /// its list.
     trouble: bool = false,
@@ -222,7 +228,7 @@ pub const Raised = struct {
     /// Whether this stream raised the interrupt at all, which is what a
     /// server on a shared line answers with.
     pub fn any(r: Raised) bool {
-        return r.played or r.trouble;
+        return r.ended or r.trouble;
     }
 };
 
@@ -235,9 +241,18 @@ pub fn served(s: *Stream) Raised {
     if (raised == 0) return .{};
     regs.write8(at, regs.sdsts, raised);
     return .{
-        .played = raised & regs.sdsts_bcis != 0,
+        .ended = raised & regs.sdsts_bcis != 0,
         .trouble = raised & (regs.sdsts_fifoe | regs.sdsts_dese) != 0,
     };
+}
+
+/// The tag input stream `which` carries: after every output stream's,
+/// which are their number and one. Null past fifteen, the most a tag can
+/// say.
+pub fn inputTag(out_streams: u32, which: u32) ?u4 {
+    const tag = out_streams + which + 1;
+    if (tag > 15) return null;
+    return @intCast(tag);
 }
 
 comptime {
@@ -255,6 +270,14 @@ test "the shape of a frame" {
     try std.testing.expectEqual(@as(?u16, 0x0831), format(96_000, 24, 2));
     // A sixth of it.
     try std.testing.expectEqual(@as(?u16, 0x0411), format(8_000, 16, 2));
+}
+
+test "an input stream's tag comes after every output's, and none is past fifteen" {
+    // Four of each, as a machine's controller and the emulator's have.
+    try std.testing.expectEqual(@as(?u4, 5), inputTag(4, 0));
+    try std.testing.expectEqual(@as(?u4, 8), inputTag(4, 3));
+    try std.testing.expectEqual(@as(?u4, 15), inputTag(9, 5));
+    try std.testing.expectEqual(@as(?u4, null), inputTag(9, 6));
 }
 
 test "a shape the register cannot say" {

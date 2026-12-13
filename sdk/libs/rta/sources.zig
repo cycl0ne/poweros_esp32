@@ -2,11 +2,14 @@
 //! Sources: what a driver registers for sound coming in, and what
 //! audio.device records from.
 //!
-//! A source is one way in - a codec's microphone input, a stream that
-//! hears what the machine plays - and the modes it can run in. Once
-//! started it runs for ever on a ring of buffers: each time one has been
-//! filled the task that started it is signalled and takes it with
-//! SourceBuffer. The buffer is the caller's to read until the ring comes
+//! A source is one way in - a codec's microphone input, a USB
+//! microphone, a stream that hears what the machine plays - and the
+//! modes it can run in. Once started it runs on a ring of buffers until
+//! it is stopped: each time one has been filled the task that started it
+//! is signalled and takes it with SourceBuffer. A part that goes while
+//! it runs - a USB microphone pulled out - has its source deleted under
+//! the task: the source is marked AUDIOSRCF_GONE and the task signalled,
+//! and it is given back once the task stops it. The buffer is the caller's to read until the ring comes
 //! round to it again, `buffers - 1` buffers' time later; a buffer that is
 //! filled while the one before it has not been taken is lost, and the
 //! source counts those in `overruns`.
@@ -19,6 +22,12 @@
 //! are two handles, often on one line. A line that carries both runs at
 //! one rate: the side started second is started at the rate the line runs
 //! at, or not at all.
+//!
+//! A part that can tell what is plugged into it - a codec's microphone
+//! jack - moves its source on the list as a plug goes in and out
+//! (SetSourcePri) and says which it is (SetSourcePlugged,
+//! AUDIOSRCF_UNPLUGGED); what records from it is not told, and goes on
+//! recording from it until it stops it.
 //!
 //! A driver fills in `AudioSourceOps`. A slot left null is an operation
 //! the source has not got, and the call answers RTAERR_NOT_SUPPORTED.
@@ -73,6 +82,15 @@ pub const AudioSource = extern struct {
 /// AudioSource.flags
 /// The source has been started and not stopped. The library's.
 pub const AUDIOSRCF_RUNNING: u32 = 1 << 0;
+/// Deleted while it was started: off the list already, and given back
+/// once it is stopped. The task recording from it was signalled, and
+/// stops it. The library's; since 1.6.
+pub const AUDIOSRCF_GONE: u32 = 1 << 1;
+/// Nothing is plugged into the jack the source is on, as far as its part
+/// can tell: set and cleared by its driver (SetSourcePlugged). A source
+/// starts without it; one whose part has no jack never has it. Since
+/// 1.7.
+pub const AUDIOSRCF_UNPLUGGED: u32 = 1 << 2;
 
 /// What a driver fills in. Every slot may be null; a null slot is an
 /// operation the source has not got.

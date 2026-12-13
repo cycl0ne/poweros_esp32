@@ -11,6 +11,7 @@ rtg.library/BlitPattern
 rtg.library/BlitTemplate
 rtg.library/BoardControl
 rtg.library/BoardDisplayBitMap
+rtg.library/CloseDisplayCapture
 rtg.library/CloseVideoLayer
 rtg.library/CopyRect
 rtg.library/CopyRects
@@ -31,10 +32,13 @@ rtg.library/LockBitMap
 rtg.library/MirrorBoard
 rtg.library/MoveBoardOverlay
 rtg.library/MoveBoardPointer
+rtg.library/MoveDisplayCapture
 rtg.library/MoveVideoLayer
 rtg.library/NextBoard
+rtg.library/OpenDisplayCapture
 rtg.library/OpenVideoLayer
 rtg.library/ReadBoardEDID
+rtg.library/ReadDisplayCapture
 rtg.library/RefreshRect
 rtg.library/RehomeBitMap
 rtg.library/RemRtgNotify
@@ -592,6 +596,47 @@ rtg.library/WaitVBlank
 
    EXAMPLES
 	    const shown = rb.BoardDisplayBitMap(board) orelse return;
+rtg.library/CloseDisplayCapture                rtg.library/CloseDisplayCapture
+
+   NAME
+	CloseDisplayCapture -- Gives a capture back.
+
+   SYNOPSIS
+	    fn CloseDisplayCapture(rb: *RtgBase, capture: ?*rtg.RtgCapture) void
+
+   SINCE
+	1.55. LVO -260.
+
+   INPUTS
+	- `capture` - what `OpenDisplayCapture` answered, or null, which does
+	  nothing.
+
+   RESULT
+	Nothing.
+
+   BEHAVIOR
+	The capture keeps nothing from now on, and what it held is freed. The
+	board's other captures go on as they were; once none is open the
+	board is not slowed by them.
+
+   CONTEXT
+	- Waits: for a read of the board's captures that has begun.
+	- Interrupts: no.
+	- Locks: takes the board's capture lock, a spinlock, for a moment. No
+	  spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The capture is freed and must not be used again.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenDisplayCapture`
+
+   EXAMPLES
+	    rb.CloseDisplayCapture(capture);
 rtg.library/CloseVideoLayer                        rtg.library/CloseVideoLayer
 
    NAME
@@ -613,11 +658,12 @@ rtg.library/WaitVBlank
    BEHAVIOR
 	Nothing is shown on the layer from the next frame, and the board's
 	picture is seen whole again - its key colour as a colour. When this
-	returns the controller no longer reads the last picture shown, which
-	may then be given back to whoever lent it.
+	returns neither the controller nor a capture of the display reads the
+	last picture shown, which may then be given back to whoever lent it.
 
    CONTEXT
-	- Waits: for the next frame.
+	- Waits: for the next frame, and for a capture's read that lays the
+	  picture (`ReadDisplayCapture`).
 	- Interrupts: no.
 	- Locks: no spinlock may be held.
 	- Process: a Task will do.
@@ -897,9 +943,14 @@ rtg.library/WaitVBlank
 	showing is refused, and nothing says so but its `RTGBMF_SHOWING`,
 	still set: it stays the caller's, to free once another is shown.
 
+	A capture of the buffer (`OpenDisplayCapture`) reads it no more: a
+	read of it that has begun is waited for, and the next answers
+	`RTGERR_NO_DISPLAY`.
+
    CONTEXT
 	- Waits: yes, while another task holds the board's lock - through a
-	  show, which may last a frame.
+	  show, which may last a frame - and while a capture of the buffer
+	  reads it.
 	- Interrupts: no. It frees memory.
 	- Locks: takes the board's lock around its list of buffers and its
 	  display memory. No spinlock may be held.
@@ -912,7 +963,7 @@ rtg.library/WaitVBlank
 	None known.
 
    SEE ALSO
-	`AllocBitMap`, `AttachBitMap`, `ShowBitMap`
+	`AllocBitMap`, `AttachBitMap`, `ShowBitMap`, `CloseDisplayCapture`
 
    EXAMPLES
 	    rb.FreeBitMap(buffer);
@@ -1656,13 +1707,64 @@ rtg.library/WaitVBlank
 
    EXAMPLES
 	    rb.MoveBoardPointer(board, event.x, event.y);
+rtg.library/MoveDisplayCapture                  rtg.library/MoveDisplayCapture
+
+   NAME
+	MoveDisplayCapture -- Moves a capture: the part of the display it reads, or where the buffer it reads is seen.
+
+   SYNOPSIS
+	    fn MoveDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, left: i32, top: i32) i32
+
+   SINCE
+	1.55. LVO -256.
+
+   INPUTS
+	- `capture` - the capture.
+	- `left`, `top` - in the display's coordinates: for a capture of the
+	  display, where the top left of the part it reads is; for one of a
+	  buffer, where the buffer's top left is seen - a window's place on
+	  the display, its screen's top edge added.
+
+   RESULT
+	`RTGERR_OK`; `RTGERR_BOUNDS` for a capture of the display whose part
+	would not be wholly inside it, which is not moved; `RTGERR_NO_MODE`
+	for one of a display in no mode.
+
+   BEHAVIOR
+	The capture's `left` and `top` say the place. A capture of the
+	display reads the same size of the display from there on, and its
+	next read has all of it. A capture of a buffer lays the pointer and
+	each video layer's film over the buffer where they are seen with the
+	buffer there; its next read has all of it where the place changed. A
+	window that moves and records itself says so with each move.
+
+   CONTEXT
+	- Waits: for the board's compose lock, while another task hands on,
+	  moves the pointer or shows.
+	- Interrupts: no.
+	- Locks: takes the board's compose lock, and its capture lock, a
+	  spinlock, for a moment. No spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	Nothing is allocated.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenDisplayCapture`, `ReadDisplayCapture`
+
+   EXAMPLES
+	    // The window's buffer is seen where the window is now.
+	    _ = rb.MoveDisplayCapture(capture, window.left_edge, screen.top_edge + window.top_edge);
 rtg.library/MoveVideoLayer                          rtg.library/MoveVideoLayer
 
    NAME
 	MoveVideoLayer -- Puts a video layer somewhere on the display, or hides it.
 
    SYNOPSIS
-	    fn MoveVideoLayer(_: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32
+	    fn MoveVideoLayer(rb: *RtgBase, layer: *rtg.RtgVideoLayer, place: *const rtg.RtgRect) i32
 
    SINCE
 	1.10. LVO -192.
@@ -1690,7 +1792,8 @@ rtg.library/WaitVBlank
 	top edge (`SA_Top`) added.
 
    CONTEXT
-	- Waits: only if the driver does.
+	- Waits: if the driver does, and for a capture's read that lays the
+	  picture (`ReadDisplayCapture`).
 	- Interrupts: no.
 	- Locks: no spinlock may be held.
 	- Process: a Task will do.
@@ -1751,6 +1854,80 @@ rtg.library/WaitVBlank
    EXAMPLES
 	    var board = rb.NextBoard(null);
 	    while (board) |b| : (board = rb.NextBoard(b)) show(b);
+rtg.library/OpenDisplayCapture                  rtg.library/OpenDisplayCapture
+
+   NAME
+	OpenDisplayCapture -- Opens a capture: the picture of a board's display as it is seen, or of one of its buffers, to be read back - and what changed of it.
+
+   SYNOPSIS
+	    fn OpenDisplayCapture(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]const TagItem) ?*rtg.RtgCapture
+
+   SINCE
+	1.55. LVO -248.
+
+   INPUTS
+	- `board` - the board: a screen's (intuition's `SA_Board`), or one of
+	  the caller's own.
+	- `tag_list` - `RTGCA_BitMap` (`*RtgBitMap`): a buffer of the board
+	  to read instead of the display - a window's own; `RTGCA_Box`
+	  (`*const RtgRect`, copied): the part of the display read, wholly
+	  inside it, in the display's coordinates - the whole display unless
+	  given, and not with a buffer; `RTGCA_Pointer` (bool): the pointer
+	  laid over the picture where it is seen - FALSE unless given.
+
+   RESULT
+	The capture, or null: for a board that is gone, a display in no mode,
+	a box that is empty or not wholly inside the display, a buffer that
+	is not the board's or has no pixels, a box with a buffer, or no memory
+	for it.
+
+   BEHAVIOR
+	A capture of the display reads the picture as the monitor shows it:
+	the bands - a screen scaled, or flipped between its buffers - with
+	the film of each video layer where it is seen (`ShowVideoFrame`), the
+	overlay, and, asked for, the pointer, whoever lays them on the glass;
+	black on a board that is blank or asleep. Its fields say what it
+	reads: `width` by `height` from (`left`, `top`) of the display, and
+	`RTGCF_WHOLE` in `flags` for all of it.
+
+	A capture of a buffer reads the buffer as it was drawn - covered or
+	not, shown or not - with the film of each video layer seen where it
+	lies and, asked for, the pointer laid where the reader says the
+	buffer is seen (`MoveDisplayCapture`): (`left`, `top`) of the display,
+	(0, 0) at first. A program recording a window reads its own buffer so.
+
+	From the moment it is opened the capture keeps what changed of its
+	picture, and its first read has all of it. Several captures of a
+	board may be open at once, each with what changed since its own last
+	read. A board with none open is not slowed by them.
+
+   CONTEXT
+	- Waits: for the board's compose lock, while another task hands on,
+	  moves the pointer or shows.
+	- Interrupts: no.
+	- Locks: takes the board's compose lock, and its capture lock, a
+	  spinlock, for a moment. No spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The capture is the caller's until `CloseDisplayCapture`, which comes
+	before the board is deleted and before a buffer captured is freed
+	(which ends the capture's reading of it). The caller reads it from
+	one task at a time.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`ReadDisplayCapture`, `MoveDisplayCapture`, `CloseDisplayCapture`,
+	`ComposeLines`
+
+   EXAMPLES
+	    const capture = rb.OpenDisplayCapture(board, &[_]TagItem{
+	        .{ .tag = rtg.RTGCA_Pointer, .data = 1 },
+	        .{},
+	    }) orelse return error.NoCapture;
+	    defer rb.CloseDisplayCapture(capture);
 rtg.library/OpenVideoLayer                          rtg.library/OpenVideoLayer
 
    NAME
@@ -1872,6 +2049,96 @@ rtg.library/WaitVBlank
    EXAMPLES
 	    var bytes: [rtg.modes.RTG_EDID_MAX]u8 = undefined;
 	    const length = rb.ReadBoardEDID(board, &bytes, bytes.len);
+rtg.library/ReadDisplayCapture                  rtg.library/ReadDisplayCapture
+
+   NAME
+	ReadDisplayCapture -- Reads a capture: the rectangles of its picture that changed since its last read, into the caller's surface.
+
+   SYNOPSIS
+	    fn ReadDisplayCapture(rb: *RtgBase, capture: *rtg.RtgCapture, into: *const rtg.Surface, boxes: ?[*]rtg.RtgRect, flags: u32) i32
+
+   SINCE
+	1.55. LVO -252.
+
+   INPUTS
+	- `capture` - the capture.
+	- `into` - the caller's picture of it, at least the capture's `width`
+	  by `height`: its pixels, kept from read to read - only what changed
+	  is written - in the format of what is read or in one of
+	  `RTGPIX_BGRA32`, `RTGPIX_RGBA32`, `RTGPIX_BGR24`, `RTGPIX_RGB24`,
+	  `RTGPIX_RGB565`, `RTGPIX_ARGB1555`, `RTGPIX_GRAY8`, where that is
+	  one of them too.
+	- `boxes` - where the rectangles that changed go, in the capture's
+	  coordinates - its picture's top left is (0, 0): room for
+	  `RTG_CAPTURE_BOXES`; null for none.
+	- `flags` - `RTGCRF_WHOLE`: all of the picture, as one rectangle,
+	  whatever changed.
+
+   RESULT
+	How many rectangles changed - 0 for a picture that is as it was,
+	nothing written - or below 0: `RTGERR_BAD_ARG` for a surface without
+	pixels, too small, or with rows shorter than the capture's;
+	`RTGERR_BAD_FORMAT` for a format the picture cannot be written in, or
+	a display whose pixels are not whole bytes; `RTGERR_NO_MODE` for a
+	display in no mode; `RTGERR_BOUNDS` for a capture of the whole
+	display, or a part of it, that the display's mode no longer holds;
+	`RTGERR_NO_DISPLAY` for a board that is gone, or a buffer that was
+	freed; `RTGERR_NO_MEMORY` for no room to turn the pixels in. An error
+	writes nothing and keeps what changed for the next read.
+
+   BEHAVIOR
+	The first read of a capture has all of its picture; each after it has
+	what was drawn, shown, moved or changed over it since the one before
+	- a few rectangles, merged where there would be more than
+	`RTG_CAPTURE_BOXES` - and composes only those, from what the board
+	has as the read is made. A still screen gives 0.
+
+	What a capture of the display reads is what `ComposeLines` composes
+	for the glass, with the film of each video layer laid where the
+	picture has its key (or over the picture, for a layer over it), the
+	overlay over that and, asked for, the pointer over all - whoever lays
+	them on the glass. A screen that moves, comes to the front or flips to
+	its other buffer changes the rows it covers; another mode, a blank or
+	a mirror changes all of it. What a capture of a buffer reads is the
+	buffer, with the films and the pointer laid where they are seen with
+	the buffer at the capture's place (`MoveDisplayCapture`).
+
+	A read is made while other tasks draw: what they draw meanwhile is in
+	this read or the next. A film is laid from the frame its layer shows
+	as the read is made: `ShowVideoFrame` waits for it, so a frame is
+	never given back while a read lays it.
+
+   CONTEXT
+	- Waits: for the board's compose lock, while another task hands on,
+	  moves the pointer or shows; on a board flipped between frames, while
+	  a picture of it is made.
+	- Interrupts: no.
+	- Locks: takes the board's compose lock, and its capture lock, a
+	  spinlock, for a moment. No spinlock may be held.
+	- Process: a Task will do.
+
+   OWNERSHIP
+	The rows the capture turns pixels in are allocated by the first read
+	that needs them, and freed with the capture. `into` and `boxes` stay
+	the caller's.
+
+   NOTES
+	A read of all of a display of 1920 by 1080 composes eight megabytes;
+	one of a still desktop composes nothing. A recorder reads at its frame
+	rate and encodes the rectangles it is told.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenDisplayCapture`, `MoveDisplayCapture`, `ComposeLines`,
+	`RefreshRect`
+
+   EXAMPLES
+	    var boxes: [rtg.RTG_CAPTURE_BOXES]rtg.RtgRect = undefined;
+	    const frame = rtg.Surface{ .pixels = memory, .width = capture.width, .height = capture.height, .pitch = capture.width * 4, .format = .bgra32 };
+	    const changed = rb.ReadDisplayCapture(capture, &frame, &boxes, 0);
+	    if (changed > 0) encode(&frame, boxes[0..@intCast(changed)]);
 rtg.library/RefreshRect                                rtg.library/RefreshRect
 
    NAME
@@ -1922,14 +2189,19 @@ rtg.library/WaitVBlank
 	how a window's own buffer on a composed screen tells whoever copies it
 	on to the screen.
 
+	Before either, the board's captures hear of it (`OpenDisplayCapture`):
+	one of this buffer the rectangle, one of the display the rectangles
+	of it the bands show. A board with no capture open is not slowed.
+
    CONTEXT
 	- Waits: for the board's compose lock on a board with a picture of
 	  its own, while another task hands on, moves the pointer or shows;
 	  and where the driver does.
 	- Interrupts: no. The driver may wait on its bus.
 	- Locks: takes the board's compose lock on a board with a picture of
-	  its own, and never the board's lock. No spinlock may be held: a
-	  driver may wait.
+	  its own, and never the board's lock; with a capture open, its
+	  damage lock and its capture lock, spinlocks, each for a moment. No
+	  spinlock may be held: a driver may wait.
 	- Process: a Task will do.
 
    OWNERSHIP
@@ -1939,7 +2211,7 @@ rtg.library/WaitVBlank
 	None known.
 
    SEE ALSO
-	`AllocBitMap`, `ShowBoard`, `ComposeLines`
+	`AllocBitMap`, `ShowBoard`, `ComposeLines`, `ReadDisplayCapture`
 
    EXAMPLES
 	    _ = rb.RefreshRect(buffer, &.{ .x = 64, .y = 128, .width = 64, .height = 64 });
@@ -3081,7 +3353,7 @@ rtg.library/WaitVBlank
 	ShowVideoFrame -- Shows a picture in YUV on a video layer, scaled into its place.
 
    SYNOPSIS
-	    fn ShowVideoFrame(_: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32
+	    fn ShowVideoFrame(rb: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32
 
    SINCE
 	1.10. LVO -188.
@@ -3109,13 +3381,16 @@ rtg.library/WaitVBlank
 	The call returns once the controller has taken it: the picture shown
 	before is no longer read, and may be given back. This one is read
 	until the next is shown, or the layer is closed, so it stays lent
-	until then.
+	until then - by the controller, and by a capture of the display
+	(`ReadDisplayCapture`), which lays it where the layer is seen. The
+	`RtgYuv` itself is copied: only its planes are lent.
 
 	A picture the layer cannot take shows nothing, and is put down
 	through graphics instead (`ScaleYUVPixelArray`).
 
    CONTEXT
-	- Waits: for the next frame.
+	- Waits: for the next frame, and for a capture's read that lays the
+	  picture before.
 	- Interrupts: no.
 	- Locks: no spinlock may be held.
 	- Process: a Task will do.
@@ -3128,7 +3403,7 @@ rtg.library/WaitVBlank
 	None known.
 
    SEE ALSO
-	`MoveVideoLayer`, `OpenVideoLayer`
+	`MoveVideoLayer`, `OpenVideoLayer`, `OpenDisplayCapture`
 
    EXAMPLES
 	    const all = rtg.RtgRect{ .width = @intCast(frame.width), .height = @intCast(frame.height) };

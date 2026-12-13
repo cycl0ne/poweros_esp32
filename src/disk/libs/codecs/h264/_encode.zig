@@ -8,7 +8,11 @@
 //! options: a constant QP, a quality made a QP, or an average bit rate
 //! with its buffer; a key picture where the scene changes and at least
 //! every `key_interval` pictures, ten seconds' worth by default and at
-//! most 250.
+//! most 250. Frames at times of their own (`VENCF_FRAME_TIMES`) - a
+//! screen recorded only when it changed - have the bit rate spent by the
+//! time between them and a key picture once that many pictures' time at
+//! the rate has passed, however few came; the stream says its rate is
+//! not fixed.
 //!
 //! **The profile** (`profileOf`) is coded as it is asked for: 66 as
 //! Constrained Baseline - CAVLC, 4x4 transforms -, 77 as Main - CABAC -,
@@ -45,7 +49,8 @@
 //!
 //! The encoder says what the stream is - its profile, its level, its size
 //! and cropping - and the sequence written is that with a VUI added: the
-//! rate as its timing (two ticks a frame, the rate fixed), what the
+//! rate as its timing (two ticks a frame, the rate fixed unless the
+//! frames come at times of their own), what the
 //! numbers mean - BT.709 at 720 rows and more, BT.601 below, unless the
 //! settings say - and the bitstream restriction that says no picture
 //! waits for a later one. The sequence and picture parameter sets are
@@ -192,6 +197,7 @@ fn optionsOf(params: *const vcodec.VEncParams) ?h264.EncoderOptions {
     if (params.rate_num == 0 or params.rate_den == 0 or params.rate_num > 0x7FFF_FFFF) return null;
     const seconds = @as(u64, interval_seconds) * params.rate_num / params.rate_den;
     options.gop = if (params.key_interval != 0) params.key_interval else @intCast(@max(1, @min(seconds, most_interval)));
+    options.frame_times = params.flags & vcodec.VENCF_FRAME_TIMES != 0;
     switch (params.rate_control) {
         vcodec.VENC_RATE_QP => {
             if (params.qp > 51) return null;
@@ -326,11 +332,12 @@ fn describe(enc: *Encoder, params: *const vcodec.VEncParams) void {
     sps.colour_primaries = enc.primaries;
     sps.transfer = enc.transfer;
     sps.matrix = enc.matrix;
-    // A frame is two ticks of the clock.
+    // A frame is two ticks of the clock; frames at times of their own
+    // come at that rate at most.
     sps.timing = true;
     sps.num_units_in_tick = params.rate_den;
     sps.time_scale = params.rate_num * 2;
-    sps.fixed_frame_rate = true;
+    sps.fixed_frame_rate = params.flags & vcodec.VENCF_FRAME_TIMES == 0;
     sps.restriction = true;
     sps.mv_over_pic_boundaries = true;
     sps.num_reorder_frames = 0;
@@ -410,6 +417,7 @@ pub fn SendVEncoderFrame(_: *Base, encoder: *vcodec.VCodecEncoder, frame: ?*cons
         return vc.VCERR_OK;
     };
     if (given.width != enc.width or given.height != enc.height) return vc.VCERR_UNSUPPORTED;
+    enc.core.showAt(given.time);
     const plan = enc.core.begin(&given.picture) catch |failure| return switch (failure) {
         error.NoMemory => vc.VCERR_NOMEMORY,
         else => vc.VCERR_UNSUPPORTED,

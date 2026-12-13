@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: MIT
-//! Record: sound from the board's way in - its microphone - into a WAV
-//! file, through audio.device. Built against the SDK only.
+//! Record: sound from the machine's way in - its microphone, a USB
+//! microphone - into a WAV file, through audio.device; or, with MIX, what
+//! the machine plays: the mix of every sound, as the output played
+//! through is handed it, or with FLAT as the programs made it. Built
+//! against the SDK only.
 //!
-//!   Record FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,QUIET/S
+//!   Record FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,FLAT/S,QUIET/S
 //!
-//! It records until SECONDS have been recorded, or until Ctrl-C. RATE is
+//! It records until SECONDS have been recorded, until Ctrl-C, or until the
+//! way in goes - a USB microphone pulled out - when what was heard until
+//! then is kept, and it says so and ends with a warning. RATE is
 //! in frames a second - by default the rate the output runs at, which a
-//! way in of the same part runs at too, so nothing is converted; CHANNELS
-//! 1 or 2 - by default as many as the way in hears; BITS 8, 16 (the
-//! default) or 32; VOLUME in percent of as heard (100), up to 400. QUIET
+//! way in of the same part runs at too, and the mix is made at, so
+//! nothing is converted; CHANNELS 1 or 2 - by default as many as the way
+//! in hears, or the output plays; BITS 8, 16 (the default) or 32; VOLUME
+//! in percent of as heard (100), up to 400. MIX reads audio.device's unit
+//! 2 instead of the way in: the mix at the output's volume, its sound on
+//! or off, and silence while nothing plays, so a recording keeps time
+//! with what was played. FLAT reads unit 2 flat (AUDIOF_FLAT), with or
+//! without MIX: the streams summed at their own volumes, before the
+//! output's volume and equalizer, in two channels by default. QUIET
 //! leaves out the lines about what is recorded.
 //!
 //! Four reads go round: each is written to the file as it comes back and
@@ -28,17 +39,19 @@ const DosBase = sdk.interface.dos.DosBase;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "Record";
-const VERSION_STRING = "\x00$VER: Record 1.3 (28.10.2026)\r\n";
+const VERSION_STRING = "\x00$VER: Record 1.6 (13.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 
-const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,QUIET/S";
+const template = "FILE/A,SECONDS/K/N,RATE/K/N,CHANNELS/K/N,BITS/K/N,VOLUME/K/N,MIX/S,FLAT/S,QUIET/S";
 const arg_file = 0;
 const arg_seconds = 1;
 const arg_rate = 2;
 const arg_channels = 3;
 const arg_bits = 4;
 const arg_volume = 5;
-const arg_quiet = 6;
+const arg_mix = 6;
+const arg_flat = 7;
+const arg_quiet = 8;
 
 /// Bytes a read holds at most - whole frames of it - and how many go
 /// round.
@@ -53,12 +66,16 @@ const usual_rate: u32 = 48_000;
 
 const MSG_NOINPUT = "%s: no way in - this machine has nothing to record from\n";
 const MSG_BUSY = "%s: something else is recording\n";
+const MSG_MIXBUSY = "%s: the mix has as many readers as it takes\n";
 const MSG_NOSOUND = "%s: no %s - this machine has no sound\n";
 const MSG_NOFORMAT = "%s: audio.device does not take %u Hz %u channels\n";
 const MSG_BADARG = "%s: CHANNELS is 1 or 2, BITS 8, 16 or 32\n";
 const MSG_WHAT = "Recording from %s, %u Hz, %s, %u bits, into %s\n";
+const MSG_MIX = "Recording the mix (%s), %u Hz, %s, %u bits, into %s\n";
+const MSG_FLAT = "Recording the mix flat, before the output's volume and equalizer, %u Hz, %s, %u bits, into %s\n";
 const MSG_DONE = "%u:%02u recorded";
 const MSG_LOST = ", %u buffers lost";
+const MSG_GONE = "%s: the way in went - what was heard until then is in the file\n";
 
 fn numberAt(at: usize) i32 {
     return @as(*const i32, @ptrFromInt(at)).*;
@@ -71,7 +88,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseLibrary(dos_lib);
     const dl: *DosBase = @ptrCast(dos_lib);
 
-    var argv: [7]usize = @splat(0);
+    var argv: [9]usize = @splat(0);
     const rda = dl.ReadArgs(template, &argv, null) orelse {
         _ = dl.PrintFault(dl.IoErr(), COMMAND_NAME);
         return dos.RETURN_FAIL;
@@ -82,6 +99,8 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const bits: u32 = if (argv[arg_bits] != 0) @intCast(@max(numberAt(argv[arg_bits]), 0)) else 16;
     const percent: u32 = if (argv[arg_volume] != 0) @intCast(@min(@max(numberAt(argv[arg_volume]), 0), 400)) else 100;
     const asked_channels: u32 = if (argv[arg_channels] != 0) @intCast(@max(numberAt(argv[arg_channels]), 0)) else 0;
+    const flat = argv[arg_flat] != 0;
+    const from_mix = argv[arg_mix] != 0 or flat;
     const format: u8 = switch (bits) {
         8 => audio.AUDIO_S8,
         16 => audio.AUDIO_S16,
@@ -104,14 +123,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     const first = requests[0].?;
     first.format = format;
-    first.channels = if (asked_channels != 0) @intCast(asked_channels) else 1;
+    first.channels = if (asked_channels != 0) @intCast(asked_channels) else if (from_mix) 2 else 1;
     first.rate = if (argv[arg_rate] != 0) @intCast(@max(numberAt(argv[arg_rate]), 0)) else usual_rate;
     first.volume = audiocontrol.volumeOf(percent);
-    const opened = sys.OpenDevice(audio.AUDIONAME, audio.AUDIO_UNIT_RECORD, &first.std.req, 0);
+    const unit = if (from_mix) audio.AUDIO_UNIT_MIX else audio.AUDIO_UNIT_RECORD;
+    const opened = sys.OpenDevice(audio.AUDIONAME, unit, &first.std.req, if (flat) audio.AUDIOF_FLAT else 0);
     if (opened != 0) {
         switch (opened) {
             audio.AUDIOERR_NOINPUT => _ = Printf(dl, MSG_NOINPUT, .{COMMAND_NAME}),
-            audio.AUDIOERR_NOSTREAM => _ = Printf(dl, MSG_BUSY, .{COMMAND_NAME}),
+            audio.AUDIOERR_NOSTREAM => _ = if (from_mix) Printf(dl, MSG_MIXBUSY, .{COMMAND_NAME}) else Printf(dl, MSG_BUSY, .{COMMAND_NAME}),
             audio.AUDIOERR_BADFORMAT => _ = Printf(dl, MSG_NOFORMAT, .{ COMMAND_NAME, first.rate, @as(u32, first.channels) }),
             else => _ = Printf(dl, MSG_NOSOUND, .{ COMMAND_NAME, audio.AUDIONAME }),
         }
@@ -120,13 +140,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     defer sys.CloseDevice(&first.std.req);
 
     // What the way in is, and the defaults it gives: the output's rate, as
-    // many channels as it hears.
+    // many channels as it hears - or, for the mix, as the output plays,
+    // and two for the mix flat, whose sides are the streams' own.
     var before: audio.AudioInfo = .{};
     query(sys, first, &before);
     var wanted_rate = first.rate;
     var wanted_channels: u32 = first.channels;
+    const heard_channels: u32 = if (flat) 2 else if (from_mix) before.channels else before.input_channels;
     if (argv[arg_rate] == 0 and before.rate != 0) wanted_rate = before.rate;
-    if (asked_channels == 0 and before.input_channels != 0) wanted_channels = @min(before.input_channels, 2);
+    if (asked_channels == 0 and heard_channels != 0) wanted_channels = @min(heard_channels, 2);
     if (wanted_rate != first.rate or wanted_channels != first.channels) {
         first.rate = wanted_rate;
         first.channels = @intCast(wanted_channels);
@@ -140,13 +162,18 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const frame = audio.frameBytes(first.format, first.channels);
     const rate = first.rate;
     if (argv[arg_quiet] == 0) {
-        _ = Printf(dl, MSG_WHAT, .{
-            before.input orelse "?",
+        const what = .{
+            if (from_mix) before.output orelse "no output" else before.input orelse "?",
             rate,
             @as([*:0]const u8, if (first.channels == 1) "mono" else "stereo"),
             bits,
             name,
-        });
+        };
+        if (flat) {
+            _ = Printf(dl, MSG_FLAT, .{ what[1], what[2], what[3], what[4] });
+        } else {
+            _ = if (from_mix) Printf(dl, MSG_MIX, what) else Printf(dl, MSG_WHAT, what);
+        }
     }
 
     const file = dl.Open(name, dos.MODE_NEWFILE) orelse {
@@ -186,6 +213,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     var written: u64 = 0;
     var failed = false;
     var stopped = false;
+    var gone = false;
 
     for (0..read_count) |n| {
         if (!sendRead(sys, requests[n].?, buffers + n * each, each, &left)) break;
@@ -207,6 +235,13 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         outstanding -= 1;
         if (!keep(dl, file, io, bits, &written)) {
             failed = true;
+            break;
+        }
+        // Answered before it was full: the way in went, and the reads
+        // after it are answered so too.
+        if (io.std.req.err != 0) {
+            gone = true;
+            next = (next + 1) % read_count;
             break;
         }
         if (sendRead(sys, io, buffers + next * each, each, &left)) {
@@ -241,11 +276,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         query(sys, first, &after);
         const recorded: u32 = @intCast(written / frame / rate);
         _ = Printf(dl, MSG_DONE, .{ recorded / 60, recorded % 60 });
-        const lost = after.overruns -% before.overruns;
+        const lost = if (from_mix) after.mix_overruns -% before.mix_overruns else after.overruns -% before.overruns;
         if (lost != 0) _ = Printf(dl, MSG_LOST, .{lost});
         _ = Printf(dl, "\n", .{});
     }
     if (failed) return dos.RETURN_ERROR;
+    if (gone) {
+        _ = Printf(dl, MSG_GONE, .{COMMAND_NAME});
+        return dos.RETURN_WARN;
+    }
     if (stopped and seconds != 0) {
         _ = dl.PrintFault(dos.ERROR_BREAK, COMMAND_NAME);
         return dos.RETURN_WARN;

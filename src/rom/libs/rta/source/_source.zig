@@ -11,6 +11,11 @@
 //! One task records from a source at a time - audio.device's - so the
 //! calls of a running source take no lock of their own: the list's
 //! semaphore holds the list still, not the sources on it.
+//!
+//! A source deleted while it runs is taken off the list at once and
+//! marked gone, and the task that started it is signalled with the signal
+//! it started it with; the handle is given back when that task stops it,
+//! so the task never holds a source that has been freed.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -25,6 +30,10 @@ pub const Private = struct {
     source: rta.AudioSource = .{},
     /// The source's name, since the caller's string is the caller's.
     name_buf: [32]u8 = .{0} ** 32,
+    /// The task that started it and the signal it was given: told when the
+    /// source is deleted under it.
+    task: ?*exec.Task = null,
+    signal_mask: u32 = 0,
 };
 
 /// The library's own record around a source's handle.

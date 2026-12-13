@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language turkce
+## codeset 106
+; The Recorder's strings in Turkish.
+MSG_WINDOW_TITLE
+Kaydedici
+MSG_WHAT
+_Kayıt
+MSG_WHAT_DISPLAY
+Tüm ekran
+MSG_WHAT_WINDOW
+Bir pencere
+MSG_WHAT_PART
+Ekranın bir bölümü
+MSG_KIND
+_Biçim
+MSG_CODEC
+Kod_ek
+MSG_CODEC_CHIP
+%s, çip ile
+MSG_QUALITY
+Ka_lite
+MSG_FPS
+_Saniyede kare
+MSG_POINTER
+_Fare imleci
+MSG_SOUND
+Makinenin çal_dığı ses
+MSG_SOUND_AS_PLAYED
+Çalındığı gibi, ses düzeyi ve ekolayzer ile
+MSG_SOUND_FLAT
+Düz, ses düzeyi ve ekolayzerden önce
+MSG_MIC
+_Mikrofon
+MSG_MIC_LEVEL
+Se_viye
+MSG_DRAWER
+Kayıt _yeri
+MSG_DRAWER_TITLE
+Kayıtlar nereye kaydedilsin?
+MSG_HOTKEY
+Kısayol _tuşu
+MSG_RECORD
+Kaydet
+MSG_STOP
+Durdur
+MSG_CX_DESCR
+Ekranı, bir pencereyi veya bir bölümünü kaydeder
+MSG_READY
+Hazır. %s bir kaydı başlatır ve durdurur.
+MSG_READY_NO_KEY
+Hazır.
+MSG_PICK_WINDOW
+Kaydedilecek pencereye tıklayın. Esc vazgeçer.
+MSG_PICK_PART
+Kaydedilecek alanın üzerine bir kutu sürükleyin. Esc vazgeçer.
+MSG_RECORDING
+Kaydediliyor: %s, %s, saniyede %lu kare
+MSG_FINISHING
+Film tamamlanıyor...
+MSG_SAVED
+%s kaydedildi: %s, %s.
+MSG_SAVED_SILENT
+%s kaydedildi: %s, %s, sessiz: hiç ses okunamadı.
+MSG_BAD_HOTKEY
+"%s" bir kısayol tuşu değil: %s kalıyor.
+MSG_FAIL_MEMORY
+Kayıt için yeterli bellek yok.
+MSG_FAIL_CAPTURE
+Ekran okunamadı: %s
+MSG_FAIL_WRITER
+Film oluşturulamadı: %s
+MSG_FAIL_WRITING
+Film yazılamadı: %s
+MSG_FAIL_DISPLAY
+Ekranın modu değişti.
+MSG_FAIL_WINDOW
+Pencere kapatıldı.
+MSG_FAIL_TIMER
+Kayıt için zamanlayıcı yok.
+MSG_FAIL_NO_SCREEN
+Kaydedilecek ekran yok.
+MSG_FILE_WORD
+Kayıt
+MSG_MENU_PROJECT
+Proje
+MSG_MENU_HIDE
+Gizle
+MSG_MENU_ABOUT
+Hakkında...
+MSG_MENU_QUIT
+Çıkış
+MSG_ABOUT_TITLE
+Kaydedici Hakkında
+MSG_ABOUT
+%s\n\nEkranı, bir pencereyi veya bir bölümünü\nmakinenin çaldığı ses ve mikrofonla\nfilm olarak kaydeder.
+MSG_OK
+Tamam
+MSG_NOLIBRARY
+%s: %s açılamıyor\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu kayıt yapmaz; %lu.%lu yapar\n
+MSG_NOMEMORY
+%s: bellek yok\n
+MSG_NOWINDOW
+%s: pencere yok\n
+MSG_NO_SUCH_WINDOW
+%s: "%s" adında pencere yok\n
+MSG_BAD_BOX
+%s: BOX, ekranın içinde left,top,width,height olmalı\n
+MSG_BAD_PICK
+%s: PICK, WINDOW veya BOX olmalı\n
+MSG_BAD_KIND
+%s: KIND, MP4, MKV veya WEBM olmalı\n
+MSG_BAD_CODEC
+%s: CODEC, H264, H265 veya AV1 olmalı\n
+MSG_BAD_NUMBER
+%s: %s, %lu ile %lu arasında olmalı\n
+MSG_STARTED
+%s kaydediliyor, %lu x %lu, hedef %s: Ctrl-C durdurur\n
+MSG_STARTED_WINDOW
+Pencere kaydediliyor, hedef %s: Ctrl-C durdurur\n
+MSG_SAID_DISPLAY
+Ekran
+MSG_SAID_WINDOW
+Pencere
+MSG_SAID_PART
+Ekranın bir bölümü
+MSG_SUMMARY
+%s: %lu,%03lu sn, %lu kare, %lu anahtar kare, %lu bayt\n
+MSG_SUMMARY_SOUND
+Ses: %lu çerçeve, %lu bayt; %lu çerçeve atlandı, %lu eşzamanlı kalmak için tekrarlandı\n
+MSG_SUMMARY_SILENT
+Ses: yok\n
+MSG_SUMMARY_LATE
+Ses: geç geldiği yerde %lu,%03lu sn sessiz\n
+MSG_SUMMARY_ENCODER
+Kodlayan: %s %lu.%lu; %lu çekirdek %lu,%lu%% meşgul\n
+MSG_FAILED
+%s: %s\n

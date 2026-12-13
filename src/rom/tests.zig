@@ -45,6 +45,8 @@ test {
     _ = @import("libs/rta_driver/hdmi/dma40.zig");
     _ = @import("libs/rta_driver/hda/codec.zig");
     _ = @import("libs/rta_driver/hda/stream.zig");
+    _ = @import("libs/rta_driver/hda/input.zig");
+    _ = @import("libs/rta_driver/hda/tests.zig");
     _ = @import("devs/audio/golden.zig");
     _ = @import("devs/audio/audio.zig");
     _ = @import("libs/utility/date/datesplit.zig");

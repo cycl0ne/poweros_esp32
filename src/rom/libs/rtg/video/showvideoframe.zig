@@ -5,12 +5,15 @@ const sdk = @import("sdk");
 const rtg = sdk.rtg;
 const RtgBase = @import("../rtg.zig").RtgBase;
 const err = rtg.errors;
+const privateOf = @import("../board/_board.zig").privateOf;
+const video = @import("_video.zig");
+const captures = @import("../capture/_capture.zig");
 
 /// Shows a picture in YUV on a video layer, scaled into its place.
 ///
 /// SYNOPSIS:
 /// ```zig
-/// fn ShowVideoFrame(_: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32
+/// fn ShowVideoFrame(rb: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32
 /// ```
 ///
 /// SINCE: 1.10. LVO -188.
@@ -38,13 +41,16 @@ const err = rtg.errors;
 /// The call returns once the controller has taken it: the picture shown
 /// before is no longer read, and may be given back. This one is read
 /// until the next is shown, or the layer is closed, so it stays lent
-/// until then.
+/// until then - by the controller, and by a capture of the display
+/// (`ReadDisplayCapture`), which lays it where the layer is seen. The
+/// `RtgYuv` itself is copied: only its planes are lent.
 ///
 /// A picture the layer cannot take shows nothing, and is put down
 /// through graphics instead (`ScaleYUVPixelArray`).
 ///
 /// CONTEXT:
-/// - Waits: for the next frame.
+/// - Waits: for the next frame, and for a capture's read that lays the
+///   picture before.
 /// - Interrupts: no.
 /// - Locks: no spinlock may be held.
 /// - Process: a Task will do.
@@ -57,7 +63,7 @@ const err = rtg.errors;
 /// None known.
 ///
 /// SEE ALSO:
-/// `MoveVideoLayer`, `OpenVideoLayer`
+/// `MoveVideoLayer`, `OpenVideoLayer`, `OpenDisplayCapture`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -67,7 +73,7 @@ const err = rtg.errors;
 ///     shown = frame;
 /// }
 /// ```
-pub fn ShowVideoFrame(_: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32 {
+pub fn ShowVideoFrame(rb: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const rtg.RtgYuv, src: ?*const rtg.RtgRect) i32 {
     const board = layer.board;
     if (picture != null) {
         const part = src orelse return err.RTGERR_BAD_ARG;
@@ -76,5 +82,25 @@ pub fn ShowVideoFrame(_: *RtgBase, layer: *rtg.RtgVideoLayer, picture: ?*const r
         // wrapped round to one that fits.
         if (@as(i64, part.x) + part.width > layer.max_width or @as(i64, part.y) + part.height > layer.max_height) return err.RTGERR_BAD_ARG;
     }
-    return board.ops.?.video.?.show(board, layer, picture, if (picture != null) src else null);
+    const code = board.ops.?.video.?.show(board, layer, picture, if (picture != null) src else null);
+    // What the layer shows now, kept for the captures: once a read that
+    // lays the picture before has ended, which is before the caller may
+    // give that one back.
+    const sys = rb.sys_base;
+    const private = privateOf(board);
+    const kept = video.of(layer);
+    sys.ObtainSemaphore(&private.kept_lock);
+    const was = video.seen(kept);
+    if (code == err.RTGERR_OK and picture != null) {
+        kept.picture = picture.?.*;
+        kept.src = src.?.*;
+        kept.showing = true;
+        kept.refused = false;
+    } else {
+        kept.showing = false;
+    }
+    const is = video.seen(kept);
+    sys.ReleaseSemaphore(&private.kept_lock);
+    captures.videoChanged(rb, board, was, is);
+    return code;
 }

@@ -21,6 +21,7 @@ test {
     _ = @import("system/clock/panel.zig");
     _ = @import("programs/terminal/tests/terminal.zig");
     _ = @import("programs/weather/tests/weather.zig");
+    _ = @import("programs/recorder/tests/recorder.zig");
     _ = @import("system/dashboard/tests/dashboard.zig");
     _ = @import("system/displays/tests/displays.zig");
     _ = @import("programs/player/spectrum.zig");
@@ -130,6 +131,8 @@ test {
     _ = @import("devs/nvme/tests/nvme.zig");
     _ = @import("libs/hid/tests/hid.zig");
     _ = @import("devs/usb/audio/stream.zig");
+    _ = @import("devs/usb/audio/tests/microphone.zig");
+    _ = @import("devs/usb/audio/tests/speaker.zig");
     _ = @import("devs/usb/disk/scsi.zig");
     _ = @import("devs/usb/disk/bot.zig");
     _ = @import("devs/usb/disk/uas.zig");
@@ -158,6 +161,9 @@ test {
     _ = @import("libs/icon/tests/icon.zig");
     _ = @import("libs/audiocodec/tests/audiocodec.zig");
     _ = @import("libs/audiocodec/tests/encode.zig");
+    _ = @import("libs/audiocodec/tests/resample.zig");
+    _ = @import("libs/audiocodec/tests/opus_encode.zig");
+    _ = @import("libs/audiocodec/tests/opus_analysis.zig");
     _ = @import("libs/media/tests/media.zig");
     _ = @import("libs/videoparse/tests/videoparse.zig");
     _ = @import("libs/codecs/h264/tests/clip.zig");

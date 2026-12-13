@@ -3,15 +3,19 @@ TABLE OF CONTENTS
 audiocodec.library/AudioErrorText
 audiocodec.library/CloseAudioEncoder
 audiocodec.library/CloseAudioStream
+audiocodec.library/CloseResampler
 audiocodec.library/DecodeAudio
 audiocodec.library/EncodeAudio
 audiocodec.library/GetAudioEncoderInfo
 audiocodec.library/GetAudioStreamAttrs
 audiocodec.library/GetAudioStreamInfo
+audiocodec.library/GetResamplerInfo
 audiocodec.library/IdentifyAudio
 audiocodec.library/OpenAudioEncoder
 audiocodec.library/OpenAudioStream
+audiocodec.library/OpenResampler
 audiocodec.library/ReceiveAudioPacket
+audiocodec.library/Resample
 audiocodec.library/SeekAudio
 audiocodec.library/AudioErrorText            audiocodec.library/AudioErrorText
 
@@ -141,6 +145,48 @@ audiocodec.library/SeekAudio
 
    EXAMPLES
 	    acb.CloseAudioStream(stream);
+audiocodec.library/CloseResampler            audiocodec.library/CloseResampler
+
+   NAME
+	CloseResampler -- Closes a resampler.
+
+   SYNOPSIS
+	    fn CloseResampler(base: *AudioCodecBase, resampler: ?*ac.Resampler) void
+
+   SINCE
+	1.20. LVO -76.
+
+   INPUTS
+	- `resampler`: what OpenResampler made, or null.
+
+   RESULT
+	None.
+
+   BEHAVIOR
+	The resampler's memory is freed - its weights and the frames it held,
+	whether the end was handed in or not: frames taken and not yet made
+	into frames out are dropped.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do: the one that has the resampler.
+
+   OWNERSHIP
+	The resampler is gone after the call.
+
+   NOTES
+	None.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenResampler`
+
+   EXAMPLES
+	    acb.CloseResampler(resampler);
 audiocodec.library/DecodeAudio                  audiocodec.library/DecodeAudio
 
    NAME
@@ -246,6 +292,12 @@ audiocodec.library/SeekAudio
 	silence to a whole packet, and the packets the module held back to
 	look ahead: `ReceiveAudioPacket` hands them out until ACERR_END.
 
+	For a kind coded at a rate of its own (`AudioEncoderInfo.rate`, Opus's
+	48000) the samples are converted to it on their way in (SINCE 1.21),
+	by the library's resampler at ACRS_GOOD: a packet's frames are frames
+	at that rate, so the frames taken make more or fewer of them - 44100
+	make 48000 - and the end lets the resampler's last frames out too.
+
    CONTEXT
 	- Waits: no.
 	- Interrupts: no.
@@ -264,7 +316,7 @@ audiocodec.library/SeekAudio
 	None known.
 
    SEE ALSO
-	`ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`
+	`ReceiveAudioPacket`, `OpenAudioEncoder`, `DecodeAudio`, `Resample`
 
    EXAMPLES
 	    var at: u32 = 0;
@@ -296,11 +348,15 @@ audiocodec.library/SeekAudio
 	None; `info` is filled in.
 
    BEHAVIOR
-	The kind, rate and channels, the bit rate the module codes at - the
+	The kind; the rate it is coded at - the samples', or for a kind with a
+	rate of its own, Opus's 48000, the one they are converted to (SINCE
+	1.21), at which the frames, the priming and the packets' times are
+	counted -; the channels, the bit rate the module codes at - the
 	one asked for, held to what it can do, or its own choice - the frames
 	each packet codes, the frames of priming the packets begin with, the
 	largest packet, and the setup a decoder of the kind wants before the
-	first packet: AAC's AudioSpecificConfig, two bytes. It is what a
+	first packet: AAC's AudioSpecificConfig, two bytes; Opus's `dOps`
+	box, 11 bytes, its pre-skip the priming (SINCE 1.21). It is what a
 	container's track of the packets is described with: `delay` is the
 	track's priming, `config` its decoder's setup.
 
@@ -356,7 +412,8 @@ audiocodec.library/SeekAudio
 	  to: `ACA_Title`, `ACA_Artist`, `ACA_Album`, `ACA_AlbumArtist`,
 	  `ACA_Composer`, `ACA_Genre` and `ACA_Comment` a `*[*:0]const u8`;
 	  `ACA_Year`, `ACA_Track`, `ACA_Tracks`, `ACA_Chapters`, `ACA_Link`,
-	  `ACA_Codecs` and `ACA_Encoders` a `*u32`; `ACA_Picture` a
+	  `ACA_Container`, `ACA_Codecs` and `ACA_Encoders` a `*u32`;
+	  `ACA_Picture` a
 	  `*?*const ac.AudioPicture`; `ACA_ChapterList` a
 	  `*?[*]const ac.AudioChapter`.
 
@@ -381,6 +438,13 @@ audiocodec.library/SeekAudio
 	decoded - its own comments, nothing of the link before - and
 	`ACA_Link` is which link that is, 0 for the first: a program that asks
 	for it after each `DecodeAudio` call knows when they changed.
+
+	`ACA_Container` (SINCE 1.22) is the kind of file the sound is a track
+	of, as media.library's GetMediaInfo says it: `media.MEDIA_MP4`,
+	`MEDIA_MKV` - a WebM's too - or `MEDIA_UNKNOWN` where the sound is in
+	frames or pages of its own, as a WAV, an MP3, a FLAC, an Ogg stream
+	and ADTS are. What a program names the sound by: Opus in an Ogg file
+	or in a Matroska file, AAC in ADTS or in an MP4.
 
 	`ACA_Codecs` is not a stream's: it says which kinds of sound this
 	machine decodes, a bit per `ACODEC_*`. A kind is in it when a module
@@ -494,6 +558,60 @@ audiocodec.library/SeekAudio
 	    var info: ac.AudioStreamInfo = .{};
 	    acb.GetAudioStreamInfo(stream, &info);
 	    // a stream of AUDIO_S16 for audio.device at info.rate, info.channels
+audiocodec.library/GetResamplerInfo        audiocodec.library/GetResamplerInfo
+
+   NAME
+	GetResamplerInfo -- Says what a resampler converts and how.
+
+   SYNOPSIS
+	    fn GetResamplerInfo(base: *AudioCodecBase, resampler: *ac.Resampler, info: *ac.ResamplerInfo) void
+
+   SINCE
+	1.20. LVO -84.
+
+   INPUTS
+	- `resampler`: an open resampler.
+	- `info`: where to put it.
+
+   RESULT
+	None: `info` is filled in.
+
+   BEHAVIOR
+	The rates, channels, forms and quality it was opened with; its band -
+	flat to `passband` Hz, `attenuation` dB down from `stopband` Hz on,
+	the lower rate's half; the frames in each frame out is made from
+	(`taps`); its `latency`, the frames in a frame out waits for after
+	its moment; its memory; and the frames taken and made since it was
+	opened, or since the last end was let out. Equal rates are a copy:
+	no band, no taps, no latency.
+
+	What the sound is made of does not move: frame 0 out is frame 0 in,
+	and `latency` is how far behind the frames handed in the frames out
+	come, which a program that plays or records as it goes waits for -
+	not a delay in the sound.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do: the one that has the resampler.
+
+   OWNERSHIP
+	Nothing is allocated.
+
+   NOTES
+	44.1 kHz into 48 kHz at ACRS_GOOD: flat to 19845 Hz, 100 dB down from
+	22050 Hz, 144 taps, a latency of 72 frames in (1.6 ms).
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenResampler`, `Resample`
+
+   EXAMPLES
+	    var info: ac.ResamplerInfo = .{};
+	    acb.GetResamplerInfo(resampler, &info);
 audiocodec.library/IdentifyAudio              audiocodec.library/IdentifyAudio
 
    NAME
@@ -575,19 +693,31 @@ audiocodec.library/SeekAudio
 	    fn OpenAudioEncoder(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.AudioEncoder
 
    SINCE
-	1.18. LVO -52.
+	1.18 (Opus and the tags of how it is coded 1.21, ACA_Bandwidth
+	1.23). LVO -52.
 
    INPUTS
-	- `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC`;
-	  `ACA_Rate` and `ACA_Channels`, what the samples handed in are -
-	  44100 and 2 when not given; `ACA_BitRate`, the bits a second it is
-	  coded in on average, 0 or not given for the module's choice.
+	- `tags`: `ACA_Codec`, the kind to code into - `ACODEC_AAC` or
+	  `ACODEC_OPUS`; `ACA_Rate` and `ACA_Channels`, what the samples
+	  handed in are - 2 channels when not given, and 48000 frames a second
+	  for Opus, 44100 for the rest; `ACA_BitRate`, the bits a second it is
+	  coded in on average, 0 or not given for the module's choice. Where
+	  the kind has a choice: `ACA_RateControl` (`ACRATE_VBR`, the
+	  default, `ACRATE_CVBR`, `ACRATE_CBR`), `ACA_FrameDuration` (the
+	  microseconds a packet codes, 0 for the module's),
+	  `ACA_Complexity` (0 to 10, -1 for the module's),
+	  `ACA_Application` (`ACAPP_AUDIO`, the default, `ACAPP_VOICE`,
+	  `ACAPP_LOWDELAY`) and `ACA_Bandwidth` (the highest frequency coded,
+	  1000 to 384000 Hz, 0 for no limit).
 	- `err`: where to say why it failed (ACERR_*), or null.
 
    RESULT
 	The encoder, ready for samples; or null, with `err` set:
 	ACERR_UNSUPPORTED when no module on the disk encodes the kind, or none
-	codes that rate or that many channels; ACERR_NOMEMORY.
+	codes that rate - or, for a kind coded at a rate of its own, none the
+	resampler converts from, 1000 to 768000 -, that many channels or that
+	duration of a packet, or a tag's value is none of those it may be;
+	ACERR_NOMEMORY.
 
    BEHAVIOR
 	A kind's encoder is in its module in LIBS:codecs/, beside its decoder:
@@ -599,11 +729,70 @@ audiocodec.library/SeekAudio
 
 	AAC is coded as AAC-LC by aac.acodec: one or two channels at 8000,
 	11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000,
-	88200 or 96000 frames a second - 7350 as well. A bit rate is held to
+	88200 or 96000 frames a second - 7350 as well. Samples at another
+	rate are converted on their way in to the nearest of those, the
+	higher of two as near (aac.acodec 1.4): 192000 to 96000, 12345 to
+	12000; what the encoder says is at that rate. A bit rate is held to
 	8000 bits a second a channel at the least, and at the most to what a
 	packet may hold, 6144 bits a channel; the module's choice is 64000 a
 	channel. Each packet codes 1024 frames and the packets begin with
-	1024 of priming. What is said of the sound is in `GetAudioEncoderInfo`.
+	1024 of priming. It has no choices: the bits follow the sound from a
+	reservoir, and the other tags are passed over.
+
+	Opus is coded by opus.acodec: one or two channels at 48000 frames a
+	second, the rate Opus codes at. Samples at another rate are converted
+	to it on their way in (SINCE 1.21), by the library's resampler at
+	ACRS_GOOD (`OpenResampler`), which shifts nothing in time: what the
+	encoder says - a packet's frames, the pre-skip, the packets' times -
+	is at 48000. A packet codes 2.5, 5, 10 or 20 ms (20 when not given),
+	or 40 or 60 as frames gathered into one packet. The bit rate is held
+	to 6000 bits a second at the least - 32 bits a packet at 2.5 ms and
+	5 ms - and to what a packet holds, 1275 bytes a frame; the module's
+	choice is 60 bits a packet and 48000 bits a second a channel.
+
+	Each packet is coded in one of Opus's three modes (SINCE 1.23; up to
+	1.22 a stream kept the mode of its first packet, and there was no
+	hybrid): SILK, the speech mode, at narrowband and wideband; hybrid -
+	SILK's wideband below 8 kHz and the transform above it in one packet -
+	at superwideband and fullband; CELT, the transform mode, for music
+	and every other sound. The mode, the band and the channels follow the
+	rate, weighed by how likely the sound is speech: SILK or hybrid below
+	some 10 kbit/s for music and some 64 for speech (44 for two
+	channels), CELT above; narrowband below some 9 kbit/s, wideband below
+	11 to 13.5, superwideband below 12 to 14, fullband above; one channel
+	below 17 to 19 kbit/s - each with a margin, so a rate near one does
+	not flip back and forth. From complexity 7 the encoder listens to the
+	sound first - how tonal it is, how likely music, how wide its band,
+	whether it holds sound at all - and decides by that, changing the
+	mode where the sound is quiet rather than in its middle; below 7,
+	`ACAPP_VOICE` says speech, `ACAPP_AUDIO` rather not. A packet under
+	10 ms, and every packet of `ACAPP_LOWDELAY`, is CELT. Where the mode
+	changes, or SILK's rate steps from one band to the next - a step at a
+	time, in a pause, its low-pass opening over 5 s after a step up and
+	closing over half that before a step down - a redundant CELT frame of
+	5 ms in the packet carries the sound across. `ACA_Bandwidth`
+	(SINCE 1.23) holds the band at or below a frequency. No frame is
+	coded a second time for a decoder that loses packets, and silence is
+	coded, not left out.
+
+	`ACRATE_CVBR` holds a packet to twice the average, less what the
+	packets before it spent above the average; `ACRATE_CBR` makes every
+	packet the same size, the gathered ones padded to it. The complexity
+	is 9 when not given: from 1 attacks are found and coded in short
+	blocks, from 2 each band's resolution in time is chosen, from 3 how
+	widely its pulses are spread, from 4 the energies are coded two ways
+	and the cheaper kept, from 5 the pitch is searched for and filtered -
+	a pure tone's at any complexity -, from 7 the sound is analysed, from
+	8 the bands of a frame of short blocks are measured in a long
+	transform too and the stereo angle is chosen by trying it;
+	SILK searches the pitch more finely and follows more choices of its
+	quantiser as it rises. `ACAPP_VOICE` leaves out what is below 60 Hz
+	- up to 100 Hz while SILK codes a high voice - and keeps the narrower
+	band and one channel up to higher rates; `ACAPP_LOWDELAY` looks 2.5
+	ms ahead in place of 6.5. The packets begin with that look-ahead,
+	Opus's pre-skip: 312 frames, 120 for `ACAPP_LOWDELAY`.
+
+	What is said of the sound is in `GetAudioEncoderInfo`.
 
    CONTEXT
 	- Waits: yes: `LIBS:codecs/` is looked through, and the module loaded.
@@ -618,14 +807,20 @@ audiocodec.library/SeekAudio
    NOTES
 	An AAC encoder takes about 140 KiB: the tables of its transforms and
 	model, three packets' samples of each channel, what each band costs in
-	each codebook, and a packet.
+	each codebook, and a packet. An Opus encoder takes about 270 KiB: 254
+	for its state - CELT's 86 (the samples kept for the look-ahead and the
+	pitch filter, the room its transform, pitch search and band coding
+	work in), SILK's 74, the analysis's 27, the samples the modes share -
+	and up to 15 for a 60 ms packet's samples and the packet. Either,
+	from a rate it does not code, takes the resampler's as well: 99 KiB
+	for 44.1 kHz into 48 in stereo.
 
    BUGS
 	None known.
 
    SEE ALSO
 	`CloseAudioEncoder`, `EncodeAudio`, `ReceiveAudioPacket`,
-	`GetAudioEncoderInfo`, `GetAudioStreamAttrs`
+	`GetAudioEncoderInfo`, `GetAudioStreamAttrs`, `OpenResampler`
 
    EXAMPLES
 	    var err: i32 = 0;
@@ -740,7 +935,10 @@ audiocodec.library/SeekAudio
 	FLAC (SINCE 1.2) is decoded at 4 to 24 bits a sample; an Ogg Vorbis
 	stream (SINCE 1.2) of floor type 1, as every encoder writes. One or
 	two channels; more are refused, as is FLAC carried in Ogg. A chained
-	Ogg file - streams one after another - is played link by link.
+	Ogg file - streams one after another - is played link by link. An Ogg
+	page's CRC is checked by compression.library's Crc32Ogg: without
+	compression.library 1.3 on the disk an Ogg file is ACERR_UNSUPPORTED
+	(SINCE 1.22).
 
 	Opus (SINCE 1.9) is decoded at 48 kHz, whatever rate its head says it
 	was recorded at, its output gain applied: one stream of one or two
@@ -778,6 +976,93 @@ audiocodec.library/SeekAudio
 	        .{},
 	    }, &err) orelse return;
 	    defer acb.CloseAudioStream(stream);
+audiocodec.library/OpenResampler              audiocodec.library/OpenResampler
+
+   NAME
+	OpenResampler -- Opens a converter of sound from one rate to another.
+
+   SYNOPSIS
+	    fn OpenResampler(base: *AudioCodecBase, tags: ?[*]const utility.TagItem, err: ?*i32) ?*ac.Resampler
+
+   SINCE
+	1.20. LVO -72.
+
+   INPUTS
+	- `tags`: `ACA_Rate` and `ACA_ToRate`, the frames a second in and
+	  out, each from 1000 to 768000 - neither has a default;
+	  `ACA_Channels`, 1 to 8, 2 when not given; `ACA_Form` and
+	  `ACA_ToForm`, the forms in and out (ACFORM_S16, ACFORM_S32,
+	  ACFORM_F32), 16 bits in when not given and out as in;
+	  `ACA_Quality`, ACRS_FAST, ACRS_GOOD or ACRS_BEST, ACRS_GOOD when not
+	  given.
+	- `err`: where to say why it failed (ACERR_*), or null.
+
+   RESULT
+	The resampler, ready for the sound's first frames; or null, with `err`
+	set: ACERR_UNSUPPORTED for a rate or a channel count out of range, a
+	form or quality it does not know, a rate missing; ACERR_NOMEMORY.
+
+   BEHAVIOR
+	A frame out is made from the frames in around its moment by a
+	low-pass filter - a sinc under a Kaiser window, as long before the
+	moment as after it - so the sound is not shifted: frame 0 out is
+	frame 0 in (`Resample`). The quality says how flat the passband is
+	kept, as a share of the lower rate's half, and how far down
+	everything is from that half on, so that nothing folds back into the
+	sound going down and no image of it is left above going up:
+
+	| Quality    | Flat to | Within    | From the half on |
+	|------------|---------|-----------|------------------|
+	| ACRS_FAST  | 0.80    | 0.003 dB  | 70 dB down       |
+	| ACRS_GOOD  | 0.90    | 0.0001 dB | 100 dB down      |
+	| ACRS_BEST  | 0.95    | 0.0001 dB | 120 dB down      |
+
+	44.1 kHz into 48 kHz at ACRS_GOOD is flat to 19845 Hz and 100 dB down
+	from 22050 Hz on. The filter weighs as many frames in as its band
+	needs at the lower rate - 144 at ACRS_GOOD going up, more going down,
+	where the frames come faster: 160 for 48 kHz into 44.1, 416 for 48
+	into 16. Its weights are computed here, once: a row for each moment
+	between two frames in that a frame out falls on - `to_rate` / the
+	rates' greatest common divisor of them, 160 for 44.1 into 48 - and
+	where that is more than the quality keeps (64, 256, 1024), that many
+	rows and a frame between two of them made from both. Equal rates are
+	a copy from one form into the other.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do.
+
+   OWNERSHIP
+	The resampler is the caller's, given back with `CloseResampler`. It
+	may be handed to another task; two never use it at once.
+
+   NOTES
+	What it takes for 44.1 kHz into 48 kHz in stereo: 20 KiB at
+	ACRS_FAST, 99 KiB at ACRS_GOOD, 220 KiB at ACRS_BEST, and as long as
+	0.11, 0.78 and 1.88 ms to compute its weights on one core of a
+	Ryzen 9 9950X (built ReleaseSafe for x86-64-v2). A ratio of more rows
+	than the quality keeps takes the most: 44.1 into 47.999 kHz 153 KiB
+	at ACRS_GOOD, 1.3 MiB at ACRS_BEST. The weights are computed in
+	double precision, which the 32-bit chips work in software: not
+	measured there.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`Resample`, `GetResamplerInfo`, `CloseResampler`, `OpenAudioEncoder`
+
+   EXAMPLES
+	    var err: i32 = 0;
+	    const resampler = acb.OpenResampler(&[_]utility.TagItem{
+	        .{ .tag = ac.ACA_Rate, .data = 44100 },
+	        .{ .tag = ac.ACA_ToRate, .data = 48000 },
+	        .{ .tag = ac.ACA_Channels, .data = 2 },
+	        .{},
+	    }, &err) orelse return;
+	    defer acb.CloseResampler(resampler);
 audiocodec.library/ReceiveAudioPacket    audiocodec.library/ReceiveAudioPacket
 
    NAME
@@ -823,7 +1108,8 @@ audiocodec.library/SeekAudio
 
    NOTES
 	Coding takes the time: a packet of AAC in stereo at 48 kHz, 21 ms of
-	sound, takes about 0.15 ms of a current desktop machine's core.
+	sound, takes about 0.15 ms of a current desktop machine's core; one
+	of Opus, 20 ms, about 0.1 ms.
 
    BUGS
 	None known.
@@ -836,6 +1122,99 @@ audiocodec.library/SeekAudio
 	    var packet: media.MediaPacket = .{};
 	    while (acb.ReceiveAudioPacket(encoder, &packet) == ac.ACERR_OK) {
 	        _ = mb.WriteMediaPacket(writer, track, &packet);
+	    }
+audiocodec.library/Resample                        audiocodec.library/Resample
+
+   NAME
+	Resample -- Converts frames from one rate to the other, a block at a time.
+
+   SYNOPSIS
+	    fn Resample(base: *AudioCodecBase, resampler: *ac.Resampler, samples: ?*const anyopaque, frames: *u32, out: *anyopaque, room: u32) u32
+
+   SINCE
+	1.20. LVO -80.
+
+   INPUTS
+	- `resampler`: an open resampler.
+	- `samples`: frames in, the channels interleaved, in the form
+	  `ACA_Form` said; or null for the end of the sound.
+	- `frames`: going in, how many frames `samples` holds; coming out, how
+	  many of them were taken. 0 coming out for the end.
+	- `out`: where the frames out go, the channels interleaved, in the
+	  form `ACA_ToForm` said.
+	- `room`: how many frames `out` holds.
+
+   RESULT
+	How many frames were made into `out`: 0 to `room`.
+
+   BEHAVIOR
+	Frame n out is the sound at the moment n * rate / to_rate frames in -
+	frame 0 out is frame 0 in - so the sound comes out where it went in,
+	and an encoder adds nothing to its priming for it. A frame out is
+	made once the frames in after its moment that it weighs are in - its
+	`latency` (`GetResamplerInfo`), half the filter - so the frames out
+	lag behind the frames handed in by that many, and the first call
+	makes fewer than the frames it takes would.
+
+	Frames in are taken until a frame out is ready that `room` has no
+	space for: a call that takes `frames` frames makes at most
+	`frames * to_rate / rate + 1` of them, rounded down before the 1 is
+	added, so with that much room every frame is taken - unless an
+	earlier call ran out of room, whose frames come out first. A call
+	short of room takes fewer, and the rest are handed in again.
+
+	The end (`samples` null) lets the last frames out, the sound weighed
+	against silence after it: at most `latency * to_rate / rate + 1`
+	frames, over as many calls with null as the room takes, until a call
+	makes none. `rate` frames in make `to_rate` frames out in all, rounded
+	up. Once the last is out, the resampler starts a new sound with the
+	next frames handed in; frames handed in while the end is still coming
+	out are not taken.
+
+	The frames out do not depend on how the sound was handed in: one
+	frame a call or all at once, they are the same to the bit.
+
+   CONTEXT
+	- Waits: no.
+	- Interrupts: no.
+	- Locks: none needed.
+	- Process: a task will do: the one that has the resampler.
+
+   OWNERSHIP
+	The samples are copied: they are the caller's again when the call
+	returns.
+
+   NOTES
+	44.1 kHz into 48 kHz in 16-bit stereo takes 0.85 ms a second of
+	sound at ACRS_FAST, 1.07 ms at ACRS_GOOD, 2.01 ms at ACRS_BEST - and
+	48 into 44.1 kHz 1.03 ms at ACRS_GOOD, 22.05 into 48 kHz 1.68 ms,
+	whose frames out fall between rows of weights - on one core of a
+	Ryzen 9 9950X, built ReleaseSafe for x86-64-v2: about 930 times as
+	fast as the sound plays at ACRS_GOOD.
+
+	A sample out in a signed form is rounded to the nearest and held to
+	what the form holds: a sound at full scale may overshoot it by the
+	filter's ripple. Floats are handed out as they are, without dither.
+
+   BUGS
+	None known.
+
+   SEE ALSO
+	`OpenResampler`, `GetResamplerInfo`, `EncodeAudio`
+
+   EXAMPLES
+	    var at: u32 = 0;
+	    while (at < count) {
+	        var frames: u32 = count - at;
+	        const made = acb.Resample(resampler, &samples[at * 2], &frames, &out, out.len / 2);
+	        at += frames;
+	        use(out[0 .. made * 2]);
+	    }
+	    while (true) {
+	        var frames: u32 = 0;
+	        const made = acb.Resample(resampler, null, &frames, &out, out.len / 2);
+	        if (made == 0) break;
+	        use(out[0 .. made * 2]);
 	    }
 audiocodec.library/SeekAudio                      audiocodec.library/SeekAudio
 

@@ -7,8 +7,9 @@ disk, and its x86-64 q35 machine at 1280×800 (`-Dboard=qemu_q35`); the
 older ones are Espressif's QEMU (`./zig build qemu-display`, with the
 QEMU from `scripts/build-qemu.sh`), on the 1024×600 display the
 Waveshare 7" board has; the Player's were taken on the Olimex with
-`C:ScreenDump`, and the photos are the boards'. Every program shown is
-on the disk and runs from there.
+`C:ScreenDump`, and the photos are the boards'. The Recorder's film is
+the NucBox K6's own display. Every program shown is on the disk and
+runs from there.
 
 ## Four cores: the desktop on AArch64
 
@@ -49,6 +50,19 @@ its frames drawn by several cores - which is what `SYS:System/CPULoad`
 shows, a bar and a line in the graph for each core. `SYS:System/Clock`
 and `SYS:Programs/Volume`, with the output's ten-band equalizer, are the
 small windows at the top; each program running has its icon in the dock.
+
+## Recording the screen: `SYS:Programs/Recorder`
+
+[![A film of the NucBox K6's whole display, made by the Recorder](recorder-desktop.jpg)](recorder-desktop.webm)
+
+The NucBox K6's whole display, 2560×1440, recorded by the Recorder
+while it is used: Weather, the Clock and the Dashboard open and move
+while the Recorder's own window shows the time and size so far. The
+Recorder took a picture whenever something changed, at most 30 a
+second, and the chip's video engine coded each as AV1 as it was taken,
+into a WebM file. The film: [recorder-desktop.webm](recorder-desktop.webm),
+53 seconds. This copy is coded again, with the place name in the
+Weather window made unreadable.
 
 ## Music: `SYS:Programs/Player`
 

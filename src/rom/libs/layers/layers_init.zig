@@ -66,10 +66,12 @@ pub const LIBRARY_VERSION = 0;
 /// 19: every layer of a display put on another display, what each shows
 /// and keeps carried along (RehomeLayerInfo) - a screen moved to another
 /// monitor.
-pub const LIBRARY_REVISION = 19;
+/// 20: a composed layer's own buffer read back (LATAG_GetBitMap), for a
+/// recording of a window whole where others cover it.
+pub const LIBRARY_REVISION = 20;
 
 /// dd.mm.yyyy, the form every module's `$VER:` string uses.
-const BUILD_DATE = "02.12.2026";
+const BUILD_DATE = "13.12.2026";
 
 /// The `$VER:` string, NUL first so a scan of the image finds it.
 const LIBRARY_VERSION_STRING =

@@ -55,6 +55,8 @@ const SourceBuffer = @import("source/sourcebuffer.zig").SourceBuffer;
 const StartAudioTransportInput = @import("transport/startaudiotransportinput.zig").StartAudioTransportInput;
 const StopAudioTransportInput = @import("transport/stopaudiotransportinput.zig").StopAudioTransportInput;
 const AudioTransportInput = @import("transport/audiotransportinput.zig").AudioTransportInput;
+const SetSourcePri = @import("source/setsourcepri.zig").SetSourcePri;
+const SetSourcePlugged = @import("source/setsourceplugged.zig").SetSourcePlugged;
 
 /// rta.library's interface, as the SDK generates it from sdk/fd/rta_lib.fd.
 const interface = sdk.interface.rta;
@@ -121,6 +123,8 @@ const contract_files = [_][]const u8{
     @embedFile("transport/startaudiotransportinput.zig"),
     @embedFile("transport/stopaudiotransportinput.zig"),
     @embedFile("transport/audiotransportinput.zig"),
+    @embedFile("source/setsourcepri.zig"),
+    @embedFile("source/setsourceplugged.zig"),
 };
 
 fn lvoAddRtaDriver(rb: *RtaBase, driver: *rta.RtaDriver) callconv(.c) bool {
@@ -234,6 +238,12 @@ fn lvoStopAudioTransportInput(rb: *RtaBase, io: *rta.AudioTransport) callconv(.c
 fn lvoAudioTransportInput(rb: *RtaBase, io: *rta.AudioTransport) callconv(.c) ?[*]const i16 {
     return AudioTransportInput(rb, io);
 }
+fn lvoSetSourcePri(rb: *RtaBase, source: *rta.AudioSource, pri: i8) callconv(.c) i8 {
+    return SetSourcePri(rb, source, pri);
+}
+fn lvoSetSourcePlugged(rb: *RtaBase, source: *rta.AudioSource, plugged: bool) callconv(.c) bool {
+    return SetSourcePlugged(rb, source, plugged);
+}
 
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
@@ -279,6 +289,8 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoStartAudioTransportInput),
     vec(lvoStopAudioTransportInput),
     vec(lvoAudioTransportInput),
+    vec(lvoSetSourcePri),
+    vec(lvoSetSourcePlugged),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------
@@ -286,7 +298,7 @@ pub const vectors = [_]*const anyopaque{
 const testing = std.testing;
 
 test "the jump table: the ROM's slots, every LVO at its function" {
-    try testing.expectEqual(@as(usize, 41), vectors.len);
+    try testing.expectEqual(@as(usize, 43), vectors.len);
     inline for (@typeInfo(LVO).@"struct".decls) |d| {
         const index: usize = @intCast(@divExact(-@field(LVO, d.name), exec.slot_size) - 1);
         try testing.expectEqual(vec(@field(@This(), "lvo" ++ d.name)), vectors[index]);

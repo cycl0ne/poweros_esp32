@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! WriteVideoPicture: a picture of red, green and blue converted to the
-//! encoder's NV12, encoded and written.
+//! encoder's NV12, encoded and written - or handed to an encoder that
+//! converts it itself as it is.
 //!
 //! The conversion is the one the stream says it was made with: the
 //! writer's matrix (BT.601, BT.709 or BT.2020) and range, in whole
@@ -9,7 +10,14 @@
 //! it unless a stream says otherwise (chroma_sample_loc_type 0): beside
 //! the left pixel of a pair and between the two rows, so the three
 //! pixels around it across are weighed 1, 2, 1 and the two rows alike.
-//! A large picture is converted in bands on every core (`ShareWork`).
+//! A large picture is converted in bands on every core (`ShareWork`). A
+//! picture smaller than the film is read as if its last column and row
+//! went on to the film's edges.
+//!
+//! An encoder that takes the pictures as they are (`VCA_PictureFormat`,
+//! `VEncInfo.pictures`) is handed the caller's surface - or, for a
+//! picture smaller than the film, a copy of the film's size with its
+//! edges repeated so.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -40,17 +48,19 @@ const most_bands: u32 = 8;
 /// INPUTS:
 /// - `writer`: what OpenVideoWriter made.
 /// - `picture`: the pixels, their pitch and format, and the size - the
-///   film's. The formats: `rgba32`, `bgra32`, `rgb24`, `bgr24`,
-///   `rgb565`, `argb1555` and `gray8`, as a buffer of that format holds
-///   its pixels; the coverage of `rgba32`, `bgra32` and `argb1555` is not
-///   read.
+///   film's, or smaller (SINCE 1.21). The formats: `rgba32`, `bgra32`,
+///   `rgb24`, `bgr24`, `rgb565`, `argb1555` and `gray8`, as a buffer of
+///   that format holds its pixels; the coverage of `rgba32`, `bgra32` and
+///   `argb1555` is not read. Where the encoder takes the pictures as they
+///   are (`VCA_PictureFormat`), the format named there alone.
 /// - `time`: when it is shown, in microseconds, read where the writer
 ///   takes the frames' times (`VCA_FrameTimes`).
 ///
 /// RESULT:
-/// VCERR_OK; VCERR_UNSUPPORTED for a format it does not convert, another
-/// size, or no pixels; VCERR_NOMEMORY without memory for the picture
-/// converted - and what WriteVideoFrame answers.
+/// VCERR_OK; VCERR_UNSUPPORTED for a format it does not convert - or
+/// another than the encoder takes as it is -, a picture larger than the
+/// film or empty, or no pixels; VCERR_NOMEMORY without memory for the
+/// picture converted - and what WriteVideoFrame answers.
 ///
 /// BEHAVIOR:
 /// The picture is converted to NV12 into planes the writer keeps, by the
@@ -62,6 +72,16 @@ const most_bands: u32 = 8;
 /// pair, between its two rows. A picture of 64K pixels or more is
 /// converted on every core.
 ///
+/// A picture smaller than the film (SINCE 1.21) - a window of an odd
+/// size in a film of an even one - fills the film's top left, its last
+/// column repeated to the right edge and its last row to the bottom.
+///
+/// Where the film was opened with `VCA_PictureFormat` and its encoder
+/// converts such pictures itself (SINCE 1.21), the picture is handed to
+/// it as it is - one smaller than the film copied into a picture of the
+/// film's size first, its edges repeated so - and the processor converts
+/// nothing: the chip converts by the film's matrix and range.
+///
 /// CONTEXT:
 /// - Waits: yes, on the file - and for the cores converting the bands.
 /// - Interrupts: no.
@@ -71,7 +91,9 @@ const most_bands: u32 = 8;
 /// OWNERSHIP:
 /// The picture is the caller's again when the call returns. The planes it
 /// is converted into are the writer's, made at the first picture - a
-/// picture and a half of bytes - and freed with it.
+/// picture and a half of bytes - and freed with it; so is the copy a
+/// picture smaller than the film is made into for an encoder that takes
+/// it as it is - four bytes a pixel of the film's.
 ///
 /// NOTES:
 /// A buffer's head is a surface: an `rtg.RtgBitMap` - a screen's - is
@@ -99,10 +121,17 @@ pub fn WriteVideoPicture(_: *VideoCodecBase, writer: *vc.VideoWriter, picture: *
     const film = _writer.of(writer);
     if (film.broken != vc.VCERR_OK) return film.broken;
     const pixels = picture.pixels orelse return vc.VCERR_UNSUPPORTED;
-    if (picture.width != film.width or picture.height != film.height) return vc.VCERR_UNSUPPORTED;
+    if (picture.width == 0 or picture.height == 0 or picture.width > film.width or picture.height > film.height)
+        return vc.VCERR_UNSUPPORTED;
     switch (picture.format) {
         .rgba32, .bgra32, .rgb24, .bgr24, .rgb565, .argb1555, .gray8 => {},
         else => return vc.VCERR_UNSUPPORTED,
+    }
+    if (film.pictures) {
+        if (picture.format != film.picture_format) return vc.VCERR_UNSUPPORTED;
+        if (picture.width == film.width and picture.height == film.height) return _writer.sendPicture(film, picture, time);
+        const whole = filled(film, pixels, picture) orelse return vc.VCERR_NOMEMORY;
+        return _writer.sendPicture(film, &whole, time);
     }
     const y_pitch = (film.width + plane_alignment - 1) & ~@as(u32, plane_alignment - 1);
     const luma = @as(usize, y_pitch) * film.height;
@@ -116,6 +145,8 @@ pub fn WriteVideoPicture(_: *VideoCodecBase, writer: *vc.VideoWriter, picture: *
         .pixels = pixels,
         .pitch = picture.pitch,
         .format = picture.format,
+        .columns = picture.width,
+        .lines = picture.height,
         .width = film.width,
         .height = film.height,
         .y = planes,
@@ -144,6 +175,29 @@ pub fn WriteVideoPicture(_: *VideoCodecBase, writer: *vc.VideoWriter, picture: *
         .time = time,
     };
     return _writer.send(film, &frame);
+}
+
+/// A picture smaller than the film made the film's size in the writer's
+/// planes, four bytes a pixel, its last column and row repeated to the
+/// edges: the surface of it, or null without memory.
+fn filled(film: *Writer, pixels: [*]const u8, picture: *const rtg.Surface) ?rtg.Surface {
+    const pitch = film.width * 4;
+    const size = @as(usize, pitch) * film.height;
+    if (film.planes == null) {
+        film.planes = @ptrCast(film.sys.AllocVec(size, exec.MEMF_ANY) orelse return null);
+        film.planes_size = size;
+    }
+    const whole = film.planes.?;
+    const used = @as(usize, picture.width) * 4;
+    for (0..film.height) |row| {
+        const from = pixels + @as(usize, @min(row, picture.height - 1)) * picture.pitch;
+        const into = whole + row * pitch;
+        @memcpy(into[0..used], from[0..used]);
+        const last = from[used - 4 ..][0..4];
+        var column: usize = picture.width;
+        while (column < film.width) : (column += 1) into[column * 4 ..][0..4].* = last.*;
+    }
+    return .{ .pixels = whole, .width = film.width, .height = film.height, .pitch = pitch, .size_bytes = size, .format = picture.format };
 }
 
 /// One band of the picture, ShareWork's: as many pairs of rows each.
@@ -200,11 +254,14 @@ fn weightsFor(matrix: u8, range: u8) *const Weights {
     return &all_weights[which][if (range == rtg.RTGYUV_FULL) 1 else 0];
 }
 
-/// A picture to convert, and where it goes.
+/// A picture to convert - `columns` x `lines`, no larger than the film -
+/// and where it goes: planes of the film's `width` x `height`.
 const Job = struct {
     pixels: [*]const u8,
     pitch: u32,
     format: rtg.PixelFormat,
+    columns: u32,
+    lines: u32,
     width: u32,
     height: u32,
     y: [*]u8,
@@ -223,26 +280,32 @@ const Job = struct {
 
     fn rowsAs(job: *const Job, comptime format: rtg.PixelFormat, first: u32, end: u32) void {
         const weights = job.weights;
+        // Past the picture's right edge and its bottom, its last column
+        // and row.
+        const last_column = job.columns - 1;
+        const last_line = job.lines - 1;
         var pair = first;
         while (pair < end) : (pair += 1) {
-            const top = job.pixels + @as(usize, 2 * pair) * job.pitch;
-            const bottom = top + job.pitch;
+            const top = job.pixels + @as(usize, @min(2 * pair, last_line)) * job.pitch;
+            const bottom = job.pixels + @as(usize, @min(2 * pair + 1, last_line)) * job.pitch;
             const y_top = job.y + @as(usize, 2 * pair) * job.y_pitch;
             const y_bottom = y_top + job.y_pitch;
             const c_row = job.c + @as(usize, pair) * job.y_pitch;
             var x: u32 = 0;
             while (x < job.width) : (x += 2) {
-                const top_left = colourAt(format, top, x);
-                const top_right = colourAt(format, top, x + 1);
-                const bottom_left = colourAt(format, bottom, x);
-                const bottom_right = colourAt(format, bottom, x + 1);
+                const left_x = @min(x, last_column);
+                const right_x = @min(x + 1, last_column);
+                const top_left = colourAt(format, top, left_x);
+                const top_right = colourAt(format, top, right_x);
+                const bottom_left = colourAt(format, bottom, left_x);
+                const bottom_right = colourAt(format, bottom, right_x);
                 y_top[x] = brightness(weights, top_left);
                 y_top[x + 1] = brightness(weights, top_right);
                 y_bottom[x] = brightness(weights, bottom_left);
                 y_bottom[x + 1] = brightness(weights, bottom_right);
                 // The pixels before the pair, its own repeated at the
                 // left edge.
-                const left = if (x == 0) x else x - 1;
+                const left = if (x == 0) left_x else @min(x - 1, last_column);
                 const top_before = colourAt(format, top, left);
                 const bottom_before = colourAt(format, bottom, left);
                 var sum: [3]i32 = undefined;
@@ -307,6 +370,8 @@ fn converted(format: rtg.PixelFormat, pixels: []const u8, pitch: u32, width: u32
         .pixels = pixels.ptr,
         .pitch = pitch,
         .format = format,
+        .columns = width,
+        .lines = height,
         .width = width,
         .height = height,
         .y = planes.ptr,
@@ -371,4 +436,35 @@ test "the colour of a pair: the pixels around its left one weighed 1, 2, 1, both
     // 128 + 0.5 * 127.5.
     try testing.expectEqual(@as(u8, 128), planes[33]);
     try testing.expectEqual(@as(u8, 192), planes[35]);
+}
+
+test "a picture smaller than the film: its last column and row repeated to the edges, the same planes as the picture made the film's size" {
+    // 3 x 3 pixels into planes of 4 x 4, and the same made 4 x 4 by hand.
+    var small: [3 * 3 * 4]u8 = undefined;
+    for (&small, 0..) |*byte, index| byte.* = @intCast(index * 13 % 251);
+    var whole: [4 * 4 * 4]u8 = undefined;
+    for (0..4) |row| {
+        for (0..4) |column| {
+            const from = (@as(usize, @min(row, 2)) * 3 + @as(usize, @min(column, 2))) * 4;
+            whole[(row * 4 + column) * 4 ..][0..4].* = small[from..][0..4].*;
+        }
+    }
+    var reference: [16 * 6]u8 = @splat(0);
+    converted(.bgra32, &whole, 16, 4, 4, rtg.RTGYUV_BT709, rtg.RTGYUV_LIMITED, &reference);
+    var planes: [16 * 6]u8 = @splat(0);
+    const job: Job = .{
+        .pixels = &small,
+        .pitch = 12,
+        .format = .bgra32,
+        .columns = 3,
+        .lines = 3,
+        .width = 4,
+        .height = 4,
+        .y = &planes,
+        .c = @as([*]u8, &planes) + 16 * 4,
+        .y_pitch = 16,
+        .weights = weightsFor(rtg.RTGYUV_BT709, rtg.RTGYUV_LIMITED),
+    };
+    job.rows(0, 2);
+    try testing.expectEqualSlices(u8, &reference, &planes);
 }

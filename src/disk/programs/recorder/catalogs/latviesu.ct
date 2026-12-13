@@ -1,0 +1,140 @@
+## version $VER: programs/Recorder.catalog 1.0 (13.12.2026)
+## language latviesu
+## codeset 106
+; The Recorder's strings in Latvian.
+MSG_WINDOW_TITLE
+Ierakstītājs
+MSG_WHAT
+_Ierakstīt
+MSG_WHAT_DISPLAY
+Visu ekrānu
+MSG_WHAT_WINDOW
+Logu
+MSG_WHAT_PART
+Ekrāna daļu
+MSG_KIND
+_Formāts
+MSG_CODEC
+_Kodeks
+MSG_CODEC_CHIP
+%s, ar mikroshēmu
+MSG_QUALITY
+K_valitāte
+MSG_FPS
+_Attēli sekundē
+MSG_POINTER
+_Rādītājs
+MSG_SOUND
+Ko _dators atskaņo
+MSG_SOUND_AS_PLAYED
+Kā atskaņo, ar skaļumu un ekvalaizeru
+MSG_SOUND_FLAT
+Plakani, pirms skaļuma un ekvalaizera
+MSG_MIC
+_Mikrofons
+MSG_MIC_LEVEL
+_Līmenis
+MSG_DRAWER
+_Saglabāt mapē
+MSG_DRAWER_TITLE
+Kur saglabā ierakstus?
+MSG_HOTKEY
+Karstais _taustiņš
+MSG_RECORD
+Ierakstīt
+MSG_STOP
+Apturēt
+MSG_CX_DESCR
+Ieraksta ekrānu, logu vai tā daļu
+MSG_READY
+Gatavs. %s sāk un aptur ierakstu.
+MSG_READY_NO_KEY
+Gatavs.
+MSG_PICK_WINDOW
+Noklikšķiniet uz ierakstāmā loga. Esc atceļ.
+MSG_PICK_PART
+Velciet rāmi pāri ierakstāmajam. Esc atceļ.
+MSG_RECORDING
+Ieraksts: %s, %s, %lu attēli sekundē
+MSG_FINISHING
+Pabeidz filmu...
+MSG_SAVED
+Saglabāts %s: %s, %s.
+MSG_SAVED_SILENT
+Saglabāts %s: %s, %s, bez skaņas: neko nevarēja nolasīt.
+MSG_BAD_HOTKEY
+„%s” nav karstais taustiņš: paliek %s.
+MSG_FAIL_MEMORY
+Ierakstam nepietiek atmiņas.
+MSG_FAIL_CAPTURE
+Ekrānu nevarēja nolasīt: %s
+MSG_FAIL_WRITER
+Filmu nevarēja izveidot: %s
+MSG_FAIL_WRITING
+Filmu nevarēja ierakstīt: %s
+MSG_FAIL_DISPLAY
+Ekrāns mainīja režīmu.
+MSG_FAIL_WINDOW
+Logs tika aizvērts.
+MSG_FAIL_TIMER
+Nav taimera, pēc kura ierakstīt.
+MSG_FAIL_NO_SCREEN
+Nav ekrāna, ko ierakstīt.
+MSG_FILE_WORD
+Ieraksts
+MSG_MENU_PROJECT
+Projekts
+MSG_MENU_HIDE
+Slēpt
+MSG_MENU_ABOUT
+Par...
+MSG_MENU_QUIT
+Iziet
+MSG_ABOUT_TITLE
+Par Ierakstītāju
+MSG_ABOUT
+%s\n\nIeraksta ekrānu, logu vai tā daļu\nkā filmu, ar skaņu, ko atskaņo dators,\nun mikrofonu.
+MSG_OK
+Labi
+MSG_NOLIBRARY
+%s: nevar atvērt %s\n
+MSG_OLDLIBRARY
+%s: %s %lu.%lu neieraksta; %lu.%lu ieraksta\n
+MSG_NOMEMORY
+%s: nepietiek atmiņas\n
+MSG_NOWINDOW
+%s: nav loga\n
+MSG_NO_SUCH_WINDOW
+%s: neviens logs nesaucas „%s”\n
+MSG_BAD_BOX
+%s: BOX ir left,top,width,height ekrāna robežās\n
+MSG_BAD_PICK
+%s: PICK ir WINDOW vai BOX\n
+MSG_BAD_KIND
+%s: KIND ir MP4, MKV vai WEBM\n
+MSG_BAD_CODEC
+%s: CODEC ir H264, H265 vai AV1\n
+MSG_BAD_NUMBER
+%s: %s ir no %lu līdz %lu\n
+MSG_STARTED
+Ieraksta %s, %lu x %lu, failā %s: Ctrl-C aptur\n
+MSG_STARTED_WINDOW
+Ieraksta logu failā %s: Ctrl-C aptur\n
+MSG_SAID_DISPLAY
+ekrānu
+MSG_SAID_WINDOW
+logu
+MSG_SAID_PART
+ekrāna daļu
+MSG_SUMMARY
+%s: %lu,%03lu s, %lu attēli, %lu atslēgkadri, %lu B\n
+MSG_SUMMARY_SOUND
+Skaņa: %lu kadri, %lu B; %lu kadri izlaisti, %lu atkārtoti sinhronitātei\n
+MSG_SUMMARY_SILENT
+Skaņa: nav\n
+MSG_SUMMARY_LATE
+Skaņa: %lu,%03lu s klusuma, kur tā nāca par vēlu\n
+MSG_SUMMARY_ENCODER
+Kodēja %s %lu.%lu; %lu kodoli %lu,%lu%% noslogoti\n
+MSG_FAILED
+%s: %s\n

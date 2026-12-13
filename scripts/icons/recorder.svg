@@ -1,0 +1,45 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SYS:Programs/Recorder's picture, drawn in the style of the Tango icons
+     the disk's other pictures come from: a display in a grey frame, lit
+     from above, a window on its blue desktop, and over its corner the
+     red button that records, over a soft shadow. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <defs>
+    <radialGradient id="shadow" cx="24" cy="43" r="20" gradientTransform="matrix(1 0 0 0.1842 0 35.08)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#000000" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="frame" x1="0" y1="5" x2="0" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d3d7cf"/>
+      <stop offset="1" stop-color="#888a85"/>
+    </linearGradient>
+    <linearGradient id="desktop" x1="0" y1="8" x2="0" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#729fcf"/>
+      <stop offset="1" stop-color="#204a87"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="8" x2="0" y2="20" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="button" cx="33" cy="30" r="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ff8c8c"/>
+      <stop offset="0.55" stop-color="#ef2929"/>
+      <stop offset="1" stop-color="#a40000"/>
+    </radialGradient>
+    <linearGradient id="stand" x1="0" y1="36" x2="0" y2="41" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#babdb6"/>
+      <stop offset="1" stop-color="#555753"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="24" cy="43" rx="20" ry="3.5" fill="url(#shadow)"/>
+  <path d="M 18 35 L 30 35 L 32 41 L 16 41 Z" fill="url(#stand)" stroke="#555753" stroke-width="1" stroke-linejoin="round"/>
+  <rect x="3.5" y="5.5" width="41" height="31" rx="3" ry="3" fill="url(#frame)" stroke="#555753" stroke-width="1"/>
+  <rect x="6.5" y="8.5" width="35" height="24" fill="url(#desktop)" stroke="#2e3436" stroke-width="1"/>
+  <rect x="9.5" y="11.5" width="18" height="13" fill="#eeeeec" stroke="#2e3436" stroke-width="1"/>
+  <rect x="10" y="12" width="17" height="3" fill="#3465a4"/>
+  <path d="M 12 18 L 24 18 M 12 20.5 L 22 20.5" stroke="#888a85" stroke-width="1"/>
+  <path d="M 7 9 L 41 9 L 41 17 C 31 20 17 20 7 17 Z" fill="url(#gloss)"/>
+  <circle cx="34" cy="31" r="9" fill="#ffffff" stroke="#2e3436" stroke-width="1"/>
+  <circle cx="34" cy="31" r="6.5" fill="url(#button)" stroke="#a40000" stroke-width="1"/>
+  <ellipse cx="32.5" cy="28.5" rx="3" ry="1.8" fill="#ffffff" fill-opacity="0.55"/>
+</svg>

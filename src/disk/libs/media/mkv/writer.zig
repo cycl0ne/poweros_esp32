@@ -4,6 +4,11 @@
 //! tracks and the tags, the clusters of the packets as they come, and the
 //! cues at the end.
 //!
+//! **A WebM** asked for (`MEDIA_WEBM`) takes those codecs alone and
+//! refuses a track of any other - an H.264 picture, AAC, subtitles - so a
+//! file that says it is one is one; its DocType is "webm" whatever its
+//! tracks. A Matroska file of those codecs alone gets it as well.
+//!
 //! **The head** is written with the first packet, when every track is
 //! known. The seek head has a room of its own, written again at the end
 //! to name the cues as well; the info leaves a place for the length (a
@@ -20,14 +25,20 @@
 //! cluster in. The times are milliseconds (TimestampScale 1000000), a
 //! sound's priming counted in as its blocks have it. A packet whose
 //! length the track's frames do not all have, or whose sound ends early
-//! (`padding_ns`), is a BlockGroup that says so; every other a
-//! SimpleBlock. Each key picture - each cluster's first block, in a file
-//! of sound alone - is a cue point.
+//! (`padding_ns`), is a BlockGroup that says so - how long it lasts as
+//! what it presents, the padding left out as ffmpeg leaves it, and the
+//! padding as its DiscardPadding; every other a SimpleBlock. Each key
+//! picture - each cluster's first block, in a file of sound alone - is a
+//! cue point.
 //!
 //! **Going back**: a cluster is written with its size not known and the
 //! size put in when it ends; the segment's size, the length and the seek
 //! head's room at the end - each where the file can go back, else left
-//! as it was, which a reader of a recording takes.
+//! as it was, which a reader of a recording takes. The length runs to
+//! where the last block ends, its priming counted in as its time has it
+//! and a sound's padding at the end (`padding_ns`) left out, which is not
+//! presented - and, for sound, half a frame past it, which the
+//! microseconds its times are counted in may fall short by less than.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -97,7 +108,8 @@ pub const State = struct {
     cluster_ms: i64,
     cluster_blocks: u32,
     cluster_bytes: u64,
-    /// When the last block ends, in nanoseconds, its priming counted in.
+    /// Where the last block's sound or picture ends, in nanoseconds: its
+    /// priming counted in, its padding not.
     end_ns: i64,
     cues: List(Cue),
     scratch: Grown,
@@ -107,9 +119,9 @@ fn stateOf(writer: *Writer) *State {
     return @ptrCast(@alignCast(writer.state.?));
 }
 
-/// The writer taken: a Matroska file is what this writes.
+/// The writer taken: a Matroska file, or a WebM, is what this writes.
 pub fn startWriting(writer: *Writer) i32 {
-    if (writer.kind != media.MEDIA_MKV) return media.MERR_UNSUPPORTED;
+    if (writer.kind != media.MEDIA_MKV and writer.kind != media.MEDIA_WEBM) return media.MERR_UNSUPPORTED;
     const state = _writer.stateOf(writer, State) orelse return media.MERR_NOMEMORY;
     state.* = .{
         .tracks = @splat(.{}),
@@ -179,12 +191,13 @@ fn frameSamples(info: *const media.MediaTrack) u64 {
     };
 }
 
-/// A track taken, when Matroska has a name for its codec and it has the
-/// setup its codec must have.
+/// A track taken, when Matroska has a name for its codec - one of WebM's
+/// in a WebM - and it has the setup its codec must have.
 pub fn addTrack(writer: *Writer, track: u32) i32 {
     const state = stateOf(writer);
     const info = &writer.tracks[track].info;
     if (codecId(info.codec) == null) return media.MERR_UNSUPPORTED;
+    if (writer.kind == media.MEDIA_WEBM and !webmCodec(info.codec)) return media.MERR_UNSUPPORTED;
     if (needsSetup(info.codec) and info.config == null) return media.MERR_UNSUPPORTED;
     if (info.codec == media.MCODEC_OPUS and info.config_size < 11) return media.MERR_UNSUPPORTED;
     const out = &state.tracks[track];
@@ -251,8 +264,19 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
     state.cluster_blocks += 1;
     state.cluster_bytes += packet.size;
     out.last_ms = ms;
-    state.end_ns = @max(state.end_ns, time_ns +| @as(i64, packet.duration) * 1000);
+    // A sound's times are whole microseconds, up to two short of where its
+    // frames lie: half a frame more, and the length a reader counts down
+    // to whole frames comes out at the sound's last.
+    var ends = time_ns +| presentedNs(packet);
+    if (info.kind == media.MTRACK_AUDIO and info.rate != 0) ends +|= @as(i64, 500_000_000 / info.rate);
+    state.end_ns = @max(state.end_ns, ends);
     return media.MERR_OK;
+}
+
+/// How long what a packet presents lasts, in nanoseconds: its duration,
+/// less its padding at the end, which is not presented.
+fn presentedNs(packet: *const media.MediaPacket) i64 {
+    return @max(0, @as(i64, packet.duration) * 1000 - @max(0, packet.padding_ns));
 }
 
 /// A block: a SimpleBlock - its track, its time from the cluster's, its
@@ -260,7 +284,7 @@ pub fn writePacket(writer: *Writer, track: u32, packet: *const media.MediaPacket
 /// its sound is not presented, a BlockGroup of a Block and that.
 fn writeBlock(writer: *Writer, out: *const Out, packet: *const media.MediaPacket, relative: i16, ms: i64, key: bool) bool {
     const frame: []const u8 = if (packet.size != 0) packet.data.?[0..packet.size] else &.{};
-    const duration_ms = @divFloor(@as(i64, packet.duration) + 500, 1000);
+    const duration_ms = @divFloor(presentedNs(packet) + 500_000, 1_000_000);
     const usual = packet.duration == 0 or
         (out.default_ns != 0 and duration_ms == @as(i64, @intCast((out.default_ns + 500_000) / 1_000_000)));
     var head: [64]u8 = undefined;
@@ -387,14 +411,21 @@ pub fn finishWriting(writer: *Writer) i32 {
 
 // --- the head -----------------------------------------------------------------------
 
-/// Whether the file is a WebM: pictures of VP8, VP9 or AV1, sound of Opus
-/// or Vorbis, and nothing else.
+/// Whether a codec is one a WebM carries: pictures of VP8, VP9 or AV1,
+/// sound of Opus or Vorbis.
+fn webmCodec(codec: u32) bool {
+    return switch (codec) {
+        media.MCODEC_VP8, media.MCODEC_VP9, media.MCODEC_AV1, media.MCODEC_OPUS, media.MCODEC_VORBIS => true,
+        else => false,
+    };
+}
+
+/// Whether the file is a WebM: asked for as one, or of WebM's codecs and
+/// nothing else.
 fn webm(writer: *const Writer) bool {
+    if (writer.kind == media.MEDIA_WEBM) return true;
     for (writer.tracks[0..writer.track_count]) |*track| {
-        switch (track.info.codec) {
-            media.MCODEC_VP8, media.MCODEC_VP9, media.MCODEC_AV1, media.MCODEC_OPUS, media.MCODEC_VORBIS => {},
-            else => return false,
-        }
+        if (!webmCodec(track.info.codec)) return false;
     }
     return writer.track_count != 0;
 }

@@ -140,8 +140,8 @@ const prefs = sdk.prefs;
 const UtilityBase = sdk.interface.utility.UtilityBase;
 
 pub const COMMAND_NAME = "Movie";
-const VERSION = "1.7";
-const DATE = "18.11.2026";
+const VERSION = "1.8";
+const DATE = "12.12.2026";
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (" ++ DATE ++ ")\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while the window is active.
@@ -180,7 +180,7 @@ const most_listed = 24;
 const menu_room = project_menu.len + 1 + most_listed + 2 + most_listed + 1;
 
 /// The files the requester shows.
-const open_pattern = "#?.(mp4|m4v|mov|mkv)";
+const open_pattern = "#?.(mp4|m4v|mov|mkv|webm)";
 /// What the sound's process is called, for Top to name it.
 const sound_process = "Movie sound";
 /// How far the keys and the deck's wind buttons move.

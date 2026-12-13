@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! opus.acodec's ROM tag: a library's, opened by audiocodec.library as
-//! "codecs/opus.acodec".
+//! "codecs/opus.acodec", which decodes Opus and encodes it (SINCE 1.3).
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -12,8 +12,8 @@ const kind = @import("_opus.zig");
 
 pub const LIBRARY_NAME = "opus.acodec";
 pub const LIBRARY_VERSION = 1;
-pub const LIBRARY_REVISION = 2;
-const BUILD_DATE = "11.12.2026";
+pub const LIBRARY_REVISION = 7;
+const BUILD_DATE = "12.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
@@ -36,5 +36,6 @@ pub export const opus_acodec_tag: acodec.ResidentACodec linksection(".resident")
         .init = &Module.init_table,
     },
     .codecs = acodec.codecBit(ac.ACODEC_OPUS),
+    .encodes = acodec.codecBit(ac.ACODEC_OPUS),
     .kind = acodec.ACMOD_SOFTWARE,
 };

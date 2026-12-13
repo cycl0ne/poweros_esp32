@@ -39,7 +39,9 @@ const _source = @import("_source.zig");
 /// takes it with `SourceBuffer`. The mode is the source's `mode` from
 /// then on. A source on a line whose way out is playing is started at the
 /// rate it plays at, or refused: the caller picks the mode that has it.
-/// Nothing is left taken when it fails.
+/// Nothing is left taken when it fails. The task and the signal are
+/// kept: a source deleted while it runs raises the signal on the task
+/// (`DeleteSource`).
 ///
 /// CONTEXT:
 /// - Waits: yes. A codec is set up over its bus.
@@ -73,6 +75,11 @@ pub fn StartSource(_: *RtaBase, source: *rta.AudioSource, mode: ?*rta.AudioMode,
     if (source.mode) |was| was.flags &= ~rta.sinks.AUDIOMF_CURRENT;
     wanted.flags |= rta.sinks.AUDIOMF_CURRENT;
     source.mode = wanted;
-    source.flags |= rta.sources.AUDIOSRCF_RUNNING;
+    // The flags are set from more than one task: the driver says what is
+    // plugged in (SetSourcePlugged) while the recorder starts it.
+    _ = @atomicRmw(u32, &source.flags, .Or, rta.sources.AUDIOSRCF_RUNNING, .acq_rel);
+    const private = _source.privateOf(source);
+    private.task = task;
+    private.signal_mask = signal_mask;
     return err.RTAERR_OK;
 }

@@ -208,3 +208,15 @@ products on an x86-64 core with them, the CRC32 instructions on an
 AArch64 core with them, tables anywhere else. The sum is the same
 whichever way; hand it buffers rather than single bytes, since the fast
 ways start at 64 bytes on x86-64 and at 8 elsewhere.
+
+`Crc32Ogg` (1.3) is the CRC-32 an Ogg page carries: the polynomial
+0x04C11DB7 taken from each byte's most significant bit, started at 0
+and nothing inverted, so it is carried on the same way. A page's CRC is
+that of the page with its own four bytes (22 to 25) taken as zeros:
+
+```zig
+const zeros = [4]u8{ 0, 0, 0, 0 };
+var crc = cb.Crc32Ogg(0, page.ptr, 22);
+crc = cb.Crc32Ogg(crc, &zeros, 4);
+crc = cb.Crc32Ogg(crc, page.ptr + 26, @intCast(page.len - 26));
+```

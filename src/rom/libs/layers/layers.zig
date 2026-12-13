@@ -1473,6 +1473,43 @@ test "composed: sized, a layer keeps what fits, paints what it gained, and a sim
     try tearDown(lb);
 }
 
+test "composed: a layer's own buffer read back whole where another covers it, and after it is sized" {
+    const lb = try setUp();
+    defer kexec.deinit();
+    const c = try Composed.make(lb);
+
+    const back_where = Rect{ .max_x = 20, .max_y = 10 };
+    const back = try layerAt(lb, c.info, &back_where, layers.LAYERSMART);
+    fill(lb, back, graphics.penRGB(255, 0, 0), .{ .max_x = 20, .max_y = 10 });
+    const front_where = Rect{ .min_x = 10, .min_y = 4, .max_x = 30, .max_y = 14 };
+    const front = try layerAt(lb, c.info, &front_where, layers.LAYERSMART);
+    fill(lb, front, graphics.penRGB(0, 255, 0), .{ .max_x = 20, .max_y = 10 });
+
+    var own: usize = 1;
+    base(lb).GetLayerAttrs(back, &[_]TagItem{ .{ .tag = layers.LATAG_GetBitMap, .data = @intFromPtr(&own) }, .{} });
+    if (!compose.built) {
+        try testing.expectEqual(@as(usize, 0), own);
+    } else {
+        try testing.expect(own != 0 and own != @intFromPtr(c.bitmap));
+        // Covered on the display, red in its own buffer.
+        try testing.expectEqual(green, c.at(15, 7));
+        try testing.expectEqual(red, pixelAt(@ptrFromInt(own), 15, 7));
+        try testing.expectEqual(red, pixelAt(@ptrFromInt(own), 19, 9));
+
+        // Sized, it draws into another.
+        try testing.expect(base(lb).SizeLayer(back, 2, 2));
+        var after: usize = 0;
+        base(lb).GetLayerAttrs(back, &[_]TagItem{ .{ .tag = layers.LATAG_GetBitMap, .data = @intFromPtr(&after) }, .{} });
+        try testing.expect(after != 0);
+        try testing.expectEqual(red, pixelAt(@ptrFromInt(after), 15, 7));
+    }
+
+    base(lb).DeleteLayer(front);
+    base(lb).DeleteLayer(back);
+    c.done(lb);
+    try tearDown(lb);
+}
+
 test "composed: a picture shown in a layer is copied from where it is, and left in the layer when let go" {
     const lb = try setUp();
     defer kexec.deinit();

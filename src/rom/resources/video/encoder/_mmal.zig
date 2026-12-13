@@ -17,7 +17,8 @@
 //! pitch of whole 32 pixels (64 for I420, so that its colour rows are of
 //! whole 32 bytes), the planes whole macroblocks high, the picture its
 //! crop. Its output gives H.264 in Annex B form, each unit after a start
-//! code: profile and level, the rate control - a fixed QP, or a bit rate
+//! code, Main or High and always CABAC (Baseline is refused, see
+//! `mmalProfile`): profile and level, the rate control - a fixed QP, or a bit rate
 //! held on average or picture by picture - the frame rate, the pictures
 //! from one key picture to the next; the parameter sets in a buffer of
 //! their own (BUFFER_FLAG_CONFIG), again before every key picture, the
@@ -42,9 +43,31 @@
 //! packet; a packet without one takes the time of the oldest picture fed
 //! whose packet has not come. As with the decoder, an output buffer's
 //! bytes are taken as it comes, while an answer is waited for too (the
-//! client's `on_buffer`): the firmware sends nothing more on the service
-//! until they are. One that comes while every packet here is held waits
-//! for one to be released.
+//! client's `on_buffer`): a bulk left untaken holds the firmware up. One
+//! that comes while every packet here is held waits for one to be
+//! released, and so does every buffer after it that brings bytes - the
+//! end's eight among them, and an input buffer's, should the firmware
+//! give one back with a length: the firmware pairs its bulks with ours
+//! in the order its messages came (`codec/_mmal.zig`).
+//!
+//! **An output buffer's context** - the round of buffers and the
+//! buffer's number - is never 0. With a buffer of context 0 among them
+//! the firmware gave some packets back as events (EVENT_TO_HOST, cmd 0,
+//! the packet's length) in place of the buffer, at 1080p one picture in
+//! a few hundred, and its service stopped answering once the component
+//! was destroyed: no other component was made until the chip was
+//! started again. An event of cmd 0 is such a packet: lost to the
+//! stream, which fails with it. One over 256 bytes owes a bulk
+//! (`codec/_mmal.zig`), which the firmware did not send in its place
+//! among the buffers' after it, and which is not taken here.
+//!
+//! **The firmware's memory** holds a copy of every buffer a port has,
+//! besides the pictures it codes from: two input buffers - a picture is
+//! copied in while the one before is coded, and a third is no faster -
+//! three output buffers, under 30 MiB at 1080p. The decoder's session at
+//! 1080p takes some 42 MiB, and a firmware left 48 MiB of its 76
+//! (`gpu_mem` in config.txt) refuses the second of the two: a film
+//! decoded and encoded at once on the chip wants more of it.
 //!
 //! **The end** (`flush`) is an empty input buffer with BUFFER_FLAG_EOS:
 //! the packets of every picture fed come out, then the output's own end.
@@ -58,6 +81,7 @@ const mmal = sdk.hardware.mmal;
 const ExecBase = sdk.interface.exec.ExecBase;
 const VchiqBase = sdk.interface.vchiq.VchiqBase;
 const VideoBase = @import("../video_base.zig").VideoBase;
+const firmware = @import("../codec/_mmal.zig");
 
 /// The sizes the firmware's encoder takes, each way, in pixels.
 pub const least_side: u32 = 32;
@@ -67,8 +91,9 @@ pub const least_rate: u32 = 25_000;
 pub const most_rate: u32 = 25_000_000;
 
 /// The input buffers: as many as the firmware asks for, and at least and
-/// at most these.
-const in_least = 3;
+/// at most these. Two keep the firmware coding as fast as three do, and
+/// each one more is a picture's bytes in its own memory.
+const in_least = 2;
 const most_inputs = 6;
 /// The output buffers handed to the firmware, at the least, and the bytes
 /// each holds at the least: a 1080p key picture at the highest rate fits
@@ -190,14 +215,12 @@ pub const Params = struct {
     /// Pictures from one key picture to the next: 0 for the first picture
     /// alone.
     gop: u32 = 60,
-    /// H.264's profile_idc: 66 (Baseline), 77 (Main), 100 (High); 0 for
-    /// High.
+    /// H.264's profile_idc: 77 (Main) or 100 (High); 0 for High.
     profile: u32 = 0,
     /// H.264's level_idc - 10 for 1, 9 for 1b, 11 for 1.1 ... 51 for 5.1;
     /// 0 for the lowest the size, the rate and the bit rate fit.
     level: u32 = 0,
-    /// 0 to 3, fastest to best: 0 writes CAVLC in Main and High, the rest
-    /// the firmware's CABAC.
+    /// 0 to 3, fastest to best; every one CABAC.
     preset: u32 = 1,
     /// None is taken yet.
     flags: u32 = 0,
@@ -342,6 +365,10 @@ pub const Session = struct {
     headers_repeated: bool = false,
     largest: u32 = 0,
     in_count: u32 = 0,
+    /// The bytes of an input buffer's block here: its port's buffer size,
+    /// which a picture's bytes fill and an input buffer given back with a
+    /// length fits.
+    in_bytes: u32 = 0,
     in_slots: [most_inputs]InSlot = @splat(.{}),
     /// The output buffers' round: a buffer of an earlier one that comes
     /// back is not handed to the component again.
@@ -352,6 +379,8 @@ pub const Session = struct {
     ready: [most_packets]u8 = undefined,
     ready_first: u32 = 0,
     ready_count: u32 = 0,
+    /// Buffers given back whose bytes wait, in the order they came: the
+    /// first for a packet to be free, the rest behind it.
     pending: [most_pending]mmal.BufferMessage = undefined,
     pending_count: u32 = 0,
     fed: [most_fed]u64 = undefined,
@@ -402,20 +431,24 @@ pub const Session = struct {
         session.client.on_buffer = &bufferDuringCall;
         session.client.on_buffer_context = session;
         var reply: mmal.ComponentCreateReply = undefined;
-        if (session.client.create("ril.video_encode", 0, &reply) != vchiq.VCHIQERR_OK or reply.status != mmal.STATUS_SUCCESS) {
-            session.log("the firmware made no ril.video_encode", .{});
+        const created = session.client.create("ril.video_encode", 0, &reply);
+        if (created != vchiq.VCHIQERR_OK) {
+            session.log("the firmware did not answer for ril.video_encode (%u)", .{created});
+            return error.NoEngine;
+        }
+        if (reply.status != mmal.STATUS_SUCCESS) {
+            session.log("the firmware made no ril.video_encode: %u, %s", .{ reply.status, firmware.statusName(reply.status) });
             return error.NoEngine;
         }
         session.component = reply.component_handle;
         session.made = true;
         const handle = session.component;
-        if (session.client.portInfo(handle, mmal.PORT_CONTROL, 0, &session.control) != mmal.STATUS_SUCCESS or
-            session.client.portInfo(handle, mmal.PORT_INPUT, 0, &session.input) != mmal.STATUS_SUCCESS or
-            session.client.portInfo(handle, mmal.PORT_OUTPUT, 0, &session.output) != mmal.STATUS_SUCCESS)
-        {
-            session.log("ril.video_encode refused its ports", .{});
-            return error.NoEngine;
-        }
+        const control = session.client.portInfo(handle, mmal.PORT_CONTROL, 0, &session.control);
+        if (control != mmal.STATUS_SUCCESS) return session.broken("its control port", control);
+        const input = session.client.portInfo(handle, mmal.PORT_INPUT, 0, &session.input);
+        if (input != mmal.STATUS_SUCCESS) return session.broken("its input", input);
+        const output = session.client.portInfo(handle, mmal.PORT_OUTPUT, 0, &session.output);
+        if (output != mmal.STATUS_SUCCESS) return session.broken("its output", output);
         session.formats = session.listedFormats();
         session.firmware_format = pickFormat(session.format, session.formats) orelse {
             session.log("the firmware takes no picture as %u (its formats %x)", .{ @intFromEnum(session.format), session.formats });
@@ -429,21 +462,27 @@ pub const Session = struct {
         try session.setInput(params);
         try session.setOutput(params);
         try session.setStream(params);
-        if (session.client.component(mmal.MSG_COMPONENT_ENABLE, handle) != mmal.STATUS_SUCCESS) return session.broken("enabled");
+        const enabled = session.client.component(mmal.MSG_COMPONENT_ENABLE, handle);
+        if (enabled != mmal.STATUS_SUCCESS) return session.broken("enabled", enabled);
         session.enabled = true;
+        session.in_bytes = @max(session.input.port.buffer_size, session.picture_bytes);
         for (session.in_slots[0..session.in_count]) |*slot| {
-            const memory = sys_base.AllocMem(session.picture_bytes + 64, exec.MEMF_ANY | exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return error.NoMemory;
+            const memory = sys_base.AllocMem(session.in_bytes + 64, exec.MEMF_ANY | exec.MEMF_CLEAR | exec.MEMF_SYSTEM) orelse return error.NoMemory;
             slot.memory = memory;
             slot.data = @ptrFromInt((@intFromPtr(memory) + 63) & ~@as(usize, 63));
         }
-        if (session.client.portAction(&session.output, mmal.ACTION_ENABLE) != mmal.STATUS_SUCCESS) return session.broken("its output enabled");
-        if (session.client.portAction(&session.input, mmal.ACTION_ENABLE) != mmal.STATUS_SUCCESS) return session.broken("its input enabled");
+        const output_on = session.client.portAction(&session.output, mmal.ACTION_ENABLE);
+        if (output_on != mmal.STATUS_SUCCESS) return session.broken("its output enabled", output_on);
+        const input_on = session.client.portAction(&session.input, mmal.ACTION_ENABLE);
+        if (input_on != mmal.STATUS_SUCCESS) return session.broken("its input enabled", input_on);
         session.handOutputs();
         if (session.failed) |why| return why;
     }
 
-    fn broken(session: *Session, what: [*:0]const u8) Error {
-        session.log("ril.video_encode refused %s", .{what});
+    /// A step the component refused, said with its status: no engine to
+    /// encode with here, and the next encoder is tried.
+    fn broken(session: *Session, what: [*:0]const u8, status: u32) Error {
+        session.log("ril.video_encode refused %s: %u, %s", .{ what, status, firmware.statusName(status) });
         return error.NoEngine;
     }
 
@@ -455,7 +494,7 @@ pub const Session = struct {
         var length: u32 = 0;
         const status = session.client.getParameter(session.component, session.input.port_handle, mmal.PARAMETER_SUPPORTED_ENCODINGS, bytes[0 .. words.len * 4], &length);
         if (status != mmal.STATUS_SUCCESS and status != mmal.STATUS_ENOSPC) {
-            session.log("no list of input formats (%u): I420 taken", .{status});
+            session.log("no list of input formats (%u, %s): I420 taken", .{ status, firmware.statusName(status) });
             return Format.i420.bit();
         }
         const formats = formatsOf(words[0..@min(length / 4, words.len)]);
@@ -482,7 +521,8 @@ pub const Session = struct {
         };
         port.port.buffer_num = in_least;
         port.port.buffer_size = pictureBytes(session.firmware_format, port.es.width, port.es.height);
-        if (session.client.setPort(port) != mmal.STATUS_SUCCESS) return session.refused("its input's format");
+        const format = session.client.setPort(port);
+        if (format != mmal.STATUS_SUCCESS) return session.refused("its input's format", format);
         // The layout as the firmware has it now: a pitch or rows it
         // rounded up are what it reads the pictures with.
         session.pitch = @max(port.es.width, pitchFor(session.firmware_format, session.width));
@@ -493,7 +533,8 @@ pub const Session = struct {
         port.es.height = session.rows;
         port.port.buffer_num = session.in_count;
         port.port.buffer_size = @max(session.picture_bytes, port.port.buffer_size_min);
-        if (session.client.setPort(port) != mmal.STATUS_SUCCESS) return session.refused("its input's buffers");
+        const buffers = session.client.setPort(port);
+        if (buffers != mmal.STATUS_SUCCESS) return session.refused("its input's buffers", buffers);
     }
 
     /// The output port set: H.264 at the picture's size, the bit rate
@@ -515,10 +556,12 @@ pub const Session = struct {
         };
         port.port.buffer_num = out_least;
         port.port.buffer_size = out_bytes;
-        if (session.client.setPort(port) != mmal.STATUS_SUCCESS) return session.refused("its output's format");
+        const format = session.client.setPort(port);
+        if (format != mmal.STATUS_SUCCESS) return session.refused("its output's format", format);
         port.port.buffer_num = @max(@max(port.port.buffer_num_min, port.port.buffer_num_recommended), out_least);
         port.port.buffer_size = @max(@max(port.port.buffer_size_min, port.port.buffer_size_recommended), out_bytes);
-        if (session.client.setPort(port) != mmal.STATUS_SUCCESS) return session.refused("its output's buffers");
+        const buffers = session.client.setPort(port);
+        if (buffers != mmal.STATUS_SUCCESS) return session.refused("its output's buffers", buffers);
     }
 
     /// The stream's parameters, on the output port: those the stream is
@@ -527,30 +570,31 @@ pub const Session = struct {
         const port = session.output.port_handle;
         const level = levelOf(session.level_idc).?;
         const profile: mmal.VideoProfile = .{ .profile = mmalProfile(session.profile_idc).?, .level = level.mmal };
-        if (session.client.setParameter(session.component, port, mmal.PARAMETER_PROFILE, asBytes(&profile)) != mmal.STATUS_SUCCESS)
-            return session.refused("the profile and level");
-        if (session.client.setParameter32(session.component, port, mmal.PARAMETER_INTRAPERIOD, params.gop) != mmal.STATUS_SUCCESS)
-            return session.refused("the period of key pictures");
+        try session.required("the profile and level", session.client.setParameter(session.component, port, mmal.PARAMETER_PROFILE, asBytes(&profile)));
+        try session.required("the period of key pictures", session.client.setParameter32(session.component, port, mmal.PARAMETER_INTRAPERIOD, params.gop));
         switch (params.rate_control) {
             .constant_qp => {
                 const low = @min(params.qp_i, params.qp_p);
                 const high = @max(params.qp_i, params.qp_p);
-                if (session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_INITIAL_QUANT, params.qp_i) != mmal.STATUS_SUCCESS or
-                    session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT, low) != mmal.STATUS_SUCCESS or
-                    session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT, high) != mmal.STATUS_SUCCESS)
-                    return session.refused("the QPs");
+                try session.required("the first QP", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_INITIAL_QUANT, params.qp_i));
+                try session.required("the least QP", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT, low));
+                try session.required("the most QP", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT, high));
                 if (params.qp_p != params.qp_i) session.option(port, mmal.PARAMETER_VIDEO_ENCODE_QP_P, params.qp_p);
             },
             .average, .constant => {
                 const mode = if (params.rate_control == .average) mmal.VIDEO_RATECONTROL_VARIABLE else mmal.VIDEO_RATECONTROL_CONSTANT;
-                if (session.client.setParameter32(session.component, port, mmal.PARAMETER_RATECONTROL, mode) != mmal.STATUS_SUCCESS or
-                    session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_BIT_RATE, params.bit_rate) != mmal.STATUS_SUCCESS)
-                    return session.refused("the bit rate");
+                try session.required("the rate control", session.client.setParameter32(session.component, port, mmal.PARAMETER_RATECONTROL, mode));
+                try session.required("the bit rate", session.client.setParameter32(session.component, port, mmal.PARAMETER_VIDEO_BIT_RATE, params.bit_rate));
+                // Every quantiser open to the rate: the firmware's own
+                // floor, 20, leaves a calm film under the rate it was
+                // given (6 of 8 Mbit/s for a 1080p one).
+                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT, 0);
+                session.option(port, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT, 51);
             },
         }
         const rate: mmal.Fraction = .{ .num = @intCast(params.rate_num), .den = @intCast(params.rate_den) };
-        if (session.client.setParameter(session.component, port, mmal.PARAMETER_VIDEO_FRAME_RATE, asBytes(&rate)) != mmal.STATUS_SUCCESS)
-            session.log("the frame rate was refused", .{});
+        const rate_set = session.client.setParameter(session.component, port, mmal.PARAMETER_VIDEO_FRAME_RATE, asBytes(&rate));
+        if (rate_set != mmal.STATUS_SUCCESS) session.log("the frame rate was refused: %u, %s", .{ rate_set, firmware.statusName(rate_set) });
         session.option(port, mmal.PARAMETER_NALUNITFORMAT, mmal.VIDEO_NALUNITFORMAT_STARTCODES);
         // Before every key picture, the first among them; or else once,
         // when the output is enabled, as the firmware does by itself.
@@ -561,18 +605,30 @@ pub const Session = struct {
             session.log("the parameter sets come once", .{});
         }
         session.option(port, mmal.PARAMETER_VIDEO_ENCODE_SPS_TIMING, 1);
-        if (params.preset == 0 and session.profile_idc != 66) session.option(port, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC, 1);
+        // CABAC at every preset, never VIDEO_ENCODE_H264_DISABLE_CABAC:
+        // the firmware's CAVLC writes a broken key picture of a picture
+        // with sharp edges - colour bars at 1080p - and then stops, with
+        // every input buffer held, and its encoder makes nothing more
+        // until the chip is started again.
     }
 
     /// A parameter the stream is right without: asked for, a refusal
     /// said and passed over.
     fn option(session: *Session, port_handle: u32, id: u32, value: u32) void {
         const status = session.client.setParameter32(session.component, port_handle, id, value);
-        if (status != mmal.STATUS_SUCCESS) session.log("parameter %x refused (%u)", .{ id, status });
+        if (status != mmal.STATUS_SUCCESS) session.log("parameter %x refused: %u, %s", .{ id, status, firmware.statusName(status) });
     }
 
-    fn refused(session: *Session, what: [*:0]const u8) Error {
-        session.log("ril.video_encode refused %s", .{what});
+    /// A parameter the stream is wrong without: its refusal refuses the
+    /// stream.
+    fn required(session: *Session, what: [*:0]const u8, status: u32) Error!void {
+        if (status != mmal.STATUS_SUCCESS) return session.refused(what, status);
+    }
+
+    /// A format or parameter the component refused, said with its status:
+    /// what was asked for is not taken.
+    fn refused(session: *Session, what: [*:0]const u8, status: u32) Error {
+        session.log("ril.video_encode refused %s: %u, %s", .{ what, status, firmware.statusName(status) });
         return error.Unsupported;
     }
 
@@ -717,18 +773,63 @@ pub const Session = struct {
         if (message.as(mmal.BufferMessage)) |returned| session.bufferBack(returned);
     }
 
-    /// A buffer the component handed back: an input buffer free once its
-    /// bulk is read too, an output buffer's bytes taken.
+    /// A buffer the component handed back, dealt with in the order the
+    /// buffers came: one that brings bytes, and every output buffer, waits
+    /// behind those whose bytes wait (`codec/_mmal.zig`) - the packets go
+    /// out in the order they came.
     fn bufferBack(session: *Session, message: *const mmal.BufferMessage) void {
+        if (session.pending_count > 0 and (firmware.bulkOf(message) != 0 or message.drvbuf.port_handle == session.output.port_handle))
+            return session.hold(message);
+        if (!session.dealWith(message)) session.hold(message);
+    }
+
+    /// A buffer handed back dealt with: false when it is an output buffer
+    /// whose bytes wait for a packet to be free.
+    fn dealWith(session: *Session, message: *const mmal.BufferMessage) bool {
         if (message.drvbuf.port_handle == session.input.port_handle) {
-            const number = message.drvbuf.client_context;
-            if (number >= 1 and number <= session.in_count) session.in_slots[number - 1].with_vpu = false;
-            if (message.buffer.flags & mmal.BUFFER_FLAG_TRANSMISSION_FAILED != 0) {
-                session.log("the firmware could not take a picture's bytes", .{});
-                session.fail(error.NoEngine);
-            }
-        } else if (message.drvbuf.port_handle == session.output.port_handle) {
-            session.outputBack(message);
+            session.inputBack(message);
+            return true;
+        }
+        if (message.drvbuf.port_handle == session.output.port_handle) return session.outputBack(message);
+        session.dropBytes(message);
+        return true;
+    }
+
+    /// A buffer kept until its bytes can be taken, behind those kept
+    /// before it.
+    fn hold(session: *Session, message: *const mmal.BufferMessage) void {
+        if (session.pending_count == most_pending) {
+            session.log("too many packets came at once", .{});
+            // The bytes of those kept, then its, taken and dropped in the
+            // order they came: the firmware waits for them.
+            for (session.pending[0..session.pending_count]) |*kept| session.dropBytes(kept);
+            session.pending_count = 0;
+            session.dropBytes(message);
+            return session.fail(error.Failed);
+        }
+        session.pending[session.pending_count] = message.*;
+        session.pending_count += 1;
+    }
+
+    /// An input buffer back: free once the firmware read its bulk too. One
+    /// given back with a length brings its bytes back after it, which are
+    /// taken into its own block.
+    fn inputBack(session: *Session, message: *const mmal.BufferMessage) void {
+        const number = message.drvbuf.client_context;
+        const known = number >= 1 and number <= session.in_count;
+        const bytes = firmware.bulkOf(message);
+        if (bytes != 0) {
+            if (known and bytes <= session.in_bytes) {
+                if (!session.receiveBulk(session.in_slots[number - 1].data, bytes)) {
+                    session.log("an input buffer's bytes did not come back", .{});
+                    session.fail(error.NoEngine);
+                }
+            } else session.dropBytes(message);
+        }
+        if (known) session.in_slots[number - 1].with_vpu = false;
+        if (message.buffer.flags & mmal.BUFFER_FLAG_TRANSMISSION_FAILED != 0) {
+            session.log("the firmware could not take a picture's bytes", .{});
+            session.fail(error.NoEngine);
         }
     }
 
@@ -738,7 +839,13 @@ pub const Session = struct {
                 session.log("the component failed (%u)", .{readWord(message.data[0..4])});
                 session.fail(error.Failed);
             },
-            else => {},
+            0 => {
+                // A packet's bytes in place of an output buffer's: the
+                // packet is lost, and the stream with it.
+                session.log("a packet of %u bytes came as an event (port %u), not in a buffer: lost", .{ message.length, message.port_type });
+                session.fail(error.Failed);
+            },
+            else => session.log("event %x of %u bytes on port %u passed over", .{ message.cmd, message.length, message.port_type }),
         }
     }
 
@@ -747,10 +854,10 @@ pub const Session = struct {
         return (message.drvbuf.client_context >> 8) == (session.generation & 0xFF_FFFF);
     }
 
-    /// An output buffer back: its bytes taken into a packet, or kept
-    /// until a packet is free; the buffer handed back, unless it is of an
-    /// earlier round or the stream ended in it.
-    fn outputBack(session: *Session, message: *const mmal.BufferMessage) void {
+    /// An output buffer back: its bytes taken into a packet - false when
+    /// no packet is free for them, and it is to wait; the buffer handed
+    /// back, unless it is of an earlier round or the stream ended in it.
+    fn outputBack(session: *Session, message: *const mmal.BufferMessage) bool {
         if (message.h.status != 0) session.log("an output buffer came back with status %u", .{message.h.status});
         if (message.buffer.cmd != 0 or message.buffer.length == 0) {
             if (message.buffer.cmd == 0 and message.buffer.flags & mmal.BUFFER_FLAG_EOS != 0) {
@@ -758,44 +865,40 @@ pub const Session = struct {
                 const line: [*]u8 = @ptrFromInt((@intFromPtr(&session.scratch) + 63) & ~@as(usize, 63));
                 if (!session.receiveBulk(line, 8)) {
                     session.log("the end of stream's bytes did not come", .{});
-                    return session.fail(error.NoEngine);
+                    session.fail(error.NoEngine);
+                    return true;
                 }
                 session.finishFilling();
                 if (session.current(message)) session.ended = true;
-            } else if (session.current(message) and session.out_count > 0) {
-                session.giveOutput(message.drvbuf.client_context);
+            } else {
+                // An event's bytes, should it bring any, are not the
+                // stream's.
+                session.dropBytes(message);
+                if (session.current(message) and session.out_count > 0) session.giveOutput(message.drvbuf.client_context);
             }
-            return;
+            return true;
         }
         if (message.buffer.flags & mmal.BUFFER_FLAG_CODECSIDEINFO != 0) {
             // Side information, not the stream: its bytes taken and
             // dropped, the buffer handed back.
             session.dropBytes(message);
             if (session.current(message) and session.out_count > 0) session.giveOutput(message.drvbuf.client_context);
-            return;
+            return true;
         }
-        if (session.pending_count > 0 or !session.hasRoom(message.buffer.flags)) {
-            if (session.pending_count == most_pending) {
-                session.log("too many packets came at once", .{});
-                return session.fail(error.Failed);
-            }
-            session.pending[session.pending_count] = message.*;
-            session.pending_count += 1;
-            return;
-        }
+        if (!session.hasRoom(message.buffer.flags)) return false;
         session.take(message);
+        return true;
     }
 
-    /// The output buffers waiting for a packet taken, as packets are
-    /// free.
+    /// The buffers whose bytes wait dealt with in the order they came, as
+    /// packets are free.
     fn drainPending(session: *Session) void {
         while (session.pending_count > 0 and session.failed == null) {
-            if (!session.hasRoom(session.pending[0].buffer.flags)) return;
             const message = session.pending[0];
+            if (!session.dealWith(&message)) return;
             var at: u32 = 1;
             while (at < session.pending_count) : (at += 1) session.pending[at - 1] = session.pending[at];
             session.pending_count -= 1;
-            session.take(&message);
         }
     }
 
@@ -864,8 +967,8 @@ pub const Session = struct {
     /// dropped, so that the firmware goes on: into a block of their own,
     /// one bulk as the firmware sends one.
     fn dropBytes(session: *Session, message: *const mmal.BufferMessage) void {
-        if (message.payload_in_message != 0 or message.buffer.length == 0) return;
-        const size = mmal.bulkBytes(message.buffer.length);
+        const size = firmware.bulkOf(message);
+        if (size == 0) return;
         const memory = session.sys().AllocMem(size + 64, exec.MEMF_ANY | exec.MEMF_SYSTEM) orelse {
             session.log("no memory to take %u bytes the firmware sent", .{size});
             return session.fail(error.NoMemory);
@@ -924,11 +1027,13 @@ pub const Session = struct {
         return queued == vchiq.VCHIQERR_OK and session.vq.WaitBulk(&session.rx_bulk, bulk_us) == vchiq.VCHIQERR_OK;
     }
 
-    /// Every output buffer of this round handed to the component.
+    /// Every output buffer of this round handed to the component, its
+    /// context the round and its number counted from 1: never 0 (see
+    /// the file's header).
     fn handOutputs(session: *Session) void {
         session.out_count = session.output.port.buffer_num;
-        var number: u32 = 0;
-        while (number < session.out_count) : (number += 1) session.giveOutput((session.generation & 0xFF_FFFF) << 8 | number);
+        var number: u32 = 1;
+        while (number <= session.out_count) : (number += 1) session.giveOutput((session.generation & 0xFF_FFFF) << 8 | number);
     }
 
     fn giveOutput(session: *Session, context: u32) void {
@@ -1005,7 +1110,7 @@ pub const Session = struct {
         session.made = false;
         session.enabled = false;
         for (&session.in_slots) |*slot| {
-            if (slot.memory) |memory| sys_base.FreeMem(memory, session.picture_bytes + 64);
+            if (slot.memory) |memory| sys_base.FreeMem(memory, session.in_bytes + 64);
             slot.* = .{};
         }
         for (&session.slots) |*slot| {
@@ -1335,11 +1440,13 @@ fn choose(params: *const Params) Error!Choice {
     return .{ .profile = profile, .level = level.idc };
 }
 
-/// The firmware's profile for H.264's `profile_idc`; null for one it does
-/// not write.
+/// The firmware's profile for H.264's `profile_idc`; null for one it is
+/// not asked to write. Baseline (66) is one: its CAVLC is what the
+/// firmware writes broken (see `setStream`), so a Baseline stream is
+/// refused here and coded elsewhere - in software, by the caller's
+/// choice of module.
 fn mmalProfile(profile_idc: u32) ?u32 {
     return switch (profile_idc) {
-        66 => mmal.VIDEO_PROFILE_H264_BASELINE,
         77 => mmal.VIDEO_PROFILE_H264_MAIN,
         100 => mmal.VIDEO_PROFILE_H264_HIGH,
         else => null,
@@ -1655,6 +1762,7 @@ test "refused before the firmware is asked: codec, size, rate, QP, profile, leve
         .{ .width = 640, .height = 480, .rate_control = .constant, .bit_rate = 26_000_000 },
         .{ .width = 640, .height = 480, .rate_control = .constant_qp, .qp_p = 52 },
         .{ .width = 640, .height = 480, .profile = 88 },
+        .{ .width = 640, .height = 480, .profile = 66 },
         .{ .width = 640, .height = 480, .level = 7 },
     };
     for (&refused) |*params| try testing.expectError(error.Unsupported, choose(params));
@@ -1693,6 +1801,12 @@ pub const Firmware = struct {
     pitch_align: u32 = 32,
     /// It keeps the input buffers it was given.
     hold_inputs: bool = false,
+    /// It gives input buffers back with their length, their bytes after
+    /// them - an empty end's eight - as the firmware may.
+    inputs_with_bytes: bool = false,
+    /// The picture whose packet it gives back as an event (cmd 0, no
+    /// bulk), in place of an output buffer, as the firmware did.
+    event_at: ?u32 = null,
     ports: [4]mmal.PortInfo = undefined,
     /// What it was sent.
     create: [@sizeOf(mmal.ComponentCreate)]u8 = undefined,
@@ -1872,8 +1986,29 @@ pub const Firmware = struct {
     fn giveBackInput(fw: *Firmware, message: *const mmal.BufferMessage) void {
         var back = message.*;
         back.h.type = mmal.MSG_BUFFER_TO_HOST;
-        back.buffer.length = 0;
+        if (fw.inputs_with_bytes) {
+            const length = if (back.buffer.length == 0) 8 else back.buffer.length;
+            fw.pushBulk(length, fw.picture[0..@min(length, fw.picture.len)]);
+        } else {
+            // As the firmware gives them back: empty, without flags.
+            back.buffer.length = 0;
+            back.buffer.flags = 0;
+        }
         fw.push(std.mem.asBytes(&back));
+    }
+
+    /// A bulk of `length` bytes to go out next after those before it, the
+    /// first of `bytes` in it.
+    fn pushBulk(fw: *Firmware, length: u32, bytes: []const u8) void {
+        if (fw.bulk_count == fw.bulks.len) {
+            fw.errors += 1;
+            return;
+        }
+        const bulk = &fw.bulks[(fw.bulk_first + fw.bulk_count) % fw.bulks.len];
+        bulk.length = length;
+        const kept = @min(bytes.len, bulk.bytes.len);
+        @memcpy(bulk.bytes[0..kept], bytes[0..kept]);
+        fw.bulk_count += 1;
     }
 
     /// The output buffers it holds, handed back empty, as when its output
@@ -1905,6 +2040,12 @@ pub const Firmware = struct {
                 fw.emit(out);
                 at += length;
             }
+        } else if (fw.event_at == number) {
+            var event: mmal.EventToHost = std.mem.zeroes(mmal.EventToHost);
+            event.h = .{ .type = mmal.MSG_EVENT_TO_HOST };
+            event.port_type = mmal.PORT_OUTPUT;
+            event.length = other_bytes;
+            fw.push(std.mem.asBytes(&event));
         } else {
             var out: Out = .{ .flags = mmal.BUFFER_FLAG_FRAME_END, .pts = message.buffer.pts, .length = other_bytes };
             for (out.bytes[0..other_bytes], 0..) |*byte, offset| byte.* = @truncate(0x80 + offset + number);
@@ -1947,14 +2088,7 @@ pub const Firmware = struct {
         } else if (out.length > 0 or out.flags & mmal.BUFFER_FLAG_EOS != 0) {
             // An empty end of stream's eight bytes come in a bulk too.
             const length = if (out.length == 0) 8 else out.length;
-            if (fw.bulk_count == fw.bulks.len) {
-                fw.errors += 1;
-            } else {
-                const bulk = &fw.bulks[(fw.bulk_first + fw.bulk_count) % fw.bulks.len];
-                bulk.length = length;
-                @memcpy(bulk.bytes[0..length], out.bytes[0..length]);
-                fw.bulk_count += 1;
-            }
+            fw.pushBulk(length, out.bytes[0..length]);
         }
         fw.push(std.mem.asBytes(&message));
     }
@@ -1978,7 +2112,8 @@ pub const Firmware = struct {
         fw.bulk_first = (fw.bulk_first + 1) % @as(u32, fw.bulks.len);
         fw.bulk_count -= 1;
         if (bulk.size != mmal.bulkBytes(item.length)) fw.errors += 1;
-        @memcpy(into[0..item.length], item.bytes[0..item.length]);
+        const copied = @min(item.length, bulk.size, item.bytes.len);
+        @memcpy(into[0..copied], item.bytes[0..copied]);
         done(bulk);
         return vchiq.VCHIQERR_OK;
     }
@@ -2219,8 +2354,11 @@ test "open and feed: the messages to the firmware, laid out as MMAL has them" {
     const rate = fw.param(output, mmal.PARAMETER_VIDEO_FRAME_RATE).?;
     try testing.expectEqual(@as(u32, 16), rate.size);
     try testing.expectEqual([2]u32{ 25, 1 }, rate.value);
-    // A bit rate held: no QPs, and CABAC as the firmware has it.
-    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT));
+    // A bit rate held: every QP open to it, none to start from, and
+    // CABAC as the firmware has it.
+    try testing.expectEqual(@as(u32, 0), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MIN_QUANT).?.value[0]);
+    try testing.expectEqual(@as(u32, 51), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_MAX_QUANT).?.value[0]);
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_INITIAL_QUANT));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC));
 
     // Enabled, the output's buffers handed over.
@@ -2406,7 +2544,7 @@ test "a firmware that takes I420 alone: NV12 parted into its planes, the pitch a
     try rig.down();
 }
 
-test "a fixed QP: the QPs set, no bit rate, CAVLC at the fastest preset" {
+test "a fixed QP: the QPs set, no bit rate, CABAC at the fastest preset too" {
     var fw: Firmware = undefined;
     var rig = try Rig.up(&fw, true);
     defer kexec.deinit();
@@ -2425,7 +2563,7 @@ test "a fixed QP: the QPs set, no bit rate, CAVLC at the fastest preset" {
     try testing.expectEqual(@as(u32, 25), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_QP_P).?.value[0]);
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_RATECONTROL));
     try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_BIT_RATE));
-    try testing.expectEqual(@as(u32, 1), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC).?.value[0]);
+    try testing.expectEqual(@as(?Param, null), fw.param(output, mmal.PARAMETER_VIDEO_ENCODE_H264_DISABLE_CABAC));
     try testing.expectEqual(mmal.VIDEO_PROFILE_H264_MAIN, word(&fw.profile_message, 40));
     close(session);
     try testing.expectEqual(@as(u32, 0), fw.errors);
@@ -2447,6 +2585,89 @@ test "full: every input buffer with the firmware and a packet waiting" {
     release(session, &packet);
     // A picture without its colour is not taken.
     try testing.expectError(error.Unsupported, feed(session, &.{ .planes = .{ &source.luma, null, null }, .pitches = .{ 48, 48, 0 } }));
+    close(session);
+    try testing.expectEqual(@as(u32, 0), fw.errors);
+    try rig.down();
+}
+
+test "the end while every packet is lent: its bytes taken after the packets' before it, in the order they came" {
+    var fw: Firmware = undefined;
+    var rig = try Rig.up(&fw, true);
+    defer kexec.deinit();
+    // Room in the firmware for the parameter sets, the key picture's two
+    // buffers and the end at once.
+    fw.ports[mmal.PORT_OUTPUT].port.buffer_num_recommended = 4;
+    const session = try open(rig.vb, &small);
+    const source = Source.make();
+    for (&session.slots) |*slot| slot.state = .lent;
+    try feed(session, &source.picture(1_000, .auto));
+    try flush(session);
+    var packet: Packet = .{};
+    try testing.expectError(error.Full, receive(session, &packet));
+    try testing.expectEqual(@as(u32, 4), session.pending_count);
+    try testing.expectEqual(@as(u32, 0), fw.errors);
+    for (&session.slots) |*slot| slot.state = .free;
+    try testing.expect(try receive(session, &packet));
+    try testing.expect(packet.config);
+    release(session, &packet);
+    try testing.expect(try receive(session, &packet));
+    try testing.expect(packet.key);
+    try testing.expectEqual(key_pieces[0] + key_pieces[1], packet.bytes);
+    for (packet.data.?[0..packet.bytes], 0..) |byte, offset| try testing.expectEqual(@as(u8, @truncate(offset)), byte);
+    release(session, &packet);
+    try testing.expect(!try receive(session, &packet));
+    try testing.expect(session.ended);
+    close(session);
+    try testing.expectEqual(@as(u32, 0), fw.errors);
+    try rig.down();
+}
+
+test "input buffers given back with their bytes: taken into their own blocks, before the packets after them" {
+    var fw: Firmware = undefined;
+    var rig = try Rig.up(&fw, true);
+    defer kexec.deinit();
+    fw.inputs_with_bytes = true;
+    const session = try open(rig.vb, &small);
+    const source = Source.make();
+    var packet: Packet = .{};
+    for (0..3) |number| {
+        try feed(session, &source.picture(number * 40_000, .auto));
+        while (try receive(session, &packet)) release(session, &packet);
+    }
+    try testing.expectEqual(@as(u32, 3), fw.pictures);
+    try flush(session);
+    while (try receive(session, &packet)) release(session, &packet);
+    try testing.expect(session.ended);
+    for (session.in_slots[0..session.in_count]) |*slot| try testing.expect(!slot.with_vpu);
+    close(session);
+    try testing.expectEqual(@as(u32, 0), fw.errors);
+    try rig.down();
+}
+
+test "output buffers numbered from 1; a packet given back as an event fails the stream" {
+    var fw: Firmware = undefined;
+    var rig = try Rig.up(&fw, true);
+    defer kexec.deinit();
+    fw.event_at = 2;
+    const session = try open(rig.vb, &small);
+    try testing.expect(fw.held_count > 0);
+    for (fw.held[0..fw.held_count]) |context| try testing.expect(context & 0xFF != 0);
+    const source = Source.make();
+    var packet: Packet = .{};
+    var failed: ?Error = null;
+    for (0..4) |number| {
+        feed(session, &source.picture(number * 40_000, .auto)) catch |why| {
+            failed = why;
+            break;
+        };
+        while (receive(session, &packet) catch |why| {
+            failed = why;
+            break;
+        }) release(session, &packet);
+        if (failed != null) break;
+    }
+    try testing.expectEqual(@as(?Error, error.Failed), failed);
+    try testing.expectEqual(@as(u32, 3), fw.pictures);
     close(session);
     try testing.expectEqual(@as(u32, 0), fw.errors);
     try rig.down();
