@@ -100,21 +100,22 @@ pub fn OpenDisplayCapture(rb: *RtgBase, board: *rtg.RtgBoard, tag_list: ?[*]cons
     const pointer = utility.GetTagData(rtg.RTGCA_Pointer, 0, tag_list) != 0;
     var public = rtg.RtgCapture{ .board = board, .flags = if (pointer) rtg.RTGCF_POINTER else 0 };
     var kind = captures.Kind.display;
+    // The compose lock until the capture is on the board's list: a
+    // buffer's shape is taken whole, not half before an exchange of its
+    // memory and half after (`SwapBitMapMemory`), and a buffer given to
+    // another board (`RehomeBitMap`) is either still this board's, its
+    // capture on the list to be ended, or not.
+    composer.obtain(rb, board);
+    defer composer.release(rb, board);
     if (given_bitmap) |bitmap| {
         if (given_box != null) return null;
         if (engine.boardOf(bitmap) != board) return null;
-        // Its shape whole, not half of it before an exchange of its
-        // memory and half after (`SwapBitMapMemory`).
-        composer.obtain(rb, board);
-        defer composer.release(rb, board);
         if (!engine.drawable(bitmap)) return null;
         kind = .buffer;
         public.bitmap = bitmap;
         public.width = bitmap.width;
         public.height = bitmap.height;
     } else {
-        composer.obtain(rb, board);
-        defer composer.release(rb, board);
         if (boards.privateOf(board).mode == null) return null;
         const state = composer.stateOf(board);
         if (given_box) |box| {

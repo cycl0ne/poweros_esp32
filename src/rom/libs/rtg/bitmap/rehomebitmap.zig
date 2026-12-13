@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! RehomeBitMap: A buffer given to another board, its handle the same.
+//! What is needed on the new board is made ready first; the change itself
+//! is made under the old board's compose lock and kept lock, which a
+//! capture's read and its opening hold.
 
 const sdk = @import("sdk");
 const rtg = sdk.rtg;
@@ -7,6 +10,9 @@ const RtgBase = @import("../rtg.zig").RtgBase;
 const err = rtg.errors;
 const bm_flags = rtg.bitmaps;
 const boards = @import("../board/_board.zig");
+const composer = @import("../compose/_compose.zig");
+const captures = @import("../capture/_capture.zig");
+const Piece = @import("../memory/_memory.zig").Piece;
 
 /// Gives a buffer to another board.
 ///
@@ -46,16 +52,25 @@ const boards = @import("../board/_board.zig");
 /// were. The caller sees to it that nothing draws into the buffer
 /// meanwhile, and that nothing keeps a row's address over the call.
 ///
+/// A capture of the buffer - a capture of its old board's - is ended:
+/// its next read answers `RTGERR_NO_DISPLAY`, as for a buffer freed, and
+/// the reader opens one on the new board. What is drawn in the buffer
+/// from now on is told to the new board's captures, and its pointer and
+/// films are the new board's. A read running as the buffer goes is let
+/// finish first, from the old memory, before that memory is given back.
+///
 /// A buffer goes to another board when its own is gone, or is no
 /// longer the one its owner shows on: intuition.library gives a
 /// screen's buffers to the first board when a driver loaded from the
 /// disk made another board the first.
 ///
 /// CONTEXT:
-/// - Waits: only while another task holds one of the two boards' locks.
+/// - Waits: while another task holds one of the two boards' locks, or
+///   the old board's compose lock, or reads a capture of the old board.
 /// - Interrupts: no.
 /// - Locks: takes both boards' locks, the one at the lower address
-///   first.
+///   first; then the old board's compose lock, its kept lock, and its
+///   capture lock, a spinlock, for a moment. No spinlock may be held.
 /// - Process: a Task will do.
 ///
 /// OWNERSHIP:
@@ -67,7 +82,8 @@ const boards = @import("../board/_board.zig");
 /// None known.
 ///
 /// SEE ALSO:
-/// `AllocBitMap`, `AttachBitMap`, `FreeBitMap`, `NextBoard`
+/// `AllocBitMap`, `AttachBitMap`, `FreeBitMap`, `NextBoard`,
+/// `OpenDisplayCapture`
 ///
 /// EXAMPLES:
 /// ```zig
@@ -94,39 +110,64 @@ pub fn RehomeBitMap(rb: *RtgBase, bitmap: *rtg.RtgBitMap, board: *rtg.RtgBoard) 
     if (bitmap.flags & bm_flags.RTGBMF_SHOWING != 0) return err.RTGERR_IN_USE;
     const to = boards.privateOf(board);
 
+    // The new board's room for it, made ready first: where there is none
+    // nothing has changed. Pixels copied meanwhile are read from the old
+    // memory, which a capture may be reading too.
     const own = bitmap.flags & bm_flags.RTGBMF_BOARD_MEMORY != 0 and bitmap.pixels != null;
+    var alike = false;
+    var piece: Piece = undefined;
+    var pitch: usize = 0;
     if (own) {
         // Memory the library took: `from` is the board it was taken for.
         const old = boards.privateOf(from.?);
         if (!to.arena.usable()) return err.RTGERR_NO_MEMORY;
-        const alike = old.arena.system and to.arena.system and
+        alike = old.arena.system and to.arena.system and
             old.arena.alignment == to.arena.alignment and to.arena.attributes & ~old.arena.attributes == 0;
         if (alike) {
             // The memory goes along: only who counts it changes.
             if (!to.arena.adopt(bitmap.taken)) return err.RTGERR_NO_MEMORY;
-            old.arena.disown(bitmap.taken);
         } else {
             const row = rb.iface().RtgRowBytes(@intFromEnum(bitmap.format), bitmap.width);
-            const pitch = to.arena.roundUp(row);
-            const bytes = pitch * @as(usize, bitmap.height);
-            const piece = to.arena.take(sys, bytes) orelse return err.RTGERR_NO_MEMORY;
+            pitch = to.arena.roundUp(row);
+            piece = to.arena.take(sys, pitch * @as(usize, bitmap.height)) orelse return err.RTGERR_NO_MEMORY;
             const source = bitmap.pixels.?;
             const target: [*]u8 = @ptrFromInt(piece.pixels);
             var y: usize = 0;
             while (y < bitmap.height) : (y += 1) {
                 @memcpy(target[y * pitch ..][0..row], source[y * bitmap.pitch ..][0..row]);
             }
-            old.arena.give(sys, bitmap.offset, bitmap.taken);
-            bitmap.pixels = target;
-            bitmap.pitch = @truncate(pitch);
-            bitmap.size_bytes = bytes;
-            bitmap.offset = piece.offset;
-            bitmap.taken = piece.taken;
         }
-        bitmap.flags &= ~@as(u32, bm_flags.RTGBMF_CACHED);
-        if (board.region.flags & rtg.boards.RTGRF_CPU_CACHED != 0) bitmap.flags |= bm_flags.RTGBMF_CACHED;
     }
-    if (from != null) sys.Remove(&bitmap.node);
+
+    // The old board's compose lock and kept lock: a read running of it
+    // has let go before its captures of the buffer are ended and its
+    // memory given back, and none is opened until it is the new board's.
+    if (from) |old_board| {
+        const old = boards.privateOf(old_board);
+        composer.obtain(rb, old_board);
+        defer composer.release(rb, old_board);
+        sys.ObtainSemaphore(&old.kept_lock);
+        defer sys.ReleaseSemaphore(&old.kept_lock);
+        captures.ended(rb, old_board, bitmap);
+        if (own) {
+            if (alike) {
+                old.arena.disown(bitmap.taken);
+            } else {
+                old.arena.give(sys, bitmap.offset, bitmap.taken);
+                bitmap.pixels = @ptrFromInt(piece.pixels);
+                bitmap.pitch = @truncate(pitch);
+                bitmap.size_bytes = pitch * @as(usize, bitmap.height);
+                bitmap.offset = piece.offset;
+                bitmap.taken = piece.taken;
+            }
+            bitmap.flags &= ~@as(u32, bm_flags.RTGBMF_CACHED);
+            if (board.region.flags & rtg.boards.RTGRF_CPU_CACHED != 0) bitmap.flags |= bm_flags.RTGBMF_CACHED;
+        }
+        sys.Remove(&bitmap.node);
+        sys.AddTail(&board.bitmaps, &bitmap.node);
+        bitmap.board = @ptrCast(board);
+        return err.RTGERR_OK;
+    }
     sys.AddTail(&board.bitmaps, &bitmap.node);
     bitmap.board = @ptrCast(board);
     return err.RTGERR_OK;
@@ -214,5 +255,67 @@ test "a buffer given to another board: the memory along where it can go, the pix
 
     fixture.base(rb).FreeBitMap(attached);
     fixture.base(rb).FreeBitMap(picture);
+    try fixture.tearDown(rb);
+}
+
+test "a capture of a buffer given to another board is ended, its old memory given back; a refused move leaves it reading" {
+    const rb = try fixture.setUp();
+    defer fixture.kexec.deinit();
+    const lib = fixture.base(rb);
+    const fk = fixture.fakeOf(rb);
+    const format = @intFromEnum(rtg.PixelFormat.rgb565);
+    // A board that takes its buffers from the system's memory, and one
+    // that cuts them out of display memory of its own: the pixels are
+    // copied over and the old memory given back.
+    fk.system_memory = true;
+    fk.region_size = 4096;
+    const one = try fixture.makeDisplay(rb, 16, 16);
+    fk.system_memory = false;
+    fk.region_size = fixture.fake.region_bytes;
+    const other = try fixture.makeDisplay(rb, 16, 16);
+    const free_one = fixture.infoOf(rb, one).memory_free;
+
+    const window = lib.AllocBitMap(one, 6, 4, format, 0).?;
+    fixture.paint(window, 2);
+    const capture = lib.OpenDisplayCapture(one, &[_]fixture.TagItem{ .{ .tag = rtg.RTGCA_BitMap, .data = @intFromPtr(window) }, .{} }) orelse return error.NoCapture;
+    var read: [6 * 4]u16 = undefined;
+    const into = rtg.Surface{ .pixels = @ptrCast(&read), .width = 6, .height = 4, .pitch = 12, .size_bytes = @sizeOf(@TypeOf(read)), .format = .rgb565 };
+    try testing.expectEqual(@as(i32, 1), lib.ReadDisplayCapture(capture, &into, null, 0));
+
+    // A board with no room refuses: the capture goes on reading.
+    fk.system_memory = true;
+    fk.region_size = 64;
+    const cramped = try fixture.makeDisplay(rb, 16, 16);
+    try testing.expectEqual(err.RTGERR_NO_MEMORY, lib.RehomeBitMap(window, cramped));
+    try testing.expectEqual(window, capture.bitmap.?);
+    try testing.expectEqual(@as(i32, 0), lib.ReadDisplayCapture(capture, &into, null, 0));
+
+    // Given to the other board: the capture of the old one is ended, the
+    // old memory is the old board's again, and the caller's picture is
+    // as it was.
+    const old_pixels = window.pixels.?;
+    @memset(&read, 0xA5A5);
+    try testing.expectEqual(err.RTGERR_OK, lib.RehomeBitMap(window, other));
+    try testing.expect(window.pixels.? != old_pixels);
+    try testing.expect(capture.bitmap == null);
+    try testing.expectEqual(err.RTGERR_NO_DISPLAY, lib.ReadDisplayCapture(capture, &into, null, 0));
+    for (read) |pixel| try testing.expectEqual(@as(u16, 0xA5A5), pixel);
+    try testing.expectEqual(free_one, fixture.infoOf(rb, one).memory_free);
+
+    // It is opened on the new board, and reads the pixels copied there.
+    try testing.expect(lib.OpenDisplayCapture(one, &[_]fixture.TagItem{ .{ .tag = rtg.RTGCA_BitMap, .data = @intFromPtr(window) }, .{} }) == null);
+    const again = lib.OpenDisplayCapture(other, &[_]fixture.TagItem{ .{ .tag = rtg.RTGCA_BitMap, .data = @intFromPtr(window) }, .{} }) orelse return error.NoCapture;
+    try testing.expectEqual(@as(i32, 1), lib.ReadDisplayCapture(again, &into, null, 0));
+    for (read, 0..) |pixel, i| try testing.expectEqual(fixture.painted(2, @intCast(i % 6), @intCast(i / 6)), pixel);
+    // What is drawn in it is told to the new board's capture.
+    _ = lib.RefreshRect(window, &.{ .x = 1, .y = 1, .width = 2, .height = 1 });
+    try testing.expectEqual(@as(i32, 1), lib.ReadDisplayCapture(again, &into, null, 0));
+
+    lib.CloseDisplayCapture(again);
+    lib.CloseDisplayCapture(capture);
+    lib.FreeBitMap(window);
+    fixture.driverBase(rb).DeleteBoard(cramped);
+    fixture.driverBase(rb).DeleteBoard(other);
+    fixture.driverBase(rb).DeleteBoard(one);
     try fixture.tearDown(rb);
 }

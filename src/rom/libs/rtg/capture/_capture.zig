@@ -26,6 +26,11 @@
 //!   each capture of either;
 //! - a capture moved (`MoveDisplayCapture`): all of it.
 //!
+//! A buffer that is the board's no more - freed, or given to another
+//! board - ends each capture of it (`ended`): every notice of the buffer
+//! goes to its own board's captures, so one left on the old board would
+//! hear nothing of it, and read it after it is freed.
+//!
 //! A change the library cannot see - a buffer written and never handed on
 //! - is not in any picture on the glass either, and the next hand-on
 //! brings it.
@@ -40,9 +45,9 @@
 //! the board's compose lock, and inside it the board's **kept lock**, a
 //! semaphore, for as long as it reads: whatever takes away what a read
 //! reads that is not the board's own - a video layer's frame, a buffer
-//! captured, freed or given other memory - takes the kept lock first, and
-//! so waits for the read. It is the last lock taken: nothing that holds
-//! it waits for another.
+//! captured, freed, given other memory or another board - takes the kept
+//! lock first, and so waits for the read. It is the last lock taken:
+//! nothing that holds it waits for another.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -314,6 +319,22 @@ pub fn freed(rb: *RtgBase, board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap) void {
     const private = boards.privateOf(board);
     sys.ObtainSemaphore(&private.kept_lock);
     defer sys.ReleaseSemaphore(&private.kept_lock);
+    ended(rb, board, bitmap);
+}
+
+/// A buffer is the board's no more - freed, or given to another board:
+/// each capture of it reads it no more, and a read answers
+/// RTGERR_NO_DISPLAY. The caller holds the board's kept lock, so no read
+/// of it is running.
+///
+/// INPUTS:
+/// - `rb` - the library.
+/// - `board` - the board the buffer was of.
+/// - `bitmap` - the buffer.
+pub fn ended(rb: *RtgBase, board: *rtg.RtgBoard, bitmap: *rtg.RtgBitMap) void {
+    if (!any(board)) return;
+    const sys = rb.sys_base;
+    const private = boards.privateOf(board);
     sys.AcquireLock(&private.capture_lock);
     defer sys.ReleaseLock(&private.capture_lock);
     var node = private.captures.first();

@@ -195,7 +195,10 @@ pub const LIBRARY_VERSION = 1;
 /// capture of either told all of it changed; a capture's read of a
 /// buffer takes its memory once and answers `RTGERR_BOUNDS` for memory
 /// smaller than the capture, and its opening takes the buffer's shape
-/// under the compose lock: a window sized while it is recorded.
+/// under the compose lock: a window sized while it is recorded. A buffer
+/// given to another board (`RehomeBitMap`) ends each capture of it,
+/// under the old board's compose lock and kept lock, before its old
+/// memory is given back.
 pub const LIBRARY_REVISION = 56;
 const BUILD_DATE = "13.12.2026";
 const LIBRARY_VERSION_STRING =

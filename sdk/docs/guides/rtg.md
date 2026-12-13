@@ -864,7 +864,11 @@ read - answers `RTGERR_BOUNDS`, and is opened again.
 with `RefreshRect` a change of it, whether the window is covered or
 not, with the pointer and the films laid where they are seen with the
 buffer at the capture's place. A buffer freed is read no more: the next
-read answers `RTGERR_NO_DISPLAY`. A buffer given other memory
+read answers `RTGERR_NO_DISPLAY`. So is a buffer given to another board
+(`RehomeBitMap`): what is drawn in it is told to the new board's
+captures from then on, and a capture of it is opened there; a read
+running as it goes finishes from the old memory before that is given
+back. A buffer given other memory
 (`SwapBitMapMemory` - a window sized) changes all of it, and a read is
 made wholly before the exchange or wholly after: memory as large as the
 capture or larger is read from its top left, and memory smaller than the

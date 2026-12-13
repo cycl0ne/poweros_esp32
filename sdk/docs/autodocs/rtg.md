@@ -2849,6 +2849,13 @@ into memory of the new board's and the old memory is given back:
 were. The caller sees to it that nothing draws into the buffer
 meanwhile, and that nothing keeps a row's address over the call.
 
+A capture of the buffer - a capture of its old board's - is ended:
+its next read answers `RTGERR_NO_DISPLAY`, as for a buffer freed, and
+the reader opens one on the new board. What is drawn in the buffer
+from now on is told to the new board's captures, and its pointer and
+films are the new board's. A read running as the buffer goes is let
+finish first, from the old memory, before that memory is given back.
+
 A buffer goes to another board when its own is gone, or is no
 longer the one its owner shows on: intuition.library gives a
 screen's buffers to the first board when a driver loaded from the
@@ -2856,10 +2863,12 @@ disk made another board the first.
 
 **CONTEXT**
 
-- Waits: only while another task holds one of the two boards' locks.
+- Waits: while another task holds one of the two boards' locks, or
+  the old board's compose lock, or reads a capture of the old board.
 - Interrupts: no.
 - Locks: takes both boards' locks, the one at the lower address
-  first.
+  first; then the old board's compose lock, its kept lock, and its
+  capture lock, a spinlock, for a moment. No spinlock may be held.
 - Process: a Task will do.
 
 **OWNERSHIP**
@@ -2874,7 +2883,8 @@ None known.
 
 **SEE ALSO**
 
-`AllocBitMap`, `AttachBitMap`, `FreeBitMap`, `NextBoard`
+`AllocBitMap`, `AttachBitMap`, `FreeBitMap`, `NextBoard`,
+`OpenDisplayCapture`
 
 **EXAMPLES**
 
