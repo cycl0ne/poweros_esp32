@@ -238,6 +238,12 @@ pub const LATAG_GetInFront = LATAG_Dummy + 22;
 /// is composed, drawing into a buffer of its own, and not a super layer -
 /// else 0.
 pub const LATAG_GetComposed = LATAG_Dummy + 23;
+/// `*usize`: the layer's own buffer, an `rtg.RtgBitMap`, where it is
+/// composed - all of the layer, covered or not, what it draws into and
+/// what rtg.library's capture reads with `RTGCA_BitMap` - else 0: a layer
+/// not composed, one with no buffer (`LATAG_NoBuffer`), a super layer. A
+/// layer sized draws into another buffer from then on. SINCE 0.20.
+pub const LATAG_GetBitMap = LATAG_Dummy + 24;
 
 // --- what went wrong -------------------------------------------------------
 

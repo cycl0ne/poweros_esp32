@@ -817,7 +817,9 @@ while (recording) {
 
 - `OpenDisplayCapture(board, tags)` reads the whole display, or the part
   `RTGCA_Box` names; `RTGCA_BitMap` reads one of the board's buffers
-  instead - a window's own, covered or not. `RTGCA_Pointer` lays the
+  instead - a window's own, covered or not, which layers.library answers
+  for the window's layer (`WA_Layer`) where its windows are composed
+  (`GetLayerAttrs`' `LATAG_GetBitMap`, layers 0.20). `RTGCA_Pointer` lays the
   pointer into the picture. Its fields say what it reads: `width` by
   `height` from (`left`, `top`).
 - `ReadDisplayCapture(capture, into, boxes, flags)` writes the
