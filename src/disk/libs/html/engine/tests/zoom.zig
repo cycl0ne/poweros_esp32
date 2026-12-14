@@ -135,10 +135,12 @@ test "zoom: an inline svg drawn zoomed - its user units scaled, its root's lengt
             return error.TestExpectedEqual;
         }
     }
-    // Its file: what the root holds in a group scaled by 2, the root's
-    // font and stroke in user units.
+    // Its file: the root of a zoom of 2, which svg.datatype scales its
+    // user units by (1.64; a group scaled by 2 before), the root's font
+    // and stroke in user units.
     const file = laid.pictures.file[0..laid.pictures.file_len];
-    try testing.expect(mem.indexOf(u8, file, "<g transform=\"scale(2)\">") != null);
+    try testing.expect(mem.indexOf(u8, file, ";zoom:2\"") != null or mem.indexOf(u8, file, "\"zoom:2\"") != null);
+    try testing.expect(mem.indexOf(u8, file, "<g transform=\"scale(2)\">") == null);
     try testing.expect(mem.indexOf(u8, file, "font-size:10px") != null);
     try testing.expect(mem.indexOf(u8, file, "stroke-width:3px") != null);
     try testing.expect(mem.indexOf(u8, file, "font-size:20px") == null);

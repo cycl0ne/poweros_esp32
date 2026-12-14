@@ -619,7 +619,9 @@ fn resolveWidth(l: *Layout, box: *Box, cb: Containing) Error!void {
     if (width == null and cb.shrink) {
         const s = sizes.?;
         const room = cb.width -| box.margin[left] -| box.margin[right] -| bp;
-        width = @min(@max(s.min, room), s.max);
+        // A ruby annotation as wide as its content, whatever the room
+        // and its white space: Chrome 159 never wraps one (since 1.64).
+        width = if (box.flags.ruby_annotation) s.max else @min(@max(s.min, room), s.max);
     }
     // `auto`, and a `justify-self` that puts it somewhere: as wide as
     // its content asks, within the room its margins - and floats - leave

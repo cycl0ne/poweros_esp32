@@ -87,9 +87,9 @@ const Page = page_mod.Page;
 /// controls are hidden (Chrome's `kTimeWithoutMouseMovementBeforeHidingMediaControls`).
 pub const hide_after: f64 = 2.5;
 
-/// What the overflow menu shows: nothing, its Captions row, the list of
-/// captions to choose from.
-pub const Menu = enum(u8) { closed, main, captions };
+/// What the overflow menu shows: nothing, its rows, the list of
+/// captions to choose from, the list of playback speeds (since 1.64).
+pub const Menu = enum(u8) { closed, main, captions, speed };
 
 /// What a press held began on (`Player.drag`): nothing held, the
 /// timeline, the volume slider (since 1.62), anything else.
@@ -148,9 +148,20 @@ pub const Player = struct {
     /// elsewhere: the slider kept open while it has the focus, as
     /// Chrome's is while the focus is within it.
     volume_held: bool = false,
-    /// The row of its list of captions marked: the one the pointer was
-    /// last over, its header as it opens.
+    /// The row of its menu marked, which has the focus: the menu's first
+    /// as it opens; a list's the one the pointer was last over - the
+    /// list of captions' header as it opens, the speeds' the one chosen.
     menu_row: u32 = 0,
+    /// How far its menu or list is scrolled, in pixels (since 1.64).
+    menu_scroll: f32 = 0,
+    /// Where in its content box the press that opened a list was: the
+    /// row under the pointer is not marked until it moves from there, as
+    /// Chrome marks one as the pointer moves over it.
+    menu_press: ?[2]f32 = null,
+    /// Its playback speed, HTML's `playbackRate`, as its list of speeds
+    /// chose it (since 1.64). Kept, not yet played at: the media seam
+    /// has no way to play a film at another speed.
+    rate: f64 = 1,
     /// The page's element with the focus.
     focus: ?*const ?*const Node = null,
     /// The texts its controls draw, kept for the display list - two
@@ -223,6 +234,7 @@ pub const Player = struct {
             .time = p.time,
             .duration = if (p.source == .ready) p.info.duration else std.math.nan(f64),
             .volume = if (p.muted) 0 else p.volume,
+            .fullscreen = !listed(p.node, "nofullscreen"),
             .hover = p.over,
             .length_width = p.widths[2],
         };
@@ -729,22 +741,7 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
     // The menu open: a press on a row does what it says, one elsewhere
     // closes it.
     if (p.menu != .closed) {
-        const rows = menuRows(p);
-        const height: f32 = if (p.menu == .main) controls.captions_row_height else controls.list_row_height;
-        const menu = controls.menuIn(w, h, rows, height);
-        const row = menu.rowAt(height, lx, ly) orelse {
-            p.menu = .closed;
-            return true;
-        };
-        if (p.menu == .main) {
-            p.menu = .captions;
-            p.menu_row = 0;
-        } else if (row == 0) {
-            p.menu = .main;
-        } else {
-            p.captions = if (row == 1) null else row - 2;
-            p.menu = .closed;
-        }
+        pressMenu(page, p, lx, ly, w, h);
         return true;
     }
     const lk = p.look(w, h);
@@ -772,8 +769,8 @@ pub fn press(page: *Page, node: *const Node, x: i32, y: i32) bool {
             seekTo(page, p, controls.shareAt(bar, lx) * p.info.duration);
         },
         .overflow => {
-            if (p.source == .none or captionCount(p) == 0) return true;
-            p.menu = .main;
+            if (p.source == .none or rowsOf(p, lk, bar, .main).count == 0) return true;
+            openMenu(p, .main, 0, lk, bar);
         },
     }
     return true;
@@ -797,14 +794,198 @@ fn setVolume(page: *Page, p: *Player, volume: f32) void {
     setMuted(page, p, false);
 }
 
-/// The rows of the menu open: its Captions row; the list's header, Off
-/// and each track.
-fn menuRows(p: *const Player) u32 {
-    return switch (p.menu) {
-        .closed => 0,
-        .main => 1,
-        .captions => 2 + captionCount(p),
+/// The rows of a menu (since 1.64): the overflow menu's, as Chrome 159
+/// has them (`controls.MenuRow`); the list of captions' header, its Caption
+/// settings row, Off and each track; the list of speeds' header and
+/// each speed.
+pub const Rows = struct {
+    menu: Menu,
+    main: [6]controls.MenuRow = undefined,
+    count: u32 = 0,
+
+    /// The top of row `i`, from the menu's first.
+    pub fn top(r: *const Rows, i: u32) f32 {
+        const item = controls.list_row_height;
+        return switch (r.menu) {
+            .closed => 0,
+            .main => blk: {
+                var y: f32 = 0;
+                for (r.main[0..@min(i, r.count)]) |row| y += controls.rowHeight(row);
+                break :blk y;
+            },
+            .captions => if (i == 0) 0 else if (i == 1) item else item + controls.settings_row_height + @as(f32, @floatFromInt(i - 2)) * item,
+            .speed => @as(f32, @floatFromInt(i)) * item,
+        };
+    }
+
+    pub fn height(r: *const Rows, i: u32) f32 {
+        return switch (r.menu) {
+            .closed => 0,
+            .main => controls.rowHeight(r.main[i]),
+            .captions => if (i == 1) controls.settings_row_height else controls.list_row_height,
+            .speed => controls.list_row_height,
+        };
+    }
+
+    pub fn whole(r: *const Rows) f32 {
+        return r.top(r.count);
+    }
+
+    /// The row `y` pixels below the first's top; null for none.
+    pub fn at(r: *const Rows, y: f32) ?u32 {
+        if (y < 0) return null;
+        var i: u32 = 0;
+        while (i < r.count) : (i += 1) {
+            if (y < r.top(i + 1)) return i;
+        }
+        return null;
+    }
+};
+
+/// The rows of menu `menu` of a player whose controls are laid out as
+/// `bar` from `lk`.
+pub fn rowsOf(p: *const Player, lk: controls.Look, bar: controls.Bar, menu: Menu) Rows {
+    var r = Rows{ .menu = menu };
+    switch (menu) {
+        .closed => {},
+        .main => {
+            // The buttons the row had no room for first (Chrome's
+            // `UpdateOverflowMenuItemCSSClass`), then what is had only
+            // here.
+            if (bar.play == null) r.main[nextRow(&r)] = .play;
+            if (!lk.audio and bar.fullscreen == null and lk.fullscreen) r.main[nextRow(&r)] = .fullscreen;
+            if (bar.mute == null) r.main[nextRow(&r)] = .mute;
+            if (p.source != .none and captionCount(p) > 0) r.main[nextRow(&r)] = .captions;
+            if (p.source != .none and !listed(p.node, "noplaybackrate")) r.main[nextRow(&r)] = .speed;
+            if (pictureInPicture(p)) r.main[nextRow(&r)] = .picture;
+        },
+        .captions => r.count = 3 + captionCount(p),
+        .speed => r.count = 1 + controls.speeds.len,
+    }
+    return r;
+}
+
+fn nextRow(r: *Rows) u32 {
+    r.count += 1;
+    return r.count - 1;
+}
+
+/// Whether its menu has a Picture in picture row, as Chrome's
+/// `ShouldShowPictureInPictureButton` has it: a video's whose film is
+/// had with pictures, not `disablepictureinpicture`.
+fn pictureInPicture(p: *const Player) bool {
+    return !p.audio and p.source == .ready and p.hasFilm() and tree.attribute(p.node, "disablepictureinpicture") == null;
+}
+
+/// Whether the element's `controlslist` names `token` (HTML's
+/// DOMTokenList, ASCII case-insensitive).
+pub fn listed(node: *const Node, token: []const u8) bool {
+    const list = tree.attributeValue(node, "controlslist") orelse return false;
+    var it = mem.tokenizeAny(u8, list, " \t\n\r\x0C");
+    while (it.next()) |t| if (std.ascii.eqlIgnoreCase(t, token)) return true;
+    return false;
+}
+
+/// The menu open and its rows, in the content box `w` by `h`; null
+/// for none, or no more button to place it by.
+pub const Open = struct { rows: Rows, menu: controls.Menu };
+
+pub fn openOf(p: *const Player, w: f32, h: f32) ?Open {
+    if (p.menu == .closed) return null;
+    const lk = p.look(w, h);
+    const bar = controls.layout(lk, p.widths[0], p.widths[1]);
+    const more = bar.overflow orelse return null;
+    const rows = rowsOf(p, lk, bar, p.menu);
+    return .{ .rows = rows, .menu = controls.menuAt(more, rows.whole(), p.menu_scroll) };
+}
+
+/// The row of the speed list its rate is, Normal where it is none of
+/// them.
+fn speedRow(p: *const Player) u32 {
+    for (controls.speeds, 0..) |s, i| if (s == p.rate) return @intCast(i + 1);
+    return 4;
+}
+
+/// Menu `menu` opened, row `row` marked: the speed list scrolled to have
+/// its chosen speed in its middle, as Chrome's `CenterCheckedItem`
+/// scrolls it.
+fn openMenu(p: *Player, menu: Menu, row: u32, lk: controls.Look, bar: controls.Bar) void {
+    p.menu = menu;
+    p.menu_row = row;
+    p.menu_scroll = 0;
+    p.menu_press = null;
+    if (menu != .speed) return;
+    const rows = rowsOf(p, lk, bar, menu);
+    const seen = @min(rows.whole(), controls.menu_most);
+    p.menu_scroll = std.math.clamp(rows.top(row) + rows.height(row) / 2 - seen / 2, 0, @max(0, rows.whole() - seen));
+}
+
+/// How far a press on an arrow of a list's scroll bar scrolls it, as
+/// Blink's line step.
+const menu_line: f32 = 40;
+
+/// A press at (`lx`, `ly`) in the content box `w` by `h` with the menu
+/// open: on a row, what it says - the menu's rows open their lists, play
+/// or pause, mute; a list's header goes back to the menu, a caption or a
+/// speed is chosen -, the menu closed but where a list opens; on its
+/// scroll bar, scrolled; elsewhere, the menu closed.
+fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
+    const open = openOf(p, w, h) orelse {
+        p.menu = .closed;
+        return;
     };
+    const m = open.menu;
+    if (m.onBar(lx, ly)) {
+        // Its arrows a line, its track a page (Blink's 87.5%).
+        const arrow: f32 = @floatFromInt(@min(@as(i32, 18), @divTrunc(@as(i32, @intFromFloat(m.height)), 2)));
+        const by: f32 = if (ly < m.y + arrow) -menu_line else if (ly >= m.y + m.height - arrow) menu_line else blk: {
+            const page_step = @max(m.height * 0.875, 1);
+            const thumb = controls.menuThumb(m);
+            break :blk if (ly < m.y + thumb[0]) -page_step else if (ly >= m.y + thumb[0] + thumb[1]) page_step else 0;
+        };
+        p.menu_scroll = std.math.clamp(m.scroll + by, 0, m.most());
+        return;
+    }
+    const row = if (m.holds(lx, ly)) open.rows.at(ly - m.y + m.scroll) else null;
+    const r = row orelse {
+        p.menu = .closed;
+        return;
+    };
+    const lk = p.look(w, h);
+    const bar = controls.layout(lk, p.widths[0], p.widths[1]);
+    defer if (p.menu != .closed) {
+        p.menu_press = .{ lx, ly };
+    };
+    switch (p.menu) {
+        .closed => {},
+        .main => switch (open.rows.main[r]) {
+            .captions => openMenu(p, .captions, 0, lk, bar),
+            .speed => openMenu(p, .speed, speedRow(p), lk, bar),
+            .play => {
+                p.menu = .closed;
+                play(page, p, p.paused);
+            },
+            .mute => {
+                p.menu = .closed;
+                if (controls.muteEnabled(lk)) setMuted(page, p, !p.muted);
+            },
+            // Full screen and picture in picture are not had: the menu
+            // closed, as Chrome's is by any of its rows.
+            .fullscreen, .picture => p.menu = .closed,
+        },
+        .captions => {
+            if (r == 0) return openMenu(p, .main, 0, lk, bar);
+            // Its Caption settings: Chrome opens its own settings of
+            // captions in a tab; the menu closed.
+            if (r >= 2) p.captions = if (r == 2) null else r - 3;
+            p.menu = .closed;
+        },
+        .speed => {
+            if (r == 0) return openMenu(p, .main, 0, lk, bar);
+            p.rate = controls.speeds[r - 1];
+            p.menu = .closed;
+        },
+    }
 }
 
 /// The element's text tracks of captions and subtitles (`<track>`
@@ -957,6 +1138,28 @@ fn areaOf(origin: [2]i32, r: controls.Rect, w: f32, h: f32) ?Area {
     };
 }
 
+/// A rectangle in a content box, in pixels, as an area of the page in
+/// 64ths from `origin`, wherever it is.
+fn areaIn(origin: [2]i32, r: controls.Rect) ?Area {
+    if (r.width <= 0 or r.height <= 0) return null;
+    const u: f32 = @floatFromInt(seam.unit);
+    return .{
+        .x0 = origin[0] +| @as(i32, @intFromFloat(@floor(r.x * u))),
+        .y0 = origin[1] +| @as(i32, @intFromFloat(@floor(r.y * u))),
+        .x1 = origin[0] +| @as(i32, @intFromFloat(@ceil((r.x + r.width) * u))),
+        .y1 = origin[1] +| @as(i32, @intFromFloat(@ceil((r.y + r.height) * u))),
+    };
+}
+
+/// Where row `row` of the menu open is seen, in the content box: cut to
+/// the menu.
+pub fn rowRect(open: Open, row: u32) controls.Rect {
+    const m = open.menu;
+    const top = @max(m.y, m.y + open.rows.top(row) - m.scroll);
+    const bottom = @min(m.y + m.height, m.y + open.rows.top(row) + open.rows.height(row) - m.scroll);
+    return .{ .x = m.x, .y = top, .width = m.rowsWidth(), .height = @max(0, bottom - top) };
+}
+
 fn joinArea(a: ?Area, b: ?Area) ?Area {
     const x = a orelse return b;
     const y = b orelse return a;
@@ -997,14 +1200,20 @@ const Pointed = struct {
 /// closed by it first, then the part found where the parts are then;
 /// over its menu, none of them, but the row of a list of captions.
 fn aim(p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
-    if (p.menu != .closed) {
-        const main = p.menu == .main;
-        const row_height = if (main) controls.captions_row_height else controls.list_row_height;
-        const m = controls.menuIn(w, h, menuRows(p), row_height);
-        if (lx >= m.x and ly >= m.y and lx < m.x + m.width and ly < m.y + m.height) {
+    if (openOf(p, w, h)) |open| {
+        const m = open.menu;
+        if (m.holds(lx, ly)) {
             p.over = .none;
             p.over_volume = false;
-            if (!main) if (m.rowAt(row_height, lx, ly)) |row| {
+            // The menu's own rows keep the focus where it is; a list's
+            // row under the pointer takes it (since 1.64: the list of
+            // speeds', and the Caption settings row).
+            // Still: in the pixel pressed - a press is told at a pixel's
+            // corner (`ActivateNode`), the pointer at its middle
+            // (`PointPage`).
+            const still = if (p.menu_press) |at| @abs(at[0] - lx) < 1 and @abs(at[1] - ly) < 1 else false;
+            if (!still) p.menu_press = null;
+            if (p.menu != .main and !still and !m.onBar(lx, ly)) if (open.rows.at(ly - m.y + m.scroll)) |row| {
                 p.menu_row = row;
             };
             return;
@@ -1064,14 +1273,15 @@ pub fn point(page: *Page, over: ?*const Node, x: i32, y: i32) ?page_mod.Rect {
             area = joinRect(area, controls.hoverArea(was_bar, was_look, was.over));
             area = joinRect(area, controls.hoverArea(now_bar, now_look, now.over));
         }
-        if (was.menu_row != now.menu_row and p.menu == .captions) {
-            const m = controls.menuIn(w, h, menuRows(p), controls.list_row_height);
-            for ([2]u32{ was.menu_row, now.menu_row }) |row| {
-                const ry = m.y + @as(f32, @floatFromInt(row)) * controls.list_row_height;
-                area = joinRect(area, .{ .x = m.x, .y = ry, .width = m.width, .height = controls.list_row_height });
-            }
-        }
         if (area) |a| out = joinArea(out, areaOf(origin, a, w, h));
+        // A list's rows marked and no longer: drawn where they are, the
+        // menu not held to the box.
+        if (was.menu_row != now.menu_row and p.menu != .closed and p.menu != .main) if (openOf(p, w, h)) |open| {
+            for ([2]u32{ was.menu_row, now.menu_row }) |row| {
+                if (row >= open.rows.count) continue;
+                out = joinArea(out, areaIn(origin, rowRect(open, row)));
+            }
+        };
     }
     const a = out orelse return null;
     return .{ .x = a.x0, .y = a.y0, .width = a.x1 - a.x0, .height = a.y1 - a.y0 };

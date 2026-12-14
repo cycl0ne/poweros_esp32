@@ -5465,7 +5465,7 @@ test "ruby (row 17): no line breaks inside a pair, one may between pairs" {
     try expectRect(&laid, "t2", .{ 0, 24, 16, 8 });
 }
 
-test "ruby (row 17): bases and annotations paired in order, a spanning rtc over them all, an rt out of a ruby given one" {
+test "ruby (row 17): bases and annotations paired in order; an rtc, and an rt out of a ruby, inline as Chrome 159 has them" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } rb { display: ruby-base }</style>
@@ -5475,17 +5475,17 @@ test "ruby (row 17): bases and annotations paired in order, a spanning rtc over 
         \\<div><ruby><div id=blk>a</div><rt>x</rt></ruby></div>
     , 400, 300);
     defer laid.deinit();
-    // The anonymous base "a" with the first, the rb - a base of its own
-    // by the page's `display: ruby-base`, the system's rb being inline
-    // as Chrome 159's is (1.63) - with the second.
-    try expectRect(&laid, "t1", .{ 0, 0, 8, 8 });
-    try expectRect(&laid, "t2", .{ 8, 0, 8, 8 });
-    // An rtc of no rt spans both bases.
-    try expectRect(&laid, "s", .{ 0, 24, 16, 8 });
-    // An rt alone: over an empty base, hanging over nothing.
-    try expectRect(&laid, "o", .{ 0, 48, 4, 8 });
+    // The rb inline - `display: ruby-base` read as Chrome 159 reads it,
+    // not at all (css.library 1.35) -: the first rt over the base "ab",
+    // the second over an empty one after it.
+    try expectRect(&laid, "t1", .{ 0, 0, 16, 8 });
+    try expectRect(&laid, "t2", .{ 16, 0, 4, 8 });
+    // An rtc inline, its text of the ruby's size (1.64).
+    try expectRect(&laid, "s", .{ 16, 24, 24, 16 });
+    // An rt out of a ruby inline too.
+    try expectRect(&laid, "o", .{ 0, 40, 8, 16 });
     // A block in a ruby an inline block, as wide as what it holds.
-    try expectRect(&laid, "blk", .{ 0, 80, 8, 16 });
+    try expectRect(&laid, "blk", .{ 0, 64, 8, 16 });
 }
 
 test "ruby (row 17): an rp hidden, the page's text the base's then the annotation's, an annotation hit" {
@@ -6595,7 +6595,7 @@ test "ruby down a column (row 17): an annotation right of its base in vertical-r
     try testing.expectEqual(@as(?*const Node, byId(&laid, "t").first.?), hit.place.node);
 }
 
-test "ruby (row 17): emphasis marks past the annotations on their side, the line grown for them; levels stacked in order, a spanning one among them; a <br> in a ruby nothing" {
+test "ruby (row 17): emphasis marks past the annotations on their side, the line grown for them; an rtc's rts inline; a <br> in a ruby a space" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0; font-size: 16px; line-height: 16px } rb { display: ruby-base }</style>
@@ -6617,13 +6617,13 @@ test "ruby (row 17): emphasis marks past the annotations on their side, the line
         try testing.expect(item.baseline <= 8 * 64);
     }
     try testing.expectEqual(@as(usize, 2), marks);
-    // The spanning rtc, the first level, on the bases; the rt of the
-    // second over it.
-    try expectRect(&laid, "s", .{ 0, 40, 16, 8 });
-    try expectRect(&laid, "r1", .{ 0, 32, 8, 8 });
-    try expectRect(&laid, "r2", .{ 8, 32, 8, 8 });
-    // No line broken at the <br>: one line.
-    try expectRect(&laid, "br", .{ 0, 64, 400, 24 });
+    // The rtcs inline, as Chrome 159 has them (1.64), their rts too:
+    // "abxyzxy" on one line.
+    try expectRect(&laid, "s", .{ 16, 32, 24, 16 });
+    try expectRect(&laid, "r1", .{ 40, 32, 8, 16 });
+    try expectRect(&laid, "r2", .{ 48, 32, 8, 16 });
+    // No line broken at the <br>, a space in its place: one line.
+    try expectRect(&laid, "br", .{ 0, 48, 400, 24 });
 }
 
 test "ruby (row 17): an inter-character annotation set down a column right of its base, on the line, centred on the base" {

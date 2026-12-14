@@ -897,7 +897,11 @@ const named_table = [_]struct { []const u8, Node }{
     .{ "display-outside", compile("block | inline | run-in") },
     .{ "display-inside", compile("flow | flow-root | table | flex | grid | ruby | math") },
     .{ "display-listitem", compile("<display-outside>? && [ flow | flow-root ]? && list-item") },
-    .{ "display-internal", compile("table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-base | ruby-text | ruby-base-container | ruby-text-container") },
+    // Of ruby's internal values `ruby-text` alone, since 1.35: Chrome
+    // 159 reads no `ruby-base`, `ruby-base-container` or
+    // `ruby-text-container` (`CSS.supports` says false), and a page's
+    // `rbc { display: ruby-base-container }` leaves an `rbc` inline.
+    .{ "display-internal", compile("table-row-group | table-header-group | table-footer-group | table-row | table-cell | table-column-group | table-column | table-caption | ruby-text") },
     .{ "display-box", compile("contents | none") },
     .{ "display-legacy", compile("inline-block | inline-table | inline-flex | inline-grid | -webkit-box | -webkit-inline-box") },
     .{ "ratio", compile("<number [0,∞]> [ / <number [0,∞]> ]?") },

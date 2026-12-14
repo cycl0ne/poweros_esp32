@@ -633,6 +633,11 @@ pub const Box = struct {
     /// Whether it, or anything in it, takes a percentage of a height or
     /// fills one (`flow.heightsFree`): found the first time it is asked.
     heights: Heights = .unknown,
+    /// A ruby annotation grown to its font's content area (`ruby.zig`'s
+    /// `toContentArea`): by how much on its over side and its under
+    /// side, which its emphasis marks' reach leaves out, as the
+    /// annotations stacked past it do (since 1.64).
+    grown: [2]i32 = .{ 0, 0 },
     /// A multi-column container's columns as laid out (`columns.zig`):
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.

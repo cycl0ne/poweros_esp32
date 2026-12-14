@@ -1166,17 +1166,42 @@ const Fonts = struct {
                 path = name[0..hash];
             }
             const bytes = Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(32 << 20)) catch fatal("{s}: not read", .{path});
-            const file = gpa.create(FontFile) catch return;
-            if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), index, null, 0)) fatal("{s}: no font", .{name});
-            file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse "";
-            file.weight = file.font.weight;
-            file.stretch = file.font.stretch;
-            file.italic = file.font.style & graphics.FSF_ITALIC != 0;
+            const file = f.collectionFace(bytes, index) orelse fatal("{s}: no font", .{name});
             files.append(gpa, file) catch return;
-            f.roomFor(&file.font);
+            // A family a page may name too, as diskfont.library finds a
+            // family of FONTS: by its name - and the other fonts of a
+            // collection, as the disk has the regions' families of Noto
+            // Sans CJK's (html.library 1.64 names them for Japanese,
+            // Korean and Chinese text).
+            f.files.append(gpa, file) catch return;
+            const count = truetype.fontCount(bytes);
+            var other: u32 = 0;
+            while (other < count) : (other += 1) {
+                if (other == index) continue;
+                const face = f.collectionFace(bytes, other) orelse continue;
+                f.files.append(gpa, face) catch return;
+            }
         }
         if (files.items.len == 0) fatal("--fallback {s}: no fonts", .{list});
         f.fallbacks.append(gpa, files.toOwnedSlice(gpa) catch return) catch return;
+    }
+
+    /// Font `index` of a file's `bytes`, opened and named; null where it
+    /// holds none of that number.
+    fn collectionFace(f: *Fonts, bytes: []const u8, index: u32) ?*FontFile {
+        const file = gpa.create(FontFile) catch return null;
+        if (!tt.outline.open(&file.font, bytes.ptr, @intCast(bytes.len), index, null, 0)) {
+            gpa.destroy(file);
+            return null;
+        }
+        file.family = nameOf(&file.font, truetype.TTNAME_TYPO_FAMILY) orelse nameOf(&file.font, truetype.TTNAME_FAMILY) orelse "";
+        file.full = nameOf(&file.font, truetype.TTNAME_FULL) orelse "";
+        file.postscript = nameOf(&file.font, truetype.TTNAME_POSTSCRIPT) orelse "";
+        file.weight = file.font.weight;
+        file.stretch = file.font.stretch;
+        file.italic = file.font.style & graphics.FSF_ITALIC != 0;
+        f.roomFor(&file.font);
+        return file;
     }
 
     /// The faces `face` falls back to, as diskfont.library makes a

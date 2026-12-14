@@ -14,8 +14,8 @@
 //!
 //! The rules are the standard's, written out here, with the one CSS
 //! Lists asks of every user agent for a list's markers, and for ruby
-//! those of the browsers' own sheets - an `rb` that does not wrap, as
-//! Gecko has it - (`ruby.zig`, since 1.27); the parts the engine does
+//! those of Chrome 159's own sheet (`ruby.zig`, since 1.27; Chrome's
+//! exactly since 1.64); the parts the engine does
 //! not lay out yet (tables, forms) are read all the same, so a later
 //! row finds them in place.
 //! MathML's (`mathml`, since 1.53) is MathML Core's sheet as Chrome
@@ -234,17 +234,19 @@ pub const standard =
     \\sub { vertical-align: sub; }
     \\sup { vertical-align: super; }
     \\sub, sup { line-height: normal; font-size: smaller; }
+    \\/* Chrome 159's html.css as it is (1.64): no rule for rb or rtc - an
+    \\   rb is inline, its run of them one base that an rt after it spans
+    \\   whole (1.63); an rtc is inline, and the rts in it, not children
+    \\   of a ruby, are inline text of the ruby's size. White space and
+    \\   unicode-bidi as inherited; an annotation never wraps all the same
+    \\   (flow.zig lays one out as wide as its content). `line-height:
+    \\   normal`, not the standard's 1: an annotation is as high as the em
+    \\   boxes of its text, whatever its line height (line.zig's
+    \\   `heightOf`). */
+    \\ruby, rt { text-indent: 0; }
     \\ruby { display: ruby; }
-    \\/* No rule for rb: Chrome 159 has none, so rb is inline - its run of
-    \\   them one base, which an rt after it spans whole (1.63). */
-    \\rt { display: ruby-text; }
-    \\rtc { display: ruby-text-container; }
-    \\/* Blink's `rt { line-height: normal }`, not the standard's 1: an
-    \\   annotation is as high as the em boxes of its text, whatever its
-    \\   line height (line.zig's `heightOf`), as Chrome 159 lays one out. */
-    \\rtc, rt { white-space: nowrap; font-size: 50%; line-height: normal; text-emphasis: none; }
-    \\rtc > rt { font-size: unset; }
-    \\ruby, rt, rtc { unicode-bidi: isolate; text-indent: 0; }
+    \\rt { line-height: normal; text-emphasis: none; }
+    \\ruby > rt { display: ruby-text; font-size: 50%; text-align: start; }
     \\:link { color: #0000EE; }
     \\:visited { color: #551A8B; }
     \\:link:active, :visited:active { color: #FF0000; }

@@ -63,14 +63,17 @@
 //! pictures of the file as they were, not drawn again.
 //!
 //! A group of `pointer-events: bounding-box` is found in its box where
-//! none of what it holds is. Not yet: a `<tspan>` is found as its
-//! `<text>`; what a `<use>` draws is found where it is drawn opaque; a
-//! point on a corner of a graphic exactly is not on it.
+//! none of what it holds is. A point on a square corner of a graphic
+//! exactly is on it (since 1.64), found by the pixels round it
+//! (`cornerAt`). Not yet: a `<tspan>` is found as its `<text>`; what a
+//! `<use>` draws is found where it is drawn opaque; a point on a sharper
+//! corner exactly is not on its graphic.
 //!
 //! **Animated** (since 1.62): its elements' CSS animations run as an
 //! element's of a box do (`animate.zig`), each frame writing the file
-//! again; the pictures of frames past given back (`sweep`). Not yet:
-//! their transitions.
+//! again; the pictures of frames past given back (`sweep`). Since 1.64
+//! their transitions too, started from the style each was last styled
+//! with (`animate.Motions.styledInSvg`).
 //!
 //! Not yet: a graphic blended (`mix-blend-mode`) in a slice blends with
 //! what that slice draws alone, a slice being a picture of its own; a
@@ -193,6 +196,15 @@ pub const Out = struct {
     /// its file's in user units -, else 1; what it holds is styled in
     /// user units (css.library 1.33).
     unzoom: f32 = 1,
+    /// What CSS's units of the page - of its root's font, of its
+    /// viewport - are worth (since 1.64), for the lengths of the
+    /// attributes written (`lengthsInto`); none, and they are written as
+    /// they are.
+    units: ?Units = null,
+    /// The root's `zoom` as it is written: its effective zoom where it
+    /// has no `viewBox` and the page sizes it (`svg_space.sizedByPage`),
+    /// which svg.datatype zooms its user units by (since 1.64), else 1.
+    root_zoom: f32 = 1,
 
     pub fn deinit(o: *Out) void {
         o.bytes.deinit(o.memory);
@@ -289,7 +301,10 @@ pub const Out = struct {
                 else => continue,
             }
             try o.raw("=\"");
-            try o.escaped(value, true);
+            // A length in a unit of the element's font, the root's or
+            // the viewport's in user units (since 1.64).
+            const resolved = if (a.space == tree.NS_NONE and !root and isLengthAttribute(tree.nameOf(node), local)) if (o.units) |u| if (style) |own| try o.lengthsInto(value, &u, own) else false else false else false;
+            if (!resolved) try o.escaped(value, true);
             try o.raw("\"");
             try o.noteAttribute(a.space, local, value);
         }
@@ -314,6 +329,35 @@ pub const Out = struct {
             }
         }
         try o.raw(">");
+    }
+
+    /// The lengths of an attribute's `value`, by spaces or commas, each
+    /// in a unit of the element's font - `em`, `ex`, `cap`, `ch`, `ic`,
+    /// `lh` -, the root's - `rem`, `rex`, `rcap`, `rch`, `ric`, `rlh` -
+    /// or the viewport's - `vw`, `vh`, `vi`, `vb`, `vmin`, `vmax` and
+    /// their `s`, `l` and `d` kinds - written in user units, as Chrome
+    /// 159 works them out of the element's style `style` (`Units`), the
+    /// rest as they are; false, and nothing written, where none is in
+    /// such a unit or one is not a length.
+    fn lengthsInto(o: *Out, value: []const u8, units: *const Units, style: *const css.Style) Error!bool {
+        var any = false;
+        var it = mem.tokenizeAny(u8, value, " \t\n\r\x0C,");
+        while (it.next()) |token| {
+            const length = Length.of(token) orelse return false;
+            if (units.factor(length.unit, style) != null) any = true;
+        }
+        if (!any) return false;
+        it.reset();
+        var first = true;
+        while (it.next()) |token| {
+            if (!first) try o.raw(" ");
+            first = false;
+            const length = Length.of(token).?;
+            if (units.factor(length.unit, style)) |f| {
+                try o.print("{d}", .{length.number * f});
+            } else try o.escaped(token, true);
+        }
+        return true;
     }
 
     pub fn close(o: *Out, node: *const Node) Error!void {
@@ -451,7 +495,15 @@ pub const Out = struct {
             try o.writeKeyword("visibility", @tagName(s.text.visibility));
         if (parent == null or !sameFont(s.font, parent.?.font) or given(node, "font-family") or given(node, "font-size") or given(node, "font-weight") or given(node, "font-style"))
             try o.writeFont(s.font);
-        if (root) return;
+        if (root) {
+            // Its user units zoomed by svg.datatype (since 1.64; a group
+            // scaled by it before), its viewport's percentages theirs.
+            if (o.root_zoom != 1) {
+                try o.property("zoom");
+                try o.print("{d}", .{o.root_zoom});
+            }
+            return;
+        }
         // Not inherited: against the initial values.
         const sh = s.shape;
         if (sh.stop_color.argb != initial_shape.stop_color.argb or given(node, "stop-color")) try o.colourOf("stop-color", sh.stop_color);
@@ -709,9 +761,6 @@ pub const Svg = struct {
     records: List(Record) = .{},
     /// How many foreignObjects `enter` gave `.foreign` for.
     foreigns: u32 = 0,
-    /// What the root holds is in a group scaled by its zoom (`init`,
-    /// since 1.62).
-    zoomed: bool = false,
     whole: ?[]u8 = null,
     slices: List([]u8) = .{},
     /// The groups' coverage files (`Group.coverage`).
@@ -886,18 +935,17 @@ pub const Svg = struct {
     /// commas, most wanted first, which `systemLanguage` is held
     /// against (`seam.Settings.languages`). `zoom`: its effective zoom
     /// (`Box.zoom`, since 1.62) - one without a `viewBox`, drawn a unit
-    /// a pixel, has what it holds in a group scaled by it (`zoomed`),
-    /// as Chrome 159 draws its user units zoomed.
+    /// a pixel, has it as its `zoom` (`Out.root_zoom`, since 1.64; until
+    /// then what it holds was in a group scaled by it, its percentages
+    /// of its viewport unzoomed), as Chrome 159 draws its user units
+    /// zoomed.
     pub fn init(memory: Memory, root: *const Node, style: *const css.Style, languages: []const u8, zoom: f32) Error!Svg {
         var s = Svg{ .out = .{ .memory = memory, .unzoom = zoom }, .root = root, .languages = languages };
         errdefer s.deinit();
+        if (zoom != 1 and svg_space.sizedByPage(root)) s.out.root_zoom = zoom;
         try s.out.open(root, style, null, true);
         s.out.unzoom = 1;
         try s.records.append(memory, .{ .node = root, .style = style, .parent = none, .start = 0, .style_end = 0, .tag_end = s.out.bytes.len - 1, .graphic = false, .effects = false });
-        if (zoom != 1 and svg_space.sizedByPage(root)) {
-            s.zoomed = true;
-            try s.out.print("<g transform=\"scale({d})\">", .{zoom});
-        }
         // A root whose conditions do not hold draws nothing.
         try s.frames.append(memory, .{ .node = root, .group = conditionsHold(root, languages), .record = 0 });
         return s;
@@ -1010,7 +1058,6 @@ pub const Svg = struct {
     /// where it has drawn foreignObjects, its slices.
     pub fn finish(s: *Svg) Error!Written {
         try s.out.referenced(s.ids, topOf(s.root));
-        if (s.zoomed) try s.out.raw("</g>");
         try s.out.close(s.root);
         s.whole = try s.out.address();
         if (s.foreigns > 0) try s.cut();
@@ -1351,6 +1398,137 @@ pub const Svg = struct {
     }
 };
 
+/// The attributes of an SVG element `element` that are lengths, or
+/// lists of them, whose units `Out.lengthsInto` works out: of a filter
+/// primitive its subregion's alone - its `dx` and `dy`, and a light
+/// source's `x` and `y`, are numbers, a unit making them none.
+fn isLengthAttribute(element: []const u8, name: []const u8) bool {
+    if (mem.startsWith(u8, element, "fe")) {
+        if (mem.eql(u8, element, "fePointLight") or mem.eql(u8, element, "feSpotLight")) return false;
+        for ([_][]const u8{ "x", "y", "width", "height" }) |one| {
+            if (mem.eql(u8, name, one)) return true;
+        }
+        return false;
+    }
+    for ([_][]const u8{ "x", "y", "width", "height", "rx", "ry", "cx", "cy", "r", "x1", "y1", "x2", "y2", "fx", "fy", "fr", "dx", "dy", "refX", "refY", "markerWidth", "markerHeight", "startOffset", "textLength" }) |one| {
+        if (mem.eql(u8, name, one)) return true;
+    }
+    return false;
+}
+
+/// A length as an attribute writes it: its number and its unit, empty
+/// for none.
+const Length = struct {
+    number: f32,
+    unit: []const u8,
+
+    fn of(token: []const u8) ?Length {
+        var end: usize = 0;
+        if (end < token.len and (token[end] == '+' or token[end] == '-')) end += 1;
+        while (end < token.len and (std.ascii.isDigit(token[end]) or token[end] == '.')) end += 1;
+        // An exponent, where a digit follows its `e`: not `em`, `ex`.
+        if (end + 1 < token.len and (token[end] == 'e' or token[end] == 'E')) {
+            var at = end + 1;
+            if (token[at] == '+' or token[at] == '-') at += 1;
+            if (at < token.len and std.ascii.isDigit(token[at])) {
+                end = at;
+                while (end < token.len and std.ascii.isDigit(token[end])) end += 1;
+            }
+        }
+        const number = std.fmt.parseFloat(f32, token[0..end]) catch return null;
+        if (!std.math.isFinite(number)) return null;
+        return .{ .number = number, .unit = token[end..] };
+    }
+};
+
+/// What CSS's units of the page are worth in an inline `<svg>`'s
+/// attributes (`Out.units`, since 1.64), in CSS pixels unzoomed - its
+/// user units, the root's `zoom` zooming them (`Out.root_zoom`): the root
+/// element's font's, the viewport's; an element's own font's measures
+/// asked of the page's fonts (`font_hook`), as css.library asks them.
+pub const Units = struct {
+    /// The root element's font: `rem`, `rex`, `rcap`, `rch`, `ric` and
+    /// `rlh` - its size, its measures - unzoomed.
+    rem: f32 = 16,
+    root_measures: [4]f32 = .{ 8, 11.2, 8, 16 },
+    rlh: f32 = 19.2,
+    /// The viewport's width and height.
+    viewport: [2]f32 = .{ 0, 0 },
+    font_hook: ?*const css.FontHook = null,
+
+    /// Units for a page: its root element's style `root` - unzoomed by
+    /// its own `zoom`, its effective zoom -, its viewport.
+    pub fn of(root: ?*const css.Style, viewport: [2]f32, font_hook: ?*const css.FontHook) Units {
+        var u = Units{ .viewport = viewport, .font_hook = font_hook };
+        const r = root orelse return u;
+        const z: f32 = if (r.box.zoom > 0) r.box.zoom else 1;
+        u.rem = r.font.size / z;
+        u.rlh = lineHeightOf(r.font) / z;
+        const m = u.measures(r.font);
+        for (&u.root_measures, m) |*one, v| one.* = v / z;
+        return u;
+    }
+
+    /// `ex`, `cap`, `ch` and `ic` of a font, as the page's fonts measure
+    /// it; as css.library has them where they cannot.
+    fn measures(u: *const Units, font: *const css.Font) [4]f32 {
+        const size = font.size;
+        var out = [4]f32{ size / 2, size * 0.7, size / 2, size };
+        const hook = u.font_hook orelse return out;
+        var got = css.FontMetrics{};
+        if (!hook.function(hook, font, size, &got)) return out;
+        if (got.x_height > 0) out[0] = got.x_height;
+        if (got.cap_height > 0) out[1] = got.cap_height;
+        if (got.zero_advance > 0) out[2] = got.zero_advance;
+        if (got.ideograph_advance > 0) out[3] = got.ideograph_advance;
+        return out;
+    }
+
+    /// What one of `unit` is worth in an element styled `style`; null
+    /// for a unit svg.datatype takes as it is - none, `%`, `px` and the
+    /// other absolute ones - or one not known.
+    fn factor(u: *const Units, unit: []const u8, style: *const css.Style) ?f32 {
+        const eq = std.ascii.eqlIgnoreCase;
+        const font = style.font;
+        if (eq(unit, "em")) return font.size;
+        if (eq(unit, "lh")) return lineHeightOf(font);
+        if (eq(unit, "rem")) return u.rem;
+        if (eq(unit, "rlh")) return u.rlh;
+        const own_names = [_][]const u8{ "ex", "cap", "ch", "ic" };
+        for (own_names, 0..) |name, k| {
+            if (eq(unit, name)) return u.measures(font)[k];
+        }
+        const root_names = [_][]const u8{ "rex", "rcap", "rch", "ric" };
+        for (root_names, 0..) |name, k| {
+            if (eq(unit, name)) return u.root_measures[k];
+        }
+        // The viewport's, the small, large and dynamic alike.
+        var view = unit;
+        if (view.len == 3 or view.len == 5) {
+            if (std.ascii.toLower(view[0]) == 's' or std.ascii.toLower(view[0]) == 'l' or std.ascii.toLower(view[0]) == 'd') view = view[1..];
+        }
+        const w = u.viewport[0] / 100;
+        const h = u.viewport[1] / 100;
+        const vertical = style.text.writing_mode != .horizontal_tb;
+        if (eq(view, "vw")) return w;
+        if (eq(view, "vh")) return h;
+        if (eq(view, "vi")) return if (vertical) h else w;
+        if (eq(view, "vb")) return if (vertical) w else h;
+        if (eq(view, "vmin")) return @min(w, h);
+        if (eq(view, "vmax")) return @max(w, h);
+        return null;
+    }
+};
+
+/// A font's line height, as css.library works `lh` out.
+fn lineHeightOf(font: *const css.Font) f32 {
+    return switch (font.line_height.kind) {
+        .normal => font.size * 1.2,
+        .number => font.size * font.line_height.value,
+        .length => font.line_height.value,
+    };
+}
+
 /// The most graphics the pointer finds in one svg: as many as the
 /// colours `hitColour` gives.
 pub const max_targets = (1 << 15) - 1;
@@ -1469,13 +1647,59 @@ pub fn hitAt(memory: Memory, pictures: *pictures_mod.Pictures, hit: *pictures_mo
     }
     // Of the graphics either finds there, the one drawn last.
     var found: u32 = 0;
-    for (hit.pictures) |one| {
-        const picture = one orelse continue;
-        const n = numberOf(pictures.pixelAt(picture, width, height, x, y)) orelse continue;
-        if (n <= hit.targets.len) found = @max(found, n);
-    }
+    for (numbersAt(pictures, hit, width, height, x, y)) |n| found = @max(found, n);
+    // None: a point on a graphic's corner exactly - which Chrome finds
+    // it at, its edges all holding their points - is in neither
+    // picture, a pixel there being a quarter covered; the graphic whose
+    // corner it is found by the pixels round it (since 1.64).
+    if (found == 0) found = cornerAt(pictures, hit, width, height, x, y);
     if (found == 0) return null;
     return hit.targets[found - 1];
+}
+
+/// The graphics `hit`'s two pictures find at (`x`, `y`), in 64ths: the
+/// numbers of their colours there, 0 for none.
+fn numbersAt(pictures: *pictures_mod.Pictures, hit: *pictures_mod.SvgHit, width: i32, height: i32, x: i32, y: i32) [2]u32 {
+    var out: [2]u32 = .{ 0, 0 };
+    for (hit.pictures, &out) |one, *n| {
+        const picture = one orelse continue;
+        const got = numberOf(pictures.pixelAt(picture, width, height, x, y)) orelse continue;
+        if (got <= hit.targets.len) n.* = got;
+    }
+    return out;
+}
+
+/// The graphic whose corner is at (`x`, `y`), in 64ths, the point found
+/// in neither of `hit`'s pictures - a pixel there a quarter covered, an
+/// edge's half; 0 for none. A graphic that reaches right of a point and
+/// down from it, its square corner there, has the pixels right of the
+/// point's, below it and between them covered past half in one picture
+/// or the other - each axis's edge moved towards the point in one
+/// (`hit_slack`) -, and not those two right and one up, nor one left and
+/// two down, which a straight edge past the point would have; and so for
+/// each of the four ways: the graphic found so, the one drawn last of
+/// those that are. A sharper corner is not found.
+fn cornerAt(pictures: *pictures_mod.Pictures, hit: *pictures_mod.SvgHit, width: i32, height: i32, x: i32, y: i32) u32 {
+    var found: u32 = 0;
+    for ([2]i32{ -64, 64 }) |dx| {
+        for ([2]i32{ -64, 64 }) |dy| {
+            const across = numbersAt(pictures, hit, width, height, x + dx, y);
+            const down = numbersAt(pictures, hit, width, height, x, y + dy);
+            const both = numbersAt(pictures, hit, width, height, x + dx, y + dy);
+            const far_across = numbersAt(pictures, hit, width, height, x + 2 * dx, y - dy);
+            const far_down = numbersAt(pictures, hit, width, height, x - dx, y + 2 * dy);
+            for (across) |n| {
+                if (n == 0 or n <= found) continue;
+                const has = struct {
+                    fn of(pair: [2]u32, one: u32) bool {
+                        return pair[0] == one or pair[1] == one;
+                    }
+                }.of;
+                if (has(down, n) and has(both, n) and !has(far_across, n) and !has(far_down, n)) found = n;
+            }
+        }
+    }
+    return found;
 }
 
 /// How far each of a hit's two pictures has what it draws moved from

@@ -87,6 +87,10 @@ pub const Motion = struct {
     live: bool = false,
     /// One of its animations is on a scroll or view timeline.
     driven: bool = false,
+    /// An element of an inline `<svg>`'s: the style it was last styled
+    /// with, which its transitions start from (`Motions.styledInSvg`,
+    /// since 1.64) - it has no record (`restyle.Record`) that keeps one.
+    style: ?*const css.Style = null,
 };
 
 pub const Motions = struct {
@@ -223,6 +227,28 @@ pub const Motions = struct {
             };
         };
         motion.live = running(motion, style, time);
+    }
+
+    /// An element of an inline `<svg>` styled at `time` (since 1.64),
+    /// as Chrome 159 runs its transitions: where `changed` - a state
+    /// changed, the cascade holding its styles before -, its
+    /// transitions started from the style it was last styled with to
+    /// `style`, where that transitions; its animations kept up
+    /// (`styled`); its style kept for the next. Whether a transition
+    /// started.
+    pub fn styledInSvg(ms: *Motions, m: Memory, styler: seam.Styler, cascade: *css.Cascade, node: *const Node, element: *css.Element, style: *const css.Style, time: f64, changed: bool) Error!bool {
+        var started = false;
+        if (changed) if (styler.vtable.startTransitions) |start| if (ms.of(node)) |motion| if (motion.style) |was| {
+            if (was != style and (motion.transitions != null or transitions(style))) {
+                started = start(styler.context, cascade, element, was, style);
+            }
+        };
+        try ms.styled(m, node, style, time, element.transitions);
+        if (ms.of(node) == null and !transitions(style)) return started;
+        const motion = try ms.make(m, node);
+        motion.stamp = ms.stamp;
+        motion.style = style;
+        return started;
     }
 };
 

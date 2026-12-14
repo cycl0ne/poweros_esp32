@@ -1067,6 +1067,13 @@ pub fn synthesized(doc: *const Document, width: f32, height: f32) ?vector.Rect {
     return .{ .width = w, .height = h };
 }
 
+/// Whether a root's `width` or `height` leaves the side to the picture:
+/// none, or a percentage of it (`Painter.rootZoom`).
+fn sizedByPicture(text: ?[]const u8) bool {
+    const l = values.length(text orelse return true) orelse return true;
+    return l.percent;
+}
+
 fn sideIn(text: ?[]const u8, axis: values.Axis, width: f32, height: f32) f32 {
     const whole = if (axis == .x) width else height;
     const l = values.length(text orelse return whole) orelse return whole;
@@ -1127,7 +1134,7 @@ pub fn intrinsic(doc: *const Document) Intrinsic {
 
 fn absolute(text: ?[]const u8) ?f32 {
     const l = values.length(text orelse return null) orelse return null;
-    if (l.percent or !(l.value > 0)) return null;
+    if (l.percent or l.ofPage() or !(l.value > 0)) return null;
     return l.value;
 }
 
@@ -1272,6 +1279,12 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         laid_serial: u32 = 0,
         /// How many documents drawn as an `image` this one is inside.
         nesting: u32 = 0,
+        /// What the element whose box is being found (`boundsOf`) is drawn
+        /// through: the size its texts' fonts are drawn at (since 1.20).
+        bounds_space: Matrix = .{},
+        /// What css.library measures the fonts of CSS's units with: the
+        /// picture's own fonts (since 1.20).
+        font_hook: css.FontHook = undefined,
         /// A `text` drawn into a `clipPath`'s coverage: its glyphs filled
         /// by this rule, whatever its paints (since 1.7).
         clipping: ?u32 = null,
@@ -1287,8 +1300,11 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         marked: [max_marker_depth]Marked = undefined,
         marker_depth: u32 = 0,
 
-        fn walk(p: *P, base: Matrix, viewport: [2]f32) void {
+        fn walk(p: *P, unzoomed: Matrix, unzoomed_viewport: [2]f32) void {
             p.prepare();
+            var base = unzoomed;
+            var viewport = unzoomed_viewport;
+            p.rootZoom(&base, &viewport);
             const frames = &p.work.frames;
             const root_default = Style{};
             const root_style = p.styleOf(0, 0, &root_default);
@@ -1307,10 +1323,32 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             p.drawFrom(0);
         }
 
+        /// The root's `zoom` (since 1.20), as Chrome 159 zooms the root
+        /// of an SVG picture: its user units scaled by it across where
+        /// the picture's width is its viewport's - no `viewBox`, its
+        /// `width` a percentage or none -, and so down; its viewport that
+        /// many times smaller there. A root of a `viewBox`, or of a width
+        /// and a height of its own, is drawn the same whatever its zoom:
+        /// fitted into the picture all the same.
+        fn rootZoom(p: *P, base: *Matrix, viewport: *[2]f32) void {
+            const computed = p.table.get(0) orelse return;
+            const z = computed.box.zoom;
+            if (z == 1 or !(z > 0) or !std.math.isFinite(z)) return;
+            if (viewBox(p.doc.get(0, .viewBox)) != null) return;
+            const across: f32 = if (sizedByPicture(p.doc.get(0, .width))) z else 1;
+            const down: f32 = if (sizedByPicture(p.doc.get(0, .height))) z else 1;
+            if (across == 1 and down == 1) return;
+            base.* = base.then(Matrix.scale(across, down));
+            viewport.* = .{ viewport[0] / across, viewport[1] / down };
+        }
+
         /// The styles worked out (`styles.zig`), and the references that
         /// close loops found.
         fn prepare(p: *P) void {
-            p.table = styles.build(p.cb, p.ext, p.doc, &p.work.styling, p.media);
+            p.font_hook = .{ .function = &measureFont, .data = p };
+            var media = p.media;
+            media.font_hook = &p.font_hook;
+            p.table = styles.build(p.cb, p.ext, p.doc, &p.work.styling, media);
             p.findLoops();
         }
 
@@ -1697,8 +1735,8 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const w = (if (p.doc.get(sizer, .width)) |t| values.length(t) else null) orelse full;
             const sizer_h = if (sized_by != none and p.doc.get(sized_by, .height) != null) sized_by else node;
             const h = (if (p.doc.get(sizer_h, .height)) |t| values.length(t) else null) orelse full;
-            const width = w.resolveAt(.x, outer, p.em);
-            const height = h.resolveAt(.y, outer, p.em);
+            const width = p.lengthIn(w, .x, outer, sizer, p.em);
+            const height = p.lengthIn(h, .y, outer, sizer_h, p.em);
             if (!(width > 0) or !(height > 0)) return null;
             var view = View{
                 .rect = .{
@@ -2118,7 +2156,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         }
 
         fn setupOf(p: *P, node: u32, space: Matrix, style: *const Style, viewport: [2]f32) filter_.Setup {
-            return .{ .space = space, .box = p.boundsOf(node, viewport), .viewport = viewport, .colour = style.colour, .font_size = style.font_size };
+            return .{ .space = space, .box = p.boundsOf(node, viewport, space), .viewport = viewport, .colour = style.colour, .font_size = style.font_size };
         }
 
         /// The `filter` element by `id`.
@@ -2284,7 +2322,9 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const drawn_through = if (p.clipping != null) Through{} else p.through(node, &style, matrix, viewport);
             defer for (0..drawn_through.clips) |_| p.vb.PopClip(p.canvas);
             if (drawn_through.hidden) return;
-            const laid = p.layOut(node, top.delta, &style, viewport, .{});
+            // Its box's font measures rounded at the size it is drawn.
+            const drawn_scale = screenScale(matrix);
+            const laid = p.layOut(node, top.delta, &style, viewport, .{}, drawn_scale);
             if (laid.count == 0) return;
             // Its glyphs may overlap, and its spans: its opacity on a layer.
             const layered = p.clipping == null and layerFor(&drawn_through, &style, true);
@@ -2294,7 +2334,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             // A paint of the box's units is of the whole text's box.
             const saved_box = p.paint_box;
             p.paint_box = laid.box;
-            var again = Again{ .node = node, .delta = top.delta, .style = &style, .viewport = viewport, .serial = laid.serial };
+            var again = Again{ .node = node, .delta = top.delta, .style = &style, .viewport = viewport, .serial = laid.serial, .scale = drawn_scale };
             var start: u32 = 0;
             while (start < laid.count) {
                 const run = p.work.clusters[start].run;
@@ -2319,11 +2359,11 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
 
         /// What lays a `text` out again when a paint drew another text - in
         /// a pattern - in the same work.
-        const Again = struct { node: u32, delta: u32, style: *const Style, viewport: [2]f32, serial: u32 };
+        const Again = struct { node: u32, delta: u32, style: *const Style, viewport: [2]f32, serial: u32, scale: f32 };
 
         fn layAgain(p: *P, again: *Again) void {
             if (p.laid_serial == again.serial) return;
-            again.serial = p.layOut(again.node, again.delta, again.style, again.viewport, .{}).serial;
+            again.serial = p.layOut(again.node, again.delta, again.style, again.viewport, .{}, again.scale).serial;
         }
 
         /// A `text` being laid out: how much of the work it has taken, the
@@ -2355,7 +2395,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// where they meet taken off, its characters given their places,
         /// and chunk by chunk - a piece of text at a place of its own -
         /// shaped, spaced, stretched and set on a line or along a path.
-        fn layOut(p: *P, node: u32, delta: u32, style: *const Style, viewport: [2]f32, outer: Matrix) Laid {
+        fn layOut(p: *P, node: u32, delta: u32, style: *const Style, viewport: [2]f32, outer: Matrix, scale: f32) Laid {
             p.laid_serial +%= 1;
             var l = Lay{ .text = node, .delta = delta, .viewport = viewport, .vertical = style.vertical };
             const work = p.work;
@@ -2373,7 +2413,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 p.layChunk(&l, start, end);
                 start = end;
             }
-            return .{ .count = l.cluster_count, .box = p.boxOf(l.cluster_count, outer), .serial = p.laid_serial };
+            return .{ .count = l.cluster_count, .box = p.boxOf(l.cluster_count, outer, scale), .serial = p.laid_serial };
         }
 
         /// A span of the text - the `text`, a `tspan`, `tref`, `textPath`
@@ -2418,7 +2458,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             }
             run.length = null;
             if (p.doc.get(node, .textLength)) |text| if (values.length(text)) |given| {
-                const target = given.resolveAt(.other, l.viewport, style.font_size);
+                const target = p.lengthIn(given, .other, l.viewport, node, style.font_size);
                 if (target >= 0) run.length = target;
             };
             run.stretch_glyphs = if (p.doc.get(node, .lengthAdjust)) |text| std.mem.eql(u8, values.trim(text), "spacingAndGlyphs") else false;
@@ -2556,7 +2596,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             var at = run_index;
             while (true) {
                 const span = &p.work.runs[at];
-                if (span.lists[which].valueAt(span.chars)) |one| return one.resolveAt(axis, l.viewport, span.style.font_size);
+                if (span.lists[which].valueAt(span.chars)) |one| return p.lengthIn(one, axis, l.viewport, span.node, span.style.font_size);
                 if (span.parent == at) return null;
                 at = span.parent;
             }
@@ -2977,7 +3017,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const length = p.vb.PathLength(p.path, &path_matrix);
             var start: f32 = 0;
             if (p.doc.get(path_node, .startOffset)) |text| if (values.length(text)) |given| {
-                start = if (given.percent) length * given.value / 100 else given.resolveAt(.other, l.viewport, work.runs[head.run].style.font_size);
+                start = if (given.percent) length * given.value / 100 else p.lengthIn(given, .other, l.viewport, path_node, work.runs[head.run].style.font_size);
             };
             const backwards = if (p.doc.get(path_node, .side)) |text| std.mem.eql(u8, values.trim(text), "right") else false;
             var total: f32 = 0;
@@ -3036,15 +3076,22 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         }
 
         /// The box of the clusters laid out, through `outer`: each one's
-        /// advance by its font's height, and the lines decorating them.
-        fn boxOf(p: *P, count: u32, outer: Matrix) ?vector.Rect {
+        /// advance by its font's height - its ascent and its descent
+        /// each rounded to whole pixels at the size the text is drawn,
+        /// `scale` pixels a unit, as Blink's `SimpleFontData` rounds them
+        /// for the scaled font an SVG text is drawn in (since 1.20) -, and
+        /// the lines decorating them.
+        fn boxOf(p: *P, count: u32, outer: Matrix, scale: f32) ?vector.Rect {
             const work = p.work;
             var box: ?vector.Rect = null;
+            const s = if (scale > 0 and std.math.isFinite(scale)) scale else 1;
             for (work.clusters[0..count]) |cluster| {
                 if (cluster.hidden) continue;
                 const m = outer.then(cluster.matrix).then(cluster.inner);
                 const width = if (cluster.advance > 0) cluster.advance else 1;
-                const corners = [4]vector.Point{ .{ .x = 0, .y = -cluster.ascent }, .{ .x = width, .y = -cluster.ascent }, .{ .x = width, .y = -cluster.descent }, .{ .x = 0, .y = -cluster.descent } };
+                const ascent = @round(cluster.ascent * s) / s;
+                const descent = -@round(-cluster.descent * s) / s;
+                const corners = [4]vector.Point{ .{ .x = 0, .y = -ascent }, .{ .x = width, .y = -ascent }, .{ .x = width, .y = -descent }, .{ .x = 0, .y = -descent } };
                 for (corners) |corner| box = unite(box, pointBox(m.apply(corner)));
             }
             var start: u32 = 0;
@@ -3621,7 +3668,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
 
         /// The box of a `text`'s glyphs in its units, through `m`.
         fn textBounds(p: *P, node: u32, delta: u32, m: Matrix, style: *const Style, viewport: [2]f32) ?vector.Rect {
-            return p.layOut(node, delta, style, viewport, m).box;
+            return p.layOut(node, delta, style, viewport, m, screenScale(p.bounds_space.then(m))).box;
         }
 
         // --- images -------------------------------------------------------------------
@@ -3831,7 +3878,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             if (style.clip.len != 0) owed += p.clipBy(style.clip, node, space, viewport);
             var m = space.then(p.transformOf(clip, 0, viewport));
             if (p.boxUnits(clip, .clipPathUnits, false)) {
-                const box = p.boundsOf(node, viewport) orelse return owed + p.clipAll();
+                const box = p.boundsOf(node, viewport, space) orelse return owed + p.clipAll();
                 m = m.then(boxMatrix(box));
             }
             var count: u32 = 0;
@@ -3919,7 +3966,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const content_box = p.boxUnits(mask, .maskContentUnits, false);
             var box: vector.Rect = .{};
             if (box_units or content_box) {
-                box = p.boundsOf(node, viewport) orelse return p.clipAll();
+                box = p.boundsOf(node, viewport, space) orelse return p.clipAll();
             }
             // Its region: by default a tenth of the box more each way.
             const region = p.regionOf(mask, box_units, box, viewport);
@@ -3957,7 +4004,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// The box of what `node` draws - its shapes' geometry, not their
         /// strokes - in its own units; null for nothing. The path is
         /// built in for it.
-        fn boundsOf(p: *P, node: u32, viewport: [2]f32) ?vector.Rect {
+        fn boundsOf(p: *P, node: u32, viewport: [2]f32, space: Matrix) ?vector.Rect {
+            const saved_space = p.bounds_space;
+            p.bounds_space = space;
+            defer p.bounds_space = saved_space;
             const style = p.styleChain(node);
             const box = p.boundsIn(node, 0, .{}, &style, viewport, 0) orelse return null;
             if (!(box.width > 0) or !(box.height > 0)) return null;
@@ -4212,7 +4262,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn contextBox(p: *P, context: *const Context) ?vector.Rect {
             const saved = p.ownPath() orelse return null;
             defer p.pathBack(saved);
-            return p.boundsOf(context.node, context.viewport);
+            return p.boundsOf(context.node, context.viewport, context.matrix);
         }
 
         /// A `pattern`: its tile drawn aside, as many pixels as it covers
@@ -4494,7 +4544,8 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         /// width `stroke` around it for `stroke-box` and `border-box`.
         fn referenceBox(p: *P, node: u32, kind: css.TransformBox, stroke: f32, viewport: [2]f32) vector.Rect {
             if (kind == .view_box) return .{ .x = 0, .y = 0, .width = viewport[0], .height = viewport[1] };
-            var r = p.boundsOf(node, viewport) orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
+            // Drawn through the frame it is in, its own transform aside.
+            var r = p.boundsOf(node, viewport, p.work.frames[p.depth].matrix) orelse return .{ .x = 0, .y = 0, .width = 0, .height = 0 };
             if (kind == .stroke_box or kind == .border_box) {
                 const half = stroke / 2;
                 r = .{ .x = r.x - half, .y = r.y - half, .width = r.width + 2 * half, .height = r.height + 2 * half };
@@ -4550,7 +4601,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn optionalLength(p: *P, node: u32, name: Name, axis: values.Axis, viewport: [2]f32) ?f32 {
             const text = p.doc.get(node, name) orelse return null;
             const length = values.length(text) orelse return null;
-            const resolved = length.resolveAt(axis, viewport, p.em);
+            const resolved = p.lengthIn(length, axis, viewport, node, p.em);
             if (name == .rx or name == .ry) {
                 if (!(resolved >= 0)) return null;
             }
@@ -4560,7 +4611,114 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn lengthOr(p: *P, node: u32, name: Name, axis: values.Axis, viewport: [2]f32, default: Length) f32 {
             const text = p.doc.get(node, name);
             const l = (if (text) |t| values.length(t) else null) orelse default;
-            return l.resolveAt(axis, viewport, p.em);
+            return p.lengthIn(l, axis, viewport, node, p.em);
+        }
+
+        /// A length of an attribute of `node`'s, in units: one in a unit
+        /// of CSS's of a font's measures, of the root's or of the page's
+        /// as Chrome has it (since 1.20) - of the element's computed font,
+        /// of the root's, of the picture's size -, another of the font
+        /// `font_size` and `viewport`.
+        fn lengthIn(p: *P, l: Length, axis: values.Axis, viewport: [2]f32, node: u32, font_size: f32) f32 {
+            if (l.unit == .none or l.unit == .em) return l.resolveAt(axis, viewport, font_size);
+            return p.unitLength(l, node);
+        }
+
+        /// The same of a length in a `Unit`: kept out of its callers,
+        /// whose frames the style it measures a font with would add to.
+        noinline fn unitLength(p: *P, l: Length, node: u32) f32 {
+            var units = values.Units.fallback(16, .{ p.media.width, p.media.height });
+            const root: ?*const css.Font = if (p.table.get(0)) |r| r.font else null;
+            const own: ?*const css.Font = if (node != none) if (p.table.get(node)) |s| s.font else root else root;
+            switch (l.unit) {
+                .ex, .ch, .cap, .ic, .lh => units.font = p.fontUnits(own),
+                // The root's font's size, its face not asked.
+                .rem => units.root_size = if (root) |r| r.size else 16,
+                .rex, .rch, .rcap, .ric, .rlh => units.root = p.fontUnits(root),
+                else => {},
+            }
+            return l.amount * units.of(l.unit);
+        }
+
+        /// A font's `ex`, `ch`, `cap`, `ic` and `lh`, in units: as its
+        /// face has them, else CSS's fallbacks; a font of 16's for none.
+        /// A line height of `normal` is the face's ascent, descent and
+        /// gap, each rounded to a whole pixel, as Chrome 159 sets `lh`
+        /// (43 of Noto Sans at 32); 1.2 times its size without a face.
+        fn fontUnits(p: *P, given: ?*const css.Font) [5]f32 {
+            const font = given orelse return values.Units.measures(16);
+            var u = values.Units.measures(font.size);
+            u[4] = switch (font.line_height.kind) {
+                .normal => p.normalLineOf(font) orelse font.size * 1.2,
+                .number => font.size * font.line_height.value,
+                .length => font.line_height.value,
+            };
+            const got = p.measuresOf(font, font.size) orelse return u;
+            for ([_]f32{ got.x_height, got.zero_advance, got.cap_height, got.ideograph_advance }, 0..) |v, i| {
+                if (v > 0) u[i] = v;
+            }
+            return u;
+        }
+
+        /// A font's measures at `size` as the picture's face for it has
+        /// them - the first of its list there is -, zero for what it
+        /// cannot say: its x-height and cap height of its `OS/2` table,
+        /// the advances of `0` and of `水` where it has a glyph for them.
+        /// Null with no face.
+        fn measuresOf(p: *P, font: *const css.Font, size: f32) ?css.FontMetrics {
+            var style = Style{};
+            fontInto(&style, font);
+            style.font_size = size;
+            var want = wantOf(&style);
+            const face = p.faceFor(style.font_family, &want);
+            if (face == no_face) return null;
+            const m = &p.work.faces[face].metrics;
+            const scale = size / @as(f32, @floatFromInt(m.units_per_em));
+            var got = css.FontMetrics{};
+            if (m.x_height > 0) got.x_height = @as(f32, @floatFromInt(m.x_height)) * scale;
+            if (m.cap_height > 0) got.cap_height = @as(f32, @floatFromInt(m.cap_height)) * scale;
+            if (p.hasGlyph(face, '0')) got.zero_advance = p.advanceOf(face, '0') * scale;
+            if (p.hasGlyph(face, 0x6C34)) got.ideograph_advance = p.advanceOf(face, 0x6C34) * scale;
+            return got;
+        }
+
+        /// `line-height: normal` of a font, in units: its face's
+        /// ascent, descent and line gap each rounded; null with no face.
+        fn normalLineOf(p: *P, font: *const css.Font) ?f32 {
+            var style = Style{};
+            fontInto(&style, font);
+            var want = wantOf(&style);
+            const face = p.faceFor(style.font_family, &want);
+            if (face == no_face) return null;
+            const m = &p.work.faces[face].metrics;
+            const scale = font.size / @as(f32, @floatFromInt(m.units_per_em));
+            const ascent = @round(@as(f32, @floatFromInt(m.ascender)) * scale);
+            const descent = @round(-@as(f32, @floatFromInt(m.descender)) * scale);
+            const gap = @round(@as(f32, @floatFromInt(@max(m.line_gap, 0))) * scale);
+            return ascent + descent + gap;
+        }
+
+        /// A character's advance in `face`, in its units; 0 for one not
+        /// shaped to one glyph.
+        fn advanceOf(p: *P, face: u8, code: u21) f32 {
+            var bytes: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(code, &bytes) catch return 0;
+            var glyphs: [4]tts.ShapedGlyph = undefined;
+            var shaped = tts.ShapedRun{ .glyphs = &glyphs, .room = glyphs.len };
+            if (p.ext.ShapeText(p.work.faces[face].opened.?.outline, bytes[0..n], tts.TTS_LEFT_TO_RIGHT, 0, null, &shaped) != tts.TTS_OK or shaped.count != 1) return 0;
+            return @floatFromInt(glyphs[0].advance);
+        }
+
+        /// css.library's `FontHook`: a font's measures for `ex`, `ch`,
+        /// `cap` and `ic` in its properties, the same as in attributes.
+        fn measureFont(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
+            const p: *P = @ptrCast(@alignCast(hook.data orelse return false));
+            const got = p.measuresOf(font, size) orelse return false;
+            metrics.x_height = got.x_height;
+            metrics.cap_height = got.cap_height;
+            metrics.zero_advance = got.zero_advance;
+            metrics.ideograph_advance = got.ideograph_advance;
+            return true;
         }
     };
 }
@@ -4621,15 +4779,7 @@ fn styleFrom(s: *Style, c: *const css.Style, parent: *const Style) void {
         else => false,
     };
     s.linear_gradients = painting.color_interpolation == .linearrgb;
-    // The font.
-    s.font_family = font.families[0..font.family_count];
-    s.font_size = font.size;
-    s.weight = @intFromFloat(@round(std.math.clamp(font.weight, 1, 1000)));
-    s.italic = font.style.kind != .normal;
-    s.oblique = font.style.kind == .oblique;
-    s.stretch = @intFromFloat(@round(std.math.clamp(font.width * 10, 0, 65535)));
-    s.variations = if (font.variations) |list| list[0..font.variation_count] else &.{};
-    s.optical = font.optical_sizing == .auto;
+    fontInto(s, font);
     s.kerning = font.kerning != .none;
     s.small_caps = font.variant_caps == .small_caps;
     // The text.
@@ -4724,6 +4874,18 @@ fn paintFrom(paint: *const css.Paint, current: Colour, parent: values.Paint) val
 
 /// A computed length: pixels, a percentage - of the viewport, as the
 /// property says - or both; a calculation of more is its pixels.
+/// A style's font of the one css.library computed.
+fn fontInto(s: *Style, font: *const css.Font) void {
+    s.font_family = font.families[0..font.family_count];
+    s.font_size = font.size;
+    s.weight = @intFromFloat(@round(std.math.clamp(font.weight, 1, 1000)));
+    s.italic = font.style.kind != .normal;
+    s.oblique = font.style.kind == .oblique;
+    s.stretch = @intFromFloat(@round(std.math.clamp(font.width * 10, 0, 65535)));
+    s.variations = if (font.variations) |list| list[0..font.variation_count] else &.{};
+    s.optical = font.optical_sizing == .auto;
+}
+
 fn lengthFrom(lp: css.LengthPercentage) Length {
     return switch (lp.kind) {
         .length, .expression => .{ .value = lp.px },
@@ -4860,6 +5022,14 @@ fn radiusOf(kind: css.ShapeRadius, value: css.LengthPercentage, basis: f32, side
             break :blk @sqrt(a * a + b * b);
         },
     };
+}
+
+/// How many pixels a unit is through `m`, as Blink's
+/// `CalculateScreenFontSizeScalingFactor` has it for the font a text is
+/// drawn in: the root of the mean of the squares of its two axes'
+/// scales (since 1.20).
+fn screenScale(m: Matrix) f32 {
+    return @sqrt((m.a * m.a + m.b * m.b + m.c * m.c + m.d * m.d) / 2);
 }
 
 fn isIdentity(m: Matrix) bool {

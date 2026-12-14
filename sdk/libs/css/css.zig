@@ -182,7 +182,8 @@ pub const FontMetrics = extern struct {
 /// font, and its size in pixels. True when `metrics` was filled. For
 /// `font-size: math` (since 1.26) it is called for the parent's font, at
 /// the parent's size, before the element's own size is known - at the
-/// root for the initial font (`serif`) at `medium` -, and only
+/// root for the initial font (`-webkit-standard`, a `serif`) at
+/// `medium` -, and only
 /// `script_scale_down` and `script_script_scale_down` are read of it:
 /// those of the first font of the list that is there, as Blink takes
 /// them of the parent's primary font.
@@ -578,6 +579,10 @@ pub const Size = extern struct {
 
 pub const DisplayOutside = enum(u8) { block, @"inline", run_in };
 pub const DisplayInside = enum(u8) { flow, flow_root, table, flex, grid, ruby, math };
+/// A box's internal role. Of ruby's, css.library reads `ruby-text`
+/// alone since 1.35, as Chrome 159 does: `ruby_base`,
+/// `ruby_base_container` and `ruby_text_container` are no value of a
+/// sheet's, kept for the layouts that give the roles themselves.
 pub const DisplayInternal = enum(u8) {
     none,
     table_row_group,
@@ -621,7 +626,9 @@ pub const Generic = enum(u8) {
 };
 
 pub const Family = extern struct {
-    /// The family's name; for a generic family its keyword.
+    /// The family's name; for a generic family its keyword. CSS's
+    /// initial `font-family`, Chrome's standard family, is named
+    /// `-webkit-standard`, its `generic` `serif` (css.library 1.35).
     name: [*:0]const u8,
     generic: Generic = .none,
 };

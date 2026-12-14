@@ -1480,6 +1480,32 @@ pub fn drawBar(item: *const Item, bar_x: i32, bar_y: i32, context: anytype, comp
     }
 }
 
+/// A vertical thumb of a bar 15 wide, 9 across from (`x`, `y`) and
+/// `length` long, its ends rounded as `drawBar` rounds them (since 1.64:
+/// a media list's bar).
+pub fn thumbRows(x: i32, y: i32, length: i32, colour: u32, context: anytype, comptime fill: fn (@TypeOf(context), i32, i32, i32, i32, u32) void) void {
+    const Thumb = struct {
+        x: i32,
+        y: i32,
+        fn put(t: @This(), ctx: @TypeOf(context), a0: i32, c0: i32, a1: i32, c1: i32, col: u32) void {
+            fill(ctx, t.x + c0, t.y + a0, t.x + c1, t.y + a1, col);
+        }
+    };
+    const t = Thumb{ .x = x, .y = y };
+    if (length < 10) {
+        t.put(context, 0, 0, length, 9, colour);
+        return;
+    }
+    const e = &ends_v;
+    const rows: i32 = @intCast(e.rows);
+    t.put(context, rows, 0, length - rows, 9, colour);
+    for (0..e.rows) |r| {
+        const ri: i32 = @intCast(r);
+        putRow(t, context, ri, &e.first[r], e.across, colour);
+        putRow(t, context, length - 1 - ri, &e.last[r], e.across, colour);
+    }
+}
+
 /// One row of a thumb's end across it, from `table`'s shares, each run
 /// of one share as one rectangle.
 fn putRow(t: anytype, context: anytype, a: i32, row: *const [9]u8, across: usize, colour: u32) void {
@@ -6490,53 +6516,138 @@ pub const Painter = struct {
         try p.add(.{ .kind = .effect, .box = box, .x = l * seam.unit, .y = t * seam.unit, .width = (rr - l) * seam.unit, .height = (b - t) * seam.unit, .effect = index, .ink = true });
     }
 
-    /// The overflow menu open over a media element's controls: its
-    /// Captions row, or the list of captions to choose from. The row with
-    /// the focus marked, as Chrome 159 marks it (since 1.62): the menu's
-    /// first as it opens, the list's the one the pointer was last over -
-    /// its header as it opens (`Player.menu_row`).
+    /// The overflow menu open over a media element's controls, or a list
+    /// it opened, as Chrome 159 draws them (since 1.64): on a ground with
+    /// Chrome's shadow, cut to it where it scrolls - its scroll bar at its
+    /// right -; the row with the focus marked (`Player.menu_row`). The
+    /// menu's rows an icon 24 square and their names, the Captions row
+    /// the track shown under its own; a list's header a back arrow and
+    /// "Options", the Caption settings row a gear, its name and an arrow
+    /// out of a box over a line, the items their names and the one chosen
+    /// a check.
     fn mediaMenu(p: *Painter, box: *const Box, player: *const media_mod.Player, ox: f32, oy: f32, wp: f32, hp: f32, dark: bool) Error!void {
-        const main = player.menu == .main;
-        const count = media_mod.captionCount(player);
-        const rows: u32 = if (main) 1 else 2 + count;
-        const row_height = if (main) controls.captions_row_height else controls.list_row_height;
-        const menu = controls.menuIn(wp, hp, rows, row_height);
+        const open = media_mod.openOf(player, wp, hp) orelse return;
+        const m = open.menu;
+        const rows = open.rows;
         const ground: u32 = if (dark) 0xFF3B3B3B else 0xFFFFFFFF;
         const text: u32 = if (dark) 0xDEFFFFFF else 0xDE000000;
         const quiet: u32 = if (dark) 0x8AFFFFFF else 0x8A000000;
-        const mx = ox + menu.x;
-        const my = oy + menu.y;
-        try p.mediaRound(box, mx, my, menu.width, menu.height, 2, ground);
-        const marked: u32 = if (main) 0 else @min(player.menu_row, rows - 1);
-        try p.mediaRound(box, mx, my + @as(f32, @floatFromInt(marked)) * row_height, menu.width, row_height, 0, if (dark) 0xFF545454 else 0xFFE0E0E0);
+        const ink: u32 = if (dark) 0xFFFFFFFF else 0xFF000000;
+        const divider: u32 = if (dark) 0x1FFFFFFF else 0x1F000000;
+        const mx = ox + m.x;
+        const my = oy + m.y;
+        // `box-shadow: rgba(0, 0, 0, 0.4) 0 1px 9px`.
+        try p.mediaShadow(box, mx, my, m.width, m.height, 2, 0, 1, 9, 0x66000000);
+        try p.mediaRound(box, mx, my, m.width, m.height, 2, ground);
+        const scrolls = m.scrolls();
+        if (scrolls) try p.pushClip(box, .{ .x = seam.fromPx(mx), .y = seam.fromPx(my), .width = seam.fromPx(m.width), .height = seam.fromPx(m.height) });
         const face = try p.layout.face(&controls.menu_font);
         const px_unit: f32 = @floatFromInt(seam.unit);
         const asc = @as(f32, @floatFromInt(face.metrics.ascent)) / px_unit;
         const desc = @as(f32, @floatFromInt(face.metrics.descent)) / px_unit;
         const line_height = @as(f32, @floatFromInt(face.metrics.normalLineHeight())) / px_unit;
-        if (main) {
-            // The captions icon, its name, and the track shown under it.
-            try p.mediaIcon(box, controls.icons.closed_caption, mx + 16, my + (row_height - 24) / 2, 24, text);
-            const top_line = my + 8 + (line_height - (asc + desc)) / 2 + asc;
-            try p.mediaText(box, face, "Captions", mx + 56, top_line, menu.width - 72, text);
-            const shown = if (player.captions) |n| trackLabel(player, n) else "Off";
-            try p.mediaText(box, face, shown, mx + 56, top_line + line_height, menu.width - 72, quiet);
-            return;
-        }
-        var row: u32 = 0;
-        while (row < rows) : (row += 1) {
-            const ry = my + @as(f32, @floatFromInt(row)) * row_height;
-            const base = ry + (row_height - (asc + desc)) / 2 + asc;
-            if (row == 0) {
-                try p.mediaIcon(box, controls.icons.arrow_back, mx + 20, ry + (row_height - 18) / 2, 18, text);
-                try p.mediaText(box, face, "Captions", mx + 58, base, menu.width - 74, text);
-                continue;
+        const rw = m.rowsWidth();
+        var i: u32 = 0;
+        while (i < rows.count) : (i += 1) {
+            const rh = rows.height(i);
+            const from = rows.top(i) - m.scroll;
+            if (from + rh <= 0 or from >= m.height) continue;
+            const ry = my + from;
+            if (i == player.menu_row) try p.mediaRound(box, mx, ry, rw, rh, 0, if (dark) 0xFF545454 else 0xFFE0E0E0);
+            const base = ry + (rh - (asc + desc)) / 2 + asc;
+            switch (player.menu) {
+                .closed => {},
+                .main => {
+                    const row = rows.main[i];
+                    const icon: []const u8 = switch (row) {
+                        .play => if (player.paused) controls.icons.play else controls.icons.pause,
+                        .fullscreen => controls.icons.fullscreen,
+                        .mute => if (player.muted) controls.icons.volume_off else controls.icons.volume_up,
+                        .captions => controls.icons.closed_caption,
+                        .speed => controls.icons.playback_speed,
+                        .picture => controls.icons.picture_in_picture,
+                    };
+                    try p.mediaIcon(box, icon, mx + 16, ry + (rh - 24) / 2, 24, ink);
+                    const name: []const u8 = switch (row) {
+                        .play => if (player.paused) "Play" else "Pause",
+                        .fullscreen => "Fullscreen",
+                        .mute => if (player.muted) "Unmute" else "Mute",
+                        .captions => "Captions",
+                        .speed => "Playback speed",
+                        .picture => "Picture in picture",
+                    };
+                    if (row == .captions) {
+                        // Its name and the track shown, two lines in the
+                        // middle of the row.
+                        const top_line = ry + (rh - 2 * line_height) / 2 + (line_height - (asc + desc)) / 2 + asc;
+                        try p.mediaText(box, face, name, mx + 56, top_line, rw - 72, text);
+                        const shown = if (player.captions) |n| trackLabel(player, n) else "Off";
+                        try p.mediaText(box, face, shown, mx + 56, top_line + line_height, rw - 72, quiet);
+                    } else try p.mediaText(box, face, name, mx + 56, base, rw - 72, text);
+                },
+                .captions, .speed => {
+                    const inner = if (player.menu == .captions and i == 1) rh - 1 else rh;
+                    const icon_y = ry + (inner - 18) / 2;
+                    if (i == 0) {
+                        try p.mediaIcon(box, controls.icons.arrow_back, mx + 20, icon_y, 18, ink);
+                        try p.mediaText(box, face, "Options", mx + 58, base, rw - 74, text);
+                        continue;
+                    }
+                    if (player.menu == .captions and i == 1) {
+                        try p.mediaIcon(box, controls.icons.settings, mx + 20, icon_y, 18, ink);
+                        try p.mediaText(box, face, "Caption settings", mx + 58, ry + (inner - (asc + desc)) / 2 + asc, rw - 74 - 18, text);
+                        try p.mediaIcon(box, controls.icons.open_in_new, mx + rw - 16 - 18, icon_y, 18, ink);
+                        try p.mediaRound(box, mx, ry + inner, rw, 1, 0, divider);
+                        continue;
+                    }
+                    const label: []const u8 = if (player.menu == .speed) controls.speed_names[i - 1] else if (i == 2) "Off" else trackLabel(player, i - 3);
+                    try p.mediaText(box, face, label, mx + 58, base, rw - 58 - 16 - 48, text);
+                    const chosen = if (player.menu == .speed) controls.speeds[i - 1] == player.rate else if (i == 2) player.captions == null else player.captions == i - 3;
+                    // The check, 18 square 15 in from the row's right
+                    // padding: Chrome's checkbox's margins.
+                    if (chosen) try p.mediaIcon(box, controls.icons.check, mx + rw - 16 - 15 - 18, icon_y, 18, 0xFF4285F4);
+                },
             }
-            const label = if (row == 1) "Off" else trackLabel(player, row - 2);
-            try p.mediaText(box, face, label, mx + 58, base, 78, text);
-            const chosen = if (row == 1) player.captions == null else player.captions == row - 2;
-            if (chosen) try p.mediaIcon(box, controls.icons.check, mx + menu.width - 16 - 18, ry + (row_height - 18) / 2, 18, 0xFF1A73E8);
         }
+        if (scrolls) {
+            try p.popClip(box);
+            try p.menuBar(box, m, mx, my, dark);
+        }
+    }
+
+    /// A scroll bar drawn by `drawArrow` and `thumbRows` into the list.
+    const MenuFill = struct {
+        p: *Painter,
+        box: *const Box,
+        failed: bool = false,
+
+        fn fill(f: *MenuFill, x0: i32, y0: i32, x1: i32, y1: i32, colour: u32) void {
+            if (x1 <= x0 or y1 <= y0) return;
+            f.p.add(.{ .kind = .rect, .box = f.box, .x = x0 * seam.unit, .y = y0 * seam.unit, .width = (x1 - x0) * seam.unit, .height = (y1 - y0) * seam.unit, .colour = colour }) catch {
+                f.failed = true;
+            };
+        }
+    };
+
+    /// A list's scroll bar, as Chrome draws a box's own (since 1.64): 15
+    /// wide at its right, its track, its two arrows and its thumb in the
+    /// scheme's colours.
+    fn menuBar(p: *Painter, box: *const Box, m: controls.Menu, mx: f32, my: f32, dark: bool) Error!void {
+        const track: u32 = if (dark) bar_dark_track else bar_light_track;
+        const thumb: u32 = if (dark) bar_dark_thumb else bar_light_thumb;
+        const x: i32 = @intFromFloat(@round(mx + m.rowsWidth()));
+        const y: i32 = @intFromFloat(@round(my));
+        const long: i32 = @intFromFloat(@round(m.height));
+        const thick: i32 = @intFromFloat(controls.menu_bar);
+        var f = MenuFill{ .p = p, .box = box };
+        MenuFill.fill(&f, x, y, x + thick, y + long, track);
+        const button: i32 = if (long < 36) @divTrunc(long, 2) else 18;
+        drawArrow(x, y, thick, button, sdk_html.HTMLHP_ARROW_UP, false, thumb, &f, MenuFill.fill);
+        drawArrow(x, y + long - button, thick, button, sdk_html.HTMLHP_ARROW_DOWN, false, thumb, &f, MenuFill.fill);
+        const at = controls.menuThumb(m);
+        const length: i32 = @intFromFloat(at[1]);
+        if (length > 0) thumbRows(x + 3, y + @as(i32, @intFromFloat(at[0])), length, thumb, &f, MenuFill.fill);
+        if (f.failed) return error.OutOfMemory;
     }
 
     /// A filled rectangle with round corners, in the page's pixels.

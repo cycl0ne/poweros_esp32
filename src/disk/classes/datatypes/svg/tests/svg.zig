@@ -48,6 +48,7 @@ test {
     _ = foreign;
     _ = document;
     _ = drawing;
+    _ = @import("zoom_text.zig");
 }
 
 /// Memory lent to exec, for the canvases and their layers, and the
@@ -56,7 +57,7 @@ var lent: [4 * 1024 * 1024]u8 align(16) = undefined;
 
 /// vector.library and css.library made and opened - css.library with
 /// utility.library, which it sorts with - and a path.
-const Rig = struct {
+pub const Rig = struct {
     region: *exec.MemHeader,
     library: *exec.Library,
     vb: *VectorBase,
@@ -65,7 +66,7 @@ const Rig = struct {
     utility_library: *exec.Library,
     cb: *CSSBase,
 
-    fn open() !Rig {
+    pub fn open() !Rig {
         try kexec.setUp();
         const sys = kexec.SysBase.iface();
         const region = sys.AddMemList(lent.len, exec.MEMF_ANY, 0, &lent, "lent").?;
@@ -86,7 +87,7 @@ const Rig = struct {
         };
     }
 
-    fn close(rig: Rig) !void {
+    pub fn close(rig: Rig) !void {
         const sys = kexec.SysBase.iface();
         rig.vb.DisposePath(rig.path);
         sys.CloseLibrary(rig.vb.lib());
@@ -102,12 +103,12 @@ const Rig = struct {
 
     /// `text` drawn `width` by `height` onto `pens`, cleared first, with
     /// no fonts and no pictures.
-    fn draw(rig: Rig, text: []const u8, width: u32, height: u32, pens: []Pen) !void {
+    pub fn draw(rig: Rig, text: []const u8, width: u32, height: u32, pens: []Pen) !void {
         var without = drawing.Without{};
         try rig.drawWith(&without, text, width, height, pens);
     }
 
-    fn drawWith(rig: Rig, ext: anytype, text: []const u8, width: u32, height: u32, pens: []Pen) !void {
+    pub fn drawWith(rig: Rig, ext: anytype, text: []const u8, width: u32, height: u32, pens: []Pen) !void {
         try rig.drawFor(ext, text, width, height, pens, false);
     }
 
@@ -745,7 +746,7 @@ test "foreign: which html.library draws a foreignObject's content, a task's page
 /// utility.library, which truetype's init opens; truetype's test font
 /// as "sans.font" - every other family missing - and a picture's bytes
 /// taken as its pens, two by two, A, R, G, B.
-const Sources = struct {
+pub const Sources = struct {
     library: *exec.Library,
     tb: *TrueTypeBase,
     shaping_library: *exec.Library = undefined,
@@ -782,7 +783,7 @@ const Sources = struct {
     svg_copy: [512]u8 = undefined,
     picture_pens: [4]Pen = undefined,
 
-    fn open(s: *Sources) !void {
+    pub fn open(s: *Sources) !void {
         const sys = kexec.SysBase.iface();
         s.unicode_base = try host.unicode.makeForTests();
         const utility_made = kexec.InitResident(kexec.SysBase, &host.utility.utility_library_tag, null) orelse return error.NoUtility;
@@ -797,7 +798,7 @@ const Sources = struct {
         s.face = .{ .outline = s.tb.OpenOutline(&s.font.bytes, s.font.len, null) orelse return error.NotRead, .style = sdk.graphics.FS_NORMAL };
     }
 
-    fn close(s: *Sources) void {
+    pub fn close(s: *Sources) void {
         const sys = kexec.SysBase.iface();
         s.tb.CloseOutline(s.face.outline);
         sys.CloseLibrary(s.sb.lib());

@@ -4,11 +4,18 @@
 //!
 //! **The boxes** (`form`, CSS Ruby 1's 2): a ruby container's children -
 //! an inline `ruby`'s or a `block ruby`'s - are put in pairs once the
-//! builder leaves it. A run of bases - each an `rb`, or a run of other
-//! content, an anonymous base; an `rbc` is looked through - and the
-//! annotations after them - a run of `rt`s, or an `rtc` - make a
-//! segment, and in each segment the annotations of each level pair with
-//! the bases in order; an `rtc` with no `rt` in it spans them all. White
+//! builder leaves it, by their display roles. Since 1.64 the sheets give
+//! `ruby-text` alone, as Chrome 159's own does (`ruby > rt`) and as it
+//! reads a page's (css.library 1.35): an `rb`, an `rbc` and an `rtc` are
+//! inline content - a run of `rb`s one base an `rt` after it spans, an
+//! `rtc`'s `rt`s text of the ruby's size -, and the roles of bases and
+//! of their and the annotations' containers below no display a sheet
+//! gives. A run of bases - each of the role, or a run of other
+//! content, an anonymous base; a base container is looked through - and
+//! the annotations after them - a run of `rt`s, or an annotation
+//! container - make a segment, and in each segment the annotations of
+//! each level pair with the bases in order; a container with no `rt` in
+//! it spans them all. White
 //! space at the ends of the ruby, of its bases and of its annotations,
 //! and between annotations, goes; white space between segments and
 //! between bases stays between the pairs. Each base that has an
@@ -30,8 +37,11 @@
 //! take no room along the line and no place in its text. No line breaks
 //! inside a column (`fit`); one may between columns, where the ruby
 //! wraps, though its `rb`s do not (`line.zig`'s `wrapsBetween`), and a
-//! ruby's text keeps no line feed - nor, since 1.39, a `<br>`, as Gecko
-//! has it (`suppressBreaks`). Where an
+//! ruby's text keeps no line feed - and a `<br>` in it is a space, as
+//! Blink makes one (since 1.64; nothing from 1.39) (`suppressBreaks`).
+//! For the least width of a block, as Chrome 159 measures it, no line
+//! breaks before a ruby right after text, nor after one without an
+//! annotation before text (`gluedForLeast`, since 1.64). Where an
 //! annotation is wider than its base, the column takes its width: the
 //! room left is shared out as the base's `ruby-align` says (`shares`) -
 //! at the ends, and between its
@@ -62,7 +72,9 @@
 //! goes right of its base, or left for `under`, as long as the column
 //! its `ruby-align` and overhang make, and the line widens for it; its
 //! text, of the ruby's writing mode, is set down its own column as any
-//! (C2).
+//! (C2). Since 1.64 the annotations of a column's line share rows as
+//! across (`line.zig`'s `annotationRows`), each as wide as its font's
+//! line split about its central baseline (`toContentArea`).
 //!
 //! **`inter-character`** (since 1.39, CSS Ruby 1's 3.2) in a horizontal
 //! ruby: the annotation is an inline block of its own (`makeInter`,
@@ -78,7 +90,7 @@
 //! first line's style (`offFirstLine`).
 //!
 //! No forced break is left inside a column to cut it: a ruby's line
-//! feeds and `<br>`s are suppressed.
+//! feeds are suppressed, its `<br>`s made spaces.
 //!
 //! Not yet: `ruby-merge` and `ruby-overhang` (the plan's row 17 left
 //! them out).
@@ -95,6 +107,7 @@ const box_mod = @import("box.zig");
 const flow = @import("flow.zig");
 const line = @import("line.zig");
 const emphasis = @import("emphasis.zig");
+const frame_mod = @import("frame.zig");
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
 
 const Box = box_mod.Box;
@@ -522,12 +535,13 @@ fn suppressBreaks(pool: *Pool, box: *Box) Error!void {
             },
             .@"inline" => try suppressBreaks(pool, kid),
             .inline_block => if (kid.flags.ruby_annotation) try suppressBreaks(pool, kid),
-            // A `<br>`: nothing, as Gecko suppresses it - no column cut
-            // by a forced break in its base, as no annotation by one
-            // (since 1.39).
+            // A `<br>`: a space, as Blink makes one in a ruby
+            // (`InlineItemsBuilder`'s `anon-gen-unbreak`, since 1.64;
+            // nothing from 1.39, as Gecko has it) - no column cut by a
+            // forced break in its base, as no annotation by one.
             .line_break => {
                 kid.kind = .text;
-                kid.text = "";
+                kid.text = " ";
                 kid.text_from = 0;
             },
             else => {},
@@ -850,9 +864,14 @@ pub fn reach(ls: *const box_mod.Lines, index: u32, over: bool, rightward: bool) 
         if (!b.flags.ruby_annotation or b.style.text.visibility == .collapse) continue;
         if ((b.style.text.ruby_position == .under) == over) continue;
         if (!encloses(b.parent, text_box)) continue;
+        // Past its em boxes, as the annotations stacked past it go (not
+        // what it grew to its content area by: `Box.grown`, 1.64) - down
+        // a column, what it grew by up its frame on its block-start side.
+        const mode = b.style.text.writing_mode;
+        const start_right = mode == .vertical_rl or mode == .sideways_rl;
         const e = if (across)
-            ln.top + (if (over) g.y - b.margin[box_mod.top] else g.y + g.height + b.margin[box_mod.bottom])
-        else if (rightward) g.x + g.width + b.margin[right] else g.x - b.margin[left];
+            ln.top + (if (over) g.y - b.margin[box_mod.top] + b.grown[0] else g.y + g.height + b.margin[box_mod.bottom] - b.grown[1])
+        else if (rightward) g.x + g.width + b.margin[right] - b.grown[if (start_right) 0 else 1] else g.x - b.margin[left] + b.grown[if (start_right) 1 else 0];
         const farther = if (across) over else !rightward;
         edge = if (edge) |was| (if (farther) @min(was, e) else @max(was, e)) else e;
     }
@@ -1023,6 +1042,54 @@ pub fn fit(text: []const u8, items: []Item, units: []line.Unit, least: []const i
         units[j].width = column.padding[end_side];
         units[j].least = units[j].width;
     }
+}
+
+/// Whether the break before unit `at` is none for the least width of
+/// the block, as Chrome 159 measures it (since 1.64): none before a ruby
+/// right after text - not after its space -, nor after a ruby without
+/// an annotation before text or another ruby. It lays the line out
+/// broken there all the same.
+pub fn gluedForLeast(text: []const u8, items: []const Item, units: []const line.Unit, at: usize) bool {
+    // The edges at the break: closes before it, opens from it.
+    var opens_ruby = false;
+    var k = at;
+    while (k < units.len and units[k].edge) : (k += 1) {
+        const it = items[units[k].item];
+        if (it.kind != .open) break;
+        if (isContainer(it.box)) opens_ruby = true;
+    }
+    const after_text = k < units.len and items[units[k].item].kind == .text;
+    var j = at;
+    while (j > 0) {
+        j -= 1;
+        const u = units[j];
+        const it = items[u.item];
+        switch (it.kind) {
+            .open => continue,
+            .close => {
+                if (it.box.flags.ruby_column) return false;
+                if (isContainer(it.box)) return !annotated(it.box) and (after_text or opens_ruby);
+                continue;
+            },
+            .text => {
+                if (!opens_ruby or u.end == u.start) return false;
+                const last = text[u.end - 1];
+                return last != ' ' and last != '\t' and last != '\n';
+            },
+            else => return false,
+        }
+    }
+    return false;
+}
+
+/// Whether a ruby container has an annotation of its own.
+fn annotated(ruby: *const Box) bool {
+    var at = ruby.first;
+    while (at) |b| : (at = b.next) {
+        if (b.flags.ruby_annotation) return true;
+        if (b.flags.ruby_column and annotated(b)) return true;
+    }
+    return false;
 }
 
 /// The width of the text beside the unit `at`, before it (`step` -1) or
@@ -1234,7 +1301,7 @@ pub fn place(l: *Layout, out: *box_mod.Lines) Error!void {
             const b = out.items[f.item].box;
             if (!b.flags.ruby_annotation) continue;
             setApart(out.items, frags, f);
-            try toContentArea(l, b, f, out.frame.vertical());
+            try toContentArea(l, b, f);
             if (f.width <= b.width) continue;
             b.width = f.width;
             if (b.lines) |lines| try alignContent(l, b, lines);
@@ -1248,28 +1315,37 @@ pub fn place(l: *Layout, out: *box_mod.Lines) Error!void {
 /// boxes (`line.heightOf`), it grows up past its first line's baseline
 /// and down past its last's as far as its font reaches past them, what
 /// it holds staying where it was. Laid out, and placed on its line, as
-/// high as before. Across alone (`column` for a line down a column), and
-/// one of text alone. Since 1.63.
-fn toContentArea(l: *Layout, b: *Box, f: *Fragment, column: bool) Error!void {
-    if (column or b.frame.vertical() or line.boxedAnnotation(b)) return;
+/// high as before. One of text alone, and in the frame of its line - not
+/// an inter-character one, nor one of another writing mode. Since 1.63;
+/// down a column too since 1.64.
+fn toContentArea(l: *Layout, b: *Box, f: *Fragment) Error!void {
+    b.grown = .{ 0, 0 };
+    if (b.flags.ruby_inter or frame_mod.crossing(l, b) or line.boxedAnnotation(b)) return;
     const ls = b.lines orelse return;
-    if (ls.lines.len == 0 or ls.frame.vertical()) return;
+    if (ls.lines.len == 0) return;
     // Its text alone: one holding an inline block keeps its box.
     for (ls.fragments) |g| {
         if (g.kind != .text and g.kind != .box) return;
     }
     const face = try l.face(b.style.font);
+    // Down a column, its font's line split about the line its text
+    // stands on, as its line's are (`seam.Orientation.sides`).
+    const sides = if (b.frame.vertical()) line.orientationIn(b.style.text.writing_mode, b.style).sides(&face.metrics) else [2]i32{ face.metrics.ascent, face.metrics.descent };
     const first = ls.lines[0];
     const last = ls.lines[ls.lines.len - 1];
-    const up = @max(0, face.metrics.ascent - (first.top + first.baseline));
-    const down = @max(0, face.metrics.descent - (b.height - (last.top + last.baseline)));
-    if (up == 0 and down == 0) return;
-    b.height += up + down;
-    f.y -= up;
-    f.height = b.height;
-    if (b.first_baseline) |v| b.first_baseline = v + up;
-    if (b.last_baseline) |v| b.last_baseline = v + up;
-    for (ls.lines) |*ln| ln.top += up;
+    const up = @max(0, sides[0] - (first.top + first.baseline));
+    const down = @max(0, sides[1] - (b.height - (last.top + last.baseline)));
+    if (up != 0 or down != 0) {
+        b.height += up + down;
+        f.y -= up;
+        f.height = b.height;
+        if (b.first_baseline) |v| b.first_baseline = v + up;
+        if (b.last_baseline) |v| b.last_baseline = v + up;
+        for (ls.lines) |*ln| ln.top += up;
+    }
+    // What it grew by in all, its lines starting at its top as laid out:
+    // the same whether grown now or when it was laid out before.
+    b.grown = .{ first.top + up, @max(0, b.height - (last.top + up + last.height)) };
 }
 
 /// An annotation `a` put on the line's top or bottom with inline blocks

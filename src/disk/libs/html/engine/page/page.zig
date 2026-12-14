@@ -67,6 +67,7 @@ const flat = @import("../flat.zig");
 const position = @import("position.zig");
 const columns_mod = @import("columns.zig");
 const restyle = @import("restyle.zig");
+const langfont = @import("langfont.zig");
 const animate_mod = @import("animate.zig");
 const timelines = @import("timelines.zig");
 pub const damage_mod = @import("damage.zig");
@@ -280,6 +281,10 @@ pub const Page = struct {
     /// (`Builder.checkStyle`), each by the style the cascade gave: in
     /// `boxes`, forgotten with them (since 1.57).
     themed: memory_mod.PointerMap(*const css.Style) = .{},
+    /// The styles made for the boxes in Japanese, Korean or Chinese,
+    /// whose generic families are the script's own (`langfont.zig`): in
+    /// `boxes`, forgotten with them (since 1.64).
+    lang_fonts: langfont.Cache = .{},
     /// A part with `content-visibility: auto` is skipped.
     lazy: bool = false,
     /// A part skipped came near the view since the page was laid out
@@ -402,6 +407,7 @@ pub const Page = struct {
         page.containers.deinit(page.memory);
         page.near.deinit(page.memory);
         page.themed.deinit(page.memory);
+        page.lang_fonts.deinit(page.memory);
         page.memory.free(u32, page.has_marks);
         page.forms.deinit();
         page.pending.deinit(page.memory);
@@ -547,6 +553,7 @@ pub const Page = struct {
         page.root = null;
         page.boxes.deinit();
         page.themed.clear();
+        page.lang_fonts.clear();
         page.results.deinit();
         // MathML met for the first time: its sheet added (1.53).
         if (!page.mathml_sheet and holdsMathml(page.document.node)) try page.addMathmlSheet();
@@ -735,6 +742,9 @@ pub const Page = struct {
     /// whose start is at its right (`frame.lead`) - first laid out, the
     /// view at the page's start.
     fn layOutRoot(page: *Page, root: *Box, width: i32, height: i32) Error!void {
+        // The boxes in a language whose script has generic families of
+        // its own given them (since 1.64).
+        try page.lang_fonts.apply(page.memory, &page.boxes, root, page.document.node);
         try flow.layoutRoot(&page.layout, root, width, height);
         // A box whose writing mode is vertical met as a page laid out as
         // one that holds none: laid out again, its boxes in their frames
@@ -843,15 +853,15 @@ pub const Page = struct {
         for (page.motions.list.items()) |motion| {
             if (!motion.live) continue;
             // An element of an inline `<svg>` has no record: its svg's
-            // file written again for it (since 1.62).
-            const rec = page.records.get(motion.node) orelse {
-                if (motion.node.space == tree.NS_SVG) try targets.append(m, motion.node);
-                continue;
-            };
+            // file written again for it (since 1.62), its style the one
+            // it was last styled with (since 1.64).
+            const rec = page.records.get(motion.node);
+            if (rec == null and motion.node.space != tree.NS_SVG) continue;
+            const was = if (rec) |r| r.style else motion.style;
             // Its transitions done by now ended.
-            if (motion.transitions != null) if (s.vtable.startTransitions) |start| if (page.cascade) |c| {
+            if (motion.transitions != null) if (s.vtable.startTransitions) |start| if (page.cascade) |c| if (was) |kept| {
                 var e = css.Element{ .name = "", .time = page.time, .transitions = motion.transitions };
-                _ = start(s.context, c, &e, rec.style, rec.style);
+                _ = start(s.context, c, &e, kept, kept);
                 motion.transitions = e.transitions;
             };
             try targets.append(m, motion.node);

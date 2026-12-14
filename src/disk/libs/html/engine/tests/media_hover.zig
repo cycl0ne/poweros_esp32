@@ -361,7 +361,7 @@ test "controls hidden as their film plays keep what is under the pointer, drawin
     try testing.expectEqual(controls.Part.overflow, p.over);
 }
 
-test "the list of captions has the row the pointer was last over marked, as Chrome 159 marks it (#E0E0E0), its header as it opens; the menu its one row" {
+test "the list of captions has the row the pointer was last over marked, as Chrome 159 marks it (#E0E0E0), its header as it opens; the menu its first row" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } video { display: block }</style>
@@ -371,19 +371,21 @@ test "the list of captions has the row the pointer was last over marked, as Chro
     const p = laid.player("v");
     _ = try laid.pressAt("v", 296, 192);
     try testing.expectEqual(media_mod.Menu.main, p.menu);
-    // The menu 200 wide, 4 in from the right, its bottom 28 up: its row
-    // 44 high at 168.
-    try expectDrawn(theRound(&laid, "v", 0xFFE0E0E0), 116, 168, 200, 44, 0);
-    _ = try laid.pressAt("v", 200, 190);
+    // The menu 200 wide, 4 in from the right, its bottom 28 up: its
+    // Captions row 44 high at 76, Playback speed and Picture in picture
+    // 46 under it (since 1.64); the first marked.
+    try expectDrawn(theRound(&laid, "v", 0xFFE0E0E0), 116, 76, 200, 44, 0);
+    _ = try laid.pressAt("v", 200, 98);
     try testing.expectEqual(media_mod.Menu.captions, p.menu);
-    // Three rows of 48 from 68: the header marked.
-    try expectDrawn(theRound(&laid, "v", 0xFFE0E0E0), 116, 68, 200, 48, 0);
-    try expectDamage(try pointAt(&laid, 200, 180), .{ 116, 68, 316, 212 });
-    try testing.expectEqual(@as(u32, 2), p.menu_row);
+    // Its header and Caption settings - 48 and 49 - and two rows of 48
+    // from 19: the header marked.
+    try expectDrawn(theRound(&laid, "v", 0xFFE0E0E0), 116, 19, 200, 48, 0);
+    try expectDamage(try pointAt(&laid, 200, 180), .{ 116, 19, 316, 212 });
+    try testing.expectEqual(@as(u32, 3), p.menu_row);
     try expectDrawn(theRound(&laid, "v", 0xFFE0E0E0), 116, 164, 200, 48, 0);
     // Gone from the menu: still marked.
-    try testing.expect(try pointAt(&laid, 60, 40) == null);
-    try testing.expectEqual(@as(u32, 2), p.menu_row);
+    try testing.expect(try pointAt(&laid, 60, 2) == null);
+    try testing.expectEqual(@as(u32, 3), p.menu_row);
 }
 
 test "a press and the pointer on a film in a box scrolled: taken where the film is drawn" {

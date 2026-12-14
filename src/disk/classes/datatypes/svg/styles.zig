@@ -67,6 +67,9 @@ pub const Media = struct {
     width: f32,
     height: f32,
     dark: bool = false,
+    /// What measures a font for CSS's units of its measures (`ex`,
+    /// `ch` ...; since 1.20); css.library's fallbacks without.
+    font_hook: ?*const css.FontHook = null,
 };
 
 /// The most entries the instances of `use`s take, all of them.
@@ -196,6 +199,7 @@ pub fn build(cb: anytype, ext: anytype, doc: *const Document, scratch: *Scratch,
         .{ .tag = css.CSSA_Width, .data = pixels(media.width) },
         .{ .tag = css.CSSA_Height, .data = pixels(media.height) },
         .{ .tag = css.CSSA_Scheme, .data = @intFromEnum(if (media.dark) css.Scheme.dark else css.Scheme.light) },
+        .{ .tag = if (media.font_hook != null) css.CSSA_FontHook else utility.TAG_IGNORE, .data = if (media.font_hook) |hook| @intFromPtr(hook) else 0 },
         .{},
     };
     const cascade = cb.CreateCascadeTagList(&tags) orelse return t;

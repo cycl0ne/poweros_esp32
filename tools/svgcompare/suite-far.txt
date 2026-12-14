@@ -29,14 +29,38 @@ filters/filter/with-subregion-1.svg
 # The same, with what else differs from Chrome 159 after it: a wrap
 # that the suite calls undefined - Chrome's copy from 160 to 168, ours
 # from 162, resvg's from 161 to 167: the region's last column, 168, is
-# Chrome's and ours -; and a text's box a row taller below than Chrome's
-# (rows 47 to 178 against Chrome's 47 to 177; 98 to 164 against 99 to
-# 163, which also takes the last letter's spacing in), whose font's
-# ascent and descent are rounded at the size drawn - its columns are
-# Chrome's.
+# Chrome's and ours.
 filters/feConvolveMatrix/edgeMode=wrap-with-matrix-larger-than-target.svg
+# A text's box by its font's ascent and descent rounded to whole pixels
+# at the size it is drawn, as Chrome 159 rounds them (svg.datatype 1.20;
+# checked 2026-12-13 at the suite's size): Noto Sans at 64 units drawn
+# 96 pixels, 102.6 up and 28.1 down rounded to 103 and 28 - rows 47 to
+# 177, Chrome's and ours, resvg's too, its columns 57 to 242 Chrome's and
+# ours, resvg's to 241. Letter-spaced, rows 99 to 163 Chrome's and ours
+# (resvg's 98); Chrome's box takes the last letter's spacing in, to
+# column 284 (ours and resvg's 257).
 text/letter-spacing/filter-bbox.svg
 text/text/filter-bbox.svg
+# CSS's units of a font, of the root's and of the page in attributes
+# (svg.datatype 1.20): `ch`, `ic`, `lh`, `rem`, `rlh`, `vi` and `vb`,
+# `vmin` and `vmax`, `vw` and `vh`, which resvg does not read - its
+# pictures show the frame alone -, and `ex` the font's x-height where
+# resvg takes half an em. Drawn as Chrome 159 draws them in a picture of
+# 300 by 300 (checked 2026-12-13): no pixel a quarter apart, the text's
+# edges alone in em-and-ex-coordinates (308 pixels, its rows 91 to 140
+# Chrome's). `lh` of `line-height: normal` is the face's ascent, descent
+# and gap each rounded to a pixel, 43 of Noto Sans at 32, as Chrome's;
+# Chrome has no M+ 1p, and its `ic` of an em is M+ 1p's ideograph's.
+shapes/rect/ch-values.svg
+shapes/rect/ex-values.svg
+shapes/rect/ic-values.svg
+shapes/rect/lh-values.svg
+shapes/rect/rem-values.svg
+shapes/rect/rlh-values.svg
+shapes/rect/vi-and-vb-values.svg
+shapes/rect/vmin-and-vmax-values.svg
+shapes/rect/vw-and-vh-values.svg
+text/text/em-and-ex-coordinates.svg
 # clip-path's basic shapes, which resvg does not read: its pictures show
 # the rectangle not clipped. svg.datatype clips it to the circle since 1.11
 # - `circle()` closest-side in the middle of the box, stroke-box for no box

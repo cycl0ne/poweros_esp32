@@ -73,6 +73,9 @@ pub const Look = struct {
     /// The length's own text's width - `0:10`, without its `/ ` -,
     /// what an open slider squeezes it to at the least (since 1.62).
     length_width: f32 = 0,
+    /// A video's full screen button wanted: not where its `controlslist`
+    /// says `nofullscreen` (since 1.64).
+    fullscreen: bool = true,
 };
 
 /// What an element has to play.
@@ -223,7 +226,7 @@ fn fit(look: Look, room: f32, button: f32, more: f32) Row {
     const slots = [_]Slot{
         .{ .on = &row.play, .width = button, .wanted = true },
         .{ .on = &row.mute, .width = button, .wanted = true },
-        .{ .on = &row.fullscreen, .width = button, .wanted = !look.audio },
+        .{ .on = &row.fullscreen, .width = button, .wanted = !look.audio and look.fullscreen },
         .{ .on = &row.current, .width = estimate(look.time), .wanted = true },
         .{ .on = &row.duration, .width = 9 + estimate(look.duration), .wanted = showsDuration(look) },
     };
@@ -455,35 +458,99 @@ pub fn hoverArea(bar: Bar, look: Look, part: Part) ?Rect {
     return .{ .x = r.x - grow, .y = r.y - grow, .width = r.width + 2 * grow, .height = r.height + 2 * grow };
 }
 
-/// The overflow menu (`⋮`): 200 wide, its right edge 4 in from the
-/// box's, its bottom 28 above the box's - over the more button -; its
-/// rows from the top. The Captions row is 44 high (it has a second
-/// line), a list's rows 48.
+/// The overflow menu (`⋮`) and the lists it opens, as Chrome 159 has
+/// them (since 1.64): 200 wide, its right edge and its bottom 4 in from
+/// the more button's - a video's 4 in from its box's right edge and 28
+/// above its bottom, an audio's 14 in and 15 above -, at most 250 high:
+/// what it holds past that scrolled, a scroll bar 15 wide at its right
+/// (Chrome's own, as a box's: `paint.zig`'s `barParts`). The menu's rows
+/// (`MenuRow`): a row with the Captions' second line 44 high, the others 46;
+/// a list's header and items 48, its Caption settings row 49 with the
+/// line under it.
 pub const menu_width: f32 = 200;
+pub const menu_most: f32 = 250;
+/// The scroll bar of a list past its height.
+pub const menu_bar: f32 = 15;
 
+/// A row of the overflow menu, in Chrome's order: the buttons the row
+/// across had no room for (`fit`), then the captions, the playback
+/// speed and picture in picture (Chrome's Download row - a page's own
+/// film fetched over HTTP - is not there: html.library has no way to
+/// give a film to its program to keep).
+pub const MenuRow = enum(u8) { play, fullscreen, mute, captions, speed, picture };
+
+pub fn rowHeight(row: MenuRow) f32 {
+    return if (row == .captions) captions_row_height else menu_row_height;
+}
+
+pub const menu_row_height: f32 = 46;
+pub const captions_row_height: f32 = 44;
+pub const list_row_height: f32 = 48;
+pub const settings_row_height: f32 = 49;
+
+/// The playback speeds Chrome's list offers, from its header down, and
+/// what each is called.
+pub const speeds = [_]f64{ 0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2 };
+pub const speed_names = [_][]const u8{ "0.25", "0.5", "0.75", "Normal", "1.25", "1.5", "1.75", "2" };
+
+/// The menu or a list open, in the content box: where it is and how high
+/// it is seen - `whole` all its rows -, scrolled by `scroll`.
 pub const Menu = struct {
     x: f32,
     y: f32,
     width: f32 = menu_width,
     height: f32,
-    rows: u32,
+    whole: f32,
+    scroll: f32 = 0,
 
-    /// The row at (`x`, `y`); null for none.
-    pub fn rowAt(m: Menu, row_height: f32, x: f32, y: f32) ?u32 {
-        if (x < m.x or x >= m.x + m.width or y < m.y or y >= m.y + m.height) return null;
-        const at: u32 = @intFromFloat(@max(0, (y - m.y) / row_height));
-        return if (at < m.rows) at else null;
+    /// Its rows' width: less its scroll bar where it has one.
+    pub fn rowsWidth(m: Menu) f32 {
+        return m.width - (if (m.scrolls()) menu_bar else 0);
+    }
+
+    pub fn scrolls(m: Menu) bool {
+        return m.whole > m.height + 0.01;
+    }
+
+    pub fn holds(m: Menu, x: f32, y: f32) bool {
+        return x >= m.x and x < m.x + m.width and y >= m.y and y < m.y + m.height;
+    }
+
+    /// Whether (`x`, `y`) is on its scroll bar.
+    pub fn onBar(m: Menu, x: f32, y: f32) bool {
+        return m.scrolls() and m.holds(x, y) and x >= m.x + m.rowsWidth();
+    }
+
+    /// How far down it may be scrolled.
+    pub fn most(m: Menu) f32 {
+        return @max(0, m.whole - m.height);
     }
 };
 
-pub const captions_row_height: f32 = 44;
-pub const list_row_height: f32 = 48;
+/// Where a list's scroll bar's thumb is, from the menu's top, and how
+/// long, as Blink places a bar's (`paint.zig`'s `barParts`): its arrows
+/// 18 long, the thumb as long of the track as what is seen is of the
+/// list, 17 at least; `.{ 0, 0 }` for none.
+pub fn menuThumb(m: Menu) [2]f32 {
+    const long: i32 = @intFromFloat(m.height);
+    const button: i32 = if (long < 36) @divTrunc(long, 2) else 18;
+    const track = long - 2 * button;
+    const most = m.most();
+    if (track <= 0 or most <= 0) return .{ 0, 0 };
+    const proportional: i32 = @intFromFloat(@round(m.height / m.whole * @as(f32, @floatFromInt(track))));
+    const length = @min(@max(proportional, 17), track);
+    const place = @max(0, m.scroll) * @as(f32, @floatFromInt(track - length)) / most;
+    const moved: i32 = if (place > 0 and place < 1) 1 else @intFromFloat(@min(place, @as(f32, @floatFromInt(track))));
+    return .{ @floatFromInt(button + moved), @floatFromInt(length) };
+}
 
-/// The menu with `rows` rows `row_height` high, placed in a box `w` by
-/// `h`.
-pub fn menuIn(w: f32, h: f32, rows: u32, row_height: f32) Menu {
-    const height = @as(f32, @floatFromInt(rows)) * row_height;
-    return .{ .x = w - 4 - menu_width, .y = h - 28 - height, .height = height, .rows = rows };
+/// A menu `whole` high, scrolled by `scroll`, placed by the more button
+/// `more`.
+pub fn menuAt(more: Rect, whole: f32, scroll: f32) Menu {
+    const height = @min(whole, menu_most);
+    var m = Menu{ .x = more.x + more.width - 4 - menu_width, .y = more.y + more.height - 4 - height, .height = height, .whole = whole };
+    m.scroll = std.math.clamp(scroll, 0, m.most());
+    return m;
 }
 
 /// The icons, Chromium's media controls' (Material Design's, in a 24 by
@@ -499,7 +566,12 @@ pub const icons = struct {
     pub const menu = "M12 4a2 2 0 1 1 0 4a2 2 0 1 1 0-4zM12 10a2 2 0 1 1 0 4a2 2 0 1 1 0-4zM12 16a2 2 0 1 1 0 4a2 2 0 1 1 0-4z";
     pub const closed_caption = "M19 4H5c-1.11 0-2 .9-2 2v12c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm-8 7H9.5v-.5h-2v3h2V13H11v1c0 .55-.45 1-1 1H7c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1zm7 0h-1.5v-.5h-2v3h2V13H18v1c0 .55-.45 1-1 1h-3c-.55 0-1-.45-1-1v-4c0-.55.45-1 1-1h3c.55 0 1 .45 1 1v1z";
     pub const arrow_back = "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
-    pub const check = "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+    /// Chrome 159's list check, #4285F4.
+    pub const check = "M9 16.2L4.8 12l-1.4 1.4L9 19L21 7l-1.4-1.4L9 16.2z";
+    pub const playback_speed = "M13.05 9.79L10 7.5v9l3.05-2.29L16 12l-2.95-2.21zM11 4.07V2.05c-2.01.2-3.84 1-5.32 2.21L7.1 5.69A7.941 7.941 0 0 1 11 4.07zM5.69 7.1L4.26 5.68A9.949 9.949 0 0 0 2.05 11h2.02c.18-1.46.76-2.79 1.62-3.9zM4.07 13H2.05c.2 2.01 1 3.84 2.21 5.32l1.43-1.43A7.868 7.868 0 0 1 4.07 13zm1.61 6.74A9.981 9.981 0 0 0 11 21.95v-2.02a7.941 7.941 0 0 1-3.9-1.62l-1.42 1.43zM22 12c0 5.16-3.92 9.42-8.95 9.95v-2.02C16.97 19.41 20 16.05 20 12s-3.03-7.41-6.95-7.93V2.05C18.08 2.58 22 6.84 22 12z";
+    pub const picture_in_picture = "M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z";
+    pub const settings = "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    pub const open_in_new = "M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
 };
 
 test "formatTime as Chrome writes it" {

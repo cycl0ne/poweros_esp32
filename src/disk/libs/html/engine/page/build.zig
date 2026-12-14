@@ -352,6 +352,13 @@ pub const Builder = struct {
     keep: bool = false,
     first: bool = false,
     motion_started: bool = false,
+    /// A restyle for a state changed (`restyle.walkTo`'s `states`): the
+    /// transitions of the elements of an inline `<svg>` written again
+    /// started from their styles before (since 1.64).
+    svg_states: bool = false,
+    /// The root element's style, where `records` does not have it - a
+    /// restyle's (`svgUnits`, since 1.64).
+    root_style: ?*const css.Style = null,
     /// Set from another task where the page's styling is to stop
     /// (`Page.abort`); none, and it goes on.
     abort: ?*const std.atomic.Value(bool) = null,
@@ -1619,6 +1626,20 @@ pub const Builder = struct {
         return p.find(choice.address, null);
     }
 
+    /// What CSS's units of the page are worth in the attributes of the
+    /// `<svg>` `node` (`inline_svg.Units`, since 1.64): of the root
+    /// element's style - `root_style`, else as `records` has it - and
+    /// the viewport.
+    pub fn svgUnits(b: *const Builder, node: *const Node) inline_svg.Units {
+        var top = node;
+        while (top.parent) |p| {
+            if (p.kind != tree.ELEMENT) break;
+            top = p;
+        }
+        const root: ?*const css.Style = if (b.root_style) |r| r else if (b.records) |records| (if (records.get(top)) |rec| rec.style else null) else null;
+        return inline_svg.Units.of(root, .{ b.settings.width, b.settings.height }, b.settings.font_hook);
+    }
+
     /// An `<svg>`'s picture: what it holds styled in the page's cascade
     /// while it is the element entered, written out as an SVG file
     /// (`inline_svg.Svg`) and made from its `data:` address; null without
@@ -1639,6 +1660,7 @@ pub const Builder = struct {
         var svg = try inline_svg.Svg.init(b.memory, node, style, b.settings.languages, zoom);
         defer svg.deinit();
         svg.ids = b.svg_ids;
+        svg.out.units = b.svgUnits(node);
         var w = try walk.Walk.initUnder(b.memory, node);
         defer w.deinit();
         w.with_text = true;
@@ -1673,11 +1695,18 @@ pub const Builder = struct {
                 const st = try b.styled(e.node, e.place, element_marks, &element, if (b.open.len > 0) b.open.items()[b.open.len - 1].style else null);
                 b.entered += 1;
                 // Its animations run, as Chrome 159 runs them, a frame
-                // writing its svg's file again (`Page.frame`, since 1.62).
-                if (b.describer.motions) |ms| ms.styled(b.memory, e.node, st.style, b.describer.time, element.transitions) catch |err| {
-                    b.drop(st);
-                    return err;
-                };
+                // writing its svg's file again (`Page.frame`, since 1.62);
+                // its transitions too (since 1.64), started where a state
+                // changed it - the page styled again whole, its styles
+                // before kept, or a restyle's (`svg_states`).
+                if (b.describer.motions) |ms| {
+                    const changed = b.svg_states or (b.transitions and b.old_records != null);
+                    const started = ms.styledInSvg(b.memory, b.styler, b.cascade, e.node, &element, st.style, b.describer.time, changed) catch |err| {
+                        b.drop(st);
+                        return err;
+                    };
+                    if (started) b.motion_started = true;
+                }
                 styles.append(b.memory, st) catch |err| {
                     b.drop(st);
                     return err;

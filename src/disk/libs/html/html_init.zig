@@ -390,8 +390,25 @@ pub const LIBRARY_VERSION = 1;
 /// above the break; a grid item spanning a broken row stretched again;
 /// orphans counted in each column; getBoundingClientRect of what is in
 /// nested columns joined part by part.
-pub const LIBRARY_REVISION = 63;
-const BUILD_DATE = "13.12.2026";
+/// 64: ruby as Chrome 159 sets it out - its own ruby sheet exactly (rb
+/// and rtc inline, rt inheriting white-space and unicode-bidi, `ruby >
+/// rt` start-aligned), annotations never wrapped, a `<br>` in a ruby a
+/// space, Chrome's least-width glue beside rubies, annotation rows and
+/// content-area growth down columns of vertical text -; Japanese,
+/// Korean and Chinese text in Chrome's generic families for the script
+/// (Noto Sans CJK JP/KR/SC/TC), by `lang` or the page's
+/// `<meta http-equiv="content-language">`. Media controls' overflow
+/// menu as Chrome 159's: Playback speed and Picture in picture rows and
+/// Captions with its choice, the speed list (0.25 to 2, Normal) with a
+/// scroll bar, scrolled to the chosen speed, the captions list's Caption
+/// settings row, controlslist nofullscreen/noplaybackrate and
+/// disablepictureinpicture, Chrome's check mark. Inline SVG: a point
+/// exactly on a square corner hits its graphic; transitions of its
+/// elements run; CSS's font, root and viewport units in its length
+/// attributes resolved as Chrome resolves them; its zoom written as the
+/// root's zoom, percentages zoomed too.
+pub const LIBRARY_REVISION = 64;
+const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

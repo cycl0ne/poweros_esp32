@@ -4396,7 +4396,7 @@ fn heightOf(c: *Content, units: []const Unit, frags: []box_mod.Fragment, ln: *bo
     var box_below = below -| if (boxed or annotation) 0 else root.marks[1];
     // Ruby: the annotations of all the rubies on the line in rows, each
     // moved out by what `annotationRows` leaves in its fragment's `y`.
-    const rows = c.ruby and !c.column;
+    const rows = c.ruby;
     if (rows) annotationRows(c, frags, first);
     for (frags) |f| {
         var v = c.verticalAt(f.item, first);
@@ -4547,7 +4547,8 @@ fn roomOf(c: *const Content, frags: []const box_mod.Fragment, ln: *const box_mod
 /// before it reaches, and as the deepest of them goes in from its
 /// baseline: the less deep ones out from their bases. How far each moves
 /// up - down for one under - is left in its fragment's `y`, for
-/// `heightOf` to set it there. Lines down a column keep theirs.
+/// `heightOf` to set it there. Lines down a column too, as Chrome 159
+/// sets them (since 1.64).
 fn annotationRows(c: *const Content, frags: []box_mod.Fragment, first: bool) void {
     const items = c.items.items();
     // A row's place before the annotation's move is known: its fragment's
@@ -4704,7 +4705,9 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             }
             continue;
         }
-        if (u.break_before) {
+        // Beside a ruby's edge, perhaps none (`ruby.gluedForLeast`).
+        const edged = u.edge or (index > 0 and units.items()[index - 1].edge);
+        if (u.break_before and !(edged and ruby.gluedForLeast(c.text.items(), c.items.items(), units.items(), index))) {
             s.min = @max(s.min, run -| run_hang +| run_hyphen);
             run = 0;
             run_hang = 0;

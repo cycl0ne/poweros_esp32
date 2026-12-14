@@ -78,6 +78,7 @@ const flat = @import("../flat.zig");
 const box_mod = @import("box.zig");
 const build_mod = @import("build.zig");
 const fields = @import("fields.zig");
+const langfont = @import("langfont.zig");
 const pictures_mod = @import("pictures.zig");
 const page_mod = @import("page.zig");
 const animate = @import("animate.zig");
@@ -279,14 +280,22 @@ const Change = struct {
 /// button the system draws, in the style made of its element's
 /// (`Builder.checkStyle`), the one made of its new style. Null where it
 /// cannot be told (since 1.57).
-fn restyledOf(b: *build_mod.Builder, c: *const Change, box: *const Box, style: *const css.Style) Error!?*const css.Style {
+fn restyledOf(b: *build_mod.Builder, lang: *langfont.Cache, c: *const Change, box: *const Box, style: *const css.Style) Error!?*const css.Style {
     if (c.newOf(style)) |to| return to;
+    // One made for a script (`langfont.zig`, since 1.64): made again of
+    // the new style - a checkbox's too, of the one made of it below.
+    const for_script = lang.made.get(style);
+    if (for_script) |made| {
+        if (c.newOf(made.original)) |to| return try lang.styleFor(b.memory, b.pool, to, made.script);
+    }
+    const plain = if (for_script) |made| made.original else style;
     const was = c.old[0] orelse return null;
     const now = c.new[0] orelse return null;
     const themed = b.themed orelse return null;
     const made = themed.get(was) orelse return null;
-    if (made.* != style or !fields.drawnCheck(box.field, now)) return null;
-    return try b.checkStyle(now);
+    if (made.* != plain or !fields.drawnCheck(box.field, now)) return null;
+    const checked = try b.checkStyle(now);
+    return if (for_script) |s| try lang.styleFor(b.memory, b.pool, checked, s.script) else checked;
 }
 
 const Slot = struct { at: *(*const css.Style), to: *const css.Style };
@@ -359,6 +368,18 @@ pub fn moving(page: *Page, nodes: []const *const Node) Error!Outcome {
     return walkTo(page, &b, &flags, &targets, false);
 }
 
+/// The style the page's root element was given; null where it has
+/// none.
+fn rootStyleOf(page: *const Page) ?*const css.Style {
+    var child = page.document.node.first;
+    while (child) |c| : (child = c.next) {
+        if (c.kind != tree.ELEMENT) continue;
+        const rec = page.records.get(c) orelse return null;
+        return rec.style;
+    }
+    return null;
+}
+
 /// A builder for styling elements again as the page's last walk styled
 /// them.
 pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
@@ -393,6 +414,15 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     const restart = s.vtable.restart.?;
     const cascade = page.cascade.?;
     const m = page.memory;
+    // The elements of the inline `<svg>`s written again: their
+    // transitions started where a state changed (since 1.64).
+    b.svg_states = states;
+    defer if (b.motion_started) {
+        page.motion_started = true;
+    };
+    // Their attributes' lengths in units of the root's font as the page
+    // styled it (`Builder.svgUnits`, since 1.64).
+    b.root_style = rootStyleOf(page);
     for (targets.items()) |t| {
         var at = flat.parentOf(t);
         while (at) |n| : (at = flat.parentOf(n)) {
@@ -552,6 +582,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 const box = (try svgBoxOf(page, e.node, rec)) orelse return .whole;
                 var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages, rec.zoom);
                 svg.ids = b.svg_ids;
+                svg.out.units = b.svgUnits(e.node);
                 svgs.append(m, .{ .svg = svg, .box = box, .style = style, .order = rec.order, .next = box.first }) catch |err| {
                     svg.deinit();
                     return err;
@@ -612,7 +643,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         while (link != none) : (link = owned.boxes.items()[link].next) {
             const box = owned.boxes.items()[link].box;
             if (box.line != null) return .whole;
-            const to = try restyledOf(b, c, box, box.style) orelse return .whole;
+            const to = try restyledOf(b, &page.lang_fonts, c, box, box.style) orelse return .whole;
             if (to != box.style) {
                 try slots.append(m, .{ .at = &box.style, .to = to });
                 try page.restyled.append(page.memory, box);
@@ -638,7 +669,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
         while (link != none) : (link = owned.runs.items()[link].next) {
             const run = owned.runs.items()[link];
             for (run.first[0..run.count]) |*item| {
-                const to = try restyledOf(b, c, item.box, item.style) orelse return .whole;
+                const to = try restyledOf(b, &page.lang_fonts, c, item.box, item.style) orelse return .whole;
                 if (to != item.style) {
                     try slots.append(m, .{ .at = &item.style, .to = to });
                     try page.restyled.append(page.memory, item.box);
@@ -651,7 +682,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
     // is cannot be told.
     for (owned.loose.items()) |box| {
         for (changes.items()) |*c| {
-            if (c.newOf(box.style) != null) return .whole;
+            if (c.newOf(page.lang_fonts.originalOf(box.style)) != null) return .whole;
         }
     }
     for (slots.items()) |slot| slot.at.* = slot.to;
@@ -718,6 +749,9 @@ noinline fn enterInSvg(page: *Page, b: *build_mod.Builder, w: *walk.Walk, node: 
     const st = try b.styled(node, place, marks, &element, parent.style);
     defer b.drop(st);
     const style = st.style;
+    // Its animations kept up and its transitions started, as the
+    // builder does for an svg's elements (since 1.64).
+    if (try page.motions.styledInSvg(m, s, cascade, node, &element, style, page.time, b.svg_states)) page.motion_started = true;
     const f: u8 = if (flags.get(node)) |v| v.* else 0;
     const within = parent.within or f & reached_within != 0;
     if (try again.svg.enter(node, style, parent.style) == .written) {

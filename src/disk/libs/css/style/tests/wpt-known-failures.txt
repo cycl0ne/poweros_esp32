@@ -59,6 +59,7 @@ css/css-inline/parsing/vertical-align-valid.html	*	not every browser: vertical-a
 css/css-fonts/parsing/font-synthesis-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-fonts/parsing/font-synthesis-style-valid.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-display/parsing/tentative/display-valid.html	grid-lanes	not every browser: display: grid-lanes (masonry)
+css/css-display/parsing/display-valid.html	"ruby-base"	not every browser: display: ruby-base, which Chrome 159 reads not (css.library 1.35)
 css/css-color/parsing/opacity-auto-valid.tentative.html	auto	not every browser: opacity: auto
 css/css-backgrounds/parsing/background-image-valid.html	cross-fade(	not every browser: cross-fade()
 css/css-images/parsing/image-function-valid.html	cross-fade(	not every browser: cross-fade()
@@ -159,6 +160,7 @@ css/css-backgrounds/parsing/background-position-y-computed.html	y-start	not ever
 css/css-backgrounds/parsing/background-position-y-computed.html	y-end	not every browser: background-position-y's y-start and y-end
 css/css-values/urls/url-request-modifiers-computed.sub.html	*	not every browser: url()'s request modifiers
 css/css-display/parsing/tentative/display-computed.html	grid-lanes	not every browser: display: grid-lanes (masonry)
+css/css-display/parsing/display-computed.html	"ruby-base"	not every browser: display: ruby-base, which Chrome 159 reads not (css.library 1.35)
 css/css-fonts/parsing/font-synthesis-computed.html	oblique-only	not every browser: font-synthesis' oblique-only
 css/css-inline/parsing/vertical-align-computed.html	*	not every browser: vertical-align as a shorthand of baseline-source, alignment-baseline and baseline-shift
 css/css-lists/parsing/list-style-type-computed.html	symbols(	not every browser: symbols() (Firefox's alone)

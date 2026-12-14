@@ -327,8 +327,12 @@ pub const LIBRARY_VERSION = 1;
 /// (`css.Columns.height_auto`, `height`, `wrap`, `css.ColumnWrap`), the
 /// `columns` shorthand's `/ <'column-height'>` resetting `column-wrap`,
 /// as Chrome 159 reads them; `column-height` zoomed.
-pub const LIBRARY_REVISION = 34;
-const BUILD_DATE = "13.12.2026";
+/// 35: the initial font-family named `-webkit-standard` (the generic
+/// serif) as Chrome 159 names it; `display` no longer takes ruby-base,
+/// ruby-base-container or ruby-text-container, as Chrome 159 reads
+/// neither.
+pub const LIBRARY_REVISION = 35;
+const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

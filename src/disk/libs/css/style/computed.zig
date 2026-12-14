@@ -1424,7 +1424,11 @@ const inherited_spans: []const Span = build: {
 
 /// The values a group starts with: CSS's initial values, computed.
 pub const initial = struct {
-    const families = [_]css.Family{.{ .name = "serif", .generic = .serif }};
+    // Chrome's standard family, its generic family `serif`: named as
+    // Chrome names it, so a reader of the families tells it from a
+    // page's `serif` - html.library takes another family for it in
+    // Japanese, Korean and Chinese, as Chrome does (since 1.35).
+    const families = [_]css.Family{.{ .name = "-webkit-standard", .generic = .serif }};
     pub const font = css.Font{ .families = &families, .family_count = 1 };
     pub const text = css.Text{};
     pub const list = css.List{ .list_style_type = .{ .name = "disc" } };
