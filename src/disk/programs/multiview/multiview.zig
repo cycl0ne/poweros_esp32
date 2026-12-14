@@ -98,7 +98,17 @@
 //! Chrome suggests in it, and writes the film as it is fetched over the
 //! connections the pages use, or from the `data:` address that holds
 //! it. The hooks only note what was asked, on the object's layout
-//! process, and wake this task, which opens, draws and saves.
+//! process, and wake this task, which opens the windows. Since 1.18 the
+//! window is in the film's shape (`MediaFrameSize`, html.library 1.66)
+//! and keeps it as it is sized, the film is drawn by a process of its
+//! own ("MultiView picture in picture"), and a download runs on one of
+//! its own ("MultiView download", download.zig), its requester and a
+//! window of its progress with Stop not holding the page up.
+//!
+//! **The settings of captions** (since 1.18, captions.zig): the list of
+//! a film's captions offers Caption settings (`HPA_CaptionSettings`),
+//! which starts SYS:Programs/Prefs on its captions page, as Chrome's row
+//! opens its own; MultiView does not wait for it.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -145,6 +155,7 @@ const fetch = @import("fetch.zig");
 const kinds = @import("kind.zig");
 const places = @import("place.zig");
 const films_mod = @import("films.zig");
+const captions = @import("captions.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -156,7 +167,7 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.17";
+const VERSION = "1.18";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
 const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (14.12.2026)\r\n";
@@ -499,6 +510,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     // Closed once the window, and every page with it, is gone.
     session.films.begin(sys, dl, ib, al, screen);
     defer session.films.end();
+    session.caption_settings = captions.hookFor(dl);
 
     const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .al = al, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
 
@@ -553,9 +565,11 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
     const films = session.films.tags();
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         // A page's films shown in a window of their own and saved
-        // (since 1.17); passed by by any other kind of object.
+        // (since 1.17), the settings of its captions opened (since
+        // 1.18); passed by by any other kind of object.
         films[0],
         films[1],
+        captions.tag(&session.caption_settings),
         .{ .tag = dtc.DTA_SourceType, .data = source },
         .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
         .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
@@ -586,6 +600,7 @@ fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: 
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
         films[0],
         films[1],
+        captions.tag(&session.caption_settings),
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
@@ -672,6 +687,8 @@ const Session = struct {
     /// What a page's films ask of it: picture in picture, Download
     /// (since 1.17).
     films: films_mod.Films,
+    /// What opens the user's settings of captions (since 1.18).
+    caption_settings: sdk.html.CaptionSettingsHook,
 
     /// What objects ask for fetched, or no longer.
     fn fetchFor(session: *Session, on: bool) void {

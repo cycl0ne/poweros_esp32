@@ -134,6 +134,14 @@ pub const Context = struct {
     /// An element in an `<svg>` whose lengths are user units: its own
     /// `zoom` scales none of them, its effective zoom 1 (1.33).
     zoom_ignored: bool = false,
+    /// The scripts of the languages of the element, its parent and the
+    /// root, which the font hook is told with each font it measures
+    /// (`css.FontMetrics.script`, 1.37): the units of a font's measures
+    /// are of the font as it is drawn in its element's language, as
+    /// Chrome picks its generic families by it.
+    script: css.FontScript = .none,
+    parent_script: css.FontScript = .none,
+    root_script: css.FontScript = .none,
 };
 
 /// The strings and lists a cascade's styles point to, each kept once, so
@@ -561,6 +569,8 @@ pub const Builder = struct {
     /// (`borderWidth`) are worked out.
     pub fn settleZoom(b: *Builder) void {
         b.zoom = if (b.context.zoom_ignored) 1 else b.context.parent_zoom * b.box.zoom;
+        // Kept in the style, for the layout (1.37).
+        b.box.effective_zoom = @floatCast(b.zoom);
     }
 
     pub fn bytes(b: *Builder, group: Group) []u8 {
@@ -719,7 +729,7 @@ pub const Builder = struct {
         const m = if (root and b.context.root != null) m: {
             upright = setUpright(b.context.root.?.text);
             // The root's font's measures unzoomed (1.33).
-            const r = b.rootMetrics(b.context.root.?.font);
+            const r = b.rootMetrics(b.context.root.?.font, b.context.root_script);
             const z = b.context.root.?.box.zoom;
             if (z == 1) break :m r;
             break :m Metrics{ .ex = r.ex / z, .cap = r.cap / z, .ch = r.ch / z, .ic = r.ic / z, .ch_upright = r.ch_upright / z, .line = r.line / z };
@@ -728,14 +738,14 @@ pub const Builder = struct {
             break :m b.ownMetrics();
         } else if (b.context.parent) |p| m: {
             upright = setUpright(p.text);
-            break :m b.metricsOf(p.font);
+            break :m b.metricsOf(p.font, b.context.parent_script);
         } else Metrics.fallback(b.context.medium);
         return .{ m.ex, m.cap, if (upright) m.ch_upright else m.ch, m.ic, m.line };
     }
 
     fn ownMetrics(b: *Builder) Metrics {
         if (b.metrics) |m| return m;
-        const m = b.metricsOf(if (b.metrics_font) |*f| f else &b.font);
+        const m = b.metricsOf(if (b.metrics_font) |*f| f else &b.font, b.context.script);
         b.metrics = m;
         return m;
     }
@@ -746,17 +756,19 @@ pub const Builder = struct {
         b.metrics_font = null;
     }
 
-    fn rootMetrics(b: *Builder, font: *const css.Font) Metrics {
+    fn rootMetrics(b: *Builder, font: *const css.Font, script: css.FontScript) Metrics {
         if (b.root_metrics) |m| return m;
-        const m = b.metricsOf(font);
+        const m = b.metricsOf(font, script);
         b.root_metrics = m;
         return m;
     }
 
-    fn metricsOf(b: *Builder, font: *const css.Font) Metrics {
+    /// The hook's measures of `font` as it is drawn in a language of
+    /// `script` (1.37).
+    fn metricsOf(b: *Builder, font: *const css.Font, script: css.FontScript) Metrics {
         var m = Metrics.fallback(font.size);
         const hook = b.context.font_hook orelse return m;
-        var got = css.FontMetrics{};
+        var got = css.FontMetrics{ .script = script };
         if (!hook.function(hook, font, font.size, &got)) return m;
         if (got.x_height > 0) m.ex = got.x_height;
         if (got.cap_height > 0) m.cap = got.cap_height;
@@ -1083,6 +1095,8 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "math-depth", field(.text, "math_depth", mathDepth) },
     .{ "math-style", keywordInto(.text, "math_style") },
     .{ "math-shift", keywordInto(.text, "math_shift") },
+    // CSS Text 4's (1.37).
+    .{ "text-spacing-trim", keywordInto(.text, "text_spacing_trim") },
     // Lists.
     .{ "list-style-type", field(.list, "list_style_type", listStyleType) },
     .{ "list-style-position", keywordInto(.list, "list_style_position") },
@@ -2242,7 +2256,7 @@ fn scriptFactors(b: *Builder) [2]f32 {
     var root_font: css.Font = initial.font;
     root_font.size = @floatCast(b.context.medium);
     const font: *const css.Font = if (b.context.parent) |p| p.font else &root_font;
-    var got = css.FontMetrics{};
+    var got = css.FontMetrics{ .script = if (b.context.parent != null) b.context.parent_script else b.context.script };
     if (!hook.function(hook, font, font.size, &got)) return .{ 0, 0 };
     return .{ got.script_scale_down, got.script_script_scale_down };
 }

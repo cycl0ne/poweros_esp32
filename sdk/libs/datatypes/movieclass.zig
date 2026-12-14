@@ -119,6 +119,14 @@ pub const VDTA_Picture = VDTA_Dummy + 14;
 /// the picture is fitted into the box with its shape kept, black beside
 /// it, and the call answers TRUE.
 pub const VDTA_Fill = VDTA_Dummy + 15;
+/// u32: how fast it plays, 16.16 - 0x10000 as recorded -, from 0x4000 (a
+/// quarter) to 0x20000 (twice); a rate outside that is taken as the
+/// nearer end (SINCE 1.4). Its sound is time-stretched at its own pitch,
+/// as a browser plays a film at a `playbackRate` with its pitch kept,
+/// and the pictures keep with it; `VDTA_Position` is the film's time,
+/// which goes on at the rate. A change is heard from the sound's next
+/// buffer, a quarter of a second at the most. Set and read.
+pub const VDTA_PlaybackRate = VDTA_Dummy + 16;
 
 /// What it can be told to do, for a program to offer: `DTM_TRIGGER` with
 /// `STM_PLAY`, `STM_PAUSE`, `STM_STOP`, `STM_FASTFORWARD`, `STM_REWIND`

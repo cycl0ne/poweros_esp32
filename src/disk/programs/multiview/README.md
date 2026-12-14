@@ -66,13 +66,19 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
 - A film on a web page has a menu behind the three dots of its
   controls, as Chrome's. Picture in picture there plays it in a small
   window of its own, at the bottom right of the screen and in front of
-  the others, which can be moved and made larger or smaller; the page
-  says "Playing in picture-in-picture" where the film was. Exit
+  the others, in the film's shape - a fifth of the screen wide -, which
+  can be moved and made larger or smaller and keeps that shape; the
+  page says "Playing in picture-in-picture" where the film was. Exit
   picture-in-picture in the menu, or closing the small window - which
   pauses the film -, puts it back on the page. Download, there for a
   film fetched from the web or held in the page itself, saves it: a
   file requester asks where, the name the film had already in it, and
-  the next download starts in the drawer the last went to.
+  the next download starts in the drawer the last went to. A small
+  window shows how far a download has come, with Stop to end it - the
+  part fetched is then deleted -; the page can be used meanwhile.
+  Caption settings, in the list of a film's captions, opens Prefs on
+  its Captions page, where the size, font, colours and edge of
+  captions are set for the pages opened from then on.
 - Something fetched from the web is what its server says it is, as a
   browser takes it: GitHub's page about a `README.md` is a web page.
   Where the server does not say - or says only that it is text - the

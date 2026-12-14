@@ -143,6 +143,19 @@ const Held = _page.Held;
 /// in a tree belongs to a form of that tree alone, and an `id` in one is
 /// no target of the page's address.
 ///
+/// Since 1.66 the captions of a page made with `HPA_Media` are shown as
+/// the user set them - `ENV:Sys/captions.prefs`, which Prefs' Captions
+/// page writes (`sdk.prefs.captions`) -, over what the page's `::cue`
+/// rules give them, `!important` too, as Chrome 159's caption settings
+/// are: their size in percent of the size the video gives its cues,
+/// their family, their text's colour and opacity, the colour and
+/// opacity behind their lines, their edge - Chrome's shadows for raised,
+/// depressed, uniform and drop shadow -, and the colour behind the whole
+/// of each cue. What the file leaves out, and a colour's opacity alone,
+/// is as the page has it; `::cue()` rules of what is in a cue are over
+/// them, as in Chrome. The file is read as the page is made: settings
+/// changed later are seen by the next page made.
+///
 /// Since 1.51 text whose style asks for it (`hyphens: auto`) is
 /// hyphenated by its language - the `lang` of the nearest element over
 /// it, else the document's `<meta http-equiv="content-language">` - as
@@ -155,7 +168,8 @@ const Held = _page.Held;
 /// CONTEXT:
 /// - Waits: yes: a style sheet is fetched through the hook, the
 ///   libraries are opened, and `ENV:Sys/font.prefs` is read for the
-///   system's look.
+///   system's look, `ENV:Sys/captions.prefs` for a page that plays
+///   films.
 /// - Interrupts: no.
 /// - Locks: none taken; the caller keeps other tasks off the document.
 /// - Process: a Process, for the libraries that load from the disk.
@@ -260,6 +274,9 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
             .languages = _page.languages(h),
         },
         .user_sheet = h.user_sheet,
+        // The user's captions over the page's, where it plays films
+        // (since 1.66).
+        .captions = if (h.media) _page.captionSettings(h) else null,
         .system = if (h.look == html.HTMLLOOK_SYSTEM) _page.systemLook(h) else null,
         .fetch = _page.fetcher(h),
         .pictures = _page.pictures(h),

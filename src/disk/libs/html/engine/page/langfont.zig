@@ -330,8 +330,19 @@ pub const Cache = struct {
 /// space -, one that holds a comma passed over, as `line.zig`'s
 /// `documentLanguage` reads it for hyphenation.
 fn pragmaScript(document: *const Node) Script {
+    const tag = pragmaLanguage(document) orelse return .none;
+    return scriptOfLanguage(tag);
+}
+
+/// The document's own language, HTML's pragma-set default language
+/// (4.2.5.3), as `pragmaScript` reads it: the tag in the `content` of its
+/// last `<meta http-equiv="content-language">` that has one; null for
+/// none. What the page's cascade is told (`seam.Settings.
+/// document_language`, since 1.66): `:lang()` and the script its fonts
+/// are measured in take it, as Chrome 159's do.
+pub fn pragmaLanguage(document: *const Node) ?[]const u8 {
     const white = " \t\n\r\x0C";
-    var script: Script = .none;
+    var found: ?[]const u8 = null;
     var at: ?*const Node = document;
     while (at) |n| : (at = tree.nextInTree(n, document)) {
         if (!tree.isHtml(n, .meta)) continue;
@@ -342,9 +353,9 @@ fn pragmaScript(document: *const Node) Script {
         const from = mem.trimStart(u8, content, white);
         const tag = from[0 .. mem.indexOfAny(u8, from, white) orelse from.len];
         if (tag.len == 0) continue;
-        script = scriptOfLanguage(tag);
+        found = tag;
     }
-    return script;
+    return found;
 }
 
 /// Whether an element from `node` down has a language with a script of

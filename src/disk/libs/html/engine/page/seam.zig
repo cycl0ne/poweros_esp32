@@ -517,6 +517,10 @@ pub const Media = struct {
         volume: *const fn (context: *anyopaque, media: *anyopaque, volume: f32) void,
         /// Played again from its start each time it ends (`loop`).
         repeat: *const fn (context: *anyopaque, media: *anyopaque, repeat: bool) void,
+        /// Played at `rate` - HTML's `playbackRate`, 1 as recorded -, its
+        /// sound at its own pitch (`preservesPitch`), its time going on at
+        /// the rate (since 1.66). Null: it plays as recorded.
+        rate: ?*const fn (context: *anyopaque, media: *anyopaque, rate: f64) void = null,
     };
 
     pub fn open(m: Media, address: []const u8, base: ?[]const u8, info: *Info) ?*anyopaque {
@@ -541,6 +545,13 @@ pub const Media = struct {
     }
     pub fn repeat(m: Media, media: *anyopaque, on: bool) void {
         m.vtable.repeat(m.context, media, on);
+    }
+    /// Whether it can play at another rate than 1.
+    pub fn hasRate(m: Media) bool {
+        return m.vtable.rate != null;
+    }
+    pub fn setRate(m: Media, media: *anyopaque, r: f64) void {
+        if (m.vtable.rate) |f| f(m.context, media, r);
     }
 };
 
@@ -690,6 +701,11 @@ pub const Settings = struct {
     /// The user's languages, by commas, most wanted first: what SVG's
     /// `systemLanguage` is held against (since 1.59).
     languages: []const u8 = "en",
+    /// The document's own language where its root names none - its
+    /// `<meta http-equiv="content-language">`'s -, for `:lang()` and the
+    /// script its fonts are measured in (css.library's `CSSA_Language`,
+    /// since 1.66), as Chrome 159 takes it; null for none.
+    document_language: ?[*:0]const u8 = null,
 };
 
 /// What tells a page's time, in seconds, for its animations and

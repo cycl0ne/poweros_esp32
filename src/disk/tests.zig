@@ -38,11 +38,13 @@ test {
     _ = @import("programs/multiview/kind.zig");
     _ = @import("programs/multiview/place.zig");
     _ = @import("programs/multiview/films.zig");
+    _ = @import("programs/multiview/tests/pip.zig");
     _ = @import("c/hash/digests.zig");
     _ = @import("c/hash/tests/digests.zig");
     _ = @import("classes/datatypes/8svx/body.zig");
     _ = @import("devs/sdcard/card.zig");
     _ = @import("prefs/tests/prefs.zig");
+    _ = @import("prefs/tests/captions.zig");
     _ = @import("install/tests/manifest.zig");
     _ = @import("install/tests/update.zig");
     _ = @import("install/tests/autoboot.zig");
@@ -184,6 +186,8 @@ test {
     _ = @import("libs/videocodec/tests/videocodec.zig");
     _ = @import("libs/videocodec/tests/writing.zig");
     _ = @import("libs/videocodec/tests/filmsound.zig");
+    _ = @import("libs/videocodec/tests/timestretch.zig");
+    _ = @import("libs/videocodec/tests/filmsound_rate.zig");
     _ = @import("classes/datatypes/videocodec/holders.zig");
     _ = @import("libs/anvil/tests/anvil.zig");
     _ = @import("libs/anvil/tests/app.zig");

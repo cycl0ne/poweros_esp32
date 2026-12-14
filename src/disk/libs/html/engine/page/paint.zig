@@ -6635,6 +6635,18 @@ pub const Painter = struct {
             if (from + rh <= 0 or from >= m.height) continue;
             const ry = my + from;
             if (i == player.menu_row) try p.mediaRound(box, mx, ry, rw, rh, 0, if (dark) 0xFF545454 else 0xFFE0E0E0);
+            // The row with the focus from a key in Chrome's border of its
+            // text's colour, what it holds moved in by it (since 1.66).
+            const keyed = rows.keyed == i;
+            const kb: f32 = if (keyed) media_mod.keyed_border else 0;
+            if (keyed) {
+                try p.mediaRound(box, mx, ry, rw, kb, 0, text);
+                try p.mediaRound(box, mx, ry + rh - kb, rw, kb, 0, text);
+                try p.mediaRound(box, mx, ry + kb, kb, rh - 2 * kb, 0, text);
+                try p.mediaRound(box, mx + rw - kb, ry + kb, kb, rh - 2 * kb, 0, text);
+            }
+            const row_x = mx + kb;
+            const row_w = rw - 2 * kb;
             const base = ry + (rh - (asc + desc)) / 2 + asc;
             switch (player.menu) {
                 .closed => {},
@@ -6655,8 +6667,8 @@ pub const Painter = struct {
                         // at 0.87 (since 1.65).
                         const box_size = controls.icons.picture_in_picture_exit_box;
                         const k = 24 / box_size[0];
-                        try p.mediaIcon(box, controls.icons.picture_in_picture_exit, mx + 16, ry + (rh - 24) / 2 + (24 - box_size[1] * k) / 2, 24 * k, ink & 0x00FFFFFF | 0xDE000000);
-                    } else try p.mediaIcon(box, icon, mx + 16, ry + (rh - 24) / 2, 24, ink);
+                        try p.mediaIcon(box, controls.icons.picture_in_picture_exit, row_x + 16, ry + (rh - 24) / 2 + (24 - box_size[1] * k) / 2, 24 * k, ink & 0x00FFFFFF | 0xDE000000);
+                    } else try p.mediaIcon(box, icon, row_x + 16, ry + (rh - 24) / 2, 24, ink);
                     const name: []const u8 = switch (row) {
                         .play => if (player.paused) "Play" else "Pause",
                         .fullscreen => "Fullscreen",
@@ -6670,32 +6682,32 @@ pub const Painter = struct {
                         // Its name and the track shown, two lines in the
                         // middle of the row.
                         const top_line = ry + (rh - 2 * line_height) / 2 + (line_height - (asc + desc)) / 2 + asc;
-                        try p.mediaText(box, face, name, mx + 56, top_line, rw - 72, text);
+                        try p.mediaText(box, face, name, row_x + 56, top_line, row_w - 72, text);
                         const shown = if (player.captions) |n| trackLabel(player, n) else "Off";
-                        try p.mediaText(box, face, shown, mx + 56, top_line + line_height, rw - 72, quiet);
-                    } else try p.mediaText(box, face, name, mx + 56, base, rw - 72, text);
+                        try p.mediaText(box, face, shown, row_x + 56, top_line + line_height, row_w - 72, quiet);
+                    } else try p.mediaText(box, face, name, row_x + 56, base, row_w - 72, text);
                 },
                 .captions, .speed => {
                     const inner = if (player.menu == .captions and i == 1) rh - 1 else rh;
                     const icon_y = ry + (inner - 18) / 2;
                     if (i == 0) {
-                        try p.mediaIcon(box, controls.icons.arrow_back, mx + 20, icon_y, 18, ink);
-                        try p.mediaText(box, face, "Options", mx + 58, base, rw - 74, text);
+                        try p.mediaIcon(box, controls.icons.arrow_back, row_x + 20, icon_y, 18, ink);
+                        try p.mediaText(box, face, "Options", row_x + 58, base, row_w - 74, text);
                         continue;
                     }
                     if (player.menu == .captions and i == 1) {
-                        try p.mediaIcon(box, controls.icons.settings, mx + 20, icon_y, 18, ink);
-                        try p.mediaText(box, face, "Caption settings", mx + 58, ry + (inner - (asc + desc)) / 2 + asc, rw - 74 - 18, text);
-                        try p.mediaIcon(box, controls.icons.open_in_new, mx + rw - 16 - 18, icon_y, 18, ink);
+                        try p.mediaIcon(box, controls.icons.settings, row_x + 20, icon_y, 18, ink);
+                        try p.mediaText(box, face, "Caption settings", row_x + 58, ry + (inner - (asc + desc)) / 2 + asc, row_w - 74 - 18, text);
+                        try p.mediaIcon(box, controls.icons.open_in_new, row_x + row_w - 16 - 18, icon_y, 18, ink);
                         try p.mediaRound(box, mx, ry + inner, rw, 1, 0, divider);
                         continue;
                     }
                     const label: []const u8 = if (player.menu == .speed) controls.speed_names[i - 1] else if (i == 2) "Off" else trackLabel(player, i - 3);
-                    try p.mediaText(box, face, label, mx + 58, base, rw - 58 - 16 - 48, text);
+                    try p.mediaText(box, face, label, row_x + 58, base, row_w - 58 - 16 - 48, text);
                     const chosen = if (player.menu == .speed) controls.speeds[i - 1] == player.rate else if (i == 2) player.captions == null else player.captions == i - 3;
                     // The check, 18 square 15 in from the row's right
                     // padding: Chrome's checkbox's margins.
-                    if (chosen) try p.mediaIcon(box, controls.icons.check, mx + rw - 16 - 15 - 18, icon_y, 18, 0xFF4285F4);
+                    if (chosen) try p.mediaIcon(box, controls.icons.check, row_x + row_w - 16 - 15 - 18, icon_y, 18, 0xFF4285F4);
                 },
             }
         }

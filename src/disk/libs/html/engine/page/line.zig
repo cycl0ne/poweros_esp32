@@ -151,6 +151,7 @@ const transform = @import("transform.zig");
 const wrap = @import("wrap.zig");
 const position = @import("position.zig");
 const ruby = @import("ruby.zig");
+const trim = @import("trim.zig");
 const emphasis = @import("emphasis.zig");
 const tree = @import("../tree.zig");
 const flat = @import("../flat.zig");
@@ -359,6 +360,10 @@ const Content = struct {
     /// Text in it draws emphasis marks: its lines are measured for what
     /// reaches past their line boxes (`Room`, since 1.63).
     marked: bool = false,
+    /// `text-spacing-trim` (since 1.66): the text items of one fullwidth
+    /// bracket or dot each, which may be drawn half as wide
+    /// (`trimmedChar`), in the order of the items.
+    trims: List(Trimmed) = .{},
     /// The block lays its lines out in a vertical frame: its text is set
     /// down columns (row 17's part C2, since 1.29), measured along them
     /// (`columnOf`) and its lines' measures split about the line it
@@ -386,6 +391,7 @@ const Content = struct {
         c.levels.deinit(m);
         c.item_levels.deinit(m);
         c.paragraphs.deinit(m);
+        c.trims.deinit(m);
     }
 
     /// The style a box's content is put in now: its first line's while
@@ -412,6 +418,7 @@ const Content = struct {
         try c.collect(c.block);
         if (c.first) try c.endFirst();
         try c.resolveLevels();
+        try c.trimBeside();
     }
 
     /// The levels of the bidirectional algorithm of the block's text,
@@ -1307,7 +1314,14 @@ const Content = struct {
                 continue;
             }
             if (!spaceIn(collapse, ch)) {
+                const before_space = c.after_space;
                 c.after_space = false;
+                if (!transforming and !combining and trim.mayBegin(ch)) {
+                    if (try c.trimmedChar(b, st, face, v, &start, &run, i, before_space)) |length| {
+                        i += length;
+                        continue;
+                    }
+                }
                 const presents = mayPresent(st.font.variant_emoji, ch);
                 if (!transforming and !presents) {
                     try c.text.append(m, ch);
@@ -1524,10 +1538,185 @@ const Content = struct {
     /// Where a run began in its box's text, and the collapsing then.
     const Run = struct { source: u32, after_space: bool };
 
+    /// A fullwidth bracket or dot of `text-spacing-trim` (`trims`): its
+    /// text item, its class - `open`, `close` or `dot` -, its value, its
+    /// font group's face and the one of its `halt` forms, whether the
+    /// character beside it drops its half (`trimBeside`), and how wide
+    /// it is whole and halved (`unitsOf`).
+    const Trimmed = struct {
+        item: u32,
+        class: trim.Class,
+        value: css.TextSpacingTrim,
+        plain: *const Face,
+        halted: *const Face,
+        beside: bool = false,
+        whole: i32 = 0,
+        half: i32 = 0,
+    };
+
     fn endRun(c: *Content, b: *Box, st: *const css.Style, face: *const Face, v: Vertical, start: u32, run: Run) Error!void {
         const end: u32 = @intCast(c.text.len);
         if (end == start) return;
         _ = try c.addItem(.{ .kind = .text, .box = b, .style = st, .start = start, .end = end, .face = face, .source = run.source, .after_space = run.after_space }, v);
+    }
+
+    /// `text-spacing-trim` (`trim.zig`, since 1.66): the character at
+    /// byte `i` of `b`'s text put in as a text item of its own where it
+    /// is a fullwidth bracket or dot that its font draws half as wide in
+    /// its `halt` form and `st`'s value may drop its half - the run
+    /// before it ended (`start`, `run`), the next begun after it; how
+    /// many bytes it took, else null. Not down columns.
+    fn trimmedChar(c: *Content, b: *Box, st: *const css.Style, face: *const Face, v: Vertical, start: *u32, run: *Run, i: usize, before_space: bool) Error!?usize {
+        if (c.column) return null;
+        const value = trim.valueOf(st);
+        if (value == .space_all) return null;
+        const read = utf8.read(b.text[i..]);
+        if (read.broken or trim.candidateIndex(read.char) == null) return null;
+        if (!try c.l.trimmable(st.font, read.char, null)) return null;
+        const class = (try c.l.hanKerning(st.font)).classOf(read.char);
+        if (class != .open and class != .close and class != .dot) return null;
+        const halted = try c.l.variant(st.font, .halt);
+        const m = c.l.memory;
+        try c.endRun(b, st, face, v, start.*, run.*);
+        const at: u32 = @intCast(c.text.len);
+        try c.text.appendSlice(m, b.text[i..][0..read.length]);
+        const k = try c.addItem(.{ .kind = .text, .box = b, .style = st, .start = at, .end = @intCast(c.text.len), .face = face, .source = @intCast(i), .after_space = before_space }, v);
+        try c.trims.append(m, .{ .item = k, .class = class, .value = value, .plain = face, .halted = halted });
+        start.* = @intCast(c.text.len);
+        run.* = .{ .source = @intCast(i + read.length), .after_space = false };
+        return read.length;
+    }
+
+    /// The class (`trim.Class`) of the character beside text item `k`:
+    /// before its first, or after its last - in the text items beside
+    /// it across the edges of inline boxes; none at a forced break, an
+    /// inline block, a box out of the flow, the block's start or end.
+    fn classBeside(c: *Content, k: u32, side: enum { before, after }) Error!trim.Class {
+        const text = c.text.items();
+        var j = k;
+        while (true) {
+            if (side == .before) {
+                if (j == 0) return .other;
+                j -= 1;
+            } else {
+                j += 1;
+                if (j >= c.items.len) return .other;
+            }
+            const it = c.items.items()[j];
+            switch (it.kind) {
+                .open, .close => continue,
+                .text => {
+                    if (it.end == it.start) continue;
+                    const piece = text[it.start..it.end];
+                    const char = if (side == .before) utf8.readLast(piece).char else utf8.read(piece).char;
+                    const data = (try c.l.hanKerning(it.style.font)).*;
+                    return data.classOf(char);
+                },
+                else => return .other,
+            }
+        }
+    }
+
+    /// Each of `trims` drawn half as wide where the character beside it
+    /// asks (`trim.opensAfter`, `trim.closesBefore`), else whole - till
+    /// its line's start or end says otherwise (`trimLine`).
+    fn trimBeside(c: *Content) Error!void {
+        for (c.trims.items()) |*t| {
+            t.beside = switch (t.class) {
+                .open => trim.opensAfter(try c.classBeside(t.item, .before)),
+                else => trim.closesBefore(try c.classBeside(t.item, .after)),
+            };
+            c.items.items()[t.item].face = if (t.beside) t.halted else t.plain;
+        }
+    }
+
+    /// How much wider unit `i` is at the start of a line - begun at unit
+    /// `line_start`, by a soft wrap where `soft` - than it is in the text:
+    /// an opening bracket of `trims` its value drops the half of there
+    /// (`trim.startTrimmed`), or keeps whole where the character before
+    /// it dropped it. 0 for any other, and past the line's first content.
+    fn startDelta(c: *const Content, units: []const Unit, line_start: u32, i: u32, soft: bool) i32 {
+        const u = units[i];
+        if (u.trimmed == none) return 0;
+        const t = c.trims.items()[u.trimmed];
+        if (t.class != .open or !c.firstContent(units, line_start, i)) return 0;
+        const now = if (t.beside) t.half else t.whole;
+        const there = if (trim.startTrimmed(t.value, soft)) t.half else t.whole;
+        return there - now;
+    }
+
+    /// Whether nothing comes before unit `i` on a line begun at unit
+    /// `line_start` but the edges of inline boxes, boxes out of the flow
+    /// and empty texts.
+    fn firstContent(c: *const Content, units: []const Unit, line_start: u32, i: u32) bool {
+        const items = c.items.items();
+        var j = line_start;
+        while (j < i) : (j += 1) {
+            switch (items[units[j].item].kind) {
+                .open, .close, .out => {},
+                .text => if (units[j].end > units[j].start) return false,
+                else => return false,
+            }
+        }
+        return true;
+    }
+
+    /// What a line that ends with unit `u` may give back to fit, where it
+    /// might give `before` after the unit before: the blank half of a
+    /// closing bracket of `trims` not dropped beside what follows it, its
+    /// value letting it go (`trim.endTrimmed`); past an inline box's
+    /// edge, a box out of the flow or spaces that hang, what it might
+    /// before.
+    fn giveAfter(c: *const Content, u: Unit, before: i32) i32 {
+        if (c.trims.len == 0) return 0;
+        const item = c.items.items()[u.item];
+        if (u.edge or item.kind == .out) return before;
+        if (item.kind == .text and (u.end == u.start or (u.hang > 0 and u.hang == u.width))) return before;
+        if (u.trimmed == none) return 0;
+        const t = c.trims.items()[u.trimmed];
+        if (t.class != .close or t.beside or !trim.endTrimmed(t.value)) return 0;
+        return t.whole - t.half;
+    }
+
+    /// The faces of the brackets and dots of `trims` on a line of
+    /// `units`, `available` wide from `indent`, begun by a soft wrap where
+    /// `soft`: each as the characters beside it ask (`trimBeside`), but
+    /// an opening bracket that begins it as its value says there
+    /// (`startDelta`), and a closing bracket that ends it half as wide
+    /// where the line would not fit else (`giveAfter`) - as Blink's line
+    /// breaker sets them.
+    fn trimLine(c: *Content, units: []const Unit, available: i32, indent: i32, soft: bool) void {
+        if (c.trims.len == 0) return;
+        const items = c.items.items();
+        var x: i32 = indent;
+        var hang: i32 = 0;
+        var give: i32 = 0;
+        var giver: ?u32 = null;
+        var opener: ?u32 = null;
+        for (units, 0..) |u, k| {
+            const index: u32 = @intCast(k);
+            const delta = c.startDelta(units, 0, index, soft);
+            if (u.trimmed != none) {
+                const t = c.trims.items()[u.trimmed];
+                items[t.item].face = if (t.beside) t.halted else t.plain;
+                if (t.class == .open and c.firstContent(units, 0, index)) opener = u.trimmed;
+            }
+            const w = widthAt(u, x) +| delta;
+            x +|= w;
+            hang = hangAfter(u, w, hang);
+            give = c.giveAfter(u, give);
+            if (give == 0) giver = null else if (u.trimmed != none) giver = u.trimmed;
+        }
+        if (opener) |o| {
+            const t = c.trims.items()[o];
+            items[t.item].face = if (trim.startTrimmed(t.value, soft)) t.halted else t.plain;
+        }
+        if (giver) |g| {
+            if (x -| hang > available) {
+                const t = c.trims.items()[g];
+                items[t.item].face = t.halted;
+            }
+        }
     }
 };
 
@@ -2094,6 +2283,9 @@ pub const Unit = struct {
     /// A float's: placed, or put off to below its line, as its line was
     /// broken (`layoutAround`).
     placed: bool = false,
+    /// Its text is a bracket or dot of `text-spacing-trim`: its place in
+    /// `Content.trims`, else `none` (since 1.66).
+    trimmed: u32 = none,
 };
 
 /// The soft hyphen, U+00AD, in UTF-8.
@@ -2420,6 +2612,7 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
     breaks.len = kept;
 
     var next_break: usize = 0;
+    var next_trim: usize = 0;
     var claimed: u32 = none;
     // The unit after an inline block may begin a line.
     var force_next = false;
@@ -2470,9 +2663,22 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
                 const spacing = spacingOf(l, item.style);
                 var tab: ?Tab = null;
                 var at = item.start;
+                // A bracket or dot of `text-spacing-trim` alone in it:
+                // how wide it is whole and halved (since 1.66).
+                var trimmed: u32 = none;
+                while (next_trim < c.trims.len and c.trims.items()[next_trim].item < i) next_trim += 1;
+                if (next_trim < c.trims.len and c.trims.items()[next_trim].item == i) {
+                    trimmed = @intCast(next_trim);
+                    const t = &c.trims.items()[next_trim];
+                    var it = item;
+                    it.face = t.plain;
+                    t.whole = c.widthOf(it, item.start, item.end, spacing);
+                    it.face = t.halted;
+                    t.half = c.widthOf(it, item.start, item.end, spacing);
+                }
                 while (at < item.end) {
                     while (next_break < breaks.len and breaks.items()[next_break] < at) next_break += 1;
-                    var u = Unit{ .item = i, .start = at };
+                    var u = Unit{ .item = i, .start = at, .trimmed = trimmed };
                     if (next_break < breaks.len and breaks.items()[next_break] == at and claimed != at) {
                         u.break_before = true;
                         claimed = at;
@@ -2591,8 +2797,12 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
     var first = true;
     var line_indent = indent.of(true);
     var x: i32 = line_indent;
-    // What hangs at the line's end if it ends here.
+    // What hangs at the line's end if it ends here, and what its last
+    // closing bracket may give back (`giveAfter`, since 1.66).
     var hang: i32 = 0;
+    var give: i32 = 0;
+    // The line was begun by a soft wrap (`startDelta`).
+    var soft = false;
     var candidate: u32 = none;
     var i: u32 = 0;
     while (i < units.len) : (i += 1) {
@@ -2605,13 +2815,16 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
             line_indent = indent.of(false);
             x = line_indent;
             hang = 0;
+            give = 0;
+            soft = true;
             candidate = none;
         }
         const u = units.items()[i];
         if (i > line_start and u.break_before and takes(units.items(), i, x - hang, available, candidate, line_start)) candidate = i;
-        const w = widthAt(u, x);
+        const w = widthAt(u, x) +| c.startDelta(units.items(), line_start, i, soft);
         x +|= w;
         hang = hangAfter(u, w, hang);
+        give = c.giveAfter(u, give);
         if (u.forced) {
             const end = pastForced(c, units.items(), i);
             try spans.append(l.memory, .{ .first = line_start, .end = end, .indent = line_indent });
@@ -2621,10 +2834,12 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
             line_indent = indent.of(first);
             x = line_indent;
             hang = 0;
+            give = 0;
+            soft = false;
             candidate = none;
             continue;
         }
-        while (x -| hang > available) {
+        while (x -| hang -| give > available) {
             // The word that overflows broken with a hyphen where it may
             // be, else the line at its last place to break.
             var end = candidate;
@@ -2640,22 +2855,25 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
             first = false;
             line_indent = indent.of(false);
             candidate = none;
+            soft = true;
             // The units moved to the new line, its tabs where they stand
             // now.
             x = line_indent;
             hang = 0;
+            give = 0;
             var j = line_start;
             while (j <= i) : (j += 1) {
                 const uj = units.items()[j];
                 if (j > line_start and uj.break_before and takes(units.items(), j, x - hang, available, candidate, line_start)) candidate = j;
-                const wj = widthAt(uj, x);
+                const wj = widthAt(uj, x) +| c.startDelta(units.items(), line_start, j, soft);
                 x +|= wj;
                 hang = hangAfter(uj, wj, hang);
+                give = c.giveAfter(uj, give);
             }
         }
         // Too wide still, with nowhere to break: inside a word, where its
         // text lets it break.
-        if (x -| hang > available) {
+        if (x -| hang -| give > available) {
             const b = try wordBreakOf(c, units.items()[0 .. i + 1], line_start, line_indent, available) orelse continue;
             if (b.at < units.items()[b.unit].end) try splitUnit(c, units, b);
             const end = b.unit + 1;
@@ -2666,6 +2884,8 @@ fn breakLines(c: *Content, units: *List(Unit), available: i32, indent: Indent, s
             candidate = none;
             x = line_indent;
             hang = 0;
+            give = 0;
+            soft = true;
             // On from the rest of the word, on the next line.
             i = end - 1;
         }
@@ -3365,10 +3585,14 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
         // The room above the line, or how far what is above reaches
         // into it (`placeLine`).
         var space = inner.annotation_space;
+        // The line was begun by a soft wrap (`Content.startDelta`).
+        var soft = false;
         for (spans.items(), 0..) |span, index| {
             const last_line = index + 1 == spans.len;
             const forced = endsForced(&c, units.items(), span.end);
             var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len), .rtl = lineRtl(&c, units.items()[span.first..span.end]) };
+            c.trimLine(units.items()[span.first..span.end], width, span.indent, soft);
+            soft = !forced;
             // A line its content goes on from shows the hyphen of a soft
             // hyphen it ends at.
             const used = try buildLine(l, &c, units.items()[span.first..span.end], &fragments, &open_boxes, span.indent, !last_line and !forced);
@@ -3391,6 +3615,9 @@ pub fn layout(l: *Layout, block: *Box, width: i32, inner: flow.Containing) Error
         }
         result.end_space = space;
     }
+    // The faces the lines gave the brackets and dots of
+    // `text-spacing-trim` (`Content.trimLine`).
+    for (c.trims.items()) |t| out.items[t.item].face = c.items.items()[t.item].face;
     out.lines = l.pool.alloc(box_mod.Line, lines.len) orelse return error.OutOfMemory;
     @memcpy(out.lines, lines.items());
     out.fragments = l.pool.alloc(box_mod.Fragment, fragments.len) orelse return error.OutOfMemory;
@@ -3551,10 +3778,12 @@ fn shiftRelative(c: *Content, out: *box_mod.Lines) void {
 /// again.
 const One = struct { end: u32, float: u32 = none, x: i32 = 0 };
 
-fn breakOne(c: *Content, units: *List(Unit), start: u32, available: i32, line_indent: i32) Error!One {
+fn breakOne(c: *Content, units: *List(Unit), start: u32, available: i32, line_indent: i32, soft: bool) Error!One {
     const items = c.items.items();
     var x: i32 = line_indent;
     var hang: i32 = 0;
+    // What its last closing bracket may give back (`giveAfter`).
+    var give: i32 = 0;
     var candidate: u32 = none;
     var i: u32 = start;
     while (i < units.len) : (i += 1) {
@@ -3567,18 +3796,19 @@ fn breakOne(c: *Content, units: *List(Unit), start: u32, available: i32, line_in
             return .{ .end = i, .float = i, .x = x - hang };
         }
         if (i > start and u.break_before and takes(units.items(), i, x - hang, available, candidate, start)) candidate = i;
-        const w = widthAt(u, x);
+        const w = widthAt(u, x) +| c.startDelta(units.items(), start, i, soft);
         x += w;
         hang = hangAfter(u, w, hang);
+        give = c.giveAfter(u, give);
         if (u.forced) return .{ .end = pastForced(c, units.items(), i) };
-        if (x - hang > available) {
+        if (x - hang - give > available) {
             if (try hyphenationOf(c, units.items(), start, line_indent, i, available, candidate)) |h| {
                 try splitHyphenated(c, units, h);
                 return .{ .end = h.unit + 1 };
             }
         }
-        if (x - hang > available and candidate != none and candidate > start) return .{ .end = candidate };
-        if (x - hang > available) {
+        if (x - hang - give > available and candidate != none and candidate > start) return .{ .end = candidate };
+        if (x - hang - give > available) {
             // Too wide, with nowhere to break: inside a word, where its
             // text lets it break.
             const b = try wordBreakOf(c, units.items()[0 .. i + 1], start, line_indent, available) orelse continue;
@@ -3609,6 +3839,8 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
     var y: i32 = 0;
     var start: u32 = 0;
     var line_indent = indent.of(true);
+    // The line was begun by a soft wrap (`Content.startDelta`).
+    var soft = false;
     // The floats met on a line: placed at its top, or put off to below
     // it.
     var placed: List(u32) = .{};
@@ -3637,7 +3869,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             const top_y = inner.bfc_y +| y;
             const room = l.bfc.room(top_y, top_y +| high, inner.bfc_x, inner.bfc_x +| width, true);
             const available = room.width();
-            const one = try breakOne(c, units, start, available, line_indent);
+            const one = try breakOne(c, units, start, available, line_indent, soft);
             if (one.float != none) {
                 const u = &units.items()[one.float];
                 u.placed = true;
@@ -3660,6 +3892,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             const last_line = end == units.len;
             const forced = endsForced(c, units.items(), end);
             var ln = box_mod.Line{ .top = y, .first = @intCast(fragments.len), .rtl = lineRtl(c, units.items()[start..end]) };
+            c.trimLine(units.items()[start..end], available, line_indent, soft);
             const used = try buildLine(l, c, units.items()[start..end], fragments, open_boxes, line_indent, !last_line and !forced);
             ln.count = @as(u32, @intCast(fragments.len)) - ln.first;
             const frags = fragments.items()[ln.first..];
@@ -3746,6 +3979,7 @@ fn layoutAround(c: *Content, units: *List(Unit), width: i32, indent: Indent, lin
             }
             start = end;
             line_indent = indent.of(forced and indent.each_line);
+            soft = !forced;
             break;
         }
     }
@@ -4698,6 +4932,9 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
     // (`hyphens: auto`), and the unit it ends before.
     var points: Points = .{};
     var word_end: u32 = 0;
+    // Where the line of the greatest width began: its opening bracket
+    // of `text-spacing-trim` as wide as there (`Content.startDelta`).
+    var line_first: u32 = 0;
     for (units.items(), 0..) |u, index| {
         const out = c.items.items()[u.item];
         if (out.kind == .out) {
@@ -4746,11 +4983,12 @@ pub fn intrinsic(l: *Layout, block: *Box) Error!flow.Sizes {
             run +|= least;
             run_hang = hangAfter(u, least, run_hang);
         }
-        const w = widthAt(u, line_width);
+        const w = widthAt(u, line_width) +| c.startDelta(units.items(), line_first, k, false);
         line_width +|= w;
         line_hang = hangAfter(u, w, line_hang);
         line_gone = if (u.kept and !u.edge) 0 else if (u.edge) line_gone else line_hang;
         if (u.forced) {
+            line_first = k + 1;
             s.max = @max(s.max, line_width -| line_gone);
             line_width = 0;
             line_hang = 0;

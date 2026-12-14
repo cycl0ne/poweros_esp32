@@ -34,6 +34,7 @@ Generated from the source by `./zig build autodoc`.
 - [LayoutPage](#layoutpage) - A page styled and laid out for a viewport of `width` by `height` pixels.
 - [MarkField](#markfield) - Text marked in the field with the focus by the pointer - dragged over, pressed with Shift held, pressed twice or three times - as a browser marks it.
 - [MarkPage](#markpage) - The text from one place to another marked, or nothing marked.
+- [MediaFrameSize](#mediaframesize) - The natural size of a video's film: HTML's `videoWidth` and `videoHeight`.
 - [MovedPart](#movedpart) - Whether the last change to a page moved or faded only its boxes that move, drawn apart from the rest (`DrawPageTagList`'s `HDPL_MOVING`): the pieces of the page a program keeps stay as they are.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
@@ -639,6 +640,19 @@ whose root delegates the focus gives it to its first field; a field
 in a tree belongs to a form of that tree alone, and an `id` in one is
 no target of the page's address.
 
+Since 1.66 the captions of a page made with `HPA_Media` are shown as
+the user set them - `ENV:Sys/captions.prefs`, which Prefs' Captions
+page writes (`sdk.prefs.captions`) -, over what the page's `::cue`
+rules give them, `!important` too, as Chrome 159's caption settings
+are: their size in percent of the size the video gives its cues,
+their family, their text's colour and opacity, the colour and
+opacity behind their lines, their edge - Chrome's shadows for raised,
+depressed, uniform and drop shadow -, and the colour behind the whole
+of each cue. What the file leaves out, and a colour's opacity alone,
+is as the page has it; `::cue()` rules of what is in a cue are over
+them, as in Chrome. The file is read as the page is made: settings
+changed later are seen by the next page made.
+
 Since 1.51 text whose style asks for it (`hyphens: auto`) is
 hyphenated by its language - the `lang` of the nearest element over
 it, else the document's `<meta http-equiv="content-language">` - as
@@ -652,7 +666,8 @@ not.
 
 - Waits: yes: a style sheet is fetched through the hook, the
   libraries are opened, and `ENV:Sys/font.prefs` is read for the
-  system's look.
+  system's look, `ENV:Sys/captions.prefs` for a page that plays
+  films.
 - Interrupts: no.
 - Locks: none taken; the caller keeps other tasks off the document.
 - Process: a Process, for the libraries that load from the disk.
@@ -2545,6 +2560,78 @@ None known.
 ```zig
 var damage: graphics.Rect = .{};
 if (hb.MarkPage(page, &pressed.place, &now.place, &damage)) redraw(damage);
+```
+
+## MediaFrameSize
+
+The natural size of a video's film: HTML's `videoWidth` and `videoHeight`.
+
+**SYNOPSIS**
+
+```zig
+fn MediaFrameSize(hb: *HTMLBase, page: *html.Page, node: *const html.Node, width: *u32, height: *u32) bool
+```
+
+**SINCE**
+
+1.66. LVO -208.
+
+**INPUTS**
+
+- `page`: a page made with `HPA_Media`.
+- `node`: a `<video>` of the page - the one the program's
+  `PictureInPictureHook` was called for, say.
+- `width`, `height`: where its size is written.
+
+**RESULT**
+
+True with the film's pictures' size in pixels written to `width` and
+`height`, as the film says it - its `videoWidth` and `videoHeight`;
+false, nothing written, where the element has no film with pictures:
+a sound, an `<audio>`, a film not had yet or that could not be.
+
+**BEHAVIOR**
+
+The program asks it as it opens its picture in picture window, to
+open the window in the film's shape - as Chrome 159 opens its, a
+fifth of the screen wide where the film is wider than the screen's
+fifth is (a 4:3 film on 1920 by 1080: 384 by 288 at 1513, 769), else
+as high as that - and to keep it in that shape as the user resizes
+it.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken. The element in picture in picture may be asked
+  on the program's own task while another lays the page out, as
+  `DrawMediaFrame` draws it; another, only where the caller keeps
+  other tasks off the page.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+The size is that of the film's pictures, not of the box the page
+shows them in (`NodeBox`).
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`DrawMediaFrame`, `CreatePageTagList` (`HPA_PictureInPicture`)
+
+**EXAMPLES**
+
+```zig
+var w: u32 = 0;
+var h: u32 = 0;
+if (hb.MediaFrameSize(page, node, &w, &h)) openWindowShaped(w, h);
 ```
 
 ## MovedPart

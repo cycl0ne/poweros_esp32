@@ -46,7 +46,9 @@
 //! (a time in milliseconds), `STM_FASTFORWARD` and `STM_REWIND` drives
 //! it; a press on the picture pauses it and a second goes on. A move
 //! goes to the time itself (SINCE 1.3), decoded on from the key frame
-//! (play.zig). The attributes are `sdk.datatypes.movieclass`.
+//! (play.zig). `VDTA_PlaybackRate` (SINCE 1.4) plays it faster or slower,
+//! the sound at its own pitch, as Chrome plays a film at a
+//! `playbackRate`. The attributes are `sdk.datatypes.movieclass`.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -85,8 +87,8 @@ const Rect = graphics.Rect;
 pub const Library = gadgets.ClassLibrary(.{
     .name = vdt.VIDEOCODECDTCLASS,
     .version = 1,
-    .revision = 3,
-    .date = "11.12.2026",
+    .revision = 4,
+    .date = "14.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, vc.VIDEOCODECNAME, dos.DOSNAME },
     .Instance = Data,
@@ -344,6 +346,16 @@ fn seekTo(base: *Base, own: *Data, time: i64) void {
     if (can) play.wake(base, own);
 }
 
+/// Played at `rate`, 16.16, held to a quarter to twice (SINCE 1.4).
+fn rateTo(base: *Base, own: *Data, rate: u32) void {
+    const sys = base.sys_base;
+    sys.AcquireLock(&own.lock);
+    own.rate = @min(@max(rate, play.least_rate), play.most_rate);
+    own.rate_wanted = true;
+    sys.ReleaseLock(&own.lock);
+    play.wake(base, own);
+}
+
 fn volumeTo(base: *Base, own: *Data, percent: u32) void {
     const sys = base.sys_base;
     sys.AcquireLock(&own.lock);
@@ -549,6 +561,7 @@ fn setAttrs(base: *Base, own: *Data, tags: ?[*]const TagItem) void {
         switch (item.tag) {
             vdt.VDTA_Position => seekTo(base, own, @as(i64, @intCast(item.data)) * 1000),
             vdt.VDTA_Volume => volumeTo(base, own, @truncate(item.data)),
+            vdt.VDTA_PlaybackRate => rateTo(base, own, @truncate(item.data)),
             dtc.DTA_Immediate => own.immediate = item.data != 0,
             dtc.DTA_Repeat => own.repeat = item.data != 0,
             else => {},
@@ -575,6 +588,7 @@ fn getAttr(base: *Base, own: *Data, attr: utility.Tag, storage: *usize) bool {
         vdt.VDTA_Seekable => @intFromBool(own.info.seekable != 0),
         vdt.VDTA_Playing => @intFromBool(own.playing),
         vdt.VDTA_Picture => own.pictures,
+        vdt.VDTA_PlaybackRate => own.rate,
         dtc.DTA_Immediate => @intFromBool(own.immediate),
         dtc.DTA_Repeat => @intFromBool(own.repeat),
         else => return false,

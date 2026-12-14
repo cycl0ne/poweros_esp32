@@ -77,6 +77,12 @@ css/css-text/parsing/text-align-valid.html	"justify-all"	not every browser: text
 css/css-text/parsing/text-align-computed.html	"match-parent"	not every browser: text-align's match-parent, which Chrome 158 does not read (its -webkit-match-parent; css.library 1.32 follows it)
 css/css-text/parsing/text-align-last-valid.html	"match-parent"	not every browser: text-align-last's match-parent, which Chrome 158 does not read (css.library 1.32 follows it)
 css/css-text/parsing/text-align-last-computed.html	"match-parent"	not every browser: text-align-last's match-parent, which Chrome 158 does not read (css.library 1.32 follows it)
+css/css-text/parsing/text-spacing-trim-valid.html	"auto")	not every browser: text-spacing-trim: auto, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-text/parsing/text-spacing-trim-valid.html	"trim-both")	not every browser: text-spacing-trim: trim-both, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-text/parsing/text-spacing-trim-valid.html	"trim-all")	not every browser: text-spacing-trim: trim-all, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-text/parsing/text-spacing-trim-computed.html	"auto")	not every browser: text-spacing-trim: auto, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-text/parsing/text-spacing-trim-computed.html	"trim-both")	not every browser: text-spacing-trim: trim-both, which Chrome 159 does not read (css.library 1.37 follows it)
+css/css-text/parsing/text-spacing-trim-computed.html	"trim-all")	not every browser: text-spacing-trim: trim-all, which Chrome 159 does not read (css.library 1.37 follows it)
 
 # Selectors not every browser has.
 css/selectors/parsing/parse-heading.html	*	not every browser: :heading and :heading()

@@ -3585,6 +3585,14 @@ pub const Walk = struct {
         return e.lang orelse e.inherited_lang;
     }
 
+    /// The script of the language `e` is in - its own `lang`, the one
+    /// it inherits, else the document's - as its fonts are measured in
+    /// it (`css.FontMetrics.script`, 1.37).
+    fn scriptOf(w: *const Walk, e: *const element.Element) css.FontScript {
+        const lang = e.lang orelse e.inherited_lang orelse w.cascade.settings.language;
+        return element.scriptOfLanguage(lang);
+    }
+
     /// The element reached: matched, cascaded and computed against the
     /// one it is in. Null on a walk that only marks or gathers. One
     /// gathered (`flags.ordered`) after `styleAhead` is answered what
@@ -4800,6 +4808,10 @@ pub const Walk = struct {
             .html_table = pseudo == 0 and std.mem.eql(u8, kept.namespace, element.html_namespace) and std.mem.eql(u8, kept.name, "table"),
             .parent_zoom = if (parent) |p| p.zoom else 1,
             .zoom_ignored = inSvg(kept, if (parent) |p| p.element else null),
+            // The languages' scripts its fonts are measured in (1.37).
+            .script = w.scriptOf(kept),
+            .parent_script = if (parent) |p| w.scriptOf(p.element) else .none,
+            .root_script = if (root_style != null) w.scriptOf(w.levels.items()[0].element) else .none,
         };
         if (pseudo == 0) {
             const e = w.open.items()[w.depth - 1];
@@ -6482,23 +6494,27 @@ const FontDesk = struct {
         d.known = null;
     }
 
-    fn find(d: *const FontDesk, font: *const css.Font, size: f32) ?*const Known {
+    /// What was asked for `font` at `size` in a language of `script`
+    /// (1.37).
+    fn find(d: *const FontDesk, font: *const css.Font, size: f32, script: css.FontScript) ?*const Known {
         var at = @atomicLoad(?*Known, &d.known, .acquire);
         while (at) |k| : (at = k.next) {
-            if (k.size == size and intern.equal(css.Font, &k.font, font)) return k;
+            if (k.size == size and k.metrics.script == script and intern.equal(css.Font, &k.font, font)) return k;
         }
         return null;
     }
 
     /// The real hook asked, its answer kept.
     fn answer(d: *FontDesk, font: *const css.Font, size: f32, metrics: *css.FontMetrics) bool {
-        if (d.find(font, size)) |k| {
+        if (d.find(font, size, metrics.script)) |k| {
             metrics.* = k.metrics;
             return k.ok;
         }
         const real = d.real orelse return false;
         var got = metrics.*;
         const ok = real.function(real, font, size, &got);
+        // What it was asked for kept, whatever the hook wrote (1.37).
+        got.script = metrics.script;
         metrics.* = got;
         const k = d.table.?.create(Known) orelse return ok;
         k.* = .{ .font = font.*, .size = size, .metrics = got, .ok = ok, .next = null };
@@ -6517,7 +6533,7 @@ const FontDesk = struct {
 
     fn askCaller(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
         const d: *FontDesk = @constCast(@fieldParentPtr("helper", hook));
-        if (d.find(font, size)) |k| {
+        if (d.find(font, size, metrics.script)) |k| {
             metrics.* = k.metrics;
             return k.ok;
         }
@@ -6691,4 +6707,5 @@ test {
     _ = @import("tests/zoom.zig");
     _ = @import("tests/columns_height.zig");
     _ = @import("tests/ruby_overhang.zig");
+    _ = @import("tests/spacing_trim.zig");
 }

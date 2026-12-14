@@ -707,7 +707,9 @@ play has played out at once - the signal comes all the same.
 has played less what is still on its way out - and `SDTA_Playing`
 whether it plays. `SDTA_Volume` (`AUDIO_VOLUME_UNITY` as recorded) and
 `SDTA_Pan` change it while it plays; `SDTA_Cycles` plays it that many
-times, 0 or `DTA_Repeat` round and round. In a window the object is a
+times, 0 or `DTA_Repeat` round and round. `SDTA_PlaybackRate` (16.16, a
+quarter to twice; since sound.datatype 1.2) plays it faster or slower at
+its own pitch, as a browser plays a sound at a `playbackRate`. In a window the object is a
 button that plays and pauses beside the sound's names, its rate and
 channels, and a bar of how far it has played.
 
@@ -773,7 +775,9 @@ pauses it and a second goes on. `VDTA_Width`, `VDTA_Height`,
 `VDTA_SoundChannels` say what the film is, `VDTA_Position` where it is -
 set, it moves there - `VDTA_Playing` whether it plays, `VDTA_Seekable`
 whether it can be moved at all, and `VDTA_Volume` how loud it is, in
-percent of as recorded.
+percent of as recorded. `VDTA_PlaybackRate` (16.16, a quarter to twice;
+since videocodec.datatype 1.4) plays it faster or slower, its sound at
+its own pitch and its pictures keeping with it.
 
 A film is read as it is played and never held whole, so bytes in memory
 and the clipboard are no source for one. The tracks it plays are the

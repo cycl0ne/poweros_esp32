@@ -9,7 +9,7 @@
 //! PAGE opens it on a page, named as its tab is - PAGE=DOCK, say - which
 //! is how the dock's menu opens it on the dock's page.
 //!
-//! Ten pages under tabs:
+//! Eleven pages under tabs:
 //!
 //! - **Style**: the looks there are to pick from - a style file each in
 //!   SYS:Prefs/Presets/Styles, its first comment saying what it is - and a
@@ -82,6 +82,18 @@
 //!   `update.prefs`, which `C:Update AUTO` reads from the start's own
 //!   shell; the page itself looks nowhere and writes nothing but that
 //!   file.
+//! - **Captions**: how the captions and subtitles over a page's films
+//!   are shown, over what the page gives them, as Chrome's caption
+//!   settings are - their text's size in percent (25 to 400, 100 the
+//!   page's own), their family, their text's colour and its opacity,
+//!   their edge (none, raised, depressed, uniform, a drop shadow), the
+//!   colour behind their lines and the colour behind the whole of a
+//!   caption, each with its opacity; each colour typed as `#RRGGBB`, or
+//!   picked on the colour wheel, empty for the page's own -, and Chrome's
+//!   preview: its sentence in those colours over a film's grey. What the
+//!   page writes is `captions.prefs`, which html.library reads as it
+//!   makes a page; MultiView's list of a film's captions opens this page
+//!   (PAGE=CAPTIONS).
 //!
 //! **Save** writes the files to ENV:Sys and ENVARC:Sys, **Use** to
 //! ENV:Sys alone - in force until the machine starts again - and both then
@@ -114,6 +126,7 @@ const palette_file = prefs.palette;
 const anvil_file = prefs.anvil;
 const dock_file = prefs.dock;
 const update_file = prefs.update;
+const captions_file = prefs.captions;
 const locale_file = prefs.locale;
 const timezone = dos.timezone;
 const locale = sdk.locale;
@@ -161,8 +174,8 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.32";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (10.12.2026)\r\n";
+const VERSION = "1.33";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (14.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -172,7 +185,7 @@ const MSG_NOMEMORY = "No memory for the settings\n";
 const MSG_NOWINDOW = "No window\n";
 const MSG_NOTSAVED = "%s could not be written\n";
 const MSG_NOTMOVED = "The dock could not be moved to %s\n";
-const MSG_BADPAGE = "%s: PAGE is STYLE, ADVANCED, COLOURS, FONTS, DESKTOP, SYSTEM, REGION, SOUND or DOCK\n";
+const MSG_BADPAGE = "%s: PAGE is STYLE, ADVANCED, COLOURS, FONTS, DESKTOP, SYSTEM, REGION, SOUND, DOCK, UPDATE or CAPTIONS\n";
 
 const template = "PAGE/K";
 const arg_page = 0;
@@ -243,6 +256,14 @@ const ID_PICKED = 192;
 const ID_PICKED_UP = 193;
 const ID_PICKED_DOWN = 194;
 const ID_PICKED_REMOVE = 195;
+/// The captions page's: its size, family and edge; a colour's field, its
+/// button and its opacity - this and which (`caption_colours`).
+const ID_CAP_SIZE = 200;
+const ID_CAP_FONT = 201;
+const ID_CAP_EDGE = 202;
+const ID_CAP_COLOUR = 204;
+const ID_CAP_PICK = 208;
+const ID_CAP_OPACITY = 212;
 
 const band_count = audio.AUDIO_EQ_BANDS;
 
@@ -346,7 +367,7 @@ const joins_labels = [_:null]?[*:0]const u8{ "Default", "None", "Angled" };
 const keyboard_labels = [_:null]?[*:0]const u8{ "When the board has none", "Always", "Never" };
 const place_labels = [_:null]?[*:0]const u8{ "Tiled", "Centred", "Scaled to cover" };
 const view_labels = [_:null]?[*:0]const u8{ "Icons", "Names", "Dates", "Sizes" };
-const tab_names = [_:null]?[*:0]const u8{ "Style", "Advanced", "Colours", "Fonts", "Desktop", "System", "Region", "Sound", "Dock", "Update" };
+const tab_names = [_:null]?[*:0]const u8{ "Style", "Advanced", "Colours", "Fonts", "Desktop", "System", "Region", "Sound", "Dock", "Update", "Captions" };
 const page_style = 0;
 const page_advanced = 1;
 const page_colours = 2;
@@ -357,6 +378,19 @@ const page_region = 6;
 const page_sound = 7;
 const page_dock = 8;
 const page_update = 9;
+const page_captions = 10;
+
+/// The captions' edges, as `captions_file.Edge` has them.
+const caption_edge_labels = [_:null]?[*:0]const u8{ "None", "Raised", "Depressed", "Uniform", "Drop shadow" };
+/// The captions' colours - their text's, their background's, their
+/// window's - and each one's button where the page's own is left: as
+/// Chrome shows a cue, white on black, no window.
+const caption_colours = 3;
+const caption_defaults = [caption_colours]Pen{ 0xFFFFFF, 0x000000, 0x000000 };
+/// The colour of a film behind the preview, and the most rows its
+/// sentence is shown in: 400%.
+const caption_film: Pen = 0x404850;
+const caption_preview_rows = 64;
 
 const edge_labels = [_:null]?[*:0]const u8{ "Bottom", "Left", "Right", "Top" };
 const dock_label_labels = [_:null]?[*:0]const u8{ "Never", "Under the pointer", "Always" };
@@ -609,6 +643,20 @@ const Editor = struct {
     update_at_start: *Object = undefined,
     update_apply: *Object = undefined,
     update_boot: *Object = undefined,
+    /// The captions page: how captions are shown, as `captions.prefs` had
+    /// it and as the page has it - its colours as their fields last took
+    /// them, the rest in its gadgets -, and its preview.
+    captions: captions_file.Settings = .{},
+    cap_size: *Object = undefined,
+    cap_font: *Object = undefined,
+    cap_font_text: [captions_file.font_len + 1:0]u8 = @splat(0),
+    cap_fields: [caption_colours]*Object = undefined,
+    cap_buttons: [caption_colours]*Object = undefined,
+    cap_looks: [caption_colours][4]TagItem = undefined,
+    cap_opacity: [caption_colours]*Object = undefined,
+    cap_edge: *Object = undefined,
+    cap_preview: *Object = undefined,
+    cap_preview_text: [64:0]u8 = @splat(0),
     /// The region page: the country and the languages as ENV: had them
     /// and as the page has them, the countries and the languages to pick
     /// from, those picked as their list shows them, the zone's rule, a
@@ -1516,6 +1564,108 @@ const Editor = struct {
         return u;
     }
 
+    // --- the captions page ------------------------------------------------
+
+    /// A colour of the captions' - their text's, their background's,
+    /// their window's -; null for the page's own.
+    fn capColour(e: *const Editor, which: usize) ?u32 {
+        return switch (which) {
+            0 => e.captions.text,
+            1 => e.captions.background,
+            else => e.captions.window,
+        };
+    }
+
+    fn setCapColour(e: *Editor, which: usize, colour: ?u32) void {
+        switch (which) {
+            0 => e.captions.text = colour,
+            1 => e.captions.background = colour,
+            else => e.captions.window = colour,
+        }
+    }
+
+    /// A colour shown: its field `#RRGGBB`, or empty for the page's own,
+    /// its button in it - in Chrome's where it is the page's -, and the
+    /// preview.
+    fn showCapColour(e: *Editor, which: usize) void {
+        var text: [8:0]u8 = @splat(0);
+        const colour = e.capColour(which);
+        if (colour) |c| _ = colourText(&text, c);
+        e.set(page_captions, e.cap_fields[which], &.{ pair(gc.STRINGA_TextVal, @intFromPtr(&text)), .{} });
+        e.cap_looks[which] = buttonLooks(colour orelse caption_defaults[which]);
+        e.set(page_captions, e.cap_buttons[which], &.{ pair(gc.GA_Style, @intFromPtr(&e.cap_looks[which])), .{} });
+        e.showCaptionPreview();
+    }
+
+    /// A colour's field taken: empty is the page's own; what is not
+    /// `#RRGGBB` is put back.
+    fn takeCapColour(e: *Editor, which: usize) void {
+        const text = e.fieldText(e.cap_fields[which]);
+        if (text.len == 0) {
+            e.setCapColour(which, null);
+        } else if (text.len == 7) {
+            if (style_file.rgb(text)) |c| e.setCapColour(which, c & 0xFF_FFFF);
+        }
+        e.showCapColour(which);
+    }
+
+    /// A colour picked on the wheel.
+    fn pickCapColour(e: *Editor, which: usize) void {
+        const picked = e.pickColour(e.capColour(which) orelse caption_defaults[which]) orelse return;
+        e.setCapColour(which, picked & 0xFF_FFFF);
+        e.showCapColour(which);
+    }
+
+    /// What the captions page has, as the file takes it: a size of 100%
+    /// the page's own, as the file reads it.
+    fn captionPrefs(e: *Editor) captions_file.Settings {
+        var c = e.captions;
+        var value: usize = 0;
+        _ = e.ib.GetAttr(ig.INTEGER_Number, e.cap_size, &value);
+        const size: u32 = @intCast(@min(@max(@as(isize, @bitCast(value)), captions_file.size_min), captions_file.size_max));
+        c.size = if (size == 100) 0 else size;
+        const family = e.fieldText(e.cap_font);
+        const n = @min(family.len, captions_file.font_len);
+        c.font = @splat(0);
+        @memcpy(c.font[0..n], family[0..n]);
+        const opacities = [caption_colours]*u32{ &c.text_opacity, &c.background_opacity, &c.window_opacity };
+        for (e.cap_opacity, opacities) |o, into| {
+            _ = e.ib.GetAttr(ig.INTEGER_Number, o, &value);
+            into.* = @intCast(@min(@max(@as(isize, @bitCast(value)), 0), 100));
+        }
+        _ = e.ib.GetAttr(ch.CHOOSER_Active, e.cap_edge, &value);
+        c.edge = @enumFromInt(@min(value, captions_file.edge_names.len - 1));
+        return c;
+    }
+
+    /// The preview as the page has the size and the colours, as
+    /// Chrome's settings page shows its own: its sentence at the size, a
+    /// line of 16 rows its 100%, the text's colour over the
+    /// background's, over the window's, over a film's - each the page's
+    /// own where it is left, as Chrome shows a cue: white on black at
+    /// 80%, no window.
+    fn showCaptionPreview(e: *Editor) void {
+        const c = e.captionPrefs();
+        const window = if (c.window) |w| mixed(w, caption_film, c.window_opacity) else caption_film;
+        const back = if (c.background) |b| mixed(b, window, c.background_opacity) else mixed(0, window, 80);
+        const text = if (c.text) |t| mixed(t, back, c.text_opacity) else mixed(caption_defaults[0], back, 100);
+        const size: u32 = if (c.size == 0) 100 else c.size;
+        const rows = @min(@max((16 * size + 50) / 100, 4), caption_preview_rows);
+        const head = "<s=";
+        const sentence = ">The quick brown fox jumps over the lazy dog";
+        var n: usize = head.len;
+        @memcpy(e.cap_preview_text[0..n], head);
+        n += prefs.number(rows, e.cap_preview_text[n..]);
+        @memcpy(e.cap_preview_text[n..][0..sentence.len], sentence);
+        e.cap_preview_text[n + sentence.len] = 0;
+        e.set(page_captions, e.cap_preview, &.{
+            pair(tx.TEXT_FrontPen, 0xFF00_0000 | text),
+            pair(tx.TEXT_BackPen, 0xFF00_0000 | back),
+            pair(tx.TEXT_Text, @intFromPtr(&e.cap_preview_text)),
+            .{},
+        });
+    }
+
     // --- the region page --------------------------------------------------
 
     fn sayRegion(e: *Editor, text: []const u8) void {
@@ -1959,6 +2109,14 @@ const Editor = struct {
         text[n] = '\n';
         n += 1;
         ok = e.saveBoth(update_file.ENV_FILE, update_file.ENVARC_FILE, text[0..n], keep) and ok;
+
+        n = captions_file.header.len;
+        @memcpy(text[0..n], captions_file.header);
+        const captions = e.captionPrefs();
+        n += captions_file.write(&captions, text[n..room]);
+        text[n] = '\n';
+        n += 1;
+        ok = e.saveBoth(captions_file.ENV_FILE, captions_file.ENVARC_FILE, text[0..n], keep) and ok;
         // Where the dock is is kept on the disk: Save moves it, Use not.
         if (keep) if (e.dock_start) |o| {
             var value: usize = 0;
@@ -2194,6 +2352,20 @@ fn buttonLooks(colour: Pen) [4]TagItem {
         pair(looks.STYLE_TextRGB, if (light) 0xFF00_0000 else 0xFFFF_FFFF),
         .{},
     };
+}
+
+/// `colour` at `opacity` percent over `under`, both `0xRRGGBB`.
+fn mixed(colour: Pen, under: Pen, opacity: u32) Pen {
+    const a = @min(opacity, 100);
+    var out: Pen = 0;
+    var shift: u5 = 0;
+    while (true) : (shift += 8) {
+        const top = colour >> shift & 0xFF;
+        const bottom = under >> shift & 0xFF;
+        out |= ((top * a + bottom * (100 - a) + 50) / 100) << shift;
+        if (shift == 16) break;
+    }
+    return out;
 }
 
 fn std_span(text: [*:0]const u8) []const u8 {
@@ -2890,6 +3062,7 @@ noinline fn build(e: *Editor) ?*Object {
     pages[page_region] = buildRegion(e) orelse return null;
     pages[page_dock] = buildDock(e) orelse return null;
     pages[page_update] = buildUpdate(e) orelse return null;
+    pages[page_captions] = buildCaptions(e) orelse return null;
 
     e.tabs = ib.NewObjectTagList(null, ct.CLICKTAB_CLASS, &[_]TagItem{
         pair(gc.GA_ID, ID_TABS),
@@ -3027,6 +3200,116 @@ noinline fn buildUpdate(e: *Editor) ?*Object {
         .{},
     }) orelse return null;
     return column(ib, null, &.{ group, note }, &.{});
+}
+
+/// The captions page, apart from `build` as the dock's is: the size,
+/// the family, the colours each with its opacity, the edge; a preview
+/// of the colours, and what it does.
+noinline fn buildCaptions(e: *Editor) ?*Object {
+    const ib = e.ib;
+    const c = &e.captions;
+    e.cap_size = ib.NewObjectTagList(null, ig.INTEGER_CLASS, &[_]TagItem{
+        pair(gc.GA_ID, ID_CAP_SIZE),
+        pair(gc.GA_RelVerify, 1),
+        pair(ig.INTEGER_Min, captions_file.size_min),
+        pair(ig.INTEGER_Max, captions_file.size_max),
+        pair(ig.INTEGER_Step, 25),
+        pair(ig.INTEGER_Number, if (c.size == 0) 100 else c.size),
+        .{},
+    }) orelse return null;
+    const family = c.fontName();
+    @memcpy(e.cap_font_text[0..family.len], family);
+    e.cap_font = ib.NewObjectTagList(null, st.STRING_CLASS, &[_]TagItem{
+        pair(gc.GA_ID, ID_CAP_FONT),
+        pair(gc.GA_RelVerify, 1),
+        pair(gc.GA_Width, field_width),
+        pair(gc.STRINGA_TextVal, @intFromPtr(&e.cap_font_text)),
+        pair(gc.STRINGA_MaxChars, captions_file.font_len + 1),
+        .{},
+    }) orelse return null;
+    const opacities = [caption_colours]u32{ c.text_opacity, c.background_opacity, c.window_opacity };
+    var rows: [caption_colours]*Object = undefined;
+    for (0..caption_colours) |which| {
+        var text: [8:0]u8 = @splat(0);
+        const colour = e.capColour(which);
+        if (colour) |v| _ = colourText(&text, v);
+        e.cap_looks[which] = buttonLooks(colour orelse caption_defaults[which]);
+        e.cap_fields[which] = ib.NewObjectTagList(null, st.STRING_CLASS, &[_]TagItem{
+            pair(gc.GA_ID, ID_CAP_COLOUR + which),
+            pair(gc.GA_RelVerify, 1),
+            pair(gc.GA_Width, field_width),
+            pair(gc.STRINGA_TextVal, @intFromPtr(&text)),
+            pair(gc.STRINGA_MaxChars, 8),
+            .{},
+        }) orelse return null;
+        e.cap_buttons[which] = ib.NewObjectTagList(null, classusr.FRBUTTONCLASS, &[_]TagItem{
+            pair(gc.GA_Text, @intFromPtr("Pick...")),
+            pair(gc.GA_ID, ID_CAP_PICK + which),
+            pair(gc.GA_RelVerify, 1),
+            pair(gc.GA_Style, @intFromPtr(&e.cap_looks[which])),
+            .{},
+        }) orelse return null;
+        rows[which] = row(ib, &.{ e.cap_fields[which], e.cap_buttons[which] }) orelse return null;
+        e.cap_opacity[which] = ib.NewObjectTagList(null, ig.INTEGER_CLASS, &[_]TagItem{
+            pair(gc.GA_ID, ID_CAP_OPACITY + which),
+            pair(gc.GA_RelVerify, 1),
+            pair(ig.INTEGER_Min, 0),
+            pair(ig.INTEGER_Max, 100),
+            pair(ig.INTEGER_Step, 10),
+            pair(ig.INTEGER_Number, @min(opacities[which], 100)),
+            .{},
+        }) orelse return null;
+    }
+    e.cap_edge = ib.NewObjectTagList(null, ch.CHOOSER_CLASS, &[_]TagItem{
+        pair(gc.GA_ID, ID_CAP_EDGE),
+        pair(gc.GA_RelVerify, 1),
+        pair(ch.CHOOSER_Labels, @intFromPtr(&caption_edge_labels)),
+        pair(ch.CHOOSER_Active, @intFromEnum(c.edge)),
+        .{},
+    }) orelse return null;
+    const group = column(ib, "Captions and subtitles", &.{
+        e.cap_size,
+        e.cap_font,
+        rows[0],
+        e.cap_opacity[0],
+        e.cap_edge,
+        rows[1],
+        e.cap_opacity[1],
+        rows[2],
+        e.cap_opacity[2],
+    }, &.{
+        "Text si_ze (%)",
+        "_Font",
+        "_Text colour",
+        "Text _opacity (%)",
+        "_Edge",
+        "_Background",
+        "Background o_pacity (%)",
+        "_Window",
+        "Window opac_ity (%)",
+    }) orelse return null;
+    // Chrome's preview: its sentence at the size, in the colours, in a
+    // box that holds it at the largest.
+    e.cap_preview = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
+        pair(tx.TEXT_Markup, 1),
+        pair(tx.TEXT_Text, @intFromPtr("The quick brown fox jumps over the lazy dog")),
+        pair(tx.TEXT_Justification, tx.TEXT_JUSTIFY_CENTER),
+        pair(tx.TEXT_Clipped, 1),
+        .{},
+    }) orelse return null;
+    e.showCaptionPreview();
+    const preview = ib.NewObjectTagList(null, classusr.LAYOUTGCLASS, &[_]TagItem{
+        pair(lg.LAYOUTA_Orientation, lg.LORIENT_VERT),
+        pair(lg.LAYOUTA_AddChild, @intFromPtr(e.cap_preview)),
+        pair(lg.CHILDA_MinHeight, caption_preview_rows + 16),
+        .{},
+    }) orelse return null;
+    const note = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
+        pair(tx.TEXT_Wrap, 1),
+        pair(tx.TEXT_Text, @intFromPtr("Over what a page gives the captions and subtitles of its films, as a browser's caption settings are. A field left empty, and a size of 100%, leave the page's own; an opacity counts with its colour alone. Pages opened from then on show them.")),
+        .{},
+    }) orelse return null;
+    return column(ib, null, &.{ group, preview, note }, &.{});
 }
 
 /// The region page, apart from `build` as the dock's is: the countries,
@@ -3417,6 +3700,14 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         };
     }
 
+    if (prefs.loadWhole(sys, dl, captions_file.ENV_FILE)) |text| {
+        defer sys.FreeVec(text.ptr);
+        var captions: captions_file.Settings = .{};
+        if (prefs.firstLine(text)) |line| if (captions_file.parse(e.ub, line, &captions) == null) {
+            e.captions = captions;
+        };
+    }
+
     // The system's pens: as intuition has them - the dim text 0 while it
     // is mixed - and as the file says.
     _ = ib.GetPrefs(&[_]TagItem{ pair(intuition.IPREFS_Pens, @intFromPtr(&e.pens)), .{} });
@@ -3570,6 +3861,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                         ID_ZONE_RULE => _ = e.takeZoneRule(),
                         ID_KEYMAP => e.takeKeymap(code),
                         ID_FALLBACK => _ = e.takeFallbacks(),
+                        ID_CAP_SIZE, ID_CAP_FONT, ID_CAP_EDGE => e.showCaptionPreview(),
                         else => if (id >= ID_FIELD and id < ID_FIELD + style_file.key_count) {
                             e.takeField(@enumFromInt(id - ID_FIELD));
                         } else if (id >= ID_PEN_CHOICE and id < ID_PEN_CHOICE + style_file.key_count) {
@@ -3584,6 +3876,12 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                             e.readBand(id - ID_BAND);
                         } else if (id >= ID_GENERIC and id < ID_GENERIC + font_file.generic_names.len) {
                             _ = e.takeGeneric(@enumFromInt(id - ID_GENERIC));
+                        } else if (id >= ID_CAP_COLOUR and id < ID_CAP_COLOUR + caption_colours) {
+                            e.takeCapColour(id - ID_CAP_COLOUR);
+                        } else if (id >= ID_CAP_PICK and id < ID_CAP_PICK + caption_colours) {
+                            e.pickCapColour(id - ID_CAP_PICK);
+                        } else if (id >= ID_CAP_OPACITY and id < ID_CAP_OPACITY + caption_colours) {
+                            e.showCaptionPreview();
                         },
                     }
                 },
@@ -3600,6 +3898,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
                     }
                     if (updated >= ID_BAND and updated < ID_BAND + band_count) {
                         e.readBand(updated - ID_BAND);
+                        continue;
+                    }
+                    if (updated == ID_CAP_SIZE or (updated >= ID_CAP_OPACITY and updated < ID_CAP_OPACITY + caption_colours)) {
+                        e.showCaptionPreview();
                         continue;
                     }
                     for (e.fonts, 0..) |o, i| {

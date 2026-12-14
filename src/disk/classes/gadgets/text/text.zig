@@ -62,8 +62,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = tx.TEXT_CLASS,
     .version = 1,
-    .revision = 5,
-    .date = "08.11.2026",
+    .revision = 6,
+    .date = "14.12.2026",
     .super = classusr.GADGETCLASS,
     .Instance = Data,
     .dispatch = dispatch,
@@ -321,7 +321,12 @@ fn render(base: *gadgets.Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
         if (own.overrun > 0) support.fill(gb, rp, past, back);
     }
     own.overrun = 0;
-    if (own.border != 0) if (own.frame) |frame| support.drawGadgetFrame(ib, o, frame, rp, b, ic.IDS_NORMAL, info.draw_info, sdk.intuition.style.PART_MAIN);
+    if (own.border != 0) if (own.frame) |frame| {
+        support.drawGadgetFrame(ib, o, frame, rp, b, ic.IDS_NORMAL, info.draw_info, sdk.intuition.style.PART_MAIN);
+        // The frame fills what is in it with its own ground: the back
+        // pen given over that.
+        if (own.has_back != 0) support.fill(gb, rp, area, back);
+    };
 
     // Going along while it scrolls and anything moves here; otherwise a
     // line too wide is cut.

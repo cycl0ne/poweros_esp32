@@ -13,7 +13,7 @@ which is what **Dock Settings...** in the dock's menu does.
 
 ## The pages
 
-The settings are on ten pages, under tabs:
+The settings are on eleven pages, under tabs:
 
 - **Style:** the looks there are to choose from - one style file each in
   SYS:Prefs/Presets/Styles - and a few gadgets drawn in the one chosen.
@@ -101,6 +101,18 @@ The settings are on ten pages, under tabs:
   whether the files the firmware reads are written with it. The page
   writes `update.prefs` and nothing else: `C:Update AUTO` is what looks,
   from the start's own shell, and says what there is on the desktop.
+- **Captions:** how the captions and subtitles over the films of web
+  pages are shown, over what a page gives them, as a browser's caption
+  settings are: the text's size in percent (25 to 400; 100 is the
+  page's own), its font family, its colour and opacity, its edge -
+  none, raised, depressed, uniform or a drop shadow -, the colour behind
+  its lines and the colour behind the whole caption, each with its
+  opacity. A colour is typed as `#RRGGBB` or picked on the colour
+  wheel; left empty it is the page's own, and an opacity counts only
+  with its colour. A line under them shows the colours over a film's
+  grey. The page writes `captions.prefs`; pages opened from then on
+  show it. MultiView's list of a film's captions opens this page
+  (`PAGE=CAPTIONS`).
 
 The colour wheel opens in a window of its own over the editor: the wheel,
 its brightness beside it, the colour shown on a button and typed in a

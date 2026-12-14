@@ -36,6 +36,7 @@ const css = @import("sdk").css;
 const sdk_html = @import("sdk").html;
 const vector = @import("sdk").vector;
 const UnicodeBase = @import("sdk").interface.unicode.UnicodeBase;
+const caption_prefs = @import("sdk").prefs.captions;
 const memory_mod = @import("../memory.zig");
 const Memory = memory_mod.Memory;
 const List = memory_mod.List;
@@ -112,6 +113,10 @@ pub const Options = struct {
     settings: seam.Settings = .{},
     /// A style sheet of the user's, between the system's and the page's.
     user_sheet: ?[]const u8 = null,
+    /// The user's settings of captions (`sdk.prefs.captions`, since
+    /// 1.66): over what the page's `::cue` rules give its cues, as
+    /// Chrome's caption settings are (`cues.zig`); null for none.
+    captions: ?caption_prefs.Settings = null,
     /// The system's look for documents, for a page with no look of its
     /// own (decision B); null for the standard's defaults on every page.
     system: ?look.System = null,
@@ -289,6 +294,11 @@ pub const Page = struct {
     /// whose generic families are the script's own (`langfont.zig`): in
     /// `boxes`, forgotten with them (since 1.64).
     lang_fonts: langfont.Cache = .{},
+    /// The document's own language as its cascade is told it
+    /// (`seam.Settings.document_language`, since 1.66): found again each
+    /// time it is styled, kept here as long as the cascade; empty for
+    /// none.
+    document_language: [64:0]u8 = @splat(0),
     /// A part with `content-visibility: auto` is skipped.
     lazy: bool = false,
     /// A part skipped came near the view since the page was laid out
@@ -470,6 +480,10 @@ pub const Page = struct {
             }
         }
         if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null, 0);
+        if (page.options.captions) |*settings| {
+            var caption_sheet: [cues_mod.caption_sheet_most]u8 = undefined;
+            try page.addSheet(cues_mod.captionSheet(settings, &caption_sheet), .user, null, null, 0);
+        }
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
             if (tree.isHtml(n, .base) and page.base == null) page.base = tree.attributeValue(n, "href");
@@ -548,6 +562,14 @@ pub const Page = struct {
         settings.width = @floatFromInt(width);
         settings.height = @floatFromInt(height);
         settings.quirks = page.document.quirks == sdk_html.HTMLQ_QUIRKS;
+        // The document's own language, for `:lang()` and the script its
+        // fonts are measured in (since 1.66); one too long for the room
+        // is none.
+        page.document_language = @splat(0);
+        if (langfont.pragmaLanguage(page.document.node)) |tag| if (tag.len < page.document_language.len) {
+            @memcpy(page.document_language[0..tag.len], tag);
+            settings.document_language = &page.document_language;
+        };
         if (page.in_system_look) {
             const system = page.options.system.?;
             settings.font_size = system.font_size;

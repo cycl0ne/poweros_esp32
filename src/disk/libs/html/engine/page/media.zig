@@ -59,7 +59,10 @@
 //! the next second, or the next step of a fade - and, while a film just
 //! had or moved stands without the picture it is to show, its next
 //! picture's time, so that the picture is drawn as it comes up rather
-//! than at the page's next change (since 1.60).
+//! than at the page's next change (since 1.60). Played at a speed its
+//! list chose (`playbackRate`, since 1.66) - by the seam, its sound at
+//! its own pitch as Chrome keeps it - its time goes on at that speed,
+//! and its pictures, its seconds and its cues come at it.
 //!
 //! **What the program does for it** (since 1.65; `seam.MediaHooks`). The
 //! menu's Picture in picture row hands a video's film to the program,
@@ -174,9 +177,15 @@ pub const Player = struct {
     /// row under the pointer is not marked until it moves from there, as
     /// Chrome marks one as the pointer moves over it.
     menu_press: ?[2]f32 = null,
+    /// The row marked has the focus from a key (since 1.66): shown as
+    /// Chrome's `:focus-visible` row is, 2 pixels taller in a border of
+    /// its text's colour; a list opened, the pointer or a press take it
+    /// away.
+    menu_keyed: bool = false,
     /// Its playback speed, HTML's `playbackRate`, as its list of speeds
-    /// chose it (since 1.64). Kept, not yet played at: the media seam
-    /// has no way to play a film at another speed.
+    /// chose it (since 1.64): played at through the seam - its sound at
+    /// its own pitch, as Chrome keeps it (`preservesPitch`) - since 1.66,
+    /// its time going on at it.
     rate: f64 = 1,
     /// The page's element with the focus.
     focus: ?*const ?*const Node = null,
@@ -491,6 +500,8 @@ fn load(page: *Page, p: *Player) void {
         };
         s.volume(h, if (p.muted) 0 else p.volume);
         s.repeat(h, tree.attribute(p.node, "loop") != null);
+        // A speed chosen before it was had (since 1.66).
+        if (p.rate != 1) s.setRate(h, p.rate);
         const st = s.state(h);
         p.time = st.time;
         p.pictures = st.pictures;
@@ -857,9 +868,17 @@ pub const Rows = struct {
     menu: Menu,
     main: [7]controls.MenuRow = undefined,
     count: u32 = 0,
+    /// The row with the focus from a key, 2 taller by its border
+    /// (`Player.menu_keyed`, since 1.66).
+    keyed: ?u32 = null,
 
     /// The top of row `i`, from the menu's first.
     pub fn top(r: *const Rows, i: u32) f32 {
+        const after: f32 = if (r.keyed) |k| (if (k < i) keyed_border * 2 else 0) else 0;
+        return r.plainTop(i) + after;
+    }
+
+    fn plainTop(r: *const Rows, i: u32) f32 {
         const item = controls.list_row_height;
         return switch (r.menu) {
             .closed => 0,
@@ -874,6 +893,11 @@ pub const Rows = struct {
     }
 
     pub fn height(r: *const Rows, i: u32) f32 {
+        const more: f32 = if (r.keyed == i) keyed_border * 2 else 0;
+        return r.plainHeight(i) + more;
+    }
+
+    fn plainHeight(r: *const Rows, i: u32) f32 {
         return switch (r.menu) {
             .closed => 0,
             .main => controls.rowHeight(r.main[i]),
@@ -900,7 +924,7 @@ pub const Rows = struct {
 /// The rows of menu `menu` of a player whose controls are laid out as
 /// `bar` from `lk`.
 pub fn rowsOf(p: *const Player, lk: controls.Look, bar: controls.Bar, menu: Menu) Rows {
-    var r = Rows{ .menu = menu };
+    var r = Rows{ .menu = menu, .keyed = if (p.menu_keyed and menu == p.menu) p.menu_row else null };
     switch (menu) {
         .closed => {},
         .main => {
@@ -974,6 +998,10 @@ pub fn openOf(p: *const Player, w: f32, h: f32) ?Open {
     return .{ .rows = rows, .menu = controls.menuAt(more, rows.whole(), p.menu_scroll) };
 }
 
+/// The border of a row with the focus from a key (Chrome's
+/// `:focus-visible` rule: `border: 1px solid currentColor`).
+pub const keyed_border: f32 = 1;
+
 /// The row of the speed list its rate is, Normal where it is none of
 /// them.
 fn speedRow(p: *const Player) u32 {
@@ -989,6 +1017,7 @@ fn openMenu(p: *Player, menu: Menu, row: u32, lk: controls.Look, bar: controls.B
     p.menu_row = row;
     p.menu_scroll = 0;
     p.menu_press = null;
+    p.menu_keyed = false;
     if (menu != .speed) return;
     const rows = rowsOf(p, lk, bar, menu);
     const seen = @min(rows.whole(), controls.menu_most);
@@ -1005,6 +1034,7 @@ const menu_line: f32 = 40;
 /// speed is chosen -, the menu closed but where a list opens; on its
 /// scroll bar, scrolled; elsewhere, the menu closed.
 fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
+    p.menu_keyed = false;
     const open = openOf(p, w, h) orelse {
         p.menu = .closed;
         return;
@@ -1026,11 +1056,17 @@ fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
         p.menu = .closed;
         return;
     };
+    chooseRow(page, p, r, w, h);
+    if (p.menu != .closed) p.menu_press = .{ lx, ly };
+}
+
+/// Row `r` of the open menu chosen - by a press, or by Enter or space -:
+/// what it says done.
+fn chooseRow(page: *Page, p: *Player, r: u32, w: f32, h: f32) void {
+    const open = openOf(p, w, h) orelse return;
+    if (r >= open.rows.count) return;
     const lk = p.look(w, h);
     const bar = controls.layout(lk, p.widths[0], p.widths[1]);
-    defer if (p.menu != .closed) {
-        p.menu_press = .{ lx, ly };
-    };
     switch (p.menu) {
         .closed => {},
         .main => switch (open.rows.main[r]) {
@@ -1070,10 +1106,68 @@ fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
         },
         .speed => {
             if (r == 0) return openMenu(p, .main, 0, lk, bar);
-            p.rate = controls.speeds[r - 1];
+            setRate(page, p, controls.speeds[r - 1]);
             p.menu = .closed;
         },
     }
+}
+
+/// A key given to a media element whose menu is open, as Chrome's popup
+/// menu takes it (`MediaControlPopupMenuElement`, since 1.66): up and
+/// down - tab and shift-tab as well - mark the row after or before, none
+/// past the menu's ends, the list scrolled to show it; Enter and space
+/// do what a press on the row marked does; Escape closes the menu. Other
+/// keys are the controls' (`key`). Whether it took the key.
+pub fn menuKey(page: *Page, node: *const Node, code: u32, shift: bool) bool {
+    const p = page.media.of(node) orelse return false;
+    if (!hasControls(node) or p.menu == .closed) return false;
+    const unit: f32 = @floatFromInt(seam.unit);
+    const w = @as(f32, @floatFromInt(p.content[2])) / unit;
+    const h = @as(f32, @floatFromInt(p.content[3])) / unit;
+    const open = openOf(p, w, h) orelse return false;
+    page.time = page.clockNow();
+    switch (code) {
+        sdk_html.HTMLKEY_UP, sdk_html.HTMLKEY_DOWN, sdk_html.HTMLKEY_TAB => {
+            const back = code == sdk_html.HTMLKEY_UP or (code == sdk_html.HTMLKEY_TAB and shift);
+            if (back) {
+                if (p.menu_row > 0) p.menu_row -= 1;
+            } else if (p.menu_row + 1 < open.rows.count) p.menu_row += 1;
+            p.menu_keyed = true;
+            p.menu_press = null;
+            // Scrolled as little as shows it, as focus scrolls an element
+            // into view - its border taken in.
+            const now = openOf(p, w, h) orelse return true;
+            const top = now.rows.top(p.menu_row);
+            const bottom = top + now.rows.height(p.menu_row);
+            var scroll = p.menu_scroll;
+            if (top < scroll) scroll = top else if (bottom > scroll + now.menu.height) scroll = bottom - now.menu.height;
+            p.menu_scroll = std.math.clamp(scroll, 0, now.menu.most());
+        },
+        ' ', sdk_html.HTMLKEY_ENTER => {
+            p.menu_press = null;
+            chooseRow(page, p, p.menu_row, w, h);
+        },
+        sdk_html.HTMLKEY_ESCAPE => p.menu = .closed,
+        else => return false,
+    }
+    show(p, page.time);
+    return true;
+}
+
+/// Played at `rate`, HTML's `playbackRate` set (since 1.66): its film or
+/// sound told through the seam, where it has one.
+fn setRate(page: *Page, p: *Player, rate: f64) void {
+    if (rate == p.rate) return;
+    p.rate = rate;
+    if (page.options.media) |s| if (p.handle) |h| s.setRate(h, rate);
+}
+
+/// How fast its time goes on, against the page's: its rate where the
+/// seam plays it at one, else 1 (since 1.66).
+fn pace(page: *const Page, p: *const Player) f64 {
+    const s = page.options.media orelse return 1;
+    if (!s.hasRate() or !(p.rate > 0)) return 1;
+    return p.rate;
 }
 
 // --- what the program does for it (since 1.65) -----------------------------------------
@@ -1124,6 +1218,32 @@ pub const Frame = struct {
     step: f64,
 };
 
+/// The natural size of `node`'s film - HTML's `videoWidth` and
+/// `videoHeight`, its pictures' size in pixels, rounded -; null where it
+/// has no film with pictures had (`MediaFrameSize`, since 1.66). The
+/// element in picture in picture is read as `frameOf` reads it, on any
+/// task; another is looked for among the page's players, which the
+/// caller keeps other tasks off.
+pub fn naturalSize(page: *const Page, node: *const Node) ?[2]u32 {
+    const p = playerOf(page, node) orelse return null;
+    if (!p.hasFilm()) return null;
+    const unit = seam.unit;
+    const w: u32 = @intCast(@divTrunc(p.info.width + unit / 2, unit));
+    const h: u32 = @intCast(@divTrunc(p.info.height + unit / 2, unit));
+    if (w == 0 or h == 0) return null;
+    return .{ w, h };
+}
+
+fn playerOf(page: *const Page, node: *const Node) ?*const Player {
+    if (page.media.pip.load(.acquire)) |p| {
+        if (p.node == node) return p;
+    }
+    for (page.media.list.items()) |p| {
+        if (p.node == node) return p;
+    }
+    return null;
+}
+
 /// How often a film in picture in picture that stands is looked at
 /// again, in seconds: it may be played or moved on the page meanwhile.
 pub const pip_still = 0.25;
@@ -1137,7 +1257,7 @@ pub fn frameOf(page: *const Page, node: *const Node) ?Frame {
     if (p.node != node) return null;
     if (!p.pip or p.pip_leave.load(.acquire)) return null;
     const h = p.handle orelse return null;
-    return .{ .handle = h, .width = p.info.width, .height = p.info.height, .step = if (p.paused) pip_still else pictureStep(p) };
+    return .{ .handle = h, .width = p.info.width, .height = p.info.height, .step = if (p.paused) pip_still else pictureStep(p) / pace(page, p) };
 }
 
 /// The program's window of `node` closed, on the program's task: picture
@@ -1489,6 +1609,7 @@ fn aim(p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
             const still = if (p.menu_press) |at| @abs(at[0] - lx) < 1 and @abs(at[1] - ly) < 1 else false;
             if (!still) p.menu_press = null;
             if (p.menu != .main and !still and !m.onBar(lx, ly)) if (open.rows.at(ly - m.y + m.scroll)) |row| {
+                if (row != p.menu_row) p.menu_keyed = false;
                 p.menu_row = row;
             };
             return;
@@ -1531,7 +1652,9 @@ pub fn point(page: *Page, over: ?*const Node, x: i32, y: i32) ?page_mod.Rect {
         const was_bar = controls.layout(was_look, p.widths[0], p.widths[1]);
         const was = Pointed{ .over = p.over, .open = was_look.open, .menu_row = p.menu_row };
         const origin = drawnOrigin(page, p);
-        if (over == p.node and w > 0 and h > 0) {
+        // Its menu where it reaches out of the box - a sound's, above its
+        // bar - is its own wherever it is drawn (since 1.66).
+        if ((over == p.node or onMenu(page, p, x, y)) and w > 0 and h > 0) {
             aim(p, @as(f32, @floatFromInt(x -| origin[0])) / unit, @as(f32, @floatFromInt(y -| origin[1])) / unit, w, h);
         } else {
             p.over = .none;
@@ -1560,6 +1683,47 @@ pub fn point(page: *Page, over: ?*const Node, x: i32, y: i32) ?page_mod.Rect {
     }
     const a = out orelse return null;
     return .{ .x = a.x0, .y = a.y0, .width = a.x1 - a.x0, .height = a.y1 - a.y0 };
+}
+
+/// The element whose open menu is drawn at (`x`, `y`), in 64ths as
+/// drawn now (since 1.66): Chrome's menu is its controls' own, over the
+/// page, so a press on it is the element's wherever it is - a sound's
+/// opens above its bar, out of its box -, as is the pointer over it.
+pub fn menuAt(page: *const Page, x: i32, y: i32) ?*const Node {
+    for (page.media.list.items()) |p| {
+        if (hasControls(p.node) and onMenu(page, p, x, y)) return p.node;
+    }
+    return null;
+}
+
+fn onMenu(page: *const Page, p: *const Player, x: i32, y: i32) bool {
+    if (p.menu == .closed) return false;
+    const unit: f32 = @floatFromInt(seam.unit);
+    const w = @as(f32, @floatFromInt(p.content[2])) / unit;
+    const h = @as(f32, @floatFromInt(p.content[3])) / unit;
+    if (w <= 0 or h <= 0) return false;
+    const open = openOf(p, w, h) orelse return false;
+    const origin = drawnOrigin(page, p);
+    return open.menu.holds(@as(f32, @floatFromInt(x -| origin[0])) / unit, @as(f32, @floatFromInt(y -| origin[1])) / unit);
+}
+
+/// Whether `node`'s menu is open (since 1.66).
+pub fn menuOpen(page: *const Page, node: *const Node) bool {
+    const p = page.media.of(node) orelse return false;
+    return p.menu != .closed;
+}
+
+/// The open menus closed but `keep`'s (since 1.66): a press elsewhere on
+/// the page closes them, as Chrome's controls close theirs on a click
+/// outside. Whether one was.
+pub fn dismissMenus(page: *Page, keep: ?*const Node) bool {
+    var closed = false;
+    for (page.media.list.items()) |p| {
+        if (p.menu == .closed or p.node == keep) continue;
+        p.menu = .closed;
+        closed = true;
+    }
+    return closed;
 }
 
 /// Whether its controls may be hidden now, as Chrome's
@@ -1646,10 +1810,10 @@ pub fn tick(page: *Page) Tick {
                 play(page, p, false);
                 out.relay = true;
             }
-            if (!p.paused and std.math.isFinite(p.fragment_end)) next = @min(next, @max(0.001, p.fragment_end - p.time));
+            if (!p.paused and std.math.isFinite(p.fragment_end)) next = @min(next, @max(0.001, (p.fragment_end - p.time) / pace(page, p)));
         };
         if (!hasControls(p.node)) {
-            if (!p.paused and p.hasFilm()) next = @min(next, pictureStep(p));
+            if (!p.paused and p.hasFilm()) next = @min(next, pictureStep(p) / pace(page, p));
             continue;
         }
         // Its controls hidden once the pointer rested on it long enough,
@@ -1669,15 +1833,17 @@ pub fn tick(page: *Page) Tick {
         const second: i64 = @intFromFloat(@floor(@max(0, @min(p.time, 3.6e9))));
         if (second != p.drawn_second) out.repaint = true;
         if (!p.paused) {
-            if (p.hasFilm()) next = @min(next, pictureStep(p));
-            next = @min(next, @max(0.001, @as(f64, @floatFromInt(second + 1)) - p.time));
+            // Its film's next picture and its next second come at its
+            // rate (since 1.66).
+            if (p.hasFilm()) next = @min(next, pictureStep(p) / pace(page, p));
+            next = @min(next, @max(0.001, (@as(f64, @floatFromInt(second + 1)) - p.time) / pace(page, p)));
             if (p.shown and std.math.isFinite(p.hide_at)) next = @min(next, @max(0.001, p.hide_at - now));
         }
         // Row 21 W4: cue changes - the next cue's start or end after
         // `p.time` (`p.cue_due`), the video's box painted again as its
         // time passes it.
         if (p.time >= p.cue_due) out.repaint = true;
-        if (!p.paused and std.math.isFinite(p.cue_due) and p.cue_due > p.time) next = @min(next, p.cue_due - p.time);
+        if (!p.paused and std.math.isFinite(p.cue_due) and p.cue_due > p.time) next = @min(next, (p.cue_due - p.time) / pace(page, p));
     }
     if (std.math.isFinite(next)) out.next = @intFromFloat(@max(1000, next * 1e6));
     return out;

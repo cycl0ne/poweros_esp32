@@ -42,6 +42,16 @@
 //! back (CMD_FLUSH) - moves the film (SeekVideo, which moves the sound
 //! with the pictures) and starts the sound again from where it landed.
 //! A pause holds the stream (CMD_STOP), and its position with it.
+//!
+//! **At a rate** (`setRate`, 16.16, as `VDTA_PlaybackRate` says) the sound
+//! is time-stretched at its own pitch, as Chrome plays a film at a
+//! `playbackRate` (the module `timestretch`, Chrome's WSOLA), and each
+//! buffer goes out marked with the place in the film it begins at and
+//! the rate it was made at (`Mark`): the time heard is the mark's place
+//! and the frames played since at its rate, as Chrome's `AudioClock`
+//! counts it, so the pictures keep with the sound through a change of
+//! rate - which is heard from the next buffer filled. The stretcher's
+//! memory is had the first time the rate is not 1.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -54,6 +64,13 @@ const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const VideoCodecBase = sdk.interface.videocodec.VideoCodecBase;
 const TagItem = utility.TagItem;
+const ts = @import("timestretch.zig");
+
+/// A rate of 1, 16.16; and the rates the sound is played at, as
+/// movieclass's `VDTA_PlaybackRate` takes them.
+pub const unity = ts.unity;
+pub const least_rate = ts.least_rate;
+pub const most_rate = ts.most_rate;
 
 /// Frames a buffer holds, and how many buffers go round: a third of a
 /// second at 48 kHz.
@@ -83,8 +100,11 @@ const most_step_us = 50_000;
 /// - played out, or starved - stops the clock a step later at most. It
 /// never goes back: what was said is held until the clock passes it.
 pub const Clock = struct {
-    /// The film's time less the machine's clock.
-    offset: i64 = 0,
+    /// The film's time at the machine's clock `anchor_us`, from which it
+    /// goes on at `rate` (16.16): as fast as the machine's clock at 1.
+    anchor_time: i64 = 0,
+    anchor_us: i64 = 0,
+    rate: u32 = unity,
     /// The time the position said last, and the length of a step: 0
     /// until two steps have been seen.
     step_time: i64 = 0,
@@ -93,12 +113,16 @@ pub const Clock = struct {
     said: i64 = 0,
     known: bool = false,
 
+    fn carried(clock: *const Clock, now: i64) i64 {
+        return clock.anchor_time + @divFloor((now - clock.anchor_us) * clock.rate, unity);
+    }
+
     /// The time to say for `time`, what the position says, read at
     /// `now_us` (UptimeUs).
     pub fn at(clock: *Clock, time: i64, now_us: u64) i64 {
         const now: i64 = @intCast(now_us);
         if (!clock.known) {
-            clock.* = .{ .offset = time - now, .step_time = time, .said = time, .known = true };
+            clock.* = .{ .anchor_time = time, .anchor_us = now, .rate = clock.rate, .step_time = time, .said = time, .known = true };
             return time;
         }
         if (time > clock.step_time) {
@@ -106,15 +130,29 @@ pub const Clock = struct {
             if (clock.step_us == 0 or length < clock.step_us) clock.step_us = length;
         }
         clock.step_time = time;
-        const carried = now + clock.offset;
+        const now_carried = clock.carried(now);
         const latest = time + @as(i64, @intCast(clock.step_us));
-        if (carried < time) {
-            clock.offset += time - carried;
-        } else if (carried > latest) {
-            clock.offset -= carried - latest;
+        if (now_carried < time) {
+            clock.anchor_time += time - now_carried;
+        } else if (now_carried > latest) {
+            clock.anchor_time -= now_carried - latest;
         }
-        clock.said = @max(now + clock.offset, clock.said);
+        clock.said = @max(clock.carried(now), clock.said);
         return clock.said;
+    }
+
+    /// The time goes on at `rate` (16.16) from `now_us`: from where it
+    /// has come to, its step as long in the film's time as the device's
+    /// steps are at that rate.
+    pub fn setRate(clock: *Clock, rate: u32, now_us: u64) void {
+        if (rate == clock.rate or rate == 0) return;
+        if (clock.known) {
+            const now: i64 = @intCast(now_us);
+            clock.anchor_time = clock.carried(now);
+            clock.anchor_us = now;
+            clock.step_us = clock.step_us * rate / clock.rate;
+        }
+        clock.rate = rate;
     }
 
     /// Started afresh by the next time read: after a start, a pause, a
@@ -124,14 +162,32 @@ pub const Clock = struct {
     }
 };
 
+const Mark = ts.Mark;
+const marks_kept = ts.marks_kept;
+
+/// The time heard, and the rate it goes on at.
+const Heard = struct { time: i64, rate: u32 };
+
+/// What the decoder gives, as timestretch reads it.
+const FilmSource = struct {
+    vcb: *VideoCodecBase,
+    film: *vc.VideoStream,
+
+    pub fn read(src: FilmSource, into: [*]i16, frames: u32) u32 {
+        const got = src.vcb.DecodeVideoSound(src.film, into, frames);
+        return if (got <= 0) 0 else @intCast(got);
+    }
+};
+
 /// What the player tells the process to do.
-const What = enum(u32) { start, pause, halt, volume, quit };
+const What = enum(u32) { start, pause, halt, volume, rate, quit };
 
 /// One order, on the player's stack until it is answered.
 const Order = struct {
     message: exec.Message = .{},
     what: What,
-    /// `start`'s time, `pause`'s and `start`'s hold, `volume`'s percent.
+    /// `start`'s time, `pause`'s and `start`'s hold, `volume`'s percent,
+    /// `rate`'s rate.
     time: i64 = 0,
     number: u32 = 0,
     answer: i32 = 0,
@@ -187,6 +243,20 @@ pub const Sound = struct {
     ending: bool = false,
     /// The time heard between the device's steps; the player's.
     clock: Clock = .{},
+    /// The rate the next buffer is made at (`setRate`), and the
+    /// stretcher it is made by, once one is wanted; the process's.
+    rate_now: u32 = unity,
+    stretch: ?ts.Stretch = null,
+    stretch_memory: ?*anyopaque = null,
+    /// The frames sent since the start, and the place in the film the
+    /// next buffer begins at (16.16 frames of the sound); the process's.
+    out_written: u32 = 0,
+    media_next: u64 = 0,
+    /// The buffers sent last, oldest first: written by the process, read
+    /// by the player, under `marks_lock`.
+    marks_lock: exec.Lock = .{},
+    marks: [marks_kept]Mark = @splat(.{}),
+    marks_count: u32 = 0,
 
     /// The process started on the film's sound and set up - the device
     /// stream opened in the film's form at `percent`, the process called
@@ -225,6 +295,7 @@ pub const Sound = struct {
             .volume = percent,
         };
         sound.ended = .{ .reply_port = sound.reply_port, .length = @sizeOf(exec.Message) };
+        sys.InitLock(&sound.marks_lock, "film sound", exec.LOCKORDER_DRIVER, 0);
 
         var hello = Order{ .message = .{ .reply_port = sound.reply_port, .length = @sizeOf(Order) }, .what = .start };
         sound.hello = &hello;
@@ -306,20 +377,29 @@ pub const Sound = struct {
         _ = sound.order(.volume, 0, percent);
     }
 
-    /// The film's time being heard, in microseconds - carried on between
-    /// the device's steps while it plays; null while nothing plays -
-    /// halted, or on a machine with no sound.
-    pub fn heard(sound: *Sound) ?i64 {
-        const time = sound.positionTime() orelse return null;
-        if (sound.state != .playing) {
-            sound.clock.forget();
-            return time;
-        }
-        return sound.clock.at(time, sound.sys.UptimeUs());
+    /// The sound played at `rate` (16.16, `least_rate` to `most_rate`)
+    /// at its own pitch, from the next buffer filled.
+    pub fn setRate(sound: *Sound, rate: u32) void {
+        _ = sound.order(.rate, 0, @min(@max(rate, least_rate), most_rate));
     }
 
-    /// The time the device's position says.
-    fn positionTime(sound: *Sound) ?i64 {
+    /// The film's time being heard, in microseconds - carried on between
+    /// the device's steps while it plays, at the rate it was made at;
+    /// null while nothing plays - halted, or on a machine with no sound.
+    pub fn heard(sound: *Sound) ?i64 {
+        const h = sound.positionTime() orelse return null;
+        if (sound.state != .playing) {
+            sound.clock.forget();
+            return h.time;
+        }
+        const now = sound.sys.UptimeUs();
+        sound.clock.setRate(h.rate, now);
+        return sound.clock.at(h.time, now);
+    }
+
+    /// The time the device's position says, by the marks of the buffers
+    /// sent, and the rate it was made at there.
+    fn positionTime(sound: *Sound) ?Heard {
         if (!sound.opened or sound.state == .idle) return null;
         const io = sound.query;
         io.std.req.command = audio.AUDIOCMD_QUERY;
@@ -332,9 +412,15 @@ pub const Sound = struct {
         const since = io.position -% sound.base_position;
         // A position from before the start - a write still on its way in
         // - is the start.
-        if (@as(i32, @bitCast(since)) < 0) return sound.base_time;
-        const frames = since - @min(behind, since);
-        return sound.base_time + @as(i64, @intCast(@as(u64, frames) * 1_000_000 / sound.rate));
+        const played: u32 = if (@as(i32, @bitCast(since)) < 0) 0 else since - @min(behind, since);
+        const sys = sound.sys;
+        sys.AcquireLock(&sound.marks_lock);
+        const place = ts.placeOf(sound.marks[0..sound.marks_count], played, sound.rate_now);
+        sys.ReleaseLock(&sound.marks_lock);
+        const whole = place.media >> 16;
+        const part = place.media & 0xFFFF;
+        const us = whole * 1_000_000 / sound.rate + part * 1_000_000 / (@as(u64, sound.rate) << 16);
+        return .{ .time = sound.base_time + @as(i64, @intCast(@min(us, @as(u64, 1) << 62))), .rate = place.rate };
     }
 
     /// How far behind the device's position the sound is heard, and the
@@ -457,6 +543,7 @@ pub const Sound = struct {
                 sound.volume = @min(given.number, 200);
                 sound.setForm();
             },
+            .rate => sound.rate_now = @min(@max(given.number, least_rate), most_rate),
             .quit => {},
         }
     }
@@ -464,6 +551,9 @@ pub const Sound = struct {
     fn tearDown(sound: *Sound) void {
         const sys = sound.sys;
         sound.stopSound();
+        if (sound.stretch_memory) |memory| sys.FreeVec(memory);
+        sound.stretch_memory = null;
+        sound.stretch = null;
         if (sound.opened) sys.CloseDevice(&sound.writes[0].std.req);
         for (sound.writes) |io| sys.DeleteIORequest(&io.std.req);
         sys.DeleteIORequest(&sound.control.std.req);
@@ -507,6 +597,11 @@ pub const Sound = struct {
         if (!sound.opened) return;
         sound.base_position = sound.position();
         sound.base_time = time;
+        sound.out_written = 0;
+        sound.media_next = 0;
+        sound.sys.AcquireLock(&sound.marks_lock);
+        sound.marks_count = 0;
+        sound.sys.ReleaseLock(&sound.marks_lock);
         sound.ending = false;
         sound.next = 0;
         if (held) sound.command(exec.CMD_STOP);
@@ -517,14 +612,26 @@ pub const Sound = struct {
         if (sound.outstanding == 0) sound.playedOut();
     }
 
-    /// Buffer `n` decoded and written: false when the sound has ended.
+    /// Buffer `n` decoded - stretched at the rate - marked and written:
+    /// false when the sound has ended.
     fn fillAndSend(sound: *Sound, n: usize) bool {
         const buffer = sound.samples + n * buffer_frames * sound.channels;
-        const got = sound.vcb.DecodeVideoSound(sound.film, buffer, buffer_frames);
-        if (got <= 0) {
+        var rate = sound.rate_now;
+        if (rate != unity and sound.stretch == null) sound.makeStretch();
+        const source = FilmSource{ .vcb = sound.vcb, .film = sound.film };
+        var got: u32 = 0;
+        if (sound.stretch) |*s| {
+            got = s.render(buffer, buffer_frames, @as(f64, @floatFromInt(rate)) / unity, source);
+        } else {
+            // Without the stretcher's memory, as it is.
+            rate = unity;
+            got = source.read(buffer, buffer_frames);
+        }
+        if (got == 0) {
             sound.ending = true;
             return false;
         }
+        sound.mark(got, rate);
         const io = sound.writes[n];
         io.std.req.command = exec.CMD_WRITE;
         io.std.req.flags = 0;
@@ -535,6 +642,26 @@ pub const Sound = struct {
         sound.sent[n] = true;
         sound.outstanding += 1;
         return true;
+    }
+
+    /// The stretcher made, the first time the rate is not 1; none where
+    /// there is no memory for it, and the sound is played as it is.
+    fn makeStretch(sound: *Sound) void {
+        const memory = sound.sys.AllocVec(ts.bytesFor(sound.rate, sound.channels), exec.MEMF_ANY) orelse return;
+        sound.stretch_memory = memory;
+        sound.stretch = ts.Stretch.init(@ptrCast(@alignCast(memory)), sound.rate, sound.channels);
+    }
+
+    /// The buffer of `frames` just made at `rate` marked, as the time heard
+    /// is told from.
+    fn mark(sound: *Sound, frames: u32, rate: u32) void {
+        const m = Mark{ .out_start = sound.out_written, .frames = frames, .media = sound.media_next, .rate = rate };
+        sound.out_written +%= frames;
+        sound.media_next += @as(u64, frames) * rate;
+        const sys = sound.sys;
+        sys.AcquireLock(&sound.marks_lock);
+        ts.addMark(&sound.marks, &sound.marks_count, m);
+        sys.ReleaseLock(&sound.marks_lock);
     }
 
     /// The writes that came back refilled and sent again, in the order
@@ -577,6 +704,7 @@ pub const Sound = struct {
             }
             sound.outstanding = 0;
         }
+        if (sound.stretch) |*s| s.flush();
         sound.command(exec.CMD_START);
         sound.state = .idle;
     }

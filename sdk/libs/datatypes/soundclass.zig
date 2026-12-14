@@ -69,6 +69,14 @@ pub const SDTA_Position = SDTA_Dummy + 34;
 /// i32: where it is heard, `-AUDIO_PAN_FULL` left to `AUDIO_PAN_FULL`
 /// right (0).
 pub const SDTA_Pan = SDTA_Dummy + 35;
+/// u32: how fast it plays, 16.16 - 0x10000 as recorded -, from 0x4000 (a
+/// quarter) to 0x20000 (twice); a rate outside that is taken as the
+/// nearer end (SINCE 1.2). The sound is time-stretched at its own pitch,
+/// as a browser plays a sound at a `playbackRate` with its pitch kept;
+/// `SDTA_Position` is the frame of the sound being heard, which goes on
+/// at the rate. A change is heard from the next buffer, a quarter of a
+/// second at the most. Made, set and read.
+pub const SDTA_PlaybackRate = SDTA_Dummy + 36;
 /// Bool (get only): whether it is playing.
 pub const SDTA_Playing = SDTA_Dummy + 50;
 

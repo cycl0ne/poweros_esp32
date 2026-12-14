@@ -42,6 +42,8 @@ pub const page_space = @import("page/space.zig");
 pub const webvtt = @import("webvtt.zig");
 pub const page_media = @import("page/media.zig");
 pub const page_cues = @import("page/cues.zig");
+/// The families of text in Japanese, Korean or Chinese (since 1.64).
+pub const page_langfont = @import("page/langfont.zig");
 
 test {
     _ = memory;
@@ -82,6 +84,7 @@ test {
     _ = @import("page/ruby.zig");
     _ = @import("page/emphasis.zig");
     _ = @import("page/langfont.zig");
+    _ = @import("page/trim.zig");
     _ = @import("page/controls.zig");
     _ = @import("page/media.zig");
     _ = @import("tests/math_font.zig");
@@ -93,10 +96,13 @@ test {
     _ = @import("tests/media.zig");
     _ = @import("tests/media_hover.zig");
     _ = @import("tests/media_menu.zig");
+    _ = @import("tests/media_menu_out.zig");
+    _ = @import("tests/media_menu_keys.zig");
     _ = @import("tests/media_hooks.zig");
     _ = @import("tests/cues.zig");
     _ = @import("tests/vttreg.zig");
     _ = @import("tests/cue_sheets.zig");
+    _ = @import("tests/caption_prefs.zig");
     _ = @import("tests/text_joining.zig");
     _ = @import("tests/justify_block.zig");
     _ = @import("tests/flow_start.zig");

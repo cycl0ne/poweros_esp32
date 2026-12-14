@@ -334,7 +334,12 @@ pub const LIBRARY_VERSION = 1;
 /// 36: `ruby-overhang` (auto | spaces; `none` read as `spaces`, as
 /// Chrome 159 reads it); `FontMetrics.line_spacing`, the face's normal
 /// line, and `lh`/`rlh` from it where line-height is normal.
-pub const LIBRARY_REVISION = 36;
+/// 37: `text-spacing-trim` (normal, space-all, space-first, trim-start,
+/// parsed as Chrome 159 parses it, which refuses auto, trim-both and
+/// trim-all); `FontMetrics.script`, the script of the element's language
+/// (its lang, the inherited one or CSSA_Language), for font hooks of 37
+/// on; `Box.effective_zoom`.
+pub const LIBRARY_REVISION = 37;
 const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

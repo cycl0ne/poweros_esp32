@@ -7,7 +7,9 @@
 //! on a process of its own, its sound through audio.device; a film's
 //! picture drawn by the object itself into the page's RastPort
 //! (`DrawDTObjectA` with `VDTA_Fill`), stretched over the box the page
-//! placed it in by its `object-fit`.
+//! placed it in by its `object-fit`. Played at a rate (since 1.66) with
+//! `VDTA_PlaybackRate` (videocodec.datatype 1.4) and `SDTA_PlaybackRate`
+//! (sound.datatype 1.2), which stretch the sound at its own pitch.
 
 const std = @import("std");
 const sdk = @import("sdk");
@@ -52,6 +54,7 @@ const vtable = seam.Media.VTable{
     .seek = seek,
     .volume = volume,
     .repeat = repeat,
+    .rate = playbackRate,
 };
 
 fn heldOf(context: *anyopaque) *Held {
@@ -272,6 +275,16 @@ fn repeat(context: *anyopaque, media_handle: *anyopaque, on: bool) void {
         return;
     }
     set(h, p.object, dtc.DTA_Repeat, @intFromBool(on));
+}
+
+/// Played at `rate` (since 1.66): 16.16, a quarter to twice, as the
+/// classes take it - a class before videocodec.datatype 1.4 or
+/// sound.datatype 1.2 passes the tag by, and plays as recorded.
+fn playbackRate(context: *anyopaque, media_handle: *anyopaque, rate: f64) void {
+    const h = heldOf(context);
+    const p = playedOf(media_handle);
+    const fixed: usize = @intFromFloat(@round(std.math.clamp(rate, 0.25, 2.0) * 65536));
+    set(h, p.object, if (p.sound) sdt.SDTA_PlaybackRate else vdt.VDTA_PlaybackRate, fixed);
 }
 
 /// The program's hooks for what a film's controls ask of it (since

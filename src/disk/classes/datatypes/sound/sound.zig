@@ -31,6 +31,14 @@
 //! its way out (audio.device's latency): the frame being heard, not the
 //! last one decoded.
 //!
+//! **At a rate** (`SDTA_PlaybackRate`, SINCE 1.2) the player
+//! time-stretches the sound at its own pitch as it fills each buffer, as
+//! Chrome plays a sound at a `playbackRate` (the module `timestretch`,
+//! Chrome's WSOLA, whose memory is had the first time the rate is not
+//! 1); each buffer is marked with the frame it begins at and its rate, so
+//! the frame being heard goes on at the rate (`timestretch.placeOf`). A
+//! sound played at a rate is never a trigger.
+//!
 //! **A short sound that is not shown is a trigger.** A click or a chime
 //! a program plays - one no window shows, all of it at 16 bits within
 //! `short_bytes` - gets no player: the first play decodes it whole, on
@@ -63,6 +71,7 @@ const audio = sdk.devices.audio;
 const timer = sdk.devices.timer;
 const dtc = datatypes.datatypesclass;
 const sdt = datatypes.soundclass;
+const ts = @import("timestretch");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -79,8 +88,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = sdt.SOUNDDTCLASS,
     .version = 1,
-    .revision = 1,
-    .date = "20.10.2026",
+    .revision = 2,
+    .date = "14.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, dos.DOSNAME },
     .Instance = Data,
@@ -114,6 +123,7 @@ const ASK_STATE: u32 = 1; // `playing` changed
 const ASK_STOP: u32 = 2;
 const ASK_LOCATE: u32 = 4;
 const ASK_PARAMS: u32 = 8;
+const ASK_RATE: u32 = 16; // `rate_asked` changed
 
 /// sound.datatype's part of an object.
 pub const Data = extern struct {
@@ -133,6 +143,8 @@ pub const Data = extern struct {
     volume: u32 = audio.AUDIO_VOLUME_UNITY,
     pan: i32 = 0,
     cycles: u32 = 1,
+    /// How fast it is to play, 16.16 (`SDTA_PlaybackRate`).
+    rate_asked: u32 = ts.unity,
     signal_task: ?*exec.Task = null,
     signal_bit: i32 = -1,
     immediate: bool = false,
@@ -215,6 +227,17 @@ const Player = struct {
     clock_port: ?*exec.MsgPort = null,
     clock: ?*timer.TimeRequest = null,
     ticking: bool = false,
+    /// The rate the next buffer is made at, and the stretcher it is made
+    /// by once one is wanted.
+    rate: u32 = ts.unity,
+    stretch: ?ts.Stretch = null,
+    stretch_memory: ?*anyopaque = null,
+    /// The buffers sent since the sound was last moved (`base_frame`),
+    /// oldest first, and where the next begins in it, 16.16 frames on
+    /// from there.
+    marks: [ts.marks_kept]ts.Mark = @splat(.{}),
+    marks_count: u32 = 0,
+    media_next: u64 = 0,
 
     /// The stream opened in the sound's form, the buffers and the clock
     /// made. False when there is no sound to be had.
@@ -285,6 +308,7 @@ const Player = struct {
         }
         if (p.control) |io| sys.DeleteIORequest(&io.std.req);
         if (p.samples) |memory| sys.FreeVec(memory);
+        if (p.stretch_memory) |memory| sys.FreeVec(memory);
         if (p.port) |port| sys.DeleteMsgPort(port);
         if (p.control_port) |port| sys.DeleteMsgPort(port);
         if (p.clock_port) |port| sys.DeleteMsgPort(port);
@@ -309,12 +333,14 @@ const Player = struct {
         return control.position;
     }
 
-    /// The sound's frame being heard.
+    /// The sound's frame being heard: by the marks of the buffers sent,
+    /// at the rate each was made at.
     fn heardFrame(p: *Player) u32 {
         const now = p.devicePosition();
         const behind: u32 = if (p.out_rate != 0) @intCast(@as(u64, p.latency) * p.own.rate / p.out_rate) else 0;
         const since = now -% p.base_position;
-        return p.base_frame +% (since -| behind);
+        const place = ts.placeOf(p.marks[0..p.marks_count], since -| behind, p.rate);
+        return p.base_frame +% @as(u32, @truncate(place.media >> 16));
     }
 
     /// Everything queued taken back and waited for.
@@ -331,6 +357,7 @@ const Player = struct {
         if (p.held) p.command(exec.CMD_START);
         p.held = false;
         p.running = false;
+        if (p.stretch) |*st| st.flush();
     }
 
     /// The sound moved to `frame`, and counted from there.
@@ -341,15 +368,30 @@ const Player = struct {
         p.written = now;
         p.base_position = now;
         p.base_frame = frame;
+        p.marks_count = 0;
+        p.media_next = 0;
+        if (p.stretch) |*st| st.flush();
     }
 
-    /// Buffer `n` filled from the object and written: false at the end.
+    /// Buffer `n` filled from the object - stretched at the rate -,
+    /// marked and written: false at the end.
     fn fillAndSend(p: *Player, n: usize) bool {
         const channels = p.own.channels;
         const buffer = p.samples.? + n * buffer_frames * channels;
-        var msg = sdt.SdtDecode{ .samples = buffer, .frames = buffer_frames };
-        const got: u32 = @intCast(@min(p.ib.SendMessage(p.object, @ptrCast(&msg)), buffer_frames));
+        var rate = p.rate;
+        if (rate != ts.unity and p.stretch == null) p.makeStretch();
+        const source = Decoder{ .ib = p.ib, .object = p.object };
+        var got: u32 = 0;
+        if (p.stretch) |*st| {
+            got = st.render(buffer, buffer_frames, @as(f64, @floatFromInt(rate)) / ts.unity, source);
+        } else {
+            // Without the stretcher's memory, as it is.
+            rate = ts.unity;
+            got = source.read(buffer, buffer_frames);
+        }
         if (got == 0) return false;
+        ts.addMark(&p.marks, &p.marks_count, .{ .out_start = p.written -% p.base_position, .frames = got, .media = p.media_next, .rate = rate });
+        p.media_next += @as(u64, got) * rate;
         p.written +%= got;
         const io = p.writes[n].?;
         io.std.req.command = exec.CMD_WRITE;
@@ -361,6 +403,15 @@ const Player = struct {
         p.sent[n] = true;
         p.outstanding += 1;
         return true;
+    }
+
+    /// The stretcher made, the first time the rate is not 1; none where
+    /// there is no memory for it, and the sound is played as it is.
+    fn makeStretch(p: *Player) void {
+        const own = p.own;
+        const memory = p.sys.AllocVec(ts.bytesFor(own.rate, own.channels), exec.MEMF_ANY) orelse return;
+        p.stretch_memory = memory;
+        p.stretch = ts.Stretch.init(@ptrCast(@alignCast(memory)), own.rate, own.channels);
     }
 
     /// The buffers filled and sent from where the sound is.
@@ -420,7 +471,11 @@ const Player = struct {
         const wanted = own.playing;
         const volume = own.volume;
         const pan = own.pan;
+        const rate = own.rate_asked;
         sys.ReleaseLock(&own.lock);
+
+        // The next buffer made at the rate.
+        if (asked & ASK_RATE != 0) p.rate = rate;
 
         if (asked & ASK_PARAMS != 0) {
             if (p.control) |control| {
@@ -516,6 +571,17 @@ fn finished(sys: *ExecBase, own: *Data, frame: u32) void {
     }
 }
 
+/// What the object decodes, as timestretch reads it.
+const Decoder = struct {
+    ib: *IntuitionBase,
+    object: *Object,
+
+    pub fn read(d: Decoder, into: [*]i16, frames: u32) u32 {
+        var msg = sdt.SdtDecode{ .samples = into, .frames = frames };
+        return @intCast(@min(d.ib.SendMessage(d.object, @ptrCast(&msg)), frames));
+    }
+};
+
 /// The player process: opens the stream and plays as it is asked, until
 /// the object goes. Without a stream, a sound asked to play has played
 /// out at once - a program waiting for its end does not wait for ever.
@@ -524,7 +590,7 @@ fn playerMain(sys: *ExecBase) callconv(.c) void {
     const own: *Data = @ptrCast(@alignCast(me.user_data orelse return));
     const base = own.base.?;
     sys.ObtainSemaphore(&own.alive);
-    var p = Player{ .sys = sys, .ib = base.intuition_base, .own = own, .object = own.object.? };
+    var p = Player{ .sys = sys, .ib = base.intuition_base, .own = own, .object = own.object.?, .rate = own.rate_asked };
     const ready = p.open();
     if (!ready) {
         sys.AcquireLock(&own.lock);
@@ -623,6 +689,15 @@ fn setPlaying(base: *Base, own: *Data, playing: bool) void {
     ask(base, own, ASK_STATE);
 }
 
+/// Played at `rate`, 16.16, held to a quarter to twice.
+fn rateTo(base: *Base, own: *Data, rate: u32) void {
+    const sys = base.sys_base;
+    sys.AcquireLock(&own.lock);
+    own.rate_asked = @min(@max(rate, ts.least_rate), ts.most_rate);
+    sys.ReleaseLock(&own.lock);
+    ask(base, own, ASK_RATE);
+}
+
 fn locate(base: *Base, own: *Data, frame: u32) void {
     const sys = base.sys_base;
     sys.AcquireLock(&own.lock);
@@ -655,8 +730,10 @@ fn trigger(base: *Base, own: *Data, function: u32, data: ?*anyopaque) void {
 // --- a short sound, triggered -------------------------------------------------
 
 /// Whether the sound is short enough to be triggered: its length known,
-/// and all of it at 16 bits within `short_bytes`.
+/// all of it at 16 bits within `short_bytes`, and played at the rate it
+/// was recorded at.
 fn isShort(own: *const Data) bool {
+    if (own.rate_asked != ts.unity) return false;
     if (own.frames == 0 or own.rate == 0 or own.rate > audio.AUDIO_MAX_RATE) return false;
     if (own.channels != 1 and own.channels != 2) return false;
     return @as(u64, own.frames) * own.channels * @sizeOf(i16) <= short_bytes;
@@ -1007,6 +1084,7 @@ fn setAttrs(base: *Base, own: *Data, tags: ?[*]const TagItem) void {
             sdt.SDTA_SignalTask => own.signal_task = @ptrFromInt(item.data),
             sdt.SDTA_SignalBit => own.signal_bit = @truncate(@as(isize, @bitCast(item.data))),
             sdt.SDTA_Position => locate(base, own, @truncate(item.data)),
+            sdt.SDTA_PlaybackRate => rateTo(base, own, @truncate(item.data)),
             dtc.DTA_Immediate => own.immediate = item.data != 0,
             else => {},
         }
@@ -1029,6 +1107,7 @@ fn getAttr(sys: *ExecBase, own: *Data, attr: utility.Tag, storage: *usize) bool 
         sdt.SDTA_SignalTask => @intFromPtr(own.signal_task),
         sdt.SDTA_SignalBit => @bitCast(@as(isize, own.signal_bit)),
         sdt.SDTA_Playing => @intFromBool(isPlaying(sys, own)),
+        sdt.SDTA_PlaybackRate => own.rate_asked,
         dtc.DTA_Immediate => @intFromBool(own.immediate),
         else => return false,
     };

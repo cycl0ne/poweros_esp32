@@ -583,6 +583,10 @@ pub const table = [_]Property{
     long("math-depth", true, "0", "auto-add | add( <integer> ) | <integer>"),
     long("math-style", true, "normal", "normal | compact"),
     long("math-shift", true, "normal", "normal | compact"),
+    // CSS Text 4's `text-spacing-trim` (1.37), inherited: the four
+    // keywords Chrome 159 reads, no more - not `trim-both`, `trim-all`
+    // nor `auto`, nor the longhands' pairs of the draft.
+    long("text-spacing-trim", true, "normal", "normal | space-all | space-first | trim-start"),
     // CSS Multi-column Layout 2's (1.34): how high the columns are, and
     // whether more than fit go in rows below.
     long("column-height", false, "auto", "auto | <length [0,∞]>"),

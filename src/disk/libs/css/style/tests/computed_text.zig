@@ -2441,6 +2441,8 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "math-depth", &mathDepth },
     .{ "math-style", keywordOf("text", "math_style") },
     .{ "math-shift", keywordOf("text", "math_shift") },
+    // CSS Text 4's (1.37).
+    .{ "text-spacing-trim", keywordOf("text", "text_spacing_trim") },
     // Lists.
     .{ "list-style-type", &listStyleType },
     .{ "list-style-position", keywordOf("list", "list_style_position") },

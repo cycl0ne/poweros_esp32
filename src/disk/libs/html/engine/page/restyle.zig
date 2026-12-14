@@ -117,10 +117,9 @@ pub const Record = struct {
     svg: bool = false,
     /// One that draws `<foreignObject>`s, whose boxes it holds (since
     /// 1.59): walked into as it is styled again (`SvgAgain`, since 1.61).
+    /// Its file is written again at its style's effective zoom
+    /// (`box.zoomOf`, since 1.66).
     foreign: bool = false,
-    /// Such an `<svg>`'s effective zoom (`Box.zoom`, since 1.62), what
-    /// its file is written at again.
-    zoom: f32 = 1,
 };
 
 pub const Records = PointerMap(Record);
@@ -581,7 +580,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
                 // foreignObjects whose boxes it holds: walked into, its
                 // file written again as it is (since 1.61).
                 const box = (try svgBoxOf(page, e.node, rec)) orelse return .whole;
-                var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages, rec.zoom);
+                var svg = try inline_svg.Svg.init(m, e.node, style, b.settings.languages, box_mod.zoomOf(style));
                 svg.ids = b.svg_ids;
                 svg.out.units = b.svgUnits(e.node);
                 svgs.append(m, .{ .svg = svg, .box = box, .style = style, .order = rec.order, .next = box.first }) catch |err| {
@@ -593,7 +592,7 @@ fn walkTo(page: *Page, b: *build_mod.Builder, flags: *PointerMap(u8), targets: *
             } else if (rec.svg) {
                 // What it holds is drawn as a picture: made again.
                 if (descend) {
-                    change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0, rec.zoom) orelse return .whole;
+                    change.picture = try b.inlineSvgOf(e.node, style, marks, rec.order, null, 0, box_mod.zoomOf(style)) orelse return .whole;
                     change.svg_hit = b.svg_hit;
                     changed = true;
                 }

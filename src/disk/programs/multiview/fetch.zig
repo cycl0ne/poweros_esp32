@@ -28,6 +28,12 @@
 //! A page comes with what its server says it is (since 1.15): the
 //! answer's `Content-Type`, its type and subtype (kind.zig), which
 //! decides how it is shown, as a browser's does.
+//!
+//! A film saved (since 1.18) is fetched on a process of its own through
+//! a `Web` of that process's - its own client, its own connections -, so
+//! that the pages' fetches never wait behind it; it tells how far it has
+//! come as each piece is written (`Progress`), and stops at Ctrl-C,
+//! which the process is sent and which breaks a read that waits.
 
 const sdk = @import("sdk");
 const exec = sdk.exec;
@@ -71,8 +77,29 @@ pub const Web = struct {
     /// What went wrong with the last page that could not be fetched, in
     /// words.
     why: Why = @splat(0),
+    /// What kind of failure that was, as Chrome's downloads name it -
+    /// "Failed - Network error" - (since 1.18, download.zig).
+    failure: Failure = .none,
+    /// Told as each piece of what is saved is written (since 1.18).
+    progress: ?Progress = null,
 
     pub const Why = [256]u8;
+
+    /// A failure as Chrome sorts a download's (`DownloadInterruptReason`):
+    /// the server's status - 404, 204 and 205 no file, 401 and 407 not
+    /// authorized, 403 forbidden, any other a server problem -, a body
+    /// that ended before its length, a time-out, any other failure of the
+    /// network; no memory, the file not written - the disk full, or
+    /// write-protected -; stopped.
+    pub const Failure = enum { none, stopped, network, timeout, incomplete, no_file, unauthorized, forbidden, server, busy, file, disk_full, denied };
+
+    /// How far a film being saved has come: `told` with the bytes
+    /// written and the length the server gave - 0 where it gave none -
+    /// on the task that saves it.
+    pub const Progress = struct {
+        context: *anyopaque,
+        told: *const fn (context: *anyopaque, have: u64, total: u64) void,
+    };
 
     /// Ready for the first fetch: nothing is opened yet.
     pub fn begin(web: *Web, sys: *ExecBase, agent: [*:0]const u8) void {
@@ -86,8 +113,10 @@ pub const Web = struct {
         const sys = web.sys;
         if (web.socket_lib == null) web.socket_lib = sys.OpenLibrary(bsd.SOCKETNAME, 1);
         if (web.http_lib == null) web.http_lib = sys.OpenLibrary(http.HTTPNAME, 1);
+        web.failure = .network;
         const socket_lib = web.socket_lib orelse return say(why, bsd.SOCKETNAME ++ " is not there");
         const http_lib = web.http_lib orelse return say(why, http.HTTPNAME ++ " is not there");
+        web.failure = .busy;
         const hb: *HttpBase = @ptrCast(http_lib);
         web.client = hb.CreateClient(@ptrCast(socket_lib), &[_]utility.TagItem{
             .{ .tag = http.HTTP_UserAgent, .data = @intFromPtr(web.agent) },
@@ -198,6 +227,12 @@ pub const Web = struct {
 
         const status = hb.GetRequestAttr(request, http.HTTP_Status);
         if (status < 200 or status > 299) {
+            web.failure = switch (status) {
+                204, 205, 404 => .no_file,
+                401, 407 => .unauthorized,
+                403 => .forbidden,
+                else => .server,
+            };
             const line: [*:0]const u8 = @ptrFromInt(hb.GetRequestAttr(request, http.HTTP_StatusLine));
             var length: usize = 0;
             while (line[length] != 0) length += 1;
@@ -267,12 +302,18 @@ pub const Web = struct {
     /// of `piece_size`: a page of no bytes, or null with why.
     fn written(web: *Web, dl: *DosBase, hb: *HttpBase, request: *http.Request, file: *dos.FileHandle, why: *Why) ?Page {
         const piece: [*]u8 = @ptrCast(web.sys.AllocVec(piece_size, exec.MEMF_ANY) orelse {
+            web.failure = .busy;
             _ = say(why, "there is no memory for it");
             return null;
         });
         defer web.sys.FreeVec(piece);
+        const told = hb.GetRequestAttr(request, http.HTTP_ContentLength);
+        const total: u64 = if (told != http.HTTP_LENGTH_UNKNOWN) told else 0;
+        var have: u64 = 0;
+        if (web.progress) |p| p.told(p.context, 0, total);
         while (true) {
             if (dl.CheckSignal(exec.SIGBREAKF_CTRL_C) != 0) {
+                web.failure = .stopped;
                 _ = say(why, "stopped");
                 return null;
             }
@@ -280,15 +321,41 @@ pub const Web = struct {
             if (got == 0) return .{ .bytes = &.{} };
             if (got < 0) return web.failed(hb, got, why);
             if (dl.Write(file, piece, got) != got) {
+                web.failure = fileFailure(dl);
                 _ = say(why, "the file could not be written");
                 return null;
             }
+            have += @intCast(got);
+            if (web.progress) |p| p.told(p.context, have, total);
         }
     }
 
     /// A request that failed, said in http.library's words.
     fn failed(web: *Web, hb: *HttpBase, code: i32, why: *Why) ?Page {
+        web.failure = switch (code) {
+            http.HTTPERR_NOMEM => .busy,
+            http.HTTPERR_TRUNCATED => .incomplete,
+            http.HTTPERR_IO => io: {
+                const sb: *SocketBase = @ptrCast(web.socket_lib orelse break :io .network);
+                break :io switch (sb.Errno()) {
+                    bsd.ETIMEDOUT => .timeout,
+                    bsd.EINTR => .stopped,
+                    else => .network,
+                };
+            },
+            else => .network,
+        };
         _ = hb.Fault(web.client, code, null, why, why.len);
         return null;
+    }
+
+    /// A file not written, as Chrome sorts it: the disk full, the disk
+    /// or the file write-protected, else a failure of the file.
+    pub fn fileFailure(dl: *DosBase) Failure {
+        return switch (dl.IoErr()) {
+            dos.ERROR_DISK_FULL => .disk_full,
+            dos.ERROR_DISK_WRITE_PROTECTED, dos.ERROR_WRITE_PROTECTED, dos.ERROR_DELETE_PROTECTED => .denied,
+            else => .file,
+        };
     }
 };

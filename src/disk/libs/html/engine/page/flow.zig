@@ -95,6 +95,7 @@ const columns = @import("columns.zig");
 const frame_mod = @import("frame.zig");
 const math_layout = @import("math/layout.zig");
 const svg_space = @import("svg_space.zig");
+const trim = @import("trim.zig");
 
 const Box = box_mod.Box;
 const Face = box_mod.Face;
@@ -267,10 +268,18 @@ pub const Layout = struct {
         half_width,
         third_width,
         quarter_width,
+        /// A fullwidth bracket or dot drawn half as wide for
+        /// `text-spacing-trim` (`trim.zig`): the font's `halt` forms,
+        /// down a column its `vhal` ones. Since 1.66.
+        halt,
+        vertical_halt,
     };
 
     pub const Variants = struct {
         faces: [@typeInfo(Variant).@"enum".fields.len]?*Face = @splat(null),
+        /// How the font group's face draws what `text-spacing-trim`
+        /// sorts (`hanKerning`), once asked.
+        han: ?trim.FontData = null,
     };
 
     /// A font group's face made for `which`, opened once.
@@ -287,13 +296,15 @@ pub const Layout = struct {
             // Half the size to the nearest pixel, as Blink makes the
             // marks' font (`CreateScaledFontData`, since 1.62).
             .mark => made.size = @round(font.size * 0.5),
-            .half_width, .third_width, .quarter_width => {
+            .half_width, .third_width, .quarter_width, .halt, .vertical_halt => {
                 // The font group's own after it, which win (`_look.zig`).
                 const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
                 features = l.memory.alloc(css.FeatureSetting, own.len +| 1) orelse return error.OutOfMemory;
                 features[0] = .{ .tag = switch (which) {
                     .half_width => "hwid".*,
                     .third_width => "twid".*,
+                    .halt => "halt".*,
+                    .vertical_halt => "vhal".*,
                     else => "qwid".*,
                 } };
                 @memcpy(features[1..], own);
@@ -309,6 +320,47 @@ pub const Layout = struct {
         v.faces[at] = f;
         try l.variants.put(l.memory, font, v);
         return f;
+    }
+
+    /// How the face of a font group draws the characters
+    /// `text-spacing-trim` sorts by their glyphs (`trim.FontData`),
+    /// found once (since 1.66).
+    pub fn hanKerning(l: *Layout, font: *const css.Font) memory_mod.Error!*trim.FontData {
+        const f = try l.face(font);
+        if (l.variants.get(font) == null) try l.variants.put(l.memory, font, .{});
+        const v = l.variants.get(font).?;
+        if (v.han == null) v.han = trim.FontData.find(l.fonts, f.font, f.size);
+        return &v.han.?;
+    }
+
+    /// Whether the font group's face draws the candidate `char` of
+    /// `text-spacing-trim` (`trim.candidateIndex`) narrower in its
+    /// `halt` form - down a column `vhal` - where it has a glyph of its
+    /// own for it: measured once each (since 1.66).
+    pub fn trimmable(l: *Layout, font: *const css.Font, char: u32, column: ?seam.Orientation) memory_mod.Error!bool {
+        const index = trim.candidateIndex(char) orelse return false;
+        const bit = @as(u64, 1) << index;
+        const data = try l.hanKerning(font);
+        // Down a column found afresh each time: rarely met.
+        if (column == null and data.known & bit != 0) return data.trimmable & bit != 0;
+        const plain = try l.face(font);
+        var yes = false;
+        if (l.fonts.glyph(plain.font, char) != 0) {
+            const halted = try l.variant(font, if (column == null) .halt else .vertical_halt);
+            var bytes: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch 0;
+            const text = bytes[0..n];
+            const whole = l.fonts.lengthIn(plain.font, text, .{}, column, false);
+            const half = l.fonts.lengthIn(halted.font, text, .{}, column, false);
+            yes = half < whole;
+        }
+        if (column == null) {
+            // `hanKerning`'s entry, which `variant` may have moved.
+            const kept = try l.hanKerning(font);
+            kept.known |= bit;
+            if (yes) kept.trimmable |= bit;
+        }
+        return yes;
     }
 
     /// `font` opened, its face in `face_list`, closed with the layout.

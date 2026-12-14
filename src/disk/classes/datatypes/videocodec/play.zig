@@ -30,6 +30,13 @@
 //! being drawn, the next goes up as soon as it is let go
 //! (`wake_on_free`).
 //!
+//! **At a rate** (`VDTA_PlaybackRate`, SINCE 1.4) the sound is
+//! time-stretched at its own pitch on its process, as Chrome plays a film
+//! at a `playbackRate`, and what is heard is the film's time at that
+//! rate - so the pictures, put up by it, keep with it; the timer's time
+//! goes on at the rate too, and what is waited for a picture is its time
+//! at the rate.
+//!
 //! **Decoded ahead**: videocodec.library decodes the pictures
 //! `decode_ahead` frames ahead on a process of its own, and the process
 //! here takes each from its queue - waiting only when the decoder has
@@ -45,7 +52,8 @@ const classes = sdk.intuition.classes;
 const gadgets = sdk.gadgets;
 const vc = sdk.videocodec;
 const timer = sdk.devices.timer;
-const Sound = @import("filmsound").Sound;
+const filmsound = @import("filmsound");
+const Sound = filmsound.Sound;
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const TimerBase = sdk.interface.timer.TimerBase;
@@ -71,6 +79,9 @@ const most_dropped = 4;
 /// Pictures the decoder may stop on in a row before the film is taken to
 /// have ended.
 const most_corrupt = 16;
+/// The rates it plays at (`VDTA_PlaybackRate`): a quarter to twice.
+pub const least_rate = filmsound.least_rate;
+pub const most_rate = filmsound.most_rate;
 /// How far `STM_FASTFORWARD` and `STM_REWIND` move.
 pub const jump_us: i64 = 10_000_000;
 /// What the sound's process is called, for Top to name it.
@@ -126,9 +137,13 @@ pub const Data = extern struct {
     started: bool = false,
     /// A task is making the process (`begin`): another does not.
     starting: bool = false,
-    pad3: [3]u8 = @splat(0),
+    /// The rate asked for has changed (SINCE 1.4).
+    rate_wanted: bool = false,
+    pad3: [2]u8 = @splat(0),
     seek_to: i64 align(4) = 0,
     volume: u32 = 100,
+    /// The rate it is to play at, 16.16 (`VDTA_PlaybackRate`, SINCE 1.4).
+    rate: u32 = filmsound.unity,
 
     // --- what the process tells ---------------------------------------------
     /// Where the film is, in microseconds: the time of the picture that is
@@ -213,6 +228,7 @@ const Player = struct {
     /// What the object last asked for, as this process has acted on it.
     playing: bool = false,
     level: u32 = 100,
+    rate: u32 = filmsound.unity,
 
     // --- the clock ---------------------------------------------------------
 
@@ -225,7 +241,8 @@ const Player = struct {
         return ticks / rate * 1_000_000 + ticks % rate * 1_000_000 / rate;
     }
 
-    /// The film's time now: what is heard, or the timer's.
+    /// The film's time now: what is heard, or the timer's - which goes
+    /// on at the rate.
     fn now(p: *Player) i64 {
         if (!p.timer_clock) {
             if (p.sound) |sound| {
@@ -233,7 +250,7 @@ const Player = struct {
             }
         }
         if (!p.playing) return p.clock_time;
-        return p.clock_time + @as(i64, @intCast(p.uptime() - p.clock_at));
+        return p.clock_time + @as(i64, @intCast((p.uptime() - p.clock_at) * p.rate / filmsound.unity));
     }
 
     /// The timer's time set to `time` from now.
@@ -248,12 +265,14 @@ const Player = struct {
         return sound.opened and sound.state != .ended;
     }
 
-    /// The pictures' turn again after `us` microseconds - at once for 0.
+    /// The pictures' turn again after `us` microseconds of the film's
+    /// time - as many of the machine's at the rate - at once for 0.
     fn arm(p: *Player, us: i64) void {
         p.disarm();
         if (p.due_port == null) return;
+        const wait = @divTrunc(@max(us, 0) * filmsound.unity, p.rate);
         p.due.node.command = timer.TR_ADDREQUEST;
-        p.due.time = timer.TimeVal.fromMicros(@intCast(@max(us, 0)));
+        p.due.time = timer.TimeVal.fromMicros(@intCast(wait));
         p.sys.SendIO(&p.due.node);
         p.armed = true;
     }
@@ -464,6 +483,18 @@ const Player = struct {
         p.disarm();
     }
 
+    /// Played at `rate` from here: the timer's time goes on from where it
+    /// is at it, the sound is stretched to it from its next buffer, and
+    /// the picture waiting is waited for at it.
+    fn setRate(p: *Player, rate: u32) void {
+        if (rate == p.rate) return;
+        p.clock_time = p.now();
+        p.clock_at = p.uptime();
+        p.rate = rate;
+        if (p.sound) |sound| sound.setRate(rate);
+        if (p.playing) p.arm(0);
+    }
+
     /// The film moved to `time` itself, as a browser moves a film:
     /// playing or standing as it was, the picture of that place - the last
     /// due at or before it - put up and the sound heard from there.
@@ -529,11 +560,15 @@ const Player = struct {
         const seek_wanted = own.seek_wanted;
         const seek_to = own.seek_to;
         own.seek_wanted = false;
+        const rate = own.rate;
+        const rate_wanted = own.rate_wanted;
+        own.rate_wanted = false;
         sys.ReleaseLock(&own.lock);
         if (volume_wanted and volume != p.level) {
             p.level = volume;
             if (p.sound) |sound| sound.setVolume(volume);
         }
+        if (rate_wanted) p.setRate(rate);
         if (playing != p.playing) {
             if (playing) p.play() else p.pause();
         }
@@ -568,7 +603,12 @@ const Player = struct {
         if (own.info.sound_codec != 0) {
             p.sound = Sound.create(sys, p.dl, p.vcb, p.film, &own.info, p.level, sound_process);
         }
-        if (p.sound) |sound| sound.start(0, true);
+        // A rate asked for before the film began: its first sound made at
+        // it.
+        if (p.sound) |sound| {
+            if (p.rate != filmsound.unity) sound.setRate(p.rate);
+            sound.start(0, true);
+        }
         p.setClock(0);
     }
 
@@ -651,6 +691,7 @@ pub fn main(sys: *ExecBase) callconv(.c) void {
             .dl = @ptrCast(base.opened[opened_dos].?),
             .film = film,
             .level = own.volume,
+            .rate = own.rate,
         };
         p.open();
         p.serve();

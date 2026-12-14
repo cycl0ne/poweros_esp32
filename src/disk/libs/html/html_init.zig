@@ -421,7 +421,22 @@ pub const LIBRARY_VERSION = 1;
 /// and its font units on Japanese, Korean and Chinese pages in the
 /// script's families; fallback faces asked at the weight and
 /// font-synthesis asked (diskfont 1.26).
-pub const LIBRARY_REVISION = 65;
+/// 66: films and sounds played at the speed chosen (Playback speed,
+/// `playbackRate` through the seam's `rate`, the time label and
+/// `timeupdate` at its pace); `MediaFrameSize`; a sound's menu reaching
+/// out of its box takes the pointer and presses, a press elsewhere
+/// closes media menus; an open menu takes Up/Down/Tab/Enter/Space/Escape
+/// as Chrome's popup menu does, its keyed row in Chrome's focus border.
+/// ENV:Sys/captions.prefs read at CreatePage for HPA_Media pages, its
+/// settings put over the page's ::cue rules as Chrome 159 puts the
+/// user's caption style, its window colour drawn behind the cues.
+/// `text-spacing-trim` laid out as Blink's HanKerning (fullwidth
+/// punctuation set half-width where it meets, at a line's start for
+/// trim-start and space-first's first line, halved at its end; intrinsic
+/// sizes too); ex, ch, cap and ic measured in the families of the
+/// element's script; the document's Content-Language taken as its
+/// language; the zoom read from css's `effective_zoom`.
+pub const LIBRARY_REVISION = 66;
 const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

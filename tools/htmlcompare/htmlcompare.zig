@@ -404,6 +404,9 @@ const Styler = struct {
             .font_hook = s.font_hook,
             .reduced_motion = s.reduced_motion,
             .workers = s.workers,
+            // The document's own language, as html.library 1.66 hands
+            // it to css.library (`CSSA_Language`).
+            .language = if (s.document_language) |l| std.mem.span(l) else "",
         };
     }
     /// A cascade; one of several workers styles ahead on the host's
@@ -1908,6 +1911,23 @@ const Fonts = struct {
         const f: *Fonts = @constCast(@fieldParentPtr("hook", hook));
         var sized = font.*;
         sized.size = size;
+        // Measured in the families of the language's script it is asked
+        // in, as html.library 1.66 measures them (css.library 1.37's
+        // `css.FontMetrics.script`).
+        const langfont = html.page_langfont;
+        var families: [33]css.Family = undefined;
+        const which: ?langfont.Script = switch (out.script) {
+            .ja => .japanese,
+            .ko => .korean,
+            .zh_hans => .simplified,
+            .zh_hant => .traditional,
+            else => null,
+        };
+        if (which) |script| if (font.family_count * 2 + 1 <= families.len) {
+            const n = langfont.familiesFor(font.families[0..font.family_count], script, &families);
+            sized.families = &families;
+            sized.family_count = @intCast(n);
+        };
         const face = f.faceOf(&sized) orelse return false;
         const px = struct {
             fn of(v: i32) f32 {
@@ -4984,6 +5004,11 @@ const Marks = struct {
     /// What its scripts do with its films and their text tracks, where
     /// that is all they do.
     media: MediaScript = .{},
+    /// Its first `<meta name="variant">`'s query (`?class=a,b`).
+    variant: ?[]const u8 = null,
+    /// It has web-platform-tests' `support/variant-class.js`, which puts
+    /// a variant's query on its root (`applyVariant`).
+    variant_class: bool = false,
 };
 
 /// What the scripts of a WebVTT reftest do (webvtt/rendering), where
@@ -5160,6 +5185,14 @@ fn marksOf(doc: *tree.Doc) Marks {
         const name = if (n.name) |nm| mem.span(nm) else "";
         if (tree.isHtml(n, .video) or tree.isHtml(n, .audio)) m.media.handlers(n);
         if (ascii.eqlIgnoreCase(name, "script")) {
+            // web-platform-tests' `support/variant-class.js` acts only on
+            // a variant's query, which is done here (`applyVariant`): the
+            // test is drawn as its first variant, as the manifest's first
+            // test of the page is, its references given the same query.
+            if (tree.attributeValue(n, "src")) |src| if (mem.eql(u8, std.fs.path.basename(src), "variant-class.js")) {
+                m.variant_class = true;
+                continue;
+            };
             m.media.script(n);
             // One that does nothing but scroll is done as it is drawn; one
             // that ends the wait once the fonts are ready is done too: the
@@ -5191,6 +5224,10 @@ fn marksOf(doc: *tree.Doc) Marks {
             }
         } else if (tree.isHtml(n, .meta)) {
             const meta_name = tree.attributeValue(n, "name") orelse continue;
+            if (ascii.eqlIgnoreCase(meta_name, "variant")) {
+                if (m.variant == null) m.variant = tree.attributeValue(n, "content");
+                continue;
+            }
             if (!ascii.eqlIgnoreCase(meta_name, "fuzzy")) continue;
             const content = tree.attributeValue(n, "content") orelse continue;
             if (m.fuzzy_count < m.fuzzy.len) {
@@ -5203,6 +5240,46 @@ fn marksOf(doc: *tree.Doc) Marks {
         if (tree.attributeValue(root, "class")) |class| m.waits = hasWord(class, "reftest-wait") and !m.fonts_end_wait;
     }
     return m;
+}
+
+/// A variant's query (`?class=a,b&lang=ja`) put on `doc`'s root as
+/// web-platform-tests' `support/variant-class.js` puts it: each `class`
+/// value's comma-separated names added to the root's classes, the first
+/// `lang` made its language.
+fn applyVariant(doc: *tree.Doc, query: []const u8) void {
+    const root = doc.public.root orelse return;
+    if (query.len < 2 or query[0] != '?') return;
+    var classes: [512]u8 = undefined;
+    var n: usize = 0;
+    if (tree.attributeValue(root, "class")) |old| if (old.len <= classes.len) {
+        @memcpy(classes[0..old.len], old);
+        n = old.len;
+    };
+    var added = false;
+    var lang_set = false;
+    var params = mem.splitScalar(u8, query[1..], '&');
+    while (params.next()) |param| {
+        const eq = mem.indexOfScalar(u8, param, '=') orelse param.len;
+        const key = param[0..eq];
+        const value = if (eq < param.len) param[eq + 1 ..] else "";
+        if (mem.eql(u8, key, "class")) {
+            var names = mem.tokenizeScalar(u8, value, ',');
+            while (names.next()) |name| {
+                if (n + 1 + name.len > classes.len) break;
+                if (n != 0) {
+                    classes[n] = ' ';
+                    n += 1;
+                }
+                @memcpy(classes[n..][0..name.len], name);
+                n += name.len;
+                added = true;
+            }
+        } else if (mem.eql(u8, key, "lang") and value.len != 0 and !lang_set) {
+            _ = doc.setAttribute(root, "lang", value);
+            lang_set = true;
+        }
+    }
+    if (added) _ = doc.setAttribute(root, "class", classes[0..n]);
 }
 
 /// Whether a script does nothing but end a reftest's wait once the fonts
@@ -5363,6 +5440,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
     const doc = parsed.doc;
     defer doc.destroy();
     const marks = marksOf(doc);
+    if (marks.variant_class) if (marks.variant) |query| applyVariant(doc, query);
     // A page that names no reference: a check-layout test, or none.
     const checks = marks.match_count + marks.mismatch_count == 0;
     if (checks and !marks.calls.loaded) return .{};
@@ -5405,6 +5483,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
         const ref_parsed = parse.parse(page_memory, ref_bytes, .{ .xml = isXml(kept_ref) }) catch return .of(.@"error", "reference not parsed");
         defer ref_parsed.doc.destroy();
         const ref_marks = marksOf(ref_parsed.doc);
+        if (ref_marks.variant_class) if (marks.variant) |query| applyVariant(ref_parsed.doc, query);
         if ((ref_marks.scripted or ref_marks.waits) and !ref_marks.media.ok()) return .of(.skip, "script in the reference");
         drawDoc(ctx, ref_parsed.doc, if (mem.eql(u8, kept_ref, "about:blank")) path else kept_ref, &reference) catch |e| return .of(.@"error", @errorName(e));
         // The fuzziness for this reference.

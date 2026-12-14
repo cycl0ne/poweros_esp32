@@ -186,10 +186,6 @@ pub const max_foreign_depth = 2;
 const Open = struct {
     node: *const Node,
     style: *const css.Style,
-    /// Its effective zoom (`Box.zoom`, since 1.62): its `zoom` times
-    /// its parent's; 1 for a `<foreignObject>`, whose content's zoom is
-    /// its svg's drawing's.
-    zoom: f32 = 1,
     /// Its box; null for one with none of its own.
     box: ?*Box,
     /// The box what it holds goes into.
@@ -805,8 +801,8 @@ pub const Builder = struct {
         }
         const depth: u32 = if (parent) |p| p.depth + 1 else 1;
         // Its effective zoom (since 1.62), as css.library 1.33 zoomed
-        // its style's lengths by it.
-        const zoom: f32 = (if (parent) |p| p.zoom else 1) * style.box.zoom;
+        // its style's lengths by it: css.library 1.37's (since 1.66).
+        const zoom: f32 = box_mod.zoomOf(style);
         try b.counters.apply(style.generated, depth, display.list_item and display.box != .contents);
         // Style containment: the counters and quotes in it its own - not
         // where it makes no box (`display: contents`).
@@ -903,7 +899,6 @@ pub const Builder = struct {
                 parent = if (parent_at) |at| &b.open.items()[at] else null;
                 if (b.record) |r| {
                     r.svg = true;
-                    r.zoom = zoom;
                     r.foreign = box.first != null;
                 }
             } else if (tag == .img) {
@@ -1058,7 +1053,7 @@ pub const Builder = struct {
             if (quotes_kept) |q| b.quote_depth = q;
             return false;
         }
-        var opened = Open{ .node = node, .style = style, .zoom = zoom, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
+        var opened = Open{ .node = node, .style = style, .box = made, .into = into, .depth = depth, .quotes_kept = quotes_kept, .loose = entered.loose };
         // The colours its text is marked in: a style only where a rule
         // names `::selection` for it.
         const own_selection = s.vtable.styleOver(s.context, b.cascade, .selection, 0, style);
@@ -1217,6 +1212,8 @@ pub const Builder = struct {
             .max_height = host.box.max_height,
             .overflow_x = .hidden,
             .overflow_y = .hidden,
+            // Its `<img>`'s effective zoom (`box_mod.zoomOf`, 1.66).
+            .effective_zoom = box_mod.zoomOf(host),
         };
         own.box = sizes;
         if (border) {
@@ -1242,7 +1239,7 @@ pub const Builder = struct {
         own.* = (try b.plainStyle(host, 0)).*;
         const sixteen = css.Size{ .kind = .length_percentage, .value = .{ .px = 16 } };
         const sizes = b.pool.create(css.Box) orelse return error.OutOfMemory;
-        sizes.* = .{ .display = .{ .outside = .block, .inside = .flow_root }, .width = sixteen, .height = sixteen };
+        sizes.* = .{ .display = .{ .outside = .block, .inside = .flow_root }, .width = sixteen, .height = sixteen, .effective_zoom = box_mod.zoomOf(host) };
         own.box = sizes;
         const lay = b.pool.create(css.Layout) orelse return error.OutOfMemory;
         lay.* = own.layout.*;
@@ -1571,6 +1568,7 @@ pub const Builder = struct {
             .max_height = px(lines),
             .overflow_x = .hidden,
             .overflow_y = .auto,
+            .effective_zoom = box_mod.zoomOf(select),
         };
         style.box = box;
         const grey = css.Colour{ .argb = 0xFF767676 };
@@ -2027,19 +2025,11 @@ pub const Builder = struct {
 
     fn newBox(b: *Builder, kind: box_mod.Kind, node: ?*const Node, style: *const css.Style) Error!*Box {
         const box = b.pool.create(Box) orelse return error.OutOfMemory;
-        box.* = .{ .kind = kind, .node = node, .style = style, .zoom = b.zoomOf(style) };
+        // Its effective zoom (`Box.zoom`, since 1.62), as its style
+        // keeps it (since 1.66): a text's its element's, a
+        // pseudo-element's and an anonymous box's their own's.
+        box.* = .{ .kind = kind, .node = node, .style = style, .zoom = box_mod.zoomOf(style) };
         return box;
-    }
-
-    /// The effective zoom of a box made now in `style` (`Box.zoom`,
-    /// since 1.62): the element entered last's for its own style - a
-    /// text's -, else that times the style's `zoom` - a pseudo-element's,
-    /// the element's own as it is entered (`enter` sets it again), an
-    /// anonymous box's, 1 in its style. Without one open, the style's.
-    fn zoomOf(b: *Builder, style: *const css.Style) f32 {
-        if (b.open.len == 0) return style.box.zoom;
-        const top = &b.open.items()[b.open.len - 1];
-        return if (style == top.style) top.zoom else top.zoom * style.box.zoom;
     }
 
     /// `child` put into `parent`; a block into an inline box splits the
@@ -2401,7 +2391,7 @@ pub const Builder = struct {
                 const marker = try b.newBox(.@"inline", node, style);
                 marker.pseudo = .marker;
                 // Its item's zoom, its own `::marker`'s too (since 1.62).
-                marker.zoom = item.zoom * (if (own) |st| st.box.zoom else 1);
+                marker.zoom = if (own) |st| box_mod.zoomOf(st) else item.zoom;
                 const shown = try b.newBox(.inline_block, node, try b.plainStyle(style, if (item.flags.marker_outside) 0 else 7));
                 shown.zoom = marker.zoom;
                 shown.flags.anonymous = true;
@@ -2438,7 +2428,7 @@ pub const Builder = struct {
     fn markerOfContent(b: *Builder, item: *Box, node: *const Node, style: *const css.Style) Error!void {
         const marker = try b.newBox(.@"inline", node, style);
         marker.pseudo = .marker;
-        marker.zoom = item.zoom * (if (style != item.style) style.box.zoom else 1);
+        marker.zoom = if (style != item.style) box_mod.zoomOf(style) else item.zoom;
         const g = style.generated;
         var from: usize = 0;
         for (0..g.content_count + 1) |i| {
@@ -2636,7 +2626,7 @@ pub const Builder = struct {
         if (f == .menu) {
             // Cut off at its edges.
             const box = b.pool.create(css.Box) orelse return error.OutOfMemory;
-            box.* = .{ .overflow_x = .clip, .overflow_y = .clip };
+            box.* = .{ .overflow_x = .clip, .overflow_y = .clip, .effective_zoom = box_mod.zoomOf(parent) };
             style.box = box;
             const edges = b.pool.create(css.Edges) orelse return error.OutOfMemory;
             edges.* = .{};
@@ -2764,7 +2754,7 @@ pub const Builder = struct {
             .list = parent.list,
             .painting = parent.painting,
             .custom = parent.custom,
-            .box = &plain_box,
+            .box = try b.plainBox(parent),
             .edges = &plain_edges,
             .position = &plain_position,
             .background = &plain_background,
@@ -2782,6 +2772,16 @@ pub const Builder = struct {
             style.edges = edges;
         }
         return style;
+    }
+
+    /// The box group of a box no rule styles in `parent`: the initial
+    /// one, but its effective zoom, the parent's (since 1.66).
+    fn plainBox(b: *Builder, parent: *const css.Style) Error!*const css.Box {
+        const zoom = box_mod.zoomOf(parent);
+        if (zoom == 1) return &plain_box;
+        const own = b.pool.create(css.Box) orelse return error.OutOfMemory;
+        own.* = .{ .effective_zoom = zoom };
+        return own;
     }
 
     /// The UI group as a child box that no rule styles has it: what is

@@ -655,7 +655,8 @@ pub const HPA_CaptionSettings = HPA_Dummy + 9;
 /// with `open` as the user picks Picture in picture in the menu of the
 /// video `node`'s controls: the program opens its window - as large as
 /// it likes, Chrome's 20% of the screen each way at its bottom right,
-/// the film's shape kept - and draws the film there with
+/// the film's shape kept - its natural size from `MediaFrameSize`, since
+/// 1.66 - and draws the film there with
 /// `DrawMediaFrame`, answering false where it cannot, which leaves the
 /// element as it was. It is called without `open` - the program closes
 /// its window, and draws no more - as the user picks Exit

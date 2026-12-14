@@ -323,6 +323,17 @@ pub fn multicolOf(style: *const css.Style, kind: Kind) bool {
     return d.internal == .none and (d.inside == .flow or d.inside == .flow_root);
 }
 
+/// The effective zoom of a box in `style` (`Box.zoom`): its element's
+/// `zoom` times its parent's on up to the root, 1 in an `<svg>`'s
+/// drawing, as css.library 1.37 keeps it (`css.Box.effective_zoom`,
+/// since 1.66; before, the builder multiplied it down the elements it
+/// was in). A style of an older css.library - 0 there, its struct's
+/// padding - is taken at its own `zoom`.
+pub fn zoomOf(style: *const css.Style) f32 {
+    const z = style.box.effective_zoom;
+    return if (z > 0 and std.math.isFinite(z)) z else style.box.zoom;
+}
+
 /// The kinds of containment an element's style asks for (CSS Contain 2's
 /// 3, as `css.CSSCN_*`): `contain`'s, a container's (`container-type`:
 /// size or inline-size containment and style - not layout, which CSS

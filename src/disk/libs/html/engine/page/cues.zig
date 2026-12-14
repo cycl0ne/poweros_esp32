@@ -39,6 +39,12 @@
 //!   it is at or before the video's time or after it. The page's sheet
 //!   greys the future (`::cue(:future)`).
 //!
+//! The user's settings of captions (`Options.captions`, since 1.66 -
+//! ENV:Sys/captions.prefs) are over the page's, as Chrome 159's caption
+//! settings are: the root's size, family, colours and shadows a sheet of
+//! the user's whose `::cue` declarations are `!important`
+//! (`captionSheet`), their window colour the display box's background.
+//!
 //! The rules of the file's `STYLE` blocks are its track's own: attached
 //! to the video's cues in the page's cascade as its cues are styled
 //! (css.library 1.33's `AttachCueSheets`, since 1.62), once for each
@@ -119,6 +125,7 @@ const controls = @import("controls.zig");
 const restyle = @import("restyle.zig");
 const seam = @import("seam.zig");
 const page_mod = @import("page.zig");
+const caption_prefs = @import("sdk").prefs.captions;
 
 const Box = box_mod.Box;
 const Node = tree.Node;
@@ -762,7 +769,7 @@ fn build(ov: *Overlay, page: *Page, shown: []const Showing, active: []const Acti
     for (cues) |*p| {
         const vertical = p.cue.vertical;
         if (p.styles[0] == null) p.styles[0] = made.modes[@intFromEnum(vertical)].root;
-        const display = try boxesOf(m, g, made, p);
+        const display = try boxesOf(m, g, made, p, windowOf(page));
         var at: [2]i32 = undefined;
         const free = std.math.isNan(p.params.snap_line);
         if (vertical == .horizontal) {
@@ -1171,7 +1178,7 @@ fn newBox(pool: *Pool, kind: box_mod.Kind, style: *const css.Style) memory_mod.E
 /// annotations, as HTML's are (`ruby.zig`); a vertical cue's display box
 /// in a box of the container's style, that it has a frame of its own
 /// (`frame.zig`).
-fn boxesOf(m: Memory, g: *Generation, made: *const Made, p: *const Prepared) memory_mod.Error!*Box {
+fn boxesOf(m: Memory, g: *Generation, made: *const Made, p: *const Prepared, window: ?css.Colour) memory_mod.Error!*Box {
     const pool = &g.pool;
     const mode = made.modes[@intFromEnum(p.cue.vertical)];
     const text = pool.create(css.Text) orelse return error.OutOfMemory;
@@ -1185,6 +1192,12 @@ fn boxesOf(m: Memory, g: *Generation, made: *const Made, p: *const Prepared) mem
     const style = pool.create(css.Style) orelse return error.OutOfMemory;
     style.* = mode.base.*;
     style.text = text;
+    // The user's window behind the whole of the cue.
+    if (window) |colour| {
+        const background = pool.create(css.Background) orelse return error.OutOfMemory;
+        background.* = .{ .color = colour };
+        style.background = background;
+    }
     const display = try newBox(pool, .block, style);
     display.flags.flow_root = true;
     display.flags.lines = true;
@@ -1231,6 +1244,113 @@ fn boxesOf(m: Memory, g: *Generation, made: *const Made, p: *const Prepared) mem
         if (ruby_mod.isContainer(r)) try ruby_mod.form(m, pool, r);
     }
     return display;
+}
+
+// --- the user's settings ---------------------------------------------------------
+
+/// The most `captionSheet` writes.
+pub const caption_sheet_most = 640;
+
+/// The user's settings of captions (`Options.captions`, since 1.66) as
+/// the sheet of the user's that puts them over the page's: a `::cue`
+/// rule, each of its declarations `!important` - as Chrome 159 puts
+/// them in the style attribute of its cue's background box, the root,
+/// `!important` (Blink's `ApplyUserOverrideCSSProperties`), over the
+/// page's `::cue` rules, their `!important` too, and under its
+/// `::cue()` rules of what is in the cue, which the root's are
+/// inherited by. Each as Chrome's settings write it: the size a
+/// percentage of the display box's font, the family, the text's and
+/// the background's colours with their opacities (`rgba()`), the edge
+/// its shadows; what the settings leave out, or a colour's opacity
+/// alone, is not in it.
+pub fn captionSheet(settings: *const caption_prefs.Settings, into: *[caption_sheet_most]u8) []const u8 {
+    var n: usize = 0;
+    const put = struct {
+        fn text(dst: *[caption_sheet_most]u8, at: *usize, t: []const u8) void {
+            const room = @min(t.len, dst.len - at.*);
+            @memcpy(dst[at.*..][0..room], t[0..room]);
+            at.* += room;
+        }
+        fn colour(dst: *[caption_sheet_most]u8, at: *usize, name: []const u8, rgb: u32, opacity: u32) void {
+            var buf: [96]u8 = undefined;
+            const t = std.fmt.bufPrint(&buf, "{s}: rgba({d}, {d}, {d}, {d}%) !important; ", .{ name, rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF, @min(opacity, 100) }) catch return;
+            text(dst, at, t);
+        }
+    };
+    put.text(into, &n, "::cue { ");
+    if (settings.size != 0) {
+        var buf: [40]u8 = undefined;
+        put.text(into, &n, std.fmt.bufPrint(&buf, "font-size: {d}% !important; ", .{settings.size}) catch "");
+    }
+    const family = settings.fontName();
+    if (family.len != 0) {
+        // As Chrome reads its setting: the family's words as written -
+        // a generic family's keyword the generic family -, or quoted
+        // where they are not words.
+        const words = plainWords(family);
+        put.text(into, &n, if (words) "font-family: " else "font-family: \"");
+        for (family) |c| {
+            if (c == '"' or c == '\\') put.text(into, &n, "\\");
+            if (c >= 0x20) put.text(into, &n, &[1]u8{c});
+        }
+        put.text(into, &n, if (words) " !important; " else "\" !important; ");
+    }
+    if (settings.text) |rgb| put.colour(into, &n, "color", rgb, settings.text_opacity);
+    if (settings.background) |rgb| put.colour(into, &n, "background-color", rgb, settings.background_opacity);
+    const shadow: []const u8 = switch (settings.edge) {
+        .none => "",
+        .raised => "-2px -2px 4px rgba(0, 0, 0, 0.5)",
+        .depressed => "2px 2px 4px rgba(0, 0, 0, 0.5)",
+        .uniform => "-1px 0px 0px black, 0px -1px 0px black, 1px 0px 0px black, 0px  1px 0px black",
+        .drop_shadow => "0px 0px 2px rgba(0, 0, 0, 0.5), 2px 2px 2px black",
+    };
+    if (shadow.len != 0) {
+        put.text(into, &n, "text-shadow: ");
+        put.text(into, &n, shadow);
+        put.text(into, &n, " !important; ");
+    }
+    put.text(into, &n, "}");
+    return into[0..n];
+}
+
+/// Whether a family's name is CSS identifiers between single spaces,
+/// which `font-family` reads unquoted.
+fn plainWords(name: []const u8) bool {
+    var start = true;
+    for (name, 0..) |c, i| {
+        if (c == ' ') {
+            if (start or i + 1 == name.len) return false;
+            start = true;
+            continue;
+        }
+        const letter = (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or c == '_' or c >= 0x80;
+        const digit = c >= '0' and c <= '9';
+        if (!letter and !digit and c != '-') return false;
+        if (start and (digit or (c == '-' and (i + 1 == name.len or name[i + 1] == ' ' or (name[i + 1] >= '0' and name[i + 1] <= '9'))))) return false;
+        start = false;
+    }
+    return !start;
+}
+
+/// The user's window colour behind a whole cue (`Options.captions`'
+/// WINDOW, since 1.66) - as Blink gives a cue's display box the
+/// caption settings' window colour, which Chrome 159 on Linux has no
+/// setting for -; null for none.
+fn windowOf(page: *const Page) ?css.Colour {
+    const settings = page.options.captions orelse return null;
+    const rgb = settings.window orelse return null;
+    const opacity: u32 = @min(settings.window_opacity, 100);
+    const alpha: u32 = (opacity * 255 + 50) / 100;
+    const channel = struct {
+        fn of(v: u32, shift: u5) f32 {
+            return @as(f32, @floatFromInt(v >> shift & 0xFF)) / 255;
+        }
+    };
+    return .{
+        .argb = alpha << 24 | (rgb & 0xFF_FFFF),
+        .c = .{ channel.of(rgb, 16), channel.of(rgb, 8), channel.of(rgb, 0) },
+        .alpha = @as(f32, @floatFromInt(opacity)) / 100,
+    };
 }
 
 /// A copy of a style displayed as `display` says, isolated from the

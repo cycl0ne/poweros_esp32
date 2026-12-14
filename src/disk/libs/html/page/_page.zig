@@ -75,6 +75,7 @@ const pic = datatypes.pictureclass;
 const intuition = sdk.intuition;
 const dos = sdk.dos;
 const font_prefs = sdk.prefs.font;
+const caption_prefs = sdk.prefs.captions;
 const engine = @import("html");
 pub const seam = engine.page_seam;
 const _base = @import("../html_base.zig");
@@ -128,6 +129,11 @@ pub const CUE_SHEETS_REVISION = 33;
 /// normal line (`css.FontMetrics.line_spacing`, 1.36), for `lh` and
 /// `rlh` where `line-height` is `normal`; one before has no room for it.
 pub const LINE_SPACING_REVISION = 36;
+/// The first css.library whose font hook's metrics end with the script
+/// of the language they are asked in (`css.FontMetrics.script`, 1.37),
+/// and whose styles keep their effective zoom (`css.Box.effective_
+/// zoom`) and `text-spacing-trim`; one before has no room for them.
+pub const SCRIPT_REVISION = 37;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -532,7 +538,7 @@ fn disposeDeclarations(context: *anyopaque, d: *css.Declarations) void {
 }
 
 /// A cascade's tags from what the page is styled for.
-fn cascadeTags(settings: *const seam.Settings, tags: *[12]utility.TagItem) void {
+fn cascadeTags(settings: *const seam.Settings, tags: *[13]utility.TagItem) void {
     tags.* = .{
         .{ .tag = css.CSSA_Width, .data = @intFromFloat(@max(0, settings.width)) },
         .{ .tag = css.CSSA_Height, .data = @intFromFloat(@max(0, settings.height)) },
@@ -545,12 +551,14 @@ fn cascadeTags(settings: *const seam.Settings, tags: *[12]utility.TagItem) void 
         if (settings.font_hook) |f| .{ .tag = css.CSSA_FontHook, .data = @intFromPtr(f) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{ .tag = css.CSSA_ReducedMotion, .data = @intFromBool(settings.reduced_motion) },
         if (settings.workers > 1) .{ .tag = css.CSSA_Workers, .data = settings.workers } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        // The document's language (since 1.66).
+        if (settings.document_language) |l| .{ .tag = css.CSSA_Language, .data = @intFromPtr(l) } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         .{},
     };
 }
 
 fn createCascade(context: *anyopaque, settings: *const seam.Settings) ?*css.Cascade {
-    var tags: [12]utility.TagItem = undefined;
+    var tags: [13]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     return cssOf(context).CreateCascadeTagList(&tags);
 }
@@ -606,7 +614,7 @@ fn leaveShadowTree(context: *anyopaque, c: *css.Cascade) void {
     cssOf(context).LeaveShadowTree(c);
 }
 fn reset(context: *anyopaque, c: *css.Cascade, settings: *const seam.Settings) void {
-    var tags: [12]utility.TagItem = undefined;
+    var tags: [13]utility.TagItem = undefined;
     cascadeTags(settings, &tags);
     cssOf(context).ResetCascade(c, &tags);
 }
@@ -658,6 +666,22 @@ fn styleAhead(context: *anyopaque, c: *css.Cascade, pseudos: u32) u32 {
         .{},
     };
     return cssOf(context).StyleAheadTagList(c, &tags);
+}
+
+// --- the user's captions ------------------------------------------------------------
+
+/// The user's settings of captions, ENV:Sys/captions.prefs (since
+/// 1.66): null where it cannot be read, or its line is not one.
+pub fn captionSettings(h: *Held) ?caption_prefs.Settings {
+    const sys = h.hb.sys_base;
+    const dos_lib = sys.OpenLibrary(dos.DOSNAME, 0) orelse return null;
+    defer sys.CloseLibrary(dos_lib);
+    const read = sdk.prefs.loadWhole(sys, @ptrCast(dos_lib), caption_prefs.ENV_FILE) orelse return null;
+    defer sys.FreeVec(read.ptr);
+    const line = sdk.prefs.firstLine(read) orelse return null;
+    var settings: caption_prefs.Settings = .{};
+    if (caption_prefs.parse(h.ub, line, &settings) != null) return null;
+    return settings;
 }
 
 // --- the system's look -------------------------------------------------------------
@@ -1894,11 +1918,21 @@ fn shapingOf(h: *Held) ?*TrueTypeShapingBase {
     return h.tsb;
 }
 
-/// The cascade's hook for the units of a font (`ex`, `cap`, `ch`, `ic`).
+/// The cascade's hook for the units of a font (`ex`, `cap`, `ch`, `ic`):
+/// since 1.66 measured in the families of the language's script it is
+/// asked in (`css.FontMetrics.script`, css.library 1.37), as Chrome 159
+/// measures them on a page in Japanese, Korean or Chinese - `ex` of
+/// `sans-serif` at 20px 10.86 in `lang=ja`, Noto Sans CJK JP's, 10.566
+/// else.
 fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *css.FontMetrics) callconv(.c) bool {
     const h: *Held = @fieldParentPtr("font_hook", @constCast(hook));
+    const cb = h.cb.lib();
+    const scripted = !(cb.version == css.CSS_VERSION and cb.revision < SCRIPT_REVISION);
+    var own: css.Font = undefined;
+    var families: [scripted_families]css.Family = undefined;
+    const asked = if (scripted) scriptedFont(font, out.script, &own, &families) else font;
     var metrics: seam.Metrics = undefined;
-    const face = openFace(h, font, size, &metrics) orelse return false;
+    const face = openFace(h, asked, size, &metrics) orelse return false;
     defer closeFont(h, face);
     const px = struct {
         fn of(v: i32) f32 {
@@ -1923,9 +1957,34 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
     // rounded as Chrome takes them, for `lh` and `rlh` where
     // `line-height` is `normal` (since 1.65; css.library 1.36,
     // `LINE_SPACING_REVISION`, has room for it).
-    const cb = h.cb.lib();
     if (!(cb.version == css.CSS_VERSION and cb.revision < LINE_SPACING_REVISION)) out.line_spacing = px(metrics.normalLineHeight());
     return true;
+}
+
+/// The most families a font measured for a script is given: twice a
+/// list's and one more (`langfont.familiesFor`).
+const scripted_families = 33;
+
+/// `font` as it is drawn in a language of `script`: its families those
+/// Chrome tries for the script (`langfont.familiesFor`), in `own` and
+/// `families`; `font` itself for none, a script a later css.library
+/// adds, or a list too long for the room.
+fn scriptedFont(font: *const css.Font, script: css.FontScript, own: *css.Font, families: *[scripted_families]css.Family) *const css.Font {
+    const langfont = engine.page_langfont;
+    const which: langfont.Script = switch (script) {
+        .ja => .japanese,
+        .ko => .korean,
+        .zh_hans => .simplified,
+        .zh_hant => .traditional,
+        else => return font,
+    };
+    const list = font.families[0..font.family_count];
+    if (list.len * 2 + 1 > families.len) return font;
+    const n = langfont.familiesFor(list, which, families);
+    own.* = font.*;
+    own.families = families;
+    own.family_count = @intCast(n);
+    return own;
 }
 
 /// What `font-size: math` scales by in an outline (`Face.scales`): its

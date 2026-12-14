@@ -104,6 +104,10 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     page.pending.clear();
     // A press: the focus it leaves shown only in a field typed into.
     page.keyboard_used = false;
+    // A media element's menu open: a press on it is the element's,
+    // wherever the menu is drawn - a sound's reaches out of its box -
+    // (since 1.66).
+    if (media_mod.menuAt(page, x, y)) |node| return finish(page, media_mod.press(page, node, x, y), NONE);
     var start = target;
     if (start) |s| if (s.kind != tree.ELEMENT) {
         start = flat.parentOf(s);
@@ -147,6 +151,9 @@ pub fn activate(page: *Page, target: ?*const Node, x: i32, y: i32) Error!u32 {
     // it, else none.
     const focus_to: ?*const Node = if (t.labelled) t.node else if (start) |s| try focusableAncestor(page, s) else null;
     if (try setFocus(page, focus_to, false)) changed = true;
+    // A press elsewhere closes the menus of the media elements' controls
+    // (since 1.66); on an element, its own does what its press says.
+    if (media_mod.dismissMenus(page, if (t.kind == .media) t.node else null)) changed = true;
     var answer: u32 = NONE;
     switch (t.kind) {
         .none, .disabled => {},
@@ -703,6 +710,14 @@ fn keyOn(page: *Page, k: u32) Error!u32 {
     const code = k & sdk_html.HTMLKEY_MASK;
     const shift = k & sdk_html.HTMLKEYF_SHIFT != 0;
     const control_held = k & sdk_html.HTMLKEYF_CONTROL != 0;
+    // A film's or a sound's open menu takes its keys first, Tab and Escape
+    // too, as Chrome's popup menu does (since 1.66). The focus is then in
+    // the menu - Chrome's is on a row of it, which shows it -, not on the
+    // element: it has no ring while the menu stays open.
+    if (page.user.focus) |f| if (media_mod.isMedia(f) and !control_held and media_mod.menuKey(page, f, code, shift)) {
+        if (media_mod.menuOpen(page, f)) page.user.focus_visible = false;
+        return finish(page, true, NONE);
+    };
     if (code == sdk_html.HTMLKEY_TAB) return finish(page, try moveFocus(page, shift), NONE);
     if (code == sdk_html.HTMLKEY_ESCAPE) {
         if (page.forms.picker != null) {

@@ -12,6 +12,7 @@
 //! second walk (the plan's §3.3).
 
 const std = @import("std");
+const css = @import("sdk").css;
 
 pub const Attribute = struct {
     /// The attribute's local name; in lower case for an HTML element.
@@ -151,6 +152,45 @@ pub const Element = struct {
         words[bit / 32] |= @as(u32, 1) << @intCast(bit % 32);
     }
 };
+
+/// The script of the language `lang`, a BCP 47 tag, that Chrome picks a
+/// generic family by (`css.FontMetrics.script`, 1.37): `ja`, `ko` and
+/// `zh` - traditional for `Hant` and the regions TW, HK and MO,
+/// simplified else -, a script subtag deciding where there is one.
+pub fn scriptOfLanguage(lang: []const u8) css.FontScript {
+    var parts = std.mem.tokenizeAny(u8, lang, "-_");
+    const primary = parts.next() orelse return .none;
+    var script: ?[]const u8 = null;
+    var region: ?[]const u8 = null;
+    // BCP 47: extended language subtags of three letters, a script of
+    // four, a region of two letters or three digits.
+    while (parts.next()) |part| {
+        if (part.len == 4 and script == null and region == null) {
+            script = part;
+        } else if (region == null and (part.len == 2 or (part.len == 3 and std.ascii.isDigit(part[0])))) {
+            region = part;
+        } else if (part.len > 4 or part.len == 1) {
+            break;
+        }
+    }
+    const eq = std.ascii.eqlIgnoreCase;
+    if (script) |s| {
+        if (eq(s, "jpan") or eq(s, "hira") or eq(s, "kana") or eq(s, "hrkt")) return .ja;
+        if (eq(s, "kore") or eq(s, "hang")) return .ko;
+        if (eq(s, "hans")) return .zh_hans;
+        if (eq(s, "hant")) return .zh_hant;
+        if (!eq(s, "hani")) return .none;
+    }
+    if (eq(primary, "ja")) return .ja;
+    if (eq(primary, "ko")) return .ko;
+    if (eq(primary, "zh")) {
+        if (region) |r| {
+            if (eq(r, "tw") or eq(r, "hk") or eq(r, "mo")) return .zh_hant;
+        }
+        return .zh_hans;
+    }
+    return .none;
+}
 
 pub const html_namespace = "http://www.w3.org/1999/xhtml";
 pub const svg_namespace = "http://www.w3.org/2000/svg";

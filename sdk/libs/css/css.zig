@@ -182,7 +182,25 @@ pub const FontMetrics = extern struct {
     /// Liberation Sans at 32, 43 of Noto Sans. Zero where the font
     /// cannot say: 1.2 times the size then.
     line_spacing: f32 = 0,
+    /// Not a measure but what the cascade asks them for (since 1.37):
+    /// the script of the language of the element whose font it is - its
+    /// `lang`, or the nearest one above it, else the document's
+    /// (`CSSA_Language`) -, filled before the hook is called. A hook
+    /// measures the font as it is drawn in that language: Chrome's
+    /// generic families have a family of their own for Japanese, Korean
+    /// and Chinese, so `ex`, `ch`, `cap` and `ic` of `sans-serif` are
+    /// those of a CJK face there. Read only from css.library 1.37 on: an
+    /// older one's struct ends before it.
+    script: FontScript = .none,
 };
+
+/// The scripts whose generic font families are their own
+/// (`FontMetrics.script`, since 1.37), by the BCP 47 language tag as
+/// Chrome takes them: `ja` (or the scripts `Jpan`, `Hira`, `Kana`,
+/// `Hrkt`), `ko` (`Kore`, `Hang`), and `zh` - `zh_hant` for `Hant` or the
+/// regions TW, HK and MO, `zh_hans` else -; none for any other. A value
+/// a later revision adds is to be read as none.
+pub const FontScript = enum(u8) { none, ja, ko, zh_hans, zh_hant, _ };
 
 /// What the cascade calls for a font's measures: the element's computed
 /// font, and its size in pixels. True when `metrics` was filled. For
@@ -202,7 +220,9 @@ pub const FontMetrics = extern struct {
 /// `script_scale_down` and `script_script_scale_down` asks for 1.26;
 /// before 1.36 it ends after `script_script_scale_down`, so one that
 /// fills `line_spacing` asks for 1.36. Since 1.36 it is called for `lh`
-/// and `rlh` too, where the line height they are of is `normal`.
+/// and `rlh` too, where the line height they are of is `normal`. Since
+/// 1.37 the struct ends with what it is asked for, `script`, which a
+/// hook reads only of a css.library of 1.37 or later.
 pub const FontHook = extern struct {
     function: *const fn (hook: *const FontHook, font: *const Font, size: f32, metrics: *FontMetrics) callconv(.c) bool,
     data: ?*anyopaque = null,
@@ -949,6 +969,17 @@ pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
 /// a style is never given it; where one is, it is `spaces`. Since 1.36.
 pub const RubyOverhang = enum(u8) { auto, none, spaces };
 
+/// `text-spacing-trim` (CSS Text 4 §9.2), as Chrome 159 reads it: how
+/// the blank half of fullwidth CJK punctuation - brackets, quotation
+/// marks, the ideographic comma and full stop - is set. `normal` takes
+/// it away between two such marks side by side (an opening one after
+/// another, a closing one before another) and from a closing one at a
+/// line's end that would not fit else; `space_first` from an opening
+/// one at the start of a line as well, but the first line of a
+/// paragraph and one after a forced break; `trim_start` from one at the
+/// start of every line; `space_all` nowhere. Since 1.37.
+pub const TextSpacingTrim = enum(u8) { normal, space_all, space_first, trim_start };
+
 /// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
 /// for marks of a string's. Since 1.21.
 pub const EmphasisShape = enum(u8) { none, dot, circle, double_circle, triangle, sesame, string };
@@ -1042,6 +1073,10 @@ pub const Text = extern struct {
     math_style: MathStyle = .normal,
     /// `math-shift`. Since 1.26.
     math_shift: MathShift = .normal,
+    /// `text-spacing-trim`. Since 1.37, in what was the struct's
+    /// padding: before it, a value past the enum's is to be read as
+    /// `normal`.
+    text_spacing_trim: TextSpacingTrim = .normal,
 };
 
 /// `math-style`: a formula set as in a display, or `compact` - as in a
@@ -1164,6 +1199,11 @@ pub const Box = extern struct {
     aspect_ratio: AspectRatio = .{},
     zoom: f32 = 1,
     align_content: AlignContent = .normal,
+    /// The element's effective zoom: its `zoom` times its parent's on up
+    /// to the root, 1 for an SVG element in an `<svg>`; the style's
+    /// lengths are multiplied by it. Since css.library 1.37, in what was
+    /// the struct's padding.
+    effective_zoom: f32 = 1,
     vertical_align: VerticalAlign = .{},
     overflow_x: Overflow = .visible,
     overflow_y: Overflow = .visible,
