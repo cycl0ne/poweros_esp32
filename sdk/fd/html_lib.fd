@@ -132,3 +132,7 @@ bool SetBarState(*html.Page page, ?*const html.Node node, u32 part, u32 state, *
 // The pointer over a page (since 1.62)
 /// The pointer at (x, y) in the page's coordinates, as HitPage takes them - (-1, -1) where it left the page -: what it is over of the page's own controls drawn as Chrome draws it under the pointer - a media element's button its circle behind it, its timeline its thumb, its mute button its volume slider opened beside it, which a press then sets the volume on -. What must be drawn again - the parts whose look changed alone - into `damage`; false where nothing drawn changed.
 bool PointPage(*html.Page page, i32 x, i32 y, *graphics.Rect damage)
+
+// A film drawn in the program's window (since 1.65)
+/// The picture the film of the video `node` - in picture in picture, which the program's PictureInPictureHook opened - is at drawn into `rp`, scaled into the box at (x, y), `width` by `height` pixels, its shape kept, in its middle; the rest of the box left as it is. The microseconds until its next picture - its frame's while it plays, a quarter of a second while it stands -, for the program to draw it again then; 0 where it is not in picture in picture: nothing drawn, the program's window to close. A null `rp`: the program's window was closed - picture in picture left, the film paused, as Chrome pauses one whose window's close button is pressed -; 0.
+u32 DrawMediaFrame(*html.Page page, *const html.Node node, ?*graphics.RastPort rp, i32 x, i32 y, i32 width, i32 height)

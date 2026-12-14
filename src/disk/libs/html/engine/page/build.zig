@@ -131,6 +131,7 @@ const top_mod = @import("top.zig");
 const restyle = @import("restyle.zig");
 const animate = @import("animate.zig");
 const ruby = @import("ruby.zig");
+const langfont = @import("langfont.zig");
 
 /// A box of the top layer, kept until the root's box takes it, last:
 /// its `::backdrop` before it, those of the layer in the order shown.
@@ -325,6 +326,10 @@ pub const Builder = struct {
     /// (`Page.themed`), given back with its boxes. None, and each is
     /// made again (since 1.57).
     themed: ?*PointerMap(*const css.Style) = null,
+    /// The scripts of the elements' languages (`Page.lang_fonts`), which
+    /// an inline `<svg>`'s text and units of a font are in (`svgUnits`,
+    /// since 1.65). None, and they are in the cascade's families.
+    lang_fonts: ?*langfont.Cache = null,
     /// The elements the cascade has entered and not left: the open ones,
     /// and one being entered or left.
     entered: usize = 0,
@@ -928,6 +933,9 @@ pub const Builder = struct {
                 } else if (player) |p| if (p.hasFilm()) {
                     box.picture = &p.film;
                 };
+                // In picture in picture (since 1.65): its poster, what
+                // Chrome's interstitial shows blurred behind its message.
+                if (player) |p| p.backdrop = if (p.pip) try b.embeddedOf(node, "poster") else null;
             } else if (tag == .input and box.field == .none and node.space == tree.NS_HTML) {
                 // An image button: its picture (`src`); where that
                 // cannot be had, the fallback content an `<img>` shows,
@@ -1629,7 +1637,8 @@ pub const Builder = struct {
     /// What CSS's units of the page are worth in the attributes of the
     /// `<svg>` `node` (`inline_svg.Units`, since 1.64): of the root
     /// element's style - `root_style`, else as `records` has it - and
-    /// the viewport.
+    /// the viewport; since 1.65 each's font in the families of its
+    /// language's script, as Chrome has it (`langfont.zig`).
     pub fn svgUnits(b: *const Builder, node: *const Node) inline_svg.Units {
         var top = node;
         while (top.parent) |p| {
@@ -1637,7 +1646,12 @@ pub const Builder = struct {
             top = p;
         }
         const root: ?*const css.Style = if (b.root_style) |r| r else if (b.records) |records| (if (records.get(top)) |rec| rec.style else null) else null;
-        return inline_svg.Units.of(root, .{ b.settings.width, b.settings.height }, b.settings.font_hook);
+        var scripts: [2]langfont.Script = .{ .none, .none };
+        if (b.lang_fonts) |c| {
+            scripts[0] = c.scriptAt(b.memory, top) catch .none;
+            scripts[1] = c.scriptAt(b.memory, node) catch .none;
+        }
+        return inline_svg.Units.of(root, .{ b.settings.width, b.settings.height }, b.settings.font_hook, scripts);
     }
 
     /// An `<svg>`'s picture: what it holds styled in the page's cascade

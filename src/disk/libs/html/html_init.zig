@@ -407,7 +407,21 @@ pub const LIBRARY_VERSION = 1;
 /// elements run; CSS's font, root and viewport units in its length
 /// attributes resolved as Chrome resolves them; its zoom written as the
 /// root's zoom, percentages zoomed too.
-pub const LIBRARY_REVISION = 64;
+/// 65: picture in picture, Download and Caption settings in a film's
+/// menu through the program's hooks (`HPA_PictureInPicture`,
+/// `HPA_Download`, `HPA_CaptionSettings`), the film drawn into the
+/// program's window with `DrawMediaFrame` and Chrome 159's "Playing in
+/// picture-in-picture" in its place on the page; Download offered for
+/// http(s) and `data:` films as Chrome offers it, with the name Chrome
+/// suggests; a `data:` film's kind told by its media type; an inline
+/// SVG's `tspan`, `textPath`, `tref` and `a` in text found by their
+/// glyphs' cells (svg.datatype 1.21's `PDTA_HitBoxes`), as Chrome finds
+/// them. Ruby annotations overhang as Chrome 159 lays them out (auto,
+/// spaces); the font hook gives the face's normal line; inline SVG text
+/// and its font units on Japanese, Korean and Chinese pages in the
+/// script's families; fallback faces asked at the weight and
+/// font-synthesis asked (diskfont 1.26).
+pub const LIBRARY_REVISION = 65;
 const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

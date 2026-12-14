@@ -93,6 +93,7 @@ test {
     _ = @import("tests/media.zig");
     _ = @import("tests/media_hover.zig");
     _ = @import("tests/media_menu.zig");
+    _ = @import("tests/media_hooks.zig");
     _ = @import("tests/cues.zig");
     _ = @import("tests/vttreg.zig");
     _ = @import("tests/cue_sheets.zig");
@@ -124,6 +125,7 @@ test {
     _ = @import("tests/zoom.zig");
     _ = @import("tests/svg_hit.zig");
     _ = @import("tests/svg_hit_corner.zig");
+    _ = @import("tests/svg_hit_spans.zig");
     _ = @import("tests/svg_transition.zig");
     _ = @import("tests/rt_em.zig");
     _ = @import("tests/ruby_overhang.zig");

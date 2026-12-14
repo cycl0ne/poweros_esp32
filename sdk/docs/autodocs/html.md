@@ -17,6 +17,7 @@ Generated from the source by `./zig build autodoc`.
 - [CreatePageTagList](#createpagetaglist) - A document made a page, to be laid out, drawn and asked what is where.
 - [DisposeHTMLDocument](#disposehtmldocument) - A document and every node in it given back.
 - [DisposePage](#disposepage) - A page given back, its document left as it is.
+- [DrawMediaFrame](#drawmediaframe) - The picture a video's film is at drawn into the program's window, while the video is in picture in picture.
 - [DrawPage](#drawpage) - The part `area` of a page drawn into a RastPort.
 - [DrawPageTagList](#drawpagetaglist) - The part `area` of a page drawn into a RastPort, as `DrawPage` draws it - all of it, or only what scrolls with the page, or only what is bound to the viewport.
 - [FieldMarkText](#fieldmarktext) - The text marked in the text field with the focus: what a copy takes and a cut takes out.
@@ -533,6 +534,14 @@ fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]const ut
     `prefers-reduced-motion: reduce` holds (false). Since 1.12.
   - `HPA_Media` - `bool`: the page plays the films and sounds its
     `<video>` and `<audio>` elements name (false). Since 1.58.
+  - `HPA_PictureInPicture` - a `*const html.PictureInPictureHook`:
+    how the program shows a video's film in a window of its own
+    (none). Since 1.65.
+  - `HPA_Download` - a `*const html.DownloadHook`: how the program
+    saves a film or a sound (none). Since 1.65.
+  - `HPA_CaptionSettings` - a `*const html.CaptionSettingsHook`: how
+    the program opens the user's settings of captions (none). Since
+    1.65.
 
 **RESULT**
 
@@ -569,6 +578,17 @@ through audio.device, until `DisposePage`. One plays by itself
 (`autoplay`) only where it is `muted`, as Chrome lets a page play
 one; `loop` plays it again and again. A video is laid out at its
 film's size, its poster shown until it is played.
+
+Since 1.65 the menu of a film's controls does what the program's
+hooks do: Picture in picture shows a video's film in the program's
+window (`HPA_PictureInPicture`), the element meanwhile drawn as
+Chrome 159 draws it - black, its poster blurred grey behind "Playing
+in picture-in-picture" -, the row then "Exit picture-in-picture";
+Download, offered for a film or a sound not had from a file -
+`http:`, `https:`, `data:`, as Chrome offers it -, hands its address
+and the name Chrome suggests to the program (`HPA_Download`); the
+list of captions' Caption settings opens the user's settings
+(`HPA_CaptionSettings`). The hooks must last as long as the page.
 
 A page with no look of its own - no style sheet, no `style`
 attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -793,6 +813,87 @@ None known.
 ```zig
 hb.DisposePage(page);
 hb.DisposeHTMLDocument(document);
+```
+
+## DrawMediaFrame
+
+The picture a video's film is at drawn into the program's window, while the video is in picture in picture.
+
+**SYNOPSIS**
+
+```zig
+fn DrawMediaFrame(hb: *HTMLBase, page: *html.Page, node: *const html.Node, rp: ?*graphics.RastPort, x: i32, y: i32, width: i32, height: i32) u32
+```
+
+**SINCE**
+
+1.65. LVO -204.
+
+**INPUTS**
+
+- `page`: a page made with `HPA_Media` and `HPA_PictureInPicture`.
+- `node`: the `<video>` the program's `PictureInPictureHook` was
+  called for.
+- `rp`: where to draw - the program's window's RastPort -; null where
+  the program closed its window.
+- `x`, `y`, `width`, `height`: the box to draw in, in `rp`'s pixels.
+
+**RESULT**
+
+The microseconds until the film's next picture - its frame's while it
+plays (a 30th of a second where it does not say), a quarter of a
+second while it stands, as it may be played or moved by its controls
+on the page meanwhile -: when to draw it again. 0 where the element
+is not in picture in picture: nothing is drawn, and the program
+closes its window. 0 for a null `rp`.
+
+**BEHAVIOR**
+
+The picture the film is at is drawn scaled into the box, its shape
+kept, in its middle - the rest of the box left as it is, which the
+program fills (Chrome's window is black there) -, as the film's
+object draws it on the page. Where the film has no picture up yet,
+nothing is drawn. A null `rp` tells the page the program's window
+was closed: picture in picture is left and the film paused, as Chrome
+pauses one whose window's close button is pressed; the element is
+drawn again as it is at the page's next frame (`AnimatePage`), which
+the page asks for within a quarter of a second while one is in
+picture in picture. The program is not called back for that.
+
+**CONTEXT**
+
+- Waits: no.
+- Interrupts: no.
+- Locks: none taken. It may be called on the program's own task
+  while another lays the page out or animates it: it reads only what
+  the page keeps of the element's film, and the film's object draws
+  itself, as it does for the page's own drawing.
+- Process: a Task will do.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+The program stops drawing as its hook is called to close the window:
+the page and its films may be given back right after that call.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreatePageTagList` (`HPA_PictureInPicture`), `AnimatePage`
+
+**EXAMPLES**
+
+```zig
+const next = hb.DrawMediaFrame(page, node, window.rport, left, top, width, height);
+if (next == 0) closeWindow() else waitMicroseconds(next);
+// The window's close gadget pressed:
+_ = hb.DrawMediaFrame(page, node, null, 0, 0, 0, 0);
 ```
 
 ## DrawPage

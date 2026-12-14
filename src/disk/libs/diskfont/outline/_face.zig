@@ -43,7 +43,36 @@ pub const Asked = struct {
     /// 1.25, `DFA_Embolden`): not, so, or where the face taken is drawn
     /// lighter than 600 - a bold face's fallback.
     embolden: Embolden = .no,
+    /// The weight its fallbacks are asked at, and the styles that may be
+    /// made for them (since 1.26, `DFA_FallbackWeight` and
+    /// `DFA_FallbackSynthesis`).
+    fallback_weight: u16 = 400,
+    fallback_synthesis: graphics.FontStyle = synthesis_all,
+    /// Whether it is asked as another face's fallback (since 1.26): it
+    /// is then drawn as in the styles it is asked in that may not be
+    /// made for it (`marksOf`).
+    fallback: bool = false,
 };
+
+/// The styles that may be made for a face's fallbacks where nothing
+/// else is asked: bold and italic.
+pub const synthesis_all: graphics.FontStyle = graphics.FSF_BOLD | graphics.FSF_ITALIC;
+
+/// The styles a size of `held`, the face taken for `asked`, says it is
+/// drawn in besides its entry's (since 1.26): bold where it is drawn
+/// bolder; and for a face asked as a fallback the styles it is asked in
+/// that may not be made for it - a bold where its weight is 600 or more
+/// and `fallback_synthesis` has no `FSF_BOLD`, an italic where it is
+/// asked italic and has no `FSF_ITALIC` -, so graphics, which draws the
+/// line's own styles over a fallback the fallback is not drawn in, draws
+/// none of them over it, as Chrome makes none of them.
+pub fn marksOf(asked: *const Asked, bolder: bool) graphics.FontStyle {
+    var marks: graphics.FontStyle = if (bolder) graphics.FSF_BOLD else 0;
+    if (!asked.fallback) return marks;
+    if (asked.fallback_weight >= 600 and asked.fallback_synthesis & graphics.FSF_BOLD == 0) marks |= graphics.FSF_BOLD;
+    if (asked.italic and asked.fallback_synthesis & graphics.FSF_ITALIC == 0) marks |= graphics.FSF_ITALIC;
+    return marks;
+}
 
 /// Whether a face is drawn bolder than its outline.
 pub const Embolden = enum { no, yes, lighter };
@@ -71,6 +100,8 @@ pub const face_tags = [_]utility.Tag{
     diskfont.DFA_PaletteColours,
     diskfont.DFA_FontData,
     diskfont.DFA_Embolden,
+    diskfont.DFA_FallbackWeight,
+    diskfont.DFA_FallbackSynthesis,
 };
 
 /// The most features of a face's list read, and the most bytes of its
@@ -92,6 +123,10 @@ pub fn askedOf(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.T
         .data = @ptrFromInt(ub.GetTagData(diskfont.DFA_FontData, 0, tags)),
         .embolden = if (ub.GetTagData(diskfont.DFA_Embolden, 0, tags) != 0) .yes else .no,
     };
+    // The fallbacks' weight is the face's as asked where it is not
+    // given (since 1.26).
+    asked.fallback_weight = @intCast(@max(1, @min(1000, ub.GetTagData(diskfont.DFA_FallbackWeight, asked.weight, tags))));
+    asked.fallback_synthesis = @intCast(ub.GetTagData(diskfont.DFA_FallbackSynthesis, synthesis_all, tags) & synthesis_all);
     // A list is looked at only when it has a length.
     const palette = ub.GetTagData(diskfont.DFA_Palette, 0, tags);
     asked.look.palette = if (palette > 0xFFFF_FFFF) 0 else @intCast(palette);

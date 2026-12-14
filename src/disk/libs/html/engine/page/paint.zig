@@ -6335,14 +6335,95 @@ pub const Painter = struct {
         const cx = x +| box.border[left] +| box.padding[left];
         const cy = y +| box.border[top] +| box.padding[top];
         player.content = .{ cx, cy, w, h };
-        if (box.picture) |shown| {
+        if (player.pip) {
+            try p.pipInterstitial(box, player, cx, cy, w, h);
+        } else if (box.picture) |shown| {
             try p.pictureIn(box, shown, x, y);
         } else if (media_mod.defaultPoster(player, node) and w > 0 and h > 0) {
             try p.add(.{ .kind = .rect, .box = box, .x = cx, .y = cy, .width = w, .height = h, .colour = 0xFF333333 });
         }
-        // Its cues over the picture, under the controls.
-        if (p.cues) |c| try p.cueBoxes(box, try c.laidOut(node, player, box.style, w, h), cx, cy, w, h);
+        // Its cues over the picture, under the controls - under the
+        // interstitial of one in picture in picture, which hides them.
+        if (p.cues) |c| {
+            const cues = try c.laidOut(node, player, box.style, w, h);
+            if (!player.pip) try p.cueBoxes(box, cues, cx, cy, w, h);
+        }
         if (media_mod.hasControls(node)) try p.mediaControls(box, player, cx, cy, w, h);
+    }
+
+    /// A video in picture in picture (since 1.65), its content box at
+    /// (`cx`, `cy`), `w` by `h`, as Chrome 159 draws its interstitial:
+    /// black; over it its poster stretched over the box - or, where it
+    /// names none, the grey line Blink draws round a picture it has not
+    /// got - grey, blurred 5 pixels and at 40% (`grayscale(100%)
+    /// blur(5px) opacity(40%)`), cut to the box; and "Playing in
+    /// picture-in-picture" at its top left, white at 0.8, wrapped after
+    /// a space or a hyphen within its margins (`controls.pip_message`).
+    fn pipInterstitial(p: *Painter, box: *const Box, player: *const media_mod.Player, cx: i32, cy: i32, w: i32, h: i32) Error!void {
+        if (w <= 0 or h <= 0) return;
+        try p.add(.{ .kind = .rect, .box = box, .x = cx, .y = cy, .width = w, .height = h, .colour = 0xFF000000 });
+        if (p.fx) |store| {
+            try p.pushClip(box, .{ .x = cx, .y = cy, .width = w, .height = h });
+            const start: u32 = @intCast(store.filters.len);
+            try store.filters.append(p.memory, .{ .kind = .grayscale, .amount = 1 });
+            try store.filters.append(p.memory, .{ .kind = .blur, .deviation = 5 });
+            try store.filters.append(p.memory, .{ .kind = .opacity, .amount = 0.4 });
+            const index = try store.add(p.memory, .{ .group = .{ .filters = .{ start, 3 } } });
+            try p.add(.{ .kind = .group, .box = box, .x = fx_mod.pixels(cx) * seam.unit, .y = fx_mod.pixels(cy) * seam.unit, .width = w, .height = h, .effect = index });
+            if (player.backdrop) |poster| {
+                try p.add(.{ .kind = .picture, .box = box, .x = cx, .y = cy, .width = w, .height = h, .picture = if (p.pictures) |pictures| pictures.in(poster, w, h) else poster.handle });
+            } else {
+                const x0 = snappedSat(cx);
+                const y0 = snappedSat(cy);
+                const cw = snappedSat(cx +| w) -| x0;
+                const ch = snappedSat(cy +| h) -| y0;
+                const one = seam.unit;
+                if (cw > 2 * one and ch > 2 * one) {
+                    const edges = [4]Area{
+                        .{ .x = x0, .y = y0, .width = cw, .height = one },
+                        .{ .x = x0, .y = y0 +| ch -| one, .width = cw, .height = one },
+                        .{ .x = x0, .y = y0 +| one, .width = one, .height = ch -| 2 * one },
+                        .{ .x = x0 +| cw -| one, .y = y0 +| one, .width = one, .height = ch -| 2 * one },
+                    };
+                    for (edges) |a| try p.add(.{ .kind = .rect, .box = box, .x = a.x, .y = a.y, .width = a.width, .height = a.height, .colour = 0xFFC0C0C0 });
+                }
+            }
+            try p.add(.{ .kind = .ungroup, .box = box, .x = 0, .y = 0 });
+            try p.popClip(box);
+        }
+        // The message, at its size for the box's width.
+        const px_unit: f32 = @floatFromInt(seam.unit);
+        const wp = @as(f32, @floatFromInt(w)) / px_unit;
+        const look = controls.pipMessage(wp);
+        const face = try p.layout.face(look.font);
+        const asc = @as(f32, @floatFromInt(face.metrics.ascent)) / px_unit;
+        const desc = @as(f32, @floatFromInt(face.metrics.descent)) / px_unit;
+        const room = @max(0, wp - 2 * look.margin[0]);
+        const ox = @as(f32, @floatFromInt(cx)) / px_unit + look.margin[0];
+        var top_y = @as(f32, @floatFromInt(cy)) / px_unit + look.margin[1];
+        const text = controls.pip_message;
+        var at: usize = 0;
+        while (at < text.len) {
+            // As many pieces - each up to a space or a hyphen and after
+            // it - as fit, one at least.
+            var end = at;
+            var fits = at;
+            while (end < text.len) {
+                var next = end;
+                while (next < text.len and text[next] != ' ' and text[next] != '-') next += 1;
+                if (next < text.len) next += 1;
+                const shown = std.mem.trimEnd(u8, text[at..next], " ");
+                const width = @as(f32, @floatFromInt(p.layout.fonts.width(face.font, shown, .{}))) / px_unit;
+                if (fits > at and width > room) break;
+                fits = next;
+                end = next;
+            }
+            const line_text = std.mem.trimEnd(u8, text[at..fits], " ");
+            const line_width = @as(f32, @floatFromInt(p.layout.fonts.width(face.font, line_text, .{}))) / px_unit;
+            try p.mediaText(box, face, line_text, ox, top_y + (look.line - (asc + desc)) / 2 + asc, line_width + 1, 0xCCFFFFFF);
+            top_y += look.line;
+            at = fits;
+        }
     }
 
     /// A video's cues laid out (`cues.zig`), cut off at its content box
@@ -6562,19 +6643,28 @@ pub const Painter = struct {
                     const icon: []const u8 = switch (row) {
                         .play => if (player.paused) controls.icons.play else controls.icons.pause,
                         .fullscreen => controls.icons.fullscreen,
+                        .download => controls.icons.download,
                         .mute => if (player.muted) controls.icons.volume_off else controls.icons.volume_up,
                         .captions => controls.icons.closed_caption,
                         .speed => controls.icons.playback_speed,
                         .picture => controls.icons.picture_in_picture,
                     };
-                    try p.mediaIcon(box, icon, mx + 16, ry + (rh - 24) / 2, 24, ink);
+                    if (row == .picture and player.pip) {
+                        // Chrome 159's own icon for leaving it, 22 by 18,
+                        // drawn 24 wide in the middle of the 24 square,
+                        // at 0.87 (since 1.65).
+                        const box_size = controls.icons.picture_in_picture_exit_box;
+                        const k = 24 / box_size[0];
+                        try p.mediaIcon(box, controls.icons.picture_in_picture_exit, mx + 16, ry + (rh - 24) / 2 + (24 - box_size[1] * k) / 2, 24 * k, ink & 0x00FFFFFF | 0xDE000000);
+                    } else try p.mediaIcon(box, icon, mx + 16, ry + (rh - 24) / 2, 24, ink);
                     const name: []const u8 = switch (row) {
                         .play => if (player.paused) "Play" else "Pause",
                         .fullscreen => "Fullscreen",
+                        .download => "Download",
                         .mute => if (player.muted) "Unmute" else "Mute",
                         .captions => "Captions",
                         .speed => "Playback speed",
-                        .picture => "Picture in picture",
+                        .picture => if (player.pip) "Exit picture-in-picture" else "Picture in picture",
                     };
                     if (row == .captions) {
                         // Its name and the track shown, two lines in the

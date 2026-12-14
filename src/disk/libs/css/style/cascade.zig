@@ -6690,4 +6690,5 @@ test {
     _ = @import("tests/internal_center.zig");
     _ = @import("tests/zoom.zig");
     _ = @import("tests/columns_height.zig");
+    _ = @import("tests/ruby_overhang.zig");
 }

@@ -40,6 +40,14 @@ const Held = _page.Held;
 ///     `prefers-reduced-motion: reduce` holds (false). Since 1.12.
 ///   - `HPA_Media` - `bool`: the page plays the films and sounds its
 ///     `<video>` and `<audio>` elements name (false). Since 1.58.
+///   - `HPA_PictureInPicture` - a `*const html.PictureInPictureHook`:
+///     how the program shows a video's film in a window of its own
+///     (none). Since 1.65.
+///   - `HPA_Download` - a `*const html.DownloadHook`: how the program
+///     saves a film or a sound (none). Since 1.65.
+///   - `HPA_CaptionSettings` - a `*const html.CaptionSettingsHook`: how
+///     the program opens the user's settings of captions (none). Since
+///     1.65.
 ///
 /// RESULT:
 /// The page, not yet laid out; null without the memory, or without
@@ -74,6 +82,17 @@ const Held = _page.Held;
 /// (`autoplay`) only where it is `muted`, as Chrome lets a page play
 /// one; `loop` plays it again and again. A video is laid out at its
 /// film's size, its poster shown until it is played.
+///
+/// Since 1.65 the menu of a film's controls does what the program's
+/// hooks do: Picture in picture shows a video's film in the program's
+/// window (`HPA_PictureInPicture`), the element meanwhile drawn as
+/// Chrome 159 draws it - black, its poster blurred grey behind "Playing
+/// in picture-in-picture" -, the row then "Exit picture-in-picture";
+/// Download, offered for a film or a sound not had from a file -
+/// `http:`, `https:`, `data:`, as Chrome offers it -, hands its address
+/// and the name Chrome suggests to the program (`HPA_Download`); the
+/// list of captions' Caption settings opens the user's settings
+/// (`HPA_CaptionSettings`). The hooks must last as long as the page.
 ///
 /// A page with no look of its own - no style sheet, no `style`
 /// attribute, no colour from its attributes (`bgcolor`, `text`, a
@@ -194,6 +213,9 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         html.HPA_Look => h.look = @truncate(t.data),
         html.HPA_ReducedMotion => h.reduced_motion = t.data != 0,
         html.HPA_Media => h.media = t.data != 0,
+        html.HPA_PictureInPicture => h.pip_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_Download => h.download_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
+        html.HPA_CaptionSettings => h.captions_hook = if (t.data != 0) @ptrFromInt(t.data) else null,
         else => {},
     };
     if (!_page.openLibraries(h)) {
@@ -247,6 +269,7 @@ pub fn CreatePageTagList(hb: *HTMLBase, document: *html.Document, tags: ?[*]cons
         .hyphenation = _page.hyphenation(h),
         .seconds = _page.seconds(h),
         .media = _media.media(h),
+        .media_hooks = _media.hooks(h),
     }) catch {
         undo(h);
         return null;

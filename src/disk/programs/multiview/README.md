@@ -63,6 +63,16 @@ MultiView [FILE] [CLIP/K/N] [SCALE/S] [PUBSCREEN/K]
   `#top` is the page's top, and a place the page does not have leaves
   it where it is, as a browser does. On the ESP32 boards a page is
   shown as text, its parts one under another.
+- A film on a web page has a menu behind the three dots of its
+  controls, as Chrome's. Picture in picture there plays it in a small
+  window of its own, at the bottom right of the screen and in front of
+  the others, which can be moved and made larger or smaller; the page
+  says "Playing in picture-in-picture" where the film was. Exit
+  picture-in-picture in the menu, or closing the small window - which
+  pauses the film -, puts it back on the page. Download, there for a
+  film fetched from the web or held in the page itself, saves it: a
+  file requester asks where, the name the film had already in it, and
+  the next download starts in the drawer the last went to.
 - Something fetched from the web is what its server says it is, as a
   browser takes it: GitHub's page about a `README.md` is a web page.
   Where the server does not say - or says only that it is text - the

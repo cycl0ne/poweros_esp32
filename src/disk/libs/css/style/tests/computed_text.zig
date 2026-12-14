@@ -2433,6 +2433,7 @@ const writers = std.StaticStringMap(Fn).initComptime(.{
     .{ "text-combine-upright", keywordOf("text", "text_combine_upright") },
     .{ "ruby-position", keywordOf("text", "ruby_position") },
     .{ "ruby-align", keywordOf("text", "ruby_align") },
+    .{ "ruby-overhang", keywordOf("text", "ruby_overhang") },
     .{ "text-emphasis-style", &emphasisStyle },
     .{ "text-emphasis-color", colourOf("text", "text_emphasis_colour") },
     .{ "text-emphasis-position", &emphasisPosition },

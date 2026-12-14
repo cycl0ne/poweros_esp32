@@ -15,6 +15,11 @@
 //! a name for `DTM_GOTO` may carry text directives (`:~:text=`), whose
 //! text is marked and gone to; the pointer over the page is the one its
 //! `cursor` asks for (intuition 1.124).
+//! Since 2.22 html.library 1.65's tags for a film's controls -
+//! `HPA_PictureInPicture`, `HPA_Download`, `HPA_CaptionSettings` -
+//! given to `NewDTObject` among the object's are passed on to its page:
+//! the program shows a film in its own window, saves one, opens its
+//! settings of captions; the hooks must last as long as the object.
 //! One that wants more reads the document and the page and goes on with
 //! html.library's calls - its query, its text, its boxes - between
 //! `DTA_Busy`'s ends, not while the page is laid out.

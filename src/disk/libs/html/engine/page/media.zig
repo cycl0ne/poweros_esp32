@@ -60,6 +60,22 @@
 //! had or moved stands without the picture it is to show, its next
 //! picture's time, so that the picture is drawn as it comes up rather
 //! than at the page's next change (since 1.60).
+//!
+//! **What the program does for it** (since 1.65; `seam.MediaHooks`). The
+//! menu's Picture in picture row hands a video's film to the program,
+//! which shows it in a window of its own (`HPA_PictureInPicture`) and
+//! draws its pictures there (`frameOf`, `DrawMediaFrame`): the element
+//! then shows Chrome 159's interstitial - black, its poster blurred grey
+//! behind "Playing in picture-in-picture" (`paint.zig`) - under its
+//! controls, and the row reads "Exit picture-in-picture". It leaves it
+//! by that row - the program told -, by the program - its window closed,
+//! the film paused as Chrome pauses one whose window is closed
+//! (`askLeave`) -, and as the element goes - out of the tree, or the page
+//! given back - the program told. One element at a time is in it. The
+//! menu's Download row (`HPA_Download`) gives the program the address of
+//! a film or a sound not had from a file and the name Chrome suggests
+//! for it (`suggestedName`); the Caption settings row of the list of
+//! captions opens the user's settings of captions (`HPA_CaptionSettings`).
 
 const std = @import("std");
 const mem = std.mem;
@@ -175,6 +191,23 @@ pub const Player = struct {
     /// there the first time it plays to it; infinite for nowhere (since
     /// 1.61).
     fragment_end: f64 = std.math.inf(f64),
+    /// The address its resource was named by, as the element writes it:
+    /// the one had, else the first named (since 1.65).
+    address: []const u8 = "",
+    /// Its film shown in the program's window (picture in picture,
+    /// since 1.65), the box Chrome's interstitial.
+    pip: bool = false,
+    /// The program's window closed (`askLeave`), on the program's task:
+    /// left at the page's next frame.
+    pip_leave: std.atomic.Value(bool) = .init(false),
+    /// The poster the interstitial shows blurred behind its message,
+    /// as the page was last built; null for none.
+    backdrop: ?*const pictures_mod.Picture = null,
+    /// The program saves films (`HPA_Download`), and `address` read
+    /// against the page's is one a Download row is had for
+    /// (`saveableAddress`; since 1.65).
+    saves: bool = false,
+    saveable: bool = false,
 
     /// Its controls are shown, or fading in or out: what the cues are
     /// lifted for.
@@ -294,6 +327,10 @@ pub const Players = struct {
     index: PointerMap(u32) = .{},
     /// The page's media elements were given theirs (`gather`).
     gathered: bool = false,
+    /// The player in picture in picture, for the program's task to find
+    /// without the map, which the layout process may be growing (since
+    /// 1.65); null for none.
+    pip: std.atomic.Value(?*Player) = .init(null),
     /// The page's paints counted: what room each paint's time texts are
     /// written in (`Player.textRoom`).
     paints: u32 = 0,
@@ -409,7 +446,11 @@ fn make(page: *Page, node: *const Node) Error!void {
     };
     try page.media.index.put(m, node, @intCast(page.media.list.len - 1));
     var c = Candidates{ .node = node, .screen = screenOf(page) };
-    p.source = if (c.next() != null) .named else .none;
+    const named = c.next();
+    p.source = if (named != null) .named else .none;
+    p.address = named orelse "";
+    if (page.options.media_hooks) |hooks| p.saves = hooks.download != null;
+    if (p.saves) p.saveable = saveable(page, p.address);
     if (p.source == .none) return;
     const autoplay = tree.attribute(node, "autoplay") != null;
     const preload = tree.attributeValue(node, "preload") orelse "";
@@ -437,6 +478,8 @@ fn load(page: *Page, p: *Player) void {
         const resource = address[0 .. mem.indexOfScalar(u8, address, '#') orelse address.len];
         const h = s.open(resource, page.base, &info) orelse continue;
         p.handle = h;
+        p.address = address;
+        if (p.saves) p.saveable = saveable(page, address);
         p.info = info;
         p.source = .ready;
         p.film = .{
@@ -468,6 +511,18 @@ fn load(page: *Page, p: *Player) void {
         return;
     }
     p.source = .none;
+}
+
+/// Whether `address`, read against the page's address and its `<base>`,
+/// is one a Download row is had for (`saveableAddress`). Not inlined:
+/// the address read is on its own stack, not on that of the styling
+/// that gathers the players (`Page.style`).
+noinline fn saveable(page: *Page, address: []const u8) bool {
+    if (saveableAddress(address)) return true;
+    const f = page.options.fetch orelse return false;
+    var room: [page_mod.most_address]u8 = undefined;
+    const read = f.resolve(f.context, address, page.base, &room) orelse return false;
+    return saveableAddress(read);
 }
 
 /// The times of a media fragment's temporal dimension (Media Fragments
@@ -800,7 +855,7 @@ fn setVolume(page: *Page, p: *Player, volume: f32) void {
 /// each speed.
 pub const Rows = struct {
     menu: Menu,
-    main: [6]controls.MenuRow = undefined,
+    main: [7]controls.MenuRow = undefined,
     count: u32 = 0,
 
     /// The top of row `i`, from the menu's first.
@@ -854,6 +909,7 @@ pub fn rowsOf(p: *const Player, lk: controls.Look, bar: controls.Bar, menu: Menu
             // here.
             if (bar.play == null) r.main[nextRow(&r)] = .play;
             if (!lk.audio and bar.fullscreen == null and lk.fullscreen) r.main[nextRow(&r)] = .fullscreen;
+            if (downloadable(p)) r.main[nextRow(&r)] = .download;
             if (bar.mute == null) r.main[nextRow(&r)] = .mute;
             if (p.source != .none and captionCount(p) > 0) r.main[nextRow(&r)] = .captions;
             if (p.source != .none and !listed(p.node, "noplaybackrate")) r.main[nextRow(&r)] = .speed;
@@ -875,6 +931,25 @@ fn nextRow(r: *Rows) u32 {
 /// had with pictures, not `disablepictureinpicture`.
 fn pictureInPicture(p: *const Player) bool {
     return !p.audio and p.source == .ready and p.hasFilm() and tree.attribute(p.node, "disablepictureinpicture") == null;
+}
+
+/// Whether its menu has a Download row (since 1.65), as Chrome 159's
+/// `SupportsSave` has it: a source named - had or to be had -, not a
+/// file on the disk, which Chrome offers none for, but one fetched
+/// (`http:`, `https:`) or held in its address (`data:`); not where its
+/// `controlslist` says `nodownload`, or its length is infinite.
+fn downloadable(p: *const Player) bool {
+    if (!p.saves or p.source == .none or listed(p.node, "nodownload")) return false;
+    if (p.source == .ready and std.math.isInf(p.info.duration)) return false;
+    return p.saveable;
+}
+
+/// Whether an address read against the page's is one a Download row is
+/// had for: `http:`, `https:` or `data:`.
+pub fn saveableAddress(address: []const u8) bool {
+    const colon = mem.indexOfScalar(u8, address, ':') orelse return false;
+    const scheme = address[0..colon];
+    return std.ascii.eqlIgnoreCase(scheme, "http") or std.ascii.eqlIgnoreCase(scheme, "https") or std.ascii.eqlIgnoreCase(scheme, "data");
 }
 
 /// Whether the element's `controlslist` names `token` (HTML's
@@ -969,14 +1044,27 @@ fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
                 p.menu = .closed;
                 if (controls.muteEnabled(lk)) setMuted(page, p, !p.muted);
             },
-            // Full screen and picture in picture are not had: the menu
-            // closed, as Chrome's is by any of its rows.
-            .fullscreen, .picture => p.menu = .closed,
+            // Full screen is not had: the menu closed, as Chrome's is by
+            // any of its rows.
+            .fullscreen => p.menu = .closed,
+            // Picture in picture entered or left through the program
+            // (since 1.65); without its hook, nothing but the menu
+            // closed.
+            .picture => {
+                p.menu = .closed;
+                if (p.pip) leave(page, p, true) else enter(page, p);
+            },
+            .download => {
+                p.menu = .closed;
+                download(page, p);
+            },
         },
         .captions => {
             if (r == 0) return openMenu(p, .main, 0, lk, bar);
             // Its Caption settings: Chrome opens its own settings of
-            // captions in a tab; the menu closed.
+            // captions in a tab - here the program's, where it gave a
+            // hook (since 1.65) -; the menu closed.
+            if (r == 1) if (page.options.media_hooks) |hooks| if (hooks.captions) |f| f(hooks.context);
             if (r >= 2) p.captions = if (r == 2) null else r - 3;
             p.menu = .closed;
         },
@@ -986,6 +1074,193 @@ fn pressMenu(page: *Page, p: *Player, lx: f32, ly: f32, w: f32, h: f32) void {
             p.menu = .closed;
         },
     }
+}
+
+// --- what the program does for it (since 1.65) -----------------------------------------
+
+/// Its film shown in the program's window, where the program has a
+/// hook for it and opens one: the element that was in it before left
+/// first, as Chrome has one at a time.
+fn enter(page: *Page, p: *Player) void {
+    const hooks = page.options.media_hooks orelse return;
+    const f = hooks.picture orelse return;
+    if (!pictureInPicture(p)) return;
+    for (page.media.list.items()) |o| if (o != p and o.pip) leave(page, o, true);
+    p.pip_leave.store(false, .release);
+    // In it before the program is asked: its task may draw the film the
+    // moment its window opens, before the hook returns.
+    p.pip = true;
+    page.media.pip.store(p, .release);
+    if (f(hooks.context, p.node, true)) return;
+    p.pip = false;
+    page.media.pip.store(null, .release);
+}
+
+/// Picture in picture left: by its row or as the element goes, the
+/// program told to close its window (`tell`); by the program, not.
+fn leave(page: *Page, p: *Player, tell: bool) void {
+    if (!p.pip) return;
+    p.pip = false;
+    p.pip_leave.store(false, .release);
+    if (page.media.pip.load(.acquire) == p) page.media.pip.store(null, .release);
+    if (!tell) return;
+    const hooks = page.options.media_hooks orelse return;
+    if (hooks.picture) |f| _ = f(hooks.context, p.node, false);
+}
+
+/// Every element in picture in picture left, the program told: the page
+/// is given back.
+pub fn leaveAll(page: *Page) void {
+    for (page.media.list.items()) |p| leave(page, p, true);
+}
+
+/// What the program draws of an element in picture in picture
+/// (`DrawMediaFrame`): its film - the seam's -, the size of its
+/// pictures, in 64ths, and the seconds to its next picture.
+pub const Frame = struct {
+    handle: *anyopaque,
+    width: i32,
+    height: i32,
+    step: f64,
+};
+
+/// How often a film in picture in picture that stands is looked at
+/// again, in seconds: it may be played or moved on the page meanwhile.
+pub const pip_still = 0.25;
+
+/// The film of `node` as the program's window shows it; null where it
+/// is not in picture in picture, or is to leave it. Asked on the
+/// program's task while the page may be laid out on another: it reads
+/// what a player keeps, and changes nothing.
+pub fn frameOf(page: *const Page, node: *const Node) ?Frame {
+    const p = page.media.pip.load(.acquire) orelse return null;
+    if (p.node != node) return null;
+    if (!p.pip or p.pip_leave.load(.acquire)) return null;
+    const h = p.handle orelse return null;
+    return .{ .handle = h, .width = p.info.width, .height = p.info.height, .step = if (p.paused) pip_still else pictureStep(p) };
+}
+
+/// The program's window of `node` closed, on the program's task: picture
+/// in picture left at the page's next frame, the film paused there, as
+/// Chrome pauses one whose window's close button is pressed. Whether it
+/// was in it.
+pub fn askLeave(page: *const Page, node: *const Node) bool {
+    const p = page.media.pip.load(.acquire) orelse return false;
+    if (p.node != node or !p.pip) return false;
+    p.pip_leave.store(true, .release);
+    return true;
+}
+
+/// Whether `node` is still in the page's tree - in its document, or a
+/// shadow tree in it.
+fn connected(page: *const Page, node: *const Node) bool {
+    var at: *const Node = node;
+    while (true) {
+        if (at.parent) |up| {
+            at = up;
+            continue;
+        }
+        if (at == page.document.node) return true;
+        // A shadow root: on to its host.
+        if (at.kind != tree.FRAGMENT) return false;
+        at = at.host orelse return false;
+    }
+}
+
+/// Its film or sound given to the program to save (`HPA_Download`): its
+/// address read against the page's, and the name Chrome 159 suggests
+/// for it (`suggestedName`).
+fn download(page: *Page, p: *Player) void {
+    const hooks = page.options.media_hooks orelse return;
+    const f = hooks.download orelse return;
+    if (!downloadable(p)) return;
+    var room: [page_mod.most_address]u8 = undefined;
+    // A `data:` address is passed as it is, however long; another read
+    // against the page's.
+    var copy: ?[]u8 = null;
+    defer if (copy) |c| page.memory.free(u8, c);
+    const address: [:0]const u8 = if (std.ascii.startsWithIgnoreCase(p.address, "data:")) blk: {
+        const c = page.memory.alloc(u8, p.address.len + 1) orelse return;
+        @memcpy(c[0..p.address.len], p.address);
+        c[p.address.len] = 0;
+        copy = c;
+        break :blk c[0..p.address.len :0];
+    } else blk: {
+        const fetcher = page.options.fetch orelse return;
+        break :blk fetcher.resolve(fetcher.context, p.address, page.base, &room) orelse return;
+    };
+    var name_room: [name_most + 1]u8 = undefined;
+    const name = suggestedName(address, name_room[0..name_most]);
+    name_room[name.len] = 0;
+    f(hooks.context, address, name_room[0..name.len :0]);
+}
+
+/// The longest name suggested for a download.
+const name_most = 255;
+
+/// The name Chrome 159 suggests for a film or a sound saved from
+/// `address` (net's `GenerateFileName` with no `Content-Disposition`):
+/// the last part of its path, its `%` escapes read, without its query
+/// and its fragment; where that is empty, its host; a `data:` address's
+/// `download`, after it the extension of its type. Characters a file's
+/// name cannot hold - `/`, `\`, `:` and the like, controls - are `_`, as
+/// Chrome makes them. Written into `out`.
+pub fn suggestedName(address: []const u8, out: []u8) []const u8 {
+    var n: usize = 0;
+    if (std.ascii.startsWithIgnoreCase(address, "data:")) {
+        const head = address[5 .. mem.indexOfScalar(u8, address, ',') orelse address.len];
+        const mime = mem.trim(u8, head[0 .. mem.indexOfAny(u8, head, ";") orelse head.len], " ");
+        n = put(out, n, "download");
+        if (extensionOf(mime)) |ext| {
+            n = put(out, n, ".");
+            n = put(out, n, ext);
+        }
+        return out[0..n];
+    }
+    var rest = address;
+    if (mem.indexOfAny(u8, rest, "?#")) |end| rest = rest[0..end];
+    // Past the scheme and the host.
+    var host: []const u8 = "";
+    if (mem.indexOf(u8, rest, "://")) |at| {
+        const after = rest[at + 3 ..];
+        const slash = mem.indexOfScalar(u8, after, '/') orelse after.len;
+        host = after[0..slash];
+        if (mem.lastIndexOfScalar(u8, host, '@')) |user| host = host[user + 1 ..];
+        if (mem.lastIndexOfScalar(u8, host, ':')) |port| if (mem.indexOfScalar(u8, host, ']') == null or port > mem.indexOfScalar(u8, host, ']').?) {
+            host = host[0..port];
+        };
+        rest = after[slash..];
+    }
+    const last = rest[(if (mem.lastIndexOfScalar(u8, rest, '/')) |s| s + 1 else 0)..];
+    var room: [name_most]u8 = undefined;
+    const decoded = percentDecoded(last, &room) orelse last;
+    const given = mem.trim(u8, decoded, " .");
+    const name = if (given.len > 0) given else if (host.len > 0) host else "download";
+    for (name) |c| {
+        if (n == out.len) break;
+        const bad = c < 0x20 or c == 0x7F or mem.indexOfScalar(u8, "/\\:*?\"<>|~", c) != null;
+        out[n] = if (bad) '_' else c;
+        n += 1;
+    }
+    return out[0..n];
+}
+
+fn put(out: []u8, at: usize, text: []const u8) usize {
+    const k = @min(text.len, out.len - at);
+    @memcpy(out[at..][0..k], text[0..k]);
+    return at + k;
+}
+
+/// The extension net's table gives a film's or a sound's type first.
+fn extensionOf(mime: []const u8) ?[]const u8 {
+    const table = [_][2][]const u8{
+        .{ "video/webm", "webm" },     .{ "audio/webm", "webm" },  .{ "video/mp4", "mp4" },  .{ "audio/mp4", "m4a" },
+        .{ "audio/x-m4a", "m4a" },     .{ "audio/mpeg", "mp3" },   .{ "audio/mp3", "mp3" },  .{ "audio/ogg", "ogg" },
+        .{ "video/ogg", "ogv" },       .{ "application/ogg", "ogx" }, .{ "audio/flac", "flac" }, .{ "audio/wav", "wav" },
+        .{ "audio/x-wav", "wav" },     .{ "video/quicktime", "mov" }, .{ "audio/aac", "aac" }, .{ "video/x-matroska", "mkv" },
+    };
+    for (table) |t| if (std.ascii.eqlIgnoreCase(mime, t[0])) return t[1];
+    return null;
 }
 
 /// The element's text tracks of captions and subtitles (`<track>`
@@ -1325,6 +1600,21 @@ pub fn tick(page: *Page) Tick {
     var next: f64 = std.math.inf(f64);
     for (page.media.list.items()) |p| {
         p.seeking = false;
+        // Picture in picture (since 1.65): left as the program closed its
+        // window - the film paused, as Chrome pauses it - or as the
+        // element left the tree - the program told -; while it is in it,
+        // looked at again now and then, for the program's window to be
+        // closed meanwhile.
+        if (p.pip) {
+            if (p.pip_leave.swap(false, .acq_rel)) {
+                leave(page, p, false);
+                if (!p.paused) play(page, p, false);
+                out.relay = true;
+            } else if (!connected(page, p.node)) {
+                leave(page, p, true);
+                out.relay = true;
+            } else next = @min(next, pip_still);
+        }
         if (page.options.media) |s| if (p.handle) |h| {
             const st = s.state(h);
             if (st.pictures != p.pictures) {

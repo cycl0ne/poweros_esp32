@@ -355,8 +355,28 @@ fn holds(face: *const css.FontFace, cp: u21) bool {
 
 const Tags = struct {
     /// With room for `DFA_Embolden` after the end (`_page.bolderFace`).
-    const most = 7 + _look.Look.most_tags;
+    const most = 9 + _look.Look.most_tags;
 };
+
+/// How a part's fallbacks are asked after the `n` tags written
+/// (diskfont.library 1.26): at the weight asked of the font group where
+/// the part is opened at another - its rule's range holds it to that -,
+/// and with what `font-synthesis` lets be made where not everything, as
+/// Chrome's fallback asks with the element's own description. How many
+/// tags there are now.
+fn fallbackTags(c: *const Composite, weight: f32, out: *[Tags.most]utility.TagItem, n: usize) usize {
+    var at = n;
+    if (weight != c.weight) {
+        out[at] = .{ .tag = diskfont.DFA_FallbackWeight, .data = @intFromFloat(std.math.clamp(c.weight, 1, 1000)) };
+        at += 1;
+    }
+    const synthesis = _page.synthesisOf(&c.font);
+    if (synthesis != _page.all_synthesis) {
+        out[at] = .{ .tag = diskfont.DFA_FallbackSynthesis, .data = synthesis };
+        at += 1;
+    }
+    return at;
+}
 
 /// A part's look: the font group's features, language, palette and
 /// axes, its rule's features and axes first, the slant held to the
@@ -391,7 +411,7 @@ fn tagsOf(h: *Held, c: *const Composite, part: *const Part, out: *[Tags.most]uti
         .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(c.italic) },
         .{ .tag = diskfont.DFA_Em, .data = emOf(c, f) },
     };
-    return withLook(c, part, out, 5);
+    return withLook(c, part, out, fallbackTags(c, weight, out, 5));
 }
 
 /// A part opened the first time it is wanted: its sources tried in their
@@ -490,7 +510,7 @@ fn localTags(c: *const Composite, part: *const Part, out: *[Tags.most]utility.Ta
         .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(c.italic) },
         .{ .tag = diskfont.DFA_Em, .data = emOf(c, f) },
     };
-    return withLook(c, part, out, 4);
+    return withLook(c, part, out, fallbackTags(c, weight, out, 4));
 }
 
 /// The part's look's tags after the `n` written, and the end; the tags

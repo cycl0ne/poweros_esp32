@@ -431,8 +431,11 @@ pub const Pictures = struct {
     /// pixels were turned from the file's to stand up as its Exif says
     /// (`PDTA_Orientation`, 1 to 8): 1 as the file has them. `drawn` for
     /// a picture drawn from a description - an SVG file's -, which
-    /// `openIn` makes again at each size it is shown at.
-    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false };
+    /// `openIn` makes again at each size it is shown at. Given to `open`:
+    /// `hit_boxes` for the file of an inline svg that the pointer finds
+    /// its graphics in, its texts drawn as their glyphs' cells, at every
+    /// size (svg.datatype 1.21's `PDTA_HitBoxes`; since 1.65).
+    pub const Size = struct { width: i32 = 0, height: i32 = 0, orientation: u8 = 1, ratio: u32 = 0, drawn: bool = false, hit_boxes: bool = false };
 
     pub const VTable = struct {
         /// The picture at `address` - read against the page's own
@@ -539,6 +542,21 @@ pub const Media = struct {
     pub fn repeat(m: Media, media: *anyopaque, on: bool) void {
         m.vtable.repeat(m.context, media, on);
     }
+};
+
+/// What the program does for a media element's controls that the page
+/// cannot do itself (since 1.65): each null where the program gave no
+/// hook for it.
+pub const MediaHooks = struct {
+    context: *anyopaque,
+    /// The film of the video `node` shown in a window of the program's
+    /// own (`open`), or that window closed; whether it was.
+    picture: ?*const fn (context: *anyopaque, node: *const @import("sdk").html.Node, open: bool) bool = null,
+    /// The film or sound at `address` - read against the page's address
+    /// and its `<base>` - saved, as `name` where the user takes it.
+    download: ?*const fn (context: *anyopaque, address: [:0]const u8, name: [:0]const u8) void = null,
+    /// The user's settings of captions opened, to be changed.
+    captions: ?*const fn (context: *anyopaque) void = null,
 };
 
 /// The paths boxes are moved along (CSS Motion 1's `offset-path`),

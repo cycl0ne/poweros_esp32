@@ -636,6 +636,66 @@ pub const HPA_ReducedMotion = HPA_Dummy + 5;
 /// them as a program tells the page where it is (`PointPage`, since
 /// 1.62). Default false.
 pub const HPA_Media = HPA_Dummy + 6;
+/// `*const PictureInPictureHook`: how the program shows a video's film
+/// in a window of its own (since 1.65), the menu of its controls then
+/// offering Picture in picture. Without it the row does nothing but
+/// close the menu.
+pub const HPA_PictureInPicture = HPA_Dummy + 7;
+/// `*const DownloadHook`: how the program saves a film or a sound (since
+/// 1.65): the menu of its controls then offers Download for one not had
+/// from a file, as Chrome does. Without it the row is not there.
+pub const HPA_Download = HPA_Dummy + 8;
+/// `*const CaptionSettingsHook`: how the program opens the user's
+/// settings of captions (since 1.65), pressed in the list of captions.
+/// Without it the Caption settings row closes the list.
+pub const HPA_CaptionSettings = HPA_Dummy + 9;
+
+/// A video's film shown in a window of the program's own - picture in
+/// picture - (`HPA_PictureInPicture`, since 1.65). `function` is called
+/// with `open` as the user picks Picture in picture in the menu of the
+/// video `node`'s controls: the program opens its window - as large as
+/// it likes, Chrome's 20% of the screen each way at its bottom right,
+/// the film's shape kept - and draws the film there with
+/// `DrawMediaFrame`, answering false where it cannot, which leaves the
+/// element as it was. It is called without `open` - the program closes
+/// its window, and draws no more - as the user picks Exit
+/// picture-in-picture, as another element goes into picture in picture,
+/// as the element leaves the page's tree and as the page is given back
+/// (`DisposePage`). The program that closes its window itself says so
+/// with `DrawMediaFrame` and no RastPort. It is called on the task that
+/// called the page - `ActivateNode`, `AnimatePage`, `DisposePage` - and
+/// is to return at once.
+pub const PictureInPictureHook = extern struct {
+    function: *const fn (hook: *const PictureInPictureHook, page: *Page, node: *const Node, open: bool) callconv(.c) bool,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
+/// A film or a sound saved by the program (`HPA_Download`, since 1.65):
+/// `function` is called as the user picks Download in the menu of its
+/// controls, with its address - read against the page's and its
+/// `<base>`, or a `data:` address as the element names it - and the
+/// name Chrome suggests for the file: the last part of the address's
+/// path, its `%` escapes read, else its host; a `data:` address's
+/// `download` with its type's extension. Both are the page's until the
+/// call returns. The program asks where to save it and fetches it as
+/// it fetches what the page names. Called on the task that called
+/// `ActivateNode`, it is to return at once.
+pub const DownloadHook = extern struct {
+    function: *const fn (hook: *const DownloadHook, address: [*:0]const u8, name: [*:0]const u8) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
+
+/// The user's settings of captions opened by the program
+/// (`HPA_CaptionSettings`, since 1.65): `function` is called as the user
+/// picks Caption settings in the list of captions, which closes. Called
+/// on the task that called `ActivateNode`, it is to return at once.
+pub const CaptionSettingsHook = extern struct {
+    function: *const fn (hook: *const CaptionSettingsHook) callconv(.c) void,
+    /// The program's.
+    data: ?*anyopaque = null,
+};
 
 /// `DrawPageTagList`'s tags (since 1.15).
 pub const HDPA_Dummy = utility.TAG_USER + 0x61780;

@@ -124,6 +124,10 @@ pub const CUE_REVISION = 31;
 /// page's (`AttachCueSheets`, 1.33); with one before it they are passed
 /// over.
 pub const CUE_SHEETS_REVISION = 33;
+/// The first css.library whose font hook's metrics hold the face's
+/// normal line (`css.FontMetrics.line_spacing`, 1.36), for `lh` and
+/// `rlh` where `line-height` is `normal`; one before has no room for it.
+pub const LINE_SPACING_REVISION = 36;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -299,6 +303,11 @@ pub const Held = struct {
     zoomed: @import("_zoom.zig").Zoomed = .{},
     /// The page plays its films and sounds (`HPA_Media`, since 1.58).
     media: bool = false,
+    /// The program's hooks for what a film's controls ask of it - picture
+    /// in picture, a download, the settings of captions (since 1.65).
+    pip_hook: ?*const html.PictureInPictureHook = null,
+    download_hook: ?*const html.DownloadHook = null,
+    captions_hook: ?*const html.CaptionSettingsHook = null,
 };
 
 /// The E-clock now, in microseconds; 0 without timer.device.
@@ -1344,15 +1353,11 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     // Its features, language, palette and axes (`_look.zig`).
     const look = _look.of(font, taken, &.{}, &.{});
     // Room for `DFA_Embolden` too (`bolderFace`).
-    var dfa: [6 + _look.Look.most_tags]utility.TagItem = undefined;
-    dfa[0..4].* = .{
-        .{ .tag = diskfont.DFA_Weight, .data = @intFromFloat(std.math.clamp(font.weight, 1, 1000)) },
-        .{ .tag = diskfont.DFA_Stretch, .data = @intFromFloat(std.math.clamp(font.width * 10, 500, 2000)) },
-        .{ .tag = diskfont.DFA_Italic, .data = @intFromBool(font.style.kind != .normal) },
-        .{ .tag = diskfont.DFA_Em, .data = used },
-    };
-    const extra = look.tags(dfa[4..]);
-    dfa[4 + extra.len] = .{};
+    var dfa: [face_tags + _look.Look.most_tags]utility.TagItem = undefined;
+    const synthesis = synthesisOf(font);
+    const asked = faceTags(&dfa, @intFromFloat(std.math.clamp(font.weight, 1, 1000)), @intFromFloat(std.math.clamp(font.width * 10, 500, 2000)), @intFromBool(font.style.kind != .normal), used, synthesis);
+    const extra = look.tags(dfa[asked..]);
+    dfa[asked + extra.len] = .{};
     const key = Face.Key{
         .file = mem.sliceTo(&name, 0),
         .em = used,
@@ -1361,7 +1366,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         .stretch = dfa[1].data,
         .italic = dfa[2].data,
         .look = look.key(),
-        .synthesis = synthesisOf(font),
+        .synthesis = synthesis,
     };
     if (h.found.faceOf(key)) |kept| {
         metrics.* = kept.metrics;
@@ -1386,7 +1391,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
         return romFace(h, used, none, metrics);
     };
     var soft = softOf(h, tf, key.synthesis, dfa[0].data, dfa[2].data != 0);
-    const drawn = bolderFace(h, attr, &dfa, 4 + extra.len, tf, &soft);
+    const drawn = bolderFace(h, attr, &dfa, asked + extra.len, tf, &soft);
     const face = memory.create(Face) orelse {
         h.gb.CloseFont(drawn);
         return null;
@@ -1436,6 +1441,32 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     h.found.keep(face, key, metrics.*);
     return face;
 }
+
+/// How many tags `faceTags` writes at most, and the end and
+/// `DFA_Embolden` after them (`bolderFace`).
+pub const face_tags = 7;
+
+/// The tags a system's face is asked for by (`openFace`, `_zoom.zig`):
+/// its weight, width, slant and em, and the styles that may be made
+/// for its fallbacks where not both (diskfont.library 1.26's
+/// `DFA_FallbackSynthesis`): `font-synthesis`, which Chrome's fallback
+/// keeps to (`PlatformFallbackFontForCharacter`). Its fallbacks are asked
+/// at its weight as asked, `DFA_FallbackWeight`'s default. How many
+/// were written.
+pub fn faceTags(dfa: []utility.TagItem, weight: usize, stretch: usize, italic: usize, em: u32, synthesis: graphics.FontStyle) usize {
+    dfa[0..4].* = .{
+        .{ .tag = diskfont.DFA_Weight, .data = weight },
+        .{ .tag = diskfont.DFA_Stretch, .data = stretch },
+        .{ .tag = diskfont.DFA_Italic, .data = italic },
+        .{ .tag = diskfont.DFA_Em, .data = em },
+    };
+    if (synthesis == all_synthesis) return 4;
+    dfa[4] = .{ .tag = diskfont.DFA_FallbackSynthesis, .data = synthesis };
+    return 5;
+}
+
+/// What `font-synthesis: weight style` lets be made.
+pub const all_synthesis = graphics.FSF_BOLD | graphics.FSF_ITALIC;
 
 /// What `font-synthesis` lets be made of `font`: `FSF_BOLD` where
 /// `font-synthesis-weight` is `auto`, `FSF_ITALIC` where
@@ -1874,20 +1905,26 @@ fn fontHook(hook: *const css.FontHook, font: *const css.Font, size: f32, out: *c
             return @as(f32, @floatFromInt(v)) / seam.unit;
         }
     }.of;
-    out.* = .{
-        .x_height = px(metrics.x_height),
-        .cap_height = px(metrics.cap_height),
-        .zero_advance = px(metrics.zero),
-        .ideograph_advance = px(metrics.ideograph),
-        // `0` set upright down a column, for `ch` there (since 1.30;
-        // css.library 1.22, `CSS_REVISION`, has room for it).
-        .zero_upright = px(measureColumn(h, face, "0", .{}, .upright, false)),
-    };
+    // Field by field: the struct of the css.library that calls is no
+    // longer than its revision has it.
+    out.x_height = px(metrics.x_height);
+    out.cap_height = px(metrics.cap_height);
+    out.zero_advance = px(metrics.zero);
+    out.ideograph_advance = px(metrics.ideograph);
+    // `0` set upright down a column, for `ch` there (since 1.30;
+    // css.library 1.22, `CSS_REVISION`, has room for it).
+    out.zero_upright = px(measureColumn(h, face, "0", .{}, .upright, false));
     // What `font-size: math` scales by, as the font's MATH table says
     // (since 1.53; css.library 1.26, `CSS_REVISION`, has room for it):
     // read as the face was opened, not asked again.
     out.script_scale_down = face.scales[0];
     out.script_script_scale_down = face.scales[1];
+    // The face's normal line, its ascent, descent and line gap each
+    // rounded as Chrome takes them, for `lh` and `rlh` where
+    // `line-height` is `normal` (since 1.65; css.library 1.36,
+    // `LINE_SPACING_REVISION`, has room for it).
+    const cb = h.cb.lib();
+    if (!(cb.version == css.CSS_VERSION and cb.revision < LINE_SPACING_REVISION)) out.line_spacing = px(metrics.normalLineHeight());
     return true;
 }
 
@@ -2108,6 +2145,9 @@ pub const Picture = struct {
     /// shown at (`openPictureIn`, since 1.4); null for the picture made
     /// at a size, and for one of pixels.
     bytes: ?[]u8 = null,
+    /// Its texts drawn as their glyphs' cells, at every size it is made
+    /// at (svg.datatype 1.21's `PDTA_HitBoxes`, since 1.65).
+    hit_boxes: bool = false,
 
     pub const View = struct { pixels: [*]const u8, pitch: u32, width: u32, height: u32 };
 
@@ -2341,7 +2381,8 @@ fn openPicture(context: *anyopaque, address: []const u8, base: ?[]const u8, size
     const bytes = fetch(context, address, base) orelse return null;
     defer release(context, bytes);
     if (bytes.len == 0) return null;
-    const picture = made(h, bytes, null) orelse return null;
+    const hit_boxes = size.hit_boxes;
+    const picture = made(h, bytes, null, hit_boxes) orelse return null;
     // A drawn picture's natural size and ratio are the class's to say
     // (svg.datatype 1.10's PDTA_NaturalWidth ...); a picture of pixels
     // has the file's, a CSS pixel for each of its own.
@@ -2393,14 +2434,15 @@ fn openPictureIn(context: *anyopaque, handle: *anyopaque, width: i32, height: i3
     const from: *Picture = @ptrCast(@alignCast(handle));
     const bytes = from.bytes orelse return null;
     if (width <= 0 or height <= 0) return null;
-    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 });
+    return made(h, bytes, .{ @as(u32, @intCast(width)) << 10, @as(u32, @intCast(height)) << 10 }, from.hit_boxes);
 }
 
 /// The picture datatypes.library makes of a file's `bytes`, as a page's
 /// picture is made (`PDTA_AsImage`: an SVG file reads no file it names);
-/// drawn into a box `box` pixels, 16.16, where given; null where it
-/// cannot.
-fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
+/// drawn into a box `box` pixels, 16.16, where given; its texts as their
+/// glyphs' cells with `hit_boxes` (`PDTA_HitBoxes`, which a class that
+/// draws no text passes by); null where it cannot.
+fn made(h: *Held, bytes: []const u8, box: ?[2]u32, hit_boxes: bool) ?*Picture {
     const dt = datatypesOf(h) orelse return null;
     // datatypes.library copies the bytes as it makes the object.
     const made_tags = [_]utility.TagItem{
@@ -2411,6 +2453,7 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
         .{ .tag = pic.PDTA_AsImage, .data = 1 },
         if (box) |b| .{ .tag = pic.PDTA_ViewportWidth, .data = b[0] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
         if (box) |b| .{ .tag = pic.PDTA_ViewportHeight, .data = b[1] } else .{ .tag = utility.TAG_IGNORE, .data = 0 },
+        .{ .tag = if (hit_boxes) pic.PDTA_HitBoxes else utility.TAG_IGNORE, .data = 1 },
         .{},
     };
     const object = dt.NewDTObjectA(null, &made_tags) orelse return null;
@@ -2438,6 +2481,7 @@ fn made(h: *Held, bytes: []const u8, box: ?[2]u32) ?*Picture {
             .width = kept.width,
             .height = kept.height,
             .orientation = if (orientation >= 1 and orientation <= 8) @intCast(orientation) else 1,
+            .hit_boxes = hit_boxes,
         };
         break :made p;
     } orelse {

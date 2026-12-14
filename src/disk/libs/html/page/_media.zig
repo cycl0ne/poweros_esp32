@@ -151,8 +151,10 @@ const name_most = 107;
 
 /// The last part of `address`'s path - its file's name, without a query
 /// or a fragment -, with a NUL, in `room`; null for none, or one too
-/// long.
+/// long. A `data:` address names no file: the name is one its type
+/// gives (`dataName`).
 fn nameOf(address: []const u8, room: *[name_most + 1]u8) ?[*:0]const u8 {
+    if (std.ascii.startsWithIgnoreCase(address, "data:")) return dataName(address);
     var path = address;
     if (std.mem.indexOfAny(u8, path, "?#")) |end| path = path[0..end];
     const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| path[slash + 1 ..] else path;
@@ -160,6 +162,35 @@ fn nameOf(address: []const u8, room: *[name_most + 1]u8) ?[*:0]const u8 {
     @memcpy(room[0..name.len], name);
     room[name.len] = 0;
     return room[0..name.len :0];
+}
+
+/// The name a `data:` film or sound is made with, for its kind, as
+/// Chrome takes it by its type (since 1.65): `video/webm` a WebM film,
+/// `audio/webm` a Matroska sound - the two begin alike, and the end of
+/// a name read by a base64 `/` was taken for the kind before -; null
+/// for a type not here, which is then told by what it holds.
+fn dataName(address: []const u8) ?[*:0]const u8 {
+    const head = address[5 .. std.mem.indexOfScalar(u8, address, ',') orelse address.len];
+    const mime = std.mem.trim(u8, head[0 .. std.mem.indexOfScalar(u8, head, ';') orelse head.len], " \t");
+    const table = [_]struct { []const u8, [*:0]const u8 }{
+        .{ "video/webm", "film.webm" },         .{ "audio/webm", "sound.mka" },      .{ "video/x-matroska", "film.mkv" },
+        .{ "audio/x-matroska", "sound.mka" },   .{ "video/mp4", "film.mp4" },        .{ "audio/mp4", "sound.m4a" },
+        .{ "audio/x-m4a", "sound.m4a" },        .{ "audio/mpeg", "sound.mp3" },      .{ "audio/mp3", "sound.mp3" },
+        .{ "audio/ogg", "sound.ogg" },          .{ "audio/opus", "sound.opus" },     .{ "audio/flac", "sound.flac" },
+        .{ "audio/wav", "sound.wav" },          .{ "audio/x-wav", "sound.wav" },     .{ "audio/wave", "sound.wav" },
+        .{ "audio/aac", "sound.aac" },          .{ "video/quicktime", "film.mov" },
+    };
+    for (table) |t| if (std.ascii.eqlIgnoreCase(mime, t[0])) return t[1];
+    return null;
+}
+
+test "dataName: a data: film's kind by its type" {
+    try std.testing.expectEqualStrings("film.webm", std.mem.span(dataName("data:video/webm;base64,GkXf/a/b").?));
+    try std.testing.expectEqualStrings("sound.mka", std.mem.span(dataName("DATA:Audio/WebM;codecs=opus,xx").?));
+    try std.testing.expectEqual(@as(?[*:0]const u8, null), dataName("data:,plain"));
+    var room: [name_most + 1]u8 = undefined;
+    try std.testing.expectEqualStrings("film.webm", std.mem.span(nameOf("data:video/webm;base64,AAAA/BBBB", &room).?));
+    try std.testing.expectEqualStrings("a.webm", std.mem.span(nameOf("http://x/y/a.webm?q#f", &room).?));
 }
 
 fn close(context: *anyopaque, media_handle: *anyopaque) void {
@@ -241,6 +272,36 @@ fn repeat(context: *anyopaque, media_handle: *anyopaque, on: bool) void {
         return;
     }
     set(h, p.object, dtc.DTA_Repeat, @intFromBool(on));
+}
+
+/// The program's hooks for what a film's controls ask of it (since
+/// 1.65); none where it gave none of them.
+pub fn hooks(h: *Held) ?seam.MediaHooks {
+    if (h.pip_hook == null and h.download_hook == null and h.captions_hook == null) return null;
+    return .{
+        .context = h,
+        .picture = if (h.pip_hook != null) pictureInPicture else null,
+        .download = if (h.download_hook != null) download else null,
+        .captions = if (h.captions_hook != null) captionSettings else null,
+    };
+}
+
+fn pictureInPicture(context: *anyopaque, node: *const sdk.html.Node, open_it: bool) bool {
+    const h = heldOf(context);
+    const hook = h.pip_hook orelse return false;
+    return hook.function(hook, @ptrCast(h), node, open_it);
+}
+
+fn download(context: *anyopaque, address: [:0]const u8, name: [:0]const u8) void {
+    const h = heldOf(context);
+    const hook = h.download_hook orelse return;
+    hook.function(hook, address.ptr, name.ptr);
+}
+
+fn captionSettings(context: *anyopaque) void {
+    const h = heldOf(context);
+    const hook = h.captions_hook orelse return;
+    hook.function(hook);
 }
 
 /// A film's picture as it is up drawn into `rp`, stretched over the box

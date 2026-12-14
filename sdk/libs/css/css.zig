@@ -176,6 +176,12 @@ pub const FontMetrics = extern struct {
     /// 100 (since 1.26). Zero where the font cannot say: 0.71 squared
     /// then.
     script_script_scale_down: f32 = 0,
+    /// The line of `line-height: normal` (since 1.36): the font's
+    /// ascent, descent and line gap, each rounded to a whole pixel, as
+    /// Chrome sets a line and takes `lh` and `rlh` of one - 37 of
+    /// Liberation Sans at 32, 43 of Noto Sans. Zero where the font
+    /// cannot say: 1.2 times the size then.
+    line_spacing: f32 = 0,
 };
 
 /// What the cascade calls for a font's measures: the element's computed
@@ -193,7 +199,10 @@ pub const FontMetrics = extern struct {
 /// added since stay zero. Before 1.22 it ends after `ideograph_advance`,
 /// so a hook that fills `zero_upright` asks for css.library 1.22 or
 /// later; before 1.26 it ends after `zero_upright`, so one that fills
-/// `script_scale_down` and `script_script_scale_down` asks for 1.26.
+/// `script_scale_down` and `script_script_scale_down` asks for 1.26;
+/// before 1.36 it ends after `script_script_scale_down`, so one that
+/// fills `line_spacing` asks for 1.36. Since 1.36 it is called for `lh`
+/// and `rlh` too, where the line height they are of is `normal`.
 pub const FontHook = extern struct {
     function: *const fn (hook: *const FontHook, font: *const Font, size: f32, metrics: *FontMetrics) callconv(.c) bool,
     data: ?*anyopaque = null,
@@ -933,6 +942,13 @@ pub const RubyPosition = enum(u8) { over, under, inter_character };
 /// first. Since 1.21.
 pub const RubyAlign = enum(u8) { space_around, start, center, space_between };
 
+/// `ruby-overhang` (CSS Ruby 1 §4.4): whether an annotation wider than
+/// its base hangs over the text beside the ruby - `auto`, as far as the
+/// browser lets it - or only over white space - `spaces`. `none`, the
+/// draft's older value, is read as `spaces`, as Chrome 159 reads it, so
+/// a style is never given it; where one is, it is `spaces`. Since 1.36.
+pub const RubyOverhang = enum(u8) { auto, none, spaces };
+
 /// `text-emphasis-style`'s shape (CSS Text Decoration 3 §3.1); `string`
 /// for marks of a string's. Since 1.21.
 pub const EmphasisShape = enum(u8) { none, dot, circle, double_circle, triangle, sesame, string };
@@ -1006,6 +1022,8 @@ pub const Text = extern struct {
     ruby_position: RubyPosition = .over,
     /// `ruby-align`. Since 1.21.
     ruby_align: RubyAlign = .space_around,
+    /// `ruby-overhang`. Since 1.36.
+    ruby_overhang: RubyOverhang = .auto,
     /// `text-emphasis-style`. Since 1.21.
     text_emphasis_style: EmphasisStyle = .{},
     /// `text-emphasis-color`, `currentcolor` at first. Since 1.21.

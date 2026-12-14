@@ -86,6 +86,20 @@
 //! own, which may ask for its films, sounds and pictures before the old
 //! one is gone, and a page has what it names fetched once.
 //!
+//! **A page's films in a window of their own, and saved** (since 1.17,
+//! with html.library 1.65 and html.datatype 2.22; films.zig). The
+//! objects are made with the hooks of a film's controls: Picture in
+//! picture (`HPA_PictureInPicture`) opens a small window where Chrome
+//! 159 opens its - a fifth of the screen each way, at its bottom right,
+//! in front of the other windows -, in which the page draws the film
+//! (`DrawMediaFrame`) at its frame rate, a quarter second apart while it
+//! stands; closing that window takes the film back to the page, paused.
+//! Download (`HPA_Download`) asks where with a save requester, the name
+//! Chrome suggests in it, and writes the film as it is fetched over the
+//! connections the pages use, or from the `data:` address that holds
+//! it. The hooks only note what was asked, on the object's layout
+//! process, and wake this task, which opens, draws and saves.
+//!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
 //! new class and a new descriptor, and this program does not change. A
@@ -130,6 +144,7 @@ const links = sdk.http.address;
 const fetch = @import("fetch.zig");
 const kinds = @import("kind.zig");
 const places = @import("place.zig");
+const films_mod = @import("films.zig");
 const ExecBase = sdk.interface.exec.ExecBase;
 const DosBase = sdk.interface.dos.DosBase;
 const IntuitionBase = sdk.interface.intuition.IntuitionBase;
@@ -141,10 +156,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.16";
+const VERSION = "1.17";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (11.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (14.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -481,6 +496,9 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     session.task = sys.FindTask(null);
     for (&session.hooks) |*hook| hook.* = .{ .fetch = fetchNamed, .release = releaseNamed, .data = session };
     session.fetchFor(true);
+    // Closed once the window, and every page with it, is gone.
+    session.films.begin(sys, dl, ib, al, screen);
+    defer session.films.end();
 
     const shown = Shown{ .sys = sys, .dl = dl, .ib = ib, .dt = dt, .ub = ub, .al = al, .screen = screen, .scale = argv[arg_scale] != 0, .session = session, .typed = string_lib != null };
 
@@ -532,7 +550,12 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
     // was reached by: a drawer name that fills the title bar tells a
     // person nothing they did not just type. A class whose contents name
     // themselves - a page's title - says so instead.
+    const films = session.films.tags();
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
+        // A page's films shown in a window of their own and saved
+        // (since 1.17); passed by by any other kind of object.
+        films[0],
+        films[1],
         .{ .tag = dtc.DTA_SourceType, .data = source },
         .{ .tag = if (whole) dtc.DTA_SourceAddress else utility.TAG_IGNORE, .data = @intFromPtr(session.address.name()) },
         .{ .tag = dtc.DTA_FetchHook, .data = @intFromPtr(session.hookFor()) },
@@ -559,7 +582,10 @@ fn makeObject(dl: *DosBase, dt: *DataTypesBase, session: *Session, name: [*:0]co
 /// `README.html` -, or where it says nothing the end of their address,
 /// or null for what they hold to decide.
 fn memoryObject(dt: *DataTypesBase, session: *Session, bytes: []const u8, name: ?[*:0]const u8, address: [*:0]const u8, scale: bool) ?*Object {
+    const films = session.films.tags();
     return dt.NewDTObjectA(@ptrCast(name), &[_]TagItem{
+        films[0],
+        films[1],
         .{ .tag = dtc.DTA_SourceType, .data = dtc.DTST_MEMORY },
         .{ .tag = dtc.DTA_Handle, .data = @intFromPtr(bytes.ptr) },
         .{ .tag = dtc.DTA_SourceSize, .data = bytes.len },
@@ -643,6 +669,9 @@ const Session = struct {
     dl: *DosBase,
     /// MultiView's own task: the one whose sockets `web` uses.
     task: ?*exec.Task,
+    /// What a page's films ask of it: picture in picture, Download
+    /// (since 1.17).
+    films: films_mod.Films,
 
     /// What objects ask for fetched, or no longer.
     fn fetchFor(session: *Session, on: bool) void {
@@ -841,11 +870,16 @@ const Shown = struct {
         var code: u32 = 0;
         var handle = wc.WmHandleInput{ .code = &code };
         while (true) {
-            const got = ib.WaitIMsg(window, target.signal() | exec.SIGBREAKF_CTRL_C);
+            const films = &shown.session.films;
+            const films_signals = films.signals();
+            const got = ib.WaitIMsg(window, target.signal() | exec.SIGBREAKF_CTRL_C | films_signals);
             if (got & exec.SIGBREAKF_CTRL_C != 0) return dos.RETURN_WARN;
             if (got & target.signal() != 0) {
                 if (shown.dropped(&target, window, showing.object)) |next| shown.put(&showing, next);
             }
+            // A film's window, its next picture, a film to be saved
+            // (since 1.17).
+            if (got & films_signals != 0) films.handle(got, window, &shown.session.web);
             // Everything waiting is taken first and answered once.
             //
             // A resize on its own is nothing to this program: the object

@@ -2521,8 +2521,19 @@ fn unitsOf(c: *Content, units: *List(Unit)) Error!void {
         }
     }
     // Ruby: each column one piece, as wide as it is laid out.
-    if (c.ruby) ruby.fit(text, c.items.items(), units.items(), c.least.items());
+    if (c.ruby) ruby.fit(text, c.items.items(), units.items(), c.least.items(), RubyMeasure{ .c = c });
 }
+
+/// What `ruby.fit` measures with: a piece of a text item, from `start`
+/// to `end`, as wide as the item lays it out, with its spacing.
+const RubyMeasure = struct {
+    c: *const Content,
+
+    pub fn width(m: RubyMeasure, item: u32, start: u32, end: u32) i32 {
+        const it = m.c.items.items()[item];
+        return m.c.widthOf(it, start, end, spacingOf(m.c.l, it.style));
+    }
+};
 
 /// The lines: each a range of units, and how far in it begins.
 const Span = struct { first: u32, end: u32, indent: i32 };

@@ -191,15 +191,10 @@ fn open(h: *Held, face: *const Face, zoom: f32) ?*Face {
     var name: [@sizeOf(@TypeOf(face.file)) + 1]u8 = undefined;
     @memcpy(name[0..face.file_len], face.file[0..face.file_len]);
     name[face.file_len] = 0;
-    var dfa: [6 + _look.Look.most_tags]utility.TagItem = undefined;
-    dfa[0..4].* = .{
-        .{ .tag = diskfont.DFA_Weight, .data = key.weight },
-        .{ .tag = diskfont.DFA_Stretch, .data = key.stretch },
-        .{ .tag = diskfont.DFA_Italic, .data = key.italic },
-        .{ .tag = diskfont.DFA_Em, .data = em },
-    };
-    const extra = if (face.look) |look| look.tags(dfa[4..]) else dfa[4..4];
-    dfa[4 + extra.len] = .{};
+    var dfa: [_page.face_tags + _look.Look.most_tags]utility.TagItem = undefined;
+    const asked = _page.faceTags(&dfa, key.weight, key.stretch, key.italic, em, key.synthesis);
+    const extra = if (face.look) |look| look.tags(dfa[asked..]) else dfa[asked..asked];
+    dfa[asked + extra.len] = .{};
     const attr = graphics.TextAttr{
         .name = @ptrCast(&name),
         .y_size = @intCast(std.math.clamp((em + 32) / 64, 1, std.math.maxInt(u16))),
@@ -208,7 +203,7 @@ fn open(h: *Held, face: *const Face, zoom: f32) ?*Face {
     const tf = h.db.OpenDiskFont(&attr) orelse return null;
     // Drawn bolder as the face it stands for is (`_page.bolderFace`).
     var soft = _page.softOf(h, tf, key.synthesis, key.weight, key.italic != 0);
-    const drawn = _page.bolderFace(h, attr, &dfa, 4 + extra.len, tf, &soft);
+    const drawn = _page.bolderFace(h, attr, &dfa, asked + extra.len, tf, &soft);
     const out = memory.create(Face) orelse {
         h.gb.CloseFont(drawn);
         return null;

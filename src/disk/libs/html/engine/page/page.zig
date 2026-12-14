@@ -142,6 +142,10 @@ pub const Options = struct {
     /// and `<audio>` elements name (since 1.58); none, and none is
     /// played: posters and controls are shown standing.
     media: ?seam.Media = null,
+    /// What the program does for the media elements' controls that the
+    /// page cannot - picture in picture, a download, the settings of
+    /// captions - (since 1.65); none, and those rows do nothing.
+    media_hooks: ?seam.MediaHooks = null,
 };
 
 /// What a state given an element did to what is drawn (`setState`):
@@ -388,6 +392,10 @@ pub const Page = struct {
 
     pub fn destroy(page: *Page) void {
         const s = page.options.styler;
+        // A film in picture in picture: the program's window closed
+        // first, before anything of the page goes - the program may be
+        // drawing it on its own task till its hook returns (since 1.65).
+        media_mod.leaveAll(page);
         page.layout.deinit();
         page.display.deinit(page.memory);
         page.fx.deinit(page.memory);
@@ -588,6 +596,7 @@ pub const Page = struct {
         b.describer.containers = &page.containers;
         b.near = &page.near;
         b.themed = &page.themed;
+        b.lang_fonts = &page.lang_fonts;
         b.picker_place = page.picker_place;
         page.pictures.base = page.base;
         b.pictures = &page.pictures;

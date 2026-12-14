@@ -47,6 +47,8 @@ const page_most: usize = 16 << 20;
 /// What a page's memory starts at when its length is not known.
 const first_room: usize = 64 << 10;
 const redirects_most = 5;
+/// What a film saved is read in at a time.
+const piece_size = 64 << 10;
 
 /// A page fetched: its bytes, in memory from `AllocVec` that is the
 /// caller's to free, and what the server said they are.
@@ -123,7 +125,7 @@ pub const Web = struct {
     pub fn fetch(web: *Web, dl: *DosBase, where: *links.Location) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "text/html, */*", &web.why, null);
+        return web.get(dl, where, "text/html, */*", &web.why, null, null);
     }
 
     /// A form's body sent to `where` with POST, and the page that
@@ -131,7 +133,7 @@ pub const Web = struct {
     pub fn post(web: *Web, dl: *DosBase, where: *links.Location, body: []const u8, content_type: []const u8) ?Page {
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type });
+        return web.get(dl, where, "text/html, */*", &web.why, .{ .body = body, .content_type = content_type }, null);
     }
 
     /// What a POST sends.
@@ -144,11 +146,20 @@ pub const Web = struct {
         var why: Why = @splat(0);
         web.sys.ObtainSemaphore(&web.lock);
         defer web.sys.ReleaseSemaphore(&web.lock);
-        const page = web.get(dl, where, "*/*", &why, null) orelse return null;
+        const page = web.get(dl, where, "*/*", &why, null, null) orelse return null;
         return page.bytes;
     }
 
-    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted) ?Page {
+    /// What `where` holds - a film, a sound a page names - fetched as
+    /// `fetch` fetches a page and written to `file` as it comes, however
+    /// large (since 1.17). Whether all of it was; why not in `why`.
+    pub fn save(web: *Web, dl: *DosBase, where: *links.Location, file: *dos.FileHandle) bool {
+        web.sys.ObtainSemaphore(&web.lock);
+        defer web.sys.ReleaseSemaphore(&web.lock);
+        return web.get(dl, where, "*/*", &web.why, null, file) != null;
+    }
+
+    fn get(web: *Web, dl: *DosBase, where: *links.Location, accept: []const u8, why: *Why, posted: ?Posted, file: ?*dos.FileHandle) ?Page {
         if (!web.ready(why)) return null;
         const hb: *HttpBase = @ptrCast(web.http_lib.?);
         const client = web.client.?;
@@ -204,6 +215,7 @@ pub const Web = struct {
         // What the server says the page is, kept: the request's own copy
         // goes with it.
         const said = kinds.Kind.of(hb.GetHeader(request, "Content-Type"));
+        if (file) |into| return web.written(dl, hb, request, into, why);
 
         const told = hb.GetRequestAttr(request, http.HTTP_ContentLength);
         var room: usize = if (told != http.HTTP_LENGTH_UNKNOWN and told < page_most) told + 1 else first_room;
@@ -249,6 +261,29 @@ pub const Web = struct {
             return null;
         }
         return .{ .bytes = page[0..have], .kind = said };
+    }
+
+    /// What answers `request` written to `file` as it comes, in pieces
+    /// of `piece_size`: a page of no bytes, or null with why.
+    fn written(web: *Web, dl: *DosBase, hb: *HttpBase, request: *http.Request, file: *dos.FileHandle, why: *Why) ?Page {
+        const piece: [*]u8 = @ptrCast(web.sys.AllocVec(piece_size, exec.MEMF_ANY) orelse {
+            _ = say(why, "there is no memory for it");
+            return null;
+        });
+        defer web.sys.FreeVec(piece);
+        while (true) {
+            if (dl.CheckSignal(exec.SIGBREAKF_CTRL_C) != 0) {
+                _ = say(why, "stopped");
+                return null;
+            }
+            const got = hb.ReadRequest(request, piece, piece_size);
+            if (got == 0) return .{ .bytes = &.{} };
+            if (got < 0) return web.failed(hb, got, why);
+            if (dl.Write(file, piece, got) != got) {
+                _ = say(why, "the file could not be written");
+                return null;
+            }
+        }
     }
 
     /// A request that failed, said in http.library's words.

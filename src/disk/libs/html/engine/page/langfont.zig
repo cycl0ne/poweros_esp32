@@ -265,10 +265,7 @@ pub const Cache = struct {
     /// script: its own, its first line's and its marker's. Boxes made
     /// for a script keep theirs.
     pub fn apply(c: *Cache, memory: Memory, pool: *Pool, root: *Box, document: *const Node) Error!void {
-        if (c.any == null) {
-            c.document = pragmaScript(document);
-            c.any = c.document != .none or holdsScript(document);
-        }
+        c.lookFor(document);
         if (!c.any.?) return;
         var at: ?*Box = root;
         var script: Script = .none;
@@ -297,6 +294,26 @@ pub const Cache = struct {
                 up = u.parent;
             }
         }
+    }
+
+    /// Whether the document has an element in a language with a script
+    /// of its own, and its own language's script, found once.
+    fn lookFor(c: *Cache, document: *const Node) void {
+        if (c.any != null) return;
+        c.document = pragmaScript(document);
+        c.any = c.document != .none or holdsScript(document);
+    }
+
+    /// The script of `node`'s language, as `apply` finds its box's
+    /// (since 1.65): for what is written out rather than laid out as
+    /// boxes - an inline `<svg>`, its text and its units of a font
+    /// (`inline_svg.Units`).
+    pub fn scriptAt(c: *Cache, memory: Memory, node: *const Node) Error!Script {
+        var top = node;
+        while (top.parent) |p| top = p;
+        c.lookFor(top);
+        if (!c.any.?) return .none;
+        return c.scriptOfNode(memory, node);
     }
 
     /// The script a box's style was made for, else none.

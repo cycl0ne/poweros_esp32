@@ -29,7 +29,7 @@ const Node = tree.Node;
 /// A test's clock.
 pub const Clock = struct {
     t: f64 = 0,
-    fn now(context: ?*anyopaque) f64 {
+    pub fn now(context: ?*anyopaque) f64 {
         const clock: *Clock = @ptrCast(@alignCast(context.?));
         return clock.t;
     }
@@ -70,7 +70,7 @@ pub const FakeMedia = struct {
         first_at: f64 = 0,
     };
 
-    fn media(f: *FakeMedia) seam.Media {
+    pub fn media(f: *FakeMedia) seam.Media {
         return .{ .context = f, .vtable = &vtable };
     }
 

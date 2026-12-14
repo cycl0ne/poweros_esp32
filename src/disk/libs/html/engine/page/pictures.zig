@@ -162,6 +162,8 @@ const Kept = struct {
     /// not had at (`unseen`).
     written: bool = false,
     unseen: u8 = 0,
+    /// Made with its texts drawn as their glyphs' cells (`findHits`).
+    hit_boxes: bool = false,
 };
 
 /// An inline `<svg>`'s graphics as the pointer finds them, as Chrome 159
@@ -210,18 +212,25 @@ pub const Pictures = struct {
     /// its `<base>` where null: the one kept, or fetched and made now;
     /// null where it cannot be had.
     pub fn find(p: *Pictures, address: []const u8, sheet: ?[]const u8) Error!?*const Picture {
-        return p.findAs(address, sheet, false);
+        return p.findAs(address, sheet, false, false);
     }
 
     /// The picture of a file the page writes (since 1.62), at its `data:`
     /// address, as `find` has it: kept while a box has it (`sweep`).
     pub fn findWritten(p: *Pictures, address: []const u8) Error!?*const Picture {
-        return p.findAs(address, null, true);
+        return p.findAs(address, null, true, false);
     }
 
-    fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, written: bool) Error!?*const Picture {
+    /// The picture of the file an inline svg's graphics are found in
+    /// (`inline_svg.hitAt`), as `findWritten` has one, its texts drawn as
+    /// their glyphs' cells (`seam.Pictures.Size.hit_boxes`, since 1.65).
+    pub fn findHits(p: *Pictures, address: []const u8) Error!?*const Picture {
+        return p.findAs(address, null, true, true);
+    }
+
+    fn findAs(p: *Pictures, address: []const u8, sheet: ?[]const u8, written: bool, hit_boxes: bool) Error!?*const Picture {
         for (p.kept.items()) |k| {
-            if (!mem.eql(u8, k.address, address)) continue;
+            if (!mem.eql(u8, k.address, address) or k.hit_boxes != hit_boxes) continue;
             if (k.sheet == null and sheet == null or k.sheet != null and sheet != null and mem.eql(u8, k.sheet.?, sheet.?)) {
                 // Named by the page too: kept for its life.
                 if (!written) k.written = false;
@@ -235,11 +244,11 @@ pub const Pictures = struct {
         errdefer p.memory.free(u8, copy);
         const sheet_copy: ?[]u8 = if (sheet) |a| try p.copyOf(a) else null;
         errdefer if (sheet_copy) |a| p.memory.free(u8, a);
-        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written };
+        k.* = .{ .address = copy, .sheet = sheet_copy, .picture = null, .written = written, .hit_boxes = hit_boxes };
         try p.kept.append(p.memory, k);
         if (written) p.unswept = true;
         const s = p.seam orelse return null;
-        var size = seam.Pictures.Size{};
+        var size = seam.Pictures.Size{ .hit_boxes = hit_boxes };
         const handle = s.vtable.open(s.context, address, sheet orelse p.base, &size) orelse return null;
         const w: i32 = @max(0, size.width);
         const h: i32 = @max(0, size.height);

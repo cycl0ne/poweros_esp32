@@ -47,7 +47,10 @@
 //! `prefers-color-scheme` the ground of the screen `PDTA_Screen` names,
 //! else of the default public screen -, `!important`, `var()`, and what
 //! a `use` draws styled as its shadow tree. Without css.library at
-//! revision 2 no picture is made.
+//! revision 2 no picture is made. Since 1.21 a picture drawn here is
+//! drawn on a stack of its own (`draw_stack`): its styles ask the
+//! fonts' measures through css.library and diskfont.library, deeper than
+//! a program's stack bears under datatypes.library's calls.
 //!
 //! **As a page's picture** (since 1.10): a page sizes an SVG picture as
 //! CSS Images 4 does, by its natural size and ratio, which the file need
@@ -170,7 +173,7 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 20,
+    .revision = 21,
     .date = "14.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
@@ -267,7 +270,8 @@ fn fixed(v: ?f32) u32 {
 /// ground, which `prefers-color-scheme` asks (since 1.9). The box it is
 /// drawn into, in pixels as 16.16 fixed point, 0 for a side not given,
 /// and whether it is made as a page's picture, reading only `data:`
-/// addresses (since 1.10).
+/// addresses (since 1.10). Whether its texts are drawn as their glyphs'
+/// cells (`PDTA_HitBoxes`, since 1.21).
 const Wanted = struct {
     width: u32 = 0,
     height: u32 = 0,
@@ -275,6 +279,7 @@ const Wanted = struct {
     viewport_width: u32 = 0,
     viewport_height: u32 = 0,
     as_image: bool = false,
+    hit_boxes: bool = false,
 };
 
 /// The box the picture is drawn into, in pixels, where the program gives
@@ -415,14 +420,23 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     sources.as_image = wanted.as_image;
     // Its media queries see the size it is drawn at, before any shrink
     // for memory.
-    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark };
+    const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark, .hit_boxes = wanted.hit_boxes };
     // One whose `foreignObject` holds something drawn by html.library,
     // at the size it is (since 1.18); else, or where it cannot be, here.
     const paged = if (page_text) |text|
         by == 1 and !intrinsic.empty and drawPage(base, text, pens, width, height, draw.pageView(&doc, box), wanted.dark)
     else
         false;
-    if (!paged and !intrinsic.empty) draw.draw(vb, &sources, cb, &doc, canvas, .{ width, height }, path, work, draw.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
+    if (!paged and !intrinsic.empty) {
+        // On a stack of its own (since 1.21): its styles' `ex`, `ch`,
+        // `cap`, `ic` and `font-size-adjust` call css.library, which
+        // asks the fonts of the picture's face (`draw.measureFont`) and
+        // diskfont.library opens them, deeper than a program's 32 KiB
+        // under datatypes.library's calls; where there is no memory for
+        // it, on the caller's, as before.
+        var job = DrawJob{ .vb = vb, .sources = &sources, .cb = cb, .doc = &doc, .canvas = canvas, .size = .{ width, height }, .path = path, .work = work, .base = draw.baseMatrix(intrinsic, width, height), .viewport = intrinsic.viewport, .media = media };
+        if (sys.NewStackRun(&drawOn, &job, draw_stack) != 1) job.run();
+    }
 
     const header = pic.BitMapHeader{
         .width = @intCast(width),
@@ -491,6 +505,37 @@ fn drawPage(base: *Base, text: []const u8, pens: [*]Pen, width: u32, height: u32
     if (sys.NewStackRun(&pageOn, &job, page_stack) == 1) return true;
     @memset(pens[0 .. @as(usize, width) * height], 0);
     return false;
+}
+
+/// The stack a picture drawn here is drawn on (since 1.21): its
+/// cascade's calls into css.library and through the font hook into
+/// diskfont.library, as deep as a file's elements are in each other.
+/// Made for the drawing (`NewStackRun`) and given back after it.
+const draw_stack = 128 * 1024;
+
+/// What `drawOn` is handed: `draw.draw`'s arguments.
+const DrawJob = struct {
+    vb: *VectorBase,
+    sources: *Sources,
+    cb: *CSSBase,
+    doc: *const document.Document,
+    canvas: *vector.Canvas,
+    size: [2]u32,
+    path: *vector.Path,
+    work: *draw.Work,
+    base: vector.Matrix,
+    viewport: [2]f32,
+    media: draw.styles.Media,
+
+    fn run(job: *const DrawJob) void {
+        draw.draw(job.vb, job.sources, job.cb, job.doc, job.canvas, job.size, job.path, job.work, job.base, job.viewport, job.media);
+    }
+};
+
+fn drawOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *const DrawJob = @ptrCast(@alignCast(arg.?));
+    job.run();
+    return 1;
 }
 
 /// What `pageOn` is handed on the page's stack.
@@ -929,6 +974,7 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
                 .viewport_width = @truncate(ub.GetTagData(pic.PDTA_ViewportWidth, 0, new.attr_list)),
                 .viewport_height = @truncate(ub.GetTagData(pic.PDTA_ViewportHeight, 0, new.attr_list)),
                 .as_image = as_image,
+                .hit_boxes = ub.GetTagData(pic.PDTA_HitBoxes, 0, new.attr_list) != 0,
             };
             const made = ib.SendSuperMessage(cl, o, msg);
             if (made == 0) return 0;

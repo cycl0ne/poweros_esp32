@@ -1775,6 +1775,19 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 },
                 .run => t.filtered = true,
             }
+            p.clipInto(&t, node, style, space, viewport);
+            return t;
+        }
+
+        /// What a text drawn as its glyphs' cells is drawn through
+        /// (`hit_boxes`, since 1.21): its clips and its mask, no filter.
+        fn throughCells(p: *P, node: u32, style: *const Style, space: Matrix, viewport: [2]f32) Through {
+            var t = Through{};
+            p.clipInto(&t, node, style, space, viewport);
+            return t;
+        }
+
+        fn clipInto(p: *P, t: *Through, node: u32, style: *const Style, space: Matrix, viewport: [2]f32) void {
             if (style.clip.len != 0) {
                 t.clips += p.clipBy(style.clip, node, space, viewport);
             } else if (style.clip_shape) |cs| t.clips += p.clipByShape(cs, node, style, space, viewport);
@@ -1783,7 +1796,6 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 t.clips += owed;
                 t.masked = owed != 0;
             }
-            return t;
         }
 
         /// Whether an element drawn more than one way at once - a shape
@@ -2318,8 +2330,9 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             p.em = style.font_size;
             const viewport = top.viewport;
             const matrix = top.matrix.then(p.ownTransform(node, top.delta, viewport));
-            // In a clip, the glyphs alone.
-            const drawn_through = if (p.clipping != null) Through{} else p.through(node, &style, matrix, viewport);
+            // In a clip, the glyphs alone; drawn as their cells, no
+            // filter (`hit_boxes`).
+            const drawn_through = if (p.clipping != null) Through{} else if (p.media.hit_boxes) p.throughCells(node, &style, matrix, viewport) else p.through(node, &style, matrix, viewport);
             defer for (0..drawn_through.clips) |_| p.vb.PopClip(p.canvas);
             if (drawn_through.hidden) return;
             // Its box's font measures rounded at the size it is drawn.
@@ -3291,6 +3304,15 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const work = p.work;
             const run_index = work.clusters[start].run;
             if (!work.runs[run_index].style.visible) return;
+            // Its glyphs' cells alone, in its fill (`hit_boxes`, since
+            // 1.21): no lines, no stroke, no glyph in colour.
+            if (p.media.hit_boxes and p.clipping == null) {
+                p.vb.ClearPath(p.path);
+                if (p.cells(start, end, again.scale)) p.fillCells(&work.runs[run_index], matrix, viewport);
+                p.layAgain(again);
+                p.vb.ClearPath(p.path);
+                return;
+            }
             for ([_]usize{ line_under, line_over }) |kind| {
                 p.vb.ClearPath(p.path);
                 if (p.decorate(start, end, kind, null, .{})) {
@@ -3619,6 +3641,46 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 }
             }
             if (stroked and !stroke_first) p.strokeShape(style, matrix, 1, viewport);
+        }
+
+        /// The cells of the clusters `start` to `end` added to the path
+        /// (`hit_boxes`, since 1.21): each its advance across and its
+        /// font's ascent and descent down, rounded at `scale` as the
+        /// text's box is (`boxOf`) - what Chrome finds a point on a span
+        /// of text by -, each turned the same way round, so that cells
+        /// that overlap fill all they cover. False for none.
+        fn cells(p: *P, start: u32, end: u32, scale: f32) bool {
+            const work = p.work;
+            const s = if (scale > 0 and std.math.isFinite(scale)) scale else 1;
+            var any = false;
+            for (work.clusters[start..end]) |cluster| {
+                if (cluster.hidden or !(cluster.advance > 0)) continue;
+                const m = cluster.matrix.then(cluster.inner);
+                const ascent = @round(cluster.ascent * s) / s;
+                const descent = -@round(-cluster.descent * s) / s;
+                const corners = [4]vector.Point{ .{ .x = 0, .y = -ascent }, .{ .x = cluster.advance, .y = -ascent }, .{ .x = cluster.advance, .y = -descent }, .{ .x = 0, .y = -descent } };
+                var placed: [4]vector.Point = undefined;
+                for (corners, &placed) |corner, *point| point.* = m.apply(corner);
+                // Turned the other way by its matrix: back.
+                if (m.a * m.d - m.b * m.c < 0) std.mem.swap(vector.Point, &placed[1], &placed[3]);
+                const verbs = [5]u8{ vector.SEG_MOVE, vector.SEG_LINE, vector.SEG_LINE, vector.SEG_LINE, vector.SEG_CLOSE };
+                _ = p.vb.AddSegments(p.path, &verbs, verbs.len, &placed, placed.len);
+                any = true;
+            }
+            return any;
+        }
+
+        /// The path - a span's cells - filled with the span's fill alone,
+        /// smoothed as its text-rendering says (`hit_boxes`).
+        fn fillCells(p: *P, run: *const Run, matrix: *const Matrix, viewport: [2]f32) void {
+            var own = run.style;
+            own.aliased = own.text_aliased;
+            if (own.fill == .none) return;
+            const mark = p.picture_count;
+            defer p.freePictures(mark);
+            if (p.paintOf(own.fill, own.fill_opacity, &own, matrix, viewport)) |paint| {
+                _ = p.vb.FillPath(p.canvas, p.path, matrix, &paint, vector.RULE_NONZERO);
+            }
         }
 
         /// The lines of decoration `kind` - `line_under`, `line_through`
@@ -4649,7 +4711,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             const font = given orelse return values.Units.measures(16);
             var u = values.Units.measures(font.size);
             u[4] = switch (font.line_height.kind) {
-                .normal => p.normalLineOf(font) orelse font.size * 1.2,
+                .normal => p.normalLineOf(font, font.size) orelse font.size * 1.2,
                 .number => font.size * font.line_height.value,
                 .length => font.line_height.value,
             };
@@ -4682,16 +4744,17 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             return got;
         }
 
-        /// `line-height: normal` of a font, in units: its face's
-        /// ascent, descent and line gap each rounded; null with no face.
-        fn normalLineOf(p: *P, font: *const css.Font) ?f32 {
+        /// `line-height: normal` of a font at `size`, in units: its
+        /// face's ascent, descent and line gap each rounded; null with no
+        /// face.
+        fn normalLineOf(p: *P, font: *const css.Font, size: f32) ?f32 {
             var style = Style{};
             fontInto(&style, font);
             var want = wantOf(&style);
             const face = p.faceFor(style.font_family, &want);
             if (face == no_face) return null;
             const m = &p.work.faces[face].metrics;
-            const scale = font.size / @as(f32, @floatFromInt(m.units_per_em));
+            const scale = size / @as(f32, @floatFromInt(m.units_per_em));
             const ascent = @round(@as(f32, @floatFromInt(m.ascender)) * scale);
             const descent = @round(-@as(f32, @floatFromInt(m.descender)) * scale);
             const gap = @round(@as(f32, @floatFromInt(@max(m.line_gap, 0))) * scale);
@@ -4710,7 +4773,10 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         }
 
         /// css.library's `FontHook`: a font's measures for `ex`, `ch`,
-        /// `cap` and `ic` in its properties, the same as in attributes.
+        /// `cap` and `ic` in its properties, the same as in attributes,
+        /// and since 1.21 its face's normal line for `lh` and `rlh` where
+        /// `line-height` is `normal` - where the css.library that calls
+        /// has room for it (`css_line_spacing_revision`).
         fn measureFont(hook: *const css.FontHook, font: *const css.Font, size: f32, metrics: *css.FontMetrics) callconv(.c) bool {
             const p: *P = @ptrCast(@alignCast(hook.data orelse return false));
             const got = p.measuresOf(font, size) orelse return false;
@@ -4718,9 +4784,25 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             metrics.cap_height = got.cap_height;
             metrics.zero_advance = got.zero_advance;
             metrics.ideograph_advance = got.ideograph_advance;
+            if (lineSpacingRoom(p.cb)) {
+                if (p.normalLineOf(font, size)) |line| metrics.line_spacing = line;
+            }
             return true;
         }
     };
+}
+
+/// The first css.library whose font hook's metrics have room for the
+/// face's normal line (`css.FontMetrics.line_spacing`, 1.36).
+const css_line_spacing_revision = 36;
+
+/// Whether the css.library `cb` has room for `line_spacing` in the font
+/// hook's metrics: css.library's own module, on the host, has.
+fn lineSpacingRoom(cb: anytype) bool {
+    const B = @typeInfo(@TypeOf(cb)).pointer.child;
+    if (!@hasDecl(B, "lib")) return true;
+    const l = cb.lib();
+    return !(l.version == css.CSS_VERSION and l.revision < css_line_spacing_revision);
 }
 
 // --- styles from css.library ------------------------------------------------------

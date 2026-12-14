@@ -169,6 +169,28 @@ const sans = [_]css.Family{.{ .name = "sans-serif", .generic = .sans_serif }};
 pub const time_font = css.Font{ .families = &sans, .family_count = 1, .size = time_size };
 pub const menu_font = css.Font{ .families = &sans, .family_count = 1, .size = menu_size };
 
+/// What a video in picture in picture says over its box (since 1.65),
+/// Chrome 159's interstitial message.
+pub const pip_message = "Playing in picture-in-picture";
+
+/// How the message is set (Chrome 159's `sizing-small`, `-medium` and
+/// `-large`, by the box's width): its font, the margin at its sides and
+/// above it, and its lines' height.
+pub const PipMessage = struct { font: *const css.Font, margin: [2]f32, line: f32 };
+
+const pip_small_font = css.Font{ .families = &sans, .family_count = 1, .size = 14 };
+const pip_medium_font = css.Font{ .families = &sans, .family_count = 1, .size = 24 };
+const pip_large_font = css.Font{ .families = &sans, .family_count = 1, .size = 40 };
+
+/// The message's look in a content box `width` pixels wide: 14px on
+/// 20px lines 16 in and 8 down below 741; 24 on 28, 64 in and 32 down
+/// below 1441; 40 on 47, 96 in and 64 down from there.
+pub fn pipMessage(width: f32) PipMessage {
+    if (width < 741) return .{ .font = &pip_small_font, .margin = .{ 16, 8 }, .line = 20 };
+    if (width < 1441) return .{ .font = &pip_medium_font, .margin = .{ 64, 32 }, .line = 28 };
+    return .{ .font = &pip_large_font, .margin = .{ 96, 64 }, .line = 47 };
+}
+
 /// A time as Chrome writes it (`FormatTime`): `m:ss`, `mm:ss`, then
 /// `h:mm:ss`; whole seconds, cut down; 0 for one not known.
 pub fn formatTime(seconds: f64, out: []u8) []const u8 {
@@ -473,11 +495,11 @@ pub const menu_most: f32 = 250;
 pub const menu_bar: f32 = 15;
 
 /// A row of the overflow menu, in Chrome's order: the buttons the row
-/// across had no room for (`fit`), then the captions, the playback
-/// speed and picture in picture (Chrome's Download row - a page's own
-/// film fetched over HTTP - is not there: html.library has no way to
-/// give a film to its program to keep).
-pub const MenuRow = enum(u8) { play, fullscreen, mute, captions, speed, picture };
+/// across had no room for (`fit`) - the play and full screen buttons,
+/// Download (since 1.65: a film or a sound not had from a file, where
+/// the program saves one), the mute button -, then the captions, the
+/// playback speed and picture in picture.
+pub const MenuRow = enum(u8) { play, fullscreen, download, mute, captions, speed, picture };
 
 pub fn rowHeight(row: MenuRow) f32 {
     return if (row == .captions) captions_row_height else menu_row_height;
@@ -571,6 +593,13 @@ pub const icons = struct {
     pub const playback_speed = "M13.05 9.79L10 7.5v9l3.05-2.29L16 12l-2.95-2.21zM11 4.07V2.05c-2.01.2-3.84 1-5.32 2.21L7.1 5.69A7.941 7.941 0 0 1 11 4.07zM5.69 7.1L4.26 5.68A9.949 9.949 0 0 0 2.05 11h2.02c.18-1.46.76-2.79 1.62-3.9zM4.07 13H2.05c.2 2.01 1 3.84 2.21 5.32l1.43-1.43A7.868 7.868 0 0 1 4.07 13zm1.61 6.74A9.981 9.981 0 0 0 11 21.95v-2.02a7.941 7.941 0 0 1-3.9-1.62l-1.42 1.43zM22 12c0 5.16-3.92 9.42-8.95 9.95v-2.02C16.97 19.41 20 16.05 20 12s-3.03-7.41-6.95-7.93V2.05C18.08 2.58 22 6.84 22 12z";
     pub const picture_in_picture = "M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z";
     pub const settings = "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    /// Chrome 159's Download row (`ic_download`).
+    pub const download = "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+    /// Chrome 159's Exit picture-in-picture row (since 1.65): its own
+    /// icon, 22 by 18 in a box of its own (`picture_in_picture_exit_box`),
+    /// drawn 24 wide in the middle of the 24 square, at 0.87.
+    pub const picture_in_picture_exit = "M18 4H4v10h14V4zm4 12V1.98C22 .88 21.1 0 20 0H2C.9 0 0 .88 0 1.98V16c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H2V1.97h18v14.05z";
+    pub const picture_in_picture_exit_box: [2]f32 = .{ 22, 18 };
     pub const open_in_new = "M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
 };
 

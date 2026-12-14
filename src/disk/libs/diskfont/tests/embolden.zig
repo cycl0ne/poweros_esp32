@@ -125,21 +125,24 @@ test "revision 25: DFA_Embolden - a face drawn bolder by Skia's pen, its advance
     const small_bolder = dfb.OpenDiskFont(&.{ .name = "pair.font", .y_size = 20, .tags = &em_20_bolder }) orelse return error.NoFont;
     try testing.expect(try rigs.inkIn(&rig, small_bolder, "A") > try rigs.inkIn(&rig, small_plain, "A"));
 
-    // The fallbacks: of the plain face, ex.font as it is; of the face
-    // drawn bolder and of the bold face - which stand for a bold -,
-    // ex.font's face nearest 700, its regular, drawn bolder in its turn.
+    // The fallbacks, asked at the weight the text was asked at - since
+    // 1.26 `DFA_FallbackWeight`, `DFA_Weight`'s where it is not given:
+    // of the plain face and of the face drawn bolder, asked at 400,
+    // ex.font as it is; of the bold face, asked at 700, ex.font's face
+    // nearest 700, its regular, drawn bolder in its turn. (In 1.25 the
+    // face drawn bolder fell back to bold faces whatever was asked.)
     const ex_plain = plain.fallback orelse return error.NoFallback;
     try testing.expectEqualStrings("ex.font", rigs.nameOf(ex_plain));
     try testing.expectEqual(@as(?usize, null), rigs.tagOf(ex_plain, diskfont.DFA_Embolden));
-    const ex_bolder = bolder.fallback orelse return error.NoFallback;
-    try testing.expectEqualStrings("ex.font", rigs.nameOf(ex_bolder));
-    try testing.expectEqual(@as(?usize, 1), rigs.tagOf(ex_bolder, diskfont.DFA_Embolden));
-    try testing.expectEqual(@as(?usize, 400), rigs.tagOf(ex_bolder, diskfont.DFA_Weight));
+    try testing.expectEqual(ex_plain, bolder.fallback.?);
     const heavy = [_]TagItem{ .{ .tag = diskfont.DFA_Weight, .data = 700 }, .{ .tag = diskfont.DFA_Em, .data = 40 * 64 }, .{} };
     const bold = dfb.OpenDiskFont(&.{ .name = "pair.font", .y_size = 40, .tags = &heavy }) orelse return error.NoFont;
     try testing.expectEqual(@as(?usize, 700), rigs.tagOf(bold, diskfont.DFA_Weight));
     try testing.expectEqual(@as(?usize, null), rigs.tagOf(bold, diskfont.DFA_Embolden));
-    try testing.expectEqual(ex_bolder, bold.fallback.?);
+    const ex_bolder = bold.fallback orelse return error.NoFallback;
+    try testing.expectEqualStrings("ex.font", rigs.nameOf(ex_bolder));
+    try testing.expectEqual(@as(?usize, 1), rigs.tagOf(ex_bolder, diskfont.DFA_Embolden));
+    try testing.expectEqual(@as(?usize, 400), rigs.tagOf(ex_bolder, diskfont.DFA_Weight));
     // Its 'X' grown as the face's 'A' is, its advance ex.font's own.
     const ex_hook = ex_bolder.render.?;
     var ex_request = graphics.GlyphRequest{ .which = 'X', .pixels = &pixels, .room = pixels.len };

@@ -395,6 +395,7 @@ pub fn builderFor(page: *Page, cascade: *css.Cascade) build_mod.Builder {
     b.describer.motions = &page.motions;
     b.describer.time = page.time;
     b.pictures = &page.pictures;
+    b.lang_fonts = &page.lang_fonts;
     // The ids as the tree has them now (since 1.62).
     page.svg_ids.forget(page.memory);
     b.svg_ids = &page.svg_ids;

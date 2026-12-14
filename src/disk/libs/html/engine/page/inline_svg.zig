@@ -96,6 +96,7 @@ const box_mod = @import("box.zig");
 const pictures_mod = @import("pictures.zig");
 const svg_filter = @import("svg_filter.zig");
 const svg_space = @import("svg_space.zig");
+const langfont = @import("langfont.zig");
 
 const Node = tree.Node;
 const Memory = memory_mod.Memory;
@@ -668,7 +669,12 @@ pub const Out = struct {
         }
     }
 
-    fn writeFont(o: *Out, f: *const css.Font) Error!void {
+    /// A font's properties; its families those Chrome takes in the
+    /// language of the `<svg>` (`Units.script`, since 1.65).
+    fn writeFont(o: *Out, given: *const css.Font) Error!void {
+        var room: [script_families]css.Family = undefined;
+        const font = fontIn(given, if (o.units) |u| u.script else .none, &room);
+        const f = &font;
         try o.property("font-family");
         for (f.families[0..f.family_count], 0..) |family, i| {
             if (i > 0) try o.raw(",");
@@ -888,6 +894,9 @@ pub const Svg = struct {
         /// What it holds may be drawn: it is a group drawn
         /// (`isGroup`), in one.
         group: bool = false,
+        /// A text drawn, or a span in one: its spans have records, for
+        /// the pointer to find each (since 1.65).
+        text: bool = false,
         /// A drawn foreignObject.
         foreign: bool = false,
         /// A `<switch>` drawn: its child drawn, the first of SVG's whose
@@ -990,9 +999,12 @@ pub const Svg = struct {
         // In a group drawn, its conditions holding - a switch's choice
         // alone in a switch -, not `display: none`.
         const in_group = up.group and up.node == node.parent;
+        // A span of a text drawn (since 1.65).
+        const in_text = up.text and up.node == node.parent and isSpan(node);
         const holds = if (up.switching) node == up.chosen else conditionsHold(node, s.languages);
         const drawn = in_group and holds and display != .none;
         var frame = Frame{ .node = node };
+        frame.text = (drawn and tree.isNamed(node, tree.NS_SVG, "text")) or (in_text and display != .none);
         frame.foreign = drawn and display != .contents and tree.isNamed(node, tree.NS_SVG, "foreignObject");
         frame.group = drawn and isGroup(node);
         if (frame.group and tree.isNamed(node, tree.NS_SVG, "switch")) {
@@ -1005,7 +1017,7 @@ pub const Svg = struct {
         }
         const start = s.out.bytes.len;
         try s.out.openAs(node, if (frame.decided) "g" else tree.nameOf(node), style, parent, false, up.decided);
-        if (in_group) {
+        if (in_group or in_text) {
             frame.record = @intCast(s.records.len);
             const taken = if (frame.group or frame.foreign) takenOf(s.ids, s.root, style, frame.foreign) else Taken{};
             try s.records.append(memory, .{
@@ -1016,7 +1028,7 @@ pub const Svg = struct {
                 .style_end = s.out.style_end,
                 .tag_end = s.out.bytes.len - 1,
                 .depth = @intCast(s.chain.len),
-                .graphic = isGraphic(node),
+                .graphic = !in_text and isGraphic(node),
                 .effects = frame.group and (hasEffects(style) or taken.any()),
                 .taken = taken,
                 .foreign = if (frame.foreign) s.foreigns else none,
@@ -1117,7 +1129,12 @@ pub const Svg = struct {
         const parts = hitParts(style, kind);
         const n = s.hit_targets.len + 1;
         if (!(parts.fill or parts.stroke or parts.box) or n > max_targets) {
-            try own.appendSlice(memory, if (kind == .shape) ";fill:none!important;stroke:none!important" else ";display:none!important");
+            // A text's spans not found are drawn as nothing, in their
+            // places, a span in them found as itself.
+            try own.appendSlice(memory, switch (kind) {
+                .shape, .text, .span => ";fill:none!important;stroke:none!important",
+                else => ";display:none!important",
+            });
             return;
         }
         try s.hit_targets.append(memory, .{ .node = node, .style = style });
@@ -1125,6 +1142,13 @@ pub const Svg = struct {
         const colour = hitColour(@intCast(n), &room);
         var number: [12]u8 = undefined;
         const id = std.fmt.bufPrint(&number, "{d}", .{n}) catch unreachable;
+        if (kind == .span) {
+            // Its glyphs' cells, in its own colour, in a picture made so.
+            try own.appendSlice(memory, ";visibility:visible!important;fill:");
+            try own.appendSlice(memory, colour);
+            try own.appendSlice(memory, "!important;stroke:none!important");
+            return;
+        }
         if (kind == .shape and !parts.box) {
             try own.appendSlice(memory, ";visibility:visible!important;fill:");
             try own.appendSlice(memory, if (parts.fill) colour else "none");
@@ -1445,7 +1469,9 @@ const Length = struct {
 /// attributes (`Out.units`, since 1.64), in CSS pixels unzoomed - its
 /// user units, the root's `zoom` zooming them (`Out.root_zoom`): the root
 /// element's font's, the viewport's; an element's own font's measures
-/// asked of the page's fonts (`font_hook`), as css.library asks them.
+/// asked of the page's fonts (`font_hook`), as css.library asks them -
+/// since 1.65 in the families of the language's script, and its normal
+/// line its face's (`css.FontMetrics.line_spacing`), as Chrome has them.
 pub const Units = struct {
     /// The root element's font: `rem`, `rex`, `rcap`, `rch`, `ric` and
     /// `rlh` - its size, its measures - unzoomed.
@@ -1455,32 +1481,41 @@ pub const Units = struct {
     /// The viewport's width and height.
     viewport: [2]f32 = .{ 0, 0 },
     font_hook: ?*const css.FontHook = null,
+    /// The script of the `<svg>`'s language (`langfont.zig`, since 1.65):
+    /// its text is written in the families Chrome takes for it
+    /// (`Out.writeFont`), and its units of a font measured in them.
+    script: langfont.Script = .none,
 
     /// Units for a page: its root element's style `root` - unzoomed by
-    /// its own `zoom`, its effective zoom -, its viewport.
-    pub fn of(root: ?*const css.Style, viewport: [2]f32, font_hook: ?*const css.FontHook) Units {
-        var u = Units{ .viewport = viewport, .font_hook = font_hook };
+    /// its own `zoom`, its effective zoom -, its viewport; `scripts` the
+    /// root element's language's and the `<svg>`'s.
+    pub fn of(root: ?*const css.Style, viewport: [2]f32, font_hook: ?*const css.FontHook, scripts: [2]langfont.Script) Units {
+        var u = Units{ .viewport = viewport, .font_hook = font_hook, .script = scripts[1] };
         const r = root orelse return u;
         const z: f32 = if (r.box.zoom > 0) r.box.zoom else 1;
         u.rem = r.font.size / z;
-        u.rlh = lineHeightOf(r.font) / z;
-        const m = u.measures(r.font);
-        for (&u.root_measures, m) |*one, v| one.* = v / z;
+        const m = u.measuresIn(r.font, scripts[0]);
+        u.rlh = m[4] / z;
+        for (&u.root_measures, m[0..4]) |*one, v| one.* = v / z;
         return u;
     }
 
-    /// `ex`, `cap`, `ch` and `ic` of a font, as the page's fonts measure
-    /// it; as css.library has them where they cannot.
-    fn measures(u: *const Units, font: *const css.Font) [4]f32 {
+    /// `ex`, `cap`, `ch`, `ic` and `lh` of a font in the families of
+    /// `script`, as the page's fonts measure it; as css.library has them
+    /// where they cannot.
+    fn measuresIn(u: *const Units, font: *const css.Font, script: langfont.Script) [5]f32 {
         const size = font.size;
-        var out = [4]f32{ size / 2, size * 0.7, size / 2, size };
+        var out = [5]f32{ size / 2, size * 0.7, size / 2, size, lineHeightOf(font, 0) };
         const hook = u.font_hook orelse return out;
+        var room: [script_families]css.Family = undefined;
+        const asked = fontIn(font, script, &room);
         var got = css.FontMetrics{};
-        if (!hook.function(hook, font, size, &got)) return out;
+        if (!hook.function(hook, &asked, size, &got)) return out;
         if (got.x_height > 0) out[0] = got.x_height;
         if (got.cap_height > 0) out[1] = got.cap_height;
         if (got.zero_advance > 0) out[2] = got.zero_advance;
         if (got.ideograph_advance > 0) out[3] = got.ideograph_advance;
+        out[4] = lineHeightOf(font, got.line_spacing);
         return out;
     }
 
@@ -1491,12 +1526,12 @@ pub const Units = struct {
         const eq = std.ascii.eqlIgnoreCase;
         const font = style.font;
         if (eq(unit, "em")) return font.size;
-        if (eq(unit, "lh")) return lineHeightOf(font);
+        if (eq(unit, "lh")) return u.measuresIn(font, u.script)[4];
         if (eq(unit, "rem")) return u.rem;
         if (eq(unit, "rlh")) return u.rlh;
         const own_names = [_][]const u8{ "ex", "cap", "ch", "ic" };
         for (own_names, 0..) |name, k| {
-            if (eq(unit, name)) return u.measures(font)[k];
+            if (eq(unit, name)) return u.measuresIn(font, u.script)[k];
         }
         const root_names = [_][]const u8{ "rex", "rcap", "rch", "ric" };
         for (root_names, 0..) |name, k| {
@@ -1520,13 +1555,30 @@ pub const Units = struct {
     }
 };
 
-/// A font's line height, as css.library works `lh` out.
-fn lineHeightOf(font: *const css.Font) f32 {
+/// A font's line height, as css.library works `lh` out: for `normal`
+/// its face's normal line `spacing` (since 1.65), 1.2 times its size
+/// where that is not known (0).
+fn lineHeightOf(font: *const css.Font, spacing: f32) f32 {
     return switch (font.line_height.kind) {
-        .normal => font.size * 1.2,
+        .normal => if (spacing > 0) spacing else font.size * 1.2,
         .number => font.size * font.line_height.value,
         .length => font.line_height.value,
     };
+}
+
+/// The most families of a font taken into the families of a script
+/// (`fontIn`): those past them are left out.
+const script_families = 33;
+
+/// `font` with the families Chrome takes for it in a language of
+/// `script` (`langfont.familiesFor`), in `room`; `font` itself for none.
+fn fontIn(font: *const css.Font, script: langfont.Script, room: *[script_families]css.Family) css.Font {
+    var own = font.*;
+    if (script == .none) return own;
+    const families = font.families[0..@min(font.family_count, (script_families - 1) / 2)];
+    own.families = room;
+    own.family_count = @intCast(langfont.familiesFor(families, script, room));
+    return own;
 }
 
 /// The most graphics the pointer finds in one svg: as many as the
@@ -1546,9 +1598,12 @@ pub const hit_sheet = "*{opacity:1!important;fill-opacity:1!important;stroke-opa
     "marker-mid:none!important;marker-end:none!important;shape-rendering:crispEdges!important;text-rendering:optimizeSpeed!important}";
 
 /// How the pointer finds a graphic (`Svg.Hit`): a shape by its fill and
-/// stroke; a text and an image by their boxes; a use by what it draws; a
-/// group by its box, where it is of `pointer-events: bounding-box`.
-const TargetKind = enum { none, shape, text, image, use, group };
+/// stroke; a text and an image by their boxes; a span of a text - a
+/// `tspan`, a `textPath`, a `tref`, an `a` in a text - by its glyphs'
+/// cells, as svg.datatype 1.21 draws them (`PDTA_HitBoxes`, since 1.65);
+/// a use by what it draws; a group by its box, where it is of
+/// `pointer-events: bounding-box`.
+const TargetKind = enum { none, shape, text, span, image, use, group };
 
 fn targetKind(node: *const Node) TargetKind {
     const name = tree.nameOf(node);
@@ -1556,9 +1611,36 @@ fn targetKind(node: *const Node) TargetKind {
         if (mem.eql(u8, name, one)) return .shape;
     }
     if (mem.eql(u8, name, "text")) return .text;
+    for ([_][]const u8{ "tspan", "textPath", "tref" }) |one| {
+        if (mem.eql(u8, name, one)) return .span;
+    }
+    if (mem.eql(u8, name, "a") and inText(node)) return .span;
     if (mem.eql(u8, name, "image")) return .image;
     if (mem.eql(u8, name, "use")) return .use;
     return if (isGroup(node)) .group else .none;
+}
+
+/// Whether an SVG element is one a text's characters are laid out in -
+/// a span of a text, where it is in one.
+fn isSpan(node: *const Node) bool {
+    if (node.kind != tree.ELEMENT or node.space != tree.NS_SVG) return false;
+    const name = tree.nameOf(node);
+    for ([_][]const u8{ "tspan", "textPath", "tref", "a" }) |one| {
+        if (mem.eql(u8, name, one)) return true;
+    }
+    return false;
+}
+
+/// Whether an element is in a `<text>` of its svg.
+fn inText(node: *const Node) bool {
+    var at = node.parent;
+    while (at) |up| : (at = up.parent) {
+        if (up.kind != tree.ELEMENT or up.space != tree.NS_SVG) return false;
+        const name = tree.nameOf(up);
+        if (mem.eql(u8, name, "text")) return true;
+        if (mem.eql(u8, name, "svg")) return false;
+    }
+    return false;
 }
 
 /// What of a graphic the pointer finds, as Chrome 159 has its
@@ -1738,7 +1820,7 @@ fn hitPicture(memory: Memory, pictures: *pictures_mod.Pictures, hit: *const pict
     try bytes.appendSlice(memory, hit.file[hit.close..]);
     const address = try addressOf(memory, bytes.items());
     defer memory.free(u8, address);
-    return pictures.findWritten(address);
+    return pictures.findHits(address);
 }
 
 /// Whether an element is a link SVG's way: an `<a>` with an `href` -

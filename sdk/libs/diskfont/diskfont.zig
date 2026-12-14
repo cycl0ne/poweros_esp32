@@ -28,7 +28,10 @@
 //! mathematics has a generic family of its own (`GENERIC_MATH`). Since
 //! 1.25 a face is drawn bolder than its outline where it is asked so
 //! (`DFA_Embolden`): a bold the family has none of, made as a browser
-//! makes one, its advances the face's own.
+//! makes one, its advances the face's own. Since 1.26 a face's fallbacks
+//! are asked at the weight the text was asked at and made bold only
+//! where CSS's `font-synthesis` lets them be (`DFA_FallbackWeight`,
+//! `DFA_FallbackSynthesis`), as Chrome falls back.
 
 const graphics = @import("../graphics/graphics.zig");
 const truetype = @import("../truetype/truetype.zig");
@@ -181,11 +184,17 @@ pub const DFA_FontData = DFA_Dummy + 13;
 /// its ink is heavier. A face made so is described by it
 /// (`TextFont.tags`), and is found again only by a request that asks for
 /// it. Read by `OpenDiskFont`; an outline is drawn by its caller, and a
-/// family of bitmaps or a font of pictures as it is. The faces a
-/// face made bolder falls back to are asked as bold (700), and made
-/// bolder too where the one taken is lighter than 600. Default 0. Since
-/// 1.25.
+/// family of bitmaps or a font of pictures as it is. Its image says it
+/// is bold (`FSF_BOLD`, since 1.26), so graphics draws no bold of its
+/// own over it. Since 1.26 its fallbacks are asked at
+/// `DFA_FallbackWeight` like any face's; in 1.25 they were asked as
+/// bold (700), and made bolder where the one taken was lighter than
+/// 600. Default 0. Since 1.25.
 pub const DFA_Embolden = DFA_Dummy + 14;
+/// (u32) The weight a face's fallbacks are asked at (CSS font-weight as asked, not the face's own): a fallback is drawn bolder where it is 600 or more and the face taken of the fallback family is lighter than 600. Described in TextFont.tags where it differs from DFA_Weight; found again only by a request that asks the same. Default: DFA_Weight's value. Since 1.26.
+pub const DFA_FallbackWeight = DFA_Dummy + 15;
+/// (u32) The styles (graphics FSF_BOLD, FSF_ITALIC) that may be made for a face's fallbacks: CSS font-synthesis. Default FSF_BOLD|FSF_ITALIC. Described where not the default. Since 1.26.
+pub const DFA_FallbackSynthesis = DFA_Dummy + 16;
 
 /// A font added from memory by `AddFontData` (since 1.19): the
 /// library's, named by `DFA_FontData`, until `RemFontData`.

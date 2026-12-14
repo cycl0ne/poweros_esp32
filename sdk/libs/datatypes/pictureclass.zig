@@ -137,6 +137,16 @@ pub const PDTA_ViewportHeight = PDTA_Dummy + 33;
 pub const PDTA_AsImage = PDTA_Dummy + 34;
 /// u32, 16.16 fixed point: see `PDTA_NaturalWidth`.
 pub const PDTA_NaturalRatio = PDTA_Dummy + 35;
+/// Bool: at `OM_NEW`, each text content element of a picture drawn from
+/// a description - an SVG file's `text`, `tspan`, `textPath`, `tref`
+/// and an `a` in a text - is drawn as the boxes of its glyphs' cells,
+/// each its advance across and its font's ascent and descent down, in
+/// its own fill, not its glyphs (since 1.21 of svg.datatype): what a
+/// browser finds a point on text by, where each span is found as itself
+/// - a page finds a `tspan` under the pointer in a picture whose spans
+/// are filled each in a colour of its own. Their filters, lines and
+/// strokes are not drawn; their clips are.
+pub const PDTA_HitBoxes = PDTA_Dummy + 36;
 
 // --- what the pixels look like ----------------------------------------------
 

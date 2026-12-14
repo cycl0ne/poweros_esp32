@@ -70,6 +70,9 @@ pub const Media = struct {
     /// What measures a font for CSS's units of its measures (`ex`,
     /// `ch` ...; since 1.20); css.library's fallbacks without.
     font_hook: ?*const css.FontHook = null,
+    /// Each text content element drawn as its glyphs' cells in its fill
+    /// (`PDTA_HitBoxes`, since 1.21); not handed to a picture it shows.
+    hit_boxes: bool = false,
 };
 
 /// The most entries the instances of `use`s take, all of them.

@@ -37,6 +37,7 @@ test {
     _ = @import("programs/player/tests/stations.zig");
     _ = @import("programs/multiview/kind.zig");
     _ = @import("programs/multiview/place.zig");
+    _ = @import("programs/multiview/films.zig");
     _ = @import("c/hash/digests.zig");
     _ = @import("c/hash/tests/digests.zig");
     _ = @import("classes/datatypes/8svx/body.zig");
@@ -190,6 +191,7 @@ test {
     _ = @import("libs/anvil/tests/scene.zig");
     _ = @import("libs/diskfont/tests/diskfont.zig");
     _ = @import("libs/diskfont/tests/embolden.zig");
+    _ = @import("libs/diskfont/tests/fallback.zig");
     _ = @import("libs/truetype/tests/truetype.zig");
     _ = @import("libs/truetype/tests/tables.zig");
     _ = @import("libs/truetype/tests/fonts.zig");
@@ -226,6 +228,8 @@ test {
     _ = @import("libs/html/tests/html.zig");
     _ = @import("libs/html/tests/page.zig");
     _ = @import("libs/html/page/_measures.zig");
+    _ = @import("libs/html/page/drawmediaframe.zig");
+    _ = @import("libs/html/page/_media.zig");
     _ = @import("libs/asl/tests/asl.zig");
     _ = @import("libs/iffparse/tests/iffparse.zig");
     _ = @import("libs/locale/tests/locale.zig");

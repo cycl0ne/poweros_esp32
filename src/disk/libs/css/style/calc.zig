@@ -531,8 +531,9 @@ pub const Measures = struct {
     /// Which of the context's fonts the units are of.
     font: u8,
     /// `ex`, `cap`, `ch` and `ic` of `font`, or with `root` of the
-    /// root's, in px.
-    measure: *const fn (context: *anyopaque, font: u8, root: bool) [4]f64,
+    /// root's, in px, and its line of `line-height: normal` - 0 where the
+    /// font cannot say (since 1.36).
+    measure: *const fn (context: *anyopaque, font: u8, root: bool) [5]f64,
 };
 
 /// What one of each unit that needs the element is, in px, and what the
@@ -554,6 +555,14 @@ pub const Environment = struct {
     measures: ?Measures = null,
     lh: f64 = 19.2,
     rlh: f64 = 19.2,
+    /// Whether the line height `lh` and `rlh` are of is `normal`: the
+    /// font's own line then (`Measures`' fifth), as Chrome takes it, and
+    /// `lh` or `rlh` above where it cannot say; and the context's font
+    /// `lh` is of where it is not `measures`' - the parent's, for
+    /// `line-height` itself (since 1.36).
+    lh_normal: bool = false,
+    rlh_normal: bool = false,
+    lh_font: ?u8 = null,
     /// The viewport's width and height: small, large and dynamic.
     small: [2]f64 = .{ 800, 600 },
     large: [2]f64 = .{ 800, 600 },
@@ -581,6 +590,16 @@ pub const Environment = struct {
         return m.measure(m.context, m.font, root)[which];
     }
 
+    /// `lh`, or with `root` `rlh`: `given` where its line height is not
+    /// `normal` or its font cannot say (since 1.36).
+    fn lineUnit(env: *const Environment, root: bool, given: f64) f64 {
+        if (!(if (root) env.rlh_normal else env.lh_normal)) return given;
+        const m = env.measures orelse return given;
+        const font = if (root) m.font else env.lh_font orelse m.font;
+        const line = m.measure(m.context, font, root)[4];
+        return if (line > 0) line else given;
+    }
+
     /// One `cq` unit of an axis, 0 width and 1 height, in px.
     fn containerPx(env: *const Environment, axis: usize) f64 {
         if (env.container_found[axis]) {
@@ -605,8 +624,8 @@ pub const Environment = struct {
             .rch => env.fontUnit(true, 2, env.rch),
             .ic => env.fontUnit(false, 3, env.ic),
             .ric => env.fontUnit(true, 3, env.ric),
-            .lh => env.lh,
-            .rlh => env.rlh,
+            .lh => env.lineUnit(false, env.lh),
+            .rlh => env.lineUnit(true, env.rlh),
             .vw, .lvw => env.large[0] / 100,
             .vh, .lvh => env.large[1] / 100,
             .vi, .lvi => env.large[inline_axis] / 100,

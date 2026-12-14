@@ -29,8 +29,13 @@ pub const LIBRARY_VERSION = 1;
 /// falls back on Linux. NewFontContents' FileInfoBlocks and entries in
 /// memory it allocates (a frame of 4,984 bytes on the caller's stack
 /// before).
-pub const LIBRARY_REVISION = 25;
-const BUILD_DATE = "13.12.2026";
+/// 26: `DFA_FallbackWeight` and `DFA_FallbackSynthesis`: a face's
+/// fallbacks asked at the weight CSS asked and made bold or italic only
+/// where font-synthesis allows, as Chrome does; a fallback asked bold or
+/// italic that may not be synthesized says so in its style, so graphics
+/// draws no soft style over it; `DFA_Embolden`'s image says FSF_BOLD.
+pub const LIBRARY_REVISION = 26;
+const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

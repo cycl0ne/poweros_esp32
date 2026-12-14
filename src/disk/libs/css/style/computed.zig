@@ -58,6 +58,9 @@ pub const Metrics = struct {
     ic: f64,
     /// `ch` where the element is set upright down a column (since 1.22).
     ch_upright: f64,
+    /// The line of `line-height: normal`, for `lh` and `rlh` (since
+    /// 1.36); 0 where the font cannot say.
+    line: f64 = 0,
 
     /// CSS's fallbacks when the font cannot say: half an em, seven
     /// tenths of one, half an em, a whole one; `0` upright an em.
@@ -658,21 +661,24 @@ pub const Builder = struct {
     /// a value needs them.
     pub fn environment(b: *Builder) calc.Environment {
         if (b.metrics == null and b.metrics_font == null) b.metrics_font = b.font;
-        return b.environmentAt(b.font.size, own_font, b.lineHeight());
+        return b.environmentAt(b.font.size, own_font, b.lineHeight(), b.font.line_height.kind == .normal);
     }
 
     /// The units of `font-size` itself: the parent's font.
     fn parentEnvironment(b: *Builder) calc.Environment {
         const size: f64 = if (b.context.parent) |p| p.font.size else b.context.medium;
         const lh: f64 = if (b.context.parent) |p| lineHeightOf(p.font) else size * 1.2;
-        return b.environmentAt(@floatCast(size), parent_font, lh);
+        const normal = if (b.context.parent) |p| p.font.line_height.kind == .normal else false;
+        return b.environmentAt(@floatCast(size), parent_font, lh, normal);
     }
 
     /// The fonts the units of a font's measures may be of (`measure`).
     const own_font: u8 = 0;
     const parent_font: u8 = 1;
 
-    fn environmentAt(b: *Builder, size: f32, font: u8, line_height: f64) calc.Environment {
+    /// `normal`: whether `line_height` is of `line-height: normal` - `lh`
+    /// is then the font's own line, where it says one (1.36).
+    fn environmentAt(b: *Builder, size: f32, font: u8, line_height: f64, normal: bool) calc.Environment {
         const root_font: ?*const css.Font = if (b.context.root) |r| r.font else null;
         // The root's as it is unzoomed (1.33): its effective zoom is its
         // own `zoom`.
@@ -686,6 +692,8 @@ pub const Builder = struct {
             .measures = .{ .context = b, .font = font, .measure = measure },
             .lh = line_height,
             .rlh = rlh,
+            .lh_normal = normal,
+            .rlh_normal = if (root_font) |f| f.line_height.kind == .normal else normal,
             .small = view,
             .large = view,
             .dynamic = view,
@@ -702,8 +710,10 @@ pub const Builder = struct {
     /// `ex`, `cap`, `ch` and `ic` of the element's font or its parent's
     /// (`font`), or of the root's - the font's own where it is the root.
     /// `ch` is the advance of `0` across, or down the column where the
-    /// element whose font it is sets its text upright in one.
-    fn measure(context: *anyopaque, font: u8, root: bool) [4]f64 {
+    /// element whose font it is sets its text upright in one. Since 1.36
+    /// the font's line of `line-height: normal` after them, for `lh` and
+    /// `rlh`, 0 where it cannot say.
+    fn measure(context: *anyopaque, font: u8, root: bool) [5]f64 {
         const b: *Builder = @ptrCast(@alignCast(context));
         var upright = false;
         const m = if (root and b.context.root != null) m: {
@@ -712,7 +722,7 @@ pub const Builder = struct {
             const r = b.rootMetrics(b.context.root.?.font);
             const z = b.context.root.?.box.zoom;
             if (z == 1) break :m r;
-            break :m Metrics{ .ex = r.ex / z, .cap = r.cap / z, .ch = r.ch / z, .ic = r.ic / z, .ch_upright = r.ch_upright / z };
+            break :m Metrics{ .ex = r.ex / z, .cap = r.cap / z, .ch = r.ch / z, .ic = r.ic / z, .ch_upright = r.ch_upright / z, .line = r.line / z };
         } else if (font == own_font) m: {
             upright = setUpright(&b.text);
             break :m b.ownMetrics();
@@ -720,7 +730,7 @@ pub const Builder = struct {
             upright = setUpright(p.text);
             break :m b.metricsOf(p.font);
         } else Metrics.fallback(b.context.medium);
-        return .{ m.ex, m.cap, if (upright) m.ch_upright else m.ch, m.ic };
+        return .{ m.ex, m.cap, if (upright) m.ch_upright else m.ch, m.ic, m.line };
     }
 
     fn ownMetrics(b: *Builder) Metrics {
@@ -753,6 +763,7 @@ pub const Builder = struct {
         if (got.zero_advance > 0) m.ch = got.zero_advance;
         if (got.ideograph_advance > 0) m.ic = got.ideograph_advance;
         if (got.zero_upright > 0) m.ch_upright = got.zero_upright;
+        if (got.line_spacing > 0) m.line = got.line_spacing;
         return m;
     }
 
@@ -1064,6 +1075,7 @@ const slot_table = [_]struct { []const u8, Slot }{
     .{ "text-combine-upright", keywordInto(.text, "text_combine_upright") },
     .{ "ruby-position", keywordInto(.text, "ruby_position") },
     .{ "ruby-align", keywordInto(.text, "ruby_align") },
+    .{ "ruby-overhang", keywordInto(.text, "ruby_overhang") },
     .{ "text-emphasis-style", field(.text, "text_emphasis_style", emphasisStyle) },
     .{ "text-emphasis-color", field(.text, "text_emphasis_colour", colourInto(.text, "text_emphasis_colour")) },
     .{ "text-emphasis-position", field(.text, "text_emphasis_position", flagsInto(.text, "text_emphasis_position", css.EmphasisPosition)) },
@@ -2826,6 +2838,9 @@ fn lineHeightHandler(b: *Builder, s: Source) Error!void {
     // Chrome 159 has it: 2lh under one of 20px is 40px (1.33).
     var env = b.environment();
     env.lh = if (b.context.parent) |p| lineHeightOf(p.font) else b.context.medium * 1.2;
+    // Of the parent's font where its line height is `normal` (1.36).
+    env.lh_normal = if (b.context.parent) |p| p.font.line_height.kind == .normal else false;
+    env.lh_font = Builder.parent_font;
     const lp = try lengthPercentageIn(b, s, m, &env);
     const px: f64 = switch (lp.kind) {
         .length => lp.px,

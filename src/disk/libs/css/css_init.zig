@@ -331,7 +331,10 @@ pub const LIBRARY_VERSION = 1;
 /// serif) as Chrome 159 names it; `display` no longer takes ruby-base,
 /// ruby-base-container or ruby-text-container, as Chrome 159 reads
 /// neither.
-pub const LIBRARY_REVISION = 35;
+/// 36: `ruby-overhang` (auto | spaces; `none` read as `spaces`, as
+/// Chrome 159 reads it); `FontMetrics.line_spacing`, the face's normal
+/// line, and `lh`/`rlh` from it where line-height is normal.
+pub const LIBRARY_REVISION = 36;
 const BUILD_DATE = "14.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

@@ -117,6 +117,14 @@
 //! button's circle, the timeline's thumb, the volume slider opened
 //! beside the mute button, which a press then sets the volume on -, and
 //! only what changed is drawn again.
+//! Since 2.22, with html.library 1.65, the program's hooks for what a
+//! film's controls ask of it - `HPA_PictureInPicture`, `HPA_Download`,
+//! `HPA_CaptionSettings`, given among the object's tags - are passed on
+//! to the page as they were given: the menu's Picture in picture shows
+//! the film in the program's window, Download hands it the film's
+//! address, Caption settings opens its settings of captions. Each hook
+//! is called on the layout process, which does the presses; the
+//! program's window draws the film with `DrawMediaFrame` (`HDTA_Page`).
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -324,8 +332,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 21,
-    .date = "13.12.2026",
+    .revision = 22,
+    .date = "14.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -656,6 +664,12 @@ pub const Data = extern struct {
     /// The layout process handed the next frame to itself, the last
     /// drawing nothing (since 2.20).
     frame_again: bool = false,
+    /// A pass of the layout process changed what is drawn and the view
+    /// has not been drawn since: the layout process tells the program
+    /// (`DTA_Sync`) before it hands itself another frame, as a pass that
+    /// is followed by another is told only once that one is done
+    /// (since 2.22).
+    undrawn: bool = false,
     /// Whether html.library draws a page in parts (1.15).
     parts: bool = false,
     /// Whether html.library stops a layout under way (1.17).
@@ -775,7 +789,7 @@ fn askSuper(base: *Base, cl: *Class, o: *Object, attr: utility.Tag) i32 {
 // --- made and given back ------------------------------------------------------
 
 /// The page read, made and titled. What went wrong, or 0.
-fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
+fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagItem) i32 {
     const sys = base.sys_base;
     const ib = base.intuition_base;
     const hb = htmlOf(base);
@@ -835,6 +849,11 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
         .{ .tag = if (hook != null) html.HPA_Fetch else utility.TAG_IGNORE, .data = @intFromPtr(hook) },
         .{ .tag = if (own.animates) html.HPA_ReducedMotion else utility.TAG_IGNORE, .data = @intFromBool(reducedMotion(dl)) },
         .{ .tag = if (own.media) html.HPA_Media else utility.TAG_IGNORE, .data = 1 },
+        // The program's hooks for what a film's controls ask of it,
+        // passed on as it gave them (html.library 1.65; since 2.22).
+        pageTag(given, html.HPA_PictureInPicture),
+        pageTag(given, html.HPA_Download),
+        pageTag(given, html.HPA_CaptionSettings),
         .{},
     };
     own.page = hb.CreatePageTagList(document, &page_tags) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
@@ -855,6 +874,30 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase) i32 {
         .{},
     });
     return 0;
+}
+
+/// The tag `wanted` among those the object was made with, to be passed
+/// on to the page as it was given; one the page passes by where there is
+/// none.
+fn pageTag(given: ?[*]const TagItem, wanted: utility.Tag) TagItem {
+    var at = given orelse return .{ .tag = utility.TAG_IGNORE, .data = 0 };
+    while (true) {
+        const t = at[0];
+        switch (t.tag) {
+            utility.TAG_DONE => return .{ .tag = utility.TAG_IGNORE, .data = 0 },
+            utility.TAG_MORE => {
+                if (t.data == 0) return .{ .tag = utility.TAG_IGNORE, .data = 0 };
+                at = @ptrFromInt(t.data);
+                continue;
+            },
+            utility.TAG_SKIP => {
+                at += t.data + 1;
+                continue;
+            },
+            else => if (t.tag == wanted) return t,
+        }
+        at += 1;
+    }
 }
 
 /// The page's `<title>`, its white space collapsed, into `into`; false
@@ -1013,6 +1056,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
         measure(htmlOf(base), own, page);
         changedAt(sys, own, work.damage, work.whole, work.moved, size);
     }
+    if (laid_now or work.any()) @atomicStore(bool, &own.undrawn, true, .release);
     // The page's animations and transitions at the time now, and
     // whether the drawing asks for the next frame.
     if (own.animates and own.laid_width != 0) {
@@ -1024,13 +1068,19 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
             const size = [2]i32{ own.width, own.height };
             measure(htmlOf(base), own, page);
             changedAt(sys, own, frame.damage, false, frame.moved, size);
+            @atomicStore(bool, &own.undrawn, true, .release);
         }
         // Something runs, and nothing of this pass is to be drawn - a
         // film between two pictures, a fade not yet under way -: no
         // drawing will hand on the next frame, so it is handed on here,
         // the layout process laying the object out again after this
-        // pass (since 2.20).
-        if (own.moving and !frame.redrawn and !laid_now and !work.any()) {
+        // pass (since 2.20). Not while what an earlier pass changed is
+        // still to be drawn: the layout process would go on from frame
+        // to frame without telling the program - a press, say, followed
+        // by a film paused in picture in picture -, so it ends here, the
+        // program told, and the drawing hands on the next frame (since
+        // 2.22).
+        if (own.moving and !frame.redrawn and !laid_now and !work.any() and !@atomicLoad(bool, &own.undrawn, .acquire)) {
             own.frame_again = true;
             kick(base, o, info);
         }
@@ -1180,6 +1230,8 @@ fn draw(base: *Base, cl: *Class, o: *Object, r: *gc.GpRender) void {
         own.shown_y = top_vert;
     }
     sys.ReleaseSemaphore(&own.shown_lock);
+    // What the layout process changed is drawn now (since 2.22).
+    @atomicStore(bool, &own.undrawn, false, .release);
     // A frame drawn while the page moves: the next handed to the layout
     // process, once till it is shown.
     if (own.moving and !@atomicRmw(bool, &own.frame_asked, .Xchg, true, .acq_rel)) kick(base, o, info);
@@ -3607,7 +3659,8 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
             base.sys_base.InitSemaphore(&own.shown_lock);
             base.sys_base.InitSemaphore(&own.work.lock);
             const dl: *DosBase = @ptrCast(base.opened[opened_dos].?);
-            const failure = make(base, cl, obj, dl);
+            const set: *const classusr.OpSet = @ptrCast(@alignCast(msg));
+            const failure = make(base, cl, obj, dl, set.attr_list);
             if (failure != 0) {
                 _ = dl.SetIoErr(failure);
                 ib.DisposeObject(obj);

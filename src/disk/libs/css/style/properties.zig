@@ -567,11 +567,13 @@ pub const table = [_]Property{
     // East Asian text (CSS Writing Modes 3, CSS Ruby 1, CSS Text
     // Decoration 3): row 17, all inherited. What not every browser has
     // is left out - `digits` of text-combine-upright, `alternate` of
-    // ruby-position, ruby-merge, ruby-overhang, text-emphasis-skip - and
-    // a page gets Blink's defaults for them.
+    // ruby-position, ruby-merge, text-emphasis-skip - and a page gets
+    // Blink's defaults for them. `ruby-overhang` as Chrome 159 reads it
+    // (1.36): its old `none` is `spaces` (`legacyOverhang`).
     long("text-combine-upright", true, "none", "none | all"),
     long("ruby-position", true, "over", "over | under | inter-character"),
     long("ruby-align", true, "space-around", "start | center | space-between | space-around"),
+    long("ruby-overhang", true, "auto", "auto | spaces | none"),
     long("text-emphasis-style", true, "none", "none | [ [ filled | open ] || [ dot | circle | double-circle | triangle | sesame ] ] | <string>"),
     long("text-emphasis-color", true, "currentcolor", "<color>"),
     long("text-emphasis-position", true, "over right", "auto | [ over | under ] && [ right | left ]?"),
@@ -1309,6 +1311,7 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
             store.matches.len = start;
             return false;
         }
+        if (std.mem.eql(u8, p.name, "ruby-overhang")) legacyOverhang(&p.grammar, store.matches.items()[start..][0..count]);
         try add(memory, out, .{ .property = target, .important = important, .value = .{ .matches = .{ .start = start, .count = count } } });
         return true;
     }
@@ -1323,6 +1326,16 @@ pub fn parseWith(memory: Memory, values: *const syntax.Values, store: *grammar.S
         return false;
     }
     return true;
+}
+
+/// `ruby-overhang`'s old `none` (CSS Ruby 1's earlier draft) made the
+/// `spaces` it stands for, as Chrome 159 reads it: serialized and
+/// computed so (1.36).
+fn legacyOverhang(grammar_of: *const Node, matches: []grammar.Match) void {
+    const spaces = findKeyword(grammar_of, "spaces") orelse return;
+    for (matches) |*m| {
+        if (m.role == .leaf and m.node.kind == .keyword and std.ascii.eqlIgnoreCase(m.node.text, "none")) m.node = spaces;
+    }
 }
 
 fn add(memory: Memory, out: *List(Declaration), declaration: Declaration) Error!void {
@@ -2437,5 +2450,10 @@ test "declarations read into longhands" {
     try expectDeclarations("ruby-position", "alternate over", null);
     try expectDeclarations("text-emphasis-style", "filled open", null);
     try expectDeclarations("text-emphasis-position", "auto left", null);
-    try testing.expect(lookup("text-emphasis-skip") == null and lookup("ruby-merge") == null and lookup("ruby-overhang") == null);
+    try testing.expect(lookup("text-emphasis-skip") == null and lookup("ruby-merge") == null);
+    // `ruby-overhang` as Chrome 159 reads it (1.36): `none` is `spaces`.
+    try expectDeclarations("ruby-overhang", "spaces", 1);
+    try expectDeclarations("ruby-overhang", "none", 1);
+    try expectDeclarations("ruby-overhang", "none spaces", null);
+    try expectDeclarations("ruby-overhang", "start", null);
 }

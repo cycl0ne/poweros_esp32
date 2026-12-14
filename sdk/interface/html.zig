@@ -63,6 +63,7 @@ pub const LVO = struct {
     pub const ResizeNode = libraries.lvo(47);
     pub const SetBarState = libraries.lvo(48);
     pub const PointPage = libraries.lvo(49);
+    pub const DrawMediaFrame = libraries.lvo(50);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -114,6 +115,7 @@ pub const Fn = struct {
     pub const ResizeNode = *const fn (*HTMLBase, *html.Page, i32, i32, u32, *graphics.Rect) callconv(.c) bool;
     pub const SetBarState = *const fn (*HTMLBase, *html.Page, ?*const html.Node, u32, u32, *graphics.Rect) callconv(.c) bool;
     pub const PointPage = *const fn (*HTMLBase, *html.Page, i32, i32, *graphics.Rect) callconv(.c) bool;
+    pub const DrawMediaFrame = *const fn (*HTMLBase, *html.Page, *const html.Node, ?*graphics.RastPort, i32, i32, i32, i32) callconv(.c) u32;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -352,5 +354,10 @@ pub const HTMLBase = opaque {
     /// The pointer at (x, y) in the page's coordinates, as HitPage takes them - (-1, -1) where it left the page -: what it is over of the page's own controls drawn as Chrome draws it under the pointer - a media element's button its circle behind it, its timeline its thumb, its mute button its volume slider opened beside it, which a press then sets the volume on -. What must be drawn again - the parts whose look changed alone - into `damage`; false where nothing drawn changed.
     pub fn PointPage(self: *HTMLBase, page: *html.Page, x: i32, y: i32, damage: *graphics.Rect) bool {
         return libraries.call(self, LVO.PointPage, Fn.PointPage, .{ page, x, y, damage });
+    }
+
+    /// The picture the film of the video `node` - in picture in picture, which the program's PictureInPictureHook opened - is at drawn into `rp`, scaled into the box at (x, y), `width` by `height` pixels, its shape kept, in its middle; the rest of the box left as it is. The microseconds until its next picture - its frame's while it plays, a quarter of a second while it stands -, for the program to draw it again then; 0 where it is not in picture in picture: nothing drawn, the program's window to close. A null `rp`: the program's window was closed - picture in picture left, the film paused, as Chrome pauses one whose window's close button is pressed -; 0.
+    pub fn DrawMediaFrame(self: *HTMLBase, page: *html.Page, node: *const html.Node, rp: ?*graphics.RastPort, x: i32, y: i32, width: i32, height: i32) u32 {
+        return libraries.call(self, LVO.DrawMediaFrame, Fn.DrawMediaFrame, .{ page, node, rp, x, y, width, height });
     }
 };

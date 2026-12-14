@@ -29,8 +29,9 @@ const Contents = _font.Contents;
 /// wanted since 1.9, a variable font's own bold and italic since 1.13,
 /// a face by its tags and a size at an em since 1.17, a face's glyphs
 /// all made when wanted since 1.18, its features, language and palette
-/// since 1.19, a face drawn bolder than its outline since 1.25.
-/// LVO -20.
+/// since 1.19, a face drawn bolder than its outline since 1.25, its
+/// fallbacks asked at the weight and with the synthesis asked since
+/// 1.26. LVO -20.
 ///
 /// INPUTS:
 /// - `text_attr` - the font's name ("spleen.font", or a path to its
@@ -52,7 +53,11 @@ const Contents = _font.Contents;
 ///     `DFA_PaletteColourCount` - the palette its outline is opened in,
 ///     as `OpenOutlineFontTagList` takes them (since 1.19);
 ///   - `DFA_Embolden` (bool) - the face drawn bolder than its outline,
-///     as Chrome makes a bold the family has no face for (since 1.25).
+///     as Chrome makes a bold the family has no face for (since 1.25);
+///   - `DFA_FallbackWeight` (u32) and `DFA_FallbackSynthesis` (u32) -
+///     the weight its fallbacks are asked at, `DFA_Weight`'s where it is
+///     not given, and the styles (`FSF_BOLD`, `FSF_ITALIC`) that may be
+///     made for them, both where it is not given (since 1.26).
 ///
 /// RESULT:
 /// The font, open: close it with graphics' `CloseFont`. Null if there is
@@ -95,11 +100,17 @@ const Contents = _font.Contents;
 /// the two -, mitred, as its glyphs are made, and filled as
 /// truetype.library fills one: its advances, its line and its measures
 /// are the face's own. It is a face of its own, described by the tag
-/// and found again only by a request with it; a font of pictures is
-/// drawn as it is. A face that stands for a bold - drawn 600 or
-/// heavier, or drawn bolder - falls back to the families' faces
-/// nearest 700, each drawn bolder where it is lighter than 600, as
-/// Chrome falls back from bold text. graphics' text calls draw
+/// and found again only by a request with it, and its image says it is
+/// bold (since 1.26); a font of pictures is drawn as it is. A face falls
+/// back to the families' faces nearest the weight its text was asked
+/// at (`DFA_FallbackWeight`, since 1.26), each drawn bolder where that
+/// is 600 or more, bold may be made (`DFA_FallbackSynthesis`) and the
+/// face taken is lighter than 600, as Chrome falls back; a fallback says
+/// it is drawn in the styles it is asked in that may not be made for it,
+/// so graphics draws neither bold nor italic of the line's over it. A
+/// face asked with a fallback weight or synthesis is described by them
+/// where they are not the defaults, and found again only by a request
+/// that asks the same. graphics' text calls draw
 /// a face like any font; a program that reads a font's image itself
 /// asks without tags, and is given a size whose image is whole. A
 /// family with no outline at all is opened as below, its bold and
@@ -225,7 +236,7 @@ pub fn OpenDiskFont(dfb: *DiskfontBase, text_attr: *const TextAttr) ?*TextFont {
         const asked = _face.askedOf(ub, tags, text_attr.style);
         const em: u32 = @intCast(@min(ub.GetTagData(diskfont.DFA_Em, 0, tags), ~truetype.TTSIZE_EM));
         const size = if (em != 0) truetype.TTSIZE_EM | em else want.y_size;
-        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &.{ .features = asked.features, .language = asked.language }, _face.bolderOf(&asked, held));
+        if (_face.openNearest(dfb, text_attr.name, &asked)) |held| return _font.faceAt(dfb, held, want.name, size, &asked);
         // A font added from memory is that font or none.
         if (asked.data != null) return null;
         // A family of bitmaps alone: the face's bold and italic are
@@ -262,7 +273,7 @@ fn asksFace(ub: *sdk.interface.utility.UtilityBase, tags: ?[*]const utility.TagI
 /// the load lock.
 pub fn openFamilyFace(dfb: *DiskfontBase, name: [*:0]const u8, asked: *const _face.Asked, size: u32, rows: u16) ?*TextFont {
     const family = dfb.dos_base.FilePart(name);
-    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, &.{ .features = asked.features, .language = asked.language }, _face.bolderOf(asked, held));
+    if (_face.openNearest(dfb, name, asked)) |held| return _font.faceAt(dfb, held, family, size, asked);
     const want = TextAttr{ .name = family, .y_size = rows };
     return openFamily(dfb, &want, name);
 }

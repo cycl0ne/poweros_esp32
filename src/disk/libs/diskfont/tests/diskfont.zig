@@ -1933,7 +1933,13 @@ test "revision 17: a face by its tags, at whole rows or at an em, found again by
     try testing.expectEqual(@as(?usize, 700), tagOf(bold, diskfont.DFA_Weight));
     try testing.expect(bold.image.style & graphics.FSF_BOLD != 0);
     const by_style = dfb.OpenDiskFont(&.{ .name = "em.font", .y_size = 99, .style = graphics.FSF_BOLD, .tags = &at_em }) orelse return error.NoFont;
-    try testing.expectEqual(bold, by_style);
+    // The same face; since 1.26 a font of its own, as its fallbacks are
+    // asked at 700, the other's at the 800 asked (`DFA_FallbackWeight`).
+    try testing.expect(by_style != bold);
+    try testing.expectEqual(@as(?usize, 700), tagOf(by_style, diskfont.DFA_Weight));
+    try testing.expectEqual(@as(?usize, 800), tagOf(bold, diskfont.DFA_FallbackWeight));
+    try testing.expectEqual(@as(?usize, null), tagOf(by_style, diskfont.DFA_FallbackWeight));
+    try testing.expect(by_style.image.style & graphics.FSF_BOLD != 0);
 
     // The fallback is a face like the font, at its em: ex.font's line
     // there is 8.4 and 2.1 rounded, 10 rows, and 'X' 600 units, 6.3

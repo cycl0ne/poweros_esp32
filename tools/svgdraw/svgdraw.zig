@@ -193,6 +193,9 @@ pub const Sources = struct {
     /// Made as a page's picture (`PDTA_AsImage`): a `data:` address read
     /// alone.
     as_image: bool = false,
+    /// Its texts drawn as their glyphs' cells (`PDTA_HitBoxes`, svg.datatype
+    /// 1.21): a page's file it finds a point on in.
+    hit_boxes: bool = false,
     /// The families of CSS's generic ones - serif, sans-serif,
     /// monospace, cursive, fantasy -: resvg's tests' unless a program
     /// gives its own (htmlcompare: Liberation's, as its pages').
@@ -728,7 +731,7 @@ fn drawInto(gpa: std.mem.Allocator, sources: *Sources, file_text: []u8, width: u
     const intrinsic = if (box) |b| svg.intrinsicIn(&doc, b[0], b[1]) else svg.intrinsic(&doc);
     var direct = Direct{};
     var direct_css = DirectCss{};
-    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+    const media = svg.styles.Media{ .width = @floatFromInt(width), .height = @floatFromInt(height), .hit_boxes = sources.hit_boxes };
     if (!intrinsic.empty) svg.draw(&direct, sources, &direct_css, &doc, @ptrCast(canvas), .{ width, height }, @ptrCast(path), work, svg.baseMatrix(intrinsic, width, height), intrinsic.viewport, media);
     const rgba = try gpa.alloc(u8, pens.len * 4);
     for (pens, 0..) |pen, i| {

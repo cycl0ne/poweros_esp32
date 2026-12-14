@@ -37,7 +37,9 @@
 //! them under FALLBACK - Noto Sans Devanagari, Noto Sans Arabic, Noto
 //! Sans CJK's Japanese, Noto Color Emoji -, each with its faces. As
 //! diskfont.library makes a face's fallbacks, each family's face is the
-//! one nearest the face's weight, width and slant, a family's own face
+//! one nearest the face's width and slant and the weight its text was
+//! asked at - drawn bolder where that is 600 or more, `font-synthesis`
+//! lets a bold be made and the face is lighter -, a family's own face
 //! falls back only to the families after it, and a face whose font has
 //! tables a text is shaped by is shaped, with the face's features and
 //! language - not kerned, as a system face is not here (`shapingOf`).
@@ -591,6 +593,13 @@ const Face = struct {
     /// asked, as diskfont.library 1.25 draws a face asked so
     /// (`DFA_Embolden`, `font/_embolden.zig`); 0 for the outline as it is.
     bolder: f32 = 0,
+    /// The weight its fallbacks are asked at - the text's as asked - and
+    /// whether a bold may be made of them (`font-synthesis-weight`), as
+    /// html.library 1.65 asks diskfont.library 1.26 for them
+    /// (`DFA_FallbackWeight`, `DFA_FallbackSynthesis`); a weight of 0 is
+    /// the face's own.
+    fallback_weight: u16 = 0,
+    fallback_bold: bool = true,
 
     /// The font's units to pixels.
     fn scale(face: *const Face) f32 {
@@ -1220,15 +1229,13 @@ const Fonts = struct {
         }
         if (first >= f.fallbacks.items.len) return null;
         // Of the family, the face nearest the one it falls back from:
-        // the nearest width, then the slant, then the nearest weight. A
-        // face that stands for a bold - drawn bolder, or 600 or heavier -
-        // falls back to the face nearest 700 where it is drawn bolder, and
-        // that drawn bolder in its turn where it is lighter than 600, as
-        // Chrome's fallback on Linux (`PlatformFallbackFontForCharacter`)
-        // and diskfont.library 1.25.
-        const drawn = face.font.weight;
-        const bold = face.bolder > 0 or drawn >= 600;
-        const weight = if (face.bolder > 0) @max(drawn, 700) else face.file.weight;
+        // the nearest width, then the slant, then the nearest weight the
+        // text was asked at, drawn bolder where that is 600 or more, a
+        // bold may be made and the face is lighter than 600, as Chrome's
+        // fallback on Linux (`PlatformFallbackFontForCharacter`) and
+        // diskfont.library 1.26.
+        const weight: u16 = if (face.fallback_weight != 0) face.fallback_weight else face.file.weight;
+        const bold = weight >= 600 and face.fallback_bold;
         const family = f.fallbacks.items[first];
         var file = family[0];
         var best_rank: u64 = std.math.maxInt(u64);
@@ -1242,14 +1249,15 @@ const Fonts = struct {
         }
         const bolder: f32 = if (bold and file.font.weight < 600) bolderOf(face.em) else 0;
         for (f.faces.items) |made| {
-            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped and made.bolder == bolder) return made;
+            if (made.file == file and made.em == face.em and made.key == face.key and made.fractional == face.fractional and made.snapped == face.snapped and made.bolder == bolder and
+                made.fallback_weight == weight and made.fallback_bold == face.fallback_bold) return made;
         }
         const made = gpa.create(Face) catch return null;
         // Shaped where a size of its font shapes on the machine (a face
         // of diskfont's whose outline has layout tables), with the
         // features and the language of the face it falls back from.
         const shaped_by = face.shaping orelse if (hasLayout(&file.font)) &plain_shaping else null;
-        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = shaped_by, .bolder = bolder };
+        made.* = .{ .file = file, .font = file.font, .em = face.em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = face.fractional, .snapped = face.snapped, .key = face.key, .shaping = shaped_by, .bolder = bolder, .fallback_weight = weight, .fallback_bold = face.fallback_bold };
         made.fallback = f.fallbackOf(made);
         f.measureFace(made);
         f.faces.append(gpa, made) catch return null;
@@ -1610,11 +1618,13 @@ const Fonts = struct {
         // html.library 1.63 opens it.
         const asked: f32 = std.math.clamp(font.weight, 1, 1000);
         const bolder: f32 = if (font.synthesis_weight == .auto and asked > @as(f32, @floatFromInt(file.font.weight)) + 200) bolderOf(em) else 0;
+        const fallback_weight: u16 = @intFromFloat(asked);
+        const fallback_bold = font.synthesis_weight == .auto;
         for (f.faces.items) |face| {
-            if (face.file == file and face.em == em and face.key == key and face.bolder == bolder) return face;
+            if (face.file == file and face.em == em and face.key == key and face.bolder == bolder and face.fallback_weight == fallback_weight and face.fallback_bold == fallback_bold) return face;
         }
         const face = gpa.create(Face) catch return null;
-        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key, .bolder = bolder };
+        face.* = .{ .file = file, .font = file.font, .em = em, .metrics = .{ .ascent = 0, .descent = 0 }, .fractional = f.fractional, .snapped = f.snapped, .key = key, .bolder = bolder, .fallback_weight = fallback_weight, .fallback_bold = fallback_bold };
         if (shaped) face.shaping = shapingOf(&look, .system);
         face.fallback = f.fallbackOf(face);
         f.measureFace(face);
@@ -1910,6 +1920,9 @@ const Fonts = struct {
             .zero_advance = px(face.metrics.zero),
             .ideograph_advance = px(face.metrics.ideograph),
             .zero_upright = px(measureColumn(face, "0", .{}, orientationOf(.upright), false)),
+            // The face's normal line, for `lh` and `rlh` where
+            // `line-height` is `normal`, as html.library 1.65 gives it.
+            .line_spacing = px(face.metrics.normalLineHeight()),
         };
         // What `font-size: math` scales by: the MATH table's
         // `scriptPercentScaleDown` and `scriptScriptPercentScaleDown`,
@@ -4205,7 +4218,7 @@ const TurnedCopy = struct { handle: *anyopaque, turn: u8, picture: pictures.Pict
 var turned_copies: std.ArrayList(TurnedCopy) = .empty;
 /// The SVG files of the drawn pictures opened, by their handles: what
 /// `openIn` draws them again from, as html.library keeps them.
-const DrawnFile = struct { handle: *anyopaque, bytes: []u8 };
+const DrawnFile = struct { handle: *anyopaque, bytes: []u8, hit_boxes: bool = false };
 var drawn_files: std.ArrayList(DrawnFile) = .empty;
 
 /// The picture `handle` as an item draws it, turned by `turn`.
@@ -4470,13 +4483,18 @@ const Context = struct {
         const sources = &ctx.svg_sources.?;
         sources.directory = directory;
         sources.as_image = true;
+        // An inline svg's file its graphics are found in: its texts as
+        // their glyphs' cells (svg.datatype 1.21's `PDTA_HitBoxes`).
+        const hit_boxes = size.hit_boxes;
+        sources.hit_boxes = hit_boxes;
+        defer sources.hit_boxes = false;
         const natural = svgdraw.naturalOf(gpa, bytes) orelse return null;
         const held = heldOf(svgdraw.pictureOf(gpa, sources, bytes) orelse return null) orelse return null;
         const copy = gpa.dupe(u8, bytes) catch {
             closePicture(context, held);
             return null;
         };
-        drawn_files.append(gpa, .{ .handle = held, .bytes = copy }) catch {
+        drawn_files.append(gpa, .{ .handle = held, .bytes = copy, .hit_boxes = hit_boxes }) catch {
             gpa.free(copy);
             closePicture(context, held);
             return null;
@@ -4506,6 +4524,8 @@ const Context = struct {
         for (drawn_files.items) |file| {
             if (file.handle != handle) continue;
             sources.as_image = true;
+            sources.hit_boxes = file.hit_boxes;
+            defer sources.hit_boxes = false;
             const box = [2]f32{ @as(f32, @floatFromInt(width)) / unit, @as(f32, @floatFromInt(height)) / unit };
             return heldOf(svgdraw.pictureIn(gpa, sources, file.bytes, box) orelse return null);
         }
