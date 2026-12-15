@@ -140,3 +140,7 @@ u32 DrawMediaFrame(*html.Page page, *const html.Node node, ?*graphics.RastPort r
 // A film's natural size (since 1.66)
 /// The natural size of the film of the video `node` - HTML's `videoWidth` and `videoHeight`: its pictures' size in pixels, as the film says -, written to `width` and `height`; the shape a program opens its picture in picture window in, as Chrome does. False, nothing written, where the element has no film with pictures had - a sound, an `<audio>`, a film not yet had.
 bool MediaFrameSize(*html.Page page, *const html.Node node, *u32 width, *u32 height)
+
+// The user's settings of captions read again (since 1.67)
+/// ENV:Sys/captions.prefs read again for a page made with HPA_Media, as CreatePageTagList reads it: where the settings changed, the next LayoutPage styles the page again with them and lays out its cues in their new style, as Chrome restyles the captions it shows at once. False where nothing changed, or the page was made without HPA_Media. A program calls it on IDCMP_NEWPREFS.
+bool PagePrefsChanged(*html.Page page)

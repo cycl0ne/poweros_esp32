@@ -1790,6 +1790,9 @@ fn shareKeyOf(context: *const computed.Context, customs: *const CustomMap, pseud
             query[axis] = @bitCast(size);
         }
     }
+    // The script of its language, which its font keeps (`css.Font.
+    // script`, 1.38) and its font's units are measured in (1.37).
+    bits |= @as(u32, @intFromEnum(context.script)) << 16;
     return .{ .parent = context.parent, .layout_parent = context.layout_parent, .root = context.root, .customs = customs, .query = query, .bits = bits, .zoom = @as(u64, @bitCast(context.parent_zoom)) ^ @intFromBool(context.zoom_ignored) };
 }
 
@@ -6708,4 +6711,5 @@ test {
     _ = @import("tests/columns_height.zig");
     _ = @import("tests/ruby_overhang.zig");
     _ = @import("tests/spacing_trim.zig");
+    _ = @import("tests/font_script.zig");
 }

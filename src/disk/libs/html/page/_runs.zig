@@ -219,6 +219,35 @@ pub fn shapedAround(gb: *sdk.interface.graphics.GraphicsBase, face: *const Face)
     return gfx.version != graphics.GRAPHICS_VERSION or gfx.revision >= GRAPHICS_CONTEXT_REVISION;
 }
 
+/// The run a text in `face` is shaped in with the text `before` and
+/// `after` it (`shapedAround`): its face's one font; or, since 1.67, in
+/// a page's own font, for a text of fullwidth punctuation alone
+/// (`seam.Fonts.scriptless`), the one part that draws it and the text
+/// around it whole, not in colour: a fullwidth colon `text-spacing-trim`
+/// sets apart shaped as Han beside its ideographs, in the language's
+/// forms, as Blink shapes it. Null where it is shaped without them; the
+/// run's `text` is empty.
+pub fn aroundRun(h: *Held, face: *const Face, before: []const u8, text: []const u8, after: []const u8, drawing: bool) ?Run {
+    if (face.none or face.colour or face.caps != null) return null;
+    const gfx = h.gb.lib();
+    if (gfx.version == graphics.GRAPHICS_VERSION and gfx.revision < GRAPHICS_CONTEXT_REVISION) return null;
+    if (!split(face)) return .{ .font = face.font, .text = "", .soft = face.soft };
+    if (!seam.Fonts.scriptless(text)) return null;
+    var found: ?Run = null;
+    for ([_][]const u8{ before, text, after }) |piece| {
+        if (piece.len == 0) continue;
+        var r = if (drawing) drawn(h, face, piece) else runs(h, face, piece);
+        const run = r.next() orelse return null;
+        if (run.text.len != piece.len or run.colour or r.next() != null) return null;
+        if (found) |f| {
+            if (f.font != run.font or f.soft != run.soft) return null;
+        } else found = run;
+    }
+    var run = found orelse return null;
+    run.text = "";
+    return run;
+}
+
 pub fn runs(h: *Held, face: *const Face, text: []const u8) Runs {
     var r = Runs{ .h = h };
     r.plain = r.push(face, text);

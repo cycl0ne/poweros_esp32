@@ -288,6 +288,67 @@ pub const Fonts = struct {
         /// letters join (`line.joinsOf`). Null where the seam shapes no
         /// text so (since 1.57).
         around: ?*const fn (context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool, width: *i32) bool = null,
+        /// The glyph the character `char` is drawn as in that font as
+        /// its text is shaped - in the face's language, its `locl`
+        /// form; down a column (`down`), standing upright, its form for
+        /// a column (`vert`) -, and where its ink lies along the line
+        /// (`Along`), as Blink's `HanKerning` shapes the characters it
+        /// sorts by their glyphs - after an ideograph of the font's
+        /// (`han_before`), or `alone`, as a text of it alone is shaped.
+        /// False where the font has no glyph of its own for it - a
+        /// fallback draws it -, it is drawn as more than one, or the
+        /// seam tells none: the character is then sorted by its
+        /// character map's glyph across (since 1.67).
+        along: ?*const fn (context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: bool, out: *Along) bool = null,
+    };
+
+    /// The ideographs a character `VTable.along` sorts is shaped after,
+    /// the first its font has: a run of punctuation alone is of no
+    /// script, which a font's `locl` forms are not looked up in, and
+    /// Blink shapes the characters it sorts in the language's script
+    /// for Han (`LayoutLocale::GetScriptForHan`).
+    pub const han_before = [_]u21{ 0x4E00, 0x56FD, 0x4E2D, 0x65E5 };
+
+    /// Whether `text` is of fullwidth punctuation alone - the brackets,
+    /// dots and colons of CJK text, U+3000 to U+303F, U+FF01 to U+FF65,
+    /// the curly quotation marks, the katakana middle dot -, which is of
+    /// no script: shaped with the ideograph beside it, so as Han in the
+    /// language's forms, as Blink shapes each text in the script the
+    /// paragraph's text gives it (since 1.67).
+    pub fn scriptless(text: []const u8) bool {
+        if (text.len == 0) return false;
+        const view = std.unicode.Utf8View.init(text) catch return false;
+        var it = view.iterator();
+        while (it.nextCodepoint()) |char| {
+            const ok = (char >= 0x3000 and char <= 0x303F) or (char >= 0xFF01 and char <= 0xFF65) or
+                (char >= 0x2018 and char <= 0x201F) or char == 0x30FB;
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /// The text a character `text` (its UTF-8) is shaped in to sort it
+    /// (`VTable.along`), in `room`: after the ideograph `han`, or alone
+    /// where the font has none of `han_before`. It begins at byte
+    /// `text.len` from the end.
+    pub fn afterHan(room: *[8]u8, han: ?u21, text: []const u8) []const u8 {
+        const first = han orelse return text;
+        const n = std.unicode.utf8Encode(first, room) catch return text;
+        if (n + text.len > room.len) return text;
+        @memcpy(room[n..][0..text.len], text);
+        return room[0 .. n + text.len];
+    }
+
+    /// Where a glyph's ink lies along the line (`VTable.along`), in
+    /// 64ths of a pixel from the point it is drawn at: its first and last
+    /// ink - across from the left, down a column from the top of its
+    /// place -, and how far it moves the point along the line. All 0
+    /// for a glyph of no ink but its advance.
+    pub const Along = struct {
+        glyph: u32 = 0,
+        advance: i32 = 0,
+        start: i32 = 0,
+        end: i32 = 0,
     };
 
     /// A font's line (`VTable.fallbacks`), in 64ths of a pixel, as
@@ -345,6 +406,32 @@ pub const Fonts = struct {
         var box: GlyphBox = .{};
         if (!find(f.context, font, which, &box)) return null;
         return box;
+    }
+    /// The glyph `char` is drawn as in `font`, shaped in its language
+    /// - down a column (`down`) standing upright -, and where its ink
+    /// lies along the line (`VTable.along`); null where the font has no
+    /// glyph of its own for it, or the seam tells none.
+    pub fn glyphAlong(f: Fonts, font: *anyopaque, char: u32, down: bool) ?Along {
+        const find = f.vtable.along orelse return null;
+        var out: Along = .{};
+        if (!find(f.context, font, char, down, false, &out)) return null;
+        return out;
+    }
+    /// Whether `char` is drawn in `font` as the same glyph alone as
+    /// beside an ideograph (`VTable.along`) - down a column where
+    /// `down` -; true where the seam tells none.
+    pub fn sameAlone(f: Fonts, font: *anyopaque, char: u32, down: bool) bool {
+        const find = f.vtable.along orelse return true;
+        var beside: Along = .{};
+        var alone: Along = .{};
+        if (!find(f.context, font, char, down, false, &beside)) return true;
+        if (!find(f.context, font, char, down, true, &alone)) return true;
+        return beside.glyph == alone.glyph;
+    }
+    /// Whether the seam tells where a glyph's ink lies along the line
+    /// (`VTable.along`).
+    pub fn tellsAlong(f: Fonts) bool {
+        return f.vtable.along != null;
     }
     /// How far the ink of `text` drawn in `font` reaches; null for a
     /// text of no ink, or where the seam tells none.

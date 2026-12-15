@@ -109,6 +109,9 @@ pub const Composite = struct {
     /// The look of the part last opened or measured (`withLook`), where
     /// diskfont reads it from.
     look: _look.Look = .{},
+    /// The script of the font group's language, its text shaped in
+    /// (`_page.fontScript`, since 1.67).
+    script: css.FontScript = .none,
 
     pub const most_parts = 16;
 };
@@ -260,6 +263,7 @@ fn composite(h: *Held, font: *const css.Font, size: f32, rest: []const css.Famil
         .italic = font.style.kind != .normal,
         .name = name,
         .font = font.*,
+        .script = _page.fontScript(h, font),
     };
     for (faces, 0..) |face, i| c.parts[i] = .{ .face = face };
     c.count = faces.len;
@@ -393,7 +397,7 @@ fn lookOf(c: *const Composite, part: *const Part) _look.Look {
         },
         .italic => {},
     };
-    return _look.of(&font, std.mem.span(c.name), own, own_axes);
+    return _look.of(&font, std.mem.span(c.name), own, own_axes, c.script);
 }
 
 /// What a part is opened with: its source's font, the em, its weight and

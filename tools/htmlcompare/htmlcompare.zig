@@ -1413,17 +1413,90 @@ const Fonts = struct {
             .ink = inkOf,
             .fallbacks = fallbacksOf,
             .around = widthAround,
+            .along = alongOf,
         } };
+    }
+
+    /// The glyph a character is drawn as in a face and where its ink
+    /// lies along the line, as html.library 1.67 has graphics.library's
+    /// `TextGlyphs` lay it out and truetype.library measure it
+    /// (`page/_page.zig`'s `alongOf`): in the face of one font that
+    /// draws it, after an ideograph of its (`seam.Fonts.han_before`),
+    /// shaped in its language where it is shaped, else by the
+    /// character map; down a column (`down`), standing upright as
+    /// truetypeshaping's code shapes it down one (`column.shapeDown`).
+    /// False where a fallback draws it, or it is drawn as more than one
+    /// glyph.
+    fn alongOf(_: *anyopaque, handle: *anyopaque, char: u32, down: bool, alone: bool, out: *seam.Fonts.Along) bool {
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        if (face.em <= 0 or char > 0x10FFFF) return false;
+        var bytes: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch return false;
+        var parts = Parts{};
+        eachRun(face, bytes[0..n], &parts);
+        const own = parts.face orelse return false;
+        if (parts.count != 1) return false;
+        if (own.fallback != null and faceFor(own, bytes[0..n]) != own) return false;
+        const font = &own.font;
+        const em = own.em;
+        const upem = font.units_per_em;
+        if (upem == 0) return false;
+        // After an ideograph of the font's, so it is shaped as Han, as
+        // Blink shapes it in the language's script for Han.
+        var han: ?u21 = null;
+        for (seam.Fonts.han_before) |c| {
+            if (alone) break;
+            if (tt.outline.glyphIndex(font, c) == 0) continue;
+            han = c;
+            break;
+        }
+        var text_room: [8]u8 = undefined;
+        const text = seam.Fonts.afterHan(&text_room, han, bytes[0..n]);
+        const at: u32 = @intCast(text.len - n);
+        var room: [look_mod.most_features + 6]tts.Feature = undefined;
+        const glyphs = if (down)
+            (if (column.shapes(font)) column.shapeDown(font, downOf(own, .{}, &room), text, gpa) else null)
+        else if (own.shaping) |how| shape(own, how, text, .{}, false) else null;
+        defer if (glyphs) |g| gpa.free(g);
+        var g: tts.ShapedGlyph = .{};
+        if (glyphs) |shaped| {
+            var found: u32 = 0;
+            for (shaped) |one| {
+                if (one.cluster != at) continue;
+                g = one;
+                found += 1;
+            }
+            if (found != 1) return false;
+        } else {
+            if (down) return false;
+            g.glyph = tt.outline.glyphIndex(font, char);
+            g.advance = tt.outline.advanceOf(font, g.glyph);
+        }
+        if (g.glyph == 0 or g.glyph >= font.glyph_count) return false;
+        const b = tt.outline.boxOf(font, g.glyph);
+
+        const inked = b[2] > b[0] and b[3] > b[1];
+        // Across from the point, rightwards; down from the top of its
+        // place, its outline's y up.
+        const start: i64 = if (!inked) 0 else if (down) -(@as(i64, g.y_offset) + b[3]) else @as(i64, g.x_offset) + b[0];
+        const end: i64 = if (!inked) 0 else if (down) -(@as(i64, g.y_offset) + b[1]) else @as(i64, g.x_offset) + b[2];
+        out.* = .{
+            .glyph = g.glyph,
+            .advance = scaledUnits(g.advance, em, upem, .trunc),
+            .start = scaledUnits(start, em, upem, .nearest),
+            .end = scaledUnits(end, em, upem, .nearest),
+        };
+        return true;
     }
 
     /// How far `text` moves the point in `face` shaped with `before` and
     /// `after` it, as html.library 1.57 has graphics.library 0.68 shape
     /// it (`page/_page.zig`'s `widthAround`): not in a face drawn in
-    /// several (`_runs.shapedAround`).
+    /// several but where one part draws it and them (`aroundShaped`).
     fn widthAround(context: *anyopaque, handle: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, rtl: bool, out: *i32) bool {
         _ = context;
         const face: *const Face = @ptrCast(@alignCast(handle));
-        if (face.split != null or face.colour) return false;
+        if (!aroundShaped(face, &.{ before, text, after })) return false;
         const was = spacingText(text);
         defer spacing_text = was;
         out.* = measureAround(face, before, text, after, spacing, rtl) orelse return false;
@@ -1613,7 +1686,7 @@ const Fonts = struct {
         if (f.webFaceOf(font, size)) |face| return face;
         const file = f.fileOf(font) orelse return null;
         const em = seam.fromPx(size);
-        const look = look_mod.of(font, null, &.{}, &.{});
+        const look = look_mod.of(font, null, &.{}, &.{}, font.script);
         const shaped = look.feature_count != 0 or look.has_language;
         const key: u64 = if (shaped) look.key() else 0;
         // Made bold as Blink makes one of a system's font: more than 200
@@ -1713,7 +1786,7 @@ const Fonts = struct {
         const rest_face = f.faceAt(&rest_font, size) orelse return null;
         const em = seam.fromPx(size);
         if (em <= 0) return rest_face;
-        const look = look_mod.of(font, name, &.{}, &.{});
+        const look = look_mod.of(font, name, &.{}, &.{}, font.script);
         var hash = std.hash.Wyhash.init(2);
         hash.update(mem.asBytes(&f.generation));
         hash.update(mem.asBytes(&em));
@@ -1793,7 +1866,7 @@ const Fonts = struct {
             },
             .italic => {},
         };
-        const look = look_mod.of(&styled, c.name, own, own_axes);
+        const look = look_mod.of(&styled, c.name, own, own_axes, styled.script);
         for (rule.sources[0..rule.source_count]) |source| {
             const file: *const FontFile = switch (source.kind) {
                 .url => made: {
@@ -2570,21 +2643,64 @@ fn joinedOf(item: *const paint.Item, before: bool, after: bool) ?[]const u8 {
 
 /// The text of a text item's block before it and after it that it is
 /// shaped with, as DrawPage hands it graphics.library 0.68
-/// (`page/drawpage.zig`'s `aroundOf`): none in a face drawn in several.
+/// (`page/drawpage.zig`'s `aroundOf`): none in a face drawn in several
+/// but where one part draws it and them (`aroundShaped`).
 fn aroundOf(face: *const Face, item: *const paint.Item) [2][]const u8 {
     if (item.around_before == 0 and item.around_after == 0) return .{ "", "" };
-    if (face.split != null or face.colour) return .{ "", "" };
     const ls = item.lines orelse return .{ "", "" };
     const base = @intFromPtr(ls.text.ptr);
     const at = @intFromPtr(item.text.ptr);
     if (at < base or at + item.text.len > base + ls.text.len) return .{ "", "" };
     const start = at - base;
     const end = start + item.text.len;
-    return .{
+    const beside: [2][]const u8 = .{
         if (item.around_before <= start) ls.text[start - item.around_before .. start] else "",
         if (end + item.around_after <= ls.text.len) ls.text[end .. end + item.around_after] else "",
     };
+    if (!aroundShaped(face, &.{ beside[0], item.text, beside[1] })) return .{ "", "" };
+    return beside;
 }
+
+/// Whether a text in `face` is shaped with the text around it, as
+/// html.library 1.67 has graphics.library shape it (`_runs.aroundRun`):
+/// in a face of its one font not painted in colour; in a page's own
+/// font, a text of fullwidth punctuation alone (`seam.Fonts.scriptless`)
+/// where one part draws each of `texts` - the text before it, it, the
+/// text after it - whole.
+fn aroundShaped(face: *const Face, texts: *const [3][]const u8) bool {
+    if (face.colour) return false;
+    const split = face.split orelse return true;
+    if (split != .web or !seam.Fonts.scriptless(texts[1])) return false;
+    var one: ?*const Face = null;
+    for (texts) |text| {
+        if (text.len == 0) continue;
+        var parts = Parts{};
+        eachRun(face, text, &parts);
+        const part = parts.face orelse return false;
+        if (parts.count != 1 or part.colour or part.split != null) return false;
+        if (one) |o| {
+            if (o != part) return false;
+        } else one = part;
+    }
+    return one != null;
+}
+
+/// The faces of one font a text in a face drawn in several is drawn in
+/// (`aroundShaped`): the first, and how many runs.
+const Parts = struct {
+    face: ?*const Face = null,
+    count: u32 = 0,
+
+    pub fn part(p: *Parts, face: *const Face, text: []const u8) void {
+        _ = text;
+        if (p.face == null) p.face = face;
+        p.count += 1;
+    }
+
+    pub fn run(p: *Parts, face: *const Face, text: []const u8) void {
+        p.part(face, text);
+    }
+};
 
 /// A text item set down a column (`paint.Item.column`), as DrawPage
 /// draws one: from its point (`paint.columnPoint`) down the column -
@@ -5431,8 +5547,13 @@ fn isManual(name: []const u8) bool {
     return mem.eql(u8, flag[0 .. mem.indexOfScalar(u8, flag, '.') orelse flag.len], "manual");
 }
 
-/// The test at `path`, from the top of the checkout.
-fn runTest(ctx: *Context, path: []const u8) Outcome {
+/// The test at `path`, from the top of the checkout - with a variant's
+/// query after it (`test.html?class=halt,vrl`), drawn as that variant
+/// rather than its first.
+fn runTest(ctx: *Context, asked_path: []const u8) Outcome {
+    const query_at = mem.indexOfScalar(u8, asked_path, '?');
+    const path = asked_path[0 .. query_at orelse asked_path.len];
+    const asked: ?[]const u8 = if (query_at) |q| asked_path[q..] else null;
     const name = std.fs.path.basename(path);
     const bytes = ctx.read(path) orelse return .of(.@"error", "not read");
     defer gpa.free(bytes);
@@ -5440,7 +5561,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
     const doc = parsed.doc;
     defer doc.destroy();
     const marks = marksOf(doc);
-    if (marks.variant_class) if (marks.variant) |query| applyVariant(doc, query);
+    if (marks.variant_class) if (asked orelse marks.variant) |query| applyVariant(doc, query);
     // A page that names no reference: a check-layout test, or none.
     const checks = marks.match_count + marks.mismatch_count == 0;
     if (checks and !marks.calls.loaded) return .{};
@@ -5483,7 +5604,7 @@ fn runTest(ctx: *Context, path: []const u8) Outcome {
         const ref_parsed = parse.parse(page_memory, ref_bytes, .{ .xml = isXml(kept_ref) }) catch return .of(.@"error", "reference not parsed");
         defer ref_parsed.doc.destroy();
         const ref_marks = marksOf(ref_parsed.doc);
-        if (ref_marks.variant_class) if (marks.variant) |query| applyVariant(ref_parsed.doc, query);
+        if (ref_marks.variant_class) if (asked orelse marks.variant) |query| applyVariant(ref_parsed.doc, query);
         if ((ref_marks.scripted or ref_marks.waits) and !ref_marks.media.ok()) return .of(.skip, "script in the reference");
         drawDoc(ctx, ref_parsed.doc, if (mem.eql(u8, kept_ref, "about:blank")) path else kept_ref, &reference) catch |e| return .of(.@"error", @errorName(e));
         // The fuzziness for this reference.

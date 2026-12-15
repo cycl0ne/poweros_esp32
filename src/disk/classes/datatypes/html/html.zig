@@ -125,6 +125,11 @@
 //! address, Caption settings opens its settings of captions. Each hook
 //! is called on the layout process, which does the presses; the
 //! program's window draws the film with `DrawMediaFrame` (`HDTA_Page`).
+//! Since 2.23, with html.library 1.67, a program that sets
+//! `HTMLDTA_PrefsChanged` as the user's settings change has the page
+//! read the settings of captions again (`PagePrefsChanged`) on the layout
+//! process, which lays it out again where they changed - where the view
+//! was -: the captions shown change at once, as in Chrome.
 //!
 //! html.library does a press, a key and a state on a Process, laying the
 //! page out again, and the input task is none: they are handed to the
@@ -332,8 +337,8 @@ const TagItem = utility.TagItem;
 pub const Library = gadgets.ClassLibrary(.{
     .name = hdc.HTMLDTCLASS,
     .version = 2,
-    .revision = 22,
-    .date = "14.12.2026",
+    .revision = 23,
+    .date = "15.12.2026",
     .super = dtc.DATATYPESCLASS,
     .opens = &.{ datatypes.DATATYPESNAME, html.HTMLNAME, iffparse.IFFPARSENAME, dos.DOSNAME },
     .Instance = Data,
@@ -405,6 +410,9 @@ const MEDIA_REVISION = 58;
 /// html.library 1.62: the pointer told the page (`PointPage`): the parts
 /// of a film's controls under it drawn hovered (since 2.21).
 const POINT_REVISION = 62;
+/// html.library 1.67: the user's settings of captions read again
+/// (`PagePrefsChanged`, since 2.23).
+const PREFS_REVISION = 67;
 /// The first exec that tells how many cores it runs on (`CoreCount`),
 /// and posts jobs to their workers (`PostWork`, 1.27).
 const EXEC_CORES_REVISION = 33;
@@ -605,6 +613,11 @@ pub const Data = extern struct {
     /// with controls, by the input task (since 2.21).
     points: bool = false,
     pointed: bool = false,
+    /// html.library 1.67's `PagePrefsChanged`, for a page that plays
+    /// films; and whether the program set `HTMLDTA_PrefsChanged` since
+    /// the layout process last asked it (since 2.23).
+    prefs: bool = false,
+    prefs_asked: bool = false,
     /// The press was on a `<video>` or an `<audio>` with controls, done
     /// as it went down: each place the pointer is dragged to with the
     /// button held is pressed too, and nothing more is done where it is
@@ -809,6 +822,7 @@ fn make(base: *Base, cl: *Class, o: *Object, dl: *DosBase, given: ?[*]const TagI
     own.bars = hb.lib().revision >= BARS_REVISION or hb.lib().version > html.HTML_VERSION;
     own.media = hb.lib().revision >= MEDIA_REVISION or hb.lib().version > html.HTML_VERSION;
     own.points = hb.lib().revision >= POINT_REVISION or hb.lib().version > html.HTML_VERSION;
+    own.prefs = own.media and (hb.lib().revision >= PREFS_REVISION or hb.lib().version > html.HTML_VERSION);
     if (sys.lib().revision >= EXEC_CORES_REVISION or sys.lib().version > 1) own.cores = @max(sys.CoreCount(), 1);
     // Told of the pointer's moves over it, for the pointer the page asks
     // and its `:hover` (intuition 1.124; an older one does not look).
@@ -1023,8 +1037,12 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
     // shows.
     const stale = own.stales and own.laid_width != 0 and htmlOf(base).PageStale(page);
     own.stale_asked = false;
+    // The user's settings of captions read again where the program said
+    // they changed (`HTMLDTA_PrefsChanged`, since 2.23): the page styled
+    // and laid out again where they did, where its view was.
+    const prefs = @atomicRmw(bool, &own.prefs_asked, .Xchg, false, .acq_rel) and htmlOf(base).PagePrefsChanged(page);
     var kept_view: ?[2]i32 = null;
-    const laid_now = width != own.laid_width or height != own.laid_height or stale;
+    const laid_now = width != own.laid_width or height != own.laid_height or stale or prefs;
     if (laid_now) {
         own.painted +%= 1;
         // A page laid out the first time shows where html.library puts the
@@ -1038,7 +1056,7 @@ fn layOutFor(base: *Base, cl: *Class, o: *Object, info: *classusr.GadgetInfo) vo
             own.laid_height = height;
             own.view_x = unknown_view;
             var view: html.Scroll = .{};
-            if (stale and htmlOf(base).NodeScroll(page, null, &view)) {
+            if ((stale or prefs) and htmlOf(base).NodeScroll(page, null, &view)) {
                 kept_view = .{ view.x, view.y };
             } else if (first and htmlOf(base).NodeScroll(page, null, &view) and view.x > 0) {
                 kept_view = .{ view.x, -1 };
@@ -3675,6 +3693,19 @@ fn dispatch(hook: *utility.Hook, object: ?*anyopaque, message: ?*anyopaque) call
         classusr.OM_GET => {
             const get: *classusr.OpGet = @ptrCast(@alignCast(msg));
             if (getAttr(classes.instData(Data, cl, o.?), get.attr_id, get.storage)) return 1;
+            return ib.SendSuperMessage(cl, o, msg);
+        },
+        classusr.OM_SET => {
+            // The user's settings changed (since 2.23): the layout
+            // process asked to read them again, at once where the object
+            // was set in its window.
+            const set: *const classusr.OpSet = @ptrCast(@alignCast(msg));
+            const own = classes.instData(Data, cl, o.?);
+            const changed = pageTag(set.attr_list, hdc.HTMLDTA_PrefsChanged);
+            if (own.prefs and changed.tag == hdc.HTMLDTA_PrefsChanged and changed.data != 0) {
+                @atomicStore(bool, &own.prefs_asked, true, .release);
+                kick(base, o.?, set.gadget_info);
+            }
             return ib.SendSuperMessage(cl, o, msg);
         },
         dtc.DTM_GOTO => return goTo(base, cl, o.?, @ptrCast(@alignCast(msg))),

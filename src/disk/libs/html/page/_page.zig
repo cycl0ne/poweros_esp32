@@ -134,6 +134,10 @@ pub const LINE_SPACING_REVISION = 36;
 /// and whose styles keep their effective zoom (`css.Box.effective_
 /// zoom`) and `text-spacing-trim`; one before has no room for them.
 pub const SCRIPT_REVISION = 37;
+/// The first css.library whose font groups keep the script of their
+/// element's language (`css.Font.script`, 1.38), the language their
+/// text is shaped in; one before leaves its struct's padding there.
+pub const FONT_SCRIPT_REVISION = 38;
 /// The first exec that tells how many cores it runs on (`CoreCount`).
 pub const EXEC_CORES_REVISION = 33;
 pub const DISKFONT_REVISION = 19;
@@ -756,6 +760,7 @@ const fonts_vtable = seam.Fonts.VTable{
     .glyphBox = glyphBoxOf,
     .ink = inkIn,
     .fallbacks = fallbacksIn,
+    .along = alongOf,
 };
 
 /// The outline a formula in `face` is laid out by (1.53): its font's,
@@ -800,6 +805,89 @@ fn glyphBoxOf(context: *anyopaque, font: *anyopaque, glyph: u32, box: *seam.Font
     var m: truetype.GlyphMetrics = .{};
     if (!h.tb.?.GlyphMetrics(o.held.?.outline, glyph, &m)) return false;
     box.* = scaledBox(m, o.em, o.units_per_em);
+    return true;
+}
+
+/// The glyph a character is drawn as in a face and where its ink lies
+/// along the line (`seam.Fonts.along`, 1.67), as Blink's `HanKerning`
+/// shapes the characters `text-spacing-trim` sorts: laid out by
+/// `TextGlyphs` in the run of the face that draws it, after an
+/// ideograph of its font (`seam.Fonts.han_before`), unless `alone` -
+/// shaped by its font
+/// in the face's language as Han, its `locl` forms -, down a column
+/// (`down`) standing upright (`TEXTORIENT_UPRIGHT`), its forms for a
+/// column; measured in the glyph's outline at its em, across from the
+/// point (`GlyphMetrics`), down from the top of its place in a column
+/// (`GlyphVerticalMetrics`), each side on the nearest 64th
+/// (`scaledBox`). False where a fallback draws it, it is laid out as
+/// more than one glyph, in a font of bitmaps, or without
+/// truetype.library.
+fn alongOf(context: *anyopaque, font: *anyopaque, char: u32, down: bool, alone: bool, out: *seam.Fonts.Along) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    if (face.none or char > 0x10FFFF) return false;
+    const tb = h.tb orelse return false;
+    var bytes: [4]u8 = undefined;
+    const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch return false;
+    var it = _runs.runs(h, face, bytes[0..n]);
+    const run = it.next() orelse return false;
+    if (run.text.len != n) return false;
+    // After an ideograph of the run's font, so it is shaped as Han
+    // (`seam.Fonts.han_before`).
+    h.math_outlines.open(h, run.font, run.font);
+    var han: ?u21 = null;
+    if (!alone) if (h.math_outlines.of(run.font)) |own| {
+        for (seam.Fonts.han_before) |c| {
+            if (tb.GlyphIndex(own.held.?.outline, c) == 0) continue;
+            han = c;
+            break;
+        }
+    };
+    var text_room: [8]u8 = undefined;
+    const text = seam.Fonts.afterHan(&text_room, han, bytes[0..n]);
+    const at: u32 = @intCast(text.len - n);
+    const tags = [_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) },
+        .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft },
+        .{ .tag = graphics.RPTAG_LetterSpacing, .data = 0 },
+        .{ .tag = graphics.RPTAG_WordSpacing, .data = 0 },
+        .{ .tag = graphics.RPTAG_TextDirection, .data = graphics.TEXTDIR_LEFT_TO_RIGHT },
+        .{},
+    };
+    h.gb.SetRPAttrs(h.rp, &tags);
+    if (down) h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromEnum(seam.Orientation.upright) }, .{} });
+    defer if (down) h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    var room: [8]graphics.TextGlyph = undefined;
+    const count = h.gb.TextGlyphs(h.rp, text.ptr, @intCast(text.len), &room, room.len);
+    if (count > room.len) return false;
+    var g: graphics.TextGlyph = undefined;
+    var found: u32 = 0;
+    for (room[0..count]) |one| {
+        if (one.cluster != at) continue;
+        g = one;
+        found += 1;
+    }
+    if (found != 1) return false;
+    if (g.font != run.font or g.flags & (graphics.GLYPHREQ_TURNED_RIGHT | graphics.GLYPHREQ_TURNED_LEFT) != 0) return false;
+    h.math_outlines.open(h, g.font, run.font);
+    const o = h.math_outlines.of(g.font) orelse return false;
+    const outline = o.held.?.outline;
+    const number = if (g.flags & graphics.GLYPHREQ_NUMBER != 0) g.which else tb.GlyphIndex(outline, g.which);
+    if (number == 0) return false;
+    var m: truetype.GlyphMetrics = .{};
+    if (!tb.GlyphMetrics(outline, number, &m)) return false;
+    const inked = m.x_max > m.x_min and m.y_max > m.y_min;
+    if (!down) {
+        const b = scaledBox(m, o.em, o.units_per_em);
+        out.* = .{ .glyph = number, .advance = b.advance, .start = if (inked) b.x_min else 0, .end = if (inked) b.x_max else 0 };
+        return true;
+    }
+    var v: truetype.VerticalMetrics = .{};
+    if (!tb.GlyphVerticalMetrics(outline, number, &v)) return false;
+    // Down from the top of its place: its box turned to the column's
+    // way, scaled as a box across is.
+    const b = scaledBox(.{ .advance = v.advance, .x_min = if (inked) v.origin_y - m.y_max else 0, .x_max = if (inked) v.origin_y - m.y_min else 0 }, o.em, o.units_per_em);
+    out.* = .{ .glyph = number, .advance = b.advance, .start = b.x_min, .end = b.x_max };
     return true;
 }
 
@@ -1361,6 +1449,16 @@ fn openCapsFace(h: *Held, font: *const css.Font, metrics: *seam.Metrics) ?*Face 
 /// mathematics font.
 const serif_family = [_]css.Family{.{ .name = "serif", .generic = .serif }};
 
+/// The script of the language `font`'s text is shaped in
+/// (`css.Font.script`), as css.library 1.38 and later keep it; none
+/// from an older one (`FONT_SCRIPT_REVISION`), whose struct has its
+/// padding there (since 1.67).
+pub fn fontScript(h: *const Held, font: *const css.Font) css.FontScript {
+    const cb = h.cb.lib();
+    if (cb.version == css.CSS_VERSION and cb.revision < FONT_SCRIPT_REVISION) return .none;
+    return font.script;
+}
+
 /// `font` at `size` pixels opened, and its measures into `metrics`: a
 /// page's own font where the first family of its list that is had is
 /// (`_webfont.zig`), else the system's.
@@ -1375,7 +1473,7 @@ pub fn openFace(h: *Held, font: *const css.Font, size: f32, metrics: *seam.Metri
     var math = false;
     if (!familyOf(h, font, &name, &taken, &math)) return romFace(h, used, none, metrics);
     // Its features, language, palette and axes (`_look.zig`).
-    const look = _look.of(font, taken, &.{}, &.{});
+    const look = _look.of(font, taken, &.{}, &.{}, fontScript(h, font));
     // Room for `DFA_Embolden` too (`bolderFace`).
     var dfa: [face_tags + _look.Look.most_tags]utility.TagItem = undefined;
     const synthesis = synthesisOf(font);
@@ -1690,13 +1788,14 @@ fn widthOf(context: *anyopaque, font: *anyopaque, text: []const u8, spacing: sea
 /// How far `text` moves the point in `face` shaped with the text
 /// `before` and `after` it (`seam.Fonts.VTable.around`, since 1.57): as
 /// `measureIn`, with graphics.library 0.68's `RPTAG_TextContext` set on
-/// the page's RastPort while it is measured, and kept by no measure.
-/// False - the seam joins it - in a face graphics cannot shape so
-/// (`_runs.shapedAround`).
+/// the page's RastPort while it is measured, and kept by no measure -
+/// in a page's own font, in the part that draws it and the text around
+/// it (1.67). False - the seam joins it - in a face graphics cannot
+/// shape so (`_runs.aroundRun`).
 fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, rtl: bool, width: *i32) bool {
     const h: *Held = @ptrCast(@alignCast(context));
     const face: *const Face = @ptrCast(@alignCast(font));
-    if (!_runs.shapedAround(h.gb, face)) return false;
+    const run = _runs.aroundRun(h, face, before, text, after, false) orelse return false;
     if (before.len > std.math.maxInt(u32) or after.len > std.math.maxInt(u32)) return false;
     const around = graphics.TextContext{
         .before = before.ptr,
@@ -1706,7 +1805,7 @@ fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: 
     };
     h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
     defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
-    width.* = measureIn(h, face.font, face.soft, text, spacing, rtl);
+    width.* = measureIn(h, run.font, run.soft, text, spacing, rtl);
     return true;
 }
 

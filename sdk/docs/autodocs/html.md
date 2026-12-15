@@ -39,6 +39,7 @@ Generated from the source by `./zig build autodoc`.
 - [NodeBox](#nodebox) - Where an element is on a page, as a browser's `getBoundingClientRect` has it.
 - [NodeScroll](#nodescroll) - Where a box that scrolls what it holds, or the viewport, is scrolled to, and how far it may be.
 - [PageKey](#pagekey) - A key given to the element of a page with the focus: what a browser does by default with no script.
+- [PagePrefsChanged](#pageprefschanged) - Reads the user's settings of captions again for a page.
 - [PageSize](#pagesize) - How large the page laid out is, in pixels.
 - [PageStale](#pagestale) - Whether parts of the page with `content-visibility: auto` came near the view since it was laid out, and wait to be laid out; or a scroll moved what an animation on a scroll or view timeline shows (since 1.14).
 - [PageText](#pagetext) - The text of a page from one place to another, as it reads.
@@ -3015,6 +3016,80 @@ None known.
 var damage: graphics.Rect = .{};
 const what = hb.PageKey(page, html.HTMLKEY_TAB | html.HTMLKEYF_SHIFT, &damage);
 if (what == html.HTMLACT_CHANGED) redraw(damage);
+```
+
+## PagePrefsChanged
+
+Reads the user's settings of captions again for a page.
+
+**SYNOPSIS**
+
+```zig
+fn PagePrefsChanged(hb: *HTMLBase, page: *html.Page) bool
+```
+
+**SINCE**
+
+1.67. LVO -212.
+
+**INPUTS**
+
+- `page`: a page made with `HPA_Media`.
+
+**RESULT**
+
+True where the settings changed: the page's next `LayoutPage` styles
+it again with them, and its captions are drawn so from then on - the
+program lays it out again and draws it. False where they are as the
+page has them, ENV:Sys/captions.prefs is as it was, or the page was
+made without `HPA_Media`.
+
+**BEHAVIOR**
+
+ENV:Sys/captions.prefs is read again, as `CreatePageTagList` reads it
+for a page made with `HPA_Media`: its size, font, colours, opacities
+and edge put over what the page's `::cue` rules give the cues of its
+videos, and its window colour behind each cue. A file that cannot be
+read, or whose line is not one, is no settings: the page's own. The
+next `LayoutPage` styles the page again and lays out the cues shown
+in their new style - as Chrome 159 restyles the captions it shows at
+once when its caption settings change. A program calls it when the
+preferences change (`IDCMP_NEWPREFS`): Prefs' Captions page sends
+that as the settings are used or saved.
+
+**CONTEXT**
+
+- Waits: yes, for ENV: to be read.
+- Interrupts: no.
+- Locks: none taken; the caller keeps other tasks off the page, as
+  for `LayoutPage`.
+- Process: a Process, for the file.
+
+**OWNERSHIP**
+
+None.
+
+**NOTES**
+
+What changed shows from the next `LayoutPage`: until then the page
+is drawn as it was laid out.
+
+**BUGS**
+
+None known.
+
+**SEE ALSO**
+
+`CreatePageTagList` (`HPA_Media`), `LayoutPage`
+
+**EXAMPLES**
+
+```zig
+// On IDCMP_NEWPREFS:
+if (hb.PagePrefsChanged(page)) {
+    _ = hb.LayoutPage(page, width, height);
+    redraw();
+}
 ```
 
 ## PageSize

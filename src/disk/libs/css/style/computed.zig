@@ -618,6 +618,9 @@ pub const Builder = struct {
         try settleFeatures(b);
         b.settleLayout();
         b.settleText();
+        // The script of the element's language, which its text is
+        // shaped in (1.38): the one its font's measures are asked in.
+        b.font.script = b.context.script;
     }
 
     /// An HTML `table`'s `-webkit-left`, `-webkit-right` or

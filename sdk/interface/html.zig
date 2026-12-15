@@ -65,6 +65,7 @@ pub const LVO = struct {
     pub const PointPage = libraries.lvo(49);
     pub const DrawMediaFrame = libraries.lvo(50);
     pub const MediaFrameSize = libraries.lvo(51);
+    pub const PagePrefsChanged = libraries.lvo(52);
 };
 
 /// Each function's type, by its name in LVO. The first argument is the
@@ -118,6 +119,7 @@ pub const Fn = struct {
     pub const PointPage = *const fn (*HTMLBase, *html.Page, i32, i32, *graphics.Rect) callconv(.c) bool;
     pub const DrawMediaFrame = *const fn (*HTMLBase, *html.Page, *const html.Node, ?*graphics.RastPort, i32, i32, i32, i32) callconv(.c) u32;
     pub const MediaFrameSize = *const fn (*HTMLBase, *html.Page, *const html.Node, *u32, *u32) callconv(.c) bool;
+    pub const PagePrefsChanged = *const fn (*HTMLBase, *html.Page) callconv(.c) bool;
 };
 
 /// The library's base. Its methods are the library's functions, and
@@ -366,5 +368,10 @@ pub const HTMLBase = opaque {
     /// The natural size of the film of the video `node` - HTML's `videoWidth` and `videoHeight`: its pictures' size in pixels, as the film says -, written to `width` and `height`; the shape a program opens its picture in picture window in, as Chrome does. False, nothing written, where the element has no film with pictures had - a sound, an `<audio>`, a film not yet had.
     pub fn MediaFrameSize(self: *HTMLBase, page: *html.Page, node: *const html.Node, width: *u32, height: *u32) bool {
         return libraries.call(self, LVO.MediaFrameSize, Fn.MediaFrameSize, .{ page, node, width, height });
+    }
+
+    /// ENV:Sys/captions.prefs read again for a page made with HPA_Media, as CreatePageTagList reads it: where the settings changed, the next LayoutPage styles the page again with them and lays out its cues in their new style, as Chrome restyles the captions it shows at once. False where nothing changed, or the page was made without HPA_Media. A program calls it on IDCMP_NEWPREFS.
+    pub fn PagePrefsChanged(self: *HTMLBase, page: *html.Page) bool {
+        return libraries.call(self, LVO.PagePrefsChanged, Fn.PagePrefsChanged, .{page});
     }
 };

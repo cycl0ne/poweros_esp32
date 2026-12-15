@@ -90,10 +90,16 @@
 //!   colour behind their lines and the colour behind the whole of a
 //!   caption, each with its opacity; each colour typed as `#RRGGBB`, or
 //!   picked on the colour wheel, empty for the page's own -, and Chrome's
-//!   preview: its sentence in those colours over a film's grey. What the
+//!   preview: its sentence in those colours over a film's grey, in the
+//!   family - a generic one as font.prefs names it, another found by
+//!   diskfont.library (`FindFamily`), sans-serif, as Chrome's cues are,
+//!   where none is given - with the edge's shadows as a page draws them
+//!   (blurred where Chrome's are, `BlurCoverage`). What the
 //!   page writes is `captions.prefs`, which html.library reads as it
 //!   makes a page; MultiView's list of a film's captions opens this page
-//!   (PAGE=CAPTIONS).
+//!   (PAGE=CAPTIONS), and Use and Save tell the windows open
+//!   (`IDCMP_NEWPREFS`), so a page shown in MultiView shows its captions
+//!   in them at once.
 //!
 //! **Save** writes the files to ENV:Sys and ENVARC:Sys, **Use** to
 //! ENV:Sys alone - in force until the machine starts again - and both then
@@ -162,6 +168,11 @@ const st = sdk.gadgets.string;
 const ig = sdk.gadgets.integer;
 const tx = sdk.gadgets.text;
 const gfo = sdk.gadgets.getfont;
+const cv = sdk.gadgets.canvas;
+const diskfont = sdk.diskfont;
+const rtg = sdk.rtg;
+const GraphicsBase = sdk.interface.graphics.GraphicsBase;
+const DiskfontBase = sdk.interface.diskfont.DiskfontBase;
 const gf = sdk.gadgets.getfile;
 const cb = sdk.gadgets.checkbox;
 const sl = sdk.gadgets.slider;
@@ -174,8 +185,8 @@ const looks = intuition.style;
 const Pen = graphics.Pen;
 
 pub const COMMAND_NAME = "Prefs";
-const VERSION = "1.33";
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (14.12.2026)\r\n";
+const VERSION = "1.34";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (15.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -391,6 +402,22 @@ const caption_defaults = [caption_colours]Pen{ 0xFFFFFF, 0x000000, 0x000000 };
 /// sentence is shown in: 400%.
 const caption_film: Pen = 0x404850;
 const caption_preview_rows = 64;
+/// The preview's sentence, Chrome's; and how wide the preview asks to
+/// be before the window has given it its box.
+const caption_sentence = "The quick brown fox jumps over the lazy dog";
+const caption_preview_width = 320;
+/// Chrome's edges (`captions_file.Edge`), as its cues are drawn with them
+/// - each a shadow's offset, blur and black at an opacity in 255ths, the
+/// first drawn over the rest, as CSS draws `text-shadow` -, and html.library's
+/// sheet of the settings writes them.
+const CaptionShadow = struct { dx: i32, dy: i32, blur: u32, alpha: u8 };
+const caption_shadows = [_][]const CaptionShadow{
+    &.{},
+    &.{.{ .dx = -2, .dy = -2, .blur = 4, .alpha = 128 }},
+    &.{.{ .dx = 2, .dy = 2, .blur = 4, .alpha = 128 }},
+    &.{ .{ .dx = -1, .dy = 0, .blur = 0, .alpha = 255 }, .{ .dx = 0, .dy = -1, .blur = 0, .alpha = 255 }, .{ .dx = 1, .dy = 0, .blur = 0, .alpha = 255 }, .{ .dx = 0, .dy = 1, .blur = 0, .alpha = 255 } },
+    &.{ .{ .dx = 0, .dy = 0, .blur = 2, .alpha = 128 }, .{ .dx = 2, .dy = 2, .blur = 2, .alpha = 255 } },
+};
 
 const edge_labels = [_:null]?[*:0]const u8{ "Bottom", "Left", "Right", "Top" };
 const dock_label_labels = [_:null]?[*:0]const u8{ "Never", "Under the pointer", "Always" };
@@ -655,8 +682,15 @@ const Editor = struct {
     cap_looks: [caption_colours][4]TagItem = undefined,
     cap_opacity: [caption_colours]*Object = undefined,
     cap_edge: *Object = undefined,
+    /// The preview, a canvas drawn with graphics.library; the font its
+    /// sentence was last drawn in - diskfont.library's, where there is
+    /// one -, and the family and the rows it was opened for.
     cap_preview: *Object = undefined,
-    cap_preview_text: [64:0]u8 = @splat(0),
+    gb: ?*GraphicsBase = null,
+    df: ?*DiskfontBase = null,
+    cap_font_open: ?*graphics.TextFont = null,
+    cap_font_asked: [captions_file.font_len + 1]u8 = @splat(0),
+    cap_font_rows: u32 = 0,
     /// The region page: the country and the languages as ENV: had them
     /// and as the page has them, the countries and the languages to pick
     /// from, those picked as their list shows them, the zone's rule, a
@@ -1638,32 +1672,102 @@ const Editor = struct {
         return c;
     }
 
-    /// The preview as the page has the size and the colours, as
-    /// Chrome's settings page shows its own: its sentence at the size, a
-    /// line of 16 rows its 100%, the text's colour over the
-    /// background's, over the window's, over a film's - each the page's
-    /// own where it is left, as Chrome shows a cue: white on black at
-    /// 80%, no window.
+    /// The preview as the page has it, as Chrome's settings page shows
+    /// its own: over a film's grey, its sentence at the size - a line of
+    /// 16 rows its 100% -, in the family, with the edge's shadows, the
+    /// text's colour over the background's behind the sentence, over the
+    /// window's across the line - each the page's own where it is left,
+    /// as Chrome shows a cue: white on black at 80%, no window, in
+    /// sans-serif.
     fn showCaptionPreview(e: *Editor) void {
+        const gb = e.gb orelse return;
         const c = e.captionPrefs();
+        var value: usize = 0;
+        _ = e.ib.GetAttr(cv.CANVAS_RastPort, e.cap_preview, &value);
+        const rp: *graphics.RastPort = @ptrFromInt(if (value != 0) value else return);
+        _ = e.ib.GetAttr(cv.CANVAS_Width, e.cap_preview, &value);
+        const width: i32 = @intCast(@max(value, 1));
+        _ = e.ib.GetAttr(cv.CANVAS_Height, e.cap_preview, &value);
+        const height: i32 = @intCast(@max(value, 1));
+
         const window = if (c.window) |w| mixed(w, caption_film, c.window_opacity) else caption_film;
         const back = if (c.background) |b| mixed(b, window, c.background_opacity) else mixed(0, window, 80);
         const text = if (c.text) |t| mixed(t, back, c.text_opacity) else mixed(caption_defaults[0], back, 100);
         const size: u32 = if (c.size == 0) 100 else c.size;
         const rows = @min(@max((16 * size + 50) / 100, 4), caption_preview_rows);
-        const head = "<s=";
-        const sentence = ">The quick brown fox jumps over the lazy dog";
-        var n: usize = head.len;
-        @memcpy(e.cap_preview_text[0..n], head);
-        n += prefs.number(rows, e.cap_preview_text[n..]);
-        @memcpy(e.cap_preview_text[n..][0..sentence.len], sentence);
-        e.cap_preview_text[n + sentence.len] = 0;
-        e.set(page_captions, e.cap_preview, &.{
-            pair(tx.TEXT_FrontPen, 0xFF00_0000 | text),
-            pair(tx.TEXT_BackPen, 0xFF00_0000 | back),
-            pair(tx.TEXT_Text, @intFromPtr(&e.cap_preview_text)),
-            .{},
-        });
+
+        penOn(gb, rp, caption_film);
+        gb.RectFill(rp, &.{ .max_x = width, .max_y = height });
+        if (e.captionFont(c.fontName(), rows)) |font| gb.SetRPAttrs(rp, &[_]TagItem{ pair(graphics.RPTAG_Font, @intFromPtr(font)), .{} });
+        var tall: u32 = 0;
+        var baseline: u32 = 0;
+        gb.GetRPAttrs(rp, &[_]TagItem{ pair(graphics.RPTAG_FontHeight, @intFromPtr(&tall)), pair(graphics.RPTAG_FontBaseline, @intFromPtr(&baseline)), .{} });
+        const across = gb.TextLength(rp, caption_sentence, caption_sentence.len);
+        const x = @divTrunc(width - across, 2);
+        const top = @divTrunc(height - @as(i32, @intCast(tall)), 2);
+        const bottom = top + @as(i32, @intCast(tall));
+        // The window across the cue's line, the background behind its
+        // text, half a row's padding to each side as a cue has.
+        if (c.window != null) {
+            penOn(gb, rp, window);
+            gb.RectFill(rp, &.{ .min_y = top, .max_x = width, .max_y = bottom });
+        }
+        const pad: i32 = @intCast(@max(rows / 4, 1));
+        penOn(gb, rp, back);
+        gb.RectFill(rp, &.{ .min_x = x - pad, .min_y = top, .max_x = x + across + pad, .max_y = bottom });
+        const base_y = top + @as(i32, @intCast(baseline));
+        const shadows = caption_shadows[@intFromEnum(c.edge)];
+        var i = shadows.len;
+        while (i > 0) {
+            i -= 1;
+            captionShadow(gb, rp, shadows[i], x, base_y, width, height);
+        }
+        penOn(gb, rp, text);
+        gb.Move(rp, x, base_y);
+        gb.Text(rp, caption_sentence, caption_sentence.len);
+        if (e.window != null and e.shownPage() == page_captions) e.ib.QueueGadgetRefresh(e.cap_preview);
+    }
+
+    /// The preview made as large as its box, once the window has given
+    /// it one, and drawn.
+    fn fitCaptionPreview(e: *Editor) void {
+        e.set(page_captions, e.cap_preview, &.{ pair(cv.CANVAS_Width, 0), pair(cv.CANVAS_Height, 0), .{} });
+        e.showCaptionPreview();
+    }
+
+    /// The page the window shows.
+    fn shownPage(e: *Editor) usize {
+        var shown: usize = 0;
+        _ = e.ib.GetAttr(ct.CLICKTAB_Current, e.tabs, &shown);
+        return shown;
+    }
+
+    /// The font of the family the captions page has, `rows` tall: the
+    /// first of a list of families, a generic one as font.prefs names it,
+    /// another as diskfont.library finds it by name - sans-serif where it
+    /// finds none, or none is given, as Chrome's cues are; null without
+    /// diskfont.library. Kept open till the family or the size changes
+    /// and another is opened; where none can be, the one open still.
+    fn captionFont(e: *Editor, family: []const u8, rows: u32) ?*graphics.TextFont {
+        const df = e.df orelse return null;
+        var asked: [captions_file.font_len + 1]u8 = @splat(0);
+        const name = firstFamily(family, asked[0..captions_file.font_len]);
+        if (e.cap_font_open != null and rows == e.cap_font_rows and sameText(&asked, &e.cap_font_asked)) return e.cap_font_open;
+        var file: [128]u8 = undefined;
+        const found = if (genericFamily(name)) |g|
+            df.GenericFamily(g, &file, file.len)
+        else
+            name.len != 0 and df.FindFamily(@ptrCast(&asked), &file, file.len);
+        // One that cannot be opened leaves the font the preview's
+        // RastPort has open: it is closed only once another is in its
+        // place.
+        if (!found and !df.GenericFamily(diskfont.GENERIC_SANS, &file, file.len)) return e.cap_font_open;
+        const opened = df.OpenDiskFont(&.{ .name = @ptrCast(&file), .y_size = @intCast(rows) }) orelse return e.cap_font_open;
+        if (e.cap_font_open) |font| e.gb.?.CloseFont(font);
+        e.cap_font_open = opened;
+        e.cap_font_asked = asked;
+        e.cap_font_rows = rows;
+        return opened;
     }
 
     // --- the region page --------------------------------------------------
@@ -2366,6 +2470,97 @@ fn mixed(colour: Pen, under: Pen, opacity: u32) Pen {
         if (shift == 16) break;
     }
     return out;
+}
+
+/// `rp`'s pen the colour `rgb` (`0xRRGGBB`), whole.
+fn penOn(gb: *GraphicsBase, rp: *graphics.RastPort, rgb: Pen) void {
+    gb.SetRPAttrs(rp, &[_]TagItem{ pair(graphics.RPTAG_APen, 0xFF00_0000 | rgb), .{} });
+}
+
+/// One of a caption edge's shadows under the preview's sentence, its
+/// baseline at `x`, `y` in `rp`, `width` by `height`: black at the
+/// shadow's opacity, blurred as a page blurs one - a coverage of the
+/// sentence in the same font (`gray8`), softened with three box blurs
+/// as near a Gaussian of half the blur as they come (`BlurCoverage`) and
+/// laid down through it (`BltCoverBitMapRastPort`). Sharp, and whole,
+/// the sentence drawn in black where it is not blurred; nothing where
+/// the memory for it is not there.
+fn captionShadow(gb: *GraphicsBase, rp: *graphics.RastPort, shadow: CaptionShadow, x: i32, y: i32, width: i32, height: i32) void {
+    if (shadow.blur == 0 and shadow.alpha == 255) {
+        penOn(gb, rp, 0);
+        gb.Move(rp, x + shadow.dx, y + shadow.dy);
+        gb.Text(rp, caption_sentence, caption_sentence.len);
+        return;
+    }
+    var font: usize = 0;
+    gb.GetRPAttrs(rp, &[_]TagItem{ pair(graphics.RPTAG_Font, @intFromPtr(&font)), .{} });
+    const area = graphics.Rect{ .max_x = width, .max_y = height };
+    const cover = gb.AllocBitMapTagList(&[_]TagItem{
+        pair(graphics.BMTAG_Width, @intCast(width)),
+        pair(graphics.BMTAG_Height, @intCast(height)),
+        pair(graphics.BMTAG_Format, @intFromEnum(rtg.PixelFormat.gray8)),
+        pair(graphics.BMTAG_Clear, 1),
+        .{},
+    }) orelse return;
+    defer gb.FreeBitMap(cover);
+    const ink = gb.AllocBitMapTagList(&[_]TagItem{
+        pair(graphics.BMTAG_Width, @intCast(width)),
+        pair(graphics.BMTAG_Height, @intCast(height)),
+        pair(graphics.BMTAG_Friend, @intFromPtr(rp)),
+        .{},
+    }) orelse return;
+    defer gb.FreeBitMap(ink);
+    {
+        const black = gb.CreateRastPortTagList(&[_]TagItem{ pair(graphics.RPTAG_Surface, @intFromPtr(ink)), .{} }) orelse return;
+        defer gb.FreeRastPort(black);
+        penOn(gb, black, 0);
+        gb.RectFill(black, &area);
+    }
+    const on = gb.CreateRastPortTagList(&[_]TagItem{ pair(graphics.RPTAG_Surface, @intFromPtr(cover)), .{} }) orelse return;
+    defer gb.FreeRastPort(on);
+    // A coverage's pen is how much lands: white is all of it.
+    gb.SetRPAttrs(on, &[_]TagItem{ pair(graphics.RPTAG_Font, font), pair(graphics.RPTAG_APen, 0xFFFF_FFFF), .{} });
+    gb.Move(on, x + shadow.dx, y + shadow.dy);
+    gb.Text(on, caption_sentence, caption_sentence.len);
+    // A blur of B pixels is a Gaussian of B / 2; three boxes of 2r + 1
+    // are one of about r.
+    if (shadow.blur != 0) gb.BlurCoverage(cover, &area, @max((shadow.blur * 47 + 50) / 100, 1));
+    gb.BltCoverBitMapRastPort(ink, &area, rp, 0, 0, &.{ .bits = cover.pixels.?, .pitch = cover.pitch, .alpha = shadow.alpha });
+}
+
+/// The first family of a list of them, `family` - `"Noto Sans", serif` -
+/// without its quotes and blanks, into `into` with a NUL after it where
+/// it fits.
+fn firstFamily(family: []const u8, into: []u8) []const u8 {
+    var end: usize = 0;
+    while (end < family.len and family[end] != ',') end += 1;
+    var name = trimmed(family[0..end]);
+    if (name.len >= 2 and (name[0] == '"' or name[0] == '\'') and name[name.len - 1] == name[0]) name = name[1 .. name.len - 1];
+    const n = append(into, name);
+    if (n < into.len) into[n] = 0;
+    return into[0..n];
+}
+
+/// The generic family diskfont.library numbers for CSS's keyword `name`,
+/// as html.library takes them; null for a family's own name.
+fn genericFamily(name: []const u8) ?u32 {
+    const generics = [_]struct { []const u8, u32 }{
+        .{ "serif", diskfont.GENERIC_SERIF },          .{ "ui-serif", diskfont.GENERIC_SERIF },
+        .{ "fangsong", diskfont.GENERIC_SERIF },       .{ "sans-serif", diskfont.GENERIC_SANS },
+        .{ "system-ui", diskfont.GENERIC_SANS },       .{ "ui-sans-serif", diskfont.GENERIC_SANS },
+        .{ "ui-rounded", diskfont.GENERIC_SANS },      .{ "monospace", diskfont.GENERIC_MONO },
+        .{ "ui-monospace", diskfont.GENERIC_MONO },    .{ "cursive", diskfont.GENERIC_CURSIVE },
+        .{ "fantasy", diskfont.GENERIC_FANTASY },
+    };
+    for (generics) |g| {
+        if (g[0].len != name.len) continue;
+        var same = true;
+        for (g[0], name) |a, b| {
+            if (a != (if (b >= 'A' and b <= 'Z') b + 32 else b)) same = false;
+        }
+        if (same) return g[1];
+    }
+    return null;
 }
 
 fn std_span(text: [*:0]const u8) []const u8 {
@@ -3288,13 +3483,12 @@ noinline fn buildCaptions(e: *Editor) ?*Object {
         "_Window",
         "Window opac_ity (%)",
     }) orelse return null;
-    // Chrome's preview: its sentence at the size, in the colours, in a
-    // box that holds it at the largest.
-    e.cap_preview = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
-        pair(tx.TEXT_Markup, 1),
-        pair(tx.TEXT_Text, @intFromPtr("The quick brown fox jumps over the lazy dog")),
-        pair(tx.TEXT_Justification, tx.TEXT_JUSTIFY_CENTER),
-        pair(tx.TEXT_Clipped, 1),
+    // Chrome's preview: its sentence at the size, in the colours, the
+    // family and the edge, in a box that holds it at the largest - made
+    // as large as the box once the window gives it one.
+    e.cap_preview = ib.NewObjectTagList(null, cv.CANVAS_CLASS, &[_]TagItem{
+        pair(cv.CANVAS_Width, caption_preview_width),
+        pair(cv.CANVAS_Height, caption_preview_rows + 16),
         .{},
     }) orelse return null;
     e.showCaptionPreview();
@@ -3306,7 +3500,7 @@ noinline fn buildCaptions(e: *Editor) ?*Object {
     }) orelse return null;
     const note = ib.NewObjectTagList(null, tx.TEXT_CLASS, &[_]TagItem{
         pair(tx.TEXT_Wrap, 1),
-        pair(tx.TEXT_Text, @intFromPtr("Over what a page gives the captions and subtitles of its films, as a browser's caption settings are. A field left empty, and a size of 100%, leave the page's own; an opacity counts with its colour alone. Pages opened from then on show them.")),
+        pair(tx.TEXT_Text, @intFromPtr("Over what a page gives the captions and subtitles of its films, as a browser's caption settings are. A field left empty, and a size of 100%, leave the page's own; an opacity counts with its colour alone. Pages shown now change at once, and pages opened from then on show them.")),
         .{},
     }) orelse return null;
     return column(ib, null, &.{ group, preview, note }, &.{});
@@ -3646,7 +3840,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
         ct.CLICKTAB_LIBRARY, pgc.PAGE_LIBRARY,  ch.CHOOSER_LIBRARY,  st.STRING_LIBRARY,
         ig.INTEGER_LIBRARY,  tx.TEXT_LIBRARY,   gfo.GETFONT_LIBRARY, gf.GETFILE_LIBRARY,
         cb.CHECKBOX_LIBRARY, sl.SLIDER_LIBRARY, lv.LISTVIEW_LIBRARY, gs.GRAD_LIBRARY,
-        cw.WHEEL_LIBRARY,
+        cv.CANVAS_LIBRARY,   cw.WHEEL_LIBRARY,
     };
     var libraries: [wanted.len]?*exec.Library = @splat(null);
     defer for (libraries) |lib| sys.CloseLibrary(lib);
@@ -3665,6 +3859,15 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     const e: *Editor = @ptrCast(@alignCast(memory));
     // The wheel's library, last, is also where its conversions are.
     e.* = .{ .ib = ib, .dl = dl, .ub = @ptrCast(util_lib), .sys = sys, .wheel_base = @ptrCast(libraries[wanted.len - 1]), .page = first_page };
+    // The captions' preview is drawn with graphics.library, in a font
+    // diskfont.library opens where there is one.
+    const gfx_lib = sys.OpenLibrary(graphics.GRAPHICSNAME, 0);
+    defer sys.CloseLibrary(gfx_lib);
+    const font_lib = sys.OpenLibrary(diskfont.DISKFONTNAME, 0);
+    defer sys.CloseLibrary(font_lib);
+    e.gb = @ptrCast(gfx_lib);
+    e.df = @ptrCast(font_lib);
+    defer if (e.cap_font_open) |font| e.gb.?.CloseFont(font);
 
     // What is in force now: the files in ENV:, each read whole.
     if (prefs.loadWhole(sys, dl, style_file.ENV_FILE)) |text| {
@@ -3787,6 +3990,7 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     _ = ib.GetAttr(wc.WINDOWA_Window, object, &window_ptr);
     const window: *intuition.Window = @ptrFromInt(window_ptr);
     e.window = window;
+    e.fitCaptionPreview();
 
     var code: u32 = 0;
     var handle = wc.WmHandleInput{ .code = &code };

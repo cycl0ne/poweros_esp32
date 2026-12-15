@@ -27,10 +27,29 @@
 //! in the middle in a traditional Chinese one, a middle one -, a colon
 //! and a semicolon so too, a curly quotation mark as an opening or
 //! closing bracket where its glyph is fullwidth, else as a narrow one.
+//! Since 1.67 the glyphs are those the text is drawn in (the seam's
+//! `glyphAlong`): shaped as Han in the element's language - the font's
+//! `locl` forms, which put the colon on the left of its square in
+//! simplified Chinese and the dots in the middle in traditional Chinese
+//! - and, down a column, its forms for a column (`vert`), their ink
+//! measured down it; the four dots one class only where all have one
+//! advance and one class, a quotation mark fullwidth only where both
+//! opening ones open and both closing ones close, as Blink's `FontData`
+//! has them. The character set apart is shaped with the ideograph beside
+//! it (`line.zig`'s `shapedAlike`), so drawn in those forms.
+//!
 //! A character is dropped only where its font has it narrower in its
 //! `halt` form (`trimmable`) - not where the block's font lacks it and
 //! another draws it, as Chrome 159 on Linux draws such text in a font
 //! with no `halt` (WenQuanYi Zen Hei) and drops nothing.
+//!
+//! **Down a column** (since 1.67) a character standing upright is
+//! dropped to half in the font's `vhal` forms, sorted by its glyphs set
+//! for the column, as Blink's `HanKerning` does in vertical flow; one
+//! set sideways as across. A column's text is shaped without the text
+//! beside it, so one is set apart only where its glyph alone is the one
+//! beside an ideograph (`seam.Fonts.sameAlone`): in a Japanese font, not
+//! a simplified Chinese colon, which Chrome halves.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -82,17 +101,20 @@ pub const FontData = struct {
     known: u64 = 0,
     trimmable: u64 = 0,
 
-    /// The classes from `font`'s glyphs, its em `em` in 64ths: a
-    /// glyph of no ink, or none, is `other`.
-    pub fn find(fonts: seam.Fonts, font: *anyopaque, em: i32) FontData {
+    /// The classes from `font`'s glyphs, as its text is drawn - down a
+    /// column where `down` -, as Blink's `FontData` finds them: the
+    /// four dots one class where each the font has has the advance and
+    /// the class of the first, the colon and the semicolon each its
+    /// own; the quotation marks fullwidth where the two opening ones
+    /// open and the two closing ones close. A glyph the font has not is
+    /// passed over in a group, `other` alone.
+    pub fn find(fonts: seam.Fonts, font: *anyopaque, down: bool) FontData {
         var d = FontData{};
-        d.dot = inkClass(fonts, font, 0x3002);
-        d.colon = inkClass(fonts, font, 0xFF1A);
-        d.semicolon = inkClass(fonts, font, 0xFF1B);
-        const quote = fonts.glyph(font, 0x201C);
-        if (quote != 0) {
-            if (fonts.glyphBox(font, quote)) |box| d.quotes_full = @as(i64, box.advance) * 10 > @as(i64, em) * 9;
-        }
+        d.dot = sorted(groupClass(fonts, font, &.{ 0x3001, 0x3002, 0xFF0C, 0xFF0E }, down));
+        d.colon = sorted(groupClass(fonts, font, &.{0xFF1A}, down));
+        d.semicolon = sorted(groupClass(fonts, font, &.{0xFF1B}, down));
+        d.quotes_full = groupClass(fonts, font, &.{ 0x201C, 0x2018 }, down) == .open and
+            groupClass(fonts, font, &.{ 0x201D, 0x2019 }, down) == .close;
         return d;
     }
 
@@ -114,18 +136,56 @@ pub const FontData = struct {
     }
 };
 
-/// A dot's, colon's or semicolon's class by where its glyph's ink
-/// stands in its advance: in its left half a dot (as a closing
-/// bracket's), within its middle half a middle one, else neither.
-fn inkClass(fonts: seam.Fonts, font: *anyopaque, char: u32) Class {
+/// A dot's, colon's or semicolon's class from the class its glyph's
+/// ink gives it (`inkClass`): where a closing bracket's is, a dot.
+fn sorted(class: Class) Class {
+    return if (class == .close) .dot else class;
+}
+
+/// The glyph `char` is drawn as in `font` and where its ink lies along
+/// the line: as the seam shapes it (`glyphAlong`), else across its
+/// character map's glyph; null where the font has none.
+fn probe(fonts: seam.Fonts, font: *anyopaque, char: u32, down: bool) ?seam.Fonts.Along {
+    if (fonts.tellsAlong()) return fonts.glyphAlong(font, char, down);
+    if (down) return null;
     const glyph = fonts.glyph(font, char);
-    if (glyph == 0) return .other;
-    const box = fonts.glyphBox(font, glyph) orelse return .other;
-    if (box.advance <= 0 or box.x_max <= box.x_min) return .other;
-    const quarter = @divTrunc(box.advance, 4);
-    if (box.x_max <= @divTrunc(box.advance, 2)) return .dot;
-    if (box.x_min >= quarter and box.x_max <= box.advance - quarter) return .middle;
+    if (glyph == 0) return null;
+    const box = fonts.glyphBox(font, glyph) orelse return null;
+    return .{ .glyph = glyph, .advance = box.advance, .start = box.x_min, .end = box.x_max };
+}
+
+/// The class the ink of a glyph `advance` long along the line gives it,
+/// as Blink's `CharTypeFromBounds` sorts it: all of it in the first
+/// half, a closing bracket's; all in the second, an opening one's; no
+/// more than half as long and not in the first quarter, a middle one;
+/// else none.
+pub fn inkClass(advance: i32, start: i32, end: i32) Class {
+    const half: i64 = advance;
+    if (@as(i64, end) * 2 <= half) return .close;
+    if (@as(i64, start) * 2 >= half) return .open;
+    if (@as(i64, end - start) * 2 <= half and @as(i64, start) * 4 >= half) return .middle;
     return .other;
+}
+
+/// The class of a group of characters whose glyphs `font` has (Blink's
+/// `CharTypeFromBounds` of a span): that of the first, where every
+/// other has its advance and its class - measured against the first's
+/// half -, else none; none where it has none of them.
+fn groupClass(fonts: seam.Fonts, font: *anyopaque, chars: []const u32, down: bool) Class {
+    var first: ?seam.Fonts.Along = null;
+    var class: Class = .other;
+    for (chars) |char| {
+        const a = probe(fonts, font, char, down) orelse continue;
+        if (a.glyph == 0) continue;
+        if (first) |f| {
+            if (a.advance != f.advance) return .other;
+            if (inkClass(f.advance, a.start, a.end) != class) return .other;
+        } else {
+            first = a;
+            class = inkClass(a.advance, a.start, a.end);
+        }
+    }
+    return class;
 }
 
 /// Whether an opening bracket after a character of class `before`
@@ -189,6 +249,19 @@ test "text-spacing-trim: the classes and when a character drops its half, as Bli
     try testing.expectEqual(@as(?u6, 0), candidateIndex(0x2018));
     try testing.expectEqual(@as(?u6, 38), candidateIndex(0xFF1B));
     try testing.expectEqual(@as(?u6, null), candidateIndex(0x3000));
+    // The classes from where a glyph's ink lies along its advance of an
+    // em (64 * 20), as Blink sorts them: a Japanese full stop at the
+    // left, a traditional Chinese one in the middle, a bracket's ink at
+    // the right, a wide one none.
+    try testing.expectEqual(Class.close, inkClass(1280, 100, 500));
+    try testing.expectEqual(Class.close, inkClass(1280, 100, 640));
+    try testing.expectEqual(Class.middle, inkClass(1280, 420, 860));
+    try testing.expectEqual(Class.middle, inkClass(1280, 320, 960));
+    try testing.expectEqual(Class.other, inkClass(1280, 300, 860));
+    try testing.expectEqual(Class.open, inkClass(1280, 640, 1100));
+    try testing.expectEqual(Class.other, inkClass(1280, 100, 1100));
+    try testing.expectEqual(Class.dot, sorted(.close));
+    try testing.expectEqual(Class.middle, sorted(.middle));
     for (candidates) |c| {
         var bytes: [4]u8 = undefined;
         _ = std.unicode.utf8Encode(c, &bytes) catch unreachable;

@@ -108,7 +108,11 @@
 //! **The settings of captions** (since 1.18, captions.zig): the list of
 //! a film's captions offers Caption settings (`HPA_CaptionSettings`),
 //! which starts SYS:Programs/Prefs on its captions page, as Chrome's row
-//! opens its own; MultiView does not wait for it.
+//! opens its own; MultiView does not wait for it. Since 1.19 the window
+//! is told when the preferences change (`IDCMP_NEWPREFS`), which Prefs
+//! sends as its settings are used or saved, and tells the object
+//! (`HTMLDTA_PrefsChanged`, html.datatype 2.23): a page's captions are
+//! shown in the new settings at once, as Chrome shows them.
 //!
 //! **MultiView knows no formats.** Everything it shows it shows by
 //! opening the object and adding it to a window; a new kind of file is a
@@ -167,10 +171,10 @@ const TagItem = utility.TagItem;
 const Printf = dos.stdio.Printf;
 
 pub const COMMAND_NAME = "MultiView";
-const VERSION = "1.18";
+const VERSION = "1.19";
 /// What the program calls itself to a server on the web.
 const USER_AGENT = "PowerOS-" ++ COMMAND_NAME ++ "/" ++ VERSION;
-const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (14.12.2026)\r\n";
+const VERSION_STRING = "\x00$VER: " ++ COMMAND_NAME ++ " " ++ VERSION ++ " (15.12.2026)\r\n";
 export const version_tag: [VERSION_STRING.len:0]u8 linksection(".version") = VERSION_STRING.*;
 /// What the screen's bar says while one of its windows is active.
 const SCREEN_TITLE = COMMAND_NAME ++ " " ++ VERSION;
@@ -835,7 +839,7 @@ const Shown = struct {
             .{ .tag = wn.WA_DepthGadget, .data = 1 },
             .{ .tag = wn.WA_SizeGadget, .data = 1 },
             .{ .tag = wn.WA_Activate, .data = 1 },
-            .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_IDCMPUPDATE | wn.IDCMP_NEWSIZE },
+            .{ .tag = wn.WA_IDCMP, .data = wn.IDCMP_IDCMPUPDATE | wn.IDCMP_NEWSIZE | wn.IDCMP_NEWPREFS },
             .{ .tag = wc.WINDOWA_Layout, .data = @intFromPtr(built.layout) },
             .{ .tag = wc.WINDOWA_VertScroller, .data = @intFromPtr(&vert_bar) },
             .{ .tag = wc.WINDOWA_HorizScroller, .data = @intFromPtr(&horiz_bar) },
@@ -920,6 +924,13 @@ const Shown = struct {
                     // on the screen was drawn from the layout before it.
                     wc.WMHI_IDCMPUPDATE => next: {
                         draw = true;
+                        break :next null;
+                    },
+                    // The preferences changed - Prefs' captions used or
+                    // saved -: the object told, which lays a page out
+                    // again in them and says so as above (since 1.19).
+                    wc.WMHI_NEWPREFS => next: {
+                        if (shown_now) |object| _ = ib.SetGadgetAttrsTagList(object, window, &[_]TagItem{ .{ .tag = datatypes.htmlclass.HTMLDTA_PrefsChanged, .data = 1 }, .{} });
                         break :next null;
                     },
                     wc.WMHI_GADGETUP => switch (word & wc.WMHI_GADGETMASK) {

@@ -1067,6 +1067,34 @@ pub fn synthesized(doc: *const Document, width: f32, height: f32) ?vector.Rect {
     return .{ .width = w, .height = h };
 }
 
+/// The root's `zoom` as `doc`'s styles give it for `media`, its styles
+/// worked out in `work` and let go; 1 where they cannot be (since 1.22).
+pub fn rootZoomOf(ext: anytype, cb: anytype, doc: *const Document, work: *Work, media: styles.Media) f32 {
+    var table = styles.build(cb, ext, doc, &work.styling, media);
+    defer table.dispose(cb, ext);
+    const computed = table.get(0) orelse return 1;
+    const z = computed.box.zoom;
+    if (!(z > 0) or !std.math.isFinite(z)) return 1;
+    return z;
+}
+
+/// A picture `full` large made `zoom` times larger across where the
+/// root's `width` is its own - not a percentage, not left out -, and
+/// down where its `height` is: the size Chrome 159 shows an SVG document
+/// of a root so zoomed at, what it draws scaled with it (since 1.22). A
+/// side left to the picture is drawn zoomed as one in a picture is
+/// (`Painter.rootZoom`). Within `max_side`.
+pub fn zoomedSize(doc: *const Document, full: [2]u32, zoom: f32) [2]u32 {
+    if (zoom == 1) return full;
+    var out = full;
+    for ([_]Name{ .width, .height }, &out) |name, *side| {
+        if (sizedByPicture(doc.get(0, name))) continue;
+        const v = @round(@as(f32, @floatFromInt(side.*)) * zoom);
+        side.* = @intFromFloat(@max(1, @min(v, @as(f32, max_side))));
+    }
+    return out;
+}
+
 /// Whether a root's `width` or `height` leaves the side to the picture:
 /// none, or a percentage of it (`Painter.rootZoom`).
 fn sizedByPicture(text: ?[]const u8) bool {

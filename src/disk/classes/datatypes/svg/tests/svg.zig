@@ -49,6 +49,7 @@ test {
     _ = document;
     _ = drawing;
     _ = @import("zoom_text.zig");
+    _ = @import("root_zoom_document.zig");
 }
 
 /// Memory lent to exec, for the canvases and their layers, and the

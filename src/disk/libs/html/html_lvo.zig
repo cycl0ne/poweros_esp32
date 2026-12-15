@@ -62,6 +62,7 @@ const SetBarState = @import("page/setbarstate.zig").SetBarState;
 const PointPage = @import("page/pointpage.zig").PointPage;
 const DrawMediaFrame = @import("page/drawmediaframe.zig").DrawMediaFrame;
 const MediaFrameSize = @import("page/mediaframesize.zig").MediaFrameSize;
+const PagePrefsChanged = @import("page/pageprefschanged.zig").PagePrefsChanged;
 
 /// html.library's interface, as the SDK generates it from
 /// sdk/fd/html_lib.fd.
@@ -134,6 +135,7 @@ const contract_files = [_][]const u8{
     @embedFile("page/pointpage.zig"),
     @embedFile("page/drawmediaframe.zig"),
     @embedFile("page/mediaframesize.zig"),
+    @embedFile("page/pageprefschanged.zig"),
 };
 
 fn lvoParseHTMLTagList(base: *HTMLBase, bytes: [*]const u8, length: usize, tags: ?[*]const utility.TagItem) callconv(.c) ?*html.Document {
@@ -303,6 +305,10 @@ fn lvoMediaFrameSize(base: *HTMLBase, page: *html.Page, node: *const html.Node, 
     return MediaFrameSize(base, page, node, width, height);
 }
 
+fn lvoPagePrefsChanged(base: *HTMLBase, page: *html.Page) callconv(.c) bool {
+    return PagePrefsChanged(base, page);
+}
+
 /// The jump table, in slot order: the standard vectors, then one
 /// `lvo<Name>` per `.fd` line.
 pub const vectors = [_]*const anyopaque{
@@ -358,6 +364,7 @@ pub const vectors = [_]*const anyopaque{
     vec(lvoPointPage),
     vec(lvoDrawMediaFrame),
     vec(lvoMediaFrameSize),
+    vec(lvoPagePrefsChanged),
 };
 
 // --- tests (host: ./zig build test) -----------------------------------------

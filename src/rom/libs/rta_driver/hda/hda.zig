@@ -49,7 +49,14 @@
 //! descriptor list the controller walks round for ever, with an
 //! interrupt at the end of every buffer: the interrupt signals the task
 //! that started the sink, and the task fills the buffer just played.
-//! Nothing is ever started again and nothing reads a position.
+//! Nothing is ever started again. Which buffer that is, the interrupts
+//! counted say and the controller's position has the last word on
+//! (`position.zig`): two buffer ends before the interrupt is served are
+//! one interrupt - in QEMU whenever its audio timer comes late - and a
+//! count left behind by three would have the task fill the buffer being
+//! played, a sliver of the sound of a ring ago at the start of every
+//! buffer. Ends the count did not see are buffers missed, as a task
+//! woken late misses them.
 //!
 //! **A source is a way in, and an input stream.** Every pin the codec
 //! has wired as a microphone, a line in or an aux input, with the input
@@ -67,7 +74,8 @@
 //! frames, 16-bit stereo, at any rate its converter takes: the
 //! controller writes the converter's samples into it and raises the same
 //! interrupt at the end of each buffer, which signals the task that
-//! started the source. The buffer handed out is the one before the one
+//! started the source; the count is held to the position as a sink's
+//! is. The buffer handed out is the one before the one
 //! just finished - a buffer's time later than it could be, which is
 //! room for a controller that raises its interrupt as the last bytes are
 //! still on their way to memory. Input streams carry tags of their own,
@@ -97,6 +105,7 @@ const Controller = controller.Controller;
 const codec_file = @import("codec.zig");
 const stream_file = @import("stream.zig");
 const display = @import("display.zig");
+const position = @import("position.zig");
 const input_file = @import("input.zig");
 const verbs = @import("verbs.zig");
 const err = rta.errors;
@@ -104,8 +113,19 @@ const err = rta.errors;
 const MODULE_NAME = "rta-hda";
 const DRIVER_NAME = "hda";
 const VERSION = 1;
-const REVISION = 11;
-const BUILD_DATE = "12.12.2026";
+/// 12: the buffer to fill held to the controller's position - two
+/// buffer ends before the interrupt is served are one interrupt (in QEMU
+/// whenever its audio timer comes late), and the count, three short of
+/// the ring of four, named the buffer being played, which the task filled
+/// as the controller read it: a sliver of the sound of a ring ago at the
+/// start of every buffer, 340 a second, until the stream started again.
+/// Each take reads the stream's link position and moves the count to it,
+/// a position in the last of a buffer by the FIFO's size taken as the
+/// link lagging the fetch (as snd-hda-intel's position check), one that
+/// does not move not believed; ends the count did not see are buffers
+/// missed. The same for a way in's ring.
+const REVISION = 12;
+const BUILD_DATE = "15.12.2026";
 const VERSION_STRING =
     "\x00$VER: " ++ MODULE_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ VERSION, REVISION }) ++
@@ -309,14 +329,14 @@ const Instance = struct {
     /// The gain the sink was given last, which a start sets the
     /// amplifier to again.
     gain: u32 = rta.sinks.AUDIOGAIN_UNITY,
-    /// The task the interrupt signals and with what; the buffers the
-    /// controller has finished, and the count at the last take - more
-    /// than one between two takes is a buffer that was played again
-    /// before the task had filled it.
+    /// The task the interrupt signals and with what; the interrupts the
+    /// server has counted, and where the ring stands by them and the
+    /// controller's position - the buffers finished, the count at the
+    /// last take, the ends that came without an interrupt of their own.
     task: ?*exec.Task = null,
     signal_mask: u32 = 0,
     ended: u32 = 0,
-    taken: u32 = 0,
+    track: position.Ring = position.Ring.init(buffers, buffer_bytes, 0),
 };
 
 fn instanceOf(sink: *rta.AudioSink) *Instance {
@@ -1018,7 +1038,7 @@ fn streamUp(instance: *Instance, asked: *const rta.AudioMode, shape: u16) i32 {
         .list = @ptrFromInt(ring + ring_bytes),
     };
     instance.ended = 0;
-    instance.taken = 0;
+    instance.track = position.Ring.init(buffers, buffer_bytes, 0);
     stream_file.describe(&instance.out);
     card.hw.toDevice(ring, ring_bytes);
     // The controller's server finds this sink by the descriptor that was
@@ -1044,6 +1064,9 @@ fn streamUp(instance: *Instance, asked: *const rta.AudioMode, shape: u16) i32 {
         });
         return err.RTAERR_NO_OUTPUT;
     }
+    // The FIFO's size, which the controller says once the stream has its
+    // shape: how far its position may lag a buffer it has finished.
+    instance.track = position.Ring.init(buffers, buffer_bytes, stream_file.fifo(&instance.out));
     // What the converter and the pin were left holding, read back from
     // the codec rather than assumed: the shape of the samples, which
     // stream and channel they are taken from, whether a converter that
@@ -1157,18 +1180,17 @@ fn server(is_data: ?*anyopaque, int_number: u32) callconv(.c) i32 {
 /// The buffer the controller finished last, which is the one to fill: it
 /// will not be played again until the ring has been round the others.
 /// Null if none has ended since the last ask, and more than one counted
-/// as a buffer played again.
+/// as a buffer played again. The position is read before the count, so
+/// that an end the position shows has had the longest to be counted.
 fn buffer(sink: *rta.AudioSink) callconv(.c) ?[*]i16 {
     const instance = instanceOf(sink);
     if (!instance.up) return null;
+    const link = regs.read32(instance.out.at(), regs.sdlpib);
     const count = @atomicLoad(u32, &instance.ended, .acquire);
-    const behind = count -% instance.taken;
-    if (behind == 0) return null;
-    if (behind > 1) sink.underruns +%= behind - 1;
-    instance.taken = count;
-    const which = (count -% 1) % buffers;
+    const took = instance.track.take(count, link) orelse return null;
+    sink.underruns +%= took.missed;
     const frames: [*]i16 = @ptrFromInt(instance.ring);
-    return frames + which * buffer_samples;
+    return frames + took.which * buffer_samples;
 }
 
 /// A filled buffer written back out of the caches, where the controller
@@ -1284,13 +1306,14 @@ const SourceInstance = struct {
     /// The ring, as allocated and as the controller writes it.
     memory: ?*anyopaque = null,
     ring: usize = 0,
-    /// The task the interrupt signals and with what; the buffers the
-    /// controller has filled, and the count at the last take - more than
-    /// one between two takes is a buffer lost.
+    /// The task the interrupt signals and with what; the interrupts the
+    /// server has counted, and where the ring stands by them and the
+    /// controller's position, as a sink's - more than one buffer filled
+    /// between two takes is a buffer lost.
     task: ?*exec.Task = null,
     signal_mask: u32 = 0,
     filled: u32 = 0,
-    taken: u32 = 0,
+    track: position.Ring = position.Ring.init(in_buffers, buffer_bytes, 0),
     /// The source this is the instance of, for the watch to move.
     source: ?*rta.AudioSource = null,
     /// Whether its jack can tell what is plugged in, which the watch then
@@ -1439,7 +1462,7 @@ fn inputUp(instance: *SourceInstance, shape: u16) i32 {
         .list = @ptrFromInt(ring + in_ring_bytes),
     };
     instance.filled = 0;
-    instance.taken = 0;
+    instance.track = position.Ring.init(in_buffers, buffer_bytes, 0);
     stream_file.describe(&instance.in);
     // Written back before the controller writes into it, so that no line
     // the caches still hold of the memory lands on what it wrote.
@@ -1459,6 +1482,7 @@ fn inputUp(instance: *SourceInstance, shape: u16) i32 {
         sdk.exec.kprintf(sys, "%s: input stream %d does not come out of reset\n", .{ MODULE_NAME, which });
         return err.RTAERR_NO_INPUT;
     }
+    instance.track = position.Ring.init(in_buffers, buffer_bytes, stream_file.fifo(&instance.in));
     tellInput(instance);
     return err.RTAERR_OK;
 }
@@ -1525,17 +1549,18 @@ fn giveInputStream(card: *Card, which: u32) void {
 /// processors' caches: it was whole a buffer's time ago, however early the
 /// controller raised the interrupt for the one after it. Null if none has
 /// been filled since the last ask - or only the first, which has no
-/// buffer before it - and more than one counted as buffers lost.
+/// buffer before it - and more than one counted as buffers lost. Which
+/// buffer was filled last, the position has the last word on, as a sink's
+/// has.
 fn sourceBuffer(source: *rta.AudioSource) callconv(.c) ?[*]const i16 {
     const instance = sourceInstanceOf(source);
     if (!instance.up) return null;
+    const link = regs.read32(instance.in.at(), regs.sdlpib);
     const count = @atomicLoad(u32, &instance.filled, .acquire);
-    const behind = count -% instance.taken;
-    if (behind == 0) return null;
-    if (behind > 1) source.overruns +%= behind - 1;
-    instance.taken = count;
-    if (count < 2) return null;
-    const which = (count -% 2) % in_buffers;
+    const took = instance.track.take(count, link) orelse return null;
+    source.overruns +%= took.missed;
+    if (took.finished < 2) return null;
+    const which = (took.which + in_buffers - 1) % in_buffers;
     const at = instance.ring + which * buffer_bytes;
     instance.card.hw.fromDevice(at, buffer_bytes);
     return @ptrFromInt(at);

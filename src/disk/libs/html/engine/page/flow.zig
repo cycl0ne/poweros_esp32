@@ -278,8 +278,10 @@ pub const Layout = struct {
     pub const Variants = struct {
         faces: [@typeInfo(Variant).@"enum".fields.len]?*Face = @splat(null),
         /// How the font group's face draws what `text-spacing-trim`
-        /// sorts (`hanKerning`), once asked.
+        /// sorts (`hanKerning`), once asked: across, and standing
+        /// upright down a column (since 1.67).
         han: ?trim.FontData = null,
+        han_down: ?trim.FontData = null,
     };
 
     /// A font group's face made for `which`, opened once.
@@ -323,43 +325,53 @@ pub const Layout = struct {
     }
 
     /// How the face of a font group draws the characters
-    /// `text-spacing-trim` sorts by their glyphs (`trim.FontData`),
-    /// found once (since 1.66).
-    pub fn hanKerning(l: *Layout, font: *const css.Font) memory_mod.Error!*trim.FontData {
+    /// `text-spacing-trim` sorts by their glyphs (`trim.FontData`) -
+    /// across, or standing upright down a column (`down`, since 1.67) -,
+    /// found once each (since 1.66).
+    pub fn hanKerning(l: *Layout, font: *const css.Font, down: bool) memory_mod.Error!*trim.FontData {
         const f = try l.face(font);
         if (l.variants.get(font) == null) try l.variants.put(l.memory, font, .{});
         const v = l.variants.get(font).?;
-        if (v.han == null) v.han = trim.FontData.find(l.fonts, f.font, f.size);
-        return &v.han.?;
+        const kept = if (down) &v.han_down else &v.han;
+        if (kept.* == null) kept.* = trim.FontData.find(l.fonts, f.font, down);
+        return &kept.*.?;
     }
 
     /// Whether the font group's face draws the candidate `char` of
     /// `text-spacing-trim` (`trim.candidateIndex`) narrower in its
-    /// `halt` form - down a column `vhal` - where it has a glyph of its
-    /// own for it: measured once each (since 1.66).
+    /// `halt` form - down a column standing upright (`column`'s
+    /// `central`) its `vhal` form, since 1.67 - where it has a glyph of
+    /// its own for it: measured once each, across and down (since
+    /// 1.66).
     pub fn trimmable(l: *Layout, font: *const css.Font, char: u32, column: ?seam.Orientation) memory_mod.Error!bool {
         const index = trim.candidateIndex(char) orelse return false;
         const bit = @as(u64, 1) << index;
-        const data = try l.hanKerning(font);
-        // Down a column found afresh each time: rarely met.
-        if (column == null and data.known & bit != 0) return data.trimmable & bit != 0;
+        const down = if (column) |o| o.central() else false;
+        const data = try l.hanKerning(font, down);
+        if (data.known & bit != 0) return data.trimmable & bit != 0;
         const plain = try l.face(font);
         var yes = false;
         if (l.fonts.glyph(plain.font, char) != 0) {
-            const halted = try l.variant(font, if (column == null) .halt else .vertical_halt);
+            const halted = try l.variant(font, if (down) .vertical_halt else .halt);
             var bytes: [4]u8 = undefined;
             const n = std.unicode.utf8Encode(@intCast(char), &bytes) catch 0;
             const text = bytes[0..n];
-            const whole = l.fonts.lengthIn(plain.font, text, .{}, column, false);
-            const half = l.fonts.lengthIn(halted.font, text, .{}, column, false);
-            yes = half < whole;
+            // Down a column as the text stands; across where it is set
+            // sideways, as its line is.
+            const along: ?seam.Orientation = if (down) column else null;
+            const whole = l.fonts.lengthIn(plain.font, text, .{}, along, false);
+            const half = l.fonts.lengthIn(halted.font, text, .{}, along, false);
+            // Down a column a text item of it alone is shaped by itself,
+            // with no ideograph beside it (`line.Content.aroundAt`):
+            // halved only where it is the glyph it is beside one - not a
+            // simplified Chinese colon, whose form is its language's
+            // only as Han.
+            yes = half < whole and (!down or l.fonts.sameAlone(plain.font, char, true));
         }
-        if (column == null) {
-            // `hanKerning`'s entry, which `variant` may have moved.
-            const kept = try l.hanKerning(font);
-            kept.known |= bit;
-            if (yes) kept.trimmable |= bit;
-        }
+        // `hanKerning`'s entry, which `variant` may have moved.
+        const kept = try l.hanKerning(font, down);
+        kept.known |= bit;
+        if (yes) kept.trimmable |= bit;
         return yes;
     }
 
@@ -3432,9 +3444,16 @@ fn fieldWidth(l: *Layout, box: *Box) Error!?i32 {
         .textarea => fields.fieldLength(face.metrics, face.size, @min(fields.sizeOf(node, "cols", 20), 4096), false) +| barRoom(st),
         .file => ch *| 34,
         // The room about it none under `appearance: none` (since 1.46).
-        .menu => try widestOption(l, node, face, st.text.text_transform) +| if (st.ui.appearance != .none) fields.menu_start +| fields.arrow_room else 0,
+        .menu => try widestOption(l, node, face, st.text.text_transform) +| if (st.ui.appearance != .none) menuSides(st) else 0,
         else => null,
     };
+}
+
+/// A select's room at its start and at its end for its arrow, at its
+/// zoom (`fields.menuRoom`, since 1.67).
+fn menuSides(st: *const css.Style) i32 {
+    const room = fields.menuRoom(box_mod.zoomOf(st));
+    return room.start +| room.end;
 }
 
 /// The room a field keeps for a bar across: none where it has one

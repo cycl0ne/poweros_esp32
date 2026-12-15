@@ -1560,10 +1560,11 @@ fn joinedOf(h: *_page.Held, item: *const paint.Item, before: bool, after: bool, 
 /// graphics.library 0.68's `RPTAG_TextContext`; since 1.57): the
 /// letters of its word in the texts of its run beside it, as the
 /// layout measured it - none where its face is not shaped so
-/// (`_runs.shapedAround`), or its bytes are not the block's.
+/// (`_runs.aroundRun`: in a page's own font, since 1.67, fullwidth
+/// punctuation where one part draws it and them), or its bytes are not
+/// the block's.
 fn aroundOf(h: *_page.Held, face: *const _page.Face, item: *const paint.Item) graphics.TextContext {
     if (item.around_before == 0 and item.around_after == 0) return .{};
-    if (!_runs.shapedAround(h.gb, face)) return .{};
     const ls = item.lines orelse return .{};
     const base = @intFromPtr(ls.text.ptr);
     const at = @intFromPtr(item.text.ptr);
@@ -1579,6 +1580,9 @@ fn aroundOf(h: *_page.Held, face: *const _page.Face, item: *const paint.Item) gr
         context.after = ls.text.ptr + end;
         context.after_len = item.around_after;
     }
+    const before = if (context.before_len != 0) context.before.?[0..context.before_len] else "";
+    const after = if (context.after_len != 0) context.after.?[0..context.after_len] else "";
+    if (_runs.aroundRun(h, face, before, item.text, after, true) == null) return .{};
     return context;
 }
 

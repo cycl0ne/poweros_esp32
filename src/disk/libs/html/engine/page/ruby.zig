@@ -52,7 +52,9 @@
 //! beside it of the ruby's size or less, at most half its font's size
 //! and half that text, and not over another column; for `spaces`
 //! (since 1.65) over the white space beside it and the blank half of a
-//! fullwidth bracket past it; for neither further than Blink's inset of
+//! fullwidth bracket past it - over kept tabs too since 1.67, as wide as
+//! they are where they stand, which the line's walk sets as it comes to
+//! the column (`line.zig`'s `Pen`) -; for neither further than Blink's inset of
 //! the base, and not at all for `space-between` (since 1.65; before,
 //! as far as that end's share of the room and the text beside it).
 //! Where the base is wider, the annotation takes the
@@ -97,9 +99,7 @@
 //! No forced break is left inside a column to cut it: a ruby's line
 //! feeds are suppressed, its `<br>`s made spaces.
 //!
-//! Not yet: `ruby-merge` (the plan's row 17 left it out), and an
-//! annotation of `ruby-overhang: spaces` hanging over a kept tab, whose
-//! width is where it stands on its line.
+//! Not yet: `ruby-merge` (the plan's row 17 left it out).
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -985,7 +985,8 @@ fn opportunitiesIn(text: []const u8, prev: *u32) u32 {
 /// opportunities' gaps put with its end (`spread` puts them in place).
 /// An annotation's width is in `least`; it breaks nothing and takes
 /// nothing, for the least width too. `measure` measures a piece of a
-/// text item as it is laid out: `width(item, start, end)`.
+/// text item as it is laid out: `width(item, start, end)`, and a tab
+/// where it stands: `tab(unit, x)`.
 ///
 /// What hangs, never for `space-between` nor over an empty base, each
 /// end no further than Blink's inset of the base - the room shared out
@@ -997,11 +998,17 @@ fn opportunitiesIn(text: []const u8, prev: *u32) u32 {
 /// spaces beside it (`roomBefore`, `roomAfter`) and the blank half of a
 /// fullwidth bracket or the quarter of a middle dot past them, at the
 /// start not over what the column before hung over; for `start` only at
-/// the end, as far as twice the inset.
-pub fn fit(text: []const u8, items: []Item, units: []line.Unit, least: []const i32, measure: anytype) void {
+/// the end, as far as twice the inset. Since 1.67 over kept tabs too,
+/// whose widths are where they stand: each column's measures go in
+/// `hangs`, its edges' units point at them (`Unit.hang_of`), and where
+/// a tab is in the white space beside it - or the column before hangs
+/// over one - the line's walk sets its edges as it comes to them
+/// (`hangBefore`, `hangAfter`).
+pub fn fit(m: Memory, text: []const u8, items: []Item, units: []line.Unit, least: []const i32, hangs: *List(Hang), measure: anytype) Error!void {
     // The last column's close, and how far it hangs past it over spaces.
     var last_close: usize = units.len;
     var last_hang: i32 = 0;
+    var last_measured = false;
     for (units, 0..) |u, i| {
         const column = items[u.item].box;
         if (items[u.item].kind != .open or !column.flags.ruby_column) continue;
@@ -1050,39 +1057,203 @@ pub fn fit(text: []const u8, items: []Item, units: []line.Unit, least: []const i
         const inset = shares(extra, n, .space_around).start;
         const size = column.style.font.size;
         const half = @divTrunc(seam.fromPx(widest_box.?.style.font.size), 2);
-        var hang_start: i32 = 0;
-        var hang_end: i32 = 0;
+        var h = Hang{ .box = column, .start = s.start, .end = s.end + s.gap * @as(i32, @intCast(n)), .size = size };
         // Over an empty base, and for `space-between`, nothing hangs.
         if (based and how != .space_between) switch (column.style.text.ruby_overhang) {
             .auto => {
                 const most_start = if (how == .start) 0 else @min(inset, half);
                 const most_end = if (how == .start) @min(extra, half) else @min(inset, half);
-                if (textBeside(items, units, i, -1, size)) |w| hang_start = @min(most_start, @divTrunc(w, 2));
-                if (textBeside(items, units, j, 1, size)) |w| hang_end = @min(most_end, @divTrunc(w, 2));
+                if (textBeside(items, units, i, -1, size)) |w| h.hang_start = @min(most_start, @divTrunc(w, 2));
+                if (textBeside(items, units, j, 1, size)) |w| h.hang_end = @min(most_end, @divTrunc(w, 2));
             },
             .spaces, .none => {
-                if (how != .start) {
-                    const before = roomBefore(text, items, units, i, size, measure);
-                    const past = if (last_close < i and columnBefore(items, units, i) == last_close) last_hang else 0;
-                    hang_start = @max(0, @min(@min(inset, before.room), before.walked - past));
-                }
-                hang_end = roomAfter(text, items, units, j, size, if (how == .start) @min(extra, 2 * inset) else inset, measure);
+                h.spaces = true;
+                h.most_start = if (how == .start) 0 else inset;
+                h.most_end = if (how == .start) @min(extra, 2 * inset) else inset;
+                const before_last = last_close < i and columnBefore(items, units, i) == last_close;
+                const past = if (before_last) last_hang else 0;
+                h.hang_start = hangBefore(text, items, units, i, h, 0, past, measure);
+                h.hang_end = roomAfter(text, items, units, j, size, h.most_end, measure);
+                h.measured_start = h.most_start > 0 and (tabBefore(text, items, units, i) or (before_last and last_measured));
+                h.measured_end = tabAfter(text, items, units, j, size);
             },
         };
         last_close = j;
-        last_hang = if (column.style.text.ruby_overhang == .auto) 0 else hang_end;
+        last_hang = if (column.style.text.ruby_overhang == .auto) 0 else h.hang_end;
+        last_measured = h.measured_end;
         const rtl = column.style.text.direction == .rtl;
         const start_side: usize = if (rtl) right else left;
         const end_side: usize = if (rtl) left else right;
-        column.padding[start_side] = s.start - hang_start;
-        column.padding[end_side] = s.end - hang_end + s.gap * @as(i32, @intCast(n));
+        column.padding[start_side] = h.start - h.hang_start;
+        column.padding[end_side] = h.end - h.hang_end;
         items[units[i].item].width = column.padding[start_side];
         items[units[j].item].width = column.padding[end_side];
         units[i].width = column.padding[start_side];
         units[i].least = units[i].width;
         units[j].width = column.padding[end_side];
         units[j].least = units[j].width;
+        if (h.spaces) {
+            const at: u32 = @intCast(hangs.len);
+            try hangs.append(m, h);
+            units[i].hang_of = at;
+            units[j].hang_of = at;
+        }
     }
+}
+
+/// A column of `ruby-overhang: spaces` whose annotation hangs (since
+/// 1.67): what its edges are set from as a line's walk comes to them,
+/// beside kept tabs, and how far it hangs past its end for the column
+/// after it.
+pub const Hang = struct {
+    box: *Box,
+    /// The room its base's `ruby-align` leaves at its start, and at its
+    /// end with its opportunities' gaps.
+    start: i32,
+    end: i32,
+    /// The ruby's font size: text larger stops what hangs.
+    size: f32,
+    /// It hangs as `spaces` has it, as far as these at its ends.
+    spaces: bool = false,
+    most_start: i32 = 0,
+    most_end: i32 = 0,
+    /// What hangs as `fit` found it, tabs taken as nothing.
+    hang_start: i32 = 0,
+    hang_end: i32 = 0,
+    /// A tab is in the white space before it, or the column before
+    /// hangs over one: its start is set as the walk comes to it.
+    measured_start: bool = false,
+    /// A tab is in the white space after it.
+    measured_end: bool = false,
+};
+
+/// How far the annotation of a column of `ruby-overhang: spaces`, as
+/// `h` holds it, whose start is unit `at`, hangs before it: over the
+/// white space before it (`roomBefore`), its tabs `tabs` wide, as far as
+/// `h.most_start`, and not over the `past` the column before hung over
+/// (Blink's `GetOverhang`).
+pub fn hangBefore(text: []const u8, items: []const Item, units: []const line.Unit, at: usize, h: Hang, tabs: i32, past: i32, measure: anytype) i32 {
+    if (h.most_start <= 0) return 0;
+    const before = roomBefore(text, items, units, at, h.size, measure);
+    const room = before.room +| tabs;
+    const walked = before.walked +| tabs;
+    return @max(0, @min(@min(h.most_start, room), walked - past));
+}
+
+/// How far the annotation of a column of `ruby-overhang: spaces`, as
+/// `h` holds it, whose close is unit `at`, hangs past its end, the
+/// column ending at `x` were it not to hang (Blink's
+/// `CommitPendingEndOverhang`): as `roomAfter`, but over each run of
+/// tabs as wide as they are measured from where the column would put
+/// them - Blink measures a run of tabs (its control item) before it
+/// pulls it back over it, from where the line stands before -, by
+/// `measure.tab(unit, x)`. Where unit `target` is a tab of the white
+/// space it hangs over, also where Blink measures it.
+pub fn hangAfter(text: []const u8, items: []const Item, units: []const line.Unit, at: usize, h: Hang, x: i32, target: u32, measure: anytype) struct { hang: i32, at: ?i32 = null } {
+    var hung: i32 = 0;
+    var rest = h.most_end;
+    var pos = x;
+    var k = at + 1;
+    while (k < units.len and rest > 0) {
+        const u = units[k];
+        const it = items[u.item];
+        switch (it.kind) {
+            .open, .close => if (it.box.flags.ruby_column) break,
+            .text => {
+                if (it.style.font.size > h.size) break;
+                if (u.tab != null) {
+                    // The run of tabs of one item, measured from `pos`.
+                    var run: i32 = 0;
+                    var g = k;
+                    while (g < units.len and units[g].tab != null and units[g].item == u.item) : (g += 1) {
+                        if (g == target) return .{ .hang = 0, .at = pos +| run };
+                        run +|= measure.tab(units[g], pos +| run);
+                    }
+                    const take = @min(rest, run);
+                    hung += take;
+                    rest -= take;
+                    pos +|= run - take;
+                    k = g;
+                    continue;
+                }
+                if (u.end == u.start) {
+                    k += 1;
+                    continue;
+                }
+                var sp = u.start;
+                while (sp < u.end) {
+                    var next: usize = sp;
+                    if (!isSpaceSeparator(utf8.next(text[0..u.end], &next))) break;
+                    sp = @intCast(next);
+                }
+                var room: i32 = if (sp == u.end) u.width else if (sp > u.start) measure.width(u.item, u.start, sp) else 0;
+                if (sp < u.end) {
+                    var next: usize = sp;
+                    const char = utf8.next(text[0..u.end], &next);
+                    const font = seam.fromPx(it.style.font.size);
+                    if (kerningClass(char) == .open and fullWidth(measure, u.item, sp, @intCast(next), font) and !kernsFirst(text, sp, char, it.style)) {
+                        room += @divTrunc(font, 2);
+                    } else if (kerningClass(char) == .middle) {
+                        room += @divTrunc(font, 4);
+                    }
+                }
+                const take = @min(rest, room);
+                hung += take;
+                if (sp < u.end) break;
+                rest -= take;
+                pos +|= u.width - take;
+            },
+            else => break,
+        }
+        k += 1;
+    }
+    return .{ .hang = hung };
+}
+
+/// Whether a tab is in the white space before the column whose start
+/// is unit `at`, as `roomBefore` walks back over it.
+fn tabBefore(text: []const u8, items: []const Item, units: []const line.Unit, at: usize) bool {
+    var first = true;
+    var k = at;
+    while (k > 0) {
+        k -= 1;
+        const u = units[k];
+        const it = items[u.item];
+        switch (it.kind) {
+            .open, .close => {
+                if (first and !it.box.flags.ruby_column) continue;
+                return false;
+            },
+            .text => {
+                if (u.tab != null) return true;
+                first = false;
+                if (u.end == u.start or !allSpaces(text[u.start..u.end])) return false;
+            },
+            else => return false,
+        }
+    }
+    return false;
+}
+
+/// Whether a tab is in the white space after the column whose close is
+/// unit `at`, as `hangAfter` walks on over it, of the ruby's `size` or
+/// less.
+fn tabAfter(text: []const u8, items: []const Item, units: []const line.Unit, at: usize, size: f32) bool {
+    var k = at + 1;
+    while (k < units.len) : (k += 1) {
+        const u = units[k];
+        const it = items[u.item];
+        switch (it.kind) {
+            .open, .close => if (it.box.flags.ruby_column) return false,
+            .text => {
+                if (it.style.font.size > size) return false;
+                if (u.tab != null) return true;
+                if (!allSpaces(text[u.start..u.end])) return false;
+            },
+            else => return false,
+        }
+    }
+    return false;
 }
 
 /// Whether the break before unit `at` is none for the least width of
@@ -1168,8 +1339,9 @@ fn textBeside(items: []const Item, units: []const line.Unit, at: usize, step: is
 /// it - of the ruby's size or less - and of the units of nothing else
 /// before that, up to an inline box's edge; where that ends in a
 /// fullwidth closing bracket that kerns with nothing after it, half the
-/// bracket's font size more, in a middle dot, a quarter. A tab stops it,
-/// as its width is where it stands.
+/// bracket's font size more, in a middle dot, a quarter. It walks on
+/// over a tab, which it counts as nothing: its width is where it stands,
+/// which the caller adds (`hangBefore`).
 fn roomBefore(text: []const u8, items: []const Item, units: []const line.Unit, at: usize, size: f32, measure: anytype) struct { room: i32 = 0, walked: i32 = 0 } {
     var room: i32 = 0;
     var walked: i32 = 0;
@@ -1185,7 +1357,11 @@ fn roomBefore(text: []const u8, items: []const Item, units: []const line.Unit, a
                 break;
             },
             .text => {
-                if (u.tab != null or u.end == u.start) break;
+                if (u.end == u.start) break;
+                if (u.tab != null) {
+                    first = false;
+                    continue;
+                }
                 if (first and it.style.font.size > size) break;
                 first = false;
                 walked += u.width;
@@ -1203,7 +1379,7 @@ fn roomBefore(text: []const u8, items: []const Item, units: []const line.Unit, a
                 const last = utf8.readLast(text[u.start..sp]);
                 const from = sp - @as(u32, @intCast(last.length));
                 const font = seam.fromPx(it.style.font.size);
-                if (kerningClass(last.char) == .close and fullWidth(measure, u.item, from, sp, font) and !kernsLast(text, sp, last.char)) {
+                if (kerningClass(last.char) == .close and fullWidth(measure, u.item, from, sp, font) and !kernsLast(text, sp, last.char, it.style)) {
                     room += @divTrunc(font, 2);
                 } else if (kerningClass(last.char) == .middle) {
                     room += @divTrunc(font, 4);
@@ -1219,7 +1395,7 @@ fn roomBefore(text: []const u8, items: []const Item, units: []const line.Unit, a
 /// The close of the column before the one whose start is unit `at`,
 /// where only text and the edges of inline boxes are between them (Blink's
 /// `FindPreviousRubyIndex`); else `units.len`.
-fn columnBefore(items: []const Item, units: []const line.Unit, at: usize) usize {
+pub fn columnBefore(items: []const Item, units: []const line.Unit, at: usize) usize {
     var k = at;
     while (k > 0) {
         k -= 1;
@@ -1265,7 +1441,7 @@ fn roomAfter(text: []const u8, items: []const Item, units: []const line.Unit, at
                     var next: usize = sp;
                     const char = utf8.next(text[0..u.end], &next);
                     const font = seam.fromPx(it.style.font.size);
-                    if (kerningClass(char) == .open and fullWidth(measure, u.item, sp, @intCast(next), font) and !kernsFirst(text, sp, char)) {
+                    if (kerningClass(char) == .open and fullWidth(measure, u.item, sp, @intCast(next), font) and !kernsFirst(text, sp, char, it.style)) {
                         room += @divTrunc(font, 2);
                     } else if (kerningClass(char) == .middle) {
                         room += @divTrunc(font, 4);
@@ -1280,6 +1456,15 @@ fn roomAfter(text: []const u8, items: []const Item, units: []const line.Unit, at
         }
     }
     return hung;
+}
+
+/// Whether `text` is all white space an annotation may hang over.
+pub fn allSpaces(text: []const u8) bool {
+    var at: usize = 0;
+    while (at < text.len) {
+        if (!isSpaceSeparator(utf8.next(text, &at))) return false;
+    }
+    return true;
 }
 
 /// White space an annotation may hang over (Unicode's Zs, Blink's
@@ -1312,8 +1497,11 @@ fn kerningClass(c: u32) Kerning {
 }
 
 /// Whether the closing `char` ending at `end` kerns with what follows
-/// it, which takes its blank half (Blink's `ShouldKernLast`).
-fn kernsLast(text: []const u8, end: u32, char: u32) bool {
+/// it, which takes its blank half (Blink's `ShouldKernLast`): never in
+/// `style` of `text-spacing-trim: space-all` (Blink's
+/// `CanTrimHanKerningClose`, since 1.67).
+fn kernsLast(text: []const u8, end: u32, char: u32, style: *const css.Style) bool {
+    if (style.text.text_spacing_trim == .space_all) return false;
     if (kerningClass(char) != .close or end >= text.len) return false;
     var at: usize = end;
     return switch (kerningClass(utf8.next(text, &at))) {
@@ -1323,8 +1511,10 @@ fn kernsLast(text: []const u8, end: u32, char: u32) bool {
 }
 
 /// Whether the opening `char` at `start` kerns with what goes before
-/// it (Blink's `ShouldKern`).
-fn kernsFirst(text: []const u8, start: u32, char: u32) bool {
+/// it (Blink's `ShouldKern`): never in `style` of `text-spacing-trim:
+/// space-all` (Blink's `CanTrimHanKerningOpen`, since 1.67).
+fn kernsFirst(text: []const u8, start: u32, char: u32, style: *const css.Style) bool {
+    if (style.text.text_spacing_trim == .space_all) return false;
     if (kerningClass(char) != .open or start == 0) return false;
     return switch (kerningClass(utf8.readLast(text[0..start]).char)) {
         .open, .middle, .close, .open_narrow => true,

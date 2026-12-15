@@ -18,8 +18,14 @@
 //! **The language** is `font-language-override`'s, an OpenType tag,
 //! given to diskfont as the BCP 47 code truetypeshaping.library reads as
 //! that tag; a tag it reads no code as cannot be given, and the text is
-//! shaped in its script's default language. The element's own language
-//! is not yet given (a font group is one for every language).
+//! shaped in its script's default language. Where none is set, since
+//! 1.67, the script of the element's language (`css.Font.script`,
+//! css.library 1.38) - `ja`, `ko`, `zh-Hans` or `zh-Hant` -, as Chrome
+//! shapes text in its locale: a CJK font's `locl` forms are drawn - a
+//! fullwidth colon on the left of its square in simplified Chinese, in
+//! its middle in Japanese; a full stop and a comma in the middle in
+//! traditional Chinese. Other languages are shaped in their script's
+//! default, as before.
 //!
 //! **The palette** is `font-palette`'s: `light` and `dark` the palettes
 //! the font marks so; a `@font-palette-values` rule's base palette and
@@ -129,8 +135,9 @@ pub const Look = struct {
 /// The look of `font` in the face of `family` (the name the page's list
 /// gives it; null for a generic family), whose own features and axes - a
 /// page's face's `font-feature-settings` and `font-variation-settings` -
-/// are `own` and `own_axes`.
-pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSetting, own_axes: []const css.AxisSetting) Look {
+/// are `own` and `own_axes`; `script` the script of its element's
+/// language (`css.Font.script` where css.library has it, else none).
+pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSetting, own_axes: []const css.AxisSetting, script: css.FontScript) Look {
     var look: Look = .{};
     var list: Builder = .{};
     for (own) |f| list.add(tagOf(f.tag), f.value);
@@ -139,7 +146,13 @@ pub fn of(font: *const css.Font, family: ?[]const u8, own: []const css.FeatureSe
         for (features[0..font.feature_count]) |f| list.add(tagOf(f.tag), f.value);
     }
     look.feature_count = list.into(&look.features);
-    if (font.language_override) |tag| look.has_language = codeOf(mem.span(tag), &look.language);
+    if (font.language_override) |tag| {
+        look.has_language = codeOf(mem.span(tag), &look.language);
+    } else if (scriptCode(script)) |code| {
+        // The element's language, its script's code (since 1.67).
+        @memcpy(look.language[0..code.len], code);
+        look.has_language = true;
+    }
     paletteOf(font.palette, family, &look);
     if (font.optical_sizing == .auto) look.addAxis(t("opsz"), font.size);
     switch (font.style.kind) {
@@ -254,6 +267,19 @@ fn variants(font: *const css.Font, list: *Builder) void {
     if (e.ruby) list.add(t("ruby"), 1);
 }
 
+/// The BCP 47 code a text in a language of `script` is shaped in
+/// (since 1.67), as Chrome gives its locale to HarfBuzz: null for none,
+/// or a script a later css.library adds.
+pub fn scriptCode(script: css.FontScript) ?[]const u8 {
+    return switch (script) {
+        .ja => "ja",
+        .ko => "ko",
+        .zh_hans => "zh-Hans",
+        .zh_hant => "zh-Hant",
+        else => null,
+    };
+}
+
 /// The BCP 47 code truetypeshaping.library reads as the OpenType
 /// language tag `tag` (1 to 4 letters, spaces after them), into `into`;
 /// false where it reads none so.
@@ -323,7 +349,7 @@ test "a font group's look: features in CSS's order, the property's last; a langu
     font.language_override = "TRK";
     font.variant_caps = .small_caps;
     const own = [_]css.FeatureSetting{.{ .tag = "tnum".*, .value = 0 }};
-    const look = of(&font, "Test", &own, &.{});
+    const look = of(&font, "Test", &own, &.{}, .none);
     font.variant_caps = .normal;
     const F = truetypeshaping.Feature;
     try testing.expectEqualSlices(F, &.{
@@ -345,16 +371,16 @@ test "a font group's look: features in CSS's order, the property's last; a langu
     const rule_families = [_][*:0]const u8{"Test"};
     const replaced = [_]css.PaletteColour{.{ .index = 2, .colour = .{ .argb = 0x80FF0000 } }};
     font.palette = .{ .kind = .custom, .base_kind = .index, .base = 1, .family_count = 1, .families = &rule_families, .colour_count = 1, .colours = &replaced };
-    const painted = of(&font, "test", &.{}, &.{});
+    const painted = of(&font, "test", &.{}, &.{}, .none);
     try testing.expectEqual(@as(u32, 1), painted.palette);
     try testing.expectEqualSlices(truetype.PaletteColour, &.{.{ .index = 2, .rgba = 0xFF000080 }}, painted.colours[0..painted.colour_count]);
     // Another family paints in its first palette.
-    const other = of(&font, "Other", &.{}, &.{});
+    const other = of(&font, "Other", &.{}, &.{}, .none);
     try testing.expectEqual(@as(u32, 0), other.palette);
     try testing.expectEqual(@as(u32, 0), other.colour_count);
     try testing.expect(other.key() != painted.key());
     font.palette = .{ .kind = .dark };
-    try testing.expectEqual(truetype.PALETTE_DARK, of(&font, null, &.{}, &.{}).palette);
+    try testing.expectEqual(truetype.PALETTE_DARK, of(&font, null, &.{}, &.{}, .none).palette);
 }
 
 test "a font group's axes: the optical size at its size, the slant, a face's own settings, then the property's, the later winning" {
@@ -364,7 +390,7 @@ test "a font group's axes: the optical size at its size, the slant, a face's own
     font.variations = &property;
     font.variation_count = property.len;
     const own = [_]css.AxisSetting{ .{ .tag = "wght".*, .value = 300 }, .{ .tag = "wdth".*, .value = 80 } };
-    const look = of(&font, "Test", &.{}, &own);
+    const look = of(&font, "Test", &.{}, &own, .none);
     try testing.expectEqualSlices(truetype.AxisValue, &.{
         .{ .tag = t("opsz"), .value = 24 },
         .{ .tag = t("slnt"), .value = -10 },
@@ -378,12 +404,39 @@ test "a font group's axes: the optical size at its size, the slant, a face's own
     try testing.expectEqual(diskfont.DFA_Axes, written[0].tag);
     try testing.expectEqual(@as(usize, 5), written[1].data);
     font.style = .{ .kind = .italic };
-    try testing.expectEqual(truetype.AxisValue{ .tag = t("ital"), .value = 1 }, of(&font, null, &.{}, &.{}).axes[1]);
+    try testing.expectEqual(truetype.AxisValue{ .tag = t("ital"), .value = 1 }, of(&font, null, &.{}, &.{}, .none).axes[1]);
     // Upright, without optical sizing, and nothing set, there is
     // nothing to ask.
     font.style = .{};
     font.optical_sizing = .none;
     font.variation_count = 0;
     font.variations = null;
-    try testing.expect(of(&font, null, &.{}, &.{}).plain());
+    try testing.expect(of(&font, null, &.{}, &.{}, .none).plain());
+}
+
+test "a font group's language from its element's script where no font-language-override is set (1.67), the override's first, as keys apart" {
+    const families = [_]css.Family{.{ .name = "Noto Sans CJK JP" }};
+    // Without optical sizing's axis, the language is all there is.
+    var font = css.Font{ .families = &families, .family_count = 1, .optical_sizing = .none };
+    const hans = of(&font, null, &.{}, &.{}, .zh_hans);
+    try testing.expect(hans.has_language);
+    try testing.expectEqualStrings("zh-Hans", mem.sliceTo(&hans.language, 0));
+    try testing.expectEqual(truetypeshaping.languageTag("ZHS "), truetypeshaping.languageOf(mem.sliceTo(&hans.language, 0)));
+    const hant = of(&font, null, &.{}, &.{}, .zh_hant);
+    try testing.expectEqual(truetypeshaping.languageTag("ZHT "), truetypeshaping.languageOf(mem.sliceTo(&hant.language, 0)));
+    const ja = of(&font, null, &.{}, &.{}, .ja);
+    try testing.expectEqualStrings("ja", mem.sliceTo(&ja.language, 0));
+    try testing.expectEqualStrings("ko", mem.sliceTo(&of(&font, null, &.{}, &.{}, .ko).language, 0));
+    // Each language a face of its own.
+    try testing.expect(hans.key() != hant.key() and hans.key() != ja.key() and !hans.plain());
+    var tags: [Look.most_tags]utility.TagItem = undefined;
+    const written = hans.tags(&tags);
+    try testing.expectEqual(@as(usize, 1), written.len);
+    try testing.expectEqual(diskfont.DFA_Language, written[0].tag);
+    // No script, or one a later css.library adds: none.
+    try testing.expect(of(&font, null, &.{}, &.{}, .none).plain());
+    try testing.expect(of(&font, null, &.{}, &.{}, @enumFromInt(200)).plain());
+    // The override wins.
+    font.language_override = "JAN";
+    try testing.expectEqualStrings("ja", mem.sliceTo(&of(&font, null, &.{}, &.{}, .zh_hans).language, 0));
 }

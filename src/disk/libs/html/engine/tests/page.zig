@@ -3469,7 +3469,7 @@ test "scroll bars (1.49) as Chrome draws its own: an arrow button at each end, 1
     try testing.expectEqual(@as(i32, 0), px(page.nodeScroll(byId(&laid, "r")).?.thumb_h_at - page.nodeScroll(byId(&laid, "r")).?.track_h_at));
 }
 
-test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome has them; under pre-wrap they hang past its end, drawn, not counted; collapsible ones gone" {
+test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome has them; under pre-wrap they hang past its end, drawn, not counted - on a last line only as far as they overflow (1.67); collapsible ones gone" {
     var laid: Laid = undefined;
     try laid.init(
         \\<!DOCTYPE html><style>body { margin: 0 } div { width: 40px }</style>
@@ -3485,8 +3485,9 @@ test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome 
     try testing.expectEqualStrings("abc   ", textOf(pre, 0));
     try testing.expectEqual(@as(i32, 48), px(pre.fragments[0].width));
     try testing.expectEqual(@as(i32, 48), px(laid.page.nodeScroll(byId(&laid, "p")).?.width));
-    // At its right: the letters against it, the spaces past it, the
-    // span's background round both.
+    // At its right, the line's last: the letters and the spaces that fit
+    // put there, the spaces' overflow hanging past it (Chrome 159's
+    // conditional hang, 1.67), the span's background round both.
     const right_ = linesOf(&laid, 1);
     var hanging: ?box_mod.Fragment = null;
     var letters: ?box_mod.Fragment = null;
@@ -3496,22 +3497,20 @@ test "spaces at a line's end (1.49): under pre they overflow with it, as Chrome 
         if (f.kind == .text and f.hangs) hanging = f;
         if (f.kind == .text and !f.hangs) letters = f;
     }
-    try testing.expectEqual(@as(i32, 16), px(letters.?.x));
-    try testing.expectEqual(@as(i32, 40), px(hanging.?.x));
+    try testing.expectEqual(@as(i32, 0), px(letters.?.x));
+    try testing.expectEqual(@as(i32, 24), px(hanging.?.x));
     try testing.expectEqual(@as(i32, 24), px(hanging.?.width));
-    try testing.expectEqual(@as(i32, 16), px(span.?.x));
+    try testing.expectEqual(@as(i32, 0), px(span.?.x));
     try testing.expectEqual(@as(i32, 48), px(span.?.width));
     // Right to left they hang past its left (L1 puts them at the
     // paragraph's level): wpt's eol-spaces-bidi-002, whose text has
     // levels; these tests' has none.
-    // Justified: the space between its words takes the room, those that
-    // hang none.
+    // Justified, its last line: the spaces at its end fill it, 16 of
+    // them hanging past it - no room left to widen, as in Chrome 159.
     const justified = linesOf(&laid, 2);
     for (justified.fragments) |f| {
-        if (f.hangs) {
-            try testing.expectEqual(@as(i32, 0), f.word_spacing);
-            try testing.expectEqual(@as(i32, 40), px(f.x));
-        } else try testing.expectEqual(@as(i32, 8), px(f.word_spacing));
+        try testing.expectEqual(@as(i32, 0), f.word_spacing);
+        if (f.hangs) try testing.expectEqual(@as(i32, 32), px(f.x));
     }
     // Collapsible: none left.
     const normal = linesOf(&laid, 3);

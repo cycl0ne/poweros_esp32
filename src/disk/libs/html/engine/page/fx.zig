@@ -854,10 +854,18 @@ pub const Widget = struct {
     /// unstyled: a progress bar's gray track and green value, a range's
     /// thumb alone.
     plain: bool = false,
+    /// Its element's effective zoom (since 1.67), where Chrome draws by
+    /// it: a select's arrow, a colour's swatch.
+    zoom: f32 = 1,
 
     pub const Kind = enum { checkbox, radio, range, meter, progress, colour, arrow, disclosure };
     pub const Column = enum(u8) { across, leftward, rightward };
 };
+
+/// `w`'s zoom, 1 where it is none.
+fn zoomIn(w: Widget) f32 {
+    return if (w.zoom > 0 and std.math.isFinite(w.zoom)) w.zoom else 1;
+}
 
 /// A rectangle along a field's track and across it (`Widget.column`):
 /// `a` along, `c` across, as the page has it.
@@ -1840,15 +1848,19 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
         },
         .colour => {
             // The swatch: the colour framed, 4 pixels in from the top and
-            // the bottom, 2 from the sides.
-            const sw = w.width - 4;
-            const sh = w.height - 8;
-            if (sw <= 2 or sh <= 2) return;
+            // the bottom, 2 from the sides, its frame a pixel wide - each
+            // times the zoom, as CSS zooms Chrome's sheet's, the frame to
+            // a whole pixel down, one at least (since 1.67).
+            const z = zoomIn(w);
+            const line = @max(@floor(z), 1);
+            const sw = w.width - 4 * z;
+            const sh = w.height - 8 * z;
+            if (sw <= 2 * line or sh <= 2 * line) return;
             vb.ClearPath(path);
-            vb.AddRect(path, &.{ .x = x + 2, .y = y + 4, .width = sw, .height = sh }, 0, 0);
+            vb.AddRect(path, &.{ .x = x + 2 * z, .y = y + 4 * z, .width = sw, .height = sh }, 0, 0);
             fill(vb, canvas, path, w.frame);
             vb.ClearPath(path);
-            vb.AddRect(path, &.{ .x = x + 3, .y = y + 5, .width = sw - 2, .height = sh - 2 }, 0, 0);
+            vb.AddRect(path, &.{ .x = x + 2 * z + line, .y = y + 4 * z + line, .width = sw - 2 * line, .height = sh - 2 * line }, 0, 0);
             fill(vb, canvas, path, w.accent);
         },
         .arrow => {
@@ -1857,19 +1869,24 @@ pub fn drawWidget(vb: anytype, canvas: *vector.Canvas, path: *vector.Path, w: Wi
             // 8 pixels across and 4 down, stroked 2 wide, pointing down -
             // in a column to the side its blocks go to -, its point in
             // the middle of the room at its end, about the middle of the
-            // select down to a whole pixel.
+            // select down to a whole pixel. At a zoom past 1 (since 1.67)
+            // as many times larger, to whole pixels down, still 2 wide
+            // (Blink's `SetupMenuListArrow`).
             const cx = @floor(x + w.width / 2);
             const cy = @floor(y + w.height / 2);
+            const long = @floor(8 * @max(zoomIn(w), 1));
+            const half = @floor(long / 2) / 2;
+            const side = long / 2;
             vb.ClearPath(path);
             if (w.column != .across) {
                 const d: f32 = if (w.column == .leftward) -1 else 1;
-                vb.MoveTo(path, cx - d * 2, cy - 4);
-                vb.LineTo(path, cx + d * 2, cy);
-                vb.LineTo(path, cx - d * 2, cy + 4);
+                vb.MoveTo(path, cx - d * half, cy - side);
+                vb.LineTo(path, cx + d * half, cy);
+                vb.LineTo(path, cx - d * half, cy + side);
             } else {
-                vb.MoveTo(path, cx - 4, cy - 2);
-                vb.LineTo(path, cx, cy + 2);
-                vb.LineTo(path, cx + 4, cy - 2);
+                vb.MoveTo(path, cx - side, cy - half);
+                vb.LineTo(path, cx, cy + half);
+                vb.LineTo(path, cx + side, cy - half);
             }
             _ = vb.StrokePath(canvas, path, null, &.{ .colour = colourOf(w.accent) }, &.{ .width = 2, .join = vector.JOIN_MITER, .cap = vector.CAP_BUTT });
         },

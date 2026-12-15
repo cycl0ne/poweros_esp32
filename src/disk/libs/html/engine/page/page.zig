@@ -168,6 +168,15 @@ pub const Page = struct {
     /// the others where the page held MathML, else added when it first
     /// does (`style`).
     mathml_sheet: bool = false,
+    /// The sheet of the user's settings of captions among `sheets`
+    /// (`cues.captionSheet`): for a page with media, an empty one where
+    /// it has none (since 1.67).
+    caption_sheet: ?*css.Sheet = null,
+    /// The user's settings of captions read again (`prefsChanged`, since
+    /// 1.67), put in the page's sheets as it is next styled; and whether
+    /// there are such.
+    captions_asked: ?caption_prefs.Settings = null,
+    captions_changed: bool = false,
     /// Its shadow trees by their roots, numbered from 1 in
     /// shadow-including tree order as their sheets were read: what each
     /// host is styled with (`walk.Describer.trees`).
@@ -480,9 +489,14 @@ pub const Page = struct {
             }
         }
         if (page.options.user_sheet) |user| try page.addSheet(user, .user, null, null, 0);
-        if (page.options.captions) |*settings| {
+        // The user's settings of captions; a page with media has their
+        // sheet, empty where there are none, for new ones to go in
+        // (`prefsChanged`, 1.67).
+        if (page.options.captions != null or page.options.media != null) {
             var caption_sheet: [cues_mod.caption_sheet_most]u8 = undefined;
-            try page.addSheet(cues_mod.captionSheet(settings, &caption_sheet), .user, null, null, 0);
+            const rules = if (page.options.captions) |*settings| cues_mod.captionSheet(settings, &caption_sheet) else "";
+            try page.addSheet(rules, .user, null, null, 0);
+            page.caption_sheet = page.sheets.items()[page.sheets.len - 1];
         }
         var at = top.first;
         while (at) |n| : (at = tree.nextInTree(n, top)) {
@@ -527,6 +541,45 @@ pub const Page = struct {
             s.vtable.disposeCascade(s.context, c);
             page.cascade = null;
         }
+    }
+
+    /// The user's settings of captions read again (`PagePrefsChanged`,
+    /// since 1.67): where they are not those the page has - or was last
+    /// given -, kept for the next time it is styled (`style`), which
+    /// puts them over its cues; `layOutAsked` styles it then, as
+    /// Chrome 159 restyles its captions when its settings change. False
+    /// where they are the same, or the page has no media - no sheet of
+    /// them (`caption_sheet`).
+    pub fn prefsChanged(page: *Page, captions: ?caption_prefs.Settings) bool {
+        if (page.caption_sheet == null) return false;
+        const now = if (page.captions_changed) page.captions_asked else page.options.captions;
+        if (std.meta.eql(now, captions)) return false;
+        page.captions_asked = captions;
+        page.captions_changed = true;
+        return true;
+    }
+
+    /// The settings `prefsChanged` kept put in the page's sheets in
+    /// place of the old ones', as the page is styled: the cascade made
+    /// again with them (as `addMathmlSheet`), the cue windows' colour
+    /// (`cues.windowOf`) theirs.
+    fn takeCaptions(page: *Page) Error!void {
+        const old = page.caption_sheet orelse return;
+        const at = mem.indexOfScalar(*css.Sheet, page.sheets.items(), old) orelse return;
+        const captions = page.captions_asked;
+        var room: [cues_mod.caption_sheet_most]u8 = undefined;
+        const rules = if (captions) |*settings| cues_mod.captionSheet(settings, &room) else "";
+        const s = page.options.styler;
+        const sheet = s.vtable.parseSheet(s.context, rules, .user, null, null, 0) orelse return error.OutOfMemory;
+        if (page.cascade) |c| {
+            s.vtable.disposeCascade(s.context, c);
+            page.cascade = null;
+        }
+        page.sheets.items()[at] = sheet;
+        s.vtable.disposeSheet(s.context, old);
+        page.caption_sheet = sheet;
+        page.options.captions = captions;
+        page.captions_changed = false;
     }
 
     /// A `<link rel="stylesheet">`'s sheet, through the fetch hook; one
@@ -587,6 +640,8 @@ pub const Page = struct {
         page.results.deinit();
         // MathML met for the first time: its sheet added (1.53).
         if (!page.mathml_sheet and holdsMathml(page.document.node)) try page.addMathmlSheet();
+        // The user's settings of captions read again (1.67).
+        if (page.captions_changed) try page.takeCaptions();
         // The styles of the last walk kept where a state changed the
         // page: what its elements' transitions start from.
         const keep = page.keep_styles and page.cascade != null and s.vtable.restart != null and page.styled_once;
@@ -664,6 +719,8 @@ pub const Page = struct {
     /// that size already and only parts skipped came near the view since
     /// (`stale`), its boxes laid out again as they are, not styled.
     pub fn layOutAsked(page: *Page, width: u32, height: u32) Error!void {
+        // The user's settings of captions changed (1.67): styled again.
+        if (page.captions_changed) return page.layOutAs(width, height, true);
         const same = if (page.viewport) |v| v[0] == width and v[1] == height else false;
         // Only timelines moved by a scroll: what they animate styled
         // again, painted again where only what is drawn changed.
@@ -3644,7 +3701,11 @@ const Hitter = struct {
         while (at < f.end) {
             var next = at + 1;
             while (next < f.end and ls.text[next] & 0xC0 == 0x80) next += 1;
-            const w = fonts.lengthIn(face.font, ls.text[f.start..next], spacing, column, rtl);
+            var w = fonts.lengthIn(face.font, ls.text[f.start..next], spacing, column, rtl);
+            // The last character's all the fragment is wider than its
+            // text: a justified line's room after it (since 1.67), which
+            // Blink adds to its advance.
+            if (next == f.end and length > w) w = length;
             if (along < w) return if (along - before < w - along) at else next;
             before = w;
             at = next;

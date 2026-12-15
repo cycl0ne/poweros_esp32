@@ -109,10 +109,12 @@ The settings are on eleven pages, under tabs:
   its lines and the colour behind the whole caption, each with its
   opacity. A colour is typed as `#RRGGBB` or picked on the colour
   wheel; left empty it is the page's own, and an opacity counts only
-  with its colour. A line under them shows the colours over a film's
-  grey. The page writes `captions.prefs`; pages opened from then on
-  show it. MultiView's list of a film's captions opens this page
-  (`PAGE=CAPTIONS`).
+  with its colour. A line under them shows the sentence as a caption
+  would be: over a film's grey, in the colours, the font family and
+  with the edge's shadows. The page writes `captions.prefs`; pages
+  opened from then on show it, and a page MultiView shows changes its
+  captions at once as Use or Save is pressed. MultiView's list of a
+  film's captions opens this page (`PAGE=CAPTIONS`).
 
 The colour wheel opens in a window of its own over the editor: the wheel,
 its brightness beside it, the colour shown on a button and typed in a

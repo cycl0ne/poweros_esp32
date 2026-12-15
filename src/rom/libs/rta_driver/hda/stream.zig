@@ -19,8 +19,10 @@
 //! **Each entry ends its own transfer**, which is what the interrupt is
 //! for: the controller raises it at the end of every buffer, so the task
 //! playing through the sink is woken once a buffer and fills the one just
-//! played. Nothing counts positions and nothing reads the controller's
-//! position registers - the interrupts are the count.
+//! played. The interrupts are counted, and the count is held to the
+//! controller's position in the ring as each buffer is taken
+//! (`position.zig`): two ends that come before the interrupt is served
+//! raise it once.
 //!
 //! **A stream has two numbers.** Which descriptor of the controller it
 //! is, which is also its bit in the interrupt registers, and the tag it
@@ -215,6 +217,13 @@ pub fn down(s: *Stream) void {
     regs.write8(at, regs.sdsts, regs.sdsts_bcis | regs.sdsts_fifoe | regs.sdsts_dese);
     regs.write32(at, regs.sdbdplbase, 0);
     regs.write32(at, regs.sdbdpubase, 0);
+}
+
+/// The bytes of the stream's FIFO, as the controller says once the
+/// stream has its shape (its FIFO size register, and one): how far the
+/// link position may lag what the controller has fetched.
+pub fn fifo(s: *Stream) u32 {
+    return @as(u32, regs.read16(s.at(), regs.sdfifod)) + 1;
 }
 
 /// What a stream raised, as an interrupt sees it.

@@ -3116,6 +3116,7 @@ pub const Painter = struct {
         const h = snapped(own.y + own.height) - y0;
         const list = box.field == .list;
         if (!list and (w < 5 * u or h < 5 * u)) return p.rect(box, x0, y0, w, h, ground);
+        if (box.zoom != 1) return p.zoomedButton(box, st, own, ground, frame, list);
         if (w >= 6 * u and h >= 6 * u) return p.cornered(box, x0, y0, w, h, ground, frame, if (list) &list_corner else &button_corner);
         var r = p.roundOf(box, st, own, all_sides, true) orelse return;
         const grounds = [4]u32{ ground, ground, ground, ground };
@@ -3132,6 +3133,36 @@ pub const Painter = struct {
         r.outer = r.outer.fitted();
         try p.roundFill(box, r, insetRound(r.outer, 0.5, 2), null, grounds, @splat(.solid));
         try p.roundFill(box, r, r.outer, insetRound(r.outer, 1, 1.5), frames, @splat(.solid));
+    }
+
+    /// A button's, a colour's or a list's frame at a zoom (since 1.67):
+    /// a button's and a colour's as Chrome 159 zooms `PaintButton` - its
+    /// line the zoom wide and its rectangle half the line in, twice the
+    /// zoom round, each to a whole pixel down and at least one, filled
+    /// and stroked smoothed; a list's as CSS zooms its sheet's border,
+    /// as wide as its border and twice the zoom round.
+    fn zoomedButton(p: *Painter, box: *const Box, st: *const css.Style, own: Area, ground: u32, frame: u32, list: bool) Error!void {
+        const z: f32 = box.zoom;
+        var r = p.roundOf(box, st, own, all_sides, true) orelse return;
+        const grounds = [4]u32{ ground, ground, ground, ground };
+        const frames = [4]u32{ frame, frame, frame, frame };
+        if (list) {
+            const width: f32 = @as(f32, @floatFromInt(box.border[top])) / seam.unit;
+            const radius = 2 * z;
+            r.outer.radii = @splat(.{ radius, radius });
+            r.outer = r.outer.fitted();
+            try p.roundFill(box, r, r.outer, null, grounds, @splat(.solid));
+            const inner = insetRound(r.outer, width, @max(radius - width, 0));
+            if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, frames, @splat(.solid));
+            return;
+        }
+        const stroke = @max(@floor(z), 1);
+        const radius = @max(@floor(2 * z), 1);
+        r.outer.radii = @splat(.{ radius + stroke / 2, radius + stroke / 2 });
+        r.outer = r.outer.fitted();
+        try p.roundFill(box, r, insetRound(r.outer, stroke / 2, radius), null, grounds, @splat(.solid));
+        const inner = insetRound(r.outer, stroke, @max(radius - stroke / 2, 0));
+        if (inner.width > 0 and inner.height > 0) try p.roundFill(box, r, r.outer, inner, frames, @splat(.solid));
     }
 
     /// A line of text's, a textarea's or a select's frame at a zoom
@@ -3217,10 +3248,10 @@ pub const Painter = struct {
     /// (`fields.arrowRoom`), in its text's colour: at the end of its
     /// column in a vertical writing mode (since 1.32).
     fn selectArrow(p: *Painter, box: *const Box, st: *const css.Style, x: i32, y: i32) Error!void {
-        const room = fields.arrow_room;
+        const room = fields.menuRoom(box.zoom).end;
         const inner_top = y + box.border[top] + box.padding[top];
         const inner_h = box.height - box.border[top] - box.padding[top] - box.border[bottom] - box.padding[bottom];
-        const arrow = fx_mod.Widget{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb };
+        const arrow = fx_mod.Widget{ .kind = .arrow, .x = 0, .y = 0, .width = 0, .height = 0, .accent = st.text.color.argb, .zoom = box.zoom };
         const f = box_mod.Frame.of(st.text.writing_mode);
         if (f.vertical()) {
             const inner_left = x + box.border[left] + box.padding[left];
@@ -3295,6 +3326,7 @@ pub const Painter = struct {
                 w.kind = .colour;
                 w.accent = fields.colourValue(p.forms, node);
                 w.frame = 0xFF777777;
+                w.zoom = box.zoom;
             },
             else => return,
         }
@@ -8873,11 +8905,9 @@ fn nativeLook(box: *const Box, st: *const css.Style) bool {
     };
     // At a zoom (since 1.62): its border zoomed as css.library zooms
     // one; a line of text, a textarea and a select's button drawn so
-    // (`Painter.zoomedFrame`), the others in CSS's look.
-    const width: i32 = if (box.zoom == 1) want.width * seam.unit else switch (box.field) {
-        .text, .textarea, .menu => zoomedBorder(want.width, box.zoom),
-        else => return false,
-    };
+    // (`Painter.zoomedFrame`), a button, a colour and a list too (since
+    // 1.67, `Painter.zoomedButton`).
+    const width: i32 = if (box.zoom == 1) want.width * seam.unit else zoomedBorder(want.width, box.zoom);
     const e = st.edges;
     for (0..4) |side| {
         if (e.border_style[side] != want.style) return false;

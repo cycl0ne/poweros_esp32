@@ -436,8 +436,32 @@ pub const LIBRARY_VERSION = 1;
 /// sizes too); ex, ch, cap and ic measured in the families of the
 /// element's script; the document's Content-Language taken as its
 /// language; the zoom read from css's `effective_zoom`.
-pub const LIBRARY_REVISION = 66;
-const BUILD_DATE = "14.12.2026";
+/// 67: `PagePrefsChanged`: the settings of captions read again for a page
+/// made with `HPA_Media`, its cues restyled at the next LayoutPage as
+/// Chrome restyles the captions it shows. Text shaped in its element's
+/// language (`DFA_Language` ja/ko/zh-Hans/zh-Hant where no
+/// font-language-override is set): Chrome's locl forms, faces kept apart
+/// by language; `text-spacing-trim` as Blink's HanKerning by the glyphs'
+/// ink in the language's forms, quotes fullwidth only in pairs, and the
+/// same down a column with `vhal`; fullwidth punctuation of a split web
+/// font shaped with the ideograph beside it. ruby-overhang: spaces hangs
+/// over kept tabs as Chrome does; a tab stop skipped nearer than half a
+/// '0' of the block's font (Blink's TabStopThresholdCh); justified lines
+/// widen before and after CJK ideographs and symbols as Chrome 159's
+/// text-justify: auto, the text cut there, hit and marked with the room
+/// after each character; trailing ideographic spaces hang as Blink hangs
+/// them, pre-wrap spaces on a last line or before a forced break only as
+/// far as they overflow, break-spaces breaks after each U+3000. SVG `use`
+/// content hit only where drawn, acute polygon corners hit. Buttons,
+/// colour fields and lists drawn native under zoom, a select's room and
+/// arrow and a colour's swatch zoomed; a colour field's baseline at its
+/// swatch's bottom, a button with no line's at its content box's bottom.
+/// A justified line's soft hyphen takes no part in widening it; the
+/// pieces a justified line of CJK text is cut into shaped with the text
+/// beside them, as the whole line was; the CJK characters it widens
+/// beside the ones Chrome 159 uses.
+pub const LIBRARY_REVISION = 67;
+const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++

@@ -779,6 +779,12 @@ pub const Svg = struct {
     /// (`Written.hit`, since 1.62).
     hit_bytes: List(u8) = .{},
     hit_targets: List(pictures_mod.SvgHit.Target) = .{},
+    /// The shapes written outside the groups drawn - in a `<defs>`, a
+    /// `<symbol>` -, which a use may draw: where their start tags are,
+    /// and how they are styled (`hitFile`, since 1.67).
+    referenced: List(Referenced) = .{},
+
+    const Referenced = struct { start: usize, tag_end: usize, style: *const css.Style };
 
     /// The most slices an svg is cut into: past it, all its graphics
     /// are drawn first, its foreignObjects after them.
@@ -970,6 +976,7 @@ pub const Svg = struct {
         s.styled.deinit(memory);
         s.hit_bytes.deinit(memory);
         s.hit_targets.deinit(memory);
+        s.referenced.deinit(memory);
         s.items.deinit(memory);
         s.records.deinit(memory);
         s.chain.deinit(memory);
@@ -1033,6 +1040,8 @@ pub const Svg = struct {
                 .taken = taken,
                 .foreign = if (frame.foreign) s.foreigns else none,
             });
+        } else if (targetKind(node) == .shape) {
+            try s.referenced.append(memory, .{ .start = start, .tag_end = s.out.bytes.len - 1, .style = style });
         }
         // A filter's primitives' colours are as their styles say.
         if (isFilterPart(node)) try s.styled.append(memory, .{ .node = node, .style = style });
@@ -1100,7 +1109,13 @@ pub const Svg = struct {
         defer filters.deinit(memory);
         var own: List(u8) = .{};
         defer own.deinit(memory);
+        // The shapes a use may draw, in order with the records.
+        const referenced = s.referenced.items();
+        var next_referenced: usize = 0;
         for (records[1..]) |*r| {
+            while (next_referenced < referenced.len and referenced[next_referenced].start < r.start) : (next_referenced += 1) {
+                try referencedInto(memory, bytes, whole, &from, referenced[next_referenced]);
+            }
             if (r.foreign != none) continue;
             own.clear();
             const kind = targetKind(r.node);
@@ -1111,6 +1126,7 @@ pub const Svg = struct {
             }
             try hitStyleInto(memory, bytes, whole, &from, r.start, r.tag_end, own.items());
         }
+        for (referenced[next_referenced..]) |one| try referencedInto(memory, bytes, whole, &from, one);
         const close_at = whole.len - (tree.nameOf(s.root).len + 3);
         try bytes.appendSlice(memory, whole[from..close_at]);
         try bytes.appendSlice(memory, filters.items());
@@ -1735,6 +1751,9 @@ pub fn hitAt(memory: Memory, pictures: *pictures_mod.Pictures, hit: *pictures_mo
     // picture, a pixel there being a quarter covered; the graphic whose
     // corner it is found by the pixels round it (since 1.64).
     if (found == 0) found = cornerAt(pictures, hit, width, height, x, y);
+    // Nor is the point of a sharper corner, an eighth covered at 45
+    // degrees (since 1.67).
+    if (found == 0) found = wedgeAt(pictures, hit, width, height, x, y);
     if (found == 0) return null;
     return hit.targets[found - 1];
 }
@@ -1779,6 +1798,58 @@ fn cornerAt(pictures: *pictures_mod.Pictures, hit: *pictures_mod.SvgHit, width: 
                 }.of;
                 if (has(down, n) and has(both, n) and !has(far_across, n) and !has(far_down, n)) found = n;
             }
+        }
+    }
+    return found;
+}
+
+/// The graphic whose corner of 45 degrees is at (`x`, `y`), in 64ths,
+/// the point found in neither of `hit`'s pictures; 0 for none. Its two
+/// edges go from the point one of the 8 ways round - left - and the next
+/// - down and left -: of the 8 pixels round the point's, those two
+/// found, as points on an edge are, and no other; of the 16 round them,
+/// those two steps along each edge and the one between, inside, and no
+/// other - as none is where the point is a step off an edge, beside
+/// another corner. The one drawn last of those found so. Chrome finds a
+/// graphic at every point of its edges (Skia's `SkPath::contains`), its
+/// corners too (since 1.67).
+fn wedgeAt(pictures: *pictures_mod.Pictures, hit: *pictures_mod.SvgHit, width: i32, height: i32, x: i32, y: i32) u32 {
+    const ways = [8][2]i32{ .{ 1, 0 }, .{ 1, 1 }, .{ 0, 1 }, .{ -1, 1 }, .{ -1, 0 }, .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 } };
+    const has = struct {
+        fn of(pair: [2]u32, one: u32) bool {
+            return pair[0] == one or pair[1] == one;
+        }
+    }.of;
+    var near: [8][2]u32 = undefined;
+    for (ways, &near) |w, *n| n.* = numbersAt(pictures, hit, width, height, x + 64 * w[0], y + 64 * w[1]);
+    var far: [16][2]u32 = undefined;
+    var far_at: [16][2]i32 = undefined;
+    var count: usize = 0;
+    var dy: i32 = -2;
+    while (dy <= 2) : (dy += 1) {
+        var dx: i32 = -2;
+        while (dx <= 2) : (dx += 1) {
+            if (@max(@abs(dx), @abs(dy)) != 2) continue;
+            far_at[count] = .{ dx, dy };
+            far[count] = numbersAt(pictures, hit, width, height, x + 64 * dx, y + 64 * dy);
+            count += 1;
+        }
+    }
+    var found: u32 = 0;
+    for (0..8) |k| {
+        const kb = (k + 1) % 8;
+        const a = ways[k];
+        const b = ways[kb];
+        candidates: for (near[k]) |n| {
+            if (n == 0 or n <= found) continue;
+            for (near, 0..) |pair, i| {
+                if (has(pair, n) != (i == k or i == kb)) continue :candidates;
+            }
+            for (far, far_at) |pair, d| {
+                const along = (d[0] == 2 * a[0] and d[1] == 2 * a[1]) or (d[0] == 2 * b[0] and d[1] == 2 * b[1]) or (d[0] == a[0] + b[0] and d[1] == a[1] + b[1]);
+                if (has(pair, n) != along) continue :candidates;
+            }
+            found = n;
         }
     }
     return found;
@@ -1976,6 +2047,25 @@ fn hitStyleInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *usiz
     try bytes.appendSlice(memory, own[1..]);
     try bytes.appendSlice(memory, "\"");
     from.* = tag_end;
+}
+
+/// A shape a use may draw (`Svg.referenced`) into the file the pointer
+/// finds the graphics in: drawn opaque where its fill and its stroke
+/// are found - a fill of `transparent` too -, nothing where they are
+/// not, so that the use that draws it is found where Chrome 159 finds
+/// it, by its shapes' geometry, not by what they show (since 1.67).
+fn referencedInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *usize, one: Svg.Referenced) Error!void {
+    if (one.start < from.*) return;
+    const parts = hitParts(one.style, .shape);
+    const own = if (parts.fill and parts.stroke)
+        ";fill:#000!important;stroke:#000!important"
+    else if (parts.fill)
+        ";fill:#000!important;stroke:none!important"
+    else if (parts.stroke)
+        ";fill:none!important;stroke:#000!important"
+    else
+        ";fill:none!important;stroke:none!important";
+    try hitStyleInto(memory, bytes, whole, from, one.start, one.tag_end, own);
 }
 
 /// The properties of what is painted alone, the shapes as they are

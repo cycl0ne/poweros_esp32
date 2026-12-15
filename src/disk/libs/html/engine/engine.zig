@@ -85,6 +85,7 @@ test {
     _ = @import("page/emphasis.zig");
     _ = @import("page/langfont.zig");
     _ = @import("page/trim.zig");
+    _ = @import("page/justify.zig");
     _ = @import("page/controls.zig");
     _ = @import("page/media.zig");
     _ = @import("tests/math_font.zig");
@@ -136,6 +137,11 @@ test {
     _ = @import("tests/rt_em.zig");
     _ = @import("tests/ruby_overhang.zig");
     _ = @import("tests/ruby_rb.zig");
+    _ = @import("tests/ruby_tabs.zig");
+    _ = @import("tests/justify_cjk.zig");
+    _ = @import("tests/justify_hyphen.zig");
+    _ = @import("tests/zoomed_controls.zig");
     _ = @import("tests/raster_scale.zig");
+    _ = @import("tests/prefs_changed.zig");
     _ = @import("tests/page.zig");
 }

@@ -173,8 +173,8 @@ const Pen = graphics.Pen;
 pub const Library = gadgets.ClassLibrary(.{
     .name = "svg.datatype",
     .version = 1,
-    .revision = 21,
-    .date = "14.12.2026",
+    .revision = 22,
+    .date = "15.12.2026",
     .super = pic.PICTUREDTCLASS,
     .opens = &.{ pic.PICTURE_LIBRARY, vector.VECTORNAME, compression.COMPRESSIONNAME, sdk.numeral.NUMERALNAME },
     .Instance = Data,
@@ -381,7 +381,22 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     dataOf(cl, o).* = .{ .natural_width = fixed(n.width), .natural_height = fixed(n.height), .natural_ratio = fixed(n.ratio) };
     const box = viewportOf(&doc, wanted);
     const intrinsic = if (box) |b| draw.intrinsicIn(&doc, b[0], b[1]) else draw.intrinsic(&doc);
-    const full = if (box != null) draw.fullSize(intrinsic) else draw.wantedSize(intrinsic, wanted.width, wanted.height);
+    var full = if (box != null) draw.fullSize(intrinsic) else draw.wantedSize(intrinsic, wanted.width, wanted.height);
+    const work_memory = sys.AllocVec(@sizeOf(draw.Work), exec.MEMF_ANY) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
+    defer sys.FreeVec(work_memory);
+    const work: *draw.Work = @ptrCast(@alignCast(work_memory));
+    var sources = Sources.open(base, dl, directory);
+    defer sources.close();
+    sources.as_image = wanted.as_image;
+    // A file shown by itself - not a page's picture, at no size asked
+    // for -: its root's `zoom` makes it that many times larger where
+    // its `width` and `height` are its own, as Chrome 159 shows an SVG
+    // document (since 1.22).
+    if (!wanted.as_image and box == null and wanted.width == 0 and wanted.height == 0 and !intrinsic.empty) {
+        var zoom_job = ZoomJob{ .sources = &sources, .cb = cb, .doc = &doc, .work = work, .media = .{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark } };
+        if (sys.NewStackRun(&zoomOn, &zoom_job, draw_stack) != 1) zoom_job.run();
+        full = draw.zoomedSize(&doc, full, zoom_job.zoom);
+    }
 
     // Drawn the size it is, or smaller where there is no room for its
     // pens twice - the canvas's and the superclass's - and a band.
@@ -412,12 +427,6 @@ fn readFile(base: *Base, cl: *Class, o: *Object, file_bytes: []u8, wanted: Wante
     defer vb.DisposeCanvas(canvas);
     const path = vb.CreatePath() orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
     defer vb.DisposePath(path);
-    const work_memory = sys.AllocVec(@sizeOf(draw.Work), exec.MEMF_ANY) orelse return datatypes.DTERROR_NOT_ENOUGH_DATA;
-    defer sys.FreeVec(work_memory);
-    const work: *draw.Work = @ptrCast(@alignCast(work_memory));
-    var sources = Sources.open(base, dl, directory);
-    defer sources.close();
-    sources.as_image = wanted.as_image;
     // Its media queries see the size it is drawn at, before any shrink
     // for memory.
     const media = draw.styles.Media{ .width = @floatFromInt(full[0]), .height = @floatFromInt(full[1]), .dark = wanted.dark, .hit_boxes = wanted.hit_boxes };
@@ -531,6 +540,27 @@ const DrawJob = struct {
         draw.draw(job.vb, job.sources, job.cb, job.doc, job.canvas, job.size, job.path, job.work, job.base, job.viewport, job.media);
     }
 };
+
+/// What `zoomOn` is handed: the file whose root's `zoom` its styles
+/// are worked out for (`draw.rootZoomOf`), and the answer.
+const ZoomJob = struct {
+    sources: *Sources,
+    cb: *CSSBase,
+    doc: *const document.Document,
+    work: *draw.Work,
+    media: draw.styles.Media,
+    zoom: f32 = 1,
+
+    fn run(job: *ZoomJob) void {
+        job.zoom = draw.rootZoomOf(job.sources, job.cb, job.doc, job.work, job.media);
+    }
+};
+
+fn zoomOn(arg: ?*anyopaque) callconv(.c) i32 {
+    const job: *ZoomJob = @ptrCast(@alignCast(arg.?));
+    job.run();
+    return 1;
+}
 
 fn drawOn(arg: ?*anyopaque) callconv(.c) i32 {
     const job: *const DrawJob = @ptrCast(@alignCast(arg.?));

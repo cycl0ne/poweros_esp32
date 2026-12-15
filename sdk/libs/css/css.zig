@@ -791,6 +791,11 @@ pub const Font = extern struct {
     palette: FontPalette = .{},
     /// `font-variant-emoji`. Since 1.30.
     variant_emoji: VariantEmoji = .normal,
+    /// The script of the element's language, as FontMetrics.script has
+    /// it: the language its text is shaped in (since 1.38). Read only
+    /// from css.library 1.38 on: an older one leaves its struct's
+    /// padding in its place.
+    script: FontScript = .none,
 };
 
 /// An OpenType feature and its value: 1 on, 0 off, an alternate's number

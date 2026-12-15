@@ -2646,13 +2646,16 @@ pub const Builder = struct {
                 // vertical writing mode (since 1.32) -, put onto the
                 // physical sides,
                 const rtl = parent.text.direction == .rtl;
+                // zoomed as Blink zooms it (`fields.menuRoom`, since
+                // 1.67),
                 var room: [4]css.LengthPercentage = edges.padding;
-                room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(fields.menu_start) };
-                room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(fields.arrow_room) };
+                const menu = fields.menuRoom(box_mod.zoomOf(parent));
+                room[if (rtl) 1 else 3] = .{ .kind = .length, .px = fields.px(menu.start) };
+                room[if (rtl) 3 else 1] = .{ .kind = .length, .px = fields.px(menu.end) };
                 // and a pixel above and below (Blink's
                 // `PopupInternalPadding`).
-                room[0] = .{ .kind = .length, .px = 1 };
-                room[2] = .{ .kind = .length, .px = 1 };
+                room[0] = .{ .kind = .length, .px = fields.px(menu.edge) };
+                room[2] = .{ .kind = .length, .px = fields.px(menu.edge) };
                 edges.padding = frame_mod.physical(css.LengthPercentage, room, box_mod.Frame.of(parent.text.writing_mode));
             }
             style.edges = edges;

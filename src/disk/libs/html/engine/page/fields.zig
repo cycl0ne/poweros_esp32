@@ -410,6 +410,24 @@ pub fn px(v: i32) f32 {
 /// The room text takes at the start of a select shown as its option.
 pub const menu_start: i32 = 4 * seam.unit;
 
+/// A select's room at `zoom` (since 1.67), in 64ths, as Blink keeps it:
+/// at its start `menu_start` and above and below a pixel, each times
+/// the zoom (`MenuListInternalPadding`); at its end a pixel times the
+/// zoom and its arrow's 15 times it, at least 15
+/// (`PopupInternalPaddingEnd`, `ClampedMenuListArrowPaddingSize`) -
+/// each to a whole pixel down. At 1, `menu_start`, `arrow_room` and 1.
+pub const MenuRoom = struct { start: i32, end: i32, edge: i32 };
+
+pub fn menuRoom(zoom: f32) MenuRoom {
+    const z: f32 = if (zoom > 0 and std.math.isFinite(zoom)) zoom else 1;
+    const whole = struct {
+        fn of(v: f32) i32 {
+            return @as(i32, @intFromFloat(@min(@trunc(v), 1e6))) * seam.unit;
+        }
+    }.of;
+    return .{ .start = whole(4 * z), .end = whole(z + 15 * @max(z, 1)), .edge = whole(z) };
+}
+
 /// The thickness of the scroll bar a text field of lines keeps room for
 /// across.
 pub const bar_room: i32 = 15 * seam.unit;

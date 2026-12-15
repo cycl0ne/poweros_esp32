@@ -20,6 +20,10 @@
 //! given to `NewDTObject` among the object's are passed on to its page:
 //! the program shows a film in its own window, saves one, opens its
 //! settings of captions; the hooks must last as long as the object.
+//! Since 2.23 a program tells the object the user's settings changed -
+//! it got `IDCMP_NEWPREFS` - by setting `HTMLDTA_PrefsChanged`: a page
+//! that plays films reads the settings of captions again and shows its
+//! captions in them at once.
 //! One that wants more reads the document and the page and goes on with
 //! html.library's calls - its query, its text, its boxes - between
 //! `DTA_Busy`'s ends, not while the page is laid out.
@@ -38,3 +42,12 @@ pub const HDTA_Dummy = dtc.DTA_Dummy + 1100;
 pub const HDTA_Document = HDTA_Dummy + 1;
 /// The page made of it (`*html.Page`). Read only; the object's.
 pub const HDTA_Page = HDTA_Dummy + 2;
+/// The user's settings changed (bool, `OM_SET` - with
+/// `SetGadgetAttrsTagList`, so the object is laid out at once): a
+/// program sets it as it gets `IDCMP_NEWPREFS`. The page reads the
+/// settings of captions again on the layout process (html.library
+/// 1.67's `PagePrefsChanged`) and, where they changed, is laid out and
+/// drawn again, the captions it shows in their new style, as Chrome
+/// shows them at once. Since 2.23; with an html.library before 1.67, or
+/// for a page that plays no films, it does nothing.
+pub const HTMLDTA_PrefsChanged = HDTA_Dummy + 3;

@@ -339,8 +339,12 @@ pub const LIBRARY_VERSION = 1;
 /// trim-all); `FontMetrics.script`, the script of the element's language
 /// (its lang, the inherited one or CSSA_Language), for font hooks of 37
 /// on; `Box.effective_zoom`.
-pub const LIBRARY_REVISION = 37;
-const BUILD_DATE = "14.12.2026";
+/// 38: `Font.script`, the script of the element's language as
+/// `FontMetrics.script` has it, so a font is opened in its element's
+/// language; styles shared only within one script (elements of one style
+/// under different `lang` took the first one's font units).
+pub const LIBRARY_REVISION = 38;
+const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++
     std.fmt.comptimePrint("{d}.{d}", .{ LIBRARY_VERSION, LIBRARY_REVISION }) ++
