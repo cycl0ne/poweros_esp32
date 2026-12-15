@@ -278,6 +278,7 @@ const commands = [_][]const u8{
     "audio",         "temperature", "hash",        "break",         "status",
     "cpuclock",      "install",     "update",      "reboot",        "shutdown",
     "bluetooth",     "acpi",        "pubscreen",   "search",        "convert",
+    "sql",
 };
 const tests = [_][]const u8{
     "hello",       "echoargs",    "gfx",         "anim",         "intuition",
@@ -298,7 +299,7 @@ const tests = [_][]const u8{
     "btecho",      "btgatt",      "bthiddevice", "idle",         "powerbutton",
     "alarm",       "inspector",   "htmltime",    "htmlview",     "except",
     "regexp",      "numeral",     "remux",       "aacenc",       "videnc",
-    "videoenc",    "capture",     "liveenc",      "avsync",
+    "videoenc",    "capture",     "liveenc",     "avsync",       "sqltest",
 };
 /// C:dbg: the tools that look into the running system - its tasks, where
 /// one stands, and the end of one that is stuck.
@@ -678,7 +679,7 @@ const esp_only = [_][]const u8{ "usbotg.device", "sdcard.device", "programs/Dock
 /// says of each character, which only the 64-bit ROMs have the tables
 /// for; diskfont.library and svg.datatype draw a text unshaped without
 /// it, and C:test/Axes, which shows what the shaping does, goes with it.
-const rv64_only = [_][]const u8{ "libc.library", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview", "recorder" };
+const rv64_only = [_][]const u8{ "libc.library", "sql", "sqltest", "html.library", "truetypeshaping.library", "axes", "html.datatype", "markdown.datatype", "pci.library", "pciinfo", "acpi", "xhci.device", "nvme.device", "intelnet.device", "realnet.device", "mt7922.device", "install", "update", "update.library", "System/Update", "Installer", "System/SystemScan", "System/ACPI", "WBStartup/Dock", "videodec", "vchiq", "idle", "dts.acodec", "chip.vcodec", "h264.vcodec", "hevc.vcodec", "vp8.vcodec", "vp9.vcodec", "av1.vcodec", "dttime", "inspector", "htmltime", "htmlview", "recorder" };
 /// What only the chips whose video.resource encodes have - an x86-64
 /// machine's graphics device, the BCM2711's VideoCore firmware: the test
 /// of the chip's encoder.
@@ -802,6 +803,9 @@ pub fn setOfCatalog(catalog: Catalog) Set {
 /// Paths that are in a set by how they begin, the first that fits: a
 /// directory and everything under it, or one file.
 const path_sets = [_]struct { []const u8, Set }{
+    // sqlite.library, which is built apart from `programs`: with
+    // libc.library.
+    .{ "libs/sqlite.library", .dev },
     // The models, the descriptor that names obj.datatype.
     .{ "tests/datatypes/Crate.obj", .@"3d" },
     .{ "tests/datatypes/Crate.mtl", .@"3d" },
@@ -914,6 +918,8 @@ const command_sets = [_]struct { []const u8, Set }{
     .{ "wireless", .wifi },
     .{ "bluetooth", .bluetooth },
     .{ "git", .dev },
+    // With sqlite.library, which it runs SQL through.
+    .{ "sql", .dev },
 };
 
 /// The set of the command `name`, which is `usual` unless `command_sets`
@@ -1016,6 +1022,29 @@ pub const a64_files = [_]File{
 /// The radio's device: built only when the vendor libraries it links are
 /// at hand (scripts/fetch-wifi.sh), given to this package as `-Dwifi=`.
 pub const wifi_device: Program = .{ .disk = "devs/networks/esp32s3wifi.device", .source = "devs/networks/esp32s3wifi/esp32s3wifi.zig", .name = "esp32s3wifi.device", .set = .wifi };
+
+/// sqlite.library: SQLite's amalgamation compiled in. Built only when the
+/// source is at hand - toolchain/sqlite/sqlite3.c, which
+/// scripts/fetch-sqlite.sh fetches - given to this package as
+/// `-Dsqlite=`, and for the 64-bit machines alone, where libc.library is.
+pub const sqlite_library: Program = .{ .disk = "libs/sqlite.library", .source = "libs/sqlite/sqlite.zig", .name = "sqlite.library", .set = .dev };
+
+/// What SQLite is built with in sqlite.library, each for something the
+/// library gives it itself or PowerOS has not (docs/sqlite-todo.md):
+/// no Unix or Windows layer, its files, clock and randomness the
+/// library's VFS on dos.library; mutexes, which the library makes of
+/// exec's semaphores; no allocator of its own, the library's exec
+/// blocks in its place; no extensions loaded from files; no write-ahead
+/// log, whose index is memory shared between processes; nothing mapped.
+pub const sqlite_flags = [_][]const u8{
+    "-DSQLITE_OS_OTHER=1",
+    "-DSQLITE_THREADSAFE=1",
+    "-DSQLITE_MUTEX_APPDEF=1",
+    "-DSQLITE_ZERO_MALLOC=1",
+    "-DSQLITE_OMIT_LOAD_EXTENSION=1",
+    "-DSQLITE_OMIT_WAL=1",
+    "-DSQLITE_MAX_MMAP_SIZE=0",
+};
 
 /// The vendor archives esp32s3wifi.device links, and the chip ROM's scripts.
 pub const wifi_archives = [_][]const u8{ "libcore.a", "libnet80211.a", "libpp.a", "libphy.a" };
@@ -1349,6 +1378,20 @@ pub fn build(b: *std.Build) void {
         });
         b.addNamedLazyPath(program.disk, seg);
         b.getInstallStep().dependOn(&b.addInstallBinFile(seg, b.fmt("{s}.seg", .{program.name})).step);
+    }
+    if (b.option(std.Build.LazyPath, "sqlite", "SQLite's amalgamation, sqlite3.c (scripts/fetch-sqlite.sh); without it there is no sqlite.library")) |source| {
+        if (poweros_sdk.hasC(chip)) {
+            const seg = poweros_sdk.addProgram(b, sdk, .{
+                .name = sqlite_library.name,
+                .root = b.path(sqlite_library.source),
+                .optimize = optimize,
+                .chip = chip,
+                .c_sources = b.allocator.dupe(std.Build.LazyPath, &.{source}) catch @panic("OOM"),
+                .c_flags = &sqlite_flags,
+            });
+            b.addNamedLazyPath(sqlite_library.disk, seg);
+            b.getInstallStep().dependOn(&b.addInstallBinFile(seg, "sqlite.library.seg").step);
+        }
     }
     if (poweros_sdk.hasC(chip)) for (c_programs) |program| {
         const sources = b.allocator.alloc(std.Build.LazyPath, program.sources.len) catch @panic("OOM");

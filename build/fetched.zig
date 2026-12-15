@@ -244,6 +244,18 @@ pub fn wptDir(b: *std.Build) ?[]const u8 {
     return path;
 }
 
+/// SQLite's amalgamation, if scripts/fetch-sqlite.sh has fetched it:
+/// what sqlite.library is built from. Without it the 64-bit disks have
+/// no sqlite.library.
+pub fn sqliteSource(b: *std.Build) ?std.Build.LazyPath {
+    const path = b.pathFromRoot("toolchain/sqlite/sqlite3.c");
+    std.Io.Dir.cwd().access(b.graph.io, path, .{}) catch {
+        std.log.info("no SQLite amalgamation (scripts/fetch-sqlite.sh): the 64-bit disks have no sqlite.library", .{});
+        return null;
+    };
+    return .{ .cwd_relative = path };
+}
+
 /// Where scripts/fetch-emoji.sh put the emoji list and the annotation
 /// files, if it has.
 pub fn emojiDir(b: *std.Build) ?[]const u8 {

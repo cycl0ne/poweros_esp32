@@ -33,6 +33,10 @@ tags and constants, each with its doc comment.
   window of gadgets laid out by a layout and a window object; when a
   check fails, the system log, semaphores, spinlocks and exec's list
   locks, and what several cores change.
+- [Databases](guides/sqlite.md) - sqlite.library, SQLite on the 64-bit
+  machines: a database opened and asked, statements, their parameters
+  and rows, files and locks on dos, a transaction cut off and rolled
+  back, the stack each database runs on, `C:SQL` and `C:test/sqltest`.
 - [Programs in C](guides/c.md) - a C program built against the SDK and
   run on libc.library, on the 64-bit machines, by the SDK's build or a
   Makefile: the headers there are, what `main` finds - its arguments,
@@ -216,6 +220,7 @@ first time something opens it.
 | iffparse.library | `LIBS:` | reading and writing IFF | [md](autodocs/iffparse.md) · [doc](autodocs/iffparse.doc) |
 | json.library | `LIBS:` | JSON text read into a tree of values - numbers correctly rounded, whole ones kept exact - looked through by name, index or JSON Pointer, built and changed, and written out compact or indented, into memory or a file | [md](autodocs/json.md) · [doc](autodocs/json.doc), [`json.zig`](../libs/json/json.zig), [guide](guides/network.md#json-jsonlibrary) |
 | libc.library | `LIBS:` | the C library's calls for programs and libraries in C, on the 64-bit machines: a base for each opener with its own errno, heap, streams and descriptors; memory from an exec pool, strings and character classes, numbers read correctly rounded, sorting, streams on dos's files, the `printf` and `scanf` families, mathematics, time and its zone, C's signals, wide characters as UTF-8, POSIX's descriptors, files and directories with paths in dos's form or POSIX's, and sockets on bsdsocket.library with `select` and `poll` | [md](autodocs/libc.md) · [doc](autodocs/libc.doc), [`libc.zig`](../libs/libc/libc.zig), [guide](guides/c.md) |
+| sqlite.library | `LIBS:` | SQLite 3.49.1 on the 64-bit machines: databases as files on any volume, read and written by SQL from any task; statements compiled, their parameters bound and their rows read, or a text run with a hook for each row; dos's record locks between databases on one file, a rollback journal played back after a crash | [md](autodocs/sqlite.md) · [doc](autodocs/sqlite.doc), [`sqlite.zig`](../libs/sqlite/sqlite.zig), [guide](guides/sqlite.md) |
 | pci.library | `LIBS:` | PCI Express: every function behind every bridge of the board's host bridges, their memory placed, found by class and claimed by a driver; MSI and MSI-X; a function reset (RISC-V 64 disk) | [md](autodocs/pci.md) · [doc](autodocs/pci.doc), [`pci.zig`](../libs/pci/pci.zig) |
 | rdb.library | `LIBS:` | a disk's RigidDiskBlock and partitions | [md](autodocs/rdb.md) · [doc](autodocs/rdb.doc) |
 | modbus.library | `LIBS:` | Modbus over RTU and TCP, as a client and as a server | [md](autodocs/modbus.md) · [doc](autodocs/modbus.doc) |
