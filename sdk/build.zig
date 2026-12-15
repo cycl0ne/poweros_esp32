@@ -127,7 +127,7 @@ pub fn programTargetQuery(chip: Chip) std.Target.Query {
 }
 
 /// The libraries with an `.fd` file, each made into `interface/<name>.zig`.
-const interfaces = [_][]const u8{ "exec", "utility", "unicode", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "video", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "css", "html", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile", "acpi", "libc", "regexp", "numeral", "videoencode" };
+const interfaces = [_][]const u8{ "exec", "utility", "unicode", "timer", "watchdog", "dma", "platform", "expander", "expansion", "gpio", "jpeg", "video", "vchiq", "dos", "rtg", "rtgdriver", "rta", "graphics", "layers", "intuition", "input", "keymap", "console", "colorwheel", "bsdsocket", "crypto", "diskfont", "truetype", "truetypeshaping", "asl", "iffparse", "commodities", "datatypes", "motion", "rdb", "tls", "modbus", "filter", "icon", "anvil", "usb", "usbclass", "battery", "usbport", "battclock", "battmem", "thermal", "power", "amdgpu", "audiocodec", "media", "videoparse", "videocodec", "vcodec", "acodec", "mcontainer", "ramlib", "wpa", "pci", "facet", "compression", "http", "locale", "update", "vector", "css", "html", "paintio", "paintfx", "json", "bluetooth", "hid", "btprofile", "acpi", "libc", "regexp", "numeral", "videoencode", "sqlite" };
 
 pub fn build(b: *std.Build) void {
     const sdk = b.addModule("sdk", .{ .root_source_file = b.path("sdk.zig") });
@@ -515,7 +515,12 @@ fn addLoadFile(b: *std.Build, dep: *std.Build.Dependency, program: Program, c_st
         // held to the program's flags.
         const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ chip_flags, &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
         module.addCSourceFile(.{ .file = dep.path("libc/variadic.c"), .flags = sdk_flags });
-        if (c_start) module.addCSourceFile(.{ .file = dep.path("libc/start.c"), .flags = sdk_flags });
+        if (c_start) {
+            module.addCSourceFile(.{ .file = dep.path("libc/start.c"), .flags = sdk_flags });
+            // sqlite3.h's calls of `...`: a C program's, beside the stubs
+            // of sqlite.library's names (libc/sqlite3.zig).
+            module.addCSourceFile(.{ .file = dep.path("libc/sqlite3.c"), .flags = sdk_flags });
+        }
         // What the root reaches the C library's names through.
         const crt = b.createModule(.{
             .root_source_file = dep.path("libc/crt.zig"),
@@ -612,6 +617,7 @@ fn addCStart(b: *std.Build, sdk: *std.Build.Module, chip: Chip) *std.Build.Step.
     const sdk_flags = std.mem.concat(b.allocator, []const u8, &.{ cFlags(chip), &.{ "-std=c11", "-Wall", "-Wextra" } }) catch @panic("OOM");
     module.addCSourceFile(.{ .file = b.path("libc/variadic.c"), .flags = sdk_flags });
     module.addCSourceFile(.{ .file = b.path("libc/start.c"), .flags = sdk_flags });
+    module.addCSourceFile(.{ .file = b.path("libc/sqlite3.c"), .flags = sdk_flags });
     const crt = b.createModule(.{
         .root_source_file = b.path("libc/crt.zig"),
         .target = target,

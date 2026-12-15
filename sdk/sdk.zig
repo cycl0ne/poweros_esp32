@@ -49,6 +49,8 @@ pub const regexp = @import("libs/regexp/regexp.zig");
 /// Numbers written as text and read back, exactly, in any radix.
 pub const numeral = @import("libs/numeral/numeral.zig");
 pub const libc = @import("libs/libc/libc.zig");
+/// SQLite's databases, read and written by SQL (the 64-bit machines).
+pub const sqlite = @import("libs/sqlite/sqlite.zig");
 /// A keyboard's or a mouse's reports made into keys, moves and buttons.
 pub const hid = @import("libs/hid/hid.zig");
 /// LZ4's block format (sdk/libs/lz4).

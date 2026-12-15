@@ -82,6 +82,10 @@ export fn _program_entry(sys: *ExecBase, args: [*]const u8, len: usize) callconv
     }
     const base: *stubs.LibCBase = @ptrCast(lib);
     stubs.use(base);
+    // sqlite.library, opened by the first call of a C name of SQLite's
+    // (sqlite3.h) and closed after `main`.
+    crt.sqlite3.prepare(sys);
+    defer crt.sqlite3.release();
     // The way out, for a signal's default action (libc.library 1.1).
     base.libc_way_out(&_Exit);
     // POSIX's paths, for a program that defines `__posix_paths` (1.2).

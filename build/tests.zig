@@ -207,6 +207,30 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
     const run_libc_tests = b.addRunArtifact(b.addTest(.{ .root_module = libc_test_mod }));
     b.step("test-libc", "Run libc.library's host tests alone").dependOn(&run_libc_tests.step);
     test_step.dependOn(&run_libc_tests.step);
+    // sqlite.library's tests, a binary of their own too (`test-sqlite`),
+    // where SQLite's amalgamation was fetched: SQLite compiled for the
+    // host with the library's options and the SDK's headers, its C calls
+    // going through the SDK's stubs to libc.library, which the tests make
+    // from its ROM tag as they make sqlite.library from its own.
+    if (build_fetched.sqliteSource(b)) |sqlite_source| {
+        const sqlite_test_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/sqlite/tests.zig"), .target = b.graph.host, .sanitize_c = .off });
+        sqlite_test_mod.addImport("sdk", sdk);
+        sqlite_test_mod.addImport("host_rom", host_rom);
+        const sqlite_crt_mod = b.createModule(.{ .root_source_file = sdk_dep.path("libc/crt.zig"), .target = b.graph.host });
+        sqlite_crt_mod.addImport("sdk", sdk);
+        sqlite_test_mod.addImport("crt", sqlite_crt_mod);
+        const sqlite_libc_mod = b.createModule(.{ .root_source_file = disk_dep.path("libs/libc/libc_init.zig"), .target = b.graph.host });
+        sqlite_libc_mod.addImport("sdk", sdk);
+        sqlite_test_mod.addImport("libc_library", sqlite_libc_mod);
+        sqlite_test_mod.addIncludePath(sdk_dep.path("include"));
+        sqlite_test_mod.addCSourceFile(.{ .file = sqlite_source, .flags = &poweros_userland.sqlite_flags });
+        sqlite_test_mod.addCSourceFile(.{ .file = disk_dep.path("libs/sqlite/_va.c"), .flags = &poweros_userland.sqlite_flags });
+        // LLVM's backend: the stubs' setjmp is assembly the host's own
+        // backend does not read.
+        const run_sqlite_tests = b.addRunArtifact(b.addTest(.{ .root_module = sqlite_test_mod, .use_llvm = true }));
+        b.step("test-sqlite", "Run sqlite.library's host tests alone").dependOn(&run_sqlite_tests.step);
+        test_step.dependOn(&run_sqlite_tests.step);
+    }
     // The rasterizer core: its own tests, and the module its test programs
     // import, for the scenes they draw (c/test/raster/reference.zig). A
     // file belongs to one module, so the core is tested on its own.
@@ -475,7 +499,7 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
         }),
     });
     var disk_modules: std.ArrayList(u8) = .empty;
-    for (poweros_userland.programs ++ [_]poweros_userland.Program{poweros_userland.wifi_device}) |program| {
+    for (poweros_userland.programs ++ [_]poweros_userland.Program{ poweros_userland.wifi_device, poweros_userland.sqlite_library }) |program| {
         if (!isModule(program.disk)) continue;
         const root = b.pathFromRoot(b.fmt("src/disk/{s}", .{program.source}));
         disk_modules.appendSlice(b.allocator, b.fmt("{s}={s}\n", .{ program.name, root })) catch @panic("OOM");
@@ -496,7 +520,9 @@ pub fn addCheckSteps(b: *std.Build, with: CheckStepsWith) void {
         // The radio's device is the ESP32-S3's, and there only with its
         // vendor libraries.
         const wifi_devices: []const poweros_userland.Program = if (wifi != null and chipOf(board) == .esp32s3) &.{poweros_userland.wifi_device} else &.{};
-        for ([_][]const poweros_userland.Program{ poweros_userland.programs, wifi_devices }) |some| {
+        // sqlite.library is the 64-bit disks', where SQLite was fetched.
+        const sqlite_libraries: []const poweros_userland.Program = if (poweros_sdk.hasC(chipOf(board)) and build_fetched.sqliteSource(b) != null) &.{poweros_userland.sqlite_library} else &.{};
+        for ([_][]const poweros_userland.Program{ poweros_userland.programs, wifi_devices, sqlite_libraries }) |some| {
             for (some) |program| {
                 if (!poweros_userland.builtFor(program, chipOf(board))) continue;
                 const on = poweros_userland.onDisk(sets, program.disk);

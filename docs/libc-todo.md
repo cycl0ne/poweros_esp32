@@ -169,7 +169,7 @@ base of its own, as bsdsocket.library hands out - with its own exec pool
 and its own table of files. Closing it closes every file left open and
 gives the whole heap back, whatever the program left behind.
 
-**C code inside a library** (`sqlite3.c` in sql.library, say): the
+**C code inside a library** (`sqlite3.c` in sqlite.library, say): the
 library opens libc.library in its init and has one context for all its
 callers.
 
@@ -208,8 +208,8 @@ Not at all: `fork`, `exec`, `mmap` of files, signals that interrupt,
 | next | pthreads and C11's threads on exec's tasks, an `errno` for each task | libc-test's thread tests |
 | later | the ESP32s: RV32 on the P4, Xtensa on the S3 with its windowed `setjmp` | `hello.c` on every chip |
 
-With 1.2, way A of `docs/sql-todo.md` is small: `sqlite3.c` unchanged,
-and sql.library a thin layer around it - on the 64-bit machines.
+With 1.2, way A of `docs/sqlite-todo.md` is small: `sqlite3.c` unchanged,
+and sqlite.library a thin layer around it - on the 64-bit machines.
 
 ## Tests
 

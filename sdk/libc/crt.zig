@@ -30,6 +30,10 @@
 
 pub const stubs = @import("stubs.zig");
 pub const setjmp = @import("setjmp.zig");
+/// The C names of sqlite.library's calls: a C program's, not a
+/// library's - sqlite.library has SQLite itself under those names - so
+/// nothing here refers to it, and only the start of a C program does.
+pub const sqlite3 = @import("sqlite3.zig");
 
 comptime {
     _ = stubs;
