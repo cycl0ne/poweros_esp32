@@ -7098,6 +7098,10 @@ pub const Painter = struct {
         defer p.column_run = was;
         // Its own frame, not the lines': a text combined is rare.
         if (line.combinedFragment(&item, g)) return @call(.never_inline, combinedText, .{ p, ls, g, index, strip, point, y, length, text });
+        // Where it is the fragment's whole end, shaped with the text
+        // beside it as the fragment was (`Fragment.around_before`), or
+        // joined to it (`join_before`), as across (since 1.69).
+        const start: usize = @intFromPtr(text.ptr) -| @intFromPtr(ls.text.ptr);
         var run = Item{
             .kind = .text,
             .box = b,
@@ -7114,6 +7118,10 @@ pub const Painter = struct {
             .fragment = index,
             .rtl = g.rtl(),
             .column = g.column,
+            .join_before = g.join_before and start == g.start,
+            .join_after = g.join_after and start + text.len == g.end,
+            .around_before = if (start == g.start) g.around_before else 0,
+            .around_after = if (start + text.len == g.end) g.around_after else 0,
         };
         // A summary's marker: its triangle drawn, as across (since 1.32).
         if (b.parent != null and b.parent.?.pseudo == .marker and p.coverage == null and p.fx != null) {
@@ -7212,6 +7220,8 @@ pub const Painter = struct {
         const gy = (if (back) run.y + run.height - advance else run.y) + @divTrunc(advance - side, 2);
         try p.addWidget(run.box, gx, gy, side, side, .{ .kind = .disclosure, .x = 0, .y = 0, .width = 0, .height = 0, .accent = run.colour, .checked = open, .rtl = back, .column = columnOf(f) });
         run.text = run.text[3..];
+        run.around_before = 0;
+        run.join_before = false;
         if (!back) run.y += advance;
         run.height -= advance;
     }

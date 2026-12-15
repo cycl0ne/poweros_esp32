@@ -156,7 +156,6 @@ text/font-size/percent-value-without-a-parent.svg
 text/font-variation-settings/wdth-25.svg
 text/font-weight/650.svg
 text/font/simple-case.svg
-text/glyph-orientation-vertical/simple-case.svg
 text/lengthAdjust/text-on-path.svg
 text/lengthAdjust/with-underline.svg
 text/letter-spacing/on-Arabic.svg

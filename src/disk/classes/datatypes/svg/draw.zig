@@ -136,13 +136,17 @@
 //!     set a span on the baseline they name, by its font's measures.
 //!   - `writing-mode` sets a text in columns: the ideographs, kana and
 //!     the like upright, the rest turned with the line - or, by
-//!     `text-orientation` or `glyph-orientation-vertical`, every glyph
-//!     upright or every glyph turned (since 1.7). Since 1.14 which
+//!     `text-orientation`, every glyph upright or every glyph turned
+//!     (since 1.7; since 1.23 only as a property in a style, as Chrome
+//!     159 and resvg read it: no presentation attribute, and no
+//!     `glyph-orientation-vertical`, which css.library 1.40 reads
+//!     nowhere, as Chrome 159). Since 1.14 which
 //!     characters stand upright is Unicode's Vertical_Orientation (UAX
-//!     #50; since 1.15 asked of unicode.library, `CharOrientation`):
-//!     those it sets upright or in the font's upright form for columns
-//!     (U, Tu), the others turned; 1.7 to 1.13 read a coarser list of
-//!     blocks.
+//!     #50; since 1.15 asked of unicode.library, `CharOrientation`),
+//!     since 1.23 as Blink reads it: those it sets upright (U) or in
+//!     the font's forms for a column (Tu, Tr) stand, shaped in those
+//!     forms (`vert`), the others turned; 1.14 to 1.22 turned Tr and set
+//!     Tu as it stands, 1.7 to 1.13 read a coarser list of blocks.
 //!   - `font-kerning`, `font-variant: small-caps` and `text-rendering:
 //!     optimizeSpeed`, edges not smoothed.
 //!   - A text of both directions is read as Unicode's bidirectional
@@ -280,6 +284,11 @@ pub const max_stretch = 512;
 /// embeddings each span opens and closes.
 pub const bidi_room = max_characters * 4 + max_runs * 12;
 pub const max_shaped = 512;
+/// The most features a stretch is shaped with: its own four and the
+/// end, and a `vert` on each stretch of characters set upright in it
+/// down a column (since 1.23) - as many as its bytes can hold, one with
+/// a turned one between each two.
+pub const max_features = 5 + (max_stretch + 1) / 2;
 /// The most spans of one `text` drawn - the text, its `tspan`s, `tref`s
 /// and `textPath`s - and how deep they nest.
 pub const max_runs = 64;
@@ -497,6 +506,8 @@ pub const Work = struct {
     stretch: [max_stretch]u8 = undefined,
     stretch_characters: [max_stretch]u16 = undefined,
     shaped: [max_shaped]tts.ShapedGlyph = undefined,
+    /// The features the stretch is shaped with (since 1.23).
+    features: [max_features]tts.Feature = undefined,
     /// A chunk's characters as the bidirectional levels are found for
     /// them (since 1.7): in UTF-8 with the marks of its spans'
     /// embeddings, the place of each character's first byte there, the
@@ -905,7 +916,7 @@ const Style = struct {
     /// and `font-variant: small-caps` (since 1.7).
     dominant: Baseline = .auto,
     vertical: bool = false,
-    /// `text-orientation`, or `glyph-orientation-vertical` (since 1.7).
+    /// `text-orientation` (since 1.7), set in a style.
     orientation: Orientation = .mixed,
     kerning: bool = true,
     small_caps: bool = false,
@@ -2780,24 +2791,52 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
                 const level = work.levels[at];
                 var length: u32 = 0;
                 var next = at;
+                // In a column, the bytes of each stretch of characters
+                // that stand upright shaped in the font's forms for a
+                // column: `vert` on them, first in the features - one
+                // for every other byte at most (`max_features`), so as
+                // many as there are.
+                var upright_count: usize = 0;
+                var stood = false;
                 while (next < end) : (next += 1) {
                     if (next > at and (work.characters[next].face != face or work.levels[next] != level or !joins(leader, &work.runs[work.characters[next].run]))) break;
                     var bytes: [4]u8 = undefined;
                     const count = utf8.encode(work.characters[next].code, &bytes);
                     if (length + count > max_stretch) break;
+                    const stands = l.vertical and p.standsUpright(next);
+                    const last_byte = length + @as(u32, @intCast(count)) - 1;
+                    if (stands and stood) {
+                        work.features[upright_count - 1].last = last_byte;
+                    } else if (stands) {
+                        work.features[upright_count] = .{ .tag = tts.featureTag("vert"), .first = length, .last = last_byte };
+                        upright_count += 1;
+                    }
+                    stood = stands;
                     @memcpy(work.stretch[length..][0..count], bytes[0..count]);
                     @memset(work.stretch_characters[length..][0..count], @intCast(next));
                     length += @intCast(count);
                 }
                 if (next == at) next = at + 1;
                 const from = l.cluster_count;
-                p.shapeStretch(l, length, leader, face, level);
+                p.shapeStretch(l, length, leader, face, level, upright_count);
                 // Read from right to left, the stretch comes as it is
                 // drawn: it is put in the order it is read until the chunk
                 // is ordered as a whole.
                 if (level & 1 != 0) std.mem.reverse(Cluster, work.clusters[from..l.cluster_count]);
                 at = next;
             }
+        }
+
+        /// Whether the character `index` stands upright in a column: by
+        /// its span's `text-orientation`, under `mixed` by its own
+        /// (`text_.upright`).
+        fn standsUpright(p: *P, index: u32) bool {
+            const character = &p.work.characters[index];
+            return switch (p.work.runs[character.run].style.orientation) {
+                .mixed => text_.upright(p.ext.CharOrientation(character.code)),
+                .upright => true,
+                .sideways => false,
+            };
         }
 
         /// Whether a character of `run` goes on in a stretch `leader`
@@ -2812,8 +2851,12 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
 
         /// The stretch gathered shaped by its font, `face`, in the
         /// direction of its bidirectional `level`, its glyphs taken into
-        /// clusters by the character each stands for.
-        fn shapeStretch(p: *P, l: *Lay, length: u32, leader: *const Run, face: u8, level: u8) void {
+        /// clusters by the character each stands for. The first
+        /// `upright` of the work's features are `vert` on the bytes that
+        /// stand upright in a column: shaped in the font's forms for one
+        /// (since 1.23), as Blink shapes a column's upright stretch from
+        /// the top down.
+        fn shapeStretch(p: *P, l: *Lay, length: u32, leader: *const Run, face: u8, level: u8, upright: usize) void {
             if (length == 0) return;
             const work = p.work;
             const font = &work.faces[face];
@@ -2821,14 +2864,14 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             // The font's own height where the glyph is not the span's.
             const ascent = if (face == leader.face) leader.ascent else @as(f32, @floatFromInt(font.metrics.ascender)) * scale;
             const descent = if (face == leader.face) leader.descent else @as(f32, @floatFromInt(font.metrics.descender)) * scale;
-            var features: [5]tts.Feature = undefined;
-            var feature_count: usize = 0;
+            const features = &work.features;
+            var feature_count: usize = upright;
             // Letters set apart are not joined into the ligatures a font
             // offers.
             if (leader.letter != 0) {
-                features[0] = .{ .tag = tts.featureTag("liga"), .value = 0 };
-                features[1] = .{ .tag = tts.featureTag("clig"), .value = 0 };
-                feature_count = 2;
+                features[feature_count] = .{ .tag = tts.featureTag("liga"), .value = 0 };
+                features[feature_count + 1] = .{ .tag = tts.featureTag("clig"), .value = 0 };
+                feature_count += 2;
             }
             if (!leader.style.kerning) {
                 features[feature_count] = .{ .tag = tts.featureTag("kern"), .value = 0 };
@@ -2842,7 +2885,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
             var shaped: tts.ShapedRun = .{ .glyphs = &work.shaped, .room = max_shaped };
             const outline = font.opened.?.outline;
             const direction = if (level & 1 != 0) tts.TTS_RIGHT_TO_LEFT else tts.TTS_LEFT_TO_RIGHT;
-            if (p.ext.ShapeText(outline, work.stretch[0..length], direction, leader.style.language, if (feature_count > 0) &features else null, &shaped) != tts.TTS_OK) return;
+            if (p.ext.ShapeText(outline, work.stretch[0..length], direction, leader.style.language, if (feature_count > 0) features else null, &shaped) != tts.TTS_OK) return;
             var cluster: ?*Cluster = null;
             var byte: u32 = 0;
             var units: i32 = 0;
@@ -2887,11 +2930,7 @@ fn Painter(comptime VB: type, comptime EXT: type, comptime CB: type) type {
         fn turnUpright(p: *P, clusters: []Cluster) void {
             for (clusters) |*cluster| {
                 const middle = (cluster.ascent + cluster.descent) / 2;
-                const stands = switch (p.work.runs[cluster.run].style.orientation) {
-                    .mixed => text_.upright(p.ext.CharOrientation(p.work.characters[cluster.character].code)),
-                    .upright => true,
-                    .sideways => false,
-                };
+                const stands = p.standsUpright(cluster.character);
                 var column: sdk.truetype.VerticalMetrics = undefined;
                 const outline = p.work.faces[cluster.face].opened.?.outline;
                 if (stands and cluster.count != 0 and p.ext.GlyphVerticalMetrics(outline, p.work.glyphs[cluster.first].glyph, &column)) {

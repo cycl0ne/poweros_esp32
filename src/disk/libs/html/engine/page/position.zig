@@ -79,6 +79,20 @@ pub const Waiting = struct {
     /// Its static position is that grid area, `area`'s alignment in it:
     /// a child of the grid.
     in_frame: bool = false,
+    /// Where the multi-column container whose flow its static position
+    /// is in breaks right before the next box in the flow after it: the
+    /// column before the break, which shows it - past its end, where the
+    /// box before it overflows it -, as Blink lays out what is out of the
+    /// flow with the fragment it is met in (`columns.Pusher`, `shownIn`;
+    /// since 1.69).
+    column: ?Column = null,
+};
+
+/// A column of a multi-column container (`Waiting.column`): the
+/// container, and a place down its flow the column shows.
+pub const Column = struct {
+    multicol: *const Box,
+    y: i32,
 };
 
 /// The containing block a grid container gives a box positioned in it
@@ -370,6 +384,33 @@ pub fn containerOf(b: *const Box) ?*Box {
     return null;
 }
 
+/// Where (`x`, `y`) in the border box of `b` is in that of `ancestor`
+/// (`originIn`), moved where the multi-column containers on the way -
+/// `ancestor` too - show it: by the piece of each one's flow it is in
+/// (`box.shiftOf`). A static position in a column, of a box positioned
+/// absolutely in a containing block outside those containers' flows,
+/// in that column, as Chrome 159 places it (Blink's static position in
+/// its fragment; widows-orphans-023, abspos-autopos-contained-by-
+/// viewport-*; since 1.69) - in the column `column` names of the one it
+/// names (`Waiting.column`).
+fn shownIn(b: *const Box, ancestor: ?*const Box, x: i32, y: i32, column: ?Column) [2]i32 {
+    var p = [2]i32{ x, y };
+    var at: ?*const Box = b;
+    while (at) |a| : (at = a.parent) {
+        if (a.kind == .@"inline" or a.kind == .text) continue;
+        if (a.multicol) |m| {
+            const pinned = column != null and column.?.multicol == a;
+            const d = box_mod.shiftOf(m, p[0], if (pinned) column.?.y else p[1]);
+            p[0] +|= d[0];
+            p[1] +|= d[1];
+        }
+        if (ancestor != null and a == ancestor.?) break;
+        p[0] +|= a.x;
+        p[1] +|= a.y;
+    }
+    return p;
+}
+
 /// Where the border box of `b` is in that of `ancestor`, a box above it
 /// that is not inline: its place and those of the boxes between; in the
 /// page, with the root's place, for no ancestor.
@@ -493,10 +534,11 @@ fn layOut(l: *Layout, w: Waiting) Error!void {
     flow.resolveEdges(l, box, W);
     const bp_x = box.border[left] +| box.border[right] +| box.padding[left] +| box.padding[right];
     const bp_y = box.border[top] +| box.border[bottom] +| box.padding[top] +| box.padding[bottom];
-    // The static position, in the frame.
-    const container_at = originIn(w.container, frame.anchor);
-    var static_x = container_at[0] +| w.x -| frame.x;
-    var static_y = container_at[1] +| w.y -| frame.y;
+    // The static position, in the frame: where the columns of the
+    // multi-column containers it passes show it (`shownIn`).
+    const static_at = shownIn(w.container, frame.anchor, w.x, w.y, w.column);
+    var static_x = static_at[0] -| frame.x;
+    var static_y = static_at[1] -| frame.y;
     // A grid's child: its grid area.
     var area = w.area;
     if (w.in_frame) {

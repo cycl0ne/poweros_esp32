@@ -106,7 +106,9 @@ const List = memory_mod.List;
 /// The presentation attributes SVG 1.1 and 2 have, which svg.datatype
 /// reads (`styles.zig`'s `hint_names`): each the property it is a hint
 /// of, by the same name. `pointer-events` too (since 1.59), which only
-/// the page reads, where it finds what a point hits.
+/// the page reads, where it finds what a point hits. Since 1.69 not
+/// `text-orientation` and `glyph-orientation-vertical`, which Chrome 159
+/// reads from no attribute, as svg.datatype 1.23.
 const presentation = [_][]const u8{
     "fill",                        "fill-opacity",        "fill-rule",               "stroke",
     "stroke-width",                "stroke-opacity",      "stroke-linecap",          "stroke-linejoin",
@@ -121,8 +123,8 @@ const presentation = [_][]const u8{
     "marker-start",                "marker-mid",          "marker-end",              "dominant-baseline",
     "alignment-baseline",          "baseline-shift",      "writing-mode",            "text-rendering",
     "font-variant",                "font-stretch",        "font-variation-settings", "font-optical-sizing",
-    "kerning",                     "direction",           "unicode-bidi",            "text-orientation",
-    "glyph-orientation-vertical",  "transform-origin",    "pointer-events",
+    "kerning",                     "direction",           "unicode-bidi",            "transform-origin",
+    "pointer-events",
 };
 
 pub const max_hints = 24;
@@ -2072,10 +2074,10 @@ fn referencedInto(memory: Memory, bytes: *List(u8), whole: []const u8, from: *us
 /// whatever they say: left out of the file the pointer finds the
 /// graphics in (`hitStyleInto`).
 const paint_only = [_][]const u8{
-    "fill",           "stroke",        "color",         "fill-opacity", "stroke-opacity", "opacity",
-    "stop-color",     "stop-opacity",  "flood-color",   "flood-opacity", "lighting-color", "mix-blend-mode",
-    "isolation",      "filter",        "mask",          "paint-order",  "color-interpolation", "color-interpolation-filters",
-    "shape-rendering", "text-rendering", "marker-start", "marker-mid",   "marker-end",
+    "fill",            "stroke",         "color",        "fill-opacity",  "stroke-opacity",      "opacity",
+    "stop-color",      "stop-opacity",   "flood-color",  "flood-opacity", "lighting-color",      "mix-blend-mode",
+    "isolation",       "filter",         "mask",         "paint-order",   "color-interpolation", "color-interpolation-filters",
+    "shape-rendering", "text-rendering", "marker-start", "marker-mid",    "marker-end",
 };
 
 /// A `style` value as a file has it - escaped - into `out`, its

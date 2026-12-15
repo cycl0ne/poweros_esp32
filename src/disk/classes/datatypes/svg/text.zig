@@ -216,17 +216,20 @@ fn lastByte(piece: *const Piece, bytes: []const u8) u8 {
 }
 
 /// Whether a character of `orientation` stands upright in a column of
-/// vertical text: since 1.14 as Unicode's Vertical_Orientation has it
-/// (UAX #50; since 1.15 unicode.library's `CharOrientation`, asked
-/// through the `ext`) - the ideographs, kana, Hangul, the symbols and
-/// pictographs it sets upright (U), and those it sets in the font's form
-/// for columns else upright (Tu), which stand as they are, the form not
-/// asked for. The others, Latin and the brackets and dashes among the
-/// ideographs, turn with the line.
+/// vertical text: since 1.14 by Unicode's Vertical_Orientation (UAX #50;
+/// since 1.15 unicode.library's `CharOrientation`, asked through the
+/// `ext`), since 1.23 as Blink reads it (`IsUprightInMixedVertical`) and
+/// graphics.library 0.69 does - the ideographs, kana, Hangul, the
+/// symbols and pictographs it sets upright (U), and the characters it
+/// sets in the font's forms for a column (Tu, Tr: the brackets, dashes
+/// and punctuation among the ideographs), which are shaped in those
+/// forms (`vert`). Latin and the others (R) turn with the line. 1.14 to
+/// 1.22 turned Tr with the line and set Tu as it stands, no form asked
+/// for.
 pub fn upright(orientation: sdk.unicode.VerticalOrientation) bool {
     return switch (orientation) {
-        .upright, .transformed_upright => true,
-        .rotated, .transformed_rotated => false,
+        .upright, .transformed_upright, .transformed_rotated => true,
+        .rotated => false,
     };
 }
 
@@ -308,10 +311,11 @@ test "white space: one between words, none at the start or the end, kept when as
     at = 0;
     try testing.expect(!collapse(&small, &at, "ab\u{e4}", false, &last));
     try testing.expectEqual(@as(u32, 2), at);
-    // Upright as Unicode's Vertical_Orientation has it (since 1.14): U
-    // and Tu stand, R and Tr turn - Tr's form for a column not asked for.
-    try testing.expect(upright(.upright) and upright(.transformed_upright));
-    try testing.expect(!upright(.rotated) and !upright(.transformed_rotated));
+    // Upright as Blink reads Unicode's Vertical_Orientation (since
+    // 1.23): U, Tu and Tr stand - Tr in the font's form for a column -,
+    // R turns.
+    try testing.expect(upright(.upright) and upright(.transformed_upright) and upright(.transformed_rotated));
+    try testing.expect(!upright(.rotated));
     try testing.expect(!spaceable(0x0628) and spaceable('A'));
     try testing.expect(separatesWords(' ') and !separatesWords('a'));
     var code_at: usize = 0;

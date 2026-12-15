@@ -1778,8 +1778,11 @@ fn lineStroke(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, e: *Eff
 /// their ground, the rest in its own colour between them, as far across
 /// as its glyphs reach. A font's glyphs in colour are painted as across,
 /// upright or turned as graphics.library sets them down the column
-/// (`InFace.paintedColumn`, since 1.38). The RastPort's text is set along
-/// lines again after.
+/// (`InFace.paintedColumn`, since 1.38). Shaped with the text of its run
+/// beside it as across (`aroundOf`, since 1.69): `RPTAG_TextContext` with
+/// `RPTAG_TextOrientation`, as the layout measured it - and with the zero
+/// width joiners its letters join the text beside it with on another
+/// side (`joinedOf`). The RastPort's text is set along lines again after.
 fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *const paint.Item, index: usize, ox: i32, oy: i32, current: *const graphics.Rect, mark_lists: *const [2][]const engine.page.Mark, mark_at: *[2]usize, strokes: *Strokes, effects: *?Effects, zoom: f32) void {
     const face: *const _page.Face = @ptrCast(@alignCast(item.font.?));
     gb.SetRPAttrs(to, &[_]utility.TagItem{
@@ -1793,6 +1796,13 @@ fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *
         .{},
     });
     defer gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    const around = aroundOf(h, face, item);
+    const shaped_around = around.before_len != 0 or around.after_len != 0;
+    if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    defer if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+    var join_owned = false;
+    const shown = joinedOf(h, item, around.before_len == 0, around.after_len == 0, &join_owned);
+    defer if (join_owned) _base.memoryOf(h.hb).free(u8, @constCast(shown));
     const point = paint.columnPoint(item);
     const px = ox + pixels(point[0]);
     // Down the column in 64ths of a pixel (1.50).
@@ -1818,7 +1828,7 @@ fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *
         .bounds = current.*,
     };
     const up = (item.column == graphics.TEXTORIENT_SIDEWAYS_LEFT) != item.rtl;
-    if (count == 0) return in_face.columnText(gb, to, px, py, up, item.text);
+    if (count == 0) return in_face.columnText(gb, to, px, py, up, shown);
     var order: [most_spans]u8 = undefined;
     for (0..count) |i| order[i] = @intCast(i);
     std.sort.insertion(u8, order[0..count], spans[0..count], struct {
@@ -1829,10 +1839,10 @@ fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *
     var from = current.min_y;
     for (order[0..count]) |i| {
         const y0 = oy + pixels(item.y + spans[i].x0);
-        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = @min(current.max_y, y0) }, current, px, py, up, item.text, in_face);
+        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = @min(current.max_y, y0) }, current, px, py, up, shown, in_face);
         from = @max(from, oy + pixels(item.y + spans[i].x1));
     }
-    clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = current.max_y }, current, px, py, up, item.text, in_face);
+    clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = from, .max_x = current.max_x, .max_y = current.max_y }, current, px, py, up, shown, in_face);
     for (spans[0..count]) |m| {
         const y0 = @max(current.min_y, oy + pixels(item.y + m.x0));
         const y1 = @min(current.max_y, oy + pixels(item.y + m.x1));
@@ -1851,7 +1861,7 @@ fn columnText(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, item: *
         gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_APen, .data = m.ink }, .{} });
         var inked = in_face;
         inked.colour = m.ink;
-        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = y0, .max_x = current.max_x, .max_y = y1 }, current, px, py, up, item.text, inked);
+        clippedColumn(gb, to, .{ .min_x = current.min_x, .min_y = y0, .max_x = current.max_x, .max_y = y1 }, current, px, py, up, shown, inked);
     }
 }
 
@@ -1895,6 +1905,14 @@ fn columnStroke(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, e: *E
         .{},
     });
     defer gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL }, .{} });
+    // Shaped as its fill is, and joined so (since 1.69).
+    const around = aroundOf(h, face, item);
+    const shaped_around = around.before_len != 0 or around.after_len != 0;
+    if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
+    defer if (shaped_around) gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
+    var join_owned = false;
+    const shown = joinedOf(h, item, around.before_len == 0, around.after_len == 0, &join_owned);
+    defer if (join_owned) _base.memoryOf(h.hb).free(u8, @constCast(shown));
     const path = e.pathOf() orelse return;
     e.vb.ClearPath(path);
     const point = paint.columnPoint(item);
@@ -1903,7 +1921,7 @@ fn columnStroke(h: *_page.Held, gb: *GraphicsBase, to: *graphics.RastPort, e: *E
     const up = (item.column == graphics.TEXTORIENT_SIDEWAYS_LEFT) != item.rtl;
     var any = false;
     var moved: i32 = 0;
-    var runs = _runs.drawn(h, face, item.text);
+    var runs = _runs.drawn(h, face, shown);
     while (runs.next()) |run| {
         gb.SetRPAttrs(to, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_Font, .data = @intFromPtr(run.font) }, .{ .tag = graphics.RPTAG_TextStyle, .data = run.soft }, .{} });
         const from = if (up) point_y - moved else point_y + moved;

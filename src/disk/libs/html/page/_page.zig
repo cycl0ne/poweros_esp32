@@ -756,6 +756,7 @@ const fonts_vtable = seam.Fonts.VTable{
     .close = closeFont,
     .width = widthOf,
     .around = widthAround,
+    .column_around = columnAround,
     .levels = levelsOf,
     .painted = painted,
     .column = columnOf,
@@ -1817,6 +1818,39 @@ fn widthAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: 
     h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) }, .{} });
     defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{ .{ .tag = graphics.RPTAG_TextContext, .data = 0 }, .{} });
     width.* = measureIn(h, run.font, run.soft, text, spacing, rtl);
+    return true;
+}
+
+/// `widthAround` down a column of vertical text set as `orientation`
+/// says (`seam.Fonts.VTable.column_around`, since 1.69): graphics.library
+/// 0.68's `RPTAG_TextContext` and 0.65's `RPTAG_TextOrientation` set on
+/// the page's RastPort together while it is measured, as `measureColumn`
+/// sets the one - graphics lays the text and the text around it out as
+/// one, cut into the stretches that stand upright and those turned, and
+/// keeps the text's own clusters. Kept by no measure. False where
+/// graphics cannot shape it so (`_runs.aroundRun`).
+fn columnAround(context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, length: *i32) bool {
+    const h: *Held = @ptrCast(@alignCast(context));
+    const face: *const Face = @ptrCast(@alignCast(font));
+    const run = _runs.aroundRun(h, face, before, text, after, false) orelse return false;
+    if (before.len > std.math.maxInt(u32) or after.len > std.math.maxInt(u32)) return false;
+    const around = graphics.TextContext{
+        .before = before.ptr,
+        .before_len = @intCast(before.len),
+        .after = after.ptr,
+        .after_len = @intCast(after.len),
+    };
+    h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_TextContext, .data = @intFromPtr(&around) },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = @intFromEnum(orientation) },
+        .{},
+    });
+    defer h.gb.SetRPAttrs(h.rp, &[_]utility.TagItem{
+        .{ .tag = graphics.RPTAG_TextContext, .data = 0 },
+        .{ .tag = graphics.RPTAG_TextOrientation, .data = graphics.TEXTORIENT_HORIZONTAL },
+        .{},
+    });
+    length.* = measureIn(h, run.font, run.soft, text, spacing, rtl);
     return true;
 }
 

@@ -762,11 +762,12 @@ pub const table = [_]Property{
     mapped("marker", "<'marker-start'>", &.{ "marker-start", "marker-mid", "marker-end" }, &.{
         .{ .from = "marker-start", .to = &.{ "marker-start", "marker-mid", "marker-end" } },
     }),
-    // SVG 1.1's, which CSS replaced: `glyph-orientation-vertical` as
-    // `text-orientation` (Writing Modes 3 §10.2: auto mixed, 0 and 0deg
-    // upright, 90 and 90deg sideways, nothing else), `kerning` as
-    // `font-kerning` (auto auto, a length of 0 none, another normal).
-    short("glyph-orientation-vertical", "auto | <angle> | <number>", &.{"text-orientation"}, .special),
+    // SVG 1.1's, which CSS replaced: `kerning` as `font-kerning` (auto
+    // auto, a length of 0 none, another normal). Not
+    // `glyph-orientation-vertical` (since 1.40): Chrome 159 reads it
+    // nowhere - `CSS.supports` false for every value, passed over in a
+    // sheet, in `style=` and as an SVG attribute -, where 1.2 to 1.39
+    // read it as `text-orientation` (Writing Modes 3 §10.2).
     short("kerning", "auto | <length>", &.{"font-kerning"}, .special),
     // A mask's layers, each part to its longhand's list, as a
     // background's (E38).
@@ -1553,18 +1554,6 @@ fn expandSpecial(memory: Memory, values: *const syntax.Values, store: *grammar.S
                 given[kind] = try keywordValue(memory, store, none_match, "list-style-type", "none");
             } else return false;
         }
-    } else if (std.mem.eql(u8, name, "glyph-orientation-vertical")) {
-        const first = matches[0];
-        const degrees = if (first.node.kind == .keyword) 0 else degreesOf(values, first);
-        const word: []const u8 = if (first.node.kind == .keyword)
-            "mixed"
-        else if (degrees == 0)
-            "upright"
-        else if (degrees == 90)
-            "sideways"
-        else
-            return false;
-        given[0] = try keywordValue(memory, store, first, "text-orientation", word);
     } else if (std.mem.eql(u8, name, "kerning")) {
         const first = matches[0];
         const word: []const u8 = if (first.node.kind == .keyword) "auto" else if (!first.is_calc and values.items()[first.start].number == 0) "none" else "normal";
@@ -2341,15 +2330,6 @@ fn expandMask(memory: Memory, store: *grammar.Store, p: *const Property, matches
 fn longhandSlot(shorthand: *const Property, longhand: []const u8) usize {
     for (shorthand.longhands, 0..) |l, i| if (std.mem.eql(u8, l, longhand)) return i;
     unreachable;
-}
-
-/// An angle's or a number's value in degrees, -1 for a math function's.
-fn degreesOf(values: *const syntax.Values, match: grammar.Match) f64 {
-    if (match.is_calc) return -1;
-    const token = values.items()[match.start];
-    if (token.kind == .number) return token.number;
-    const unit = values_module.unitOf(values.string(token.value)) orelse return -1;
-    return token.number * (unit.canonicalFactor() orelse return -1);
 }
 
 /// The longhand a part of font-variant's group belongs to.

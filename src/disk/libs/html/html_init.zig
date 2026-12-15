@@ -474,7 +474,42 @@ pub const LIBRARY_VERSION = 1;
 /// stay whole); inter-character gives an opportunity before a run of
 /// cursive letters or inline blocks after another kind, and an inline
 /// block moves along by it; a space past the count gets no word spacing.
-pub const LIBRARY_REVISION = 68;
+/// 69: text down a column shaped with the text around it as across
+/// (`RPTAG_TextContext` with `RPTAG_TextOrientation`): a colon or
+/// quotation mark of no script in a span of its own shaped after the
+/// ideograph before it, Mongolian letters joined across spans, texts of
+/// other orientations shaped apart; a text of no script shaped after the
+/// nearest ideograph across fullwidth punctuation in other faces; whether
+/// `text-spacing-trim` halves a character measured after an ideograph of
+/// its font; nothing trimmed where `font-feature-settings` turn on halt,
+/// vhal, palt or vpal, and a `"halt" 0` no longer keeps a trimmed
+/// character whole (Chrome 159); an inline SVG's `text-orientation` and
+/// `glyph-orientation-vertical` attributes no presentation hints.
+/// Multi-column layout closer to Chrome 159's block fragmentation: a float
+/// pushed whole to the next column is laid out there, the flow beside it
+/// in the column before not shunning it, later floats no higher and
+/// clearance below it, and floats reaching past a column's end out of a
+/// block broken there go with it; `column-fill: auto` with nothing holding
+/// the columns in fills the first column, sets before a spanner still
+/// balanced, a box positioned absolutely in a set before a spanner adding
+/// the columns it reaches; the static position of a box positioned
+/// absolutely, its containing block outside the container, in the column
+/// that shows it; a monolithic box of no height at a column's end left
+/// there, what it holds overflowing it; columns a pixel high at the least;
+/// `orphans` kept where they and `widows` cannot both be. A multi-column
+/// container in another's: the breaks it avoids taken as a last resort, a
+/// break before it avoided keeping its first row, the columns of a row
+/// left empty where its content moves on, as high as its rows, and its
+/// last row balanced through a box broken before though it avoids breaks.
+/// What is positioned absolutely at a break after an empty block, or at
+/// the end of a set before a spanner (in a fieldset too), shown in the
+/// column before as Chrome 159 shows it; lines after a float pushed whole
+/// to the next column below it there, not pushed further down by the
+/// break; the boxes such a float overflows laid out anew; what waits to be
+/// positioned found by its box, and empty blocks at a break kept on the
+/// quick path (3,000 positioned boxes in 60 columns had laid out 28 %
+/// slower, 5,000 paragraphs after empty blocks 9 %).
+pub const LIBRARY_REVISION = 69;
 const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

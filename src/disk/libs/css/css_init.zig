@@ -346,7 +346,11 @@ pub const LIBRARY_VERSION = 1;
 /// 39: `text-justify` (CSS Text 3), inherited, in `Text.text_justify`:
 /// auto, none, inter-word, inter-character, and distribute computed as
 /// inter-character, as Chrome 159.
-pub const LIBRARY_REVISION = 39;
+/// 40: `glyph-orientation-vertical` is no property any more, as in
+/// Chrome 159 (`CSS.supports` false for every value; passed over in
+/// sheets, `style=` and SVG attributes); 1.2 to 1.39 read it as
+/// `text-orientation` (E25).
+pub const LIBRARY_REVISION = 40;
 const BUILD_DATE = "15.12.2026";
 pub const LIBRARY_VERSION_STRING =
     "\x00$VER: " ++ LIBRARY_NAME ++ " " ++

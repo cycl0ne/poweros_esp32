@@ -649,6 +649,16 @@ pub const Box = struct {
     /// side, which its emphasis marks' reach leaves out, as the
     /// annotations stacked past it do (since 1.64).
     grown: [2]i32 = .{ 0, 0 },
+    /// A float the columns of a multi-column container push whole to
+    /// the next column, as that container is laid out again: where its
+    /// border box's top is placed - down that container's border box,
+    /// the formatting context it is in -, or, below zero, how much
+    /// further down than the flow puts it - in a formatting context in
+    /// that one's flow -, as Blink lays it out in the next fragmentainer,
+    /// the flow beside it not shunning it in the column before
+    /// (`columns.Pusher.pushFloat`, `flow.putFloat`; since 1.69); 0 for
+    /// any other, and once the container is laid out.
+    pushed: i32 = 0,
     /// A multi-column container's columns as laid out (`columns.zig`):
     /// where the pieces of its flow are shown, and its rules; null where
     /// it holds nothing.

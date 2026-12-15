@@ -1231,7 +1231,7 @@ test "text: a column read from the bottom up for rtl, and one set upright read f
     try rig.drawWith(&sources,
         \\<svg width="40" height="40">
         \\  <text x="10" y="30" font-size="10" fill="#f00" writing-mode="tb" direction="rtl" unicode-bidi="bidi-override">A<tspan fill="#00f">B</tspan></text>
-        \\  <text x="30" y="5" font-size="10" fill="#f00" writing-mode="tb" direction="rtl" unicode-bidi="bidi-override" text-orientation="upright">A<tspan fill="#00f">B</tspan></text>
+        \\  <text x="30" y="5" font-size="10" fill="#f00" writing-mode="tb" direction="rtl" unicode-bidi="bidi-override" style="text-orientation: upright">A<tspan fill="#00f">B</tspan></text>
         \\</svg>
     , 40, 40, &pens);
     // The first column from the bottom up: its start, the 'A', ends at
@@ -1239,9 +1239,11 @@ test "text: a column read from the bottom up for rtl, and one set upright read f
     try testing.expectEqual(@as(Pen, 0xFFFF0000), pens[27 * 40 + 10]);
     try testing.expectEqual(@as(Pen, 0xFF0000FF), pens[22 * 40 + 10]);
     try testing.expectEqual(@as(Pen, 0), pens[33 * 40 + 10]);
-    // The upright one from the top down, whatever its direction, each
-    // glyph advancing by the line's height, 10, its square 7 tall in the
-    // middle of that: the 'A' from 6.5 to 13.5, the 'B' from 16.5.
+    // The upright one - by its style: `text-orientation` is no
+    // presentation attribute (since 1.23, as Chrome 159) - from the top
+    // down, whatever its direction, each glyph advancing by the line's
+    // height, 10, its square 7 tall in the middle of that: the 'A' from
+    // 6.5 to 13.5, the 'B' from 16.5.
     try testing.expectEqual(@as(Pen, 0xFFFF0000), pens[8 * 40 + 30]);
     try testing.expectEqual(@as(Pen, 0), pens[15 * 40 + 30]);
     try testing.expectEqual(@as(Pen, 0xFF0000FF), pens[20 * 40 + 30]);

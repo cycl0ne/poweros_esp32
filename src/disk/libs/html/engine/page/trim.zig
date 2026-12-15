@@ -46,10 +46,18 @@
 //! **Down a column** (since 1.67) a character standing upright is
 //! dropped to half in the font's `vhal` forms, sorted by its glyphs set
 //! for the column, as Blink's `HanKerning` does in vertical flow; one
-//! set sideways as across. A column's text is shaped without the text
-//! beside it, so one is set apart only where its glyph alone is the one
-//! beside an ideograph (`seam.Fonts.sameAlone`): in a Japanese font, not
-//! a simplified Chinese colon, which Chrome halves.
+//! set sideways as across. Since 1.69 a column's text is shaped with the
+//! text beside it, as across, and whether a character is narrower in
+//! its `halt` or `vhal` form is measured after an ideograph of its font
+//! (`Layout.trimmable`) - a simplified Chinese colon halved, as Chrome
+//! halves it. 1.67 and 1.68 shaped a column's text alone and set one
+//! apart only where its glyph alone is the one beside an ideograph
+//! (`seam.Fonts.sameAlone`), as still where the seam shapes no column
+//! with the text around it.
+//!
+//! **The font's own spacing** (since 1.69): where `font-feature-settings`
+//! turn on `halt`, `vhal`, `palt` or `vpal`, nothing is dropped
+//! (`spacedByFeatures`), as Chrome 159 has it.
 
 const std = @import("std");
 const css = @import("sdk").css;
@@ -60,10 +68,31 @@ pub const Class = enum(u8) { other, open, close, dot, middle, open_narrow, close
 
 /// `text-spacing-trim` of `style`: what a css.library before 1.37 left
 /// in its place - its struct's padding - or a value a later one adds
-/// read as `normal`.
+/// read as `normal`. Since 1.69 `space-all` where the font's own
+/// settings space the characters (`spacedByFeatures`).
 pub fn valueOf(style: *const css.Style) css.TextSpacingTrim {
+    if (spacedByFeatures(style.font)) return .space_all;
     const raw: u8 = @as(*const u8, @ptrCast(&style.text.text_spacing_trim)).*;
     return if (raw > @intFromEnum(css.TextSpacingTrim.trim_start)) .normal else @enumFromInt(raw);
+}
+
+/// Whether `font`'s `font-feature-settings` turn on `halt`, `vhal`,
+/// `palt` or `vpal` - the last setting of a tag the one that holds -,
+/// which space its punctuation themselves: then nothing is dropped,
+/// across or down, as Chrome 159 has it (`国：「国」、国` of a 20px font
+/// of `halt`, `"halt"` 120px down a column, `"vhal"` 120px across;
+/// `"halt" 0`, `chws` and `vchw` trimmed as without). Since 1.69.
+pub fn spacedByFeatures(font: *const css.Font) bool {
+    const list = font.features orelse return false;
+    const tags = [_]*const [4]u8{ "halt", "vhal", "palt", "vpal" };
+    var on: [tags.len]bool = @splat(false);
+    for (list[0..font.feature_count]) |setting| {
+        if (setting.alternate) continue;
+        for (tags, 0..) |tag, i| {
+            if (std.mem.eql(u8, &setting.tag, tag)) on[i] = setting.value != 0;
+        }
+    }
+    return std.mem.indexOfScalar(bool, &on, true) != null;
 }
 
 /// The characters that may be dropped to half, in the order of their

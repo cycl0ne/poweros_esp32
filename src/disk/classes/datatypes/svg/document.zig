@@ -309,8 +309,6 @@ pub const Name = enum(u8) {
     kerning,
     direction,
     @"unicode-bidi",
-    @"text-orientation",
-    @"glyph-orientation-vertical",
     /// Conditions an element is drawn on (since 1.7).
     requiredExtensions,
     systemLanguage,

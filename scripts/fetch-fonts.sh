@@ -133,7 +133,7 @@ curl -sSfL -o noto/NotoColorEmoji.licence "https://raw.githubusercontent.com/goo
 curl -sSfL -o noto/NotoSansCJK-Regular.ttc "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk/Sans/OTC/NotoSansCJK-Regular.ttc"
 curl -sSfL -o noto/NotoSansCJK.licence "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk/LICENSE"
 curl -sSfL -o noto/NotoSerifCJK-Regular.ttc "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk_serif/Serif/OTC/NotoSerifCJK-Regular.ttc"
-curl -sSfL -o noto/NotoSerifCJK.licence "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk_serif/LICENSE"
+curl -sSfL -o noto/NotoSerifCJK.licence "https://raw.githubusercontent.com/notofonts/noto-cjk/$cjk_serif/Serif/LICENSE"
 cd noto
 sha256sum -c --quiet <<EOF
 4e3c66638958c3e2ab5d37f47a8deb89fffeb7be9985c665a519bbc7ba762313  NotoSansDevanagari-Regular.ttf

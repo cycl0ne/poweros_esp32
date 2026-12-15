@@ -302,17 +302,27 @@ pub const Layout = struct {
             // marks' font (`CreateScaledFontData`, since 1.62).
             .mark => made.size = @round(font.size * 0.5),
             .half_width, .third_width, .quarter_width, .halt, .vertical_halt => {
-                // The font group's own after it, which win (`_look.zig`).
+                // The font group's own after it, which win (`_look.zig`);
+                // before `halt` and `vhal`, which win, as Blink's
+                // `HanKerning` adds them after the page's (since 1.69: a
+                // `"halt" 0` of the page no longer keeps a character
+                // whole).
                 const own: []const css.FeatureSetting = if (font.features) |list| list[0..font.feature_count] else &.{};
                 features = l.memory.alloc(css.FeatureSetting, own.len +| 1) orelse return error.OutOfMemory;
-                features[0] = .{ .tag = switch (which) {
+                const added: css.FeatureSetting = .{ .tag = switch (which) {
                     .half_width => "hwid".*,
                     .third_width => "twid".*,
                     .halt => "halt".*,
                     .vertical_halt => "vhal".*,
                     else => "qwid".*,
                 } };
-                @memcpy(features[1..], own);
+                if (which == .halt or which == .vertical_halt) {
+                    @memcpy(features[0..own.len], own);
+                    features[own.len] = added;
+                } else {
+                    features[0] = added;
+                    @memcpy(features[1..], own);
+                }
                 made.features = features.ptr;
                 made.feature_count = @intCast(features.len);
             },
@@ -362,20 +372,42 @@ pub const Layout = struct {
             // Down a column as the text stands; across where it is set
             // sideways, as its line is.
             const along: ?seam.Orientation = if (down) column else null;
-            const whole = l.fonts.lengthIn(plain.font, text, .{}, along, false);
-            const half = l.fonts.lengthIn(halted.font, text, .{}, along, false);
-            // Down a column a text item of it alone is shaped by itself,
-            // with no ideograph beside it (`line.Content.aroundAt`):
-            // halved only where it is the glyph it is beside one - not a
-            // simplified Chinese colon, whose form is its language's
-            // only as Han.
-            yes = half < whole and (!down or l.fonts.sameAlone(plain.font, char, true));
+            // After an ideograph of the font's (since 1.69), as it is
+            // shaped beside one (`line.Content.aroundAt`, down a column
+            // too since 1.69) and as Blink's `HanKerning` shapes it, in
+            // the script for Han: a simplified Chinese quotation mark
+            // down a column its corner bracket, halved. Where the seam
+            // shapes none so, alone - down a column halved only where it
+            // is the glyph it is beside one.
+            var han_room: [4]u8 = undefined;
+            const han = hanIn(l, plain.font, &han_room);
+            const around_whole = if (han.len != 0) l.fonts.lengthAround(plain.font, han, text, "", .{}, along, false) else null;
+            const around_half = if (around_whole != null) l.fonts.lengthAround(halted.font, han, text, "", .{}, along, false) else null;
+            if (around_whole) |whole| if (around_half) |half| {
+                yes = half < whole;
+            };
+            if (around_whole == null or around_half == null) {
+                const whole = l.fonts.lengthIn(plain.font, text, .{}, along, false);
+                const half = l.fonts.lengthIn(halted.font, text, .{}, along, false);
+                yes = half < whole and (!down or l.fonts.sameAlone(plain.font, char, true));
+            }
         }
         // `hanKerning`'s entry, which `variant` may have moved.
         const kept = try l.hanKerning(font, down);
         kept.known |= bit;
         if (yes) kept.trimmable |= bit;
         return yes;
+    }
+
+    /// The first ideograph of `seam.Fonts.han_before` the font has, as
+    /// UTF-8 in `room`; empty where it has none (`trimmable`).
+    fn hanIn(l: *Layout, font: *anyopaque, room: *[4]u8) []const u8 {
+        for (seam.Fonts.han_before) |c| {
+            if (l.fonts.glyph(font, c) == 0) continue;
+            const n = std.unicode.utf8Encode(c, room) catch return "";
+            return room[0..n];
+        }
+        return "";
     }
 
     /// `font` opened, its face in `face_list`, closed with the layout.
@@ -2825,7 +2857,13 @@ pub fn putFloat(l: *Layout, c: *Box, inner: Containing, x0: i32, y0: i32, y: i32
     var at_y = inner.bfc_y +| y;
     if (l.bfc.clearance(clearOf(c, inner.rtl))) |low| at_y = @max(at_y, low);
     const side: float_mod.Side = if (c.out == .float_right) .right else .left;
-    const at = l.bfc.place(side, w, h, at_y, inner.bfc_x, inner.bfc_x +| inner.width);
+    var at = l.bfc.place(side, w, h, at_y, inner.bfc_x, inner.bfc_x +| inner.width);
+    // Pushed to the next column of a multi-column container it is in:
+    // there (`Box.pushed`; since 1.69).
+    if (c.pushed != 0) {
+        const to = if (c.pushed > 0) @max(at[1], c.pushed -| c.margin[top]) else at[1] -| c.pushed;
+        at = l.bfc.place(side, w, h, to, inner.bfc_x, inner.bfc_x +| inner.width);
+    }
     const shape = shape_mod.of(l, c, at[0], at[1]);
     try l.bfc.add(l.memory, side, at[0], at[1], w, h, shape);
     c.x = x0 +| at[0] -| inner.bfc_x +| c.margin[left];
@@ -3843,6 +3881,12 @@ fn moveContent(l: *Layout, box: *Box, dy: i32, waiting_mark: usize) void {
         }
     }
     for (l.waiting.items()[waiting_mark..]) |*w| {
+        // The column of its own a static position is shown in
+        // (`position.Waiting.column`), moved with its pieces (since
+        // 1.69's review: a fieldset's legend above them).
+        if (w.column) |*col| {
+            if (col.multicol == box) col.y +|= dy;
+        }
         if (w.container != box) continue;
         w.y +|= dy;
         w.box.y = w.y;

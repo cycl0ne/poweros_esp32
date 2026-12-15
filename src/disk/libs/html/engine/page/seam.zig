@@ -288,6 +288,17 @@ pub const Fonts = struct {
         /// letters join (`line.joinsOf`). Null where the seam shapes no
         /// text so (since 1.57).
         around: ?*const fn (context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, rtl: bool, width: *i32) bool = null,
+        /// `around` down a column of vertical text: how far `text` moves
+        /// the point along a column set as `orientation` says (`column`),
+        /// in 64ths of a pixel, shaped with the text `before` it and
+        /// `after` it as one, its own clusters counted - graphics.library
+        /// 0.68's `RPTAG_TextContext` with 0.65's `RPTAG_TextOrientation`,
+        /// as Blink shapes a run of vertical text that an inline box's
+        /// edge cuts: a colon of no script in a span of its own shaped as
+        /// the ideographs beside it, Mongolian letters joined across a
+        /// span. False where it is not shaped so; null where the seam
+        /// shapes no column so (since 1.69).
+        column_around: ?*const fn (context: *anyopaque, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, orientation: Orientation, rtl: bool, length: *i32) bool = null,
         /// The glyph the character `char` is drawn as in that font as
         /// its text is shaped - in the face's language, its `locl`
         /// form; down a column (`down`), standing upright, its form for
@@ -320,11 +331,16 @@ pub const Fonts = struct {
         const view = std.unicode.Utf8View.init(text) catch return false;
         var it = view.iterator();
         while (it.nextCodepoint()) |char| {
-            const ok = (char >= 0x3000 and char <= 0x303F) or (char >= 0xFF01 and char <= 0xFF65) or
-                (char >= 0x2018 and char <= 0x201F) or char == 0x30FB;
-            if (!ok) return false;
+            if (!scriptlessChar(char)) return false;
         }
         return true;
+    }
+
+    /// Whether `char` is of the fullwidth punctuation `scriptless` is
+    /// made of (since 1.69).
+    pub fn scriptlessChar(char: u32) bool {
+        return (char >= 0x3000 and char <= 0x303F) or (char >= 0xFF01 and char <= 0xFF65) or
+            (char >= 0x2018 and char <= 0x201F) or char == 0x30FB;
     }
 
     /// The text a character `text` (its UTF-8) is shaped in to sort it
@@ -470,6 +486,18 @@ pub const Fonts = struct {
         if (text.len == 0) return 0;
         var moved: i32 = 0;
         if (!shape(f.context, font, before, text, after, spacing, rtl, &moved)) return null;
+        return moved;
+    }
+    /// How far `text` moves the point shaped with `before` and `after`
+    /// it: down a column set as `orientation` says where there is one
+    /// (`VTable.column_around`), else across (`widthAround`); null
+    /// where the seam shapes it without them (since 1.69).
+    pub fn lengthAround(f: Fonts, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: Spacing, column: ?Orientation, rtl: bool) ?i32 {
+        const o = column orelse return f.widthAround(font, before, text, after, spacing, rtl);
+        const shape = f.vtable.column_around orelse return null;
+        if (text.len == 0) return 0;
+        var moved: i32 = 0;
+        if (!shape(f.context, font, before, text, after, spacing, o, rtl, &moved)) return null;
         return moved;
     }
     /// How far `text` moves the point read from right to left where

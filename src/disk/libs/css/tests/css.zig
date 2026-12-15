@@ -395,6 +395,7 @@ test "presentational hints (1.2): each value alone, unitless lengths, SVG 1.1's 
         hint("stroke", "blue; fill: green"),
         hint("fill-opacity", "0.5 !important"),
         hint("writing-mode", "tb"),
+        // No property since 1.40, as in Chrome 159.
         hint("glyph-orientation-vertical", "90"),
         hint("kerning", "0"),
         hint("letter-spacing", "3"),
@@ -405,7 +406,7 @@ test "presentational hints (1.2): each value alone, unitless lengths, SVG 1.1's 
     };
     const block = cb.ParseHints(&hints, hints.len).?;
     // A unitless length is no CSS: in a sheet it is passed over.
-    const sheet_text = "rect { font-size: 30 } .later { glyph-orientation-vertical: 180; writing-mode: lr-tb; kerning: 2px } .span { dominant-baseline: no-change; baseline-shift: baseline }";
+    const sheet_text = "rect { font-size: 30 } .later { glyph-orientation-vertical: 0; writing-mode: lr-tb; kerning: 2px } .span { dominant-baseline: no-change; baseline-shift: baseline }";
     const sheet = cb.ParseSheetTagList(sheet_text, sheet_text.len, null).?;
     const cascade = cb.CreateCascadeTagList(null).?;
     try testing.expect(cb.AddSheet(cascade, sheet));
@@ -419,18 +420,21 @@ test "presentational hints (1.2): each value alone, unitless lengths, SVG 1.1's 
     try testing.expectEqual(css.PaintKind.none, style.painting.stroke.kind);
     try testing.expectEqual(@as(f32, 1), style.painting.fill_opacity);
     try testing.expectEqual(css.WritingMode.vertical_rl, style.text.writing_mode);
-    try testing.expectEqual(css.TextOrientation.sideways, style.text.text_orientation);
+    // `glyph-orientation-vertical` is read nowhere (since 1.40), as
+    // Chrome 159: its hint leaves the orientation mixed.
+    try testing.expectEqual(css.TextOrientation.mixed, style.text.text_orientation);
     try testing.expectEqual(css.OnOff.none, style.font.kerning);
     try testing.expectEqual(@as(f32, 3), style.text.letter_spacing.value.px);
     try testing.expectEqual(@as(u32, 0xFF0000FF), style.shape.stop_color.argb);
     try testing.expectEqual(@as(f32, 0), style.painting.stroke_dashoffset.px);
 
-    // The sheet's words over the hints': 180 is no orientation, lr-tb is
-    // horizontal-tb, a length not 0 kerns.
+    // The sheet's words over the hints': `glyph-orientation-vertical: 0`
+    // passed over (since 1.40, as Chrome 159), lr-tb is horizontal-tb, a
+    // length not 0 kerns.
     const classes = [_][*:0]const u8{"later"};
     const later = css.Element{ .name = "text", .classes = &classes, .class_count = 1, .hints = block, .flags = .{ .not_html = true } };
     const text = cb.StyleElement(cascade, &later).?;
-    try testing.expectEqual(css.TextOrientation.sideways, text.text.text_orientation);
+    try testing.expectEqual(css.TextOrientation.mixed, text.text.text_orientation);
     try testing.expectEqual(css.WritingMode.horizontal_tb, text.text.writing_mode);
     try testing.expectEqual(css.OnOff.normal, text.font.kerning);
 

@@ -374,8 +374,8 @@ or its picture of `sbix` or `CBDT`, read by datatypes.library. In a
 `textLength`, set on the baseline `dominant-baseline`,
 `alignment-baseline` and `baseline-shift` name, in columns with
 `writing-mode` - read from the bottom up where `direction` is `rtl`,
-each glyph upright or turned with the line as `text-orientation` or
-`glyph-orientation-vertical` says, an upright one by the font's
+each glyph upright or turned with the line as `text-orientation` in a
+style says (no attribute, as in Chrome), an upright one by the font's
 vertical measures (truetype.library's `GlyphVerticalMetrics`) - and with `font-kerning`, `font-variant: small-caps` and
 `text-rendering`. A text of both directions - Arabic or Hebrew with
 Latin and numbers - is read by Unicode's bidirectional algorithm

@@ -598,10 +598,10 @@ const Content = struct {
 
     /// How far the text from `start` to `end` of text item `item`, one
     /// level's, moves the point, read in that level's direction: down
-    /// its column in a block of columns. Across, shaped with the letters
-    /// of its word beside it in the run it is shaped in (`aroundAt`),
-    /// and with the letters it joins beside it joined (`joinsAt`; since
-    /// 1.57).
+    /// its column in a block of columns. Shaped with the letters of its
+    /// word beside it in the run it is shaped in (`aroundAt`), and with
+    /// the letters it joins beside it joined (`joinsAt`; since 1.57) -
+    /// down a column too, since 1.69.
     fn widthOf(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing) i32 {
         return c.widthWith(item, start, end, spacing, c.aroundAt(start, end));
     }
@@ -610,19 +610,21 @@ const Content = struct {
     /// side shaped so joins by it, the other with a zero width joiner
     /// where its letters join; where the seam shapes no text with what
     /// is around it, every side that joins with a joiner (since 1.57).
+    /// Down a column the same, set as the column sets it
+    /// (`seam.Fonts.lengthAround`, since 1.69).
     fn widthWith(c: *const Content, item: Item, start: u32, end: u32, spacing: seam.Spacing, around: Around) i32 {
         if (c.combined(item)) return combinedLength(item, start, end);
         const rtl = c.levelAt(start) & 1 != 0;
         const text = c.text.items();
         const font = item.face.?.font;
-        if (c.column) return c.l.fonts.lengthIn(font, text[start..end], spacing, c.columnOf(item.style), rtl);
+        const column = c.columnOf(item.style);
         const joins = c.joinsAt(start, end);
         if (around.any()) {
             const rest = Joins{ .before = joins.before and around.before == 0, .after = joins.after and around.after == 0 };
-            if (shapedWidth(c.l, font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], rest, spacing, rtl)) |width| return width;
+            if (shapedWidth(c.l, font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], rest, spacing, column, rtl)) |width| return width;
         }
-        if (joins.before or joins.after) return joinedWidth(c.l, font, text[start..end], joins, spacing, rtl);
-        return c.l.fonts.widthRead(font, text[start..end], spacing, rtl);
+        if (joins.before or joins.after) return joinedWidth(c.l, font, text[start..end], joins, spacing, column, rtl);
+        return c.l.fonts.lengthIn(font, text[start..end], spacing, column, rtl);
     }
 
     /// The bytes of the text before the piece from `start` to `end` and
@@ -636,7 +638,12 @@ const Content = struct {
     /// the baseline and set apart for nothing bidirectional
     /// (`breaksShaping`): `ال<span>سل</span>ام` kerned and joined as
     /// `السلام`, `A<span>V</span>` kerned. A space ends the letters
-    /// taken; none are taken down columns, nor across levels. A side of
+    /// taken; none are taken across levels. Down a column too (since
+    /// 1.69), from texts that stand as it does (`shapedAlike`), as Blink
+    /// shapes vertical text: `国<span>：</span>` shaped as Han, in
+    /// simplified Chinese its upright colon, Mongolian letters joined
+    /// across a span; before, each item down a column was shaped by
+    /// itself. A side of
     /// characters no text shows alone (`ignorable`) - a soft hyphen a
     /// line ends at, a joiner in a span of its own - is none (since
     /// 1.68): it joins nothing, and the piece is joined by it as
@@ -644,7 +651,7 @@ const Content = struct {
     /// glyph before them, would give the piece's first glyph their
     /// cluster, as HarfBuzz does, and the glyph count as theirs.
     fn aroundAt(c: *const Content, start: u32, end: u32) Around {
-        if (c.column or start >= end) return .{};
+        if (start >= end) return .{};
         return c.seen(start, end, .{ .before = c.shapedBefore(start), .after = c.shapedAfter(end) });
     }
 
@@ -697,11 +704,7 @@ const Content = struct {
                     if (it.end == it.start) continue;
                     if (it.end != from) break;
                     if (!c.shapedAlike(it, items[k])) {
-                        if (from == at and c.scriptless(items[k])) {
-                            const last = utf8.readLast(text[it.start..from]);
-                            const char_at: u32 = from - @as(u32, @intCast(last.length));
-                            if (ofHan(last.char) and c.levelAt(char_at) == level) from = char_at;
-                        }
+                        if (from == at and c.scriptless(items[k])) from = c.hanBefore(at, level);
                         break;
                     }
                     while (from > it.start and taken < most_around) {
@@ -740,11 +743,7 @@ const Content = struct {
                     if (it.end == it.start) continue;
                     if (it.start != to) break;
                     if (!c.shapedAlike(it, items[k])) {
-                        if (to == at and c.scriptless(items[k])) {
-                            var next: usize = to;
-                            const char = utf8.next(text[0..it.end], &next);
-                            if (ofHan(char) and c.levelAt(to) == level) to = @intCast(next);
-                        }
+                        if (to == at and c.scriptless(items[k])) to = c.hanAfter(at, level);
                         break;
                     }
                     while (to < it.end and taken < most_around) {
@@ -761,6 +760,49 @@ const Content = struct {
             }
         }
         return @intCast(to - at);
+    }
+
+    /// Where the ideograph, kana or hangul nearest before byte `at` of
+    /// the text begins, with nothing but fullwidth punctuation between
+    /// (`seam.Fonts.scriptlessChar`) - at most `most_around` characters,
+    /// all of `level` -, which a text of no script at `at` is shaped
+    /// after (`scriptless`); `at` where there is none. Blink gives a
+    /// character of no script the script of the text before it in the
+    /// whole paragraph, across inline boxes and the texts in other
+    /// faces between: `国<b>）</b>’` shapes the quote as Han, in
+    /// simplified Chinese its corner bracket down a column, as the one
+    /// in `国）’` (since 1.69; before, only an ideograph just before it).
+    fn hanBefore(c: *const Content, at: u32, level: u8) u32 {
+        const text = c.text.items();
+        var from = at;
+        var taken: u32 = 0;
+        while (from > 0 and taken < most_around) : (taken += 1) {
+            const last = utf8.readLast(text[0..from]);
+            const char_at: u32 = from - @as(u32, @intCast(last.length));
+            if (c.levelAt(char_at) != level) return at;
+            if (ofHan(last.char)) return char_at;
+            if (!seam.Fonts.scriptlessChar(last.char)) return at;
+            from = char_at;
+        }
+        return at;
+    }
+
+    /// Where the ideograph, kana or hangul nearest after byte `at` ends,
+    /// with nothing but fullwidth punctuation between (`hanBefore`);
+    /// `at` where there is none.
+    fn hanAfter(c: *const Content, at: u32, level: u8) u32 {
+        const text = c.text.items();
+        var to: usize = at;
+        var taken: u32 = 0;
+        while (to < text.len and taken < most_around) : (taken += 1) {
+            if (c.levelAt(@intCast(to)) != level) return at;
+            var next = to;
+            const char = utf8.next(text, &next);
+            if (ofHan(char)) return @intCast(next);
+            if (!seam.Fonts.scriptlessChar(char)) return at;
+            to = next;
+        }
+        return at;
     }
 
     /// The text item, of some bytes, that begins at byte `at` - or ends
@@ -790,10 +832,13 @@ const Content = struct {
     /// run of its face before it was (`trimPlain`; since 1.67), halved
     /// or whole, as Blink shapes the run with `halt` on it alone: a
     /// fullwidth colon shaped as Han beside its ideographs, in the
-    /// language's forms.
+    /// language's forms. Down a column, two set in one orientation
+    /// (`text-orientation`), as Blink's font for vertical text is of its
+    /// orientation (since 1.69).
     fn shapedAlike(c: *const Content, a: Item, b: Item) bool {
         if (c.combined(a) or c.combined(b)) return false;
         if (a.face != b.face and c.trimPlain(a) != c.trimPlain(b)) return false;
+        if (c.column and c.columnOf(a.style) != c.columnOf(b.style)) return false;
         const sa = spacingOf(c.l, a.style);
         const sb = spacingOf(c.l, b.style);
         return sa.letter == sb.letter and sa.word == sb.word;
@@ -831,9 +876,10 @@ const Content = struct {
     }
 
     /// The letters the text from `start` to `end` joins beside it
-    /// (`joinsOf`); none down columns.
+    /// (`joinsOf`) - down columns too since 1.69, as Blink shapes a
+    /// text with the text beside it in its context there as across:
+    /// Mongolian letters joined across a span in italics.
     fn joinsAt(c: *const Content, start: u32, end: u32) Joins {
-        if (c.column) return .{};
         var joins = joinsOf(c.l.unicode_base, c.text.items(), start, end);
         if (joins.before and c.partsAt(start)) joins.before = false;
         if (joins.after and c.partsAt(end)) joins.after = false;
@@ -943,13 +989,13 @@ const Content = struct {
     /// what the fragment is shaped with (`aroundIn`), else as many as
     /// `most_around` characters of its text beside the piece and of
     /// that - no space among them, none on a side the piece has a space
-    /// at, none down columns -, as the whole fragment was shaped: a
+    /// at; down columns too since 1.69 -, as the whole fragment was shaped: a
     /// fullwidth colon cut from the ideographs before it still shaped
     /// as Han, in its language's forms, as Blink shapes a line before
     /// it justifies it. A side of characters no text shows alone is
     /// none (`seen`).
     fn pieceAround(c: *const Content, f: box_mod.Fragment, start: u32, end: u32) Around {
-        if (c.column or start >= end) return .{};
+        if (start >= end) return .{};
         const text = c.text.items();
         var around: Around = .{ .before = f.around_before, .after = f.around_after };
         if (start > f.start) {
@@ -982,12 +1028,12 @@ const Content = struct {
 
     /// How wide the piece from `start` to `end` of text fragment `f` is
     /// with `spacing`, shaped with the text beside it (`pieceAround`) as
-    /// it is drawn.
+    /// it is drawn - down its column in a block of columns.
     fn pieceLength(c: *const Content, item: Item, f: box_mod.Fragment, start: u32, end: u32, spacing: seam.Spacing) i32 {
         const text = c.text.items();
         const around = c.pieceAround(f, start, end);
-        if (around.any()) {
-            if (c.l.fonts.widthAround(item.face.?.font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], spacing, f.rtl())) |w| return w;
+        if (around.any() and !c.combined(item)) {
+            if (c.l.fonts.lengthAround(item.face.?.font, text[start - around.before .. start], text[start..end], text[end .. end + around.after], spacing, c.columnOf(item.style), f.rtl())) |w| return w;
         }
         return c.lengthOf(item, text[start..end], spacing, f.rtl());
     }
@@ -2073,26 +2119,28 @@ fn breaksShaping(b: *const Box, side: enum { start, end }) bool {
 }
 
 /// How far `text` moves the point in `font` shaped with `before` and
-/// `after` it (`seam.Fonts.widthAround`), and with the zero width
-/// joiners `joins` asks for on its other sides (`joinsOf`); null where
-/// the seam shapes no text with what is around it.
-fn shapedWidth(l: *Layout, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, joins: Joins, spacing: seam.Spacing, rtl: bool) ?i32 {
+/// `after` it (`seam.Fonts.lengthAround`) - down a column set as
+/// `column` says where there is one (since 1.69) -, and with the zero
+/// width joiners `joins` asks for on its other sides (`joinsOf`); null
+/// where the seam shapes no text with what is around it.
+fn shapedWidth(l: *Layout, font: *anyopaque, before: []const u8, text: []const u8, after: []const u8, joins: Joins, spacing: seam.Spacing, column: ?seam.Orientation, rtl: bool) ?i32 {
     var room: [256]u8 = undefined;
     var owned = false;
     const joined = if (joins.before or joins.after) box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse text else text;
     defer if (owned) l.memory.free(u8, @constCast(joined));
-    return l.fonts.widthAround(font, before, joined, after, spacing, rtl);
+    return l.fonts.lengthAround(font, before, joined, after, spacing, column, rtl);
 }
 
 /// How far `text` moves the point in `font` with the zero width joiners
-/// `joins` asks for beside it (`joinsOf`); as it is alone where there
-/// is not the memory.
-fn joinedWidth(l: *Layout, font: *anyopaque, text: []const u8, joins: Joins, spacing: seam.Spacing, rtl: bool) i32 {
+/// `joins` asks for beside it (`joinsOf`) - down a column set as
+/// `column` says where there is one (since 1.69); as it is alone where
+/// there is not the memory.
+fn joinedWidth(l: *Layout, font: *anyopaque, text: []const u8, joins: Joins, spacing: seam.Spacing, column: ?seam.Orientation, rtl: bool) i32 {
     var room: [256]u8 = undefined;
     var owned = false;
-    const joined = box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse return l.fonts.widthRead(font, text, spacing, rtl);
+    const joined = box_mod.joinedText(l.memory, text, joins.before, joins.after, &room, &owned) orelse return l.fonts.lengthIn(font, text, spacing, column, rtl);
     defer if (owned) l.memory.free(u8, joined);
-    return l.fonts.widthRead(font, joined, spacing, rtl);
+    return l.fonts.lengthIn(font, joined, spacing, column, rtl);
 }
 
 /// The capital sigma, which `lowercase` lowers to `ς` at a word's end.

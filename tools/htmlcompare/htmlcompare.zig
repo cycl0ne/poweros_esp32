@@ -1433,6 +1433,7 @@ const Fonts = struct {
             .ink = inkOf,
             .fallbacks = fallbacksOf,
             .around = widthAround,
+            .column_around = columnAround,
             .along = alongOf,
         } };
     }
@@ -1520,6 +1521,20 @@ const Fonts = struct {
         const was = spacingText(text);
         defer spacing_text = was;
         out.* = measureAround(face, before, text, after, spacing, rtl) orelse return false;
+        return true;
+    }
+
+    /// `widthAround` down a column set as `orientation` says, as
+    /// html.library 1.69 has graphics.library 0.68 set it with 0.65's
+    /// orientation (`page/_page.zig`'s `columnAround`): the whole set as
+    /// a column is (`measureColumn`), the text's own clusters counted.
+    fn columnAround(context: *anyopaque, handle: *anyopaque, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, orientation: seam.Orientation, rtl: bool, out: *i32) bool {
+        _ = context;
+        const face: *const Face = @ptrCast(@alignCast(handle));
+        if (!aroundShaped(face, &.{ before, text, after })) return false;
+        const was = spacingText(text);
+        defer spacing_text = was;
+        out.* = measureColumnAround(face, before, text, after, spacing, orientationOf(orientation), rtl) orelse return false;
         return true;
     }
 
@@ -2496,12 +2511,19 @@ const Standing = struct { glyph: ?u32, cluster: u32, advance: i32, down: f32, ri
 /// (`column.shapes`), else each cluster in a cell as tall as the face's
 /// line with the middle of its advance across on the middle line
 /// (`column.cell`); each advance in whole pixels as across, and the
-/// spacing added up as `Walk` adds it. False without the memory.
-fn standUp(face: *const Face, text: []const u8, spacing: seam.Spacing, out: *std.ArrayList(Standing)) bool {
+/// spacing added up as `Walk` adds it. Of a stretch of a text shaped
+/// with the text around it (`around`), the glyphs of its own clusters,
+/// the whole shaped down the column, as graphics.library 0.68 keeps them
+/// (`_shaped.zig`'s `layOutAround`; html.library 1.69). False without
+/// the memory.
+fn standUp(face: *const Face, whole: []const u8, spacing: seam.Spacing, out: *std.ArrayList(Standing)) bool {
+    const own = ownOf(whole);
+    const text = whole[own[0]..own[1]];
     if (column.shapes(&face.font)) {
         var room: [look_mod.most_features + 6]tts.Feature = undefined;
-        const glyphs = column.shapeDown(&face.font, downOf(face, spacing, &room), text, gpa) orelse return false;
-        defer gpa.free(glyphs);
+        const all = column.shapeDown(&face.font, downOf(face, spacing, &room), whole, gpa) orelse return false;
+        defer gpa.free(all);
+        const glyphs = ownGlyphs(all, own);
         const s = face.scale();
         var total: i64 = 0;
         for (glyphs, 0..) |g, i| {
@@ -2710,6 +2732,10 @@ const Parts = struct {
 /// or up it -, its glyphs filled or with `stroke` stroked; the runs of
 /// it marked in their marks' ink alone over their ground, the rest in
 /// its own colour between them, as far across as its glyphs reach.
+/// Shaped with the text of its run beside it, and with the zero width
+/// joiners its letters join the text beside it with on another side, as
+/// DrawPage draws it (html.library 1.69): the whole handed on, its own
+/// part kept (`around`).
 fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usize, marks: [2][]const page_mod.Mark, mark_at: *[2]usize, stroke: ?i32, zoom: f32) void {
     const handle = item.font orelse return;
     const face: *const Face = @ptrCast(@alignCast(handle));
@@ -2728,8 +2754,24 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
             count += 1;
         }
     }
+    const beside = aroundOf(face, item);
+    const joined = joinedOf(item, beside[0].len == 0, beside[1].len == 0) orelse item.text;
+    defer if (joined.ptr != item.text.ptr) page_memory.free(u8, @constCast(joined));
+    var whole_room: ?[]u8 = null;
+    defer if (whole_room) |room| gpa.free(room);
+    const was_around = around;
+    defer around = was_around;
+    const shown = if (beside[0].len == 0 and beside[1].len == 0) joined else shown: {
+        const room = gpa.alloc(u8, beside[0].len + joined.len + beside[1].len) catch break :shown joined;
+        whole_room = room;
+        @memcpy(room[0..beside[0].len], beside[0]);
+        @memcpy(room[beside[0].len..][0..joined.len], joined);
+        @memcpy(room[beside[0].len + joined.len ..], beside[1]);
+        around = .{ .whole = room, .from = beside[0].len, .to = beside[0].len + joined.len };
+        break :shown room;
+    };
     if (count == 0) {
-        fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+        fonts.drawColumn(r, face, shown, px, py, item.colour, item.spacing, o, item.rtl, stroke);
         return;
     }
     const far = 1 << 28;
@@ -2745,7 +2787,7 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
         const y0: i32 = if (k == count) far else pixels(item.y + spans[order[k]].x0);
         if (y0 > from) {
             r.pushClip(-far, from, far, y0);
-            fonts.drawColumn(r, face, item.text, px, py, item.colour, item.spacing, o, item.rtl, stroke);
+            fonts.drawColumn(r, face, shown, px, py, item.colour, item.spacing, o, item.rtl, stroke);
             r.popClip();
         }
         if (k < count) from = @max(from, pixels(item.y + spans[order[k]].x1));
@@ -2756,7 +2798,7 @@ fn drawColumnItem(fonts: *Fonts, r: *Raster, item: *const paint.Item, index: usi
         if (y1 <= y0) continue;
         r.fillRect(pixels(item.x), y0, pixels(item.x +| item.width), y1, m.ground);
         r.pushClip(-far, y0, far, y1);
-        fonts.drawColumn(r, face, item.text, px, py, m.ink, item.spacing, o, item.rtl, stroke);
+        fonts.drawColumn(r, face, shown, px, py, m.ink, item.spacing, o, item.rtl, stroke);
         r.popClip();
     }
 }
@@ -3388,6 +3430,22 @@ fn measureAround(face: *const Face, before: []const u8, text: []const u8, after:
     around = .{ .whole = whole, .from = before.len, .to = before.len + text.len };
     defer around = was;
     return measureRead(face, whole, spacing, rtl);
+}
+
+/// `text` measured down a column set as `orientation` says in `face`,
+/// shaped with `before` and `after` it (`around`), as html.library 1.69
+/// has graphics.library 0.68 set it (`page/_page.zig`'s
+/// `columnAround`): null where there is not the memory.
+fn measureColumnAround(face: *const Face, before: []const u8, text: []const u8, after: []const u8, spacing: seam.Spacing, orientation: column.Orientation, rtl: bool) ?i32 {
+    const whole = gpa.alloc(u8, before.len + text.len + after.len) catch return null;
+    defer gpa.free(whole);
+    @memcpy(whole[0..before.len], before);
+    @memcpy(whole[before.len..][0..text.len], text);
+    @memcpy(whole[before.len + text.len ..], after);
+    const was = around;
+    around = .{ .whole = whole, .from = before.len, .to = before.len + text.len };
+    defer around = was;
+    return measureColumn(face, whole, spacing, orientation, rtl);
 }
 
 /// How far `text` moves the point in `face`, in 64ths.
@@ -6275,6 +6333,47 @@ const Seen = struct {
     /// Its box: its block, its atomic inline, its inline box.
     box: ?*const Box = null,
     done: bool = false,
+    /// The multi-column containers the walk is in, the innermost first:
+    /// what is found in their flows shown where their pieces show it, as
+    /// Chrome 159's first fragment of it is (multicol-nested-012).
+    up: ?*const Up = null,
+
+    const Up = struct { box: *const Box, x: i32, y: i32, up: ?*const Up };
+
+    /// Where (`x`, `y`) in the flows of the multi-column containers the
+    /// walk is in is shown.
+    fn shown(s: *const Seen, x: i32, y: i32) [2]i32 {
+        var at = [2]i32{ x, y };
+        var u = s.up;
+        while (u) |e| : (u = e.up) {
+            const m = e.box.multicol orelse continue;
+            const d = html.page_box.shiftOf(m, at[0] - e.x, at[1] - e.y);
+            at = .{ at[0] + d[0], at[1] + d[1] };
+        }
+        return at;
+    }
+
+    /// Of the multi-column containers the walk is in, those a box
+    /// positioned out of the flow is shown through: those its containing
+    /// block is in, as layout's paint has it.
+    fn upFor(s: *const Seen, c: *const Box) ?*const Up {
+        if (!c.out.absolutely()) return s.up;
+        const fixed = c.style.layout.position == .fixed;
+        var cb = c.parent;
+        while (cb) |b| : (cb = b.parent) {
+            if (if (fixed) holdsFixed(b) else holdsAbsolute(b) or holdsFixed(b)) break;
+        }
+        const holder = cb orelse return null;
+        var u = s.up;
+        while (u) |e| : (u = e.up) {
+            if (e.box == holder) continue;
+            var at = holder.parent;
+            while (at) |a| : (at = a.parent) {
+                if (a == e.box) return u;
+            }
+        }
+        return null;
+    }
 
     fn of(page: *const page_mod.Page, node: *const Node) Seen {
         var s = Seen{ .node = node };
@@ -6283,7 +6382,9 @@ const Seen = struct {
         return s;
     }
 
-    fn add(s: *Seen, box: ?*const Box, r: page_mod.Rect) void {
+    fn add(s: *Seen, box: ?*const Box, flow_r: page_mod.Rect) void {
+        const at = s.shown(flow_r.x, flow_r.y);
+        const r = page_mod.Rect{ .x = at[0], .y = at[1], .width = flow_r.width, .height = flow_r.height };
         if (s.rect) |g| {
             const x0 = @min(g.x, r.x);
             const y0 = @min(g.y, r.y);
@@ -6298,8 +6399,9 @@ const Seen = struct {
     fn visit(s: *Seen, box: *const Box, x: i32, y: i32) void {
         if (s.done) return;
         if (box.pseudo == .none and !box.flags.anonymous and box.node == s.node and (box.kind == .block or box.kind == .inline_block)) {
-            s.rect = .{ .x = x, .y = y, .width = box.width, .height = box.height };
-            s.first = .{ x, y };
+            const at = s.shown(x, y);
+            s.rect = .{ .x = at[0], .y = at[1], .width = box.width, .height = box.height };
+            s.first = at;
             s.box = box;
             s.done = true;
             return;
@@ -6312,7 +6414,12 @@ const Seen = struct {
                 for (ls.fragments[ln.first..][0..ln.count]) |frag| {
                     const b = ls.items[frag.item].box;
                     switch (frag.kind) {
-                        .atomic, .out => s.visit(b, x + b.x, y + b.y),
+                        .atomic, .out => {
+                            const was = s.up;
+                            s.up = s.upFor(b);
+                            s.visit(b, x + b.x, y + b.y);
+                            s.up = was;
+                        },
                         .box => if (b.node == s.node and b.pseudo == .none) s.add(b, .{ .x = cx + frag.x, .y = cy + ln.top + frag.y, .width = frag.width, .height = frag.height }),
                         .text => {},
                     }
@@ -6321,9 +6428,21 @@ const Seen = struct {
             }
             return;
         }
+        const was = s.up;
+        defer s.up = was;
+        var mine: Up = undefined;
+        if (box.multicol != null) {
+            mine = .{ .box = box, .x = x, .y = y, .up = was };
+            s.up = &mine;
+        }
+        const inner = s.up;
         var child = box.first;
         while (child) |c| : (child = c.next) {
-            if (c.kind == .block) s.visit(c, x + c.x, y + c.y);
+            if (c.kind == .block) {
+                s.up = s.upFor(c);
+                s.visit(c, x + c.x, y + c.y);
+                s.up = inner;
+            }
             if (s.done) return;
         }
     }
